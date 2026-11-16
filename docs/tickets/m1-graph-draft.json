@@ -1,0 +1,134 @@
+{
+  "tickets": [
+    {
+      "id": "T01",
+      "title": "Banco local versionado do Trama",
+      "behavior": "O workspace Cargo do Trama passa a ter o trama-core e o trama-db, sob MIT OR Apache-2.0, sem crates do Zed sob GPL e com código original: o decompilado do app de referência é só referência de comportamento. Abrir o banco cria ou migra o schema e guarda a versão do schema no próprio banco; um banco de versão mais nova é recusado sem alteração. Os testes de cada ticket exercitam só a API pública do trama-core e do trama-db.",
+      "acceptance_criteria": [
+        "Abrir um arquivo de banco inexistente cria o schema atual e grava a versão do schema no próprio banco.",
+        "Abrir um banco de versão anterior aplica as migrations pendentes e preserva os dados existentes.",
+        "Abrir um banco cuja versão de schema é maior que a do binário falha com erro tipado e deixa o arquivo intacto.",
+        "Toda conexão do trama-db usa journal WAL e foreign_keys ligadas.",
+        "Toda mutação do trama-db roda numa transação BEGIN IMMEDIATE.",
+        "Os ids são UUID v4 aleatórios guardados em BLOB de 16 bytes.",
+        "Os instantes são milissegundos inteiros desde a época Unix, em UTC.",
+        "cargo clippy --workspace --all-targets -- -D warnings e cargo test --workspace passam verdes."
+      ],
+      "blocked_by": [],
+      "repository": "FelipeOFF/trama"
+    },
+    {
+      "id": "T02",
+      "title": "Abrir qualquer diretório como workspace",
+      "behavior": "A pessoa abre como workspace qualquer diretório existente, com ou sem git e sem remote. O Trama grava em .trama um marcador local, ignorado pelo git, com os ids do workspace e do checkout, e reconhece um diretório primeiro pelo marcador e depois pelo git common dir. Um workspace agrupa checkouts; sem git, tem um único checkout, o próprio diretório. Os caminhos de arquivo que o Trama guardar são relativos à raiz do checkout.",
+      "acceptance_criteria": [
+        "Abrir um diretório sem git nem remote cria um workspace com um único checkout e grava o marcador ignorado pelo git.",
+        "Abrir de novo o mesmo diretório, ou esse diretório movido para outro caminho, reconhece o workspace pelo marcador e só atualiza o caminho do checkout.",
+        "Abrir outro worktree do mesmo repositório git o reconhece pelo git common dir e o agrupa no mesmo workspace, como outro checkout.",
+        "Uma cópia de checkout cujo original ainda existe com o mesmo marcador ganha ids novos.",
+        "Num diretório sem permissão de escrita, o checkout é identificado pelo caminho canônico e a abertura devolve um aviso para a pessoa.",
+        "Um checkout cujo caminho registrado sumiu fica indisponível.",
+        "O nome padrão de um workspace é o nome da pasta do primeiro checkout.",
+        "A pessoa pode renomear um workspace.",
+        "Os workspaces são listados pelo último aberto primeiro."
+      ],
+      "blocked_by": [
+        "T01"
+      ],
+      "repository": "FelipeOFF/trama"
+    },
+    {
+      "id": "T03",
+      "title": "Threads de um workspace",
+      "behavior": "A pessoa cria uma thread com título opcional num checkout, lista as threads do workspace da mais recente para a mais antiga, renomeia, arquiva e desarquiva. Cada mutação persistida sobe a mutation_version da thread, e uma escrita com versão desatualizada é recusada sem gravar.",
+      "acceptance_criteria": [
+        "Criar uma thread, com ou sem título, a liga ao workspace e a um checkout, e a lista do workspace vem da mais recente para a mais antiga.",
+        "Renomear, arquivar e desarquivar uma thread persistem depois de reabrir o banco.",
+        "Uma thread arquivada some da lista padrão.",
+        "Cada mutação persistida da thread, dos seus turnos e das suas mensagens sobe a mutation_version da thread.",
+        "Uma escrita que declara uma mutation_version diferente da atual é recusada sem gravar nada."
+      ],
+      "blocked_by": [
+        "T02"
+      ],
+      "repository": "FelipeOFF/trama"
+    },
+    {
+      "id": "T04",
+      "title": "Turnos e transcript persistidos",
+      "behavior": "Um prompt abre um turno na thread. O turno percorre os seis estados pelas transições fixas e grava mensagens em blocos tipados nas tabelas turns e messages. A thread deriva o status dos seus turnos, e o transcript sobrevive ao fechamento do app.",
+      "acceptance_criteria": [
+        "Um prompt numa thread sem turno aberto abre um turno pending com a mensagem user, executado pelo runner local único, criado no primeiro pedido.",
+        "Um turno passa de pending a streaming, waiting, cancelled ou failed; de streaming a waiting, completed, cancelled ou failed; e de waiting a streaming, cancelled ou failed; um turno em completed, cancelled ou failed não muda de estado.",
+        "Um turno completed guarda o motivo de parada, e um turno failed guarda a mensagem e a categoria da falha, com os valores listados na spec.",
+        "Um turno guarda a posição na thread, o modelo, o uso de tokens e os instantes de início e de fim.",
+        "Mensagens system, user e assistant com blocos de texto, thinking, tool use e tool result voltam iguais depois de reabrir o banco.",
+        "O banco recusa um segundo turno em pending, streaming ou waiting na mesma thread.",
+        "O status da thread é running com turno aberto, failed quando o último turno terminou em failed e idle nos outros casos.",
+        "Uma thread arquivada, ou de um checkout indisponível, recusa prompt."
+      ],
+      "blocked_by": [
+        "T03"
+      ],
+      "repository": "FelipeOFF/trama"
+    },
+    {
+      "id": "T05",
+      "title": "Fila de mensagens e enviar agora",
+      "behavior": "Com um turno aberto, um prompt vai para a fila da thread. O banco guarda a fila e as operações sobre ela, e o runtime pede a entrega nas pausas do turno; detectar a pausa fica para o runtime. Enviar agora cancela o turno aberto e abre outro.",
+      "acceptance_criteria": [
+        "Um prompt enviado com turno aberto entra na fila da thread, em ordem, sem abrir turno.",
+        "Entregar a fila numa pausa do turno transforma cada mensagem numa mensagem user do turno aberto, na ordem da fila.",
+        "A pessoa retira uma mensagem da fila antes de ela ser lida, e essa mensagem não é entregue.",
+        "Quando o turno termina, as mensagens que sobraram na fila abrem juntas o próximo turno.",
+        "Enviar agora cancela o turno aberto, mantendo as mensagens parciais, e abre um turno novo com as mensagens da fila seguidas da mensagem nova."
+      ],
+      "blocked_by": [
+        "T04"
+      ],
+      "repository": "FelipeOFF/trama"
+    },
+    {
+      "id": "T06",
+      "title": "Turno em waiting por limite de uso",
+      "behavior": "Quando o provider avisa que um limite de uso acabou, o turno espera em waiting até o horário de volta, conforme a retomada automática. O banco guarda o estado waiting e o horário de volta; o agendador e a configuração entram com o runtime.",
+      "acceptance_criteria": [
+        "Um limite de uso com horário de volta leva o turno a waiting com esse horário, e na retomada o turno volta a streaming.",
+        "Um limite de uso sem horário de volta leva o turno a failed com a categoria rate_limited.",
+        "Com a retomada automática desligada, um limite de uso leva o turno a failed com o horário de volta gravado.",
+        "A retomada automática vem ligada por padrão.",
+        "Ao reabrir o banco, um turno em waiting cujo horário já passou é devolvido como pronto para retomar na hora.",
+        "Um turno em waiting conta como turno aberto: a thread fica running e não abre um segundo turno."
+      ],
+      "blocked_by": [
+        "T04"
+      ],
+      "repository": "FelipeOFF/trama"
+    },
+    {
+      "id": "T07",
+      "title": "Evolução de payload versionado na leitura",
+      "behavior": "Um payload gravado numa versão antiga evolui na leitura, por passos puros, até a versão atual e é regravado nela, sem ALTER TABLE em dados vivos. Uma evolução que não chega à versão atual falha com erro tipado, sem regravar.",
+      "acceptance_criteria": [
+        "Ler uma mensagem gravada numa versão anterior do payload a devolve na versão atual e a regrava nessa versão.",
+        "Uma evolução que não consegue chegar à versão atual falha com erro tipado e não regrava o payload."
+      ],
+      "blocked_by": [
+        "T04"
+      ],
+      "repository": "FelipeOFF/trama"
+    },
+    {
+      "id": "T08",
+      "title": "Eventos de hook do Claude Code",
+      "behavior": "O trama-core reserva os 33 eventos de hook do Claude Code, com conversão de e para texto, para plugins e skills reaproveitarem hooks; o motor de hooks fica para o M4b.",
+      "acceptance_criteria": [
+        "Os 33 eventos de hook do Claude Code existem no trama-core, e cada um converte de e para o seu nome em texto sem perda."
+      ],
+      "blocked_by": [
+        "T01"
+      ],
+      "repository": "FelipeOFF/trama"
+    }
+  ]
+}
