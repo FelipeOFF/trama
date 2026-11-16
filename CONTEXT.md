@@ -12,6 +12,9 @@ _Avoid_: Projeto, repositório
 Um diretório concreto de um workspace onde as threads trabalham. Sem git, o workspace tem um único checkout.
 _Avoid_: Worktree (fora do sentido git), pasta
 
+**Checkout indisponível**:
+Um checkout cujo caminho registrado não existe mais. Suas threads continuam visíveis, mas não aceitam prompt até a pessoa abrir o checkout no caminho novo.
+
 **Marcador do checkout**:
 A identidade local que o Trama grava na pasta `.trama/` de um checkout, para reconhecê-lo depois de movido.
 _Avoid_: Lockfile, arquivo de projeto
