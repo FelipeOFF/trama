@@ -99,3 +99,16 @@ claims `blockers:T07`, `blockers:T08` e `order` tiveram os ciclos encerrados pel
 | T07 Evolução de payload versionado na leitura | #9 | T04 |
 
 Os bloqueios são links nativos de blocked-by do GitHub.
+
+## Correção do T03:ac-4 (2026-11-16)
+
+Na implementação, o T03:ac-4 saiu `unsupported`: ele pede que mutações de turnos e mensagens subam a
+`mutation_version`, e turnos e mensagens só existem no T04. A pessoa escolheu corrigir o grafo dividindo o
+critério (grafo v4, `m1-graph-v4.json`): T03:ac-4 fica com a mutação da thread, e T04 ganha o ac-11 com turnos
+e mensagens, as duas partes declaradas como `split` do original.
+
+- A pessoa autorizou 1 ciclo de continuação para `blockers:T04`, com a fonte `docs/research/m1-t03-ac4-dependency.md`.
+  O host recusou com `continuation_scope_mismatch`: o grafo já foi publicado, e a continuação só reabre ciclos antes
+  da publicação.
+- Um reenvio do grafo pelo `synthesize` precisa registrar uma ação para as claims fracas da última avaliação. Para
+  as 12 claims, a única ação é `research`, e o orçamento de pesquisa do run (12 ciclos) acabou.
