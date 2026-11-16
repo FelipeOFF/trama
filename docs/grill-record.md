@@ -83,3 +83,13 @@ Ações de linhagem: nenhuma. Defeitos de formulação acima de 0,80 apareceram 
 ## Questões abertas
 
 Nenhuma fora do grill.
+
+## 2026-11-16 — spec do M1 publicada (run v3)
+
+- Run `3f841e05cd3947dfbf32ad34713d4d40`: `spec_published`, revisão 68.
+- Spec `9c7c35a8…` publicada como issue #1 de `FelipeOFF/trama`.
+- Aceite humano registrado para 9 resíduos: 7 de formulação, `fidelity:solution` (ciclo encerrado em
+  `evidence_gate_closed`) e `coverage:0aa6859a…` (D16, ciclo encerrado em `stagnation`). Os temas das duas
+  pesquisas foram escolhidos pela pessoa.
+- Próxima fase: `to-tickets-jev`.
+- Grafo de código desligado neste repositório; a busca usa o `jg`.

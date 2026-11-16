@@ -1,0 +1,67 @@
+{
+  "authorized_sources": [
+    {
+      "collected_at": "2026-11-16T18:00:00-03:00",
+      "id": "src-mission-request",
+      "independent": true,
+      "kind": "requirement",
+      "limitation": "",
+      "relation": "O pedido da pessoa define o M1 como trama-core + trama-db num workspace Cargo, com thread, mensagens e turnos persistidos, schema_version e migrations, mutation_version, e fechamento com commit, cargo clippy sem erros e cargo test verde.",
+      "snapshot": "docs/research/m1-mission-request.md",
+      "source": "docs/research/m1-mission-request.md",
+      "source_revision": "122cf9dfee3feac9ac37474a66d183d22dd26926cfead925f24e11531664f053",
+      "topic": "mission-request"
+    }
+  ],
+  "claim": "O M1 vai criar o trama-core, com os tipos e as regras de workspace, checkout, thread, turno, mensagem, fila e runner sem I/O, e o trama-db, que vai persistir esses dados em SQLite com migrations versionadas e concorrência otimista por mutation_version. O marco vai terminar em commit com cargo clippy e cargo test verdes.",
+  "claim_status": "unresolved",
+  "evidence": [
+    {
+      "claim": "O M1 vai criar o trama-core, com os tipos e as regras de workspace, checkout, thread, turno, mensagem, fila e runner sem I/O, e o trama-db, que vai persistir esses dados em SQLite com migrations versionadas e concorrência otimista por mutation_version. O marco vai terminar em commit com cargo clippy e cargo test verdes.",
+      "collected_at": "2026-11-16T18:00:00-03:00",
+      "id": "src-mission-request",
+      "independent": true,
+      "kind": "requirement",
+      "limitation": "",
+      "question": "O M1 vai criar o trama-core, com os tipos e as regras de workspace, checkout, thread, turno, mensagem, fila e runner sem I/O, e o trama-db, que vai persistir esses dados em SQLite com migrations versionadas e concorrência otimista por mutation_version. O marco vai terminar em commit com cargo clippy e cargo test verdes.",
+      "relation": "O pedido da pessoa define o M1 como trama-core + trama-db num workspace Cargo, com thread, mensagens e turnos persistidos, schema_version e migrations, mutation_version, e fechamento com commit, cargo clippy sem erros e cargo test verde.",
+      "revision": "122cf9dfee3feac9ac37474a66d183d22dd26926cfead925f24e11531664f053",
+      "snapshot": "docs/research/m1-mission-request.md",
+      "source": "docs/research/m1-mission-request.md",
+      "source_revision": "122cf9dfee3feac9ac37474a66d183d22dd26926cfead925f24e11531664f053",
+      "text": "# Pedido da pessoa que define o M1\n\nRecorte literal do pedido que abriu a entrega do Trama, em 2026-11-16. Só os trechos que definem\no M1 e as regras de entrega. A instrução sobre o decompilado foi corrigida depois pela pessoa\n(ADR 0001) e não entra aqui.\n\n## Arquitetura alvo (workspace Cargo)\n\n- trama-core: entidades (Thread, Message, Turn, Runner), estado, snapshot_evolution com mutation_version\n- trama-db: camada SQLite (rusqlite ou sqlx) com schema_version + migrations\n\n## Marcos (cada marco termina em commit e `cargo test` verde)\n\nM1: trama-core + trama-db — thread com mensagens/turnos persistidos, migrations funcionando\n\n## Regras\n\n- Rust estável, edition 2021+, warnings limpos, `cargo clippy` sem erros\n- Testes unitários por crate; testes de integração para sync (cenário: duas instâncias mesclam edits concorrentes)\n- Não adicione dependência sem justificar em 1 linha no commit\n\n## Pedidos de usabilidade\n\n1. Não quero que seja necessário um repositório remoto conectado para abrir um projeto, isso porque o user pode ja ter um diretório em que ele trabalha como workspace, e ele pode querer abrir nesse diretório.\n2. Precisamos ter hooks no sistema, onde terá que ter os mesmos hooks que tem no claude code. Isso para plugins e skills\n",
+      "topic": "mission-request"
+    }
+  ],
+  "factual": true,
+  "independent_factual_sources": [],
+  "limitations": [
+    "Coleta e ranking não resolvem a claim nem demonstram acurácia ou calibração.",
+    "Independência, revisão e data da origem são declaradas pelo coletor; o sha256 verifica apenas o texto capturado.",
+    "Pergunta factual sem fonte independente do artefato proposto."
+  ],
+  "not_collected": [],
+  "prioritization": {
+    "action": "review",
+    "auto_advance": false,
+    "calibrated": false,
+    "origin": "human",
+    "selected_option": "mission-request",
+    "status": "selected"
+  },
+  "question": "O M1 vai criar o trama-core, com os tipos e as regras de workspace, checkout, thread, turno, mensagem, fila e runner sem I/O, e o trama-db, que vai persistir esses dados em SQLite com migrations versionadas e concorrência otimista por mutation_version. O marco vai terminar em commit com cargo clippy e cargo test verdes.",
+  "schema": 1,
+  "selected_topic": "mission-request",
+  "status": "collected",
+  "topics": [
+    {
+      "id": "mission-request",
+      "text": "Pedido da pessoa que define o escopo e as regras do M1"
+    },
+    {
+      "id": "reference-turns",
+      "text": "Como o app de referência trata um prompt enviado durante um turno aberto"
+    }
+  ],
+  "unavailable": []
+}

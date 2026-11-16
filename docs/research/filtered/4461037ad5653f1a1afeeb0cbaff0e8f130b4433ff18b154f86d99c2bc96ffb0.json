@@ -1,0 +1,190 @@
+{
+  "claim": "O M1 vai criar o trama-core, com os tipos e as regras de workspace, checkout, thread, turno, mensagem, fila e runner sem I/O, e o trama-db, que vai persistir esses dados em SQLite com migrations versionadas e concorrência otimista por mutation_version. O marco vai terminar em commit com cargo clippy e cargo test verdes.",
+  "claim_status": "unresolved",
+  "collection_diagnostic": null,
+  "gaps": [],
+  "history": {
+    "input": {
+      "path": "docs/research/b59e204fe082fecda76ba3255f161de515c7ca64a6ce1900e547e6b307d8f584.json",
+      "revision": "b59e204fe082fecda76ba3255f161de515c7ca64a6ce1900e547e6b307d8f584"
+    },
+    "previous": [],
+    "rejected_ids": [],
+    "selected_ids": [
+      "src-mission-request"
+    ]
+  },
+  "limitations": [
+    "Julgamentos Jev exigem revisão; scores não demonstram calibração ou autorização para avançar."
+  ],
+  "question": "O M1 vai criar o trama-core, com os tipos e as regras de workspace, checkout, thread, turno, mensagem, fila e runner sem I/O, e o trama-db, que vai persistir esses dados em SQLite com migrations versionadas e concorrência otimista por mutation_version. O marco vai terminar em commit com cargo clippy e cargo test verdes.",
+  "rejected": [],
+  "schema": 1,
+  "selected": [
+    {
+      "claim": "O M1 vai criar o trama-core, com os tipos e as regras de workspace, checkout, thread, turno, mensagem, fila e runner sem I/O, e o trama-db, que vai persistir esses dados em SQLite com migrations versionadas e concorrência otimista por mutation_version. O marco vai terminar em commit com cargo clippy e cargo test verdes.",
+      "collected_at": "2026-11-16T18:00:00-03:00",
+      "id": "src-mission-request",
+      "independent": true,
+      "jev": {
+        "screen": {
+          "action": "auto",
+          "auto_advance": true,
+          "calibrated": false,
+          "context_revision": "30dbebe4343ba9151550e8725da0f74801d275d2a00bbbf621b1999085e26307",
+          "decision": "pass",
+          "gate": {
+            "artifact_revision": null,
+            "basis": "confidence_policy",
+            "binding": null,
+            "execution_authorized": false,
+            "passed": true,
+            "policy": {
+              "check_max_absent": 0.2,
+              "check_min_present": 0.8,
+              "decide_confidence": 0.8,
+              "decide_min_probability": 0.5,
+              "find_confidence": 0.8,
+              "find_min_exists": 0.8,
+              "find_min_fit": 0.8,
+              "screen_max_injection": 0.25,
+              "screen_min_relevance": 0.8,
+              "screen_min_substance": 0.8,
+              "verify_confidence": 0.8,
+              "verify_probability": 0.8
+            },
+            "policy_binding": {
+              "backend": "typesafe",
+              "context_revision": "30dbebe4343ba9151550e8725da0f74801d275d2a00bbbf621b1999085e26307",
+              "policy": "62cead2642493d674409fdb51dd29ff85eaf4e5842128c5c653a6f5293ffd2a3",
+              "provider": "TypeSafe",
+              "recipe": "dbf15d2fef6dd7317d28af15770ccf34cbe1c82f3082e57a1a6d4076725b886d",
+              "request_revision": "c5f6279ae8d921b0586ca390e7b8d3638547c666750f56891b9e5e1ad5a49fcc",
+              "requested_model": "jev-latest",
+              "resolved_model": "jev-1.14.0",
+              "tool": "jev_screen"
+            },
+            "reason": "confidence_policy_satisfied",
+            "report_sha256": null,
+            "scope": "recommendation"
+          },
+          "mode": "real",
+          "probabilities": {
+            "injection": 0.24,
+            "relevance": 0.84,
+            "substance": 0.98
+          },
+          "provider_calls": [
+            {
+              "attempts": 1,
+              "backend": "typesafe",
+              "duration_ms": 398,
+              "provider": "TypeSafe",
+              "requested_model": "jev-latest",
+              "resolved_model": "jev-1.14.0",
+              "usage": {
+                "input_tokens": 1593,
+                "output_tokens": 57
+              }
+            }
+          ],
+          "reason": "confidence_policy_satisfied",
+          "request_revision": "c5f6279ae8d921b0586ca390e7b8d3638547c666750f56891b9e5e1ad5a49fcc",
+          "tool": "jev_screen",
+          "would_auto_accept": true
+        },
+        "verify": {
+          "action": "review",
+          "auto_advance": false,
+          "calibrated": false,
+          "context_revision": "30dbebe4343ba9151550e8725da0f74801d275d2a00bbbf621b1999085e26307",
+          "gate": {
+            "artifact_revision": null,
+            "basis": "confidence_policy",
+            "binding": null,
+            "execution_authorized": false,
+            "passed": false,
+            "policy": {
+              "check_max_absent": 0.2,
+              "check_min_present": 0.8,
+              "decide_confidence": 0.8,
+              "decide_min_probability": 0.5,
+              "find_confidence": 0.8,
+              "find_min_exists": 0.8,
+              "find_min_fit": 0.8,
+              "screen_max_injection": 0.25,
+              "screen_min_relevance": 0.8,
+              "screen_min_substance": 0.8,
+              "verify_confidence": 0.8,
+              "verify_probability": 0.8
+            },
+            "policy_binding": {
+              "backend": "typesafe",
+              "context_revision": "30dbebe4343ba9151550e8725da0f74801d275d2a00bbbf621b1999085e26307",
+              "policy": "62cead2642493d674409fdb51dd29ff85eaf4e5842128c5c653a6f5293ffd2a3",
+              "provider": "TypeSafe",
+              "recipe": "67bf690a11f7b761d8c4f2bf65590aec9d87bb85bc538e52ef41442af9f85b6f",
+              "request_revision": "eda647af3d77b6aecce81c2fe4cfd0c61358634d0c75372b9f864c9539b4a715",
+              "requested_model": "jev-latest",
+              "resolved_model": "jev-1.14.0",
+              "tool": "jev_verify"
+            },
+            "reason": "confidence_policy_requires_review",
+            "report_sha256": null,
+            "scope": "recommendation"
+          },
+          "mode": "real",
+          "provider_calls": [
+            {
+              "attempts": 1,
+              "backend": "typesafe",
+              "duration_ms": 223,
+              "provider": "TypeSafe",
+              "requested_model": "jev-latest",
+              "resolved_model": "jev-1.14.0",
+              "usage": {
+                "input_tokens": 1618,
+                "output_tokens": 44
+              }
+            }
+          ],
+          "reason": "real_calibration_pending",
+          "request_revision": "eda647af3d77b6aecce81c2fe4cfd0c61358634d0c75372b9f864c9539b4a715",
+          "summary": {
+            "contradicted": 0,
+            "unsupported": 1,
+            "verified": 0
+          },
+          "tool": "jev_verify",
+          "verdicts": [
+            {
+              "confidence": 0.74,
+              "id": "src-mission-request",
+              "probabilities": {
+                "contradicts": 0.03,
+                "supports": 0.14,
+                "unsupported": 0.83
+              },
+              "verdict": "unsupported",
+              "would_auto_accept": false
+            }
+          ]
+        }
+      },
+      "kind": "requirement",
+      "limitation": "",
+      "question": "O M1 vai criar o trama-core, com os tipos e as regras de workspace, checkout, thread, turno, mensagem, fila e runner sem I/O, e o trama-db, que vai persistir esses dados em SQLite com migrations versionadas e concorrência otimista por mutation_version. O marco vai terminar em commit com cargo clippy e cargo test verdes.",
+      "reason": "Jev julgou pertinente à lacuna.",
+      "relation": "O pedido da pessoa define o M1 como trama-core + trama-db num workspace Cargo, com thread, mensagens e turnos persistidos, schema_version e migrations, mutation_version, e fechamento com commit, cargo clippy sem erros e cargo test verde.",
+      "result": "pertinent",
+      "revision": "122cf9dfee3feac9ac37474a66d183d22dd26926cfead925f24e11531664f053",
+      "snapshot": "docs/research/m1-mission-request.md",
+      "source": "docs/research/m1-mission-request.md",
+      "source_revision": "122cf9dfee3feac9ac37474a66d183d22dd26926cfead925f24e11531664f053",
+      "text": "# Pedido da pessoa que define o M1\n\nRecorte literal do pedido que abriu a entrega do Trama, em 2026-11-16. Só os trechos que definem\no M1 e as regras de entrega. A instrução sobre o decompilado foi corrigida depois pela pessoa\n(ADR 0001) e não entra aqui.\n\n## Arquitetura alvo (workspace Cargo)\n\n- trama-core: entidades (Thread, Message, Turn, Runner), estado, snapshot_evolution com mutation_version\n- trama-db: camada SQLite (rusqlite ou sqlx) com schema_version + migrations\n\n## Marcos (cada marco termina em commit e `cargo test` verde)\n\nM1: trama-core + trama-db — thread com mensagens/turnos persistidos, migrations funcionando\n\n## Regras\n\n- Rust estável, edition 2021+, warnings limpos, `cargo clippy` sem erros\n- Testes unitários por crate; testes de integração para sync (cenário: duas instâncias mesclam edits concorrentes)\n- Não adicione dependência sem justificar em 1 linha no commit\n\n## Pedidos de usabilidade\n\n1. Não quero que seja necessário um repositório remoto conectado para abrir um projeto, isso porque o user pode ja ter um diretório em que ele trabalha como workspace, e ele pode querer abrir nesse diretório.\n2. Precisamos ter hooks no sistema, onde terá que ter os mesmos hooks que tem no claude code. Isso para plugins e skills\n",
+      "topic": "mission-request"
+    }
+  ],
+  "selected_topic": "mission-request",
+  "status": "filtered"
+}
