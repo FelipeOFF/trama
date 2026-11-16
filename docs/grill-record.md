@@ -8,13 +8,13 @@ Uma spec por marco, cada uma com o próprio run. As decisões transversais (deco
 
 | Spec | run_id | Estado |
 |---|---|---|
-| Trama M1 (trama-core + trama-db) | — | a iniciar |
+| Trama M1 (trama-core + trama-db) | `90832cf11e2745eab104ca871008a1e5` | `grill_complete` (revisão 18), 8 decisões, sem lacunas |
 | M2, M3, M4, M4b, M5 | — | depois do M1 |
 
 ## Setup
 
 - 2026-11-16: `specgate setup --project ~/Projects/trama --scope project`, rodado pelo agente a pedido explícito da pessoa. Política padrão (confiança 0,8, research_budget 12, tracker github); delegação `manual`, sem hosts, repositórios nem publicações.
-- `specgate doctor` seguiu com `project_id: null` depois do setup.
+- `specgate doctor` seguiu com `project_id: null` depois do setup. `project_setup` no host devolveu `identity_unconfigured` (falta o catálogo privado de identidades no servidor). O `grill_start` funcionou sem o namespace.
 
 ## Evidência preparada
 
@@ -58,6 +58,23 @@ Origem `human`. Entram como evidência nas perguntas do grill.
 | 2026-11-16 (2ª) | Destino do código e das PRs draft | Git local agora; depois um repositório privado na conta GitHub da pessoa. |
 | 2026-11-16 (2ª) | Eventos de compactação e subagentes na fase 1 | Compactação e subagentes são runtime de LLM e ficam fora de M1–M5 por desenho. `PreCompact`, `PostCompact`, `SubagentStart` e `SubagentStop` ficam aceitos e inativos na fase 1. |
 | 2026-11-16 (2ª) | Interpretação de `snapshot_evolution` | A primeira leitura vale: evolução do payload versionado na leitura, não a timeline do CRDT. Não vai para o M2; fica na camada de storage. No app analisado, é um job retomável (`snapshot_evolutions`: base → target, fase, índice de operação), com fila e pins contra o GC. |
+
+## Decisões do run M1
+
+Todas com `origin=human`. A checagem de formulação nunca passou pelo gate (probabilidades entre os cortes), então cada turno ficou em revisão e recebeu a resposta da pessoa por `grill_answer`.
+
+| Pergunta | Opção | Jev (`jev_decide`) |
+|---|---|---|
+| `decompiled-use` | `behavior-reference` | mesma opção, 1,00 |
+| `workspace-open` | `any-directory` | mesma opção, 1,00 |
+| `hooks-m1` | `reserve-event-types` | mesma opção, 0,98 |
+| `snapshot-evolution-m1` | `evolve-on-read` | mesma opção, 1,00 |
+| `code-destination` | `local-then-private-github` (autorização concedida) | sem avaliação: `human_authorization_required` |
+| `sqlite-layer` | `rusqlite-bundled` | absteve-se: `insufficient_context` |
+| `mutation-version-scope` | `per-thread` | mesma opção, 0,57 |
+| `transcript-storage` | `relational` | mesma opção, 0,83 |
+
+Ações de linhagem: nenhuma. Defeitos de formulação acima de 0,80 apareceram em opções de `workspace-open`, `snapshot-evolution-m1`, `sqlite-layer`, `mutation-version-scope` e `transcript-storage`; em todos a pessoa decidiu, sem reformulação.
 
 ## Questões abertas
 
