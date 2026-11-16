@@ -1,0 +1,192 @@
+{
+  "claim": "O planejamento cobre esta obrigação ou respeita este limite da spec aprovada: O desenho de implementação está em docs/plan-m1.md e os porquês difíceis de reverter em docs/adr/.",
+  "claim_status": "unresolved",
+  "collection_diagnostic": null,
+  "gaps": [
+    "Nenhuma evidência nova e pertinente para a lacuna."
+  ],
+  "history": {
+    "input": {
+      "path": "docs/research/969f0c512dae6d932f292f3f6284b5d843afb4886760817b83718c8e2a283f2e.json",
+      "revision": "969f0c512dae6d932f292f3f6284b5d843afb4886760817b83718c8e2a283f2e"
+    },
+    "previous": [],
+    "rejected_ids": [
+      "src-0001-decompilado-so-como-referencia"
+    ],
+    "selected_ids": []
+  },
+  "limitations": [
+    "Julgamentos Jev exigem revisão; scores não demonstram calibração ou autorização para avançar."
+  ],
+  "question": "O planejamento cobre esta obrigação ou respeita este limite da spec aprovada: O desenho de implementação está em docs/plan-m1.md e os porquês difíceis de reverter em docs/adr/.",
+  "rejected": [
+    {
+      "claim": "O planejamento cobre esta obrigação ou respeita este limite da spec aprovada: O desenho de implementação está em docs/plan-m1.md e os porquês difíceis de reverter em docs/adr/.",
+      "collected_at": "2026-11-16T19:30:00-03:00",
+      "id": "src-0001-decompilado-so-como-referencia",
+      "independent": true,
+      "jev": {
+        "screen": {
+          "action": "review",
+          "auto_advance": false,
+          "calibrated": false,
+          "context_revision": "327f06e3c44fa72135e3fb5f0dacbfd76153e8d359f4d70f4ff3f441e2636676",
+          "decision": "pass",
+          "gate": {
+            "artifact_revision": null,
+            "basis": "confidence_policy",
+            "binding": null,
+            "execution_authorized": false,
+            "passed": false,
+            "policy": {
+              "check_max_absent": 0.2,
+              "check_min_present": 0.8,
+              "decide_confidence": 0.8,
+              "decide_min_probability": 0.5,
+              "find_confidence": 0.8,
+              "find_min_exists": 0.8,
+              "find_min_fit": 0.8,
+              "screen_max_injection": 0.25,
+              "screen_min_relevance": 0.8,
+              "screen_min_substance": 0.8,
+              "verify_confidence": 0.8,
+              "verify_probability": 0.8
+            },
+            "policy_binding": {
+              "backend": "typesafe",
+              "context_revision": "327f06e3c44fa72135e3fb5f0dacbfd76153e8d359f4d70f4ff3f441e2636676",
+              "policy": "62cead2642493d674409fdb51dd29ff85eaf4e5842128c5c653a6f5293ffd2a3",
+              "provider": "TypeSafe",
+              "recipe": "dbf15d2fef6dd7317d28af15770ccf34cbe1c82f3082e57a1a6d4076725b886d",
+              "request_revision": "06fc71e6aaf06d3c54e80f03e04dfa355e3da2c07bcca829241adc809a15804a",
+              "requested_model": "jev-latest",
+              "resolved_model": "jev-1.14.0",
+              "tool": "jev_screen"
+            },
+            "reason": "confidence_policy_requires_review",
+            "report_sha256": null,
+            "scope": "recommendation"
+          },
+          "mode": "real",
+          "probabilities": {
+            "injection": 0.1,
+            "relevance": 0.42,
+            "substance": 0.98
+          },
+          "provider_calls": [
+            {
+              "attempts": 1,
+              "backend": "typesafe",
+              "duration_ms": 314,
+              "provider": "TypeSafe",
+              "requested_model": "jev-latest",
+              "resolved_model": "jev-1.14.0",
+              "usage": {
+                "input_tokens": 1097,
+                "output_tokens": 57
+              }
+            }
+          ],
+          "reason": "real_calibration_pending",
+          "request_revision": "06fc71e6aaf06d3c54e80f03e04dfa355e3da2c07bcca829241adc809a15804a",
+          "tool": "jev_screen",
+          "would_auto_accept": true
+        },
+        "verify": {
+          "action": "review",
+          "auto_advance": false,
+          "calibrated": false,
+          "context_revision": "327f06e3c44fa72135e3fb5f0dacbfd76153e8d359f4d70f4ff3f441e2636676",
+          "gate": {
+            "artifact_revision": null,
+            "basis": "confidence_policy",
+            "binding": null,
+            "execution_authorized": false,
+            "passed": false,
+            "policy": {
+              "check_max_absent": 0.2,
+              "check_min_present": 0.8,
+              "decide_confidence": 0.8,
+              "decide_min_probability": 0.5,
+              "find_confidence": 0.8,
+              "find_min_exists": 0.8,
+              "find_min_fit": 0.8,
+              "screen_max_injection": 0.25,
+              "screen_min_relevance": 0.8,
+              "screen_min_substance": 0.8,
+              "verify_confidence": 0.8,
+              "verify_probability": 0.8
+            },
+            "policy_binding": {
+              "backend": "typesafe",
+              "context_revision": "327f06e3c44fa72135e3fb5f0dacbfd76153e8d359f4d70f4ff3f441e2636676",
+              "policy": "62cead2642493d674409fdb51dd29ff85eaf4e5842128c5c653a6f5293ffd2a3",
+              "provider": "TypeSafe",
+              "recipe": "67bf690a11f7b761d8c4f2bf65590aec9d87bb85bc538e52ef41442af9f85b6f",
+              "request_revision": "c007ce3a0b35d000590faa40f3884da65d10c6e5443e5206de9be3bf213f75f4",
+              "requested_model": "jev-latest",
+              "resolved_model": "jev-1.14.0",
+              "tool": "jev_verify"
+            },
+            "reason": "confidence_policy_requires_review",
+            "report_sha256": null,
+            "scope": "recommendation"
+          },
+          "mode": "real",
+          "provider_calls": [
+            {
+              "attempts": 1,
+              "backend": "typesafe",
+              "duration_ms": 175,
+              "provider": "TypeSafe",
+              "requested_model": "jev-latest",
+              "resolved_model": "jev-1.14.0",
+              "usage": {
+                "input_tokens": 1134,
+                "output_tokens": 56
+              }
+            }
+          ],
+          "reason": "real_calibration_pending",
+          "request_revision": "c007ce3a0b35d000590faa40f3884da65d10c6e5443e5206de9be3bf213f75f4",
+          "summary": {
+            "contradicted": 0,
+            "unsupported": 1,
+            "verified": 0
+          },
+          "tool": "jev_verify",
+          "verdicts": [
+            {
+              "confidence": 0.5,
+              "id": "src-0001-decompilado-so-como-referencia",
+              "probabilities": {
+                "contradicts": 0.03,
+                "supports": 0.3,
+                "unsupported": 0.67
+              },
+              "verdict": "unsupported",
+              "would_auto_accept": false
+            }
+          ]
+        }
+      },
+      "kind": "requirement",
+      "limitation": "",
+      "question": "O planejamento cobre esta obrigação ou respeita este limite da spec aprovada: O desenho de implementação está em docs/plan-m1.md e os porquês difíceis de reverter em docs/adr/.",
+      "reason": "Jev julgou sem pertinência suficiente (pass).",
+      "relation": "Os ADRs do repositório registram os porquês difíceis de reverter decididos no grill consolidado, como o uso do decompilado só como referência.",
+      "result": "rejected",
+      "revision": "447e15fd0c476e80ed612e5ef45e0873808c6b6042819c8b89dffc99404493ef",
+      "snapshot": "docs/adr/0001-decompilado-so-como-referencia.md",
+      "source": "docs/adr/0001-decompilado-so-como-referencia.md",
+      "source_revision": "447e15fd0c476e80ed612e5ef45e0873808c6b6042819c8b89dffc99404493ef",
+      "text": "# Decompilado só como referência de comportamento\n\nO Trama se inspira num app comercial baseado no Zed, analisado por engenharia reversa em `~/Projects/delta/`. O código decompilado serve só para responder dúvidas de comportamento: nada dele é transcrito e nenhuma estrutura é copiada. Código traduzido seria obra derivada, e o Trama sai sob `MIT OR Apache-2.0`.\n\n## Consequences\n\nCódigo do Zed entra só como dependência oficial sob Apache-2.0, como o `gpui` no M6. Crates do Zed sob GPL ficam fora, porque obrigariam o Trama inteiro a sair sob GPL.\n",
+      "topic": "grill-decisions"
+    }
+  ],
+  "schema": 1,
+  "selected": [],
+  "selected_topic": "grill-decisions",
+  "status": "needs_human"
+}

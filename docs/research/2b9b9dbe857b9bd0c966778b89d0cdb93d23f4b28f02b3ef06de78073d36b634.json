@@ -1,0 +1,67 @@
+{
+  "authorized_sources": [
+    {
+      "collected_at": "2026-11-16T19:30:00-03:00",
+      "id": "src-CONTEXT",
+      "independent": true,
+      "kind": "requirement",
+      "limitation": "",
+      "relation": "O glossário do grill consolidado define o evento de hook como vocabulário do Trama, ao lado de workspace, checkout, thread, turno e transcript.",
+      "snapshot": "CONTEXT.md",
+      "source": "CONTEXT.md",
+      "source_revision": "11c5d03228dc919bf849567b735c6163ca8c2c388035d97c75acef232ff1534d",
+      "topic": "grill-decisions"
+    }
+  ],
+  "claim": "O ticket T01 entrega comportamento observável vertical com critérios verificáveis, sem ser apenas uma camada técnica isolada.",
+  "claim_status": "unresolved",
+  "evidence": [
+    {
+      "claim": "O ticket T01 entrega comportamento observável vertical com critérios verificáveis, sem ser apenas uma camada técnica isolada.",
+      "collected_at": "2026-11-16T19:30:00-03:00",
+      "id": "src-CONTEXT",
+      "independent": true,
+      "kind": "requirement",
+      "limitation": "",
+      "question": "O ticket T01 entrega comportamento observável vertical com critérios verificáveis, sem ser apenas uma camada técnica isolada.",
+      "relation": "O glossário do grill consolidado define o evento de hook como vocabulário do Trama, ao lado de workspace, checkout, thread, turno e transcript.",
+      "revision": "11c5d03228dc919bf849567b735c6163ca8c2c388035d97c75acef232ff1534d",
+      "snapshot": "CONTEXT.md",
+      "source": "CONTEXT.md",
+      "source_revision": "11c5d03228dc919bf849567b735c6163ca8c2c388035d97c75acef232ff1534d",
+      "text": "# Trama\n\nHarness desktop local-first de agentes de codificação: threads persistentes em que agentes trabalham nos diretórios da pessoa.\n\n## Workspace e checkouts\n\n**Workspace**:\nO que a pessoa abriu no Trama: um diretório qualquer ou um repositório git, com ou sem remote.\n_Avoid_: Projeto, repositório\n\n**Checkout**:\nUm diretório concreto de um workspace onde as threads trabalham. Sem git, o workspace tem um único checkout.\n_Avoid_: Worktree (fora do sentido git), pasta\n\n**Checkout indisponível**:\nUm checkout cujo caminho registrado não existe mais. Suas threads continuam visíveis, mas não aceitam prompt até a pessoa abrir o checkout no caminho novo.\n\n**Marcador do checkout**:\nA identidade local que o Trama grava na pasta `.trama/` de um checkout, para reconhecê-lo depois de movido.\n_Avoid_: Lockfile, arquivo de projeto\n\n## Threads e turnos\n\n**Thread**:\nUma conversa persistente com o agente, dentro de um workspace e presa a um checkout.\n_Avoid_: Conversa, sessão, chat\n\n**Status da thread**:\nO estado visível de uma thread, derivado dos seus turnos: `idle`, `running` ou `failed`.\n\n**Turno**:\nUma rodada da thread que começa com um prompt da pessoa e termina concluída, cancelada ou com falha.\n_Avoid_: Geração, rodada\n\n**Estado do turno**:\nA fase em que um turno está: `pending`, `streaming`, `waiting`, `completed`, `cancelled` ou `failed`. Os três últimos são finais.\n\n**Turno aberto**:\nUm turno em `pending`, `streaming` ou `waiting`. Uma thread tem no máximo um.\n\n**Fila**:\nAs mensagens que a pessoa enviou durante um turno aberto e que o agente ainda não leu.\n_Avoid_: Buffer, mensagens pendentes\n\n**Enviar agora**:\nA ação explícita que cancela o turno aberto e abre um turno novo com a mensagem.\n_Avoid_: Interromper, forçar envio\n\n**Retomada automática**:\nA volta de um turno em `waiting` a `streaming` no horário em que o limite de uso do provider se renova.\n\n**Mensagem**:\nUm item do transcript dentro de um turno, com papel `system`, `user` ou `assistant`.\n\n**Bloco de conteúdo**:\nUma parte tipada de uma mensagem: texto, thinking, tool use ou tool result.\n\n**Transcript**:\nA sequência de turnos e mensagens de uma thread.\n_Avoid_: Histórico\n\n**Runner**:\nQuem executa turnos. Na fase 1 só existe o runner local.\n\n## Extensões\n\n**Evento de hook**:\nUm dos 33 momentos nomeados do Claude Code em que um hook pode rodar, como `PreToolUse` ou `SessionStart`.\n\n## Referência\n\n**App de referência**:\nO app comercial baseado no Zed analisado em `~/Projects/delta/`. Nos documentos de lá ele também se chama \"Trama\".\n_Avoid_: Trama (para o app analisado), Delta\n",
+      "topic": "grill-decisions"
+    }
+  ],
+  "factual": true,
+  "independent_factual_sources": [],
+  "limitations": [
+    "Coleta e ranking não resolvem a claim nem demonstram acurácia ou calibração.",
+    "Independência, revisão e data da origem são declaradas pelo coletor; o sha256 verifica apenas o texto capturado.",
+    "Pergunta factual sem fonte independente do artefato proposto."
+  ],
+  "not_collected": [],
+  "prioritization": {
+    "action": "review",
+    "auto_advance": false,
+    "calibrated": false,
+    "origin": "human",
+    "selected_option": "grill-decisions",
+    "status": "selected"
+  },
+  "question": "O ticket T01 entrega comportamento observável vertical com critérios verificáveis, sem ser apenas uma camada técnica isolada.",
+  "schema": 1,
+  "selected_topic": "grill-decisions",
+  "status": "collected",
+  "topics": [
+    {
+      "id": "grill-decisions",
+      "text": "Decisões da pessoa no grill consolidado do M1"
+    },
+    {
+      "id": "reference-app",
+      "text": "Comportamento do app de referência"
+    }
+  ],
+  "unavailable": []
+}

@@ -1,0 +1,67 @@
+{
+  "authorized_sources": [
+    {
+      "collected_at": "2026-11-16T19:30:00-03:00",
+      "id": "src-0001-decompilado-so-como-referencia",
+      "independent": true,
+      "kind": "requirement",
+      "limitation": "",
+      "relation": "Os ADRs do repositório registram os porquês difíceis de reverter decididos no grill consolidado, como o uso do decompilado só como referência.",
+      "snapshot": "docs/adr/0001-decompilado-so-como-referencia.md",
+      "source": "docs/adr/0001-decompilado-so-como-referencia.md",
+      "source_revision": "447e15fd0c476e80ed612e5ef45e0873808c6b6042819c8b89dffc99404493ef",
+      "topic": "grill-decisions"
+    }
+  ],
+  "claim": "O planejamento cobre esta obrigação ou respeita este limite da spec aprovada: O desenho de implementação está em docs/plan-m1.md e os porquês difíceis de reverter em docs/adr/.",
+  "claim_status": "unresolved",
+  "evidence": [
+    {
+      "claim": "O planejamento cobre esta obrigação ou respeita este limite da spec aprovada: O desenho de implementação está em docs/plan-m1.md e os porquês difíceis de reverter em docs/adr/.",
+      "collected_at": "2026-11-16T19:30:00-03:00",
+      "id": "src-0001-decompilado-so-como-referencia",
+      "independent": true,
+      "kind": "requirement",
+      "limitation": "",
+      "question": "O planejamento cobre esta obrigação ou respeita este limite da spec aprovada: O desenho de implementação está em docs/plan-m1.md e os porquês difíceis de reverter em docs/adr/.",
+      "relation": "Os ADRs do repositório registram os porquês difíceis de reverter decididos no grill consolidado, como o uso do decompilado só como referência.",
+      "revision": "447e15fd0c476e80ed612e5ef45e0873808c6b6042819c8b89dffc99404493ef",
+      "snapshot": "docs/adr/0001-decompilado-so-como-referencia.md",
+      "source": "docs/adr/0001-decompilado-so-como-referencia.md",
+      "source_revision": "447e15fd0c476e80ed612e5ef45e0873808c6b6042819c8b89dffc99404493ef",
+      "text": "# Decompilado só como referência de comportamento\n\nO Trama se inspira num app comercial baseado no Zed, analisado por engenharia reversa em `~/Projects/delta/`. O código decompilado serve só para responder dúvidas de comportamento: nada dele é transcrito e nenhuma estrutura é copiada. Código traduzido seria obra derivada, e o Trama sai sob `MIT OR Apache-2.0`.\n\n## Consequences\n\nCódigo do Zed entra só como dependência oficial sob Apache-2.0, como o `gpui` no M6. Crates do Zed sob GPL ficam fora, porque obrigariam o Trama inteiro a sair sob GPL.\n",
+      "topic": "grill-decisions"
+    }
+  ],
+  "factual": true,
+  "independent_factual_sources": [],
+  "limitations": [
+    "Coleta e ranking não resolvem a claim nem demonstram acurácia ou calibração.",
+    "Independência, revisão e data da origem são declaradas pelo coletor; o sha256 verifica apenas o texto capturado.",
+    "Pergunta factual sem fonte independente do artefato proposto."
+  ],
+  "not_collected": [],
+  "prioritization": {
+    "action": "review",
+    "auto_advance": false,
+    "calibrated": false,
+    "origin": "human",
+    "selected_option": "grill-decisions",
+    "status": "selected"
+  },
+  "question": "O planejamento cobre esta obrigação ou respeita este limite da spec aprovada: O desenho de implementação está em docs/plan-m1.md e os porquês difíceis de reverter em docs/adr/.",
+  "schema": 1,
+  "selected_topic": "grill-decisions",
+  "status": "collected",
+  "topics": [
+    {
+      "id": "grill-decisions",
+      "text": "Decisões da pessoa no grill consolidado do M1"
+    },
+    {
+      "id": "reference-app",
+      "text": "Comportamento do app de referência"
+    }
+  ],
+  "unavailable": []
+}

@@ -1,0 +1,192 @@
+{
+  "claim": "O ticket T01 entrega comportamento observável vertical com critérios verificáveis, sem ser apenas uma camada técnica isolada.",
+  "claim_status": "unresolved",
+  "collection_diagnostic": null,
+  "gaps": [
+    "Nenhuma evidência nova e pertinente para a lacuna."
+  ],
+  "history": {
+    "input": {
+      "path": "docs/research/2b9b9dbe857b9bd0c966778b89d0cdb93d23f4b28f02b3ef06de78073d36b634.json",
+      "revision": "2b9b9dbe857b9bd0c966778b89d0cdb93d23f4b28f02b3ef06de78073d36b634"
+    },
+    "previous": [],
+    "rejected_ids": [
+      "src-CONTEXT"
+    ],
+    "selected_ids": []
+  },
+  "limitations": [
+    "Julgamentos Jev exigem revisão; scores não demonstram calibração ou autorização para avançar."
+  ],
+  "question": "O ticket T01 entrega comportamento observável vertical com critérios verificáveis, sem ser apenas uma camada técnica isolada.",
+  "rejected": [
+    {
+      "claim": "O ticket T01 entrega comportamento observável vertical com critérios verificáveis, sem ser apenas uma camada técnica isolada.",
+      "collected_at": "2026-11-16T19:30:00-03:00",
+      "id": "src-CONTEXT",
+      "independent": true,
+      "jev": {
+        "screen": {
+          "action": "review",
+          "auto_advance": false,
+          "calibrated": false,
+          "context_revision": "49e59599ddc5a88375981816ed1eb1d3608a0d3a15a3ff0416d7325bf0c51b2f",
+          "decision": "skip",
+          "gate": {
+            "artifact_revision": null,
+            "basis": "confidence_policy",
+            "binding": null,
+            "execution_authorized": false,
+            "passed": false,
+            "policy": {
+              "check_max_absent": 0.2,
+              "check_min_present": 0.8,
+              "decide_confidence": 0.8,
+              "decide_min_probability": 0.5,
+              "find_confidence": 0.8,
+              "find_min_exists": 0.8,
+              "find_min_fit": 0.8,
+              "screen_max_injection": 0.25,
+              "screen_min_relevance": 0.8,
+              "screen_min_substance": 0.8,
+              "verify_confidence": 0.8,
+              "verify_probability": 0.8
+            },
+            "policy_binding": {
+              "backend": "typesafe",
+              "context_revision": "49e59599ddc5a88375981816ed1eb1d3608a0d3a15a3ff0416d7325bf0c51b2f",
+              "policy": "62cead2642493d674409fdb51dd29ff85eaf4e5842128c5c653a6f5293ffd2a3",
+              "provider": "TypeSafe",
+              "recipe": "dbf15d2fef6dd7317d28af15770ccf34cbe1c82f3082e57a1a6d4076725b886d",
+              "request_revision": "2dfd0c5548627fa6b0c89dc617942905f8929c46c74adcb3e82eb69a73687137",
+              "requested_model": "jev-latest",
+              "resolved_model": "jev-1.14.0",
+              "tool": "jev_screen"
+            },
+            "reason": "confidence_policy_requires_review",
+            "report_sha256": null,
+            "scope": "recommendation"
+          },
+          "mode": "real",
+          "probabilities": {
+            "injection": 0.14,
+            "relevance": 0.12,
+            "substance": 0.91
+          },
+          "provider_calls": [
+            {
+              "attempts": 1,
+              "backend": "typesafe",
+              "duration_ms": 187,
+              "provider": "TypeSafe",
+              "requested_model": "jev-latest",
+              "resolved_model": "jev-1.14.0",
+              "usage": {
+                "input_tokens": 2113,
+                "output_tokens": 57
+              }
+            }
+          ],
+          "reason": "real_calibration_pending",
+          "request_revision": "2dfd0c5548627fa6b0c89dc617942905f8929c46c74adcb3e82eb69a73687137",
+          "tool": "jev_screen",
+          "would_auto_accept": false
+        },
+        "verify": {
+          "action": "review",
+          "auto_advance": false,
+          "calibrated": false,
+          "context_revision": "49e59599ddc5a88375981816ed1eb1d3608a0d3a15a3ff0416d7325bf0c51b2f",
+          "gate": {
+            "artifact_revision": null,
+            "basis": "confidence_policy",
+            "binding": null,
+            "execution_authorized": false,
+            "passed": false,
+            "policy": {
+              "check_max_absent": 0.2,
+              "check_min_present": 0.8,
+              "decide_confidence": 0.8,
+              "decide_min_probability": 0.5,
+              "find_confidence": 0.8,
+              "find_min_exists": 0.8,
+              "find_min_fit": 0.8,
+              "screen_max_injection": 0.25,
+              "screen_min_relevance": 0.8,
+              "screen_min_substance": 0.8,
+              "verify_confidence": 0.8,
+              "verify_probability": 0.8
+            },
+            "policy_binding": {
+              "backend": "typesafe",
+              "context_revision": "49e59599ddc5a88375981816ed1eb1d3608a0d3a15a3ff0416d7325bf0c51b2f",
+              "policy": "62cead2642493d674409fdb51dd29ff85eaf4e5842128c5c653a6f5293ffd2a3",
+              "provider": "TypeSafe",
+              "recipe": "67bf690a11f7b761d8c4f2bf65590aec9d87bb85bc538e52ef41442af9f85b6f",
+              "request_revision": "812f892b600120381af8853f6461ee80f0cfdffa42c9f394d16b0978462c81dc",
+              "requested_model": "jev-latest",
+              "resolved_model": "jev-1.14.0",
+              "tool": "jev_verify"
+            },
+            "reason": "confidence_policy_requires_review",
+            "report_sha256": null,
+            "scope": "recommendation"
+          },
+          "mode": "real",
+          "provider_calls": [
+            {
+              "attempts": 1,
+              "backend": "typesafe",
+              "duration_ms": 182,
+              "provider": "TypeSafe",
+              "requested_model": "jev-latest",
+              "resolved_model": "jev-1.14.0",
+              "usage": {
+                "input_tokens": 2137,
+                "output_tokens": 43
+              }
+            }
+          ],
+          "reason": "real_calibration_pending",
+          "request_revision": "812f892b600120381af8853f6461ee80f0cfdffa42c9f394d16b0978462c81dc",
+          "summary": {
+            "contradicted": 0,
+            "unsupported": 1,
+            "verified": 0
+          },
+          "tool": "jev_verify",
+          "verdicts": [
+            {
+              "confidence": 0.97,
+              "id": "src-CONTEXT",
+              "probabilities": {
+                "contradicts": 0.0,
+                "supports": 0.02,
+                "unsupported": 0.98
+              },
+              "verdict": "unsupported",
+              "would_auto_accept": false
+            }
+          ]
+        }
+      },
+      "kind": "requirement",
+      "limitation": "",
+      "question": "O ticket T01 entrega comportamento observável vertical com critérios verificáveis, sem ser apenas uma camada técnica isolada.",
+      "reason": "Jev julgou sem pertinência suficiente (skip).",
+      "relation": "O glossário do grill consolidado define o evento de hook como vocabulário do Trama, ao lado de workspace, checkout, thread, turno e transcript.",
+      "result": "rejected",
+      "revision": "11c5d03228dc919bf849567b735c6163ca8c2c388035d97c75acef232ff1534d",
+      "snapshot": "CONTEXT.md",
+      "source": "CONTEXT.md",
+      "source_revision": "11c5d03228dc919bf849567b735c6163ca8c2c388035d97c75acef232ff1534d",
+      "text": "# Trama\n\nHarness desktop local-first de agentes de codificação: threads persistentes em que agentes trabalham nos diretórios da pessoa.\n\n## Workspace e checkouts\n\n**Workspace**:\nO que a pessoa abriu no Trama: um diretório qualquer ou um repositório git, com ou sem remote.\n_Avoid_: Projeto, repositório\n\n**Checkout**:\nUm diretório concreto de um workspace onde as threads trabalham. Sem git, o workspace tem um único checkout.\n_Avoid_: Worktree (fora do sentido git), pasta\n\n**Checkout indisponível**:\nUm checkout cujo caminho registrado não existe mais. Suas threads continuam visíveis, mas não aceitam prompt até a pessoa abrir o checkout no caminho novo.\n\n**Marcador do checkout**:\nA identidade local que o Trama grava na pasta `.trama/` de um checkout, para reconhecê-lo depois de movido.\n_Avoid_: Lockfile, arquivo de projeto\n\n## Threads e turnos\n\n**Thread**:\nUma conversa persistente com o agente, dentro de um workspace e presa a um checkout.\n_Avoid_: Conversa, sessão, chat\n\n**Status da thread**:\nO estado visível de uma thread, derivado dos seus turnos: `idle`, `running` ou `failed`.\n\n**Turno**:\nUma rodada da thread que começa com um prompt da pessoa e termina concluída, cancelada ou com falha.\n_Avoid_: Geração, rodada\n\n**Estado do turno**:\nA fase em que um turno está: `pending`, `streaming`, `waiting`, `completed`, `cancelled` ou `failed`. Os três últimos são finais.\n\n**Turno aberto**:\nUm turno em `pending`, `streaming` ou `waiting`. Uma thread tem no máximo um.\n\n**Fila**:\nAs mensagens que a pessoa enviou durante um turno aberto e que o agente ainda não leu.\n_Avoid_: Buffer, mensagens pendentes\n\n**Enviar agora**:\nA ação explícita que cancela o turno aberto e abre um turno novo com a mensagem.\n_Avoid_: Interromper, forçar envio\n\n**Retomada automática**:\nA volta de um turno em `waiting` a `streaming` no horário em que o limite de uso do provider se renova.\n\n**Mensagem**:\nUm item do transcript dentro de um turno, com papel `system`, `user` ou `assistant`.\n\n**Bloco de conteúdo**:\nUma parte tipada de uma mensagem: texto, thinking, tool use ou tool result.\n\n**Transcript**:\nA sequência de turnos e mensagens de uma thread.\n_Avoid_: Histórico\n\n**Runner**:\nQuem executa turnos. Na fase 1 só existe o runner local.\n\n## Extensões\n\n**Evento de hook**:\nUm dos 33 momentos nomeados do Claude Code em que um hook pode rodar, como `PreToolUse` ou `SessionStart`.\n\n## Referência\n\n**App de referência**:\nO app comercial baseado no Zed analisado em `~/Projects/delta/`. Nos documentos de lá ele também se chama \"Trama\".\n_Avoid_: Trama (para o app analisado), Delta\n",
+      "topic": "grill-decisions"
+    }
+  ],
+  "schema": 1,
+  "selected": [],
+  "selected_topic": "grill-decisions",
+  "status": "needs_human"
+}

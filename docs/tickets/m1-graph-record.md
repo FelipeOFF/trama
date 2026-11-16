@@ -72,3 +72,30 @@ Claim `verticality:T08` (0,07), fonte `docs/plan-m1.md` (refeito a partir do gri
 - T04 passa a declarar T02 como bloqueador, porque usa o checkout indisponível.
 - Cada ticket ganha no comportamento o teste que demonstra o resultado de ponta a ponta; T06 explica que a retomada é uma
   operação do trama-db que o agendador do runtime vai chamar.
+
+Resultado do ciclo 2: o filtro rejeitou o plano como fonte (`stagnation`), e o reparo v3 não entrou.
+
+## Ciclos 3 a 10 (`research_tickets`, chave `trama-m1-v3-tickets-loop`)
+
+Fontes por claim, no tema da pessoa: glossário para `verticality:T01` (e T08); ADR 0001 para `coverage:110:2`;
+registro do grill para as demais. Os oito ciclos terminaram em `stagnation`, e o orçamento do run se esgotou. As
+claims `blockers:T07`, `blockers:T08` e `order` tiveram os ciclos encerrados pelo orçamento.
+
+## Aceite e publicação
+
+- Revisão de origem humana com 59 resíduos (47 de formulação e 12 claims `verified`), decomposição aprovada e
+  publicação delegada: `tickets_ready`, revisão 91.
+- Publicação pelo cliente do Specgate: `tickets_published`, revisão 107, grafo `4d8005d3…` (versão v2, 8 tickets).
+
+| Ticket | Issue | Bloqueado por |
+|---|---|---|
+| T01 Banco local versionado | #2 | — |
+| T02 Abrir qualquer diretório como workspace | #3 | T01 |
+| T08 Eventos de hook do Claude Code | #4 | T01 |
+| T03 Threads de um workspace | #5 | T02 |
+| T04 Turnos e transcript persistidos | #6 | T03 |
+| T05 Fila de mensagens e enviar agora | #7 | T04 |
+| T06 Turno em waiting por limite de uso | #8 | T04 |
+| T07 Evolução de payload versionado na leitura | #9 | T04 |
+
+Os bloqueios são links nativos de blocked-by do GitHub.

@@ -93,3 +93,8 @@ Nenhuma fora do grill.
   pesquisas foram escolhidos pela pessoa.
 - Próxima fase: `to-tickets-jev`.
 - Grafo de código desligado neste repositório; a busca usa o `jg`.
+
+## 2026-11-16 — tickets do M1 publicados
+
+- Run `3f841e05…`: `tickets_published`, revisão 107. Issues #2 a #9 de `FelipeOFF/trama`, com blocked-by nativos.
+- Próxima fase: `implement-spec-jev`.
