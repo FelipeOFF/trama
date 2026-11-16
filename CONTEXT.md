@@ -17,6 +17,7 @@ Termos do domínio usados em specs, tickets e código.
 | Runner | Quem executa turnos. Na fase 1 só existe o runner local. |
 | `mutation_version` | Contador por thread que sobe a cada mutação persistida dela, dos seus turnos ou das suas mensagens. Uma escrita sobre versão desatualizada é recusada como conflito. |
 | Migration | Mudança versionada do schema SQLite, aplicada ao abrir o banco. A versão fica em `PRAGMA user_version`. |
+| Banco mais novo | Banco SQLite cuja versão de schema (`schema_version`) é maior que a última migration conhecida pelo binário que o abre; acontece quando uma versão mais nova do app já gravou nele. |
 | Evolução de snapshot | Atualização de um payload gravado numa versão antiga do formato, feita na leitura por passos puros e regravada depois. Não é a timeline do CRDT. |
 | Evento de hook | Um dos 33 nomes de evento do Claude Code (`PreToolUse`, `SessionStart`…). O M1 só reserva os tipos; o motor entra no M4b. |
 | Marco | Etapa da fase 1: M1 (core + db), M2 (sync), M3 (llm), M4 (cli), M4b (hooks), M5 (prompt cache + redaction), M6 (ui). |

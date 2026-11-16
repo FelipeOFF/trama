@@ -1,0 +1,59 @@
+{
+  "authorized_sources": [
+    {
+      "collected_at": "2026-11-16T15:30:00-03:00",
+      "id": "src-repo-state",
+      "independent": true,
+      "kind": "source",
+      "limitation": "",
+      "relation": "A listagem da main publicada mostra só documentação, sem Cargo.toml nem arquivo .rs: ainda não há entidades nem persistência.",
+      "snapshot": "docs/research/m1-repo-state.md",
+      "source": "https://github.com/FelipeOFF/trama/tree/914aa6fda4c908d84f8782babb75ee2f6bf7552e",
+      "source_revision": "914aa6fda4c908d84f8782babb75ee2f6bf7552e",
+      "topic": "repo-state"
+    }
+  ],
+  "claim": "Quem vai usar o Trama, um harness local-first de agentes de codificação, precisa que threads, turnos e mensagens sobrevivam ao fechamento do app e que o banco local mude de versão sem perder dados. Hoje o repositório só tem documentação: não há entidades nem persistência. Abrir um projeto também não pode depender de um repositório remoto, porque a pessoa quer apontar o Trama para o diretório em que já trabalha.",
+  "claim_status": "unresolved",
+  "evidence": [],
+  "factual": true,
+  "independent_factual_sources": [],
+  "limitations": [
+    "Coleta e ranking não resolvem a claim nem demonstram acurácia ou calibração.",
+    "Independência, revisão e data da origem são declaradas pelo coletor; o sha256 verifica apenas o texto capturado.",
+    "Priorização requer decisão humana; não coletamos fontes nem repetimos pesquisa.",
+    "Pergunta factual sem fonte independente do artefato proposto."
+  ],
+  "not_collected": [
+    "src-repo-state"
+  ],
+  "prioritization": {
+    "action": "review",
+    "auto_advance": false,
+    "calibrated": false,
+    "confidence": 0.45,
+    "context_revision": "548cd5fef14ae3931d1c2cb7df68efc82fa8cc3273f5d7b680e6f33b42e0fd02",
+    "evaluation_id": "6f941a4394b8424f988bec0438d14a85",
+    "gate_basis": "confidence_policy",
+    "mode": "real",
+    "origin": "jev",
+    "reason": "real_calibration_pending",
+    "selected_option": "repo-state",
+    "status": "needs_human"
+  },
+  "question": "Quem vai usar o Trama, um harness local-first de agentes de codificação, precisa que threads, turnos e mensagens sobrevivam ao fechamento do app e que o banco local mude de versão sem perder dados. Hoje o repositório só tem documentação: não há entidades nem persistência. Abrir um projeto também não pode depender de um repositório remoto, porque a pessoa quer apontar o Trama para o diretório em que já trabalha.",
+  "schema": 1,
+  "selected_topic": null,
+  "status": "needs_human",
+  "topics": [
+    {
+      "id": "repo-state",
+      "text": "Conteúdo atual do repositório do Trama: se já existe código Rust, crates ou persistência"
+    },
+    {
+      "id": "usability-request",
+      "text": "Pedido de abrir como workspace um diretório sem repositório remoto"
+    }
+  ],
+  "unavailable": []
+}

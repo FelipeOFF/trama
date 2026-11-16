@@ -14,6 +14,8 @@ Uma spec por marco, cada uma com o próprio run. As decisões transversais (deco
 ## Setup
 
 - 2026-11-16: `specgate setup --project ~/Projects/trama --scope project`, rodado pelo agente a pedido explícito da pessoa. Política padrão (confiança 0,8, research_budget 12, tracker github); delegação `manual`, sem hosts, repositórios nem publicações.
+- 2026-11-16: repositório privado `FelipeOFF/trama` criado pelo agente com autorização da pessoa; `main` enviada só com docs.
+- 2026-11-16: a pessoa rodou `specgate setup --scope global --autonomy until_draft` com projeto `~/Projects/trama`, host do Specgate, repositório `FelipeOFF/trama` e publicações `spec` e `tickets` (delegação revisão `2069942d6a5806d7ceb6f83cca58528e89dd542b184e230a2ed93e88c40169d1`). PRs draft continuam com revisão humana.
 - `specgate doctor` seguiu com `project_id: null` depois do setup. `project_setup` no host devolveu `identity_unconfigured` (falta o catálogo privado de identidades no servidor). O `grill_start` funcionou sem o namespace.
 
 ## Evidência preparada

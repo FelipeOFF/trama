@@ -30,3 +30,20 @@ Run do grill: `90832cf11e2745eab104ca871008a1e5`. Rascunho: `docs/specs/m1-spec-
 |---|---|---|
 | `schema-newer-db` | `refuse-untouched` | human (Jev: mesma opção, 1,00) |
 | `turn-lifecycle` | `five-states` | human (Jev: mesma opção, 0,99) |
+
+## Tentativas 2 a 6 (2026-11-16)
+
+| Tentativa | Resultado | Ação |
+|---|---|---|
+| 2 | `wording_rejected` em 5 decisões (`schema_newer_refused`, `transcript_relational`, `prompt_preempts_turn`, `mutation_version_per_thread`, `delivery_destination`) | reformulate nas quatro primeiras; `delivery_destination` foi para as notas, porque não é decisão de implementação |
+| 3 | `wording_rejected` em 4 (`schema_newer_refused`, `transcript_relational`, `message_blocks`, `snapshot_evolution`) | reformulate; `snapshot_evolution` dividida em `snapshot_evolution` e `snapshot_rewrite`; termo "banco mais novo" definido no CONTEXT.md |
+| 4 | `wording_rejected` em 2 (`sqlite_rusqlite`, `message_blocks`) | reformulate pelo texto das opções do grill |
+| 5 | `decision_mismatch` no host | `decision_ids` passou a citar os ids de turno das decisões ativas |
+| 6 | spec gravada: `spec_review`, revisão do run 28, spec `079e503d…` | — |
+
+A checagem de formulação oscila perto do corte: decisões que passaram numa tentativa cruzaram 0,80 na seguinte sem mudança de texto.
+
+## Pesquisa
+
+- `fidelity:problem`: ciclo reservado com a fonte `docs/research/m1-repo-state.md` (listagem da main publicada). Parou em `topic_selection_required`: a escolha do tema ficou para uma pessoa. O reparo previsto tira `cargo fmt` da solução, porque nenhuma fonte o cita.
+- `fidelity:solution`: ciclo ainda não aberto.

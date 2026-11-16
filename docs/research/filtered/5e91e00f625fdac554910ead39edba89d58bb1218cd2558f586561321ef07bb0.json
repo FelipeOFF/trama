@@ -1,0 +1,26 @@
+{
+  "claim": "Quem vai usar o Trama, um harness local-first de agentes de codificação, precisa que threads, turnos e mensagens sobrevivam ao fechamento do app e que o banco local mude de versão sem perder dados. Hoje o repositório só tem documentação: não há entidades nem persistência. Abrir um projeto também não pode depender de um repositório remoto, porque a pessoa quer apontar o Trama para o diretório em que já trabalha.",
+  "claim_status": "unresolved",
+  "collection_diagnostic": "topic_selection_required",
+  "gaps": [
+    "Nenhuma evidência nova e pertinente para a lacuna."
+  ],
+  "history": {
+    "input": {
+      "path": "docs/research/fe823caa1dbc0ec8c24a6ddc0a9fec0272d1a2acf1f510ebfdf546b42e88b84d.json",
+      "revision": "fe823caa1dbc0ec8c24a6ddc0a9fec0272d1a2acf1f510ebfdf546b42e88b84d"
+    },
+    "previous": [],
+    "rejected_ids": [],
+    "selected_ids": []
+  },
+  "limitations": [
+    "Julgamentos Jev exigem revisão; scores não demonstram calibração ou autorização para avançar."
+  ],
+  "question": "Quem vai usar o Trama, um harness local-first de agentes de codificação, precisa que threads, turnos e mensagens sobrevivam ao fechamento do app e que o banco local mude de versão sem perder dados. Hoje o repositório só tem documentação: não há entidades nem persistência. Abrir um projeto também não pode depender de um repositório remoto, porque a pessoa quer apontar o Trama para o diretório em que já trabalha.",
+  "rejected": [],
+  "schema": 1,
+  "selected": [],
+  "selected_topic": null,
+  "status": "needs_human"
+}
