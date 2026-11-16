@@ -1,0 +1,195 @@
+use std::path::Path;
+use std::time::Duration;
+
+use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior, params};
+use trama_core::{Clock, DatabaseId, Timestamp};
+
+use crate::DbError;
+use crate::migrate::{self, SCHEMA_VERSION};
+
+const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// O banco local do Trama: uma conexão SQLite configurada e migrada.
+#[derive(Debug)]
+pub struct Db {
+    conn: Connection,
+    clock: Box<dyn Clock>,
+}
+
+/// Identidade e versão do banco local.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DatabaseInfo {
+    /// Id do banco, gerado quando o banco foi criado.
+    pub id: DatabaseId,
+    /// Quando o banco foi criado.
+    pub created_at: Timestamp,
+    /// A versão de schema gravada no banco.
+    pub schema_version: u32,
+}
+
+/// Os pragmas que a conexão do banco usa.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConnectionSettings {
+    /// O modo de journal, sempre `wal`.
+    pub journal_mode: String,
+    /// Se as foreign keys estão ligadas, sempre `true`.
+    pub foreign_keys: bool,
+}
+
+impl Db {
+    /// Abre o banco no caminho dado, criando o arquivo se ele não existir.
+    ///
+    /// Um banco com schema mais novo que [`SCHEMA_VERSION`] é recusado com
+    /// [`DbError::SchemaTooNew`] antes de qualquer escrita, e o arquivo fica intacto. Nos outros
+    /// casos a conexão liga WAL e foreign keys, aplica as migrations pendentes e grava a
+    /// identidade do banco se ele for novo.
+    pub fn open(path: &Path, clock: impl Clock + 'static) -> Result<Self, DbError> {
+        refuse_newer_schema(path)?;
+        let mut conn = Connection::open(path)?;
+        configure(&conn)?;
+        migrate::apply(&mut conn, &clock)?;
+        let mut db = Self {
+            conn,
+            clock: Box::new(clock),
+        };
+        db.write(|tx, clock| {
+            tx.execute(
+                "INSERT INTO database (singleton, id, created_at) VALUES (1, ?1, ?2)
+                 ON CONFLICT (singleton) DO NOTHING",
+                params![DatabaseId::new().as_bytes(), clock.now().as_millis()],
+            )?;
+            Ok(())
+        })?;
+        Ok(db)
+    }
+
+    /// A identidade, a data de criação e a versão de schema do banco.
+    pub fn info(&self) -> Result<DatabaseInfo, DbError> {
+        let (id, created_at): (Vec<u8>, i64) = self.conn.query_row(
+            "SELECT id, created_at FROM database WHERE singleton = 1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        Ok(DatabaseInfo {
+            id: DatabaseId::from_bytes(&id)?,
+            created_at: Timestamp::from_millis(created_at),
+            schema_version: migrate::user_version(&self.conn)?,
+        })
+    }
+
+    /// Os pragmas em vigor na conexão.
+    pub fn settings(&self) -> Result<ConnectionSettings, DbError> {
+        Ok(ConnectionSettings {
+            journal_mode: self
+                .conn
+                .pragma_query_value(None, "journal_mode", |row| row.get(0))?,
+            foreign_keys: self
+                .conn
+                .pragma_query_value(None, "foreign_keys", |row| row.get(0))?,
+        })
+    }
+
+    /// Roda uma mutação numa transação `BEGIN IMMEDIATE`, que reserva a escrita já no início.
+    ///
+    /// O commit só acontece se a closure terminar sem erro; com erro, nada fica gravado.
+    pub(crate) fn write<T>(
+        &mut self,
+        mutation: impl FnOnce(&Transaction<'_>, &dyn Clock) -> Result<T, DbError>,
+    ) -> Result<T, DbError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let value = mutation(&tx, self.clock.as_ref())?;
+        tx.commit()?;
+        Ok(value)
+    }
+}
+
+/// Lê a versão de schema de um banco que já existe sem escrever nada nele.
+///
+/// A conexão é só de leitura para não fazer checkpoint de um WAL alheio ao fechar.
+fn refuse_newer_schema(path: &Path) -> Result<(), DbError> {
+    if !path.exists() {
+        return Ok(());
+    }
+    let probe = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    let found = migrate::user_version(&probe)?;
+    if found > SCHEMA_VERSION {
+        return Err(DbError::SchemaTooNew {
+            found,
+            supported: SCHEMA_VERSION,
+        });
+    }
+    Ok(())
+}
+
+fn configure(conn: &Connection) -> Result<(), DbError> {
+    conn.busy_timeout(BUSY_TIMEOUT)?;
+    let journal: String =
+        conn.pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get(0))?;
+    if !journal.eq_ignore_ascii_case("wal") {
+        return Err(DbError::Pragma {
+            pragma: "journal_mode",
+            expected: "wal",
+            actual: journal,
+        });
+    }
+    conn.pragma_update(None, "foreign_keys", true)?;
+    let foreign_keys: bool = conn.pragma_query_value(None, "foreign_keys", |row| row.get(0))?;
+    if !foreign_keys {
+        return Err(DbError::Pragma {
+            pragma: "foreign_keys",
+            expected: "on",
+            actual: "off".to_owned(),
+        });
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use rusqlite::ErrorCode;
+    use trama_core::FixedClock;
+
+    use super::*;
+
+    #[test]
+    fn write_reserves_the_database_before_the_first_statement() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("trama.db");
+        let mut db = Db::open(&path, FixedClock::at(Timestamp::from_millis(0))).unwrap();
+
+        db.write(|_tx, _clock| {
+            // Nada foi escrito ainda: só um BEGIN IMMEDIATE já segura a escrita.
+            let other = Connection::open(&path).unwrap();
+            other.busy_timeout(Duration::ZERO).unwrap();
+            let error = other.execute_batch("BEGIN IMMEDIATE").unwrap_err();
+            assert_eq!(error.sqlite_error_code(), Some(ErrorCode::DatabaseBusy));
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn a_failed_write_keeps_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("trama.db");
+        let mut db = Db::open(&path, FixedClock::at(Timestamp::from_millis(0))).unwrap();
+        let before = db.info().unwrap();
+
+        let result: Result<(), DbError> = db.write(|tx, _clock| {
+            tx.execute("DELETE FROM database", [])?;
+            Err(DbError::Pragma {
+                pragma: "test",
+                expected: "rollback",
+                actual: "error".to_owned(),
+            })
+        });
+
+        assert!(result.is_err());
+        assert_eq!(db.info().unwrap(), before);
+    }
+}
