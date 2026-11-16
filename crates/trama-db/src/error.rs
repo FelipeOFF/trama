@@ -39,6 +39,16 @@ pub enum DbError {
         /// O id procurado.
         id: String,
     },
+    /// A escrita declarou uma `mutation_version` diferente da atual; nada foi gravado.
+    #[error("a thread {thread} está na mutation_version {actual}, e a escrita declarou {expected}")]
+    Conflict {
+        /// A thread da escrita.
+        thread: String,
+        /// A versão que a escrita declarou.
+        expected: u64,
+        /// A versão atual da thread.
+        actual: u64,
+    },
     /// Um nome vazio ou só com espaços.
     #[error("o nome não pode ficar vazio")]
     EmptyName,

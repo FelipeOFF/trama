@@ -90,6 +90,11 @@ define_id!(
     CheckoutId
 );
 
+define_id!(
+    /// Identidade de uma thread.
+    ThreadId
+);
+
 #[cfg(test)]
 mod tests {
     use super::*;

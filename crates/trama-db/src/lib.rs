@@ -8,6 +8,7 @@ mod error;
 mod git;
 mod marker;
 pub mod migrate;
+mod threads;
 mod workspaces;
 
 pub use db::{ConnectionSettings, DatabaseInfo, Db};
