@@ -46,3 +46,29 @@ mudar a posição dos gravados:
 
 A escolha do tema de cada ciclo fica com a pessoa: o Jev escolheu o tema certo na spec, mas com confiança 0,49, em
 revisão.
+
+## Decisões da pessoa (2026-11-16)
+
+- Tema de todos os ciclos de pesquisa deste grafo: "decisões da pessoa no grill consolidado do M1", com o registro
+  do grill como fonte.
+- Aceite de resíduos dos tickets: os resíduos de formulação dos critérios e as claims `verified` abaixo do corte cujos
+  ciclos terminaram. Claim `unsupported` ou contradita volta para a pessoa.
+
+## Ciclo 1 (`trama-m1-v3-tickets-research-1`)
+
+Claim `coverage:29:1` (rusqlite), fonte `docs/grill/m1-grill-with-docs.md`, reparo pelo grafo v2.
+
+Resultado: fonte admitida, grafo v2 aplicado, grafo `4d8005d3…` (revisão 72 do run). Das 28 claims fracas sobraram 12,
+todas `verified` e nenhuma `unsupported`: `coverage:110:1` e `coverage:110:2` (nota final sobre os documentos),
+`verticality` de T01, T06, T07 e T08, `blockers` de T04 a T08 e `order`. Rejeições: 1 de 3. Ciclos usados no run: 5 de 12.
+
+## Ciclo 2 (`trama-m1-v3-tickets-research-2`)
+
+Claim `verticality:T08` (0,07), fonte `docs/plan-m1.md` (refeito a partir do grill consolidado), reparo pelo grafo v3
+(`m1-graph-v3.json`):
+
+- T08 (eventos de hook) entra no T01, que cria o trama-core; T07 (evolução de payload) entra no T04, que lê o transcript.
+  Os critérios mudam de ticket com o mesmo texto, no fim das listas.
+- T04 passa a declarar T02 como bloqueador, porque usa o checkout indisponível.
+- Cada ticket ganha no comportamento o teste que demonstra o resultado de ponta a ponta; T06 explica que a retomada é uma
+  operação do trama-db que o agendador do runtime vai chamar.
