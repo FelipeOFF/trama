@@ -95,6 +95,21 @@ define_id!(
     ThreadId
 );
 
+define_id!(
+    /// Identidade de um turno.
+    TurnId
+);
+
+define_id!(
+    /// Identidade de uma mensagem do transcript.
+    MessageId
+);
+
+define_id!(
+    /// Identidade de um runner, quem executa os turnos.
+    RunnerId
+);
+
 #[cfg(test)]
 mod tests {
     use super::*;

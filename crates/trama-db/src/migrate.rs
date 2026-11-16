@@ -37,6 +37,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "threads",
         sql: include_str!("../migrations/0003_threads.sql"),
     },
+    Migration {
+        version: 4,
+        name: "turns",
+        sql: include_str!("../migrations/0004_turns.sql"),
+    },
 ];
 
 /// A versão de schema mais nova que este binário conhece.

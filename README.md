@@ -6,8 +6,8 @@ Harness desktop local-first de agentes de codificação, em Rust. Threads persis
 
 | Crate | Papel |
 |---|---|
-| `trama-core` | Tipos e regras, sem I/O: ids UUID v4 e instantes em milissegundos UTC. |
-| `trama-db` | Banco local em SQLite (`rusqlite` com a SQLite embarcada, API síncrona): migrations versionadas, WAL, foreign keys e mutações em `BEGIN IMMEDIATE`; abre qualquer diretório como workspace, com ou sem git. |
+| `trama-core` | Tipos e regras, sem I/O: ids UUID v4, instantes em milissegundos UTC, workspaces, threads, a máquina de estados do turno e mensagens em blocos tipados. |
+| `trama-db` | Banco local em SQLite (`rusqlite` com a SQLite embarcada, API síncrona): migrations versionadas, WAL, foreign keys e mutações em `BEGIN IMMEDIATE`; abre qualquer diretório como workspace, com ou sem git, e guarda threads, turnos e o transcript. |
 
 ## Desenvolvimento
 

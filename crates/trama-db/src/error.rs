@@ -49,6 +49,37 @@ pub enum DbError {
         /// A versão atual da thread.
         actual: u64,
     },
+    /// A thread está arquivada e não aceita prompt até ser desarquivada.
+    #[error("a thread {thread} está arquivada e não aceita prompt")]
+    ThreadArchived {
+        /// A thread.
+        thread: String,
+    },
+    /// O checkout da thread está indisponível; ela volta a aceitar prompt quando a pessoa abre o
+    /// checkout no caminho novo.
+    #[error("o checkout {checkout} da thread está indisponível")]
+    CheckoutUnavailable {
+        /// O checkout.
+        checkout: String,
+    },
+    /// A thread já tem um turno aberto.
+    #[error("a thread {thread} já tem um turno aberto")]
+    TurnAlreadyOpen {
+        /// A thread.
+        thread: String,
+    },
+    /// O turno já está num estado final e não recebe mensagens.
+    #[error("o turno {turn} já terminou")]
+    TurnClosed {
+        /// O turno.
+        turn: String,
+    },
+    /// Uma transição de estado que o turno não permite.
+    #[error(transparent)]
+    InvalidTransition(#[from] trama_core::InvalidTransition),
+    /// O conteúdo gravado de uma mensagem não é JSON válido.
+    #[error("o conteúdo gravado da mensagem é inválido: {0}")]
+    Content(#[from] serde_json::Error),
     /// Um nome vazio ou só com espaços.
     #[error("o nome não pode ficar vazio")]
     EmptyName,

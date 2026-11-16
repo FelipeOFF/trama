@@ -9,9 +9,11 @@ mod git;
 mod marker;
 pub mod migrate;
 mod threads;
+mod turns;
 mod workspaces;
 
 pub use db::{ConnectionSettings, DatabaseInfo, Db};
 pub use error::DbError;
 pub use migrate::{MIGRATIONS, Migration, SCHEMA_VERSION};
+pub use turns::{Transcript, TurnRecord};
 pub use workspaces::{OpenWarning, Opened};

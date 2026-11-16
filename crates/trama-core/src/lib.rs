@@ -4,11 +4,21 @@
 //! ambiente é o relógio do sistema, isolado atrás de [`Clock`] para os testes poderem trocá-lo.
 
 pub mod ids;
+pub mod message;
+pub mod runner;
 pub mod thread;
 pub mod time;
+pub mod turn;
 pub mod workspace;
 
-pub use ids::{CheckoutId, DatabaseId, IdError, ThreadId, WorkspaceId};
-pub use thread::{MutationVersion, Thread};
+pub use ids::{
+    CheckoutId, DatabaseId, IdError, MessageId, RunnerId, ThreadId, TurnId, WorkspaceId,
+};
+pub use message::{ContentBlock, Message, Role};
+pub use runner::{Runner, RunnerKind};
+pub use thread::{MutationVersion, Thread, ThreadStatus};
 pub use time::{Clock, FixedClock, SystemClock, Timestamp};
+pub use turn::{
+    FailureCategory, InvalidTransition, ModelRef, StopReason, TokenUsage, Turn, TurnState,
+};
 pub use workspace::{Availability, Checkout, Identity, NotInCheckout, Vcs, Workspace};
