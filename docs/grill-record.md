@@ -8,7 +8,8 @@ Uma spec por marco, cada uma com o próprio run. As decisões transversais (deco
 
 | Spec | run_id | Estado |
 |---|---|---|
-| Trama M1 (trama-core + trama-db), v2 | `647d311cfd78446d9b93d96e2e0f2f2a` | aberto em 2026-11-16 com o grill consolidado (`docs/grill/m1-grill-with-docs.md`); 62 perguntas, uma por decisão atômica |
+| Trama M1 (trama-core + trama-db), v3 | `3f841e05cd3947dfbf32ad34713d4d40` | aberto em 2026-11-16 com o grill consolidado; 27 perguntas, uma por decisão `Dxx` (mais a dos crates) |
+| Trama M1, v2 (histórico) | `647d311cfd78446d9b93d96e2e0f2f2a` | 62 perguntas atômicas; `grill_complete`, mas o `jev_verify` de cobertura falhou no host com 63 claims (`Error executing tool jev_verify`) |
 | Trama M1, v1 (histórico) | `90832cf11e2745eab104ca871008a1e5` | substituído; spec `079e503d…` ficou em `spec_review`, sem publicar |
 | M2, M3, M4, M4b, M5 | — | depois do M1 |
 
