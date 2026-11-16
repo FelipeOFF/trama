@@ -62,12 +62,6 @@ pub enum DbError {
         /// O checkout.
         checkout: String,
     },
-    /// A thread já tem um turno aberto.
-    #[error("a thread {thread} já tem um turno aberto")]
-    TurnAlreadyOpen {
-        /// A thread.
-        thread: String,
-    },
     /// O turno já está num estado final e não recebe mensagens.
     #[error("o turno {turn} já terminou")]
     TurnClosed {

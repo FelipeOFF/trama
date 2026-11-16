@@ -5,11 +5,12 @@ use std::path::Path;
 
 use rusqlite::{OptionalExtension, Transaction, params};
 use trama_core::{
-    ContentBlock, FailureCategory, Message, MessageId, ModelRef, MutationVersion, Role, Runner,
-    RunnerId, RunnerKind, StopReason, Thread, ThreadId, ThreadStatus, Timestamp, TokenUsage, Turn,
-    TurnId, TurnState,
+    ContentBlock, FailureCategory, Message, MessageId, ModelRef, MutationVersion, QueuedMessage,
+    Role, Runner, RunnerId, RunnerKind, StopReason, Thread, ThreadId, ThreadStatus, Timestamp,
+    TokenUsage, Turn, TurnId, TurnState,
 };
 
+use crate::queue::{enqueue, take_queue};
 use crate::threads::{claim_version, load_thread};
 use crate::{Db, DbError};
 
@@ -220,7 +221,7 @@ impl RawTurn {
     }
 }
 
-struct RawMessage {
+pub(crate) struct RawMessage {
     id: Vec<u8>,
     thread_id: Vec<u8>,
     turn_id: Vec<u8>,
@@ -230,7 +231,7 @@ struct RawMessage {
     created_at: i64,
 }
 
-fn read_message(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawMessage> {
+pub(crate) fn read_message(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawMessage> {
     Ok(RawMessage {
         id: row.get(0)?,
         thread_id: row.get(1)?,
@@ -243,7 +244,7 @@ fn read_message(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawMessage> {
 }
 
 impl RawMessage {
-    fn into_message(self) -> Result<Message, DbError> {
+    pub(crate) fn into_message(self) -> Result<Message, DbError> {
         Ok(Message {
             id: MessageId::from_bytes(&self.id)?,
             thread_id: ThreadId::from_bytes(&self.thread_id)?,
@@ -256,7 +257,7 @@ impl RawMessage {
     }
 }
 
-fn load_turn(conn: &rusqlite::Connection, id: TurnId) -> Result<Turn, DbError> {
+pub(crate) fn load_turn(conn: &rusqlite::Connection, id: TurnId) -> Result<Turn, DbError> {
     conn.query_row(
         &format!("SELECT {TURN_COLUMNS} FROM turns WHERE id = ?1"),
         [id.as_bytes()],
@@ -291,7 +292,7 @@ fn load_runner(tx: &Transaction<'_>) -> Result<Option<Runner>, DbError> {
 }
 
 /// O runner local, criado na primeira vez em que é pedido.
-fn local_runner_in(tx: &Transaction<'_>, now: Timestamp) -> Result<Runner, DbError> {
+pub(crate) fn local_runner_in(tx: &Transaction<'_>, now: Timestamp) -> Result<Runner, DbError> {
     if let Some(runner) = load_runner(tx)? {
         return Ok(runner);
     }
@@ -305,7 +306,7 @@ fn local_runner_in(tx: &Transaction<'_>, now: Timestamp) -> Result<Runner, DbErr
     })
 }
 
-fn insert_message(
+pub(crate) fn insert_message(
     tx: &Transaction<'_>,
     turn: &Turn,
     role: Role,
@@ -344,7 +345,7 @@ fn insert_message(
 }
 
 /// Recusa prompt numa thread arquivada ou de checkout indisponível.
-fn ensure_accepts_prompt(tx: &Transaction<'_>, thread: &Thread) -> Result<(), DbError> {
+pub(crate) fn ensure_accepts_prompt(tx: &Transaction<'_>, thread: &Thread) -> Result<(), DbError> {
     if thread.archived {
         return Err(DbError::ThreadArchived {
             thread: thread.id.to_string(),
@@ -363,13 +364,130 @@ fn ensure_accepts_prompt(tx: &Transaction<'_>, thread: &Thread) -> Result<(), Db
     Ok(())
 }
 
-fn open_turn_of(tx: &Transaction<'_>, thread: ThreadId) -> Result<bool, DbError> {
+pub(crate) fn open_turn_of(tx: &Transaction<'_>, thread: ThreadId) -> Result<bool, DbError> {
     Ok(tx.query_row(
         "SELECT EXISTS (SELECT 1 FROM turns WHERE thread_id = ?1
          AND state IN ('pending', 'streaming', 'waiting'))",
         [thread.as_bytes()],
         |row| row.get(0),
     )?)
+}
+
+/// O que aconteceu com um prompt enviado.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Submitted {
+    /// A thread não tinha turno aberto: o prompt abriu um turno.
+    Started {
+        /// O turno aberto.
+        turn: Box<Turn>,
+        /// A mensagem `user` do prompt.
+        message: Box<Message>,
+    },
+    /// A thread tinha turno aberto: o prompt entrou na fila.
+    Queued(QueuedMessage),
+}
+
+impl Submitted {
+    /// O turno e a mensagem, se o prompt abriu um turno.
+    pub fn turn(self) -> Option<(Turn, Message)> {
+        match self {
+            Submitted::Started { turn, message } => Some((*turn, *message)),
+            Submitted::Queued(_) => None,
+        }
+    }
+
+    /// A mensagem na fila, se o prompt entrou na fila.
+    pub fn queued(self) -> Option<QueuedMessage> {
+        match self {
+            Submitted::Queued(queued) => Some(queued),
+            Submitted::Started { .. } => None,
+        }
+    }
+}
+
+/// Abre um turno `pending` na thread, com uma mensagem `user` para cada conteúdo, em ordem.
+pub(crate) fn open_turn_with(
+    tx: &Transaction<'_>,
+    thread: ThreadId,
+    model: &ModelRef,
+    contents: &[Vec<ContentBlock>],
+    now: Timestamp,
+) -> Result<(Turn, Vec<Message>), DbError> {
+    let runner = local_runner_in(tx, now)?;
+    let index: u32 = tx.query_row(
+        "SELECT COALESCE(MAX(turn_index) + 1, 0) FROM turns WHERE thread_id = ?1",
+        [thread.as_bytes()],
+        |row| row.get(0),
+    )?;
+    let id = TurnId::new();
+    tx.execute(
+        "INSERT INTO turns (id, thread_id, turn_index, runner_id, provider_id, model_id,
+         state, started_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'pending', ?7)",
+        params![
+            id.as_bytes(),
+            thread.as_bytes(),
+            index,
+            runner.id.as_bytes(),
+            model.provider_id,
+            model.model_id,
+            now.as_millis()
+        ],
+    )?;
+    tx.execute(
+        "UPDATE threads SET last_prompted_at = MAX(COALESCE(last_prompted_at, ?2), ?2)
+         WHERE id = ?1",
+        params![thread.as_bytes(), now.as_millis()],
+    )?;
+    let turn = load_turn(tx, id)?;
+    let messages = contents
+        .iter()
+        .map(|content| insert_message(tx, &turn, Role::User, content, now))
+        .collect::<Result<_, _>>()?;
+    Ok((turn, messages))
+}
+
+/// Grava o novo estado do turno; um estado final ganha `finished_at`.
+pub(crate) fn set_turn_state(
+    tx: &Transaction<'_>,
+    turn: TurnId,
+    next: &TurnState,
+    usage: Option<TokenUsage>,
+    now: Timestamp,
+) -> Result<(), DbError> {
+    let columns = state_columns(next);
+    let finished_at = next.is_final().then_some(now.as_millis());
+    let usage = usage.map(|usage| {
+        [
+            usage.input,
+            usage.output,
+            usage.cache_read,
+            usage.cache_write,
+        ]
+        .map(|value| i64::try_from(value).unwrap_or(i64::MAX))
+    });
+    tx.execute(
+        "UPDATE turns SET state = ?2, stop_reason = ?3, failure_category = ?4,
+         failure_message = ?5, resume_at = ?6, finished_at = ?7,
+         input_tokens = COALESCE(?8, input_tokens),
+         output_tokens = COALESCE(?9, output_tokens),
+         cache_read_tokens = COALESCE(?10, cache_read_tokens),
+         cache_write_tokens = COALESCE(?11, cache_write_tokens)
+         WHERE id = ?1",
+        params![
+            turn.as_bytes(),
+            columns.state,
+            columns.stop,
+            columns.category,
+            columns.message,
+            columns.resume_at,
+            finished_at,
+            usage.map(|u| u[0]),
+            usage.map(|u| u[1]),
+            usage.map(|u| u[2]),
+            usage.map(|u| u[3])
+        ],
+    )?;
+    Ok(())
 }
 
 impl Db {
@@ -383,62 +501,41 @@ impl Db {
         load_turn(&self.conn, id)
     }
 
-    /// Envia um prompt a uma thread sem turno aberto: abre um turno `pending` com a mensagem
-    /// `user`, executado pelo runner local.
+    /// Envia um prompt à thread.
     ///
-    /// Uma thread arquivada, de checkout indisponível ou com turno aberto recusa o prompt.
+    /// Sem turno aberto, abre um turno `pending` com a mensagem `user`, executado pelo runner
+    /// local. Com turno aberto, o prompt entra no fim da fila da thread e nenhum turno é aberto.
+    /// Uma thread arquivada ou de checkout indisponível recusa o prompt.
     pub fn submit_prompt(
         &mut self,
         thread: ThreadId,
         content: Vec<ContentBlock>,
         model: ModelRef,
         expected: MutationVersion,
-    ) -> Result<(Turn, Message), DbError> {
+    ) -> Result<Submitted, DbError> {
         self.write(|tx, clock| {
             let now = clock.now();
             let current = load_thread(tx, thread)?;
             ensure_accepts_prompt(tx, &current)?;
-            if open_turn_of(tx, thread)? {
-                return Err(DbError::TurnAlreadyOpen {
-                    thread: thread.to_string(),
-                });
-            }
+            let open = open_turn_of(tx, thread)?;
             claim_version(tx, thread, expected, now)?;
-            let runner = local_runner_in(tx, now)?;
-            let index: u32 = tx.query_row(
-                "SELECT COALESCE(MAX(turn_index) + 1, 0) FROM turns WHERE thread_id = ?1",
-                [thread.as_bytes()],
-                |row| row.get(0),
-            )?;
-            let id = TurnId::new();
-            tx.execute(
-                "INSERT INTO turns (id, thread_id, turn_index, runner_id, provider_id, model_id,
-                 state, started_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'pending', ?7)",
-                params![
-                    id.as_bytes(),
-                    thread.as_bytes(),
-                    index,
-                    runner.id.as_bytes(),
-                    model.provider_id,
-                    model.model_id,
-                    now.as_millis()
-                ],
-            )?;
-            tx.execute(
-                "UPDATE threads SET last_prompted_at = MAX(COALESCE(last_prompted_at, ?2), ?2)
-                 WHERE id = ?1",
-                params![thread.as_bytes(), now.as_millis()],
-            )?;
-            let turn = load_turn(tx, id)?;
-            let message = insert_message(tx, &turn, Role::User, &content, now)?;
-            Ok((turn, message))
+            if open {
+                return Ok(Submitted::Queued(enqueue(tx, thread, &content, now)?));
+            }
+            let (turn, mut messages) = open_turn_with(tx, thread, &model, &[content], now)?;
+            let message = messages.remove(0);
+            Ok(Submitted::Started {
+                turn: Box::new(turn),
+                message: Box::new(message),
+            })
         })
     }
 
     /// Leva o turno a outro estado, se a transição for permitida, e grava o uso de tokens.
     ///
     /// Ao chegar a um estado final o turno ganha `finished_at`. Sem `usage`, o uso gravado antes
-    /// fica como estava.
+    /// fica como estava. Se a fila da thread ainda tem mensagens quando o turno termina, elas
+    /// abrem juntas o próximo turno, com o mesmo modelo.
     pub fn advance_turn(
         &mut self,
         turn: TurnId,
@@ -451,39 +548,13 @@ impl Db {
             let current = load_turn(tx, turn)?;
             current.state.check_transition(&next)?;
             claim_version(tx, current.thread_id, expected, now)?;
-            let columns = state_columns(&next);
-            let finished_at = next.is_final().then_some(now.as_millis());
-            let usage = usage.map(|usage| {
-                [
-                    usage.input,
-                    usage.output,
-                    usage.cache_read,
-                    usage.cache_write,
-                ]
-                .map(|value| i64::try_from(value).unwrap_or(i64::MAX))
-            });
-            tx.execute(
-                "UPDATE turns SET state = ?2, stop_reason = ?3, failure_category = ?4,
-                 failure_message = ?5, resume_at = ?6, finished_at = ?7,
-                 input_tokens = COALESCE(?8, input_tokens),
-                 output_tokens = COALESCE(?9, output_tokens),
-                 cache_read_tokens = COALESCE(?10, cache_read_tokens),
-                 cache_write_tokens = COALESCE(?11, cache_write_tokens)
-                 WHERE id = ?1",
-                params![
-                    turn.as_bytes(),
-                    columns.state,
-                    columns.stop,
-                    columns.category,
-                    columns.message,
-                    columns.resume_at,
-                    finished_at,
-                    usage.map(|u| u[0]),
-                    usage.map(|u| u[1]),
-                    usage.map(|u| u[2]),
-                    usage.map(|u| u[3])
-                ],
-            )?;
+            set_turn_state(tx, turn, &next, usage, now)?;
+            if next.is_final() {
+                let leftover = take_queue(tx, current.thread_id)?;
+                if !leftover.is_empty() {
+                    open_turn_with(tx, current.thread_id, &current.model, &leftover, now)?;
+                }
+            }
             load_turn(tx, turn)
         })
     }

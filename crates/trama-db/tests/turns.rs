@@ -91,10 +91,14 @@ fn a_prompt_opens_a_pending_turn_with_the_user_message_on_the_single_local_runne
     let (turn, message) = env
         .db
         .submit_prompt(first.id, text("oi"), model(), first.mutation_version)
+        .unwrap()
+        .turn()
         .unwrap();
     let (other, _) = env
         .db
         .submit_prompt(second.id, text("olá"), model(), second.mutation_version)
+        .unwrap()
+        .turn()
         .unwrap();
 
     assert_eq!(runners_before, 0, "o runner só nasce no primeiro pedido");
@@ -120,6 +124,8 @@ fn turns_move_only_through_the_decided_transitions_and_final_states_stay_final()
     let (turn, _) = env
         .db
         .submit_prompt(thread.id, text("oi"), model(), thread.mutation_version)
+        .unwrap()
+        .turn()
         .unwrap();
     let resume_at = Timestamp::from_millis(START.as_millis() + 3_600_000);
 
@@ -164,6 +170,8 @@ fn pending_cannot_complete_and_waiting_cannot_complete() {
     let (turn, _) = env
         .db
         .submit_prompt(thread.id, text("oi"), model(), thread.mutation_version)
+        .unwrap()
+        .turn()
         .unwrap();
     let completed = TurnState::Completed {
         stop: StopReason::EndTurn,
@@ -192,6 +200,8 @@ fn a_completed_turn_keeps_its_stop_reason_and_a_failed_turn_its_message_and_cate
     let (done, _) = env
         .db
         .submit_prompt(first.id, text("um"), model(), first.mutation_version)
+        .unwrap()
+        .turn()
         .unwrap();
     for next in [
         TurnState::Streaming,
@@ -206,6 +216,8 @@ fn a_completed_turn_keeps_its_stop_reason_and_a_failed_turn_its_message_and_cate
     let (broken, _) = env
         .db
         .submit_prompt(second.id, text("dois"), model(), second.mutation_version)
+        .unwrap()
+        .turn()
         .unwrap();
     let version = env.version(&second);
     env.db
@@ -231,6 +243,8 @@ fn a_completed_turn_keeps_its_stop_reason_and_a_failed_turn_its_message_and_cate
         let (turn, _) = env
             .db
             .submit_prompt(thread.id, text("x"), model(), thread.mutation_version)
+            .unwrap()
+            .turn()
             .unwrap();
         let version = env.version(&thread);
         env.db
@@ -255,6 +269,8 @@ fn a_completed_turn_keeps_its_stop_reason_and_a_failed_turn_its_message_and_cate
         let (turn, _) = env
             .db
             .submit_prompt(thread.id, text("x"), model(), thread.mutation_version)
+            .unwrap()
+            .turn()
             .unwrap();
         let state = TurnState::Failed {
             category,
@@ -285,6 +301,8 @@ fn a_turn_keeps_its_position_model_token_usage_and_start_and_finish_instants() {
         let (turn, _) = env
             .db
             .submit_prompt(thread.id, text("oi"), model(), version)
+            .unwrap()
+            .turn()
             .unwrap();
         assert_eq!(turn.index, index);
         assert_eq!(turn.started_at, env.db.turn(turn.id).unwrap().started_at);
@@ -339,6 +357,8 @@ fn messages_of_every_role_and_block_come_back_the_same_after_reopening() {
             model(),
             thread.mutation_version,
         )
+        .unwrap()
+        .turn()
         .unwrap();
     let assistant = vec![
         ContentBlock::Thinking {
@@ -395,37 +415,28 @@ fn the_database_refuses_a_second_open_turn_in_the_same_thread() {
     let (turn, _) = env
         .db
         .submit_prompt(thread.id, text("um"), model(), thread.mutation_version)
+        .unwrap()
+        .turn()
         .unwrap();
+    let resume_at = Timestamp::from_millis(START.as_millis() + 60_000);
 
-    for open in [TurnState::Pending, TurnState::Streaming] {
+    for open in [
+        TurnState::Pending,
+        TurnState::Streaming,
+        TurnState::Waiting { resume_at },
+    ] {
         if open != TurnState::Pending {
             let version = env.version(&thread);
             env.db.advance_turn(turn.id, open, None, version).unwrap();
         }
         let version = env.version(&thread);
-        assert!(matches!(
-            env.db
-                .submit_prompt(thread.id, text("dois"), model(), version),
-            Err(DbError::TurnAlreadyOpen { .. })
-        ));
+        let submitted = env
+            .db
+            .submit_prompt(thread.id, text("outro"), model(), version)
+            .unwrap();
+        assert!(submitted.queued().is_some(), "o prompt vai para a fila");
+        assert_eq!(env.db.load_transcript(thread.id).unwrap().turns.len(), 1);
     }
-    let version = env.version(&thread);
-    env.db
-        .advance_turn(
-            turn.id,
-            TurnState::Waiting {
-                resume_at: Timestamp::from_millis(START.as_millis() + 60_000),
-            },
-            None,
-            version,
-        )
-        .unwrap();
-    let version = env.version(&thread);
-    assert!(matches!(
-        env.db
-            .submit_prompt(thread.id, text("três"), model(), version),
-        Err(DbError::TurnAlreadyOpen { .. })
-    ));
 
     let raw = Connection::open(env.db_path()).unwrap();
     let runner: Vec<u8> = raw
@@ -454,6 +465,8 @@ fn the_thread_status_is_derived_from_its_turns() {
     let (turn, _) = env
         .db
         .submit_prompt(thread.id, text("um"), model(), thread.mutation_version)
+        .unwrap()
+        .turn()
         .unwrap();
     assert_eq!(
         env.db.thread_status(thread.id).unwrap(),
@@ -472,6 +485,8 @@ fn the_thread_status_is_derived_from_its_turns() {
     let (next, _) = env
         .db
         .submit_prompt(thread.id, text("de novo"), model(), version)
+        .unwrap()
+        .turn()
         .unwrap();
     let version = env.version(&thread);
     env.db
@@ -529,6 +544,8 @@ fn threads_of_an_unavailable_checkout_stay_listed_and_accept_prompts_after_reope
     let (turn, _) = env
         .db
         .submit_prompt(thread.id, text("oi"), model(), thread.mutation_version)
+        .unwrap()
+        .turn()
         .unwrap();
     assert_eq!(turn.state, TurnState::Pending);
 }
@@ -542,6 +559,8 @@ fn each_persisted_turn_or_message_mutation_raises_the_thread_mutation_version() 
     let (turn, _) = env
         .db
         .submit_prompt(thread.id, text("um"), model(), thread.mutation_version)
+        .unwrap()
+        .turn()
         .unwrap();
     assert_eq!(env.version(&thread), MutationVersion::new(1));
     env.db
@@ -580,6 +599,8 @@ fn a_finished_turn_takes_no_more_messages() {
     let (turn, _) = env
         .db
         .submit_prompt(thread.id, text("um"), model(), thread.mutation_version)
+        .unwrap()
+        .turn()
         .unwrap();
     let version = env.version(&thread);
     env.db

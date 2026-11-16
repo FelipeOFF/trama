@@ -110,6 +110,11 @@ define_id!(
     RunnerId
 );
 
+define_id!(
+    /// Identidade de uma mensagem na fila da thread.
+    QueuedId
+);
+
 #[cfg(test)]
 mod tests {
     use super::*;

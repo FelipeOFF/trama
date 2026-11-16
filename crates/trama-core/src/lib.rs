@@ -5,6 +5,7 @@
 
 pub mod ids;
 pub mod message;
+pub mod queue;
 pub mod runner;
 pub mod thread;
 pub mod time;
@@ -12,9 +13,10 @@ pub mod turn;
 pub mod workspace;
 
 pub use ids::{
-    CheckoutId, DatabaseId, IdError, MessageId, RunnerId, ThreadId, TurnId, WorkspaceId,
+    CheckoutId, DatabaseId, IdError, MessageId, QueuedId, RunnerId, ThreadId, TurnId, WorkspaceId,
 };
 pub use message::{ContentBlock, Message, Role};
+pub use queue::QueuedMessage;
 pub use runner::{Runner, RunnerKind};
 pub use thread::{MutationVersion, Thread, ThreadStatus};
 pub use time::{Clock, FixedClock, SystemClock, Timestamp};
