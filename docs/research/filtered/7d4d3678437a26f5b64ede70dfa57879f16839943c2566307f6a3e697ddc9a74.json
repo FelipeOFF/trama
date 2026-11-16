@@ -1,0 +1,190 @@
+{
+  "claim": "O M1 vai entregar dois crates num workspace Cargo. O trama-core vai definir as entidades Workspace, Thread, Turn, Message e Runner, a máquina de estados do turno, a evolução de payload versionado e os tipos de evento de hook, sem I/O. O trama-db vai persistir essas entidades num SQLite local, com migrations versionadas, concorrência otimista por mutation_version e abertura de workspace em qualquer diretório. O marco vai terminar em commit com cargo fmt, cargo clippy e cargo test verdes.",
+  "claim_status": "unresolved",
+  "collection_diagnostic": null,
+  "gaps": [],
+  "history": {
+    "input": {
+      "path": "docs/research/823bedb0425f2d50db5294d227b94cdeee4d553b89794e6ecf99f5cfd40cf0d5.json",
+      "revision": "823bedb0425f2d50db5294d227b94cdeee4d553b89794e6ecf99f5cfd40cf0d5"
+    },
+    "previous": [],
+    "rejected_ids": [],
+    "selected_ids": [
+      "src-repo-state"
+    ]
+  },
+  "limitations": [
+    "Julgamentos Jev exigem revisão; scores não demonstram calibração ou autorização para avançar."
+  ],
+  "question": "O M1 vai entregar dois crates num workspace Cargo. O trama-core vai definir as entidades Workspace, Thread, Turn, Message e Runner, a máquina de estados do turno, a evolução de payload versionado e os tipos de evento de hook, sem I/O. O trama-db vai persistir essas entidades num SQLite local, com migrations versionadas, concorrência otimista por mutation_version e abertura de workspace em qualquer diretório. O marco vai terminar em commit com cargo fmt, cargo clippy e cargo test verdes.",
+  "rejected": [],
+  "schema": 1,
+  "selected": [
+    {
+      "claim": "O M1 vai entregar dois crates num workspace Cargo. O trama-core vai definir as entidades Workspace, Thread, Turn, Message e Runner, a máquina de estados do turno, a evolução de payload versionado e os tipos de evento de hook, sem I/O. O trama-db vai persistir essas entidades num SQLite local, com migrations versionadas, concorrência otimista por mutation_version e abertura de workspace em qualquer diretório. O marco vai terminar em commit com cargo fmt, cargo clippy e cargo test verdes.",
+      "collected_at": "2026-11-16T15:30:00-03:00",
+      "id": "src-repo-state",
+      "independent": true,
+      "jev": {
+        "screen": {
+          "action": "review",
+          "auto_advance": false,
+          "calibrated": false,
+          "context_revision": "21feb180431c11ba0ec56a8a6defbe1d0b21d7e3a12a52bec9646c2adc20e458",
+          "decision": "pass",
+          "gate": {
+            "artifact_revision": null,
+            "basis": "confidence_policy",
+            "binding": null,
+            "execution_authorized": false,
+            "passed": false,
+            "policy": {
+              "check_max_absent": 0.2,
+              "check_min_present": 0.8,
+              "decide_confidence": 0.8,
+              "decide_min_probability": 0.5,
+              "find_confidence": 0.8,
+              "find_min_exists": 0.8,
+              "find_min_fit": 0.8,
+              "screen_max_injection": 0.25,
+              "screen_min_relevance": 0.8,
+              "screen_min_substance": 0.8,
+              "verify_confidence": 0.8,
+              "verify_probability": 0.8
+            },
+            "policy_binding": {
+              "backend": "typesafe",
+              "context_revision": "21feb180431c11ba0ec56a8a6defbe1d0b21d7e3a12a52bec9646c2adc20e458",
+              "policy": "62cead2642493d674409fdb51dd29ff85eaf4e5842128c5c653a6f5293ffd2a3",
+              "provider": "TypeSafe",
+              "recipe": "dbf15d2fef6dd7317d28af15770ccf34cbe1c82f3082e57a1a6d4076725b886d",
+              "request_revision": "d190249bd6b54d8f2760a1a630f8cf55913f6d6ff9a782172f400566bfdbb8a6",
+              "requested_model": "jev-latest",
+              "resolved_model": "jev-1.14.0",
+              "tool": "jev_screen"
+            },
+            "reason": "confidence_policy_requires_review",
+            "report_sha256": null,
+            "scope": "recommendation"
+          },
+          "mode": "real",
+          "probabilities": {
+            "injection": 0.06,
+            "relevance": 0.73,
+            "substance": 0.96
+          },
+          "provider_calls": [
+            {
+              "attempts": 1,
+              "backend": "typesafe",
+              "duration_ms": 257,
+              "provider": "TypeSafe",
+              "requested_model": "jev-latest",
+              "resolved_model": "jev-1.14.0",
+              "usage": {
+                "input_tokens": 1414,
+                "output_tokens": 57
+              }
+            }
+          ],
+          "reason": "real_calibration_pending",
+          "request_revision": "d190249bd6b54d8f2760a1a630f8cf55913f6d6ff9a782172f400566bfdbb8a6",
+          "tool": "jev_screen",
+          "would_auto_accept": true
+        },
+        "verify": {
+          "action": "review",
+          "auto_advance": false,
+          "calibrated": false,
+          "context_revision": "21feb180431c11ba0ec56a8a6defbe1d0b21d7e3a12a52bec9646c2adc20e458",
+          "gate": {
+            "artifact_revision": null,
+            "basis": "confidence_policy",
+            "binding": null,
+            "execution_authorized": false,
+            "passed": false,
+            "policy": {
+              "check_max_absent": 0.2,
+              "check_min_present": 0.8,
+              "decide_confidence": 0.8,
+              "decide_min_probability": 0.5,
+              "find_confidence": 0.8,
+              "find_min_exists": 0.8,
+              "find_min_fit": 0.8,
+              "screen_max_injection": 0.25,
+              "screen_min_relevance": 0.8,
+              "screen_min_substance": 0.8,
+              "verify_confidence": 0.8,
+              "verify_probability": 0.8
+            },
+            "policy_binding": {
+              "backend": "typesafe",
+              "context_revision": "21feb180431c11ba0ec56a8a6defbe1d0b21d7e3a12a52bec9646c2adc20e458",
+              "policy": "62cead2642493d674409fdb51dd29ff85eaf4e5842128c5c653a6f5293ffd2a3",
+              "provider": "TypeSafe",
+              "recipe": "67bf690a11f7b761d8c4f2bf65590aec9d87bb85bc538e52ef41442af9f85b6f",
+              "request_revision": "f5be3b930e96683f21acf230b965f2d53276385f750430458df9f8fc9f201b56",
+              "requested_model": "jev-latest",
+              "resolved_model": "jev-1.14.0",
+              "tool": "jev_verify"
+            },
+            "reason": "confidence_policy_requires_review",
+            "report_sha256": null,
+            "scope": "recommendation"
+          },
+          "mode": "real",
+          "provider_calls": [
+            {
+              "attempts": 1,
+              "backend": "typesafe",
+              "duration_ms": 172,
+              "provider": "TypeSafe",
+              "requested_model": "jev-latest",
+              "resolved_model": "jev-1.14.0",
+              "usage": {
+                "input_tokens": 1438,
+                "output_tokens": 45
+              }
+            }
+          ],
+          "reason": "real_calibration_pending",
+          "request_revision": "f5be3b930e96683f21acf230b965f2d53276385f750430458df9f8fc9f201b56",
+          "summary": {
+            "contradicted": 1,
+            "unsupported": 0,
+            "verified": 0
+          },
+          "tool": "jev_verify",
+          "verdicts": [
+            {
+              "confidence": 0.3,
+              "id": "src-repo-state",
+              "probabilities": {
+                "contradicts": 0.53,
+                "supports": 0.0,
+                "unsupported": 0.47
+              },
+              "verdict": "contradicted",
+              "would_auto_accept": false
+            }
+          ]
+        }
+      },
+      "kind": "source",
+      "limitation": "",
+      "question": "O M1 vai entregar dois crates num workspace Cargo. O trama-core vai definir as entidades Workspace, Thread, Turn, Message e Runner, a máquina de estados do turno, a evolução de payload versionado e os tipos de evento de hook, sem I/O. O trama-db vai persistir essas entidades num SQLite local, com migrations versionadas, concorrência otimista por mutation_version e abertura de workspace em qualquer diretório. O marco vai terminar em commit com cargo fmt, cargo clippy e cargo test verdes.",
+      "reason": "Contradiz a claim; preservada para revisão.",
+      "relation": "A listagem da main publicada mostra só documentação, sem Cargo.toml nem arquivo .rs: ainda não há entidades nem persistência.",
+      "result": "contradicted",
+      "revision": "13a002e1d4170ff0279e65a2a6b3d4aecfdf8fc3a277d07c1f3f6c26495fd691",
+      "snapshot": "docs/research/m1-repo-state.md",
+      "source": "https://github.com/FelipeOFF/trama/tree/914aa6fda4c908d84f8782babb75ee2f6bf7552e",
+      "source_revision": "914aa6fda4c908d84f8782babb75ee2f6bf7552e",
+      "text": "# Pesquisa M1 — estado do repositório\n\nListagem de `git ls-tree -r --name-only 914aa6fda4c908d84f8782babb75ee2f6bf7552e` (branch main publicada em FelipeOFF/trama), coletada em 2026-11-16. Nenhum Cargo.toml, crate ou arquivo .rs.\n\n```text\n.gitignore\nCONTEXT.md\ndocs/grill-record.md\ndocs/plan-m1.md\ndocs/research/m1-public-docs.md\ndocs/research/m1-reference-app.md\ndocs/specs/m1-spec-draft.json\ndocs/specs/m1-spec-record.md\n```\n",
+      "topic": "repo-state"
+    }
+  ],
+  "selected_topic": "repo-state",
+  "status": "filtered"
+}

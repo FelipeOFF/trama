@@ -1,0 +1,1811 @@
+{
+  "research_attempts": [
+    {
+      "artifact": {
+        "path": "docs/research/filtered/5e91e00f625fdac554910ead39edba89d58bb1218cd2558f586561321ef07bb0.json",
+        "revision": "5e91e00f625fdac554910ead39edba89d58bb1218cd2558f586561321ef07bb0"
+      },
+      "collected": {
+        "path": "docs/research/fe823caa1dbc0ec8c24a6ddc0a9fec0272d1a2acf1f510ebfdf546b42e88b84d.json",
+        "revision": "fe823caa1dbc0ec8c24a6ddc0a9fec0272d1a2acf1f510ebfdf546b42e88b84d"
+      },
+      "cycle_key": "trama-m1-research-problem-1",
+      "evaluation_attempt": 1,
+      "phase": "stopped",
+      "question_id": "spec:fidelity:problem",
+      "reason": "topic_selection_required",
+      "registered": {
+        "action": "research",
+        "reason": "A claim ficou verified abaixo do corte; falta fonte para o estado atual do repositório (só documentação, sem código)."
+      },
+      "rejected": [],
+      "selected": []
+    },
+    {
+      "artifact": {
+        "path": "docs/research/filtered/7c9a263215fcf9ca1cc2621c570ba1c2e97defad768ec0e37733a56277adb2f2.json",
+        "revision": "7c9a263215fcf9ca1cc2621c570ba1c2e97defad768ec0e37733a56277adb2f2"
+      },
+      "collected": {
+        "path": "docs/research/7270a5d3747c46ff9f767b9386d1a95c6257e42a34625ee6e5d5d092c920564c.json",
+        "revision": "7270a5d3747c46ff9f767b9386d1a95c6257e42a34625ee6e5d5d092c920564c"
+      },
+      "cycle_key": "trama-m1-research-problem-2",
+      "evaluation_attempt": 1,
+      "phase": "stopped",
+      "question_id": "spec:fidelity:problem",
+      "reason": "evidence_gate_closed",
+      "registered": {
+        "action": "research",
+        "reason": "A claim ficou verified abaixo do corte; falta fonte para o estado atual do repositório (só documentação, sem código)."
+      },
+      "rejected": [],
+      "selected": [
+        {
+          "claim": "Quem vai usar o Trama, um harness local-first de agentes de codificação, precisa que threads, turnos e mensagens sobrevivam ao fechamento do app e que o banco local mude de versão sem perder dados. Hoje o repositório só tem documentação: não há entidades nem persistência. Abrir um projeto também não pode depender de um repositório remoto, porque a pessoa quer apontar o Trama para o diretório em que já trabalha.",
+          "collected_at": "2026-11-16T15:30:00-03:00",
+          "id": "src-repo-state",
+          "independent": true,
+          "jev": {
+            "screen": {
+              "action": "review",
+              "auto_advance": false,
+              "calibrated": false,
+              "context_revision": "90d3a090a07315a65cc87f38373cf39fc6be3f1eb8ee970b0a64ef78742e6252",
+              "decision": "pass",
+              "gate": {
+                "artifact_revision": null,
+                "basis": "confidence_policy",
+                "binding": null,
+                "execution_authorized": false,
+                "passed": false,
+                "policy": {
+                  "check_max_absent": 0.2,
+                  "check_min_present": 0.8,
+                  "decide_confidence": 0.8,
+                  "decide_min_probability": 0.5,
+                  "find_confidence": 0.8,
+                  "find_min_exists": 0.8,
+                  "find_min_fit": 0.8,
+                  "screen_max_injection": 0.25,
+                  "screen_min_relevance": 0.8,
+                  "screen_min_substance": 0.8,
+                  "verify_confidence": 0.8,
+                  "verify_probability": 0.8
+                },
+                "policy_binding": {
+                  "backend": "typesafe",
+                  "context_revision": "90d3a090a07315a65cc87f38373cf39fc6be3f1eb8ee970b0a64ef78742e6252",
+                  "policy": "62cead2642493d674409fdb51dd29ff85eaf4e5842128c5c653a6f5293ffd2a3",
+                  "provider": "TypeSafe",
+                  "recipe": "dbf15d2fef6dd7317d28af15770ccf34cbe1c82f3082e57a1a6d4076725b886d",
+                  "request_revision": "abbbece1d3c42b2f9ecd977d4947a05073e18f27bedcc844fbda8f489265720a",
+                  "requested_model": "jev-latest",
+                  "resolved_model": "jev-1.14.0",
+                  "tool": "jev_screen"
+                },
+                "reason": "confidence_policy_requires_review",
+                "report_sha256": null,
+                "scope": "recommendation"
+              },
+              "mode": "real",
+              "probabilities": {
+                "injection": 0.09,
+                "relevance": 0.8,
+                "substance": 0.98
+              },
+              "provider_calls": [
+                {
+                  "attempts": 1,
+                  "backend": "typesafe",
+                  "duration_ms": 235,
+                  "provider": "TypeSafe",
+                  "requested_model": "jev-latest",
+                  "resolved_model": "jev-1.14.0",
+                  "usage": {
+                    "input_tokens": 1394,
+                    "output_tokens": 57
+                  }
+                }
+              ],
+              "reason": "real_calibration_pending",
+              "request_revision": "abbbece1d3c42b2f9ecd977d4947a05073e18f27bedcc844fbda8f489265720a",
+              "tool": "jev_screen",
+              "would_auto_accept": true
+            },
+            "verify": {
+              "action": "review",
+              "auto_advance": false,
+              "calibrated": false,
+              "context_revision": "90d3a090a07315a65cc87f38373cf39fc6be3f1eb8ee970b0a64ef78742e6252",
+              "gate": {
+                "artifact_revision": null,
+                "basis": "confidence_policy",
+                "binding": null,
+                "execution_authorized": false,
+                "passed": false,
+                "policy": {
+                  "check_max_absent": 0.2,
+                  "check_min_present": 0.8,
+                  "decide_confidence": 0.8,
+                  "decide_min_probability": 0.5,
+                  "find_confidence": 0.8,
+                  "find_min_exists": 0.8,
+                  "find_min_fit": 0.8,
+                  "screen_max_injection": 0.25,
+                  "screen_min_relevance": 0.8,
+                  "screen_min_substance": 0.8,
+                  "verify_confidence": 0.8,
+                  "verify_probability": 0.8
+                },
+                "policy_binding": {
+                  "backend": "typesafe",
+                  "context_revision": "90d3a090a07315a65cc87f38373cf39fc6be3f1eb8ee970b0a64ef78742e6252",
+                  "policy": "62cead2642493d674409fdb51dd29ff85eaf4e5842128c5c653a6f5293ffd2a3",
+                  "provider": "TypeSafe",
+                  "recipe": "67bf690a11f7b761d8c4f2bf65590aec9d87bb85bc538e52ef41442af9f85b6f",
+                  "request_revision": "8af2626a06e97d2ebf3ea02d04b39852399a3347288d0b90c9b12a72ea798306",
+                  "requested_model": "jev-latest",
+                  "resolved_model": "jev-1.14.0",
+                  "tool": "jev_verify"
+                },
+                "reason": "confidence_policy_requires_review",
+                "report_sha256": null,
+                "scope": "recommendation"
+              },
+              "mode": "real",
+              "provider_calls": [
+                {
+                  "attempts": 1,
+                  "backend": "typesafe",
+                  "duration_ms": 187,
+                  "provider": "TypeSafe",
+                  "requested_model": "jev-latest",
+                  "resolved_model": "jev-1.14.0",
+                  "usage": {
+                    "input_tokens": 1418,
+                    "output_tokens": 43
+                  }
+                }
+              ],
+              "reason": "real_calibration_pending",
+              "request_revision": "8af2626a06e97d2ebf3ea02d04b39852399a3347288d0b90c9b12a72ea798306",
+              "summary": {
+                "contradicted": 0,
+                "unsupported": 1,
+                "verified": 0
+              },
+              "tool": "jev_verify",
+              "verdicts": [
+                {
+                  "confidence": 0.61,
+                  "id": "src-repo-state",
+                  "probabilities": {
+                    "contradicts": 0.0,
+                    "supports": 0.26,
+                    "unsupported": 0.74
+                  },
+                  "verdict": "unsupported",
+                  "would_auto_accept": false
+                }
+              ]
+            }
+          },
+          "kind": "source",
+          "limitation": "",
+          "question": "Quem vai usar o Trama, um harness local-first de agentes de codificação, precisa que threads, turnos e mensagens sobrevivam ao fechamento do app e que o banco local mude de versão sem perder dados. Hoje o repositório só tem documentação: não há entidades nem persistência. Abrir um projeto também não pode depender de um repositório remoto, porque a pessoa quer apontar o Trama para o diretório em que já trabalha.",
+          "reason": "Jev julgou pertinente à lacuna.",
+          "relation": "A listagem da main publicada mostra só documentação, sem Cargo.toml nem arquivo .rs: ainda não há entidades nem persistência.",
+          "result": "pertinent",
+          "revision": "13a002e1d4170ff0279e65a2a6b3d4aecfdf8fc3a277d07c1f3f6c26495fd691",
+          "snapshot": "docs/research/m1-repo-state.md",
+          "source": "https://github.com/FelipeOFF/trama/tree/914aa6fda4c908d84f8782babb75ee2f6bf7552e",
+          "source_revision": "914aa6fda4c908d84f8782babb75ee2f6bf7552e",
+          "text": "# Pesquisa M1 — estado do repositório\n\nListagem de `git ls-tree -r --name-only 914aa6fda4c908d84f8782babb75ee2f6bf7552e` (branch main publicada em FelipeOFF/trama), coletada em 2026-11-16. Nenhum Cargo.toml, crate ou arquivo .rs.\n\n```text\n.gitignore\nCONTEXT.md\ndocs/grill-record.md\ndocs/plan-m1.md\ndocs/research/m1-public-docs.md\ndocs/research/m1-reference-app.md\ndocs/specs/m1-spec-draft.json\ndocs/specs/m1-spec-record.md\n```\n",
+          "topic": "repo-state"
+        }
+      ]
+    },
+    {
+      "artifact": {
+        "path": "docs/research/filtered/7d4d3678437a26f5b64ede70dfa57879f16839943c2566307f6a3e697ddc9a74.json",
+        "revision": "7d4d3678437a26f5b64ede70dfa57879f16839943c2566307f6a3e697ddc9a74"
+      },
+      "collected": {
+        "path": "docs/research/823bedb0425f2d50db5294d227b94cdeee4d553b89794e6ecf99f5cfd40cf0d5.json",
+        "revision": "823bedb0425f2d50db5294d227b94cdeee4d553b89794e6ecf99f5cfd40cf0d5"
+      },
+      "cycle_key": "trama-m1-research-solution-1",
+      "evaluation_attempt": 1,
+      "phase": "stopped",
+      "question_id": "spec:fidelity:solution",
+      "reason": "contradiction",
+      "registered": {
+        "action": "research",
+        "reason": "A claim ficou verified abaixo do corte; falta fonte para o estado atual do repositório (só documentação, sem código)."
+      },
+      "rejected": [],
+      "selected": [
+        {
+          "claim": "O M1 vai entregar dois crates num workspace Cargo. O trama-core vai definir as entidades Workspace, Thread, Turn, Message e Runner, a máquina de estados do turno, a evolução de payload versionado e os tipos de evento de hook, sem I/O. O trama-db vai persistir essas entidades num SQLite local, com migrations versionadas, concorrência otimista por mutation_version e abertura de workspace em qualquer diretório. O marco vai terminar em commit com cargo fmt, cargo clippy e cargo test verdes.",
+          "collected_at": "2026-11-16T15:30:00-03:00",
+          "id": "src-repo-state",
+          "independent": true,
+          "jev": {
+            "screen": {
+              "action": "review",
+              "auto_advance": false,
+              "calibrated": false,
+              "context_revision": "21feb180431c11ba0ec56a8a6defbe1d0b21d7e3a12a52bec9646c2adc20e458",
+              "decision": "pass",
+              "gate": {
+                "artifact_revision": null,
+                "basis": "confidence_policy",
+                "binding": null,
+                "execution_authorized": false,
+                "passed": false,
+                "policy": {
+                  "check_max_absent": 0.2,
+                  "check_min_present": 0.8,
+                  "decide_confidence": 0.8,
+                  "decide_min_probability": 0.5,
+                  "find_confidence": 0.8,
+                  "find_min_exists": 0.8,
+                  "find_min_fit": 0.8,
+                  "screen_max_injection": 0.25,
+                  "screen_min_relevance": 0.8,
+                  "screen_min_substance": 0.8,
+                  "verify_confidence": 0.8,
+                  "verify_probability": 0.8
+                },
+                "policy_binding": {
+                  "backend": "typesafe",
+                  "context_revision": "21feb180431c11ba0ec56a8a6defbe1d0b21d7e3a12a52bec9646c2adc20e458",
+                  "policy": "62cead2642493d674409fdb51dd29ff85eaf4e5842128c5c653a6f5293ffd2a3",
+                  "provider": "TypeSafe",
+                  "recipe": "dbf15d2fef6dd7317d28af15770ccf34cbe1c82f3082e57a1a6d4076725b886d",
+                  "request_revision": "d190249bd6b54d8f2760a1a630f8cf55913f6d6ff9a782172f400566bfdbb8a6",
+                  "requested_model": "jev-latest",
+                  "resolved_model": "jev-1.14.0",
+                  "tool": "jev_screen"
+                },
+                "reason": "confidence_policy_requires_review",
+                "report_sha256": null,
+                "scope": "recommendation"
+              },
+              "mode": "real",
+              "probabilities": {
+                "injection": 0.06,
+                "relevance": 0.73,
+                "substance": 0.96
+              },
+              "provider_calls": [
+                {
+                  "attempts": 1,
+                  "backend": "typesafe",
+                  "duration_ms": 257,
+                  "provider": "TypeSafe",
+                  "requested_model": "jev-latest",
+                  "resolved_model": "jev-1.14.0",
+                  "usage": {
+                    "input_tokens": 1414,
+                    "output_tokens": 57
+                  }
+                }
+              ],
+              "reason": "real_calibration_pending",
+              "request_revision": "d190249bd6b54d8f2760a1a630f8cf55913f6d6ff9a782172f400566bfdbb8a6",
+              "tool": "jev_screen",
+              "would_auto_accept": true
+            },
+            "verify": {
+              "action": "review",
+              "auto_advance": false,
+              "calibrated": false,
+              "context_revision": "21feb180431c11ba0ec56a8a6defbe1d0b21d7e3a12a52bec9646c2adc20e458",
+              "gate": {
+                "artifact_revision": null,
+                "basis": "confidence_policy",
+                "binding": null,
+                "execution_authorized": false,
+                "passed": false,
+                "policy": {
+                  "check_max_absent": 0.2,
+                  "check_min_present": 0.8,
+                  "decide_confidence": 0.8,
+                  "decide_min_probability": 0.5,
+                  "find_confidence": 0.8,
+                  "find_min_exists": 0.8,
+                  "find_min_fit": 0.8,
+                  "screen_max_injection": 0.25,
+                  "screen_min_relevance": 0.8,
+                  "screen_min_substance": 0.8,
+                  "verify_confidence": 0.8,
+                  "verify_probability": 0.8
+                },
+                "policy_binding": {
+                  "backend": "typesafe",
+                  "context_revision": "21feb180431c11ba0ec56a8a6defbe1d0b21d7e3a12a52bec9646c2adc20e458",
+                  "policy": "62cead2642493d674409fdb51dd29ff85eaf4e5842128c5c653a6f5293ffd2a3",
+                  "provider": "TypeSafe",
+                  "recipe": "67bf690a11f7b761d8c4f2bf65590aec9d87bb85bc538e52ef41442af9f85b6f",
+                  "request_revision": "f5be3b930e96683f21acf230b965f2d53276385f750430458df9f8fc9f201b56",
+                  "requested_model": "jev-latest",
+                  "resolved_model": "jev-1.14.0",
+                  "tool": "jev_verify"
+                },
+                "reason": "confidence_policy_requires_review",
+                "report_sha256": null,
+                "scope": "recommendation"
+              },
+              "mode": "real",
+              "provider_calls": [
+                {
+                  "attempts": 1,
+                  "backend": "typesafe",
+                  "duration_ms": 172,
+                  "provider": "TypeSafe",
+                  "requested_model": "jev-latest",
+                  "resolved_model": "jev-1.14.0",
+                  "usage": {
+                    "input_tokens": 1438,
+                    "output_tokens": 45
+                  }
+                }
+              ],
+              "reason": "real_calibration_pending",
+              "request_revision": "f5be3b930e96683f21acf230b965f2d53276385f750430458df9f8fc9f201b56",
+              "summary": {
+                "contradicted": 1,
+                "unsupported": 0,
+                "verified": 0
+              },
+              "tool": "jev_verify",
+              "verdicts": [
+                {
+                  "confidence": 0.3,
+                  "id": "src-repo-state",
+                  "probabilities": {
+                    "contradicts": 0.53,
+                    "supports": 0.0,
+                    "unsupported": 0.47
+                  },
+                  "verdict": "contradicted",
+                  "would_auto_accept": false
+                }
+              ]
+            }
+          },
+          "kind": "source",
+          "limitation": "",
+          "question": "O M1 vai entregar dois crates num workspace Cargo. O trama-core vai definir as entidades Workspace, Thread, Turn, Message e Runner, a máquina de estados do turno, a evolução de payload versionado e os tipos de evento de hook, sem I/O. O trama-db vai persistir essas entidades num SQLite local, com migrations versionadas, concorrência otimista por mutation_version e abertura de workspace em qualquer diretório. O marco vai terminar em commit com cargo fmt, cargo clippy e cargo test verdes.",
+          "reason": "Contradiz a claim; preservada para revisão.",
+          "relation": "A listagem da main publicada mostra só documentação, sem Cargo.toml nem arquivo .rs: ainda não há entidades nem persistência.",
+          "result": "contradicted",
+          "revision": "13a002e1d4170ff0279e65a2a6b3d4aecfdf8fc3a277d07c1f3f6c26495fd691",
+          "snapshot": "docs/research/m1-repo-state.md",
+          "source": "https://github.com/FelipeOFF/trama/tree/914aa6fda4c908d84f8782babb75ee2f6bf7552e",
+          "source_revision": "914aa6fda4c908d84f8782babb75ee2f6bf7552e",
+          "text": "# Pesquisa M1 — estado do repositório\n\nListagem de `git ls-tree -r --name-only 914aa6fda4c908d84f8782babb75ee2f6bf7552e` (branch main publicada em FelipeOFF/trama), coletada em 2026-11-16. Nenhum Cargo.toml, crate ou arquivo .rs.\n\n```text\n.gitignore\nCONTEXT.md\ndocs/grill-record.md\ndocs/plan-m1.md\ndocs/research/m1-public-docs.md\ndocs/research/m1-reference-app.md\ndocs/specs/m1-spec-draft.json\ndocs/specs/m1-spec-record.md\n```\n",
+          "topic": "repo-state"
+        }
+      ]
+    }
+  ],
+  "run_id": "90832cf11e2745eab104ca871008a1e5",
+  "run_revision": 34,
+  "schema": 1,
+  "spec": {
+    "authorization": {
+      "delegation_revision": null,
+      "origin": "human",
+      "project": null,
+      "publication_authorized": false,
+      "reference": "",
+      "repositories": [],
+      "residual": [],
+      "seams_approved": false
+    },
+    "body": "## Problem Statement\n\nQuem vai usar o Trama, um harness local-first de agentes de codificação, precisa que threads, turnos e mensagens sobrevivam ao fechamento do app e que o banco local mude de versão sem perder dados. Hoje o repositório só tem documentação: não há entidades nem persistência. Abrir um projeto também não pode depender de um repositório remoto, porque a pessoa quer apontar o Trama para o diretório em que já trabalha.\n\n## Solution\n\nO M1 vai entregar dois crates num workspace Cargo. O trama-core vai definir as entidades Workspace, Thread, Turn, Message e Runner, a máquina de estados do turno, a evolução de payload versionado e os tipos de evento de hook, sem I/O. O trama-db vai persistir essas entidades num SQLite local, com migrations versionadas, concorrência otimista por mutation_version e abertura de workspace em qualquer diretório. O marco vai terminar em commit com cargo fmt, cargo clippy e cargo test verdes.\n\n## User Stories\n\n1. Como usuário do Trama, quero abrir como workspace um diretório em que já trabalho, mesmo sem git, para começar sem configurar repositório.\n2. Como usuário do Trama, quero abrir um repositório git que não tem remote, para usar o Trama em projetos só locais.\n3. Como usuário do Trama, quero que reabrir a mesma pasta, ou abrir outro worktree do mesmo repositório, leve ao mesmo workspace, para não duplicar o histórico.\n4. Como usuário do Trama, quero criar uma thread num workspace, com título opcional, para organizar uma conversa com o agente.\n5. Como usuário do Trama, quero listar as threads de um workspace da mais recente para a mais antiga, para retomar o trabalho.\n6. Como usuário do Trama, quero arquivar e desarquivar uma thread, para limpar a lista sem perder o histórico.\n7. Como usuário do Trama, quero renomear uma thread, para reconhecê-la depois.\n8. Como usuário do Trama, quero que cada prompt abra um turno com a minha mensagem gravada, para ter o histórico completo.\n9. Como usuário do Trama, quero que as respostas do assistente fiquem gravadas na ordem em que chegaram, para reler a conversa como aconteceu.\n10. Como usuário do Trama, quero que um turno termine como concluído, cancelado ou com falha, com o motivo, para entender o que aconteceu.\n11. Como usuário do Trama, quero que o uso de tokens de cada turno fique registrado, para acompanhar o consumo.\n12. Como usuário do Trama, quero fechar e reabrir o app e ver o transcript igual ao que foi gravado, para não perder trabalho.\n13. Como usuário do Trama, quero que um novo prompt enviado durante um turno pare o turno atual e comece outro, para corrigir o rumo do agente sem esperar.\n14. Como desenvolvedor do Trama, quero que uma thread nunca tenha dois turnos abertos ao mesmo tempo, para que dois agentes não respondam à mesma thread.\n15. Como desenvolvedor do Trama, quero que uma escrita baseada numa versão desatualizada da thread seja recusada sem gravar nada, para que duas janelas não sobrescrevam uma à outra.\n16. Como desenvolvedor do Trama, quero que o banco aplique as migrations pendentes ao abrir, para atualizar o app sem passo manual.\n17. Como usuário do Trama, quero que uma versão antiga do app recuse um banco criado por uma versão mais nova sem alterá-lo, para não corromper dados.\n18. Como desenvolvedor do Trama, quero que mensagens gravadas num formato antigo sejam lidas e evoluídas para o formato atual, para mudar o formato sem ALTER TABLE em dados vivos.\n19. Como autor de plugin ou skill, quero que o Trama reconheça os mesmos nomes de evento de hook do Claude Code, para reaproveitar hooks quando o motor chegar no M4b.\n20. Como desenvolvedor do Trama, quero ids gerados localmente e ordenáveis por criação, para criar dados offline sem coordenação.\n21. Como mantenedor do Trama, quero que o código seja original sob MIT OR Apache-2.0, sem transcrição do código decompilado, para manter a licença limpa.\n\n## Implementation Decisions\n\n- **crates_core_db:** O M1 vai criar dois crates num workspace Cargo: o trama-core, com as entidades e regras sem I/O, e o trama-db, com a persistência em SQLite.\n- **original_code:** O código do M1 vai ser original sob MIT OR Apache-2.0, e o material decompilado do app de referência vai servir só como referência de comportamento, sem transcrição nem cópia de estrutura.\n- **workspace_any_directory:** O trama-db vai aceitar como workspace qualquer diretório existente, sem exigir git nem remote.\n- **workspace_git_detection:** Ao abrir um workspace, o trama-db vai detectar se o diretório tem git, sem exigir um remote.\n- **workspace_identity_git:** Em diretório com git, o trama-db vai identificar o workspace pelo git common dir, e reabrir a pasta ou abrir outro worktree do mesmo repositório vai levar ao mesmo workspace.\n- **workspace_identity_path:** Em diretório sem git, o trama-db vai identificar o workspace pelo caminho canônico, e reabrir a mesma pasta vai levar ao mesmo workspace.\n- **sqlite_rusqlite:** Para o SQLite, o trama-db vai adotar o rusqlite com a SQLite embarcada (feature bundled) e API síncrona.\n- **schema_version:** O trama-db vai guardar no próprio banco a versão do schema (schema_version).\n- **migrations_on_open:** O trama-db vai aplicar as migrations pendentes ao abrir o banco.\n- **schema_newer_refused:** O trama-db vai recusar com erro tipado a abertura de um banco mais novo, sem alterar o arquivo.\n- **persisted_entities:** O trama-db vai persistir em SQLite as entidades Thread, Message, Turn e Runner.\n- **transcript_relational:** O M1 vai guardar o transcript de uma thread nas tabelas relacionais turns e messages.\n- **turn_states_set:** Um turno vai ter cinco estados: pending, streaming, completed, cancelled e failed.\n- **turn_transitions:** Um turno em pending vai poder passar a streaming, cancelled ou failed, e um turno em streaming vai poder passar a completed, cancelled ou failed.\n- **turn_terminal:** Um turno em completed, cancelled ou failed não vai mudar de estado.\n- **one_open_turn:** Cada thread vai ter no máximo um turno em pending ou streaming.\n- **prompt_preempts_turn:** Quando chegar um novo prompt numa thread com turno aberto, o trama-db vai cancelar o turno aberto e abrir o novo turno na mesma transação.\n- **message_blocks:** O conteúdo de uma mensagem vai ser uma lista de blocos de conteúdo tipados.\n- **mutation_version_per_thread:** O trama-db vai manter uma mutation_version por thread e vai incrementá-la a cada mutação persistida da thread, dos seus turnos ou das suas mensagens.\n- **optimistic_writes:** Toda mutação vai declarar a mutation_version lida, e o trama-db vai recusá-la como conflito, sem gravar nada, quando a versão atual da thread for outra.\n- **snapshot_evolution:** Na leitura, o trama-db vai evoluir cada payload versionado da versão gravada até a atual por passos puros, sem envolver a timeline do CRDT.\n- **snapshot_rewrite:** Depois de evoluir um payload na leitura, o trama-db vai regravá-lo na versão atual.\n- **hook_event_types:** O trama-core vai reservar um enum com os 33 nomes de evento de hook do Claude Code, com conversão de e para texto, e o motor de hooks vai ficar para o M4b.\n\n## Testing Decisions\n\n- Os testes vão exercitar só comportamento externo: a API pública do trama-core e do trama-db, sem inspecionar detalhes internos.\n- O seam principal vai ser a API pública do trama-db, o ponto mais alto e único por onde o resto do Trama vai ler e gravar threads.\n- trama-core: testes unitários para cada transição válida e inválida do estado do turno, round-trip em JSON dos blocos de conteúdo, evolução de um tipo de teste da versão 1 até a 3, recusa de versão futura e de passo faltando, e round-trip dos 33 nomes de evento de hook com recusa de nome desconhecido.\n- trama-db: testes de integração com banco em arquivo temporário para migrations num banco vazio, reabertura sem reaplicar nada e recusa de banco mais novo com o arquivo intacto.\n- trama-db: testes de workspace em diretório temporário sem git e com git, na mesma pasta aberta duas vezes, em dois worktrees do mesmo repositório e em diretório inexistente.\n- trama-db: ciclo completo de thread (criar, abrir turno, streaming, gravar mensagem, terminar, fechar o banco, reabrir) com o transcript lido igual ao gravado.\n- trama-db: novo prompt com turno aberto cancelando o turno atual e abrindo o novo, segundo turno aberto barrado por um INSERT direto, versão desatualizada recusada sem gravação, e mensagem gravada em formato antigo evoluída na leitura.\n- O marco vai fechar com cargo fmt --check, cargo clippy --workspace --all-targets -- -D warnings e cargo test --workspace verdes. Não há prior art: o repositório ainda não tem código.\n\n## Out of Scope\n\n- Árvore de arquivos em CRDT, merge entre worktrees, tombstones e interop git (M2).\n- Provider de LLM, streaming SSE, retry com backoff e cancelamento (M3).\n- CLI trama e o loop trama run (M4).\n- Motor de hooks, tools, permissões e leitura de configuração em .trama/ e nos arquivos do Claude Code (M4b).\n- Prompt cache, redaction e uso diário por modelo (M5).\n- Interface GPUI (M6).\n- Sincronização de threads entre dispositivos, compartilhamento, orgs e runners remotos.\n- Tabelas de jobs e pins da evolução de snapshot, que dependem do store de históricos.\n\n## Further Notes\n\nO código do M1 fica no git local e no repositório privado FelipeOFF/trama, na conta GitHub da pessoa, que recebe as PRs draft. A spec cita as decisões ativas do grill do M1. Nos documentos de referência, \"Trama\" nomeia o app analisado, não este projeto. Detalhes de implementação que o grill não decidiu (formato dos ids, pragmas da conexão, modo de transação, campos de cada registro, erros da evolução e criação do runner local) ficam no plano do M1 e nos tickets.\n\nOrigem: grill 90832cf11e2745eab104ca871008a1e5, revisão 27.",
+    "decision_ids": [
+      "aace0ef4319c4d9f9bbd07b37e0aedb6",
+      "c97086c67076430c852b9c5e70a5a2a5",
+      "a603b0aaf590411f9df63acefd2299ab",
+      "cbfc8004716c4b63b14bb02230768aef",
+      "e324b70933e94717af19cd3372ebec78",
+      "c6592639ea8c412e93a5f3d9f866984d",
+      "005b86f27d124329ab104c4efb49f591",
+      "f3dfb4a48b924b89b5db6c2c3f463917",
+      "298dd59ac50148bcbd66d939e2aca488",
+      "b7766b4ad53f4e12aabf039805f43c75",
+      "c07076005fda41749dc25b05b7adc189",
+      "017815fe3d024a8eae4e88c35f906b32"
+    ],
+    "draft": {
+      "decision_ids": [
+        "aace0ef4319c4d9f9bbd07b37e0aedb6",
+        "c97086c67076430c852b9c5e70a5a2a5",
+        "a603b0aaf590411f9df63acefd2299ab",
+        "cbfc8004716c4b63b14bb02230768aef",
+        "e324b70933e94717af19cd3372ebec78",
+        "c6592639ea8c412e93a5f3d9f866984d",
+        "005b86f27d124329ab104c4efb49f591",
+        "f3dfb4a48b924b89b5db6c2c3f463917",
+        "298dd59ac50148bcbd66d939e2aca488",
+        "b7766b4ad53f4e12aabf039805f43c75",
+        "c07076005fda41749dc25b05b7adc189",
+        "017815fe3d024a8eae4e88c35f906b32"
+      ],
+      "further_notes": "O código do M1 fica no git local e no repositório privado FelipeOFF/trama, na conta GitHub da pessoa, que recebe as PRs draft. A spec cita as decisões ativas do grill do M1. Nos documentos de referência, \"Trama\" nomeia o app analisado, não este projeto. Detalhes de implementação que o grill não decidiu (formato dos ids, pragmas da conexão, modo de transação, campos de cada registro, erros da evolução e criação do runner local) ficam no plano do M1 e nos tickets.",
+      "gaps": [],
+      "implementation_decisions": [
+        "**crates_core_db:** O M1 vai criar dois crates num workspace Cargo: o trama-core, com as entidades e regras sem I/O, e o trama-db, com a persistência em SQLite.",
+        "**original_code:** O código do M1 vai ser original sob MIT OR Apache-2.0, e o material decompilado do app de referência vai servir só como referência de comportamento, sem transcrição nem cópia de estrutura.",
+        "**workspace_any_directory:** O trama-db vai aceitar como workspace qualquer diretório existente, sem exigir git nem remote.",
+        "**workspace_git_detection:** Ao abrir um workspace, o trama-db vai detectar se o diretório tem git, sem exigir um remote.",
+        "**workspace_identity_git:** Em diretório com git, o trama-db vai identificar o workspace pelo git common dir, e reabrir a pasta ou abrir outro worktree do mesmo repositório vai levar ao mesmo workspace.",
+        "**workspace_identity_path:** Em diretório sem git, o trama-db vai identificar o workspace pelo caminho canônico, e reabrir a mesma pasta vai levar ao mesmo workspace.",
+        "**sqlite_rusqlite:** Para o SQLite, o trama-db vai adotar o rusqlite com a SQLite embarcada (feature bundled) e API síncrona.",
+        "**schema_version:** O trama-db vai guardar no próprio banco a versão do schema (schema_version).",
+        "**migrations_on_open:** O trama-db vai aplicar as migrations pendentes ao abrir o banco.",
+        "**schema_newer_refused:** O trama-db vai recusar com erro tipado a abertura de um banco mais novo, sem alterar o arquivo.",
+        "**persisted_entities:** O trama-db vai persistir em SQLite as entidades Thread, Message, Turn e Runner.",
+        "**transcript_relational:** O M1 vai guardar o transcript de uma thread nas tabelas relacionais turns e messages.",
+        "**turn_states_set:** Um turno vai ter cinco estados: pending, streaming, completed, cancelled e failed.",
+        "**turn_transitions:** Um turno em pending vai poder passar a streaming, cancelled ou failed, e um turno em streaming vai poder passar a completed, cancelled ou failed.",
+        "**turn_terminal:** Um turno em completed, cancelled ou failed não vai mudar de estado.",
+        "**one_open_turn:** Cada thread vai ter no máximo um turno em pending ou streaming.",
+        "**prompt_preempts_turn:** Quando chegar um novo prompt numa thread com turno aberto, o trama-db vai cancelar o turno aberto e abrir o novo turno na mesma transação.",
+        "**message_blocks:** O conteúdo de uma mensagem vai ser uma lista de blocos de conteúdo tipados.",
+        "**mutation_version_per_thread:** O trama-db vai manter uma mutation_version por thread e vai incrementá-la a cada mutação persistida da thread, dos seus turnos ou das suas mensagens.",
+        "**optimistic_writes:** Toda mutação vai declarar a mutation_version lida, e o trama-db vai recusá-la como conflito, sem gravar nada, quando a versão atual da thread for outra.",
+        "**snapshot_evolution:** Na leitura, o trama-db vai evoluir cada payload versionado da versão gravada até a atual por passos puros, sem envolver a timeline do CRDT.",
+        "**snapshot_rewrite:** Depois de evoluir um payload na leitura, o trama-db vai regravá-lo na versão atual.",
+        "**hook_event_types:** O trama-core vai reservar um enum com os 33 nomes de evento de hook do Claude Code, com conversão de e para texto, e o motor de hooks vai ficar para o M4b."
+      ],
+      "out_of_scope": [
+        "Árvore de arquivos em CRDT, merge entre worktrees, tombstones e interop git (M2).",
+        "Provider de LLM, streaming SSE, retry com backoff e cancelamento (M3).",
+        "CLI trama e o loop trama run (M4).",
+        "Motor de hooks, tools, permissões e leitura de configuração em .trama/ e nos arquivos do Claude Code (M4b).",
+        "Prompt cache, redaction e uso diário por modelo (M5).",
+        "Interface GPUI (M6).",
+        "Sincronização de threads entre dispositivos, compartilhamento, orgs e runners remotos.",
+        "Tabelas de jobs e pins da evolução de snapshot, que dependem do store de históricos."
+      ],
+      "problem_statement": "Quem vai usar o Trama, um harness local-first de agentes de codificação, precisa que threads, turnos e mensagens sobrevivam ao fechamento do app e que o banco local mude de versão sem perder dados. Hoje o repositório só tem documentação: não há entidades nem persistência. Abrir um projeto também não pode depender de um repositório remoto, porque a pessoa quer apontar o Trama para o diretório em que já trabalha.",
+      "solution": "O M1 vai entregar dois crates num workspace Cargo. O trama-core vai definir as entidades Workspace, Thread, Turn, Message e Runner, a máquina de estados do turno, a evolução de payload versionado e os tipos de evento de hook, sem I/O. O trama-db vai persistir essas entidades num SQLite local, com migrations versionadas, concorrência otimista por mutation_version e abertura de workspace em qualquer diretório. O marco vai terminar em commit com cargo fmt, cargo clippy e cargo test verdes.",
+      "testing_decisions": [
+        "Os testes vão exercitar só comportamento externo: a API pública do trama-core e do trama-db, sem inspecionar detalhes internos.",
+        "O seam principal vai ser a API pública do trama-db, o ponto mais alto e único por onde o resto do Trama vai ler e gravar threads.",
+        "trama-core: testes unitários para cada transição válida e inválida do estado do turno, round-trip em JSON dos blocos de conteúdo, evolução de um tipo de teste da versão 1 até a 3, recusa de versão futura e de passo faltando, e round-trip dos 33 nomes de evento de hook com recusa de nome desconhecido.",
+        "trama-db: testes de integração com banco em arquivo temporário para migrations num banco vazio, reabertura sem reaplicar nada e recusa de banco mais novo com o arquivo intacto.",
+        "trama-db: testes de workspace em diretório temporário sem git e com git, na mesma pasta aberta duas vezes, em dois worktrees do mesmo repositório e em diretório inexistente.",
+        "trama-db: ciclo completo de thread (criar, abrir turno, streaming, gravar mensagem, terminar, fechar o banco, reabrir) com o transcript lido igual ao gravado.",
+        "trama-db: novo prompt com turno aberto cancelando o turno atual e abrindo o novo, segundo turno aberto barrado por um INSERT direto, versão desatualizada recusada sem gravação, e mensagem gravada em formato antigo evoluída na leitura.",
+        "O marco vai fechar com cargo fmt --check, cargo clippy --workspace --all-targets -- -D warnings e cargo test --workspace verdes. Não há prior art: o repositório ainda não tem código."
+      ],
+      "title": "Trama M1: núcleo de threads persistido em SQLite (trama-core + trama-db)",
+      "user_stories": [
+        "Como usuário do Trama, quero abrir como workspace um diretório em que já trabalho, mesmo sem git, para começar sem configurar repositório.",
+        "Como usuário do Trama, quero abrir um repositório git que não tem remote, para usar o Trama em projetos só locais.",
+        "Como usuário do Trama, quero que reabrir a mesma pasta, ou abrir outro worktree do mesmo repositório, leve ao mesmo workspace, para não duplicar o histórico.",
+        "Como usuário do Trama, quero criar uma thread num workspace, com título opcional, para organizar uma conversa com o agente.",
+        "Como usuário do Trama, quero listar as threads de um workspace da mais recente para a mais antiga, para retomar o trabalho.",
+        "Como usuário do Trama, quero arquivar e desarquivar uma thread, para limpar a lista sem perder o histórico.",
+        "Como usuário do Trama, quero renomear uma thread, para reconhecê-la depois.",
+        "Como usuário do Trama, quero que cada prompt abra um turno com a minha mensagem gravada, para ter o histórico completo.",
+        "Como usuário do Trama, quero que as respostas do assistente fiquem gravadas na ordem em que chegaram, para reler a conversa como aconteceu.",
+        "Como usuário do Trama, quero que um turno termine como concluído, cancelado ou com falha, com o motivo, para entender o que aconteceu.",
+        "Como usuário do Trama, quero que o uso de tokens de cada turno fique registrado, para acompanhar o consumo.",
+        "Como usuário do Trama, quero fechar e reabrir o app e ver o transcript igual ao que foi gravado, para não perder trabalho.",
+        "Como usuário do Trama, quero que um novo prompt enviado durante um turno pare o turno atual e comece outro, para corrigir o rumo do agente sem esperar.",
+        "Como desenvolvedor do Trama, quero que uma thread nunca tenha dois turnos abertos ao mesmo tempo, para que dois agentes não respondam à mesma thread.",
+        "Como desenvolvedor do Trama, quero que uma escrita baseada numa versão desatualizada da thread seja recusada sem gravar nada, para que duas janelas não sobrescrevam uma à outra.",
+        "Como desenvolvedor do Trama, quero que o banco aplique as migrations pendentes ao abrir, para atualizar o app sem passo manual.",
+        "Como usuário do Trama, quero que uma versão antiga do app recuse um banco criado por uma versão mais nova sem alterá-lo, para não corromper dados.",
+        "Como desenvolvedor do Trama, quero que mensagens gravadas num formato antigo sejam lidas e evoluídas para o formato atual, para mudar o formato sem ALTER TABLE em dados vivos.",
+        "Como autor de plugin ou skill, quero que o Trama reconheça os mesmos nomes de evento de hook do Claude Code, para reaproveitar hooks quando o motor chegar no M4b.",
+        "Como desenvolvedor do Trama, quero ids gerados localmente e ordenáveis por criação, para criar dados offline sem coordenação.",
+        "Como mantenedor do Trama, quero que o código seja original sob MIT OR Apache-2.0, sem transcrição do código decompilado, para manter a licença limpa."
+      ]
+    },
+    "evidence_refs": [
+      {
+        "id": "ev-human-follow-reference",
+        "revision": "4ff13c479f7ef9d49aa1308d5cdc885a6e35c65a5c6cb8e5f1892bc6f8cf5c7f",
+        "source": "decisão da pessoa (2026-11-16)"
+      },
+      {
+        "id": "ev-ref-open-turns",
+        "revision": "f0c759ed826651a11951b3d659a0c57febfb25cadfed4f3f93cb587efdaacab8",
+        "source": "docs/research/m1-reference-behavior.md, seção 2 (código decompilado e símbolos do app de referência)"
+      },
+      {
+        "id": "ev-capabilities-threads",
+        "revision": "06e9a090cc779c2bf15036cacdcb35d37cb4efdefa2ad11e33602a2d01d98df5",
+        "source": "~/Projects/delta/CAPABILITIES.md:7-16"
+      },
+      {
+        "id": "ev-mission",
+        "revision": "bcbeb2d63cebe363bcc464b16a1b1181e77e1559990f1c28329c80d4da10f996",
+        "source": "pedido da pessoa (2026-11-16), missão"
+      },
+      {
+        "id": "ev-human-decompiled",
+        "revision": "13d3e50e7e24e55df6af7b443edfcfca5fd7c501fc74f409d6261165c62667c8",
+        "source": "decisão da pessoa (2026-11-16)"
+      },
+      {
+        "id": "ev-usability",
+        "revision": "b24146d55c47bb60d75074673ee6248cee79080d7b3ad9df27d686bb3c9abae3",
+        "source": "pedido da pessoa (2026-11-16), usabilidade"
+      },
+      {
+        "id": "ev-human-workspace",
+        "revision": "7e599f6491969a04805a27fa5179a2c20750d3cef664fa6ab9744cdb73b89d81",
+        "source": "decisão da pessoa (2026-11-16)"
+      },
+      {
+        "id": "ev-human-hooks",
+        "revision": "a65ecbdcc91a53948673bbd184e96999eba46e13d9a50c639471c824b513c737",
+        "source": "decisões da pessoa (2026-11-16)"
+      },
+      {
+        "id": "ev-hook-events",
+        "revision": "a4b2b443e781384d5408270b5f5326ebedaa9ebe7bfb9c93bb2e123803dc84c9",
+        "source": "Claude Code 2.1.325, array de eventos de hook no binário"
+      },
+      {
+        "id": "ev-human-snapshot",
+        "revision": "6d9b3ae86bb4c3a21951583ca7ca413540ab7ab3b7447229f89e7fc81c4cb8c4",
+        "source": "decisão da pessoa (2026-11-16)"
+      },
+      {
+        "id": "ev-tramadb-snapshot",
+        "revision": "368e621e2171742ee7fe674f57b9658ad49004018e7f8cd93098134bd910bc17",
+        "source": "~/Projects/delta/TRAMADB.md:35,74"
+      },
+      {
+        "id": "ev-schema-snapshot",
+        "revision": "22ecb038e06c18b3450d2b3d076efa28f0cb73150d394ee57cf9c9e8eaf703cc",
+        "source": "~/Projects/delta/tramadb-schema.sql:799-810"
+      },
+      {
+        "id": "ev-human-destination",
+        "revision": "98b90981677ae0a688214fd3185311032f53fde9826b8176deca58648f0e150c",
+        "source": "decisão da pessoa (2026-11-16)"
+      },
+      {
+        "id": "ev-schema-app-threads",
+        "revision": "03d7496a7138e83534e3d461ecb922e2062087bdace082f8b68b5a2500bf7d66",
+        "source": "~/Projects/delta/tramadb-schema.sql:113-127"
+      },
+      {
+        "id": "ev-sqlite-user-version",
+        "revision": "c2716ff484d7032fcb8dd1cdb0ea5ae28a9d3def0940a4c8c2cbdb6f6dcbb93f",
+        "source": "https://www.sqlite.org/pragma.html#pragma_user_version (docs/research/m1-public-docs.md, item 1)"
+      },
+      {
+        "id": "ev-human-schema-newer",
+        "revision": "c3d55bc771d72e6174945ffab5bfefc2f6e37d1ec6db37468f72fe61a43761c3",
+        "source": "decisão da pessoa (2026-11-16)"
+      },
+      {
+        "id": "ev-human-turn-states",
+        "revision": "0da97061c91a951bb0775409dcdd11a3ea42f36d08802c3bf4c18400bc47b5b9",
+        "source": "decisão da pessoa (2026-11-16)"
+      },
+      {
+        "id": "ev-ref-workspace-identity",
+        "revision": "9ffe909c940565744612f65b22132b156f1625657105fe8dcee7e62a92ed6174",
+        "source": "docs/research/m1-reference-behavior.md, seção 1 (código decompilado e símbolos do app de referência)"
+      }
+    ],
+    "gaps": [
+      "Jev: fidelity:problem",
+      "Jev: fidelity:solution",
+      "Jev: fidelity:decision-crates_core_db",
+      "Jev: fidelity:decision-persisted_entities",
+      "Jev: wording_check_review:decision-crates_core_db",
+      "Jev: wording_check_review:decision-original_code",
+      "Jev: wording_check_review:decision-workspace_any_directory",
+      "Jev: wording_check_review:decision-workspace_git_detection",
+      "Jev: wording_check_review:decision-workspace_identity_git",
+      "Jev: wording_check_review:decision-workspace_identity_path",
+      "Jev: wording_check_review:decision-sqlite_rusqlite",
+      "Jev: wording_check_review:decision-schema_version",
+      "Jev: wording_check_review:decision-migrations_on_open",
+      "Jev: wording_check_review:decision-schema_newer_refused",
+      "Jev: wording_check_review:decision-persisted_entities",
+      "Jev: wording_check_review:decision-transcript_relational",
+      "Jev: wording_check_review:decision-turn_states_set",
+      "Jev: wording_check_review:decision-turn_transitions",
+      "Jev: wording_check_review:decision-turn_terminal",
+      "Jev: wording_check_review:decision-one_open_turn",
+      "Jev: wording_check_review:decision-prompt_preempts_turn",
+      "Jev: wording_check_review:decision-message_blocks",
+      "Jev: wording_check_review:decision-mutation_version_per_thread",
+      "Jev: wording_check_review:decision-optimistic_writes",
+      "Jev: wording_check_review:decision-snapshot_evolution",
+      "Jev: wording_check_review:decision-snapshot_rewrite",
+      "Jev: wording_check_review:decision-hook_event_types"
+    ],
+    "research_refs": [
+      {
+        "id": "docs/research/m1-reference-app.md",
+        "revision": "8999afeda1b5c78931744b1b314773809f9970e8a1cbbf42d071a0a1c0f00073",
+        "source": "docs/research/m1-reference-app.md"
+      },
+      {
+        "id": "docs/research/m1-public-docs.md",
+        "revision": "0df0aa1824ca71fe6525407aeeddda97768555361eb129bc595776503ec1354c",
+        "source": "docs/research/m1-public-docs.md"
+      },
+      {
+        "id": "docs/research/m1-reference-behavior.md",
+        "revision": "f0d530a24c69e37e6d5cdeda4d9c876c98a4dbea9cf805e0ad7213245d55ee61",
+        "source": "docs/research/m1-reference-behavior.md"
+      }
+    ],
+    "revision": "079e503dbd556df87cd684e87544ac503bfefc4186da0e497e6041eb425a0e12",
+    "skill_revision": "43ad9cf318e5e7d3d1fa360253a37021796dc87a0c2e595ad262661a10f85088",
+    "source_fingerprint": "4dbf181c43df0f6e6c740ed2aba74e5a41ff1f7445e52a8977dcc8a5bce18f2b",
+    "source_revision": 27,
+    "status": "review",
+    "title": "Trama M1: núcleo de threads persistido em SQLite (trama-core + trama-db)",
+    "verification": {
+      "claims": {
+        "coverage": [
+          {
+            "id": "scope",
+            "text": "Especificar o M1 do Trama (trama-core + trama-db) para implementação: entidades Thread, Message, Turn e Runner persistidas em SQLite com schema_version e migrations, snapshot_evolution com mutation_version, como código original sob MIT OR Apache-2.0."
+          },
+          {
+            "id": "aace0ef4319c4d9f9bbd07b37e0aedb6",
+            "text": "A spec adota esta decisão do grill como mudança a implementar: Usar só como referência de comportamento: nenhum código será transcrito e nenhuma estrutura será copiada; o código Rust será escrito a partir da especificação funcional e da documentação pública."
+          },
+          {
+            "id": "c97086c67076430c852b9c5e70a5a2a5",
+            "text": "A spec adota esta decisão do grill como mudança a implementar: Aceitar qualquer diretório existente; a presença de git será detectada e um remote não será exigido."
+          },
+          {
+            "id": "a603b0aaf590411f9df63acefd2299ab",
+            "text": "A spec adota esta decisão do grill como mudança a implementar: Só o enum HookEvent em trama-core, com os 33 nomes de evento do Claude Code e a conversão de e para texto; o motor de hooks ficará no M4b."
+          },
+          {
+            "id": "cbfc8004716c4b63b14bb02230768aef",
+            "text": "A spec adota esta decisão do grill como mudança a implementar: Gravar cada payload com a versão do seu schema e, na leitura, evoluí-lo por passos puros até a versão atual e regravá-lo, sem envolver a timeline do CRDT."
+          },
+          {
+            "id": "e324b70933e94717af19cd3372ebec78",
+            "text": "A spec adota esta decisão do grill como mudança a implementar: Num git local agora e, depois, num repositório privado na conta GitHub da pessoa, que receberá as PRs draft."
+          },
+          {
+            "id": "c6592639ea8c412e93a5f3d9f866984d",
+            "text": "A spec adota esta decisão do grill como mudança a implementar: rusqlite com a SQLite embarcada (feature bundled) e API síncrona."
+          },
+          {
+            "id": "005b86f27d124329ab104c4efb49f591",
+            "text": "A spec adota esta decisão do grill como mudança a implementar: Uma mutation_version por thread, incrementada a cada mutação persistida da thread, dos seus turnos ou das suas mensagens."
+          },
+          {
+            "id": "f3dfb4a48b924b89b5db6c2c3f463917",
+            "text": "A spec adota esta decisão do grill como mudança a implementar: Em tabelas relacionais turns e messages no SQLite, com a sincronização de threads entre dispositivos fora da fase 1."
+          },
+          {
+            "id": "298dd59ac50148bcbd66d939e2aca488",
+            "text": "A spec adota esta decisão do grill como mudança a implementar: Recusar a abertura com erro tipado, sem alterar o arquivo."
+          },
+          {
+            "id": "b7766b4ad53f4e12aabf039805f43c75",
+            "text": "A spec adota esta decisão do grill como mudança a implementar: Cinco estados: pending, streaming, completed, cancelled e failed; pending passará a streaming, cancelled ou failed, streaming passará a completed, cancelled ou failed, e um estado final não mudará."
+          },
+          {
+            "id": "c07076005fda41749dc25b05b7adc189",
+            "text": "A spec adota esta decisão do grill como mudança a implementar: Em diretório com git, pelo git common dir, de modo que reabrir a pasta ou abrir outro worktree do mesmo repositório levará ao mesmo workspace; em diretório sem git, pelo caminho canônico."
+          },
+          {
+            "id": "017815fe3d024a8eae4e88c35f906b32",
+            "text": "A spec adota esta decisão do grill como mudança a implementar: Cancelar o turno aberto e abrir o novo turno na mesma transação, mantendo no máximo um turno aberto por thread."
+          }
+        ],
+        "fidelity": [
+          {
+            "id": "problem",
+            "text": "Quem vai usar o Trama, um harness local-first de agentes de codificação, precisa que threads, turnos e mensagens sobrevivam ao fechamento do app e que o banco local mude de versão sem perder dados. Hoje o repositório só tem documentação: não há entidades nem persistência. Abrir um projeto também não pode depender de um repositório remoto, porque a pessoa quer apontar o Trama para o diretório em que já trabalha."
+          },
+          {
+            "id": "solution",
+            "text": "O M1 vai entregar dois crates num workspace Cargo. O trama-core vai definir as entidades Workspace, Thread, Turn, Message e Runner, a máquina de estados do turno, a evolução de payload versionado e os tipos de evento de hook, sem I/O. O trama-db vai persistir essas entidades num SQLite local, com migrations versionadas, concorrência otimista por mutation_version e abertura de workspace em qualquer diretório. O marco vai terminar em commit com cargo fmt, cargo clippy e cargo test verdes."
+          },
+          {
+            "id": "decision-crates_core_db",
+            "text": "**crates_core_db:** O M1 vai criar dois crates num workspace Cargo: o trama-core, com as entidades e regras sem I/O, e o trama-db, com a persistência em SQLite."
+          },
+          {
+            "id": "decision-original_code",
+            "text": "**original_code:** O código do M1 vai ser original sob MIT OR Apache-2.0, e o material decompilado do app de referência vai servir só como referência de comportamento, sem transcrição nem cópia de estrutura."
+          },
+          {
+            "id": "decision-workspace_any_directory",
+            "text": "**workspace_any_directory:** O trama-db vai aceitar como workspace qualquer diretório existente, sem exigir git nem remote."
+          },
+          {
+            "id": "decision-workspace_git_detection",
+            "text": "**workspace_git_detection:** Ao abrir um workspace, o trama-db vai detectar se o diretório tem git, sem exigir um remote."
+          },
+          {
+            "id": "decision-workspace_identity_git",
+            "text": "**workspace_identity_git:** Em diretório com git, o trama-db vai identificar o workspace pelo git common dir, e reabrir a pasta ou abrir outro worktree do mesmo repositório vai levar ao mesmo workspace."
+          },
+          {
+            "id": "decision-workspace_identity_path",
+            "text": "**workspace_identity_path:** Em diretório sem git, o trama-db vai identificar o workspace pelo caminho canônico, e reabrir a mesma pasta vai levar ao mesmo workspace."
+          },
+          {
+            "id": "decision-sqlite_rusqlite",
+            "text": "**sqlite_rusqlite:** Para o SQLite, o trama-db vai adotar o rusqlite com a SQLite embarcada (feature bundled) e API síncrona."
+          },
+          {
+            "id": "decision-schema_version",
+            "text": "**schema_version:** O trama-db vai guardar no próprio banco a versão do schema (schema_version)."
+          },
+          {
+            "id": "decision-migrations_on_open",
+            "text": "**migrations_on_open:** O trama-db vai aplicar as migrations pendentes ao abrir o banco."
+          },
+          {
+            "id": "decision-schema_newer_refused",
+            "text": "**schema_newer_refused:** O trama-db vai recusar com erro tipado a abertura de um banco mais novo, sem alterar o arquivo."
+          },
+          {
+            "id": "decision-persisted_entities",
+            "text": "**persisted_entities:** O trama-db vai persistir em SQLite as entidades Thread, Message, Turn e Runner."
+          },
+          {
+            "id": "decision-transcript_relational",
+            "text": "**transcript_relational:** O M1 vai guardar o transcript de uma thread nas tabelas relacionais turns e messages."
+          },
+          {
+            "id": "decision-turn_states_set",
+            "text": "**turn_states_set:** Um turno vai ter cinco estados: pending, streaming, completed, cancelled e failed."
+          },
+          {
+            "id": "decision-turn_transitions",
+            "text": "**turn_transitions:** Um turno em pending vai poder passar a streaming, cancelled ou failed, e um turno em streaming vai poder passar a completed, cancelled ou failed."
+          },
+          {
+            "id": "decision-turn_terminal",
+            "text": "**turn_terminal:** Um turno em completed, cancelled ou failed não vai mudar de estado."
+          },
+          {
+            "id": "decision-one_open_turn",
+            "text": "**one_open_turn:** Cada thread vai ter no máximo um turno em pending ou streaming."
+          },
+          {
+            "id": "decision-prompt_preempts_turn",
+            "text": "**prompt_preempts_turn:** Quando chegar um novo prompt numa thread com turno aberto, o trama-db vai cancelar o turno aberto e abrir o novo turno na mesma transação."
+          },
+          {
+            "id": "decision-message_blocks",
+            "text": "**message_blocks:** O conteúdo de uma mensagem vai ser uma lista de blocos de conteúdo tipados."
+          },
+          {
+            "id": "decision-mutation_version_per_thread",
+            "text": "**mutation_version_per_thread:** O trama-db vai manter uma mutation_version por thread e vai incrementá-la a cada mutação persistida da thread, dos seus turnos ou das suas mensagens."
+          },
+          {
+            "id": "decision-optimistic_writes",
+            "text": "**optimistic_writes:** Toda mutação vai declarar a mutation_version lida, e o trama-db vai recusá-la como conflito, sem gravar nada, quando a versão atual da thread for outra."
+          },
+          {
+            "id": "decision-snapshot_evolution",
+            "text": "**snapshot_evolution:** Na leitura, o trama-db vai evoluir cada payload versionado da versão gravada até a atual por passos puros, sem envolver a timeline do CRDT."
+          },
+          {
+            "id": "decision-snapshot_rewrite",
+            "text": "**snapshot_rewrite:** Depois de evoluir um payload na leitura, o trama-db vai regravá-lo na versão atual."
+          },
+          {
+            "id": "decision-hook_event_types",
+            "text": "**hook_event_types:** O trama-core vai reservar um enum com os 33 nomes de evento de hook do Claude Code, com conversão de e para texto, e o motor de hooks vai ficar para o M4b."
+          }
+        ]
+      },
+      "context_revisions": {
+        "coverage": "44428c9b744e9aac329300348b32f40f118bf91bb60157d66791fcbf01493597",
+        "fidelity": "dc6aa4cb546e1f1b3370fec3a6d78e5fc02d24be7b07a356b3c9eb751f87104a"
+      },
+      "coverage": {
+        "action": "auto",
+        "auto_advance": true,
+        "calibrated": false,
+        "context_revision": "44428c9b744e9aac329300348b32f40f118bf91bb60157d66791fcbf01493597",
+        "gate": {
+          "artifact_revision": null,
+          "basis": "confidence_policy",
+          "binding": null,
+          "execution_authorized": false,
+          "passed": true,
+          "policy": {
+            "check_max_absent": 0.2,
+            "check_min_present": 0.8,
+            "decide_confidence": 0.8,
+            "decide_min_probability": 0.5,
+            "find_confidence": 0.8,
+            "find_min_exists": 0.8,
+            "find_min_fit": 0.8,
+            "screen_max_injection": 0.25,
+            "screen_min_relevance": 0.8,
+            "screen_min_substance": 0.8,
+            "verify_confidence": 0.8,
+            "verify_probability": 0.8
+          },
+          "policy_binding": {
+            "backend": "typesafe",
+            "context_revision": "44428c9b744e9aac329300348b32f40f118bf91bb60157d66791fcbf01493597",
+            "policy": "62cead2642493d674409fdb51dd29ff85eaf4e5842128c5c653a6f5293ffd2a3",
+            "provider": "TypeSafe",
+            "recipe": "67bf690a11f7b761d8c4f2bf65590aec9d87bb85bc538e52ef41442af9f85b6f",
+            "request_revision": "fee2d07875437b958611f6b13bba262e64abd62a145839c2cbedb616d6f2951b",
+            "requested_model": "jev-latest",
+            "resolved_model": "jev-1.14.0",
+            "tool": "jev_verify"
+          },
+          "reason": "confidence_policy_satisfied",
+          "report_sha256": null,
+          "scope": "recommendation"
+        },
+        "mode": "real",
+        "provider_calls": [
+          {
+            "attempts": 1,
+            "backend": "typesafe",
+            "duration_ms": 255,
+            "provider": "TypeSafe",
+            "requested_model": "jev-latest",
+            "resolved_model": "jev-1.14.0",
+            "usage": {
+              "input_tokens": 12570,
+              "output_tokens": 817
+            }
+          }
+        ],
+        "reason": "confidence_policy_satisfied",
+        "request_revision": "fee2d07875437b958611f6b13bba262e64abd62a145839c2cbedb616d6f2951b",
+        "summary": {
+          "contradicted": 0,
+          "unsupported": 0,
+          "verified": 13
+        },
+        "tool": "jev_verify",
+        "verdicts": [
+          {
+            "confidence": 1.0,
+            "id": "scope",
+            "probabilities": {
+              "contradicts": 0.0,
+              "supports": 1.0,
+              "unsupported": 0.0
+            },
+            "verdict": "verified",
+            "would_auto_accept": true
+          },
+          {
+            "confidence": 0.98,
+            "id": "aace0ef4319c4d9f9bbd07b37e0aedb6",
+            "probabilities": {
+              "contradicts": 0.0,
+              "supports": 0.99,
+              "unsupported": 0.01
+            },
+            "verdict": "verified",
+            "would_auto_accept": true
+          },
+          {
+            "confidence": 1.0,
+            "id": "c97086c67076430c852b9c5e70a5a2a5",
+            "probabilities": {
+              "contradicts": 0.0,
+              "supports": 1.0,
+              "unsupported": 0.0
+            },
+            "verdict": "verified",
+            "would_auto_accept": true
+          },
+          {
+            "confidence": 1.0,
+            "id": "a603b0aaf590411f9df63acefd2299ab",
+            "probabilities": {
+              "contradicts": 0.0,
+              "supports": 1.0,
+              "unsupported": 0.0
+            },
+            "verdict": "verified",
+            "would_auto_accept": true
+          },
+          {
+            "confidence": 0.98,
+            "id": "cbfc8004716c4b63b14bb02230768aef",
+            "probabilities": {
+              "contradicts": 0.0,
+              "supports": 0.99,
+              "unsupported": 0.01
+            },
+            "verdict": "verified",
+            "would_auto_accept": true
+          },
+          {
+            "confidence": 0.97,
+            "id": "e324b70933e94717af19cd3372ebec78",
+            "probabilities": {
+              "contradicts": 0.01,
+              "supports": 0.98,
+              "unsupported": 0.01
+            },
+            "verdict": "verified",
+            "would_auto_accept": true
+          },
+          {
+            "confidence": 1.0,
+            "id": "c6592639ea8c412e93a5f3d9f866984d",
+            "probabilities": {
+              "contradicts": 0.0,
+              "supports": 1.0,
+              "unsupported": 0.0
+            },
+            "verdict": "verified",
+            "would_auto_accept": true
+          },
+          {
+            "confidence": 1.0,
+            "id": "005b86f27d124329ab104c4efb49f591",
+            "probabilities": {
+              "contradicts": 0.0,
+              "supports": 1.0,
+              "unsupported": 0.0
+            },
+            "verdict": "verified",
+            "would_auto_accept": true
+          },
+          {
+            "confidence": 0.97,
+            "id": "f3dfb4a48b924b89b5db6c2c3f463917",
+            "probabilities": {
+              "contradicts": 0.01,
+              "supports": 0.98,
+              "unsupported": 0.01
+            },
+            "verdict": "verified",
+            "would_auto_accept": true
+          },
+          {
+            "confidence": 1.0,
+            "id": "298dd59ac50148bcbd66d939e2aca488",
+            "probabilities": {
+              "contradicts": 0.0,
+              "supports": 1.0,
+              "unsupported": 0.0
+            },
+            "verdict": "verified",
+            "would_auto_accept": true
+          },
+          {
+            "confidence": 1.0,
+            "id": "b7766b4ad53f4e12aabf039805f43c75",
+            "probabilities": {
+              "contradicts": 0.0,
+              "supports": 1.0,
+              "unsupported": 0.0
+            },
+            "verdict": "verified",
+            "would_auto_accept": true
+          },
+          {
+            "confidence": 1.0,
+            "id": "c07076005fda41749dc25b05b7adc189",
+            "probabilities": {
+              "contradicts": 0.0,
+              "supports": 1.0,
+              "unsupported": 0.0
+            },
+            "verdict": "verified",
+            "would_auto_accept": true
+          },
+          {
+            "confidence": 1.0,
+            "id": "017815fe3d024a8eae4e88c35f906b32",
+            "probabilities": {
+              "contradicts": 0.0,
+              "supports": 1.0,
+              "unsupported": 0.0
+            },
+            "verdict": "verified",
+            "would_auto_accept": true
+          }
+        ]
+      },
+      "evidence_revisions": {
+        "coverage": "fda5638c2fbcda1bddd90c22938dd5d555968f2e2d008ba6234f4bc09694ad11",
+        "fidelity": "7fd866e420901b4bab6ccf452c7d8371c9ad8841c2aabe61a57c9d186584a24c"
+      },
+      "fidelity": {
+        "action": "review",
+        "auto_advance": false,
+        "calibrated": false,
+        "context_revision": "dc6aa4cb546e1f1b3370fec3a6d78e5fc02d24be7b07a356b3c9eb751f87104a",
+        "gate": {
+          "artifact_revision": null,
+          "basis": "confidence_policy",
+          "binding": null,
+          "execution_authorized": false,
+          "passed": false,
+          "policy": {
+            "check_max_absent": 0.2,
+            "check_min_present": 0.8,
+            "decide_confidence": 0.8,
+            "decide_min_probability": 0.5,
+            "find_confidence": 0.8,
+            "find_min_exists": 0.8,
+            "find_min_fit": 0.8,
+            "screen_max_injection": 0.25,
+            "screen_min_relevance": 0.8,
+            "screen_min_substance": 0.8,
+            "verify_confidence": 0.8,
+            "verify_probability": 0.8
+          },
+          "policy_binding": {
+            "backend": "typesafe",
+            "context_revision": "dc6aa4cb546e1f1b3370fec3a6d78e5fc02d24be7b07a356b3c9eb751f87104a",
+            "policy": "62cead2642493d674409fdb51dd29ff85eaf4e5842128c5c653a6f5293ffd2a3",
+            "provider": "TypeSafe",
+            "recipe": "67bf690a11f7b761d8c4f2bf65590aec9d87bb85bc538e52ef41442af9f85b6f",
+            "request_revision": "a175f2927933719a16903bfdd1e1f4384ada0af86fb021d7341ee7eeae58a257",
+            "requested_model": "jev-latest",
+            "resolved_model": "jev-1.14.0",
+            "tool": "jev_verify"
+          },
+          "reason": "confidence_policy_requires_review",
+          "report_sha256": null,
+          "scope": "recommendation"
+        },
+        "mode": "real",
+        "provider_calls": [
+          {
+            "attempts": 1,
+            "backend": "typesafe",
+            "duration_ms": 282,
+            "provider": "TypeSafe",
+            "requested_model": "jev-latest",
+            "resolved_model": "jev-1.14.0",
+            "usage": {
+              "input_tokens": 13897,
+              "output_tokens": 1035
+            }
+          }
+        ],
+        "reason": "real_calibration_pending",
+        "request_revision": "a175f2927933719a16903bfdd1e1f4384ada0af86fb021d7341ee7eeae58a257",
+        "summary": {
+          "contradicted": 0,
+          "unsupported": 0,
+          "verified": 25
+        },
+        "tool": "jev_verify",
+        "verdicts": [
+          {
+            "confidence": 0.5,
+            "id": "problem",
+            "probabilities": {
+              "contradicts": 0.02,
+              "supports": 0.67,
+              "unsupported": 0.31
+            },
+            "verdict": "verified",
+            "would_auto_accept": false
+          },
+          {
+            "confidence": 0.61,
+            "id": "solution",
+            "probabilities": {
+              "contradicts": 0.05,
+              "supports": 0.74,
+              "unsupported": 0.21
+            },
+            "verdict": "verified",
+            "would_auto_accept": false
+          },
+          {
+            "confidence": 0.8,
+            "id": "decision-crates_core_db",
+            "probabilities": {
+              "contradicts": 0.01,
+              "supports": 0.87,
+              "unsupported": 0.12
+            },
+            "verdict": "verified",
+            "would_auto_accept": true
+          },
+          {
+            "confidence": 0.88,
+            "id": "decision-original_code",
+            "probabilities": {
+              "contradicts": 0.07,
+              "supports": 0.92,
+              "unsupported": 0.01
+            },
+            "verdict": "verified",
+            "would_auto_accept": true
+          },
+          {
+            "confidence": 0.98,
+            "id": "decision-workspace_any_directory",
+            "probabilities": {
+              "contradicts": 0.0,
+              "supports": 0.99,
+              "unsupported": 0.01
+            },
+            "verdict": "verified",
+            "would_auto_accept": true
+          },
+          {
+            "confidence": 0.96,
+            "id": "decision-workspace_git_detection",
+            "probabilities": {
+              "contradicts": 0.0,
+              "supports": 0.97,
+              "unsupported": 0.03
+            },
+            "verdict": "verified",
+            "would_auto_accept": true
+          },
+          {
+            "confidence": 0.96,
+            "id": "decision-workspace_identity_git",
+            "probabilities": {
+              "contradicts": 0.02,
+              "supports": 0.97,
+              "unsupported": 0.01
+            },
+            "verdict": "verified",
+            "would_auto_accept": true
+          },
+          {
+            "confidence": 0.97,
+            "id": "decision-workspace_identity_path",
+            "probabilities": {
+              "contradicts": 0.01,
+              "supports": 0.98,
+              "unsupported": 0.01
+            },
+            "verdict": "verified",
+            "would_auto_accept": true
+          },
+          {
+            "confidence": 1.0,
+            "id": "decision-sqlite_rusqlite",
+            "probabilities": {
+              "contradicts": 0.0,
+              "supports": 1.0,
+              "unsupported": 0.0
+            },
+            "verdict": "verified",
+            "would_auto_accept": true
+          },
+          {
+            "confidence": 0.92,
+            "id": "decision-schema_version",
+            "probabilities": {
+              "contradicts": 0.01,
+              "supports": 0.95,
+              "unsupported": 0.04
+            },
+            "verdict": "verified",
+            "would_auto_accept": true
+          },
+          {
+            "confidence": 0.98,
+            "id": "decision-migrations_on_open",
+            "probabilities": {
+              "contradicts": 0.0,
+              "supports": 0.99,
+              "unsupported": 0.01
+            },
+            "verdict": "verified",
+            "would_auto_accept": true
+          },
+          {
+            "confidence": 1.0,
+            "id": "decision-schema_newer_refused",
+            "probabilities": {
+              "contradicts": 0.0,
+              "supports": 1.0,
+              "unsupported": 0.0
+            },
+            "verdict": "verified",
+            "would_auto_accept": true
+          },
+          {
+            "confidence": 0.66,
+            "id": "decision-persisted_entities",
+            "probabilities": {
+              "contradicts": 0.09,
+              "supports": 0.77,
+              "unsupported": 0.14
+            },
+            "verdict": "verified",
+            "would_auto_accept": false
+          },
+          {
+            "confidence": 1.0,
+            "id": "decision-transcript_relational",
+            "probabilities": {
+              "contradicts": 0.0,
+              "supports": 1.0,
+              "unsupported": 0.0
+            },
+            "verdict": "verified",
+            "would_auto_accept": true
+          },
+          {
+            "confidence": 0.92,
+            "id": "decision-turn_states_set",
+            "probabilities": {
+              "contradicts": 0.01,
+              "supports": 0.95,
+              "unsupported": 0.04
+            },
+            "verdict": "verified",
+            "would_auto_accept": true
+          },
+          {
+            "confidence": 0.91,
+            "id": "decision-turn_transitions",
+            "probabilities": {
+              "contradicts": 0.01,
+              "supports": 0.94,
+              "unsupported": 0.05
+            },
+            "verdict": "verified",
+            "would_auto_accept": true
+          },
+          {
+            "confidence": 0.91,
+            "id": "decision-turn_terminal",
+            "probabilities": {
+              "contradicts": 0.02,
+              "supports": 0.94,
+              "unsupported": 0.04
+            },
+            "verdict": "verified",
+            "would_auto_accept": true
+          },
+          {
+            "confidence": 0.98,
+            "id": "decision-one_open_turn",
+            "probabilities": {
+              "contradicts": 0.0,
+              "supports": 0.99,
+              "unsupported": 0.01
+            },
+            "verdict": "verified",
+            "would_auto_accept": true
+          },
+          {
+            "confidence": 0.96,
+            "id": "decision-prompt_preempts_turn",
+            "probabilities": {
+              "contradicts": 0.01,
+              "supports": 0.97,
+              "unsupported": 0.02
+            },
+            "verdict": "verified",
+            "would_auto_accept": true
+          },
+          {
+            "confidence": 0.98,
+            "id": "decision-message_blocks",
+            "probabilities": {
+              "contradicts": 0.0,
+              "supports": 0.99,
+              "unsupported": 0.01
+            },
+            "verdict": "verified",
+            "would_auto_accept": true
+          },
+          {
+            "confidence": 1.0,
+            "id": "decision-mutation_version_per_thread",
+            "probabilities": {
+              "contradicts": 0.0,
+              "supports": 1.0,
+              "unsupported": 0.0
+            },
+            "verdict": "verified",
+            "would_auto_accept": true
+          },
+          {
+            "confidence": 0.98,
+            "id": "decision-optimistic_writes",
+            "probabilities": {
+              "contradicts": 0.0,
+              "supports": 0.99,
+              "unsupported": 0.01
+            },
+            "verdict": "verified",
+            "would_auto_accept": true
+          },
+          {
+            "confidence": 1.0,
+            "id": "decision-snapshot_evolution",
+            "probabilities": {
+              "contradicts": 0.0,
+              "supports": 1.0,
+              "unsupported": 0.0
+            },
+            "verdict": "verified",
+            "would_auto_accept": true
+          },
+          {
+            "confidence": 0.98,
+            "id": "decision-snapshot_rewrite",
+            "probabilities": {
+              "contradicts": 0.0,
+              "supports": 0.99,
+              "unsupported": 0.01
+            },
+            "verdict": "verified",
+            "would_auto_accept": true
+          },
+          {
+            "confidence": 1.0,
+            "id": "decision-hook_event_types",
+            "probabilities": {
+              "contradicts": 0.0,
+              "supports": 1.0,
+              "unsupported": 0.0
+            },
+            "verdict": "verified",
+            "would_auto_accept": true
+          }
+        ]
+      },
+      "sources": [
+        {
+          "id": "docs/research/m1-reference-app.md",
+          "revision": "8999afeda1b5c78931744b1b314773809f9970e8a1cbbf42d071a0a1c0f00073",
+          "source": "docs/research/m1-reference-app.md"
+        },
+        {
+          "id": "docs/research/m1-public-docs.md",
+          "revision": "0df0aa1824ca71fe6525407aeeddda97768555361eb129bc595776503ec1354c",
+          "source": "docs/research/m1-public-docs.md"
+        },
+        {
+          "id": "docs/research/m1-reference-behavior.md",
+          "revision": "f0d530a24c69e37e6d5cdeda4d9c876c98a4dbea9cf805e0ad7213245d55ee61",
+          "source": "docs/research/m1-reference-behavior.md"
+        }
+      ],
+      "wording": {
+        "authorities": {},
+        "checks": {
+          "decision-crates_core_db": {
+            "probabilities": [
+              0.64,
+              0.57,
+              0.49,
+              0.62,
+              0.51
+            ],
+            "reason": "confidence_policy_requires_review",
+            "text_revision": "24666fc53f6830f11df40e4f06a94e947c59896bb0d07557f885d63a7ba7f84e"
+          },
+          "decision-hook_event_types": {
+            "probabilities": [
+              0.69,
+              0.77,
+              0.54,
+              0.45,
+              0.22
+            ],
+            "reason": "confidence_policy_requires_review",
+            "text_revision": "2351f21002b52dfbb80750b1bd051f122ab4afd871c9c6e1d2da526897ca35f4"
+          },
+          "decision-message_blocks": {
+            "probabilities": [
+              0.48,
+              0.33,
+              0.59,
+              0.37,
+              0.56
+            ],
+            "reason": "confidence_policy_requires_review",
+            "text_revision": "c32d64bdf0797a4e40a131c2bdc6653f377548a9666115a957e2d68f0473aeed"
+          },
+          "decision-migrations_on_open": {
+            "probabilities": [
+              0.24,
+              0.64,
+              0.59,
+              0.32,
+              0.36
+            ],
+            "reason": "confidence_policy_requires_review",
+            "text_revision": "ccc2de1bbe1ffcac5ba03f32e6dae25f6c8f609e5249e56d380e03e48cabb6ff"
+          },
+          "decision-mutation_version_per_thread": {
+            "probabilities": [
+              0.33,
+              0.72,
+              0.36,
+              0.19,
+              0.07
+            ],
+            "reason": "confidence_policy_requires_review",
+            "text_revision": "7aa986703fd3e400c86002028da72c1d6146642b42bda92673a2a791ba0d806b"
+          },
+          "decision-one_open_turn": {
+            "probabilities": [
+              0.29,
+              0.74,
+              0.44,
+              0.27,
+              0.21
+            ],
+            "reason": "confidence_policy_requires_review",
+            "text_revision": "0392c14f9824754ce730f94a6d25bb65da7e4da8aa74abf05e4b62081a967ea7"
+          },
+          "decision-optimistic_writes": {
+            "probabilities": [
+              0.6,
+              0.64,
+              0.54,
+              0.66,
+              0.14
+            ],
+            "reason": "confidence_policy_requires_review",
+            "text_revision": "902be4bff3208f7d74242fb5a8d801f3618794b71b18c8c28bfc91e2a0a137f4"
+          },
+          "decision-original_code": {
+            "probabilities": [
+              0.74,
+              0.61,
+              0.55,
+              0.68,
+              0.4
+            ],
+            "reason": "confidence_policy_requires_review",
+            "text_revision": "5a5b3482b35419ca8930b0f52c43f34965e67b358ebb8c334171942d2e8233a4"
+          },
+          "decision-persisted_entities": {
+            "probabilities": [
+              0.33,
+              0.63,
+              0.43,
+              0.2,
+              0.16
+            ],
+            "reason": "confidence_policy_requires_review",
+            "text_revision": "9fa381b3e97bd1e7bbc220c9b09f3a36ac23f928a91f50bf7eafd129791350f2"
+          },
+          "decision-prompt_preempts_turn": {
+            "probabilities": [
+              0.35,
+              0.78,
+              0.42,
+              0.6,
+              0.11
+            ],
+            "reason": "confidence_policy_requires_review",
+            "text_revision": "949ed19a19c73d3cbc6bae6e229405fe840b072ee00a212cc204ab93bf55d0f0"
+          },
+          "decision-schema_newer_refused": {
+            "probabilities": [
+              0.55,
+              0.65,
+              0.45,
+              0.55,
+              0.19
+            ],
+            "reason": "confidence_policy_requires_review",
+            "text_revision": "8b8489f81a6ee646d71196c706e94e63339ac7470833192ff545e146b23a487f"
+          },
+          "decision-schema_version": {
+            "probabilities": [
+              0.25,
+              0.59,
+              0.63,
+              0.37,
+              0.24
+            ],
+            "reason": "confidence_policy_requires_review",
+            "text_revision": "7cb70a8e6362b55dbb52fcb0485ba0c22846bd33c8a59cf8d0b873ad05e005c2"
+          },
+          "decision-snapshot_evolution": {
+            "probabilities": [
+              0.46,
+              0.76,
+              0.39,
+              0.17,
+              0.1
+            ],
+            "reason": "confidence_policy_requires_review",
+            "text_revision": "8b2bc8449536c59dde953679317e26aa5f167ebde8140f070efab1f1fe0b3068"
+          },
+          "decision-snapshot_rewrite": {
+            "probabilities": [
+              0.29,
+              0.69,
+              0.46,
+              0.19,
+              0.08
+            ],
+            "reason": "confidence_policy_requires_review",
+            "text_revision": "e4faf167b0dcbaa265f346d5c02cf85c0f74adb67aa5fbe02104e5f81ddfef2f"
+          },
+          "decision-sqlite_rusqlite": {
+            "probabilities": [
+              0.44,
+              0.72,
+              0.29,
+              0.2,
+              0.07
+            ],
+            "reason": "confidence_policy_requires_review",
+            "text_revision": "2b885e27f4baa81e02bc61394fc715fc25befaded4f65b7df06e76e3e9f1f02a"
+          },
+          "decision-transcript_relational": {
+            "probabilities": [
+              0.3,
+              0.71,
+              0.46,
+              0.31,
+              0.15
+            ],
+            "reason": "confidence_policy_requires_review",
+            "text_revision": "28b86d2c6ac2b8c0055cf77c89a42dd79c9907c13793fe73c335ea13e66bdeb3"
+          },
+          "decision-turn_states_set": {
+            "probabilities": [
+              0.51,
+              0.8,
+              0.31,
+              0.32,
+              0.12
+            ],
+            "reason": "confidence_policy_requires_review",
+            "text_revision": "1668c0e0587b8ae2d4804d4a053525f07da1a89c25cd1f503a9a5e7b688af231"
+          },
+          "decision-turn_terminal": {
+            "probabilities": [
+              0.21,
+              0.78,
+              0.43,
+              0.23,
+              0.16
+            ],
+            "reason": "confidence_policy_requires_review",
+            "text_revision": "7cf98de3f94685e1b8b4cc198b30e790fd0b6d526bbd634ddce9dd4dcad3d0e6"
+          },
+          "decision-turn_transitions": {
+            "probabilities": [
+              0.53,
+              0.78,
+              0.3,
+              0.21,
+              0.13
+            ],
+            "reason": "confidence_policy_requires_review",
+            "text_revision": "216f2c65ee362b55586587a9f0abe8ece6757a0b692d5b6fb2b71c68db914a9e"
+          },
+          "decision-workspace_any_directory": {
+            "probabilities": [
+              0.47,
+              0.79,
+              0.53,
+              0.38,
+              0.17
+            ],
+            "reason": "confidence_policy_requires_review",
+            "text_revision": "635701f147deeed6ebec4dbb07dbcd70ca6898d20dbd5cdfd52fe7cc388cd696"
+          },
+          "decision-workspace_git_detection": {
+            "probabilities": [
+              0.32,
+              0.66,
+              0.5,
+              0.36,
+              0.27
+            ],
+            "reason": "confidence_policy_requires_review",
+            "text_revision": "eadeee43880ec4d2a0de4437b34097b27c3f7bf3621f2211d94462d9d24f21df"
+          },
+          "decision-workspace_identity_git": {
+            "probabilities": [
+              0.46,
+              0.64,
+              0.42,
+              0.41,
+              0.25
+            ],
+            "reason": "confidence_policy_requires_review",
+            "text_revision": "a16165dc2737074e7feb81ed7a255a210656010d1b1a7c6e88cd71c358385518"
+          },
+          "decision-workspace_identity_path": {
+            "probabilities": [
+              0.42,
+              0.67,
+              0.35,
+              0.28,
+              0.18
+            ],
+            "reason": "confidence_policy_requires_review",
+            "text_revision": "3938c77371af55c3ff4caf723a921f03173ad086c6843d4b14c8fcdf6865751a"
+          }
+        },
+        "context_revision": "71dc8b6dc92d689dcb2ecde4d23b52a1899170d46cf3194d8e131b77c229b92f",
+        "derived": {
+          "coverage:005b86f27d124329ab104c4efb49f591": {
+            "probabilities": [
+              0.37,
+              0.82,
+              0.29,
+              0.28,
+              0.14
+            ],
+            "reason": "confidence_policy_requires_review",
+            "text_revision": "f9b498642f9034883fc0840f66d562b4186f8a97a574b2cafb3daaf9789f9d43"
+          },
+          "coverage:017815fe3d024a8eae4e88c35f906b32": {
+            "probabilities": [
+              0.39,
+              0.79,
+              0.4,
+              0.73,
+              0.4
+            ],
+            "reason": "confidence_policy_requires_review",
+            "text_revision": "820280cd12e928894010136e63989421ea26e277f82accf24d91e5d6d06b26c6"
+          },
+          "coverage:298dd59ac50148bcbd66d939e2aca488": {
+            "probabilities": [
+              0.42,
+              0.76,
+              0.66,
+              0.79,
+              0.62
+            ],
+            "reason": "confidence_policy_requires_review",
+            "text_revision": "83b4c2b123395eb39c8c1d651f508d9159217972b25aa899450959c9c6e4d3b5"
+          },
+          "coverage:a603b0aaf590411f9df63acefd2299ab": {
+            "probabilities": [
+              0.71,
+              0.84,
+              0.51,
+              0.61,
+              0.46
+            ],
+            "reason": "confidence_policy_requires_review",
+            "text_revision": "1fa5c1240459cd6b915da7dbbb5b566b9656511d73ce0443be6d0f76442d39e5"
+          },
+          "coverage:aace0ef4319c4d9f9bbd07b37e0aedb6": {
+            "probabilities": [
+              0.7,
+              0.84,
+              0.48,
+              0.85,
+              0.52
+            ],
+            "reason": "confidence_policy_requires_review",
+            "text_revision": "36221d71b7c11b1f240efb1ea55b319dbeeb851362b76dcbb37e3dec3ebf59e6"
+          },
+          "coverage:b7766b4ad53f4e12aabf039805f43c75": {
+            "probabilities": [
+              0.55,
+              0.78,
+              0.34,
+              0.82,
+              0.53
+            ],
+            "reason": "confidence_policy_requires_review",
+            "text_revision": "88ef7821888c322cbe030ad90f9d3faef6e2fb49da5c6254ecf57d9d700ae227"
+          },
+          "coverage:c07076005fda41749dc25b05b7adc189": {
+            "probabilities": [
+              0.52,
+              0.79,
+              0.49,
+              0.74,
+              0.72
+            ],
+            "reason": "confidence_policy_requires_review",
+            "text_revision": "95607a3dcf9a9c7e37451c7003e10d132a9ab4564b1723f11bc91c475470778e"
+          },
+          "coverage:c6592639ea8c412e93a5f3d9f866984d": {
+            "probabilities": [
+              0.4,
+              0.84,
+              0.34,
+              0.3,
+              0.12
+            ],
+            "reason": "confidence_policy_requires_review",
+            "text_revision": "7d2fe0dba9781b4cc286f47228ddde7c4925da7bdbc4898232f47c635e93670d"
+          },
+          "coverage:c97086c67076430c852b9c5e70a5a2a5": {
+            "probabilities": [
+              0.6,
+              0.79,
+              0.54,
+              0.62,
+              0.58
+            ],
+            "reason": "confidence_policy_requires_review",
+            "text_revision": "83e2a18d441edf3416e908575950def42254cb8f69f6f74b02ea5aa43be6df21"
+          },
+          "coverage:cbfc8004716c4b63b14bb02230768aef": {
+            "probabilities": [
+              0.52,
+              0.84,
+              0.41,
+              0.44,
+              0.3
+            ],
+            "reason": "confidence_policy_requires_review",
+            "text_revision": "56d68cc05f1f4e7cf1612a5fa78bad35169c8a32c70692a319c0f63e2210a673"
+          },
+          "coverage:e324b70933e94717af19cd3372ebec78": {
+            "probabilities": [
+              0.6,
+              0.75,
+              0.61,
+              0.87,
+              0.75
+            ],
+            "reason": "confidence_policy_requires_review",
+            "text_revision": "523314f4e232cba48115da1aa744451364b06f5253b78ce23e0d12468375f3bf"
+          },
+          "coverage:f3dfb4a48b924b89b5db6c2c3f463917": {
+            "probabilities": [
+              0.54,
+              0.8,
+              0.5,
+              0.69,
+              0.27
+            ],
+            "reason": "confidence_policy_requires_review",
+            "text_revision": "0eee176d7a3f66da9abd84e2ffe83cfca5e216c85a101e9d6778d703bd44db1f"
+          },
+          "coverage:scope": {
+            "probabilities": [
+              0.8,
+              0.58,
+              0.63,
+              0.54,
+              0.15
+            ],
+            "reason": "confidence_policy_requires_review",
+            "text_revision": "30e95b757f222d9a226cb90aff7aaf9b55c69af6597b8daa00ad11c69eb2ea9d"
+          }
+        },
+        "scope_revision": "cca67b225169ea08dd4c95493d7d064a1cfa374fc7c8d5341b8bef23b712fd18"
+      }
+    },
+    "version": 1,
+    "vocabulary_revision": "7eb46a11df3ee6812974ed83a5e516f9e25372a367ede4a57e9f9cb732b5ad6b"
+  },
+  "workflow_policy": {
+    "adapter_scope": {
+      "catalog": "public_enabled",
+      "personal_skills": [],
+      "project_files": []
+    },
+    "confidence": 0.8,
+    "required_capabilities": [],
+    "research_budget": 12,
+    "tracker": "github"
+  }
+}
