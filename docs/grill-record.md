@@ -8,7 +8,8 @@ Uma spec por marco, cada uma com o próprio run. As decisões transversais (deco
 
 | Spec | run_id | Estado |
 |---|---|---|
-| Trama M1 (trama-core + trama-db) | `90832cf11e2745eab104ca871008a1e5` | `grill_complete` (revisão 18), 8 decisões, sem lacunas |
+| Trama M1 (trama-core + trama-db), v2 | `647d311cfd78446d9b93d96e2e0f2f2a` | aberto em 2026-11-16 com o grill consolidado (`docs/grill/m1-grill-with-docs.md`); 62 perguntas, uma por decisão atômica |
+| Trama M1, v1 (histórico) | `90832cf11e2745eab104ca871008a1e5` | substituído; spec `079e503d…` ficou em `spec_review`, sem publicar |
 | M2, M3, M4, M4b, M5 | — | depois do M1 |
 
 ## Setup
