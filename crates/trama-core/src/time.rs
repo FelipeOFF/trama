@@ -25,6 +25,12 @@ pub trait Clock: std::fmt::Debug + Send + Sync {
     fn now(&self) -> Timestamp;
 }
 
+impl<C: Clock + ?Sized> Clock for std::sync::Arc<C> {
+    fn now(&self) -> Timestamp {
+        (**self).now()
+    }
+}
+
 /// O relógio do sistema, em UTC.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct SystemClock;
@@ -84,6 +90,14 @@ mod tests {
         assert_eq!(clock.now(), Timestamp::from_millis(1_000));
         clock.advance(250);
         assert_eq!(clock.now().as_millis(), 1_250);
+    }
+
+    #[test]
+    fn a_shared_clock_reads_the_same_instant() {
+        let clock = std::sync::Arc::new(FixedClock::at(Timestamp::from_millis(10)));
+        let shared: std::sync::Arc<FixedClock> = clock.clone();
+        clock.advance(5);
+        assert_eq!(shared.now().as_millis(), 15);
     }
 
     #[test]

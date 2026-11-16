@@ -21,11 +21,18 @@ pub struct Migration {
 }
 
 /// Todas as migrations que este binário conhece, em ordem.
-pub const MIGRATIONS: &[Migration] = &[Migration {
-    version: 1,
-    name: "base",
-    sql: include_str!("../migrations/0001_base.sql"),
-}];
+pub const MIGRATIONS: &[Migration] = &[
+    Migration {
+        version: 1,
+        name: "base",
+        sql: include_str!("../migrations/0001_base.sql"),
+    },
+    Migration {
+        version: 2,
+        name: "workspaces",
+        sql: include_str!("../migrations/0002_workspaces.sql"),
+    },
+];
 
 /// A versão de schema mais nova que este binário conhece.
 pub const SCHEMA_VERSION: u32 = MIGRATIONS[MIGRATIONS.len() - 1].version;

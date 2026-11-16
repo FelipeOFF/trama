@@ -12,7 +12,7 @@ const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 /// O banco local do Trama: uma conexão SQLite configurada e migrada.
 #[derive(Debug)]
 pub struct Db {
-    conn: Connection,
+    pub(crate) conn: Connection,
     clock: Box<dyn Clock>,
 }
 

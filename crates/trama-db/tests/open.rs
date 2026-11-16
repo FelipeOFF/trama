@@ -192,3 +192,44 @@ fn instants_are_integer_milliseconds_since_the_unix_epoch_in_utc() {
         .unwrap();
     assert_eq!(applied_at, CREATED_AT.as_millis());
 }
+
+#[test]
+fn a_database_at_an_earlier_version_migrates_forward_and_keeps_what_it_had() {
+    let (_dir, path) = temp_db();
+    let first = &MIGRATIONS[0];
+    {
+        let conn = raw(&path);
+        conn.execute_batch(first.sql).unwrap();
+        conn.execute(
+            "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?1, ?2, 1)",
+            rusqlite::params![first.version, first.name],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO database (singleton, id, created_at) VALUES (1, ?1, ?2)",
+            rusqlite::params![
+                trama_core::DatabaseId::new().as_bytes(),
+                CREATED_AT.as_millis()
+            ],
+        )
+        .unwrap();
+        conn.pragma_update(None, "user_version", first.version)
+            .unwrap();
+    }
+    let stored_id: Vec<u8> = raw(&path)
+        .query_row("SELECT id FROM database", [], |row| row.get(0))
+        .unwrap();
+
+    let info = Db::open(&path, SystemClock).unwrap().info().unwrap();
+
+    assert!(SCHEMA_VERSION > first.version);
+    assert_eq!(info.schema_version, SCHEMA_VERSION);
+    assert_eq!(info.id.as_bytes().to_vec(), stored_id);
+    assert_eq!(info.created_at, CREATED_AT);
+    let applied: u32 = raw(&path)
+        .query_row("SELECT count(*) FROM schema_migrations", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(applied as usize, MIGRATIONS.len());
+}

@@ -5,8 +5,12 @@
 
 mod db;
 mod error;
+mod git;
+mod marker;
 pub mod migrate;
+mod workspaces;
 
 pub use db::{ConnectionSettings, DatabaseInfo, Db};
 pub use error::DbError;
 pub use migrate::{MIGRATIONS, Migration, SCHEMA_VERSION};
+pub use workspaces::{OpenWarning, Opened};

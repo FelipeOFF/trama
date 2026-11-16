@@ -5,6 +5,8 @@
 
 pub mod ids;
 pub mod time;
+pub mod workspace;
 
-pub use ids::{DatabaseId, IdError};
+pub use ids::{CheckoutId, DatabaseId, IdError, WorkspaceId};
 pub use time::{Clock, FixedClock, SystemClock, Timestamp};
+pub use workspace::{Availability, Checkout, Identity, NotInCheckout, Vcs, Workspace};

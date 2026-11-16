@@ -23,6 +23,33 @@ pub enum DbError {
         /// O valor que a SQLite devolveu.
         actual: String,
     },
+    /// O caminho aberto não é um diretório existente com caminho em UTF-8.
+    #[error("{path} não pode ser aberto como workspace: {reason}")]
+    InvalidDirectory {
+        /// O caminho pedido.
+        path: std::path::PathBuf,
+        /// Por que ele foi recusado.
+        reason: String,
+    },
+    /// O registro pedido não existe no banco.
+    #[error("{entity} {id} não existe no banco")]
+    NotFound {
+        /// O tipo do registro.
+        entity: &'static str,
+        /// O id procurado.
+        id: String,
+    },
+    /// Um nome vazio ou só com espaços.
+    #[error("o nome não pode ficar vazio")]
+    EmptyName,
+    /// Um valor gravado no banco não é nenhum dos valores conhecidos.
+    #[error("valor desconhecido em {column}: {value}")]
+    UnknownValue {
+        /// A coluna lida.
+        column: &'static str,
+        /// O valor encontrado.
+        value: String,
+    },
     /// Um id gravado no banco não é um UUID v4 de 16 bytes.
     #[error("o id gravado no banco é inválido: {0}")]
     InvalidId(#[from] IdError),

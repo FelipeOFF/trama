@@ -80,6 +80,16 @@ define_id!(
     DatabaseId
 );
 
+define_id!(
+    /// Identidade de um workspace: o que a pessoa abriu no Trama.
+    WorkspaceId
+);
+
+define_id!(
+    /// Identidade de um checkout: um diretório concreto de um workspace.
+    CheckoutId
+);
+
 #[cfg(test)]
 mod tests {
     use super::*;
