@@ -1,23 +1,56 @@
-# Trama — vocabulário
+# Trama
 
-Termos do domínio usados em specs, tickets e código.
+Harness desktop local-first de agentes de codificação: threads persistentes em que agentes trabalham nos diretórios da pessoa.
 
-| Termo | Significado |
-|---|---|
-| Trama | Este projeto: harness desktop local-first de agentes de codificação, em Rust, sob `MIT OR Apache-2.0`. |
-| App de referência | O app analisado em `~/Projects/delta/`, baseado no Zed. Nos documentos de lá ele também se chama "Trama"; aqui ele é sempre "app de referência". |
-| Workspace | Um diretório que a pessoa abriu no Trama. Qualquer diretório serve; git e remote são opcionais. |
-| VCS | O controle de versão detectado no workspace: `none` ou `git`. |
-| Thread | Uma conversa persistente com o agente dentro de um workspace. Tem título, status, arquivamento e `mutation_version`. |
-| Turno (turn) | Uma rodada da thread: começa com o prompt da pessoa e termina concluído, cancelado ou com falha. |
-| Turno aberto | Turno em `pending` ou `streaming`. Uma thread tem no máximo um. |
-| Mensagem | Um item do transcript dentro de um turno, com papel (`system`, `user`, `assistant`) e blocos de conteúdo. |
-| Bloco de conteúdo | Parte tipada de uma mensagem: texto, thinking, tool use ou tool result. |
-| Transcript | A sequência de turnos e mensagens de uma thread. |
-| Runner | Quem executa turnos. Na fase 1 só existe o runner local. |
-| `mutation_version` | Contador por thread que sobe a cada mutação persistida dela, dos seus turnos ou das suas mensagens. Uma escrita sobre versão desatualizada é recusada como conflito. |
-| Migration | Mudança versionada do schema SQLite, aplicada ao abrir o banco. A versão fica em `PRAGMA user_version`. |
-| Banco mais novo | Banco SQLite cuja versão de schema (`schema_version`) é maior que a última migration conhecida pelo binário que o abre; acontece quando uma versão mais nova do app já gravou nele. |
-| Evolução de snapshot | Atualização de um payload gravado numa versão antiga do formato, feita na leitura por passos puros e regravada depois. Não é a timeline do CRDT. |
-| Evento de hook | Um dos 33 nomes de evento do Claude Code (`PreToolUse`, `SessionStart`…). O M1 só reserva os tipos; o motor entra no M4b. |
-| Marco | Etapa da fase 1: M1 (core + db), M2 (sync), M3 (llm), M4 (cli), M4b (hooks), M5 (prompt cache + redaction), M6 (ui). |
+## Workspace e checkouts
+
+**Workspace**:
+O que a pessoa abriu no Trama: um diretório qualquer ou um repositório git, com ou sem remote.
+_Avoid_: Projeto, repositório
+
+**Checkout**:
+Um diretório concreto de um workspace onde as threads trabalham. Sem git, o workspace tem um único checkout.
+_Avoid_: Worktree (fora do sentido git), pasta
+
+## Threads e turnos
+
+**Thread**:
+Uma conversa persistente com o agente, dentro de um workspace e presa a um checkout.
+_Avoid_: Conversa, sessão, chat
+
+**Status da thread**:
+O estado visível de uma thread, derivado dos seus turnos: `idle`, `running` ou `failed`.
+
+**Turno**:
+Uma rodada da thread que começa com um prompt da pessoa e termina concluída, cancelada ou com falha.
+_Avoid_: Geração, rodada
+
+**Estado do turno**:
+A fase em que um turno está: `pending`, `streaming`, `completed`, `cancelled` ou `failed`. Os três últimos são finais.
+
+**Turno aberto**:
+Um turno em `pending` ou `streaming`. Uma thread tem no máximo um.
+
+**Mensagem**:
+Um item do transcript dentro de um turno, com papel `system`, `user` ou `assistant`.
+
+**Bloco de conteúdo**:
+Uma parte tipada de uma mensagem: texto, thinking, tool use ou tool result.
+
+**Transcript**:
+A sequência de turnos e mensagens de uma thread.
+_Avoid_: Histórico
+
+**Runner**:
+Quem executa turnos. Na fase 1 só existe o runner local.
+
+## Extensões
+
+**Evento de hook**:
+Um dos 33 momentos nomeados do Claude Code em que um hook pode rodar, como `PreToolUse` ou `SessionStart`.
+
+## Referência
+
+**App de referência**:
+O app comercial baseado no Zed analisado em `~/Projects/delta/`. Nos documentos de lá ele também se chama "Trama".
+_Avoid_: Trama (para o app analisado), Delta
