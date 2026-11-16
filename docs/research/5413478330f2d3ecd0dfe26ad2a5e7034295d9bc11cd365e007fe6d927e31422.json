@@ -1,0 +1,59 @@
+{
+  "authorized_sources": [
+    {
+      "collected_at": "2026-11-16T18:00:00-03:00",
+      "id": "src-mission-request",
+      "independent": true,
+      "kind": "requirement",
+      "limitation": "",
+      "relation": "O pedido da pessoa define o M1 como trama-core + trama-db num workspace Cargo, com thread, mensagens e turnos persistidos, schema_version e migrations, mutation_version, e fechamento com commit, cargo clippy sem erros e cargo test verde.",
+      "snapshot": "docs/research/m1-mission-request.md",
+      "source": "docs/research/m1-mission-request.md",
+      "source_revision": "122cf9dfee3feac9ac37474a66d183d22dd26926cfead925f24e11531664f053",
+      "topic": "mission-request"
+    }
+  ],
+  "claim": "O M1 vai criar o trama-core, com os tipos e as regras de workspace, checkout, thread, turno, mensagem, fila e runner sem I/O, e o trama-db, que vai persistir esses dados em SQLite com migrations versionadas e concorrência otimista por mutation_version. O marco vai terminar em commit com cargo clippy e cargo test verdes.",
+  "claim_status": "unresolved",
+  "evidence": [],
+  "factual": true,
+  "independent_factual_sources": [],
+  "limitations": [
+    "Coleta e ranking não resolvem a claim nem demonstram acurácia ou calibração.",
+    "Independência, revisão e data da origem são declaradas pelo coletor; o sha256 verifica apenas o texto capturado.",
+    "Priorização requer decisão humana; não coletamos fontes nem repetimos pesquisa.",
+    "Pergunta factual sem fonte independente do artefato proposto."
+  ],
+  "not_collected": [
+    "src-mission-request"
+  ],
+  "prioritization": {
+    "action": "review",
+    "auto_advance": false,
+    "calibrated": false,
+    "confidence": 0.49,
+    "context_revision": "7f9536397c10bba14b38273283ebff879357f60b1ac370c88f5a8dc78ca087ca",
+    "evaluation_id": "e33a817b65f24b949d4327ffd3515880",
+    "gate_basis": "confidence_policy",
+    "mode": "real",
+    "origin": "jev",
+    "reason": "real_calibration_pending",
+    "selected_option": "mission-request",
+    "status": "needs_human"
+  },
+  "question": "O M1 vai criar o trama-core, com os tipos e as regras de workspace, checkout, thread, turno, mensagem, fila e runner sem I/O, e o trama-db, que vai persistir esses dados em SQLite com migrations versionadas e concorrência otimista por mutation_version. O marco vai terminar em commit com cargo clippy e cargo test verdes.",
+  "schema": 1,
+  "selected_topic": null,
+  "status": "needs_human",
+  "topics": [
+    {
+      "id": "mission-request",
+      "text": "Pedido da pessoa que define o escopo e as regras do M1"
+    },
+    {
+      "id": "reference-turns",
+      "text": "Como o app de referência trata um prompt enviado durante um turno aberto"
+    }
+  ],
+  "unavailable": []
+}

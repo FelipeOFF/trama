@@ -1,0 +1,26 @@
+{
+  "claim": "A spec adota esta decisão do grill como mudança a implementar: Enviar agora vai cancelar o turno aberto, mantendo as mensagens parciais, e abrir um turno novo com as mensagens da fila seguidas da mensagem nova.",
+  "claim_status": "unresolved",
+  "collection_diagnostic": "topic_selection_required",
+  "gaps": [
+    "Nenhuma evidência nova e pertinente para a lacuna."
+  ],
+  "history": {
+    "input": {
+      "path": "docs/research/ef114e07b3018a6dac8b724c42f32e4a4708176a9041a6e0a768ff91af67880f.json",
+      "revision": "ef114e07b3018a6dac8b724c42f32e4a4708176a9041a6e0a768ff91af67880f"
+    },
+    "previous": [],
+    "rejected_ids": [],
+    "selected_ids": []
+  },
+  "limitations": [
+    "Julgamentos Jev exigem revisão; scores não demonstram calibração ou autorização para avançar."
+  ],
+  "question": "A spec adota esta decisão do grill como mudança a implementar: Enviar agora vai cancelar o turno aberto, mantendo as mensagens parciais, e abrir um turno novo com as mensagens da fila seguidas da mensagem nova.",
+  "rejected": [],
+  "schema": 1,
+  "selected": [],
+  "selected_topic": null,
+  "status": "needs_human"
+}

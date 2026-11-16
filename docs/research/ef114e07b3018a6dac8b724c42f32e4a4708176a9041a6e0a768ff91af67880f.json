@@ -1,0 +1,59 @@
+{
+  "authorized_sources": [
+    {
+      "collected_at": "2026-11-16T18:00:00-03:00",
+      "id": "src-reference-turns",
+      "independent": true,
+      "kind": "source",
+      "limitation": "",
+      "relation": "No app de referência, um prompt enviado durante um turno aberto para o turno atual e começa outro na mesma thread, que é o comportamento de enviar agora que a spec descreve nas notas.",
+      "snapshot": "docs/research/m1-reference-behavior.md",
+      "source": "docs/research/m1-reference-behavior.md",
+      "source_revision": "f0d530a24c69e37e6d5cdeda4d9c876c98a4dbea9cf805e0ad7213245d55ee61",
+      "topic": "reference-turns"
+    }
+  ],
+  "claim": "A spec adota esta decisão do grill como mudança a implementar: Enviar agora vai cancelar o turno aberto, mantendo as mensagens parciais, e abrir um turno novo com as mensagens da fila seguidas da mensagem nova.",
+  "claim_status": "unresolved",
+  "evidence": [],
+  "factual": true,
+  "independent_factual_sources": [],
+  "limitations": [
+    "Coleta e ranking não resolvem a claim nem demonstram acurácia ou calibração.",
+    "Independência, revisão e data da origem são declaradas pelo coletor; o sha256 verifica apenas o texto capturado.",
+    "Priorização requer decisão humana; não coletamos fontes nem repetimos pesquisa.",
+    "Pergunta factual sem fonte independente do artefato proposto."
+  ],
+  "not_collected": [
+    "src-reference-turns"
+  ],
+  "prioritization": {
+    "action": "collect",
+    "auto_advance": false,
+    "calibrated": false,
+    "confidence": 0.2,
+    "context_revision": "bb10aae3d3387f2af498f36087e70dd9d2fb87290435a5bb8aa8a50b45a672ee",
+    "evaluation_id": "22a80218b9fa4d3eb785f4d4744fed10",
+    "gate_basis": "confidence_policy",
+    "mode": "real",
+    "origin": "jev",
+    "reason": "insufficient_context",
+    "selected_option": null,
+    "status": "needs_human"
+  },
+  "question": "A spec adota esta decisão do grill como mudança a implementar: Enviar agora vai cancelar o turno aberto, mantendo as mensagens parciais, e abrir um turno novo com as mensagens da fila seguidas da mensagem nova.",
+  "schema": 1,
+  "selected_topic": null,
+  "status": "needs_human",
+  "topics": [
+    {
+      "id": "mission-request",
+      "text": "Pedido da pessoa que define o escopo e as regras do M1"
+    },
+    {
+      "id": "reference-turns",
+      "text": "Como o app de referência trata um prompt enviado durante um turno aberto"
+    }
+  ],
+  "unavailable": []
+}

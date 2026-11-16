@@ -1,0 +1,26 @@
+{
+  "claim": "O M1 vai criar o trama-core, com os tipos e as regras de workspace, checkout, thread, turno, mensagem, fila e runner sem I/O, e o trama-db, que vai persistir esses dados em SQLite com migrations versionadas e concorrência otimista por mutation_version. O marco vai terminar em commit com cargo clippy e cargo test verdes.",
+  "claim_status": "unresolved",
+  "collection_diagnostic": "topic_selection_required",
+  "gaps": [
+    "Nenhuma evidência nova e pertinente para a lacuna."
+  ],
+  "history": {
+    "input": {
+      "path": "docs/research/5413478330f2d3ecd0dfe26ad2a5e7034295d9bc11cd365e007fe6d927e31422.json",
+      "revision": "5413478330f2d3ecd0dfe26ad2a5e7034295d9bc11cd365e007fe6d927e31422"
+    },
+    "previous": [],
+    "rejected_ids": [],
+    "selected_ids": []
+  },
+  "limitations": [
+    "Julgamentos Jev exigem revisão; scores não demonstram calibração ou autorização para avançar."
+  ],
+  "question": "O M1 vai criar o trama-core, com os tipos e as regras de workspace, checkout, thread, turno, mensagem, fila e runner sem I/O, e o trama-db, que vai persistir esses dados em SQLite com migrations versionadas e concorrência otimista por mutation_version. O marco vai terminar em commit com cargo clippy e cargo test verdes.",
+  "rejected": [],
+  "schema": 1,
+  "selected": [],
+  "selected_topic": null,
+  "status": "needs_human"
+}

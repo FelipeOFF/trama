@@ -55,3 +55,35 @@ A checagem de formulação oscila perto do corte: decisões que passaram numa te
 - `fidelity:problem`: ciclos encerrados (`evidence_gate_closed`), agora `verified` aceitável como resíduo.
 - `fidelity:solution`: pesquisa terminou em `contradiction` (a listagem atual sem crates foi lida como desmentido de "o M1 vai entregar dois crates"). Saída `human_decision`: claim contradita não entra como resíduo.
 - Exceção para a pessoa: reprovar a spec (`spec_reject`) para reenviá-la com a solução reescrita (o workspace Cargo será criado; sem `cargo fmt`), ou trazer uma fonte nova que sustente a solução para outro ciclo.
+
+## Run v3 (`3f841e05cd3947dfbf32ad34713d4d40`), síntese de 2026-11-16
+
+O grill consolidado com `grill-with-docs` foi gravado com uma decisão por item `Dxx` (27 decisões). A spec foi
+gravada na revisão 57 do run, spec `9c7c35a8…`, depois destas ações:
+
+| Tentativa | Resultado | Ação |
+|---|---|---|
+| `synth-1` | `payload_too_large` (68.929 bytes), depois falha de conexão com o host | saiu a fonte `m1-reference-app.md`; mesma chave retomada quando o host voltou |
+| `synth-1` (retomada) | `wording_rejected` em `checkout_marker` (`beyond_sources` 0,81) | reformulate: "O Trama vai reconhecer um checkout já aberto por um marcador local em .trama/ com os ids do workspace e do checkout." |
+| `synth-2` | `payload_too_large` no `jev_verify` (68.622) | saiu a fonte `m1-public-docs.md`; mesma chave |
+| `synth-2` (retomada) | `wording_rejected` em `evolve_on_read` (`beyond_sources` 0,81, texto literal da opção D19) | reformulate: "Na leitura, o trama-db vai evoluir um payload versionado até a versão atual, por passos puros." |
+| `synth-3` | `payload_too_large` no `spec_submit` (68.289, depois 64.028) | `newer_db`, `stale_write`, `evolve_on_read`, `ids`, `queue_default`, `schema_version` e `mutation_version` foram para as notas com o texto literal da opção do grill; histórias de 22 para 12; testes de 7 para 5; sem cabeçalho nas notas; fora de escopo sem o que está literal nas notas |
+| `synth-3` (retomada) | spec gravada: `spec_review`, revisão 57, spec `9c7c35a8…` | — |
+
+Lacunas da revisão 57:
+
+- 7 `wording_check_review` (`crates`, `workspace_checkouts`, `checkout_marker`, `sqlite_layer`,
+  `transcript_relational`, `turn_states`, `one_open_turn`), nenhuma probabilidade acima de 0,80: saída
+  `accept_wording_residual`, coberta pelo aceite de resíduos da pessoa.
+- `fidelity:solution`: `verified`, confiança 0,74 (supports 0,83).
+- `coverage:0aa6859a…` (D16, enviar agora): `verified`, confiança 0,77 (supports 0,85, contradicts 0,12). O texto
+  da decisão está literal nas notas.
+
+Pesquisa das duas claims (`residual_cycles_open` antes de qualquer aceite):
+
+- `fidelity:solution`, ciclo `trama-m1-v3-research-solution-1`, fonte `docs/research/m1-mission-request.md`
+  (recorte literal do pedido da pessoa, `requirement`): parou em `topic_selection_required`.
+- `coverage:0aa6859a…`, ciclo `trama-m1-v3-research-sendnow-1`, fonte `docs/research/m1-reference-behavior.md`
+  (seção de turnos): parou em `topic_selection_required`.
+
+A escolha do tema de cada ciclo ficou para a pessoa.
