@@ -47,3 +47,11 @@ A checagem de formulação oscila perto do corte: decisões que passaram numa te
 
 - `fidelity:problem`: ciclo reservado com a fonte `docs/research/m1-repo-state.md` (listagem da main publicada). Parou em `topic_selection_required`: a escolha do tema ficou para uma pessoa. O reparo previsto tira `cargo fmt` da solução, porque nenhuma fonte o cita.
 - `fidelity:solution`: ciclo ainda não aberto.
+
+## Estado em 2026-11-16 (fim da invocação)
+
+- Spec `079e503d…` em `spec_review`, revisão do run 34, não publicada.
+- A pessoa escolheu o tema "estado do repositório" e aceitou os resíduos. O aceite ainda não foi registrado no host porque não cobriria todas as lacunas.
+- `fidelity:problem`: ciclos encerrados (`evidence_gate_closed`), agora `verified` aceitável como resíduo.
+- `fidelity:solution`: pesquisa terminou em `contradiction` (a listagem atual sem crates foi lida como desmentido de "o M1 vai entregar dois crates"). Saída `human_decision`: claim contradita não entra como resíduo.
+- Exceção para a pessoa: reprovar a spec (`spec_reject`) para reenviá-la com a solução reescrita (o workspace Cargo será criado; sem `cargo fmt`), ou trazer uma fonte nova que sustente a solução para outro ciclo.
