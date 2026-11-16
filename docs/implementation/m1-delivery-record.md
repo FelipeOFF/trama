@@ -34,3 +34,31 @@ Checks declarados no manifesto da entrega:
   ela, bastam critérios `verified`. A delegação não inclui `draft_pr`, então o draft espera a pessoa.
 - No ac-8, o cliente nomeia cada check pelo primeiro termo do comando, e os três aparecem como `cargo` na evidência.
 - Fronteira: só T01. T02 e T08 começam quando o T01 tiver um draft verificado.
+
+Depois da autorização da pessoa: a `main` foi para o GitHub, e o draft do T01 abriu como PR #10
+(`feat/versioned_local_db` → `main`). Sem o contexto extra da verificação automática, os 9 critérios saíram
+`verified` com confiança de 0,91 a 1,00.
+
+## T08 — Eventos de hook do Claude Code (#4)
+
+Empilhado sobre o draft do T01. Branch `feat/claude_code_hook_events`, commit `caf070e`. `HookEvent` com os 33
+eventos na ordem do Claude Code 2.1.325, conversão de e para texto e erro tipado para nome desconhecido. Checks
+verdes. Draft: PR #11 (→ `feat/versioned_local_db`).
+
+## T02 — Abrir qualquer diretório como workspace (#3)
+
+Empilhado sobre o draft do T01. Branch `feat/open_any_directory`, commit `b148f5a`. Migration 0002, marcador
+`.trama/checkout.local.json` fora do git, git common dir lido sem o binário, pasta movida, cópia, diretório sem
+escrita, checkout indisponível, nome padrão, renomeação e ordem. Dependências novas: `serde` e `serde_json`
+(marcador em JSON). Checks verdes, 40 testes. Draft: PR #12 (→ `feat/versioned_local_db`).
+
+## T03 — Threads de um workspace (#5): parado
+
+Empilhado sobre o draft do T02. Branch `feat/workspace_threads`, commit `53e6c12`. Migration 0003, criar, listar,
+renomear, arquivar e desarquivar, `mutation_version` com `UPDATE … WHERE mutation_version = ?` e `Conflict`.
+Checks verdes, 47 testes.
+
+Verificação: ac-1, ac-2, ac-3 e ac-5 `verified` (1,00); **ac-4 `unsupported` (0,70)**. O ac-4 exige que mutações
+de turnos e de mensagens subam a `mutation_version`, mas turnos e mensagens só existem no T04, que depende do T03.
+É um defeito do grafo: o critério depende de trabalho de um ticket posterior. Com uma claim `unsupported` o
+draft não abre, e T04, T05, T06 e T07 ficam sem caminho, porque cada um espera um draft verificado do bloqueador.
