@@ -5,15 +5,32 @@ mod common;
 
 use common::{Env, START, env, model, text};
 use trama_core::{FailureCategory, Thread, ThreadStatus, Timestamp, Turn, TurnState};
-use trama_db::{Db, DbError};
+use trama_db::DbError;
 
 const HOUR: i64 = 3_600_000;
 
 impl Env {
+    /// O limite de uso com a retomada automática ligada.
     fn limit(&mut self, thread: &Thread, turn: &Turn, resume_at: Option<Timestamp>) -> Turn {
+        self.limit_with(thread, turn, resume_at, true)
+    }
+
+    fn limit_with(
+        &mut self,
+        thread: &Thread,
+        turn: &Turn,
+        resume_at: Option<Timestamp>,
+        auto_resume: bool,
+    ) -> Turn {
         let version = self.version(thread);
         self.db
-            .hit_usage_limit(turn.id, resume_at, "limite semanal atingido", version)
+            .hit_usage_limit(
+                turn.id,
+                resume_at,
+                auto_resume,
+                "limite semanal atingido",
+                version,
+            )
             .unwrap()
     }
 }
@@ -63,10 +80,9 @@ fn a_usage_limit_without_a_return_time_fails_as_rate_limited() {
 #[test]
 fn with_auto_resume_off_a_usage_limit_fails_and_keeps_the_return_time() {
     let mut env = env();
-    env.db.set_auto_resume(false).unwrap();
     let (thread, turn) = env.streaming();
 
-    let failed = env.limit(&thread, &turn, Some(at(HOUR)));
+    let failed = env.limit_with(&thread, &turn, Some(at(HOUR)), false);
 
     assert_eq!(
         failed.state,
@@ -76,21 +92,8 @@ fn with_auto_resume_off_a_usage_limit_fails_and_keeps_the_return_time() {
             resume_at: Some(at(HOUR)),
         }
     );
-    env.db = Db::open(&env.db_path(), env.clock.clone()).unwrap();
+    env.reopen();
     assert_eq!(env.db.turn(turn.id).unwrap().state, failed.state);
-}
-
-#[test]
-fn auto_resume_is_on_by_default_and_the_choice_persists() {
-    let mut env = env();
-    assert!(env.db.auto_resume().unwrap());
-
-    env.db.set_auto_resume(false).unwrap();
-    env.db = Db::open(&env.db_path(), env.clock.clone()).unwrap();
-    assert!(!env.db.auto_resume().unwrap());
-
-    env.db.set_auto_resume(true).unwrap();
-    assert!(env.db.auto_resume().unwrap());
 }
 
 #[test]
@@ -102,7 +105,7 @@ fn after_reopening_a_waiting_turn_whose_time_has_passed_is_ready_to_resume_at_on
     env.limit(&second_thread, &later, Some(at(3 * HOUR)));
 
     env.clock.advance(2 * HOUR);
-    env.db = Db::open(&env.db_path(), env.clock.clone()).unwrap();
+    env.reopen();
 
     let ready: Vec<_> = env
         .db

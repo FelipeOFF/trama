@@ -47,11 +47,6 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "queue",
         sql: include_str!("../migrations/0005_queue.sql"),
     },
-    Migration {
-        version: 6,
-        name: "settings",
-        sql: include_str!("../migrations/0006_settings.sql"),
-    },
 ];
 
 /// A versão de schema mais nova que este binário conhece.
