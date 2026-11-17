@@ -1,12 +1,12 @@
 //! A adoção: o workspace que abre traz para si um repositório que a busca encontrou dentro dele e
-//! que tinha workspace próprio, com os checkouts e as threads.
+//! que tinha workspace próprio, com o workspace antigo inteiro.
 
 use std::path::{Path, PathBuf};
 
-use rusqlite::{Transaction, named_params, params};
+use rusqlite::{ToSql, Transaction};
 use trama_core::{CheckoutId, RepositoryId, Timestamp, WorkspaceId};
 
-use crate::{DbError, repositories};
+use crate::{DbError, batch};
 
 /// Uma pasta que a busca encontrou no workspace e que pertence a outro.
 pub(crate) struct Stray<'a> {
@@ -14,158 +14,246 @@ pub(crate) struct Stray<'a> {
     pub(crate) from: WorkspaceId,
     /// O checkout da pasta, quando ela já é um.
     pub(crate) checkout: Option<CheckoutId>,
+    /// O repositório do checkout da pasta, quando ele tem um.
+    pub(crate) repository: Option<RepositoryId>,
     /// O git common dir da pasta.
     pub(crate) common: Option<&'a str>,
     /// O caminho da pasta relativo à raiz do workspace que abre.
     pub(crate) path: &'a Path,
 }
 
-/// Os checkouts do repositório no workspace antigo: o da pasta, os do repositório e os ainda sem
-/// repositório com o mesmo git common dir. `{c}` é o nome da tabela `checkouts` na consulta.
-const OF_REPOSITORY: &str = "{c}.workspace_id = :from
-    AND ({c}.id = :checkout OR {c}.repository_id = :repository
-         OR ({c}.repository_id IS NULL AND {c}.git_common_dir = :common))";
-
-/// Um checkout que a adoção leva.
-struct Moved {
-    id: Vec<u8>,
-    root: PathBuf,
-    workspace_root: bool,
-}
-
-/// Move para `workspace` o repositório de outro workspace a que a pasta pertence, com todos os
-/// checkouts dele e as threads desses checkouts; a `mutation_version` de cada thread movida sobe.
+/// Traz para `workspace` os workspaces antigos das pastas, inteiros, e devolve os que trouxe.
 ///
-/// O repositório é o do checkout da pasta ou, sem ele, o do outro workspace com o mesmo git common
-/// dir. Vão junto os checkouts do outro workspace ainda sem repositório e com o mesmo git common
-/// dir, e os que montam uma linha do tempo de uma árvore nascida nesses checkouts: a árvore, que
-/// fica no workspace do checkout onde nasceu, as linhas do tempo e as montagens ficam como estão. O repositório passa a ficar no caminho da pasta.
+/// Só adota quando o repositório da pasta é a raiz do workspace antigo: o checkout da raiz dele é
+/// o checkout da pasta, pertence ao repositório ou, ainda sem repositório, tem o mesmo git common
+/// dir (E39). O repositório é o do checkout da pasta ou, sem ele, o do workspace antigo com o mesmo
+/// git common dir, o mais antigo, e passa a ficar no caminho da pasta. Um repositório que não é a
+/// raiz fica onde está, para dois workspaces, um dentro do outro, não trocarem o repositório a cada
+/// abertura; também fica quando `workspace` já tem um repositório nesse caminho.
 ///
-/// Nada muda, e volta `false`, quando `workspace` já tem um repositório nesse caminho ou quando o
-/// repositório é um repositório interno do outro workspace: um checkout dele fica dentro da raiz
-/// do outro, sem ser a raiz. Assim dois workspaces, um dentro do outro, não trocam o repositório a
-/// cada abertura. O outro workspace, se ficar sem checkouts nem repositórios, é apagado; com algum
-/// deles, continua existindo com o que sobrou.
+/// Adotado, o workspace antigo vem inteiro (E40): todos os checkouts dele, com as threads, e a
+/// `mutation_version` de cada thread sobe. Os checkouts dos outros repositórios dele, como um
+/// repositório interno de um repositório interno, entram como checkouts comuns, e esses
+/// repositórios e o workspace antigo são apagados. A árvore, as linhas do tempo e as montagens de
+/// cada checkout ficam como estão.
 ///
-/// Tudo roda na transação de quem chama: ou tudo muda, ou nada.
+/// Lê e grava em lote, numa consulta ou num statement por tabela, e tudo roda na transação de quem
+/// chama: ou tudo muda, ou nada.
 pub(crate) fn adopt(
     tx: &Transaction<'_>,
     now: Timestamp,
     workspace: WorkspaceId,
-    stray: &Stray<'_>,
-) -> Result<bool, DbError> {
-    let repository = repository_of(tx, stray)?;
-    if repository.is_some() && repositories::at(tx, workspace, stray.path)?.is_some() {
-        return Ok(false);
+    strays: &[Stray<'_>],
+) -> Result<Vec<WorkspaceId>, DbError> {
+    if strays.is_empty() {
+        return Ok(Vec::new());
     }
-    let moved = moved(tx, stray, repository)?;
-    if is_inner(tx, stray.from, &moved)? {
-        return Ok(false);
+    let mut involved: Vec<WorkspaceId> = strays.iter().map(|stray| stray.from).collect();
+    involved.push(workspace);
+    involved.sort();
+    involved.dedup();
+    let mut repositories = repositories_of(tx, &involved)?;
+    let roots = roots_of(tx, &involved)?;
+    let mut adopted: Vec<(WorkspaceId, Option<RepositoryId>, &Path)> = Vec::new();
+    for stray in strays {
+        if adopted.iter().any(|(from, _, _)| *from == stray.from) {
+            continue;
+        }
+        let repository = stray.repository.or_else(|| {
+            let common = stray.common?;
+            repositories
+                .iter()
+                .find(|known| known.workspace == stray.from && known.common == common)
+                .map(|known| known.id)
+        });
+        let taken = repositories
+            .iter()
+            .any(|known| known.workspace == workspace && known.path == stray.path);
+        if repository.is_some() && taken {
+            continue;
+        }
+        let Some(root) = roots.iter().find(|root| root.workspace == stray.from) else {
+            continue;
+        };
+        let is_root = Some(root.id) == stray.checkout
+            || (repository.is_some() && root.repository == repository)
+            || (root.repository.is_none()
+                && root.common.is_some()
+                && root.common.as_deref() == stray.common);
+        if !is_root {
+            continue;
+        }
+        if let Some(moved) = repositories
+            .iter_mut()
+            .find(|known| Some(known.id) == repository)
+        {
+            moved.workspace = workspace;
+            moved.path = stray.path.to_path_buf();
+        }
+        adopted.push((stray.from, repository, stray.path));
     }
+    if adopted.is_empty() {
+        return Ok(Vec::new());
+    }
+    move_whole(tx, now, workspace, &adopted)?;
+    Ok(adopted.into_iter().map(|(from, _, _)| from).collect())
+}
+
+/// Grava a adoção dos workspaces antigos: o repositório de cada um vai para o caminho dele em
+/// `workspace`, e o resto do workspace antigo vem junto.
+fn move_whole(
+    tx: &Transaction<'_>,
+    now: Timestamp,
+    workspace: WorkspaceId,
+    adopted: &[(WorkspaceId, Option<RepositoryId>, &Path)],
+) -> Result<(), DbError> {
     // Checkout e threads apontam um para o outro pelo par (id, workspace); no meio da mudança o
     // par fica pela metade, e a SQLite confere as chaves no commit.
     tx.pragma_update(None, "defer_foreign_keys", true)?;
-    if let Some(repository) = repository {
-        tx.execute(
-            "UPDATE repositories SET workspace_id = ?2, path = ?3 WHERE id = ?1",
-            params![
-                repository.as_bytes(),
-                workspace.as_bytes(),
-                stray.path.to_string_lossy()
-            ],
-        )?;
-    }
-    for checkout in &moved {
-        tx.execute(
-            "UPDATE checkouts SET workspace_id = ?2, workspace_root = 0 WHERE id = ?1",
-            params![checkout.id, workspace.as_bytes()],
-        )?;
-    }
-    tx.execute(
-        "UPDATE threads SET workspace_id = :to, mutation_version = mutation_version + 1,
-         updated_at = :now
-         WHERE workspace_id = :from
-           AND checkout_id IN (SELECT id FROM checkouts WHERE workspace_id = :to)",
-        named_params! {
-            ":from": stray.from.as_bytes(),
-            ":to": workspace.as_bytes(),
-            ":now": now.as_millis(),
-        },
-    )?;
-    tx.execute(
-        "DELETE FROM workspaces WHERE id = :from
-           AND NOT EXISTS (SELECT 1 FROM checkouts WHERE workspace_id = :from)
-           AND NOT EXISTS (SELECT 1 FROM repositories WHERE workspace_id = :from)",
-        named_params! { ":from": stray.from.as_bytes() },
-    )?;
-    Ok(true)
-}
-
-/// O repositório do outro workspace a que a pasta pertence.
-fn repository_of(tx: &Transaction<'_>, stray: &Stray<'_>) -> Result<Option<RepositoryId>, DbError> {
-    if let Some(checkout) = stray.checkout {
-        let own: Option<Vec<u8>> = tx.query_row(
-            "SELECT repository_id FROM checkouts WHERE id = ?1",
-            [checkout.as_bytes()],
-            |row| row.get(0),
-        )?;
-        if let Some(own) = own {
-            return Ok(Some(RepositoryId::from_bytes(&own)?));
-        }
-    }
-    match stray.common {
-        Some(common) => repositories::with_common_dir(tx, stray.from, common),
-        None => Ok(None),
-    }
-}
-
-/// Os checkouts que a adoção leva: os do repositório e os que montam uma linha do tempo de uma
-/// árvore nascida num deles, do sync ou de uma revisão git.
-fn moved(
-    tx: &Transaction<'_>,
-    stray: &Stray<'_>,
-    repository: Option<RepositoryId>,
-) -> Result<Vec<Moved>, DbError> {
-    let mut statement = tx.prepare(&format!(
-        "SELECT id, root_path, workspace_root FROM checkouts
-         WHERE {own} OR (workspace_id = :from AND id IN (
-             SELECT mounts.checkout_id FROM mounts
-             JOIN timelines ON timelines.id = mounts.timeline_id
-             WHERE timelines.tree_id IN (
-                 SELECT trees.id FROM trees
-                 JOIN checkouts AS direct ON direct.id = trees.checkout_id
-                 WHERE {direct})))
-         ORDER BY created_at, id",
-        own = OF_REPOSITORY.replace("{c}", "checkouts"),
-        direct = OF_REPOSITORY.replace("{c}", "direct"),
-    ))?;
-    let rows = statement.query_map(
-        named_params! {
-            ":from": stray.from.as_bytes(),
-            ":checkout": stray.checkout.as_ref().map(CheckoutId::as_bytes),
-            ":repository": repository.as_ref().map(RepositoryId::as_bytes),
-            ":common": stray.common,
-        },
-        |row| {
-            Ok(Moved {
-                id: row.get(0)?,
-                root: PathBuf::from(row.get::<_, String>(1)?),
-                workspace_root: row.get(2)?,
-            })
-        },
-    )?;
-    Ok(rows.collect::<Result<_, _>>()?)
-}
-
-/// Se o repositório é interno do outro workspace: a raiz do outro não vai junto, e um checkout que
-/// vai fica dentro dessa raiz.
-fn is_inner(tx: &Transaction<'_>, from: WorkspaceId, moved: &[Moved]) -> Result<bool, DbError> {
-    let Some(old_root) = repositories::workspace_root(tx, from)? else {
-        return Ok(false);
-    };
-    let owns_root = moved.iter().any(|checkout| checkout.workspace_root);
-    let inside = moved
+    let to = workspace.as_bytes();
+    let paths: Vec<(&[u8; 16], String)> = adopted
         .iter()
-        .any(|checkout| checkout.root != old_root && checkout.root.starts_with(&old_root));
-    Ok(!owns_root && inside)
+        .filter_map(|(_, repository, path)| {
+            Some((
+                repository.as_ref()?.as_bytes(),
+                path.to_string_lossy().into_owned(),
+            ))
+        })
+        .collect();
+    let rows: Vec<[&dyn ToSql; 3]> = paths
+        .iter()
+        .map(|(id, path)| [*id as &dyn ToSql, path, to])
+        .collect();
+    batch::rows(
+        tx,
+        "UPDATE repositories SET workspace_id = moved.column3, path = moved.column2
+         FROM (VALUES {rows}) AS moved WHERE repositories.id = moved.column1",
+        &rows,
+    )?;
+    let from: Vec<&dyn ToSql> = adopted
+        .iter()
+        .map(|(from, _, _)| from.as_bytes() as &dyn ToSql)
+        .collect();
+    // O que ficou nos workspaces antigos são os outros repositórios: os checkouts deles viram
+    // checkouts comuns, e eles saem.
+    batch::execute(
+        tx,
+        "UPDATE checkouts SET repository_id = NULL
+         WHERE repository_id IN (SELECT id FROM repositories WHERE workspace_id IN ({list}))",
+        &[],
+        &from,
+    )?;
+    batch::execute(
+        tx,
+        "DELETE FROM repositories WHERE workspace_id IN ({list})",
+        &[],
+        &from,
+    )?;
+    batch::execute(
+        tx,
+        "UPDATE checkouts SET workspace_id = ?, workspace_root = 0 WHERE workspace_id IN ({list})",
+        &[to],
+        &from,
+    )?;
+    batch::execute(
+        tx,
+        "UPDATE threads SET workspace_id = ?, mutation_version = mutation_version + 1,
+         updated_at = ? WHERE workspace_id IN ({list})",
+        &[to, &now.as_millis()],
+        &from,
+    )?;
+    batch::execute(
+        tx,
+        "DELETE FROM workspaces WHERE id IN ({list})",
+        &[],
+        &from,
+    )
+}
+
+/// Um repositório de um dos workspaces da adoção.
+struct Known {
+    id: RepositoryId,
+    workspace: WorkspaceId,
+    path: PathBuf,
+    common: String,
+}
+
+/// Os repositórios dos workspaces, do mais antigo para o mais novo.
+fn repositories_of(
+    tx: &Transaction<'_>,
+    workspaces: &[WorkspaceId],
+) -> Result<Vec<Known>, DbError> {
+    let ids: Vec<&dyn ToSql> = workspaces
+        .iter()
+        .map(|id| id.as_bytes() as &dyn ToSql)
+        .collect();
+    let mut rows = batch::select(
+        tx,
+        "SELECT id, workspace_id, path, git_common_dir, created_at FROM repositories
+         WHERE workspace_id IN ({list})",
+        &[],
+        &ids,
+        |row| {
+            Ok((
+                row.get::<_, Vec<u8>>(0)?,
+                row.get::<_, Vec<u8>>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, i64>(4)?,
+            ))
+        },
+    )?;
+    rows.sort_by(|a, b| (a.4, &a.0).cmp(&(b.4, &b.0)));
+    rows.into_iter()
+        .map(|(id, workspace, path, common, _)| {
+            Ok(Known {
+                id: RepositoryId::from_bytes(&id)?,
+                workspace: WorkspaceId::from_bytes(&workspace)?,
+                path: PathBuf::from(path),
+                common,
+            })
+        })
+        .collect()
+}
+
+/// O checkout da raiz de um dos workspaces da adoção.
+struct Root {
+    id: CheckoutId,
+    workspace: WorkspaceId,
+    repository: Option<RepositoryId>,
+    common: Option<String>,
+}
+
+fn roots_of(tx: &Transaction<'_>, workspaces: &[WorkspaceId]) -> Result<Vec<Root>, DbError> {
+    let ids: Vec<&dyn ToSql> = workspaces
+        .iter()
+        .map(|id| id.as_bytes() as &dyn ToSql)
+        .collect();
+    batch::select(
+        tx,
+        "SELECT id, workspace_id, repository_id, git_common_dir FROM checkouts
+         WHERE workspace_root = 1 AND workspace_id IN ({list})",
+        &[],
+        &ids,
+        |row| {
+            Ok((
+                row.get::<_, Vec<u8>>(0)?,
+                row.get::<_, Vec<u8>>(1)?,
+                row.get::<_, Option<Vec<u8>>>(2)?,
+                row.get::<_, Option<String>>(3)?,
+            ))
+        },
+    )?
+    .into_iter()
+    .map(|(id, workspace, repository, common)| {
+        Ok(Root {
+            id: CheckoutId::from_bytes(&id)?,
+            workspace: WorkspaceId::from_bytes(&workspace)?,
+            repository: repository
+                .map(|bytes| RepositoryId::from_bytes(&bytes))
+                .transpose()?,
+            common,
+        })
+    })
+    .collect()
 }

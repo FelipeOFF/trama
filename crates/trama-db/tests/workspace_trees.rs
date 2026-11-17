@@ -328,3 +328,47 @@ fn a_repository_found_after_the_root_has_a_tree_leaves_the_root_tree_for_its_own
     );
     assert_eq!(env.tree_paths(&api), [".trama/.gitignore", "main.rs"]);
 }
+
+#[test]
+fn a_file_of_the_root_timeline_inside_the_folder_of_a_repository_is_not_written_there() {
+    use trama_db::{MergeWarning, PostponeReason};
+
+    let mut env = env();
+    env.repo("api");
+    env.write("README.md", "acme\n");
+    env.write("api/main.rs", "fn main() {}\n");
+    let opened = env.open();
+    let api = env.checkout(&opened, "api");
+    let main = env.db.sync_checkout(opened.checkout.id).unwrap().timeline;
+    let fork = env.db.fork_timeline(main.id).unwrap();
+    // Montada fora da raiz, a linha do tempo não tem o repositório: lá `api` é uma pasta comum.
+    let elsewhere = env.root.parent().unwrap().join("acme-fork");
+    let agent = env.db.mount_timeline(fork.id, &elsewhere).unwrap();
+    fs::create_dir_all(agent.root.join("api")).unwrap();
+    fs::write(agent.root.join("api/intruso.rs"), "// da raiz\n").unwrap();
+
+    let merged = env.db.merge_timeline(fork.id, main.id).unwrap();
+
+    let excluded = PostponeReason::Excluded {
+        within: "api".to_owned(),
+    };
+    assert_eq!(
+        merged.warnings,
+        [MergeWarning::Postponed {
+            checkout: opened.checkout.id,
+            path: PathBuf::from("api/intruso.rs"),
+            reason: excluded.clone(),
+        }]
+    );
+    assert!(!env.root.join("api/intruso.rs").exists());
+    let synced = env.db.sync_checkout(opened.checkout.id).unwrap();
+    assert_eq!(
+        synced.warnings,
+        [SyncWarning::Postponed {
+            checkout: opened.checkout.id,
+            path: PathBuf::from("api/intruso.rs"),
+            reason: excluded,
+        }]
+    );
+    assert_eq!(env.tree_paths(&api), [".trama/.gitignore", "main.rs"]);
+}

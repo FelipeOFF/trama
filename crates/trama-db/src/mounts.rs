@@ -4,25 +4,17 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use rusqlite::{Connection, OptionalExtension, Transaction, params};
-use trama_core::{
-    Checkout, CheckoutId, Identity, Timeline, TimelineId, Timestamp, TreeId, Vcs, WorkspaceId,
-};
+use rusqlite::{Connection, OptionalExtension, Transaction};
+use trama_core::{Checkout, CheckoutId, Timeline, TimelineId, Timestamp, TreeId, WorkspaceId};
 use trama_sync::SyncError;
 
 use crate::marker::{self, Kind, Marker};
-use crate::workspaces::{self, path_text, target_path};
-use crate::{Db, DbError, sync, trees};
+use crate::workspaces::{self, NewCheckout, path_text, target_path};
+use crate::{ActionAvailability, Db, DbError, sync, trees};
 
-/// Se uma linha do tempo pode ser montada num diretório.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum MountAvailability {
-    /// O diretório não existe ou está vazio: a montagem o cria, se preciso, e escreve nele a
-    /// linha do tempo.
-    Available,
-    /// O diretório não serve; quem mostra a ação a desabilita com o motivo.
-    Unavailable(MountUnavailable),
-}
+/// Se uma linha do tempo pode ser montada num diretório: disponível quando ele não existe ou está
+/// vazio, e a montagem o cria, se preciso, e escreve nele a linha do tempo.
+pub type MountAvailability = ActionAvailability<MountUnavailable>;
 
 /// Por que um diretório não serve para montar uma linha do tempo.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -164,13 +156,6 @@ fn tree_workspace(conn: &Connection, tree: TreeId) -> Result<WorkspaceId, DbErro
     Ok(WorkspaceId::from_bytes(&found)?)
 }
 
-fn write_error(path: &Path, error: impl ToString) -> DbError {
-    DbError::Sync(SyncError::Write {
-        path: path.to_path_buf(),
-        reason: error.to_string(),
-    })
-}
-
 /// Escreve a linha do tempo em `dir`, criado se preciso, e registra nele um checkout novo do
 /// workspace da árvore, com a linha do tempo montada e o índice do que foi escrito.
 fn mount(
@@ -186,27 +171,22 @@ fn mount(
     let files = tree.files(&heads)?;
     let blobs = trees::blobs_of(tx, mounted.tree_id, &files)?;
 
-    fs::create_dir_all(dir).map_err(|error| write_error(dir, error))?;
-    let exported = trama_sync::export(dir, &files, &[], &blobs)?;
+    fs::create_dir_all(dir).map_err(|error| SyncError::write(dir, error))?;
+    let exported = trama_sync::export(dir, &marker::local_paths(), &files, &[], &blobs)?;
     // O diretório é novo: um arquivo que não pôde ser escrito derruba a montagem.
     if let Some(postponed) = exported.postponed.first() {
-        return Err(write_error(&dir.join(&postponed.path), &postponed.reason));
+        return Err(SyncError::write(&dir.join(&postponed.path), &postponed.reason).into());
     }
     let index = exported.upserted;
-    let root = path_text(dir)?;
     let checkout = CheckoutId::new();
-    tx.execute(
-        "INSERT INTO checkouts (id, workspace_id, root_path, vcs, identity, created_at,
-         last_opened_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
-        params![
-            checkout.as_bytes(),
-            workspace.as_bytes(),
-            root,
-            Vcs::None.as_str(),
-            Identity::Marker.as_str(),
-            now.as_millis()
-        ],
-    )?;
+    let new = NewCheckout {
+        id: checkout,
+        workspace,
+        root: path_text(dir)?,
+        common: None,
+        workspace_root: false,
+    };
+    workspaces::insert_checkouts(tx, &[new], now)?;
     trees::insert_mount(tx, checkout, timeline, &heads, now)?;
     sync::write_index(tx, checkout, &index, &[])?;
     // Depois da linha do tempo, para o `.trama/.gitignore` dela já estar no lugar.
@@ -214,7 +194,7 @@ fn mount(
         workspace,
         checkout,
     };
-    marker::write(dir, ids, Kind::Checkout).map_err(|error| write_error(dir, error))?;
+    marker::write(dir, ids, Kind::Checkout).map_err(|error| SyncError::write(dir, error))?;
     workspaces::checkout(tx, checkout)
 }
 
@@ -231,10 +211,7 @@ impl Db {
     ) -> Result<MountAvailability, DbError> {
         self.read(|tx| {
             let timeline = trees::timeline(tx, timeline)?;
-            Ok(match decide(tx, &timeline, dir)?.1 {
-                Some(reason) => MountAvailability::Unavailable(reason),
-                None => MountAvailability::Available,
-            })
+            Ok(decide(tx, &timeline, dir)?.1.into())
         })
     }
 

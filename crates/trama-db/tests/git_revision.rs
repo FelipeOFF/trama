@@ -20,7 +20,7 @@ fn repository() -> (common::Env, CheckoutId, PathBuf) {
     let mut env = common::env();
     let root = env.opened.checkout.root.clone();
     common::git(&root, &["init", "-q"]);
-    let checkout = env.db.open_dir(&root).unwrap().checkout.id;
+    let checkout = env.db.open_workspace(&root).unwrap().checkout.id;
     (env, checkout, root)
 }
 
@@ -244,82 +244,6 @@ fn the_tree_keeps_the_commit_of_the_revision_as_its_base_and_belongs_to_the_chec
 }
 
 #[test]
-fn a_tree_recorded_before_trees_had_a_checkout_belongs_to_the_checkout_that_mounts_its_main_timeline()
- {
-    use rusqlite::{Connection, params};
-    use trama_core::{TimelineId, Timestamp, TreeId, WorkspaceId};
-    use trama_db::{Db, MIGRATIONS};
-
-    let (dir, clock, _) = common::temp_db();
-    let root = dir.path().join("projeto");
-    fs::create_dir(&root).unwrap();
-    let path = dir.path().join("m2.db");
-    let (workspace, checkout, other) = (WorkspaceId::new(), CheckoutId::new(), CheckoutId::new());
-    let (tree, main, fork) = (TreeId::new(), TimelineId::new(), TimelineId::new());
-    {
-        // Um banco na versão 7: uma árvore do primeiro sync, com a linha do tempo principal
-        // montada no checkout e um fork montado em outro.
-        let conn = Connection::open(&path).unwrap();
-        for migration in &MIGRATIONS[..7] {
-            conn.execute_batch(migration.sql).unwrap();
-        }
-        conn.pragma_update(None, "user_version", 7).unwrap();
-        conn.execute(
-            "INSERT INTO workspaces (id, name, created_at, last_opened_at)
-             VALUES (?1, 'projeto', 0, 0)",
-            [workspace.as_bytes()],
-        )
-        .unwrap();
-        for id in [other, checkout] {
-            conn.execute(
-                "INSERT INTO checkouts (id, workspace_id, root_path, vcs, identity, created_at,
-                 last_opened_at) VALUES (?1, ?2, ?3, 'none', 'marker', 0, 0)",
-                params![id.as_bytes(), workspace.as_bytes(), root.to_str().unwrap()],
-            )
-            .unwrap();
-        }
-        conn.execute(
-            "INSERT INTO trees (id, created_at) VALUES (?1, 5)",
-            [tree.as_bytes()],
-        )
-        .unwrap();
-        for (timeline, origin) in [(main, None), (fork, Some(main))] {
-            conn.execute(
-                "INSERT INTO timelines (id, tree_id, heads, origin_id, created_at)
-                 VALUES (?1, ?2, zeroblob(32), ?3, 5)",
-                params![
-                    timeline.as_bytes(),
-                    tree.as_bytes(),
-                    origin.map(|id: TimelineId| *id.as_bytes())
-                ],
-            )
-            .unwrap();
-        }
-        for (mounted_in, timeline) in [(other, fork), (checkout, main)] {
-            conn.execute(
-                "INSERT INTO mounts (checkout_id, timeline_id, created_at) VALUES (?1, ?2, 5)",
-                params![mounted_in.as_bytes(), timeline.as_bytes()],
-            )
-            .unwrap();
-        }
-    }
-
-    let db = Db::open(&path, clock).unwrap();
-
-    let expected = trama_core::Tree {
-        id: tree,
-        checkout_id: checkout,
-        base_revision: None,
-        epoch: 0,
-        shared: false,
-        created_at: Timestamp::from_millis(5),
-    };
-    assert_eq!(db.tree(tree).unwrap(), expected);
-    assert_eq!(db.checkout_trees(checkout).unwrap(), [expected]);
-    assert_eq!(db.checkout_trees(other).unwrap(), []);
-}
-
-#[test]
 fn a_revision_that_does_not_exist_or_is_not_a_commit_is_a_typed_error_and_records_nothing() {
     let (mut env, checkout, root) = repository();
     write(&root, "README.md", "versão 1\n");
@@ -457,7 +381,7 @@ fn the_revision_is_read_the_same_under_a_git_environment_and_configs_that_break_
     if let Some(root) = std::env::var_os(HOSTILE_CHILD) {
         // No processo filho, com o ambiente hostil herdado.
         let (_dir, _clock, mut db) = common::temp_db();
-        let checkout = db.open_dir(Path::new(&root)).unwrap().checkout.id;
+        let checkout = db.open_workspace(Path::new(&root)).unwrap().checkout.id;
         let timeline = db.tree_from_git_revision(checkout, "HEAD").unwrap();
         let files = db.timeline_files(timeline.id).unwrap();
         assert_eq!(paths(&files), ["README.md"]);
@@ -527,7 +451,7 @@ fn in_a_linked_git_worktree_the_revision_is_read_from_the_head_of_that_worktree(
     common::git(&root, &["worktree", "add", "-q", "-b", "ramo", target]);
     write(&worktree, "README.md", "do ramo\n");
     commit(&worktree, &["README.md"], "no ramo");
-    let checkout = env.db.open_dir(&worktree).unwrap().checkout.id;
+    let checkout = env.db.open_workspace(&worktree).unwrap().checkout.id;
 
     let timeline = env.db.tree_from_git_revision(checkout, "HEAD").unwrap();
 
@@ -580,4 +504,62 @@ fn the_timeline_of_a_tree_from_a_git_revision_mounts_in_a_new_directory_of_the_s
         env.db.tree(timeline.tree_id).unwrap().base_revision,
         Some(revision)
     );
+}
+
+/// Um commit com um só blob, gravado direto nos objetos do git com o modo e o nome em bytes, sem
+/// passar pelo disco: um nome fora de UTF-8 não existe num disco que, como o APFS, o recusa.
+fn raw_commit(root: &Path, mode: &str, name: &[u8], body: &[u8]) -> String {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let run = |args: &[&str], input: &[u8]| -> String {
+        let mut child = Command::new("git")
+            .args([
+                "-c",
+                "user.name=Trama",
+                "-c",
+                "user.email=trama@example.invalid",
+            ])
+            .args(args)
+            .current_dir(root)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(input).unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success(), "git {args:?}: {output:?}");
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    };
+    let blob = run(&["hash-object", "-w", "--stdin"], body);
+    let mut entry = format!("{mode} blob {blob}\t").into_bytes();
+    entry.extend_from_slice(name);
+    entry.push(0);
+    let tree = run(&["mktree", "-z"], &entry);
+    run(&["commit-tree", &tree, "-m", "bruto"], b"")
+}
+
+#[test]
+fn a_revision_with_a_path_or_a_link_target_that_is_not_utf8_is_a_typed_error_and_records_nothing() {
+    use trama_sync::SyncError;
+
+    let (mut env, checkout, root) = repository();
+    let cases: [(&str, &[u8], &[u8]); 2] = [
+        ("100644", b"\xff.txt", b"x\n"),
+        ("120000", b"link", b"\xffalvo"),
+    ];
+    for (mode, name, body) in cases {
+        let commit = raw_commit(&root, mode, name, body);
+
+        let error = env
+            .db
+            .tree_from_git_revision(checkout, &commit)
+            .unwrap_err();
+
+        assert!(
+            matches!(&error, DbError::Sync(SyncError::NonUtf8Path { .. })),
+            "{mode}: {error:?}"
+        );
+    }
+    assert_eq!(env.db.checkout_trees(checkout).unwrap(), []);
 }

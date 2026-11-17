@@ -3,24 +3,17 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{self, Write as _};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use tempfile::{Builder, NamedTempFile};
 
-use trama_core::{FileId, FileKind};
+use trama_core::FileId;
 
-use crate::{Content, ContentHash, File, IndexEntry, SyncError, disk};
+use crate::{Content, ContentHash, File, IndexEntry, SyncError, disk, paths};
 
 /// O nome dos temporários, criados ao lado do arquivo de destino.
 const TEMPORARY_PREFIX: &str = ".trama-";
 const TEMPORARY_SUFFIX: &str = ".tmp";
-
-fn write_error(path: &Path, error: impl ToString) -> SyncError {
-    SyncError::Write {
-        path: path.to_path_buf(),
-        reason: error.to_string(),
-    }
-}
 
 /// O que a escrita fez no disco, para o índice da montagem.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -56,11 +49,18 @@ pub enum PostponeReason {
     #[error("{0}")]
     Failed(String),
     /// Uma pasta do caminho é um symlink no disco, e a escrita não passa por links: o arquivo
-    /// iria parar onde o link aponta, talvez fora do checkout.
+    /// iria parar, ou seria apagado, onde o link aponta, talvez fora do checkout.
     #[error("a pasta {folder} do caminho é um symlink no disco")]
     ThroughLink {
         /// A pasta, relativa à raiz do checkout, separada por `/`.
         folder: String,
+    },
+    /// O caminho fica num caminho que o sync do checkout deixa de fora, como a pasta de um
+    /// repositório interno, que tem a própria árvore: escrever ali mudaria o outro checkout.
+    #[error("o caminho fica em {within}, que o sync deste checkout deixa de fora")]
+    Excluded {
+        /// O caminho deixado de fora, relativo à raiz do checkout, separado por `/`.
+        within: String,
     },
 }
 
@@ -84,6 +84,10 @@ pub fn outdated<'a>(files: &'a [File], index: &[IndexEntry]) -> Vec<&'a File> {
 /// estão nela, apaga os que saíram dela, comparando com o índice da montagem, e devolve o que muda
 /// no índice.
 ///
+/// Um arquivo dentro dos caminhos de `excluded`, relativos à raiz, os mesmos que a importação deixa
+/// de fora, como a pasta de um repositório interno, não é escrito: fica em
+/// [`Exported::postponed`], e a cópia antiga, se ele mudou de caminho, fica onde está.
+///
 /// Antes de substituir ou apagar um arquivo, confere que o disco ainda tem o que o índice registra,
 /// pelo conteúdo. Um arquivo que mudou depois do último sync e ainda não entrou na árvore não é
 /// tocado: ele fica em [`Exported::postponed`], o índice deixa de confiar no mtime dele, e o
@@ -97,6 +101,7 @@ pub fn outdated<'a>(files: &'a [File], index: &[IndexEntry]) -> Vec<&'a File> {
 /// `blobs` traz o conteúdo dos binários a escrever, pelo hash.
 pub fn export(
     root: &Path,
+    excluded: &[PathBuf],
     files: &[File],
     index: &[IndexEntry],
     blobs: &HashMap<ContentHash, Vec<u8>>,
@@ -105,6 +110,14 @@ pub fn export(
     let wanted: HashSet<&str> = files.iter().map(|file| file.path.as_str()).collect();
     let mut writes = Vec::new();
     for file in outdated(files, index) {
+        if let Some(within) = paths::excluded_by(&file.path, excluded) {
+            plan.exported.postponed.push(Postponed {
+                path: file.path.clone(),
+                reason: PostponeReason::Excluded { within },
+            });
+            plan.held.insert(file.id);
+            continue;
+        }
         let target = plan.at_path.get(file.path.as_str()).copied();
         let source = plan
             .of_file
@@ -115,9 +128,9 @@ pub fn export(
         let changed: Vec<bool> = [target, source]
             .into_iter()
             .flatten()
-            .map(|entry| plan.changed(entry))
+            .map(|entry| plan.postpone_if_changed(entry))
             .collect();
-        let occupied = target.is_none() && plan.occupied(&file.path);
+        let occupied = target.is_none() && plan.postpone_if_occupied(&file.path);
         if changed.contains(&true) || occupied {
             plan.held.insert(file.id);
         } else {
@@ -129,7 +142,7 @@ pub fn export(
     let mut sources = Vec::new();
     for entry in index {
         if wanted.contains(entry.path.as_str())
-            || plan.changed(entry)
+            || plan.postpone_if_changed(entry)
             || plan.held.contains(&entry.file)
         {
             continue;
@@ -198,13 +211,13 @@ impl<'a> Plan<'a> {
         }
     }
 
-    /// Se o disco não tem mais o que a entrada registra. Um arquivo que mudou fica para o próximo
-    /// sync, que relê o conteúdo dele.
-    fn changed(&mut self, entry: &'a IndexEntry) -> bool {
+    /// Se o disco não tem mais o que a entrada registra; um arquivo que mudou fica em
+    /// [`Exported::postponed`] para o próximo sync, que relê o conteúdo dele.
+    fn postpone_if_changed(&mut self, entry: &'a IndexEntry) -> bool {
         if let Some(changed) = self.checked.get(entry.path.as_str()) {
             return *changed;
         }
-        let changed = differs(self.root, entry);
+        let changed = entry.changed_on_disk(self.root);
         self.checked.insert(&entry.path, changed);
         if changed {
             self.exported.postponed.push(Postponed {
@@ -219,8 +232,9 @@ impl<'a> Plan<'a> {
         changed
     }
 
-    /// Se o caminho, que o índice não tem, já tem algo no disco. O que estiver lá fica.
-    fn occupied(&mut self, path: &str) -> bool {
+    /// Se o caminho, que o índice não tem, já tem algo no disco; o que estiver lá fica, e o caminho
+    /// entra em [`Exported::postponed`].
+    fn postpone_if_occupied(&mut self, path: &str) -> bool {
         let occupied = !matches!(
             fs::symlink_metadata(self.root.join(path)),
             Err(error) if error.kind() == io::ErrorKind::NotFound
@@ -235,7 +249,15 @@ impl<'a> Plan<'a> {
     }
 
     /// Apaga o arquivo da entrada; se não der, ele fica no disco e no índice até o próximo sync.
+    /// Uma pasta do caminho que virou symlink também o deixa onde está: apagar passaria pelo link.
     fn remove(&mut self, entry: &IndexEntry) {
+        if let Some(folder) = disk::link_in_path(self.root, &entry.path) {
+            self.exported.postponed.push(Postponed {
+                path: entry.path.clone(),
+                reason: PostponeReason::ThroughLink { folder },
+            });
+            return;
+        }
         match remove(self.root, &entry.path) {
             Ok(()) => self.exported.removed.push(entry.path.clone()),
             Err(error) => self.fail(&entry.path, error),
@@ -250,30 +272,13 @@ impl<'a> Plan<'a> {
     }
 }
 
-/// Se o disco tem, no caminho da entrada, outra coisa que não o que ela registra. Confere o
-/// conteúdo mesmo com tamanho e mtime iguais, que não provam que o arquivo continua o mesmo.
-fn differs(root: &Path, entry: &IndexEntry) -> bool {
-    let Ok(found) = disk::stat(root, &entry.path) else {
-        return true;
-    };
-    if found.link != (entry.kind == FileKind::Link)
-        || found.executable != entry.executable
-        || found.size != entry.size
-    {
-        return true;
-    }
-    disk::read(root, &found).map_or(true, |read| {
-        read.hash != entry.hash || read.content.kind() != entry.kind
-    })
-}
-
 /// Apaga o arquivo e as pastas acima dele que ficam vazias, até a raiz.
 fn remove(root: &Path, relative: &str) -> Result<(), SyncError> {
     let path = root.join(relative);
     match fs::remove_file(&path) {
         Ok(()) => {}
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(write_error(&path, error)),
+        Err(error) => return Err(SyncError::write(&path, error)),
     }
     for dir in path.ancestors().skip(1) {
         if dir == root || fs::remove_dir(dir).is_err() {
@@ -293,7 +298,7 @@ fn write(
 ) -> Result<IndexEntry, SyncError> {
     let path = root.join(&file.path);
     let dir = path.parent().unwrap_or(root);
-    fs::create_dir_all(dir).map_err(|error| write_error(dir, error))?;
+    fs::create_dir_all(dir).map_err(|error| SyncError::write(dir, error))?;
     let temporary = match &file.content {
         Content::Text(text) => regular(dir, text.as_bytes(), file.executable).map(Temporary::File),
         Content::Binary(hash) => {
@@ -304,10 +309,10 @@ fn write(
         }
         Content::Link(target) => link(dir, target).map(Temporary::Link),
     };
-    let temporary = temporary.map_err(|error| write_error(&path, error))?;
+    let temporary = temporary.map_err(|error| SyncError::write(&path, error))?;
     temporary
         .persist(&path, overwrite)
-        .map_err(|error| write_error(&path, error))?;
+        .map_err(|error| SyncError::write(&path, error))?;
     let entry = disk::stat(root, &file.path)?;
     Ok(IndexEntry::of(
         file.id,

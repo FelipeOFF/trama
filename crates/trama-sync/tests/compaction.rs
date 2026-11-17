@@ -40,17 +40,17 @@ fn heads_that_include_an_ancestor_of_another_head_are_in_the_state_of_that_head(
     );
     let concurrent = heads(&mut tree, &first, &[create(FileId::new(), "b.txt", "b\n")]);
 
-    assert!(tree.same_state(&first.union(&second), &second).unwrap());
+    assert!(tree.same_state(&first.concat(&second), &second).unwrap());
     assert!(!tree.same_state(&first, &second).unwrap());
     assert!(
         !tree
-            .same_state(&second.union(&concurrent), &second)
+            .same_state(&second.concat(&concurrent), &second)
             .unwrap()
     );
     assert!(
         tree.same_state(
-            &second.union(&concurrent),
-            &concurrent.union(&first).union(&second)
+            &second.concat(&concurrent),
+            &concurrent.concat(&first).concat(&second)
         )
         .unwrap()
     );
@@ -214,7 +214,7 @@ fn the_epoch_alone_has_the_live_files_with_their_ids_and_forgets_the_deleted_one
     );
     let deleted = heads(&mut compacted, &epoch.heads, &[Edit::Delete { id: kept }]);
     assert_eq!(
-        compacted.files(&edited.union(&deleted)).unwrap(),
+        compacted.files(&edited.concat(&deleted)).unwrap(),
         [File {
             id: kept,
             path: "a.txt".to_owned(),

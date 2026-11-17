@@ -7,8 +7,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ignore::{DirEntry, WalkBuilder};
 
-use crate::SyncError;
-use crate::content::Read;
+use crate::content::Loaded;
+use crate::{SyncError, paths};
 
 /// Quanto antes do walk um mtime ainda não prova que o arquivo parou de mudar. Cobre os relógios
 /// de disco grossos, de até 2 s, em que uma edição logo depois do sync fica com o mesmo mtime.
@@ -57,8 +57,8 @@ fn relative(root: &Path, path: &Path) -> Result<String, SyncError> {
 ///
 /// Segue os `.gitignore` do checkout mesmo fora de um repositório git, e só eles: nem os de
 /// fora da raiz, nem o `.git/info/exclude`, nem o global da pessoa, que mudam de máquina para
-/// máquina. Pula todo `.git`, em qualquer nível, e os caminhos de `excluded`, relativos à raiz.
-/// Um symlink vira entrada e não é seguido.
+/// máquina. Pula todo `.git`, em qualquer nível, e os caminhos de `excluded`, relativos à raiz,
+/// sem diferenciar maiúsculas. Um symlink vira entrada e não é seguido.
 pub(crate) fn walk(root: &Path, excluded: &[PathBuf]) -> Result<Vec<Entry>, SyncError> {
     let mut builder = WalkBuilder::new(root);
     builder
@@ -69,9 +69,14 @@ pub(crate) fn walk(root: &Path, excluded: &[PathBuf]) -> Result<Vec<Entry>, Sync
         .parents(false)
         .follow_links(false)
         .sort_by_file_name(|a, b| a.cmp(b));
-    let excluded: Vec<PathBuf> = excluded.iter().map(|path| root.join(path)).collect();
+    let excluded = excluded.to_vec();
+    let base = root.to_path_buf();
     builder.filter_entry(move |entry: &DirEntry| {
-        entry.file_name() != ".git" && !excluded.iter().any(|path| entry.path() == path)
+        // Um nome fora de UTF-8 não decide aqui: a leitura dele dá o erro tipado.
+        let Ok(path) = relative(&base, entry.path()) else {
+            return true;
+        };
+        !paths::through_git(&path) && paths::excluded_by(&path, &excluded).is_none()
     });
     let settled_before = settled_before();
     let mut entries = Vec::new();
@@ -151,7 +156,7 @@ fn nanos(time: SystemTime) -> i64 {
 
 /// O conteúdo da entrada: texto UTF-8 de até [`crate::TEXT_LIMIT`] bytes, binário ou o alvo do
 /// link.
-pub(crate) fn read(root: &Path, entry: &Entry) -> Result<Read, SyncError> {
+pub(crate) fn read(root: &Path, entry: &Entry) -> Result<Loaded, SyncError> {
     let path = root.join(&entry.path);
     if entry.link {
         let target = fs::read_link(&path).map_err(|error| disk_error(&path, error))?;
@@ -159,10 +164,10 @@ pub(crate) fn read(root: &Path, entry: &Entry) -> Result<Read, SyncError> {
             .to_str()
             .ok_or_else(|| SyncError::NonUtf8Path { path: path.clone() })?
             .to_owned();
-        return Ok(Read::link(target));
+        return Ok(Loaded::link(target));
     }
     let bytes = fs::read(&path).map_err(|error| disk_error(&path, error))?;
-    Ok(Read::file(bytes))
+    Ok(Loaded::file(bytes))
 }
 
 /// Se o checkout em `root` aceita escrita: cria na raiz um arquivo temporário, já apagado.
@@ -170,4 +175,27 @@ pub(crate) fn read(root: &Path, entry: &Entry) -> Result<Read, SyncError> {
 /// O erro traz o motivo, como a permissão negada.
 pub fn check_writable(root: &Path) -> io::Result<()> {
     tempfile::tempfile_in(root).map(drop)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    use super::*;
+
+    // Um nome fora de UTF-8 só existe num disco que o aceita, como os do Linux; o APFS o recusa, e o
+    // teste fica no caminho, sem passar pelo disco.
+    #[test]
+    fn a_path_that_is_not_utf8_is_a_typed_error() {
+        let root = Path::new("/checkout");
+        let path = root.join("src").join(OsStr::from_bytes(b"\xff.txt"));
+
+        let error = relative(root, &path).unwrap_err();
+
+        assert!(
+            matches!(&error, SyncError::NonUtf8Path { path: found } if *found == path),
+            "{error:?}"
+        );
+    }
 }

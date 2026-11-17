@@ -141,7 +141,7 @@ fn the_sync_never_brings_dot_git_nor_the_marker_and_versions_the_rest_of_dot_tra
     let mut env = common::env();
     let root = env.opened.checkout.root.clone();
     common::git(&root, &["init", "-q"]);
-    let checkout = env.db.open_dir(&root).unwrap().checkout.id;
+    let checkout = env.db.open_workspace(&root).unwrap().checkout.id;
     write(&root, "vendor/lib/.git", "gitdir: ../../.git/modules/lib\n");
     write(&root, "vendor/lib/lib.rs", "// lib\n");
     // Sem o .gitignore de .trama/, o marcador continua fora.
@@ -441,4 +441,26 @@ fn a_sync_that_cannot_read_a_file_records_nothing() {
         content(&after, "a.txt"),
         &FileContent::Text("um e dois\n".to_owned())
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_whose_target_is_not_utf8_stops_the_sync_with_a_typed_error_and_records_nothing() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    use trama_sync::SyncError;
+
+    let mut env = common::env();
+    let checkout = env.opened.checkout.id;
+    let root = env.opened.checkout.root.clone();
+    write(&root, "a.txt", "um\n");
+    std::os::unix::fs::symlink(OsStr::from_bytes(b"\xffalvo"), root.join("link")).unwrap();
+
+    let error = env.db.sync_checkout(checkout).unwrap_err();
+
+    assert!(
+        matches!(&error, DbError::Sync(SyncError::NonUtf8Path { path }) if *path == root.join("link")),
+        "{error:?}"
+    );
+    assert_eq!(env.db.mounted_timeline(checkout).unwrap(), None);
 }

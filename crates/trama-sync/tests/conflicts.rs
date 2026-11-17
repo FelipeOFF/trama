@@ -241,7 +241,7 @@ fn commit(tree: &mut Tree, at: &Heads, edits: &[Edit]) -> Commit {
 fn converged(history: &[Change], here: &Commit, there: &Commit) -> Vec<File> {
     let mut all: Vec<&[u8]> = history.iter().map(Change::bytes).collect();
     all.extend([here.change.bytes(), there.change.bytes()]);
-    let merged = here.heads.union(&there.heads);
+    let merged = here.heads.concat(&there.heads);
     let one = Tree::load(&all, [3; 16]).unwrap().files(&merged).unwrap();
     all.reverse();
     let other = Tree::load(&all, [4; 16]).unwrap().files(&merged).unwrap();

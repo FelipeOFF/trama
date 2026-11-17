@@ -46,6 +46,13 @@ impl fmt::Debug for ContentHash {
     }
 }
 
+/// Os bytes de um binário, guardados fora do documento, e o hash que os endereça.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Blob {
+    pub hash: ContentHash,
+    pub bytes: Vec<u8>,
+}
+
 /// O conteúdo de um arquivo na árvore.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Content {
@@ -67,6 +74,14 @@ impl Content {
         }
     }
 
+    /// O hash do blob, quando o conteúdo é binário e o blob fica fora do documento.
+    pub fn blob(&self) -> Option<ContentHash> {
+        match self {
+            Content::Binary(hash) => Some(*hash),
+            Content::Text(_) | Content::Link(_) => None,
+        }
+    }
+
     /// O hash que o índice registra deste conteúdo; num link, o do alvo.
     pub fn hash(&self) -> ContentHash {
         match self {
@@ -79,41 +94,41 @@ impl Content {
 
 /// O conteúdo lido de um arquivo, com o hash que o índice registra.
 #[derive(Debug, Clone)]
-pub(crate) struct Read {
+pub(crate) struct Loaded {
     pub(crate) content: Content,
     pub(crate) hash: ContentHash,
     /// Os bytes, quando o conteúdo é binário e vai para um blob.
     pub(crate) blob: Option<Vec<u8>>,
 }
 
-impl Read {
+impl Loaded {
     /// Um arquivo comum: texto UTF-8 de até [`TEXT_LIMIT`] bytes, ou binário.
-    pub(crate) fn file(bytes: Vec<u8>) -> Read {
+    pub(crate) fn file(bytes: Vec<u8>) -> Loaded {
         let hash = ContentHash::of(&bytes);
         if bytes.len() > TEXT_LIMIT {
-            return Read::binary(hash, bytes);
+            return Loaded::binary(hash, bytes);
         }
         match String::from_utf8(bytes) {
-            Ok(text) => Read {
+            Ok(text) => Loaded {
                 content: Content::Text(text),
                 hash,
                 blob: None,
             },
-            Err(error) => Read::binary(hash, error.into_bytes()),
+            Err(error) => Loaded::binary(hash, error.into_bytes()),
         }
     }
 
     /// Um symlink, pelo alvo; o hash é o do alvo.
-    pub(crate) fn link(target: String) -> Read {
-        Read {
+    pub(crate) fn link(target: String) -> Loaded {
+        Loaded {
             hash: ContentHash::of(target.as_bytes()),
             content: Content::Link(target),
             blob: None,
         }
     }
 
-    fn binary(hash: ContentHash, bytes: Vec<u8>) -> Read {
-        Read {
+    fn binary(hash: ContentHash, bytes: Vec<u8>) -> Loaded {
+        Loaded {
             content: Content::Binary(hash),
             hash,
             blob: Some(bytes),

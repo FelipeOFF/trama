@@ -81,7 +81,7 @@ impl Heads {
 
     /// Os heads das duas linhas do tempo juntos: o estado que vê as mudanças de ambas. Os que são
     /// ancestrais de outro continuam; [`Tree::union`] os tira.
-    pub fn union(&self, other: &Heads) -> Heads {
+    pub fn concat(&self, other: &Heads) -> Heads {
         Self::new(self.0.iter().chain(&other.0).copied().collect())
     }
 }
@@ -93,12 +93,15 @@ pub struct Change {
     bytes: Vec<u8>,
 }
 
+/// A mudança do Automerge nos bytes dela.
+fn decode(bytes: &[u8]) -> Result<automerge::Change, SyncError> {
+    automerge::Change::try_from(bytes).map_err(|error| SyncError::Document(error.to_string()))
+}
+
 impl Change {
     /// Lê uma mudança nos bytes do Automerge; o hash sai dos bytes.
     pub fn from_bytes(bytes: &[u8]) -> Result<Change, SyncError> {
-        let change = automerge::Change::try_from(bytes)
-            .map_err(|error| SyncError::Document(error.to_string()))?;
-        Ok(Change::of(&change))
+        Ok(Change::of(&decode(bytes)?))
     }
 
     fn of(change: &automerge::Change) -> Change {
@@ -110,9 +113,7 @@ impl Change {
 
     /// Os hashes dos blobs que a mudança grava num arquivo, sem repetição.
     pub fn blobs(&self) -> Result<Vec<ContentHash>, SyncError> {
-        let change = automerge::Change::try_from(self.bytes.as_slice())
-            .map_err(|error| SyncError::Document(error.to_string()))?;
-        let mut blobs = cited_blobs(&change);
+        let mut blobs = cited_blobs(&decode(&self.bytes)?);
         blobs.sort();
         blobs.dedup();
         Ok(blobs)
@@ -245,10 +246,7 @@ impl Tree {
     pub fn load<B: AsRef<[u8]>>(changes: &[B], actor: [u8; 16]) -> Result<Tree, SyncError> {
         let changes = changes
             .iter()
-            .map(|bytes| {
-                automerge::Change::try_from(bytes.as_ref())
-                    .map_err(|error| SyncError::Document(error.to_string()))
-            })
+            .map(|bytes| decode(bytes.as_ref()))
             .collect::<Result<Vec<_>, _>>()?;
         let mut doc = Automerge::new().with_actor(ActorId::from(actor));
         doc.apply_changes(changes)?;
@@ -313,7 +311,7 @@ impl Tree {
     /// Os heads que já são ancestrais de outro saem, então mesclar de novo o que já entrou devolve
     /// os mesmos heads, e dois estados iguais têm sempre os mesmos heads.
     pub fn union(&self, a: &Heads, b: &Heads) -> Result<Heads, SyncError> {
-        let all = a.union(b);
+        let all = a.concat(b);
         let candidates = self.known(&all)?;
         let ancestors = self.reachable(candidates.iter().flat_map(|hash| self.deps(hash)));
         Ok(Heads::new(
@@ -392,11 +390,11 @@ impl Tree {
             cited.extend(cited_blobs(change));
         }
         let mut carried = HashSet::new();
-        for (hash, bytes) in &pack.blobs {
-            if ContentHash::of(bytes) != *hash {
-                return Err(PackError::BlobHash { hash: *hash });
+        for blob in &pack.blobs {
+            if ContentHash::of(&blob.bytes) != blob.hash {
+                return Err(PackError::BlobHash { hash: blob.hash });
             }
-            carried.insert(*hash);
+            carried.insert(blob.hash);
         }
         if let Some(hash) = cited
             .into_iter()
@@ -481,7 +479,7 @@ impl Tree {
 
     /// Se as duas linhas do tempo estão no mesmo estado: se viram as mesmas mudanças.
     ///
-    /// Os heads gravados podem diferir no mesmo estado, porque [`Heads::union`] guarda também um
+    /// Os heads gravados podem diferir no mesmo estado, porque [`Heads::concat`] guarda também um
     /// head que é ancestral de outro.
     pub fn same_state(&self, a: &Heads, b: &Heads) -> Result<bool, SyncError> {
         Ok(self.state(a)? == self.state(b)?)
@@ -525,10 +523,7 @@ impl Tree {
         })?;
         Ok(Commit {
             heads: Heads::new(vec![hash]),
-            change: Change {
-                hash: hash.0,
-                bytes: change.raw_bytes().to_vec(),
-            },
+            change: Change::of(&change),
         })
     }
 }

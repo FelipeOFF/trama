@@ -6,8 +6,8 @@ use std::process::{Command, Output, Stdio};
 
 use trama_core::FileId;
 
-use crate::content::Read;
-use crate::{ContentHash, Edit, SyncError};
+use crate::content::Loaded;
+use crate::{Blob, Edit, SyncError, paths};
 
 /// Os arquivos de uma revisão git, prontos para entrar numa árvore nova.
 #[derive(Debug, Clone)]
@@ -17,7 +17,7 @@ pub struct Revision {
     /// Um [`Edit::Create`] por arquivo, por caminho.
     pub edits: Vec<Edit>,
     /// Os blobs dos binários, pelo hash.
-    pub blobs: Vec<(ContentHash, Vec<u8>)>,
+    pub blobs: Vec<Blob>,
 }
 
 /// Lê os arquivos da revisão `revision` do repositório cujo git dir é `git_dir`.
@@ -36,12 +36,7 @@ pub fn read_revision(
     };
     let mut entries = list(git_dir, &commit)?;
     entries.retain(|entry| {
-        let path = Path::new(&entry.path);
-        !excluded.iter().any(|excluded| path.starts_with(excluded))
-            && !entry
-                .path
-                .split('/')
-                .any(|part| part.eq_ignore_ascii_case(".git"))
+        !paths::through_git(&entry.path) && paths::excluded_by(&entry.path, excluded).is_none()
     });
     let objects: Vec<&str> = entries.iter().map(|entry| entry.object.as_str()).collect();
     let mut contents = cat(git_dir, &objects)?.into_iter();
@@ -52,9 +47,9 @@ pub fn read_revision(
             .next()
             .ok_or_else(|| git_error("cat-file", "faltaram objetos na saída"))?;
         let read = match entry.mode {
-            Mode::File { .. } => Read::file(bytes),
+            Mode::File { .. } => Loaded::file(bytes),
             Mode::Link => {
-                Read::link(
+                Loaded::link(
                     String::from_utf8(bytes).map_err(|_| SyncError::NonUtf8Path {
                         path: PathBuf::from(&entry.path),
                     })?,
@@ -62,7 +57,10 @@ pub fn read_revision(
             }
         };
         if let Some(blob) = read.blob {
-            blobs.push((read.hash, blob));
+            blobs.push(Blob {
+                hash: read.hash,
+                bytes: blob,
+            });
         }
         edits.push(Edit::Create {
             id: FileId::new(),

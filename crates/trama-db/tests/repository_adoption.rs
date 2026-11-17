@@ -224,7 +224,7 @@ fn a_repository_inside_the_root_of_another_workspace_stays_there_without_moving_
 }
 
 #[test]
-fn the_old_workspace_that_keeps_another_repository_is_not_deleted() {
+fn adopting_the_root_of_the_old_workspace_brings_the_whole_old_workspace() {
     let mut env = env();
     let root = env.folder("acme");
     let api = env.repo("acme/api");
@@ -240,24 +240,131 @@ fn the_old_workspace_that_keeps_another_repository_is_not_deleted() {
 
     let opened = env.db.open_workspace(&root).unwrap();
 
+    let workspace = opened.workspace.id;
     assert_eq!(paths(&opened.repositories), [rel("api")]);
     assert_eq!(
         opened.repositories[0].repository.id,
         own.repositories[0].repository.id
     );
-    assert_eq!(env.db.list_workspaces().unwrap().len(), 2);
-    let kept: Vec<_> = env
+    assert_eq!(env.db.list_workspaces().unwrap(), [opened.workspace]);
+    // libs/core fica dentro de um repositório interno: não vira repositório do workspace que abre
+    // (E38) e entra como checkout comum, com a thread (E40).
+    let moved = env
         .db
-        .checkouts(own.workspace.id)
+        .checkouts(workspace)
         .unwrap()
         .into_iter()
-        .map(|checkout| checkout.id)
-        .collect();
-    assert_eq!(kept, [core_checkout]);
-    assert_eq!(env.db.thread(thread.id).unwrap(), thread);
+        .find(|checkout| checkout.id == core_checkout)
+        .expect("o checkout de libs/core vem junto");
+    assert_eq!(moved.repository_id, None);
+    let after = env.db.thread(thread.id).unwrap();
+    assert_eq!(
+        (after.workspace_id, after.checkout_id),
+        (workspace, core_checkout)
+    );
     let direct = env.db.open_workspace(&core).unwrap();
-    assert_eq!(direct.workspace.id, own.workspace.id);
+    assert_eq!(direct.workspace.id, workspace);
     assert_eq!(direct.checkout.id, core_checkout);
+    assert_eq!(direct.checkout.repository_id, None);
+    assert_eq!(paths(&direct.repositories), [rel("api")]);
+}
+
+#[test]
+fn a_checkout_that_came_with_the_old_workspace_keeps_its_tree_apart_from_the_repository_around_it()
+{
+    let mut env = env();
+    let root = env.folder("acme");
+    let api = env.repo("acme/api");
+    env.repo("acme/api/libs/core");
+    fs::write(api.join("README.md"), "api\n").unwrap();
+    fs::write(api.join("libs/core/lib.rs"), "// core\n").unwrap();
+    let own = env.db.open_workspace(&api).unwrap();
+    let core = *env
+        .checkouts_of(own.workspace.id, own.repositories[1].repository.id)
+        .first()
+        .unwrap();
+    let opened = env.db.open_workspace(&root).unwrap();
+
+    let synced = env.db.sync_checkout(opened.checkout.id).unwrap();
+
+    assert!(synced.warnings.is_empty(), "{:?}", synced.warnings);
+    let tree_paths = |checkout| -> Vec<PathBuf> {
+        let timeline = env.db.mounted_timeline(checkout).unwrap().unwrap();
+        let files = env.db.timeline_files(timeline.id).unwrap();
+        files.into_iter().map(|file| file.path).collect()
+    };
+    assert_eq!(
+        tree_paths(own.checkout.id),
+        [rel(".trama/.gitignore"), rel("README.md")]
+    );
+    assert_eq!(tree_paths(core), [rel(".trama/.gitignore"), rel("lib.rs")]);
+}
+
+#[test]
+fn a_repository_that_is_not_the_root_of_its_workspace_stays_there_even_with_its_checkouts_outside()
+{
+    let mut env = env();
+    let root = env.folder("acme");
+    env.folder("grupo");
+    let web = env.repo("grupo/web");
+    let group = env.db.open_workspace(&env.path("grupo")).unwrap();
+    let repository = group.repositories[0].clone();
+    let checkout = *env
+        .checkouts_of(group.workspace.id, repository.repository.id)
+        .first()
+        .unwrap();
+    let thread = env.db.create_thread(checkout, Some("web")).unwrap();
+    // A pasta do repositório sai da raiz do workspace e é aberta no lugar novo.
+    let moved = root.join("web");
+    fs::rename(&web, &moved).unwrap();
+    assert_eq!(
+        env.db.open_workspace(&moved).unwrap().workspace.id,
+        group.workspace.id
+    );
+
+    let opened = env.db.open_workspace(&root).unwrap();
+
+    assert!(opened.repositories.is_empty(), "web é de grupo (E39)");
+    assert_eq!(
+        env.checkouts_of(group.workspace.id, repository.repository.id),
+        BTreeSet::from([checkout])
+    );
+    assert_eq!(env.db.thread(thread.id).unwrap(), thread);
+    assert_eq!(env.db.list_workspaces().unwrap().len(), 2);
+}
+
+#[test]
+fn a_repository_of_a_workspace_without_a_root_checkout_stays_there() {
+    let mut env = env();
+    let root = env.folder("acme");
+    let api = env.repo("acme/api");
+    let own = env.db.open_workspace(&api).unwrap();
+    let thread = env.db.create_thread(own.checkout.id, Some("api")).unwrap();
+    // Um workspace que ficou sem checkout da raiz, como os que a adoção sem a E40 deixava.
+    Connection::open(env.dir.path().join("trama.db"))
+        .unwrap()
+        .execute(
+            "UPDATE checkouts SET workspace_root = 0 WHERE workspace_id = ?1",
+            [own.workspace.id.as_bytes()],
+        )
+        .unwrap();
+
+    let opened = env.db.open_workspace(&root).unwrap();
+
+    assert!(
+        opened.repositories.is_empty(),
+        "nada vai junto da raiz (E39)"
+    );
+    let kept: Vec<_> = env
+        .db
+        .repositories(own.workspace.id)
+        .unwrap()
+        .into_iter()
+        .map(|listed| listed.repository)
+        .collect();
+    assert_eq!(kept, [own.repositories[0].repository.clone()]);
+    assert_eq!(env.db.thread(thread.id).unwrap(), thread);
+    assert_eq!(env.db.list_workspaces().unwrap().len(), 2);
 }
 
 #[test]

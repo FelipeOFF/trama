@@ -4,19 +4,13 @@
 use std::collections::HashSet;
 
 use rusqlite::{Connection, OptionalExtension, ToSql, Transaction, params};
-use trama_core::{CheckoutId, Timeline, TimelineId, TreeId};
-use trama_sync::{Content, ContentHash, Heads};
+use trama_core::{CheckoutId, Timeline, TimelineId, Tree, TreeId};
+use trama_sync::{ContentHash, Heads, Tree as Document};
 
-use crate::{Db, DbError, batch, stored, sync, trees};
+use crate::{ActionAvailability, Db, DbError, batch, stored, trees};
 
-/// Se uma linha do tempo pode ser arquivada.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ArchiveAvailability {
-    /// A linha do tempo pode sair das vivas.
-    Available,
-    /// A linha do tempo não pode ser arquivada; quem mostra a ação a desabilita com o motivo.
-    Unavailable(ArchiveUnavailable),
-}
+/// Se uma linha do tempo pode ser arquivada, isto é, sair das vivas.
+pub type ArchiveAvailability = ActionAvailability<ArchiveUnavailable>;
 
 /// Por que uma linha do tempo não pode ser arquivada.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -32,13 +26,7 @@ pub enum ArchiveUnavailable {
 }
 
 /// Se a árvore pode ser compactada.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum CompactAvailability {
-    /// A compactação pode rodar.
-    Available,
-    /// A compactação não pode rodar agora; quem mostra a ação a desabilita com o motivo.
-    Unavailable(CompactUnavailable),
-}
+pub type CompactAvailability = ActionAvailability<CompactUnavailable>;
 
 /// Por que uma árvore não pode ser compactada.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -84,7 +72,7 @@ pub enum CompactUnavailable {
 /// A árvore pronta para compactar: o documento e o estado em que todas as linhas do tempo vivas
 /// estão.
 struct Ready {
-    document: trama_sync::Tree,
+    document: Document,
     state: Heads,
     epoch: u64,
 }
@@ -109,18 +97,17 @@ fn decide_compact(
     if shared {
         return Ok(Err(CompactUnavailable::Shared { tree }));
     }
-    let live: Vec<Timeline> = trees::timelines_of(conn, tree)?
+    let live: Vec<(Timeline, Heads)> = trees::timelines_with_heads(conn, tree)?
         .into_iter()
-        .filter(|timeline| !timeline.archived)
+        .filter(|(timeline, _)| !timeline.archived)
         .collect();
-    let Some((reference, others)) = live.split_first() else {
+    let Some(((reference, state), others)) = live.split_first() else {
         return Ok(Err(CompactUnavailable::NoLiveTimeline { tree }));
     };
     let document = trees::load(conn, tree, trees::actor(conn)?)?;
-    let state = trees::heads(conn, reference.id)?;
     let mut diverged = Vec::new();
-    for timeline in others {
-        if !document.same_state(&state, &trees::heads(conn, timeline.id)?)? {
+    for (timeline, heads) in others {
+        if !document.same_state(state, heads)? {
             diverged.push(timeline.id);
         }
     }
@@ -131,20 +118,57 @@ fn decide_compact(
             diverged,
         }));
     }
-    for timeline in &live {
-        for checkout in trees::mounting(conn, timeline.id)? {
-            let behind = !sync::read_behind(conn, checkout)?.is_empty()
-                || !document.same_state(&trees::disk_heads(conn, checkout)?, &state)?;
-            if behind {
-                return Ok(Err(CompactUnavailable::DiskBehind { tree, checkout }));
-            }
+    for disk in live_disks(conn, tree)? {
+        if disk.behind || !document.same_state(&disk.heads, state)? {
+            return Ok(Err(CompactUnavailable::DiskBehind {
+                tree,
+                checkout: disk.checkout,
+            }));
         }
     }
     Ok(Ok(Ready {
         document,
-        state,
+        state: state.clone(),
         epoch: stored::non_negative("trees.epoch", epoch)?,
     }))
+}
+
+/// O disco de um checkout que monta uma linha do tempo viva da árvore.
+struct Disk {
+    checkout: CheckoutId,
+    /// Os heads que o disco reflete.
+    heads: Heads,
+    /// Se a escrita deixou algum arquivo do disco atrás desses heads.
+    behind: bool,
+}
+
+/// O disco de cada checkout que monta uma linha do tempo viva da árvore, pela ordem das linhas do
+/// tempo e, em cada uma, do checkout mais antigo para o mais novo; uma leitura só.
+fn live_disks(conn: &Connection, tree: TreeId) -> Result<Vec<Disk>, DbError> {
+    let mut statement = conn.prepare(
+        "SELECT mounts.checkout_id, mounts.disk_heads,
+                EXISTS (SELECT 1 FROM mount_files_behind
+                        WHERE mount_files_behind.checkout_id = mounts.checkout_id)
+         FROM mounts JOIN timelines ON timelines.id = mounts.timeline_id
+         WHERE timelines.tree_id = ?1 AND timelines.archived = 0
+         ORDER BY timelines.created_at, timelines.rowid, mounts.created_at, mounts.rowid",
+    )?;
+    let rows = statement.query_map([tree.as_bytes()], |row| {
+        Ok((
+            row.get::<_, Vec<u8>>(0)?,
+            row.get::<_, Vec<u8>>(1)?,
+            row.get::<_, bool>(2)?,
+        ))
+    })?;
+    rows.map(|row| {
+        let (checkout, heads, behind) = row?;
+        Ok(Disk {
+            checkout: CheckoutId::from_bytes(&checkout)?,
+            heads: Heads::from_bytes(&heads)?,
+            behind,
+        })
+    })
+    .collect()
 }
 
 /// Troca o histórico da árvore pelo epoch seguinte, com o estado das linhas do tempo vivas, que
@@ -168,7 +192,7 @@ fn compact(tx: &Transaction<'_>, tree: TreeId, ready: Ready) -> Result<(), DbErr
         params![owner, commit.heads.to_bytes()],
     )?;
     tx.execute(
-        "DELETE FROM mount_file_heads WHERE checkout_id IN (
+        "DELETE FROM mount_files_behind WHERE checkout_id IN (
              SELECT mounts.checkout_id FROM mounts
              JOIN timelines ON timelines.id = mounts.timeline_id
              WHERE timelines.tree_id = ?1)",
@@ -186,10 +210,7 @@ fn compact(tx: &Transaction<'_>, tree: TreeId, ready: Ready) -> Result<(), DbErr
         .document
         .files(&ready.state)?
         .into_iter()
-        .filter_map(|file| match file.content {
-            Content::Binary(hash) => Some(hash),
-            _ => None,
-        })
+        .filter_map(|file| file.content.blob())
         .collect();
     let unused: Vec<ContentHash> = trees::blob_hashes(tx, tree)?
         .into_iter()
@@ -236,12 +257,7 @@ impl Db {
     /// o disco dos checkouts que as montam também, e a árvore nunca trocou pacote de mudanças com
     /// outra instância.
     pub fn compact_availability(&self, tree: TreeId) -> Result<CompactAvailability, DbError> {
-        self.read(|tx| {
-            Ok(match decide_compact(tx, tree)? {
-                Ok(_) => CompactAvailability::Available,
-                Err(reason) => CompactAvailability::Unavailable(reason),
-            })
-        })
+        self.read(|tx| Ok(decide_compact(tx, tree)?.err().into()))
     }
 
     /// Compacta a árvore: o estado das linhas do tempo vivas vira um epoch novo, e o histórico
@@ -253,7 +269,7 @@ impl Db {
     ///
     /// Faz o que [`Db::compact_availability`] diz: sem poder rodar, não grava nada e devolve o
     /// mesmo motivo.
-    pub fn compact_tree(&mut self, tree: TreeId) -> Result<trama_core::Tree, DbError> {
+    pub fn compact_tree(&mut self, tree: TreeId) -> Result<Tree, DbError> {
         self.write(|tx, _clock| {
             let ready = decide_compact(tx, tree)??;
             compact(tx, tree, ready)?;
@@ -268,12 +284,7 @@ impl Db {
         &self,
         timeline: TimelineId,
     ) -> Result<ArchiveAvailability, DbError> {
-        self.read(|tx| {
-            Ok(match decide_archive(tx, timeline)? {
-                Some(reason) => ArchiveAvailability::Unavailable(reason),
-                None => ArchiveAvailability::Available,
-            })
-        })
+        self.read(|tx| Ok(decide_archive(tx, timeline)?.into()))
     }
 
     /// Arquiva a linha do tempo: ela sai das linhas do tempo vivas e deixa de segurar a

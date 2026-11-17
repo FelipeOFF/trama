@@ -4,8 +4,8 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use rusqlite::{Connection, OptionalExtension, ToSql, Transaction, params};
-use trama_core::{CheckoutId, DatabaseId, FileId, Timeline, TimelineId, Timestamp, TreeId};
-use trama_sync::{Change, Content, ContentHash, File, Heads, Tree};
+use trama_core::{CheckoutId, DatabaseId, FileId, Timeline, TimelineId, Timestamp, Tree, TreeId};
+use trama_sync::{Blob, Change, Content, ContentHash, File, Heads, Tree as Document};
 
 use crate::{Db, DbError, batch, stored};
 
@@ -35,7 +35,7 @@ const TREE_COLUMNS: &str = "id, checkout_id, base_revision, epoch, shared, creat
 
 struct RawTree {
     id: Vec<u8>,
-    checkout_id: Option<Vec<u8>>,
+    checkout_id: Vec<u8>,
     base_revision: Option<String>,
     epoch: i64,
     shared: bool,
@@ -43,14 +43,10 @@ struct RawTree {
 }
 
 impl RawTree {
-    fn into_tree(self) -> Result<trama_core::Tree, DbError> {
-        // Só uma árvore sem linha do tempo montada antes da migration 0008 ficaria sem checkout.
-        let checkout = self
-            .checkout_id
-            .ok_or_else(|| stored::unknown("trees.checkout_id", "NULL"))?;
-        Ok(trama_core::Tree {
+    fn into_tree(self) -> Result<Tree, DbError> {
+        Ok(Tree {
             id: TreeId::from_bytes(&self.id)?,
-            checkout_id: CheckoutId::from_bytes(&checkout)?,
+            checkout_id: CheckoutId::from_bytes(&self.checkout_id)?,
             base_revision: self.base_revision,
             epoch: stored::non_negative("trees.epoch", self.epoch)?,
             shared: self.shared,
@@ -121,7 +117,7 @@ pub(crate) fn timeline(conn: &Connection, id: TimelineId) -> Result<Timeline, Db
 }
 
 /// A árvore pelo id.
-pub(crate) fn tree(conn: &Connection, id: TreeId) -> Result<trama_core::Tree, DbError> {
+pub(crate) fn tree(conn: &Connection, id: TreeId) -> Result<Tree, DbError> {
     conn.query_row(
         &format!("SELECT {TREE_COLUMNS} FROM trees WHERE id = ?1"),
         [id.as_bytes()],
@@ -142,6 +138,70 @@ pub(crate) fn timelines_of(conn: &Connection, tree: TreeId) -> Result<Vec<Timeli
     ))?;
     let rows = statement.query_map([tree.as_bytes()], read_timeline)?;
     rows.map(|row| row?.into_timeline()).collect()
+}
+
+/// As linhas do tempo da árvore, arquivadas inclusive, da mais antiga para a mais nova, cada uma
+/// com os heads gravados.
+pub(crate) fn timelines_with_heads(
+    conn: &Connection,
+    tree: TreeId,
+) -> Result<Vec<(Timeline, Heads)>, DbError> {
+    let mut statement = conn.prepare(&format!(
+        "SELECT {TIMELINE_COLUMNS}, heads FROM timelines WHERE tree_id = ?1
+         ORDER BY created_at, rowid"
+    ))?;
+    let rows = statement.query_map([tree.as_bytes()], |row| {
+        Ok((read_timeline(row)?, row.get::<_, Vec<u8>>(5)?))
+    })?;
+    rows.map(|row| {
+        let (timeline, heads) = row?;
+        Ok((timeline.into_timeline()?, Heads::from_bytes(&heads)?))
+    })
+    .collect()
+}
+
+/// Um checkout que monta uma linha do tempo, com a raiz registrada.
+pub(crate) struct Mounting {
+    pub(crate) checkout: CheckoutId,
+    pub(crate) timeline: TimelineId,
+    pub(crate) root: PathBuf,
+}
+
+/// Os checkouts que montam alguma das linhas do tempo, do mais antigo para o mais novo, numa
+/// leitura só.
+pub(crate) fn mounting(
+    conn: &Connection,
+    timelines: &[TimelineId],
+) -> Result<Vec<Mounting>, DbError> {
+    let ids: Vec<&dyn ToSql> = timelines
+        .iter()
+        .map(|id| id.as_bytes() as &dyn ToSql)
+        .collect();
+    let rows = batch::select(
+        conn,
+        "SELECT mounts.checkout_id, mounts.timeline_id, checkouts.root_path FROM mounts
+         JOIN checkouts ON checkouts.id = mounts.checkout_id
+         WHERE mounts.timeline_id IN ({list})
+         ORDER BY mounts.created_at, mounts.rowid",
+        &[],
+        &ids,
+        |row| {
+            Ok((
+                row.get::<_, Vec<u8>>(0)?,
+                row.get::<_, Vec<u8>>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        },
+    )?;
+    rows.into_iter()
+        .map(|(checkout, timeline, root)| {
+            Ok(Mounting {
+                checkout: CheckoutId::from_bytes(&checkout)?,
+                timeline: TimelineId::from_bytes(&timeline)?,
+                root: PathBuf::from(root),
+            })
+        })
+        .collect()
 }
 
 /// A linha do tempo montada no checkout, se ele já monta uma.
@@ -185,13 +245,11 @@ pub(crate) fn insert_mount(
 
 /// Os heads que o disco do checkout reflete: a importação parte deles.
 pub(crate) fn disk_heads(conn: &Connection, checkout: CheckoutId) -> Result<Heads, DbError> {
-    let bytes: Option<Vec<u8>> = conn.query_row(
+    let bytes: Vec<u8> = conn.query_row(
         "SELECT disk_heads FROM mounts WHERE checkout_id = ?1",
         [checkout.as_bytes()],
         |row| row.get(0),
     )?;
-    // A migration 0009 preenche a coluna de toda montagem.
-    let bytes = bytes.ok_or_else(|| stored::unknown("mounts.disk_heads", "NULL"))?;
     Ok(Heads::from_bytes(&bytes)?)
 }
 
@@ -207,16 +265,29 @@ pub(crate) fn set_disk_heads(
     Ok(())
 }
 
-/// Os checkouts que montam a linha do tempo, do mais antigo para o mais novo.
-pub(crate) fn mounting(
-    conn: &Connection,
-    timeline: TimelineId,
-) -> Result<Vec<CheckoutId>, DbError> {
-    let mut statement = conn.prepare(
-        "SELECT checkout_id FROM mounts WHERE timeline_id = ?1 ORDER BY created_at, rowid",
+/// Se a última escrita deixou de fora do disco do checkout um arquivo da linha do tempo que o
+/// índice não tem, como um arquivo novo num caminho ocupado.
+pub(crate) fn unwritten(conn: &Connection, checkout: CheckoutId) -> Result<bool, DbError> {
+    Ok(conn.query_row(
+        "SELECT unwritten FROM mounts WHERE checkout_id = ?1",
+        [checkout.as_bytes()],
+        |row| row.get(0),
+    )?)
+}
+
+/// O disco do checkout passa a refletir `heads`, menos os arquivos que a escrita deixou de fora
+/// quando `unwritten`.
+pub(crate) fn set_written(
+    tx: &Transaction<'_>,
+    checkout: CheckoutId,
+    heads: &Heads,
+    unwritten: bool,
+) -> Result<(), DbError> {
+    tx.execute(
+        "UPDATE mounts SET disk_heads = ?2, unwritten = ?3 WHERE checkout_id = ?1",
+        params![checkout.as_bytes(), heads.to_bytes(), unwritten],
     )?;
-    let rows = statement.query_map([timeline.as_bytes()], |row| row.get::<_, Vec<u8>>(0))?;
-    rows.map(|row| Ok(CheckoutId::from_bytes(&row?)?)).collect()
+    Ok(())
 }
 
 /// Os heads gravados da linha do tempo.
@@ -250,12 +321,12 @@ pub(crate) fn actor(conn: &Connection) -> Result<[u8; 16], DbError> {
 }
 
 /// A árvore com todas as mudanças gravadas.
-pub(crate) fn load(conn: &Connection, tree: TreeId, actor: [u8; 16]) -> Result<Tree, DbError> {
+pub(crate) fn load(conn: &Connection, tree: TreeId, actor: [u8; 16]) -> Result<Document, DbError> {
     let mut statement = conn.prepare("SELECT bytes FROM tree_changes WHERE tree_id = ?1")?;
     let changes = statement
         .query_map([tree.as_bytes()], |row| row.get::<_, Vec<u8>>(0))?
         .collect::<Result<Vec<_>, _>>()?;
-    Ok(Tree::load(&changes, actor)?)
+    Ok(Document::load(&changes, actor)?)
 }
 
 /// A árvore que nasce no checkout: do disco dele, ou de `base_revision`, um commit do git dele.
@@ -321,12 +392,12 @@ pub(crate) fn insert_changes(
 pub(crate) fn insert_blobs(
     tx: &Transaction<'_>,
     tree: TreeId,
-    blobs: &[(ContentHash, Vec<u8>)],
+    blobs: &[Blob],
 ) -> Result<(), DbError> {
     let tree = tree.as_bytes();
     let rows: Vec<[&dyn ToSql; 3]> = blobs
         .iter()
-        .map(|(hash, bytes)| [tree as &dyn ToSql, hash.as_bytes(), bytes])
+        .map(|blob| [tree as &dyn ToSql, blob.hash.as_bytes(), &blob.bytes])
         .collect();
     batch::insert(
         tx,
@@ -353,10 +424,7 @@ pub(crate) fn blobs_of<'a>(
 ) -> Result<HashMap<ContentHash, Vec<u8>>, DbError> {
     let hashes: Vec<ContentHash> = files
         .into_iter()
-        .filter_map(|file| match file.content {
-            Content::Binary(hash) => Some(hash),
-            _ => None,
-        })
+        .filter_map(|file| file.content.blob())
         .collect();
     blobs(conn, tree, &hashes)
 }
@@ -367,35 +435,31 @@ pub(crate) fn blobs(
     tree: TreeId,
     hashes: &[ContentHash],
 ) -> Result<HashMap<ContentHash, Vec<u8>>, DbError> {
-    let mut found = HashMap::new();
-    for chunk in hashes.chunks(batch::MAX_PARAMETERS - 1) {
-        let list = vec!["?"; chunk.len()].join(", ");
-        let mut statement = conn.prepare(&format!(
-            "SELECT hash, bytes FROM blobs WHERE tree_id = ? AND hash IN ({list})"
-        ))?;
-        let parameters: Vec<&dyn ToSql> = std::iter::once(tree.as_bytes() as &dyn ToSql)
-            .chain(chunk.iter().map(|hash| hash.as_bytes() as &dyn ToSql))
-            .collect();
-        let rows = statement.query_map(parameters.as_slice(), |row| {
-            Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, Vec<u8>>(1)?))
-        })?;
-        for row in rows {
-            let (hash, bytes) = row?;
-            found.insert(ContentHash::from_bytes(&hash)?, bytes);
-        }
-    }
-    Ok(found)
+    let values: Vec<&dyn ToSql> = hashes
+        .iter()
+        .map(|hash| hash.as_bytes() as &dyn ToSql)
+        .collect();
+    batch::select(
+        conn,
+        "SELECT hash, bytes FROM blobs WHERE tree_id = ? AND hash IN ({list})",
+        &[tree.as_bytes()],
+        &values,
+        |row| Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, Vec<u8>>(1)?)),
+    )?
+    .into_iter()
+    .map(|(hash, bytes)| Ok((ContentHash::from_bytes(&hash)?, bytes)))
+    .collect()
 }
 
 impl Db {
     /// A árvore pelo id, com o checkout de onde ela nasceu, a revisão base e o epoch.
-    pub fn tree(&self, id: TreeId) -> Result<trama_core::Tree, DbError> {
+    pub fn tree(&self, id: TreeId) -> Result<Tree, DbError> {
         tree(&self.conn, id)
     }
 
     /// As árvores que nasceram no checkout, da mais antiga para a mais nova: a do disco e as das
     /// revisões git dele.
-    pub fn checkout_trees(&self, checkout: CheckoutId) -> Result<Vec<trama_core::Tree>, DbError> {
+    pub fn checkout_trees(&self, checkout: CheckoutId) -> Result<Vec<Tree>, DbError> {
         let mut statement = self.conn.prepare(&format!(
             "SELECT {TREE_COLUMNS} FROM trees WHERE checkout_id = ?1 ORDER BY created_at, rowid"
         ))?;

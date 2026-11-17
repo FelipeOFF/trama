@@ -1,14 +1,13 @@
 //! O merge de uma linha do tempo em outra da mesma árvore, e a consulta que diz antes se ele pode
 //! acontecer.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
-use rusqlite::Transaction;
-use trama_core::{Availability, CheckoutId, Timeline, TimelineId, TreeId};
-use trama_sync::{File, Heads, PostponeReason};
+use trama_core::{CheckoutId, Timeline, TimelineId, TreeId};
+use trama_sync::{PostponeReason, Postponed};
 
-use crate::workspaces::availability_of;
-use crate::{Db, DbError, sync, trees};
+use crate::sync::{self, DiskWarning};
+use crate::{ActionAvailability, Db, DbError, trees};
 
 /// O resultado de um merge.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,14 +47,8 @@ pub enum MergeWarning {
     },
 }
 
-/// Se uma linha do tempo pode ser mesclada em outra.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum MergeAvailability {
-    /// As duas linhas do tempo são da mesma árvore: o merge junta a origem no destino.
-    Available,
-    /// O merge não pode acontecer; quem mostra a ação a desabilita com o motivo.
-    Unavailable(MergeUnavailable),
-}
+/// Se uma linha do tempo pode ser mesclada em outra: disponível quando as duas são da mesma árvore.
+pub type MergeAvailability = ActionAvailability<MergeUnavailable>;
 
 /// Por que uma linha do tempo não pode ser mesclada em outra.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -80,30 +73,18 @@ pub enum MergeUnavailable {
     },
 }
 
-/// Escreve o resultado do merge no checkout que monta o destino, se ele aceita escrita.
-fn write_result(
-    tx: &Transaction<'_>,
-    checkout: CheckoutId,
-    tree: TreeId,
-    heads: &Heads,
-    files: &[File],
-) -> Result<Vec<MergeWarning>, DbError> {
-    let root = sync::checkout_root(tx, checkout)?;
-    if let Err(error) = trama_sync::check_writable(Path::new(&root)) {
-        return Ok(vec![MergeWarning::NotWritable {
-            checkout,
-            reason: error.to_string(),
-        }]);
+impl DiskWarning for MergeWarning {
+    fn not_writable(checkout: CheckoutId, reason: String) -> Self {
+        MergeWarning::NotWritable { checkout, reason }
     }
-    let postponed = sync::export(tx, checkout, tree, heads, files)?;
-    Ok(postponed
-        .into_iter()
-        .map(|postponed| MergeWarning::Postponed {
+
+    fn postponed(checkout: CheckoutId, postponed: Postponed) -> Self {
+        MergeWarning::Postponed {
             checkout,
             path: PathBuf::from(postponed.path),
             reason: postponed.reason,
-        })
-        .collect())
+        }
+    }
 }
 
 /// Se a origem pode ser mesclada no destino; a consulta e a ação decidem por esta função.
@@ -133,10 +114,7 @@ impl Db {
     ) -> Result<MergeAvailability, DbError> {
         self.read(|tx| {
             let (source, target) = (trees::timeline(tx, source)?, trees::timeline(tx, target)?);
-            Ok(match decide(&source, &target) {
-                Some(reason) => MergeAvailability::Unavailable(reason),
-                None => MergeAvailability::Available,
-            })
+            Ok(decide(&source, &target).into())
         })
     }
 
@@ -169,24 +147,37 @@ impl Db {
             let mut warnings = Vec::new();
             // Nada que esteja só no disco dos checkouts das duas linhas do tempo fica de fora. Um
             // checkout cujo diretório sumiu não tem o que importar nem onde escrever.
+            let mounting = trees::mounting(tx, &[source.id, target.id])?;
             let mut available = Vec::new();
             for timeline in [&source, &target] {
-                for checkout in trees::mounting(tx, timeline.id)? {
-                    if availability_of(tx, checkout)? == Availability::Unavailable {
-                        warnings.push(MergeWarning::CheckoutUnavailable { checkout });
+                for mounted in mounting
+                    .iter()
+                    .filter(|mounted| mounted.timeline == timeline.id)
+                {
+                    if !mounted.root.is_dir() {
+                        warnings.push(MergeWarning::CheckoutUnavailable {
+                            checkout: mounted.checkout,
+                        });
                         continue;
                     }
-                    sync::import(tx, &mut tree, checkout, timeline, clock.now())?;
-                    available.push(checkout);
+                    sync::import(tx, &mut tree, mounted.checkout, timeline, clock.now())?;
+                    available.push(mounted);
                 }
             }
             let heads = tree.union(&trees::heads(tx, source.id)?, &trees::heads(tx, target.id)?)?;
             trees::set_heads(tx, target.id, &heads)?;
             let files = tree.files(&heads)?;
-            for checkout in trees::mounting(tx, target.id)? {
-                if available.contains(&checkout) {
-                    warnings.extend(write_result(tx, checkout, target.tree_id, &heads, &files)?);
-                }
+            for mounted in available
+                .iter()
+                .filter(|mounted| mounted.timeline == target.id)
+            {
+                warnings.extend(sync::write_disk(
+                    tx,
+                    mounted.checkout,
+                    target.tree_id,
+                    &heads,
+                    Some(&files),
+                )?);
             }
             Ok(Merged {
                 timeline: trees::timeline(tx, target.id)?,

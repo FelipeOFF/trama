@@ -1,12 +1,9 @@
 //! A árvore a partir de uma revisão git: começa a linha do tempo de um commit conhecido.
 
-use std::path::Path;
+use trama_core::{CheckoutId, Timeline};
+use trama_sync::{CommitInfo, Tree as Document};
 
-use trama_core::{Availability, CheckoutId, Timeline};
-use trama_sync::{CommitInfo, Tree};
-
-use crate::sync::checkout_root;
-use crate::workspaces::availability_of;
+use crate::sync::{checkout_root, ensure_available};
 use crate::{Db, DbError, git, marker, trees};
 
 impl Db {
@@ -22,22 +19,17 @@ impl Db {
     ) -> Result<Timeline, DbError> {
         self.write(|tx, clock| {
             let now = clock.now();
-            if availability_of(tx, checkout)? == Availability::Unavailable {
-                return Err(DbError::CheckoutUnavailable {
-                    checkout: checkout.to_string(),
-                });
-            }
+            ensure_available(tx, checkout)?;
             let root = checkout_root(tx, checkout)?;
-            let git_dir =
-                git::git_dir(Path::new(&root)).ok_or_else(|| DbError::NotARepository {
-                    checkout: checkout.to_string(),
-                })?;
+            let git_dir = git::git_dir(&root).ok_or_else(|| DbError::NotARepository {
+                checkout: checkout.to_string(),
+            })?;
             let read = trama_sync::read_revision(&git_dir, revision, &marker::local_paths())?
                 .ok_or_else(|| DbError::RevisionNotFound {
                     revision: revision.to_owned(),
                 })?;
             let info = |message| CommitInfo { message, time: now };
-            let (mut tree, created) = Tree::create(trees::actor(tx)?, info("create tree"))?;
+            let (mut tree, created) = Document::create(trees::actor(tx)?, info("create tree"))?;
             let origin = trees::Origin {
                 checkout,
                 base_revision: Some(&read.commit),
