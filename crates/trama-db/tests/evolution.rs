@@ -228,3 +228,34 @@ fn a_queued_message_stored_in_the_old_format_reads_at_the_current_version_and_is
         )
     );
 }
+
+#[test]
+fn every_old_message_of_a_long_transcript_is_rewritten_at_the_current_version() {
+    let mut env = env();
+    let (thread, turn) = env.prompted();
+    let old: Vec<_> = (1..=1_001)
+        .map(|seq| env.plant(&turn, seq, 1, r#"[{"type":"text","text":"antiga"}]"#))
+        .collect();
+
+    let transcript = env.db.load_transcript(thread.id).unwrap();
+
+    assert_eq!(transcript.turns[0].messages.len(), 1_002);
+    for id in [old[0], old[999], old[1_000]] {
+        assert_eq!(
+            env.stored(id),
+            (
+                2,
+                r#"{"blocks":[{"type":"text","text":"antiga"}]}"#.to_owned()
+            )
+        );
+    }
+    let still_old: u32 = Connection::open(env.db_path())
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM messages WHERE content_version = 1",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(still_old, 0);
+}

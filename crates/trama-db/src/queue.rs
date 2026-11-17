@@ -12,7 +12,7 @@ use trama_core::{
 use crate::content::{self, Evolved};
 use crate::threads::{claim_version, load_thread};
 use crate::turns::{
-    ensure_accepts_prompt, insert_message, load_turn, open_turn_after_queue, set_turn_state,
+    ensure_accepts_prompt, insert_messages, load_turn, open_turn_after_queue, set_turn_state,
 };
 use crate::{Db, DbError};
 
@@ -167,10 +167,7 @@ impl Db {
                 return Ok(Vec::new());
             }
             claim_version(tx, current.thread_id, expected, now)?;
-            contents
-                .iter()
-                .map(|content| insert_message(tx, &current, Role::User, content, now))
-                .collect()
+            insert_messages(tx, &current, Role::User, &contents, now)
         })
     }
 

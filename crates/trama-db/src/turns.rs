@@ -312,24 +312,31 @@ pub(crate) fn local_runner_in(tx: &Transaction<'_>, now: Timestamp) -> Result<Ru
     })
 }
 
-pub(crate) fn insert_message(
+/// Grava as mensagens no fim do turno, na ordem dada, com o mesmo papel.
+///
+/// O próximo `seq` do turno é lido uma vez, e cada mensagem entra com `seq` seguido pelo mesmo
+/// statement preparado.
+pub(crate) fn insert_messages(
     tx: &Transaction<'_>,
     turn: &Turn,
     role: Role,
-    content: &[ContentBlock],
+    contents: &[Vec<ContentBlock>],
     now: Timestamp,
-) -> Result<Message, DbError> {
-    let seq: u32 = tx.query_row(
+) -> Result<Vec<Message>, DbError> {
+    let base: u32 = tx.query_row(
         "SELECT COALESCE(MAX(seq) + 1, 0) FROM messages WHERE turn_id = ?1",
         [turn.id.as_bytes()],
         |row| row.get(0),
     )?;
-    let id = MessageId::new();
-    let (version, json) = content::encode(content)?;
-    tx.execute(
+    let mut statement = tx.prepare(
         "INSERT INTO messages (id, thread_id, turn_id, seq, role, content_json, content_version,
          created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-        params![
+    )?;
+    let mut messages = Vec::with_capacity(contents.len());
+    for (seq, content) in (base..).zip(contents) {
+        let id = MessageId::new();
+        let (version, json) = content::encode(content)?;
+        statement.execute(params![
             id.as_bytes(),
             turn.thread_id.as_bytes(),
             turn.id.as_bytes(),
@@ -338,17 +345,18 @@ pub(crate) fn insert_message(
             json,
             version,
             now.as_millis()
-        ],
-    )?;
-    Ok(Message {
-        id,
-        thread_id: turn.thread_id,
-        turn_id: turn.id,
-        seq,
-        role,
-        content: content.to_vec(),
-        created_at: now,
-    })
+        ])?;
+        messages.push(Message {
+            id,
+            thread_id: turn.thread_id,
+            turn_id: turn.id,
+            seq,
+            role,
+            content: content.clone(),
+            created_at: now,
+        });
+    }
+    Ok(messages)
 }
 
 /// Por que a thread recusa prompt agora, se recusa: arquivada ou de checkout indisponível.
@@ -451,10 +459,7 @@ pub(crate) fn open_turn_with(
         params![thread.as_bytes(), now.as_millis()],
     )?;
     let turn = load_turn(tx, id)?;
-    let messages = contents
-        .iter()
-        .map(|content| insert_message(tx, &turn, Role::User, content, now))
-        .collect::<Result<_, _>>()?;
+    let messages = insert_messages(tx, &turn, Role::User, contents, now)?;
     Ok((turn, messages))
 }
 
@@ -618,7 +623,8 @@ impl Db {
                 });
             }
             claim_version(tx, current.thread_id, expected, now)?;
-            insert_message(tx, &current, role, &content, now)
+            let mut messages = insert_messages(tx, &current, role, &[content], now)?;
+            Ok(messages.pop().expect("uma mensagem gravada"))
         })
     }
 
