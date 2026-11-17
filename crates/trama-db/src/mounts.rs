@@ -126,15 +126,14 @@ fn has_entries(dir: &Path) -> Result<bool, DbError> {
     Ok(entries.next().is_some())
 }
 
-/// O workspace da árvore: o dos checkouts que montam as linhas do tempo dela.
+/// O workspace da árvore: o do checkout onde ela nasceu, que vale também para a árvore de uma
+/// revisão git, que não fica montada em checkout nenhum.
 fn tree_workspace(conn: &Connection, tree: TreeId) -> Result<WorkspaceId, DbError> {
     let found: Option<Vec<u8>> = conn
         .query_row(
-            "SELECT checkouts.workspace_id FROM mounts
-             JOIN checkouts ON checkouts.id = mounts.checkout_id
-             JOIN timelines ON timelines.id = mounts.timeline_id
-             WHERE timelines.tree_id = ?1
-             ORDER BY checkouts.created_at, checkouts.id LIMIT 1",
+            "SELECT checkouts.workspace_id FROM trees
+             JOIN checkouts ON checkouts.id = trees.checkout_id
+             WHERE trees.id = ?1",
             [tree.as_bytes()],
             |row| row.get(0),
         )

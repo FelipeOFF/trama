@@ -535,3 +535,47 @@ fn in_a_linked_git_worktree_the_revision_is_read_from_the_head_of_that_worktree(
         &FileContent::Text("do ramo\n".to_owned())
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn the_timeline_of_a_tree_from_a_git_revision_mounts_in_a_new_directory_of_the_same_workspace() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let (mut env, checkout, root) = repository();
+    write(&root, "README.md", "versão 1\n");
+    write(&root, "run.sh", "#!/bin/sh\n");
+    fs::set_permissions(root.join("run.sh"), fs::Permissions::from_mode(0o755)).unwrap();
+    symlink("README.md", root.join("link")).unwrap();
+    let revision = commit(&root, &["README.md", "run.sh", "link"], "primeiro");
+    write(&root, "README.md", "versão 2\n");
+    commit(&root, &["README.md"], "segundo");
+    let timeline = env.db.tree_from_git_revision(checkout, &revision).unwrap();
+    let dir = fs::canonicalize(env.dir.path()).unwrap().join("agente");
+
+    let mounted = env.db.mount_timeline(timeline.id, &dir).unwrap();
+
+    assert_eq!(mounted.workspace_id, env.opened.workspace.id);
+    assert_eq!(mounted.root, dir);
+    assert_eq!(
+        env.db.mounted_timeline(mounted.id).unwrap(),
+        Some(timeline.clone())
+    );
+    assert_eq!(env.db.mounted_timeline(checkout).unwrap(), None);
+    assert_eq!(
+        fs::read_to_string(dir.join("README.md")).unwrap(),
+        "versão 1\n"
+    );
+    let mode = fs::metadata(dir.join("run.sh"))
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_ne!(mode & 0o111, 0);
+    assert_eq!(
+        fs::read_link(dir.join("link")).unwrap(),
+        Path::new("README.md")
+    );
+    assert_eq!(
+        env.db.tree(timeline.tree_id).unwrap().base_revision,
+        Some(revision)
+    );
+}
