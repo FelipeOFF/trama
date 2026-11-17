@@ -115,9 +115,35 @@ fn git_error(command: &str, reason: impl ToString) -> SyncError {
     }
 }
 
+/// O arquivo vazio do sistema, para o git não achar config nem hooks.
+const NULL_DEVICE: &str = if cfg!(windows) { "NUL" } else { "/dev/null" };
+
+/// O `git` no repositório de `git_dir`, isolado do ambiente da pessoa.
+///
+/// Não herda nenhuma variável `GIT_*`, que apontaria para outro repositório, outros objetos ou
+/// config extra; não lê a config global nem a do sistema, que mudam de máquina para máquina; não
+/// roda hooks nem o fsmonitor; e nunca pergunta nada: entrada vazia, sem prompt de terminal e sem
+/// rede, que é de onde viria um pedido de credencial.
 fn git(git_dir: &Path) -> Command {
     let mut command = Command::new("git");
-    command.arg("--git-dir").arg(git_dir).stdin(Stdio::null());
+    for (key, _) in std::env::vars_os() {
+        if key.as_encoded_bytes().starts_with(b"GIT_") {
+            command.env_remove(key);
+        }
+    }
+    command
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", NULL_DEVICE)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        // Sem buscar objetos que faltam num clone parcial, nem por outro protocolo que o local.
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .env("GIT_ALLOW_PROTOCOL", "file")
+        .arg("--no-pager")
+        .args(["-c", &format!("core.hooksPath={NULL_DEVICE}")])
+        .args(["-c", "core.fsmonitor=false"])
+        .arg("--git-dir")
+        .arg(git_dir)
+        .stdin(Stdio::null());
     command
 }
 

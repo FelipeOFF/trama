@@ -385,3 +385,132 @@ fn a_checkout_whose_directory_is_gone_is_unavailable_and_records_nothing() {
     );
     assert_eq!(env.db.checkout_trees(checkout).unwrap(), []);
 }
+
+/// Os nomes de hook que o git roda; cada um, se rodar, grava o seu nome em `sentinel`.
+#[cfg(unix)]
+fn hooks_that_leave(dir: &Path, sentinel: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let names = [
+        "applypatch-msg",
+        "pre-applypatch",
+        "post-applypatch",
+        "pre-commit",
+        "pre-merge-commit",
+        "prepare-commit-msg",
+        "commit-msg",
+        "post-commit",
+        "pre-rebase",
+        "post-checkout",
+        "post-merge",
+        "pre-push",
+        "pre-auto-gc",
+        "post-rewrite",
+        "reference-transaction",
+        "fsmonitor-watchman",
+        "post-index-change",
+    ];
+    for name in names {
+        let path = dir.join(name);
+        write(
+            dir,
+            name,
+            format!("#!/bin/sh\necho {name} >> '{}'\n", sentinel.display()),
+        );
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn reading_the_revision_runs_no_hook_of_the_repository() {
+    let (mut env, checkout, root) = repository();
+    write(&root, "README.md", "versão 1\n");
+    let revision = commit(&root, &["README.md"], "primeiro");
+    let sentinel = env.dir.path().join("hooks-rodaram.txt");
+    hooks_that_leave(&root.join(".git/hooks"), &sentinel);
+    let custom = env.dir.path().join("hooks");
+    hooks_that_leave(&custom, &sentinel);
+    let custom = custom.to_str().unwrap();
+    common::git(&root, &["config", "core.hooksPath", custom]);
+    let watchman = format!("{custom}/fsmonitor-watchman");
+    common::git(&root, &["config", "core.fsmonitor", &watchman]);
+
+    let timeline = env.db.tree_from_git_revision(checkout, &revision).unwrap();
+
+    let files = env.db.timeline_files(timeline.id).unwrap();
+    assert_eq!(paths(&files), ["README.md"]);
+    assert!(
+        !sentinel.exists(),
+        "rodaram: {}",
+        fs::read_to_string(&sentinel).unwrap()
+    );
+}
+
+/// Marca o processo filho do teste de ambiente hostil, com a raiz do repositório.
+const HOSTILE_CHILD: &str = "TRAMA_TEST_HOSTILE_GIT_ROOT";
+
+#[test]
+fn the_revision_is_read_the_same_under_a_git_environment_and_configs_that_break_git() {
+    if let Some(root) = std::env::var_os(HOSTILE_CHILD) {
+        // No processo filho, com o ambiente hostil herdado.
+        let (_dir, _clock, mut db) = common::temp_db();
+        let checkout = db.open_dir(Path::new(&root)).unwrap().checkout.id;
+        let timeline = db.tree_from_git_revision(checkout, "HEAD").unwrap();
+        let files = db.timeline_files(timeline.id).unwrap();
+        assert_eq!(paths(&files), ["README.md"]);
+        assert_eq!(
+            content(&files, "README.md"),
+            &FileContent::Text("versão 1\n".to_owned())
+        );
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("projeto");
+    fs::create_dir(&root).unwrap();
+    common::git(&root, &["init", "-q"]);
+    write(&root, "README.md", "versão 1\n");
+    commit(&root, &["README.md"], "primeiro");
+    let broken = dir.path().join("quebrada.config");
+    fs::write(&broken, "não é config\n").unwrap();
+    let home = dir.path().join("home");
+    write(&home, ".gitconfig", "não é config\n");
+    write(&home, ".config/git/config", "não é config\n");
+    fs::create_dir(dir.path().join("objetos-vazios")).unwrap();
+    let hostile = [
+        ("GIT_CONFIG_GLOBAL", broken.clone()),
+        ("GIT_CONFIG_SYSTEM", broken.clone()),
+        ("GIT_CONFIG_COUNT", PathBuf::from("1")),
+        ("GIT_CONFIG_KEY_0", PathBuf::from("include.path")),
+        ("GIT_CONFIG_VALUE_0", broken.clone()),
+        ("GIT_DIR", dir.path().join("nenhum")),
+        ("GIT_OBJECT_DIRECTORY", dir.path().join("objetos-vazios")),
+        ("GIT_TERMINAL_PROMPT", PathBuf::from("1")),
+        ("HOME", home.clone()),
+        ("XDG_CONFIG_HOME", home.join(".config")),
+    ];
+    // O ambiente quebra o git que o herda.
+    let naive = std::process::Command::new("git")
+        .arg("--git-dir")
+        .arg(root.join(".git"))
+        .args(["rev-parse", "HEAD"])
+        .envs(hostile.clone())
+        .output()
+        .unwrap();
+    assert!(!naive.status.success(), "{naive:?}");
+
+    let name = "the_revision_is_read_the_same_under_a_git_environment_and_configs_that_break_git";
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([name, "--exact", "--nocapture", "--test-threads=1"])
+        .env(HOSTILE_CHILD, &root)
+        .envs(hostile)
+        .output()
+        .unwrap();
+
+    let stdout = String::from_utf8_lossy(&child.stdout);
+    assert!(
+        child.status.success() && stdout.contains("1 passed"),
+        "{stdout}\n{}",
+        String::from_utf8_lossy(&child.stderr)
+    );
+}
