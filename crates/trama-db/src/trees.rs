@@ -231,6 +231,29 @@ fn blobs(
 }
 
 impl Db {
+    /// Cria uma linha do tempo a partir de `origin`, com o estado dela, e registra `origin` como
+    /// a origem da nova.
+    ///
+    /// O fork copia os heads: as duas linhas do tempo seguem separadas a partir daí. Ele não lê o
+    /// disco, então uma edição de um checkout que monta `origin` e ainda não passou por um sync
+    /// fica de fora.
+    pub fn fork_timeline(&mut self, origin: TimelineId) -> Result<Timeline, DbError> {
+        self.write(|tx, clock| {
+            let source = timeline(tx, origin)?;
+            let fork = TimelineId::new();
+            tx.execute(
+                "INSERT INTO timelines (id, tree_id, heads, origin_id, created_at)
+                 SELECT ?1, tree_id, heads, id, ?2 FROM timelines WHERE id = ?3",
+                params![
+                    fork.as_bytes(),
+                    clock.now().as_millis(),
+                    source.id.as_bytes()
+                ],
+            )?;
+            timeline(tx, fork)
+        })
+    }
+
     /// A linha do tempo montada no checkout, se ele já monta uma.
     pub fn mounted_timeline(&self, checkout: CheckoutId) -> Result<Option<Timeline>, DbError> {
         mounted(&self.conn, checkout)
