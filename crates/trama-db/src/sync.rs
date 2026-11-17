@@ -1,6 +1,6 @@
 //! O sync do checkout: traz o disco para a linha do tempo montada e guarda o índice da montagem.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, OptionalExtension, ToSql, Transaction, params};
 use trama_core::{Availability, CheckoutId, FileId, Timeline, Timestamp};
@@ -26,6 +26,22 @@ pub enum SyncWarning {
     /// tempo espera até o diretório aceitar escrita de novo.
     NotWritable {
         /// Por que a escrita falhou.
+        reason: String,
+    },
+    /// O checkout de um repositório interno, que o sync da raiz sincroniza junto, não aceita
+    /// escrita: o sync dele só importou do disco.
+    RepositoryNotWritable {
+        /// O checkout do repositório.
+        checkout: CheckoutId,
+        /// Por que a escrita falhou.
+        reason: String,
+    },
+    /// O sync do checkout de um repositório interno, que o sync da raiz roda junto, não rodou e
+    /// não gravou nada nele; o sync da raiz e o dos outros repositórios seguiram.
+    RepositorySkipped {
+        /// O checkout do repositório.
+        checkout: CheckoutId,
+        /// Por que o sync dele não rodou, como a pasta que sumiu.
         reason: String,
     },
 }
@@ -65,6 +81,34 @@ fn mounted_tree(
         params![checkout.as_bytes(), timeline.id.as_bytes(), now.as_millis()],
     )?;
     Ok((tree, timeline))
+}
+
+/// Os checkouts de repositório do workspace que ficam dentro do checkout, cada um com o caminho
+/// relativo à raiz dele: no checkout da raiz, os dos repositórios internos.
+fn inner_checkouts(
+    tx: &Transaction<'_>,
+    checkout: CheckoutId,
+    root: &Path,
+) -> Result<Vec<(CheckoutId, PathBuf)>, DbError> {
+    let mut statement = tx.prepare(
+        "SELECT id, root_path FROM checkouts
+         WHERE workspace_id = (SELECT workspace_id FROM checkouts WHERE id = ?1)
+           AND id <> ?1 AND repository_id IS NOT NULL
+         ORDER BY root_path, created_at, id",
+    )?;
+    let rows = statement.query_map([checkout.as_bytes()], |row| {
+        Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, String>(1)?))
+    })?;
+    let mut inner = Vec::new();
+    for row in rows {
+        let (id, path) = row?;
+        if let Ok(relative) = Path::new(&path).strip_prefix(root)
+            && !relative.as_os_str().is_empty()
+        {
+            inner.push((CheckoutId::from_bytes(&id)?, relative.to_path_buf()));
+        }
+    }
+    Ok(inner)
 }
 
 fn read_index(tx: &Transaction<'_>, checkout: CheckoutId) -> Result<Vec<IndexEntry>, DbError> {
@@ -154,6 +198,16 @@ pub(crate) fn write_index(
     )
 }
 
+/// O aviso do sync do checkout de um repositório interno, dito no sync da raiz.
+fn of_repository(checkout: CheckoutId, warning: SyncWarning) -> SyncWarning {
+    match warning {
+        SyncWarning::NotWritable { reason } => {
+            SyncWarning::RepositoryNotWritable { checkout, reason }
+        }
+        warning => warning,
+    }
+}
+
 impl Db {
     /// Sincroniza o checkout com a linha do tempo montada nele.
     ///
@@ -161,7 +215,36 @@ impl Db {
     /// checkout. Os seguintes trazem para a linha do tempo montada o que mudou no disco desde o
     /// último sync. Nada fica gravado se o disco não pôde ser lido. Num checkout sem escrita, o
     /// sync só importa e devolve [`SyncWarning::NotWritable`].
+    ///
+    /// O sync do checkout da raiz de um workspace roda também o sync dos checkouts dos
+    /// repositórios internos, cada um na própria transação, depois do sync da raiz. Um repositório
+    /// indisponível, ou cujo disco não pôde ser lido, fica de fora com
+    /// [`SyncWarning::RepositorySkipped`], sem parar os outros.
     pub fn sync_checkout(&mut self, checkout: CheckoutId) -> Result<Synced, DbError> {
+        let (mut synced, inner) = self.sync_alone(checkout)?;
+        for repository in inner {
+            match self.sync_alone(repository) {
+                Ok((repository_synced, _)) => {
+                    let warnings = repository_synced.warnings.into_iter();
+                    synced
+                        .warnings
+                        .extend(warnings.map(|warning| of_repository(repository, warning)));
+                }
+                Err(error @ (DbError::CheckoutUnavailable { .. } | DbError::Sync(_))) => {
+                    synced.warnings.push(SyncWarning::RepositorySkipped {
+                        checkout: repository,
+                        reason: error.to_string(),
+                    });
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(synced)
+    }
+
+    /// O sync de um checkout só, numa transação; devolve também os checkouts de repositório que
+    /// ficam dentro dele.
+    fn sync_alone(&mut self, checkout: CheckoutId) -> Result<(Synced, Vec<CheckoutId>), DbError> {
         self.write(|tx, clock| {
             let now = clock.now();
             let root = checkout_root(tx, checkout)?;
@@ -174,7 +257,11 @@ impl Db {
             }
             let (mut tree, timeline) = mounted_tree(tx, checkout, trees::actor(tx)?, now)?;
             let index = read_index(tx, checkout)?;
-            let import = trama_sync::import(root, &marker::local_paths(), &index)?;
+            // Cada repositório interno tem a própria árvore; a da raiz deixa as pastas deles de fora.
+            let inner = inner_checkouts(tx, checkout, root)?;
+            let mut excluded = marker::local_paths();
+            excluded.extend(inner.iter().map(|(_, path)| path.clone()));
+            let import = trama_sync::import(root, &excluded, &index)?;
             let info = CommitInfo {
                 message: "import from disk",
                 time: now,
@@ -193,10 +280,11 @@ impl Db {
                     reason: error.to_string(),
                 });
             }
-            Ok(Synced {
+            let synced = Synced {
                 timeline: trees::timeline(tx, timeline.id)?,
                 warnings,
-            })
+            };
+            Ok((synced, inner.into_iter().map(|(id, _)| id).collect()))
         })
     }
 }
