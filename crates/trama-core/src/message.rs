@@ -1,9 +1,12 @@
 //! Mensagens do transcript, com conteúdo em blocos tipados.
 
+use std::str::FromStr;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::evolution::{Evolving, Step};
+use crate::names::{self, UnknownName};
 use crate::{MessageId, ThreadId, Timestamp, TurnId};
 
 /// Quem fala numa mensagem.
@@ -18,13 +21,24 @@ pub enum Role {
 }
 
 impl Role {
+    /// Todos os papéis.
+    pub const ALL: [Role; 3] = [Role::System, Role::User, Role::Assistant];
+
     /// O nome do papel, como ele fica gravado.
-    pub const fn name(self) -> &'static str {
+    pub const fn as_str(self) -> &'static str {
         match self {
             Role::System => "system",
             Role::User => "user",
             Role::Assistant => "assistant",
         }
+    }
+}
+
+impl FromStr for Role {
+    type Err = UnknownName;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        names::parse(&Self::ALL, Self::as_str, "Role", text)
     }
 }
 
@@ -172,11 +186,18 @@ mod tests {
     }
 
     #[test]
-    fn roles_have_their_stored_names() {
-        let names: Vec<_> = [Role::System, Role::User, Role::Assistant]
-            .into_iter()
-            .map(Role::name)
-            .collect();
+    fn roles_have_their_stored_names_and_read_back_from_them() {
+        let names: Vec<_> = Role::ALL.into_iter().map(Role::as_str).collect();
         assert_eq!(names, ["system", "user", "assistant"]);
+        for role in Role::ALL {
+            assert_eq!(role.as_str().parse::<Role>(), Ok(role));
+        }
+        assert_eq!(
+            "tool".parse::<Role>(),
+            Err(UnknownName {
+                kind: "Role",
+                value: "tool".to_owned()
+            })
+        );
     }
 }

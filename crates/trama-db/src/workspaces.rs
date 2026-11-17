@@ -9,6 +9,7 @@ use trama_core::{
 };
 
 use crate::marker::{self, Marker};
+use crate::stored::parse;
 use crate::{Db, DbError, git};
 
 /// O resultado de abrir um diretório: o workspace, o checkout e os avisos para a pessoa.
@@ -67,27 +68,9 @@ impl RawCheckout {
             id: CheckoutId::from_bytes(&self.id)?,
             workspace_id: WorkspaceId::from_bytes(&self.workspace_id)?,
             root: PathBuf::from(self.root),
-            vcs: match self.vcs.as_str() {
-                "none" => Vcs::None,
-                "git" => Vcs::Git,
-                _ => {
-                    return Err(DbError::UnknownValue {
-                        column: "checkouts.vcs",
-                        value: self.vcs,
-                    });
-                }
-            },
+            vcs: parse("checkouts.vcs", &self.vcs)?,
             git_common_dir: self.git_common_dir.map(PathBuf::from),
-            identity: match self.identity.as_str() {
-                "marker" => Identity::Marker,
-                "path" => Identity::PathFallback,
-                _ => {
-                    return Err(DbError::UnknownValue {
-                        column: "checkouts.identity",
-                        value: self.identity,
-                    });
-                }
-            },
+            identity: parse("checkouts.identity", &self.identity)?,
             created_at: Timestamp::from_millis(self.created_at),
             last_opened_at: Timestamp::from_millis(self.last_opened_at),
         })
@@ -114,20 +97,6 @@ fn read_checkout(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawCheckout> {
         created_at: row.get(6)?,
         last_opened_at: row.get(7)?,
     })
-}
-
-fn vcs_text(vcs: Vcs) -> &'static str {
-    match vcs {
-        Vcs::None => "none",
-        Vcs::Git => "git",
-    }
-}
-
-fn identity_text(identity: Identity) -> &'static str {
-    match identity {
-        Identity::Marker => "marker",
-        Identity::PathFallback => "path",
-    }
 }
 
 fn path_text(path: &Path) -> Result<&str, DbError> {
@@ -296,7 +265,7 @@ impl Db {
                         params![
                             checkout.id.as_bytes(),
                             root_text,
-                            vcs_text(vcs),
+                            vcs.as_str(),
                             common_text,
                             now.as_millis()
                         ],
@@ -317,7 +286,7 @@ impl Db {
                             checkout_id.as_bytes(),
                             workspace_id.as_bytes(),
                             root_text,
-                            vcs_text(vcs),
+                            vcs.as_str(),
                             common_text,
                             now.as_millis()
                         ],
@@ -350,7 +319,7 @@ impl Db {
             };
             tx.execute(
                 "UPDATE checkouts SET identity = ?2 WHERE id = ?1",
-                params![checkout_id.as_bytes(), identity_text(identity)],
+                params![checkout_id.as_bytes(), identity.as_str()],
             )?;
 
             let workspace = tx

@@ -5,14 +5,14 @@ use std::path::Path;
 
 use rusqlite::{OptionalExtension, Transaction, params};
 use trama_core::{
-    ContentBlock, Decoded, FailureCategory, Message, MessageId, ModelRef, MutationVersion,
-    QueuedMessage, Role, Runner, RunnerId, RunnerKind, StopReason, Thread, ThreadId, ThreadStatus,
-    Timestamp, TokenUsage, Turn, TurnId, TurnState,
+    ContentBlock, Decoded, Message, MessageId, ModelRef, MutationVersion, QueuedMessage, Role,
+    Runner, RunnerId, RunnerKind, Thread, ThreadId, ThreadStatus, Timestamp, TokenUsage, Turn,
+    TurnId, TurnState,
 };
 
 use crate::content::{self, Evolved};
 use crate::queue::{enqueue, take_queue};
-use crate::stored::{count, unknown};
+use crate::stored::{count, parse, unknown};
 use crate::threads::{claim_version, load_thread};
 use crate::{Db, DbError};
 
@@ -41,61 +41,6 @@ pub struct TurnRecord {
     pub messages: Vec<Message>,
 }
 
-fn stop_text(stop: StopReason) -> &'static str {
-    match stop {
-        StopReason::EndTurn => "end_turn",
-        StopReason::MaxTokens => "max_tokens",
-        StopReason::ToolUse => "tool_use",
-        StopReason::StopSequence => "stop_sequence",
-        StopReason::Refusal => "refusal",
-    }
-}
-
-fn parse_stop(text: &str) -> Result<StopReason, DbError> {
-    Ok(match text {
-        "end_turn" => StopReason::EndTurn,
-        "max_tokens" => StopReason::MaxTokens,
-        "tool_use" => StopReason::ToolUse,
-        "stop_sequence" => StopReason::StopSequence,
-        "refusal" => StopReason::Refusal,
-        _ => return Err(unknown("turns.stop_reason", text)),
-    })
-}
-
-fn category_text(category: FailureCategory) -> &'static str {
-    match category {
-        FailureCategory::RateLimited => "rate_limited",
-        FailureCategory::Overloaded => "overloaded",
-        FailureCategory::Auth => "auth",
-        FailureCategory::InvalidRequest => "invalid_request",
-        FailureCategory::PromptTooLong => "prompt_too_long",
-        FailureCategory::Network => "network",
-        FailureCategory::Internal => "internal",
-    }
-}
-
-fn parse_category(text: &str) -> Result<FailureCategory, DbError> {
-    Ok(match text {
-        "rate_limited" => FailureCategory::RateLimited,
-        "overloaded" => FailureCategory::Overloaded,
-        "auth" => FailureCategory::Auth,
-        "invalid_request" => FailureCategory::InvalidRequest,
-        "prompt_too_long" => FailureCategory::PromptTooLong,
-        "network" => FailureCategory::Network,
-        "internal" => FailureCategory::Internal,
-        _ => return Err(unknown("turns.failure_category", text)),
-    })
-}
-
-fn parse_role(text: &str) -> Result<Role, DbError> {
-    Ok(match text {
-        "system" => Role::System,
-        "user" => Role::User,
-        "assistant" => Role::Assistant,
-        _ => return Err(unknown("messages.role", text)),
-    })
-}
-
 /// As colunas de estado de um turno: estado, motivo de parada, categoria, mensagem e volta.
 struct StateColumns {
     state: &'static str,
@@ -107,7 +52,7 @@ struct StateColumns {
 
 fn state_columns(state: &TurnState) -> StateColumns {
     let mut columns = StateColumns {
-        state: state.name(),
+        state: state.as_str(),
         stop: None,
         category: None,
         message: None,
@@ -115,13 +60,13 @@ fn state_columns(state: &TurnState) -> StateColumns {
     };
     match state {
         TurnState::Waiting { resume_at } => columns.resume_at = Some(resume_at.as_millis()),
-        TurnState::Completed { stop } => columns.stop = Some(stop_text(*stop)),
+        TurnState::Completed { stop } => columns.stop = Some(stop.as_str()),
         TurnState::Failed {
             category,
             message,
             resume_at,
         } => {
-            columns.category = Some(category_text(*category));
+            columns.category = Some(category.as_str());
             columns.message = Some(message.clone());
             columns.resume_at = resume_at.map(Timestamp::as_millis);
         }
@@ -205,11 +150,17 @@ impl RawTurn {
                 resume_at: resume_at.ok_or_else(|| unknown("turns.resume_at", "NULL"))?,
             },
             "completed" => TurnState::Completed {
-                stop: parse_stop(self.stop.as_deref().unwrap_or_default())?,
+                stop: parse(
+                    "turns.stop_reason",
+                    self.stop.as_deref().unwrap_or_default(),
+                )?,
             },
             "cancelled" => TurnState::Cancelled,
             "failed" => TurnState::Failed {
-                category: parse_category(self.category.as_deref().unwrap_or_default())?,
+                category: parse(
+                    "turns.failure_category",
+                    self.category.as_deref().unwrap_or_default(),
+                )?,
                 message: self.message.unwrap_or_default(),
                 resume_at,
             },
@@ -266,7 +217,7 @@ impl RawMessage {
                 thread_id: ThreadId::from_bytes(&self.thread_id)?,
                 turn_id: TurnId::from_bytes(&self.turn_id)?,
                 seq: self.seq,
-                role: parse_role(&self.role)?,
+                role: parse("messages.role", &self.role)?,
                 content: content.value,
                 created_at: Timestamp::from_millis(self.created_at),
             },
@@ -353,7 +304,7 @@ pub(crate) fn insert_messages(
             turn.thread_id.as_bytes(),
             turn.id.as_bytes(),
             seq,
-            role.name(),
+            role.as_str(),
             json,
             version,
             now.as_millis()

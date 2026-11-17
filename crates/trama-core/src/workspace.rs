@@ -5,7 +5,9 @@
 //! o workspace tem um único checkout, o próprio diretório.
 
 use std::path::{Path, PathBuf};
+use std::str::FromStr;
 
+use crate::names::{self, UnknownName};
 use crate::{CheckoutId, Timestamp, WorkspaceId};
 
 /// O que a pessoa abriu no Trama.
@@ -30,6 +32,27 @@ pub enum Vcs {
     Git,
 }
 
+impl Vcs {
+    /// Todos os valores.
+    pub const ALL: [Vcs; 2] = [Vcs::None, Vcs::Git];
+
+    /// O nome, como ele fica gravado.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Vcs::None => "none",
+            Vcs::Git => "git",
+        }
+    }
+}
+
+impl FromStr for Vcs {
+    type Err = UnknownName;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        names::parse(&Self::ALL, Self::as_str, "Vcs", text)
+    }
+}
+
 /// Como o Trama reconhece o checkout quando o diretório é aberto de novo.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Identity {
@@ -37,6 +60,27 @@ pub enum Identity {
     Marker,
     /// Pelo caminho canônico, quando o diretório não aceita escrita.
     PathFallback,
+}
+
+impl Identity {
+    /// Todos os valores.
+    pub const ALL: [Identity; 2] = [Identity::Marker, Identity::PathFallback];
+
+    /// O nome, como ele fica gravado.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Identity::Marker => "marker",
+            Identity::PathFallback => "path",
+        }
+    }
+}
+
+impl FromStr for Identity {
+    type Err = UnknownName;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        names::parse(&Self::ALL, Self::as_str, "Identity", text)
+    }
 }
 
 /// Se o caminho registrado do checkout ainda existe.
@@ -135,6 +179,22 @@ mod tests {
             checkout.resolve(&relative),
             PathBuf::from("/srv/projeto/README.md")
         );
+    }
+
+    #[test]
+    fn vcs_and_identity_read_back_from_their_stored_names() {
+        let stored: Vec<_> = Vcs::ALL.into_iter().map(Vcs::as_str).collect();
+        assert_eq!(stored, ["none", "git"]);
+        let stored: Vec<_> = Identity::ALL.into_iter().map(Identity::as_str).collect();
+        assert_eq!(stored, ["marker", "path"]);
+        for vcs in Vcs::ALL {
+            assert_eq!(vcs.as_str().parse::<Vcs>(), Ok(vcs));
+        }
+        for identity in Identity::ALL {
+            assert_eq!(identity.as_str().parse::<Identity>(), Ok(identity));
+        }
+        assert!("svn".parse::<Vcs>().is_err());
+        assert!("inode".parse::<Identity>().is_err());
     }
 
     #[test]
