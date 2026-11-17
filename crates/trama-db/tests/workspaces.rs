@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 
+use common::git;
 use tempfile::TempDir;
 use trama_core::{Availability, FixedClock, Identity, Vcs, WorkspaceId};
 use trama_db::{Db, DbError};
@@ -29,24 +30,6 @@ impl Env {
         fs::create_dir_all(&path).unwrap();
         fs::canonicalize(path).unwrap()
     }
-}
-
-fn git(dir: &Path, args: &[&str]) -> String {
-    let output = Command::new("git")
-        .args([
-            "-c",
-            "user.name=Trama",
-            "-c",
-            "user.email=trama@example.invalid",
-            "-c",
-            "init.defaultBranch=main",
-        ])
-        .args(args)
-        .current_dir(dir)
-        .output()
-        .unwrap();
-    assert!(output.status.success(), "git {args:?}: {output:?}");
-    String::from_utf8(output.stdout).unwrap()
 }
 
 fn marker_path(root: &Path) -> PathBuf {

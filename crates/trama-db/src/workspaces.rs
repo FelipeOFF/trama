@@ -5,12 +5,13 @@ use std::path::{Path, PathBuf};
 
 use rusqlite::{OptionalExtension, Transaction, params};
 use trama_core::{
-    Availability, Checkout, CheckoutId, Identity, Timestamp, Vcs, Workspace, WorkspaceId,
+    Availability, Checkout, CheckoutId, Identity, RepositoryId, Timestamp, Vcs, Workspace,
+    WorkspaceId,
 };
 
 use crate::marker::{self, Marker};
 use crate::stored::parse;
-use crate::{Db, DbError, git};
+use crate::{Db, DbError, git, repositories};
 
 /// O resultado de abrir um diretório: o workspace, o checkout e os avisos para a pessoa.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,8 +36,8 @@ pub enum OpenWarning {
 }
 
 const WORKSPACE_COLUMNS: &str = "id, name, created_at, last_opened_at";
-const CHECKOUT_COLUMNS: &str =
-    "id, workspace_id, root_path, vcs, git_common_dir, identity, created_at, last_opened_at";
+const CHECKOUT_COLUMNS: &str = "id, workspace_id, root_path, vcs, git_common_dir, repository_id, \
+     identity, created_at, last_opened_at";
 
 struct RawWorkspace {
     id: Vec<u8>,
@@ -62,6 +63,7 @@ struct RawCheckout {
     root: String,
     vcs: String,
     git_common_dir: Option<String>,
+    repository_id: Option<Vec<u8>>,
     identity: String,
     created_at: i64,
     last_opened_at: i64,
@@ -75,6 +77,10 @@ impl RawCheckout {
             root: PathBuf::from(self.root),
             vcs: parse("checkouts.vcs", &self.vcs)?,
             git_common_dir: self.git_common_dir.map(PathBuf::from),
+            repository_id: self
+                .repository_id
+                .map(|bytes| RepositoryId::from_bytes(&bytes))
+                .transpose()?,
             identity: parse("checkouts.identity", &self.identity)?,
             created_at: Timestamp::from_millis(self.created_at),
             last_opened_at: Timestamp::from_millis(self.last_opened_at),
@@ -135,9 +141,10 @@ fn read_checkout(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawCheckout> {
         root: row.get(2)?,
         vcs: row.get(3)?,
         git_common_dir: row.get(4)?,
-        identity: row.get(5)?,
-        created_at: row.get(6)?,
-        last_opened_at: row.get(7)?,
+        repository_id: row.get(5)?,
+        identity: row.get(6)?,
+        created_at: row.get(7)?,
+        last_opened_at: row.get(8)?,
     })
 }
 
@@ -275,9 +282,13 @@ impl Db {
     /// Qualquer diretório existente serve, com ou sem git e sem remote. O Trama reconhece o
     /// diretório primeiro pelo marcador em `.trama/`, depois pelo git common dir, que junta os
     /// worktrees de um repositório no mesmo workspace. Sem os dois, cria um workspace novo com o
-    /// nome da pasta. Quando o diretório não aceita escrita, o checkout fica identificado pelo
-    /// caminho canônico e a abertura devolve um aviso; só esse checkout é reconhecido pelo
-    /// caminho.
+    /// nome da pasta, e o diretório vira a raiz dele. Quando o diretório não aceita escrita, o
+    /// checkout fica identificado pelo caminho canônico e a abertura devolve um aviso; só esse
+    /// checkout é reconhecido pelo caminho.
+    ///
+    /// Um diretório com `.git` direto nele entra no repositório do workspace com o mesmo git
+    /// common dir; sem esse repositório, a pasta é registrada como um, com o caminho relativo à
+    /// raiz do workspace. Uma subpasta sem `.git` próprio não faz parte do repositório de cima.
     pub fn open_dir(&mut self, dir: &Path) -> Result<Opened, DbError> {
         let root = canonical_dir(dir)?;
         let root_text = path_text(&root)?.to_owned();
@@ -315,21 +326,23 @@ impl Db {
                     (checkout.id, checkout.workspace_id)
                 }
                 Identified::New { workspace } => {
-                    let workspace_id = match workspace {
-                        Some(id) => id,
-                        None => insert_workspace(tx, &root, now)?,
+                    // O checkout que cria o workspace é a raiz dele.
+                    let (workspace_id, workspace_root) = match workspace {
+                        Some(id) => (id, false),
+                        None => (insert_workspace(tx, &root, now)?, true),
                     };
                     let checkout_id = CheckoutId::new();
                     tx.execute(
                         "INSERT INTO checkouts (id, workspace_id, root_path, vcs, git_common_dir,
-                         identity, created_at, last_opened_at)
-                         VALUES (?1, ?2, ?3, ?4, ?5, 'marker', ?6, ?6)",
+                         identity, workspace_root, created_at, last_opened_at)
+                         VALUES (?1, ?2, ?3, ?4, ?5, 'marker', ?6, ?7, ?7)",
                         params![
                             checkout_id.as_bytes(),
                             workspace_id.as_bytes(),
                             root_text,
                             vcs.as_str(),
                             common_text,
+                            workspace_root,
                             now.as_millis()
                         ],
                     )?;
@@ -339,6 +352,14 @@ impl Db {
             tx.execute(
                 "UPDATE workspaces SET last_opened_at = ?2 WHERE id = ?1",
                 params![workspace_id.as_bytes(), now.as_millis()],
+            )?;
+            repositories::link(
+                tx,
+                checkout_id,
+                workspace_id,
+                &root,
+                common_text.as_deref(),
+                now,
             )?;
 
             let wanted = Marker {

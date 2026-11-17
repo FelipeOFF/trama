@@ -5,7 +5,8 @@
 #![allow(dead_code)]
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::Arc;
 
 use tempfile::TempDir;
@@ -93,6 +94,25 @@ impl Env {
             .unwrap();
         (thread, turn)
     }
+}
+
+/// Roda o `git` em `dir`, com autor e branch padrão fixos, e devolve a saída padrão.
+pub fn git(dir: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .args([
+            "-c",
+            "user.name=Trama",
+            "-c",
+            "user.email=trama@example.invalid",
+            "-c",
+            "init.defaultBranch=main",
+        ])
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "git {args:?}: {output:?}");
+    String::from_utf8(output.stdout).unwrap()
 }
 
 pub fn model() -> ModelRef {
