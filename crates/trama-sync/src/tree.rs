@@ -221,8 +221,7 @@ impl Tree {
                 found.push(file);
             }
         }
-        found.sort_by(|a, b| a.path.cmp(&b.path).then(a.id.cmp(&b.id)));
-        Ok(found)
+        Ok(separate(found))
     }
 
     /// Grava as edições numa mudança nova, feita a partir dos heads `at`.
@@ -362,6 +361,54 @@ impl Tree {
             },
         })
     }
+}
+
+/// Os arquivos com um caminho para cada um, por caminho.
+///
+/// Dois arquivos com ids diferentes no mesmo caminho ficam os dois: o de menor id fica com o
+/// caminho, e o outro ganha ` (conflito <8 hex do id>)` antes da extensão. O caminho com sufixo
+/// nunca toma o de outro arquivo nem o de uma pasta: se ele já existe, o sufixo ganha um número,
+/// a partir de 2. O resultado só depende dos ids e dos caminhos.
+fn separate(mut files: Vec<File>) -> Vec<File> {
+    files.sort_by(|a, b| a.path.cmp(&b.path).then(a.id.cmp(&b.id)));
+    let losers: Vec<usize> = (1..files.len())
+        .filter(|&i| files[i].path == files[i - 1].path)
+        .collect();
+    let mut taken: HashSet<String> = HashSet::new();
+    for file in &files {
+        let folders = file.path.match_indices('/').map(|(at, _)| &file.path[..at]);
+        taken.extend(folders.map(str::to_owned));
+        taken.insert(file.path.clone());
+    }
+    for i in losers {
+        let mut attempt = 1;
+        let mut path = suffixed(&files[i].path, files[i].id, attempt);
+        while taken.contains(&path) {
+            attempt += 1;
+            path = suffixed(&files[i].path, files[i].id, attempt);
+        }
+        taken.insert(path.clone());
+        files[i].path = path;
+    }
+    files.sort_by(|a, b| a.path.cmp(&b.path).then(a.id.cmp(&b.id)));
+    files
+}
+
+/// O caminho com ` (conflito <8 hex do id>)` antes da extensão do nome; da tentativa 2 em diante,
+/// com o número dela depois do hex.
+fn suffixed(path: &str, id: FileId, attempt: u64) -> String {
+    let name_at = path.rfind('/').map_or(0, |slash| slash + 1);
+    let end = path[name_at..]
+        .rfind('.')
+        .filter(|&dot| dot > 0)
+        .map_or(path.len(), |dot| name_at + dot);
+    let hex = &id.to_string()[..8];
+    let number = if attempt > 1 {
+        format!(" {attempt}")
+    } else {
+        String::new()
+    };
+    format!("{} (conflito {hex}{number}){}", &path[..end], &path[end..])
 }
 
 /// Grava as edições no mapa de arquivos, dentro da transação.
