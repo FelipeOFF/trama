@@ -1,6 +1,6 @@
 //! O sync do checkout: traz o disco para a linha do tempo montada e guarda o índice da montagem.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, OptionalExtension, ToSql, Transaction, params};
 use trama_core::{Availability, CheckoutId, FileId, Timeline, Timestamp};
@@ -65,6 +65,34 @@ fn mounted_tree(
         params![checkout.as_bytes(), timeline.id.as_bytes(), now.as_millis()],
     )?;
     Ok((tree, timeline))
+}
+
+/// Os checkouts de repositório do workspace que ficam dentro do checkout, cada um com o caminho
+/// relativo à raiz dele: no checkout da raiz, os dos repositórios internos.
+fn inner_checkouts(
+    tx: &Transaction<'_>,
+    checkout: CheckoutId,
+    root: &Path,
+) -> Result<Vec<(CheckoutId, PathBuf)>, DbError> {
+    let mut statement = tx.prepare(
+        "SELECT id, root_path FROM checkouts
+         WHERE workspace_id = (SELECT workspace_id FROM checkouts WHERE id = ?1)
+           AND id <> ?1 AND repository_id IS NOT NULL
+         ORDER BY root_path, created_at, id",
+    )?;
+    let rows = statement.query_map([checkout.as_bytes()], |row| {
+        Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, String>(1)?))
+    })?;
+    let mut inner = Vec::new();
+    for row in rows {
+        let (id, path) = row?;
+        if let Ok(relative) = Path::new(&path).strip_prefix(root)
+            && !relative.as_os_str().is_empty()
+        {
+            inner.push((CheckoutId::from_bytes(&id)?, relative.to_path_buf()));
+        }
+    }
+    Ok(inner)
 }
 
 fn read_index(tx: &Transaction<'_>, checkout: CheckoutId) -> Result<Vec<IndexEntry>, DbError> {
@@ -174,7 +202,14 @@ impl Db {
             }
             let (mut tree, timeline) = mounted_tree(tx, checkout, trees::actor(tx)?, now)?;
             let index = read_index(tx, checkout)?;
-            let import = trama_sync::import(root, &marker::local_paths(), &index)?;
+            // Cada repositório interno tem a própria árvore; a da raiz deixa as pastas deles de fora.
+            let mut excluded = marker::local_paths();
+            excluded.extend(
+                inner_checkouts(tx, checkout, root)?
+                    .into_iter()
+                    .map(|(_, path)| path),
+            );
+            let import = trama_sync::import(root, &excluded, &index)?;
             let info = CommitInfo {
                 message: "import from disk",
                 time: now,
