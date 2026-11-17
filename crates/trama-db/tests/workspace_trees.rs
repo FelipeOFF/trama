@@ -11,7 +11,7 @@ use std::sync::Arc;
 use common::git;
 use tempfile::TempDir;
 use trama_core::{Checkout, FixedClock};
-use trama_db::{Db, FileContent, Opened, TimelineFile};
+use trama_db::{Db, FileContent, Opened, SyncWarning, TimelineFile};
 
 struct Env {
     _dir: TempDir,
@@ -186,4 +186,92 @@ fn the_sync_of_the_root_also_syncs_the_repositories_and_an_edit_from_the_root_re
         FileContent::Text("fn main() { println!(\"oi\"); }\n".to_owned())
     );
     assert_eq!(env.tree_paths(&opened.checkout), [".trama/.gitignore"]);
+}
+
+#[test]
+fn a_repository_whose_folder_is_gone_is_skipped_with_a_warning_and_the_rest_of_the_sync_goes_on() {
+    let mut env = env();
+    env.repo("api");
+    env.repo("web");
+    env.write("README.md", "acme\n");
+    env.write("api/main.rs", "fn main() {}\n");
+    env.write("web/index.html", "<p>web</p>\n");
+    let opened = env.open();
+    let api = env.checkout(&opened, "api");
+    let web = env.checkout(&opened, "web");
+    env.db.sync_checkout(opened.checkout.id).unwrap();
+    let api_before = env.tree_paths(&api);
+
+    fs::remove_dir_all(env.root.join("api")).unwrap();
+    env.write("README.md", "acme, sem api\n");
+    env.write("web/app.js", "// app\n");
+    let synced = env.db.sync_checkout(opened.checkout.id).unwrap();
+
+    assert!(
+        matches!(
+            synced.warnings.as_slice(),
+            [SyncWarning::RepositorySkipped { checkout, reason }]
+                if *checkout == api.id && !reason.is_empty()
+        ),
+        "{:?}",
+        synced.warnings
+    );
+    assert_eq!(env.tree_paths(&api), api_before);
+    assert_eq!(
+        env.tree_paths(&web),
+        [".trama/.gitignore", "app.js", "index.html"]
+    );
+    let files = env.db.timeline_files(synced.timeline.id).unwrap();
+    assert_eq!(paths(&files), [".trama/.gitignore", "README.md"]);
+    assert_eq!(
+        files[1].content,
+        FileContent::Text("acme, sem api\n".to_owned())
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_repository_whose_disk_cannot_be_read_is_skipped_with_a_warning_and_records_nothing() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut env = env();
+    env.repo("api");
+    env.repo("web");
+    env.write("api/main.rs", "fn main() {}\n");
+    let opened = env.open();
+    let api = env.checkout(&opened, "api");
+    let web = env.checkout(&opened, "web");
+    env.db.sync_checkout(opened.checkout.id).unwrap();
+    let api_before = env.tree_paths(&api);
+
+    env.write("api/novo.rs", "// novo\n");
+    env.write("api/trancado.rs", "// segredo\n");
+    env.write("web/index.html", "<p>web</p>\n");
+    env.write("README.md", "acme\n");
+    let locked = env.root.join("api/trancado.rs");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+    let synced = env.db.sync_checkout(opened.checkout.id);
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o644)).unwrap();
+    let synced = synced.unwrap();
+
+    assert!(
+        matches!(
+            synced.warnings.as_slice(),
+            [SyncWarning::RepositorySkipped { checkout, reason }]
+                if *checkout == api.id && !reason.is_empty()
+        ),
+        "{:?}",
+        synced.warnings
+    );
+    assert_eq!(env.tree_paths(&api), api_before);
+    assert_eq!(env.tree_paths(&web), [".trama/.gitignore", "index.html"]);
+    assert_eq!(
+        env.tree_paths(&opened.checkout),
+        [".trama/.gitignore", "README.md"]
+    );
+    env.db.sync_checkout(opened.checkout.id).unwrap();
+    assert_eq!(
+        env.tree_paths(&api),
+        [".trama/.gitignore", "main.rs", "novo.rs", "trancado.rs"]
+    );
 }

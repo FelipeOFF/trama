@@ -28,6 +28,14 @@ pub enum SyncWarning {
         /// Por que a escrita falhou.
         reason: String,
     },
+    /// O sync do checkout de um repositório interno, que o sync da raiz roda junto, não rodou e
+    /// não gravou nada nele; o sync da raiz e o dos outros repositórios seguiram.
+    RepositorySkipped {
+        /// O checkout do repositório.
+        checkout: CheckoutId,
+        /// Por que o sync dele não rodou, como a pasta que sumiu.
+        reason: String,
+    },
 }
 
 fn checkout_root(conn: &Connection, checkout: CheckoutId) -> Result<String, DbError> {
@@ -191,11 +199,22 @@ impl Db {
     /// sync só importa e devolve [`SyncWarning::NotWritable`].
     ///
     /// O sync do checkout da raiz de um workspace roda também o sync dos checkouts dos
-    /// repositórios internos, cada um na própria transação, depois do sync da raiz.
+    /// repositórios internos, cada um na própria transação, depois do sync da raiz. Um repositório
+    /// indisponível, ou cujo disco não pôde ser lido, fica de fora com
+    /// [`SyncWarning::RepositorySkipped`], sem parar os outros.
     pub fn sync_checkout(&mut self, checkout: CheckoutId) -> Result<Synced, DbError> {
-        let (synced, inner) = self.sync_alone(checkout)?;
+        let (mut synced, inner) = self.sync_alone(checkout)?;
         for repository in inner {
-            self.sync_alone(repository)?;
+            match self.sync_alone(repository) {
+                Ok(_) => {}
+                Err(error @ (DbError::CheckoutUnavailable { .. } | DbError::Sync(_))) => {
+                    synced.warnings.push(SyncWarning::RepositorySkipped {
+                        checkout: repository,
+                        reason: error.to_string(),
+                    });
+                }
+                Err(error) => return Err(error),
+            }
         }
         Ok(synced)
     }
