@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use trama_core::{CheckoutId, Timeline};
-use trama_sync::{CommitInfo, Tree};
+use trama_sync::{CommitInfo, Tree as Document};
 
 use crate::sync::{checkout_root, ensure_available};
 use crate::{Db, DbError, git, marker, trees};
@@ -32,7 +32,7 @@ impl Db {
                     revision: revision.to_owned(),
                 })?;
             let info = |message| CommitInfo { message, time: now };
-            let (mut tree, created) = Tree::create(trees::actor(tx)?, info("create tree"))?;
+            let (mut tree, created) = Document::create(trees::actor(tx)?, info("create tree"))?;
             let origin = trees::Origin {
                 checkout,
                 base_revision: Some(&read.commit),

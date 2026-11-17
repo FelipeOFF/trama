@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use tempfile::{Builder, NamedTempFile};
 
-use trama_core::{FileId, FileKind};
+use trama_core::FileId;
 
 use crate::{Content, ContentHash, File, IndexEntry, SyncError, disk, paths};
 
@@ -128,9 +128,9 @@ pub fn export(
         let changed: Vec<bool> = [target, source]
             .into_iter()
             .flatten()
-            .map(|entry| plan.changed(entry))
+            .map(|entry| plan.postpone_if_changed(entry))
             .collect();
-        let occupied = target.is_none() && plan.occupied(&file.path);
+        let occupied = target.is_none() && plan.postpone_if_occupied(&file.path);
         if changed.contains(&true) || occupied {
             plan.held.insert(file.id);
         } else {
@@ -142,7 +142,7 @@ pub fn export(
     let mut sources = Vec::new();
     for entry in index {
         if wanted.contains(entry.path.as_str())
-            || plan.changed(entry)
+            || plan.postpone_if_changed(entry)
             || plan.held.contains(&entry.file)
         {
             continue;
@@ -211,13 +211,13 @@ impl<'a> Plan<'a> {
         }
     }
 
-    /// Se o disco não tem mais o que a entrada registra. Um arquivo que mudou fica para o próximo
-    /// sync, que relê o conteúdo dele.
-    fn changed(&mut self, entry: &'a IndexEntry) -> bool {
+    /// Se o disco não tem mais o que a entrada registra; um arquivo que mudou fica em
+    /// [`Exported::postponed`] para o próximo sync, que relê o conteúdo dele.
+    fn postpone_if_changed(&mut self, entry: &'a IndexEntry) -> bool {
         if let Some(changed) = self.checked.get(entry.path.as_str()) {
             return *changed;
         }
-        let changed = differs(self.root, entry);
+        let changed = entry.changed_on_disk(self.root);
         self.checked.insert(&entry.path, changed);
         if changed {
             self.exported.postponed.push(Postponed {
@@ -232,8 +232,9 @@ impl<'a> Plan<'a> {
         changed
     }
 
-    /// Se o caminho, que o índice não tem, já tem algo no disco. O que estiver lá fica.
-    fn occupied(&mut self, path: &str) -> bool {
+    /// Se o caminho, que o índice não tem, já tem algo no disco; o que estiver lá fica, e o caminho
+    /// entra em [`Exported::postponed`].
+    fn postpone_if_occupied(&mut self, path: &str) -> bool {
         let occupied = !matches!(
             fs::symlink_metadata(self.root.join(path)),
             Err(error) if error.kind() == io::ErrorKind::NotFound
@@ -269,23 +270,6 @@ impl<'a> Plan<'a> {
             reason: PostponeReason::Failed(error.to_string()),
         });
     }
-}
-
-/// Se o disco tem, no caminho da entrada, outra coisa que não o que ela registra. Confere o
-/// conteúdo mesmo com tamanho e mtime iguais, que não provam que o arquivo continua o mesmo.
-fn differs(root: &Path, entry: &IndexEntry) -> bool {
-    let Ok(found) = disk::stat(root, &entry.path) else {
-        return true;
-    };
-    if found.link != (entry.kind == FileKind::Link)
-        || found.executable != entry.executable
-        || found.size != entry.size
-    {
-        return true;
-    }
-    disk::read(root, &found).map_or(true, |read| {
-        read.hash != entry.hash || read.content.kind() != entry.kind
-    })
 }
 
 /// Apaga o arquivo e as pastas acima dele que ficam vazias, até a raiz.

@@ -4,8 +4,8 @@
 use std::collections::HashSet;
 
 use rusqlite::{Connection, OptionalExtension, ToSql, Transaction, params};
-use trama_core::{CheckoutId, Timeline, TimelineId, TreeId};
-use trama_sync::{ContentHash, Heads};
+use trama_core::{CheckoutId, Timeline, TimelineId, Tree, TreeId};
+use trama_sync::{ContentHash, Heads, Tree as Document};
 
 use crate::{ActionAvailability, Db, DbError, batch, stored, trees};
 
@@ -72,7 +72,7 @@ pub enum CompactUnavailable {
 /// A árvore pronta para compactar: o documento e o estado em que todas as linhas do tempo vivas
 /// estão.
 struct Ready {
-    document: trama_sync::Tree,
+    document: Document,
     state: Heads,
     epoch: u64,
 }
@@ -269,7 +269,7 @@ impl Db {
     ///
     /// Faz o que [`Db::compact_availability`] diz: sem poder rodar, não grava nada e devolve o
     /// mesmo motivo.
-    pub fn compact_tree(&mut self, tree: TreeId) -> Result<trama_core::Tree, DbError> {
+    pub fn compact_tree(&mut self, tree: TreeId) -> Result<Tree, DbError> {
         self.write(|tx, _clock| {
             let ready = decide_compact(tx, tree)??;
             compact(tx, tree, ready)?;

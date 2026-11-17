@@ -81,7 +81,7 @@ impl Heads {
 
     /// Os heads das duas linhas do tempo juntos: o estado que vê as mudanças de ambas. Os que são
     /// ancestrais de outro continuam; [`Tree::union`] os tira.
-    pub fn union(&self, other: &Heads) -> Heads {
+    pub fn concat(&self, other: &Heads) -> Heads {
         Self::new(self.0.iter().chain(&other.0).copied().collect())
     }
 }
@@ -311,7 +311,7 @@ impl Tree {
     /// Os heads que já são ancestrais de outro saem, então mesclar de novo o que já entrou devolve
     /// os mesmos heads, e dois estados iguais têm sempre os mesmos heads.
     pub fn union(&self, a: &Heads, b: &Heads) -> Result<Heads, SyncError> {
-        let all = a.union(b);
+        let all = a.concat(b);
         let candidates = self.known(&all)?;
         let ancestors = self.reachable(candidates.iter().flat_map(|hash| self.deps(hash)));
         Ok(Heads::new(
@@ -479,7 +479,7 @@ impl Tree {
 
     /// Se as duas linhas do tempo estão no mesmo estado: se viram as mesmas mudanças.
     ///
-    /// Os heads gravados podem diferir no mesmo estado, porque [`Heads::union`] guarda também um
+    /// Os heads gravados podem diferir no mesmo estado, porque [`Heads::concat`] guarda também um
     /// head que é ancestral de outro.
     pub fn same_state(&self, a: &Heads, b: &Heads) -> Result<bool, SyncError> {
         Ok(self.state(a)? == self.state(b)?)

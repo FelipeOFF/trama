@@ -5,7 +5,7 @@ use std::collections::{BTreeSet, HashSet};
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use trama_core::{CheckoutId, Timeline, TimelineId, Timestamp, TreeId};
-use trama_sync::{ContentHash, Heads, Pack, PackError, Tree};
+use trama_sync::{ContentHash, Heads, Pack, PackError, Tree as Document};
 
 use crate::{Db, DbError, marker, stored, sync, trees};
 
@@ -65,7 +65,7 @@ fn tree_of(conn: &Connection, timeline: TimelineId) -> Result<Option<TreeId>, Db
 /// quando `exists`, com os heads do pacote juntados aos dela.
 fn mirror(
     tx: &Transaction<'_>,
-    document: &Tree,
+    document: &Document,
     pack: &Pack,
     exists: bool,
     now: Timestamp,
@@ -181,7 +181,7 @@ impl Db {
                 Some(_) => trees::load(tx, pack.tree, actor)?,
                 None => {
                     sync::checkout_root(tx, checkout)?;
-                    Tree::load::<Vec<u8>>(&[], actor)?
+                    Document::load::<Vec<u8>>(&[], actor)?
                 }
             };
             let stored: HashSet<ContentHash> =

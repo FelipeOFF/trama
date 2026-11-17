@@ -52,7 +52,7 @@ fn an_edit_concurrent_with_a_deletion_keeps_the_file_whichever_comes_first() {
 
         assert_eq!(tree.files(&deleted).unwrap(), []);
         assert_eq!(
-            tree.files(&deleted.union(&edited)).unwrap(),
+            tree.files(&deleted.concat(&edited)).unwrap(),
             [File {
                 id,
                 path: "a.txt".to_owned(),

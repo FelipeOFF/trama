@@ -7,7 +7,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ignore::{DirEntry, WalkBuilder};
 
-use crate::content::Read;
+use crate::content::Loaded;
 use crate::{SyncError, paths};
 
 /// Quanto antes do walk um mtime ainda não prova que o arquivo parou de mudar. Cobre os relógios
@@ -156,7 +156,7 @@ fn nanos(time: SystemTime) -> i64 {
 
 /// O conteúdo da entrada: texto UTF-8 de até [`crate::TEXT_LIMIT`] bytes, binário ou o alvo do
 /// link.
-pub(crate) fn read(root: &Path, entry: &Entry) -> Result<Read, SyncError> {
+pub(crate) fn read(root: &Path, entry: &Entry) -> Result<Loaded, SyncError> {
     let path = root.join(&entry.path);
     if entry.link {
         let target = fs::read_link(&path).map_err(|error| disk_error(&path, error))?;
@@ -164,10 +164,10 @@ pub(crate) fn read(root: &Path, entry: &Entry) -> Result<Read, SyncError> {
             .to_str()
             .ok_or_else(|| SyncError::NonUtf8Path { path: path.clone() })?
             .to_owned();
-        return Ok(Read::link(target));
+        return Ok(Loaded::link(target));
     }
     let bytes = fs::read(&path).map_err(|error| disk_error(&path, error))?;
-    Ok(Read::file(bytes))
+    Ok(Loaded::file(bytes))
 }
 
 /// Se o checkout em `root` aceita escrita: cria na raiz um arquivo temporário, já apagado.

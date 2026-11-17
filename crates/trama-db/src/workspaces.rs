@@ -272,16 +272,18 @@ pub(crate) fn target_path(dir: &Path) -> Result<(PathBuf, bool), DbError> {
 /// O que o disco diz de um diretório: o marcador em `.trama/` e o git common dir.
 struct Seen {
     root: PathBuf,
-    text: String,
+    /// A raiz em UTF-8, como fica gravada.
+    root_text: String,
     marker: Option<Found>,
-    common: Option<String>,
+    /// O git common dir, quando o diretório tem `.git` direto nele.
+    git_common_dir: Option<String>,
 }
 
 impl Seen {
     /// Lê o marcador e o git de `root`; um diretório que não existe não tem nenhum dos dois.
     fn of(root: PathBuf) -> Result<Seen, DbError> {
-        let text = path_text(&root)?.to_owned();
-        let common = git::common_dir(&root)
+        let root_text = path_text(&root)?.to_owned();
+        let git_common_dir = git::common_dir(&root)
             .as_deref()
             .map(path_text)
             .transpose()?
@@ -289,9 +291,9 @@ impl Seen {
         let marker = marker::read(&root);
         Ok(Seen {
             root,
-            text,
+            root_text,
             marker,
-            common,
+            git_common_dir,
         })
     }
 
@@ -375,10 +377,13 @@ fn candidates(conn: &rusqlite::Connection, seen: &[&Seen]) -> Result<Vec<Known>,
     let by_id: Vec<&dyn ToSql> = ids.iter().map(|id| id.as_bytes() as &dyn ToSql).collect();
     let by_common: Vec<&dyn ToSql> = seen
         .iter()
-        .filter_map(|seen| seen.common.as_ref())
+        .filter_map(|seen| seen.git_common_dir.as_ref())
         .map(|common| common as &dyn ToSql)
         .collect();
-    let by_path: Vec<&dyn ToSql> = seen.iter().map(|seen| &seen.text as &dyn ToSql).collect();
+    let by_path: Vec<&dyn ToSql> = seen
+        .iter()
+        .map(|seen| &seen.root_text as &dyn ToSql)
+        .collect();
     let mut found: HashMap<CheckoutId, Known> = HashMap::new();
     for (condition, values) in [
         ("id IN ({list})", by_id),
@@ -431,7 +436,7 @@ fn identify_in(candidates: &[Known], seen: &Seen) -> Identified {
     {
         return Identified::Known(known.clone());
     }
-    let workspace = seen.common.as_deref().and_then(|common| {
+    let workspace = seen.git_common_dir.as_deref().and_then(|common| {
         candidates
             .iter()
             .find(|known| known.checkout.git_common_dir.as_deref() == Some(Path::new(common)))
@@ -484,7 +489,7 @@ impl Probe {
 /// repositórios a partir dessa raiz o encontra.
 fn found_from_root(ancestor: (&Seen, &Identified), target: &Seen) -> bool {
     let (seen, identified) = ancestor;
-    target.common.is_some()
+    target.git_common_dir.is_some()
         && matches!(identified, Identified::Known(known) if known.workspace_root)
         && search::finds(&seen.root, &target.root)
 }
@@ -527,7 +532,10 @@ fn decide<'p>(
             };
             return Ok((availability, ancestor));
         }
-        if repository.is_none() && probe.target.common.is_none() && ancestor.common.is_some() {
+        if repository.is_none()
+            && probe.target.git_common_dir.is_none()
+            && ancestor.git_common_dir.is_some()
+        {
             repository = Some(ancestor);
         }
     }
@@ -621,7 +629,7 @@ fn update_checkouts(
     let opened_at = opened_at.map(Timestamp::as_millis);
     let vcs: Vec<&str> = seen
         .iter()
-        .map(|(_, seen)| vcs_of(seen.common.as_deref()).as_str())
+        .map(|(_, seen)| vcs_of(seen.git_common_dir.as_deref()).as_str())
         .collect();
     let rows: Vec<[&dyn ToSql; 5]> = seen
         .iter()
@@ -629,9 +637,9 @@ fn update_checkouts(
         .map(|((checkout, seen), vcs)| {
             [
                 checkout.as_bytes() as &dyn ToSql,
-                &seen.text,
+                &seen.root_text,
                 vcs,
-                &seen.common,
+                &seen.git_common_dir,
                 &opened_at,
             ]
         })
@@ -752,8 +760,8 @@ fn open_checkout(
             let checkout = NewCheckout {
                 id: CheckoutId::new(),
                 workspace,
-                root: &seen.text,
-                common: seen.common.as_deref(),
+                root: &seen.root_text,
+                common: seen.git_common_dir.as_deref(),
                 workspace_root,
             };
             insert_checkouts(tx, std::slice::from_ref(&checkout), now)?;
@@ -768,7 +776,7 @@ fn open_checkout(
         checkout,
         current,
         root: &seen.root,
-        common: seen.common.as_deref(),
+        common: seen.git_common_dir.as_deref(),
     };
     repositories::link(tx, workspace, &[linking], now)?;
     let marking = Marking {
@@ -817,7 +825,7 @@ fn register(
                 from,
                 checkout: known.map(|checkout| checkout.id),
                 repository: known.and_then(|checkout| checkout.repository_id),
-                common: seen.common.as_deref(),
+                common: seen.git_common_dir.as_deref(),
                 path,
             })
         })
@@ -857,8 +865,8 @@ fn register(
                 let checkout = NewCheckout {
                     id: CheckoutId::new(),
                     workspace,
-                    root: &seen.text,
-                    common: seen.common.as_deref(),
+                    root: &seen.root_text,
+                    common: seen.git_common_dir.as_deref(),
                     workspace_root: false,
                 };
                 registered.push((checkout.id, None, false));
@@ -875,7 +883,7 @@ fn register(
             checkout: *checkout,
             current: *current,
             root: &seen.root,
-            common: seen.common.as_deref(),
+            common: seen.git_common_dir.as_deref(),
         })
         .collect();
     let linked = repositories::link(tx, workspace, &linking, now)?;

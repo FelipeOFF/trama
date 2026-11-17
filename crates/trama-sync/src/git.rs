@@ -6,7 +6,7 @@ use std::process::{Command, Output, Stdio};
 
 use trama_core::FileId;
 
-use crate::content::Read;
+use crate::content::Loaded;
 use crate::{ContentHash, Edit, SyncError, paths};
 
 /// Os arquivos de uma revisão git, prontos para entrar numa árvore nova.
@@ -47,9 +47,9 @@ pub fn read_revision(
             .next()
             .ok_or_else(|| git_error("cat-file", "faltaram objetos na saída"))?;
         let read = match entry.mode {
-            Mode::File { .. } => Read::file(bytes),
+            Mode::File { .. } => Loaded::file(bytes),
             Mode::Link => {
-                Read::link(
+                Loaded::link(
                     String::from_utf8(bytes).map_err(|_| SyncError::NonUtf8Path {
                         path: PathBuf::from(&entry.path),
                     })?,

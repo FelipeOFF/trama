@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use trama_core::{FileId, FileKind};
 
-use crate::content::Read;
+use crate::content::Loaded;
 use crate::disk::{self, Entry};
 use crate::{ContentHash, Edit, File, SyncError};
 
@@ -38,6 +38,31 @@ impl IndexEntry {
             mtime: (!entry.unsettled).then_some(entry.mtime),
             hash,
         }
+    }
+
+    /// Se a entrada do disco tem o que o índice registra, sem precisar ler o conteúdo.
+    fn unchanged(&self, entry: &Entry) -> bool {
+        self.size == entry.size
+            && self.mtime == Some(entry.mtime)
+            && self.executable == entry.executable
+            && (self.kind == FileKind::Link) == entry.link
+    }
+
+    /// Se o disco tem, no caminho da entrada, outra coisa que não o que ela registra. Confere o
+    /// conteúdo mesmo com tamanho e mtime iguais, que não provam que o arquivo continua o mesmo.
+    pub(crate) fn changed_on_disk(&self, root: &Path) -> bool {
+        let Ok(found) = disk::stat(root, &self.path) else {
+            return true;
+        };
+        if found.link != (self.kind == FileKind::Link)
+            || found.executable != self.executable
+            || found.size != self.size
+        {
+            return true;
+        }
+        disk::read(root, &found).map_or(true, |read| {
+            read.hash != self.hash || read.content.kind() != self.kind
+        })
     }
 
     /// Se o disco, por esta entrada, tem o arquivo da linha do tempo como ele está nela: no mesmo
@@ -83,7 +108,7 @@ pub fn import(
     let mut appeared = Vec::new();
     for entry in disk::walk(root, excluded)? {
         let previous = known.remove(entry.path.as_str());
-        if previous.is_some_and(|previous| unchanged(previous, &entry)) {
+        if previous.is_some_and(|previous| previous.unchanged(&entry)) {
             continue;
         }
         let read = disk::read(root, &entry)?;
@@ -118,7 +143,7 @@ pub fn import(
 
 impl Import {
     /// Um arquivo do índice que continua no caminho, com conteúdo ou modo diferente.
-    fn changed(&mut self, previous: &IndexEntry, entry: Entry, read: Read) {
+    fn changed(&mut self, previous: &IndexEntry, entry: Entry, read: Loaded) {
         let written = read.hash != previous.hash || read.content.kind() != previous.kind;
         if written {
             self.edits.push(Edit::Write {
@@ -131,7 +156,7 @@ impl Import {
     }
 
     /// Um arquivo do índice que sumiu do caminho e reapareceu em outro, com o mesmo conteúdo.
-    fn renamed(&mut self, previous: &IndexEntry, entry: Entry, read: Read) {
+    fn renamed(&mut self, previous: &IndexEntry, entry: Entry, read: Loaded) {
         self.edits.push(Edit::Rename {
             id: previous.file,
             path: entry.path.clone(),
@@ -142,7 +167,7 @@ impl Import {
     }
 
     /// Um arquivo que o índice não tem.
-    fn created(&mut self, entry: Entry, read: Read) {
+    fn created(&mut self, entry: Entry, read: Loaded) {
         let id = FileId::new();
         self.edits.push(Edit::Create {
             id,
@@ -163,19 +188,11 @@ impl Import {
     }
 
     /// Registra a entrada no índice e, se o conteúdo foi escrito na árvore, guarda o blob.
-    fn index(&mut self, file: FileId, entry: Entry, read: Read, written: bool) {
+    fn index(&mut self, file: FileId, entry: Entry, read: Loaded, written: bool) {
         self.upserted
             .push(IndexEntry::of(file, entry, read.content.kind(), read.hash));
         if written && let Some(blob) = read.blob {
             self.blobs.push((read.hash, blob));
         }
     }
-}
-
-/// Se a entrada do disco tem o que o índice registra, sem precisar ler o conteúdo.
-fn unchanged(previous: &IndexEntry, entry: &Entry) -> bool {
-    previous.size == entry.size
-        && previous.mtime == Some(entry.mtime)
-        && previous.executable == entry.executable
-        && (previous.kind == FileKind::Link) == entry.link
 }

@@ -4,8 +4,8 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use rusqlite::{Connection, OptionalExtension, ToSql, Transaction, params};
-use trama_core::{CheckoutId, DatabaseId, FileId, Timeline, TimelineId, Timestamp, TreeId};
-use trama_sync::{Change, Content, ContentHash, File, Heads, Tree};
+use trama_core::{CheckoutId, DatabaseId, FileId, Timeline, TimelineId, Timestamp, Tree, TreeId};
+use trama_sync::{Change, Content, ContentHash, File, Heads, Tree as Document};
 
 use crate::{Db, DbError, batch, stored};
 
@@ -43,8 +43,8 @@ struct RawTree {
 }
 
 impl RawTree {
-    fn into_tree(self) -> Result<trama_core::Tree, DbError> {
-        Ok(trama_core::Tree {
+    fn into_tree(self) -> Result<Tree, DbError> {
+        Ok(Tree {
             id: TreeId::from_bytes(&self.id)?,
             checkout_id: CheckoutId::from_bytes(&self.checkout_id)?,
             base_revision: self.base_revision,
@@ -117,7 +117,7 @@ pub(crate) fn timeline(conn: &Connection, id: TimelineId) -> Result<Timeline, Db
 }
 
 /// A árvore pelo id.
-pub(crate) fn tree(conn: &Connection, id: TreeId) -> Result<trama_core::Tree, DbError> {
+pub(crate) fn tree(conn: &Connection, id: TreeId) -> Result<Tree, DbError> {
     conn.query_row(
         &format!("SELECT {TREE_COLUMNS} FROM trees WHERE id = ?1"),
         [id.as_bytes()],
@@ -321,12 +321,12 @@ pub(crate) fn actor(conn: &Connection) -> Result<[u8; 16], DbError> {
 }
 
 /// A árvore com todas as mudanças gravadas.
-pub(crate) fn load(conn: &Connection, tree: TreeId, actor: [u8; 16]) -> Result<Tree, DbError> {
+pub(crate) fn load(conn: &Connection, tree: TreeId, actor: [u8; 16]) -> Result<Document, DbError> {
     let mut statement = conn.prepare("SELECT bytes FROM tree_changes WHERE tree_id = ?1")?;
     let changes = statement
         .query_map([tree.as_bytes()], |row| row.get::<_, Vec<u8>>(0))?
         .collect::<Result<Vec<_>, _>>()?;
-    Ok(Tree::load(&changes, actor)?)
+    Ok(Document::load(&changes, actor)?)
 }
 
 /// A árvore que nasce no checkout: do disco dele, ou de `base_revision`, um commit do git dele.
@@ -453,13 +453,13 @@ pub(crate) fn blobs(
 
 impl Db {
     /// A árvore pelo id, com o checkout de onde ela nasceu, a revisão base e o epoch.
-    pub fn tree(&self, id: TreeId) -> Result<trama_core::Tree, DbError> {
+    pub fn tree(&self, id: TreeId) -> Result<Tree, DbError> {
         tree(&self.conn, id)
     }
 
     /// As árvores que nasceram no checkout, da mais antiga para a mais nova: a do disco e as das
     /// revisões git dele.
-    pub fn checkout_trees(&self, checkout: CheckoutId) -> Result<Vec<trama_core::Tree>, DbError> {
+    pub fn checkout_trees(&self, checkout: CheckoutId) -> Result<Vec<Tree>, DbError> {
         let mut statement = self.conn.prepare(&format!(
             "SELECT {TREE_COLUMNS} FROM trees WHERE checkout_id = ?1 ORDER BY created_at, rowid"
         ))?;

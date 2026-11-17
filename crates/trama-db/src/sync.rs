@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 use rusqlite::{Connection, OptionalExtension, ToSql, Transaction};
 use trama_core::{Availability, CheckoutId, FileId, Timeline, Timestamp, TreeId};
 use trama_sync::{
-    CommitInfo, ContentHash, Edit, File, Heads, IndexEntry, PostponeReason, Postponed, Tree,
+    CommitInfo, ContentHash, Edit, File, Heads, IndexEntry, PostponeReason, Postponed,
+    Tree as Document,
 };
 
 use crate::stored::{non_negative, parse, saturated};
@@ -79,7 +80,7 @@ fn mounted_tree(
     checkout: CheckoutId,
     actor: [u8; 16],
     now: Timestamp,
-) -> Result<(Tree, Timeline), DbError> {
+) -> Result<(Document, Timeline), DbError> {
     if let Some(timeline) = trees::mounted(tx, checkout)? {
         return Ok((trees::load(tx, timeline.tree_id, actor)?, timeline));
     }
@@ -87,7 +88,7 @@ fn mounted_tree(
         message: "create tree",
         time: now,
     };
-    let (tree, commit) = Tree::create(actor, info)?;
+    let (tree, commit) = Document::create(actor, info)?;
     let origin = trees::Origin {
         checkout,
         base_revision: None,
@@ -251,7 +252,7 @@ pub(crate) fn ensure_available(conn: &Connection, checkout: CheckoutId) -> Resul
 /// fora.
 pub(crate) fn import(
     tx: &Transaction<'_>,
-    tree: &mut Tree,
+    tree: &mut Document,
     checkout: CheckoutId,
     timeline: &Timeline,
     now: Timestamp,
