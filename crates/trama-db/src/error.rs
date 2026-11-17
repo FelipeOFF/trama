@@ -1,4 +1,4 @@
-use trama_core::{EvolutionError, IdError};
+use trama_core::{EvolutionError, IdError, TreeId};
 
 use crate::{
     ArchiveUnavailable, CompactUnavailable, MergeUnavailable, MountUnavailable,
@@ -94,6 +94,22 @@ pub enum DbError {
     /// A árvore não pode ser compactada agora; nada foi gravado.
     #[error(transparent)]
     CompactUnavailable(#[from] CompactUnavailable),
+    /// O pacote de mudanças é de outro epoch da árvore: as mudanças dele partem de um histórico
+    /// que esta instância já descartou ou ainda não tem; nada foi gravado.
+    #[error(
+        "o pacote é do epoch {pack} da árvore {tree}, que nesta instância está no epoch {local}"
+    )]
+    OtherEpoch {
+        /// A árvore do pacote.
+        tree: TreeId,
+        /// O epoch do pacote.
+        pack: u64,
+        /// O epoch da árvore nesta instância.
+        local: u64,
+    },
+    /// O pacote de mudanças foi recusado inteiro; nada foi gravado.
+    #[error("o pacote de mudanças foi recusado: {0}")]
+    InvalidPack(#[from] trama_sync::PackError),
     /// Um nome vazio ou só com espaços.
     #[error("o nome não pode ficar vazio")]
     EmptyName,

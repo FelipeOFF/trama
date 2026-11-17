@@ -93,6 +93,21 @@ pub(crate) fn stat(root: &Path, relative: &str) -> Result<Entry, SyncError> {
     entry(root, &root.join(relative), settled_before())
 }
 
+/// A primeira pasta do caminho `relative` que é um symlink no disco, se houver: escrever no
+/// caminho passaria por ela. Uma pasta que não existe é criada de verdade pela escrita.
+pub(crate) fn link_in_path(root: &Path, relative: &str) -> Option<String> {
+    let parts: Vec<&str> = relative.split('/').collect();
+    for end in 1..parts.len() {
+        let folder = parts[..end].join("/");
+        match fs::symlink_metadata(root.join(&folder)) {
+            Ok(metadata) if metadata.file_type().is_symlink() => return Some(folder),
+            Ok(_) => {}
+            Err(_) => return None,
+        }
+    }
+    None
+}
+
 /// O instante antes do qual um mtime prova que o arquivo parou de mudar.
 fn settled_before() -> SystemTime {
     SystemTime::now()

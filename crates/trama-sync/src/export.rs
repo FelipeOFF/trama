@@ -55,6 +55,13 @@ pub enum PostponeReason {
     /// A escrita falhou, pelo motivo dado, como uma pasta sem permissão de escrita.
     #[error("{0}")]
     Failed(String),
+    /// Uma pasta do caminho é um symlink no disco, e a escrita não passa por links: o arquivo
+    /// iria parar onde o link aponta, talvez fora do checkout.
+    #[error("a pasta {folder} do caminho é um symlink no disco")]
+    ThroughLink {
+        /// A pasta, relativa à raiz do checkout, separada por `/`.
+        folder: String,
+    },
 }
 
 /// Os arquivos da linha do tempo que o disco, pelo índice, ainda não tem como estão nela.
@@ -138,6 +145,15 @@ pub fn export(
     }
     let mut failed = HashSet::new();
     for (file, overwrite) in writes {
+        // Conferido na hora da escrita: um link escrito antes, no mesmo export, também conta.
+        if let Some(folder) = disk::link_in_path(root, &file.path) {
+            plan.exported.postponed.push(Postponed {
+                path: file.path.clone(),
+                reason: PostponeReason::ThroughLink { folder },
+            });
+            failed.insert(file.id);
+            continue;
+        }
         match write(root, file, blobs, overwrite) {
             Ok(written) => plan.exported.upserted.push(written),
             Err(error @ SyncError::Document(_)) => return Err(error),

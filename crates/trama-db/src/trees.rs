@@ -31,13 +31,14 @@ pub enum FileContent {
     Link(PathBuf),
 }
 
-const TREE_COLUMNS: &str = "id, checkout_id, base_revision, epoch, created_at";
+const TREE_COLUMNS: &str = "id, checkout_id, base_revision, epoch, shared, created_at";
 
 struct RawTree {
     id: Vec<u8>,
     checkout_id: Option<Vec<u8>>,
     base_revision: Option<String>,
     epoch: i64,
+    shared: bool,
     created_at: i64,
 }
 
@@ -52,6 +53,7 @@ impl RawTree {
             checkout_id: CheckoutId::from_bytes(&checkout)?,
             base_revision: self.base_revision,
             epoch: stored::non_negative("trees.epoch", self.epoch)?,
+            shared: self.shared,
             created_at: Timestamp::from_millis(self.created_at),
         })
     }
@@ -63,7 +65,8 @@ fn read_tree(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawTree> {
         checkout_id: row.get(1)?,
         base_revision: row.get(2)?,
         epoch: row.get(3)?,
-        created_at: row.get(4)?,
+        shared: row.get(4)?,
+        created_at: row.get(5)?,
     })
 }
 
@@ -359,7 +362,7 @@ pub(crate) fn blobs_of<'a>(
 }
 
 /// Os blobs pedidos, pelo hash; um só statement por bloco de hashes.
-fn blobs(
+pub(crate) fn blobs(
     conn: &Connection,
     tree: TreeId,
     hashes: &[ContentHash],

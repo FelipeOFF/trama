@@ -178,14 +178,7 @@ fn compaction_waits_for_a_live_timeline_in_another_state_until_it_is_archived() 
 #[test]
 fn a_tree_that_exchanged_a_package_with_another_instance_does_not_compact() {
     let (mut env, main) = synced();
-    // O pacote de mudanças ainda não existe; a árvore fica compartilhada direto no banco.
-    rusqlite::Connection::open(env.db_path())
-        .unwrap()
-        .execute(
-            "UPDATE trees SET shared = 1 WHERE id = ?1",
-            [main.tree_id.as_bytes()],
-        )
-        .unwrap();
+    env.db.export_changes(main.id, None).unwrap();
     // Compartilhada pesa mais que linhas do tempo em estados diferentes.
     env.db.fork_timeline(main.id).unwrap();
     write(&env.opened.checkout.root, "a.txt", "um, editado\n");

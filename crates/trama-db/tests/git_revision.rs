@@ -311,6 +311,7 @@ fn a_tree_recorded_before_trees_had_a_checkout_belongs_to_the_checkout_that_moun
         checkout_id: checkout,
         base_revision: None,
         epoch: 0,
+        shared: false,
         created_at: Timestamp::from_millis(5),
     };
     assert_eq!(db.tree(tree).unwrap(), expected);
