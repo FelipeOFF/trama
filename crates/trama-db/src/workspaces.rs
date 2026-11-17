@@ -209,7 +209,7 @@ fn read_checkout(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawCheckout> {
     })
 }
 
-fn path_text(path: &Path) -> Result<&str, DbError> {
+pub(crate) fn path_text(path: &Path) -> Result<&str, DbError> {
     path.to_str().ok_or_else(|| DbError::InvalidDirectory {
         path: path.to_path_buf(),
         reason: "o caminho não é UTF-8".to_owned(),

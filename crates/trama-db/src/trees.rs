@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use rusqlite::{Connection, OptionalExtension, ToSql, Transaction, params};
 use trama_core::{CheckoutId, DatabaseId, FileId, Timeline, TimelineId, Timestamp, TreeId};
-use trama_sync::{Change, Content, ContentHash, Heads, Tree};
+use trama_sync::{Change, Content, ContentHash, File, Heads, Tree};
 
 use crate::{Db, DbError, batch};
 
@@ -204,8 +204,24 @@ pub(crate) fn insert_blobs(
     )
 }
 
+/// Os blobs dos binários entre os arquivos, pelo hash.
+pub(crate) fn blobs_of(
+    conn: &Connection,
+    tree: TreeId,
+    files: &[File],
+) -> Result<HashMap<ContentHash, Vec<u8>>, DbError> {
+    let hashes: Vec<ContentHash> = files
+        .iter()
+        .filter_map(|file| match file.content {
+            Content::Binary(hash) => Some(hash),
+            _ => None,
+        })
+        .collect();
+    blobs(conn, tree, &hashes)
+}
+
 /// Os blobs pedidos, pelo hash; um só statement por bloco de hashes.
-pub(crate) fn blobs(
+fn blobs(
     conn: &Connection,
     tree: TreeId,
     hashes: &[ContentHash],
@@ -265,14 +281,7 @@ impl Db {
             let timeline = timeline(tx, id)?;
             let tree = load(tx, timeline.tree_id, actor(tx)?)?;
             let files = tree.files(&heads(tx, id)?)?;
-            let hashes: Vec<ContentHash> = files
-                .iter()
-                .filter_map(|file| match file.content {
-                    Content::Binary(hash) => Some(hash),
-                    _ => None,
-                })
-                .collect();
-            let blobs = blobs(tx, timeline.tree_id, &hashes)?;
+            let blobs = blobs_of(tx, timeline.tree_id, &files)?;
             files
                 .into_iter()
                 .map(|file| {

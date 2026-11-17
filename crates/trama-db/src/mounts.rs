@@ -5,11 +5,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
-use trama_core::{Checkout, CheckoutId, Identity, TimelineId, TreeId, Vcs, WorkspaceId};
-use trama_sync::{Content, ContentHash, SyncError};
+use trama_core::{Checkout, CheckoutId, Identity, TimelineId, Timestamp, TreeId, Vcs, WorkspaceId};
+use trama_sync::SyncError;
 
 use crate::marker::{self, Kind, Marker};
-use crate::workspaces::{self, target_path};
+use crate::workspaces::{self, path_text, target_path};
 use crate::{Db, DbError, sync, trees};
 
 /// Se uma linha do tempo pode ser montada num diretório.
@@ -159,27 +159,17 @@ fn mount(
     tx: &Transaction<'_>,
     timeline: TimelineId,
     dir: &Path,
-    now: trama_core::Timestamp,
+    now: Timestamp,
 ) -> Result<Checkout, DbError> {
     let mounted = trees::timeline(tx, timeline)?;
     let workspace = tree_workspace(tx, mounted.tree_id)?;
     let tree = trees::load(tx, mounted.tree_id, trees::actor(tx)?)?;
     let files = tree.files(&trees::heads(tx, timeline)?)?;
-    let hashes: Vec<ContentHash> = files
-        .iter()
-        .filter_map(|file| match file.content {
-            Content::Binary(hash) => Some(hash),
-            _ => None,
-        })
-        .collect();
-    let blobs = trees::blobs(tx, mounted.tree_id, &hashes)?;
+    let blobs = trees::blobs_of(tx, mounted.tree_id, &files)?;
 
     fs::create_dir_all(dir).map_err(|error| write_error(dir, error))?;
     let index = trama_sync::export(dir, &files, &blobs)?;
-    let root = dir.to_str().ok_or_else(|| DbError::InvalidDirectory {
-        path: dir.to_path_buf(),
-        reason: "o caminho não é UTF-8".to_owned(),
-    })?;
+    let root = path_text(dir)?;
     let checkout = CheckoutId::new();
     tx.execute(
         "INSERT INTO checkouts (id, workspace_id, root_path, vcs, identity, created_at,
