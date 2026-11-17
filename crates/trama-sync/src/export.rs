@@ -95,7 +95,9 @@ pub fn outdated<'a>(files: &'a [File], index: &[IndexEntry]) -> Vec<&'a File> {
 /// para o arquivo cuja escrita falhou. Um arquivo que muda de caminho só sai do caminho antigo
 /// quando é escrito no novo. Um caminho que só difere em maiúsculas do de um arquivo do índice que
 /// sai dele é escrito depois que esse arquivo sai: num disco que não diferencia maiúsculas, os dois
-/// são o mesmo caminho.
+/// são o mesmo caminho. Pelo mesmo motivo, o arquivo que só muda a caixa do próprio caminho é
+/// renomeado no lugar, e cada escrita faz o disco grafar as pastas do caminho como a linha do
+/// tempo, para o próximo sync não ler a grafia antiga como uma renomeação.
 ///
 /// Cada arquivo é escrito por inteiro num temporário na pasta de destino e só então renomeado
 /// para o caminho: quem olha o disco nunca vê um arquivo pela metade. O bit de execução é mantido,
@@ -183,13 +185,28 @@ pub fn export(
     }
     // Os arquivos que saíam já saíram do disco: o caminho que só diferia em maiúsculas do de um
     // deles está livre, a não ser que ele tenha ficado, por ter mudado, ou que haja outra coisa lá.
+    // O arquivo que só muda a caixa do próprio caminho, num disco que leva os dois ao mesmo lugar,
+    // já está lá: o caminho antigo só sai do índice.
+    let mut in_place = HashSet::new();
     for file in after_vacated {
-        if plan.postpone_if_occupied(&file.path) || !plan.write(file, blobs, false)? {
+        let written = match plan.respell_in_place(file, blobs)? {
+            Some(written) => {
+                in_place.insert(file.id);
+                written
+            }
+            None => !plan.postpone_if_occupied(&file.path) && plan.write(file, blobs, false)?,
+        };
+        if !written {
             failed.insert(file.id);
         }
     }
     for entry in sources_late {
-        if !failed.contains(&entry.file) {
+        if failed.contains(&entry.file) {
+            continue;
+        }
+        if in_place.contains(&entry.file) {
+            plan.exported.removed.push(entry.path.clone());
+        } else {
             plan.remove(entry);
         }
     }
@@ -203,6 +220,8 @@ struct Plan<'a> {
     of_file: HashMap<FileId, &'a IndexEntry>,
     /// Os caminhos do índice sem diferenciar maiúsculas.
     folded: HashSet<String>,
+    /// Os caminhos que o disco já grafa como a linha do tempo, conferidos nesta escrita.
+    spelled: HashSet<String>,
     /// Se cada caminho conferido mudou no disco desde o último sync.
     checked: HashMap<&'a str, bool>,
     /// Os arquivos que ficam onde estão no disco até o próximo sync.
@@ -223,6 +242,7 @@ impl<'a> Plan<'a> {
                 .iter()
                 .map(|entry| paths::folded(&entry.path))
                 .collect(),
+            spelled: HashSet::new(),
             checked: HashMap::new(),
             held: HashSet::new(),
             exported: Exported::default(),
@@ -257,19 +277,15 @@ impl<'a> Plan<'a> {
     }
 
     /// Escreve o arquivo, se nenhuma pasta do caminho é um symlink, e devolve se escreveu; o que
-    /// não foi escrito fica em [`Exported::postponed`].
+    /// não foi escrito fica em [`Exported::postponed`]. Antes, as pastas que o disco já tem com
+    /// outra caixa passam a ter a do caminho.
     fn write(
         &mut self,
         file: &File,
         blobs: &HashMap<ContentHash, Vec<u8>>,
         overwrite: bool,
     ) -> Result<bool, SyncError> {
-        // Conferido na hora da escrita: um link escrito antes, no mesmo export, também conta.
-        if let Some(folder) = disk::link_in_path(self.root, &file.path) {
-            self.exported.postponed.push(Postponed {
-                path: file.path.clone(),
-                reason: PostponeReason::ThroughLink { folder },
-            });
+        if !self.respell(file, false) {
             return Ok(false);
         }
         match write(self.root, file, blobs, overwrite) {
@@ -281,6 +297,85 @@ impl<'a> Plan<'a> {
             Err(error) => {
                 self.fail(&file.path, error);
                 Ok(false)
+            }
+        }
+    }
+
+    /// Faz o disco grafar as pastas do caminho do arquivo, e com `name` também o nome, como o
+    /// caminho, onde o disco já as tem com outra caixa: num disco que não diferencia maiúsculas, a
+    /// pasta fica com a grafia de quem a criou. Devolve se o caminho pode ser escrito; um caminho
+    /// que passa por um symlink, ou cuja grafia não pôde mudar, fica em [`Exported::postponed`].
+    fn respell(&mut self, file: &File, name: bool) -> bool {
+        // Conferido na hora da escrita: um link escrito antes, no mesmo export, também conta.
+        if let Some(folder) = disk::link_in_path(self.root, &file.path) {
+            self.exported.postponed.push(Postponed {
+                path: file.path.clone(),
+                reason: PostponeReason::ThroughLink { folder },
+            });
+            return false;
+        }
+        let parts: Vec<&str> = file.path.split('/').collect();
+        let count = parts.len() - usize::from(!name);
+        let mut prefix = String::new();
+        for part in &parts[..count] {
+            let dir = self.root.join(&prefix);
+            if !prefix.is_empty() {
+                prefix.push('/');
+            }
+            prefix.push_str(part);
+            if self.spelled.contains(&prefix) {
+                continue;
+            }
+            match disk::respell(&dir, part) {
+                Ok(true) => {
+                    self.spelled.insert(prefix.clone());
+                }
+                // O resto do caminho a escrita cria, com a grafia dele.
+                Ok(false) => break,
+                Err(error) => {
+                    self.fail(&file.path, SyncError::write(&dir.join(part), error));
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    /// O arquivo que só muda a caixa do próprio caminho, num disco que leva o caminho antigo e o
+    /// novo à mesma entrada: o disco passa a grafar o caminho novo, e o conteúdo só é escrito se
+    /// mudou. Devolve se o arquivo ficou no caminho novo, ou `None` se o disco tem os dois caminhos
+    /// separados, e a escrita segue como numa mudança de caminho qualquer.
+    fn respell_in_place(
+        &mut self,
+        file: &File,
+        blobs: &HashMap<ContentHash, Vec<u8>>,
+    ) -> Result<Option<bool>, SyncError> {
+        let Some(source) = self.of_file.get(&file.id).copied() else {
+            return Ok(None);
+        };
+        if paths::folded(&source.path) != paths::folded(&file.path)
+            || !disk::same_entry(self.root, &source.path, &file.path)
+        {
+            return Ok(None);
+        }
+        if !self.respell(file, true) {
+            return Ok(Some(false));
+        }
+        let unchanged = source.kind == file.content.kind()
+            && source.hash == file.content.hash()
+            && source.executable == file.executable;
+        if !unchanged {
+            return self.write(file, blobs, true).map(Some);
+        }
+        match disk::stat(self.root, &file.path) {
+            Ok(entry) => {
+                let entry = IndexEntry::of(file.id, entry, source.kind, source.hash);
+                self.exported.upserted.push(entry);
+                Ok(Some(true))
+            }
+            Err(error) => {
+                self.fail(&file.path, error);
+                Ok(Some(false))
             }
         }
     }

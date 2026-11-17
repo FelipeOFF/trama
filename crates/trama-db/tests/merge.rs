@@ -730,6 +730,107 @@ fn two_files_whose_paths_differ_only_in_case_both_stay_on_disk_and_the_larger_id
     assert_eq!(disk(&agent.root), disk(&root));
 }
 
+/// Os caminhos de `disk_paths` que ficam na pasta `docs`, com qualquer grafia.
+fn docs_on_disk(root: &Path) -> Vec<String> {
+    disk_paths(root)
+        .into_iter()
+        .filter(|path| path.to_lowercase().starts_with("docs/"))
+        .collect()
+}
+
+#[test]
+fn folders_that_differ_only_in_case_end_as_one_on_both_disks_and_the_next_sync_changes_nothing() {
+    let (mut env, main, fork, agent) = with_agent();
+    let root = env.opened.checkout.root.clone();
+    write(&root, "Docs/x.md", "da pessoa\n");
+    write(&agent.root, "docs/y.md", "do agente\n");
+    env.db.sync_checkout(env.opened.checkout.id).unwrap();
+    env.db.sync_checkout(agent.id).unwrap();
+    let mine = file_id(&env, &main, "Docs/x.md");
+    let theirs = file_id(&env, &fork, "docs/y.md");
+    // A pasta fica com a grafia do arquivo de menor id: um dos dois discos troca a grafia dela.
+    let folder = if mine < theirs { "Docs" } else { "docs" };
+    let (x, y) = (format!("{folder}/x.md"), format!("{folder}/y.md"));
+
+    let merged = env.db.merge_timeline(fork.id, main.id).unwrap();
+
+    assert_eq!(merged.warnings, []);
+    assert_eq!(
+        docs_on_disk(&root),
+        [format!("{folder}/"), x.clone(), y.clone()]
+    );
+    assert_eq!(fs::read_to_string(root.join(&x)).unwrap(), "da pessoa\n");
+    assert_eq!(fs::read_to_string(root.join(&y)).unwrap(), "do agente\n");
+    assert_eq!(file_id(&env, &main, &x), mine);
+    assert_eq!(file_id(&env, &main, &y), theirs);
+    // O disco já é a linha do tempo: o sync seguinte não grava mudança nem adia arquivo.
+    let files = env.db.timeline_files(main.id).unwrap();
+    let heads = env.db.tree_heads(main.tree_id).unwrap();
+    let synced = env.db.sync_checkout(env.opened.checkout.id).unwrap();
+    assert_eq!(synced.warnings, []);
+    assert_eq!(env.db.tree_heads(main.tree_id).unwrap(), heads);
+    // O merge no sentido oposto chega ao mesmo disco, e o sync seguinte do agente também.
+    let merged = env.db.merge_timeline(main.id, fork.id).unwrap();
+    assert_eq!(merged.warnings, []);
+    assert_eq!(disk(&agent.root), disk(&root));
+    let heads = env.db.tree_heads(main.tree_id).unwrap();
+    let synced = env.db.sync_checkout(agent.id).unwrap();
+    assert_eq!(synced.warnings, []);
+    assert_eq!(env.db.tree_heads(main.tree_id).unwrap(), heads);
+    assert_eq!(env.db.timeline_files(fork.id).unwrap(), files);
+    assert_eq!(env.db.timeline_files(main.id).unwrap(), files);
+}
+
+#[test]
+fn a_file_renamed_only_in_case_in_the_other_timeline_is_renamed_in_place_on_disk() {
+    let (mut env, main, fork, agent) = with_agent();
+    let root = env.opened.checkout.root.clone();
+    let id = file_id(&env, &main, "a.txt");
+    fs::rename(agent.root.join("a.txt"), agent.root.join("A.txt")).unwrap();
+    env.db.sync_checkout(agent.id).unwrap();
+
+    let merged = env.db.merge_timeline(fork.id, main.id).unwrap();
+
+    assert_eq!(merged.warnings, []);
+    assert_eq!(file_id(&env, &main, "A.txt"), id);
+    assert_eq!(disk(&root), disk(&agent.root));
+    let heads = env.db.tree_heads(main.tree_id).unwrap();
+    let synced = env.db.sync_checkout(env.opened.checkout.id).unwrap();
+    assert_eq!(synced.warnings, []);
+    assert_eq!(env.db.tree_heads(main.tree_id).unwrap(), heads);
+}
+
+#[test]
+fn a_joined_folder_renamed_only_in_case_on_disk_reaches_the_tree() {
+    let (mut env, main, fork, agent) = with_agent();
+    let root = env.opened.checkout.root.clone();
+    write(&root, "Docs/x.md", "da pessoa\n");
+    write(&agent.root, "docs/y.md", "do agente\n");
+    env.db.sync_checkout(env.opened.checkout.id).unwrap();
+    env.db.sync_checkout(agent.id).unwrap();
+    env.db.merge_timeline(fork.id, main.id).unwrap();
+    let folder = docs_on_disk(&root).remove(0);
+
+    fs::rename(root.join(folder), root.join("DOCS")).unwrap();
+    let synced = env.db.sync_checkout(env.opened.checkout.id).unwrap();
+
+    assert_eq!(synced.warnings, []);
+    let paths: Vec<String> = env
+        .db
+        .timeline_files(main.id)
+        .unwrap()
+        .into_iter()
+        .map(|file| file.path.to_str().unwrap().to_owned())
+        .filter(|path| path.to_lowercase().starts_with("docs/"))
+        .collect();
+    assert_eq!(paths, ["DOCS/x.md", "DOCS/y.md"]);
+    assert_eq!(docs_on_disk(&root), ["DOCS/", "DOCS/x.md", "DOCS/y.md"]);
+    let heads = env.db.tree_heads(main.tree_id).unwrap();
+    let synced = env.db.sync_checkout(env.opened.checkout.id).unwrap();
+    assert_eq!(synced.warnings, []);
+    assert_eq!(env.db.tree_heads(main.tree_id).unwrap(), heads);
+}
+
 #[test]
 fn an_edit_in_the_file_with_the_suffix_goes_into_that_file_and_a_rename_ends_the_conflict() {
     let (mut env, main, fork, agent) = with_agent();
