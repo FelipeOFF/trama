@@ -226,7 +226,8 @@ fn two_files_whose_paths_differ_only_in_case_collide_and_the_larger_id_gets_the_
 }
 
 #[test]
-fn two_files_whose_folders_differ_only_in_case_collide_and_the_suffix_goes_on_the_name() {
+fn two_files_whose_folders_differ_only_in_case_collide_in_the_joined_folder() {
+    // As pastas viram uma, com a grafia do menor id, e só então os dois caminhos colidem.
     assert_eq!(
         created_apart_both_ways(
             &[create(high(), "Docs/Guia/leia.md", "do agente\n")],
@@ -235,7 +236,7 @@ fn two_files_whose_folders_differ_only_in_case_collide_and_the_suffix_goes_on_th
         [
             file(
                 high(),
-                "Docs/Guia/leia (conflito 9f8e7d6c).md",
+                "docs/guia/leia (conflito 9f8e7d6c).md",
                 "do agente\n"
             ),
             file(low(), "docs/guia/leia.md", "da pessoa\n"),
@@ -261,6 +262,49 @@ fn the_path_with_the_suffix_never_takes_a_path_that_differs_only_in_case() {
             file(inside, "Notas (Conflito 9f8e7d6c 2).txt/leia", "na pasta\n"),
             file(high(), "Notas (conflito 9f8e7d6c 3).txt", "do agente\n"),
             file(low(), "notas.txt", "da pessoa\n"),
+        ]
+    );
+}
+
+#[test]
+fn folders_that_differ_only_in_case_become_one_with_the_spelling_of_the_smallest_id() {
+    assert_eq!(
+        created_apart_both_ways(
+            &[create(high(), "docs/y.md", "do agente\n")],
+            &[create(low(), "Docs/x.md", "da pessoa\n")],
+        ),
+        [
+            file(low(), "Docs/x.md", "da pessoa\n"),
+            file(high(), "Docs/y.md", "do agente\n"),
+        ]
+    );
+    assert_eq!(
+        created_apart_both_ways(
+            &[create(high(), "Docs/x.md", "do agente\n")],
+            &[create(low(), "docs/y.md", "da pessoa\n")],
+        ),
+        [
+            file(high(), "docs/x.md", "do agente\n"),
+            file(low(), "docs/y.md", "da pessoa\n"),
+        ]
+    );
+}
+
+#[test]
+fn each_level_of_a_folder_takes_the_spelling_of_the_smallest_id_that_goes_through_it() {
+    let middle = id("5c5c5c5c-0000-4000-8000-000000000000");
+    assert_eq!(
+        created_apart_both_ways(
+            &[
+                create(middle, "DOCS/GUIA/Novo/w.md", "w\n"),
+                create(high(), "docs/guia/NOVO/z.md", "z\n"),
+            ],
+            &[create(low(), "Docs/guia/x.md", "x\n")],
+        ),
+        [
+            file(middle, "Docs/guia/Novo/w.md", "w\n"),
+            file(high(), "Docs/guia/Novo/z.md", "z\n"),
+            file(low(), "Docs/guia/x.md", "x\n"),
         ]
     );
 }

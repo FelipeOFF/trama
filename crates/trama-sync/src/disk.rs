@@ -113,6 +113,54 @@ pub(crate) fn link_in_path(root: &Path, relative: &str) -> Option<String> {
     None
 }
 
+/// Se o disco tem `name` em `dir`; quando ele o tem com outra caixa, renomeia para `name`. Num disco
+/// que não diferencia maiúsculas, `dir/name` já leva à entrada, mas ela guarda a grafia de quem a
+/// criou. Num disco que diferencia, `dir/name` só existe com a grafia exata, e nada é renomeado.
+pub(crate) fn respell(dir: &Path, name: &str) -> io::Result<bool> {
+    let wanted = dir.join(name);
+    match fs::symlink_metadata(&wanted) {
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    }
+    let mut variant = None;
+    for entry in fs::read_dir(dir)? {
+        let found = entry?.file_name();
+        if found == name {
+            return Ok(true);
+        }
+        if found
+            .to_str()
+            .is_some_and(|found| paths::folded(found) == paths::folded(name))
+        {
+            variant = Some(found);
+        }
+    }
+    if let Some(variant) = variant {
+        fs::rename(dir.join(variant), &wanted)?;
+    }
+    Ok(true)
+}
+
+/// Se os dois caminhos levam à mesma entrada do disco, como num disco que não diferencia
+/// maiúsculas dois caminhos que só diferem nelas.
+#[cfg(unix)]
+pub(crate) fn same_entry(root: &Path, a: &str, b: &str) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (
+        fs::symlink_metadata(root.join(a)),
+        fs::symlink_metadata(root.join(b)),
+    ) {
+        (Ok(a), Ok(b)) => (a.dev(), a.ino()) == (b.dev(), b.ino()),
+        _ => false,
+    }
+}
+
+#[cfg(not(unix))]
+pub(crate) fn same_entry(_root: &Path, _a: &str, _b: &str) -> bool {
+    false
+}
+
 /// O instante antes do qual um mtime prova que o arquivo parou de mudar.
 fn settled_before() -> SystemTime {
     SystemTime::now()

@@ -94,6 +94,7 @@ O Felipe confirmou o fechamento do grill (R6-Q4), condicionado à validação da
 | E45 `build-extras` | Ficam a dependência `sha2`, que já vinha pelo Automerge, para os hashes de conteúdo, e o `opt-level = 3` só para as dependências no perfil dev, porque sem ele 1 MiB de texto leva até 21 s nos testes. |
 | E46 `case-insensitive-collision` | Dois caminhos que só diferem em maiúsculas e minúsculas contam como colisão em qualquer sistema, com o sufixo ` (conflito …)` da E05, para o resultado ser igual em toda instância (o disco padrão do macOS não diferencia). Num repositório Linux com `README` e `readme`, um dos dois ganha o sufixo no Trama. |
 | E47 `foreign-checkout-excluded` | A árvore de um checkout deixa de fora toda pasta dentro dele que já é checkout de qualquer workspace, inclusive um repositório que a E39 deixou em outro workspace (como `acme/clientes/web` dentro de `acme`), para duas árvores nunca cobrirem os mesmos arquivos. |
+| E48 `case-insensitive-folder-join` | Pastas cujos caminhos só diferem em maiúsculas e minúsculas viram uma pasta só na leitura da árvore, em qualquer sistema: cada nível da pasta fica com a grafia do arquivo de menor id que passa por ele, e a colisão da E46 vale depois dessa junção. Depois de um merge com `Docs/x.md` e `docs/y.md`, toda instância vê `Docs/x.md` e `Docs/y.md` quando `x.md` tem o menor id, e o sync seguinte num disco que não diferencia maiúsculas não muda a árvore. Completa a E46, que só comparava o caminho inteiro. |
 
 ## Em aberto
 

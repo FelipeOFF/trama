@@ -9,7 +9,7 @@
 //! concorrentes deixam os dois valores no registrador, e a leitura decide: o arquivo fica vivo se
 //! algum valor não é a exclusão. Apagar a chave faria a exclusão vencer sempre.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 
 use automerge::transaction::{CommitOptions, Transactable, Transaction};
@@ -268,8 +268,11 @@ impl Tree {
     /// - a edição vence a exclusão concorrente (o registrador `state`);
     /// - nas renomeações concorrentes e nas edições concorrentes de um binário ou de um link, vence
     ///   o valor que o Automerge escolhe, a op de maior id, igual em toda instância;
-    /// - dois arquivos no mesmo caminho ficam os dois: o de menor id com o caminho, o outro com
-    ///   ` (conflito <8 hex do id>)` antes da extensão, enquanto o caminho for disputado.
+    /// - as pastas que só diferem em maiúsculas viram uma, com a grafia, em cada nível, do arquivo
+    ///   de menor id que passa por ele;
+    /// - dois arquivos no mesmo caminho, sem diferenciar maiúsculas, ficam os dois: o de menor id
+    ///   com o caminho, o outro com ` (conflito <8 hex do id>)` antes da extensão, enquanto o
+    ///   caminho for disputado.
     pub fn files(&self, at: &Heads) -> Result<Vec<File>, SyncError> {
         let heads = self.known(at)?;
         let files = files_object(self.doc.get_at(ROOT, FILES, heads)?)?;
@@ -531,12 +534,14 @@ impl Tree {
 
 /// Os arquivos com um caminho para cada um, por caminho.
 ///
-/// Dois arquivos com ids diferentes no mesmo caminho, sem diferenciar maiúsculas, ficam os dois: o
-/// de menor id fica com o caminho, e o outro ganha ` (conflito <8 hex do id>)` antes da extensão.
-/// O caminho com sufixo nunca toma o de outro arquivo nem o de uma pasta, também sem diferenciar
-/// maiúsculas: se ele já existe, o sufixo ganha um número, a partir de 2. O resultado só depende
-/// dos ids e dos caminhos.
+/// As pastas que só diferem em maiúsculas viram uma só: cada nível de pasta fica com a grafia do
+/// arquivo de menor id que passa por ele. Depois disso, dois arquivos com ids diferentes no mesmo
+/// caminho, sem diferenciar maiúsculas, ficam os dois: o de menor id fica com o caminho, e o outro
+/// ganha ` (conflito <8 hex do id>)` antes da extensão. O caminho com sufixo nunca toma o de outro
+/// arquivo nem o de uma pasta, também sem diferenciar maiúsculas: se ele já existe, o sufixo ganha
+/// um número, a partir de 2. O resultado só depende dos ids e dos caminhos.
 fn separate(mut files: Vec<File>) -> Vec<File> {
+    join_folders(&mut files);
     files.sort_by_cached_key(|file| (folded(&file.path), file.id));
     let losers: Vec<usize> = (1..files.len())
         .filter(|&i| folded(&files[i].path) == folded(&files[i - 1].path))
@@ -560,6 +565,42 @@ fn separate(mut files: Vec<File>) -> Vec<File> {
     }
     files.sort_by(|a, b| a.path.cmp(&b.path).then(a.id.cmp(&b.id)));
     files
+}
+
+/// Grava em cada pasta do caminho de cada arquivo a grafia do arquivo de menor id que passa por
+/// ela, para as pastas que só diferem em maiúsculas virarem uma só. O nome do arquivo fica.
+fn join_folders(files: &mut [File]) {
+    let mut by_id: Vec<&File> = files.iter().collect();
+    by_id.sort_by_key(|file| file.id);
+    // A grafia de cada nível de pasta, pelo caminho dele sem diferenciar maiúsculas.
+    let mut spelling: HashMap<String, String> = HashMap::new();
+    for file in by_id {
+        for (start, end) in folders(&file.path) {
+            spelling
+                .entry(folded(&file.path[..end]))
+                .or_insert_with(|| file.path[start..end].to_owned());
+        }
+    }
+    for file in files {
+        let name = file.path.rfind('/').map_or(0, |slash| slash + 1);
+        let mut joined = String::with_capacity(file.path.len());
+        for (_, end) in folders(&file.path) {
+            joined.push_str(&spelling[&folded(&file.path[..end])]);
+            joined.push('/');
+        }
+        joined.push_str(&file.path[name..]);
+        file.path = joined;
+    }
+}
+
+/// O começo e o fim, em bytes, de cada pasta do caminho, de cima para baixo.
+fn folders(path: &str) -> impl Iterator<Item = (usize, usize)> + '_ {
+    let mut start = 0;
+    path.match_indices('/').map(move |(end, _)| {
+        let folder = (start, end);
+        start = end + 1;
+        folder
+    })
 }
 
 /// O caminho com ` (conflito <8 hex do id>)` antes da extensão do nome; da tentativa 2 em diante,
