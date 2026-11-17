@@ -1,4 +1,5 @@
-//! Abertura de diretórios como workspaces e o registro de checkouts.
+//! A ação "abrir ou criar workspace", a consulta de disponibilidade dela e o registro de
+//! checkouts.
 
 use std::fs;
 use std::io;
@@ -371,23 +372,17 @@ enum Identified {
 
 /// Reconhece o diretório na ordem da D04: o marcador, depois o git common dir e, como recurso
 /// para diretório sem escrita, o caminho canônico de um checkout sem marcador.
-fn identify(
-    tx: &Transaction<'_>,
-    root: &Path,
-    root_text: &str,
-    found: Option<Marker>,
-    common: Option<&str>,
-) -> Result<Identified, DbError> {
-    if let Some(found) = found
-        && let Some(checkout) = recognize(tx, root, found)?
+fn identify(tx: &Transaction<'_>, seen: &Seen) -> Result<Identified, DbError> {
+    if let Some(found) = seen.ids()
+        && let Some(checkout) = recognize(tx, &seen.root, found)?
     {
         return Ok(Identified::Known(checkout));
     }
-    let workspace = match common {
+    let workspace = match &seen.common {
         Some(common) => workspace_of_common_dir(tx, common)?,
         None => None,
     };
-    let by_path = checkout_where(tx, "root_path = ?1 AND identity = 'path'", root_text)?;
+    let by_path = checkout_where(tx, "root_path = ?1 AND identity = 'path'", &seen.text)?;
     Ok(match by_path {
         Some(checkout) => Identified::Known(checkout),
         None => Identified::New { workspace },
@@ -435,18 +430,10 @@ impl Probe {
 
 /// O workspace a que o diretório visto pertence, pela mesma identificação da abertura.
 fn workspace_of(tx: &Transaction<'_>, seen: &Seen) -> Result<Option<WorkspaceId>, DbError> {
-    Ok(
-        match identify(
-            tx,
-            &seen.root,
-            &seen.text,
-            seen.ids(),
-            seen.common.as_deref(),
-        )? {
-            Identified::Known(checkout) => Some(checkout.workspace_id),
-            Identified::New { workspace } => workspace,
-        },
-    )
+    Ok(match identify(tx, seen)? {
+        Identified::Known(checkout) => Some(checkout.workspace_id),
+        Identified::New { workspace } => workspace,
+    })
 }
 
 /// O que a ação vai fazer no diretório e qual diretório ela abre como checkout; a consulta e a
@@ -513,13 +500,12 @@ fn open_checkout(tx: &Transaction<'_>, now: Timestamp, seen: &Seen) -> Result<Op
         marker: found,
         common: common_text,
     } = seen;
-    let found = *found;
     let vcs = if common_text.is_some() {
         Vcs::Git
     } else {
         Vcs::None
     };
-    let identified = identify(tx, root, root_text, seen.ids(), common_text.as_deref())?;
+    let identified = identify(tx, seen)?;
     let (checkout_id, workspace_id) = match identified {
         Identified::Known(checkout) => {
             tx.execute(
@@ -581,7 +567,7 @@ fn open_checkout(tx: &Transaction<'_>, now: Timestamp, seen: &Seen) -> Result<Op
         kind: Some(kind),
     };
     let mut warnings = Vec::new();
-    let identity = if found == Some(wanted) {
+    let identity = if *found == Some(wanted) {
         Identity::Marker
     } else {
         match marker::write(root, wanted.marker, kind) {
