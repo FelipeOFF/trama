@@ -34,8 +34,9 @@ pub struct Opened {
 /// O que a ação "abrir ou criar workspace" vai fazer num diretório.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WorkspaceAvailability {
-    /// O diretório é um checkout de um workspace, ou entra num pelo git common dir: a ação abre
-    /// esse workspace.
+    /// O diretório é um checkout de um workspace, entra num pelo git common dir ou é um
+    /// repositório interno dele que a busca ainda não registrou: a ação abre esse workspace, com o
+    /// checkout do diretório.
     Open {
         /// O workspace do diretório.
         workspace: WorkspaceId,
@@ -682,8 +683,8 @@ fn open_checkout(
 ///
 /// Cada pasta vira um checkout do workspace com o próprio marcador, reconhecido como na abertura,
 /// e entra no repositório dela. Uma pasta que pertence a outro workspace, pelo marcador ou pelo
-/// git common dir, é adotada: o repositório dela vem para este workspace, com os checkouts e as
-/// threads.
+/// git common dir, é adotada como [`adoption::adopt`] diz: o repositório dela vem para este
+/// workspace, com os checkouts e as threads; quando não é adotada, fica onde está.
 fn register(
     tx: &Transaction<'_>,
     now: Timestamp,
@@ -796,7 +797,9 @@ impl Db {
     /// Toda pasta com `.git` direto nela dentro da raiz do workspace vira um repositório dele,
     /// com checkout e marcador próprios, a menos que fique dentro de outro repositório interno,
     /// seja um submódulo do repositório da raiz ou fique numa pasta oculta. Um repositório
-    /// registrado cuja pasta sumiu continua na lista, indisponível.
+    /// registrado cuja pasta sumiu continua na lista, indisponível. Um repositório encontrado que
+    /// tinha workspace próprio é adotado, com os checkouts e as threads, e o workspace antigo,
+    /// vazio, deixa de existir.
     pub fn search_repositories(
         &mut self,
         workspace: WorkspaceId,
