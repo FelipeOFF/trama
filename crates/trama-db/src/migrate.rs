@@ -61,6 +61,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "tree_checkout",
         sql: include_str!("../migrations/0008_tree_checkout.sql"),
     },
+    Migration {
+        version: 9,
+        name: "mount_disk_heads",
+        sql: include_str!("../migrations/0009_mount_disk_heads.sql"),
+    },
 ];
 
 /// A versão de schema mais nova que este binário conhece.

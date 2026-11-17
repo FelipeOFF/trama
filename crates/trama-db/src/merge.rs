@@ -1,7 +1,9 @@
 //! O merge de uma linha do tempo em outra da mesma árvore, e a consulta que diz antes se ele pode
 //! acontecer.
 
-use trama_core::{Timeline, TimelineId, TreeId};
+use std::path::Path;
+
+use trama_core::{CheckoutId, Timeline, TimelineId, TreeId};
 
 use crate::{Db, DbError, sync, trees};
 
@@ -16,7 +18,16 @@ pub struct Merged {
 
 /// Um aviso do merge.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum MergeWarning {}
+pub enum MergeWarning {
+    /// Um checkout que monta o destino não aceita escrita: o resultado do merge ficou na linha do
+    /// tempo e vai para o disco num sync depois que o diretório aceitar escrita.
+    NotWritable {
+        /// O checkout sem escrita.
+        checkout: CheckoutId,
+        /// Por que a escrita falhou.
+        reason: String,
+    },
+}
 
 /// Se uma linha do tempo pode ser mesclada em outra.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -110,12 +121,20 @@ impl Db {
             let heads = tree.union(&trees::heads(tx, source.id)?, &trees::heads(tx, target.id)?)?;
             trees::set_heads(tx, target.id, &heads)?;
             let files = tree.files(&heads)?;
+            let mut warnings = Vec::new();
             for checkout in trees::mounting(tx, target.id)? {
-                sync::export(tx, checkout, target.tree_id, &files)?;
+                let root = sync::checkout_root(tx, checkout)?;
+                match trama_sync::check_writable(Path::new(&root)) {
+                    Ok(()) => sync::export(tx, checkout, target.tree_id, &heads, &files)?,
+                    Err(error) => warnings.push(MergeWarning::NotWritable {
+                        checkout,
+                        reason: error.to_string(),
+                    }),
+                }
             }
             Ok(Merged {
                 timeline: trees::timeline(tx, target.id)?,
-                warnings: Vec::new(),
+                warnings,
             })
         })
     }

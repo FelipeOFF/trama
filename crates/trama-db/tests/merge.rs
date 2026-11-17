@@ -249,3 +249,59 @@ fn the_merge_deletes_from_the_target_checkout_what_left_the_timeline_and_follows
     env.db.sync_checkout(env.opened.checkout.id).unwrap();
     assert_eq!(env.db.timeline_files(main.id).unwrap(), after);
 }
+
+#[cfg(unix)]
+#[test]
+fn in_a_target_checkout_without_write_permission_the_result_waits_in_the_timeline_until_a_sync() {
+    use std::os::unix::fs::PermissionsExt;
+    use trama_db::{MergeWarning, SyncWarning};
+
+    let (mut env, main, fork, agent) = with_agent();
+    let origin = env.opened.checkout.clone();
+    let lock = |mode: u32| {
+        fs::set_permissions(&origin.root, fs::Permissions::from_mode(mode)).unwrap();
+    };
+    write(&agent.root, "a.txt", "um\ndois\ntrês, do agente\n");
+
+    lock(0o555);
+    let merged = env.db.merge_timeline(fork.id, main.id);
+    // A pasta não aceita arquivo novo, mas o arquivo que já existe aceita edição da pessoa.
+    write(&origin.root, "a.txt", "um, na origem\ndois\ntrês\n");
+    let read_only = env.db.sync_checkout(origin.id);
+    lock(0o755);
+    let (merged, read_only) = (merged.unwrap(), read_only.unwrap());
+
+    assert!(
+        matches!(
+            merged.warnings.as_slice(),
+            [MergeWarning::NotWritable { checkout, reason }]
+                if *checkout == origin.id && !reason.is_empty()
+        ),
+        "{:?}",
+        merged.warnings
+    );
+    assert!(matches!(
+        read_only.warnings.as_slice(),
+        [SyncWarning::NotWritable { .. }]
+    ));
+    // A edição feita no disco depois do merge entra sem desfazer o que veio do agente.
+    let joined = "um, na origem\ndois\ntrês, do agente\n";
+    let files = env.db.timeline_files(main.id).unwrap();
+    assert_eq!(
+        texts(&files).into_iter().find(|(path, _)| *path == "a.txt"),
+        Some(("a.txt", Some(joined)))
+    );
+    assert_eq!(
+        fs::read_to_string(origin.root.join("a.txt")).unwrap(),
+        "um, na origem\ndois\ntrês\n"
+    );
+
+    let writable = env.db.sync_checkout(origin.id).unwrap();
+
+    assert_eq!(writable.warnings, []);
+    assert_eq!(
+        fs::read_to_string(origin.root.join("a.txt")).unwrap(),
+        joined
+    );
+    assert_eq!(env.db.timeline_files(main.id).unwrap(), files);
+}

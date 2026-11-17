@@ -2,9 +2,9 @@
 
 use std::path::{Path, PathBuf};
 
-use rusqlite::{Connection, OptionalExtension, ToSql, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, ToSql, Transaction};
 use trama_core::{Availability, CheckoutId, FileId, Timeline, Timestamp, TreeId};
-use trama_sync::{CommitInfo, ContentHash, File, IndexEntry, Tree};
+use trama_sync::{CommitInfo, ContentHash, File, Heads, IndexEntry, Tree};
 
 use crate::stored::{non_negative, parse, saturated};
 use crate::workspaces::availability_of;
@@ -80,10 +80,7 @@ fn mounted_tree(
         base_revision: None,
     };
     let timeline = trees::insert_tree(tx, origin, &commit.change, &commit.heads, now)?;
-    tx.execute(
-        "INSERT INTO mounts (checkout_id, timeline_id, created_at) VALUES (?1, ?2, ?3)",
-        params![checkout.as_bytes(), timeline.id.as_bytes(), now.as_millis()],
-    )?;
+    trees::insert_mount(tx, checkout, timeline.id, &commit.heads, now)?;
     Ok((tree, timeline))
 }
 
@@ -238,28 +235,33 @@ pub(crate) fn import(
         message: "import from disk",
         time: now,
     };
-    if let Some(commit) = tree.apply(&trees::heads(tx, timeline.id)?, &import.edits, info)? {
+    // As edições do disco partem do que o disco reflete; a linha do tempo pode estar à frente.
+    if let Some(commit) = tree.apply(&trees::disk_heads(tx, checkout)?, &import.edits, info)? {
         trees::insert_changes(tx, timeline.tree_id, std::slice::from_ref(&commit.change))?;
-        trees::set_heads(tx, timeline.id, &commit.heads)?;
+        let heads = tree.union(&trees::heads(tx, timeline.id)?, &commit.heads)?;
+        trees::set_heads(tx, timeline.id, &heads)?;
+        trees::set_disk_heads(tx, checkout, &commit.heads)?;
     }
     trees::insert_blobs(tx, timeline.tree_id, &import.blobs)?;
     write_index(tx, checkout, &import.upserted, &import.removed)?;
     Ok(inner)
 }
 
-/// Escreve no disco do checkout o que mudou nos `files` da linha do tempo montada nele, e guarda
-/// no índice o que ficou no disco.
+/// Escreve no disco do checkout o que mudou nos `files` da linha do tempo montada nele, nos heads
+/// `heads`, e guarda no índice o que ficou no disco.
 pub(crate) fn export(
     tx: &Transaction<'_>,
     checkout: CheckoutId,
     tree: TreeId,
+    heads: &Heads,
     files: &[File],
 ) -> Result<(), DbError> {
     let root = checkout_root(tx, checkout)?;
     let index = read_index(tx, checkout)?;
     let blobs = trees::blobs_of(tx, tree, trama_sync::outdated(files, &index))?;
     let exported = trama_sync::export(Path::new(&root), files, &index, &blobs)?;
-    write_index(tx, checkout, &exported.upserted, &exported.removed)
+    write_index(tx, checkout, &exported.upserted, &exported.removed)?;
+    trees::set_disk_heads(tx, checkout, heads)
 }
 
 /// O aviso do sync do checkout de um repositório interno, dito no sync da raiz.
@@ -317,10 +319,18 @@ impl Db {
             let (mut tree, timeline) = mounted_tree(tx, checkout, trees::actor(tx)?, now)?;
             let inner = import(tx, &mut tree, checkout, &timeline, now)?;
             let mut warnings = Vec::new();
-            if let Err(error) = trama_sync::check_writable(root) {
-                warnings.push(SyncWarning::NotWritable {
+            match trama_sync::check_writable(root) {
+                Err(error) => warnings.push(SyncWarning::NotWritable {
                     reason: error.to_string(),
-                });
+                }),
+                Ok(()) => {
+                    let heads = trees::heads(tx, timeline.id)?;
+                    // O disco já reflete a linha do tempo, a não ser depois de um merge.
+                    if trees::disk_heads(tx, checkout)? != heads {
+                        let files = tree.files(&heads)?;
+                        export(tx, checkout, timeline.tree_id, &heads, &files)?;
+                    }
+                }
             }
             let synced = Synced {
                 timeline: trees::timeline(tx, timeline.id)?,

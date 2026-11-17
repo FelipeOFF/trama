@@ -132,6 +132,51 @@ pub(crate) fn mounted(
     .transpose()
 }
 
+/// Monta a linha do tempo no checkout, cujo disco reflete os heads `disk`.
+pub(crate) fn insert_mount(
+    tx: &Transaction<'_>,
+    checkout: CheckoutId,
+    timeline: TimelineId,
+    disk: &Heads,
+    now: Timestamp,
+) -> Result<(), DbError> {
+    tx.execute(
+        "INSERT INTO mounts (checkout_id, timeline_id, disk_heads, created_at)
+         VALUES (?1, ?2, ?3, ?4)",
+        params![
+            checkout.as_bytes(),
+            timeline.as_bytes(),
+            disk.to_bytes(),
+            now.as_millis()
+        ],
+    )?;
+    Ok(())
+}
+
+/// Os heads que o disco do checkout reflete: a importação parte deles.
+pub(crate) fn disk_heads(conn: &Connection, checkout: CheckoutId) -> Result<Heads, DbError> {
+    let bytes: Option<Vec<u8>> = conn.query_row(
+        "SELECT disk_heads FROM mounts WHERE checkout_id = ?1",
+        [checkout.as_bytes()],
+        |row| row.get(0),
+    )?;
+    // A migration 0009 preenche a coluna de toda montagem.
+    let bytes = bytes.ok_or_else(|| stored::unknown("mounts.disk_heads", "NULL"))?;
+    Ok(Heads::from_bytes(&bytes)?)
+}
+
+pub(crate) fn set_disk_heads(
+    tx: &Transaction<'_>,
+    checkout: CheckoutId,
+    heads: &Heads,
+) -> Result<(), DbError> {
+    tx.execute(
+        "UPDATE mounts SET disk_heads = ?2 WHERE checkout_id = ?1",
+        params![checkout.as_bytes(), heads.to_bytes()],
+    )?;
+    Ok(())
+}
+
 /// Os checkouts que montam a linha do tempo, do mais antigo para o mais novo.
 pub(crate) fn mounting(
     conn: &Connection,
