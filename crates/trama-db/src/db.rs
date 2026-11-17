@@ -21,7 +21,6 @@ pub struct Db {
 pub struct DatabaseInfo {
     /// Id do banco, gerado quando o banco foi criado.
     pub id: DatabaseId,
-    /// Quando o banco foi criado.
     pub created_at: Timestamp,
     /// A versão de schema gravada no banco.
     pub schema_version: u32,

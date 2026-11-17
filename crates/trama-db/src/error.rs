@@ -51,29 +51,17 @@ pub enum DbError {
     },
     /// A thread está arquivada e não aceita prompt até ser desarquivada.
     #[error("a thread {thread} está arquivada e não aceita prompt")]
-    ThreadArchived {
-        /// A thread.
-        thread: String,
-    },
+    ThreadArchived { thread: String },
     /// O checkout da thread está indisponível; ela volta a aceitar prompt quando a pessoa abre o
     /// checkout no caminho novo.
     #[error("o checkout {checkout} da thread está indisponível")]
-    CheckoutUnavailable {
-        /// O checkout.
-        checkout: String,
-    },
+    CheckoutUnavailable { checkout: String },
     /// O turno já está num estado final e não recebe mensagens.
     #[error("o turno {turn} já terminou")]
-    TurnClosed {
-        /// O turno.
-        turn: String,
-    },
+    TurnClosed { turn: String },
     /// O turno não está em `waiting`, então não há o que retomar.
     #[error("o turno {turn} não está esperando a volta de um limite de uso")]
-    NotWaiting {
-        /// O turno.
-        turn: String,
-    },
+    NotWaiting { turn: String },
     /// Uma transição de estado que o turno não permite.
     #[error(transparent)]
     InvalidTransition(#[from] trama_core::InvalidTransition),

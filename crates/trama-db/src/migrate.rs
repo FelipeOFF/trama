@@ -16,7 +16,6 @@ pub struct Migration {
     pub version: u32,
     /// Nome curto, gravado em `schema_migrations`.
     pub name: &'static str,
-    /// O SQL da migration.
     pub sql: &'static str,
 }
 

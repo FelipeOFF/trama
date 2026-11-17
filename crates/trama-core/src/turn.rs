@@ -127,9 +127,7 @@ pub enum TurnState {
     Cancelled,
     /// Falhou, com a categoria, a mensagem e, num limite de uso, o horário de volta.
     Failed {
-        /// A categoria da falha.
         category: FailureCategory,
-        /// A mensagem da falha.
         message: String,
         /// Quando o limite volta, se a falha foi um limite de uso com horário.
         resume_at: Option<Timestamp>,
@@ -247,21 +245,16 @@ pub struct TokenUsage {
 /// Um ciclo de prompt e resposta de uma thread.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Turn {
-    /// Id do turno.
     pub id: TurnId,
-    /// A thread do turno.
     pub thread_id: ThreadId,
     /// A posição do turno na thread, a partir de 0.
     pub index: u32,
     /// O runner que executa o turno.
     pub runner_id: RunnerId,
-    /// O modelo do turno.
     pub model: ModelRef,
-    /// O estado atual.
     pub state: TurnState,
     /// O uso de tokens, quando o provider informou.
     pub usage: Option<TokenUsage>,
-    /// Quando o turno começou.
     pub started_at: Timestamp,
     /// Quando o turno chegou a um estado final.
     pub finished_at: Option<Timestamp>,

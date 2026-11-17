@@ -13,11 +13,9 @@ use crate::{CheckoutId, Timestamp, WorkspaceId};
 /// O que a pessoa abriu no Trama.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Workspace {
-    /// Id do workspace.
     pub id: WorkspaceId,
     /// Nome exibido; por padrão, o nome da pasta do primeiro checkout.
     pub name: String,
-    /// Quando o workspace foi criado.
     pub created_at: Timestamp,
     /// A última vez que um checkout dele foi aberto.
     pub last_opened_at: Timestamp,
@@ -95,7 +93,6 @@ pub enum Availability {
 /// Um diretório concreto de um workspace onde as threads trabalham.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Checkout {
-    /// Id do checkout.
     pub id: CheckoutId,
     /// O workspace a que o checkout pertence.
     pub workspace_id: WorkspaceId,

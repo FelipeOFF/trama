@@ -9,7 +9,6 @@ use crate::{Db, DbError};
 
 /// Um conteúdo que evoluiu na leitura e vai ser regravado na versão atual.
 pub(crate) struct Evolved {
-    /// O id da linha.
     pub(crate) id: [u8; 16],
     /// A versão em que a linha estava.
     pub(crate) from: u32,

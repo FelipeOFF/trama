@@ -26,7 +26,6 @@ const MESSAGE_COLUMNS: &str =
 /// O transcript de uma thread: os turnos em ordem, cada um com as suas mensagens.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Transcript {
-    /// A thread.
     pub thread: Thread,
     /// Os turnos, pela posição na thread.
     pub turns: Vec<TurnRecord>,
@@ -35,7 +34,6 @@ pub struct Transcript {
 /// Um turno e as suas mensagens, em ordem.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TurnRecord {
-    /// O turno.
     pub turn: Turn,
     /// As mensagens do turno, pela posição.
     pub messages: Vec<Message>,

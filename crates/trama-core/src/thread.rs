@@ -32,19 +32,15 @@ impl MutationVersion {
 /// Uma conversa persistente em que um agente trabalha num checkout.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Thread {
-    /// Id da thread.
     pub id: ThreadId,
     /// O workspace a que a thread pertence.
     pub workspace_id: WorkspaceId,
     /// O checkout onde a thread trabalha.
     pub checkout_id: CheckoutId,
-    /// Título opcional.
     pub title: Option<String>,
     /// Se a thread está arquivada; arquivada, ela some da lista padrão.
     pub archived: bool,
-    /// A versão de mutação atual.
     pub mutation_version: MutationVersion,
-    /// Quando a thread foi criada.
     pub created_at: Timestamp,
     /// A última mutação persistida.
     pub updated_at: Timestamp,
