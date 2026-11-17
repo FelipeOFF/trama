@@ -13,6 +13,7 @@ mod import;
 mod tree;
 
 pub use content::{Content, ContentHash, TEXT_LIMIT};
+pub use disk::check_writable;
 pub use error::SyncError;
 pub use import::{Import, IndexEntry, import};
 pub use tree::{Change, Commit, CommitInfo, Edit, File, Heads, Tree};

@@ -12,6 +12,7 @@ publish.workspace = true
 automerge.workspace = true
 ignore.workspace = true
 sha2.workspace = true
+tempfile.workspace = true
 thiserror.workspace = true
 trama-core.workspace = true
 

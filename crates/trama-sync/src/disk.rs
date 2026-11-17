@@ -152,3 +152,12 @@ pub(crate) fn read(root: &Path, entry: &Entry) -> Result<Read, SyncError> {
         blob: Some(bytes),
     })
 }
+
+/// Se o checkout em `root` aceita escrita: cria na raiz um arquivo temporário, já apagado.
+///
+/// O erro traz o motivo, como a permissão negada.
+pub fn check_writable(root: &Path) -> Result<(), SyncError> {
+    tempfile::tempfile_in(root)
+        .map(drop)
+        .map_err(|error| disk_error(root, error))
+}

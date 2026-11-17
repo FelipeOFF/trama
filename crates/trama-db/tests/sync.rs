@@ -6,7 +6,7 @@ mod common;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use trama_db::{FileContent, TimelineFile};
+use trama_db::{FileContent, SyncWarning, TimelineFile};
 
 fn write(root: &Path, relative: &str, body: impl AsRef<[u8]>) {
     let path = root.join(relative);
@@ -299,5 +299,42 @@ fn a_file_that_disappears_while_another_with_the_same_content_appears_is_a_renam
     assert_eq!(
         content(&after, "foto.bin"),
         &FileContent::Binary(vec![0xff, 0xfe, 0x00])
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn in_a_checkout_without_write_permission_the_sync_only_imports_and_warns_why() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut env = common::env();
+    let checkout = env.opened.checkout.id;
+    let root = env.opened.checkout.root.clone();
+    write(&root, "leitura.txt", "só leitura\n");
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o555)).unwrap();
+
+    let read_only = env.db.sync_checkout(checkout);
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o755)).unwrap();
+    let read_only = read_only.unwrap();
+
+    assert!(matches!(
+        read_only.warnings.as_slice(),
+        [SyncWarning::NotWritable { reason }] if !reason.is_empty()
+    ));
+    let files = env.db.timeline_files(read_only.timeline.id).unwrap();
+    assert_eq!(
+        content(&files, "leitura.txt"),
+        &FileContent::Text("só leitura\n".to_owned())
+    );
+    let writable = env.db.sync_checkout(checkout).unwrap();
+    assert!(writable.warnings.is_empty());
+    let entries: Vec<_> = fs::read_dir(&root)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(
+        entries.len(),
+        2,
+        "o sync não deixa arquivo no checkout: {entries:?}"
     );
 }

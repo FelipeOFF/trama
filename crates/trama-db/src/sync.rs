@@ -20,7 +20,14 @@ pub struct Synced {
 
 /// Um aviso do sync do checkout.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SyncWarning {}
+pub enum SyncWarning {
+    /// O checkout não aceita escrita: o sync só importou do disco, e o que mudar na linha do
+    /// tempo espera até o diretório aceitar escrita de novo.
+    NotWritable {
+        /// Por que a escrita falhou.
+        reason: String,
+    },
+}
 
 fn checkout_root(conn: &Connection, checkout: CheckoutId) -> Result<String, DbError> {
     conn.query_row(
@@ -151,7 +158,8 @@ impl Db {
     ///
     /// O primeiro sync cria a árvore a partir do disco e a linha do tempo principal, montada no
     /// checkout. Os seguintes trazem para a linha do tempo montada o que mudou no disco desde o
-    /// último sync. Nada fica gravado se o disco não pôde ser lido.
+    /// último sync. Nada fica gravado se o disco não pôde ser lido. Num checkout sem escrita, o
+    /// sync só importa e devolve [`SyncWarning::NotWritable`].
     pub fn sync_checkout(&mut self, checkout: CheckoutId) -> Result<Synced, DbError> {
         self.write(|tx, clock| {
             let now = clock.now();
@@ -172,9 +180,15 @@ impl Db {
             }
             trees::insert_blobs(tx, timeline.tree_id, &import.blobs)?;
             write_index(tx, checkout, &import.upserted, &import.removed)?;
+            let mut warnings = Vec::new();
+            if let Err(error) = trama_sync::check_writable(root) {
+                warnings.push(SyncWarning::NotWritable {
+                    reason: error.to_string(),
+                });
+            }
             Ok(Synced {
                 timeline: trees::timeline(tx, timeline.id)?,
-                warnings: Vec::new(),
+                warnings,
             })
         })
     }
