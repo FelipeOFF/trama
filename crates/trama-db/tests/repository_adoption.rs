@@ -375,6 +375,43 @@ fn an_adopted_checkout_keeps_its_mounted_timeline_and_its_files() {
 }
 
 #[test]
+fn the_checkouts_that_mount_the_tree_of_the_adopted_repository_come_along() {
+    let mut env = env();
+    let root = env.folder("acme");
+    let api = env.repo("acme/api");
+    fs::write(api.join("README.md"), "api\n").unwrap();
+    let own = env.db.open_workspace(&api).unwrap();
+    let main = env.db.sync_checkout(own.checkout.id).unwrap().timeline;
+    let fork = env.db.fork_timeline(main.id).unwrap();
+    let mounted = env
+        .db
+        .mount_timeline(fork.id, &env.path("api-fork"))
+        .unwrap();
+    assert_eq!(mounted.workspace_id, own.workspace.id);
+    let thread = env.db.create_thread(mounted.id, Some("fork")).unwrap();
+
+    let opened = env.db.open_workspace(&root).unwrap();
+
+    let workspace = opened.workspace.id;
+    assert!(
+        env.db
+            .checkouts(workspace)
+            .unwrap()
+            .iter()
+            .any(|checkout| checkout.id == mounted.id)
+    );
+    assert_eq!(env.db.thread(thread.id).unwrap().workspace_id, workspace);
+    assert_eq!(
+        env.db
+            .mounted_timeline(mounted.id)
+            .unwrap()
+            .map(|timeline| timeline.id),
+        Some(fork.id)
+    );
+    assert_eq!(env.db.list_workspaces().unwrap(), [opened.workspace]);
+}
+
+#[test]
 fn opening_directly_an_inner_repository_not_found_yet_opens_its_workspace_with_its_checkout() {
     let mut env = env();
     let root = env.folder("acme");
