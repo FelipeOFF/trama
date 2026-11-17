@@ -304,3 +304,27 @@ fn a_repository_without_write_permission_is_imported_and_the_root_sync_says_whic
     );
     assert_eq!(env.tree_paths(&api), [".trama/.gitignore", "main.rs"]);
 }
+
+#[test]
+fn a_repository_found_after_the_root_has_a_tree_leaves_the_root_tree_for_its_own() {
+    let mut env = env();
+    env.write("README.md", "acme\n");
+    env.write("api/main.rs", "fn main() {}\n");
+    let opened = env.open();
+    env.db.sync_checkout(opened.checkout.id).unwrap();
+    assert_eq!(
+        env.tree_paths(&opened.checkout),
+        [".trama/.gitignore", "README.md", "api/main.rs"]
+    );
+
+    env.repo("api");
+    env.db.search_repositories(opened.workspace.id).unwrap();
+    let api = env.checkout(&opened, "api");
+    env.db.sync_checkout(opened.checkout.id).unwrap();
+
+    assert_eq!(
+        env.tree_paths(&opened.checkout),
+        [".trama/.gitignore", "README.md"]
+    );
+    assert_eq!(env.tree_paths(&api), [".trama/.gitignore", "main.rs"]);
+}
