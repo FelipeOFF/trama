@@ -12,7 +12,7 @@ use trama_core::{
 use crate::content::{self, Evolved};
 use crate::threads::{claim_version, load_thread};
 use crate::turns::{
-    ensure_accepts_prompt, insert_message, load_turn, open_turn_with, set_turn_state,
+    ensure_accepts_prompt, insert_message, load_turn, open_turn_after_queue, set_turn_state,
 };
 use crate::{Db, DbError};
 
@@ -219,9 +219,7 @@ impl Db {
                     .check_transition(&TurnState::Cancelled)?;
                 set_turn_state(tx, open, &TurnState::Cancelled, None, now)?;
             }
-            let mut contents = take_queue(tx, thread)?;
-            contents.push(content);
-            open_turn_with(tx, thread, &model, &contents, now)
+            open_turn_after_queue(tx, thread, &model, content, now)
         })
     }
 }

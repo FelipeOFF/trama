@@ -351,12 +351,12 @@ pub(crate) fn insert_message(
     })
 }
 
-/// Recusa prompt numa thread arquivada ou de checkout indisponível.
-pub(crate) fn ensure_accepts_prompt(tx: &Transaction<'_>, thread: &Thread) -> Result<(), DbError> {
+/// Por que a thread recusa prompt agora, se recusa: arquivada ou de checkout indisponível.
+fn prompt_refusal(tx: &Transaction<'_>, thread: &Thread) -> Result<Option<DbError>, DbError> {
     if thread.archived {
-        return Err(DbError::ThreadArchived {
+        return Ok(Some(DbError::ThreadArchived {
             thread: thread.id.to_string(),
-        });
+        }));
     }
     let root: String = tx.query_row(
         "SELECT root_path FROM checkouts WHERE id = ?1",
@@ -364,11 +364,16 @@ pub(crate) fn ensure_accepts_prompt(tx: &Transaction<'_>, thread: &Thread) -> Re
         |row| row.get(0),
     )?;
     if !Path::new(&root).is_dir() {
-        return Err(DbError::CheckoutUnavailable {
+        return Ok(Some(DbError::CheckoutUnavailable {
             checkout: thread.checkout_id.to_string(),
-        });
+        }));
     }
-    Ok(())
+    Ok(None)
+}
+
+/// Recusa prompt numa thread arquivada ou de checkout indisponível.
+pub(crate) fn ensure_accepts_prompt(tx: &Transaction<'_>, thread: &Thread) -> Result<(), DbError> {
+    prompt_refusal(tx, thread)?.map_or(Ok(()), Err)
 }
 
 pub(crate) fn open_turn_of(tx: &Transaction<'_>, thread: ThreadId) -> Result<bool, DbError> {
@@ -453,8 +458,22 @@ pub(crate) fn open_turn_with(
     Ok((turn, messages))
 }
 
+/// Abre um turno com as mensagens da fila, em ordem, seguidas do conteúdo novo; a fila esvazia.
+pub(crate) fn open_turn_after_queue(
+    tx: &Transaction<'_>,
+    thread: ThreadId,
+    model: &ModelRef,
+    content: Vec<ContentBlock>,
+    now: Timestamp,
+) -> Result<(Turn, Vec<Message>), DbError> {
+    let mut contents = take_queue(tx, thread)?;
+    contents.push(content);
+    open_turn_with(tx, thread, model, &contents, now)
+}
+
 /// Leva o turno a `next` dentro da transação: confere a transição, sobe a `mutation_version`,
 /// grava o estado e, se o turno terminou com mensagens na fila, abre o próximo turno com elas.
+/// Numa thread arquivada ou de checkout indisponível, a fila fica guardada.
 pub(crate) fn advance_in(
     tx: &Transaction<'_>,
     turn: TurnId,
@@ -467,10 +486,11 @@ pub(crate) fn advance_in(
     current.state.check_transition(next)?;
     claim_version(tx, current.thread_id, expected, now)?;
     set_turn_state(tx, turn, next, usage, now)?;
-    if next.is_final() {
-        let leftover = take_queue(tx, current.thread_id)?;
-        if !leftover.is_empty() {
-            open_turn_with(tx, current.thread_id, &current.model, &leftover, now)?;
+    // D30: numa thread que recusa prompt, a fila fica guardada para o próximo prompt.
+    if next.is_final() && prompt_refusal(tx, &load_thread(tx, current.thread_id)?)?.is_none() {
+        let queue = take_queue(tx, current.thread_id)?;
+        if !queue.is_empty() {
+            open_turn_with(tx, current.thread_id, &current.model, &queue, now)?;
         }
     }
     load_turn(tx, turn)
@@ -534,8 +554,10 @@ impl Db {
     /// Envia um prompt à thread.
     ///
     /// Sem turno aberto, abre um turno `pending` com a mensagem `user`, executado pelo runner
-    /// local. Com turno aberto, o prompt entra no fim da fila da thread e nenhum turno é aberto.
-    /// Uma thread arquivada ou de checkout indisponível recusa o prompt.
+    /// local. Se a fila guardou mensagens (o turno anterior terminou com a thread arquivada ou
+    /// com o checkout indisponível), elas entram no turno antes da mensagem, em ordem. Com turno
+    /// aberto, o prompt entra no fim da fila da thread e nenhum turno é aberto. Uma thread
+    /// arquivada ou de checkout indisponível recusa o prompt.
     pub fn submit_prompt(
         &mut self,
         thread: ThreadId,
@@ -552,8 +574,10 @@ impl Db {
             if open {
                 return Ok(Submitted::Queued(enqueue(tx, thread, &content, now)?));
             }
-            let (turn, mut messages) = open_turn_with(tx, thread, &model, &[content], now)?;
-            let message = messages.remove(0);
+            let (turn, mut messages) = open_turn_after_queue(tx, thread, &model, content, now)?;
+            let message = messages
+                .pop()
+                .expect("o turno abre com a mensagem do prompt");
             Ok(Submitted::Started {
                 turn: Box::new(turn),
                 message: Box::new(message),
@@ -565,7 +589,8 @@ impl Db {
     ///
     /// Ao chegar a um estado final o turno ganha `finished_at`. Sem `usage`, o uso gravado antes
     /// fica como estava. Se a fila da thread ainda tem mensagens quando o turno termina, elas
-    /// abrem juntas o próximo turno, com o mesmo modelo.
+    /// abrem juntas o próximo turno, com o mesmo modelo; numa thread arquivada ou de checkout
+    /// indisponível, nenhum turno abre e a fila fica guardada para o próximo prompt.
     pub fn advance_turn(
         &mut self,
         turn: TurnId,

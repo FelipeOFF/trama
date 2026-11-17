@@ -5,7 +5,8 @@ mod common;
 
 use common::{Env, env, model, text};
 use trama_core::{
-    ContentBlock, MutationVersion, QueuedMessage, Role, StopReason, Thread, ThreadStatus, TurnState,
+    ContentBlock, Message, MutationVersion, QueuedMessage, Role, StopReason, Thread, ThreadStatus,
+    TurnId, TurnState,
 };
 use trama_db::DbError;
 
@@ -18,15 +19,43 @@ impl Env {
             .queued()
             .unwrap()
     }
+
+    /// O texto de cada mensagem da fila da thread, em ordem.
+    fn queued_texts(&self, thread: &Thread) -> Vec<String> {
+        let queue = self.db.queue(thread.id).unwrap();
+        queue
+            .iter()
+            .map(|queued| only_text(&queued.content))
+            .collect()
+    }
+
+    /// Termina o turno em `completed`.
+    fn complete(&mut self, thread: &Thread, turn: TurnId) {
+        let version = self.version(thread);
+        self.db
+            .advance_turn(
+                turn,
+                TurnState::Completed {
+                    stop: StopReason::EndTurn,
+                },
+                None,
+                version,
+            )
+            .unwrap();
+    }
 }
 
-fn texts(messages: &[trama_core::Message]) -> Vec<String> {
+fn only_text(content: &[ContentBlock]) -> String {
+    match content {
+        [ContentBlock::Text { text }] => text.clone(),
+        other => panic!("conteúdo inesperado: {other:?}"),
+    }
+}
+
+fn texts(messages: &[Message]) -> Vec<String> {
     messages
         .iter()
-        .map(|message| match &message.content[..] {
-            [ContentBlock::Text { text }] => text.clone(),
-            other => panic!("conteúdo inesperado: {other:?}"),
-        })
+        .map(|message| only_text(&message.content))
         .collect()
 }
 
@@ -95,7 +124,7 @@ fn a_message_removed_from_the_queue_before_it_is_read_is_not_delivered() {
 }
 
 #[test]
-fn when_the_turn_ends_the_leftover_queue_opens_the_next_turn_together() {
+fn when_the_turn_ends_the_queue_opens_the_next_turn_together() {
     let mut env = env();
     let (thread, turn) = env.streaming();
     env.enqueue(&thread, "depois um");
@@ -209,4 +238,63 @@ fn queue_operations_with_a_stale_mutation_version_write_nothing() {
     }
     assert_eq!(env.db.load_transcript(thread.id).unwrap(), before);
     assert_eq!(env.db.queue(thread.id).unwrap(), [queued]);
+}
+
+#[test]
+fn a_turn_that_ends_in_an_archived_thread_keeps_the_queue_for_the_next_prompt_after_unarchiving() {
+    let mut env = env();
+    let (thread, turn) = env.streaming();
+    env.enqueue(&thread, "um");
+    env.enqueue(&thread, "dois");
+    let version = env.version(&thread);
+    env.db.set_archived(thread.id, true, version).unwrap();
+
+    env.complete(&thread, turn.id);
+
+    assert_eq!(env.db.load_transcript(thread.id).unwrap().turns.len(), 1);
+    assert_eq!(env.queued_texts(&thread), ["um", "dois"]);
+    assert_eq!(env.db.thread_status(thread.id).unwrap(), ThreadStatus::Idle);
+
+    let version = env.version(&thread);
+    env.db.set_archived(thread.id, false, version).unwrap();
+    let version = env.version(&thread);
+    let (next, message) = env
+        .db
+        .submit_prompt(thread.id, text("três"), model(), version)
+        .unwrap()
+        .turn()
+        .unwrap();
+
+    assert_eq!(only_text(&message.content), "três");
+    let transcript = env.db.load_transcript(thread.id).unwrap();
+    assert_eq!(transcript.turns[1].turn.id, next.id);
+    assert_eq!(texts(&transcript.turns[1].messages), ["um", "dois", "três"]);
+    assert!(env.queued_texts(&thread).is_empty());
+}
+
+#[test]
+fn a_turn_that_ends_with_the_checkout_unavailable_keeps_the_queue_until_the_checkout_returns() {
+    let mut env = env();
+    let (thread, turn) = env.streaming();
+    env.enqueue(&thread, "um");
+    env.enqueue(&thread, "dois");
+    let moved = env.dir.path().join("movido");
+    std::fs::rename(&env.opened.checkout.root, &moved).unwrap();
+
+    env.complete(&thread, turn.id);
+
+    assert_eq!(env.db.load_transcript(thread.id).unwrap().turns.len(), 1);
+    assert_eq!(env.queued_texts(&thread), ["um", "dois"]);
+
+    env.db.open_dir(&moved).unwrap();
+    let version = env.version(&thread);
+    env.db
+        .submit_prompt(thread.id, text("três"), model(), version)
+        .unwrap()
+        .turn()
+        .unwrap();
+
+    let transcript = env.db.load_transcript(thread.id).unwrap();
+    assert_eq!(texts(&transcript.turns[1].messages), ["um", "dois", "três"]);
+    assert!(env.queued_texts(&thread).is_empty());
 }
