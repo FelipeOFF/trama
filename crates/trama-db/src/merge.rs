@@ -4,10 +4,9 @@
 use std::path::{Path, PathBuf};
 
 use rusqlite::Transaction;
-use trama_core::{Availability, CheckoutId, Timeline, TimelineId, TreeId};
+use trama_core::{CheckoutId, Timeline, TimelineId, TreeId};
 use trama_sync::{File, Heads, PostponeReason};
 
-use crate::workspaces::availability_of;
 use crate::{Db, DbError, sync, trees};
 
 /// O resultado de um merge.
@@ -169,24 +168,37 @@ impl Db {
             let mut warnings = Vec::new();
             // Nada que esteja só no disco dos checkouts das duas linhas do tempo fica de fora. Um
             // checkout cujo diretório sumiu não tem o que importar nem onde escrever.
+            let mounting = trees::mounting(tx, &[source.id, target.id])?;
             let mut available = Vec::new();
             for timeline in [&source, &target] {
-                for checkout in trees::mounting(tx, timeline.id)? {
-                    if availability_of(tx, checkout)? == Availability::Unavailable {
-                        warnings.push(MergeWarning::CheckoutUnavailable { checkout });
+                for mounted in mounting
+                    .iter()
+                    .filter(|mounted| mounted.timeline == timeline.id)
+                {
+                    if !mounted.root.is_dir() {
+                        warnings.push(MergeWarning::CheckoutUnavailable {
+                            checkout: mounted.checkout,
+                        });
                         continue;
                     }
-                    sync::import(tx, &mut tree, checkout, timeline, clock.now())?;
-                    available.push(checkout);
+                    sync::import(tx, &mut tree, mounted.checkout, timeline, clock.now())?;
+                    available.push(mounted);
                 }
             }
             let heads = tree.union(&trees::heads(tx, source.id)?, &trees::heads(tx, target.id)?)?;
             trees::set_heads(tx, target.id, &heads)?;
             let files = tree.files(&heads)?;
-            for checkout in trees::mounting(tx, target.id)? {
-                if available.contains(&checkout) {
-                    warnings.extend(write_result(tx, checkout, target.tree_id, &heads, &files)?);
-                }
+            for mounted in available
+                .iter()
+                .filter(|mounted| mounted.timeline == target.id)
+            {
+                warnings.extend(write_result(
+                    tx,
+                    mounted.checkout,
+                    target.tree_id,
+                    &heads,
+                    &files,
+                )?);
             }
             Ok(Merged {
                 timeline: trees::timeline(tx, target.id)?,

@@ -7,7 +7,7 @@ use rusqlite::{Connection, OptionalExtension, ToSql, Transaction, params};
 use trama_core::{CheckoutId, Timeline, TimelineId, TreeId};
 use trama_sync::{Content, ContentHash, Heads};
 
-use crate::{Db, DbError, batch, stored, sync, trees};
+use crate::{Db, DbError, batch, stored, trees};
 
 /// Se uma linha do tempo pode ser arquivada.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -109,18 +109,17 @@ fn decide_compact(
     if shared {
         return Ok(Err(CompactUnavailable::Shared { tree }));
     }
-    let live: Vec<Timeline> = trees::timelines_of(conn, tree)?
+    let live: Vec<(Timeline, Heads)> = trees::timelines_with_heads(conn, tree)?
         .into_iter()
-        .filter(|timeline| !timeline.archived)
+        .filter(|(timeline, _)| !timeline.archived)
         .collect();
-    let Some((reference, others)) = live.split_first() else {
+    let Some(((reference, state), others)) = live.split_first() else {
         return Ok(Err(CompactUnavailable::NoLiveTimeline { tree }));
     };
     let document = trees::load(conn, tree, trees::actor(conn)?)?;
-    let state = trees::heads(conn, reference.id)?;
     let mut diverged = Vec::new();
-    for timeline in others {
-        if !document.same_state(&state, &trees::heads(conn, timeline.id)?)? {
+    for (timeline, heads) in others {
+        if !document.same_state(state, heads)? {
             diverged.push(timeline.id);
         }
     }
@@ -131,20 +130,57 @@ fn decide_compact(
             diverged,
         }));
     }
-    for timeline in &live {
-        for checkout in trees::mounting(conn, timeline.id)? {
-            let behind = !sync::read_behind(conn, checkout)?.is_empty()
-                || !document.same_state(&trees::disk_heads(conn, checkout)?, &state)?;
-            if behind {
-                return Ok(Err(CompactUnavailable::DiskBehind { tree, checkout }));
-            }
+    for disk in live_disks(conn, tree)? {
+        if disk.behind || !document.same_state(&disk.heads, state)? {
+            return Ok(Err(CompactUnavailable::DiskBehind {
+                tree,
+                checkout: disk.checkout,
+            }));
         }
     }
     Ok(Ok(Ready {
         document,
-        state,
+        state: state.clone(),
         epoch: stored::non_negative("trees.epoch", epoch)?,
     }))
+}
+
+/// O disco de um checkout que monta uma linha do tempo viva da árvore.
+struct Disk {
+    checkout: CheckoutId,
+    /// Os heads que o disco reflete.
+    heads: Heads,
+    /// Se a escrita deixou algum arquivo do disco atrás desses heads.
+    behind: bool,
+}
+
+/// O disco de cada checkout que monta uma linha do tempo viva da árvore, pela ordem das linhas do
+/// tempo e, em cada uma, do checkout mais antigo para o mais novo; uma leitura só.
+fn live_disks(conn: &Connection, tree: TreeId) -> Result<Vec<Disk>, DbError> {
+    let mut statement = conn.prepare(
+        "SELECT mounts.checkout_id, mounts.disk_heads,
+                EXISTS (SELECT 1 FROM mount_files_behind
+                        WHERE mount_files_behind.checkout_id = mounts.checkout_id)
+         FROM mounts JOIN timelines ON timelines.id = mounts.timeline_id
+         WHERE timelines.tree_id = ?1 AND timelines.archived = 0
+         ORDER BY timelines.created_at, timelines.rowid, mounts.created_at, mounts.rowid",
+    )?;
+    let rows = statement.query_map([tree.as_bytes()], |row| {
+        Ok((
+            row.get::<_, Vec<u8>>(0)?,
+            row.get::<_, Vec<u8>>(1)?,
+            row.get::<_, bool>(2)?,
+        ))
+    })?;
+    rows.map(|row| {
+        let (checkout, heads, behind) = row?;
+        Ok(Disk {
+            checkout: CheckoutId::from_bytes(&checkout)?,
+            heads: Heads::from_bytes(&heads)?,
+            behind,
+        })
+    })
+    .collect()
 }
 
 /// Troca o histórico da árvore pelo epoch seguinte, com o estado das linhas do tempo vivas, que

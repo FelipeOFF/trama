@@ -140,6 +140,70 @@ pub(crate) fn timelines_of(conn: &Connection, tree: TreeId) -> Result<Vec<Timeli
     rows.map(|row| row?.into_timeline()).collect()
 }
 
+/// As linhas do tempo da árvore, arquivadas inclusive, da mais antiga para a mais nova, cada uma
+/// com os heads gravados.
+pub(crate) fn timelines_with_heads(
+    conn: &Connection,
+    tree: TreeId,
+) -> Result<Vec<(Timeline, Heads)>, DbError> {
+    let mut statement = conn.prepare(&format!(
+        "SELECT {TIMELINE_COLUMNS}, heads FROM timelines WHERE tree_id = ?1
+         ORDER BY created_at, rowid"
+    ))?;
+    let rows = statement.query_map([tree.as_bytes()], |row| {
+        Ok((read_timeline(row)?, row.get::<_, Vec<u8>>(5)?))
+    })?;
+    rows.map(|row| {
+        let (timeline, heads) = row?;
+        Ok((timeline.into_timeline()?, Heads::from_bytes(&heads)?))
+    })
+    .collect()
+}
+
+/// Um checkout que monta uma linha do tempo, com a raiz registrada.
+pub(crate) struct Mounting {
+    pub(crate) checkout: CheckoutId,
+    pub(crate) timeline: TimelineId,
+    pub(crate) root: PathBuf,
+}
+
+/// Os checkouts que montam alguma das linhas do tempo, do mais antigo para o mais novo, numa
+/// leitura só.
+pub(crate) fn mounting(
+    conn: &Connection,
+    timelines: &[TimelineId],
+) -> Result<Vec<Mounting>, DbError> {
+    let ids: Vec<&dyn ToSql> = timelines
+        .iter()
+        .map(|id| id.as_bytes() as &dyn ToSql)
+        .collect();
+    let rows = batch::select(
+        conn,
+        "SELECT mounts.checkout_id, mounts.timeline_id, checkouts.root_path FROM mounts
+         JOIN checkouts ON checkouts.id = mounts.checkout_id
+         WHERE mounts.timeline_id IN ({list})
+         ORDER BY mounts.created_at, mounts.rowid",
+        &[],
+        &ids,
+        |row| {
+            Ok((
+                row.get::<_, Vec<u8>>(0)?,
+                row.get::<_, Vec<u8>>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        },
+    )?;
+    rows.into_iter()
+        .map(|(checkout, timeline, root)| {
+            Ok(Mounting {
+                checkout: CheckoutId::from_bytes(&checkout)?,
+                timeline: TimelineId::from_bytes(&timeline)?,
+                root: PathBuf::from(root),
+            })
+        })
+        .collect()
+}
+
 /// A linha do tempo montada no checkout, se ele já monta uma.
 pub(crate) fn mounted(
     conn: &Connection,
@@ -224,18 +288,6 @@ pub(crate) fn set_written(
         params![checkout.as_bytes(), heads.to_bytes(), unwritten],
     )?;
     Ok(())
-}
-
-/// Os checkouts que montam a linha do tempo, do mais antigo para o mais novo.
-pub(crate) fn mounting(
-    conn: &Connection,
-    timeline: TimelineId,
-) -> Result<Vec<CheckoutId>, DbError> {
-    let mut statement = conn.prepare(
-        "SELECT checkout_id FROM mounts WHERE timeline_id = ?1 ORDER BY created_at, rowid",
-    )?;
-    let rows = statement.query_map([timeline.as_bytes()], |row| row.get::<_, Vec<u8>>(0))?;
-    rows.map(|row| Ok(CheckoutId::from_bytes(&row?)?)).collect()
 }
 
 /// Os heads gravados da linha do tempo.
@@ -386,24 +438,20 @@ pub(crate) fn blobs(
     tree: TreeId,
     hashes: &[ContentHash],
 ) -> Result<HashMap<ContentHash, Vec<u8>>, DbError> {
-    let mut found = HashMap::new();
-    for chunk in hashes.chunks(batch::MAX_PARAMETERS - 1) {
-        let list = vec!["?"; chunk.len()].join(", ");
-        let mut statement = conn.prepare(&format!(
-            "SELECT hash, bytes FROM blobs WHERE tree_id = ? AND hash IN ({list})"
-        ))?;
-        let parameters: Vec<&dyn ToSql> = std::iter::once(tree.as_bytes() as &dyn ToSql)
-            .chain(chunk.iter().map(|hash| hash.as_bytes() as &dyn ToSql))
-            .collect();
-        let rows = statement.query_map(parameters.as_slice(), |row| {
-            Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, Vec<u8>>(1)?))
-        })?;
-        for row in rows {
-            let (hash, bytes) = row?;
-            found.insert(ContentHash::from_bytes(&hash)?, bytes);
-        }
-    }
-    Ok(found)
+    let values: Vec<&dyn ToSql> = hashes
+        .iter()
+        .map(|hash| hash.as_bytes() as &dyn ToSql)
+        .collect();
+    batch::select(
+        conn,
+        "SELECT hash, bytes FROM blobs WHERE tree_id = ? AND hash IN ({list})",
+        &[tree.as_bytes()],
+        &values,
+        |row| Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, Vec<u8>>(1)?)),
+    )?
+    .into_iter()
+    .map(|(hash, bytes)| Ok((ContentHash::from_bytes(&hash)?, bytes)))
+    .collect()
 }
 
 impl Db {
