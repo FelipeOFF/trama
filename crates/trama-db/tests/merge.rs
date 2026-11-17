@@ -525,3 +525,61 @@ fn a_checkout_whose_directory_is_gone_does_not_block_the_merge_and_is_reported()
     );
     assert!(!agent.root.exists());
 }
+
+#[cfg(unix)]
+#[test]
+fn the_tree_waits_to_compact_while_a_checkout_disk_waits_for_a_merge_and_merges_after_compacting() {
+    use std::os::unix::fs::PermissionsExt;
+    use trama_db::{CompactAvailability, CompactUnavailable};
+
+    let (mut env, main, fork, agent) = with_agent();
+    let origin = env.opened.checkout.clone();
+    let lock = |mode: u32| {
+        fs::set_permissions(&origin.root, fs::Permissions::from_mode(mode)).unwrap();
+    };
+    write(&agent.root, "a.txt", "um\ndois\ntrês, do agente\n");
+    lock(0o555);
+    let merged = env.db.merge_timeline(fork.id, main.id);
+    lock(0o755);
+    merged.unwrap();
+
+    // As duas linhas do tempo estão no mesmo estado, mas o disco da origem ainda não.
+    let waiting = CompactUnavailable::DiskBehind {
+        tree: main.tree_id,
+        checkout: origin.id,
+    };
+    assert_eq!(
+        env.db.compact_availability(main.tree_id).unwrap(),
+        CompactAvailability::Unavailable(waiting.clone())
+    );
+    let error = env.db.compact_tree(main.tree_id).unwrap_err();
+    assert!(
+        matches!(&error, DbError::CompactUnavailable(refused) if *refused == waiting),
+        "{error:?}"
+    );
+
+    env.db.sync_checkout(origin.id).unwrap();
+    assert_eq!(
+        env.db.compact_availability(main.tree_id).unwrap(),
+        CompactAvailability::Available
+    );
+    env.db.compact_tree(main.tree_id).unwrap();
+
+    write(
+        &origin.root,
+        "a.txt",
+        "um, na origem\ndois\ntrês, do agente\n",
+    );
+    write(
+        &agent.root,
+        "a.txt",
+        "um\ndois\ntrês, do agente, compactado\n",
+    );
+    let merged = env.db.merge_timeline(fork.id, main.id).unwrap();
+
+    assert_eq!(merged.warnings, []);
+    assert_eq!(
+        fs::read_to_string(origin.root.join("a.txt")).unwrap(),
+        "um, na origem\ndois\ntrês, do agente, compactado\n"
+    );
+}
