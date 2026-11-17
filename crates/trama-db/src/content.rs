@@ -1,7 +1,7 @@
 //! O conteúdo das mensagens em JSON versionado: gravado na versão atual, evoluído na leitura e
 //! regravado nela (D19).
 
-use rusqlite::params;
+use rusqlite::{ToSql, params_from_iter};
 use trama_core::evolution::{self, Decoded};
 use trama_core::{ContentBlock, MessageContent};
 
@@ -9,12 +9,26 @@ use crate::{Db, DbError};
 
 /// Um conteúdo que evoluiu na leitura e vai ser regravado na versão atual.
 pub(crate) struct Evolved {
-    /// O id da linha.
     pub(crate) id: [u8; 16],
     /// A versão em que a linha estava.
     pub(crate) from: u32,
     /// Os blocos, já na versão atual.
     pub(crate) blocks: Vec<ContentBlock>,
+}
+
+impl Evolved {
+    /// O conteúdo da linha `id` para regravar, se ele evoluiu na leitura.
+    pub(crate) fn of(
+        id: &[u8; 16],
+        evolved_from: Option<u32>,
+        blocks: &[ContentBlock],
+    ) -> Option<Self> {
+        evolved_from.map(|from| Evolved {
+            id: *id,
+            from,
+            blocks: blocks.to_vec(),
+        })
+    }
 }
 
 /// Os blocos em JSON na versão atual do formato, com essa versão.
@@ -33,23 +47,45 @@ pub(crate) fn decode(version: u32, json: &str) -> Result<Decoded<Vec<ContentBloc
     })
 }
 
+/// Quantas linhas cabem num `UPDATE` da regravação: com 4 parâmetros por linha, o lote fica longe
+/// do limite de parâmetros da SQLite.
+const REWRITE_BATCH: usize = 1_000;
+
 /// Regrava na versão atual, numa transação própria, os conteúdos de `table` que evoluíram na
-/// leitura.
+/// leitura, com um `UPDATE … FROM (VALUES …)` por lote de linhas.
 ///
 /// Uma linha só muda se ainda estiver na versão lida, para não sobrescrever outra leitura que já a
-/// regravou. A `mutation_version` não sobe: o conteúdo lógico continua o mesmo.
+/// regravou. Pela D29, a `mutation_version` da thread não sobe e não é conferida: o conteúdo
+/// lógico continua o mesmo, e subir a versão numa leitura faria escritas concorrentes caírem em
+/// conflito à toa.
 pub(crate) fn rewrite(db: &Db, table: &'static str, evolved: &[Evolved]) -> Result<(), DbError> {
     if evolved.is_empty() {
         return Ok(());
     }
+    let encoded = evolved
+        .iter()
+        .map(|row| encode(&row.blocks))
+        .collect::<Result<Vec<_>, _>>()?;
+    let rows: Vec<_> = evolved.iter().zip(&encoded).collect();
     db.rewrite(|tx| {
-        let mut statement = tx.prepare(&format!(
-            "UPDATE {table} SET content_json = ?2, content_version = ?3
-             WHERE id = ?1 AND content_version = ?4"
-        ))?;
-        for row in evolved {
-            let (version, json) = encode(&row.blocks)?;
-            statement.execute(params![row.id, json, version, row.from])?;
+        for batch in rows.chunks(REWRITE_BATCH) {
+            let values = vec!["(?, ?, ?, ?)"; batch.len()].join(", ");
+            let params: Vec<&dyn ToSql> = batch
+                .iter()
+                .flat_map(|(row, (version, json))| {
+                    [&row.id as &dyn ToSql, json, version, &row.from]
+                })
+                .collect();
+            tx.execute(
+                &format!(
+                    "UPDATE {table}
+                     SET content_json = evolved.column2, content_version = evolved.column3
+                     FROM (VALUES {values}) AS evolved
+                     WHERE {table}.id = evolved.column1
+                     AND {table}.content_version = evolved.column4"
+                ),
+                params_from_iter(params),
+            )?;
         }
         Ok(())
     })

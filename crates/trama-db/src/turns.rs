@@ -1,18 +1,19 @@
 //! Turnos, mensagens e o runner local.
 
 use std::collections::HashMap;
-use std::path::Path;
 
 use rusqlite::{OptionalExtension, Transaction, params};
 use trama_core::{
-    ContentBlock, Decoded, FailureCategory, Message, MessageId, ModelRef, MutationVersion,
-    QueuedMessage, Role, Runner, RunnerId, RunnerKind, StopReason, Thread, ThreadId, ThreadStatus,
-    Timestamp, TokenUsage, Turn, TurnId, TurnState,
+    Availability, ContentBlock, Decoded, Message, MessageId, ModelRef, MutationVersion,
+    QueuedMessage, Role, Runner, RunnerId, RunnerKind, Thread, ThreadId, ThreadStatus, Timestamp,
+    TokenUsage, Turn, TurnId, TurnState,
 };
 
 use crate::content::{self, Evolved};
 use crate::queue::{enqueue, take_queue};
+use crate::stored::{non_negative, parse, saturated, unknown};
 use crate::threads::{claim_version, load_thread};
+use crate::workspaces::availability_of;
 use crate::{Db, DbError};
 
 pub(crate) const TURN_COLUMNS: &str = "id, thread_id, turn_index, runner_id, provider_id, model_id, state, \
@@ -25,7 +26,6 @@ const MESSAGE_COLUMNS: &str =
 /// O transcript de uma thread: os turnos em ordem, cada um com as suas mensagens.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Transcript {
-    /// A thread.
     pub thread: Thread,
     /// Os turnos, pela posição na thread.
     pub turns: Vec<TurnRecord>,
@@ -34,72 +34,9 @@ pub struct Transcript {
 /// Um turno e as suas mensagens, em ordem.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TurnRecord {
-    /// O turno.
     pub turn: Turn,
     /// As mensagens do turno, pela posição.
     pub messages: Vec<Message>,
-}
-
-fn unknown(column: &'static str, value: &str) -> DbError {
-    DbError::UnknownValue {
-        column,
-        value: value.to_owned(),
-    }
-}
-
-fn stop_text(stop: StopReason) -> &'static str {
-    match stop {
-        StopReason::EndTurn => "end_turn",
-        StopReason::MaxTokens => "max_tokens",
-        StopReason::ToolUse => "tool_use",
-        StopReason::StopSequence => "stop_sequence",
-        StopReason::Refusal => "refusal",
-    }
-}
-
-fn parse_stop(text: &str) -> Result<StopReason, DbError> {
-    Ok(match text {
-        "end_turn" => StopReason::EndTurn,
-        "max_tokens" => StopReason::MaxTokens,
-        "tool_use" => StopReason::ToolUse,
-        "stop_sequence" => StopReason::StopSequence,
-        "refusal" => StopReason::Refusal,
-        _ => return Err(unknown("turns.stop_reason", text)),
-    })
-}
-
-fn category_text(category: FailureCategory) -> &'static str {
-    match category {
-        FailureCategory::RateLimited => "rate_limited",
-        FailureCategory::Overloaded => "overloaded",
-        FailureCategory::Auth => "auth",
-        FailureCategory::InvalidRequest => "invalid_request",
-        FailureCategory::PromptTooLong => "prompt_too_long",
-        FailureCategory::Network => "network",
-        FailureCategory::Internal => "internal",
-    }
-}
-
-fn parse_category(text: &str) -> Result<FailureCategory, DbError> {
-    Ok(match text {
-        "rate_limited" => FailureCategory::RateLimited,
-        "overloaded" => FailureCategory::Overloaded,
-        "auth" => FailureCategory::Auth,
-        "invalid_request" => FailureCategory::InvalidRequest,
-        "prompt_too_long" => FailureCategory::PromptTooLong,
-        "network" => FailureCategory::Network,
-        "internal" => FailureCategory::Internal,
-        _ => return Err(unknown("turns.failure_category", text)),
-    })
-}
-
-fn parse_role(text: &str) -> Result<Role, DbError> {
-    Ok(match text {
-        "system" => Role::System,
-        "user" => Role::User,
-        "assistant" => Role::Assistant,
-        _ => return Err(unknown("messages.role", text)),
-    })
 }
 
 /// As colunas de estado de um turno: estado, motivo de parada, categoria, mensagem e volta.
@@ -113,7 +50,7 @@ struct StateColumns {
 
 fn state_columns(state: &TurnState) -> StateColumns {
     let mut columns = StateColumns {
-        state: state.name(),
+        state: state.as_str(),
         stop: None,
         category: None,
         message: None,
@@ -121,13 +58,13 @@ fn state_columns(state: &TurnState) -> StateColumns {
     };
     match state {
         TurnState::Waiting { resume_at } => columns.resume_at = Some(resume_at.as_millis()),
-        TurnState::Completed { stop } => columns.stop = Some(stop_text(*stop)),
+        TurnState::Completed { stop } => columns.stop = Some(stop.as_str()),
         TurnState::Failed {
             category,
             message,
             resume_at,
         } => {
-            columns.category = Some(category_text(*category));
+            columns.category = Some(category.as_str());
             columns.message = Some(message.clone());
             columns.resume_at = resume_at.map(Timestamp::as_millis);
         }
@@ -148,15 +85,39 @@ pub(crate) struct RawTurn {
     category: Option<String>,
     message: Option<String>,
     resume_at: Option<i64>,
-    usage: Option<[i64; 4]>,
+    usage: Option<RawUsage>,
     started_at: i64,
     finished_at: Option<i64>,
+}
+
+/// O uso de tokens como está gravado.
+struct RawUsage {
+    input: i64,
+    output: i64,
+    cache_read: i64,
+    cache_write: i64,
+}
+
+impl RawUsage {
+    fn into_usage(self) -> Result<TokenUsage, DbError> {
+        Ok(TokenUsage {
+            input: non_negative("turns.input_tokens", self.input)?,
+            output: non_negative("turns.output_tokens", self.output)?,
+            cache_read: non_negative("turns.cache_read_tokens", self.cache_read)?,
+            cache_write: non_negative("turns.cache_write_tokens", self.cache_write)?,
+        })
+    }
 }
 
 pub(crate) fn read_turn(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawTurn> {
     let input: Option<i64> = row.get(11)?;
     let usage = match input {
-        Some(input) => Some([input, row.get(12)?, row.get(13)?, row.get(14)?]),
+        Some(input) => Some(RawUsage {
+            input,
+            output: row.get(12)?,
+            cache_read: row.get(13)?,
+            cache_write: row.get(14)?,
+        }),
         None => None,
     };
     Ok(RawTurn {
@@ -187,17 +148,22 @@ impl RawTurn {
                 resume_at: resume_at.ok_or_else(|| unknown("turns.resume_at", "NULL"))?,
             },
             "completed" => TurnState::Completed {
-                stop: parse_stop(self.stop.as_deref().unwrap_or_default())?,
+                stop: parse(
+                    "turns.stop_reason",
+                    self.stop.as_deref().unwrap_or_default(),
+                )?,
             },
             "cancelled" => TurnState::Cancelled,
             "failed" => TurnState::Failed {
-                category: parse_category(self.category.as_deref().unwrap_or_default())?,
+                category: parse(
+                    "turns.failure_category",
+                    self.category.as_deref().unwrap_or_default(),
+                )?,
                 message: self.message.unwrap_or_default(),
                 resume_at,
             },
             other => return Err(unknown("turns.state", other)),
         };
-        let count = |value: i64| value.unsigned_abs();
         Ok(Turn {
             id: TurnId::from_bytes(&self.id)?,
             thread_id: ThreadId::from_bytes(&self.thread_id)?,
@@ -208,12 +174,7 @@ impl RawTurn {
                 model_id: self.model_id,
             },
             state,
-            usage: self.usage.map(|[input, output, read, write]| TokenUsage {
-                input: count(input),
-                output: count(output),
-                cache_read: count(read),
-                cache_write: count(write),
-            }),
+            usage: self.usage.map(RawUsage::into_usage).transpose()?,
             started_at: Timestamp::from_millis(self.started_at),
             finished_at: self.finished_at.map(Timestamp::from_millis),
         })
@@ -254,7 +215,7 @@ impl RawMessage {
                 thread_id: ThreadId::from_bytes(&self.thread_id)?,
                 turn_id: TurnId::from_bytes(&self.turn_id)?,
                 seq: self.seq,
-                role: parse_role(&self.role)?,
+                role: parse("messages.role", &self.role)?,
                 content: content.value,
                 created_at: Timestamp::from_millis(self.created_at),
             },
@@ -312,72 +273,98 @@ pub(crate) fn local_runner_in(tx: &Transaction<'_>, now: Timestamp) -> Result<Ru
     })
 }
 
-pub(crate) fn insert_message(
+/// Grava as mensagens no fim do turno, na ordem dada, com o mesmo papel.
+///
+/// O próximo `seq` do turno é lido uma vez, e cada mensagem entra com `seq` seguido pelo mesmo
+/// statement preparado.
+pub(crate) fn insert_messages(
     tx: &Transaction<'_>,
     turn: &Turn,
     role: Role,
-    content: &[ContentBlock],
+    contents: &[Vec<ContentBlock>],
     now: Timestamp,
-) -> Result<Message, DbError> {
-    let seq: u32 = tx.query_row(
+) -> Result<Vec<Message>, DbError> {
+    let base: u32 = tx.query_row(
         "SELECT COALESCE(MAX(seq) + 1, 0) FROM messages WHERE turn_id = ?1",
         [turn.id.as_bytes()],
         |row| row.get(0),
     )?;
-    let id = MessageId::new();
-    let (version, json) = content::encode(content)?;
-    tx.execute(
+    let mut statement = tx.prepare(
         "INSERT INTO messages (id, thread_id, turn_id, seq, role, content_json, content_version,
          created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-        params![
+    )?;
+    let mut messages = Vec::with_capacity(contents.len());
+    for (seq, content) in (base..).zip(contents) {
+        let id = MessageId::new();
+        let (version, json) = content::encode(content)?;
+        statement.execute(params![
             id.as_bytes(),
             turn.thread_id.as_bytes(),
             turn.id.as_bytes(),
             seq,
-            role.name(),
+            role.as_str(),
             json,
             version,
             now.as_millis()
-        ],
-    )?;
-    Ok(Message {
-        id,
-        thread_id: turn.thread_id,
-        turn_id: turn.id,
-        seq,
-        role,
-        content: content.to_vec(),
-        created_at: now,
-    })
+        ])?;
+        messages.push(Message {
+            id,
+            thread_id: turn.thread_id,
+            turn_id: turn.id,
+            seq,
+            role,
+            content: content.clone(),
+            created_at: now,
+        });
+    }
+    Ok(messages)
+}
+
+/// Por que a thread recusa prompt agora, se recusa: arquivada ou de checkout indisponível.
+fn prompt_refusal(tx: &Transaction<'_>, thread: &Thread) -> Result<Option<DbError>, DbError> {
+    if thread.archived {
+        return Ok(Some(DbError::ThreadArchived {
+            thread: thread.id.to_string(),
+        }));
+    }
+    if availability_of(tx, thread.checkout_id)? == Availability::Unavailable {
+        return Ok(Some(DbError::CheckoutUnavailable {
+            checkout: thread.checkout_id.to_string(),
+        }));
+    }
+    Ok(None)
 }
 
 /// Recusa prompt numa thread arquivada ou de checkout indisponível.
 pub(crate) fn ensure_accepts_prompt(tx: &Transaction<'_>, thread: &Thread) -> Result<(), DbError> {
-    if thread.archived {
-        return Err(DbError::ThreadArchived {
-            thread: thread.id.to_string(),
-        });
-    }
-    let root: String = tx.query_row(
-        "SELECT root_path FROM checkouts WHERE id = ?1",
-        [thread.checkout_id.as_bytes()],
-        |row| row.get(0),
-    )?;
-    if !Path::new(&root).is_dir() {
-        return Err(DbError::CheckoutUnavailable {
-            checkout: thread.checkout_id.to_string(),
-        });
-    }
-    Ok(())
+    prompt_refusal(tx, thread)?.map_or(Ok(()), Err)
 }
 
-pub(crate) fn open_turn_of(tx: &Transaction<'_>, thread: ThreadId) -> Result<bool, DbError> {
-    Ok(tx.query_row(
-        "SELECT EXISTS (SELECT 1 FROM turns WHERE thread_id = ?1
-         AND state IN ('pending', 'streaming', 'waiting'))",
-        [thread.as_bytes()],
-        |row| row.get(0),
-    )?)
+/// O turno aberto da thread, se houver; há no máximo um.
+pub(crate) fn open_turn_id(
+    tx: &Transaction<'_>,
+    thread: ThreadId,
+) -> Result<Option<TurnId>, DbError> {
+    let found: Option<Vec<u8>> = tx
+        .query_row(
+            "SELECT id FROM turns WHERE thread_id = ?1
+             AND state IN ('pending', 'streaming', 'waiting')",
+            [thread.as_bytes()],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(found.map(|bytes| TurnId::from_bytes(&bytes)).transpose()?)
+}
+
+/// O turno, se ele ainda está aberto; um turno em estado final não recebe mensagens.
+pub(crate) fn load_open_turn(tx: &Transaction<'_>, id: TurnId) -> Result<Turn, DbError> {
+    let turn = load_turn(tx, id)?;
+    if turn.state.is_final() {
+        return Err(DbError::TurnClosed {
+            turn: id.to_string(),
+        });
+    }
+    Ok(turn)
 }
 
 /// O que aconteceu com um prompt enviado.
@@ -446,15 +433,26 @@ pub(crate) fn open_turn_with(
         params![thread.as_bytes(), now.as_millis()],
     )?;
     let turn = load_turn(tx, id)?;
-    let messages = contents
-        .iter()
-        .map(|content| insert_message(tx, &turn, Role::User, content, now))
-        .collect::<Result<_, _>>()?;
+    let messages = insert_messages(tx, &turn, Role::User, contents, now)?;
     Ok((turn, messages))
+}
+
+/// Abre um turno com as mensagens da fila, em ordem, seguidas do conteúdo novo; a fila esvazia.
+pub(crate) fn open_turn_after_queue(
+    tx: &Transaction<'_>,
+    thread: ThreadId,
+    model: &ModelRef,
+    content: Vec<ContentBlock>,
+    now: Timestamp,
+) -> Result<(Turn, Vec<Message>), DbError> {
+    let mut contents = take_queue(tx, thread)?;
+    contents.push(content);
+    open_turn_with(tx, thread, model, &contents, now)
 }
 
 /// Leva o turno a `next` dentro da transação: confere a transição, sobe a `mutation_version`,
 /// grava o estado e, se o turno terminou com mensagens na fila, abre o próximo turno com elas.
+/// Numa thread arquivada ou de checkout indisponível, a fila fica guardada.
 pub(crate) fn advance_in(
     tx: &Transaction<'_>,
     turn: TurnId,
@@ -467,10 +465,11 @@ pub(crate) fn advance_in(
     current.state.check_transition(next)?;
     claim_version(tx, current.thread_id, expected, now)?;
     set_turn_state(tx, turn, next, usage, now)?;
-    if next.is_final() {
-        let leftover = take_queue(tx, current.thread_id)?;
-        if !leftover.is_empty() {
-            open_turn_with(tx, current.thread_id, &current.model, &leftover, now)?;
+    // D30: numa thread que recusa prompt, a fila fica guardada para o próximo prompt.
+    if next.is_final() && prompt_refusal(tx, &load_thread(tx, current.thread_id)?)?.is_none() {
+        let queue = take_queue(tx, current.thread_id)?;
+        if !queue.is_empty() {
+            open_turn_with(tx, current.thread_id, &current.model, &queue, now)?;
         }
     }
     load_turn(tx, turn)
@@ -486,14 +485,11 @@ pub(crate) fn set_turn_state(
 ) -> Result<(), DbError> {
     let columns = state_columns(next);
     let finished_at = next.is_final().then_some(now.as_millis());
-    let usage = usage.map(|usage| {
-        [
-            usage.input,
-            usage.output,
-            usage.cache_read,
-            usage.cache_write,
-        ]
-        .map(|value| i64::try_from(value).unwrap_or(i64::MAX))
+    let usage = usage.map(|usage| RawUsage {
+        input: saturated(usage.input),
+        output: saturated(usage.output),
+        cache_read: saturated(usage.cache_read),
+        cache_write: saturated(usage.cache_write),
     });
     tx.execute(
         "UPDATE turns SET state = ?2, stop_reason = ?3, failure_category = ?4,
@@ -511,10 +507,10 @@ pub(crate) fn set_turn_state(
             columns.message,
             columns.resume_at,
             finished_at,
-            usage.map(|u| u[0]),
-            usage.map(|u| u[1]),
-            usage.map(|u| u[2]),
-            usage.map(|u| u[3])
+            usage.as_ref().map(|usage| usage.input),
+            usage.as_ref().map(|usage| usage.output),
+            usage.as_ref().map(|usage| usage.cache_read),
+            usage.as_ref().map(|usage| usage.cache_write)
         ],
     )?;
     Ok(())
@@ -534,8 +530,10 @@ impl Db {
     /// Envia um prompt à thread.
     ///
     /// Sem turno aberto, abre um turno `pending` com a mensagem `user`, executado pelo runner
-    /// local. Com turno aberto, o prompt entra no fim da fila da thread e nenhum turno é aberto.
-    /// Uma thread arquivada ou de checkout indisponível recusa o prompt.
+    /// local. Se a fila guardou mensagens (o turno anterior terminou com a thread arquivada ou
+    /// com o checkout indisponível), elas entram no turno antes da mensagem, em ordem. Com turno
+    /// aberto, o prompt entra no fim da fila da thread e nenhum turno é aberto. Uma thread
+    /// arquivada ou de checkout indisponível recusa o prompt.
     pub fn submit_prompt(
         &mut self,
         thread: ThreadId,
@@ -547,13 +545,15 @@ impl Db {
             let now = clock.now();
             let current = load_thread(tx, thread)?;
             ensure_accepts_prompt(tx, &current)?;
-            let open = open_turn_of(tx, thread)?;
+            let has_open_turn = open_turn_id(tx, thread)?.is_some();
             claim_version(tx, thread, expected, now)?;
-            if open {
+            if has_open_turn {
                 return Ok(Submitted::Queued(enqueue(tx, thread, &content, now)?));
             }
-            let (turn, mut messages) = open_turn_with(tx, thread, &model, &[content], now)?;
-            let message = messages.remove(0);
+            let (turn, mut messages) = open_turn_after_queue(tx, thread, &model, content, now)?;
+            let message = messages
+                .pop()
+                .expect("o turno abre com a mensagem do prompt");
             Ok(Submitted::Started {
                 turn: Box::new(turn),
                 message: Box::new(message),
@@ -565,7 +565,8 @@ impl Db {
     ///
     /// Ao chegar a um estado final o turno ganha `finished_at`. Sem `usage`, o uso gravado antes
     /// fica como estava. Se a fila da thread ainda tem mensagens quando o turno termina, elas
-    /// abrem juntas o próximo turno, com o mesmo modelo.
+    /// abrem juntas o próximo turno, com o mesmo modelo; numa thread arquivada ou de checkout
+    /// indisponível, nenhum turno abre e a fila fica guardada para o próximo prompt.
     pub fn advance_turn(
         &mut self,
         turn: TurnId,
@@ -586,74 +587,72 @@ impl Db {
     ) -> Result<Message, DbError> {
         self.write(|tx, clock| {
             let now = clock.now();
-            let current = load_turn(tx, turn)?;
-            if current.state.is_final() {
-                return Err(DbError::TurnClosed {
-                    turn: turn.to_string(),
-                });
-            }
+            let current = load_open_turn(tx, turn)?;
             claim_version(tx, current.thread_id, expected, now)?;
-            insert_message(tx, &current, role, &content, now)
+            let mut messages = insert_messages(tx, &current, role, &[content], now)?;
+            Ok(messages.pop().expect("uma mensagem gravada"))
         })
     }
 
     /// O transcript da thread: os turnos em ordem, cada um com as suas mensagens.
     ///
     /// Uma mensagem gravada numa versão antiga do formato volta na versão atual e é regravada
-    /// nela, sem subir a `mutation_version`. Se algum conteúdo não chega à versão atual, a leitura
+    /// nela, sem subir a `mutation_version` (D29). Se algum conteúdo não chega à versão atual, a leitura
     /// falha com [`DbError::Content`] e nada é regravado.
     pub fn load_transcript(&self, thread: ThreadId) -> Result<Transcript, DbError> {
-        let thread = load_thread(&self.conn, thread)?;
-        let mut messages: HashMap<TurnId, Vec<Message>> = HashMap::new();
-        let mut evolved = Vec::new();
-        let mut statement = self.conn.prepare(&format!(
-            "SELECT {MESSAGE_COLUMNS} FROM messages WHERE thread_id = ?1 ORDER BY turn_id, seq"
-        ))?;
-        for row in statement.query_map([thread.id.as_bytes()], read_message)? {
-            let Decoded {
-                value: message,
-                evolved_from,
-            } = row?.into_message()?;
-            if let Some(from) = evolved_from {
-                evolved.push(Evolved {
-                    id: *message.id.as_bytes(),
-                    from,
-                    blocks: message.content.clone(),
-                });
+        let (transcript, evolved) = self.read(|tx| {
+            let thread = load_thread(tx, thread)?;
+            let mut messages: HashMap<TurnId, Vec<Message>> = HashMap::new();
+            let mut evolved = Vec::new();
+            let mut statement = tx.prepare(&format!(
+                "SELECT {MESSAGE_COLUMNS} FROM messages WHERE thread_id = ?1 ORDER BY turn_id, seq"
+            ))?;
+            for row in statement.query_map([thread.id.as_bytes()], read_message)? {
+                let Decoded {
+                    value: message,
+                    evolved_from,
+                } = row?.into_message()?;
+                evolved.extend(Evolved::of(
+                    message.id.as_bytes(),
+                    evolved_from,
+                    &message.content,
+                ));
+                messages.entry(message.turn_id).or_default().push(message);
             }
-            messages.entry(message.turn_id).or_default().push(message);
-        }
-        let mut statement = self.conn.prepare(&format!(
-            "SELECT {TURN_COLUMNS} FROM turns WHERE thread_id = ?1 ORDER BY turn_index"
-        ))?;
-        let turns = statement
-            .query_map([thread.id.as_bytes()], read_turn)?
-            .map(|row| {
-                let turn = row?.into_turn()?;
-                let messages = messages.remove(&turn.id).unwrap_or_default();
-                Ok(TurnRecord { turn, messages })
-            })
-            .collect::<Result<_, DbError>>()?;
+            let mut statement = tx.prepare(&format!(
+                "SELECT {TURN_COLUMNS} FROM turns WHERE thread_id = ?1 ORDER BY turn_index"
+            ))?;
+            let turns = statement
+                .query_map([thread.id.as_bytes()], read_turn)?
+                .map(|row| {
+                    let turn = row?.into_turn()?;
+                    let messages = messages.remove(&turn.id).unwrap_or_default();
+                    Ok(TurnRecord { turn, messages })
+                })
+                .collect::<Result<_, DbError>>()?;
+            Ok((Transcript { thread, turns }, evolved))
+        })?;
         content::rewrite(self, "messages", &evolved)?;
-        Ok(Transcript { thread, turns })
+        Ok(transcript)
     }
 
     /// O status da thread, derivado do último turno.
     pub fn thread_status(&self, thread: ThreadId) -> Result<ThreadStatus, DbError> {
-        load_thread(&self.conn, thread)?;
-        let last = self
-            .conn
-            .query_row(
-                &format!(
-                    "SELECT {TURN_COLUMNS} FROM turns WHERE thread_id = ?1
-                     ORDER BY turn_index DESC LIMIT 1"
-                ),
-                [thread.as_bytes()],
-                read_turn,
-            )
-            .optional()?
-            .map(RawTurn::into_turn)
-            .transpose()?;
-        Ok(ThreadStatus::derive(last.as_ref().map(|turn| &turn.state)))
+        self.read(|tx| {
+            load_thread(tx, thread)?;
+            let last = tx
+                .query_row(
+                    &format!(
+                        "SELECT {TURN_COLUMNS} FROM turns WHERE thread_id = ?1
+                         ORDER BY turn_index DESC LIMIT 1"
+                    ),
+                    [thread.as_bytes()],
+                    read_turn,
+                )
+                .optional()?
+                .map(RawTurn::into_turn)
+                .transpose()?;
+            Ok(ThreadStatus::derive(last.as_ref().map(|turn| &turn.state)))
+        })
     }
 }

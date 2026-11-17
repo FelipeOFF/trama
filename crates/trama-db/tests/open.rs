@@ -141,6 +141,23 @@ fn every_connection_uses_wal_and_foreign_keys() {
 }
 
 #[test]
+fn a_connection_that_cannot_use_wal_is_refused_with_a_typed_error() {
+    let error = Db::open(Path::new(":memory:"), FixedClock::at(CREATED_AT)).unwrap_err();
+
+    assert!(
+        matches!(
+            &error,
+            DbError::Pragma {
+                pragma: "journal_mode",
+                expected: "wal",
+                actual,
+            } if actual == "memory"
+        ),
+        "{error:?}"
+    );
+}
+
+#[test]
 fn the_database_id_is_a_random_uuid_v4_stored_as_a_sixteen_byte_blob() {
     let (_dir, first_path) = temp_db();
     let (_other, second_path) = temp_db();

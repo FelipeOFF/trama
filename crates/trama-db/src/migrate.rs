@@ -16,7 +16,6 @@ pub struct Migration {
     pub version: u32,
     /// Nome curto, gravado em `schema_migrations`.
     pub name: &'static str,
-    /// O SQL da migration.
     pub sql: &'static str,
 }
 
@@ -46,11 +45,6 @@ pub const MIGRATIONS: &[Migration] = &[
         version: 5,
         name: "queue",
         sql: include_str!("../migrations/0005_queue.sql"),
-    },
-    Migration {
-        version: 6,
-        name: "settings",
-        sql: include_str!("../migrations/0006_settings.sql"),
     },
 ];
 

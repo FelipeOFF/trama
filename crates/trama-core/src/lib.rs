@@ -7,6 +7,7 @@ pub mod evolution;
 pub mod hooks;
 pub mod ids;
 pub mod message;
+pub mod names;
 pub mod queue;
 pub mod runner;
 pub mod thread;
@@ -20,10 +21,13 @@ pub use ids::{
     CheckoutId, DatabaseId, IdError, MessageId, QueuedId, RunnerId, ThreadId, TurnId, WorkspaceId,
 };
 pub use message::{ContentBlock, Message, MessageContent, Role};
+pub use names::UnknownName;
 pub use queue::QueuedMessage;
 pub use runner::{Runner, RunnerKind};
 pub use thread::{MutationVersion, Thread, ThreadStatus};
-pub use time::{Clock, FixedClock, SystemClock, Timestamp};
+#[cfg(any(test, feature = "test-support"))]
+pub use time::FixedClock;
+pub use time::{Clock, SystemClock, Timestamp};
 pub use turn::{
     FailureCategory, InvalidTransition, ModelRef, StopReason, TokenUsage, Turn, TurnState,
 };

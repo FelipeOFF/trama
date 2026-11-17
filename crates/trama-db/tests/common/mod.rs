@@ -1,0 +1,109 @@
+//! O ambiente comum dos testes de integração: um banco temporário com o relógio parado e um
+//! diretório aberto como workspace.
+
+// Cada arquivo de teste usa só uma parte deste módulo.
+#![allow(dead_code)]
+
+use std::fs;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use tempfile::TempDir;
+use trama_core::{
+    ContentBlock, FixedClock, ModelRef, MutationVersion, Thread, Timestamp, Turn, TurnState,
+};
+use trama_db::{Db, Opened};
+
+pub const START: Timestamp = Timestamp::from_millis(1_763_312_400_000);
+
+/// Um banco novo num diretório temporário, com o relógio parado em [`START`].
+pub fn temp_db() -> (TempDir, Arc<FixedClock>, Db) {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(FixedClock::at(START));
+    let db = Db::open(&dir.path().join("trama.db"), clock.clone()).unwrap();
+    (dir, clock, db)
+}
+
+pub struct Env {
+    pub dir: TempDir,
+    pub clock: Arc<FixedClock>,
+    pub db: Db,
+    /// O diretório `projeto`, aberto como workspace.
+    pub opened: Opened,
+}
+
+pub fn env() -> Env {
+    let (dir, clock, mut db) = temp_db();
+    let root = dir.path().join("projeto");
+    fs::create_dir(&root).unwrap();
+    let opened = db.open_dir(&root).unwrap();
+    Env {
+        dir,
+        clock,
+        db,
+        opened,
+    }
+}
+
+impl Env {
+    pub fn db_path(&self) -> PathBuf {
+        self.dir.path().join("trama.db")
+    }
+
+    /// Reabre o banco no mesmo arquivo, como faria o app ao ser aberto de novo.
+    pub fn reopen(&mut self) {
+        self.db = Db::open(&self.db_path(), self.clock.clone()).unwrap();
+    }
+
+    /// Uma thread nova no checkout do workspace.
+    pub fn thread(&mut self) -> Thread {
+        self.db
+            .create_thread(self.opened.checkout.id, Some("Thread"))
+            .unwrap()
+    }
+
+    pub fn version(&self, thread: &Thread) -> MutationVersion {
+        self.db.thread(thread.id).unwrap().mutation_version
+    }
+
+    /// Uma thread com um turno `pending` aberto pelo prompt "primeiro".
+    pub fn prompted(&mut self) -> (Thread, Turn) {
+        let thread = self.thread();
+        let (turn, _) = self
+            .db
+            .submit_prompt(
+                thread.id,
+                text("primeiro"),
+                model(),
+                thread.mutation_version,
+            )
+            .unwrap()
+            .turn()
+            .unwrap();
+        (thread, turn)
+    }
+
+    /// Uma thread com um turno aberto em `streaming`.
+    pub fn streaming(&mut self) -> (Thread, Turn) {
+        let (thread, turn) = self.prompted();
+        let version = self.version(&thread);
+        let turn = self
+            .db
+            .advance_turn(turn.id, TurnState::Streaming, None, version)
+            .unwrap();
+        (thread, turn)
+    }
+}
+
+pub fn model() -> ModelRef {
+    ModelRef {
+        provider_id: "anthropic".to_owned(),
+        model_id: "claude-opus-5-5".to_owned(),
+    }
+}
+
+pub fn text(value: &str) -> Vec<ContentBlock> {
+    vec![ContentBlock::Text {
+        text: value.to_owned(),
+    }]
+}

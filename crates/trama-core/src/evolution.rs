@@ -30,7 +30,6 @@ pub trait Evolving: Serialize + DeserializeOwned {
 /// Um payload lido na versão atual.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Decoded<T> {
-    /// O payload.
     pub value: T,
     /// A versão gravada, se ela era antiga e o payload evoluiu; quem leu deve regravá-lo.
     pub evolved_from: Option<u32>,
@@ -46,7 +45,6 @@ pub enum EvolutionError {
     TooNew {
         /// O payload.
         kind: &'static str,
-        /// A versão gravada.
         stored: u32,
         /// A versão atual deste binário.
         current: u32,

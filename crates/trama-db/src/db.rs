@@ -21,7 +21,6 @@ pub struct Db {
 pub struct DatabaseInfo {
     /// Id do banco, gerado quando o banco foi criado.
     pub id: DatabaseId,
-    /// Quando o banco foi criado.
     pub created_at: Timestamp,
     /// A versão de schema gravada no banco.
     pub schema_version: u32,
@@ -109,6 +108,18 @@ impl Db {
         Ok(value)
     }
 
+    /// Roda as leituras numa transação de leitura: todas veem o mesmo instante do banco, mesmo
+    /// que outra conexão grave no meio.
+    pub(crate) fn read<T>(
+        &self,
+        reads: impl FnOnce(&Transaction<'_>) -> Result<T, DbError>,
+    ) -> Result<T, DbError> {
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Deferred)?;
+        let value = reads(&tx)?;
+        tx.commit()?;
+        Ok(value)
+    }
+
     /// Grava, numa transação `BEGIN IMMEDIATE`, o que uma leitura precisou acertar sem mudar o
     /// conteúdo lógico, como um payload evoluído até a versão atual.
     ///
@@ -190,6 +201,34 @@ mod tests {
             Ok(())
         })
         .unwrap();
+    }
+
+    #[test]
+    fn a_read_sees_one_instant_of_the_database_even_if_another_connection_writes_meanwhile() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("trama.db");
+        let db = Db::open(&path, FixedClock::at(Timestamp::from_millis(0))).unwrap();
+        let count = |conn: &Connection| -> rusqlite::Result<i64> {
+            conn.query_row("SELECT count(*) FROM workspaces", [], |row| row.get(0))
+        };
+
+        let seen = db
+            .read(|tx| {
+                let before = count(tx)?;
+                Connection::open(&path)
+                    .unwrap()
+                    .execute(
+                        "INSERT INTO workspaces (id, name, created_at, last_opened_at)
+                         VALUES (?1, 'outro', 0, 0)",
+                        [trama_core::WorkspaceId::new().as_bytes()],
+                    )
+                    .unwrap();
+                Ok((before, count(tx)?))
+            })
+            .unwrap();
+
+        assert_eq!(seen, (0, 0));
+        assert_eq!(count(&db.conn).unwrap(), 1);
     }
 
     #[test]

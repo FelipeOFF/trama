@@ -12,25 +12,33 @@ use trama_core::{
 use crate::content::{self, Evolved};
 use crate::threads::{claim_version, load_thread};
 use crate::turns::{
-    ensure_accepts_prompt, insert_message, load_turn, open_turn_with, set_turn_state,
+    ensure_accepts_prompt, insert_messages, load_open_turn, load_turn, open_turn_after_queue,
+    open_turn_id, set_turn_state,
 };
 use crate::{Db, DbError};
 
 const QUEUE_COLUMNS: &str = "id, thread_id, seq, content_json, content_version, created_at";
 
-struct RawQueued(Vec<u8>, Vec<u8>, u32, String, u32, i64);
+struct RawQueued {
+    id: Vec<u8>,
+    thread_id: Vec<u8>,
+    seq: u32,
+    content: String,
+    content_version: u32,
+    created_at: i64,
+}
 
 impl RawQueued {
     /// A mensagem da fila, com o conteúdo evoluído até a versão atual do formato.
     fn into_queued(self) -> Result<Decoded<QueuedMessage>, DbError> {
-        let content = content::decode(self.4, &self.3)?;
+        let content = content::decode(self.content_version, &self.content)?;
         Ok(Decoded {
             value: QueuedMessage {
-                id: QueuedId::from_bytes(&self.0)?,
-                thread_id: ThreadId::from_bytes(&self.1)?,
-                seq: self.2,
+                id: QueuedId::from_bytes(&self.id)?,
+                thread_id: ThreadId::from_bytes(&self.thread_id)?,
+                seq: self.seq,
                 content: content.value,
-                created_at: Timestamp::from_millis(self.5),
+                created_at: Timestamp::from_millis(self.created_at),
             },
             evolved_from: content.evolved_from,
         })
@@ -38,14 +46,14 @@ impl RawQueued {
 }
 
 fn read_queued(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawQueued> {
-    Ok(RawQueued(
-        row.get(0)?,
-        row.get(1)?,
-        row.get(2)?,
-        row.get(3)?,
-        row.get(4)?,
-        row.get(5)?,
-    ))
+    Ok(RawQueued {
+        id: row.get(0)?,
+        thread_id: row.get(1)?,
+        seq: row.get(2)?,
+        content: row.get(3)?,
+        content_version: row.get(4)?,
+        created_at: row.get(5)?,
+    })
 }
 
 fn read_queue(
@@ -110,34 +118,25 @@ pub(crate) fn take_queue(
     Ok(contents)
 }
 
-fn open_turn_id(tx: &Transaction<'_>, thread: ThreadId) -> Result<Option<TurnId>, DbError> {
-    let found: Option<Vec<u8>> = tx
-        .query_row(
-            "SELECT id FROM turns WHERE thread_id = ?1
-             AND state IN ('pending', 'streaming', 'waiting')",
-            [thread.as_bytes()],
-            |row| row.get(0),
-        )
-        .optional()?;
-    Ok(found.map(|bytes| TurnId::from_bytes(&bytes)).transpose()?)
-}
-
 impl Db {
     /// A fila da thread, na ordem em que vai ser entregue.
     ///
     /// Como no transcript, um conteúdo gravado numa versão antiga do formato volta na versão
-    /// atual e é regravado nela; se algum não chega à versão atual, nada é regravado.
+    /// atual e é regravado nela, sem subir a `mutation_version` (D29); se algum não chega à
+    /// versão atual, nada é regravado.
     pub fn queue(&self, thread: ThreadId) -> Result<Vec<QueuedMessage>, DbError> {
-        load_thread(&self.conn, thread)?;
-        let queue = read_queue(&self.conn, thread)?;
+        let queue = self.read(|tx| {
+            load_thread(tx, thread)?;
+            read_queue(tx, thread)
+        })?;
         let evolved: Vec<_> = queue
             .iter()
             .filter_map(|queued| {
-                queued.evolved_from.map(|from| Evolved {
-                    id: *queued.value.id.as_bytes(),
-                    from,
-                    blocks: queued.value.content.clone(),
-                })
+                Evolved::of(
+                    queued.value.id.as_bytes(),
+                    queued.evolved_from,
+                    &queued.value.content,
+                )
             })
             .collect();
         content::rewrite(self, "queued_messages", &evolved)?;
@@ -155,21 +154,13 @@ impl Db {
     ) -> Result<Vec<Message>, DbError> {
         self.write(|tx, clock| {
             let now = clock.now();
-            let current = load_turn(tx, turn)?;
-            if current.state.is_final() {
-                return Err(DbError::TurnClosed {
-                    turn: turn.to_string(),
-                });
-            }
+            let current = load_open_turn(tx, turn)?;
             let contents = take_queue(tx, current.thread_id)?;
             if contents.is_empty() {
                 return Ok(Vec::new());
             }
             claim_version(tx, current.thread_id, expected, now)?;
-            contents
-                .iter()
-                .map(|content| insert_message(tx, &current, Role::User, content, now))
-                .collect()
+            insert_messages(tx, &current, Role::User, &contents, now)
         })
     }
 
@@ -219,9 +210,7 @@ impl Db {
                     .check_transition(&TurnState::Cancelled)?;
                 set_turn_state(tx, open, &TurnState::Cancelled, None, now)?;
             }
-            let mut contents = take_queue(tx, thread)?;
-            contents.push(content);
-            open_turn_with(tx, thread, &model, &contents, now)
+            open_turn_after_queue(tx, thread, &model, content, now)
         })
     }
 }

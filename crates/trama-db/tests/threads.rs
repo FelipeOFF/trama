@@ -1,47 +1,10 @@
 //! Threads de um workspace: criar, listar, renomear, arquivar e a concorrência otimista.
 
-use std::fs;
-use std::path::PathBuf;
-use std::sync::Arc;
+mod common;
 
-use tempfile::TempDir;
-use trama_core::{CheckoutId, FixedClock, MutationVersion, Timestamp};
-use trama_db::{Db, DbError, Opened};
-
-const START: Timestamp = Timestamp::from_millis(1_763_312_400_000);
-
-struct Env {
-    dir: TempDir,
-    clock: Arc<FixedClock>,
-    db: Db,
-    opened: Opened,
-}
-
-fn env() -> Env {
-    let dir = tempfile::tempdir().unwrap();
-    let clock = Arc::new(FixedClock::at(START));
-    let mut db = Db::open(&dir.path().join("trama.db"), clock.clone()).unwrap();
-    let root = dir.path().join("projeto");
-    fs::create_dir(&root).unwrap();
-    let opened = db.open_dir(&root).unwrap();
-    Env {
-        dir,
-        clock,
-        db,
-        opened,
-    }
-}
-
-impl Env {
-    fn db_path(&self) -> PathBuf {
-        self.dir.path().join("trama.db")
-    }
-
-    /// Reabre o banco no mesmo arquivo, como faria o app ao ser aberto de novo.
-    fn reopen(&mut self) {
-        self.db = Db::open(&self.db_path(), self.clock.clone()).unwrap();
-    }
-}
+use common::{START, env};
+use trama_core::{CheckoutId, MutationVersion};
+use trama_db::DbError;
 
 #[test]
 fn a_thread_with_or_without_title_belongs_to_the_workspace_and_a_checkout() {

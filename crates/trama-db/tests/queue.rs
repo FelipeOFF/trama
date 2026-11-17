@@ -1,69 +1,17 @@
 //! A fila de mensagens e o enviar agora: enfileirar, entregar na pausa, retirar, a sobra que abre
 //! o próximo turno e enviar agora.
 
-use std::fs;
-use std::sync::Arc;
+mod common;
 
-use tempfile::TempDir;
+use common::{Env, env, model, text};
 use trama_core::{
-    ContentBlock, FixedClock, ModelRef, MutationVersion, Role, StopReason, Thread, ThreadStatus,
-    Timestamp, Turn, TurnState,
+    ContentBlock, Message, MutationVersion, QueuedMessage, Role, StopReason, Thread, ThreadStatus,
+    TurnId, TurnState,
 };
-use trama_db::{Db, DbError, Opened};
-
-const START: Timestamp = Timestamp::from_millis(1_763_312_400_000);
-
-struct Env {
-    _dir: TempDir,
-    db: Db,
-    opened: Opened,
-}
-
-fn env() -> Env {
-    let dir = tempfile::tempdir().unwrap();
-    let clock = Arc::new(FixedClock::at(START));
-    let mut db = Db::open(&dir.path().join("trama.db"), clock).unwrap();
-    let root = dir.path().join("projeto");
-    fs::create_dir(&root).unwrap();
-    let opened = db.open_dir(&root).unwrap();
-    Env {
-        _dir: dir,
-        db,
-        opened,
-    }
-}
+use trama_db::DbError;
 
 impl Env {
-    fn version(&self, thread: &Thread) -> MutationVersion {
-        self.db.thread(thread.id).unwrap().mutation_version
-    }
-
-    /// Uma thread com um turno aberto em `streaming`.
-    fn busy_thread(&mut self) -> (Thread, Turn) {
-        let thread = self
-            .db
-            .create_thread(self.opened.checkout.id, Some("Thread"))
-            .unwrap();
-        let (turn, _) = self
-            .db
-            .submit_prompt(
-                thread.id,
-                text("primeiro"),
-                model(),
-                thread.mutation_version,
-            )
-            .unwrap()
-            .turn()
-            .unwrap();
-        let version = self.version(&thread);
-        let turn = self
-            .db
-            .advance_turn(turn.id, TurnState::Streaming, None, version)
-            .unwrap();
-        (thread, turn)
-    }
-
-    fn enqueue(&mut self, thread: &Thread, value: &str) -> trama_core::QueuedMessage {
+    fn enqueue(&mut self, thread: &Thread, value: &str) -> QueuedMessage {
         let version = self.version(thread);
         self.db
             .submit_prompt(thread.id, text(value), model(), version)
@@ -71,35 +19,50 @@ impl Env {
             .queued()
             .unwrap()
     }
-}
 
-fn model() -> ModelRef {
-    ModelRef {
-        provider_id: "anthropic".to_owned(),
-        model_id: "claude-opus-5-5".to_owned(),
+    /// O texto de cada mensagem da fila da thread, em ordem.
+    fn queued_texts(&self, thread: &Thread) -> Vec<String> {
+        let queue = self.db.queue(thread.id).unwrap();
+        queue
+            .iter()
+            .map(|queued| only_text(&queued.content))
+            .collect()
+    }
+
+    /// Termina o turno em `completed`.
+    fn complete(&mut self, thread: &Thread, turn: TurnId) {
+        let version = self.version(thread);
+        self.db
+            .advance_turn(
+                turn,
+                TurnState::Completed {
+                    stop: StopReason::EndTurn,
+                },
+                None,
+                version,
+            )
+            .unwrap();
     }
 }
 
-fn text(value: &str) -> Vec<ContentBlock> {
-    vec![ContentBlock::Text {
-        text: value.to_owned(),
-    }]
+fn only_text(content: &[ContentBlock]) -> String {
+    match content {
+        [ContentBlock::Text { text }] => text.clone(),
+        other => panic!("conteúdo inesperado: {other:?}"),
+    }
 }
 
-fn texts(messages: &[trama_core::Message]) -> Vec<String> {
+fn texts(messages: &[Message]) -> Vec<String> {
     messages
         .iter()
-        .map(|message| match &message.content[..] {
-            [ContentBlock::Text { text }] => text.clone(),
-            other => panic!("conteúdo inesperado: {other:?}"),
-        })
+        .map(|message| only_text(&message.content))
         .collect()
 }
 
 #[test]
 fn a_prompt_sent_with_an_open_turn_enters_the_queue_in_order_without_opening_a_turn() {
     let mut env = env();
-    let (thread, _) = env.busy_thread();
+    let (thread, _) = env.streaming();
 
     let first = env.enqueue(&thread, "corrija o teste");
     let second = env.enqueue(&thread, "e rode o clippy");
@@ -113,7 +76,7 @@ fn a_prompt_sent_with_an_open_turn_enters_the_queue_in_order_without_opening_a_t
 #[test]
 fn delivering_at_a_pause_turns_each_queued_message_into_a_user_message_in_queue_order() {
     let mut env = env();
-    let (thread, turn) = env.busy_thread();
+    let (thread, turn) = env.streaming();
     let version = env.version(&thread);
     env.db
         .append_message(turn.id, Role::Assistant, text("lendo"), version)
@@ -142,7 +105,7 @@ fn delivering_at_a_pause_turns_each_queued_message_into_a_user_message_in_queue_
 #[test]
 fn a_message_removed_from_the_queue_before_it_is_read_is_not_delivered() {
     let mut env = env();
-    let (thread, turn) = env.busy_thread();
+    let (thread, turn) = env.streaming();
     let kept = env.enqueue(&thread, "fica");
     let removed = env.enqueue(&thread, "desisti");
 
@@ -161,9 +124,9 @@ fn a_message_removed_from_the_queue_before_it_is_read_is_not_delivered() {
 }
 
 #[test]
-fn when_the_turn_ends_the_leftover_queue_opens_the_next_turn_together() {
+fn when_the_turn_ends_the_queue_opens_the_next_turn_together() {
     let mut env = env();
-    let (thread, turn) = env.busy_thread();
+    let (thread, turn) = env.streaming();
     env.enqueue(&thread, "depois um");
     env.enqueue(&thread, "depois dois");
 
@@ -200,7 +163,7 @@ fn when_the_turn_ends_the_leftover_queue_opens_the_next_turn_together() {
 #[test]
 fn a_turn_that_ends_with_an_empty_queue_opens_nothing() {
     let mut env = env();
-    let (thread, turn) = env.busy_thread();
+    let (thread, turn) = env.streaming();
     let version = env.version(&thread);
     env.db
         .advance_turn(turn.id, TurnState::Cancelled, None, version)
@@ -212,7 +175,7 @@ fn a_turn_that_ends_with_an_empty_queue_opens_nothing() {
 #[test]
 fn send_now_cancels_the_open_turn_keeping_partial_messages_and_opens_one_with_queue_then_new() {
     let mut env = env();
-    let (thread, turn) = env.busy_thread();
+    let (thread, turn) = env.streaming();
     let version = env.version(&thread);
     env.db
         .append_message(turn.id, Role::Assistant, text("resposta parcial"), version)
@@ -254,7 +217,7 @@ fn send_now_without_an_open_turn_just_opens_a_turn() {
 #[test]
 fn queue_operations_with_a_stale_mutation_version_write_nothing() {
     let mut env = env();
-    let (thread, turn) = env.busy_thread();
+    let (thread, turn) = env.streaming();
     let queued = env.enqueue(&thread, "na fila");
     let stale = MutationVersion::new(0);
     let before = env.db.load_transcript(thread.id).unwrap();
@@ -275,4 +238,63 @@ fn queue_operations_with_a_stale_mutation_version_write_nothing() {
     }
     assert_eq!(env.db.load_transcript(thread.id).unwrap(), before);
     assert_eq!(env.db.queue(thread.id).unwrap(), [queued]);
+}
+
+#[test]
+fn a_turn_that_ends_in_an_archived_thread_keeps_the_queue_for_the_next_prompt_after_unarchiving() {
+    let mut env = env();
+    let (thread, turn) = env.streaming();
+    env.enqueue(&thread, "um");
+    env.enqueue(&thread, "dois");
+    let version = env.version(&thread);
+    env.db.set_archived(thread.id, true, version).unwrap();
+
+    env.complete(&thread, turn.id);
+
+    assert_eq!(env.db.load_transcript(thread.id).unwrap().turns.len(), 1);
+    assert_eq!(env.queued_texts(&thread), ["um", "dois"]);
+    assert_eq!(env.db.thread_status(thread.id).unwrap(), ThreadStatus::Idle);
+
+    let version = env.version(&thread);
+    env.db.set_archived(thread.id, false, version).unwrap();
+    let version = env.version(&thread);
+    let (next, message) = env
+        .db
+        .submit_prompt(thread.id, text("três"), model(), version)
+        .unwrap()
+        .turn()
+        .unwrap();
+
+    assert_eq!(only_text(&message.content), "três");
+    let transcript = env.db.load_transcript(thread.id).unwrap();
+    assert_eq!(transcript.turns[1].turn.id, next.id);
+    assert_eq!(texts(&transcript.turns[1].messages), ["um", "dois", "três"]);
+    assert!(env.queued_texts(&thread).is_empty());
+}
+
+#[test]
+fn a_turn_that_ends_with_the_checkout_unavailable_keeps_the_queue_until_the_checkout_returns() {
+    let mut env = env();
+    let (thread, turn) = env.streaming();
+    env.enqueue(&thread, "um");
+    env.enqueue(&thread, "dois");
+    let moved = env.dir.path().join("movido");
+    std::fs::rename(&env.opened.checkout.root, &moved).unwrap();
+
+    env.complete(&thread, turn.id);
+
+    assert_eq!(env.db.load_transcript(thread.id).unwrap().turns.len(), 1);
+    assert_eq!(env.queued_texts(&thread), ["um", "dois"]);
+
+    env.db.open_dir(&moved).unwrap();
+    let version = env.version(&thread);
+    env.db
+        .submit_prompt(thread.id, text("três"), model(), version)
+        .unwrap()
+        .turn()
+        .unwrap();
+
+    let transcript = env.db.load_transcript(thread.id).unwrap();
+    assert_eq!(texts(&transcript.turns[1].messages), ["um", "dois", "três"]);
+    assert!(env.queued_texts(&thread).is_empty());
 }

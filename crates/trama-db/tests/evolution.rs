@@ -1,61 +1,15 @@
 //! Evolução do conteúdo das mensagens na leitura: o formato antigo volta na versão atual e é
-//! regravado nela; o que não chega à versão atual falha com erro tipado e fica como estava.
+//! regravado nela sem subir a mutation_version (D29); o que não chega à versão atual falha com
+//! erro tipado e fica como estava.
 
-use std::fs;
-use std::path::PathBuf;
-use std::sync::Arc;
+mod common;
 
+use common::{Env, START, env, model, text};
 use rusqlite::{Connection, params};
-use tempfile::TempDir;
-use trama_core::{
-    ContentBlock, EvolutionError, FixedClock, MessageId, ModelRef, QueuedId, Role, Thread,
-    Timestamp, Turn,
-};
-use trama_db::{Db, DbError, Opened};
-
-const START: Timestamp = Timestamp::from_millis(1_763_312_400_000);
-
-struct Env {
-    dir: TempDir,
-    db: Db,
-    opened: Opened,
-}
-
-fn env() -> Env {
-    let dir = tempfile::tempdir().unwrap();
-    let clock = Arc::new(FixedClock::at(START));
-    let mut db = Db::open(&dir.path().join("trama.db"), clock).unwrap();
-    let root = dir.path().join("projeto");
-    fs::create_dir(&root).unwrap();
-    let opened = db.open_dir(&root).unwrap();
-    Env { dir, db, opened }
-}
+use trama_core::{ContentBlock, EvolutionError, MessageId, QueuedId, Role, Thread, Turn};
+use trama_db::DbError;
 
 impl Env {
-    fn db_path(&self) -> PathBuf {
-        self.dir.path().join("trama.db")
-    }
-
-    /// Uma thread com um turno aberto e uma mensagem `user`.
-    fn prompted(&mut self) -> (Thread, Turn) {
-        let thread = self
-            .db
-            .create_thread(self.opened.checkout.id, Some("Thread"))
-            .unwrap();
-        let (turn, _) = self
-            .db
-            .submit_prompt(
-                thread.id,
-                text("leia o main"),
-                model(),
-                thread.mutation_version,
-            )
-            .unwrap()
-            .turn()
-            .unwrap();
-        (thread, turn)
-    }
-
     /// Grava uma mensagem `assistant` no fim do turno direto no banco, com o conteúdo como veio.
     fn plant(&self, turn: &Turn, seq: u32, version: u32, json: &str) -> MessageId {
         let id = MessageId::new();
@@ -120,19 +74,6 @@ impl Env {
     }
 }
 
-fn model() -> ModelRef {
-    ModelRef {
-        provider_id: "anthropic".to_owned(),
-        model_id: "claude-opus-5-5".to_owned(),
-    }
-}
-
-fn text(value: &str) -> Vec<ContentBlock> {
-    vec![ContentBlock::Text {
-        text: value.to_owned(),
-    }]
-}
-
 #[test]
 fn a_message_stored_in_the_old_format_reads_at_the_current_version_and_is_rewritten_in_it() {
     let mut env = env();
@@ -143,7 +84,7 @@ fn a_message_stored_in_the_old_format_reads_at_the_current_version_and_is_rewrit
         1,
         r#"[{"type":"thinking","thinking":"vou ler"},{"type":"text","text":"li o main"}]"#,
     );
-    let version = env.db.thread(thread.id).unwrap().mutation_version;
+    let version = env.version(&thread);
 
     let transcript = env.db.load_transcript(thread.id).unwrap();
 
@@ -170,9 +111,9 @@ fn a_message_stored_in_the_old_format_reads_at_the_current_version_and_is_rewrit
         )
     );
     assert_eq!(
-        env.db.thread(thread.id).unwrap().mutation_version,
+        env.version(&thread),
         version,
-        "regravar no formato atual não muda o conteúdo da thread"
+        "D29: regravar o payload evoluído na leitura não sobe a mutation_version"
     );
     assert_eq!(env.db.load_transcript(thread.id).unwrap(), transcript);
 }
@@ -195,7 +136,7 @@ fn messages_and_queued_messages_are_written_at_the_current_version() {
         .unwrap()
         .turn()
         .unwrap();
-    let version = env.db.thread(thread.id).unwrap().mutation_version;
+    let version = env.version(&thread);
     let queued = env
         .db
         .submit_prompt(thread.id, text("e os testes?"), model(), version)
@@ -269,10 +210,16 @@ fn a_queued_message_stored_in_the_old_format_reads_at_the_current_version_and_is
     let mut env = env();
     let (thread, _) = env.prompted();
     let queued = env.plant_queued(&thread, 1, r#"[{"type":"text","text":"e os testes?"}]"#);
+    let version = env.version(&thread);
 
     let queue = env.db.queue(thread.id).unwrap();
 
     assert_eq!(queue[0].content, text("e os testes?"));
+    assert_eq!(
+        env.version(&thread),
+        version,
+        "D29: regravar o payload evoluído na leitura não sobe a mutation_version"
+    );
     assert_eq!(
         env.stored_queued(queued),
         (
@@ -280,4 +227,35 @@ fn a_queued_message_stored_in_the_old_format_reads_at_the_current_version_and_is
             r#"{"blocks":[{"type":"text","text":"e os testes?"}]}"#.to_owned()
         )
     );
+}
+
+#[test]
+fn every_old_message_of_a_long_transcript_is_rewritten_at_the_current_version() {
+    let mut env = env();
+    let (thread, turn) = env.prompted();
+    let old: Vec<_> = (1..=1_001)
+        .map(|seq| env.plant(&turn, seq, 1, r#"[{"type":"text","text":"antiga"}]"#))
+        .collect();
+
+    let transcript = env.db.load_transcript(thread.id).unwrap();
+
+    assert_eq!(transcript.turns[0].messages.len(), 1_002);
+    for id in [old[0], old[999], old[1_000]] {
+        assert_eq!(
+            env.stored(id),
+            (
+                2,
+                r#"{"blocks":[{"type":"text","text":"antiga"}]}"#.to_owned()
+            )
+        );
+    }
+    let still_old: u32 = Connection::open(env.db_path())
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM messages WHERE content_version = 1",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(still_old, 0);
 }

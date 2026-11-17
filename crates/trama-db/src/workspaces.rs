@@ -9,6 +9,7 @@ use trama_core::{
 };
 
 use crate::marker::{self, Marker};
+use crate::stored::parse;
 use crate::{Db, DbError, git};
 
 /// O resultado de abrir um diretório: o workspace, o checkout e os avisos para a pessoa.
@@ -37,15 +38,20 @@ const WORKSPACE_COLUMNS: &str = "id, name, created_at, last_opened_at";
 const CHECKOUT_COLUMNS: &str =
     "id, workspace_id, root_path, vcs, git_common_dir, identity, created_at, last_opened_at";
 
-struct RawWorkspace(Vec<u8>, String, i64, i64);
+struct RawWorkspace {
+    id: Vec<u8>,
+    name: String,
+    created_at: i64,
+    last_opened_at: i64,
+}
 
 impl RawWorkspace {
     fn into_workspace(self) -> Result<Workspace, DbError> {
         Ok(Workspace {
-            id: WorkspaceId::from_bytes(&self.0)?,
-            name: self.1,
-            created_at: Timestamp::from_millis(self.2),
-            last_opened_at: Timestamp::from_millis(self.3),
+            id: WorkspaceId::from_bytes(&self.id)?,
+            name: self.name,
+            created_at: Timestamp::from_millis(self.created_at),
+            last_opened_at: Timestamp::from_millis(self.last_opened_at),
         })
     }
 }
@@ -67,27 +73,9 @@ impl RawCheckout {
             id: CheckoutId::from_bytes(&self.id)?,
             workspace_id: WorkspaceId::from_bytes(&self.workspace_id)?,
             root: PathBuf::from(self.root),
-            vcs: match self.vcs.as_str() {
-                "none" => Vcs::None,
-                "git" => Vcs::Git,
-                _ => {
-                    return Err(DbError::UnknownValue {
-                        column: "checkouts.vcs",
-                        value: self.vcs,
-                    });
-                }
-            },
+            vcs: parse("checkouts.vcs", &self.vcs)?,
             git_common_dir: self.git_common_dir.map(PathBuf::from),
-            identity: match self.identity.as_str() {
-                "marker" => Identity::Marker,
-                "path" => Identity::PathFallback,
-                _ => {
-                    return Err(DbError::UnknownValue {
-                        column: "checkouts.identity",
-                        value: self.identity,
-                    });
-                }
-            },
+            identity: parse("checkouts.identity", &self.identity)?,
             created_at: Timestamp::from_millis(self.created_at),
             last_opened_at: Timestamp::from_millis(self.last_opened_at),
         })
@@ -95,12 +83,49 @@ impl RawCheckout {
 }
 
 fn read_workspace(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawWorkspace> {
-    Ok(RawWorkspace(
-        row.get(0)?,
-        row.get(1)?,
-        row.get(2)?,
-        row.get(3)?,
-    ))
+    Ok(RawWorkspace {
+        id: row.get(0)?,
+        name: row.get(1)?,
+        created_at: row.get(2)?,
+        last_opened_at: row.get(3)?,
+    })
+}
+
+fn load_workspace(conn: &rusqlite::Connection, id: WorkspaceId) -> Result<Workspace, DbError> {
+    conn.query_row(
+        &format!("SELECT {WORKSPACE_COLUMNS} FROM workspaces WHERE id = ?1"),
+        [id.as_bytes()],
+        read_workspace,
+    )
+    .optional()?
+    .ok_or_else(|| DbError::NotFound {
+        entity: "workspace",
+        id: id.to_string(),
+    })?
+    .into_workspace()
+}
+
+/// Se o caminho registrado do checkout ainda existe.
+pub(crate) fn availability_of(
+    conn: &rusqlite::Connection,
+    id: CheckoutId,
+) -> Result<Availability, DbError> {
+    let root: Option<String> = conn
+        .query_row(
+            "SELECT root_path FROM checkouts WHERE id = ?1",
+            [id.as_bytes()],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let root = root.ok_or_else(|| DbError::NotFound {
+        entity: "checkout",
+        id: id.to_string(),
+    })?;
+    Ok(if Path::new(&root).is_dir() {
+        Availability::Available
+    } else {
+        Availability::Unavailable
+    })
 }
 
 fn read_checkout(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawCheckout> {
@@ -114,20 +139,6 @@ fn read_checkout(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawCheckout> {
         created_at: row.get(6)?,
         last_opened_at: row.get(7)?,
     })
-}
-
-fn vcs_text(vcs: Vcs) -> &'static str {
-    match vcs {
-        Vcs::None => "none",
-        Vcs::Git => "git",
-    }
-}
-
-fn identity_text(identity: Identity) -> &'static str {
-    match identity {
-        Identity::Marker => "marker",
-        Identity::PathFallback => "path",
-    }
 }
 
 fn path_text(path: &Path) -> Result<&str, DbError> {
@@ -225,15 +236,48 @@ fn workspace_of_common_dir(
         .transpose()?)
 }
 
+/// Quem o diretório aberto é.
+enum Identified {
+    /// Um checkout já registrado.
+    Known(Checkout),
+    /// Um checkout novo, no workspace do repositório git, se ele já tem um.
+    New { workspace: Option<WorkspaceId> },
+}
+
+/// Reconhece o diretório na ordem da D04: o marcador, depois o git common dir e, como recurso
+/// para diretório sem escrita, o caminho canônico de um checkout sem marcador.
+fn identify(
+    tx: &Transaction<'_>,
+    root: &Path,
+    root_text: &str,
+    found: Option<Marker>,
+    common: Option<&str>,
+) -> Result<Identified, DbError> {
+    if let Some(found) = found
+        && let Some(checkout) = recognize(tx, root, found)?
+    {
+        return Ok(Identified::Known(checkout));
+    }
+    let workspace = match common {
+        Some(common) => workspace_of_common_dir(tx, common)?,
+        None => None,
+    };
+    let by_path = checkout_where(tx, "root_path = ?1 AND identity = 'path'", root_text)?;
+    Ok(match by_path {
+        Some(checkout) => Identified::Known(checkout),
+        None => Identified::New { workspace },
+    })
+}
+
 impl Db {
     /// Abre um diretório como workspace.
     ///
     /// Qualquer diretório existente serve, com ou sem git e sem remote. O Trama reconhece o
-    /// diretório primeiro pelo marcador em `.trama/`, depois pelo caminho canônico já registrado
-    /// e depois pelo git common dir, que junta os worktrees de um repositório no mesmo
-    /// workspace. Sem nenhum dos três, cria um workspace novo com o nome da pasta. Quando o
-    /// diretório não aceita escrita, o checkout fica identificado pelo caminho e a abertura
-    /// devolve um aviso.
+    /// diretório primeiro pelo marcador em `.trama/`, depois pelo git common dir, que junta os
+    /// worktrees de um repositório no mesmo workspace. Sem os dois, cria um workspace novo com o
+    /// nome da pasta. Quando o diretório não aceita escrita, o checkout fica identificado pelo
+    /// caminho canônico e a abertura devolve um aviso; só esse checkout é reconhecido pelo
+    /// caminho.
     pub fn open_dir(&mut self, dir: &Path) -> Result<Opened, DbError> {
         let root = canonical_dir(dir)?;
         let root_text = path_text(&root)?.to_owned();
@@ -250,37 +294,28 @@ impl Db {
         };
         let found = marker::read(&root);
 
+        // O marcador e o git são lidos de disco antes; as consultas que decidem a identidade
+        // rodam dentro da transação que grava a decisão.
         self.write(|tx, clock| {
             let now = clock.now();
-            let known = match found {
-                Some(found) => recognize(tx, &root, found)?,
-                None => None,
-            };
-            let known = match known {
-                Some(checkout) => Some(checkout),
-                None => checkout_where(tx, "root_path = ?1", root_text.as_str())?,
-            };
-            let (checkout_id, workspace_id) = match known {
-                Some(checkout) => {
+            let identified = identify(tx, &root, &root_text, found, common_text.as_deref())?;
+            let (checkout_id, workspace_id) = match identified {
+                Identified::Known(checkout) => {
                     tx.execute(
                         "UPDATE checkouts SET root_path = ?2, vcs = ?3, git_common_dir = ?4,
                          last_opened_at = ?5 WHERE id = ?1",
                         params![
                             checkout.id.as_bytes(),
                             root_text,
-                            vcs_text(vcs),
+                            vcs.as_str(),
                             common_text,
                             now.as_millis()
                         ],
                     )?;
                     (checkout.id, checkout.workspace_id)
                 }
-                None => {
-                    let existing = match common_text.as_deref() {
-                        Some(common) => workspace_of_common_dir(tx, common)?,
-                        None => None,
-                    };
-                    let workspace_id = match existing {
+                Identified::New { workspace } => {
+                    let workspace_id = match workspace {
                         Some(id) => id,
                         None => insert_workspace(tx, &root, now)?,
                     };
@@ -293,7 +328,7 @@ impl Db {
                             checkout_id.as_bytes(),
                             workspace_id.as_bytes(),
                             root_text,
-                            vcs_text(vcs),
+                            vcs.as_str(),
                             common_text,
                             now.as_millis()
                         ],
@@ -326,16 +361,10 @@ impl Db {
             };
             tx.execute(
                 "UPDATE checkouts SET identity = ?2 WHERE id = ?1",
-                params![checkout_id.as_bytes(), identity_text(identity)],
+                params![checkout_id.as_bytes(), identity.as_str()],
             )?;
 
-            let workspace = tx
-                .query_row(
-                    &format!("SELECT {WORKSPACE_COLUMNS} FROM workspaces WHERE id = ?1"),
-                    [workspace_id.as_bytes()],
-                    read_workspace,
-                )?
-                .into_workspace()?;
+            let workspace = load_workspace(tx, workspace_id)?;
             let checkout = checkout_where(tx, "id = ?1", checkout_id.as_bytes())?.ok_or(
                 DbError::NotFound {
                     entity: "checkout",
@@ -362,18 +391,7 @@ impl Db {
 
     /// Um workspace pelo id.
     pub fn workspace(&self, id: WorkspaceId) -> Result<Workspace, DbError> {
-        self.conn
-            .query_row(
-                &format!("SELECT {WORKSPACE_COLUMNS} FROM workspaces WHERE id = ?1"),
-                [id.as_bytes()],
-                read_workspace,
-            )
-            .optional()?
-            .ok_or_else(|| DbError::NotFound {
-                entity: "workspace",
-                id: id.to_string(),
-            })?
-            .into_workspace()
+        load_workspace(&self.conn, id)
     }
 
     /// Renomeia um workspace; o nome não pode ficar vazio.
@@ -409,22 +427,6 @@ impl Db {
 
     /// Se o caminho registrado do checkout ainda existe.
     pub fn checkout_availability(&self, id: CheckoutId) -> Result<Availability, DbError> {
-        let root: Option<String> = self
-            .conn
-            .query_row(
-                "SELECT root_path FROM checkouts WHERE id = ?1",
-                [id.as_bytes()],
-                |row| row.get(0),
-            )
-            .optional()?;
-        let root = root.ok_or_else(|| DbError::NotFound {
-            entity: "checkout",
-            id: id.to_string(),
-        })?;
-        Ok(if Path::new(&root).is_dir() {
-            Availability::Available
-        } else {
-            Availability::Unavailable
-        })
+        availability_of(&self.conn, id)
     }
 }
