@@ -6,7 +6,7 @@ mod common;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use trama_db::{FileContent, SyncWarning, TimelineFile};
+use trama_db::{DbError, FileContent, SyncWarning, TimelineFile};
 
 fn write(root: &Path, relative: &str, body: impl AsRef<[u8]>) {
     let path = root.join(relative);
@@ -392,5 +392,53 @@ fn an_edit_right_after_a_sync_with_the_same_size_and_mtime_enters_the_next_sync(
     assert_eq!(
         content(&files, "a.txt"),
         &FileContent::Text("bbb\n".to_owned())
+    );
+}
+
+#[test]
+fn the_sync_of_a_checkout_whose_directory_is_gone_fails_and_keeps_the_timeline() {
+    let mut env = common::env();
+    let checkout = env.opened.checkout.id;
+    let root = env.opened.checkout.root.clone();
+    write(&root, "a.txt", "um\n");
+    let synced = env.db.sync_checkout(checkout).unwrap();
+    let before = env.db.timeline_files(synced.timeline.id).unwrap();
+
+    fs::remove_dir_all(&root).unwrap();
+    let error = env.db.sync_checkout(checkout).unwrap_err();
+
+    assert!(
+        matches!(&error, DbError::CheckoutUnavailable { checkout: id } if *id == checkout.to_string()),
+        "{error:?}"
+    );
+    assert_eq!(env.db.timeline_files(synced.timeline.id).unwrap(), before);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_sync_that_cannot_read_a_file_records_nothing() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut env = common::env();
+    let checkout = env.opened.checkout.id;
+    let root = env.opened.checkout.root.clone();
+    write(&root, "a.txt", "um\n");
+    let synced = env.db.sync_checkout(checkout).unwrap();
+    let before = env.db.timeline_files(synced.timeline.id).unwrap();
+
+    write(&root, "a.txt", "um e dois\n");
+    write(&root, "trancado.txt", "segredo\n");
+    let locked = root.join("trancado.txt");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+    let result = env.db.sync_checkout(checkout);
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o644)).unwrap();
+
+    assert!(matches!(result, Err(DbError::Sync(_))), "{result:?}");
+    assert_eq!(env.db.timeline_files(synced.timeline.id).unwrap(), before);
+    env.db.sync_checkout(checkout).unwrap();
+    let after = env.db.timeline_files(synced.timeline.id).unwrap();
+    assert_eq!(
+        content(&after, "a.txt"),
+        &FileContent::Text("um e dois\n".to_owned())
     );
 }

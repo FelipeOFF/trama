@@ -3,10 +3,11 @@
 use std::path::Path;
 
 use rusqlite::{Connection, OptionalExtension, ToSql, Transaction, params};
-use trama_core::{CheckoutId, FileId, Timeline, Timestamp};
+use trama_core::{Availability, CheckoutId, FileId, Timeline, Timestamp};
 use trama_sync::{CommitInfo, ContentHash, IndexEntry, Tree};
 
 use crate::stored::{non_negative, parse, saturated};
+use crate::workspaces::availability_of;
 use crate::{Db, DbError, batch, marker, trees};
 
 /// O resultado de um sync do checkout.
@@ -165,6 +166,12 @@ impl Db {
             let now = clock.now();
             let root = checkout_root(tx, checkout)?;
             let root = Path::new(&root);
+            // Sem o diretório, o walk não acharia nada e a importação apagaria a árvore toda.
+            if availability_of(tx, checkout)? == Availability::Unavailable {
+                return Err(DbError::CheckoutUnavailable {
+                    checkout: checkout.to_string(),
+                });
+            }
             let (mut tree, timeline) = mounted_tree(tx, checkout, trees::actor(tx)?, now)?;
             let index = read_index(tx, checkout)?;
             let import = trama_sync::import(root, &marker::local_paths(), &index)?;

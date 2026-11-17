@@ -52,9 +52,9 @@ pub enum DbError {
     /// A thread está arquivada e não aceita prompt até ser desarquivada.
     #[error("a thread {thread} está arquivada e não aceita prompt")]
     ThreadArchived { thread: String },
-    /// O checkout da thread está indisponível; ela volta a aceitar prompt quando a pessoa abre o
-    /// checkout no caminho novo.
-    #[error("o checkout {checkout} da thread está indisponível")]
+    /// O caminho registrado do checkout não existe mais. As threads dele voltam a aceitar prompt,
+    /// e ele volta a sincronizar, quando a pessoa abre o checkout no caminho novo.
+    #[error("o checkout {checkout} está indisponível")]
     CheckoutUnavailable { checkout: String },
     /// O turno já está num estado final e não recebe mensagens.
     #[error("o turno {turn} já terminou")]
