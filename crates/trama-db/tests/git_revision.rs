@@ -505,3 +505,61 @@ fn the_timeline_of_a_tree_from_a_git_revision_mounts_in_a_new_directory_of_the_s
         Some(revision)
     );
 }
+
+/// Um commit com um só blob, gravado direto nos objetos do git com o modo e o nome em bytes, sem
+/// passar pelo disco: um nome fora de UTF-8 não existe num disco que, como o APFS, o recusa.
+fn raw_commit(root: &Path, mode: &str, name: &[u8], body: &[u8]) -> String {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let run = |args: &[&str], input: &[u8]| -> String {
+        let mut child = Command::new("git")
+            .args([
+                "-c",
+                "user.name=Trama",
+                "-c",
+                "user.email=trama@example.invalid",
+            ])
+            .args(args)
+            .current_dir(root)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(input).unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success(), "git {args:?}: {output:?}");
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    };
+    let blob = run(&["hash-object", "-w", "--stdin"], body);
+    let mut entry = format!("{mode} blob {blob}\t").into_bytes();
+    entry.extend_from_slice(name);
+    entry.push(0);
+    let tree = run(&["mktree", "-z"], &entry);
+    run(&["commit-tree", &tree, "-m", "bruto"], b"")
+}
+
+#[test]
+fn a_revision_with_a_path_or_a_link_target_that_is_not_utf8_is_a_typed_error_and_records_nothing() {
+    use trama_sync::SyncError;
+
+    let (mut env, checkout, root) = repository();
+    let cases: [(&str, &[u8], &[u8]); 2] = [
+        ("100644", b"\xff.txt", b"x\n"),
+        ("120000", b"link", b"\xffalvo"),
+    ];
+    for (mode, name, body) in cases {
+        let commit = raw_commit(&root, mode, name, body);
+
+        let error = env
+            .db
+            .tree_from_git_revision(checkout, &commit)
+            .unwrap_err();
+
+        assert!(
+            matches!(&error, DbError::Sync(SyncError::NonUtf8Path { .. })),
+            "{mode}: {error:?}"
+        );
+    }
+    assert_eq!(env.db.checkout_trees(checkout).unwrap(), []);
+}

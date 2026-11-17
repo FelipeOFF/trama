@@ -5,7 +5,9 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 
 use trama_core::{FileId, TimelineId, Timestamp, TreeId};
-use trama_sync::{CommitInfo, Content, ContentHash, Edit, Pack, PackError, Tree, UnsafePath};
+use trama_sync::{
+    Change, CommitInfo, Content, ContentHash, Edit, Heads, Pack, PackError, Tree, UnsafePath,
+};
 
 const INFO: CommitInfo<'static> = CommitInfo {
     message: "teste",
@@ -204,4 +206,25 @@ fn bytes_that_are_not_a_package_are_refused() {
         bytes,
         "o pacote lido volta aos mesmos bytes"
     );
+}
+
+#[test]
+fn a_package_whose_changes_do_not_form_a_tree_document_is_refused() {
+    // Uma mudança de outro documento Automerge, sem o mapa de arquivos.
+    let mut other = automerge::Automerge::new();
+    let mut tx = other.transaction();
+    automerge::transaction::Transactable::put(&mut tx, automerge::ROOT, "files", "não é um mapa")
+        .unwrap();
+    tx.commit();
+    let change = Change::from_bytes(other.get_changes(&[])[0].raw_bytes()).unwrap();
+    let mut pack = pack(&[], vec![]);
+    pack.heads = Heads::from_bytes(change.hash()).unwrap();
+    pack.changes = vec![change];
+    let mut tree = receiver();
+    let before = tree.heads();
+
+    let error = receive(&mut tree, &pack).unwrap_err();
+
+    assert!(matches!(error, PackError::Document(_)), "{error:?}");
+    assert_eq!(tree.heads(), before);
 }
