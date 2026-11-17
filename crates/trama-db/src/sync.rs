@@ -30,7 +30,7 @@ pub enum SyncWarning {
     },
 }
 
-fn checkout_root(conn: &Connection, checkout: CheckoutId) -> Result<String, DbError> {
+pub(crate) fn checkout_root(conn: &Connection, checkout: CheckoutId) -> Result<String, DbError> {
     conn.query_row(
         "SELECT root_path FROM checkouts WHERE id = ?1",
         [checkout.as_bytes()],

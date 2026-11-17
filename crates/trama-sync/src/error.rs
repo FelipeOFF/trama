@@ -19,6 +19,14 @@ pub enum SyncError {
     /// O documento da árvore não pôde ser lido ou editado.
     #[error("o documento da árvore é inválido: {0}")]
     Document(String),
+    /// O `git` não pôde ler o repositório; nada foi importado.
+    #[error("o git {command} falhou: {reason}")]
+    Git {
+        /// O subcomando do git que falhou.
+        command: String,
+        /// A mensagem do git ou do sistema.
+        reason: String,
+    },
     /// Uma edição citou um arquivo que não existe na árvore.
     #[error("o arquivo {0} não existe na árvore")]
     UnknownFile(FileId),

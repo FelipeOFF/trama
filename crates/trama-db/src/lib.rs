@@ -13,6 +13,7 @@ mod marker;
 pub mod migrate;
 mod queue;
 mod repositories;
+mod revision;
 mod search;
 mod stored;
 mod sync;

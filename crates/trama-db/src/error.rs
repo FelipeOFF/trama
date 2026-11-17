@@ -58,6 +58,12 @@ pub enum DbError {
     /// e ele volta a sincronizar, quando a pessoa abre o checkout no caminho novo.
     #[error("o checkout {checkout} está indisponível")]
     CheckoutUnavailable { checkout: String },
+    /// O diretório do checkout não é um repositório git; nada foi gravado.
+    #[error("o checkout {checkout} não é um repositório git")]
+    NotARepository { checkout: String },
+    /// A revisão git não existe no repositório ou não aponta para um commit; nada foi gravado.
+    #[error("a revisão {revision} não existe no repositório")]
+    RevisionNotFound { revision: String },
     /// O turno já está num estado final e não recebe mensagens.
     #[error("o turno {turn} já terminou")]
     TurnClosed { turn: String },
