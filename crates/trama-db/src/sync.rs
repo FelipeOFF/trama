@@ -166,7 +166,7 @@ impl Db {
             let now = clock.now();
             let root = checkout_root(tx, checkout)?;
             let root = Path::new(&root);
-            // Sem o diretório, o walk não acharia nada e a importação apagaria a árvore toda.
+            // Um diretório sumido não pode virar a exclusão de todos os arquivos da árvore.
             if availability_of(tx, checkout)? == Availability::Unavailable {
                 return Err(DbError::CheckoutUnavailable {
                     checkout: checkout.to_string(),

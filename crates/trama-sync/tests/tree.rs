@@ -80,3 +80,19 @@ fn a_deletion_after_the_edit_is_seen_deletes_the_file() {
 
     assert_eq!(tree.files(&deleted).unwrap(), []);
 }
+
+#[test]
+fn reading_or_editing_at_heads_the_tree_does_not_have_is_an_error() {
+    let (mut other, id, other_heads) = tree_with_a_file();
+    let unknown = heads(&mut other, &other_heads, &[Edit::Delete { id }]);
+    let (mut tree, _, _) = tree_with_a_file();
+
+    assert!(tree.files(&unknown).is_err());
+    let create = Edit::Create {
+        id: FileId::new(),
+        path: "b.txt".to_owned(),
+        executable: false,
+        content: text("b\n"),
+    };
+    assert!(tree.apply(&unknown, &[create], INFO).is_err());
+}

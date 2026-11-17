@@ -208,6 +208,9 @@ impl Tree {
         edits: &[Edit],
         info: CommitInfo<'_>,
     ) -> Result<Option<Commit>, SyncError> {
+        if edits.is_empty() {
+            return Ok(None);
+        }
         let heads = self.known(at)?.to_vec();
         let mut tx = self
             .doc
@@ -265,11 +268,7 @@ impl Tree {
 
     /// Os heads, se todos são mudanças que a árvore tem.
     fn known<'a>(&self, at: &'a Heads) -> Result<&'a [ChangeHash], SyncError> {
-        match at
-            .0
-            .iter()
-            .find(|hash| self.doc.get_change_by_hash(hash).is_none())
-        {
+        match self.doc.get_missing_deps(&at.0).first() {
             Some(unknown) => Err(SyncError::Document(format!(
                 "a linha do tempo aponta para a mudança {unknown}, que a árvore não tem"
             ))),
