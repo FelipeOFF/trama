@@ -255,3 +255,49 @@ fn the_sync_keeps_the_executable_bit_of_each_file() {
     assert!(executable(&after, "notas.txt"));
     assert_eq!(texts(&after), texts(&before));
 }
+
+fn id_of(files: &[TimelineFile], path: &str) -> trama_core::FileId {
+    files
+        .iter()
+        .find(|file| file.path == Path::new(path))
+        .unwrap_or_else(|| panic!("{path} não está na linha do tempo"))
+        .id
+}
+
+#[test]
+fn a_file_that_disappears_while_another_with_the_same_content_appears_is_a_rename() {
+    let mut env = common::env();
+    let checkout = env.opened.checkout.id;
+    let root = env.opened.checkout.root.clone();
+    write(&root, "velho.txt", "o mesmo conteúdo\n");
+    write(&root, "imagem.bin", [0xff, 0xfe, 0x00]);
+    write(&root, "editado.txt", "antes\n");
+    let first = env.db.sync_checkout(checkout).unwrap();
+    let before = env.db.timeline_files(first.timeline.id).unwrap();
+
+    fs::create_dir(root.join("pasta")).unwrap();
+    fs::rename(root.join("velho.txt"), root.join("pasta/novo.txt")).unwrap();
+    fs::rename(root.join("imagem.bin"), root.join("foto.bin")).unwrap();
+    // Renomear e editar no mesmo sync não é renomeação: o conteúdo mudou.
+    fs::remove_file(root.join("editado.txt")).unwrap();
+    write(&root, "outro.txt", "depois\n");
+    env.db.sync_checkout(checkout).unwrap();
+
+    let after = env.db.timeline_files(first.timeline.id).unwrap();
+    assert_eq!(
+        paths(&after),
+        [
+            ".trama/.gitignore",
+            "foto.bin",
+            "outro.txt",
+            "pasta/novo.txt"
+        ]
+    );
+    assert_eq!(id_of(&after, "pasta/novo.txt"), id_of(&before, "velho.txt"));
+    assert_eq!(id_of(&after, "foto.bin"), id_of(&before, "imagem.bin"));
+    assert_ne!(id_of(&after, "outro.txt"), id_of(&before, "editado.txt"));
+    assert_eq!(
+        content(&after, "foto.bin"),
+        &FileContent::Binary(vec![0xff, 0xfe, 0x00])
+    );
+}

@@ -1,6 +1,6 @@
 //! A importação: o que mudou no disco desde o último sync, como edições da árvore.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 
 use trama_core::{FileId, FileKind};
@@ -27,7 +27,7 @@ pub struct IndexEntry {
 /// O que um sync traz do disco para a árvore e para o índice.
 #[derive(Debug, Clone, Default)]
 pub struct Import {
-    /// As edições da árvore, pela ordem dos caminhos.
+    /// As edições da árvore, numa ordem que só depende do disco e do índice.
     pub edits: Vec<Edit>,
     /// Os blobs dos binários lidos, pelo hash.
     pub blobs: Vec<(ContentHash, Vec<u8>)>,
@@ -40,7 +40,9 @@ pub struct Import {
 /// Compara o checkout em `root` com o índice da montagem e devolve as diferenças.
 ///
 /// Um arquivo com o mesmo tamanho, mtime, tipo e bit de execução do índice não é lido de novo.
-/// `excluded` são caminhos relativos à raiz que nunca entram na árvore, como o marcador.
+/// Um arquivo que sumiu e outro com o mesmo tipo e conteúdo que apareceu contam como renomeação,
+/// pareados pela ordem dos caminhos. `excluded` são caminhos relativos à raiz que nunca entram na
+/// árvore, como o marcador.
 pub fn import(
     root: &Path,
     excluded: &[PathBuf],
@@ -51,51 +53,103 @@ pub fn import(
         .map(|entry| (entry.path.as_str(), entry))
         .collect();
     let mut import = Import::default();
+    let mut appeared = Vec::new();
     for entry in disk::walk(root, excluded)? {
         let previous = known.remove(entry.path.as_str());
         if previous.is_some_and(|previous| unchanged(previous, &entry)) {
             continue;
         }
         let read = disk::read(root, &entry)?;
-        let mut written = true;
-        let id = match previous {
-            Some(previous) => {
-                written = read.hash != previous.hash || read.content.kind() != previous.kind;
-                if written {
-                    import.edits.push(Edit::Write {
-                        id: previous.file,
-                        content: read.content.clone(),
-                    });
-                }
-                if entry.executable != previous.executable {
-                    import.edits.push(Edit::SetExecutable {
-                        id: previous.file,
-                        executable: entry.executable,
-                    });
-                }
-                previous.file
-            }
-            None => {
-                let id = FileId::new();
-                import.edits.push(Edit::Create {
-                    id,
-                    path: entry.path.clone(),
-                    executable: entry.executable,
-                    content: read.content.clone(),
-                });
-                id
-            }
-        };
-        import.upserted.push(index_entry(&entry, id, &read));
-        if written && let Some(blob) = read.blob {
-            import.blobs.push((read.hash, blob));
+        match previous {
+            Some(previous) => import.changed(previous, entry, read),
+            None => appeared.push((entry, read)),
         }
     }
-    for (path, gone) in known {
-        import.edits.push(Edit::Delete { id: gone.file });
-        import.removed.push(path.to_owned());
+    let mut gone: HashMap<(FileKind, ContentHash), VecDeque<&IndexEntry>> = HashMap::new();
+    for entry in known.into_values() {
+        gone.entry((entry.kind, entry.hash))
+            .or_default()
+            .push_back(entry);
+    }
+    for (entry, read) in appeared {
+        match gone
+            .get_mut(&(read.content.kind(), read.hash))
+            .and_then(VecDeque::pop_front)
+        {
+            Some(previous) => import.renamed(previous, entry, read),
+            None => import.created(entry, read),
+        }
+    }
+    let mut deleted: Vec<&IndexEntry> = gone.into_values().flatten().collect();
+    deleted.sort_by(|a, b| a.path.cmp(&b.path));
+    for entry in deleted {
+        import.edits.push(Edit::Delete { id: entry.file });
+        import.removed.push(entry.path.clone());
     }
     Ok(import)
+}
+
+impl Import {
+    /// Um arquivo do índice que continua no caminho, com conteúdo ou modo diferente.
+    fn changed(&mut self, previous: &IndexEntry, entry: Entry, read: disk::Read) {
+        let written = read.hash != previous.hash || read.content.kind() != previous.kind;
+        if written {
+            self.edits.push(Edit::Write {
+                id: previous.file,
+                content: read.content.clone(),
+            });
+        }
+        self.set_executable(previous, &entry);
+        self.index(previous.file, entry, read, written);
+    }
+
+    /// Um arquivo do índice que sumiu do caminho e reapareceu em outro, com o mesmo conteúdo.
+    fn renamed(&mut self, previous: &IndexEntry, entry: Entry, read: disk::Read) {
+        self.edits.push(Edit::Rename {
+            id: previous.file,
+            path: entry.path.clone(),
+        });
+        self.set_executable(previous, &entry);
+        self.removed.push(previous.path.clone());
+        self.index(previous.file, entry, read, false);
+    }
+
+    /// Um arquivo que o índice não tem.
+    fn created(&mut self, entry: Entry, read: disk::Read) {
+        let id = FileId::new();
+        self.edits.push(Edit::Create {
+            id,
+            path: entry.path.clone(),
+            executable: entry.executable,
+            content: read.content.clone(),
+        });
+        self.index(id, entry, read, true);
+    }
+
+    fn set_executable(&mut self, previous: &IndexEntry, entry: &Entry) {
+        if entry.executable != previous.executable {
+            self.edits.push(Edit::SetExecutable {
+                id: previous.file,
+                executable: entry.executable,
+            });
+        }
+    }
+
+    /// Registra a entrada no índice e, se o conteúdo foi escrito na árvore, guarda o blob.
+    fn index(&mut self, file: FileId, entry: Entry, read: disk::Read, written: bool) {
+        self.upserted.push(IndexEntry {
+            path: entry.path,
+            file,
+            kind: read.content.kind(),
+            executable: entry.executable,
+            size: entry.size,
+            mtime: entry.mtime,
+            hash: read.hash,
+        });
+        if written && let Some(blob) = read.blob {
+            self.blobs.push((read.hash, blob));
+        }
+    }
 }
 
 /// Se a entrada do disco tem o que o índice registra, sem precisar ler o conteúdo.
@@ -104,16 +158,4 @@ fn unchanged(previous: &IndexEntry, entry: &Entry) -> bool {
         && previous.mtime == entry.mtime
         && previous.executable == entry.executable
         && (previous.kind == FileKind::Link) == entry.link
-}
-
-fn index_entry(entry: &Entry, file: FileId, read: &disk::Read) -> IndexEntry {
-    IndexEntry {
-        path: entry.path.clone(),
-        file,
-        kind: read.content.kind(),
-        executable: entry.executable,
-        size: entry.size,
-        mtime: entry.mtime,
-        hash: read.hash,
-    }
 }
