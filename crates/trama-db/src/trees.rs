@@ -35,7 +35,7 @@ const TREE_COLUMNS: &str = "id, checkout_id, base_revision, epoch, shared, creat
 
 struct RawTree {
     id: Vec<u8>,
-    checkout_id: Option<Vec<u8>>,
+    checkout_id: Vec<u8>,
     base_revision: Option<String>,
     epoch: i64,
     shared: bool,
@@ -44,13 +44,9 @@ struct RawTree {
 
 impl RawTree {
     fn into_tree(self) -> Result<trama_core::Tree, DbError> {
-        // Só uma árvore sem linha do tempo montada antes da migration 0008 ficaria sem checkout.
-        let checkout = self
-            .checkout_id
-            .ok_or_else(|| stored::unknown("trees.checkout_id", "NULL"))?;
         Ok(trama_core::Tree {
             id: TreeId::from_bytes(&self.id)?,
-            checkout_id: CheckoutId::from_bytes(&checkout)?,
+            checkout_id: CheckoutId::from_bytes(&self.checkout_id)?,
             base_revision: self.base_revision,
             epoch: stored::non_negative("trees.epoch", self.epoch)?,
             shared: self.shared,
@@ -185,13 +181,11 @@ pub(crate) fn insert_mount(
 
 /// Os heads que o disco do checkout reflete: a importação parte deles.
 pub(crate) fn disk_heads(conn: &Connection, checkout: CheckoutId) -> Result<Heads, DbError> {
-    let bytes: Option<Vec<u8>> = conn.query_row(
+    let bytes: Vec<u8> = conn.query_row(
         "SELECT disk_heads FROM mounts WHERE checkout_id = ?1",
         [checkout.as_bytes()],
         |row| row.get(0),
     )?;
-    // A migration 0009 preenche a coluna de toda montagem.
-    let bytes = bytes.ok_or_else(|| stored::unknown("mounts.disk_heads", "NULL"))?;
     Ok(Heads::from_bytes(&bytes)?)
 }
 

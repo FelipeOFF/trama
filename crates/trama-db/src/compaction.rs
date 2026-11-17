@@ -168,7 +168,7 @@ fn compact(tx: &Transaction<'_>, tree: TreeId, ready: Ready) -> Result<(), DbErr
         params![owner, commit.heads.to_bytes()],
     )?;
     tx.execute(
-        "DELETE FROM mount_file_heads WHERE checkout_id IN (
+        "DELETE FROM mount_files_behind WHERE checkout_id IN (
              SELECT mounts.checkout_id FROM mounts
              JOIN timelines ON timelines.id = mounts.timeline_id
              WHERE timelines.tree_id = ?1)",

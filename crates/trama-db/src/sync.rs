@@ -369,7 +369,7 @@ pub(crate) fn read_behind(
     checkout: CheckoutId,
 ) -> Result<HashMap<String, Heads>, DbError> {
     let mut statement =
-        conn.prepare("SELECT path, heads FROM mount_file_heads WHERE checkout_id = ?1")?;
+        conn.prepare("SELECT path, heads FROM mount_files_behind WHERE checkout_id = ?1")?;
     let rows = statement.query_map([checkout.as_bytes()], |row| {
         Ok((row.get::<_, String>(0)?, row.get::<_, Vec<u8>>(1)?))
     })?;
@@ -387,7 +387,7 @@ fn write_behind(
 ) -> Result<(), DbError> {
     let owner = checkout.as_bytes();
     tx.execute(
-        "DELETE FROM mount_file_heads WHERE checkout_id = ?1",
+        "DELETE FROM mount_files_behind WHERE checkout_id = ?1",
         [owner],
     )?;
     let bytes: Vec<(&String, Vec<u8>)> = behind
@@ -400,7 +400,7 @@ fn write_behind(
         .collect();
     batch::insert(
         tx,
-        "mount_file_heads",
+        "mount_files_behind",
         ["checkout_id", "path", "heads"],
         "",
         &rows,
