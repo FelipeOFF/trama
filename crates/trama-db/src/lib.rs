@@ -22,4 +22,4 @@ pub use error::DbError;
 pub use migrate::{MIGRATIONS, Migration, SCHEMA_VERSION};
 pub use repositories::ListedRepository;
 pub use turns::{Submitted, Transcript, TurnRecord};
-pub use workspaces::{OpenWarning, Opened};
+pub use workspaces::{OpenWarning, Opened, WorkspaceAvailability};

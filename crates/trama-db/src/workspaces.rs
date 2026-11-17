@@ -1,6 +1,7 @@
 //! Abertura de diretórios como workspaces e o registro de checkouts.
 
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 
 use rusqlite::{OptionalExtension, Transaction, params};
@@ -9,19 +10,37 @@ use trama_core::{
     WorkspaceId,
 };
 
-use crate::marker::{self, Marker};
+use crate::marker::{self, Found, Kind, Marker};
+use crate::repositories::{self, ListedRepository};
 use crate::stored::parse;
-use crate::{Db, DbError, git, repositories};
+use crate::{Db, DbError, git};
 
-/// O resultado de abrir um diretório: o workspace, o checkout e os avisos para a pessoa.
+/// O resultado da ação "abrir ou criar workspace": o workspace, o checkout aberto, os
+/// repositórios do workspace e os avisos para a pessoa.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Opened {
-    /// O workspace do diretório.
+    /// O workspace aberto.
     pub workspace: Workspace,
-    /// O checkout que o diretório é.
+    /// O checkout aberto.
     pub checkout: Checkout,
+    /// Os repositórios do workspace, cada um com a disponibilidade da pasta.
+    pub repositories: Vec<ListedRepository>,
     /// O que a pessoa precisa saber sobre a abertura.
     pub warnings: Vec<OpenWarning>,
+}
+
+/// O que a ação "abrir ou criar workspace" vai fazer num diretório.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorkspaceAvailability {
+    /// O diretório é um checkout de um workspace, ou entra num pelo git common dir: a ação abre
+    /// esse workspace.
+    Open {
+        /// O workspace do diretório.
+        workspace: WorkspaceId,
+    },
+    /// O diretório não pertence a nenhum workspace: a ação cria o diretório, se ele não existe,
+    /// e um workspace com raiz nele.
+    Create,
 }
 
 /// Um aviso da abertura de um diretório.
@@ -155,17 +174,87 @@ fn path_text(path: &Path) -> Result<&str, DbError> {
     })
 }
 
-fn canonical_dir(dir: &Path) -> Result<PathBuf, DbError> {
+/// O caminho canônico de `dir`, exista ele ou não, e se ele já existe.
+///
+/// O ancestral mais próximo que existe é canonicalizado, e os trechos que ainda não existem são
+/// acrescentados como vieram.
+fn target_path(dir: &Path) -> Result<(PathBuf, bool), DbError> {
     let invalid = |reason: String| DbError::InvalidDirectory {
         path: dir.to_path_buf(),
         reason,
     };
-    let root = fs::canonicalize(dir).map_err(|error| invalid(error.to_string()))?;
-    if !root.is_dir() {
+    let absolute = std::path::absolute(dir).map_err(|error| invalid(error.to_string()))?;
+    let mut missing = Vec::new();
+    let mut existing = absolute.as_path();
+    let canonical = loop {
+        match fs::canonicalize(existing) {
+            Ok(canonical) => break canonical,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                match (existing.parent(), existing.file_name()) {
+                    (Some(parent), Some(name)) => {
+                        missing.push(name.to_owned());
+                        existing = parent;
+                    }
+                    _ => return Err(invalid("o caminho não leva a um diretório".to_owned())),
+                }
+            }
+            Err(error) => return Err(invalid(error.to_string())),
+        }
+    };
+    if !canonical.is_dir() {
         return Err(invalid("não é um diretório".to_owned()));
     }
-    path_text(&root)?;
-    Ok(root)
+    let exists = missing.is_empty();
+    let target = missing
+        .into_iter()
+        .rev()
+        .fold(canonical, |path, name| path.join(name));
+    path_text(&target)?;
+    Ok((target, exists))
+}
+
+/// O que o disco diz de um diretório: o marcador em `.trama/` e o git common dir.
+struct Seen {
+    root: PathBuf,
+    text: String,
+    marker: Option<Found>,
+    common: Option<String>,
+}
+
+impl Seen {
+    /// Os ids do marcador, se o diretório tem um.
+    fn ids(&self) -> Option<Marker> {
+        self.marker.map(|found| found.marker)
+    }
+}
+
+impl Seen {
+    fn of(root: PathBuf) -> Result<Seen, DbError> {
+        let text = path_text(&root)?.to_owned();
+        let common = git::common_dir(&root)
+            .as_deref()
+            .map(path_text)
+            .transpose()?
+            .map(str::to_owned);
+        let marker = marker::read(&root);
+        Ok(Seen {
+            root,
+            text,
+            marker,
+            common,
+        })
+    }
+
+    /// Um diretório que ainda não existe: sem marcador e sem git.
+    fn missing(root: PathBuf) -> Result<Seen, DbError> {
+        let text = path_text(&root)?.to_owned();
+        Ok(Seen {
+            root,
+            text,
+            marker: None,
+            common: None,
+        })
+    }
 }
 
 fn default_name(root: &Path) -> String {
@@ -208,8 +297,8 @@ fn recognize(
     if existing.root == root {
         return Ok(Some(existing));
     }
-    let original_still_there =
-        existing.root.is_dir() && marker::read(&existing.root) == Some(found);
+    let original_still_there = existing.root.is_dir()
+        && marker::read(&existing.root).map(|still| still.marker) == Some(found);
     Ok((!original_still_there).then_some(existing))
 }
 
@@ -276,128 +365,221 @@ fn identify(
     })
 }
 
-impl Db {
-    /// Abre um diretório como workspace.
-    ///
-    /// Qualquer diretório existente serve, com ou sem git e sem remote. O Trama reconhece o
-    /// diretório primeiro pelo marcador em `.trama/`, depois pelo git common dir, que junta os
-    /// worktrees de um repositório no mesmo workspace. Sem os dois, cria um workspace novo com o
-    /// nome da pasta, e o diretório vira a raiz dele. Quando o diretório não aceita escrita, o
-    /// checkout fica identificado pelo caminho canônico e a abertura devolve um aviso; só esse
-    /// checkout é reconhecido pelo caminho.
-    ///
-    /// Um diretório com `.git` direto nele entra no repositório do workspace com o mesmo git
-    /// common dir; sem esse repositório, a pasta é registrada como um, com o caminho relativo à
-    /// raiz do workspace. Uma subpasta sem `.git` próprio não faz parte do repositório de cima.
-    pub fn open_dir(&mut self, dir: &Path) -> Result<Opened, DbError> {
-        let root = canonical_dir(dir)?;
-        let root_text = path_text(&root)?.to_owned();
-        let common = git::common_dir(&root);
-        let common_text = common
-            .as_deref()
-            .map(path_text)
-            .transpose()?
-            .map(str::to_owned);
-        let vcs = if common.is_some() {
-            Vcs::Git
+/// O tipo do marcador do checkout: de workspace na raiz dele, de checkout nos outros.
+fn marker_kind(tx: &Transaction<'_>, checkout: CheckoutId) -> Result<Kind, DbError> {
+    let root: bool = tx.query_row(
+        "SELECT workspace_root FROM checkouts WHERE id = ?1",
+        [checkout.as_bytes()],
+        |row| row.get(0),
+    )?;
+    Ok(if root {
+        Kind::Workspace
+    } else {
+        Kind::Checkout
+    })
+}
+
+/// O diretório que a ação recebe, visto no disco antes da transação que decide o que fazer.
+struct Probe {
+    target: Seen,
+    exists: bool,
+}
+
+impl Probe {
+    fn of(dir: &Path) -> Result<Probe, DbError> {
+        let (target, exists) = target_path(dir)?;
+        let target = if exists {
+            Seen::of(target)?
         } else {
-            Vcs::None
+            Seen::missing(target)?
         };
-        let found = marker::read(&root);
+        Ok(Probe { target, exists })
+    }
+}
 
-        // O marcador e o git são lidos de disco antes; as consultas que decidem a identidade
-        // rodam dentro da transação que grava a decisão.
-        self.write(|tx, clock| {
-            let now = clock.now();
-            let identified = identify(tx, &root, &root_text, found, common_text.as_deref())?;
-            let (checkout_id, workspace_id) = match identified {
-                Identified::Known(checkout) => {
-                    tx.execute(
-                        "UPDATE checkouts SET root_path = ?2, vcs = ?3, git_common_dir = ?4,
-                         last_opened_at = ?5 WHERE id = ?1",
-                        params![
-                            checkout.id.as_bytes(),
-                            root_text,
-                            vcs.as_str(),
-                            common_text,
-                            now.as_millis()
-                        ],
-                    )?;
-                    (checkout.id, checkout.workspace_id)
-                }
-                Identified::New { workspace } => {
-                    // O checkout que cria o workspace é a raiz dele.
-                    let (workspace_id, workspace_root) = match workspace {
-                        Some(id) => (id, false),
-                        None => (insert_workspace(tx, &root, now)?, true),
-                    };
-                    let checkout_id = CheckoutId::new();
-                    tx.execute(
-                        "INSERT INTO checkouts (id, workspace_id, root_path, vcs, git_common_dir,
-                         identity, workspace_root, created_at, last_opened_at)
-                         VALUES (?1, ?2, ?3, ?4, ?5, 'marker', ?6, ?7, ?7)",
-                        params![
-                            checkout_id.as_bytes(),
-                            workspace_id.as_bytes(),
-                            root_text,
-                            vcs.as_str(),
-                            common_text,
-                            workspace_root,
-                            now.as_millis()
-                        ],
-                    )?;
-                    (checkout_id, workspace_id)
-                }
-            };
+/// O workspace a que o diretório visto pertence, pela mesma identificação da abertura.
+fn workspace_of(tx: &Transaction<'_>, seen: &Seen) -> Result<Option<WorkspaceId>, DbError> {
+    Ok(
+        match identify(
+            tx,
+            &seen.root,
+            &seen.text,
+            seen.ids(),
+            seen.common.as_deref(),
+        )? {
+            Identified::Known(checkout) => Some(checkout.workspace_id),
+            Identified::New { workspace } => workspace,
+        },
+    )
+}
+
+/// O que a ação vai fazer no diretório; a consulta e a ação decidem pela mesma função.
+fn decide(tx: &Transaction<'_>, probe: &Probe) -> Result<WorkspaceAvailability, DbError> {
+    if probe.exists
+        && let Some(workspace) = workspace_of(tx, &probe.target)?
+    {
+        return Ok(WorkspaceAvailability::Open { workspace });
+    }
+    Ok(WorkspaceAvailability::Create)
+}
+
+/// Abre o diretório visto como checkout e grava o marcador nele.
+///
+/// O Trama reconhece o diretório primeiro pelo marcador em `.trama/`, depois pelo git common dir,
+/// que junta os worktrees de um repositório no mesmo workspace. Sem os dois, cria um workspace
+/// novo com o nome da pasta, e o diretório vira a raiz dele. Quando o diretório não aceita
+/// escrita, o checkout fica identificado pelo caminho canônico e a abertura devolve um aviso; só
+/// esse checkout é reconhecido pelo caminho.
+///
+/// Um diretório com `.git` direto nele entra no repositório do workspace com o mesmo git common
+/// dir; sem esse repositório, a pasta é registrada como um, com o caminho relativo à raiz do
+/// workspace.
+fn open_checkout(tx: &Transaction<'_>, now: Timestamp, seen: &Seen) -> Result<Opened, DbError> {
+    let Seen {
+        root,
+        text: root_text,
+        marker: found,
+        common: common_text,
+    } = seen;
+    let found = *found;
+    let vcs = if common_text.is_some() {
+        Vcs::Git
+    } else {
+        Vcs::None
+    };
+    let identified = identify(tx, root, root_text, seen.ids(), common_text.as_deref())?;
+    let (checkout_id, workspace_id) = match identified {
+        Identified::Known(checkout) => {
             tx.execute(
-                "UPDATE workspaces SET last_opened_at = ?2 WHERE id = ?1",
-                params![workspace_id.as_bytes(), now.as_millis()],
+                "UPDATE checkouts SET root_path = ?2, vcs = ?3, git_common_dir = ?4,
+                 last_opened_at = ?5 WHERE id = ?1",
+                params![
+                    checkout.id.as_bytes(),
+                    root_text,
+                    vcs.as_str(),
+                    common_text,
+                    now.as_millis()
+                ],
             )?;
-            repositories::link(
-                tx,
-                checkout_id,
-                workspace_id,
-                &root,
-                common_text.as_deref(),
-                now,
-            )?;
-
-            let wanted = Marker {
-                workspace: workspace_id,
-                checkout: checkout_id,
+            (checkout.id, checkout.workspace_id)
+        }
+        Identified::New { workspace } => {
+            // O checkout que cria o workspace é a raiz dele.
+            let (workspace_id, workspace_root) = match workspace {
+                Some(id) => (id, false),
+                None => (insert_workspace(tx, root, now)?, true),
             };
-            let mut warnings = Vec::new();
-            let identity = if found == Some(wanted) {
-                Identity::Marker
-            } else {
-                match marker::write(&root, wanted) {
-                    Ok(()) => Identity::Marker,
-                    Err(error) => {
-                        warnings.push(OpenWarning::MarkerNotWritten {
+            let checkout_id = CheckoutId::new();
+            tx.execute(
+                "INSERT INTO checkouts (id, workspace_id, root_path, vcs, git_common_dir,
+                 identity, workspace_root, created_at, last_opened_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, 'marker', ?6, ?7, ?7)",
+                params![
+                    checkout_id.as_bytes(),
+                    workspace_id.as_bytes(),
+                    root_text,
+                    vcs.as_str(),
+                    common_text,
+                    workspace_root,
+                    now.as_millis()
+                ],
+            )?;
+            (checkout_id, workspace_id)
+        }
+    };
+    tx.execute(
+        "UPDATE workspaces SET last_opened_at = ?2 WHERE id = ?1",
+        params![workspace_id.as_bytes(), now.as_millis()],
+    )?;
+    repositories::link(
+        tx,
+        checkout_id,
+        workspace_id,
+        root,
+        common_text.as_deref(),
+        now,
+    )?;
+
+    let kind = marker_kind(tx, checkout_id)?;
+    let wanted = Found {
+        marker: Marker {
+            workspace: workspace_id,
+            checkout: checkout_id,
+        },
+        kind: Some(kind),
+    };
+    let mut warnings = Vec::new();
+    let identity = if found == Some(wanted) {
+        Identity::Marker
+    } else {
+        match marker::write(root, wanted.marker, kind) {
+            Ok(()) => Identity::Marker,
+            // Um marcador com os mesmos ids, como o do M1, continua reconhecendo o checkout
+            // mesmo sem poder ser regravado no formato novo.
+            Err(_) if found.map(|found| found.marker) == Some(wanted.marker) => Identity::Marker,
+            Err(error) => {
+                warnings.push(OpenWarning::MarkerNotWritten {
+                    reason: error.to_string(),
+                });
+                Identity::PathFallback
+            }
+        }
+    };
+    tx.execute(
+        "UPDATE checkouts SET identity = ?2 WHERE id = ?1",
+        params![checkout_id.as_bytes(), identity.as_str()],
+    )?;
+
+    let workspace = load_workspace(tx, workspace_id)?;
+    let checkout =
+        checkout_where(tx, "id = ?1", checkout_id.as_bytes())?.ok_or(DbError::NotFound {
+            entity: "checkout",
+            id: checkout_id.to_string(),
+        })?;
+    let repositories = repositories::listed(tx, workspace_id)?;
+    Ok(Opened {
+        workspace,
+        checkout,
+        repositories,
+        warnings,
+    })
+}
+
+impl Db {
+    /// O que a ação "abrir ou criar workspace" vai fazer em `dir`, sem gravar nada.
+    pub fn workspace_availability(&self, dir: &Path) -> Result<WorkspaceAvailability, DbError> {
+        let probe = Probe::of(dir)?;
+        self.read(|tx| decide(tx, &probe))
+    }
+
+    /// A ação "abrir ou criar workspace": a porta de entrada para a pessoa trabalhar num
+    /// diretório.
+    ///
+    /// Faz o que [`Db::workspace_availability`] diz. Num diretório que não existe, cria o
+    /// diretório e um workspace com raiz nele.
+    pub fn open_workspace(&mut self, dir: &Path) -> Result<Opened, DbError> {
+        // O marcador e o git são lidos de disco antes; as consultas que decidem o que fazer rodam
+        // dentro da transação que grava a decisão.
+        let probe = Probe::of(dir)?;
+        self.write(|tx, clock| match decide(tx, &probe)? {
+            WorkspaceAvailability::Open { .. } => open_checkout(tx, clock.now(), &probe.target),
+            WorkspaceAvailability::Create => {
+                if !probe.exists {
+                    fs::create_dir_all(&probe.target.root).map_err(|error| {
+                        DbError::InvalidDirectory {
+                            path: probe.target.root.clone(),
                             reason: error.to_string(),
-                        });
-                        Identity::PathFallback
-                    }
+                        }
+                    })?;
                 }
-            };
-            tx.execute(
-                "UPDATE checkouts SET identity = ?2 WHERE id = ?1",
-                params![checkout_id.as_bytes(), identity.as_str()],
-            )?;
-
-            let workspace = load_workspace(tx, workspace_id)?;
-            let checkout = checkout_where(tx, "id = ?1", checkout_id.as_bytes())?.ok_or(
-                DbError::NotFound {
-                    entity: "checkout",
-                    id: checkout_id.to_string(),
-                },
-            )?;
-            Ok(Opened {
-                workspace,
-                checkout,
-                warnings,
-            })
+                open_checkout(tx, clock.now(), &probe.target)
+            }
         })
+    }
+
+    /// O nome do M1 para [`Db::open_workspace`].
+    pub fn open_dir(&mut self, dir: &Path) -> Result<Opened, DbError> {
+        self.open_workspace(dir)
     }
 
     /// Os workspaces, do último aberto para o mais antigo.

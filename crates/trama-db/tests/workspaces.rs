@@ -54,7 +54,7 @@ fn a_directory_without_git_or_remote_becomes_a_workspace_with_one_checkout_and_a
     let mut env = env();
     let root = env.folder("notas");
 
-    let opened = env.db.open_dir(&root).unwrap();
+    let opened = env.db.open_workspace(&root).unwrap();
 
     assert!(opened.warnings.is_empty());
     assert_eq!(opened.checkout.root, root);
@@ -79,7 +79,7 @@ fn the_marker_stays_out_of_git_while_the_rest_of_dot_trama_can_be_versioned() {
     let repo = env.folder("repo");
     git(&repo, &["init", "-q"]);
 
-    env.db.open_dir(&repo).unwrap();
+    env.db.open_workspace(&repo).unwrap();
 
     let ignored = Command::new("git")
         .args(["check-ignore", "-q", ".trama/checkout.local.json"])
@@ -95,15 +95,15 @@ fn the_marker_stays_out_of_git_while_the_rest_of_dot_trama_can_be_versioned() {
 fn reopening_or_moving_the_directory_keeps_the_workspace_and_updates_only_the_path() {
     let mut env = env();
     let root = env.folder("projeto");
-    let first = env.db.open_dir(&root).unwrap();
+    let first = env.db.open_workspace(&root).unwrap();
 
-    let again = env.db.open_dir(&root).unwrap();
+    let again = env.db.open_workspace(&root).unwrap();
     assert_eq!(again.checkout.id, first.checkout.id);
     assert_eq!(again.workspace.id, first.workspace.id);
 
     let moved = env.dir.path().join("em-outro-lugar");
     fs::rename(&root, &moved).unwrap();
-    let after_move = env.db.open_dir(&moved).unwrap();
+    let after_move = env.db.open_workspace(&moved).unwrap();
 
     assert_eq!(after_move.checkout.id, first.checkout.id);
     assert_eq!(after_move.workspace.id, first.workspace.id);
@@ -125,8 +125,8 @@ fn another_worktree_of_the_same_repository_joins_the_same_workspace_as_another_c
     );
     let worktree = fs::canonicalize(env.dir.path().join("feature")).unwrap();
 
-    let main = env.db.open_dir(&repo).unwrap();
-    let other = env.db.open_dir(&worktree).unwrap();
+    let main = env.db.open_workspace(&repo).unwrap();
+    let other = env.db.open_workspace(&worktree).unwrap();
 
     assert_eq!(other.workspace.id, main.workspace.id);
     assert_ne!(other.checkout.id, main.checkout.id);
@@ -150,17 +150,17 @@ fn another_worktree_of_the_same_repository_joins_the_same_workspace_as_another_c
 fn a_copy_whose_original_still_exists_with_the_same_marker_gets_new_ids() {
     let mut env = env();
     let original = env.folder("original");
-    let first = env.db.open_dir(&original).unwrap();
+    let first = env.db.open_workspace(&original).unwrap();
     let copy = env.dir.path().join("copia");
     copy_dir(&original, &copy);
 
-    let copied = env.db.open_dir(&copy).unwrap();
+    let copied = env.db.open_workspace(&copy).unwrap();
 
     assert_ne!(copied.checkout.id, first.checkout.id);
     assert_ne!(copied.workspace.id, first.workspace.id);
     let copy_marker = fs::read_to_string(marker_path(&copy)).unwrap();
     assert!(copy_marker.contains(&copied.checkout.id.to_string()));
-    let reopened = env.db.open_dir(&original).unwrap();
+    let reopened = env.db.open_workspace(&original).unwrap();
     assert_eq!(reopened.checkout.id, first.checkout.id);
     assert_eq!(env.db.list_workspaces().unwrap().len(), 2);
 }
@@ -174,8 +174,8 @@ fn a_read_only_directory_is_identified_by_its_canonical_path_with_a_warning() {
     let root = env.folder("somente-leitura");
     fs::set_permissions(&root, fs::Permissions::from_mode(0o555)).unwrap();
 
-    let first = env.db.open_dir(&root);
-    let second = env.db.open_dir(&root);
+    let first = env.db.open_workspace(&root);
+    let second = env.db.open_workspace(&root);
     fs::set_permissions(&root, fs::Permissions::from_mode(0o755)).unwrap();
     let (first, second) = (first.unwrap(), second.unwrap());
 
@@ -190,7 +190,7 @@ fn a_read_only_directory_is_identified_by_its_canonical_path_with_a_warning() {
 fn a_checkout_whose_registered_path_is_gone_is_unavailable() {
     let mut env = env();
     let root = env.folder("temporario");
-    let opened = env.db.open_dir(&root).unwrap();
+    let opened = env.db.open_workspace(&root).unwrap();
     assert_eq!(
         env.db.checkout_availability(opened.checkout.id).unwrap(),
         Availability::Available
@@ -215,10 +215,10 @@ fn the_default_name_is_the_folder_of_the_first_checkout() {
         &["worktree", "add", "-q", "../outra-pasta", "-b", "outra"],
     );
 
-    let first = env.db.open_dir(&repo).unwrap();
+    let first = env.db.open_workspace(&repo).unwrap();
     let second = env
         .db
-        .open_dir(&env.dir.path().join("outra-pasta"))
+        .open_workspace(&env.dir.path().join("outra-pasta"))
         .unwrap();
 
     assert_eq!(first.workspace.name, "meu-app");
@@ -229,7 +229,7 @@ fn the_default_name_is_the_folder_of_the_first_checkout() {
 fn a_workspace_can_be_renamed_and_the_name_persists() {
     let mut env = env();
     let root = env.folder("pasta");
-    let opened = env.db.open_dir(&root).unwrap();
+    let opened = env.db.open_workspace(&root).unwrap();
 
     let renamed = env
         .db
@@ -249,7 +249,7 @@ fn a_workspace_can_be_renamed_and_the_name_persists() {
     drop(env.db);
     let mut db = Db::open(&path, env.clock.clone()).unwrap();
     assert_eq!(db.workspace(opened.workspace.id).unwrap().name, "Trama");
-    let reopened = db.open_dir(&root).unwrap();
+    let reopened = db.open_workspace(&root).unwrap();
     assert_eq!(
         reopened.workspace.name, "Trama",
         "reabrir não volta ao nome da pasta"
@@ -261,11 +261,11 @@ fn workspaces_are_listed_with_the_last_opened_first() {
     let mut env = env();
     let first = env.folder("primeiro");
     let second = env.folder("segundo");
-    let a = env.db.open_dir(&first).unwrap().workspace.id;
+    let a = env.db.open_workspace(&first).unwrap().workspace.id;
     env.clock.advance(1_000);
-    let b = env.db.open_dir(&second).unwrap().workspace.id;
+    let b = env.db.open_workspace(&second).unwrap().workspace.id;
     env.clock.advance(1_000);
-    env.db.open_dir(&first).unwrap();
+    env.db.open_workspace(&first).unwrap();
 
     let order: Vec<_> = env
         .db
@@ -279,18 +279,21 @@ fn workspaces_are_listed_with_the_last_opened_first() {
 }
 
 #[test]
-fn a_missing_path_or_a_file_is_not_a_directory_to_open() {
+fn a_file_or_a_path_under_a_file_is_not_a_directory_to_open() {
     let mut env = env();
-    let missing = env.dir.path().join("nao-existe");
     let file = env.dir.path().join("arquivo.txt");
     fs::write(&file, "texto").unwrap();
 
     assert!(matches!(
-        env.db.open_dir(&missing),
+        env.db.open_workspace(&file),
         Err(DbError::InvalidDirectory { .. })
     ));
     assert!(matches!(
-        env.db.open_dir(&file),
+        env.db.open_workspace(&file.join("sub")),
+        Err(DbError::InvalidDirectory { .. })
+    ));
+    assert!(matches!(
+        env.db.workspace_availability(&file),
         Err(DbError::InvalidDirectory { .. })
     ));
     assert!(env.db.list_workspaces().unwrap().is_empty());
@@ -300,13 +303,13 @@ fn a_missing_path_or_a_file_is_not_a_directory_to_open() {
 fn a_new_folder_at_the_path_of_a_moved_checkout_gets_its_own_ids_and_the_moved_one_keeps_them() {
     let mut env = env();
     let original = env.folder("projeto");
-    let first = env.db.open_dir(&original).unwrap();
+    let first = env.db.open_workspace(&original).unwrap();
     let moved = env.dir.path().join("movido");
     fs::rename(&original, &moved).unwrap();
     let newcomer = env.folder("projeto");
 
-    let at_old_path = env.db.open_dir(&newcomer).unwrap();
-    let after_move = env.db.open_dir(&moved).unwrap();
+    let at_old_path = env.db.open_workspace(&newcomer).unwrap();
+    let after_move = env.db.open_workspace(&moved).unwrap();
 
     assert_ne!(at_old_path.checkout.id, first.checkout.id);
     assert_ne!(at_old_path.workspace.id, first.workspace.id);
@@ -326,7 +329,7 @@ fn without_a_marker_the_git_common_dir_decides_before_the_registered_path() {
     );
     git(&first_repo, &["worktree", "add", "-q", "../wt", "-b", "wt"]);
     let worktree = fs::canonicalize(env.dir.path().join("wt")).unwrap();
-    let old = env.db.open_dir(&worktree).unwrap();
+    let old = env.db.open_workspace(&worktree).unwrap();
     git(&first_repo, &["worktree", "remove", "--force", "../wt"]);
     let second_repo = env.folder("segundo");
     git(&second_repo, &["init", "-q"]);
@@ -338,9 +341,9 @@ fn without_a_marker_the_git_common_dir_decides_before_the_registered_path() {
         &second_repo,
         &["worktree", "add", "-q", "../wt", "-b", "wt"],
     );
-    let second = env.db.open_dir(&second_repo).unwrap();
+    let second = env.db.open_workspace(&second_repo).unwrap();
 
-    let reused_path = env.db.open_dir(&worktree).unwrap();
+    let reused_path = env.db.open_workspace(&worktree).unwrap();
 
     assert_eq!(reused_path.workspace.id, second.workspace.id);
     assert_ne!(reused_path.checkout.id, old.checkout.id);

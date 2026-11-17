@@ -138,31 +138,37 @@ pub(crate) fn link(
     Ok(())
 }
 
+/// Os repositórios de um workspace, pelo caminho, cada um com a disponibilidade da pasta.
+pub(crate) fn listed(
+    conn: &Connection,
+    workspace: WorkspaceId,
+) -> Result<Vec<ListedRepository>, DbError> {
+    let root = workspace_root(conn, workspace)?;
+    let mut statement = conn.prepare(&format!(
+        "SELECT {COLUMNS} FROM repositories WHERE workspace_id = ?1
+         ORDER BY path, created_at, id"
+    ))?;
+    let rows = statement.query_map([workspace.as_bytes()], read_repository)?;
+    rows.map(|row| {
+        let repository = row?.into_repository()?;
+        let present = root
+            .as_ref()
+            .is_some_and(|root| root.join(&repository.path).is_dir());
+        Ok(ListedRepository {
+            repository,
+            availability: if present {
+                Availability::Available
+            } else {
+                Availability::Unavailable
+            },
+        })
+    })
+    .collect()
+}
+
 impl Db {
     /// Os repositórios de um workspace, pelo caminho, cada um com a disponibilidade da pasta.
     pub fn repositories(&self, workspace: WorkspaceId) -> Result<Vec<ListedRepository>, DbError> {
-        self.read(|tx| {
-            let root = workspace_root(tx, workspace)?;
-            let mut statement = tx.prepare(&format!(
-                "SELECT {COLUMNS} FROM repositories WHERE workspace_id = ?1
-                 ORDER BY path, created_at, id"
-            ))?;
-            let rows = statement.query_map([workspace.as_bytes()], read_repository)?;
-            rows.map(|row| {
-                let repository = row?.into_repository()?;
-                let present = root
-                    .as_ref()
-                    .is_some_and(|root| root.join(&repository.path).is_dir());
-                Ok(ListedRepository {
-                    repository,
-                    availability: if present {
-                        Availability::Available
-                    } else {
-                        Availability::Unavailable
-                    },
-                })
-            })
-            .collect()
-        })
+        self.read(|tx| listed(tx, workspace))
     }
 }
