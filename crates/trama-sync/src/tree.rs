@@ -266,6 +266,36 @@ impl Tree {
         hash.map(|hash| self.commit(hash)).transpose()
     }
 
+    /// Se as duas linhas do tempo estão no mesmo estado: se viram as mesmas mudanças.
+    ///
+    /// Os heads gravados podem diferir no mesmo estado, porque [`Heads::union`] guarda também um
+    /// head que é ancestral de outro.
+    pub fn same_state(&self, a: &Heads, b: &Heads) -> Result<bool, SyncError> {
+        Ok(self.state(a)? == self.state(b)?)
+    }
+
+    /// Os heads sem os que são ancestrais de outro head: o estado, que não depende de como os
+    /// heads foram juntados.
+    fn state(&self, at: &Heads) -> Result<Heads, SyncError> {
+        let heads = self.known(at)?;
+        if heads.len() < 2 {
+            return Ok(at.clone());
+        }
+        let kept = heads.iter().filter(|head| {
+            let others: Vec<ChangeHash> = heads
+                .iter()
+                .filter(|other| other != head)
+                .copied()
+                .collect();
+            // As mudanças que os outros heads não viram; um ancestral deles fica de fora.
+            self.doc
+                .get_changes_meta(&others)
+                .iter()
+                .any(|change| change.hash == **head)
+        });
+        Ok(Heads::new(kept.copied().collect()))
+    }
+
     /// Os heads, se todos são mudanças que a árvore tem.
     fn known<'a>(&self, at: &'a Heads) -> Result<&'a [ChangeHash], SyncError> {
         match self.doc.get_missing_deps(&at.0).first() {

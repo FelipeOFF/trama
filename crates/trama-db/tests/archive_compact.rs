@@ -9,7 +9,8 @@ use std::path::{Path, PathBuf};
 
 use trama_core::Timeline;
 use trama_db::{
-    ArchiveAvailability, ArchiveUnavailable, DbError, MountAvailability, MountUnavailable,
+    ArchiveAvailability, ArchiveUnavailable, CompactAvailability, CompactUnavailable, DbError,
+    MountAvailability, MountUnavailable,
 };
 
 fn write(root: &Path, relative: &str, body: impl AsRef<[u8]>) {
@@ -106,5 +107,82 @@ fn an_archived_timeline_cannot_be_mounted_and_the_mount_records_nothing() {
     assert_eq!(
         env.db.checkouts(env.opened.checkout.workspace_id).unwrap(),
         [env.opened.checkout.clone()]
+    );
+}
+
+#[test]
+fn compaction_is_available_when_all_live_timelines_are_in_the_same_state() {
+    let (mut env, main) = synced();
+    env.db.fork_timeline(main.id).unwrap();
+
+    assert_eq!(
+        env.db.compact_availability(main.tree_id).unwrap(),
+        CompactAvailability::Available
+    );
+}
+
+#[test]
+fn compaction_waits_for_a_live_timeline_in_another_state_until_it_is_archived() {
+    let (mut env, main) = synced();
+    let fork = env.db.fork_timeline(main.id).unwrap();
+    let late = env.db.fork_timeline(main.id).unwrap();
+    write(&env.opened.checkout.root, "a.txt", "um, editado\n");
+    env.db.sync_checkout(env.opened.checkout.id).unwrap();
+
+    assert_eq!(
+        env.db.compact_availability(main.tree_id).unwrap(),
+        CompactAvailability::Unavailable(CompactUnavailable::Diverged {
+            tree: main.tree_id,
+            reference: main.id,
+            diverged: vec![fork.id, late.id],
+        })
+    );
+
+    env.db.archive_timeline(fork.id).unwrap();
+    env.db.archive_timeline(late.id).unwrap();
+    assert_eq!(
+        env.db.compact_availability(main.tree_id).unwrap(),
+        CompactAvailability::Available
+    );
+}
+
+#[test]
+fn a_tree_that_exchanged_a_package_with_another_instance_does_not_compact() {
+    let (mut env, main) = synced();
+    // O pacote de mudanças ainda não existe; a árvore fica compartilhada direto no banco.
+    rusqlite::Connection::open(env.db_path())
+        .unwrap()
+        .execute(
+            "UPDATE trees SET shared = 1 WHERE id = ?1",
+            [main.tree_id.as_bytes()],
+        )
+        .unwrap();
+    // Compartilhada pesa mais que linhas do tempo em estados diferentes.
+    env.db.fork_timeline(main.id).unwrap();
+    write(&env.opened.checkout.root, "a.txt", "um, editado\n");
+    env.db.sync_checkout(env.opened.checkout.id).unwrap();
+
+    assert_eq!(
+        env.db.compact_availability(main.tree_id).unwrap(),
+        CompactAvailability::Unavailable(CompactUnavailable::Shared { tree: main.tree_id })
+    );
+}
+
+#[test]
+fn a_tree_without_a_live_timeline_does_not_compact() {
+    let mut env = common::env();
+    let root = env.opened.checkout.root.clone();
+    common::git(&root, &["init", "-q"]);
+    write(&root, "README.md", "olá\n");
+    common::git(&root, &["add", "--", "README.md"]);
+    common::git(&root, &["commit", "-q", "--no-verify", "-m", "primeiro"]);
+    let checkout = env.db.open_dir(&root).unwrap().checkout.id;
+    // A linha do tempo principal de uma revisão não fica montada, então pode ser arquivada.
+    let main = env.db.tree_from_git_revision(checkout, "HEAD").unwrap();
+    env.db.archive_timeline(main.id).unwrap();
+
+    assert_eq!(
+        env.db.compact_availability(main.tree_id).unwrap(),
+        CompactAvailability::Unavailable(CompactUnavailable::NoLiveTimeline { tree: main.tree_id })
     );
 }
