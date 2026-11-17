@@ -89,6 +89,11 @@ impl Db {
         })
     }
 
+    /// O instante atual, pelo relógio do banco.
+    pub(crate) fn now(&self) -> Timestamp {
+        self.clock.now()
+    }
+
     /// Roda uma mutação numa transação `BEGIN IMMEDIATE`, que reserva a escrita já no início.
     ///
     /// O commit só acontece se a closure terminar sem erro; com erro, nada fica gravado.

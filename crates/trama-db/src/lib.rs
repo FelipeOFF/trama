@@ -6,6 +6,7 @@
 mod db;
 mod error;
 mod git;
+mod limits;
 mod marker;
 pub mod migrate;
 mod queue;

@@ -105,6 +105,26 @@ impl TurnState {
         !self.is_open()
     }
 
+    /// O estado de um turno depois que o provider avisa que um limite de uso acabou.
+    ///
+    /// Com horário de volta e retomada automática ligada, o turno espera em `waiting` até esse
+    /// horário. Sem horário de volta, falha com `rate_limited`. Com a retomada desligada, falha
+    /// com `rate_limited` e guarda o horário de volta.
+    pub fn after_usage_limit(
+        resume_at: Option<Timestamp>,
+        auto_resume: bool,
+        message: String,
+    ) -> TurnState {
+        match resume_at {
+            Some(resume_at) if auto_resume => TurnState::Waiting { resume_at },
+            resume_at => TurnState::Failed {
+                category: FailureCategory::RateLimited,
+                message,
+                resume_at,
+            },
+        }
+    }
+
     /// Confere se o turno pode passar deste estado para `next`.
     ///
     /// De `pending`: `streaming`, `waiting`, `cancelled` ou `failed`. De `streaming`: `waiting`,
@@ -243,6 +263,52 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_usage_limit_with_a_return_time_waits_until_it_when_auto_resume_is_on() {
+        let resume_at = Timestamp::from_millis(9_000);
+        assert_eq!(
+            TurnState::after_usage_limit(Some(resume_at), true, "limite".to_owned()),
+            TurnState::Waiting { resume_at }
+        );
+    }
+
+    #[test]
+    fn a_usage_limit_without_a_return_time_fails_as_rate_limited() {
+        for auto_resume in [true, false] {
+            assert_eq!(
+                TurnState::after_usage_limit(None, auto_resume, "limite".to_owned()),
+                TurnState::Failed {
+                    category: FailureCategory::RateLimited,
+                    message: "limite".to_owned(),
+                    resume_at: None,
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn with_auto_resume_off_a_usage_limit_fails_and_keeps_the_return_time() {
+        let resume_at = Timestamp::from_millis(9_000);
+        assert_eq!(
+            TurnState::after_usage_limit(Some(resume_at), false, "limite".to_owned()),
+            TurnState::Failed {
+                category: FailureCategory::RateLimited,
+                message: "limite".to_owned(),
+                resume_at: Some(resume_at),
+            }
+        );
+    }
+
+    #[test]
+    fn waiting_resumes_to_streaming_and_can_be_cancelled_or_fail() {
+        let waiting = TurnState::Waiting {
+            resume_at: Timestamp::from_millis(1),
+        };
+        assert!(waiting.check_transition(&TurnState::Streaming).is_ok());
+        assert!(waiting.check_transition(&TurnState::Cancelled).is_ok());
+        assert!(waiting.is_open());
     }
 
     #[test]

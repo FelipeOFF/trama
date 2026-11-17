@@ -68,6 +68,12 @@ pub enum DbError {
         /// O turno.
         turn: String,
     },
+    /// O turno não está em `waiting`, então não há o que retomar.
+    #[error("o turno {turn} não está esperando a volta de um limite de uso")]
+    NotWaiting {
+        /// O turno.
+        turn: String,
+    },
     /// Uma transição de estado que o turno não permite.
     #[error(transparent)]
     InvalidTransition(#[from] trama_core::InvalidTransition),

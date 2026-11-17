@@ -17,7 +17,7 @@ use crate::{Db, DbError};
 /// A versão do formato JSON do conteúdo das mensagens.
 pub(crate) const CONTENT_VERSION: u32 = 1;
 
-const TURN_COLUMNS: &str = "id, thread_id, turn_index, runner_id, provider_id, model_id, state, \
+pub(crate) const TURN_COLUMNS: &str = "id, thread_id, turn_index, runner_id, provider_id, model_id, state, \
                             stop_reason, failure_category, failure_message, resume_at, \
                             input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, \
                             started_at, finished_at";
@@ -137,7 +137,7 @@ fn state_columns(state: &TurnState) -> StateColumns {
     columns
 }
 
-struct RawTurn {
+pub(crate) struct RawTurn {
     id: Vec<u8>,
     thread_id: Vec<u8>,
     index: u32,
@@ -154,7 +154,7 @@ struct RawTurn {
     finished_at: Option<i64>,
 }
 
-fn read_turn(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawTurn> {
+pub(crate) fn read_turn(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawTurn> {
     let input: Option<i64> = row.get(11)?;
     let usage = match input {
         Some(input) => Some([input, row.get(12)?, row.get(13)?, row.get(14)?]),
@@ -179,7 +179,7 @@ fn read_turn(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawTurn> {
 }
 
 impl RawTurn {
-    fn into_turn(self) -> Result<Turn, DbError> {
+    pub(crate) fn into_turn(self) -> Result<Turn, DbError> {
         let resume_at = self.resume_at.map(Timestamp::from_millis);
         let state = match self.state.as_str() {
             "pending" => TurnState::Pending,
@@ -446,6 +446,29 @@ pub(crate) fn open_turn_with(
     Ok((turn, messages))
 }
 
+/// Leva o turno a `next` dentro da transação: confere a transição, sobe a `mutation_version`,
+/// grava o estado e, se o turno terminou com mensagens na fila, abre o próximo turno com elas.
+pub(crate) fn advance_in(
+    tx: &Transaction<'_>,
+    turn: TurnId,
+    next: &TurnState,
+    usage: Option<TokenUsage>,
+    expected: MutationVersion,
+    now: Timestamp,
+) -> Result<Turn, DbError> {
+    let current = load_turn(tx, turn)?;
+    current.state.check_transition(next)?;
+    claim_version(tx, current.thread_id, expected, now)?;
+    set_turn_state(tx, turn, next, usage, now)?;
+    if next.is_final() {
+        let leftover = take_queue(tx, current.thread_id)?;
+        if !leftover.is_empty() {
+            open_turn_with(tx, current.thread_id, &current.model, &leftover, now)?;
+        }
+    }
+    load_turn(tx, turn)
+}
+
 /// Grava o novo estado do turno; um estado final ganha `finished_at`.
 pub(crate) fn set_turn_state(
     tx: &Transaction<'_>,
@@ -543,20 +566,7 @@ impl Db {
         usage: Option<TokenUsage>,
         expected: MutationVersion,
     ) -> Result<Turn, DbError> {
-        self.write(|tx, clock| {
-            let now = clock.now();
-            let current = load_turn(tx, turn)?;
-            current.state.check_transition(&next)?;
-            claim_version(tx, current.thread_id, expected, now)?;
-            set_turn_state(tx, turn, &next, usage, now)?;
-            if next.is_final() {
-                let leftover = take_queue(tx, current.thread_id)?;
-                if !leftover.is_empty() {
-                    open_turn_with(tx, current.thread_id, &current.model, &leftover, now)?;
-                }
-            }
-            load_turn(tx, turn)
-        })
+        self.write(|tx, clock| advance_in(tx, turn, &next, usage, expected, clock.now()))
     }
 
     /// Grava uma mensagem no fim de um turno aberto.
