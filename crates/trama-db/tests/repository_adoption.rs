@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use common::git;
 use tempfile::TempDir;
 use trama_core::{CheckoutId, RepositoryId, ThreadId, WorkspaceId};
-use trama_db::{Db, ListedRepository};
+use trama_db::{Db, DbError, ListedRepository};
 
 struct Env {
     dir: TempDir,
@@ -164,4 +164,97 @@ fn a_repository_found_by_the_git_common_dir_of_a_worktree_inside_the_workspace_i
         "o checkout fora do workspace continua reconhecido pelo marcador"
     );
     assert_eq!(env.db.checkouts(workspace).unwrap().len(), 3);
+}
+
+#[test]
+fn the_old_workspace_left_empty_by_the_adoption_is_deleted() {
+    let mut env = env();
+    let root = env.folder("acme");
+    let api = env.repo("acme/api");
+    let source = env.repo("fonte");
+    let own = env.db.open_workspace(&api).unwrap();
+    let other = env.db.open_workspace(&source).unwrap();
+    git(
+        &source,
+        &["worktree", "add", "-q", "../acme/fonte-wt", "-b", "wt"],
+    );
+
+    let opened = env.db.open_workspace(&root).unwrap();
+
+    assert_eq!(paths(&opened.repositories), [rel("api"), rel("fonte-wt")]);
+    assert_eq!(env.db.list_workspaces().unwrap(), [opened.workspace]);
+    for old in [own.workspace.id, other.workspace.id] {
+        assert!(matches!(
+            env.db.workspace(old),
+            Err(DbError::NotFound {
+                entity: "workspace",
+                ..
+            })
+        ));
+        assert!(env.db.checkouts(old).unwrap().is_empty());
+        assert!(env.db.repositories(old).unwrap().is_empty());
+    }
+}
+
+#[test]
+fn a_repository_inside_the_root_of_another_workspace_stays_there_without_moving_back_and_forth() {
+    let mut env = env();
+    let root = env.folder("acme");
+    let clientes = env.folder("acme/clientes");
+    env.repo("acme/clientes/web");
+    let group = env.db.open_workspace(&clientes).unwrap();
+    let web = group.repositories[0].repository.id;
+    let checkout = *env.checkouts_of(group.workspace.id, web).first().unwrap();
+    let thread = env.db.create_thread(checkout, Some("web")).unwrap();
+
+    let around = env.db.open_workspace(&root).unwrap();
+    let inside = env.db.open_workspace(&clientes).unwrap();
+    let around_again = env.db.open_workspace(&root).unwrap();
+
+    assert!(
+        around.repositories.is_empty(),
+        "web é do workspace de dentro"
+    );
+    assert!(around_again.repositories.is_empty());
+    assert_eq!(inside.workspace.id, group.workspace.id);
+    assert_eq!(inside.repositories, group.repositories);
+    assert_eq!(env.db.thread(thread.id).unwrap(), thread);
+    assert_eq!(env.db.list_workspaces().unwrap().len(), 2);
+}
+
+#[test]
+fn the_old_workspace_that_keeps_another_repository_is_not_deleted() {
+    let mut env = env();
+    let root = env.folder("acme");
+    let api = env.repo("acme/api");
+    let core = env.repo("acme/api/libs/core");
+    let own = env.db.open_workspace(&api).unwrap();
+    assert_eq!(paths(&own.repositories), [rel(""), rel("libs/core")]);
+    let core_repository = own.repositories[1].repository.id;
+    let core_checkout = *env
+        .checkouts_of(own.workspace.id, core_repository)
+        .first()
+        .unwrap();
+    let thread = env.db.create_thread(core_checkout, Some("core")).unwrap();
+
+    let opened = env.db.open_workspace(&root).unwrap();
+
+    assert_eq!(paths(&opened.repositories), [rel("api")]);
+    assert_eq!(
+        opened.repositories[0].repository.id,
+        own.repositories[0].repository.id
+    );
+    assert_eq!(env.db.list_workspaces().unwrap().len(), 2);
+    let kept: Vec<_> = env
+        .db
+        .checkouts(own.workspace.id)
+        .unwrap()
+        .into_iter()
+        .map(|checkout| checkout.id)
+        .collect();
+    assert_eq!(kept, [core_checkout]);
+    assert_eq!(env.db.thread(thread.id).unwrap(), thread);
+    let direct = env.db.open_workspace(&core).unwrap();
+    assert_eq!(direct.workspace.id, own.workspace.id);
+    assert_eq!(direct.checkout.id, core_checkout);
 }
