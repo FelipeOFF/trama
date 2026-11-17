@@ -1,7 +1,7 @@
 //! Pacotes de mudanças: uma instância exporta as mudanças de uma linha do tempo, e outra as
 //! importa, sem rede.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use trama_core::{CheckoutId, Timeline, TimelineId, Timestamp, TreeId};
@@ -117,12 +117,11 @@ impl Db {
             let document = trees::load(tx, tree.id, trees::actor(tx)?)?;
             let heads = trees::heads(tx, timeline)?;
             let changes = document.changes(&heads, have)?;
-            let mut cited: Vec<ContentHash> = Vec::new();
+            let mut cited = BTreeSet::new();
             for change in &changes {
                 cited.extend(change.blobs()?);
             }
-            cited.sort();
-            cited.dedup();
+            let cited: Vec<ContentHash> = cited.into_iter().collect();
             let mut found_blobs = trees::blobs(tx, tree.id, &cited)?;
             let blobs = cited
                 .into_iter()

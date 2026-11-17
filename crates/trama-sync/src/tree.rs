@@ -117,6 +117,16 @@ impl Change {
         blobs.dedup();
         Ok(blobs)
     }
+
+    /// O hash da mudança, que a identifica no histórico.
+    pub fn hash(&self) -> &[u8; 32] {
+        &self.hash
+    }
+
+    /// Os bytes da mudança, que [`Tree::load`] lê de volta.
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
 }
 
 /// Os hashes que a mudança grava como blob de um arquivo.
@@ -141,18 +151,6 @@ fn puts(change: &automerge::Change, key: &str) -> Vec<ScalarValue> {
             _ => None,
         })
         .collect()
-}
-
-impl Change {
-    /// O hash da mudança, que a identifica no histórico.
-    pub fn hash(&self) -> &[u8; 32] {
-        &self.hash
-    }
-
-    /// Os bytes da mudança, que [`Tree::load`] lê de volta.
-    pub fn bytes(&self) -> &[u8] {
-        &self.bytes
-    }
 }
 
 /// O resultado de gravar edições: a mudança nova e os heads depois dela.
@@ -400,11 +398,10 @@ impl Tree {
             }
             carried.insert(*hash);
         }
-        let mut cited: Vec<ContentHash> = cited.into_iter().collect();
-        cited.sort();
         if let Some(hash) = cited
             .into_iter()
-            .find(|hash| !carried.contains(hash) && !stored.contains(hash))
+            .filter(|hash| !carried.contains(hash) && !stored.contains(hash))
+            .min()
         {
             return Err(PackError::MissingBlob { hash });
         }
