@@ -1,7 +1,8 @@
 //! A busca, no disco, dos repositórios internos de um workspace, só com a biblioteca padrão.
 
+use std::ffi::OsStr;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use crate::git;
 
@@ -30,6 +31,37 @@ pub(crate) fn inner_repositories(root: &Path) -> Vec<PathBuf> {
     found
 }
 
+/// Se a busca a partir de `root` encontra `folder`, sem percorrer o resto do workspace: `folder`
+/// tem `.git` direto nela, fica dentro de `root` sem pasta oculta, link simbólico nem outra pasta
+/// com `.git` no caminho e não é submódulo do repositório da raiz.
+pub(crate) fn finds(root: &Path, folder: &Path) -> bool {
+    let Ok(relative) = folder.strip_prefix(root) else {
+        return false;
+    };
+    let mut components = relative.components().peekable();
+    if components.peek().is_none() {
+        return false;
+    }
+    let mut current = root.to_path_buf();
+    while let Some(component) = components.next() {
+        let Component::Normal(name) = component else {
+            return false;
+        };
+        current.push(name);
+        let last = components.peek().is_none();
+        let followed =
+            !hidden(name) && fs::symlink_metadata(&current).is_ok_and(|metadata| metadata.is_dir());
+        if !followed || git::common_dir(&current).is_some() != last {
+            return false;
+        }
+    }
+    !Submodules::of(root).contains(folder)
+}
+
+fn hidden(name: &OsStr) -> bool {
+    name.as_encoded_bytes().starts_with(b".")
+}
+
 /// As subpastas de `dir` que não são ocultas nem links simbólicos.
 fn subfolders(dir: &Path) -> Vec<PathBuf> {
     let Ok(entries) = fs::read_dir(dir) else {
@@ -37,7 +69,7 @@ fn subfolders(dir: &Path) -> Vec<PathBuf> {
     };
     entries
         .filter_map(Result::ok)
-        .filter(|entry| !entry.file_name().as_encoded_bytes().starts_with(b"."))
+        .filter(|entry| !hidden(&entry.file_name()))
         .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
         .map(|entry| entry.path())
         .collect()

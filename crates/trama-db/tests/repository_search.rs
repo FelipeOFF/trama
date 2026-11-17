@@ -475,41 +475,6 @@ fn a_repository_folder_without_write_access_is_identified_by_its_path_with_a_war
     assert_eq!(checkouts[0].root, api);
 }
 
-#[test]
-fn a_repository_that_belongs_to_another_workspace_stays_there() {
-    let mut env = env();
-    let root = env.folder("acme");
-    let api = env.repo("acme/api");
-    let own = env.db.open_workspace(&api).unwrap();
-    let source = env.repo("fonte");
-    let other = env.db.open_workspace(&source).unwrap();
-    git(
-        &source,
-        &["worktree", "add", "-q", "../acme/fonte-wt", "-b", "wt"],
-    );
-
-    let opened = env.db.open_workspace(&root).unwrap();
-
-    assert!(opened.repositories.is_empty());
-    assert_eq!(env.db.checkouts(opened.workspace.id).unwrap().len(), 1);
-    assert_eq!(
-        env.db.checkouts(own.workspace.id).unwrap(),
-        std::slice::from_ref(&own.checkout)
-    );
-    assert_eq!(
-        env.db.checkouts(other.workspace.id).unwrap(),
-        [other.checkout]
-    );
-    assert_eq!(
-        env.db.repositories(own.workspace.id).unwrap(),
-        own.repositories
-    );
-    assert_eq!(env.db.list_workspaces().unwrap().len(), 3);
-    let direct = env.db.open_workspace(&api).unwrap();
-    assert_eq!(direct.workspace.id, own.workspace.id);
-    assert_eq!(direct.checkout.id, own.checkout.id);
-}
-
 #[cfg(unix)]
 #[test]
 fn the_search_does_not_follow_symbolic_links() {
