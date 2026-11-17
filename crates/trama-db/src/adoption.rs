@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use rusqlite::{Transaction, named_params};
-use trama_core::{CheckoutId, RepositoryId, WorkspaceId};
+use trama_core::{CheckoutId, RepositoryId, Timestamp, WorkspaceId};
 
 use crate::{DbError, repositories};
 
@@ -27,7 +27,7 @@ const MOVED: &str = "workspace_id = :from
          OR (repository_id IS NULL AND git_common_dir = :common))";
 
 /// Move para `workspace` o repositório de outro workspace a que a pasta pertence, com todos os
-/// checkouts dele e as threads desses checkouts.
+/// checkouts dele e as threads desses checkouts; a `mutation_version` de cada thread movida sobe.
 ///
 /// O repositório é o do checkout da pasta ou, sem ele, o do outro workspace com o mesmo git common
 /// dir. Os checkouts do outro workspace ainda sem repositório e com o mesmo git common dir vão
@@ -42,6 +42,7 @@ const MOVED: &str = "workspace_id = :from
 /// Tudo roda na transação de quem chama: ou tudo muda, ou nada.
 pub(crate) fn adopt(
     tx: &Transaction<'_>,
+    now: Timestamp,
     workspace: WorkspaceId,
     stray: &Stray<'_>,
 ) -> Result<bool, DbError> {
@@ -78,12 +79,14 @@ pub(crate) fn adopt(
         },
     )?;
     tx.execute(
-        "UPDATE threads SET workspace_id = :to
+        "UPDATE threads SET workspace_id = :to, mutation_version = mutation_version + 1,
+         updated_at = :now
          WHERE workspace_id = :from
            AND checkout_id IN (SELECT id FROM checkouts WHERE workspace_id = :to)",
         named_params! {
             ":from": stray.from.as_bytes(),
             ":to": workspace.as_bytes(),
+            ":now": now.as_millis(),
         },
     )?;
     tx.execute(

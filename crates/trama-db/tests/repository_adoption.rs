@@ -8,9 +8,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use common::git;
+use rusqlite::Connection;
 use tempfile::TempDir;
 use trama_core::{CheckoutId, RepositoryId, ThreadId, WorkspaceId};
-use trama_db::{Db, DbError, ListedRepository};
+use trama_db::{Db, DbError, ListedRepository, WorkspaceAvailability};
 
 struct Env {
     dir: TempDir,
@@ -257,4 +258,89 @@ fn the_old_workspace_that_keeps_another_repository_is_not_deleted() {
     let direct = env.db.open_workspace(&core).unwrap();
     assert_eq!(direct.workspace.id, own.workspace.id);
     assert_eq!(direct.checkout.id, core_checkout);
+}
+
+#[test]
+fn the_mutation_version_of_each_moved_thread_goes_up() {
+    let mut env = env();
+    let root = env.folder("acme");
+    let api = env.repo("acme/api");
+    let own = env.db.open_workspace(&api).unwrap();
+    let first = env.db.create_thread(own.checkout.id, Some("um")).unwrap();
+    let first = env
+        .db
+        .rename_thread(first.id, Some("um de novo"), first.mutation_version)
+        .unwrap();
+    let second = env.db.create_thread(own.checkout.id, Some("dois")).unwrap();
+
+    env.db.open_workspace(&root).unwrap();
+
+    for before in [first, second] {
+        let after = env.db.thread(before.id).unwrap();
+        assert_eq!(after.mutation_version, before.mutation_version.next());
+        assert!(matches!(
+            env.db
+                .rename_thread(before.id, Some("velha"), before.mutation_version),
+            Err(DbError::Conflict { .. })
+        ));
+    }
+}
+
+#[test]
+fn the_adoption_is_atomic_and_a_failure_moving_one_thread_leaves_everything_where_it_was() {
+    let mut env = env();
+    let root = env.folder("acme");
+    let api = env.repo("acme/api");
+    git(
+        &api,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "../../api-feature",
+            "-b",
+            "feature",
+        ],
+    );
+    let own = env.db.open_workspace(&api).unwrap();
+    let feature = env.db.open_workspace(&env.path("api-feature")).unwrap();
+    let at_api = env.db.create_thread(own.checkout.id, Some("api")).unwrap();
+    let at_feature = env
+        .db
+        .create_thread(feature.checkout.id, Some("feature"))
+        .unwrap();
+    let checkouts = env.db.checkouts(own.workspace.id).unwrap();
+    let raw = Connection::open(env.dir.path().join("trama.db")).unwrap();
+    raw.execute_batch(
+        "CREATE TRIGGER falha_ao_mover BEFORE UPDATE OF workspace_id ON threads
+         WHEN OLD.title = 'feature'
+         BEGIN SELECT RAISE(ABORT, 'falha simulada ao mover a thread'); END;",
+    )
+    .unwrap();
+
+    let failed = env.db.open_workspace(&root);
+
+    let error = failed.unwrap_err().to_string();
+    assert!(error.contains("falha simulada"), "{error}");
+    assert_eq!(env.db.checkouts(own.workspace.id).unwrap(), checkouts);
+    assert_eq!(
+        env.db.repositories(own.workspace.id).unwrap(),
+        own.repositories
+    );
+    assert_eq!(env.db.thread(at_api.id).unwrap(), at_api);
+    assert_eq!(env.db.thread(at_feature.id).unwrap(), at_feature);
+    let WorkspaceAvailability::Open { workspace } = env.db.workspace_availability(&root).unwrap()
+    else {
+        panic!("a raiz já é um workspace");
+    };
+    assert!(env.db.repositories(workspace).unwrap().is_empty());
+    assert_eq!(env.db.checkouts(workspace).unwrap().len(), 1);
+
+    raw.execute_batch("DROP TRIGGER falha_ao_mover").unwrap();
+    let opened = env.db.open_workspace(&root).unwrap();
+    assert_eq!(opened.workspace.id, workspace);
+    assert_eq!(
+        env.threads_of(workspace),
+        BTreeSet::from([at_api.id, at_feature.id])
+    );
 }

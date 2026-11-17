@@ -668,7 +668,7 @@ fn register(
                 common: seen.common.as_deref(),
                 path,
             };
-            if !adoption::adopt(tx, workspace, &stray)? {
+            if !adoption::adopt(tx, now, workspace, &stray)? {
                 continue;
             }
         }
