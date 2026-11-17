@@ -7,7 +7,7 @@ use trama_core::{FileId, FileKind};
 
 use crate::content::Read;
 use crate::disk::{self, Entry};
-use crate::{ContentHash, Edit, SyncError};
+use crate::{ContentHash, Edit, File, SyncError};
 
 /// O que o índice da montagem guarda de um arquivo: como o disco estava no último sync.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,6 +38,16 @@ impl IndexEntry {
             mtime: (!entry.unsettled).then_some(entry.mtime),
             hash,
         }
+    }
+
+    /// Se o disco, por esta entrada, tem o arquivo da linha do tempo como ele está nela: no mesmo
+    /// caminho, com o mesmo conteúdo e o mesmo bit de execução.
+    pub fn reflects(&self, file: &File) -> bool {
+        self.path == file.path
+            && self.file == file.id
+            && self.kind == file.content.kind()
+            && self.hash == file.content.hash()
+            && self.executable == file.executable
     }
 }
 

@@ -3,8 +3,8 @@
 use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, OptionalExtension, ToSql, Transaction, params};
-use trama_core::{Availability, CheckoutId, FileId, Timeline, Timestamp};
-use trama_sync::{CommitInfo, ContentHash, IndexEntry, Tree};
+use trama_core::{Availability, CheckoutId, FileId, Timeline, Timestamp, TreeId};
+use trama_sync::{CommitInfo, ContentHash, File, IndexEntry, Tree};
 
 use crate::stored::{non_negative, parse, saturated};
 use crate::workspaces::availability_of;
@@ -115,7 +115,10 @@ fn inner_checkouts(
     Ok(inner)
 }
 
-fn read_index(tx: &Transaction<'_>, checkout: CheckoutId) -> Result<Vec<IndexEntry>, DbError> {
+pub(crate) fn read_index(
+    tx: &Transaction<'_>,
+    checkout: CheckoutId,
+) -> Result<Vec<IndexEntry>, DbError> {
     let mut statement = tx.prepare(
         "SELECT path, file_id, kind, executable, size, mtime_ns, hash FROM mount_files
          WHERE checkout_id = ?1",
@@ -202,6 +205,63 @@ pub(crate) fn write_index(
     )
 }
 
+/// Um diretório sumido não pode virar a exclusão de todos os arquivos da árvore: o checkout
+/// indisponível é um erro.
+pub(crate) fn ensure_available(conn: &Connection, checkout: CheckoutId) -> Result<(), DbError> {
+    match availability_of(conn, checkout)? {
+        Availability::Available => Ok(()),
+        Availability::Unavailable => Err(DbError::CheckoutUnavailable {
+            checkout: checkout.to_string(),
+        }),
+    }
+}
+
+/// Traz para a linha do tempo montada no checkout o que mudou no disco desde o último sync, e
+/// guarda o índice. Devolve os checkouts de repositório que ficam dentro do checkout, cujas pastas
+/// ficam de fora.
+pub(crate) fn import(
+    tx: &Transaction<'_>,
+    tree: &mut Tree,
+    checkout: CheckoutId,
+    timeline: &Timeline,
+    now: Timestamp,
+) -> Result<Vec<(CheckoutId, PathBuf)>, DbError> {
+    let root = checkout_root(tx, checkout)?;
+    let root = Path::new(&root);
+    let index = read_index(tx, checkout)?;
+    // Cada repositório interno tem a própria árvore; a da raiz deixa as pastas deles de fora.
+    let inner = inner_checkouts(tx, checkout, root)?;
+    let mut excluded = marker::local_paths();
+    excluded.extend(inner.iter().map(|(_, path)| path.clone()));
+    let import = trama_sync::import(root, &excluded, &index)?;
+    let info = CommitInfo {
+        message: "import from disk",
+        time: now,
+    };
+    if let Some(commit) = tree.apply(&trees::heads(tx, timeline.id)?, &import.edits, info)? {
+        trees::insert_changes(tx, timeline.tree_id, std::slice::from_ref(&commit.change))?;
+        trees::set_heads(tx, timeline.id, &commit.heads)?;
+    }
+    trees::insert_blobs(tx, timeline.tree_id, &import.blobs)?;
+    write_index(tx, checkout, &import.upserted, &import.removed)?;
+    Ok(inner)
+}
+
+/// Escreve no disco do checkout o que mudou nos `files` da linha do tempo montada nele, e guarda
+/// no índice o que ficou no disco.
+pub(crate) fn export(
+    tx: &Transaction<'_>,
+    checkout: CheckoutId,
+    tree: TreeId,
+    files: &[File],
+) -> Result<(), DbError> {
+    let root = checkout_root(tx, checkout)?;
+    let index = read_index(tx, checkout)?;
+    let blobs = trees::blobs_of(tx, tree, trama_sync::outdated(files, &index))?;
+    let exported = trama_sync::export(Path::new(&root), files, &index, &blobs)?;
+    write_index(tx, checkout, &exported.upserted, &exported.removed)
+}
+
 /// O aviso do sync do checkout de um repositório interno, dito no sync da raiz.
 fn of_repository(checkout: CheckoutId, warning: SyncWarning) -> SyncWarning {
     match warning {
@@ -253,31 +313,9 @@ impl Db {
             let now = clock.now();
             let root = checkout_root(tx, checkout)?;
             let root = Path::new(&root);
-            // Um diretório sumido não pode virar a exclusão de todos os arquivos da árvore.
-            if availability_of(tx, checkout)? == Availability::Unavailable {
-                return Err(DbError::CheckoutUnavailable {
-                    checkout: checkout.to_string(),
-                });
-            }
+            ensure_available(tx, checkout)?;
             let (mut tree, timeline) = mounted_tree(tx, checkout, trees::actor(tx)?, now)?;
-            let index = read_index(tx, checkout)?;
-            // Cada repositório interno tem a própria árvore; a da raiz deixa as pastas deles de fora.
-            let inner = inner_checkouts(tx, checkout, root)?;
-            let mut excluded = marker::local_paths();
-            excluded.extend(inner.iter().map(|(_, path)| path.clone()));
-            let import = trama_sync::import(root, &excluded, &index)?;
-            let info = CommitInfo {
-                message: "import from disk",
-                time: now,
-            };
-            if let Some(commit) =
-                tree.apply(&trees::heads(tx, timeline.id)?, &import.edits, info)?
-            {
-                trees::insert_changes(tx, timeline.tree_id, std::slice::from_ref(&commit.change))?;
-                trees::set_heads(tx, timeline.id, &commit.heads)?;
-            }
-            trees::insert_blobs(tx, timeline.tree_id, &import.blobs)?;
-            write_index(tx, checkout, &import.upserted, &import.removed)?;
+            let inner = import(tx, &mut tree, checkout, &timeline, now)?;
             let mut warnings = Vec::new();
             if let Err(error) = trama_sync::check_writable(root) {
                 warnings.push(SyncWarning::NotWritable {

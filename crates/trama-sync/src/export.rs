@@ -1,6 +1,6 @@
 //! A exportação: os arquivos de uma linha do tempo escritos no disco do checkout.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{self, Write as _};
 use std::path::Path;
@@ -20,49 +20,105 @@ fn write_error(path: &Path, error: impl ToString) -> SyncError {
     }
 }
 
-/// Escreve os arquivos da linha do tempo no checkout em `root`, onde nenhum deles existe ainda,
-/// e devolve o índice do que ficou no disco.
+/// O que a escrita fez no disco, para o índice da montagem.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Exported {
+    /// As entradas do índice que entram ou mudam.
+    pub upserted: Vec<IndexEntry>,
+    /// Os caminhos que saem do índice.
+    pub removed: Vec<String>,
+}
+
+/// Os arquivos da linha do tempo que o disco, pelo índice, ainda não tem como estão nela.
+pub fn outdated<'a>(files: &'a [File], index: &[IndexEntry]) -> Vec<&'a File> {
+    let indexed: HashMap<&str, &IndexEntry> = index
+        .iter()
+        .map(|entry| (entry.path.as_str(), entry))
+        .collect();
+    files
+        .iter()
+        .filter(|file| {
+            !indexed
+                .get(file.path.as_str())
+                .is_some_and(|entry| entry.reflects(file))
+        })
+        .collect()
+}
+
+/// Escreve no checkout em `root` os arquivos da linha do tempo que o disco ainda não tem como
+/// estão nela, comparando com o índice da montagem, e devolve o que muda no índice.
 ///
 /// Cada arquivo é escrito por inteiro num temporário na pasta de destino e só então renomeado
-/// para o caminho: quem olha o disco nunca vê um arquivo pela metade. O rename não substitui o
-/// que já esteja no caminho; um caminho ocupado é um erro. O bit de execução é mantido, e um link
-/// vira symlink para o alvo. `blobs` traz o conteúdo dos binários, pelo hash.
+/// para o caminho: quem olha o disco nunca vê um arquivo pela metade. O bit de execução é mantido,
+/// e um link vira symlink para o alvo. `blobs` traz o conteúdo dos binários a escrever, pelo hash.
 pub fn export(
     root: &Path,
     files: &[File],
+    index: &[IndexEntry],
     blobs: &HashMap<ContentHash, Vec<u8>>,
-) -> Result<Vec<IndexEntry>, SyncError> {
-    files.iter().map(|file| write(root, file, blobs)).collect()
+) -> Result<Exported, SyncError> {
+    let indexed: HashSet<&str> = index.iter().map(|entry| entry.path.as_str()).collect();
+    let mut exported = Exported::default();
+    for file in outdated(files, index) {
+        let overwrite = indexed.contains(file.path.as_str());
+        exported.upserted.push(write(root, file, blobs, overwrite)?);
+    }
+    Ok(exported)
 }
 
-/// Escreve um arquivo de forma atômica e devolve como ele ficou no disco.
+/// Escreve um arquivo de forma atômica e devolve como ele ficou no disco. Sem `overwrite`, um
+/// caminho ocupado é um erro.
 fn write(
     root: &Path,
     file: &File,
     blobs: &HashMap<ContentHash, Vec<u8>>,
+    overwrite: bool,
 ) -> Result<IndexEntry, SyncError> {
     let path = root.join(&file.path);
     let dir = path.parent().unwrap_or(root);
     fs::create_dir_all(dir).map_err(|error| write_error(dir, error))?;
-    let hash = match &file.content {
-        Content::Text(text) => {
-            persist(regular(dir, text.as_bytes(), file.executable), &path)?;
-            ContentHash::of(text.as_bytes())
-        }
+    let temporary = match &file.content {
+        Content::Text(text) => regular(dir, text.as_bytes(), file.executable).map(Temporary::File),
         Content::Binary(hash) => {
             let bytes = blobs.get(hash).ok_or_else(|| {
                 SyncError::Document(format!("o blob {hash} de {} não está guardado", file.path))
             })?;
-            persist(regular(dir, bytes, file.executable), &path)?;
-            *hash
+            regular(dir, bytes, file.executable).map(Temporary::File)
         }
-        Content::Link(target) => {
-            persist(link(dir, target), &path)?;
-            ContentHash::of(target.as_bytes())
-        }
+        Content::Link(target) => link(dir, target).map(Temporary::Link),
     };
+    let temporary = temporary.map_err(|error| write_error(&path, error))?;
+    temporary
+        .persist(&path, overwrite)
+        .map_err(|error| write_error(&path, error))?;
     let entry = disk::stat(root, &file.path)?;
-    Ok(IndexEntry::of(file.id, entry, file.content.kind(), hash))
+    Ok(IndexEntry::of(
+        file.id,
+        entry,
+        file.content.kind(),
+        file.content.hash(),
+    ))
+}
+
+/// Um temporário pronto para virar o arquivo: um arquivo comum ou um symlink.
+enum Temporary {
+    File(NamedTempFile),
+    Link(NamedTempFile<()>),
+}
+
+impl Temporary {
+    /// Renomeia o temporário para o caminho; sem `overwrite`, não substitui o que esteja lá. Se
+    /// falhar, o temporário é apagado.
+    fn persist(self, path: &Path, overwrite: bool) -> io::Result<()> {
+        match (self, overwrite) {
+            (Temporary::File(file), true) => file.persist(path).map(drop).map_err(|e| e.error),
+            (Temporary::File(file), false) => {
+                file.persist_noclobber(path).map(drop).map_err(|e| e.error)
+            }
+            (Temporary::Link(link), true) => link.persist(path).map_err(|e| e.error),
+            (Temporary::Link(link), false) => link.persist_noclobber(path).map_err(|e| e.error),
+        }
+    }
 }
 
 fn temporary() -> Builder<'static, 'static> {
@@ -107,14 +163,4 @@ fn symlink(_target: &str, _path: &Path) -> io::Result<()> {
         io::ErrorKind::Unsupported,
         "links só são escritos em sistemas unix",
     ))
-}
-
-/// Renomeia o temporário para o caminho, sem substituir o que esteja lá. Se falhar, o
-/// temporário é apagado.
-fn persist<F>(temporary: io::Result<NamedTempFile<F>>, path: &Path) -> Result<(), SyncError> {
-    temporary
-        .map_err(|error| write_error(path, error))?
-        .persist_noclobber(path)
-        .map(drop)
-        .map_err(|error| write_error(path, error.error))
 }

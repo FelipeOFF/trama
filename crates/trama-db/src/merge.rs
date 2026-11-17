@@ -1,0 +1,122 @@
+//! O merge de uma linha do tempo em outra da mesma árvore, e a consulta que diz antes se ele pode
+//! acontecer.
+
+use trama_core::{Timeline, TimelineId, TreeId};
+
+use crate::{Db, DbError, sync, trees};
+
+/// O resultado de um merge.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Merged {
+    /// A linha do tempo de destino, depois do merge.
+    pub timeline: Timeline,
+    /// O que a pessoa precisa saber sobre o merge.
+    pub warnings: Vec<MergeWarning>,
+}
+
+/// Um aviso do merge.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MergeWarning {}
+
+/// Se uma linha do tempo pode ser mesclada em outra.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MergeAvailability {
+    /// As duas linhas do tempo são da mesma árvore: o merge junta a origem no destino.
+    Available,
+    /// O merge não pode acontecer; quem mostra a ação a desabilita com o motivo.
+    Unavailable(MergeUnavailable),
+}
+
+/// Por que uma linha do tempo não pode ser mesclada em outra.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum MergeUnavailable {
+    /// A origem e o destino são a mesma linha do tempo.
+    #[error("a linha do tempo {timeline} não pode ser mesclada nela mesma")]
+    SameTimeline {
+        /// A linha do tempo pedida como origem e como destino.
+        timeline: TimelineId,
+    },
+    /// A origem e o destino são de árvores diferentes; o merge só junta linhas do tempo da mesma
+    /// árvore.
+    #[error(
+        "a origem é da árvore {source_tree} e o destino, da árvore {target_tree}; o merge só junta \
+         linhas do tempo da mesma árvore"
+    )]
+    DifferentTrees {
+        /// A árvore da origem.
+        source_tree: TreeId,
+        /// A árvore do destino.
+        target_tree: TreeId,
+    },
+}
+
+/// Se a origem pode ser mesclada no destino; a consulta e a ação decidem por esta função.
+fn decide(source: &Timeline, target: &Timeline) -> Option<MergeUnavailable> {
+    if source.id == target.id {
+        return Some(MergeUnavailable::SameTimeline {
+            timeline: source.id,
+        });
+    }
+    if source.tree_id != target.tree_id {
+        return Some(MergeUnavailable::DifferentTrees {
+            source_tree: source.tree_id,
+            target_tree: target.tree_id,
+        });
+    }
+    None
+}
+
+impl Db {
+    /// Se `source` pode ser mesclada em `target`, sem gravar nada.
+    ///
+    /// Não pode uma linha do tempo nela mesma, nem duas de árvores diferentes.
+    pub fn merge_availability(
+        &self,
+        source: TimelineId,
+        target: TimelineId,
+    ) -> Result<MergeAvailability, DbError> {
+        self.read(|tx| {
+            let (source, target) = (trees::timeline(tx, source)?, trees::timeline(tx, target)?);
+            Ok(match decide(&source, &target) {
+                Some(reason) => MergeAvailability::Unavailable(reason),
+                None => MergeAvailability::Available,
+            })
+        })
+    }
+
+    /// Mescla `source` em `target` e escreve o resultado no disco dos checkouts que montam
+    /// `target`. A origem continua viva e editável.
+    ///
+    /// Faz o que [`Db::merge_availability`] diz: quando o merge não pode acontecer, não grava nada
+    /// e devolve o mesmo motivo.
+    pub fn merge_timeline(
+        &mut self,
+        source: TimelineId,
+        target: TimelineId,
+    ) -> Result<Merged, DbError> {
+        self.write(|tx, clock| {
+            let (source, target) = (trees::timeline(tx, source)?, trees::timeline(tx, target)?);
+            if let Some(reason) = decide(&source, &target) {
+                return Err(reason.into());
+            }
+            let mut tree = trees::load(tx, target.tree_id, trees::actor(tx)?)?;
+            // Nada que esteja só no disco dos checkouts das duas linhas do tempo fica de fora.
+            for timeline in [&source, &target] {
+                for checkout in trees::mounting(tx, timeline.id)? {
+                    sync::ensure_available(tx, checkout)?;
+                    sync::import(tx, &mut tree, checkout, timeline, clock.now())?;
+                }
+            }
+            let heads = tree.union(&trees::heads(tx, source.id)?, &trees::heads(tx, target.id)?)?;
+            trees::set_heads(tx, target.id, &heads)?;
+            let files = tree.files(&heads)?;
+            for checkout in trees::mounting(tx, target.id)? {
+                sync::export(tx, checkout, target.tree_id, &files)?;
+            }
+            Ok(Merged {
+                timeline: trees::timeline(tx, target.id)?,
+                warnings: Vec::new(),
+            })
+        })
+    }
+}

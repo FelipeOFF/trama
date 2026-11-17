@@ -1,0 +1,195 @@
+//! Merge de linha do tempo: uma linha do tempo mesclada em outra da mesma árvore, com o disco dos
+//! checkouts que montam as duas importado antes e o resultado escrito no checkout de destino.
+
+mod common;
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use trama_core::Timeline;
+use trama_db::{DbError, FileContent, MergeAvailability, MergeUnavailable, TimelineFile};
+
+fn write(root: &Path, relative: &str, body: impl AsRef<[u8]>) {
+    let path = root.join(relative);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, body).unwrap();
+}
+
+/// O caminho canônico de `name` dentro do diretório temporário do teste, sem criar nada.
+fn path(env: &common::Env, name: &str) -> PathBuf {
+    fs::canonicalize(env.dir.path()).unwrap().join(name)
+}
+
+/// Caminho e texto de cada arquivo da linha do tempo; um arquivo que não é texto sai com `None`.
+fn texts(files: &[TimelineFile]) -> Vec<(&str, Option<&str>)> {
+    files
+        .iter()
+        .map(|file| {
+            let text = match &file.content {
+                FileContent::Text(text) => Some(text.as_str()),
+                _ => None,
+            };
+            (file.path.to_str().unwrap(), text)
+        })
+        .collect()
+}
+
+/// O workspace de `common::env`, com `a.txt` e `src/lib.rs` sincronizados na linha do tempo
+/// principal.
+fn synced() -> (common::Env, Timeline) {
+    let mut env = common::env();
+    let root = env.opened.checkout.root.clone();
+    write(&root, "a.txt", "um\ndois\ntrês\n");
+    write(&root, "src/lib.rs", "// lib\n");
+    let main = env
+        .db
+        .sync_checkout(env.opened.checkout.id)
+        .unwrap()
+        .timeline;
+    (env, main)
+}
+
+#[test]
+fn merging_a_timeline_into_itself_or_into_one_of_another_tree_is_unavailable_and_says_why() {
+    let (mut env, main) = synced();
+    let fork = env.db.fork_timeline(main.id).unwrap();
+    let other = env
+        .db
+        .open_workspace(&path(&env, "outro"))
+        .unwrap()
+        .checkout;
+    let other = env.db.sync_checkout(other.id).unwrap().timeline;
+
+    assert_eq!(
+        env.db.merge_availability(fork.id, main.id).unwrap(),
+        MergeAvailability::Available
+    );
+    assert_eq!(
+        env.db.merge_availability(fork.id, fork.id).unwrap(),
+        MergeAvailability::Unavailable(MergeUnavailable::SameTimeline { timeline: fork.id })
+    );
+    assert_eq!(
+        env.db.merge_availability(fork.id, other.id).unwrap(),
+        MergeAvailability::Unavailable(MergeUnavailable::DifferentTrees {
+            source_tree: main.tree_id,
+            target_tree: other.tree_id,
+        })
+    );
+}
+
+#[test]
+fn merging_where_it_is_unavailable_records_nothing_and_gives_the_same_reason() {
+    let (mut env, main) = synced();
+    let root = env.opened.checkout.root.clone();
+    let other = env
+        .db
+        .open_workspace(&path(&env, "outro"))
+        .unwrap()
+        .checkout;
+    let other = env.db.sync_checkout(other.id).unwrap().timeline;
+    let before = env.db.timeline_files(main.id).unwrap();
+    let other_before = env.db.timeline_files(other.id).unwrap();
+    // Uma edição pendente no disco: o merge recusado não a importa.
+    write(&root, "a.txt", "pendente\n");
+
+    for (source, target) in [(main.id, main.id), (other.id, main.id)] {
+        let MergeAvailability::Unavailable(reason) =
+            env.db.merge_availability(source, target).unwrap()
+        else {
+            panic!("o merge de {source} em {target} está disponível");
+        };
+
+        let error = env.db.merge_timeline(source, target).unwrap_err();
+
+        assert!(
+            matches!(&error, DbError::MergeUnavailable(refused) if *refused == reason),
+            "{error:?}"
+        );
+        assert_eq!(env.db.timeline_files(main.id).unwrap(), before);
+        assert_eq!(
+            fs::read_to_string(root.join("a.txt")).unwrap(),
+            "pendente\n"
+        );
+    }
+    assert_eq!(env.db.timeline_files(other.id).unwrap(), other_before);
+}
+
+/// O workspace sincronizado, com a linha do tempo principal montada no checkout dele e um fork
+/// montado no diretório `agente`.
+fn with_agent() -> (common::Env, Timeline, Timeline, trama_core::Checkout) {
+    let (mut env, main) = synced();
+    let fork = env.db.fork_timeline(main.id).unwrap();
+    let agent = env
+        .db
+        .mount_timeline(fork.id, &path(&env, "agente"))
+        .unwrap();
+    (env, main, fork, agent)
+}
+
+#[test]
+fn the_merge_writes_the_result_in_the_checkout_that_mounts_the_target_right_away() {
+    let (mut env, main, fork, agent) = with_agent();
+    let root = env.opened.checkout.root.clone();
+    write(&agent.root, "a.txt", "um\ndois\ntrês, do agente\n");
+    write(&agent.root, "src/novo.rs", "// novo\n");
+    env.db.sync_checkout(agent.id).unwrap();
+
+    let merged = env.db.merge_timeline(fork.id, main.id).unwrap();
+
+    assert_eq!(merged.timeline, main);
+    assert_eq!(merged.warnings, []);
+    assert_eq!(
+        fs::read_to_string(root.join("a.txt")).unwrap(),
+        "um\ndois\ntrês, do agente\n"
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("src/novo.rs")).unwrap(),
+        "// novo\n"
+    );
+    assert_eq!(
+        env.db.timeline_files(main.id).unwrap(),
+        env.db.timeline_files(fork.id).unwrap()
+    );
+    // O disco já é a linha do tempo: o sync seguinte não traz nada.
+    let files = env.db.timeline_files(main.id).unwrap();
+    env.db.sync_checkout(env.opened.checkout.id).unwrap();
+    assert_eq!(env.db.timeline_files(main.id).unwrap(), files);
+}
+
+#[test]
+fn the_merge_first_imports_the_pending_disk_edits_of_both_checkouts_and_joins_concurrent_text() {
+    let (mut env, main, fork, agent) = with_agent();
+    let root = env.opened.checkout.root.clone();
+    // Nada disso passou por um sync.
+    write(&root, "a.txt", "um, na origem\ndois\ntrês\n");
+    write(&agent.root, "a.txt", "um\ndois\ntrês, do agente\n");
+    write(&agent.root, "src/novo.rs", "// novo\n");
+
+    env.db.merge_timeline(fork.id, main.id).unwrap();
+
+    let joined = "um, na origem\ndois\ntrês, do agente\n";
+    assert_eq!(fs::read_to_string(root.join("a.txt")).unwrap(), joined);
+    assert_eq!(
+        texts(&env.db.timeline_files(main.id).unwrap()),
+        [
+            (".trama/.gitignore", Some("checkout.local.json\n")),
+            ("a.txt", Some(joined)),
+            ("src/lib.rs", Some("// lib\n")),
+            ("src/novo.rs", Some("// novo\n")),
+        ]
+    );
+    // A origem do merge recebeu só o disco do agente.
+    assert_eq!(
+        texts(&env.db.timeline_files(fork.id).unwrap()),
+        [
+            (".trama/.gitignore", Some("checkout.local.json\n")),
+            ("a.txt", Some("um\ndois\ntrês, do agente\n")),
+            ("src/lib.rs", Some("// lib\n")),
+            ("src/novo.rs", Some("// novo\n")),
+        ]
+    );
+    assert_eq!(
+        fs::read_to_string(agent.root.join("a.txt")).unwrap(),
+        "um\ndois\ntrês, do agente\n"
+    );
+}

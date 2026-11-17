@@ -167,7 +167,7 @@ fn mount(
     let blobs = trees::blobs_of(tx, mounted.tree_id, &files)?;
 
     fs::create_dir_all(dir).map_err(|error| write_error(dir, error))?;
-    let index = trama_sync::export(dir, &files, &blobs)?;
+    let index = trama_sync::export(dir, &files, &[], &blobs)?.upserted;
     let root = path_text(dir)?;
     let checkout = CheckoutId::new();
     tx.execute(

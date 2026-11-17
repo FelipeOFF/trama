@@ -132,6 +132,18 @@ pub(crate) fn mounted(
     .transpose()
 }
 
+/// Os checkouts que montam a linha do tempo, do mais antigo para o mais novo.
+pub(crate) fn mounting(
+    conn: &Connection,
+    timeline: TimelineId,
+) -> Result<Vec<CheckoutId>, DbError> {
+    let mut statement = conn.prepare(
+        "SELECT checkout_id FROM mounts WHERE timeline_id = ?1 ORDER BY created_at, rowid",
+    )?;
+    let rows = statement.query_map([timeline.as_bytes()], |row| row.get::<_, Vec<u8>>(0))?;
+    rows.map(|row| Ok(CheckoutId::from_bytes(&row?)?)).collect()
+}
+
 /// Os heads gravados da linha do tempo.
 pub(crate) fn heads(conn: &Connection, timeline: TimelineId) -> Result<Heads, DbError> {
     let bytes: Vec<u8> = conn.query_row(
@@ -251,13 +263,13 @@ pub(crate) fn insert_blobs(
 }
 
 /// Os blobs dos binários entre os arquivos, pelo hash.
-pub(crate) fn blobs_of(
+pub(crate) fn blobs_of<'a>(
     conn: &Connection,
     tree: TreeId,
-    files: &[File],
+    files: impl IntoIterator<Item = &'a File>,
 ) -> Result<HashMap<ContentHash, Vec<u8>>, DbError> {
     let hashes: Vec<ContentHash> = files
-        .iter()
+        .into_iter()
         .filter_map(|file| match file.content {
             Content::Binary(hash) => Some(hash),
             _ => None,

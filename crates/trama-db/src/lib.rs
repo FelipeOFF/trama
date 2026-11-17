@@ -10,6 +10,7 @@ mod error;
 mod git;
 mod limits;
 mod marker;
+mod merge;
 pub mod migrate;
 mod mounts;
 mod queue;
@@ -25,6 +26,7 @@ mod workspaces;
 
 pub use db::{ConnectionSettings, DatabaseInfo, Db};
 pub use error::DbError;
+pub use merge::{MergeAvailability, MergeUnavailable, MergeWarning, Merged};
 pub use migrate::{MIGRATIONS, Migration, SCHEMA_VERSION};
 pub use mounts::{MountAvailability, MountUnavailable};
 pub use repositories::{ListedRepository, ThreadScope};
