@@ -93,7 +93,9 @@ pub fn outdated<'a>(files: &'a [File], index: &[IndexEntry]) -> Vec<&'a File> {
 /// tocado: ele fica em [`Exported::postponed`], o índice deixa de confiar no mtime dele, e o
 /// próximo sync o importa. O mesmo vale para um caminho que o índice não tem e onde já há algo, e
 /// para o arquivo cuja escrita falhou. Um arquivo que muda de caminho só sai do caminho antigo
-/// quando é escrito no novo.
+/// quando é escrito no novo. Um caminho que só difere em maiúsculas do de um arquivo do índice que
+/// sai dele é escrito depois que esse arquivo sai: num disco que não diferencia maiúsculas, os dois
+/// são o mesmo caminho.
 ///
 /// Cada arquivo é escrito por inteiro num temporário na pasta de destino e só então renomeado
 /// para o caminho: quem olha o disco nunca vê um arquivo pela metade. O bit de execução é mantido,
@@ -109,6 +111,7 @@ pub fn export(
     let mut plan = Plan::new(root, index);
     let wanted: HashSet<&str> = files.iter().map(|file| file.path.as_str()).collect();
     let mut writes = Vec::new();
+    let mut after_vacated = Vec::new();
     for file in outdated(files, index) {
         if let Some(within) = paths::excluded_by(&file.path, excluded) {
             plan.exported.postponed.push(Postponed {
@@ -130,14 +133,22 @@ pub fn export(
             .flatten()
             .map(|entry| plan.postpone_if_changed(entry))
             .collect();
-        let occupied = target.is_none() && plan.postpone_if_occupied(&file.path);
+        let vacated = target.is_none() && plan.case_variant_indexed(&file.path);
+        let occupied = target.is_none() && !vacated && plan.postpone_if_occupied(&file.path);
         if changed.contains(&true) || occupied {
             plan.held.insert(file.id);
+        } else if vacated {
+            after_vacated.push(file);
         } else {
             writes.push((file, target.is_some()));
         }
     }
-    let moved: HashSet<FileId> = writes.iter().map(|(file, _)| file.id).collect();
+    let late: HashSet<FileId> = after_vacated.iter().map(|file| file.id).collect();
+    let moved: HashSet<FileId> = writes
+        .iter()
+        .map(|(file, _)| file.id)
+        .chain(late.iter().copied())
+        .collect();
     let mut gone = Vec::new();
     let mut sources = Vec::new();
     for entry in index {
@@ -158,25 +169,26 @@ pub fn export(
     }
     let mut failed = HashSet::new();
     for (file, overwrite) in writes {
-        // Conferido na hora da escrita: um link escrito antes, no mesmo export, também conta.
-        if let Some(folder) = disk::link_in_path(root, &file.path) {
-            plan.exported.postponed.push(Postponed {
-                path: file.path.clone(),
-                reason: PostponeReason::ThroughLink { folder },
-            });
+        if !plan.write(file, blobs, overwrite)? {
             failed.insert(file.id);
-            continue;
-        }
-        match write(root, file, blobs, overwrite) {
-            Ok(written) => plan.exported.upserted.push(written),
-            Err(error @ SyncError::Document(_)) => return Err(error),
-            Err(error) => {
-                plan.fail(&file.path, error);
-                failed.insert(file.id);
-            }
         }
     }
+    let (sources_late, sources): (Vec<_>, Vec<_>) = sources
+        .into_iter()
+        .partition(|entry| late.contains(&entry.file));
     for entry in sources {
+        if !failed.contains(&entry.file) {
+            plan.remove(entry);
+        }
+    }
+    // Os arquivos que saíam já saíram do disco: o caminho que só diferia em maiúsculas do de um
+    // deles está livre, a não ser que ele tenha ficado, por ter mudado, ou que haja outra coisa lá.
+    for file in after_vacated {
+        if plan.postpone_if_occupied(&file.path) || !plan.write(file, blobs, false)? {
+            failed.insert(file.id);
+        }
+    }
+    for entry in sources_late {
         if !failed.contains(&entry.file) {
             plan.remove(entry);
         }
@@ -189,6 +201,8 @@ struct Plan<'a> {
     root: &'a Path,
     at_path: HashMap<&'a str, &'a IndexEntry>,
     of_file: HashMap<FileId, &'a IndexEntry>,
+    /// Os caminhos do índice sem diferenciar maiúsculas.
+    folded: HashSet<String>,
     /// Se cada caminho conferido mudou no disco desde o último sync.
     checked: HashMap<&'a str, bool>,
     /// Os arquivos que ficam onde estão no disco até o próximo sync.
@@ -205,6 +219,10 @@ impl<'a> Plan<'a> {
                 .map(|entry| (entry.path.as_str(), entry))
                 .collect(),
             of_file: index.iter().map(|entry| (entry.file, entry)).collect(),
+            folded: index
+                .iter()
+                .map(|entry| paths::folded(&entry.path))
+                .collect(),
             checked: HashMap::new(),
             held: HashSet::new(),
             exported: Exported::default(),
@@ -230,6 +248,41 @@ impl<'a> Plan<'a> {
             });
         }
         changed
+    }
+
+    /// Se o índice tem um caminho que só difere de `path`, que ele não tem, em maiúsculas: o de um
+    /// arquivo que sai dali, já que a linha do tempo nunca tem os dois.
+    fn case_variant_indexed(&self, path: &str) -> bool {
+        self.folded.contains(&paths::folded(path))
+    }
+
+    /// Escreve o arquivo, se nenhuma pasta do caminho é um symlink, e devolve se escreveu; o que
+    /// não foi escrito fica em [`Exported::postponed`].
+    fn write(
+        &mut self,
+        file: &File,
+        blobs: &HashMap<ContentHash, Vec<u8>>,
+        overwrite: bool,
+    ) -> Result<bool, SyncError> {
+        // Conferido na hora da escrita: um link escrito antes, no mesmo export, também conta.
+        if let Some(folder) = disk::link_in_path(self.root, &file.path) {
+            self.exported.postponed.push(Postponed {
+                path: file.path.clone(),
+                reason: PostponeReason::ThroughLink { folder },
+            });
+            return Ok(false);
+        }
+        match write(self.root, file, blobs, overwrite) {
+            Ok(written) => {
+                self.exported.upserted.push(written);
+                Ok(true)
+            }
+            Err(error @ SyncError::Document(_)) => Err(error),
+            Err(error) => {
+                self.fail(&file.path, error);
+                Ok(false)
+            }
+        }
     }
 
     /// Se o caminho, que o índice não tem, já tem algo no disco; o que estiver lá fica, e o caminho

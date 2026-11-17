@@ -187,6 +187,84 @@ fn the_path_with_the_suffix_never_takes_the_name_of_a_folder() {
     );
 }
 
+/// Os arquivos depois de cada lado criar os seus, nos dois sentidos: o resultado tem de ser o
+/// mesmo, seja qual for o lado de cada arquivo.
+fn created_apart_both_ways(first: &[Edit], second: &[Edit]) -> Vec<File> {
+    let (tree, merged) = created_apart(first, second);
+    let one = tree.files(&merged).unwrap();
+    let (tree, merged) = created_apart(second, first);
+    assert_eq!(
+        one,
+        tree.files(&merged).unwrap(),
+        "o sentido mudou o resultado"
+    );
+    one
+}
+
+#[test]
+fn two_files_whose_paths_differ_only_in_case_collide_and_the_larger_id_gets_the_suffix() {
+    assert_eq!(
+        created_apart_both_ways(
+            &[create(high(), "Notas.txt", "do agente\n")],
+            &[create(low(), "notas.txt", "da pessoa\n")],
+        ),
+        [
+            file(high(), "Notas (conflito 9f8e7d6c).txt", "do agente\n"),
+            file(low(), "notas.txt", "da pessoa\n"),
+        ]
+    );
+    assert_eq!(
+        created_apart_both_ways(
+            &[create(high(), "notas.txt", "do agente\n")],
+            &[create(low(), "NOTAS.TXT", "da pessoa\n")],
+        ),
+        [
+            file(low(), "NOTAS.TXT", "da pessoa\n"),
+            file(high(), "notas (conflito 9f8e7d6c).txt", "do agente\n"),
+        ]
+    );
+}
+
+#[test]
+fn two_files_whose_folders_differ_only_in_case_collide_and_the_suffix_goes_on_the_name() {
+    assert_eq!(
+        created_apart_both_ways(
+            &[create(high(), "Docs/Guia/leia.md", "do agente\n")],
+            &[create(low(), "docs/guia/leia.md", "da pessoa\n")],
+        ),
+        [
+            file(
+                high(),
+                "Docs/Guia/leia (conflito 9f8e7d6c).md",
+                "do agente\n"
+            ),
+            file(low(), "docs/guia/leia.md", "da pessoa\n"),
+        ]
+    );
+}
+
+#[test]
+fn the_path_with_the_suffix_never_takes_a_path_that_differs_only_in_case() {
+    let taken = id("5c5c5c5c-0000-4000-8000-000000000000");
+    let inside = id("6d6d6d6d-0000-4000-8000-000000000000");
+    assert_eq!(
+        created_apart_both_ways(
+            &[
+                create(taken, "NOTAS (CONFLITO 9F8E7D6C).TXT", "já existia\n"),
+                create(inside, "Notas (Conflito 9f8e7d6c 2).txt/leia", "na pasta\n"),
+                create(high(), "Notas.txt", "do agente\n"),
+            ],
+            &[create(low(), "notas.txt", "da pessoa\n")],
+        ),
+        [
+            file(taken, "NOTAS (CONFLITO 9F8E7D6C).TXT", "já existia\n"),
+            file(inside, "Notas (Conflito 9f8e7d6c 2).txt/leia", "na pasta\n"),
+            file(high(), "Notas (conflito 9f8e7d6c 3).txt", "do agente\n"),
+            file(low(), "notas.txt", "da pessoa\n"),
+        ]
+    );
+}
+
 #[test]
 fn the_suffix_lasts_while_the_path_is_disputed() {
     let (mut tree, merged) = created_apart(

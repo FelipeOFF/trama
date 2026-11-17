@@ -31,3 +31,11 @@ pub(crate) fn excluded_by(path: &str, excluded: &[PathBuf]) -> Option<String> {
         inside.then(|| prefix.join("/"))
     })
 }
+
+/// O caminho, separado por `/`, como um disco que não diferencia maiúsculas o compara, para dois
+/// caminhos assim colidirem em toda instância. Cada parte, pastas inclusive, passa pela
+/// `to_lowercase` simples, sem normalização Unicode (NFC/NFD): o resultado depende só do texto,
+/// nunca do disco.
+pub(crate) fn folded(path: &str) -> String {
+    path.to_lowercase()
+}

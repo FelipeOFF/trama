@@ -21,6 +21,7 @@ use trama_core::{FileId, FileKind, Timestamp, TreeId};
 use uuid::Uuid;
 
 use crate::pack::check_path;
+use crate::paths::folded;
 use crate::{Content, ContentHash, Pack, PackError, SyncError};
 
 const FILES: &str = "files";
@@ -530,29 +531,31 @@ impl Tree {
 
 /// Os arquivos com um caminho para cada um, por caminho.
 ///
-/// Dois arquivos com ids diferentes no mesmo caminho ficam os dois: o de menor id fica com o
-/// caminho, e o outro ganha ` (conflito <8 hex do id>)` antes da extensão. O caminho com sufixo
-/// nunca toma o de outro arquivo nem o de uma pasta: se ele já existe, o sufixo ganha um número,
-/// a partir de 2. O resultado só depende dos ids e dos caminhos.
+/// Dois arquivos com ids diferentes no mesmo caminho, sem diferenciar maiúsculas, ficam os dois: o
+/// de menor id fica com o caminho, e o outro ganha ` (conflito <8 hex do id>)` antes da extensão.
+/// O caminho com sufixo nunca toma o de outro arquivo nem o de uma pasta, também sem diferenciar
+/// maiúsculas: se ele já existe, o sufixo ganha um número, a partir de 2. O resultado só depende
+/// dos ids e dos caminhos.
 fn separate(mut files: Vec<File>) -> Vec<File> {
-    files.sort_by(|a, b| a.path.cmp(&b.path).then(a.id.cmp(&b.id)));
+    files.sort_by_cached_key(|file| (folded(&file.path), file.id));
     let losers: Vec<usize> = (1..files.len())
-        .filter(|&i| files[i].path == files[i - 1].path)
+        .filter(|&i| folded(&files[i].path) == folded(&files[i - 1].path))
         .collect();
     let mut taken: HashSet<String> = HashSet::new();
     for file in &files {
-        let folders = file.path.match_indices('/').map(|(at, _)| &file.path[..at]);
+        let path = folded(&file.path);
+        let folders = path.match_indices('/').map(|(at, _)| &path[..at]);
         taken.extend(folders.map(str::to_owned));
-        taken.insert(file.path.clone());
+        taken.insert(path);
     }
     for i in losers {
         let mut attempt = 1;
         let mut path = suffixed(&files[i].path, files[i].id, attempt);
-        while taken.contains(&path) {
+        while taken.contains(&folded(&path)) {
             attempt += 1;
             path = suffixed(&files[i].path, files[i].id, attempt);
         }
-        taken.insert(path.clone());
+        taken.insert(folded(&path));
         files[i].path = path;
     }
     files.sort_by(|a, b| a.path.cmp(&b.path).then(a.id.cmp(&b.id)));

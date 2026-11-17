@@ -681,6 +681,56 @@ fn two_files_created_at_the_same_path_both_stay_on_disk_and_the_larger_id_gets_t
 }
 
 #[test]
+fn two_files_whose_paths_differ_only_in_case_both_stay_on_disk_and_the_larger_id_gets_the_suffix() {
+    let (mut env, main, fork, agent) = with_agent();
+    let root = env.opened.checkout.root.clone();
+    write(&root, "Notas.txt", "da pessoa\n");
+    write(&agent.root, "notas.txt", "do agente\n");
+    env.db.sync_checkout(env.opened.checkout.id).unwrap();
+    env.db.sync_checkout(agent.id).unwrap();
+    let mine = (file_id(&env, &main, "Notas.txt"), "Notas", "da pessoa\n");
+    let theirs = (file_id(&env, &fork, "notas.txt"), "notas", "do agente\n");
+    let (kept, suffixed) = if mine.0 < theirs.0 {
+        (mine, theirs)
+    } else {
+        (theirs, mine)
+    };
+    let kept_path = format!("{}.txt", kept.1);
+    let suffixed_path = format!(
+        "{} (conflito {}).txt",
+        suffixed.1,
+        &suffixed.0.to_string()[..8]
+    );
+
+    let merged = env.db.merge_timeline(fork.id, main.id).unwrap();
+
+    assert_eq!(merged.warnings, []);
+    let mut expected = vec![kept_path.clone(), suffixed_path.clone()];
+    expected.sort();
+    let on_disk: Vec<String> = disk_paths(&root)
+        .into_iter()
+        .filter(|path| path.to_lowercase().starts_with("notas"))
+        .collect();
+    assert_eq!(on_disk, expected);
+    assert_eq!(fs::read_to_string(root.join(&kept_path)).unwrap(), kept.2);
+    assert_eq!(
+        fs::read_to_string(root.join(&suffixed_path)).unwrap(),
+        suffixed.2
+    );
+    assert_eq!(file_id(&env, &main, &kept_path), kept.0);
+    assert_eq!(file_id(&env, &main, &suffixed_path), suffixed.0);
+    // O disco já é a linha do tempo: o sync seguinte não traz nada.
+    let files = env.db.timeline_files(main.id).unwrap();
+    let synced = env.db.sync_checkout(env.opened.checkout.id).unwrap();
+    assert_eq!(synced.warnings, []);
+    assert_eq!(env.db.timeline_files(main.id).unwrap(), files);
+    // O merge no sentido oposto chega ao mesmo disco.
+    let merged = env.db.merge_timeline(main.id, fork.id).unwrap();
+    assert_eq!(merged.warnings, []);
+    assert_eq!(disk(&agent.root), disk(&root));
+}
+
+#[test]
 fn an_edit_in_the_file_with_the_suffix_goes_into_that_file_and_a_rename_ends_the_conflict() {
     let (mut env, main, fork, agent) = with_agent();
     let root = env.opened.checkout.root.clone();
