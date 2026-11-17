@@ -8,7 +8,7 @@ use trama_core::{
 };
 
 use crate::threads::load_thread;
-use crate::{Db, DbError};
+use crate::{Db, DbError, search};
 
 /// Um repositório do workspace e se a pasta dele ainda existe.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -118,9 +118,10 @@ pub(crate) fn at(
 /// Um checkout que já pertence a um repositório continua nele, e o git common dir do repositório
 /// passa a ser o que o checkout tem agora, para acompanhar um repositório movido. Sem
 /// repositório com o git common dir, o checkout entra no repositório registrado no mesmo caminho
-/// relativo à raiz do workspace ou vira um repositório novo nesse caminho. Um checkout fora da
-/// raiz do workspace, como um worktree git em outro lugar, só entra num repositório que já
-/// existe.
+/// relativo à raiz do workspace ou vira um repositório novo nesse caminho, quando é a raiz ou uma
+/// pasta que a busca de repositórios encontra. Um checkout fora da raiz do workspace, como um
+/// worktree git em outro lugar, ou dentro de um repositório interno, como um que veio com um
+/// workspace adotado (E38, E40), só entra num repositório que já existe.
 pub(crate) fn link(
     tx: &Transaction<'_>,
     checkout: CheckoutId,
@@ -144,8 +145,11 @@ pub(crate) fn link(
         )?;
         return Ok(Some(RepositoryId::from_bytes(&current)?));
     }
-    let path = workspace_root(tx, workspace)?
-        .and_then(|workspace_root| root.strip_prefix(workspace_root).ok().map(Path::to_owned));
+    let path = workspace_root(tx, workspace)?.and_then(|workspace_root| {
+        let path = root.strip_prefix(&workspace_root).ok()?;
+        (path.as_os_str().is_empty() || search::finds(&workspace_root, root))
+            .then(|| path.to_owned())
+    });
     let repository = match (with_common_dir(tx, workspace, common)?, path) {
         (Some(id), _) => id,
         (None, None) => return Ok(None),

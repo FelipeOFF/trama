@@ -683,8 +683,9 @@ fn open_checkout(
 ///
 /// Cada pasta vira um checkout do workspace com o próprio marcador, reconhecido como na abertura,
 /// e entra no repositório dela. Uma pasta que pertence a outro workspace, pelo marcador ou pelo
-/// git common dir, é adotada como [`adoption::adopt`] diz: o repositório dela vem para este
-/// workspace, com os checkouts e as threads; quando não é adotada, fica onde está.
+/// git common dir, é adotada como [`adoption::adopt`] diz: quando o repositório dela é a raiz do
+/// workspace antigo, ele vem para este workspace com o workspace antigo inteiro; senão, a pasta
+/// fica onde está.
 fn register(
     tx: &Transaction<'_>,
     now: Timestamp,
@@ -798,8 +799,8 @@ impl Db {
     /// com checkout e marcador próprios, a menos que fique dentro de outro repositório interno,
     /// seja um submódulo do repositório da raiz ou fique numa pasta oculta. Um repositório
     /// registrado cuja pasta sumiu continua na lista, indisponível. Um repositório encontrado que
-    /// tinha workspace próprio é adotado, com os checkouts e as threads, e o workspace antigo,
-    /// vazio, deixa de existir.
+    /// é a raiz de outro workspace é adotado com o workspace antigo inteiro, checkouts e threads, e
+    /// o workspace antigo deixa de existir; um que não é a raiz do dele fica onde está (E39, E40).
     pub fn search_repositories(
         &mut self,
         workspace: WorkspaceId,

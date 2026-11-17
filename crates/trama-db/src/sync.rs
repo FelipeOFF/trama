@@ -32,8 +32,8 @@ pub enum SyncWarning {
         /// Por que a escrita falhou.
         reason: String,
     },
-    /// O checkout de um repositório interno, que o sync da raiz sincroniza junto, não aceita
-    /// escrita: o sync dele só importou do disco.
+    /// O checkout de um repositório interno, ou outro checkout dentro da raiz, que o sync da raiz
+    /// sincroniza junto, não aceita escrita: o sync dele só importou do disco.
     RepositoryNotWritable {
         /// O checkout do repositório.
         checkout: CheckoutId,
@@ -49,8 +49,8 @@ pub enum SyncWarning {
         path: PathBuf,
         reason: PostponeReason,
     },
-    /// O sync do checkout de um repositório interno, que o sync da raiz roda junto, não rodou e
-    /// não gravou nada nele; o sync da raiz e o dos outros repositórios seguiram.
+    /// O sync do checkout de um repositório interno, ou de outro checkout dentro da raiz, que o sync
+    /// da raiz roda junto, não rodou e não gravou nada nele; o sync da raiz e o dos outros seguiram.
     RepositorySkipped {
         /// O checkout do repositório.
         checkout: CheckoutId,
@@ -97,8 +97,10 @@ fn mounted_tree(
     Ok((tree, timeline))
 }
 
-/// Os checkouts de repositório do workspace que ficam dentro do checkout, cada um com o caminho
-/// relativo à raiz dele: no checkout da raiz, os dos repositórios internos.
+/// Os outros checkouts do workspace que ficam dentro do checkout, cada um com o caminho relativo à
+/// raiz dele: no checkout da raiz, os dos repositórios internos e os que vieram com um workspace
+/// adotado, como um repositório interno de um repositório interno (E40); num checkout de
+/// repositório, os desses últimos que ficam dentro dele.
 fn inner_checkouts(
     tx: &Transaction<'_>,
     checkout: CheckoutId,
@@ -107,7 +109,7 @@ fn inner_checkouts(
     let mut statement = tx.prepare(
         "SELECT id, root_path FROM checkouts
          WHERE workspace_id = (SELECT workspace_id FROM checkouts WHERE id = ?1)
-           AND id <> ?1 AND repository_id IS NOT NULL
+           AND id <> ?1
          ORDER BY root_path, created_at, id",
     )?;
     let rows = statement.query_map([checkout.as_bytes()], |row| {
@@ -227,8 +229,8 @@ pub(crate) fn ensure_available(conn: &Connection, checkout: CheckoutId) -> Resul
 }
 
 /// Traz para a linha do tempo montada no checkout o que mudou no disco desde o último sync, e
-/// guarda o índice. Devolve os checkouts de repositório que ficam dentro do checkout, cujas pastas
-/// ficam de fora.
+/// guarda o índice. Devolve os outros checkouts que ficam dentro do checkout, cujas pastas ficam de
+/// fora.
 pub(crate) fn import(
     tx: &Transaction<'_>,
     tree: &mut Tree,
@@ -239,7 +241,7 @@ pub(crate) fn import(
     let root = checkout_root(tx, checkout)?;
     let root = Path::new(&root);
     let index = read_index(tx, checkout)?;
-    // Cada repositório interno tem a própria árvore; a da raiz deixa as pastas deles de fora.
+    // Cada checkout tem a própria árvore; a de fora deixa as pastas dos de dentro de fora.
     let inner = inner_checkouts(tx, checkout, root)?;
     let mut excluded = marker::local_paths();
     excluded.extend(inner.iter().map(|(_, path)| path.clone()));
@@ -428,9 +430,9 @@ impl Db {
     /// [`SyncWarning::Postponed`]. Nada fica gravado se o disco não pôde ser lido. Num checkout sem
     /// escrita, o sync só importa e devolve [`SyncWarning::NotWritable`].
     ///
-    /// O sync do checkout da raiz de um workspace roda também o sync dos checkouts dos
-    /// repositórios internos, cada um na própria transação, depois do sync da raiz. Um repositório
-    /// indisponível, ou cujo disco não pôde ser lido, fica de fora com
+    /// O sync do checkout da raiz de um workspace roda também o sync dos checkouts que ficam dentro
+    /// dela, como os dos repositórios internos, cada um na própria transação, depois do sync da
+    /// raiz. Um checkout desses indisponível, ou cujo disco não pôde ser lido, fica de fora com
     /// [`SyncWarning::RepositorySkipped`], sem parar os outros.
     pub fn sync_checkout(&mut self, checkout: CheckoutId) -> Result<Synced, DbError> {
         let (mut synced, inner) = self.sync_alone(checkout)?;
