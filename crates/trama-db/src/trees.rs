@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use rusqlite::{Connection, OptionalExtension, ToSql, Transaction, params};
 use trama_core::{CheckoutId, DatabaseId, FileId, Timeline, TimelineId, Timestamp, TreeId};
-use trama_sync::{Change, Content, ContentHash, Heads, Tree};
+use trama_sync::{Change, Content, ContentHash, File, Heads, Tree};
 
 use crate::{Db, DbError, batch};
 
@@ -204,6 +204,22 @@ pub(crate) fn insert_blobs(
     )
 }
 
+/// Os blobs dos binários entre os arquivos, pelo hash.
+pub(crate) fn blobs_of(
+    conn: &Connection,
+    tree: TreeId,
+    files: &[File],
+) -> Result<HashMap<ContentHash, Vec<u8>>, DbError> {
+    let hashes: Vec<ContentHash> = files
+        .iter()
+        .filter_map(|file| match file.content {
+            Content::Binary(hash) => Some(hash),
+            _ => None,
+        })
+        .collect();
+    blobs(conn, tree, &hashes)
+}
+
 /// Os blobs pedidos, pelo hash; um só statement por bloco de hashes.
 fn blobs(
     conn: &Connection,
@@ -231,6 +247,29 @@ fn blobs(
 }
 
 impl Db {
+    /// Cria uma linha do tempo a partir de `origin`, com o estado dela, e registra `origin` como
+    /// a origem da nova.
+    ///
+    /// O fork copia os heads: as duas linhas do tempo seguem separadas a partir daí. Ele não lê o
+    /// disco, então uma edição de um checkout que monta `origin` e ainda não passou por um sync
+    /// fica de fora.
+    pub fn fork_timeline(&mut self, origin: TimelineId) -> Result<Timeline, DbError> {
+        self.write(|tx, clock| {
+            let source = timeline(tx, origin)?;
+            let fork = TimelineId::new();
+            tx.execute(
+                "INSERT INTO timelines (id, tree_id, heads, origin_id, created_at)
+                 SELECT ?1, tree_id, heads, id, ?2 FROM timelines WHERE id = ?3",
+                params![
+                    fork.as_bytes(),
+                    clock.now().as_millis(),
+                    source.id.as_bytes()
+                ],
+            )?;
+            timeline(tx, fork)
+        })
+    }
+
     /// A linha do tempo montada no checkout, se ele já monta uma.
     pub fn mounted_timeline(&self, checkout: CheckoutId) -> Result<Option<Timeline>, DbError> {
         mounted(&self.conn, checkout)
@@ -242,14 +281,7 @@ impl Db {
             let timeline = timeline(tx, id)?;
             let tree = load(tx, timeline.tree_id, actor(tx)?)?;
             let files = tree.files(&heads(tx, id)?)?;
-            let hashes: Vec<ContentHash> = files
-                .iter()
-                .filter_map(|file| match file.content {
-                    Content::Binary(hash) => Some(hash),
-                    _ => None,
-                })
-                .collect();
-            let blobs = blobs(tx, timeline.tree_id, &hashes)?;
+            let blobs = blobs_of(tx, timeline.tree_id, &files)?;
             files
                 .into_iter()
                 .map(|file| {
