@@ -28,6 +28,14 @@ pub enum SyncWarning {
         /// Por que a escrita falhou.
         reason: String,
     },
+    /// O checkout de um repositório interno, que o sync da raiz sincroniza junto, não aceita
+    /// escrita: o sync dele só importou do disco.
+    RepositoryNotWritable {
+        /// O checkout do repositório.
+        checkout: CheckoutId,
+        /// Por que a escrita falhou.
+        reason: String,
+    },
     /// O sync do checkout de um repositório interno, que o sync da raiz roda junto, não rodou e
     /// não gravou nada nele; o sync da raiz e o dos outros repositórios seguiram.
     RepositorySkipped {
@@ -190,6 +198,16 @@ fn write_index(
     )
 }
 
+/// O aviso do sync do checkout de um repositório interno, dito no sync da raiz.
+fn of_repository(checkout: CheckoutId, warning: SyncWarning) -> SyncWarning {
+    match warning {
+        SyncWarning::NotWritable { reason } => {
+            SyncWarning::RepositoryNotWritable { checkout, reason }
+        }
+        warning => warning,
+    }
+}
+
 impl Db {
     /// Sincroniza o checkout com a linha do tempo montada nele.
     ///
@@ -206,7 +224,12 @@ impl Db {
         let (mut synced, inner) = self.sync_alone(checkout)?;
         for repository in inner {
             match self.sync_alone(repository) {
-                Ok(_) => {}
+                Ok((repository_synced, _)) => {
+                    let warnings = repository_synced.warnings.into_iter();
+                    synced
+                        .warnings
+                        .extend(warnings.map(|warning| of_repository(repository, warning)));
+                }
                 Err(error @ (DbError::CheckoutUnavailable { .. } | DbError::Sync(_))) => {
                     synced.warnings.push(SyncWarning::RepositorySkipped {
                         checkout: repository,

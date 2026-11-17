@@ -275,3 +275,32 @@ fn a_repository_whose_disk_cannot_be_read_is_skipped_with_a_warning_and_records_
         [".trama/.gitignore", "main.rs", "novo.rs", "trancado.rs"]
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn a_repository_without_write_permission_is_imported_and_the_root_sync_says_which_one() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut env = env();
+    env.repo("api");
+    env.write("api/main.rs", "fn main() {}\n");
+    let opened = env.open();
+    let api = env.checkout(&opened, "api");
+    let folder = env.root.join("api");
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o555)).unwrap();
+
+    let synced = env.db.sync_checkout(opened.checkout.id);
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
+    let synced = synced.unwrap();
+
+    assert!(
+        matches!(
+            synced.warnings.as_slice(),
+            [SyncWarning::RepositoryNotWritable { checkout, reason }]
+                if *checkout == api.id && !reason.is_empty()
+        ),
+        "{:?}",
+        synced.warnings
+    );
+    assert_eq!(env.tree_paths(&api), [".trama/.gitignore", "main.rs"]);
+}
