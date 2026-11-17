@@ -1,5 +1,6 @@
 //! Instantes do Trama: milissegundos inteiros desde a época Unix, em UTC.
 
+#[cfg(any(test, feature = "test-support"))]
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -44,10 +45,12 @@ impl Clock for SystemClock {
     }
 }
 
-/// Um relógio parado, que só anda quando o teste manda.
+/// Um relógio parado, que só anda quando o teste manda. Só existe com a feature `test-support`.
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Debug)]
 pub struct FixedClock(AtomicI64);
 
+#[cfg(any(test, feature = "test-support"))]
 impl FixedClock {
     /// Um relógio parado no instante dado.
     pub fn at(now: Timestamp) -> Self {
@@ -60,6 +63,7 @@ impl FixedClock {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 impl Clock for FixedClock {
     fn now(&self) -> Timestamp {
         Timestamp(self.0.load(Ordering::SeqCst))

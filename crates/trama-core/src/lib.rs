@@ -23,7 +23,9 @@ pub use message::{ContentBlock, Message, MessageContent, Role};
 pub use queue::QueuedMessage;
 pub use runner::{Runner, RunnerKind};
 pub use thread::{MutationVersion, Thread, ThreadStatus};
-pub use time::{Clock, FixedClock, SystemClock, Timestamp};
+#[cfg(any(test, feature = "test-support"))]
+pub use time::FixedClock;
+pub use time::{Clock, SystemClock, Timestamp};
 pub use turn::{
     FailureCategory, InvalidTransition, ModelRef, StopReason, TokenUsage, Turn, TurnState,
 };
