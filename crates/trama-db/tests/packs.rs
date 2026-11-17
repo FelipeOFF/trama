@@ -8,7 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use trama_core::Timeline;
-use trama_db::{DbError, PackError};
+use trama_db::{CompactAvailability, CompactUnavailable, DbError, PackError};
 use trama_sync::Pack;
 
 fn write(root: &Path, relative: &str, body: impl AsRef<[u8]>) {
@@ -38,8 +38,7 @@ fn synced() -> (common::Env, Timeline) {
 }
 
 #[test]
-fn importing_a_package_of_a_tree_the_instance_lacks_creates_the_tree_and_a_timeline_that_mirrors_the_origin()
- {
+fn importing_an_unknown_tree_creates_it_with_a_timeline_that_mirrors_the_origin() {
     let (mut a, main) = synced();
     let mut b = common::env();
 
@@ -58,7 +57,7 @@ fn importing_a_package_of_a_tree_the_instance_lacks_creates_the_tree_and_a_timel
     assert_eq!(tree.checkout_id, b.opened.checkout.id);
 }
 
-/// Os hashes das mudanças do pacote, em ordem.
+/// Os hashes das mudanças do pacote.
 fn hashes(pack: &Pack) -> BTreeSet<[u8; 32]> {
     pack.changes.iter().map(|change| *change.hash()).collect()
 }
@@ -128,6 +127,28 @@ fn a_package_without_the_changes_it_depends_on_is_refused_without_recording_anyt
         b.db.tree(main.tree_id),
         Err(DbError::NotFound { .. })
     ));
+}
+
+#[test]
+fn after_a_package_is_exchanged_the_tree_is_shared_on_both_sides_and_does_not_compact() {
+    let (mut a, main) = synced();
+    let mut b = common::env();
+    assert!(!a.db.tree(main.tree_id).unwrap().shared);
+    assert_eq!(
+        a.db.compact_availability(main.tree_id).unwrap(),
+        CompactAvailability::Available
+    );
+
+    let pack = a.db.export_changes(main.id, None).unwrap();
+    b.db.import_changes(b.opened.checkout.id, &pack).unwrap();
+
+    for db in [&a.db, &b.db] {
+        assert!(db.tree(main.tree_id).unwrap().shared);
+        assert_eq!(
+            db.compact_availability(main.tree_id).unwrap(),
+            CompactAvailability::Unavailable(CompactUnavailable::Shared { tree: main.tree_id })
+        );
+    }
 }
 
 #[test]
