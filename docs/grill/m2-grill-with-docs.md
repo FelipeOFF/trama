@@ -74,6 +74,27 @@ O Felipe respondeu na R5-Q2 que bastam os repositórios que estão dentro do wor
 
 O Felipe confirmou o fechamento do grill (R6-Q4), condicionado à validação da E34 no app de referência.
 
+## Durante a implementação
+
+| Id | Decisão |
+|---|---|
+| E37 `inside-repo-unavailable` | Na implementação do #20 apareceu o caso de um repositório git na home (dotfiles), que deixaria indisponível toda pasta abaixo dela. O Felipe escolheu manter a regra da E34: usar a ação numa subpasta de um repositório que não é de nenhum workspace continua indisponível, com o motivo e a raiz do repositório. |
+| E38 `git-root-workspace` | Um workspace com git na raiz também pode ter repositórios com git dentro (workspace com git → repositório com git). A busca sempre parte da raiz e desce por ela, tenha ela `.git` ou não; a raiz com `.git` é um repositório, e toda pasta com `.git` dentro dela também é, menos as que ficam dentro de um repositório interno e os submódulos (declarados no `.gitmodules` do repositório que os contém, ou com `.git` apontando para dentro de `.git/modules` dele). Emenda a E34, onde a raiz com git era o único repositório. |
+| E39 `adoption-scope` | Um repositório de outro workspace só é adotado quando é a raiz do workspace antigo, ou quando a raiz do workspace antigo também vai junto. Senão ele fica onde está, para as threads não mudarem de lugar a cada abertura (caso de um workspace `acme/clientes` dentro de `acme`). |
+| E40 `adoption-whole-workspace` | Quando o repositório adotado é a raiz do workspace antigo, o workspace antigo vem inteiro: os checkouts que não viram repositório do workspace que abre (como um repositório interno de um repositório interno, E38) entram como checkouts comuns, com as threads, e o workspace antigo é apagado. |
+| E41 `merge-missing-checkout` | Se o diretório de um checkout envolvido no merge sumiu, o merge acontece sem ele e devolve um aviso, em vez de dar erro. |
+
+## Revisão de código
+
+| Id | Decisão |
+|---|---|
+| E42 `pack-validation` | Um pacote vindo de outra instância é conferido inteiro antes de gravar e recusado sem gravar nada quando traz caminho com `..`, absoluto, vazio ou com parte `.`, `.git` ou o marcador em qualquer nível (sem diferenciar maiúsculas), blob cujo hash não bate, blob citado que falta, ou dependência que não está no pacote nem na árvore. Emenda a E19, que só recusava epoch diferente. |
+| E43 `no-write-through-link` | O sync nunca escreve nem apaga um arquivo através de uma pasta que é symlink no disco: o arquivo fica para o próximo sync, com o motivo. |
+| E44 `extra-unavailability` | Além dos motivos já decididos, ficam indisponíveis com o motivo: compactar enquanto o disco de algum checkout espera um merge (senão o sync seguinte desfaria o merge); compactar uma árvore sem nenhuma linha do tempo viva; montar uma linha do tempo arquivada (senão a compactação apagaria uma linha do tempo montada). |
+| E45 `build-extras` | Ficam a dependência `sha2`, que já vinha pelo Automerge, para os hashes de conteúdo, e o `opt-level = 3` só para as dependências no perfil dev, porque sem ele 1 MiB de texto leva até 21 s nos testes. |
+| E46 `case-insensitive-collision` | Dois caminhos que só diferem em maiúsculas e minúsculas contam como colisão em qualquer sistema, com o sufixo ` (conflito …)` da E05, para o resultado ser igual em toda instância (o disco padrão do macOS não diferencia). Num repositório Linux com `README` e `readme`, um dos dois ganha o sufixo no Trama. |
+| E47 `foreign-checkout-excluded` | A árvore de um checkout deixa de fora toda pasta dentro dele que já é checkout de qualquer workspace, inclusive um repositório que a E39 deixou em outro workspace (como `acme/clientes/web` dentro de `acme`), para duas árvores nunca cobrirem os mesmos arquivos. |
+
 ## Em aberto
 
 - Nada. O grill fechou com a E34 validada no app de referência.

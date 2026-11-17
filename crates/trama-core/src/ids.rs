@@ -91,6 +91,11 @@ define_id!(
 );
 
 define_id!(
+    /// Identidade de um repositório: uma pasta do workspace com `.git` direto nela.
+    RepositoryId
+);
+
+define_id!(
     /// Identidade de uma thread.
     ThreadId
 );
@@ -113,6 +118,21 @@ define_id!(
 define_id!(
     /// Identidade de uma mensagem na fila da thread.
     QueuedId
+);
+
+define_id!(
+    /// Identidade de uma árvore: os arquivos de um checkout como um documento versionado.
+    TreeId
+);
+
+define_id!(
+    /// Identidade de uma linha do tempo: um ramo da árvore.
+    TimelineId
+);
+
+define_id!(
+    /// Identidade de um arquivo da árvore, que fica a mesma quando o arquivo é renomeado.
+    FileId
 );
 
 #[cfg(test)]

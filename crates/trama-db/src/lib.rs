@@ -3,21 +3,45 @@
 //! Usa o `rusqlite` com a SQLite embarcada (feature `bundled`) e API síncrona. Toda conexão liga
 //! o journal WAL e as foreign keys, e toda mutação roda numa transação `BEGIN IMMEDIATE`.
 
+mod adoption;
+mod availability;
+mod batch;
+mod compaction;
 mod content;
 mod db;
 mod error;
 mod git;
 mod limits;
 mod marker;
+mod merge;
 pub mod migrate;
+mod mounts;
+mod packs;
 mod queue;
+mod repositories;
+mod revision;
+mod search;
 mod stored;
+mod sync;
 mod threads;
+mod trees;
 mod turns;
 mod workspaces;
 
+pub use availability::ActionAvailability;
+pub use compaction::{
+    ArchiveAvailability, ArchiveUnavailable, CompactAvailability, CompactUnavailable,
+};
 pub use db::{ConnectionSettings, DatabaseInfo, Db};
 pub use error::DbError;
+pub use merge::{MergeAvailability, MergeUnavailable, MergeWarning, Merged};
 pub use migrate::{MIGRATIONS, Migration, SCHEMA_VERSION};
+pub use mounts::{MountAvailability, MountUnavailable};
+pub use repositories::{ListedRepository, ThreadScope};
+pub use sync::{SyncWarning, Synced};
+pub use trama_sync::{Heads, PackError, PostponeReason};
+pub use trees::{FileContent, TimelineFile};
 pub use turns::{Submitted, Transcript, TurnRecord};
-pub use workspaces::{OpenWarning, Opened};
+pub use workspaces::{
+    OpenWarning, Opened, RepositorySearch, WorkspaceAvailability, WorkspaceUnavailable,
+};

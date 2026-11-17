@@ -1,4 +1,9 @@
-use trama_core::{EvolutionError, IdError};
+use trama_core::{EvolutionError, IdError, TreeId};
+
+use crate::{
+    ArchiveUnavailable, CompactUnavailable, MergeUnavailable, MountUnavailable,
+    WorkspaceUnavailable,
+};
 
 /// Erros do banco local.
 #[derive(Debug, thiserror::Error)]
@@ -52,10 +57,16 @@ pub enum DbError {
     /// A thread está arquivada e não aceita prompt até ser desarquivada.
     #[error("a thread {thread} está arquivada e não aceita prompt")]
     ThreadArchived { thread: String },
-    /// O checkout da thread está indisponível; ela volta a aceitar prompt quando a pessoa abre o
-    /// checkout no caminho novo.
-    #[error("o checkout {checkout} da thread está indisponível")]
+    /// O caminho registrado do checkout não existe mais. As threads dele voltam a aceitar prompt,
+    /// e ele volta a sincronizar, quando a pessoa abre o checkout no caminho novo.
+    #[error("o checkout {checkout} está indisponível")]
     CheckoutUnavailable { checkout: String },
+    /// O diretório do checkout não é um repositório git; nada foi gravado.
+    #[error("o checkout {checkout} não é um repositório git")]
+    NotARepository { checkout: String },
+    /// A revisão git não existe no repositório ou não aponta para um commit; nada foi gravado.
+    #[error("a revisão {revision} não existe no repositório")]
+    RevisionNotFound { revision: String },
     /// O turno já está num estado final e não recebe mensagens.
     #[error("o turno {turn} já terminou")]
     TurnClosed { turn: String },
@@ -68,6 +79,37 @@ pub enum DbError {
     /// O conteúdo gravado de uma mensagem não chegou à versão atual do formato; nada foi regravado.
     #[error("o conteúdo gravado da mensagem não pôde ser lido: {0}")]
     Content(#[from] EvolutionError),
+    /// A ação "abrir ou criar workspace" não vale para o diretório; nada foi gravado.
+    #[error(transparent)]
+    WorkspaceUnavailable(#[from] WorkspaceUnavailable),
+    /// A linha do tempo não pode ser montada no diretório; nada foi gravado.
+    #[error(transparent)]
+    MountUnavailable(#[from] MountUnavailable),
+    /// A linha do tempo não pode ser mesclada na outra; nada foi gravado.
+    #[error(transparent)]
+    MergeUnavailable(#[from] MergeUnavailable),
+    /// A linha do tempo não pode ser arquivada; nada foi gravado.
+    #[error(transparent)]
+    ArchiveUnavailable(#[from] ArchiveUnavailable),
+    /// A árvore não pode ser compactada agora; nada foi gravado.
+    #[error(transparent)]
+    CompactUnavailable(#[from] CompactUnavailable),
+    /// O pacote de mudanças é de outro epoch da árvore: as mudanças dele partem de um histórico
+    /// que esta instância já descartou ou ainda não tem; nada foi gravado.
+    #[error(
+        "o pacote é do epoch {pack} da árvore {tree}, que nesta instância está no epoch {local}"
+    )]
+    OtherEpoch {
+        /// A árvore do pacote.
+        tree: TreeId,
+        /// O epoch do pacote.
+        pack: u64,
+        /// O epoch da árvore nesta instância.
+        local: u64,
+    },
+    /// O pacote de mudanças foi recusado inteiro; nada foi gravado.
+    #[error("o pacote de mudanças foi recusado: {0}")]
+    InvalidPack(#[from] trama_sync::PackError),
     /// Um nome vazio ou só com espaços.
     #[error("o nome não pode ficar vazio")]
     EmptyName,
@@ -82,6 +124,10 @@ pub enum DbError {
     /// Um id gravado no banco não é um UUID v4 de 16 bytes.
     #[error("o id gravado no banco é inválido: {0}")]
     InvalidId(#[from] IdError),
+    /// A árvore, o disco do checkout ou o repositório git não puderam ser lidos, ou o disco não
+    /// pôde ser escrito; nada foi gravado no banco.
+    #[error(transparent)]
+    Sync(#[from] trama_sync::SyncError),
     /// Erro da SQLite.
     #[error(transparent)]
     Sqlite(#[from] rusqlite::Error),
