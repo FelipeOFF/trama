@@ -5,6 +5,7 @@
 
 mod adoption;
 mod batch;
+mod compaction;
 mod content;
 mod db;
 mod error;
@@ -24,6 +25,9 @@ mod trees;
 mod turns;
 mod workspaces;
 
+pub use compaction::{
+    ArchiveAvailability, ArchiveUnavailable, CompactAvailability, CompactUnavailable,
+};
 pub use db::{ConnectionSettings, DatabaseInfo, Db};
 pub use error::DbError;
 pub use migrate::{MIGRATIONS, Migration, SCHEMA_VERSION};

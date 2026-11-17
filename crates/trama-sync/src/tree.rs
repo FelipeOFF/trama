@@ -13,7 +13,8 @@ use std::collections::BTreeMap;
 
 use automerge::transaction::{CommitOptions, Transactable, Transaction};
 use automerge::{ActorId, Automerge, ChangeHash, ObjId, ObjType, PatchLog, ROOT, ReadDoc, Value};
-use trama_core::{FileId, FileKind, Timestamp};
+use trama_core::{FileId, FileKind, Timestamp, TreeId};
+use uuid::Uuid;
 
 use crate::{Content, ContentHash, SyncError};
 
@@ -28,6 +29,17 @@ const TARGET: &str = "target";
 
 /// O valor do registrador `state` de um arquivo apagado. Um arquivo vivo tem valor maior.
 const DELETED: i64 = 0;
+
+/// A mensagem da mudança que abre um epoch, igual em toda instância.
+const EPOCH_MESSAGE: &str = "compact";
+
+/// O actor do epoch: o UUID v5 do número do epoch no espaço do id da árvore (D20). Não é um id do
+/// Trama, que só aceita v4.
+fn epoch_actor(tree: TreeId, epoch: u64) -> ActorId {
+    let namespace = Uuid::from_bytes(*tree.as_bytes());
+    let name = format!("epoch:{epoch}");
+    ActorId::from(*Uuid::new_v5(&namespace, name.as_bytes()).as_bytes())
+}
 
 /// O estado de uma linha do tempo: os heads do histórico da árvore, em ordem.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
@@ -217,53 +229,69 @@ impl Tree {
             .transaction_at(PatchLog::inactive(), &heads)
             .map_err(|error| SyncError::Document(error.to_string()))?;
         let files = files_object(tx.get(ROOT, FILES)?)?;
-        // O registrador `state` de cada arquivo tocado recebe um valor só, no fim.
-        let mut touched: BTreeMap<FileId, (ObjId, bool)> = BTreeMap::new();
-        for edit in edits {
-            match edit {
-                Edit::Create {
-                    id,
-                    path,
-                    executable,
-                    content,
-                } => {
-                    let file = tx.put_object(&files, id.to_string(), ObjType::Map)?;
-                    tx.put(&file, PATH, path.as_str())?;
-                    tx.put(&file, EXECUTABLE, *executable)?;
-                    write_content(&mut tx, &file, content)?;
-                    touched.insert(*id, (file, true));
-                }
-                Edit::Rename { id, path } => {
-                    let file = existing(&tx, &files, *id)?;
-                    tx.put(&file, PATH, path.as_str())?;
-                    touched.insert(*id, (file, true));
-                }
-                Edit::Write { id, content } => {
-                    let file = existing(&tx, &files, *id)?;
-                    write_content(&mut tx, &file, content)?;
-                    touched.insert(*id, (file, true));
-                }
-                Edit::SetExecutable { id, executable } => {
-                    let file = existing(&tx, &files, *id)?;
-                    tx.put(&file, EXECUTABLE, *executable)?;
-                    touched.insert(*id, (file, true));
-                }
-                Edit::Delete { id } => {
-                    let file = existing(&tx, &files, *id)?;
-                    touched.insert(*id, (file, false));
-                }
-            }
-        }
-        for (file, alive) in touched.values() {
-            let state = if *alive {
-                next_state(&tx, file)?
-            } else {
-                DELETED
-            };
-            tx.put(file, STATE, state)?;
-        }
+        write_edits(&mut tx, &files, edits)?;
         let (hash, _) = tx.commit_with(info.options());
         hash.map(|hash| self.commit(hash)).transpose()
+    }
+
+    /// O epoch `epoch` da árvore `tree` com os arquivos vivos da linha do tempo: um documento
+    /// novo, numa mudança só, sem o histórico nem os arquivos apagados.
+    ///
+    /// Os arquivos mantêm o id e o modelo (registrador `state` incluso), para as edições seguintes
+    /// seguirem as mesmas regras. O resultado é determinístico: o actor sai do id da árvore e do
+    /// número do epoch, o instante é zero e os arquivos entram em ordem de caminho. Duas árvores
+    /// com os mesmos arquivos geram os mesmos bytes, seja qual for o histórico de cada uma.
+    pub fn compact(&self, at: &Heads, tree: TreeId, epoch: u64) -> Result<Commit, SyncError> {
+        let edits: Vec<Edit> = self
+            .files(at)?
+            .into_iter()
+            .map(|file| Edit::Create {
+                id: file.id,
+                path: file.path,
+                executable: file.executable,
+                content: file.content,
+            })
+            .collect();
+        let mut doc = Automerge::new().with_actor(epoch_actor(tree, epoch));
+        let mut tx = doc.transaction();
+        let files = tx.put_object(ROOT, FILES, ObjType::Map)?;
+        write_edits(&mut tx, &files, &edits)?;
+        let options = CommitOptions::default()
+            .with_message(EPOCH_MESSAGE)
+            .with_time(0);
+        let (hash, _) = tx.commit_with(options);
+        let hash = hash.ok_or_else(|| SyncError::Document("o epoch nasceu vazio".to_owned()))?;
+        Tree { doc }.commit(hash)
+    }
+
+    /// Se as duas linhas do tempo estão no mesmo estado: se viram as mesmas mudanças.
+    ///
+    /// Os heads gravados podem diferir no mesmo estado, porque [`Heads::union`] guarda também um
+    /// head que é ancestral de outro.
+    pub fn same_state(&self, a: &Heads, b: &Heads) -> Result<bool, SyncError> {
+        Ok(self.state(a)? == self.state(b)?)
+    }
+
+    /// Os heads sem os que são ancestrais de outro head: o estado, que não depende de como os
+    /// heads foram juntados.
+    fn state(&self, at: &Heads) -> Result<Heads, SyncError> {
+        let heads = self.known(at)?;
+        if heads.len() < 2 {
+            return Ok(at.clone());
+        }
+        let kept = heads.iter().filter(|head| {
+            let others: Vec<ChangeHash> = heads
+                .iter()
+                .filter(|other| other != head)
+                .copied()
+                .collect();
+            // As mudanças que os outros heads não viram; um ancestral deles fica de fora.
+            self.doc
+                .get_changes_meta(&others)
+                .iter()
+                .any(|change| change.hash == **head)
+        });
+        Ok(Heads::new(kept.copied().collect()))
     }
 
     /// Os heads, se todos são mudanças que a árvore tem.
@@ -288,6 +316,56 @@ impl Tree {
             },
         })
     }
+}
+
+/// Grava as edições no mapa de arquivos, dentro da transação.
+fn write_edits(tx: &mut Transaction<'_>, files: &ObjId, edits: &[Edit]) -> Result<(), SyncError> {
+    // O registrador `state` de cada arquivo tocado recebe um valor só, no fim.
+    let mut touched: BTreeMap<FileId, (ObjId, bool)> = BTreeMap::new();
+    for edit in edits {
+        match edit {
+            Edit::Create {
+                id,
+                path,
+                executable,
+                content,
+            } => {
+                let file = tx.put_object(files, id.to_string(), ObjType::Map)?;
+                tx.put(&file, PATH, path.as_str())?;
+                tx.put(&file, EXECUTABLE, *executable)?;
+                write_content(tx, &file, content)?;
+                touched.insert(*id, (file, true));
+            }
+            Edit::Rename { id, path } => {
+                let file = existing(tx, files, *id)?;
+                tx.put(&file, PATH, path.as_str())?;
+                touched.insert(*id, (file, true));
+            }
+            Edit::Write { id, content } => {
+                let file = existing(tx, files, *id)?;
+                write_content(tx, &file, content)?;
+                touched.insert(*id, (file, true));
+            }
+            Edit::SetExecutable { id, executable } => {
+                let file = existing(tx, files, *id)?;
+                tx.put(&file, EXECUTABLE, *executable)?;
+                touched.insert(*id, (file, true));
+            }
+            Edit::Delete { id } => {
+                let file = existing(tx, files, *id)?;
+                touched.insert(*id, (file, false));
+            }
+        }
+    }
+    for (file, alive) in touched.values() {
+        let state = if *alive {
+            next_state(tx, file)?
+        } else {
+            DELETED
+        };
+        tx.put(file, STATE, state)?;
+    }
+    Ok(())
 }
 
 fn files_object(found: Option<(Value<'_>, ObjId)>) -> Result<ObjId, SyncError> {

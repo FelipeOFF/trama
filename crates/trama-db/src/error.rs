@@ -1,6 +1,6 @@
 use trama_core::{EvolutionError, IdError};
 
-use crate::{MountUnavailable, WorkspaceUnavailable};
+use crate::{ArchiveUnavailable, CompactUnavailable, MountUnavailable, WorkspaceUnavailable};
 
 /// Erros do banco local.
 #[derive(Debug, thiserror::Error)]
@@ -82,6 +82,12 @@ pub enum DbError {
     /// A linha do tempo não pode ser montada no diretório; nada foi gravado.
     #[error(transparent)]
     MountUnavailable(#[from] MountUnavailable),
+    /// A linha do tempo não pode ser arquivada; nada foi gravado.
+    #[error(transparent)]
+    ArchiveUnavailable(#[from] ArchiveUnavailable),
+    /// A árvore não pode ser compactada agora; nada foi gravado.
+    #[error(transparent)]
+    CompactUnavailable(#[from] CompactUnavailable),
     /// Um nome vazio ou só com espaços.
     #[error("o nome não pode ficar vazio")]
     EmptyName,
