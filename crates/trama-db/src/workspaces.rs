@@ -282,9 +282,13 @@ impl Db {
     /// Qualquer diretório existente serve, com ou sem git e sem remote. O Trama reconhece o
     /// diretório primeiro pelo marcador em `.trama/`, depois pelo git common dir, que junta os
     /// worktrees de um repositório no mesmo workspace. Sem os dois, cria um workspace novo com o
-    /// nome da pasta. Quando o diretório não aceita escrita, o checkout fica identificado pelo
-    /// caminho canônico e a abertura devolve um aviso; só esse checkout é reconhecido pelo
-    /// caminho.
+    /// nome da pasta, e o diretório vira a raiz dele. Quando o diretório não aceita escrita, o
+    /// checkout fica identificado pelo caminho canônico e a abertura devolve um aviso; só esse
+    /// checkout é reconhecido pelo caminho.
+    ///
+    /// Um diretório com `.git` direto nele entra no repositório do workspace com o mesmo git
+    /// common dir; sem esse repositório, a pasta é registrada como um, com o caminho relativo à
+    /// raiz do workspace. Uma subpasta sem `.git` próprio não faz parte do repositório de cima.
     pub fn open_dir(&mut self, dir: &Path) -> Result<Opened, DbError> {
         let root = canonical_dir(dir)?;
         let root_text = path_text(&root)?.to_owned();

@@ -8,9 +8,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use common::git;
+use rusqlite::{Connection, params};
 use tempfile::TempDir;
-use trama_core::{Availability, FixedClock, Vcs};
-use trama_db::Db;
+use trama_core::{Availability, CheckoutId, FixedClock, Vcs, WorkspaceId};
+use trama_db::{Db, MIGRATIONS};
 
 struct Env {
     dir: TempDir,
@@ -195,4 +196,93 @@ fn repositories_and_the_link_of_each_checkout_survive_reopening_the_database() {
             (linked.checkout.id, repository)
         ]
     );
+}
+
+#[test]
+fn moving_a_repository_and_opening_it_again_keeps_the_repository_and_follows_its_common_dir() {
+    let mut env = env();
+    let repo = env.folder("app");
+    git(&repo, &["init", "-q"]);
+    let first = env.db.open_dir(&repo).unwrap();
+    let before = env.db.repositories(first.workspace.id).unwrap();
+    let moved = env.dir.path().join("app-movido");
+    fs::rename(&repo, &moved).unwrap();
+
+    let again = env.db.open_dir(&moved).unwrap();
+
+    assert_eq!(again.workspace.id, first.workspace.id);
+    let listed = env.db.repositories(first.workspace.id).unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].repository.id, before[0].repository.id);
+    assert_eq!(listed[0].repository.path, PathBuf::new());
+    assert_eq!(
+        listed[0].repository.git_common_dir,
+        fs::canonicalize(moved.join(".git")).unwrap()
+    );
+    assert_eq!(listed[0].availability, Availability::Available);
+    assert_eq!(again.checkout.repository_id, Some(before[0].repository.id));
+}
+
+#[test]
+fn a_folder_that_gains_a_dot_git_after_being_opened_becomes_a_repository_on_the_next_open() {
+    let mut env = env();
+    let root = env.folder("notas");
+    let first = env.db.open_dir(&root).unwrap();
+    assert!(env.db.repositories(first.workspace.id).unwrap().is_empty());
+    git(&root, &["init", "-q"]);
+
+    let again = env.db.open_dir(&root).unwrap();
+
+    assert_eq!(again.checkout.id, first.checkout.id);
+    assert_eq!(again.checkout.vcs, Vcs::Git);
+    let listed = env.db.repositories(first.workspace.id).unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].repository.path, PathBuf::new());
+    assert_eq!(again.checkout.repository_id, Some(listed[0].repository.id));
+}
+
+#[test]
+fn a_workspace_from_an_m1_database_registers_its_repository_when_its_checkout_is_opened_again() {
+    let env = env();
+    let repo = env.folder("app");
+    git(&repo, &["init", "-q"]);
+    let common = fs::canonicalize(repo.join(".git")).unwrap();
+    let path = env.dir.path().join("m1.db");
+    let (workspace, checkout) = (WorkspaceId::new(), CheckoutId::new());
+    {
+        // Um banco gravado pelo M1: schema na versão 5, com um workspace e o checkout dele
+        // identificado pelo caminho, sem marcador no diretório.
+        let conn = Connection::open(&path).unwrap();
+        for migration in &MIGRATIONS[..5] {
+            conn.execute_batch(migration.sql).unwrap();
+        }
+        conn.pragma_update(None, "user_version", 5).unwrap();
+        conn.execute(
+            "INSERT INTO workspaces (id, name, created_at, last_opened_at) VALUES (?1, 'app', 0, 0)",
+            [workspace.as_bytes()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO checkouts (id, workspace_id, root_path, vcs, git_common_dir, identity,
+             created_at, last_opened_at) VALUES (?1, ?2, ?3, 'git', ?4, 'path', 0, 0)",
+            params![
+                checkout.as_bytes(),
+                workspace.as_bytes(),
+                repo.to_str().unwrap(),
+                common.to_str().unwrap()
+            ],
+        )
+        .unwrap();
+    }
+    let mut db = Db::open(&path, env.clock.clone()).unwrap();
+
+    let opened = db.open_dir(&repo).unwrap();
+
+    assert_eq!(opened.workspace.id, workspace);
+    assert_eq!(opened.checkout.id, checkout);
+    let listed = db.repositories(workspace).unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].repository.path, PathBuf::new());
+    assert_eq!(listed[0].repository.git_common_dir, common);
+    assert_eq!(opened.checkout.repository_id, Some(listed[0].repository.id));
 }

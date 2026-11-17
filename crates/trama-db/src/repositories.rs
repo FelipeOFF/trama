@@ -79,9 +79,11 @@ fn repository_with_common_dir(
 
 /// Liga o checkout aberto ao repositório do workspace com o mesmo git common dir.
 ///
-/// Sem esse repositório, o checkout é registrado como um repositório novo, com o caminho relativo
-/// à raiz do workspace. Um checkout fora da raiz do workspace, como um worktree git em outro
-/// lugar, só entra num repositório que já existe.
+/// Um checkout que já pertence a um repositório continua nele, e o git common dir do repositório
+/// passa a ser o que o checkout tem agora, para acompanhar um repositório movido. Sem
+/// repositório com o git common dir, o checkout é registrado como um repositório novo, com o
+/// caminho relativo à raiz do workspace. Um checkout fora da raiz do workspace, como um worktree
+/// git em outro lugar, só entra num repositório que já existe.
 pub(crate) fn link(
     tx: &Transaction<'_>,
     checkout: CheckoutId,
@@ -93,6 +95,18 @@ pub(crate) fn link(
     let Some(common) = common else {
         return Ok(());
     };
+    let current: Option<Vec<u8>> = tx.query_row(
+        "SELECT repository_id FROM checkouts WHERE id = ?1",
+        [checkout.as_bytes()],
+        |row| row.get(0),
+    )?;
+    if let Some(current) = current {
+        tx.execute(
+            "UPDATE repositories SET git_common_dir = ?2 WHERE id = ?1",
+            params![current, common],
+        )?;
+        return Ok(());
+    }
     let repository = match repository_with_common_dir(tx, workspace, common)? {
         Some(id) => id,
         None => {
