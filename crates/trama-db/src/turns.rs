@@ -12,6 +12,7 @@ use trama_core::{
 
 use crate::content::{self, Evolved};
 use crate::queue::{enqueue, take_queue};
+use crate::stored::{count, unknown};
 use crate::threads::{claim_version, load_thread};
 use crate::{Db, DbError};
 
@@ -38,13 +39,6 @@ pub struct TurnRecord {
     pub turn: Turn,
     /// As mensagens do turno, pela posição.
     pub messages: Vec<Message>,
-}
-
-fn unknown(column: &'static str, value: &str) -> DbError {
-    DbError::UnknownValue {
-        column,
-        value: value.to_owned(),
-    }
 }
 
 fn stop_text(stop: StopReason) -> &'static str {
@@ -148,15 +142,39 @@ pub(crate) struct RawTurn {
     category: Option<String>,
     message: Option<String>,
     resume_at: Option<i64>,
-    usage: Option<[i64; 4]>,
+    usage: Option<RawUsage>,
     started_at: i64,
     finished_at: Option<i64>,
+}
+
+/// O uso de tokens como está gravado.
+struct RawUsage {
+    input: i64,
+    output: i64,
+    cache_read: i64,
+    cache_write: i64,
+}
+
+impl RawUsage {
+    fn into_usage(self) -> Result<TokenUsage, DbError> {
+        Ok(TokenUsage {
+            input: count("turns.input_tokens", self.input)?,
+            output: count("turns.output_tokens", self.output)?,
+            cache_read: count("turns.cache_read_tokens", self.cache_read)?,
+            cache_write: count("turns.cache_write_tokens", self.cache_write)?,
+        })
+    }
 }
 
 pub(crate) fn read_turn(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawTurn> {
     let input: Option<i64> = row.get(11)?;
     let usage = match input {
-        Some(input) => Some([input, row.get(12)?, row.get(13)?, row.get(14)?]),
+        Some(input) => Some(RawUsage {
+            input,
+            output: row.get(12)?,
+            cache_read: row.get(13)?,
+            cache_write: row.get(14)?,
+        }),
         None => None,
     };
     Ok(RawTurn {
@@ -197,7 +215,6 @@ impl RawTurn {
             },
             other => return Err(unknown("turns.state", other)),
         };
-        let count = |value: i64| value.unsigned_abs();
         Ok(Turn {
             id: TurnId::from_bytes(&self.id)?,
             thread_id: ThreadId::from_bytes(&self.thread_id)?,
@@ -208,12 +225,7 @@ impl RawTurn {
                 model_id: self.model_id,
             },
             state,
-            usage: self.usage.map(|[input, output, read, write]| TokenUsage {
-                input: count(input),
-                output: count(output),
-                cache_read: count(read),
-                cache_write: count(write),
-            }),
+            usage: self.usage.map(RawUsage::into_usage).transpose()?,
             started_at: Timestamp::from_millis(self.started_at),
             finished_at: self.finished_at.map(Timestamp::from_millis),
         })
@@ -511,14 +523,12 @@ pub(crate) fn set_turn_state(
 ) -> Result<(), DbError> {
     let columns = state_columns(next);
     let finished_at = next.is_final().then_some(now.as_millis());
-    let usage = usage.map(|usage| {
-        [
-            usage.input,
-            usage.output,
-            usage.cache_read,
-            usage.cache_write,
-        ]
-        .map(|value| i64::try_from(value).unwrap_or(i64::MAX))
+    let stored = |value: u64| i64::try_from(value).unwrap_or(i64::MAX);
+    let usage = usage.map(|usage| RawUsage {
+        input: stored(usage.input),
+        output: stored(usage.output),
+        cache_read: stored(usage.cache_read),
+        cache_write: stored(usage.cache_write),
     });
     tx.execute(
         "UPDATE turns SET state = ?2, stop_reason = ?3, failure_category = ?4,
@@ -536,10 +546,10 @@ pub(crate) fn set_turn_state(
             columns.message,
             columns.resume_at,
             finished_at,
-            usage.map(|u| u[0]),
-            usage.map(|u| u[1]),
-            usage.map(|u| u[2]),
-            usage.map(|u| u[3])
+            usage.as_ref().map(|usage| usage.input),
+            usage.as_ref().map(|usage| usage.output),
+            usage.as_ref().map(|usage| usage.cache_read),
+            usage.as_ref().map(|usage| usage.cache_write)
         ],
     )?;
     Ok(())

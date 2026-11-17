@@ -11,6 +11,7 @@ mod limits;
 mod marker;
 pub mod migrate;
 mod queue;
+mod stored;
 mod threads;
 mod turns;
 mod workspaces;

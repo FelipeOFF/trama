@@ -3,6 +3,7 @@
 use rusqlite::{OptionalExtension, Transaction, params};
 use trama_core::{CheckoutId, MutationVersion, Thread, ThreadId, Timestamp, WorkspaceId};
 
+use crate::stored::count;
 use crate::{Db, DbError};
 
 const THREAD_COLUMNS: &str = "id, workspace_id, checkout_id, title, archived, mutation_version, \
@@ -28,7 +29,10 @@ impl RawThread {
             checkout_id: CheckoutId::from_bytes(&self.checkout_id)?,
             title: self.title,
             archived: self.archived,
-            mutation_version: MutationVersion::new(self.mutation_version.unsigned_abs()),
+            mutation_version: MutationVersion::new(count(
+                "threads.mutation_version",
+                self.mutation_version,
+            )?),
             created_at: Timestamp::from_millis(self.created_at),
             updated_at: Timestamp::from_millis(self.updated_at),
             last_prompted_at: self.last_prompted_at.map(Timestamp::from_millis),
