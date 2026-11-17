@@ -3,8 +3,11 @@
 use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
-use trama_core::{Availability, CheckoutId, Repository, RepositoryId, Timestamp, WorkspaceId};
+use trama_core::{
+    Availability, CheckoutId, Repository, RepositoryId, ThreadId, Timestamp, WorkspaceId,
+};
 
+use crate::threads::load_thread;
 use crate::{Db, DbError};
 
 /// Um repositório do workspace e se a pasta dele ainda existe.
@@ -13,6 +16,16 @@ pub struct ListedRepository {
     pub repository: Repository,
     /// Se a pasta do repositório existe sob a raiz atual do workspace.
     pub availability: Availability,
+}
+
+/// O que uma thread enxerga, pelo checkout em que ela trabalha.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThreadScope {
+    /// A raiz do checkout da thread.
+    pub root: PathBuf,
+    /// Os repositórios que a thread enxerga: todos os do workspace, numa thread no checkout da
+    /// raiz; só o do checkout, numa thread no checkout de um repositório.
+    pub repositories: Vec<ListedRepository>,
 }
 
 const COLUMNS: &str = "id, workspace_id, path, git_common_dir, created_at";
@@ -245,5 +258,29 @@ impl Db {
     /// Os repositórios de um workspace, pelo caminho, cada um com a disponibilidade da pasta.
     pub fn repositories(&self, workspace: WorkspaceId) -> Result<Vec<ListedRepository>, DbError> {
         self.read(|tx| listed(tx, workspace))
+    }
+
+    /// O escopo da thread: na raiz do workspace, o workspace inteiro; num repositório, só ele.
+    pub fn thread_scope(&self, thread: ThreadId) -> Result<ThreadScope, DbError> {
+        self.read(|tx| {
+            let thread = load_thread(tx, thread)?;
+            let (root, workspace_root, repository): (String, bool, Option<Vec<u8>>) = tx
+                .query_row(
+                    "SELECT root_path, workspace_root, repository_id FROM checkouts WHERE id = ?1",
+                    [thread.checkout_id.as_bytes()],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )?;
+            let repository = repository
+                .map(|bytes| RepositoryId::from_bytes(&bytes))
+                .transpose()?;
+            let repositories = listed(tx, thread.workspace_id)?
+                .into_iter()
+                .filter(|listed| workspace_root || Some(listed.repository.id) == repository)
+                .collect();
+            Ok(ThreadScope {
+                root: PathBuf::from(root),
+                repositories,
+            })
+        })
     }
 }

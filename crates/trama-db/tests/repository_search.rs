@@ -389,6 +389,33 @@ fn the_repositories_found_and_their_checkouts_survive_reopening_the_database() {
 }
 
 #[test]
+fn a_thread_in_the_root_checkout_sees_the_whole_workspace_and_one_in_a_repository_sees_only_it() {
+    let mut env = env();
+    let root = env.repo("app");
+    let core = env.repo("app/libs/core");
+    env.repo("app/libs/ui");
+    let opened = env.db.open_workspace(&root).unwrap();
+    let workspace = opened.workspace.id;
+    let at_root = env.db.create_thread(opened.checkout.id, None).unwrap();
+    let core_repository = opened.repositories[1].repository.id;
+    let core_checkout = env.checkouts_of(workspace, core_repository)[0].id;
+    let in_core = env.db.create_thread(core_checkout, None).unwrap();
+
+    let whole = env.db.thread_scope(at_root.id).unwrap();
+    let only = env.db.thread_scope(in_core.id).unwrap();
+
+    assert_eq!(whole.root, root);
+    assert_eq!(whole.repositories, opened.repositories);
+    assert_eq!(
+        paths(&whole.repositories),
+        [rel(""), rel("libs/core"), rel("libs/ui")]
+    );
+    assert_eq!(only.root, core);
+    assert_eq!(paths(&only.repositories), [rel("libs/core")]);
+    assert_eq!(only.repositories[0].repository.id, core_repository);
+}
+
+#[test]
 fn a_linked_worktree_inside_the_workspace_is_a_checkout_of_the_same_repository() {
     let mut env = env();
     let root = env.folder("acme");
