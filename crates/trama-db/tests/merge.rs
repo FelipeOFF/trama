@@ -193,3 +193,59 @@ fn the_merge_first_imports_the_pending_disk_edits_of_both_checkouts_and_joins_co
         "um\ndois\ntrês, do agente\n"
     );
 }
+
+/// Os arquivos e links abaixo de `root`, por caminho relativo, sem seguir links e sem o marcador.
+fn disk_paths(root: &Path) -> Vec<String> {
+    fn visit(root: &Path, dir: &Path, found: &mut Vec<String>) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if fs::symlink_metadata(&path).unwrap().is_dir() {
+                found.push(format!("{}/", path.strip_prefix(root).unwrap().display()));
+                visit(root, &path, found);
+            } else {
+                let relative = path.strip_prefix(root).unwrap();
+                found.push(relative.to_str().unwrap().to_owned());
+            }
+        }
+    }
+    let mut found = Vec::new();
+    visit(root, root, &mut found);
+    found.retain(|path| !path.starts_with(".trama/checkout.local.json"));
+    found.sort();
+    found
+}
+
+#[test]
+fn the_merge_deletes_from_the_target_checkout_what_left_the_timeline_and_follows_renames() {
+    let (mut env, main, fork, agent) = with_agent();
+    let root = env.opened.checkout.root.clone();
+    let before = env.db.timeline_files(main.id).unwrap();
+    fs::create_dir(agent.root.join("docs")).unwrap();
+    fs::rename(agent.root.join("a.txt"), agent.root.join("docs/a.txt")).unwrap();
+    fs::remove_file(agent.root.join("src/lib.rs")).unwrap();
+
+    env.db.merge_timeline(fork.id, main.id).unwrap();
+
+    assert_eq!(
+        disk_paths(&root),
+        [".trama/", ".trama/.gitignore", "docs/", "docs/a.txt"]
+    );
+    let after = env.db.timeline_files(main.id).unwrap();
+    assert_eq!(
+        texts(&after),
+        [
+            (".trama/.gitignore", Some("checkout.local.json\n")),
+            ("docs/a.txt", Some("um\ndois\ntrês\n")),
+        ]
+    );
+    let id = |files: &[TimelineFile], path: &str| {
+        files
+            .iter()
+            .find(|file| file.path == Path::new(path))
+            .unwrap()
+            .id
+    };
+    assert_eq!(id(&after, "docs/a.txt"), id(&before, "a.txt"));
+    env.db.sync_checkout(env.opened.checkout.id).unwrap();
+    assert_eq!(env.db.timeline_files(main.id).unwrap(), after);
+}

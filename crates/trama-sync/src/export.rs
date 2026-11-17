@@ -46,24 +46,49 @@ pub fn outdated<'a>(files: &'a [File], index: &[IndexEntry]) -> Vec<&'a File> {
 }
 
 /// Escreve no checkout em `root` os arquivos da linha do tempo que o disco ainda não tem como
-/// estão nela, comparando com o índice da montagem, e devolve o que muda no índice.
+/// estão nela, apaga os que saíram dela, comparando com o índice da montagem, e devolve o que muda
+/// no índice.
 ///
 /// Cada arquivo é escrito por inteiro num temporário na pasta de destino e só então renomeado
 /// para o caminho: quem olha o disco nunca vê um arquivo pela metade. O bit de execução é mantido,
-/// e um link vira symlink para o alvo. `blobs` traz o conteúdo dos binários a escrever, pelo hash.
+/// e um link vira symlink para o alvo. Uma pasta que fica vazia quando o arquivo sai é apagada.
+/// `blobs` traz o conteúdo dos binários a escrever, pelo hash.
 pub fn export(
     root: &Path,
     files: &[File],
     index: &[IndexEntry],
     blobs: &HashMap<ContentHash, Vec<u8>>,
 ) -> Result<Exported, SyncError> {
+    let wanted: HashSet<&str> = files.iter().map(|file| file.path.as_str()).collect();
     let indexed: HashSet<&str> = index.iter().map(|entry| entry.path.as_str()).collect();
     let mut exported = Exported::default();
+    for entry in index {
+        if !wanted.contains(entry.path.as_str()) {
+            remove(root, &entry.path)?;
+            exported.removed.push(entry.path.clone());
+        }
+    }
     for file in outdated(files, index) {
         let overwrite = indexed.contains(file.path.as_str());
         exported.upserted.push(write(root, file, blobs, overwrite)?);
     }
     Ok(exported)
+}
+
+/// Apaga o arquivo e as pastas acima dele que ficam vazias, até a raiz.
+fn remove(root: &Path, relative: &str) -> Result<(), SyncError> {
+    let path = root.join(relative);
+    match fs::remove_file(&path) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(write_error(&path, error)),
+    }
+    for dir in path.ancestors().skip(1) {
+        if dir == root || fs::remove_dir(dir).is_err() {
+            break;
+        }
+    }
+    Ok(())
 }
 
 /// Escreve um arquivo de forma atômica e devolve como ele ficou no disco. Sem `overwrite`, um
