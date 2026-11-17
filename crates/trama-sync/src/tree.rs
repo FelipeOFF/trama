@@ -209,7 +209,15 @@ impl Tree {
         Ok(Tree { doc })
     }
 
-    /// Os arquivos vivos da linha do tempo, por caminho.
+    /// Os arquivos vivos da linha do tempo, por caminho, um caminho para cada arquivo.
+    ///
+    /// As regras de conflito do merge saem daqui, da leitura, para darem o mesmo resultado em
+    /// qualquer instância e depois de uma compactação:
+    /// - a edição vence a exclusão concorrente (o registrador `state`);
+    /// - nas renomeações concorrentes e nas edições concorrentes de um binário ou de um link, vence
+    ///   o valor que o Automerge escolhe, a op de maior id, igual em toda instância;
+    /// - dois arquivos no mesmo caminho ficam os dois: o de menor id com o caminho, o outro com
+    ///   ` (conflito <8 hex do id>)` antes da extensão, enquanto o caminho for disputado.
     pub fn files(&self, at: &Heads) -> Result<Vec<File>, SyncError> {
         let heads = self.known(at)?;
         let files = files_object(self.doc.get_at(ROOT, FILES, heads)?)?;
@@ -285,7 +293,9 @@ impl Tree {
     /// Os arquivos mantêm o id e o modelo (registrador `state` incluso), para as edições seguintes
     /// seguirem as mesmas regras. O resultado é determinístico: o actor sai do id da árvore e do
     /// número do epoch, o instante é zero e os arquivos entram em ordem de caminho. Duas árvores
-    /// com os mesmos arquivos geram os mesmos bytes, seja qual for o histórico de cada uma.
+    /// com os mesmos arquivos geram os mesmos bytes, seja qual for o histórico de cada uma. Os
+    /// arquivos entram como [`Tree::files`] os lê: o que tinha ` (conflito …)` passa a ter esse
+    /// caminho de fato.
     pub fn compact(&self, at: &Heads, tree: TreeId, epoch: u64) -> Result<Commit, SyncError> {
         let edits: Vec<Edit> = self
             .files(at)?
