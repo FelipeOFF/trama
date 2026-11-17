@@ -4,14 +4,12 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use rusqlite::{Connection, OptionalExtension, Transaction, params};
-use trama_core::{
-    Checkout, CheckoutId, Identity, Timeline, TimelineId, Timestamp, TreeId, Vcs, WorkspaceId,
-};
+use rusqlite::{Connection, OptionalExtension, Transaction};
+use trama_core::{Checkout, CheckoutId, Timeline, TimelineId, Timestamp, TreeId, WorkspaceId};
 use trama_sync::SyncError;
 
 use crate::marker::{self, Kind, Marker};
-use crate::workspaces::{self, path_text, target_path};
+use crate::workspaces::{self, NewCheckout, path_text, target_path};
 use crate::{Db, DbError, sync, trees};
 
 /// Se uma linha do tempo pode ser montada num diretório.
@@ -193,20 +191,15 @@ fn mount(
         return Err(write_error(&dir.join(&postponed.path), &postponed.reason));
     }
     let index = exported.upserted;
-    let root = path_text(dir)?;
     let checkout = CheckoutId::new();
-    tx.execute(
-        "INSERT INTO checkouts (id, workspace_id, root_path, vcs, identity, created_at,
-         last_opened_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
-        params![
-            checkout.as_bytes(),
-            workspace.as_bytes(),
-            root,
-            Vcs::None.as_str(),
-            Identity::Marker.as_str(),
-            now.as_millis()
-        ],
-    )?;
+    let new = NewCheckout {
+        id: checkout,
+        workspace,
+        root: path_text(dir)?,
+        common: None,
+        workspace_root: false,
+    };
+    workspaces::insert_checkouts(tx, &[new], now)?;
     trees::insert_mount(tx, checkout, timeline, &heads, now)?;
     sync::write_index(tx, checkout, &index, &[])?;
     // Depois da linha do tempo, para o `.trama/.gitignore` dela já estar no lugar.

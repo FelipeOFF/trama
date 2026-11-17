@@ -1,11 +1,12 @@
 //! A ação "abrir ou criar workspace", a consulta de disponibilidade dela e o registro de
 //! checkouts.
 
+use std::collections::HashMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use rusqlite::{OptionalExtension, Transaction, params};
+use rusqlite::{OptionalExtension, ToSql, Transaction, params};
 use trama_core::{
     Availability, Checkout, CheckoutId, Identity, RepositoryId, Timestamp, Vcs, Workspace,
     WorkspaceId,
@@ -13,9 +14,9 @@ use trama_core::{
 
 use crate::adoption::{self, Stray};
 use crate::marker::{self, Found, Kind, Marker};
-use crate::repositories::{self, ListedRepository};
+use crate::repositories::{self, Linking, ListedRepository};
 use crate::stored::parse;
-use crate::{Db, DbError, git, search};
+use crate::{Db, DbError, batch, git, search};
 
 /// O resultado da ação "abrir ou criar workspace": o workspace, o checkout aberto, os
 /// repositórios do workspace e os avisos para a pessoa.
@@ -307,21 +308,6 @@ fn default_name(root: &Path) -> String {
         .unwrap_or_else(|| root.display().to_string())
 }
 
-fn checkout_where(
-    tx: &Transaction<'_>,
-    condition: &str,
-    value: impl rusqlite::ToSql,
-) -> Result<Option<Checkout>, DbError> {
-    tx.query_row(
-        &format!("SELECT {CHECKOUT_COLUMNS} FROM checkouts WHERE {condition}"),
-        [value],
-        read_checkout,
-    )
-    .optional()?
-    .map(RawCheckout::into_checkout)
-    .transpose()
-}
-
 /// O checkout pelo id.
 pub(crate) fn checkout(conn: &rusqlite::Connection, id: CheckoutId) -> Result<Checkout, DbError> {
     conn.query_row(
@@ -337,28 +323,6 @@ pub(crate) fn checkout(conn: &rusqlite::Connection, id: CheckoutId) -> Result<Ch
     .into_checkout()
 }
 
-/// O checkout que o marcador aponta, se ele ainda é o mesmo diretório.
-///
-/// No caminho registrado é o mesmo checkout. Em outro caminho, é o checkout movido, a menos que
-/// o caminho registrado ainda exista com o mesmo marcador: aí o diretório aberto é uma cópia. O
-/// workspace do marcador pode ser o antigo de um checkout adotado por outro workspace; o checkout
-/// vale, e a abertura regrava o marcador.
-fn recognize(
-    tx: &Transaction<'_>,
-    root: &Path,
-    found: Marker,
-) -> Result<Option<Checkout>, DbError> {
-    let Some(existing) = checkout_where(tx, "id = ?1", found.checkout.as_bytes())? else {
-        return Ok(None);
-    };
-    if existing.root == root {
-        return Ok(Some(existing));
-    }
-    let original_still_there = existing.root.is_dir()
-        && marker::read(&existing.root).map(|still| still.marker) == Some(found);
-    Ok((!original_still_there).then_some(existing))
-}
-
 fn insert_workspace(
     tx: &Transaction<'_>,
     root: &Path,
@@ -372,62 +336,123 @@ fn insert_workspace(
     Ok(id)
 }
 
-fn workspace_of_common_dir(
-    tx: &Transaction<'_>,
-    common: &str,
-) -> Result<Option<WorkspaceId>, DbError> {
-    let found: Option<Vec<u8>> = tx
-        .query_row(
-            "SELECT workspace_id FROM checkouts WHERE git_common_dir = ?1
-             ORDER BY created_at LIMIT 1",
-            [common],
-            |row| row.get(0),
-        )
-        .optional()?;
-    Ok(found
-        .map(|bytes| WorkspaceId::from_bytes(&bytes))
-        .transpose()?)
+/// Um checkout registrado, como a identificação o lê.
+#[derive(Clone)]
+struct Known {
+    checkout: Checkout,
+    /// Se o checkout é a raiz do workspace dele, com marcador de workspace.
+    workspace_root: bool,
 }
 
 /// Quem o diretório aberto é.
+#[derive(Clone)]
 enum Identified {
     /// Um checkout já registrado.
-    Known(Checkout),
+    Known(Known),
     /// Um checkout novo, no workspace do repositório git, se ele já tem um.
     New { workspace: Option<WorkspaceId> },
 }
 
-/// Reconhece o diretório na ordem da D04: o marcador, depois o git common dir e, como recurso
-/// para diretório sem escrita, o caminho canônico de um checkout sem marcador.
-fn identify(tx: &Transaction<'_>, seen: &Seen) -> Result<Identified, DbError> {
-    if let Some(found) = seen.ids()
-        && let Some(checkout) = recognize(tx, &seen.root, found)?
-    {
-        return Ok(Identified::Known(checkout));
+impl Identified {
+    /// O workspace a que o diretório pertence, se pertence a um.
+    fn owner(&self) -> Option<WorkspaceId> {
+        match self {
+            Identified::Known(known) => Some(known.checkout.workspace_id),
+            Identified::New { workspace } => *workspace,
+        }
     }
-    let workspace = match &seen.common {
-        Some(common) => workspace_of_common_dir(tx, common)?,
-        None => None,
-    };
-    let by_path = checkout_where(tx, "root_path = ?1 AND identity = 'path'", &seen.text)?;
-    Ok(match by_path {
-        Some(checkout) => Identified::Known(checkout),
-        None => Identified::New { workspace },
-    })
 }
 
-/// O tipo do marcador do checkout: de workspace na raiz dele, de checkout nos outros.
-fn marker_kind(tx: &Transaction<'_>, checkout: CheckoutId) -> Result<Kind, DbError> {
-    let root: bool = tx.query_row(
-        "SELECT workspace_root FROM checkouts WHERE id = ?1",
-        [checkout.as_bytes()],
-        |row| row.get(0),
-    )?;
-    Ok(if root {
-        Kind::Workspace
-    } else {
-        Kind::Checkout
-    })
+/// Os checkouts que podem reconhecer os diretórios vistos: pelo id do marcador, pelo git common
+/// dir ou pelo caminho canônico. Uma consulta por critério, e não por diretório; do mais antigo
+/// para o mais novo.
+fn candidates(conn: &rusqlite::Connection, seen: &[&Seen]) -> Result<Vec<Known>, DbError> {
+    let ids: Vec<CheckoutId> = seen
+        .iter()
+        .filter_map(|seen| seen.ids())
+        .map(|marker| marker.checkout)
+        .collect();
+    let by_id: Vec<&dyn ToSql> = ids.iter().map(|id| id.as_bytes() as &dyn ToSql).collect();
+    let by_common: Vec<&dyn ToSql> = seen
+        .iter()
+        .filter_map(|seen| seen.common.as_ref())
+        .map(|common| common as &dyn ToSql)
+        .collect();
+    let by_path: Vec<&dyn ToSql> = seen.iter().map(|seen| &seen.text as &dyn ToSql).collect();
+    let mut found: HashMap<CheckoutId, Known> = HashMap::new();
+    for (condition, values) in [
+        ("id IN ({list})", by_id),
+        ("git_common_dir IN ({list})", by_common),
+        ("identity = 'path' AND root_path IN ({list})", by_path),
+    ] {
+        let rows = batch::select(
+            conn,
+            &format!("SELECT {CHECKOUT_COLUMNS}, workspace_root FROM checkouts WHERE {condition}"),
+            &[],
+            &values,
+            |row| Ok((read_checkout(row)?, row.get::<_, bool>(9)?)),
+        )?;
+        for (raw, workspace_root) in rows {
+            let checkout = raw.into_checkout()?;
+            found.insert(
+                checkout.id,
+                Known {
+                    checkout,
+                    workspace_root,
+                },
+            );
+        }
+    }
+    let mut found: Vec<Known> = found.into_values().collect();
+    found.sort_by_key(|known| (known.checkout.created_at, known.checkout.id));
+    Ok(found)
+}
+
+/// Se o checkout que o marcador aponta ainda é o diretório em `root`.
+///
+/// No caminho registrado é o mesmo checkout. Em outro caminho, é o checkout movido, a menos que
+/// o caminho registrado ainda exista com o mesmo marcador: aí o diretório aberto é uma cópia. O
+/// workspace do marcador pode ser o antigo de um checkout adotado por outro workspace; o checkout
+/// vale, e a abertura regrava o marcador.
+fn recognizes(existing: &Checkout, root: &Path, found: Marker) -> bool {
+    existing.root == root
+        || !(existing.root.is_dir()
+            && marker::read(&existing.root).map(|still| still.marker) == Some(found))
+}
+
+/// Reconhece o diretório entre os candidatos, na ordem da D04: o marcador, depois o git common
+/// dir e, como recurso para diretório sem escrita, o caminho canônico de um checkout sem marcador.
+fn identify_in(candidates: &[Known], seen: &Seen) -> Identified {
+    if let Some(found) = seen.ids()
+        && let Some(known) = candidates
+            .iter()
+            .find(|known| known.checkout.id == found.checkout)
+        && recognizes(&known.checkout, &seen.root, found)
+    {
+        return Identified::Known(known.clone());
+    }
+    let workspace = seen.common.as_deref().and_then(|common| {
+        candidates
+            .iter()
+            .find(|known| known.checkout.git_common_dir.as_deref() == Some(Path::new(common)))
+            .map(|known| known.checkout.workspace_id)
+    });
+    let by_path = candidates.iter().find(|known| {
+        known.checkout.identity == Identity::PathFallback && known.checkout.root == seen.root
+    });
+    match by_path {
+        Some(known) => Identified::Known(known.clone()),
+        None => Identified::New { workspace },
+    }
+}
+
+/// Reconhece cada diretório visto, numa leitura em lote.
+fn identify(conn: &rusqlite::Connection, seen: &[&Seen]) -> Result<Vec<Identified>, DbError> {
+    let candidates = candidates(conn, seen)?;
+    Ok(seen
+        .iter()
+        .map(|seen| identify_in(&candidates, seen))
+        .collect())
 }
 
 /// O diretório que a ação recebe e os ancestrais dele, vistos no disco antes da transação que
@@ -455,25 +480,13 @@ impl Probe {
     }
 }
 
-/// O workspace a que o diretório visto pertence, pela mesma identificação da abertura.
-fn workspace_of(tx: &Transaction<'_>, seen: &Seen) -> Result<Option<WorkspaceId>, DbError> {
-    Ok(match identify(tx, seen)? {
-        Identified::Known(checkout) => Some(checkout.workspace_id),
-        Identified::New { workspace } => workspace,
-    })
-}
-
 /// Se `target` é um repositório interno do workspace que tem a raiz em `ancestor`: a busca de
 /// repositórios a partir dessa raiz o encontra.
-fn found_from_root(tx: &Transaction<'_>, ancestor: &Seen, target: &Seen) -> Result<bool, DbError> {
-    if target.common.is_none() {
-        return Ok(false);
-    }
-    let Identified::Known(checkout) = identify(tx, ancestor)? else {
-        return Ok(false);
-    };
-    Ok(marker_kind(tx, checkout.id)? == Kind::Workspace
-        && search::finds(&ancestor.root, &target.root))
+fn found_from_root(ancestor: (&Seen, &Identified), target: &Seen) -> bool {
+    let (seen, identified) = ancestor;
+    target.common.is_some()
+        && matches!(identified, Identified::Known(known) if known.workspace_root)
+        && search::finds(&seen.root, &target.root)
 }
 
 /// O que a ação vai fazer no diretório e qual diretório ela abre como checkout; a consulta e a
@@ -482,17 +495,21 @@ fn decide<'p>(
     tx: &Transaction<'_>,
     probe: &'p Probe,
 ) -> Result<(WorkspaceAvailability, &'p Seen), DbError> {
+    let seen: Vec<&Seen> = std::iter::once(&probe.target)
+        .chain(&probe.ancestors)
+        .collect();
+    let identified = identify(tx, &seen)?;
     if probe.exists
-        && let Some(workspace) = workspace_of(tx, &probe.target)?
+        && let Some(workspace) = identified[0].owner()
     {
         return Ok((WorkspaceAvailability::Open { workspace }, &probe.target));
     }
     // O repositório mais próximo que contém o diretório, quando ele mesmo não é um.
     let mut repository = None;
-    for ancestor in &probe.ancestors {
-        if let Some(workspace) = workspace_of(tx, ancestor)? {
+    for (ancestor, identified) in probe.ancestors.iter().zip(&identified[1..]) {
+        if let Some(workspace) = identified.owner() {
             // Um repositório interno ainda não registrado entra no workspace como os outros.
-            if probe.exists && found_from_root(tx, ancestor, &probe.target)? {
+            if probe.exists && found_from_root((ancestor, identified), &probe.target) {
                 return Ok((WorkspaceAvailability::Open { workspace }, &probe.target));
             }
             let checkout_root = ancestor.root.clone();
@@ -526,102 +543,172 @@ fn decide<'p>(
     Ok((availability, &probe.target))
 }
 
-fn vcs_of(seen: &Seen) -> Vcs {
-    if seen.common.is_some() {
+fn vcs_of(common: Option<&str>) -> Vcs {
+    if common.is_some() {
         Vcs::Git
     } else {
         Vcs::None
     }
 }
 
-/// Atualiza o checkout reconhecido com o que o disco diz dele agora; `opened_at` marca uma
-/// abertura.
-fn update_checkout(
+/// Um checkout a registrar, reconhecido pelo marcador.
+pub(crate) struct NewCheckout<'a> {
+    pub(crate) id: CheckoutId,
+    pub(crate) workspace: WorkspaceId,
+    /// A raiz, em UTF-8.
+    pub(crate) root: &'a str,
+    /// O git common dir, se o diretório tem git.
+    pub(crate) common: Option<&'a str>,
+    /// Se o checkout é a raiz do workspace.
+    pub(crate) workspace_root: bool,
+}
+
+/// Registra os checkouts, muitos por `INSERT`.
+pub(crate) fn insert_checkouts(
     tx: &Transaction<'_>,
-    checkout: CheckoutId,
-    seen: &Seen,
+    checkouts: &[NewCheckout<'_>],
+    now: Timestamp,
+) -> Result<(), DbError> {
+    let now = now.as_millis();
+    let identity = Identity::Marker.as_str();
+    let vcs: Vec<&str> = checkouts
+        .iter()
+        .map(|checkout| vcs_of(checkout.common).as_str())
+        .collect();
+    let rows: Vec<[&dyn ToSql; 9]> = checkouts
+        .iter()
+        .zip(&vcs)
+        .map(|(checkout, vcs)| {
+            [
+                checkout.id.as_bytes() as &dyn ToSql,
+                checkout.workspace.as_bytes(),
+                &checkout.root,
+                vcs,
+                &checkout.common,
+                &identity,
+                &checkout.workspace_root,
+                &now,
+                &now,
+            ]
+        })
+        .collect();
+    batch::insert(
+        tx,
+        "checkouts",
+        [
+            "id",
+            "workspace_id",
+            "root_path",
+            "vcs",
+            "git_common_dir",
+            "identity",
+            "workspace_root",
+            "created_at",
+            "last_opened_at",
+        ],
+        "",
+        &rows,
+    )
+}
+
+/// Atualiza cada checkout reconhecido com o que o disco diz dele agora, num statement por bloco;
+/// `opened_at` marca uma abertura.
+fn update_checkouts(
+    tx: &Transaction<'_>,
+    seen: &[(CheckoutId, &Seen)],
     opened_at: Option<Timestamp>,
 ) -> Result<(), DbError> {
-    tx.execute(
-        "UPDATE checkouts SET root_path = ?2, vcs = ?3, git_common_dir = ?4,
-         last_opened_at = coalesce(?5, last_opened_at) WHERE id = ?1",
-        params![
-            checkout.as_bytes(),
-            seen.text,
-            vcs_of(seen).as_str(),
-            seen.common,
-            opened_at.map(Timestamp::as_millis)
-        ],
-    )?;
-    Ok(())
+    let opened_at = opened_at.map(Timestamp::as_millis);
+    let vcs: Vec<&str> = seen
+        .iter()
+        .map(|(_, seen)| vcs_of(seen.common.as_deref()).as_str())
+        .collect();
+    let rows: Vec<[&dyn ToSql; 5]> = seen
+        .iter()
+        .zip(&vcs)
+        .map(|((checkout, seen), vcs)| {
+            [
+                checkout.as_bytes() as &dyn ToSql,
+                &seen.text,
+                vcs,
+                &seen.common,
+                &opened_at,
+            ]
+        })
+        .collect();
+    batch::rows(
+        tx,
+        "UPDATE checkouts SET root_path = seen.column2, vcs = seen.column3,
+         git_common_dir = seen.column4, last_opened_at = coalesce(seen.column5, last_opened_at)
+         FROM (VALUES {rows}) AS seen WHERE checkouts.id = seen.column1",
+        &rows,
+    )
 }
 
-fn insert_checkout(
-    tx: &Transaction<'_>,
+/// Um checkout que ganha o marcador no diretório visto.
+struct Marking<'a> {
+    seen: &'a Seen,
     workspace: WorkspaceId,
-    seen: &Seen,
-    workspace_root: bool,
-    now: Timestamp,
-) -> Result<CheckoutId, DbError> {
-    let id = CheckoutId::new();
-    tx.execute(
-        "INSERT INTO checkouts (id, workspace_id, root_path, vcs, git_common_dir,
-         identity, workspace_root, created_at, last_opened_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, 'marker', ?6, ?7, ?7)",
-        params![
-            id.as_bytes(),
-            workspace.as_bytes(),
-            seen.text,
-            vcs_of(seen).as_str(),
-            seen.common,
-            workspace_root,
-            now.as_millis()
-        ],
-    )?;
-    Ok(id)
+    checkout: CheckoutId,
+    kind: Kind,
 }
 
-/// Grava o marcador do checkout no diretório visto e registra como o checkout é reconhecido.
+/// Grava o marcador de cada checkout no diretório visto e registra, num statement por bloco, como
+/// cada um é reconhecido.
 ///
 /// Quando o diretório não aceita escrita, o checkout fica identificado pelo caminho canônico e
 /// volta um aviso.
-fn mark(
-    tx: &Transaction<'_>,
-    seen: &Seen,
-    workspace: WorkspaceId,
-    checkout: CheckoutId,
-) -> Result<Option<OpenWarning>, DbError> {
-    let kind = marker_kind(tx, checkout)?;
-    let wanted = Found {
-        marker: Marker {
-            workspace,
-            checkout,
-        },
-        kind: Some(kind),
-    };
-    let mut warning = None;
-    let identity = if seen.marker == Some(wanted) {
-        Identity::Marker
-    } else {
-        match marker::write(&seen.root, wanted.marker, kind) {
-            Ok(()) => Identity::Marker,
-            // Um marcador com os mesmos ids, como o do M1, continua reconhecendo o checkout
-            // mesmo sem poder ser regravado no formato novo.
-            Err(_) if seen.ids() == Some(wanted.marker) => Identity::Marker,
-            Err(error) => {
-                warning = Some(OpenWarning::MarkerNotWritten {
-                    dir: seen.root.clone(),
-                    reason: error.to_string(),
-                });
-                Identity::PathFallback
+fn mark(tx: &Transaction<'_>, checkouts: &[Marking<'_>]) -> Result<Vec<OpenWarning>, DbError> {
+    let mut warnings = Vec::new();
+    let mut identities = Vec::with_capacity(checkouts.len());
+    for marking in checkouts {
+        let wanted = Found {
+            marker: Marker {
+                workspace: marking.workspace,
+                checkout: marking.checkout,
+            },
+            kind: Some(marking.kind),
+        };
+        let seen = marking.seen;
+        let identity = if seen.marker == Some(wanted) {
+            Identity::Marker
+        } else {
+            match marker::write(&seen.root, wanted.marker, marking.kind) {
+                Ok(()) => Identity::Marker,
+                // Um marcador com os mesmos ids, como o do M1, continua reconhecendo o checkout
+                // mesmo sem poder ser regravado no formato novo.
+                Err(_) if seen.ids() == Some(wanted.marker) => Identity::Marker,
+                Err(error) => {
+                    warnings.push(OpenWarning::MarkerNotWritten {
+                        dir: seen.root.clone(),
+                        reason: error.to_string(),
+                    });
+                    Identity::PathFallback
+                }
             }
-        }
-    };
-    tx.execute(
-        "UPDATE checkouts SET identity = ?2 WHERE id = ?1",
-        params![checkout.as_bytes(), identity.as_str()],
+        };
+        identities.push(identity.as_str());
+    }
+    let rows: Vec<[&dyn ToSql; 2]> = checkouts
+        .iter()
+        .zip(&identities)
+        .map(|(marking, identity)| [marking.checkout.as_bytes() as &dyn ToSql, identity])
+        .collect();
+    batch::rows(
+        tx,
+        "UPDATE checkouts SET identity = marked.column2
+         FROM (VALUES {rows}) AS marked WHERE checkouts.id = marked.column1",
+        &rows,
     )?;
-    Ok(warning)
+    Ok(warnings)
+}
+
+fn kind_of(workspace_root: bool) -> Kind {
+    if workspace_root {
+        Kind::Workspace
+    } else {
+        Kind::Checkout
+    }
 }
 
 /// Abre o diretório visto como checkout e grava o marcador nele; devolve o workspace, o checkout
@@ -643,49 +730,67 @@ fn open_checkout(
     seen: &Seen,
     decided: Option<WorkspaceId>,
 ) -> Result<(WorkspaceId, CheckoutId, Vec<OpenWarning>), DbError> {
-    let (workspace, checkout) = match (identify(tx, seen)?, decided) {
-        (Identified::Known(checkout), _) => {
-            update_checkout(tx, checkout.id, seen, Some(now))?;
-            (checkout.workspace_id, checkout.id)
+    let identified = identify_in(&candidates(tx, &[seen])?, seen);
+    let (workspace, checkout, current, workspace_root) = match identified {
+        Identified::Known(known) => {
+            let checkout = known.checkout;
+            update_checkouts(tx, &[(checkout.id, seen)], Some(now))?;
+            let root = known.workspace_root;
+            (
+                checkout.workspace_id,
+                checkout.id,
+                checkout.repository_id,
+                root,
+            )
         }
-        (
-            Identified::New {
-                workspace: Some(workspace),
-            },
-            _,
-        )
-        | (Identified::New { workspace: None }, Some(workspace)) => {
-            (workspace, insert_checkout(tx, workspace, seen, false, now)?)
-        }
-        // O checkout que cria o workspace é a raiz dele.
-        (Identified::New { workspace: None }, None) => {
-            let workspace = insert_workspace(tx, &seen.root, now)?;
-            (workspace, insert_checkout(tx, workspace, seen, true, now)?)
+        Identified::New { workspace: owner } => {
+            // O checkout que cria o workspace é a raiz dele.
+            let (workspace, workspace_root) = match owner.or(decided) {
+                Some(workspace) => (workspace, false),
+                None => (insert_workspace(tx, &seen.root, now)?, true),
+            };
+            let checkout = NewCheckout {
+                id: CheckoutId::new(),
+                workspace,
+                root: &seen.text,
+                common: seen.common.as_deref(),
+                workspace_root,
+            };
+            insert_checkouts(tx, std::slice::from_ref(&checkout), now)?;
+            (workspace, checkout.id, None, workspace_root)
         }
     };
     tx.execute(
         "UPDATE workspaces SET last_opened_at = ?2 WHERE id = ?1",
         params![workspace.as_bytes(), now.as_millis()],
     )?;
-    repositories::link(
-        tx,
+    let linking = Linking {
         checkout,
+        current,
+        root: &seen.root,
+        common: seen.common.as_deref(),
+    };
+    repositories::link(tx, workspace, &[linking], now)?;
+    let marking = Marking {
+        seen,
         workspace,
-        &seen.root,
-        seen.common.as_deref(),
-        now,
-    )?;
-    let warnings = mark(tx, seen, workspace, checkout)?.into_iter().collect();
+        checkout,
+        kind: kind_of(workspace_root),
+    };
+    let warnings = mark(tx, &[marking])?;
     Ok((workspace, checkout, warnings))
 }
 
-/// Registra no workspace as pastas que a busca encontrou dentro da raiz e devolve os avisos.
+/// Registra no workspace as pastas que a busca encontrou dentro de `root` e devolve os avisos.
 ///
 /// Cada pasta vira um checkout do workspace com o próprio marcador, reconhecido como na abertura,
 /// e entra no repositório dela. Uma pasta que pertence a outro workspace, pelo marcador ou pelo
 /// git common dir, é adotada como [`adoption::adopt`] diz: quando o repositório dela é a raiz do
 /// workspace antigo, ele vem para este workspace com o workspace antigo inteiro; senão, a pasta
 /// fica onde está.
+///
+/// Lê e grava em lote: a identificação, a adoção, o registro dos checkouts, o vínculo com os
+/// repositórios e a identidade de cada um, e não uma rodada de consultas por pasta.
 fn register(
     tx: &Transaction<'_>,
     now: Timestamp,
@@ -693,49 +798,104 @@ fn register(
     root: &Path,
     found: &[Seen],
 ) -> Result<Vec<OpenWarning>, DbError> {
-    let mut warnings = Vec::new();
-    let mut repositories = Vec::new();
-    for seen in found {
-        let (owner, known) = match identify(tx, seen)? {
-            Identified::Known(checkout) => (Some(checkout.workspace_id), Some(checkout.id)),
-            Identified::New { workspace: owner } => (owner, None),
-        };
-        if let Some(from) = owner.filter(|&owner| owner != workspace) {
-            let Ok(path) = seen.root.strip_prefix(root) else {
-                continue;
+    let folders: Vec<(&Seen, &Path)> = found
+        .iter()
+        .filter_map(|seen| Some((seen, seen.root.strip_prefix(root).ok()?)))
+        .collect();
+    let seen: Vec<&Seen> = folders.iter().map(|(seen, _)| *seen).collect();
+    let before = identify(tx, &seen)?;
+    let strays: Vec<Stray<'_>> = folders
+        .iter()
+        .zip(&before)
+        .filter_map(|((seen, path), identified)| {
+            let from = identified.owner().filter(|&owner| owner != workspace)?;
+            let known = match identified {
+                Identified::Known(known) => Some(&known.checkout),
+                Identified::New { .. } => None,
             };
-            let stray = Stray {
+            Some(Stray {
                 from,
-                checkout: known,
+                checkout: known.map(|checkout| checkout.id),
+                repository: known.and_then(|checkout| checkout.repository_id),
                 common: seen.common.as_deref(),
                 path,
-            };
-            if !adoption::adopt(tx, now, workspace, &stray)? {
-                continue;
+            })
+        })
+        .collect();
+    let adopted = adoption::adopt(tx, now, workspace, &strays)?;
+    // As pastas de outro workspace que não veio ficam onde estão.
+    let (folders, before): (Vec<_>, Vec<_>) = folders
+        .into_iter()
+        .zip(before)
+        .filter(|(_, identified)| {
+            identified
+                .owner()
+                .is_none_or(|owner| owner == workspace || adopted.contains(&owner))
+        })
+        .unzip();
+    // A adoção muda o workspace e o repositório dos checkouts que trouxe.
+    let identified = if adopted.is_empty() {
+        before
+    } else {
+        let seen: Vec<&Seen> = folders.iter().map(|(seen, _)| *seen).collect();
+        identify(tx, &seen)?
+    };
+    let mut inserted = Vec::new();
+    let mut updated = Vec::new();
+    let mut registered = Vec::with_capacity(folders.len());
+    for ((seen, _), identified) in folders.iter().zip(identified) {
+        match identified {
+            Identified::Known(known) => {
+                updated.push((known.checkout.id, *seen));
+                registered.push((
+                    known.checkout.id,
+                    known.checkout.repository_id,
+                    known.workspace_root,
+                ));
+            }
+            Identified::New { .. } => {
+                let checkout = NewCheckout {
+                    id: CheckoutId::new(),
+                    workspace,
+                    root: &seen.text,
+                    common: seen.common.as_deref(),
+                    workspace_root: false,
+                };
+                registered.push((checkout.id, None, false));
+                inserted.push(checkout);
             }
         }
-        let checkout = match known {
-            Some(checkout) => {
-                update_checkout(tx, checkout, seen, None)?;
-                checkout
-            }
-            None => insert_checkout(tx, workspace, seen, false, now)?,
-        };
-        let repository = repositories::link(
-            tx,
-            checkout,
-            workspace,
-            &seen.root,
-            seen.common.as_deref(),
-            now,
-        )?;
-        if let (Some(repository), Ok(path)) = (repository, seen.root.strip_prefix(root)) {
-            repositories.push((repository, path.to_owned()));
-        }
-        warnings.extend(mark(tx, seen, workspace, checkout)?);
     }
-    repositories::follow(tx, workspace, &repositories)?;
-    Ok(warnings)
+    insert_checkouts(tx, &inserted, now)?;
+    update_checkouts(tx, &updated, None)?;
+    let linking: Vec<Linking<'_>> = folders
+        .iter()
+        .zip(&registered)
+        .map(|((seen, _), (checkout, current, _))| Linking {
+            checkout: *checkout,
+            current: *current,
+            root: &seen.root,
+            common: seen.common.as_deref(),
+        })
+        .collect();
+    let linked = repositories::link(tx, workspace, &linking, now)?;
+    let paths: Vec<(RepositoryId, PathBuf)> = folders
+        .iter()
+        .zip(linked)
+        .filter_map(|((_, path), repository)| Some((repository?, path.to_path_buf())))
+        .collect();
+    repositories::follow(tx, workspace, &paths)?;
+    let marking: Vec<Marking<'_>> = folders
+        .iter()
+        .zip(&registered)
+        .map(|((seen, _), (checkout, _, workspace_root))| Marking {
+            seen,
+            workspace,
+            checkout: *checkout,
+            kind: kind_of(*workspace_root),
+        })
+        .collect();
+    mark(tx, &marking)
 }
 
 impl Db {
@@ -780,12 +940,7 @@ impl Db {
         self.read(|tx| {
             Ok(Opened {
                 workspace: load_workspace(tx, workspace)?,
-                checkout: checkout_where(tx, "id = ?1", checkout.as_bytes())?.ok_or(
-                    DbError::NotFound {
-                        entity: "checkout",
-                        id: checkout.to_string(),
-                    },
-                )?,
+                checkout: self::checkout(tx, checkout)?,
                 repositories: repositories::listed(tx, workspace)?,
                 warnings,
             })
