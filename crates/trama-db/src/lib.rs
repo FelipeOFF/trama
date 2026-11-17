@@ -4,6 +4,7 @@
 //! o journal WAL e as foreign keys, e toda mutação roda numa transação `BEGIN IMMEDIATE`.
 
 mod batch;
+mod compaction;
 mod content;
 mod db;
 mod error;
@@ -23,6 +24,7 @@ mod trees;
 mod turns;
 mod workspaces;
 
+pub use compaction::{ArchiveAvailability, ArchiveUnavailable};
 pub use db::{ConnectionSettings, DatabaseInfo, Db};
 pub use error::DbError;
 pub use migrate::{MIGRATIONS, Migration, SCHEMA_VERSION};

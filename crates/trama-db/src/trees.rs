@@ -114,6 +114,15 @@ pub(crate) fn timeline(conn: &Connection, id: TimelineId) -> Result<Timeline, Db
     .into_timeline()
 }
 
+/// As linhas do tempo da árvore, arquivadas inclusive, da mais antiga para a mais nova.
+pub(crate) fn timelines_of(conn: &Connection, tree: TreeId) -> Result<Vec<Timeline>, DbError> {
+    let mut statement = conn.prepare(&format!(
+        "SELECT {TIMELINE_COLUMNS} FROM timelines WHERE tree_id = ?1 ORDER BY created_at, rowid"
+    ))?;
+    let rows = statement.query_map([tree.as_bytes()], read_timeline)?;
+    rows.map(|row| row?.into_timeline()).collect()
+}
+
 /// A linha do tempo montada no checkout, se ele já monta uma.
 pub(crate) fn mounted(
     conn: &Connection,
@@ -339,6 +348,15 @@ impl Db {
                 ],
             )?;
             timeline(tx, fork)
+        })
+    }
+
+    /// As linhas do tempo da árvore, da mais antiga para a mais nova; as arquivadas vêm com
+    /// [`Timeline::archived`] ligado.
+    pub fn timelines(&self, tree: TreeId) -> Result<Vec<Timeline>, DbError> {
+        self.read(|tx| {
+            self.tree(tree)?;
+            timelines_of(tx, tree)
         })
     }
 
