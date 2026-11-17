@@ -644,57 +644,61 @@ impl Db {
     /// nela, sem subir a `mutation_version` (D29). Se algum conteúdo não chega à versão atual, a leitura
     /// falha com [`DbError::Content`] e nada é regravado.
     pub fn load_transcript(&self, thread: ThreadId) -> Result<Transcript, DbError> {
-        let thread = load_thread(&self.conn, thread)?;
-        let mut messages: HashMap<TurnId, Vec<Message>> = HashMap::new();
-        let mut evolved = Vec::new();
-        let mut statement = self.conn.prepare(&format!(
-            "SELECT {MESSAGE_COLUMNS} FROM messages WHERE thread_id = ?1 ORDER BY turn_id, seq"
-        ))?;
-        for row in statement.query_map([thread.id.as_bytes()], read_message)? {
-            let Decoded {
-                value: message,
-                evolved_from,
-            } = row?.into_message()?;
-            if let Some(from) = evolved_from {
-                evolved.push(Evolved {
-                    id: *message.id.as_bytes(),
-                    from,
-                    blocks: message.content.clone(),
-                });
+        let (transcript, evolved) = self.read(|tx| {
+            let thread = load_thread(tx, thread)?;
+            let mut messages: HashMap<TurnId, Vec<Message>> = HashMap::new();
+            let mut evolved = Vec::new();
+            let mut statement = tx.prepare(&format!(
+                "SELECT {MESSAGE_COLUMNS} FROM messages WHERE thread_id = ?1 ORDER BY turn_id, seq"
+            ))?;
+            for row in statement.query_map([thread.id.as_bytes()], read_message)? {
+                let Decoded {
+                    value: message,
+                    evolved_from,
+                } = row?.into_message()?;
+                if let Some(from) = evolved_from {
+                    evolved.push(Evolved {
+                        id: *message.id.as_bytes(),
+                        from,
+                        blocks: message.content.clone(),
+                    });
+                }
+                messages.entry(message.turn_id).or_default().push(message);
             }
-            messages.entry(message.turn_id).or_default().push(message);
-        }
-        let mut statement = self.conn.prepare(&format!(
-            "SELECT {TURN_COLUMNS} FROM turns WHERE thread_id = ?1 ORDER BY turn_index"
-        ))?;
-        let turns = statement
-            .query_map([thread.id.as_bytes()], read_turn)?
-            .map(|row| {
-                let turn = row?.into_turn()?;
-                let messages = messages.remove(&turn.id).unwrap_or_default();
-                Ok(TurnRecord { turn, messages })
-            })
-            .collect::<Result<_, DbError>>()?;
+            let mut statement = tx.prepare(&format!(
+                "SELECT {TURN_COLUMNS} FROM turns WHERE thread_id = ?1 ORDER BY turn_index"
+            ))?;
+            let turns = statement
+                .query_map([thread.id.as_bytes()], read_turn)?
+                .map(|row| {
+                    let turn = row?.into_turn()?;
+                    let messages = messages.remove(&turn.id).unwrap_or_default();
+                    Ok(TurnRecord { turn, messages })
+                })
+                .collect::<Result<_, DbError>>()?;
+            Ok((Transcript { thread, turns }, evolved))
+        })?;
         content::rewrite(self, "messages", &evolved)?;
-        Ok(Transcript { thread, turns })
+        Ok(transcript)
     }
 
     /// O status da thread, derivado do último turno.
     pub fn thread_status(&self, thread: ThreadId) -> Result<ThreadStatus, DbError> {
-        load_thread(&self.conn, thread)?;
-        let last = self
-            .conn
-            .query_row(
-                &format!(
-                    "SELECT {TURN_COLUMNS} FROM turns WHERE thread_id = ?1
-                     ORDER BY turn_index DESC LIMIT 1"
-                ),
-                [thread.as_bytes()],
-                read_turn,
-            )
-            .optional()?
-            .map(RawTurn::into_turn)
-            .transpose()?;
-        Ok(ThreadStatus::derive(last.as_ref().map(|turn| &turn.state)))
+        self.read(|tx| {
+            load_thread(tx, thread)?;
+            let last = tx
+                .query_row(
+                    &format!(
+                        "SELECT {TURN_COLUMNS} FROM turns WHERE thread_id = ?1
+                         ORDER BY turn_index DESC LIMIT 1"
+                    ),
+                    [thread.as_bytes()],
+                    read_turn,
+                )
+                .optional()?
+                .map(RawTurn::into_turn)
+                .transpose()?;
+            Ok(ThreadStatus::derive(last.as_ref().map(|turn| &turn.state)))
+        })
     }
 }

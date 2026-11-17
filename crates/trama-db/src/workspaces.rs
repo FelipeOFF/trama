@@ -283,6 +283,8 @@ impl Db {
         };
         let found = marker::read(&root);
 
+        // O marcador e o git são lidos de disco antes; as consultas que decidem a identidade
+        // rodam dentro da transação que grava a decisão.
         self.write(|tx, clock| {
             let now = clock.now();
             let identified = identify(tx, &root, &root_text, found, common_text.as_deref())?;
