@@ -7,7 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use trama_core::CheckoutId;
-use trama_db::{FileContent, TimelineFile};
+use trama_db::{DbError, FileContent, TimelineFile};
 
 fn write(root: &Path, relative: &str, body: impl AsRef<[u8]>) {
     let path = root.join(relative);
@@ -315,4 +315,73 @@ fn a_tree_recorded_before_trees_had_a_checkout_belongs_to_the_checkout_that_moun
     assert_eq!(db.tree(tree).unwrap(), expected);
     assert_eq!(db.checkout_trees(checkout).unwrap(), [expected]);
     assert_eq!(db.checkout_trees(other).unwrap(), []);
+}
+
+#[test]
+fn a_revision_that_does_not_exist_or_is_not_a_commit_is_a_typed_error_and_records_nothing() {
+    let (mut env, checkout, root) = repository();
+    write(&root, "README.md", "versão 1\n");
+    commit(&root, &["README.md"], "primeiro");
+    let blob = common::git(&root, &["rev-parse", "HEAD:README.md"])
+        .trim()
+        .to_owned();
+    let output = env.dir.path().join("saida.txt");
+    let option = format!("--output={}", output.display());
+
+    for revision in ["não-existe", "HEAD~5", blob.as_str(), "", option.as_str()] {
+        let error = env
+            .db
+            .tree_from_git_revision(checkout, revision)
+            .unwrap_err();
+        assert!(
+            matches!(&error, DbError::RevisionNotFound { revision: found } if found == revision),
+            "{revision:?}: {error:?}"
+        );
+    }
+
+    assert_eq!(env.db.checkout_trees(checkout).unwrap(), []);
+    assert!(!output.exists(), "a revisão virou opção do git");
+}
+
+#[test]
+fn a_checkout_that_is_not_a_git_repository_is_a_typed_error_and_records_nothing() {
+    let mut env = common::env();
+    let checkout = env.opened.checkout.id;
+
+    let error = env.db.tree_from_git_revision(checkout, "HEAD").unwrap_err();
+
+    assert!(
+        matches!(&error, DbError::NotARepository { checkout: id } if *id == checkout.to_string()),
+        "{error:?}"
+    );
+    assert_eq!(env.db.checkout_trees(checkout).unwrap(), []);
+}
+
+#[test]
+fn a_repository_git_cannot_read_is_a_git_error_and_not_a_missing_revision() {
+    let (mut env, checkout, root) = repository();
+    write(&root, "README.md", "versão 1\n");
+    commit(&root, &["README.md"], "primeiro");
+    fs::write(root.join(".git/config"), "não é config\n").unwrap();
+
+    let error = env.db.tree_from_git_revision(checkout, "HEAD").unwrap_err();
+
+    assert!(matches!(&error, DbError::Sync(_)), "{error:?}");
+    assert_eq!(env.db.checkout_trees(checkout).unwrap(), []);
+}
+
+#[test]
+fn a_checkout_whose_directory_is_gone_is_unavailable_and_records_nothing() {
+    let (mut env, checkout, root) = repository();
+    write(&root, "README.md", "versão 1\n");
+    commit(&root, &["README.md"], "primeiro");
+    fs::remove_dir_all(&root).unwrap();
+
+    let error = env.db.tree_from_git_revision(checkout, "HEAD").unwrap_err();
+
+    assert!(
+        matches!(&error, DbError::CheckoutUnavailable { checkout: id } if *id == checkout.to_string()),
+        "{error:?}"
+    );
+    assert_eq!(env.db.checkout_trees(checkout).unwrap(), []);
 }

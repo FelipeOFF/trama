@@ -140,15 +140,11 @@ fn resolve(git_dir: &Path, revision: &str) -> Result<Option<String>, SyncError> 
         .arg(format!("{revision}^{{commit}}"))
         .output()
         .map_err(|error| git_error("rev-parse", error))?;
-    // Com `--quiet`, uma revisão que não existe sai com 1 e sem mensagem.
-    if output.status.code() == Some(1) && output.stderr.is_empty() {
-        return Ok(None);
-    }
     if !output.status.success() {
-        return Err(git_error(
-            "rev-parse",
-            String::from_utf8_lossy(&output.stderr).trim(),
-        ));
+        // O git sai com o mesmo código para a revisão que não existe e para a config que ele não
+        // lê; só é revisão inexistente se o repositório em si abre.
+        run(git(git_dir).args(["rev-parse", "--git-dir"]), "rev-parse")?;
+        return Ok(None);
     }
     let commit = String::from_utf8(output.stdout).map_err(|error| git_error("rev-parse", error))?;
     Ok(Some(commit.trim().to_owned()))

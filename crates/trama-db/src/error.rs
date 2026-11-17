@@ -93,7 +93,7 @@ pub enum DbError {
     /// Um id gravado no banco não é um UUID v4 de 16 bytes.
     #[error("o id gravado no banco é inválido: {0}")]
     InvalidId(#[from] IdError),
-    /// A árvore ou o disco do checkout não puderam ser lidos; nada foi gravado.
+    /// A árvore, o disco do checkout ou o repositório git não puderam ser lidos; nada foi gravado.
     #[error(transparent)]
     Sync(#[from] trama_sync::SyncError),
     /// Erro da SQLite.
