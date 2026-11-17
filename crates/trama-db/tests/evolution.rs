@@ -1,61 +1,14 @@
 //! Evolução do conteúdo das mensagens na leitura: o formato antigo volta na versão atual e é
 //! regravado nela; o que não chega à versão atual falha com erro tipado e fica como estava.
 
-use std::fs;
-use std::path::PathBuf;
-use std::sync::Arc;
+mod common;
 
+use common::{Env, START, env, model, text};
 use rusqlite::{Connection, params};
-use tempfile::TempDir;
-use trama_core::{
-    ContentBlock, EvolutionError, FixedClock, MessageId, ModelRef, QueuedId, Role, Thread,
-    Timestamp, Turn,
-};
-use trama_db::{Db, DbError, Opened};
-
-const START: Timestamp = Timestamp::from_millis(1_763_312_400_000);
-
-struct Env {
-    dir: TempDir,
-    db: Db,
-    opened: Opened,
-}
-
-fn env() -> Env {
-    let dir = tempfile::tempdir().unwrap();
-    let clock = Arc::new(FixedClock::at(START));
-    let mut db = Db::open(&dir.path().join("trama.db"), clock).unwrap();
-    let root = dir.path().join("projeto");
-    fs::create_dir(&root).unwrap();
-    let opened = db.open_dir(&root).unwrap();
-    Env { dir, db, opened }
-}
+use trama_core::{ContentBlock, EvolutionError, MessageId, QueuedId, Role, Thread, Turn};
+use trama_db::DbError;
 
 impl Env {
-    fn db_path(&self) -> PathBuf {
-        self.dir.path().join("trama.db")
-    }
-
-    /// Uma thread com um turno aberto e uma mensagem `user`.
-    fn prompted(&mut self) -> (Thread, Turn) {
-        let thread = self
-            .db
-            .create_thread(self.opened.checkout.id, Some("Thread"))
-            .unwrap();
-        let (turn, _) = self
-            .db
-            .submit_prompt(
-                thread.id,
-                text("leia o main"),
-                model(),
-                thread.mutation_version,
-            )
-            .unwrap()
-            .turn()
-            .unwrap();
-        (thread, turn)
-    }
-
     /// Grava uma mensagem `assistant` no fim do turno direto no banco, com o conteúdo como veio.
     fn plant(&self, turn: &Turn, seq: u32, version: u32, json: &str) -> MessageId {
         let id = MessageId::new();
@@ -118,19 +71,6 @@ impl Env {
             )
             .unwrap()
     }
-}
-
-fn model() -> ModelRef {
-    ModelRef {
-        provider_id: "anthropic".to_owned(),
-        model_id: "claude-opus-5-5".to_owned(),
-    }
-}
-
-fn text(value: &str) -> Vec<ContentBlock> {
-    vec![ContentBlock::Text {
-        text: value.to_owned(),
-    }]
 }
 
 #[test]

@@ -1,90 +1,21 @@
 //! Turno em waiting por limite de uso: a espera, a falha, a retomada automática e os turnos
 //! prontos para retomar depois de reabrir o banco.
 
-use std::fs;
-use std::path::PathBuf;
-use std::sync::Arc;
+mod common;
 
-use tempfile::TempDir;
-use trama_core::{
-    ContentBlock, FailureCategory, FixedClock, ModelRef, MutationVersion, Thread, ThreadStatus,
-    Timestamp, Turn, TurnState,
-};
-use trama_db::{Db, DbError, Opened};
+use common::{Env, START, env, model, text};
+use trama_core::{FailureCategory, Thread, ThreadStatus, Timestamp, Turn, TurnState};
+use trama_db::{Db, DbError};
 
-const START: Timestamp = Timestamp::from_millis(1_763_312_400_000);
 const HOUR: i64 = 3_600_000;
 
-struct Env {
-    dir: TempDir,
-    clock: Arc<FixedClock>,
-    db: Db,
-    opened: Opened,
-}
-
-fn env() -> Env {
-    let dir = tempfile::tempdir().unwrap();
-    let clock = Arc::new(FixedClock::at(START));
-    let mut db = Db::open(&dir.path().join("trama.db"), clock.clone()).unwrap();
-    let root = dir.path().join("projeto");
-    fs::create_dir(&root).unwrap();
-    let opened = db.open_dir(&root).unwrap();
-    Env {
-        dir,
-        clock,
-        db,
-        opened,
-    }
-}
-
 impl Env {
-    fn db_path(&self) -> PathBuf {
-        self.dir.path().join("trama.db")
-    }
-
-    fn version(&self, thread: &Thread) -> MutationVersion {
-        self.db.thread(thread.id).unwrap().mutation_version
-    }
-
-    /// Uma thread com um turno em `streaming`.
-    fn streaming(&mut self) -> (Thread, Turn) {
-        let thread = self
-            .db
-            .create_thread(self.opened.checkout.id, None)
-            .unwrap();
-        let (turn, _) = self
-            .db
-            .submit_prompt(thread.id, text("oi"), model(), thread.mutation_version)
-            .unwrap()
-            .turn()
-            .unwrap();
-        let version = self.version(&thread);
-        let turn = self
-            .db
-            .advance_turn(turn.id, TurnState::Streaming, None, version)
-            .unwrap();
-        (thread, turn)
-    }
-
     fn limit(&mut self, thread: &Thread, turn: &Turn, resume_at: Option<Timestamp>) -> Turn {
         let version = self.version(thread);
         self.db
             .hit_usage_limit(turn.id, resume_at, "limite semanal atingido", version)
             .unwrap()
     }
-}
-
-fn model() -> ModelRef {
-    ModelRef {
-        provider_id: "anthropic".to_owned(),
-        model_id: "claude-opus-5-5".to_owned(),
-    }
-}
-
-fn text(value: &str) -> Vec<ContentBlock> {
-    vec![ContentBlock::Text {
-        text: value.to_owned(),
-    }]
 }
 
 fn at(offset: i64) -> Timestamp {

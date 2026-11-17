@@ -1,16 +1,16 @@
 //! Abrir qualquer diretório como workspace: marcador, git common dir, pasta movida, cópia,
 //! diretório sem escrita, checkout indisponível, nome, renomeação e ordem.
 
+mod common;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 
 use tempfile::TempDir;
-use trama_core::{Availability, FixedClock, Identity, Timestamp, Vcs, WorkspaceId};
+use trama_core::{Availability, FixedClock, Identity, Vcs, WorkspaceId};
 use trama_db::{Db, DbError};
-
-const START: Timestamp = Timestamp::from_millis(1_763_312_400_000);
 
 struct Env {
     dir: TempDir,
@@ -19,9 +19,7 @@ struct Env {
 }
 
 fn env() -> Env {
-    let dir = tempfile::tempdir().unwrap();
-    let clock = Arc::new(FixedClock::at(START));
-    let db = Db::open(&dir.path().join("trama.db"), clock.clone()).unwrap();
+    let (dir, clock, db) = common::temp_db();
     Env { dir, clock, db }
 }
 

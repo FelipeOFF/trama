@@ -1,74 +1,17 @@
 //! Turnos e transcript: prompt, estados, mensagens, um turno aberto por thread, status derivado,
 //! prompt recusado e a mutation_version dos turnos e das mensagens.
 
+mod common;
+
 use std::fs;
-use std::path::PathBuf;
-use std::sync::Arc;
 
+use common::{START, env, model, text};
 use rusqlite::Connection;
-use tempfile::TempDir;
 use trama_core::{
-    ContentBlock, FailureCategory, FixedClock, ModelRef, MutationVersion, Role, StopReason, Thread,
-    ThreadStatus, Timestamp, TokenUsage, TurnState,
+    ContentBlock, FailureCategory, MutationVersion, Role, StopReason, ThreadStatus, Timestamp,
+    TokenUsage, TurnState,
 };
-use trama_db::{Db, DbError, Opened};
-
-const START: Timestamp = Timestamp::from_millis(1_763_312_400_000);
-
-struct Env {
-    dir: TempDir,
-    clock: Arc<FixedClock>,
-    db: Db,
-    opened: Opened,
-}
-
-fn env() -> Env {
-    let dir = tempfile::tempdir().unwrap();
-    let clock = Arc::new(FixedClock::at(START));
-    let mut db = Db::open(&dir.path().join("trama.db"), clock.clone()).unwrap();
-    let root = dir.path().join("projeto");
-    fs::create_dir(&root).unwrap();
-    let opened = db.open_dir(&root).unwrap();
-    Env {
-        dir,
-        clock,
-        db,
-        opened,
-    }
-}
-
-impl Env {
-    fn db_path(&self) -> PathBuf {
-        self.dir.path().join("trama.db")
-    }
-
-    fn reopen(&mut self) {
-        self.db = Db::open(&self.db_path(), self.clock.clone()).unwrap();
-    }
-
-    fn thread(&mut self) -> Thread {
-        self.db
-            .create_thread(self.opened.checkout.id, Some("Thread"))
-            .unwrap()
-    }
-
-    fn version(&self, thread: &Thread) -> MutationVersion {
-        self.db.thread(thread.id).unwrap().mutation_version
-    }
-}
-
-fn model() -> ModelRef {
-    ModelRef {
-        provider_id: "anthropic".to_owned(),
-        model_id: "claude-opus-5-5".to_owned(),
-    }
-}
-
-fn text(value: &str) -> Vec<ContentBlock> {
-    vec![ContentBlock::Text {
-        text: value.to_owned(),
-    }]
-}
+use trama_db::DbError;
 
 fn failed() -> TurnState {
     TurnState::Failed {
