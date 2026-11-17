@@ -3,6 +3,7 @@
 //! Usa o `rusqlite` com a SQLite embarcada (feature `bundled`) e API síncrona. Toda conexão liga
 //! o journal WAL e as foreign keys, e toda mutação roda numa transação `BEGIN IMMEDIATE`.
 
+mod adoption;
 mod batch;
 mod compaction;
 mod content;
