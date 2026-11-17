@@ -187,7 +187,7 @@ fn mount(
     let blobs = trees::blobs_of(tx, mounted.tree_id, &files)?;
 
     fs::create_dir_all(dir).map_err(|error| write_error(dir, error))?;
-    let exported = trama_sync::export(dir, &files, &[], &blobs)?;
+    let exported = trama_sync::export(dir, &marker::local_paths(), &files, &[], &blobs)?;
     // O diretório é novo: um arquivo que não pôde ser escrito derruba a montagem.
     if let Some(postponed) = exported.postponed.first() {
         return Err(write_error(&dir.join(&postponed.path), &postponed.reason));

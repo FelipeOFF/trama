@@ -3,13 +3,13 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{self, Write as _};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use tempfile::{Builder, NamedTempFile};
 
 use trama_core::{FileId, FileKind};
 
-use crate::{Content, ContentHash, File, IndexEntry, SyncError, disk};
+use crate::{Content, ContentHash, File, IndexEntry, SyncError, disk, paths};
 
 /// O nome dos temporários, criados ao lado do arquivo de destino.
 const TEMPORARY_PREFIX: &str = ".trama-";
@@ -62,6 +62,13 @@ pub enum PostponeReason {
         /// A pasta, relativa à raiz do checkout, separada por `/`.
         folder: String,
     },
+    /// O caminho fica num caminho que o sync do checkout deixa de fora, como a pasta de um
+    /// repositório interno, que tem a própria árvore: escrever ali mudaria o outro checkout.
+    #[error("o caminho fica em {within}, que o sync deste checkout deixa de fora")]
+    Excluded {
+        /// O caminho deixado de fora, relativo à raiz do checkout, separado por `/`.
+        within: String,
+    },
 }
 
 /// Os arquivos da linha do tempo que o disco, pelo índice, ainda não tem como estão nela.
@@ -84,6 +91,10 @@ pub fn outdated<'a>(files: &'a [File], index: &[IndexEntry]) -> Vec<&'a File> {
 /// estão nela, apaga os que saíram dela, comparando com o índice da montagem, e devolve o que muda
 /// no índice.
 ///
+/// Um arquivo dentro dos caminhos de `excluded`, relativos à raiz, os mesmos que a importação deixa
+/// de fora, como a pasta de um repositório interno, não é escrito: fica em
+/// [`Exported::postponed`], e a cópia antiga, se ele mudou de caminho, fica onde está.
+///
 /// Antes de substituir ou apagar um arquivo, confere que o disco ainda tem o que o índice registra,
 /// pelo conteúdo. Um arquivo que mudou depois do último sync e ainda não entrou na árvore não é
 /// tocado: ele fica em [`Exported::postponed`], o índice deixa de confiar no mtime dele, e o
@@ -97,6 +108,7 @@ pub fn outdated<'a>(files: &'a [File], index: &[IndexEntry]) -> Vec<&'a File> {
 /// `blobs` traz o conteúdo dos binários a escrever, pelo hash.
 pub fn export(
     root: &Path,
+    excluded: &[PathBuf],
     files: &[File],
     index: &[IndexEntry],
     blobs: &HashMap<ContentHash, Vec<u8>>,
@@ -105,6 +117,14 @@ pub fn export(
     let wanted: HashSet<&str> = files.iter().map(|file| file.path.as_str()).collect();
     let mut writes = Vec::new();
     for file in outdated(files, index) {
+        if let Some(within) = paths::excluded_by(&file.path, excluded) {
+            plan.exported.postponed.push(Postponed {
+                path: file.path.clone(),
+                reason: PostponeReason::Excluded { within },
+            });
+            plan.held.insert(file.id);
+            continue;
+        }
         let target = plan.at_path.get(file.path.as_str()).copied();
         let source = plan
             .of_file

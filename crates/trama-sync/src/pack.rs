@@ -11,7 +11,7 @@ use std::path::{Component, Path, PathBuf};
 
 use trama_core::{TimelineId, TreeId};
 
-use crate::{Change, ContentHash, Heads};
+use crate::{Change, ContentHash, Heads, paths};
 
 const MAGIC: &[u8; 8] = b"TRAMAPAK";
 const VERSION: u16 = 1;
@@ -87,10 +87,8 @@ pub enum UnsafePath {
 }
 
 /// Se o caminho, separado por `/`, pode ser escrito no checkout: relativo, sem `..`, sem `.git` em
-/// nenhum nível e fora dos caminhos de `excluded`, relativos à raiz, como o marcador.
-///
-/// `.git` e os caminhos de `excluded` valem sem diferenciar maiúsculas, porque num disco que não
-/// as diferencia `.GIT` é a mesma pasta que `.git`.
+/// nenhum nível e fora dos caminhos de `excluded`, relativos à raiz, como o marcador, sem
+/// diferenciar maiúsculas.
 pub(crate) fn check_path(path: &str, excluded: &[PathBuf]) -> Result<(), UnsafePath> {
     let native = Path::new(path);
     if path.starts_with('/') || native.has_root() || native.is_absolute() {
@@ -101,7 +99,7 @@ pub(crate) fn check_path(path: &str, excluded: &[PathBuf]) -> Result<(), UnsafeP
         match *part {
             ".." => return Err(UnsafePath::Parent),
             "" | "." => return Err(UnsafePath::Malformed),
-            part if part.eq_ignore_ascii_case(".git") => return Err(UnsafePath::Git),
+            part if paths::is_git(part) => return Err(UnsafePath::Git),
             part if part.contains('\0') => return Err(UnsafePath::Malformed),
             _ => {}
         }
@@ -113,15 +111,7 @@ pub(crate) fn check_path(path: &str, excluded: &[PathBuf]) -> Result<(), UnsafeP
     {
         return Err(UnsafePath::Malformed);
     }
-    let local = excluded.iter().any(|excluded| {
-        let excluded: Vec<&str> = excluded.iter().filter_map(|part| part.to_str()).collect();
-        excluded.len() <= parts.len()
-            && parts
-                .iter()
-                .zip(&excluded)
-                .all(|(part, excluded)| part.eq_ignore_ascii_case(excluded))
-    });
-    if local {
+    if paths::excluded_by(path, excluded).is_some() {
         return Err(UnsafePath::Marker);
     }
     Ok(())

@@ -127,6 +127,24 @@ fn inner_checkouts(
     Ok(inner)
 }
 
+/// O que o sync do checkout deixa de fora, na importação e na escrita.
+struct Excluded {
+    /// Os caminhos relativos à raiz do checkout: o marcador e as pastas de `inner`.
+    paths: Vec<PathBuf>,
+    /// Os outros checkouts que ficam dentro do checkout, cada um com a própria árvore.
+    inner: Vec<CheckoutId>,
+}
+
+fn excluded(tx: &Transaction<'_>, checkout: CheckoutId, root: &Path) -> Result<Excluded, DbError> {
+    let inner = inner_checkouts(tx, checkout, root)?;
+    let mut paths = marker::local_paths();
+    paths.extend(inner.iter().map(|(_, path)| path.clone()));
+    Ok(Excluded {
+        paths,
+        inner: inner.into_iter().map(|(id, _)| id).collect(),
+    })
+}
+
 pub(crate) fn read_index(
     tx: &Transaction<'_>,
     checkout: CheckoutId,
@@ -237,15 +255,12 @@ pub(crate) fn import(
     checkout: CheckoutId,
     timeline: &Timeline,
     now: Timestamp,
-) -> Result<Vec<(CheckoutId, PathBuf)>, DbError> {
+) -> Result<Vec<CheckoutId>, DbError> {
     let root = checkout_root(tx, checkout)?;
     let root = Path::new(&root);
     let index = read_index(tx, checkout)?;
-    // Cada checkout tem a própria árvore; a de fora deixa as pastas dos de dentro de fora.
-    let inner = inner_checkouts(tx, checkout, root)?;
-    let mut excluded = marker::local_paths();
-    excluded.extend(inner.iter().map(|(_, path)| path.clone()));
-    let import = trama_sync::import(root, &excluded, &index)?;
+    let excluded = excluded(tx, checkout, root)?;
+    let import = trama_sync::import(root, &excluded.paths, &index)?;
     let info = CommitInfo {
         message: "import from disk",
         time: now,
@@ -301,7 +316,7 @@ pub(crate) fn import(
     if behind_after != behind {
         write_behind(tx, checkout, &behind_after)?;
     }
-    Ok(inner)
+    Ok(excluded.inner)
 }
 
 /// Escreve no disco do checkout o que mudou nos `files` da linha do tempo montada nele, nos heads
@@ -314,9 +329,11 @@ pub(crate) fn export(
     files: &[File],
 ) -> Result<Vec<Postponed>, DbError> {
     let root = checkout_root(tx, checkout)?;
+    let root = Path::new(&root);
     let index = read_index(tx, checkout)?;
     let blobs = trees::blobs_of(tx, tree, trama_sync::outdated(files, &index))?;
-    let exported = trama_sync::export(Path::new(&root), files, &index, &blobs)?;
+    let excluded = excluded(tx, checkout, root)?;
+    let exported = trama_sync::export(root, &excluded.paths, files, &index, &blobs)?;
     write_index(tx, checkout, &exported.upserted, &exported.removed)?;
     // O disco passa a refletir `heads`, menos nos arquivos que a escrita deixou como estavam, que
     // guardam os heads de antes.
@@ -500,7 +517,7 @@ impl Db {
                 timeline: trees::timeline(tx, timeline.id)?,
                 warnings,
             };
-            Ok((synced, inner.into_iter().map(|(id, _)| id).collect()))
+            Ok((synced, inner))
         })
     }
 }

@@ -13,6 +13,7 @@ mod export;
 mod git;
 mod import;
 mod pack;
+mod paths;
 mod tree;
 
 pub use content::{Content, ContentHash, TEXT_LIMIT};
