@@ -7,9 +7,9 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use trama_core::Timeline;
+use trama_core::{FileId, Timeline, Timestamp};
 use trama_db::{CompactAvailability, CompactUnavailable, Db, DbError, PackError};
-use trama_sync::Pack;
+use trama_sync::{Change, CommitInfo, Content, Edit, File, Pack, Tree, UnsafePath};
 
 fn write(root: &Path, relative: &str, body: impl AsRef<[u8]>) {
     let path = root.join(relative);
@@ -215,6 +215,142 @@ fn a_package_from_another_epoch_is_refused_with_a_typed_error_without_recording_
     );
     assert_eq!(old.timeline_files(main.id).unwrap(), old_files);
     assert_eq!(old.tree(main.tree_id).unwrap().epoch, 0);
+}
+
+const TAMPERED: CommitInfo<'static> = CommitInfo {
+    message: "adulterado",
+    time: Timestamp::from_millis(0),
+};
+
+/// O pacote de uma instância maliciosa: as mudanças de `exported` e mais uma, feita nos heads dele
+/// com as edições que `edits` decide a partir dos arquivos.
+fn tampered(exported: &[u8], edits: impl FnOnce(&[File]) -> Vec<Edit>) -> Vec<u8> {
+    let mut pack = Pack::from_bytes(exported).unwrap();
+    let changes: Vec<&[u8]> = pack.changes.iter().map(Change::bytes).collect();
+    let mut tree = Tree::load(&changes, [9; 16]).unwrap();
+    let edits = edits(&tree.files(&pack.heads).unwrap());
+    let commit = tree.apply(&pack.heads, &edits, TAMPERED).unwrap().unwrap();
+    pack.changes.push(commit.change);
+    pack.heads = commit.heads;
+    pack.to_bytes()
+}
+
+/// O id do arquivo no caminho.
+fn file_at(files: &[File], path: &str) -> FileId {
+    files.iter().find(|file| file.path == path).unwrap().id
+}
+
+#[test]
+fn a_package_that_writes_outside_the_checkout_is_refused_whole_without_recording_anything() {
+    let (mut a, main) = synced();
+    let mut b = common::env();
+    let exported = a.db.export_changes(main.id, None).unwrap();
+    b.db.import_changes(b.opened.checkout.id, &exported)
+        .unwrap();
+    let copy = b.db.mount_timeline(main.id, &path(&b, "copia")).unwrap();
+    let before = (
+        b.db.tree_heads(main.tree_id).unwrap(),
+        b.db.timeline_files(main.id).unwrap(),
+    );
+    // Uma edição legítima junto com a que escaparia do checkout: nenhuma das duas entra.
+    let escaping = tampered(&exported, |files| {
+        vec![
+            Edit::Write {
+                id: file_at(files, "a.txt"),
+                content: Content::Text("legítima\n".to_owned()),
+            },
+            Edit::Rename {
+                id: file_at(files, "src/lib.rs"),
+                path: "../fora.rs".to_owned(),
+            },
+        ]
+    });
+
+    let error =
+        b.db.import_changes(b.opened.checkout.id, &escaping)
+            .unwrap_err();
+
+    assert!(
+        matches!(
+            &error,
+            DbError::InvalidPack(PackError::Path { path, problem: UnsafePath::Parent })
+                if path == "../fora.rs"
+        ),
+        "{error:?}"
+    );
+    assert_eq!(
+        (
+            b.db.tree_heads(main.tree_id).unwrap(),
+            b.db.timeline_files(main.id).unwrap(),
+        ),
+        before
+    );
+    b.db.sync_checkout(copy.id).unwrap();
+    assert_eq!(
+        fs::read_to_string(copy.root.join("a.txt")).unwrap(),
+        "um\ndois\ntrês\n"
+    );
+    assert!(!path(&b, "fora.rs").exists());
+}
+
+#[test]
+fn a_package_of_an_unknown_tree_that_touches_git_is_refused_and_creates_no_tree() {
+    let (mut a, main) = synced();
+    let mut b = common::env();
+    let exported = a.db.export_changes(main.id, None).unwrap();
+    let hook = tampered(&exported, |_| {
+        vec![Edit::Create {
+            id: FileId::new(),
+            path: "src/.git/hooks/pre-commit".to_owned(),
+            executable: true,
+            content: Content::Text("#!/bin/sh\n".to_owned()),
+        }]
+    });
+
+    let error =
+        b.db.import_changes(b.opened.checkout.id, &hook)
+            .unwrap_err();
+
+    assert!(
+        matches!(
+            error,
+            DbError::InvalidPack(PackError::Path {
+                problem: UnsafePath::Git,
+                ..
+            })
+        ),
+        "{error:?}"
+    );
+    assert!(matches!(
+        b.db.tree(main.tree_id),
+        Err(DbError::NotFound { .. })
+    ));
+}
+
+#[test]
+fn a_package_whose_timeline_belongs_to_another_tree_here_is_refused() {
+    let (mut a, main) = synced();
+    let (mut b, other) = synced();
+    let mut pack = Pack::from_bytes(&a.db.export_changes(main.id, None).unwrap()).unwrap();
+    pack.timeline = other.id;
+    let before = b.db.timeline_files(other.id).unwrap();
+
+    let error =
+        b.db.import_changes(b.opened.checkout.id, &pack.to_bytes())
+            .unwrap_err();
+
+    assert!(
+        matches!(
+            error,
+            DbError::InvalidPack(PackError::TimelineOfOtherTree { timeline }) if timeline == other.id
+        ),
+        "{error:?}"
+    );
+    assert_eq!(b.db.timeline_files(other.id).unwrap(), before);
+    assert!(matches!(
+        b.db.tree(main.tree_id),
+        Err(DbError::NotFound { .. })
+    ));
 }
 
 #[test]

@@ -7,6 +7,8 @@
 //! - as mudanças: a quantidade (u32) e, por mudança, o tamanho (u64) e os bytes do Automerge;
 //! - os blobs: a quantidade (u32) e, por blob, o hash (32 bytes), o tamanho (u64) e os bytes.
 
+use std::path::{Component, Path, PathBuf};
+
 use trama_core::{TimelineId, TreeId};
 
 use crate::{Change, ContentHash, Heads};
@@ -46,6 +48,83 @@ pub enum PackError {
     /// As mudanças não formam um documento válido da árvore.
     #[error("as mudanças do pacote são inválidas: {0}")]
     Document(String),
+    /// Uma mudança grava num arquivo um caminho que não pode ser escrito no checkout.
+    #[error("o caminho {path:?} {problem}")]
+    Path {
+        /// O caminho, como a mudança o grava.
+        path: String,
+        problem: UnsafePath,
+    },
+    /// O conteúdo de um blob do pacote não confere com o hash dele.
+    #[error("o conteúdo do blob {hash} não confere com o hash")]
+    BlobHash { hash: ContentHash },
+    /// Uma mudança cita um blob que nem o pacote nem a árvore têm.
+    #[error("falta o blob {hash}, que uma mudança do pacote cita")]
+    MissingBlob { hash: ContentHash },
+    /// A linha do tempo de origem do pacote é, na instância que importa, de outra árvore.
+    #[error("a linha do tempo {timeline} é de outra árvore nesta instância")]
+    TimelineOfOtherTree { timeline: TimelineId },
+}
+
+/// Por que um caminho não pode ser escrito no checkout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum UnsafePath {
+    /// O caminho é absoluto.
+    #[error("é absoluto")]
+    Absolute,
+    /// Uma parte do caminho é `..`, que sobe de pasta.
+    #[error("sobe de pasta com `..`")]
+    Parent,
+    /// Uma parte do caminho é `.git`, em qualquer nível.
+    #[error("passa por uma pasta `.git`")]
+    Git,
+    /// O caminho é o do marcador do checkout, que só vale nesta máquina.
+    #[error("é o do marcador do checkout")]
+    Marker,
+    /// Uma parte do caminho é vazia, `.` ou não é um nome de arquivo.
+    #[error("tem uma parte vazia, `.` ou inválida")]
+    Malformed,
+}
+
+/// Se o caminho, separado por `/`, pode ser escrito no checkout: relativo, sem `..`, sem `.git` em
+/// nenhum nível e fora dos caminhos de `excluded`, relativos à raiz, como o marcador.
+///
+/// `.git` e os caminhos de `excluded` valem sem diferenciar maiúsculas, porque num disco que não
+/// as diferencia `.GIT` é a mesma pasta que `.git`.
+pub(crate) fn check_path(path: &str, excluded: &[PathBuf]) -> Result<(), UnsafePath> {
+    let native = Path::new(path);
+    if path.starts_with('/') || native.has_root() || native.is_absolute() {
+        return Err(UnsafePath::Absolute);
+    }
+    let parts: Vec<&str> = path.split('/').collect();
+    for part in &parts {
+        match *part {
+            ".." => return Err(UnsafePath::Parent),
+            "" | "." => return Err(UnsafePath::Malformed),
+            part if part.eq_ignore_ascii_case(".git") => return Err(UnsafePath::Git),
+            part if part.contains('\0') => return Err(UnsafePath::Malformed),
+            _ => {}
+        }
+    }
+    // No Windows, `\` e `C:` também separam ou começam um caminho.
+    if !native
+        .components()
+        .all(|part| matches!(part, Component::Normal(_)))
+    {
+        return Err(UnsafePath::Malformed);
+    }
+    let local = excluded.iter().any(|excluded| {
+        let excluded: Vec<&str> = excluded.iter().filter_map(|part| part.to_str()).collect();
+        excluded.len() <= parts.len()
+            && parts
+                .iter()
+                .zip(&excluded)
+                .all(|(part, excluded)| part.eq_ignore_ascii_case(excluded))
+    });
+    if local {
+        return Err(UnsafePath::Marker);
+    }
+    Ok(())
 }
 
 impl Pack {

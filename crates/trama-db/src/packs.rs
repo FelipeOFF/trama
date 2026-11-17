@@ -1,11 +1,13 @@
 //! Pacotes de mudanças: uma instância exporta as mudanças de uma linha do tempo, e outra as
 //! importa, sem rede.
 
+use std::collections::HashSet;
+
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use trama_core::{CheckoutId, Timeline, TimelineId, Timestamp, TreeId};
-use trama_sync::{ContentHash, Heads, Pack, Tree};
+use trama_sync::{ContentHash, Heads, Pack, PackError, Tree};
 
-use crate::{Db, DbError, stored, sync, trees};
+use crate::{Db, DbError, marker, stored, sync, trees};
 
 /// O epoch da árvore, se a instância a tem.
 fn epoch_of(conn: &Connection, tree: TreeId) -> Result<Option<u64>, DbError> {
@@ -47,37 +49,40 @@ fn insert_tree(
     Ok(())
 }
 
+/// A árvore da linha do tempo, se a instância a tem.
+fn tree_of(conn: &Connection, timeline: TimelineId) -> Result<Option<TreeId>, DbError> {
+    conn.query_row(
+        "SELECT tree_id FROM timelines WHERE id = ?1",
+        [timeline.as_bytes()],
+        |row| row.get::<_, Vec<u8>>(0),
+    )
+    .optional()?
+    .map(|tree| Ok(TreeId::from_bytes(&tree)?))
+    .transpose()
+}
+
 /// A linha do tempo que espelha a de origem, com os heads dela: criada com o id da origem, ou,
-/// se já existe, com os heads do pacote juntados aos dela.
+/// quando `exists`, com os heads do pacote juntados aos dela.
 fn mirror(
     tx: &Transaction<'_>,
     document: &Tree,
     pack: &Pack,
+    exists: bool,
     now: Timestamp,
 ) -> Result<Timeline, DbError> {
-    let existing = tx
-        .query_row(
-            "SELECT 1 FROM timelines WHERE id = ?1",
-            [pack.timeline.as_bytes()],
-            |_| Ok(()),
-        )
-        .optional()?;
-    match existing {
-        Some(()) => {
-            let heads = document.union(&trees::heads(tx, pack.timeline)?, &pack.heads)?;
-            trees::set_heads(tx, pack.timeline, &heads)?;
-        }
-        None => {
-            tx.execute(
-                "INSERT INTO timelines (id, tree_id, heads, created_at) VALUES (?1, ?2, ?3, ?4)",
-                params![
-                    pack.timeline.as_bytes(),
-                    pack.tree.as_bytes(),
-                    pack.heads.to_bytes(),
-                    now.as_millis()
-                ],
-            )?;
-        }
+    if exists {
+        let heads = document.union(&trees::heads(tx, pack.timeline)?, &pack.heads)?;
+        trees::set_heads(tx, pack.timeline, &heads)?;
+    } else {
+        tx.execute(
+            "INSERT INTO timelines (id, tree_id, heads, created_at) VALUES (?1, ?2, ?3, ?4)",
+            params![
+                pack.timeline.as_bytes(),
+                pack.tree.as_bytes(),
+                pack.heads.to_bytes(),
+                now.as_millis()
+            ],
+        )?;
     }
     trees::timeline(tx, pack.timeline)
 }
@@ -176,13 +181,22 @@ impl Db {
                     Tree::load::<Vec<u8>>(&[], actor)?
                 }
             };
-            document.receive(&pack)?;
+            let stored: HashSet<ContentHash> =
+                trees::blob_hashes(tx, pack.tree)?.into_iter().collect();
+            document.receive(&pack, &marker::local_paths(), &stored)?;
+            let mirrored = tree_of(tx, pack.timeline)?;
+            if mirrored.is_some_and(|tree| tree != pack.tree) {
+                return Err(PackError::TimelineOfOtherTree {
+                    timeline: pack.timeline,
+                }
+                .into());
+            }
             if existing.is_none() {
                 insert_tree(tx, &pack, checkout, now)?;
             }
             trees::insert_changes(tx, pack.tree, &pack.changes)?;
             trees::insert_blobs(tx, pack.tree, &pack.blobs)?;
-            let timeline = mirror(tx, &document, &pack, now)?;
+            let timeline = mirror(tx, &document, &pack, mirrored.is_some(), now)?;
             mark_shared(tx, pack.tree)?;
             Ok(timeline)
         })

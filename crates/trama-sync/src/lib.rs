@@ -21,5 +21,5 @@ pub use error::SyncError;
 pub use export::{Exported, PostponeReason, Postponed, export, outdated};
 pub use git::{Revision, read_revision};
 pub use import::{Import, IndexEntry, import};
-pub use pack::{Pack, PackError};
+pub use pack::{Pack, PackError, UnsafePath};
 pub use tree::{Change, Commit, CommitInfo, Edit, File, Heads, Tree};

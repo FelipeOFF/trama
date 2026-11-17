@@ -10,6 +10,7 @@
 //! algum valor não é a exclusão. Apagar a chave faria a exclusão vencer sempre.
 
 use std::collections::{BTreeMap, HashSet};
+use std::path::PathBuf;
 
 use automerge::transaction::{CommitOptions, Transactable, Transaction};
 use automerge::{
@@ -19,6 +20,7 @@ use automerge::{
 use trama_core::{FileId, FileKind, Timestamp, TreeId};
 use uuid::Uuid;
 
+use crate::pack::check_path;
 use crate::{Content, ContentHash, Pack, PackError, SyncError};
 
 const FILES: &str = "files";
@@ -110,17 +112,22 @@ impl Change {
     pub fn blobs(&self) -> Result<Vec<ContentHash>, SyncError> {
         let change = automerge::Change::try_from(self.bytes.as_slice())
             .map_err(|error| SyncError::Document(error.to_string()))?;
-        let mut blobs: Vec<ContentHash> = puts(&change, BLOB)
-            .into_iter()
-            .filter_map(|value| match value {
-                ScalarValue::Bytes(bytes) => ContentHash::from_bytes(&bytes).ok(),
-                _ => None,
-            })
-            .collect();
+        let mut blobs = cited_blobs(&change);
         blobs.sort();
         blobs.dedup();
         Ok(blobs)
     }
+}
+
+/// Os hashes que a mudança grava como blob de um arquivo.
+fn cited_blobs(change: &automerge::Change) -> Vec<ContentHash> {
+    puts(change, BLOB)
+        .into_iter()
+        .filter_map(|value| match value {
+            ScalarValue::Bytes(bytes) => ContentHash::from_bytes(&bytes).ok(),
+            _ => None,
+        })
+        .collect()
 }
 
 /// Os valores que a mudança grava, com `put`, nas chaves `key` de qualquer mapa.
@@ -351,17 +358,56 @@ impl Tree {
             .collect())
     }
 
-    /// Aplica as mudanças do pacote; um pacote recusado não muda a árvore.
+    /// Aplica as mudanças de um pacote vindo de outra instância; um pacote recusado não muda a
+    /// árvore.
     ///
-    /// Recusa o pacote cujas mudanças dependem de outras que nem ele nem a árvore têm, ou cujos
-    /// heads não formam um estado legível.
-    pub fn receive(&mut self, pack: &Pack) -> Result<(), PackError> {
+    /// Recusa o pacote inteiro quando:
+    /// - uma mudança grava num arquivo um caminho absoluto, com `..`, com `.git` em qualquer nível
+    ///   ou dentro dos caminhos de `excluded`, como o marcador, mesmo que outra mudança o troque
+    ///   depois;
+    /// - o conteúdo de um blob não confere com o hash, ou uma mudança cita um blob que nem o
+    ///   pacote nem `stored`, os blobs que a árvore já guarda, têm;
+    /// - as mudanças dependem de outras que nem o pacote nem a árvore têm, ou os heads do pacote
+    ///   não formam um estado legível.
+    pub fn receive(
+        &mut self,
+        pack: &Pack,
+        excluded: &[PathBuf],
+        stored: &HashSet<ContentHash>,
+    ) -> Result<(), PackError> {
         let changes = pack
             .changes
             .iter()
             .map(|change| automerge::Change::try_from(change.bytes()))
             .collect::<Result<Vec<_>, _>>()
             .map_err(|error| PackError::Document(error.to_string()))?;
+        let mut cited = HashSet::new();
+        for change in &changes {
+            for value in puts(change, PATH) {
+                if let ScalarValue::Str(path) = value {
+                    check_path(&path, excluded).map_err(|problem| PackError::Path {
+                        path: path.to_string(),
+                        problem,
+                    })?;
+                }
+            }
+            cited.extend(cited_blobs(change));
+        }
+        let mut carried = HashSet::new();
+        for (hash, bytes) in &pack.blobs {
+            if ContentHash::of(bytes) != *hash {
+                return Err(PackError::BlobHash { hash: *hash });
+            }
+            carried.insert(*hash);
+        }
+        let mut cited: Vec<ContentHash> = cited.into_iter().collect();
+        cited.sort();
+        if let Some(hash) = cited
+            .into_iter()
+            .find(|hash| !carried.contains(hash) && !stored.contains(hash))
+        {
+            return Err(PackError::MissingBlob { hash });
+        }
         let mut doc = self.doc.clone();
         doc.apply_changes(changes)
             .map_err(|error| PackError::Document(error.to_string()))?;
