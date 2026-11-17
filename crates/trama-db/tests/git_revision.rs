@@ -20,7 +20,7 @@ fn repository() -> (common::Env, CheckoutId, PathBuf) {
     let mut env = common::env();
     let root = env.opened.checkout.root.clone();
     common::git(&root, &["init", "-q"]);
-    let checkout = env.db.open_dir(&root).unwrap().checkout.id;
+    let checkout = env.db.open_workspace(&root).unwrap().checkout.id;
     (env, checkout, root)
 }
 
@@ -381,7 +381,7 @@ fn the_revision_is_read_the_same_under_a_git_environment_and_configs_that_break_
     if let Some(root) = std::env::var_os(HOSTILE_CHILD) {
         // No processo filho, com o ambiente hostil herdado.
         let (_dir, _clock, mut db) = common::temp_db();
-        let checkout = db.open_dir(Path::new(&root)).unwrap().checkout.id;
+        let checkout = db.open_workspace(Path::new(&root)).unwrap().checkout.id;
         let timeline = db.tree_from_git_revision(checkout, "HEAD").unwrap();
         let files = db.timeline_files(timeline.id).unwrap();
         assert_eq!(paths(&files), ["README.md"]);
@@ -451,7 +451,7 @@ fn in_a_linked_git_worktree_the_revision_is_read_from_the_head_of_that_worktree(
     common::git(&root, &["worktree", "add", "-q", "-b", "ramo", target]);
     write(&worktree, "README.md", "do ramo\n");
     commit(&worktree, &["README.md"], "no ramo");
-    let checkout = env.db.open_dir(&worktree).unwrap().checkout.id;
+    let checkout = env.db.open_workspace(&worktree).unwrap().checkout.id;
 
     let timeline = env.db.tree_from_git_revision(checkout, "HEAD").unwrap();
 

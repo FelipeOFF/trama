@@ -141,7 +141,7 @@ fn the_sync_never_brings_dot_git_nor_the_marker_and_versions_the_rest_of_dot_tra
     let mut env = common::env();
     let root = env.opened.checkout.root.clone();
     common::git(&root, &["init", "-q"]);
-    let checkout = env.db.open_dir(&root).unwrap().checkout.id;
+    let checkout = env.db.open_workspace(&root).unwrap().checkout.id;
     write(&root, "vendor/lib/.git", "gitdir: ../../.git/modules/lib\n");
     write(&root, "vendor/lib/lib.rs", "// lib\n");
     // Sem o .gitignore de .trama/, o marcador continua fora.

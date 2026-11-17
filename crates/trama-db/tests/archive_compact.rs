@@ -198,7 +198,7 @@ fn a_tree_without_a_live_timeline_does_not_compact() {
     write(&root, "README.md", "olá\n");
     common::git(&root, &["add", "--", "README.md"]);
     common::git(&root, &["commit", "-q", "--no-verify", "-m", "primeiro"]);
-    let checkout = env.db.open_dir(&root).unwrap().checkout.id;
+    let checkout = env.db.open_workspace(&root).unwrap().checkout.id;
     // A linha do tempo principal de uma revisão não fica montada, então pode ser arquivada.
     let main = env.db.tree_from_git_revision(checkout, "HEAD").unwrap();
     env.db.archive_timeline(main.id).unwrap();

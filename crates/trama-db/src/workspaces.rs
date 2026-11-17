@@ -828,11 +828,6 @@ impl Db {
         self.write(|tx, clock| register(tx, clock.now(), workspace, &root, &found))
     }
 
-    /// O nome do M1 para [`Db::open_workspace`].
-    pub fn open_dir(&mut self, dir: &Path) -> Result<Opened, DbError> {
-        self.open_workspace(dir)
-    }
-
     /// Os workspaces, do último aberto para o mais antigo.
     pub fn list_workspaces(&self) -> Result<Vec<Workspace>, DbError> {
         let mut statement = self.conn.prepare(&format!(
