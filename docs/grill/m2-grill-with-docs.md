@@ -80,6 +80,9 @@ O Felipe confirmou o fechamento do grill (R6-Q4), condicionado à validação da
 |---|---|
 | E37 `inside-repo-unavailable` | Na implementação do #20 apareceu o caso de um repositório git na home (dotfiles), que deixaria indisponível toda pasta abaixo dela. O Felipe escolheu manter a regra da E34: usar a ação numa subpasta de um repositório que não é de nenhum workspace continua indisponível, com o motivo e a raiz do repositório. |
 | E38 `git-root-workspace` | Um workspace com git na raiz também pode ter repositórios com git dentro (workspace com git → repositório com git). A busca sempre parte da raiz e desce por ela, tenha ela `.git` ou não; a raiz com `.git` é um repositório, e toda pasta com `.git` dentro dela também é, menos as que ficam dentro de um repositório interno e os submódulos (declarados no `.gitmodules` do repositório que os contém, ou com `.git` apontando para dentro de `.git/modules` dele). Emenda a E34, onde a raiz com git era o único repositório. |
+| E39 `adoption-scope` | Um repositório de outro workspace só é adotado quando é a raiz do workspace antigo, ou quando a raiz do workspace antigo também vai junto. Senão ele fica onde está, para as threads não mudarem de lugar a cada abertura (caso de um workspace `acme/clientes` dentro de `acme`). |
+| E40 `adoption-whole-workspace` | Quando o repositório adotado é a raiz do workspace antigo, o workspace antigo vem inteiro: os checkouts que não viram repositório do workspace que abre (como um repositório interno de um repositório interno, E38) entram como checkouts comuns, com as threads, e o workspace antigo é apagado. |
+| E41 `merge-missing-checkout` | Se o diretório de um checkout envolvido no merge sumiu, o merge acontece sem ele e devolve um aviso, em vez de dar erro. |
 
 ## Em aberto
 
