@@ -367,3 +367,30 @@ fn the_tree_the_timeline_and_the_mount_survive_reopening_the_database() {
     assert_eq!(id_of(&after, "a.txt"), id_of(&before, "a.txt"));
     assert_eq!(content(&after, "b.bin"), content(&before, "b.bin"));
 }
+
+#[test]
+fn an_edit_right_after_a_sync_with_the_same_size_and_mtime_enters_the_next_sync() {
+    let mut env = common::env();
+    let checkout = env.opened.checkout.id;
+    let root = env.opened.checkout.root.clone();
+    let path = root.join("a.txt");
+    write(&root, "a.txt", "aaa\n");
+    let mtime = fs::metadata(&path).unwrap().modified().unwrap();
+    let synced = env.db.sync_checkout(checkout).unwrap();
+
+    // Num relógio de disco grosso, a edição logo depois do sync fica com o mesmo mtime.
+    write(&root, "a.txt", "bbb\n");
+    fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(mtime)
+        .unwrap();
+    env.db.sync_checkout(checkout).unwrap();
+
+    let files = env.db.timeline_files(synced.timeline.id).unwrap();
+    assert_eq!(
+        content(&files, "a.txt"),
+        &FileContent::Text("bbb\n".to_owned())
+    );
+}

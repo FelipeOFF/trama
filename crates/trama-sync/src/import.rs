@@ -18,8 +18,9 @@ pub struct IndexEntry {
     pub kind: FileKind,
     pub executable: bool,
     pub size: u64,
-    /// O mtime em nanossegundos desde a época Unix.
-    pub mtime: i64,
+    /// O mtime em nanossegundos desde a época Unix; `None` quando o arquivo mudou perto demais do
+    /// sync e o mtime não prova que ele continua igual, e o sync seguinte lê o conteúdo de novo.
+    pub mtime: Option<i64>,
     /// O hash do conteúdo; num link, do alvo.
     pub hash: ContentHash,
 }
@@ -143,7 +144,7 @@ impl Import {
             kind: read.content.kind(),
             executable: entry.executable,
             size: entry.size,
-            mtime: entry.mtime,
+            mtime: (!entry.unsettled).then_some(entry.mtime),
             hash: read.hash,
         });
         if written && let Some(blob) = read.blob {
@@ -155,7 +156,7 @@ impl Import {
 /// Se a entrada do disco tem o que o índice registra, sem precisar ler o conteúdo.
 fn unchanged(previous: &IndexEntry, entry: &Entry) -> bool {
     previous.size == entry.size
-        && previous.mtime == entry.mtime
+        && previous.mtime == Some(entry.mtime)
         && previous.executable == entry.executable
         && (previous.kind == FileKind::Link) == entry.link
 }

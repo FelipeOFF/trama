@@ -78,7 +78,7 @@ fn read_index(tx: &Transaction<'_>, checkout: CheckoutId) -> Result<Vec<IndexEnt
             row.get::<_, String>(2)?,
             row.get::<_, bool>(3)?,
             row.get::<_, i64>(4)?,
-            row.get::<_, i64>(5)?,
+            row.get::<_, Option<i64>>(5)?,
             row.get::<_, Vec<u8>>(6)?,
         ))
     })?;

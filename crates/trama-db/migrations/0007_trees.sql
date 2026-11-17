@@ -60,8 +60,9 @@ CREATE TABLE mount_files (
     kind        TEXT    NOT NULL CHECK (kind IN ('text', 'binary', 'link')),
     executable  INTEGER NOT NULL CHECK (executable IN (0, 1)),
     size        INTEGER NOT NULL CHECK (size >= 0),
-    -- Em nanossegundos.
-    mtime_ns    INTEGER NOT NULL,
+    -- Em nanossegundos; NULL quando o arquivo mudou perto demais do sync e o mtime não prova que
+    -- ele continua igual.
+    mtime_ns    INTEGER,
     hash        BLOB    NOT NULL CHECK (length(hash) = 32),
     PRIMARY KEY (checkout_id, path)
 ) STRICT;

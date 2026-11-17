@@ -2,11 +2,15 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ignore::{DirEntry, WalkBuilder};
 
 use crate::{Content, ContentHash, SyncError, TEXT_LIMIT};
+
+/// Quanto antes do walk um mtime ainda não prova que o arquivo parou de mudar. Cobre os relógios
+/// de disco grossos, de até 2 s, em que uma edição logo depois do sync fica com o mesmo mtime.
+const UNSETTLED: Duration = Duration::from_secs(2);
 
 /// Uma entrada do disco: um arquivo comum ou um symlink, com o que o índice compara.
 #[derive(Debug, Clone)]
@@ -18,6 +22,8 @@ pub(crate) struct Entry {
     pub(crate) size: u64,
     /// O mtime em nanossegundos desde a época Unix.
     pub(crate) mtime: i64,
+    /// Se o mtime é recente demais para provar, num sync seguinte, que o arquivo não mudou.
+    pub(crate) unsettled: bool,
 }
 
 /// O conteúdo lido de uma entrada.
@@ -74,6 +80,9 @@ pub(crate) fn walk(root: &Path, excluded: &[PathBuf]) -> Result<Vec<Entry>, Sync
     builder.filter_entry(move |entry: &DirEntry| {
         entry.file_name() != ".git" && !excluded.iter().any(|path| entry.path() == path)
     });
+    let settled_before = SystemTime::now()
+        .checked_sub(UNSETTLED)
+        .unwrap_or(UNIX_EPOCH);
     let mut entries = Vec::new();
     for found in builder.build() {
         let found = found.map_err(|error| disk_error(root, error))?;
@@ -94,6 +103,7 @@ pub(crate) fn walk(root: &Path, excluded: &[PathBuf]) -> Result<Vec<Entry>, Sync
             executable: !file_type.is_symlink() && executable(&metadata),
             size: metadata.len(),
             mtime: nanos(modified),
+            unsettled: modified >= settled_before,
         });
     }
     Ok(entries)
