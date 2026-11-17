@@ -373,3 +373,129 @@ fn an_adopted_checkout_keeps_its_mounted_timeline_and_its_files() {
             .any(|file| file.path == Path::new("NOTAS.md"))
     );
 }
+
+#[test]
+fn opening_directly_an_inner_repository_not_found_yet_opens_its_workspace_with_its_checkout() {
+    let mut env = env();
+    let root = env.folder("acme");
+    let created = env.db.open_workspace(&root).unwrap();
+    let workspace = created.workspace.id;
+    let api = env.repo("acme/clientes/api");
+
+    assert_eq!(
+        env.db.workspace_availability(&api).unwrap(),
+        WorkspaceAvailability::Open { workspace }
+    );
+    let opened = env.db.open_workspace(&api).unwrap();
+
+    assert_eq!(opened.workspace.id, workspace);
+    assert_eq!(opened.checkout.root, api);
+    assert_eq!(paths(&opened.repositories), [rel("clientes/api")]);
+    assert_eq!(
+        opened.checkout.repository_id,
+        Some(opened.repositories[0].repository.id)
+    );
+    assert_eq!(env.db.list_workspaces().unwrap().len(), 1);
+    assert_eq!(env.db.checkouts(workspace).unwrap().len(), 2);
+    let again = env.db.open_workspace(&api).unwrap();
+    assert_eq!(again.checkout.id, opened.checkout.id);
+}
+
+#[test]
+fn opening_directly_a_git_folder_that_the_search_skips_opens_the_checkout_around_it() {
+    let mut env = env();
+    let source = env.repo("fonte");
+    let root = env.repo("app");
+    git(
+        &root,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            source.to_str().unwrap(),
+            "mods/clonado",
+        ],
+    );
+    let core = env.repo("app/libs/core");
+    let created = env.db.open_workspace(&root).unwrap();
+    let workspace = created.workspace.id;
+    let hidden = env.repo("app/.cache/ferramenta");
+    let nested = env.repo("app/libs/core/vendor/dentro");
+    let submodule = root.join("mods/clonado");
+
+    for (dir, around) in [(&hidden, &root), (&nested, &core), (&submodule, &root)] {
+        assert_eq!(
+            env.db.workspace_availability(dir).unwrap(),
+            WorkspaceAvailability::OpenEnclosing {
+                workspace,
+                checkout_root: around.clone(),
+            },
+            "{dir:?}"
+        );
+        let opened = env.db.open_workspace(dir).unwrap();
+        assert_eq!(&opened.checkout.root, around, "{dir:?}");
+        assert!(!dir.join(".trama").exists(), "{dir:?}");
+    }
+    assert_eq!(
+        paths(&env.db.repositories(workspace).unwrap()),
+        [rel(""), rel("libs/core")]
+    );
+    assert_eq!(env.db.checkouts(workspace).unwrap().len(), 2);
+}
+
+#[test]
+fn opening_directly_a_worktree_of_an_inner_repository_opens_its_workspace_by_the_git_common_dir() {
+    let mut env = env();
+    let root = env.folder("acme");
+    let api = env.repo("acme/api");
+    let created = env.db.open_workspace(&root).unwrap();
+    let repository = created.repositories[0].repository.id;
+    git(
+        &api,
+        &["worktree", "add", "-q", "../../api-hotfix", "-b", "hotfix"],
+    );
+    let hotfix = env.path("api-hotfix");
+
+    assert_eq!(
+        env.db.workspace_availability(&hotfix).unwrap(),
+        WorkspaceAvailability::Open {
+            workspace: created.workspace.id
+        }
+    );
+    let opened = env.db.open_workspace(&hotfix).unwrap();
+
+    assert_eq!(opened.workspace.id, created.workspace.id);
+    assert_eq!(opened.checkout.root, hotfix);
+    assert_eq!(opened.checkout.repository_id, Some(repository));
+    assert_eq!(paths(&opened.repositories), [rel("api")]);
+    assert_eq!(env.db.list_workspaces().unwrap().len(), 1);
+}
+
+#[test]
+fn a_repository_whose_path_is_taken_in_the_workspace_that_opens_stays_where_it_is() {
+    let mut env = env();
+    let root = env.folder("acme");
+    let api = env.repo("acme/api");
+    let created = env.db.open_workspace(&root).unwrap();
+    fs::remove_dir_all(&api).unwrap();
+    let novo = env.repo("novo");
+    let own = env.db.open_workspace(&novo).unwrap();
+    fs::rename(&novo, &api).unwrap();
+
+    let opened = env.db.open_workspace(&root).unwrap();
+
+    assert_eq!(opened.repositories, created.repositories);
+    assert_eq!(
+        env.db.repositories(own.workspace.id).unwrap()[0]
+            .repository
+            .id,
+        own.repositories[0].repository.id
+    );
+    assert_eq!(
+        env.db.checkouts(own.workspace.id).unwrap()[0].id,
+        own.checkout.id
+    );
+    assert_eq!(env.db.list_workspaces().unwrap().len(), 2);
+}

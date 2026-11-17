@@ -447,6 +447,19 @@ fn workspace_of(tx: &Transaction<'_>, seen: &Seen) -> Result<Option<WorkspaceId>
     })
 }
 
+/// Se `target` é um repositório interno do workspace que tem a raiz em `ancestor`: a busca de
+/// repositórios a partir dessa raiz o encontra.
+fn found_from_root(tx: &Transaction<'_>, ancestor: &Seen, target: &Seen) -> Result<bool, DbError> {
+    if target.common.is_none() {
+        return Ok(false);
+    }
+    let Identified::Known(checkout) = identify(tx, ancestor)? else {
+        return Ok(false);
+    };
+    Ok(marker_kind(tx, checkout.id)? == Kind::Workspace
+        && search::finds(&ancestor.root, &target.root))
+}
+
 /// O que a ação vai fazer no diretório e qual diretório ela abre como checkout; a consulta e a
 /// ação decidem pela mesma função.
 fn decide<'p>(
@@ -462,6 +475,10 @@ fn decide<'p>(
     let mut repository = None;
     for ancestor in &probe.ancestors {
         if let Some(workspace) = workspace_of(tx, ancestor)? {
+            // Um repositório interno ainda não registrado entra no workspace como os outros.
+            if probe.exists && found_from_root(tx, ancestor, &probe.target)? {
+                return Ok((WorkspaceAvailability::Open { workspace }, &probe.target));
+            }
             let checkout_root = ancestor.root.clone();
             let availability = if probe.exists {
                 WorkspaceAvailability::OpenEnclosing {
@@ -592,7 +609,8 @@ fn mark(
 }
 
 /// Abre o diretório visto como checkout e grava o marcador nele; devolve o workspace, o checkout
-/// e os avisos.
+/// e os avisos. `decided` é o workspace que a decisão escolheu para um diretório que ainda não é
+/// checkout, como um repositório interno que a busca ainda não registrou.
 ///
 /// O Trama reconhece o diretório primeiro pelo marcador em `.trama/`, depois pelo git common dir,
 /// que junta os worktrees de um repositório no mesmo workspace. Sem os dois, cria um workspace
@@ -607,17 +625,24 @@ fn open_checkout(
     tx: &Transaction<'_>,
     now: Timestamp,
     seen: &Seen,
+    decided: Option<WorkspaceId>,
 ) -> Result<(WorkspaceId, CheckoutId, Vec<OpenWarning>), DbError> {
-    let (workspace, checkout) = match identify(tx, seen)? {
-        Identified::Known(checkout) => {
+    let (workspace, checkout) = match (identify(tx, seen)?, decided) {
+        (Identified::Known(checkout), _) => {
             update_checkout(tx, checkout.id, seen, Some(now))?;
             (checkout.workspace_id, checkout.id)
         }
-        Identified::New {
-            workspace: Some(workspace),
-        } => (workspace, insert_checkout(tx, workspace, seen, false, now)?),
+        (
+            Identified::New {
+                workspace: Some(workspace),
+            },
+            _,
+        )
+        | (Identified::New { workspace: None }, Some(workspace)) => {
+            (workspace, insert_checkout(tx, workspace, seen, false, now)?)
+        }
         // O checkout que cria o workspace é a raiz dele.
-        Identified::New { workspace: None } => {
+        (Identified::New { workspace: None }, None) => {
             let workspace = insert_workspace(tx, &seen.root, now)?;
             (workspace, insert_checkout(tx, workspace, seen, true, now)?)
         }
@@ -717,10 +742,10 @@ impl Db {
         let (workspace, checkout, mut warnings) =
             self.write(|tx, clock| match decide(tx, &probe)? {
                 (
-                    WorkspaceAvailability::Open { .. }
-                    | WorkspaceAvailability::OpenEnclosing { .. },
+                    WorkspaceAvailability::Open { workspace }
+                    | WorkspaceAvailability::OpenEnclosing { workspace, .. },
                     seen,
-                ) => open_checkout(tx, clock.now(), seen),
+                ) => open_checkout(tx, clock.now(), seen, Some(workspace)),
                 (WorkspaceAvailability::Unavailable(reason), _) => Err(reason.into()),
                 (WorkspaceAvailability::Create, _) => {
                     if !probe.exists {
@@ -731,7 +756,7 @@ impl Db {
                             }
                         })?;
                     }
-                    open_checkout(tx, clock.now(), &probe.target)
+                    open_checkout(tx, clock.now(), &probe.target, None)
                 }
             })?;
         warnings.extend(self.search(workspace)?);
