@@ -4,6 +4,7 @@
 //! ambiente é o relógio do sistema, isolado atrás de [`Clock`] para os testes poderem trocá-lo.
 
 pub mod evolution;
+pub mod hooks;
 pub mod ids;
 pub mod message;
 pub mod queue;
@@ -14,6 +15,7 @@ pub mod turn;
 pub mod workspace;
 
 pub use evolution::{Decoded, EvolutionError, Evolving, Step};
+pub use hooks::{HookEvent, UnknownHookEvent};
 pub use ids::{
     CheckoutId, DatabaseId, IdError, MessageId, QueuedId, RunnerId, ThreadId, TurnId, WorkspaceId,
 };
