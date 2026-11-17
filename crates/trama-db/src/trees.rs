@@ -7,7 +7,7 @@ use rusqlite::{Connection, OptionalExtension, ToSql, Transaction, params};
 use trama_core::{CheckoutId, DatabaseId, FileId, Timeline, TimelineId, Timestamp, TreeId};
 use trama_sync::{Change, Content, ContentHash, File, Heads, Tree};
 
-use crate::{Db, DbError, batch};
+use crate::{Db, DbError, batch, stored};
 
 /// Um arquivo de uma linha do tempo.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,6 +29,39 @@ pub enum FileContent {
     Binary(Vec<u8>),
     /// Um symlink, pelo alvo.
     Link(PathBuf),
+}
+
+const TREE_COLUMNS: &str = "id, checkout_id, base_revision, created_at";
+
+struct RawTree {
+    id: Vec<u8>,
+    checkout_id: Option<Vec<u8>>,
+    base_revision: Option<String>,
+    created_at: i64,
+}
+
+impl RawTree {
+    fn into_tree(self) -> Result<trama_core::Tree, DbError> {
+        // Só uma árvore sem linha do tempo montada antes da migration 0008 ficaria sem checkout.
+        let checkout = self
+            .checkout_id
+            .ok_or_else(|| stored::unknown("trees.checkout_id", "NULL"))?;
+        Ok(trama_core::Tree {
+            id: TreeId::from_bytes(&self.id)?,
+            checkout_id: CheckoutId::from_bytes(&checkout)?,
+            base_revision: self.base_revision,
+            created_at: Timestamp::from_millis(self.created_at),
+        })
+    }
+}
+
+fn read_tree(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawTree> {
+    Ok(RawTree {
+        id: row.get(0)?,
+        checkout_id: row.get(1)?,
+        base_revision: row.get(2)?,
+        created_at: row.get(3)?,
+    })
 }
 
 const TIMELINE_COLUMNS: &str = "id, tree_id, origin_id, archived, created_at";
@@ -138,17 +171,30 @@ pub(crate) fn load(conn: &Connection, tree: TreeId, actor: [u8; 16]) -> Result<T
     Ok(Tree::load(&changes, actor)?)
 }
 
+/// A árvore que nasce no checkout: do disco dele, ou de `base_revision`, um commit do git dele.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Origin<'a> {
+    pub(crate) checkout: CheckoutId,
+    pub(crate) base_revision: Option<&'a str>,
+}
+
 /// Grava uma árvore nova com a primeira mudança e a linha do tempo principal, nela.
 pub(crate) fn insert_tree(
     tx: &Transaction<'_>,
+    origin: Origin<'_>,
     change: &Change,
     heads: &Heads,
     now: Timestamp,
 ) -> Result<Timeline, DbError> {
     let tree = TreeId::new();
     tx.execute(
-        "INSERT INTO trees (id, created_at) VALUES (?1, ?2)",
-        params![tree.as_bytes(), now.as_millis()],
+        "INSERT INTO trees (id, checkout_id, base_revision, created_at) VALUES (?1, ?2, ?3, ?4)",
+        params![
+            tree.as_bytes(),
+            origin.checkout.as_bytes(),
+            origin.base_revision,
+            now.as_millis()
+        ],
     )?;
     insert_changes(tx, tree, std::slice::from_ref(change))?;
     let timeline = TimelineId::new();
@@ -247,6 +293,32 @@ fn blobs(
 }
 
 impl Db {
+    /// A árvore pelo id, com o checkout de onde ela nasceu e a revisão base.
+    pub fn tree(&self, id: TreeId) -> Result<trama_core::Tree, DbError> {
+        self.conn
+            .query_row(
+                &format!("SELECT {TREE_COLUMNS} FROM trees WHERE id = ?1"),
+                [id.as_bytes()],
+                read_tree,
+            )
+            .optional()?
+            .ok_or_else(|| DbError::NotFound {
+                entity: "árvore",
+                id: id.to_string(),
+            })?
+            .into_tree()
+    }
+
+    /// As árvores que nasceram no checkout, da mais antiga para a mais nova: a do disco e as das
+    /// revisões git dele.
+    pub fn checkout_trees(&self, checkout: CheckoutId) -> Result<Vec<trama_core::Tree>, DbError> {
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT {TREE_COLUMNS} FROM trees WHERE checkout_id = ?1 ORDER BY created_at, rowid"
+        ))?;
+        let rows = statement.query_map([checkout.as_bytes()], read_tree)?;
+        rows.map(|row| row?.into_tree()).collect()
+    }
+
     /// Cria uma linha do tempo a partir de `origin`, com o estado dela, e registra `origin` como
     /// a origem da nova.
     ///

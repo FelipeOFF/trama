@@ -58,6 +58,12 @@ pub enum DbError {
     /// e ele volta a sincronizar, quando a pessoa abre o checkout no caminho novo.
     #[error("o checkout {checkout} está indisponível")]
     CheckoutUnavailable { checkout: String },
+    /// O diretório do checkout não é um repositório git; nada foi gravado.
+    #[error("o checkout {checkout} não é um repositório git")]
+    NotARepository { checkout: String },
+    /// A revisão git não existe no repositório ou não aponta para um commit; nada foi gravado.
+    #[error("a revisão {revision} não existe no repositório")]
+    RevisionNotFound { revision: String },
     /// O turno já está num estado final e não recebe mensagens.
     #[error("o turno {turn} já terminou")]
     TurnClosed { turn: String },
@@ -90,8 +96,8 @@ pub enum DbError {
     /// Um id gravado no banco não é um UUID v4 de 16 bytes.
     #[error("o id gravado no banco é inválido: {0}")]
     InvalidId(#[from] IdError),
-    /// A árvore ou o disco do checkout não puderam ser lidos ou escritos; nada foi gravado no
-    /// banco.
+    /// A árvore, o disco do checkout ou o repositório git não puderam ser lidos, ou o disco não
+    /// pôde ser escrito; nada foi gravado no banco.
     #[error(transparent)]
     Sync(#[from] trama_sync::SyncError),
     /// Erro da SQLite.

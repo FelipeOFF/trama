@@ -7,7 +7,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ignore::{DirEntry, WalkBuilder};
 
-use crate::{Content, ContentHash, SyncError, TEXT_LIMIT};
+use crate::SyncError;
+use crate::content::Read;
 
 /// Quanto antes do walk um mtime ainda não prova que o arquivo parou de mudar. Cobre os relógios
 /// de disco grossos, de até 2 s, em que uma edição logo depois do sync fica com o mesmo mtime.
@@ -25,15 +26,6 @@ pub(crate) struct Entry {
     pub(crate) mtime: i64,
     /// Se o mtime é recente demais para provar, num sync seguinte, que o arquivo não mudou.
     pub(crate) unsettled: bool,
-}
-
-/// O conteúdo lido de uma entrada.
-#[derive(Debug, Clone)]
-pub(crate) struct Read {
-    pub(crate) content: Content,
-    pub(crate) hash: ContentHash,
-    /// Os bytes, quando o conteúdo é binário e vai para um blob.
-    pub(crate) blob: Option<Vec<u8>>,
 }
 
 pub(crate) fn disk_error(path: &Path, error: impl ToString) -> SyncError {
@@ -142,7 +134,8 @@ fn nanos(time: SystemTime) -> i64 {
     }
 }
 
-/// O conteúdo da entrada: texto UTF-8 de até [`TEXT_LIMIT`] bytes, binário ou o alvo do link.
+/// O conteúdo da entrada: texto UTF-8 de até [`crate::TEXT_LIMIT`] bytes, binário ou o alvo do
+/// link.
 pub(crate) fn read(root: &Path, entry: &Entry) -> Result<Read, SyncError> {
     let path = root.join(&entry.path);
     if entry.link {
@@ -151,31 +144,10 @@ pub(crate) fn read(root: &Path, entry: &Entry) -> Result<Read, SyncError> {
             .to_str()
             .ok_or_else(|| SyncError::NonUtf8Path { path: path.clone() })?
             .to_owned();
-        return Ok(Read {
-            hash: ContentHash::of(target.as_bytes()),
-            content: Content::Link(target),
-            blob: None,
-        });
+        return Ok(Read::link(target));
     }
-    let mut bytes = fs::read(&path).map_err(|error| disk_error(&path, error))?;
-    let hash = ContentHash::of(&bytes);
-    if bytes.len() <= TEXT_LIMIT {
-        match String::from_utf8(bytes) {
-            Ok(text) => {
-                return Ok(Read {
-                    content: Content::Text(text),
-                    hash,
-                    blob: None,
-                });
-            }
-            Err(error) => bytes = error.into_bytes(),
-        }
-    }
-    Ok(Read {
-        content: Content::Binary(hash),
-        hash,
-        blob: Some(bytes),
-    })
+    let bytes = fs::read(&path).map_err(|error| disk_error(&path, error))?;
+    Ok(Read::file(bytes))
 }
 
 /// Se o checkout em `root` aceita escrita: cria na raiz um arquivo temporário, já apagado.

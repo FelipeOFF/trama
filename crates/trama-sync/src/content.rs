@@ -67,3 +67,47 @@ impl Content {
         }
     }
 }
+
+/// O conteúdo lido de um arquivo, com o hash que o índice registra.
+#[derive(Debug, Clone)]
+pub(crate) struct Read {
+    pub(crate) content: Content,
+    pub(crate) hash: ContentHash,
+    /// Os bytes, quando o conteúdo é binário e vai para um blob.
+    pub(crate) blob: Option<Vec<u8>>,
+}
+
+impl Read {
+    /// Um arquivo comum: texto UTF-8 de até [`TEXT_LIMIT`] bytes, ou binário.
+    pub(crate) fn file(bytes: Vec<u8>) -> Read {
+        let hash = ContentHash::of(&bytes);
+        if bytes.len() > TEXT_LIMIT {
+            return Read::binary(hash, bytes);
+        }
+        match String::from_utf8(bytes) {
+            Ok(text) => Read {
+                content: Content::Text(text),
+                hash,
+                blob: None,
+            },
+            Err(error) => Read::binary(hash, error.into_bytes()),
+        }
+    }
+
+    /// Um symlink, pelo alvo; o hash é o do alvo.
+    pub(crate) fn link(target: String) -> Read {
+        Read {
+            hash: ContentHash::of(target.as_bytes()),
+            content: Content::Link(target),
+            blob: None,
+        }
+    }
+
+    fn binary(hash: ContentHash, bytes: Vec<u8>) -> Read {
+        Read {
+            content: Content::Binary(hash),
+            hash,
+            blob: Some(bytes),
+        }
+    }
+}
