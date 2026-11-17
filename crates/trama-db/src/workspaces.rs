@@ -38,15 +38,20 @@ const WORKSPACE_COLUMNS: &str = "id, name, created_at, last_opened_at";
 const CHECKOUT_COLUMNS: &str =
     "id, workspace_id, root_path, vcs, git_common_dir, identity, created_at, last_opened_at";
 
-struct RawWorkspace(Vec<u8>, String, i64, i64);
+struct RawWorkspace {
+    id: Vec<u8>,
+    name: String,
+    created_at: i64,
+    last_opened_at: i64,
+}
 
 impl RawWorkspace {
     fn into_workspace(self) -> Result<Workspace, DbError> {
         Ok(Workspace {
-            id: WorkspaceId::from_bytes(&self.0)?,
-            name: self.1,
-            created_at: Timestamp::from_millis(self.2),
-            last_opened_at: Timestamp::from_millis(self.3),
+            id: WorkspaceId::from_bytes(&self.id)?,
+            name: self.name,
+            created_at: Timestamp::from_millis(self.created_at),
+            last_opened_at: Timestamp::from_millis(self.last_opened_at),
         })
     }
 }
@@ -78,12 +83,49 @@ impl RawCheckout {
 }
 
 fn read_workspace(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawWorkspace> {
-    Ok(RawWorkspace(
-        row.get(0)?,
-        row.get(1)?,
-        row.get(2)?,
-        row.get(3)?,
-    ))
+    Ok(RawWorkspace {
+        id: row.get(0)?,
+        name: row.get(1)?,
+        created_at: row.get(2)?,
+        last_opened_at: row.get(3)?,
+    })
+}
+
+fn load_workspace(conn: &rusqlite::Connection, id: WorkspaceId) -> Result<Workspace, DbError> {
+    conn.query_row(
+        &format!("SELECT {WORKSPACE_COLUMNS} FROM workspaces WHERE id = ?1"),
+        [id.as_bytes()],
+        read_workspace,
+    )
+    .optional()?
+    .ok_or_else(|| DbError::NotFound {
+        entity: "workspace",
+        id: id.to_string(),
+    })?
+    .into_workspace()
+}
+
+/// Se o caminho registrado do checkout ainda existe.
+pub(crate) fn availability_of(
+    conn: &rusqlite::Connection,
+    id: CheckoutId,
+) -> Result<Availability, DbError> {
+    let root: Option<String> = conn
+        .query_row(
+            "SELECT root_path FROM checkouts WHERE id = ?1",
+            [id.as_bytes()],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let root = root.ok_or_else(|| DbError::NotFound {
+        entity: "checkout",
+        id: id.to_string(),
+    })?;
+    Ok(if Path::new(&root).is_dir() {
+        Availability::Available
+    } else {
+        Availability::Unavailable
+    })
 }
 
 fn read_checkout(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawCheckout> {
@@ -322,13 +364,7 @@ impl Db {
                 params![checkout_id.as_bytes(), identity.as_str()],
             )?;
 
-            let workspace = tx
-                .query_row(
-                    &format!("SELECT {WORKSPACE_COLUMNS} FROM workspaces WHERE id = ?1"),
-                    [workspace_id.as_bytes()],
-                    read_workspace,
-                )?
-                .into_workspace()?;
+            let workspace = load_workspace(tx, workspace_id)?;
             let checkout = checkout_where(tx, "id = ?1", checkout_id.as_bytes())?.ok_or(
                 DbError::NotFound {
                     entity: "checkout",
@@ -355,18 +391,7 @@ impl Db {
 
     /// Um workspace pelo id.
     pub fn workspace(&self, id: WorkspaceId) -> Result<Workspace, DbError> {
-        self.conn
-            .query_row(
-                &format!("SELECT {WORKSPACE_COLUMNS} FROM workspaces WHERE id = ?1"),
-                [id.as_bytes()],
-                read_workspace,
-            )
-            .optional()?
-            .ok_or_else(|| DbError::NotFound {
-                entity: "workspace",
-                id: id.to_string(),
-            })?
-            .into_workspace()
+        load_workspace(&self.conn, id)
     }
 
     /// Renomeia um workspace; o nome não pode ficar vazio.
@@ -402,22 +427,6 @@ impl Db {
 
     /// Se o caminho registrado do checkout ainda existe.
     pub fn checkout_availability(&self, id: CheckoutId) -> Result<Availability, DbError> {
-        let root: Option<String> = self
-            .conn
-            .query_row(
-                "SELECT root_path FROM checkouts WHERE id = ?1",
-                [id.as_bytes()],
-                |row| row.get(0),
-            )
-            .optional()?;
-        let root = root.ok_or_else(|| DbError::NotFound {
-            entity: "checkout",
-            id: id.to_string(),
-        })?;
-        Ok(if Path::new(&root).is_dir() {
-            Availability::Available
-        } else {
-            Availability::Unavailable
-        })
+        availability_of(&self.conn, id)
     }
 }

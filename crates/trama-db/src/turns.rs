@@ -1,19 +1,19 @@
 //! Turnos, mensagens e o runner local.
 
 use std::collections::HashMap;
-use std::path::Path;
 
 use rusqlite::{OptionalExtension, Transaction, params};
 use trama_core::{
-    ContentBlock, Decoded, Message, MessageId, ModelRef, MutationVersion, QueuedMessage, Role,
-    Runner, RunnerId, RunnerKind, Thread, ThreadId, ThreadStatus, Timestamp, TokenUsage, Turn,
-    TurnId, TurnState,
+    Availability, ContentBlock, Decoded, Message, MessageId, ModelRef, MutationVersion,
+    QueuedMessage, Role, Runner, RunnerId, RunnerKind, Thread, ThreadId, ThreadStatus, Timestamp,
+    TokenUsage, Turn, TurnId, TurnState,
 };
 
 use crate::content::{self, Evolved};
 use crate::queue::{enqueue, take_queue};
-use crate::stored::{count, parse, unknown};
+use crate::stored::{non_negative, parse, saturated, unknown};
 use crate::threads::{claim_version, load_thread};
+use crate::workspaces::availability_of;
 use crate::{Db, DbError};
 
 pub(crate) const TURN_COLUMNS: &str = "id, thread_id, turn_index, runner_id, provider_id, model_id, state, \
@@ -103,10 +103,10 @@ struct RawUsage {
 impl RawUsage {
     fn into_usage(self) -> Result<TokenUsage, DbError> {
         Ok(TokenUsage {
-            input: count("turns.input_tokens", self.input)?,
-            output: count("turns.output_tokens", self.output)?,
-            cache_read: count("turns.cache_read_tokens", self.cache_read)?,
-            cache_write: count("turns.cache_write_tokens", self.cache_write)?,
+            input: non_negative("turns.input_tokens", self.input)?,
+            output: non_negative("turns.output_tokens", self.output)?,
+            cache_read: non_negative("turns.cache_read_tokens", self.cache_read)?,
+            cache_write: non_negative("turns.cache_write_tokens", self.cache_write)?,
         })
     }
 }
@@ -329,12 +329,7 @@ fn prompt_refusal(tx: &Transaction<'_>, thread: &Thread) -> Result<Option<DbErro
             thread: thread.id.to_string(),
         }));
     }
-    let root: String = tx.query_row(
-        "SELECT root_path FROM checkouts WHERE id = ?1",
-        [thread.checkout_id.as_bytes()],
-        |row| row.get(0),
-    )?;
-    if !Path::new(&root).is_dir() {
+    if availability_of(tx, thread.checkout_id)? == Availability::Unavailable {
         return Ok(Some(DbError::CheckoutUnavailable {
             checkout: thread.checkout_id.to_string(),
         }));
@@ -347,13 +342,31 @@ pub(crate) fn ensure_accepts_prompt(tx: &Transaction<'_>, thread: &Thread) -> Re
     prompt_refusal(tx, thread)?.map_or(Ok(()), Err)
 }
 
-pub(crate) fn open_turn_of(tx: &Transaction<'_>, thread: ThreadId) -> Result<bool, DbError> {
-    Ok(tx.query_row(
-        "SELECT EXISTS (SELECT 1 FROM turns WHERE thread_id = ?1
-         AND state IN ('pending', 'streaming', 'waiting'))",
-        [thread.as_bytes()],
-        |row| row.get(0),
-    )?)
+/// O turno aberto da thread, se houver; há no máximo um.
+pub(crate) fn open_turn_id(
+    tx: &Transaction<'_>,
+    thread: ThreadId,
+) -> Result<Option<TurnId>, DbError> {
+    let found: Option<Vec<u8>> = tx
+        .query_row(
+            "SELECT id FROM turns WHERE thread_id = ?1
+             AND state IN ('pending', 'streaming', 'waiting')",
+            [thread.as_bytes()],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(found.map(|bytes| TurnId::from_bytes(&bytes)).transpose()?)
+}
+
+/// O turno, se ele ainda está aberto; um turno em estado final não recebe mensagens.
+pub(crate) fn load_open_turn(tx: &Transaction<'_>, id: TurnId) -> Result<Turn, DbError> {
+    let turn = load_turn(tx, id)?;
+    if turn.state.is_final() {
+        return Err(DbError::TurnClosed {
+            turn: id.to_string(),
+        });
+    }
+    Ok(turn)
 }
 
 /// O que aconteceu com um prompt enviado.
@@ -474,12 +487,11 @@ pub(crate) fn set_turn_state(
 ) -> Result<(), DbError> {
     let columns = state_columns(next);
     let finished_at = next.is_final().then_some(now.as_millis());
-    let stored = |value: u64| i64::try_from(value).unwrap_or(i64::MAX);
     let usage = usage.map(|usage| RawUsage {
-        input: stored(usage.input),
-        output: stored(usage.output),
-        cache_read: stored(usage.cache_read),
-        cache_write: stored(usage.cache_write),
+        input: saturated(usage.input),
+        output: saturated(usage.output),
+        cache_read: saturated(usage.cache_read),
+        cache_write: saturated(usage.cache_write),
     });
     tx.execute(
         "UPDATE turns SET state = ?2, stop_reason = ?3, failure_category = ?4,
@@ -535,9 +547,9 @@ impl Db {
             let now = clock.now();
             let current = load_thread(tx, thread)?;
             ensure_accepts_prompt(tx, &current)?;
-            let open = open_turn_of(tx, thread)?;
+            let has_open_turn = open_turn_id(tx, thread)?.is_some();
             claim_version(tx, thread, expected, now)?;
-            if open {
+            if has_open_turn {
                 return Ok(Submitted::Queued(enqueue(tx, thread, &content, now)?));
             }
             let (turn, mut messages) = open_turn_after_queue(tx, thread, &model, content, now)?;
@@ -577,12 +589,7 @@ impl Db {
     ) -> Result<Message, DbError> {
         self.write(|tx, clock| {
             let now = clock.now();
-            let current = load_turn(tx, turn)?;
-            if current.state.is_final() {
-                return Err(DbError::TurnClosed {
-                    turn: turn.to_string(),
-                });
-            }
+            let current = load_open_turn(tx, turn)?;
             claim_version(tx, current.thread_id, expected, now)?;
             let mut messages = insert_messages(tx, &current, role, &[content], now)?;
             Ok(messages.pop().expect("uma mensagem gravada"))
@@ -607,13 +614,11 @@ impl Db {
                     value: message,
                     evolved_from,
                 } = row?.into_message()?;
-                if let Some(from) = evolved_from {
-                    evolved.push(Evolved {
-                        id: *message.id.as_bytes(),
-                        from,
-                        blocks: message.content.clone(),
-                    });
-                }
+                evolved.extend(Evolved::of(
+                    message.id.as_bytes(),
+                    evolved_from,
+                    &message.content,
+                ));
                 messages.entry(message.turn_id).or_default().push(message);
             }
             let mut statement = tx.prepare(&format!(

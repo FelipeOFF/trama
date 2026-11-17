@@ -16,8 +16,13 @@ pub(crate) fn unknown(column: &'static str, value: impl ToString) -> DbError {
 }
 
 /// Um contador gravado em `column`; um valor negativo é desconhecido.
-pub(crate) fn count(column: &'static str, value: i64) -> Result<u64, DbError> {
+pub(crate) fn non_negative(column: &'static str, value: i64) -> Result<u64, DbError> {
     u64::try_from(value).map_err(|_| unknown(column, value))
+}
+
+/// Um contador como INTEGER da SQLite; acima de `i64::MAX`, fica em `i64::MAX`.
+pub(crate) fn saturated(value: u64) -> i64 {
+    i64::try_from(value).unwrap_or(i64::MAX)
 }
 
 /// Um valor gravado pelo nome em `column`.

@@ -3,7 +3,7 @@
 use rusqlite::{OptionalExtension, Transaction, params};
 use trama_core::{CheckoutId, MutationVersion, Thread, ThreadId, Timestamp, WorkspaceId};
 
-use crate::stored::count;
+use crate::stored::{non_negative, saturated};
 use crate::{Db, DbError};
 
 const THREAD_COLUMNS: &str = "id, workspace_id, checkout_id, title, archived, mutation_version, \
@@ -29,7 +29,7 @@ impl RawThread {
             checkout_id: CheckoutId::from_bytes(&self.checkout_id)?,
             title: self.title,
             archived: self.archived,
-            mutation_version: MutationVersion::new(count(
+            mutation_version: MutationVersion::new(non_negative(
                 "threads.mutation_version",
                 self.mutation_version,
             )?),
@@ -61,10 +61,6 @@ fn clean_title(title: Option<&str>) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn version_value(version: MutationVersion) -> i64 {
-    i64::try_from(version.get()).unwrap_or(i64::MAX)
-}
-
 pub(crate) fn load_thread(conn: &rusqlite::Connection, id: ThreadId) -> Result<Thread, DbError> {
     conn.query_row(
         &format!("SELECT {THREAD_COLUMNS} FROM threads WHERE id = ?1"),
@@ -93,7 +89,11 @@ pub(crate) fn claim_version(
     let changed = tx.execute(
         "UPDATE threads SET mutation_version = mutation_version + 1, updated_at = ?3
          WHERE id = ?1 AND mutation_version = ?2",
-        params![thread.as_bytes(), version_value(expected), now.as_millis()],
+        params![
+            thread.as_bytes(),
+            saturated(expected.get()),
+            now.as_millis()
+        ],
     )?;
     if changed == 1 {
         return Ok(expected.next());

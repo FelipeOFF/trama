@@ -17,6 +17,21 @@ pub(crate) struct Evolved {
     pub(crate) blocks: Vec<ContentBlock>,
 }
 
+impl Evolved {
+    /// O conteúdo da linha `id` para regravar, se ele evoluiu na leitura.
+    pub(crate) fn of(
+        id: &[u8; 16],
+        evolved_from: Option<u32>,
+        blocks: &[ContentBlock],
+    ) -> Option<Self> {
+        evolved_from.map(|from| Evolved {
+            id: *id,
+            from,
+            blocks: blocks.to_vec(),
+        })
+    }
+}
+
 /// Os blocos em JSON na versão atual do formato, com essa versão.
 pub(crate) fn encode(blocks: &[ContentBlock]) -> Result<(u32, String), DbError> {
     Ok(evolution::encode(&MessageContent {
