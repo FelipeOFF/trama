@@ -37,7 +37,9 @@ pub(crate) fn decode(version: u32, json: &str) -> Result<Decoded<Vec<ContentBloc
 /// leitura.
 ///
 /// Uma linha só muda se ainda estiver na versão lida, para não sobrescrever outra leitura que já a
-/// regravou. A `mutation_version` não sobe: o conteúdo lógico continua o mesmo.
+/// regravou. Pela D29, a `mutation_version` da thread não sobe e não é conferida: o conteúdo
+/// lógico continua o mesmo, e subir a versão numa leitura faria escritas concorrentes caírem em
+/// conflito à toa.
 pub(crate) fn rewrite(db: &Db, table: &'static str, evolved: &[Evolved]) -> Result<(), DbError> {
     if evolved.is_empty() {
         return Ok(());

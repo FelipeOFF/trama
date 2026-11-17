@@ -126,7 +126,8 @@ impl Db {
     /// A fila da thread, na ordem em que vai ser entregue.
     ///
     /// Como no transcript, um conteúdo gravado numa versão antiga do formato volta na versão
-    /// atual e é regravado nela; se algum não chega à versão atual, nada é regravado.
+    /// atual e é regravado nela, sem subir a `mutation_version` (D29); se algum não chega à
+    /// versão atual, nada é regravado.
     pub fn queue(&self, thread: ThreadId) -> Result<Vec<QueuedMessage>, DbError> {
         load_thread(&self.conn, thread)?;
         let queue = read_queue(&self.conn, thread)?;

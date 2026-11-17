@@ -1,5 +1,6 @@
 //! Evolução do conteúdo das mensagens na leitura: o formato antigo volta na versão atual e é
-//! regravado nela; o que não chega à versão atual falha com erro tipado e fica como estava.
+//! regravado nela sem subir a mutation_version (D29); o que não chega à versão atual falha com
+//! erro tipado e fica como estava.
 
 mod common;
 
@@ -83,7 +84,7 @@ fn a_message_stored_in_the_old_format_reads_at_the_current_version_and_is_rewrit
         1,
         r#"[{"type":"thinking","thinking":"vou ler"},{"type":"text","text":"li o main"}]"#,
     );
-    let version = env.db.thread(thread.id).unwrap().mutation_version;
+    let version = env.version(&thread);
 
     let transcript = env.db.load_transcript(thread.id).unwrap();
 
@@ -110,9 +111,9 @@ fn a_message_stored_in_the_old_format_reads_at_the_current_version_and_is_rewrit
         )
     );
     assert_eq!(
-        env.db.thread(thread.id).unwrap().mutation_version,
+        env.version(&thread),
         version,
-        "regravar no formato atual não muda o conteúdo da thread"
+        "D29: regravar o payload evoluído na leitura não sobe a mutation_version"
     );
     assert_eq!(env.db.load_transcript(thread.id).unwrap(), transcript);
 }
@@ -135,7 +136,7 @@ fn messages_and_queued_messages_are_written_at_the_current_version() {
         .unwrap()
         .turn()
         .unwrap();
-    let version = env.db.thread(thread.id).unwrap().mutation_version;
+    let version = env.version(&thread);
     let queued = env
         .db
         .submit_prompt(thread.id, text("e os testes?"), model(), version)
@@ -209,10 +210,16 @@ fn a_queued_message_stored_in_the_old_format_reads_at_the_current_version_and_is
     let mut env = env();
     let (thread, _) = env.prompted();
     let queued = env.plant_queued(&thread, 1, r#"[{"type":"text","text":"e os testes?"}]"#);
+    let version = env.version(&thread);
 
     let queue = env.db.queue(thread.id).unwrap();
 
     assert_eq!(queue[0].content, text("e os testes?"));
+    assert_eq!(
+        env.version(&thread),
+        version,
+        "D29: regravar o payload evoluído na leitura não sobe a mutation_version"
+    );
     assert_eq!(
         env.stored_queued(queued),
         (

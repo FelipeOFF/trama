@@ -625,7 +625,7 @@ impl Db {
     /// O transcript da thread: os turnos em ordem, cada um com as suas mensagens.
     ///
     /// Uma mensagem gravada numa versão antiga do formato volta na versão atual e é regravada
-    /// nela, sem subir a `mutation_version`. Se algum conteúdo não chega à versão atual, a leitura
+    /// nela, sem subir a `mutation_version` (D29). Se algum conteúdo não chega à versão atual, a leitura
     /// falha com [`DbError::Content`] e nada é regravado.
     pub fn load_transcript(&self, thread: ThreadId) -> Result<Transcript, DbError> {
         let thread = load_thread(&self.conn, thread)?;
