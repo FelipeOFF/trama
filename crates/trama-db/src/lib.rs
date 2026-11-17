@@ -12,6 +12,7 @@ mod marker;
 pub mod migrate;
 mod queue;
 mod repositories;
+mod search;
 mod stored;
 mod threads;
 mod turns;
@@ -22,4 +23,6 @@ pub use error::DbError;
 pub use migrate::{MIGRATIONS, Migration, SCHEMA_VERSION};
 pub use repositories::ListedRepository;
 pub use turns::{Submitted, Transcript, TurnRecord};
-pub use workspaces::{OpenWarning, Opened, WorkspaceAvailability, WorkspaceUnavailable};
+pub use workspaces::{
+    OpenWarning, Opened, RepositorySearch, WorkspaceAvailability, WorkspaceUnavailable,
+};

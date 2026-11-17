@@ -48,7 +48,10 @@ fn read_repository(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawRepository> {
 }
 
 /// A raiz atual do workspace: o caminho registrado do checkout da raiz.
-fn workspace_root(conn: &Connection, workspace: WorkspaceId) -> Result<Option<PathBuf>, DbError> {
+pub(crate) fn workspace_root(
+    conn: &Connection,
+    workspace: WorkspaceId,
+) -> Result<Option<PathBuf>, DbError> {
     let root: Option<String> = conn
         .query_row(
             "SELECT root_path FROM checkouts WHERE workspace_id = ?1 AND workspace_root = 1",
@@ -77,13 +80,32 @@ fn repository_with_common_dir(
         .transpose()?)
 }
 
-/// Liga o checkout aberto ao repositório do workspace com o mesmo git common dir.
+fn repository_at(
+    tx: &Transaction<'_>,
+    workspace: WorkspaceId,
+    path: &Path,
+) -> Result<Option<RepositoryId>, DbError> {
+    let found: Option<Vec<u8>> = tx
+        .query_row(
+            "SELECT id FROM repositories WHERE workspace_id = ?1 AND path = ?2",
+            params![workspace.as_bytes(), path.to_string_lossy()],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(found
+        .map(|bytes| RepositoryId::from_bytes(&bytes))
+        .transpose()?)
+}
+
+/// Liga o checkout ao repositório do workspace com o mesmo git common dir e devolve o
+/// repositório.
 ///
 /// Um checkout que já pertence a um repositório continua nele, e o git common dir do repositório
 /// passa a ser o que o checkout tem agora, para acompanhar um repositório movido. Sem
-/// repositório com o git common dir, o checkout é registrado como um repositório novo, com o
-/// caminho relativo à raiz do workspace. Um checkout fora da raiz do workspace, como um worktree
-/// git em outro lugar, só entra num repositório que já existe.
+/// repositório com o git common dir, o checkout entra no repositório registrado no mesmo caminho
+/// relativo à raiz do workspace ou vira um repositório novo nesse caminho. Um checkout fora da
+/// raiz do workspace, como um worktree git em outro lugar, só entra num repositório que já
+/// existe.
 pub(crate) fn link(
     tx: &Transaction<'_>,
     checkout: CheckoutId,
@@ -91,9 +113,9 @@ pub(crate) fn link(
     root: &Path,
     common: Option<&str>,
     now: Timestamp,
-) -> Result<(), DbError> {
+) -> Result<Option<RepositoryId>, DbError> {
     let Some(common) = common else {
-        return Ok(());
+        return Ok(None);
     };
     let current: Option<Vec<u8>> = tx.query_row(
         "SELECT repository_id FROM checkouts WHERE id = ?1",
@@ -105,36 +127,89 @@ pub(crate) fn link(
             "UPDATE repositories SET git_common_dir = ?2 WHERE id = ?1",
             params![current, common],
         )?;
-        return Ok(());
+        return Ok(Some(RepositoryId::from_bytes(&current)?));
     }
-    let repository = match repository_with_common_dir(tx, workspace, common)? {
-        Some(id) => id,
-        None => {
-            let Some(workspace_root) = workspace_root(tx, workspace)? else {
-                return Ok(());
-            };
-            let Ok(path) = root.strip_prefix(&workspace_root) else {
-                return Ok(());
-            };
-            let id = RepositoryId::new();
-            tx.execute(
-                "INSERT INTO repositories (id, workspace_id, path, git_common_dir, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![
-                    id.as_bytes(),
-                    workspace.as_bytes(),
-                    path.to_string_lossy(),
-                    common,
-                    now.as_millis()
-                ],
-            )?;
-            id
-        }
+    let path = workspace_root(tx, workspace)?
+        .and_then(|workspace_root| root.strip_prefix(workspace_root).ok().map(Path::to_owned));
+    let repository = match (repository_with_common_dir(tx, workspace, common)?, path) {
+        (Some(id), _) => id,
+        (None, None) => return Ok(None),
+        (None, Some(path)) => match repository_at(tx, workspace, &path)? {
+            Some(id) => {
+                tx.execute(
+                    "UPDATE repositories SET git_common_dir = ?2 WHERE id = ?1",
+                    params![id.as_bytes(), common],
+                )?;
+                id
+            }
+            None => {
+                let id = RepositoryId::new();
+                tx.execute(
+                    "INSERT INTO repositories (id, workspace_id, path, git_common_dir, created_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![
+                        id.as_bytes(),
+                        workspace.as_bytes(),
+                        path.to_string_lossy(),
+                        common,
+                        now.as_millis()
+                    ],
+                )?;
+                id
+            }
+        },
     };
     tx.execute(
         "UPDATE checkouts SET repository_id = ?2 WHERE id = ?1",
         params![checkout.as_bytes(), repository.as_bytes()],
     )?;
+    Ok(Some(repository))
+}
+
+/// Faz o caminho de cada repositório que a busca encontrou acompanhar a pasta dele.
+///
+/// `found` traz, para cada pasta encontrada, o repositório dela e o caminho relativo à raiz do
+/// workspace. Um repositório cujo caminho registrado não está entre as pastas dele, como um
+/// repositório movido, passa para a primeira delas, se nenhum outro repositório está nesse
+/// caminho. O checkout da raiz conta como a pasta de caminho vazio.
+pub(crate) fn follow(
+    tx: &Transaction<'_>,
+    workspace: WorkspaceId,
+    found: &[(RepositoryId, PathBuf)],
+) -> Result<(), DbError> {
+    let root: Option<Option<Vec<u8>>> = tx
+        .query_row(
+            "SELECT repository_id FROM checkouts WHERE workspace_id = ?1 AND workspace_root = 1",
+            [workspace.as_bytes()],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let root = root
+        .flatten()
+        .map(|bytes| RepositoryId::from_bytes(&bytes))
+        .transpose()?;
+    let at = |repository: RepositoryId, path: &Path| {
+        (root == Some(repository) && path.as_os_str().is_empty())
+            || found.contains(&(repository, path.to_owned()))
+    };
+    for (index, (repository, path)) in found.iter().enumerate() {
+        if found[..index].iter().any(|(seen, _)| seen == repository) {
+            continue;
+        }
+        let current: Option<String> = tx
+            .query_row(
+                "SELECT path FROM repositories WHERE id = ?1 AND workspace_id = ?2",
+                params![repository.as_bytes(), workspace.as_bytes()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if current.is_some_and(|current| !at(*repository, Path::new(&current))) {
+            tx.execute(
+                "UPDATE OR IGNORE repositories SET path = ?2 WHERE id = ?1",
+                params![repository.as_bytes(), path.to_string_lossy()],
+            )?;
+        }
+    }
     Ok(())
 }
 
