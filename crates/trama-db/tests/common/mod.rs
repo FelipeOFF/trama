@@ -37,7 +37,7 @@ pub fn env() -> Env {
     let (dir, clock, mut db) = temp_db();
     let root = dir.path().join("projeto");
     fs::create_dir(&root).unwrap();
-    let opened = db.open_dir(&root).unwrap();
+    let opened = db.open_workspace(&root).unwrap();
     Env {
         dir,
         clock,

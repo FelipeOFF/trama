@@ -9,7 +9,7 @@ Um diretório que a pessoa abriu ou criou como workspace no Trama, com ou sem gi
 _Avoid_: Projeto
 
 **Repositório**:
-Uma pasta do workspace que é um repositório git e não fica dentro de outro repositório: a própria raiz, quando ela tem git, ou uma pasta dentro dela.
+Uma pasta do workspace com `.git` direto nela: a própria raiz, quando ela tem git, ou uma pasta dentro dela que não fica dentro de outro repositório do workspace além da raiz. Submódulos não contam.
 _Avoid_: Projeto, repo
 
 **Checkout**:

@@ -10,4 +10,4 @@ O app de referência só abre uma pasta que é repositório git com remote, e o 
 
 ## Consequences
 
-Uma subpasta de repositório deixa de abrir como parte dele, como na referência, e o M1 precisa mudar a detecção, que hoje sobe pelos diretórios-pai. Repositórios aninhados e submódulos ficam de fora do workspace.
+Uma subpasta de repositório deixa de abrir como parte dele, como na referência, e o M1 precisa mudar a detecção, que hoje sobe pelos diretórios-pai. Um workspace com git na raiz também pode ter repositórios internos: a raiz conta como repositório e a busca desce por ela. Repositórios dentro de um repositório interno e submódulos ficam de fora do workspace.

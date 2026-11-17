@@ -1,5 +1,7 @@
 use trama_core::{EvolutionError, IdError};
 
+use crate::WorkspaceUnavailable;
+
 /// Erros do banco local.
 #[derive(Debug, thiserror::Error)]
 pub enum DbError {
@@ -68,6 +70,9 @@ pub enum DbError {
     /// O conteúdo gravado de uma mensagem não chegou à versão atual do formato; nada foi regravado.
     #[error("o conteúdo gravado da mensagem não pôde ser lido: {0}")]
     Content(#[from] EvolutionError),
+    /// A ação "abrir ou criar workspace" não vale para o diretório; nada foi gravado.
+    #[error(transparent)]
+    WorkspaceUnavailable(#[from] WorkspaceUnavailable),
     /// Um nome vazio ou só com espaços.
     #[error("o nome não pode ficar vazio")]
     EmptyName,
