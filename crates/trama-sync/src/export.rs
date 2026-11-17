@@ -7,6 +7,8 @@ use std::path::Path;
 
 use tempfile::{Builder, NamedTempFile};
 
+use trama_core::{FileId, FileKind};
+
 use crate::{Content, ContentHash, File, IndexEntry, SyncError, disk};
 
 /// O nome dos temporários, criados ao lado do arquivo de destino.
@@ -27,6 +29,24 @@ pub struct Exported {
     pub upserted: Vec<IndexEntry>,
     /// Os caminhos que saem do índice.
     pub removed: Vec<String>,
+    /// Os caminhos que a escrita deixou como estavam, para o próximo sync.
+    pub postponed: Vec<Postponed>,
+}
+
+/// Um caminho do disco que a escrita deixou como estava, para o próximo sync.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Postponed {
+    /// O caminho relativo à raiz do checkout, separado por `/`.
+    pub path: String,
+    pub reason: PostponeReason,
+}
+
+/// Por que a escrita deixou um caminho do disco para o próximo sync.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PostponeReason {
+    /// O arquivo mudou no disco depois do último sync e a mudança ainda não entrou na árvore; o
+    /// próximo sync a importa.
+    Changed,
 }
 
 /// Os arquivos da linha do tempo que o disco, pelo índice, ainda não tem como estão nela.
@@ -49,6 +69,12 @@ pub fn outdated<'a>(files: &'a [File], index: &[IndexEntry]) -> Vec<&'a File> {
 /// estão nela, apaga os que saíram dela, comparando com o índice da montagem, e devolve o que muda
 /// no índice.
 ///
+/// Antes de substituir ou apagar um arquivo, confere que o disco ainda tem o que o índice registra,
+/// pelo conteúdo. Um arquivo que mudou depois do último sync e ainda não entrou na árvore não é
+/// tocado: ele fica em [`Exported::postponed`], o índice deixa de confiar no mtime dele, e o
+/// próximo sync o importa. Um arquivo que muda de caminho só sai do caminho antigo quando é escrito
+/// no novo.
+///
 /// Cada arquivo é escrito por inteiro num temporário na pasta de destino e só então renomeado
 /// para o caminho: quem olha o disco nunca vê um arquivo pela metade. O bit de execução é mantido,
 /// e um link vira symlink para o alvo. Uma pasta que fica vazia quando o arquivo sai é apagada.
@@ -59,20 +85,127 @@ pub fn export(
     index: &[IndexEntry],
     blobs: &HashMap<ContentHash, Vec<u8>>,
 ) -> Result<Exported, SyncError> {
+    let mut plan = Plan::new(root, index);
     let wanted: HashSet<&str> = files.iter().map(|file| file.path.as_str()).collect();
-    let indexed: HashSet<&str> = index.iter().map(|entry| entry.path.as_str()).collect();
-    let mut exported = Exported::default();
-    for entry in index {
-        if !wanted.contains(entry.path.as_str()) {
-            remove(root, &entry.path)?;
-            exported.removed.push(entry.path.clone());
+    let mut writes = Vec::new();
+    for file in outdated(files, index) {
+        let target = plan.at_path.get(file.path.as_str()).copied();
+        let source = plan
+            .of_file
+            .get(&file.id)
+            .copied()
+            .filter(|entry| entry.path != file.path);
+        // O arquivo no caminho e a cópia antiga só saem do disco se não mudaram desde o sync.
+        let changed: Vec<bool> = [target, source]
+            .into_iter()
+            .flatten()
+            .map(|entry| plan.changed(entry))
+            .collect();
+        if changed.contains(&true) {
+            plan.held.insert(file.id);
+        } else {
+            writes.push((file, target.is_some()));
         }
     }
-    for file in outdated(files, index) {
-        let overwrite = indexed.contains(file.path.as_str());
-        exported.upserted.push(write(root, file, blobs, overwrite)?);
+    let moved: HashSet<FileId> = writes.iter().map(|(file, _)| file.id).collect();
+    let mut gone = Vec::new();
+    let mut sources = Vec::new();
+    for entry in index {
+        if wanted.contains(entry.path.as_str())
+            || plan.changed(entry)
+            || plan.held.contains(&entry.file)
+        {
+            continue;
+        }
+        if moved.contains(&entry.file) {
+            sources.push(entry);
+        } else {
+            gone.push(entry);
+        }
     }
-    Ok(exported)
+    for entry in gone {
+        plan.remove(entry)?;
+    }
+    for (file, overwrite) in writes {
+        let written = write(root, file, blobs, overwrite)?;
+        plan.exported.upserted.push(written);
+    }
+    for entry in sources {
+        plan.remove(entry)?;
+    }
+    Ok(plan.exported)
+}
+
+/// O índice consultado pela escrita e o que ela já decidiu.
+struct Plan<'a> {
+    root: &'a Path,
+    at_path: HashMap<&'a str, &'a IndexEntry>,
+    of_file: HashMap<FileId, &'a IndexEntry>,
+    /// Se cada caminho conferido mudou no disco desde o último sync.
+    checked: HashMap<&'a str, bool>,
+    /// Os arquivos que ficam onde estão no disco até o próximo sync.
+    held: HashSet<FileId>,
+    exported: Exported,
+}
+
+impl<'a> Plan<'a> {
+    fn new(root: &'a Path, index: &'a [IndexEntry]) -> Self {
+        Plan {
+            root,
+            at_path: index
+                .iter()
+                .map(|entry| (entry.path.as_str(), entry))
+                .collect(),
+            of_file: index.iter().map(|entry| (entry.file, entry)).collect(),
+            checked: HashMap::new(),
+            held: HashSet::new(),
+            exported: Exported::default(),
+        }
+    }
+
+    /// Se o disco não tem mais o que a entrada registra. Um arquivo que mudou fica para o próximo
+    /// sync, que relê o conteúdo dele.
+    fn changed(&mut self, entry: &'a IndexEntry) -> bool {
+        if let Some(changed) = self.checked.get(entry.path.as_str()) {
+            return *changed;
+        }
+        let changed = differs(self.root, entry);
+        self.checked.insert(&entry.path, changed);
+        if changed {
+            self.exported.postponed.push(Postponed {
+                path: entry.path.clone(),
+                reason: PostponeReason::Changed,
+            });
+            self.exported.upserted.push(IndexEntry {
+                mtime: None,
+                ..entry.clone()
+            });
+        }
+        changed
+    }
+
+    fn remove(&mut self, entry: &IndexEntry) -> Result<(), SyncError> {
+        remove(self.root, &entry.path)?;
+        self.exported.removed.push(entry.path.clone());
+        Ok(())
+    }
+}
+
+/// Se o disco tem, no caminho da entrada, outra coisa que não o que ela registra. Confere o
+/// conteúdo mesmo com tamanho e mtime iguais, que não provam que o arquivo continua o mesmo.
+fn differs(root: &Path, entry: &IndexEntry) -> bool {
+    let Ok(found) = disk::stat(root, &entry.path) else {
+        return true;
+    };
+    if found.link != (entry.kind == FileKind::Link)
+        || found.executable != entry.executable
+        || found.size != entry.size
+    {
+        return true;
+    }
+    disk::read(root, &found).map_or(true, |read| {
+        read.hash != entry.hash || read.content.kind() != entry.kind
+    })
 }
 
 /// Apaga o arquivo e as pastas acima dele que ficam vazias, até a raiz.

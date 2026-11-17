@@ -1,9 +1,10 @@
 //! O merge de uma linha do tempo em outra da mesma árvore, e a consulta que diz antes se ele pode
 //! acontecer.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use trama_core::{CheckoutId, Timeline, TimelineId, TreeId};
+use trama_sync::PostponeReason;
 
 use crate::{Db, DbError, sync, trees};
 
@@ -26,6 +27,15 @@ pub enum MergeWarning {
         checkout: CheckoutId,
         /// Por que a escrita falhou.
         reason: String,
+    },
+    /// A escrita deixou um arquivo de um checkout do destino como estava, para o próximo sync: ele
+    /// mudou no disco depois do último sync, e a mudança ainda não entrou na árvore.
+    Postponed {
+        /// O checkout do arquivo.
+        checkout: CheckoutId,
+        /// O caminho relativo à raiz do checkout.
+        path: PathBuf,
+        reason: PostponeReason,
     },
 }
 
@@ -125,7 +135,16 @@ impl Db {
             for checkout in trees::mounting(tx, target.id)? {
                 let root = sync::checkout_root(tx, checkout)?;
                 match trama_sync::check_writable(Path::new(&root)) {
-                    Ok(()) => sync::export(tx, checkout, target.tree_id, &heads, &files)?,
+                    Ok(()) => {
+                        let postponed = sync::export(tx, checkout, target.tree_id, &heads, &files)?;
+                        warnings.extend(postponed.into_iter().map(|postponed| {
+                            MergeWarning::Postponed {
+                                checkout,
+                                path: PathBuf::from(postponed.path),
+                                reason: postponed.reason,
+                            }
+                        }));
+                    }
                     Err(error) => warnings.push(MergeWarning::NotWritable {
                         checkout,
                         reason: error.to_string(),

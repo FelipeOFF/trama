@@ -31,6 +31,7 @@ pub use migrate::{MIGRATIONS, Migration, SCHEMA_VERSION};
 pub use mounts::{MountAvailability, MountUnavailable};
 pub use repositories::{ListedRepository, ThreadScope};
 pub use sync::{SyncWarning, Synced};
+pub use trama_sync::PostponeReason;
 pub use trees::{FileContent, TimelineFile};
 pub use turns::{Submitted, Transcript, TurnRecord};
 pub use workspaces::{

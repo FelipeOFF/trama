@@ -1,10 +1,13 @@
 //! O sync do checkout: traz o disco para a linha do tempo montada e guarda o índice da montagem.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, OptionalExtension, ToSql, Transaction};
 use trama_core::{Availability, CheckoutId, FileId, Timeline, Timestamp, TreeId};
-use trama_sync::{CommitInfo, ContentHash, File, Heads, IndexEntry, Tree};
+use trama_sync::{
+    CommitInfo, ContentHash, Edit, File, Heads, IndexEntry, PostponeReason, Postponed, Tree,
+};
 
 use crate::stored::{non_negative, parse, saturated};
 use crate::workspaces::availability_of;
@@ -35,6 +38,15 @@ pub enum SyncWarning {
         checkout: CheckoutId,
         /// Por que a escrita falhou.
         reason: String,
+    },
+    /// A escrita deixou um arquivo do checkout como estava, para o próximo sync: ele mudou no disco
+    /// depois do último sync, e a mudança ainda não entrou na árvore.
+    Postponed {
+        /// O checkout do arquivo.
+        checkout: CheckoutId,
+        /// O caminho relativo à raiz do checkout.
+        path: PathBuf,
+        reason: PostponeReason,
     },
     /// O sync do checkout de um repositório interno, que o sync da raiz roda junto, não rodou e
     /// não gravou nada nele; o sync da raiz e o dos outros repositórios seguiram.
@@ -235,33 +247,163 @@ pub(crate) fn import(
         message: "import from disk",
         time: now,
     };
-    // As edições do disco partem do que o disco reflete; a linha do tempo pode estar à frente.
-    if let Some(commit) = tree.apply(&trees::disk_heads(tx, checkout)?, &import.edits, info)? {
-        trees::insert_changes(tx, timeline.tree_id, std::slice::from_ref(&commit.change))?;
-        let heads = tree.union(&trees::heads(tx, timeline.id)?, &commit.heads)?;
+    // As edições do disco partem do que o disco reflete, e não da linha do tempo, que pode estar à
+    // frente dele depois de um merge; um arquivo que a escrita pulou parte dos heads dele.
+    let disk = trees::disk_heads(tx, checkout)?;
+    let behind = read_behind(tx, checkout)?;
+    let mut base: HashMap<FileId, Heads> = index
+        .iter()
+        .filter_map(|entry| Some((entry.file, behind.get(&entry.path)?.clone())))
+        .collect();
+    let mut groups: Vec<(Heads, Vec<Edit>)> = Vec::new();
+    for edit in import.edits {
+        let at = base.get(&edit.file()).unwrap_or(&disk);
+        match groups.iter_mut().find(|(heads, _)| heads == at) {
+            Some((_, edits)) => edits.push(edit),
+            None => groups.push((at.clone(), vec![edit])),
+        }
+    }
+    let mut heads = trees::heads(tx, timeline.id)?;
+    let mut disk_after = disk.clone();
+    let mut changes = Vec::new();
+    for (at, edits) in groups {
+        let Some(commit) = tree.apply(&at, &edits, info)? else {
+            continue;
+        };
+        heads = tree.union(&heads, &commit.heads)?;
+        if at == disk {
+            disk_after = commit.heads.clone();
+        }
+        for edit in &edits {
+            base.insert(edit.file(), commit.heads.clone());
+        }
+        changes.push(commit.change);
+    }
+    if !changes.is_empty() {
+        trees::insert_changes(tx, timeline.tree_id, &changes)?;
         trees::set_heads(tx, timeline.id, &heads)?;
-        trees::set_disk_heads(tx, checkout, &commit.heads)?;
+        trees::set_disk_heads(tx, checkout, &disk_after)?;
     }
     trees::insert_blobs(tx, timeline.tree_id, &import.blobs)?;
     write_index(tx, checkout, &import.upserted, &import.removed)?;
+    let behind_after: HashMap<String, Heads> = updated(index, import.upserted, &import.removed)
+        .into_iter()
+        .filter_map(|entry| {
+            let heads = base
+                .get(&entry.file)
+                .filter(|heads| **heads != disk_after)?;
+            Some((entry.path, heads.clone()))
+        })
+        .collect();
+    if behind_after != behind {
+        write_behind(tx, checkout, &behind_after)?;
+    }
     Ok(inner)
 }
 
 /// Escreve no disco do checkout o que mudou nos `files` da linha do tempo montada nele, nos heads
-/// `heads`, e guarda no índice o que ficou no disco.
+/// `heads`, e guarda no índice o que ficou no disco. Devolve o que ficou para o próximo sync.
 pub(crate) fn export(
     tx: &Transaction<'_>,
     checkout: CheckoutId,
     tree: TreeId,
     heads: &Heads,
     files: &[File],
-) -> Result<(), DbError> {
+) -> Result<Vec<Postponed>, DbError> {
     let root = checkout_root(tx, checkout)?;
     let index = read_index(tx, checkout)?;
     let blobs = trees::blobs_of(tx, tree, trama_sync::outdated(files, &index))?;
     let exported = trama_sync::export(Path::new(&root), files, &index, &blobs)?;
     write_index(tx, checkout, &exported.upserted, &exported.removed)?;
-    trees::set_disk_heads(tx, checkout, heads)
+    // O disco passa a refletir `heads`, menos nos arquivos que a escrita deixou como estavam, que
+    // guardam os heads de antes.
+    let disk = trees::disk_heads(tx, checkout)?;
+    let behind = read_behind(tx, checkout)?;
+    let wanted: HashMap<&str, &File> = files
+        .iter()
+        .map(|file| (file.path.as_str(), file))
+        .collect();
+    let behind_after: HashMap<String, Heads> = updated(index, exported.upserted, &exported.removed)
+        .into_iter()
+        .filter(|entry| {
+            !wanted
+                .get(entry.path.as_str())
+                .is_some_and(|file| entry.reflects(file))
+        })
+        .map(|entry| {
+            let heads = behind.get(&entry.path).unwrap_or(&disk).clone();
+            (entry.path, heads)
+        })
+        .collect();
+    if behind_after != behind {
+        write_behind(tx, checkout, &behind_after)?;
+    }
+    trees::set_disk_heads(tx, checkout, heads)?;
+    Ok(exported.postponed)
+}
+
+/// O índice depois de tirar `removed` e gravar `upserted`.
+fn updated(
+    index: Vec<IndexEntry>,
+    upserted: Vec<IndexEntry>,
+    removed: &[String],
+) -> Vec<IndexEntry> {
+    let mut by_path: HashMap<String, IndexEntry> = index
+        .into_iter()
+        .map(|entry| (entry.path.clone(), entry))
+        .collect();
+    for path in removed {
+        by_path.remove(path);
+    }
+    for entry in upserted {
+        by_path.insert(entry.path.clone(), entry);
+    }
+    by_path.into_values().collect()
+}
+
+/// Os heads que o disco de cada arquivo reflete, por caminho, quando a escrita o pulou e ele ficou
+/// atrás dos heads da montagem.
+pub(crate) fn read_behind(
+    conn: &Connection,
+    checkout: CheckoutId,
+) -> Result<HashMap<String, Heads>, DbError> {
+    let mut statement =
+        conn.prepare("SELECT path, heads FROM mount_file_heads WHERE checkout_id = ?1")?;
+    let rows = statement.query_map([checkout.as_bytes()], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, Vec<u8>>(1)?))
+    })?;
+    rows.map(|row| {
+        let (path, heads) = row?;
+        Ok((path, Heads::from_bytes(&heads)?))
+    })
+    .collect()
+}
+
+fn write_behind(
+    tx: &Transaction<'_>,
+    checkout: CheckoutId,
+    behind: &HashMap<String, Heads>,
+) -> Result<(), DbError> {
+    let owner = checkout.as_bytes();
+    tx.execute(
+        "DELETE FROM mount_file_heads WHERE checkout_id = ?1",
+        [owner],
+    )?;
+    let bytes: Vec<(&String, Vec<u8>)> = behind
+        .iter()
+        .map(|(path, heads)| (path, heads.to_bytes()))
+        .collect();
+    let rows: Vec<[&dyn ToSql; 3]> = bytes
+        .iter()
+        .map(|(path, heads)| [owner as &dyn ToSql, *path, heads])
+        .collect();
+    batch::insert(
+        tx,
+        "mount_file_heads",
+        ["checkout_id", "path", "heads"],
+        "",
+        &rows,
+    )
 }
 
 /// O aviso do sync do checkout de um repositório interno, dito no sync da raiz.
@@ -325,10 +467,20 @@ impl Db {
                 }),
                 Ok(()) => {
                     let heads = trees::heads(tx, timeline.id)?;
-                    // O disco já reflete a linha do tempo, a não ser depois de um merge.
-                    if trees::disk_heads(tx, checkout)? != heads {
+                    // O disco já reflete a linha do tempo, a não ser depois de um merge ou de uma
+                    // escrita que pulou arquivos.
+                    if trees::disk_heads(tx, checkout)? != heads
+                        || !read_behind(tx, checkout)?.is_empty()
+                    {
                         let files = tree.files(&heads)?;
-                        export(tx, checkout, timeline.tree_id, &heads, &files)?;
+                        let postponed = export(tx, checkout, timeline.tree_id, &heads, &files)?;
+                        warnings.extend(postponed.into_iter().map(|postponed| {
+                            SyncWarning::Postponed {
+                                checkout,
+                                path: PathBuf::from(postponed.path),
+                                reason: postponed.reason,
+                            }
+                        }));
                     }
                 }
             }

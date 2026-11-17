@@ -305,3 +305,64 @@ fn in_a_target_checkout_without_write_permission_the_result_waits_in_the_timelin
     );
     assert_eq!(env.db.timeline_files(main.id).unwrap(), files);
 }
+
+/// Escreve o arquivo com o mtime `at`, como se ele não tivesse mudado desde então.
+fn write_at(root: &Path, relative: &str, body: &str, at: std::time::SystemTime) {
+    write(root, relative, body);
+    fs::File::options()
+        .write(true)
+        .open(root.join(relative))
+        .unwrap()
+        .set_modified(at)
+        .unwrap();
+}
+
+#[test]
+fn the_merge_never_overwrites_a_file_changed_since_the_last_sync_which_waits_for_the_next_one() {
+    use trama_db::{MergeWarning, PostponeReason};
+
+    let mut env = common::env();
+    let origin = env.opened.checkout.clone();
+    // Um mtime antigo vale como prova, no índice, de que o arquivo não mudou.
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+    write_at(&origin.root, "a.txt", "um\ndois\ntrês\n", old);
+    let main = env.db.sync_checkout(origin.id).unwrap().timeline;
+    let fork = env.db.fork_timeline(main.id).unwrap();
+    let agent = env
+        .db
+        .mount_timeline(fork.id, &path(&env, "agente"))
+        .unwrap();
+    write(&agent.root, "a.txt", "um\ndois\ntrês, do agente\n");
+    // Mesmo tamanho e mesmo mtime: a importação não vê esta edição.
+    write_at(&origin.root, "a.txt", "UM\ndois\ntrês\n", old);
+
+    let merged = env.db.merge_timeline(fork.id, main.id).unwrap();
+
+    assert_eq!(
+        merged.warnings,
+        [MergeWarning::Postponed {
+            checkout: origin.id,
+            path: PathBuf::from("a.txt"),
+            reason: PostponeReason::Changed,
+        }]
+    );
+    assert_eq!(
+        fs::read_to_string(origin.root.join("a.txt")).unwrap(),
+        "UM\ndois\ntrês\n"
+    );
+
+    let synced = env.db.sync_checkout(origin.id).unwrap();
+
+    assert_eq!(synced.warnings, []);
+    let joined = "UM\ndois\ntrês, do agente\n";
+    assert_eq!(
+        fs::read_to_string(origin.root.join("a.txt")).unwrap(),
+        joined
+    );
+    assert_eq!(
+        texts(&env.db.timeline_files(main.id).unwrap())
+            .into_iter()
+            .find(|(path, _)| *path == "a.txt"),
+        Some(("a.txt", Some(joined)))
+    );
+}

@@ -141,6 +141,19 @@ pub enum Edit {
     Delete { id: FileId },
 }
 
+impl Edit {
+    /// O arquivo que a edição muda.
+    pub fn file(&self) -> FileId {
+        match self {
+            Edit::Create { id, .. }
+            | Edit::Rename { id, .. }
+            | Edit::Write { id, .. }
+            | Edit::SetExecutable { id, .. }
+            | Edit::Delete { id } => *id,
+        }
+    }
+}
+
 /// A árvore: o histórico de mudanças de um documento Automerge.
 #[derive(Debug, Clone)]
 pub struct Tree {
