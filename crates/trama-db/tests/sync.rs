@@ -216,3 +216,42 @@ fn utf8_text_up_to_one_mib_is_text_the_rest_is_whole_binary_and_a_symlink_is_a_l
             .any(|path| path.starts_with("link-fora/"))
     );
 }
+
+fn executable(files: &[TimelineFile], path: &str) -> bool {
+    files
+        .iter()
+        .find(|file| file.path == Path::new(path))
+        .unwrap()
+        .executable
+}
+
+#[cfg(unix)]
+#[test]
+fn the_sync_keeps_the_executable_bit_of_each_file() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut env = common::env();
+    let checkout = env.opened.checkout.id;
+    let root = env.opened.checkout.root.clone();
+    let mode = |path: &str, mode: u32| {
+        fs::set_permissions(root.join(path), fs::Permissions::from_mode(mode)).unwrap();
+    };
+    write(&root, "run.sh", "#!/bin/sh\n");
+    write(&root, "notas.txt", "notas\n");
+    mode("run.sh", 0o755);
+    mode("notas.txt", 0o644);
+    let first = env.db.sync_checkout(checkout).unwrap();
+    let before = env.db.timeline_files(first.timeline.id).unwrap();
+    assert!(executable(&before, "run.sh"));
+    assert!(!executable(&before, "notas.txt"));
+
+    // Mudar só o modo não muda o mtime.
+    mode("run.sh", 0o644);
+    mode("notas.txt", 0o744);
+    env.db.sync_checkout(checkout).unwrap();
+
+    let after = env.db.timeline_files(first.timeline.id).unwrap();
+    assert!(!executable(&after, "run.sh"));
+    assert!(executable(&after, "notas.txt"));
+    assert_eq!(texts(&after), texts(&before));
+}
