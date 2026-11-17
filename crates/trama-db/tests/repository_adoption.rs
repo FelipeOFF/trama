@@ -412,6 +412,37 @@ fn the_checkouts_that_mount_the_tree_of_the_adopted_repository_come_along() {
 }
 
 #[test]
+fn the_checkout_that_mounts_a_tree_from_a_git_revision_of_the_adopted_repository_comes_along() {
+    let mut env = env();
+    let root = env.folder("acme");
+    let api = env.repo("acme/api");
+    fs::write(api.join("README.md"), "api\n").unwrap();
+    git(&api, &["add", "README.md"]);
+    git(&api, &["commit", "-q", "-m", "readme"]);
+    let own = env.db.open_workspace(&api).unwrap();
+    let revision = env
+        .db
+        .tree_from_git_revision(own.checkout.id, "HEAD")
+        .unwrap();
+    let mounted = env
+        .db
+        .mount_timeline(revision.id, &env.path("api-revisao"))
+        .unwrap();
+    assert_eq!(mounted.workspace_id, own.workspace.id);
+
+    let opened = env.db.open_workspace(&root).unwrap();
+
+    assert!(
+        env.db
+            .checkouts(opened.workspace.id)
+            .unwrap()
+            .iter()
+            .any(|checkout| checkout.id == mounted.id)
+    );
+    assert_eq!(env.db.list_workspaces().unwrap(), [opened.workspace]);
+}
+
+#[test]
 fn opening_directly_an_inner_repository_not_found_yet_opens_its_workspace_with_its_checkout() {
     let mut env = env();
     let root = env.folder("acme");

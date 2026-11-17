@@ -38,8 +38,8 @@ struct Moved {
 ///
 /// O repositório é o do checkout da pasta ou, sem ele, o do outro workspace com o mesmo git common
 /// dir. Vão junto os checkouts do outro workspace ainda sem repositório e com o mesmo git common
-/// dir, e os que montam uma linha do tempo das árvores desses checkouts: a árvore, as linhas do
-/// tempo e as montagens ficam como estão. O repositório passa a ficar no caminho da pasta.
+/// dir, e os que montam uma linha do tempo de uma árvore nascida nesses checkouts: a árvore, que
+/// fica no workspace do checkout onde nasceu, as linhas do tempo e as montagens ficam como estão. O repositório passa a ficar no caminho da pasta.
 ///
 /// Nada muda, e volta `false`, quando `workspace` já tem um repositório nesse caminho ou quando o
 /// repositório é um repositório interno do outro workspace: um checkout dele fica dentro da raiz
@@ -119,8 +119,8 @@ fn repository_of(tx: &Transaction<'_>, stray: &Stray<'_>) -> Result<Option<Repos
     }
 }
 
-/// Os checkouts que a adoção leva: os do repositório e os que montam uma linha do tempo das
-/// árvores montadas neles.
+/// Os checkouts que a adoção leva: os do repositório e os que montam uma linha do tempo de uma
+/// árvore nascida num deles, do sync ou de uma revisão git.
 fn moved(
     tx: &Transaction<'_>,
     stray: &Stray<'_>,
@@ -132,9 +132,8 @@ fn moved(
              SELECT mounts.checkout_id FROM mounts
              JOIN timelines ON timelines.id = mounts.timeline_id
              WHERE timelines.tree_id IN (
-                 SELECT timelines.tree_id FROM checkouts AS direct
-                 JOIN mounts ON mounts.checkout_id = direct.id
-                 JOIN timelines ON timelines.id = mounts.timeline_id
+                 SELECT trees.id FROM trees
+                 JOIN checkouts AS direct ON direct.id = trees.checkout_id
                  WHERE {direct})))
          ORDER BY created_at, id",
         own = OF_REPOSITORY.replace("{c}", "checkouts"),
