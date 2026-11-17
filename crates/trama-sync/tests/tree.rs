@@ -96,3 +96,50 @@ fn reading_or_editing_at_heads_the_tree_does_not_have_is_an_error() {
     };
     assert!(tree.apply(&unknown, &[create], INFO).is_err());
 }
+
+#[test]
+fn concurrent_edits_in_different_parts_of_the_same_text_merge_by_character_without_markers() {
+    let (mut tree, created) = Tree::create([1; 16], INFO).unwrap();
+    let id = FileId::new();
+    let base = heads(
+        &mut tree,
+        &created.heads,
+        &[Edit::Create {
+            id,
+            path: "a.txt".to_owned(),
+            executable: false,
+            content: text("um\ndois\ntrês\n"),
+        }],
+    );
+    let first = heads(
+        &mut tree,
+        &base,
+        &[Edit::Write {
+            id,
+            content: text("um, editado\ndois\ntrês\n"),
+        }],
+    );
+    let last = heads(
+        &mut tree,
+        &base,
+        &[Edit::Write {
+            id,
+            content: text("um\ndois\ntrês, também\n"),
+        }],
+    );
+
+    let merged = tree.union(&first, &last).unwrap();
+
+    assert_eq!(
+        tree.files(&merged).unwrap(),
+        [File {
+            id,
+            path: "a.txt".to_owned(),
+            executable: false,
+            content: text("um, editado\ndois\ntrês, também\n"),
+        }]
+    );
+    // Mesclar de novo o que já entrou não muda o estado: os heads não guardam ancestrais.
+    assert_eq!(tree.union(&merged, &first).unwrap(), merged);
+    assert_eq!(tree.union(&base, &merged).unwrap(), merged);
+}

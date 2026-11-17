@@ -9,7 +9,7 @@
 //! concorrentes deixam os dois valores no registrador, e a leitura decide: o arquivo fica vivo se
 //! algum valor não é a exclusão. Apagar a chave faria a exclusão vencer sempre.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use automerge::transaction::{CommitOptions, Transactable, Transaction};
 use automerge::{ActorId, Automerge, ChangeHash, ObjId, ObjType, PatchLog, ROOT, ReadDoc, Value};
@@ -264,6 +264,38 @@ impl Tree {
         }
         let (hash, _) = tx.commit_with(info.options());
         hash.map(|hash| self.commit(hash)).transpose()
+    }
+
+    /// O estado que vê as mudanças das duas linhas do tempo: o merge de uma na outra.
+    ///
+    /// Os heads que já são ancestrais de outro saem, então mesclar de novo o que já entrou devolve
+    /// os mesmos heads, e dois estados iguais têm sempre os mesmos heads.
+    pub fn union(&self, a: &Heads, b: &Heads) -> Result<Heads, SyncError> {
+        let all = a.union(b);
+        let candidates = self.known(&all)?;
+        let mut to_visit: Vec<ChangeHash> =
+            candidates.iter().flat_map(|hash| self.deps(hash)).collect();
+        let mut ancestors = HashSet::new();
+        while let Some(hash) = to_visit.pop() {
+            if ancestors.insert(hash) {
+                to_visit.extend(self.deps(&hash));
+            }
+        }
+        Ok(Heads::new(
+            candidates
+                .iter()
+                .filter(|hash| !ancestors.contains(*hash))
+                .copied()
+                .collect(),
+        ))
+    }
+
+    /// As mudanças de que a mudança depende diretamente.
+    fn deps(&self, hash: &ChangeHash) -> Vec<ChangeHash> {
+        self.doc
+            .get_change_meta_by_hash(hash)
+            .map(|meta| meta.deps)
+            .unwrap_or_default()
     }
 
     /// Os heads, se todos são mudanças que a árvore tem.
