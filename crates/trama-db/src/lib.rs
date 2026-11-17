@@ -13,6 +13,7 @@ mod marker;
 pub mod migrate;
 mod queue;
 mod repositories;
+mod search;
 mod stored;
 mod sync;
 mod threads;
@@ -23,8 +24,10 @@ mod workspaces;
 pub use db::{ConnectionSettings, DatabaseInfo, Db};
 pub use error::DbError;
 pub use migrate::{MIGRATIONS, Migration, SCHEMA_VERSION};
-pub use repositories::ListedRepository;
+pub use repositories::{ListedRepository, ThreadScope};
 pub use sync::{SyncWarning, Synced};
 pub use trees::{FileContent, TimelineFile};
 pub use turns::{Submitted, Transcript, TurnRecord};
-pub use workspaces::{OpenWarning, Opened, WorkspaceAvailability, WorkspaceUnavailable};
+pub use workspaces::{
+    OpenWarning, Opened, RepositorySearch, WorkspaceAvailability, WorkspaceUnavailable,
+};
