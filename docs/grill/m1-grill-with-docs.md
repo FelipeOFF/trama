@@ -59,3 +59,12 @@ Fonte única das decisões do M1 (trama-core + trama-db), consolidada em 2026-11
 |---|---|
 | D27 `turn-record` | Um turno guarda a posição na thread, o modelo (id do provider e id do modelo), o uso de tokens (entrada, saída, leitura e escrita de cache) e os instantes de início e fim. |
 | D28 `workspace-list` | Workspaces listados pelo último aberto primeiro. |
+
+## Revisão de código do PR #16 (confirmado pela pessoa)
+
+| Id | Decisão |
+|---|---|
+| D29 `evolution-no-version-bump` | Regravar um payload evoluído na leitura não sobe a `mutation_version` da thread: o conteúdo lógico não muda, e subir a versão numa leitura faria escritas concorrentes caírem em conflito à toa. |
+| D30 `archived-queue` | Quando o turno termina numa thread arquivada, ou com o checkout indisponível, e ainda há mensagens na fila, nenhum turno novo abre e a fila fica guardada. Depois de desarquivar (ou de o checkout voltar), o próximo prompt abre o turno levando a fila antes, em ordem, como no enviar agora. |
+
+Confirmado também: a configuração da retomada automática (D17) não entra no M1; o banco não guarda a setting, e o T06 usa só o parâmetro.

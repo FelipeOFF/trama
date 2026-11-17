@@ -141,7 +141,7 @@ impl Db {
 }
 ```
 
-Toda mutação: `BEGIN IMMEDIATE`, confere `mutation_version` com `UPDATE … WHERE mutation_version = ?` (0 linhas → `Conflict`, rollback), grava e sobe a versão (D07, D18). Thread arquivada recusa prompt (`ThreadArchived`).
+Toda mutação: `BEGIN IMMEDIATE`, confere `mutation_version` com `UPDATE … WHERE mutation_version = ?` (0 linhas → `Conflict`, rollback), grava e sobe a versão (D07, D18). Thread arquivada recusa prompt (`ThreadArchived`). Exceção (D29): regravar um payload evoluído na leitura não sobe a versão; a regravação usa update condicional na versão do conteúdo. Numa thread arquivada ou com checkout indisponível, o fim do turno não abre turno novo e a fila fica guardada (D30).
 
 ### Schema 0001
 
