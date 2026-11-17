@@ -1,8 +1,8 @@
 //! As regras de conflito do merge na árvore em memória: o resultado sai da leitura, o mesmo em
 //! qualquer instância.
 
-use trama_core::{FileId, Timestamp};
-use trama_sync::{CommitInfo, Content, Edit, File, Heads, Tree};
+use trama_core::{FileId, Timestamp, TreeId};
+use trama_sync::{Change, Commit, CommitInfo, Content, ContentHash, Edit, File, Heads, Tree};
 
 const INFO: CommitInfo<'static> = CommitInfo {
     message: "teste",
@@ -185,4 +185,141 @@ fn the_path_with_the_suffix_never_takes_the_name_of_a_folder() {
             file(low(), "notas.txt", "da pessoa\n"),
         ]
     );
+}
+
+#[test]
+fn the_suffix_lasts_while_the_path_is_disputed() {
+    let (mut tree, merged) = created_apart(
+        &[create(high(), "notas.txt", "do agente\n")],
+        &[create(low(), "notas.txt", "da pessoa\n")],
+    );
+
+    let alone = heads(&mut tree, &merged, &[Edit::Delete { id: low() }]);
+
+    assert_eq!(
+        tree.files(&alone).unwrap(),
+        [file(high(), "notas.txt", "do agente\n")]
+    );
+}
+
+#[test]
+fn compacting_keeps_both_files_at_the_same_paths() {
+    let (tree, merged) = created_apart(
+        &[create(high(), "notas.txt", "do agente\n")],
+        &[create(low(), "notas.txt", "da pessoa\n")],
+    );
+
+    let epoch = tree.compact(&merged, TreeId::new(), 1).unwrap();
+
+    let compacted = Tree::load(&[epoch.change.bytes()], [3; 16]).unwrap();
+    assert_eq!(
+        compacted.files(&epoch.heads).unwrap(),
+        [
+            file(high(), "notas (conflito 9f8e7d6c).txt", "do agente\n"),
+            file(low(), "notas.txt", "da pessoa\n"),
+        ]
+    );
+}
+
+/// Duas instâncias da mesma árvore depois de `first`: a segunda carregou as mudanças da primeira e
+/// grava com o próprio actor. Devolve as duas, os heads em comum e o histórico até eles.
+fn two_instances(first: Edit) -> (Tree, Tree, Heads, Vec<Change>) {
+    let (mut here, created) = Tree::create([1; 16], INFO).unwrap();
+    let base = here.apply(&created.heads, &[first], INFO).unwrap().unwrap();
+    let history = vec![created.change, base.change];
+    let bytes: Vec<&[u8]> = history.iter().map(Change::bytes).collect();
+    let there = Tree::load(&bytes, [2; 16]).unwrap();
+    (here, there, base.heads, history)
+}
+
+fn commit(tree: &mut Tree, at: &Heads, edits: &[Edit]) -> Commit {
+    tree.apply(at, edits, INFO).unwrap().unwrap()
+}
+
+/// Os arquivos depois de juntar a mudança de cada instância: o histórico inteiro carregado em
+/// ordens opostas, cada vez com outro actor, tem de dar o mesmo resultado.
+fn converged(history: &[Change], here: &Commit, there: &Commit) -> Vec<File> {
+    let mut all: Vec<&[u8]> = history.iter().map(Change::bytes).collect();
+    all.extend([here.change.bytes(), there.change.bytes()]);
+    let merged = here.heads.union(&there.heads);
+    let one = Tree::load(&all, [3; 16]).unwrap().files(&merged).unwrap();
+    all.reverse();
+    let other = Tree::load(&all, [4; 16]).unwrap().files(&merged).unwrap();
+    assert_eq!(one, other, "as instâncias chegaram a resultados diferentes");
+    one
+}
+
+#[test]
+fn concurrent_renames_of_the_same_file_end_at_one_path_the_same_in_any_instance() {
+    let id = low();
+    let (mut here, mut there, base, history) = two_instances(create(id, "a.txt", "corpo\n"));
+    let rename = |path: &str| Edit::Rename {
+        id,
+        path: path.to_owned(),
+    };
+    let to_b = commit(&mut here, &base, &[rename("b.txt")]);
+    let to_c = commit(&mut there, &base, &[rename("c.txt")]);
+
+    let files = converged(&history, &to_b, &to_c);
+
+    assert!(
+        matches!(files.as_slice(), [only] if only.id == id && (only.path == "b.txt" || only.path == "c.txt")),
+        "{files:?}"
+    );
+    assert_eq!(files, converged(&history, &to_c, &to_b));
+}
+
+#[test]
+fn a_rename_concurrent_with_an_edit_ends_with_the_file_renamed_and_edited() {
+    let id = low();
+    let (mut here, mut there, base, history) = two_instances(create(id, "a.txt", "corpo\n"));
+    let renamed = commit(
+        &mut here,
+        &base,
+        &[Edit::Rename {
+            id,
+            path: "docs/a.txt".to_owned(),
+        }],
+    );
+    let edited = commit(
+        &mut there,
+        &base,
+        &[Edit::Write {
+            id,
+            content: text("corpo editado\n"),
+        }],
+    );
+
+    assert_eq!(
+        converged(&history, &renamed, &edited),
+        [file(id, "docs/a.txt", "corpo editado\n")]
+    );
+}
+
+#[test]
+fn concurrent_edits_of_a_binary_end_with_one_winner_the_same_in_any_instance() {
+    let id = low();
+    let binary = |bytes: &[u8]| Content::Binary(ContentHash::of(bytes));
+    let (mut here, mut there, base, history) = two_instances(Edit::Create {
+        id,
+        path: "imagem.bin".to_owned(),
+        executable: false,
+        content: binary(&[0xff, 0]),
+    });
+    let write = |bytes: &[u8]| Edit::Write {
+        id,
+        content: binary(bytes),
+    };
+    let mine = commit(&mut here, &base, &[write(&[0xff, 1])]);
+    let theirs = commit(&mut there, &base, &[write(&[0xff, 2])]);
+
+    let files = converged(&history, &mine, &theirs);
+
+    assert!(
+        matches!(files.as_slice(), [only]
+            if only.path == "imagem.bin"
+                && [binary(&[0xff, 1]), binary(&[0xff, 2])].contains(&only.content)),
+        "{files:?}"
+    );
+    assert_eq!(files, converged(&history, &theirs, &mine));
 }
