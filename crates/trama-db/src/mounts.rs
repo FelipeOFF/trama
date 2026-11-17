@@ -5,7 +5,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
-use trama_core::{Checkout, CheckoutId, Identity, TimelineId, Timestamp, TreeId, Vcs, WorkspaceId};
+use trama_core::{
+    Checkout, CheckoutId, Identity, Timeline, TimelineId, Timestamp, TreeId, Vcs, WorkspaceId,
+};
 use trama_sync::SyncError;
 
 use crate::marker::{self, Kind, Marker};
@@ -59,6 +61,12 @@ pub enum MountUnavailable {
         /// A raiz desse checkout.
         checkout_root: PathBuf,
     },
+    /// A linha do tempo está arquivada: saiu das vivas, e a compactação a descarta.
+    #[error("a linha do tempo {timeline} está arquivada")]
+    Archived {
+        /// A linha do tempo pedida.
+        timeline: TimelineId,
+    },
 }
 
 /// As raízes registradas de todos os checkouts, de todos os workspaces, do mais antigo para o
@@ -79,10 +87,21 @@ fn checkout_roots(conn: &Connection) -> Result<Vec<(CheckoutId, PathBuf)>, DbErr
 /// O diretório canônico da montagem e, se ele não serve, o motivo; a consulta e a ação decidem
 /// por esta função.
 ///
-/// Um checkout igual, em volta ou dentro do diretório pesa mais que os arquivos dele: o motivo
-/// diz com qual checkout a montagem se misturaria.
-fn decide(conn: &Connection, dir: &Path) -> Result<(PathBuf, Option<MountUnavailable>), DbError> {
+/// A linha do tempo arquivada pesa mais que o diretório. Um checkout igual, em volta ou dentro do
+/// diretório pesa mais que os arquivos dele: o motivo diz com qual checkout a montagem se
+/// misturaria.
+fn decide(
+    conn: &Connection,
+    timeline: &Timeline,
+    dir: &Path,
+) -> Result<(PathBuf, Option<MountUnavailable>), DbError> {
     let (dir, exists) = target_path(dir)?;
+    if timeline.archived {
+        let reason = MountUnavailable::Archived {
+            timeline: timeline.id,
+        };
+        return Ok((dir, Some(reason)));
+    }
     let roots = checkout_roots(conn)?;
     if let Some((checkout, _)) = roots.iter().find(|(_, root)| *root == dir) {
         let reason = MountUnavailable::IsCheckout {
@@ -203,15 +222,16 @@ impl Db {
     /// Se a linha do tempo pode ser montada em `dir`, sem gravar nada.
     ///
     /// Serve um diretório que não existe ou que está vazio. Não serve um diretório com arquivos,
-    /// nem um igual, dentro ou em volta de um checkout de qualquer workspace.
+    /// nem um igual, dentro ou em volta de um checkout de qualquer workspace. Uma linha do tempo
+    /// arquivada não é montada em diretório nenhum.
     pub fn mount_availability(
         &self,
         timeline: TimelineId,
         dir: &Path,
     ) -> Result<MountAvailability, DbError> {
         self.read(|tx| {
-            trees::timeline(tx, timeline)?;
-            Ok(match decide(tx, dir)?.1 {
+            let timeline = trees::timeline(tx, timeline)?;
+            Ok(match decide(tx, &timeline, dir)?.1 {
                 Some(reason) => MountAvailability::Unavailable(reason),
                 None => MountAvailability::Available,
             })
@@ -230,8 +250,8 @@ impl Db {
         dir: &Path,
     ) -> Result<Checkout, DbError> {
         self.write(|tx, clock| {
-            trees::timeline(tx, timeline)?;
-            match decide(tx, dir)? {
+            let found = trees::timeline(tx, timeline)?;
+            match decide(tx, &found, dir)? {
                 (_, Some(reason)) => Err(reason.into()),
                 (dir, None) => mount(tx, timeline, &dir, clock.now()),
             }

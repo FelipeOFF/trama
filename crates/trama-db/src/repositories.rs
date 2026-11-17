@@ -75,7 +75,8 @@ pub(crate) fn workspace_root(
     Ok(root.map(PathBuf::from))
 }
 
-fn repository_with_common_dir(
+/// O repositório do workspace com o git common dir dado, o mais antigo se houver mais de um.
+pub(crate) fn with_common_dir(
     tx: &Transaction<'_>,
     workspace: WorkspaceId,
     common: &str,
@@ -93,7 +94,8 @@ fn repository_with_common_dir(
         .transpose()?)
 }
 
-fn repository_at(
+/// O repositório do workspace registrado no caminho relativo à raiz dele.
+pub(crate) fn at(
     tx: &Transaction<'_>,
     workspace: WorkspaceId,
     path: &Path,
@@ -144,10 +146,10 @@ pub(crate) fn link(
     }
     let path = workspace_root(tx, workspace)?
         .and_then(|workspace_root| root.strip_prefix(workspace_root).ok().map(Path::to_owned));
-    let repository = match (repository_with_common_dir(tx, workspace, common)?, path) {
+    let repository = match (with_common_dir(tx, workspace, common)?, path) {
         (Some(id), _) => id,
         (None, None) => return Ok(None),
-        (None, Some(path)) => match repository_at(tx, workspace, &path)? {
+        (None, Some(path)) => match at(tx, workspace, &path)? {
             Some(id) => {
                 tx.execute(
                     "UPDATE repositories SET git_common_dir = ?2 WHERE id = ?1",
