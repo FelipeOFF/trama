@@ -10,17 +10,11 @@ use trama_sync::SyncError;
 
 use crate::marker::{self, Kind, Marker};
 use crate::workspaces::{self, NewCheckout, path_text, target_path};
-use crate::{Db, DbError, sync, trees};
+use crate::{ActionAvailability, Db, DbError, sync, trees};
 
-/// Se uma linha do tempo pode ser montada num diretório.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum MountAvailability {
-    /// O diretório não existe ou está vazio: a montagem o cria, se preciso, e escreve nele a
-    /// linha do tempo.
-    Available,
-    /// O diretório não serve; quem mostra a ação a desabilita com o motivo.
-    Unavailable(MountUnavailable),
-}
+/// Se uma linha do tempo pode ser montada num diretório: disponível quando ele não existe ou está
+/// vazio, e a montagem o cria, se preciso, e escreve nele a linha do tempo.
+pub type MountAvailability = ActionAvailability<MountUnavailable>;
 
 /// Por que um diretório não serve para montar uma linha do tempo.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -217,10 +211,7 @@ impl Db {
     ) -> Result<MountAvailability, DbError> {
         self.read(|tx| {
             let timeline = trees::timeline(tx, timeline)?;
-            Ok(match decide(tx, &timeline, dir)?.1 {
-                Some(reason) => MountAvailability::Unavailable(reason),
-                None => MountAvailability::Available,
-            })
+            Ok(decide(tx, &timeline, dir)?.1.into())
         })
     }
 

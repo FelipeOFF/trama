@@ -7,16 +7,10 @@ use rusqlite::{Connection, OptionalExtension, ToSql, Transaction, params};
 use trama_core::{CheckoutId, Timeline, TimelineId, TreeId};
 use trama_sync::{ContentHash, Heads};
 
-use crate::{Db, DbError, batch, stored, trees};
+use crate::{ActionAvailability, Db, DbError, batch, stored, trees};
 
-/// Se uma linha do tempo pode ser arquivada.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ArchiveAvailability {
-    /// A linha do tempo pode sair das vivas.
-    Available,
-    /// A linha do tempo não pode ser arquivada; quem mostra a ação a desabilita com o motivo.
-    Unavailable(ArchiveUnavailable),
-}
+/// Se uma linha do tempo pode ser arquivada, isto é, sair das vivas.
+pub type ArchiveAvailability = ActionAvailability<ArchiveUnavailable>;
 
 /// Por que uma linha do tempo não pode ser arquivada.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -32,13 +26,7 @@ pub enum ArchiveUnavailable {
 }
 
 /// Se a árvore pode ser compactada.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum CompactAvailability {
-    /// A compactação pode rodar.
-    Available,
-    /// A compactação não pode rodar agora; quem mostra a ação a desabilita com o motivo.
-    Unavailable(CompactUnavailable),
-}
+pub type CompactAvailability = ActionAvailability<CompactUnavailable>;
 
 /// Por que uma árvore não pode ser compactada.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -269,12 +257,7 @@ impl Db {
     /// o disco dos checkouts que as montam também, e a árvore nunca trocou pacote de mudanças com
     /// outra instância.
     pub fn compact_availability(&self, tree: TreeId) -> Result<CompactAvailability, DbError> {
-        self.read(|tx| {
-            Ok(match decide_compact(tx, tree)? {
-                Ok(_) => CompactAvailability::Available,
-                Err(reason) => CompactAvailability::Unavailable(reason),
-            })
-        })
+        self.read(|tx| Ok(decide_compact(tx, tree)?.err().into()))
     }
 
     /// Compacta a árvore: o estado das linhas do tempo vivas vira um epoch novo, e o histórico
@@ -301,12 +284,7 @@ impl Db {
         &self,
         timeline: TimelineId,
     ) -> Result<ArchiveAvailability, DbError> {
-        self.read(|tx| {
-            Ok(match decide_archive(tx, timeline)? {
-                Some(reason) => ArchiveAvailability::Unavailable(reason),
-                None => ArchiveAvailability::Available,
-            })
-        })
+        self.read(|tx| Ok(decide_archive(tx, timeline)?.into()))
     }
 
     /// Arquiva a linha do tempo: ela sai das linhas do tempo vivas e deixa de segurar a

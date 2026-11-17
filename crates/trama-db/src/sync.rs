@@ -314,7 +314,7 @@ pub(crate) fn import(
 
 /// Escreve no disco do checkout o que mudou nos `files` da linha do tempo montada nele, nos heads
 /// `heads`, e guarda no índice o que ficou no disco. Devolve o que ficou para o próximo sync.
-pub(crate) fn export(
+fn export(
     tx: &Transaction<'_>,
     checkout: CheckoutId,
     tree: TreeId,
@@ -371,6 +371,52 @@ fn rewrite_index(
         write_behind(tx, checkout, &behind_after)?;
     }
     Ok(after)
+}
+
+/// Um aviso da escrita no disco de um checkout, no sync ou no merge.
+pub(crate) trait DiskWarning: Sized {
+    /// O checkout não aceita escrita, pelo motivo dado.
+    fn not_writable(checkout: CheckoutId, reason: String) -> Self;
+    /// A escrita deixou o caminho para o próximo sync.
+    fn postponed(checkout: CheckoutId, postponed: Postponed) -> Self;
+}
+
+impl DiskWarning for SyncWarning {
+    fn not_writable(_checkout: CheckoutId, reason: String) -> Self {
+        SyncWarning::NotWritable { reason }
+    }
+
+    fn postponed(checkout: CheckoutId, postponed: Postponed) -> Self {
+        SyncWarning::Postponed {
+            checkout,
+            path: PathBuf::from(postponed.path),
+            reason: postponed.reason,
+        }
+    }
+}
+
+/// Escreve no disco do checkout os `files` da linha do tempo, nos heads `heads`, se ele aceita
+/// escrita, e devolve os avisos: o checkout sem escrita, ou cada caminho que ficou para o próximo
+/// sync. Sem `files`, não há o que escrever, e só a falta de escrita vira aviso.
+pub(crate) fn write_disk<W: DiskWarning>(
+    tx: &Transaction<'_>,
+    checkout: CheckoutId,
+    tree: TreeId,
+    heads: &Heads,
+    files: Option<&[File]>,
+) -> Result<Vec<W>, DbError> {
+    let root = checkout_root(tx, checkout)?;
+    if let Err(error) = trama_sync::check_writable(Path::new(&root)) {
+        return Ok(vec![W::not_writable(checkout, error.to_string())]);
+    }
+    let Some(files) = files else {
+        return Ok(Vec::new());
+    };
+    let postponed = export(tx, checkout, tree, heads, files)?;
+    Ok(postponed
+        .into_iter()
+        .map(|postponed| W::postponed(checkout, postponed))
+        .collect())
 }
 
 /// O índice depois de tirar `removed` e gravar `upserted`.
@@ -489,36 +535,17 @@ impl Db {
     fn sync_alone(&mut self, checkout: CheckoutId) -> Result<(Synced, Vec<CheckoutId>), DbError> {
         self.write(|tx, clock| {
             let now = clock.now();
-            let root = checkout_root(tx, checkout)?;
-            let root = Path::new(&root);
             ensure_available(tx, checkout)?;
             let (mut tree, timeline) = mounted_tree(tx, checkout, trees::actor(tx)?, now)?;
             let inner = import(tx, &mut tree, checkout, &timeline, now)?;
-            let mut warnings = Vec::new();
-            match trama_sync::check_writable(root) {
-                Err(error) => warnings.push(SyncWarning::NotWritable {
-                    reason: error.to_string(),
-                }),
-                Ok(()) => {
-                    let heads = trees::heads(tx, timeline.id)?;
-                    // O disco já reflete a linha do tempo, a não ser depois de um merge ou de uma
-                    // escrita que pulou arquivos.
-                    if trees::disk_heads(tx, checkout)? != heads
-                        || !read_behind(tx, checkout)?.is_empty()
-                        || trees::unwritten(tx, checkout)?
-                    {
-                        let files = tree.files(&heads)?;
-                        let postponed = export(tx, checkout, timeline.tree_id, &heads, &files)?;
-                        warnings.extend(postponed.into_iter().map(|postponed| {
-                            SyncWarning::Postponed {
-                                checkout,
-                                path: PathBuf::from(postponed.path),
-                                reason: postponed.reason,
-                            }
-                        }));
-                    }
-                }
-            }
+            let heads = trees::heads(tx, timeline.id)?;
+            // O disco já reflete a linha do tempo, a não ser depois de um merge ou de uma escrita
+            // que pulou arquivos.
+            let behind = trees::disk_heads(tx, checkout)? != heads
+                || !read_behind(tx, checkout)?.is_empty()
+                || trees::unwritten(tx, checkout)?;
+            let files = behind.then(|| tree.files(&heads)).transpose()?;
+            let warnings = write_disk(tx, checkout, timeline.tree_id, &heads, files.as_deref())?;
             let synced = Synced {
                 timeline: trees::timeline(tx, timeline.id)?,
                 warnings,
