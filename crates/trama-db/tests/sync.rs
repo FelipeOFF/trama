@@ -338,3 +338,32 @@ fn in_a_checkout_without_write_permission_the_sync_only_imports_and_warns_why() 
         "o sync não deixa arquivo no checkout: {entries:?}"
     );
 }
+
+#[test]
+fn the_tree_the_timeline_and_the_mount_survive_reopening_the_database() {
+    let mut env = common::env();
+    let checkout = env.opened.checkout.id;
+    let root = env.opened.checkout.root.clone();
+    write(&root, "a.txt", "um\n");
+    write(&root, "b.bin", [0x00, 0xff]);
+    let first = env.db.sync_checkout(checkout).unwrap();
+    let before = env.db.timeline_files(first.timeline.id).unwrap();
+
+    env.reopen();
+
+    assert_eq!(
+        env.db.mounted_timeline(checkout).unwrap(),
+        Some(first.timeline.clone())
+    );
+    assert_eq!(env.db.timeline_files(first.timeline.id).unwrap(), before);
+    write(&root, "a.txt", "um e dois\n");
+    let second = env.db.sync_checkout(checkout).unwrap();
+    assert_eq!(second.timeline, first.timeline);
+    let after = env.db.timeline_files(first.timeline.id).unwrap();
+    assert_eq!(
+        content(&after, "a.txt"),
+        &FileContent::Text("um e dois\n".to_owned())
+    );
+    assert_eq!(id_of(&after, "a.txt"), id_of(&before, "a.txt"));
+    assert_eq!(content(&after, "b.bin"), content(&before, "b.bin"));
+}
