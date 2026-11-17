@@ -4,11 +4,13 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use rusqlite::Connection;
-use trama_core::{CheckoutId, TimelineId};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use trama_core::{Checkout, CheckoutId, Identity, TimelineId, TreeId, Vcs, WorkspaceId};
+use trama_sync::{Content, ContentHash, SyncError};
 
-use crate::workspaces::target_path;
-use crate::{Db, DbError, trees};
+use crate::marker::{self, Kind, Marker};
+use crate::workspaces::{self, target_path};
+use crate::{Db, DbError, sync, trees};
 
 /// Se uma linha do tempo pode ser montada num diretório.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -124,6 +126,87 @@ fn has_entries(dir: &Path) -> Result<bool, DbError> {
     Ok(entries.next().is_some())
 }
 
+/// O workspace da árvore: o dos checkouts que montam as linhas do tempo dela.
+fn tree_workspace(conn: &Connection, tree: TreeId) -> Result<WorkspaceId, DbError> {
+    let found: Option<Vec<u8>> = conn
+        .query_row(
+            "SELECT checkouts.workspace_id FROM mounts
+             JOIN checkouts ON checkouts.id = mounts.checkout_id
+             JOIN timelines ON timelines.id = mounts.timeline_id
+             WHERE timelines.tree_id = ?1
+             ORDER BY checkouts.created_at, checkouts.id LIMIT 1",
+            [tree.as_bytes()],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let found = found.ok_or_else(|| DbError::NotFound {
+        entity: "workspace da árvore",
+        id: tree.to_string(),
+    })?;
+    Ok(WorkspaceId::from_bytes(&found)?)
+}
+
+fn write_error(path: &Path, error: impl ToString) -> DbError {
+    DbError::Sync(SyncError::Write {
+        path: path.to_path_buf(),
+        reason: error.to_string(),
+    })
+}
+
+/// Escreve a linha do tempo em `dir`, criado se preciso, e registra nele um checkout novo do
+/// workspace da árvore, com a linha do tempo montada e o índice do que foi escrito.
+fn mount(
+    tx: &Transaction<'_>,
+    timeline: TimelineId,
+    dir: &Path,
+    now: trama_core::Timestamp,
+) -> Result<Checkout, DbError> {
+    let mounted = trees::timeline(tx, timeline)?;
+    let workspace = tree_workspace(tx, mounted.tree_id)?;
+    let tree = trees::load(tx, mounted.tree_id, trees::actor(tx)?)?;
+    let files = tree.files(&trees::heads(tx, timeline)?)?;
+    let hashes: Vec<ContentHash> = files
+        .iter()
+        .filter_map(|file| match file.content {
+            Content::Binary(hash) => Some(hash),
+            _ => None,
+        })
+        .collect();
+    let blobs = trees::blobs(tx, mounted.tree_id, &hashes)?;
+
+    fs::create_dir_all(dir).map_err(|error| write_error(dir, error))?;
+    let index = trama_sync::export(dir, &files, &blobs)?;
+    let root = dir.to_str().ok_or_else(|| DbError::InvalidDirectory {
+        path: dir.to_path_buf(),
+        reason: "o caminho não é UTF-8".to_owned(),
+    })?;
+    let checkout = CheckoutId::new();
+    tx.execute(
+        "INSERT INTO checkouts (id, workspace_id, root_path, vcs, identity, created_at,
+         last_opened_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
+        params![
+            checkout.as_bytes(),
+            workspace.as_bytes(),
+            root,
+            Vcs::None.as_str(),
+            Identity::Marker.as_str(),
+            now.as_millis()
+        ],
+    )?;
+    tx.execute(
+        "INSERT INTO mounts (checkout_id, timeline_id, created_at) VALUES (?1, ?2, ?3)",
+        params![checkout.as_bytes(), timeline.as_bytes(), now.as_millis()],
+    )?;
+    sync::write_index(tx, checkout, &index, &[])?;
+    // Depois da linha do tempo, para o `.trama/.gitignore` dela já estar no lugar.
+    let ids = Marker {
+        workspace,
+        checkout,
+    };
+    marker::write(dir, ids, Kind::Checkout).map_err(|error| write_error(dir, error))?;
+    workspaces::checkout(tx, checkout)
+}
+
 impl Db {
     /// Se a linha do tempo pode ser montada em `dir`, sem gravar nada.
     ///
@@ -140,6 +223,26 @@ impl Db {
                 Some(reason) => MountAvailability::Unavailable(reason),
                 None => MountAvailability::Available,
             })
+        })
+    }
+
+    /// Monta a linha do tempo em `dir`: cria o diretório, se preciso, registra nele um checkout
+    /// novo do workspace da árvore, com marcador próprio, e escreve a linha do tempo no disco.
+    ///
+    /// Faz o que [`Db::mount_availability`] diz: num diretório que não serve, não grava nada e
+    /// devolve o mesmo motivo. Devolve o checkout novo, que passa a sincronizar com a linha do
+    /// tempo montada.
+    pub fn mount_timeline(
+        &mut self,
+        timeline: TimelineId,
+        dir: &Path,
+    ) -> Result<Checkout, DbError> {
+        self.write(|tx, clock| {
+            trees::timeline(tx, timeline)?;
+            match decide(tx, dir)? {
+                (_, Some(reason)) => Err(reason.into()),
+                (dir, None) => mount(tx, timeline, &dir, clock.now()),
+            }
         })
     }
 }

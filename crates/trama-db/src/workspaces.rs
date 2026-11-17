@@ -309,6 +309,21 @@ fn checkout_where(
     .transpose()
 }
 
+/// O checkout pelo id.
+pub(crate) fn checkout(conn: &rusqlite::Connection, id: CheckoutId) -> Result<Checkout, DbError> {
+    conn.query_row(
+        &format!("SELECT {CHECKOUT_COLUMNS} FROM checkouts WHERE id = ?1"),
+        [id.as_bytes()],
+        read_checkout,
+    )
+    .optional()?
+    .ok_or_else(|| DbError::NotFound {
+        entity: "checkout",
+        id: id.to_string(),
+    })?
+    .into_checkout()
+}
+
 /// O checkout que o marcador aponta, se ele ainda é o mesmo diretório.
 ///
 /// No caminho registrado é o mesmo checkout. Em outro caminho, é o checkout movido, a menos que

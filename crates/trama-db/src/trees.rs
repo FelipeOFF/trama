@@ -205,7 +205,7 @@ pub(crate) fn insert_blobs(
 }
 
 /// Os blobs pedidos, pelo hash; um só statement por bloco de hashes.
-fn blobs(
+pub(crate) fn blobs(
     conn: &Connection,
     tree: TreeId,
     hashes: &[ContentHash],

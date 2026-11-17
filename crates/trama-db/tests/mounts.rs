@@ -6,8 +6,8 @@ mod common;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use trama_core::Timeline;
-use trama_db::{MountAvailability, MountUnavailable};
+use trama_core::{Identity, Timeline, Timestamp, Vcs};
+use trama_db::{MountAvailability, MountUnavailable, WorkspaceAvailability};
 
 fn write(root: &Path, relative: &str, body: impl AsRef<[u8]>) {
     let path = root.join(relative);
@@ -18,6 +18,25 @@ fn write(root: &Path, relative: &str, body: impl AsRef<[u8]>) {
 /// O caminho canônico de `name` dentro do diretório temporário do teste, sem criar nada.
 fn path(env: &common::Env, name: &str) -> PathBuf {
     fs::canonicalize(env.dir.path()).unwrap().join(name)
+}
+
+/// Os arquivos e links abaixo de `root`, por caminho relativo, sem seguir links.
+fn disk_paths(root: &Path) -> Vec<String> {
+    fn visit(root: &Path, dir: &Path, found: &mut Vec<String>) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if fs::symlink_metadata(&path).unwrap().is_dir() {
+                visit(root, &path, found);
+            } else {
+                let relative = path.strip_prefix(root).unwrap();
+                found.push(relative.to_str().unwrap().to_owned());
+            }
+        }
+    }
+    let mut found = Vec::new();
+    visit(root, root, &mut found);
+    found.sort();
+    found
 }
 
 /// O workspace de `common::env`, com `a.txt` e `src/lib.rs` sincronizados na linha do tempo
@@ -125,4 +144,78 @@ fn a_directory_equal_to_inside_or_around_another_checkout_does_not_serve_and_say
             MountAvailability::Unavailable(reason)
         );
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn mounting_creates_the_directory_a_new_checkout_of_the_same_workspace_and_writes_the_timeline() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let mut env = common::env();
+    let origin = env.opened.checkout.clone();
+    let root = origin.root.clone();
+    write(&root, "README.md", "olá\n");
+    write(&root, "bin/run.sh", "#!/bin/sh\n");
+    fs::set_permissions(root.join("bin/run.sh"), fs::Permissions::from_mode(0o755)).unwrap();
+    write(&root, "imagem.bin", [0xff, 0x00, 0x10]);
+    symlink("README.md", root.join("leia")).unwrap();
+    let main = env.db.sync_checkout(origin.id).unwrap().timeline;
+    let fork = env.db.fork_timeline(main.id).unwrap();
+    let dir = path(&env, "agentes/novo");
+    env.clock.advance(1_000);
+
+    let mounted = env.db.mount_timeline(fork.id, &dir).unwrap();
+
+    assert_eq!(mounted.root, dir);
+    assert_eq!(
+        mounted.created_at,
+        Timestamp::from_millis(common::START.as_millis() + 1_000)
+    );
+    assert_ne!(mounted.id, origin.id);
+    assert_eq!(mounted.workspace_id, origin.workspace_id);
+    assert_eq!(mounted.vcs, Vcs::None);
+    assert_eq!(mounted.identity, Identity::Marker);
+    assert_eq!(
+        env.db.checkouts(origin.workspace_id).unwrap(),
+        [origin.clone(), mounted.clone()]
+    );
+    assert_eq!(env.db.mounted_timeline(mounted.id).unwrap(), Some(fork));
+    let marker = fs::read_to_string(dir.join(".trama/checkout.local.json")).unwrap();
+    assert!(marker.contains("\"kind\": \"checkout\""), "{marker}");
+    assert!(marker.contains(&mounted.id.to_string()), "{marker}");
+    assert!(
+        marker.contains(&origin.workspace_id.to_string()),
+        "{marker}"
+    );
+    assert_eq!(
+        env.db.workspace_availability(&dir).unwrap(),
+        WorkspaceAvailability::Open {
+            workspace: origin.workspace_id
+        }
+    );
+
+    // Só os arquivos da linha do tempo e o marcador: nenhum temporário fica para trás.
+    assert_eq!(
+        disk_paths(&dir),
+        [
+            ".trama/.gitignore",
+            ".trama/checkout.local.json",
+            "README.md",
+            "bin/run.sh",
+            "imagem.bin",
+            "leia"
+        ]
+    );
+    assert_eq!(fs::read_to_string(dir.join("README.md")).unwrap(), "olá\n");
+    assert_eq!(
+        fs::read(dir.join("imagem.bin")).unwrap(),
+        [0xff, 0x00, 0x10]
+    );
+    assert_eq!(
+        fs::read_link(dir.join("leia")).unwrap(),
+        PathBuf::from("README.md")
+    );
+    let mode = |path: &str| fs::metadata(dir.join(path)).unwrap().permissions().mode();
+    assert_ne!(mode("bin/run.sh") & 0o111, 0);
+    assert_eq!(mode("README.md") & 0o111, 0);
 }
