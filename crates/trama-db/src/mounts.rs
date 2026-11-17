@@ -182,11 +182,17 @@ fn mount(
     let mounted = trees::timeline(tx, timeline)?;
     let workspace = tree_workspace(tx, mounted.tree_id)?;
     let tree = trees::load(tx, mounted.tree_id, trees::actor(tx)?)?;
-    let files = tree.files(&trees::heads(tx, timeline)?)?;
+    let heads = trees::heads(tx, timeline)?;
+    let files = tree.files(&heads)?;
     let blobs = trees::blobs_of(tx, mounted.tree_id, &files)?;
 
     fs::create_dir_all(dir).map_err(|error| write_error(dir, error))?;
-    let index = trama_sync::export(dir, &files, &blobs)?;
+    let exported = trama_sync::export(dir, &files, &[], &blobs)?;
+    // O diretório é novo: um arquivo que não pôde ser escrito derruba a montagem.
+    if let Some(postponed) = exported.postponed.first() {
+        return Err(write_error(&dir.join(&postponed.path), &postponed.reason));
+    }
+    let index = exported.upserted;
     let root = path_text(dir)?;
     let checkout = CheckoutId::new();
     tx.execute(
@@ -201,10 +207,7 @@ fn mount(
             now.as_millis()
         ],
     )?;
-    tx.execute(
-        "INSERT INTO mounts (checkout_id, timeline_id, created_at) VALUES (?1, ?2, ?3)",
-        params![checkout.as_bytes(), timeline.as_bytes(), now.as_millis()],
-    )?;
+    trees::insert_mount(tx, checkout, timeline, &heads, now)?;
     sync::write_index(tx, checkout, &index, &[])?;
     // Depois da linha do tempo, para o `.trama/.gitignore` dela já estar no lugar.
     let ids = Marker {

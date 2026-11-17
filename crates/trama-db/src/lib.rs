@@ -12,6 +12,7 @@ mod error;
 mod git;
 mod limits;
 mod marker;
+mod merge;
 pub mod migrate;
 mod mounts;
 mod queue;
@@ -30,10 +31,12 @@ pub use compaction::{
 };
 pub use db::{ConnectionSettings, DatabaseInfo, Db};
 pub use error::DbError;
+pub use merge::{MergeAvailability, MergeUnavailable, MergeWarning, Merged};
 pub use migrate::{MIGRATIONS, Migration, SCHEMA_VERSION};
 pub use mounts::{MountAvailability, MountUnavailable};
 pub use repositories::{ListedRepository, ThreadScope};
 pub use sync::{SyncWarning, Synced};
+pub use trama_sync::PostponeReason;
 pub use trees::{FileContent, TimelineFile};
 pub use turns::{Submitted, Transcript, TurnRecord};
 pub use workspaces::{

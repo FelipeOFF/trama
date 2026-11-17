@@ -66,6 +66,15 @@ impl Content {
             Content::Link(_) => FileKind::Link,
         }
     }
+
+    /// O hash que o índice registra deste conteúdo; num link, o do alvo.
+    pub fn hash(&self) -> ContentHash {
+        match self {
+            Content::Text(text) => ContentHash::of(text.as_bytes()),
+            Content::Binary(hash) => *hash,
+            Content::Link(target) => ContentHash::of(target.as_bytes()),
+        }
+    }
 }
 
 /// O conteúdo lido de um arquivo, com o hash que o índice registra.

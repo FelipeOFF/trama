@@ -1,6 +1,9 @@
 use trama_core::{EvolutionError, IdError};
 
-use crate::{ArchiveUnavailable, CompactUnavailable, MountUnavailable, WorkspaceUnavailable};
+use crate::{
+    ArchiveUnavailable, CompactUnavailable, MergeUnavailable, MountUnavailable,
+    WorkspaceUnavailable,
+};
 
 /// Erros do banco local.
 #[derive(Debug, thiserror::Error)]
@@ -82,6 +85,9 @@ pub enum DbError {
     /// A linha do tempo não pode ser montada no diretório; nada foi gravado.
     #[error(transparent)]
     MountUnavailable(#[from] MountUnavailable),
+    /// A linha do tempo não pode ser mesclada na outra; nada foi gravado.
+    #[error(transparent)]
+    MergeUnavailable(#[from] MergeUnavailable),
     /// A linha do tempo não pode ser arquivada; nada foi gravado.
     #[error(transparent)]
     ArchiveUnavailable(#[from] ArchiveUnavailable),

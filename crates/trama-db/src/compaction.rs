@@ -7,7 +7,7 @@ use rusqlite::{Connection, OptionalExtension, ToSql, Transaction, params};
 use trama_core::{CheckoutId, Timeline, TimelineId, TreeId};
 use trama_sync::{Content, ContentHash, Heads};
 
-use crate::{Db, DbError, batch, stored, trees};
+use crate::{Db, DbError, batch, stored, sync, trees};
 
 /// Se uma linha do tempo pode ser arquivada.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -68,6 +68,17 @@ pub enum CompactUnavailable {
         /// mais nova.
         diverged: Vec<TimelineId>,
     },
+    /// O disco de um checkout que monta uma linha do tempo da árvore ainda não tem o estado dela,
+    /// como depois de um merge num checkout sem escrita. A importação desse disco parte do estado
+    /// que ele reflete, que a compactação descartaria; um sync depois que o diretório aceitar
+    /// escrita libera a compactação.
+    #[error("o disco do checkout {checkout} ainda não tem o estado da linha do tempo montada nele")]
+    DiskBehind {
+        /// A árvore pedida.
+        tree: TreeId,
+        /// O checkout mais antigo cujo disco ficou para trás.
+        checkout: CheckoutId,
+    },
 }
 
 /// A árvore pronta para compactar: o documento e o estado em que todas as linhas do tempo vivas
@@ -120,6 +131,15 @@ fn decide_compact(
             diverged,
         }));
     }
+    for timeline in &live {
+        for checkout in trees::mounting(conn, timeline.id)? {
+            let behind = !sync::read_behind(conn, checkout)?.is_empty()
+                || !document.same_state(&trees::disk_heads(conn, checkout)?, &state)?;
+            if behind {
+                return Ok(Err(CompactUnavailable::DiskBehind { tree, checkout }));
+            }
+        }
+    }
     Ok(Ok(Ready {
         document,
         state,
@@ -128,9 +148,9 @@ fn decide_compact(
 }
 
 /// Troca o histórico da árvore pelo epoch seguinte, com o estado das linhas do tempo vivas, que
-/// passam a apontar para ele. Descarta as linhas do tempo arquivadas, as mudanças do epoch
-/// anterior e os blobs que o estado não usa. O disco e os índices das montagens não mudam: o
-/// epoch mantém os ids dos arquivos.
+/// passam a apontar para ele, como os heads que o disco de cada montagem reflete. Descarta as
+/// linhas do tempo arquivadas, as mudanças do epoch anterior e os blobs que o estado não usa. O
+/// disco e os índices das montagens não mudam: o epoch mantém os ids dos arquivos.
 fn compact(tx: &Transaction<'_>, tree: TreeId, ready: Ready) -> Result<(), DbError> {
     let epoch = ready.epoch + 1;
     let commit = ready.document.compact(&ready.state, tree, epoch)?;
@@ -140,6 +160,19 @@ fn compact(tx: &Transaction<'_>, tree: TreeId, ready: Ready) -> Result<(), DbErr
     tx.execute(
         "UPDATE timelines SET heads = ?2 WHERE tree_id = ?1 AND archived = 0",
         params![owner, commit.heads.to_bytes()],
+    )?;
+    // O disco das montagens reflete o mesmo estado, que agora é o epoch novo.
+    tx.execute(
+        "UPDATE mounts SET disk_heads = ?2
+         WHERE timeline_id IN (SELECT id FROM timelines WHERE tree_id = ?1)",
+        params![owner, commit.heads.to_bytes()],
+    )?;
+    tx.execute(
+        "DELETE FROM mount_file_heads WHERE checkout_id IN (
+             SELECT mounts.checkout_id FROM mounts
+             JOIN timelines ON timelines.id = mounts.timeline_id
+             WHERE timelines.tree_id = ?1)",
+        [owner],
     )?;
     tx.execute(
         "DELETE FROM timelines WHERE tree_id = ?1 AND archived = 1",
@@ -199,8 +232,9 @@ fn decide_archive(
 impl Db {
     /// Se a árvore pode ser compactada, sem gravar nada.
     ///
-    /// A compactação só roda quando todas as linhas do tempo vivas da árvore estão no mesmo estado
-    /// e a árvore nunca trocou pacote de mudanças com outra instância.
+    /// A compactação só roda quando todas as linhas do tempo vivas da árvore estão no mesmo estado,
+    /// o disco dos checkouts que as montam também, e a árvore nunca trocou pacote de mudanças com
+    /// outra instância.
     pub fn compact_availability(&self, tree: TreeId) -> Result<CompactAvailability, DbError> {
         self.read(|tx| {
             Ok(match decide_compact(tx, tree)? {
