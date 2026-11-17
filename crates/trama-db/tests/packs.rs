@@ -8,7 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use trama_core::Timeline;
-use trama_db::{CompactAvailability, CompactUnavailable, DbError, PackError};
+use trama_db::{CompactAvailability, CompactUnavailable, Db, DbError, PackError};
 use trama_sync::Pack;
 
 fn write(root: &Path, relative: &str, body: impl AsRef<[u8]>) {
@@ -149,6 +149,72 @@ fn after_a_package_is_exchanged_the_tree_is_shared_on_both_sides_and_does_not_co
             CompactAvailability::Unavailable(CompactUnavailable::Shared { tree: main.tree_id })
         );
     }
+}
+
+/// Uma cópia do banco da instância, como um backup restaurado, aberta como outra instância.
+fn backup(env: &common::Env) -> Db {
+    let copy = env.dir.path().join("backup.db");
+    for suffix in ["", "-wal"] {
+        let from = PathBuf::from(format!("{}{suffix}", env.db_path().display()));
+        if from.exists() {
+            fs::copy(&from, format!("{}{suffix}", copy.display())).unwrap();
+        }
+    }
+    Db::open(&copy, env.clock.clone()).unwrap()
+}
+
+#[test]
+fn a_package_from_another_epoch_is_refused_with_a_typed_error_without_recording_anything() {
+    let (mut a, main) = synced();
+    // Uma árvore compartilhada não compacta: dois epochs da mesma árvore só existem quando um
+    // banco volta de um backup de antes da compactação.
+    let mut old = backup(&a);
+    a.db.compact_tree(main.tree_id).unwrap();
+    let before = (
+        a.db.tree(main.tree_id).unwrap(),
+        a.db.timelines(main.tree_id).unwrap(),
+        a.db.timeline_files(main.id).unwrap(),
+    );
+    let stale = old.export_changes(main.id, None).unwrap();
+
+    let error =
+        a.db.import_changes(a.opened.checkout.id, &stale)
+            .unwrap_err();
+
+    assert!(
+        matches!(
+            error,
+            DbError::OtherEpoch { tree, pack: 0, local: 1 } if tree == main.tree_id
+        ),
+        "{error:?}"
+    );
+    let after = (
+        a.db.tree(main.tree_id).unwrap(),
+        a.db.timelines(main.tree_id).unwrap(),
+        a.db.timeline_files(main.id).unwrap(),
+    );
+    assert_eq!(after, before);
+    assert!(!after.0.shared);
+
+    // O mesmo no outro sentido: um pacote de um epoch que a instância ainda não tem.
+    let newer = a.db.export_changes(main.id, None).unwrap();
+    let old_files = old.timeline_files(main.id).unwrap();
+    let error = old
+        .import_changes(a.opened.checkout.id, &newer)
+        .unwrap_err();
+    assert!(
+        matches!(
+            error,
+            DbError::OtherEpoch {
+                pack: 1,
+                local: 0,
+                ..
+            }
+        ),
+        "{error:?}"
+    );
+    assert_eq!(old.timeline_files(main.id).unwrap(), old_files);
+    assert_eq!(old.tree(main.tree_id).unwrap().epoch, 0);
 }
 
 #[test]

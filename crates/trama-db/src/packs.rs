@@ -160,7 +160,16 @@ impl Db {
             let now = clock.now();
             let actor = trees::actor(tx)?;
             let existing = epoch_of(tx, pack.tree)?;
+            // Antes de aplicar qualquer coisa: as mudanças de outro epoch dependem de um histórico
+            // que esta instância não tem.
             let mut document = match existing {
+                Some(local) if local != pack.epoch => {
+                    return Err(DbError::OtherEpoch {
+                        tree: pack.tree,
+                        pack: pack.epoch,
+                        local,
+                    });
+                }
                 Some(_) => trees::load(tx, pack.tree, actor)?,
                 None => {
                     sync::checkout_root(tx, checkout)?;
