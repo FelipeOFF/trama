@@ -100,31 +100,48 @@ fn mounted_tree(
     Ok((tree, timeline))
 }
 
-/// Os outros checkouts do workspace que ficam dentro do checkout, cada um com o caminho relativo à
-/// raiz dele: no checkout da raiz, os dos repositórios internos e os que vieram com um workspace
-/// adotado, como um repositório interno de um repositório interno (E40); num checkout de
-/// repositório, os desses últimos que ficam dentro dele.
+/// Um outro checkout que fica dentro do checkout, com o caminho relativo à raiz dele.
+struct Inner {
+    id: CheckoutId,
+    path: PathBuf,
+    /// Se é do mesmo workspace: no checkout da raiz, um repositório interno ou um checkout que veio
+    /// com um workspace adotado, como um repositório interno de um repositório interno (E40); num
+    /// checkout de repositório, um desses últimos que fica dentro dele.
+    same_workspace: bool,
+}
+
+/// Os outros checkouts, de qualquer workspace, que ficam dentro do checkout, como um repositório
+/// que a E39 deixou no workspace de dentro.
 fn inner_checkouts(
     tx: &Transaction<'_>,
     checkout: CheckoutId,
     root: &Path,
-) -> Result<Vec<(CheckoutId, PathBuf)>, DbError> {
+) -> Result<Vec<Inner>, DbError> {
     let mut statement = tx.prepare(
-        "SELECT id, root_path FROM checkouts
-         WHERE workspace_id = (SELECT workspace_id FROM checkouts WHERE id = ?1)
-           AND id <> ?1
+        "SELECT id, root_path,
+                workspace_id = (SELECT workspace_id FROM checkouts WHERE id = ?1)
+         FROM checkouts
+         WHERE id <> ?1
          ORDER BY root_path, created_at, id",
     )?;
     let rows = statement.query_map([checkout.as_bytes()], |row| {
-        Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, String>(1)?))
+        Ok((
+            row.get::<_, Vec<u8>>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, bool>(2)?,
+        ))
     })?;
     let mut inner = Vec::new();
     for row in rows {
-        let (id, path) = row?;
+        let (id, path, same_workspace) = row?;
         if let Ok(relative) = Path::new(&path).strip_prefix(root)
             && !relative.as_os_str().is_empty()
         {
-            inner.push((CheckoutId::from_bytes(&id)?, relative.to_path_buf()));
+            inner.push(Inner {
+                id: CheckoutId::from_bytes(&id)?,
+                path: relative.to_path_buf(),
+                same_workspace,
+            });
         }
     }
     Ok(inner)
@@ -132,19 +149,26 @@ fn inner_checkouts(
 
 /// O que o sync do checkout deixa de fora, na importação e na escrita.
 struct Excluded {
-    /// Os caminhos relativos à raiz do checkout: o marcador e as pastas de `inner`.
+    /// Os caminhos relativos à raiz do checkout: o marcador e as pastas dos checkouts que ficam
+    /// dentro dele, de qualquer workspace (E47), para duas árvores nunca cobrirem os mesmos
+    /// arquivos.
     paths: Vec<PathBuf>,
-    /// Os outros checkouts que ficam dentro do checkout, cada um com a própria árvore.
+    /// Os checkouts do mesmo workspace que ficam dentro do checkout, cada um com a própria árvore,
+    /// que o sync dele roda junto.
     inner: Vec<CheckoutId>,
 }
 
 fn excluded(tx: &Transaction<'_>, checkout: CheckoutId, root: &Path) -> Result<Excluded, DbError> {
     let inner = inner_checkouts(tx, checkout, root)?;
     let mut paths = marker::local_paths();
-    paths.extend(inner.iter().map(|(_, path)| path.clone()));
+    paths.extend(inner.iter().map(|inner| inner.path.clone()));
     Ok(Excluded {
         paths,
-        inner: inner.into_iter().map(|(id, _)| id).collect(),
+        inner: inner
+            .into_iter()
+            .filter(|inner| inner.same_workspace)
+            .map(|inner| inner.id)
+            .collect(),
     })
 }
 
@@ -250,8 +274,8 @@ pub(crate) fn ensure_available(conn: &Connection, checkout: CheckoutId) -> Resul
 }
 
 /// Traz para a linha do tempo montada no checkout o que mudou no disco desde o último sync, e
-/// guarda o índice. Devolve os outros checkouts que ficam dentro do checkout, cujas pastas ficam de
-/// fora.
+/// guarda o índice. As pastas dos outros checkouts que ficam dentro do checkout, de qualquer
+/// workspace, ficam de fora; devolve os do mesmo workspace, que o sync dele roda junto.
 pub(crate) fn import(
     tx: &Transaction<'_>,
     tree: &mut Document,
@@ -509,9 +533,12 @@ impl Db {
     /// dois, o banco fica como antes do sync, e o sync seguinte lê o que foi escrito como edição
     /// da pessoa, a partir dos heads que o disco refletia.
     ///
-    /// O sync do checkout da raiz de um workspace roda também o sync dos checkouts que ficam dentro
-    /// dela, como os dos repositórios internos, cada um na própria transação, depois do sync da
-    /// raiz. Um checkout desses indisponível, ou cujo disco não pôde ser lido, fica de fora com
+    /// A árvore do checkout deixa de fora toda pasta dentro dele que é checkout de qualquer
+    /// workspace, e a escrita não entra nela: o arquivo da linha do tempo que cai lá fica adiado
+    /// com [`PostponeReason::Excluded`]. O sync do checkout da raiz de um workspace roda também o
+    /// sync dos checkouts do mesmo workspace que ficam dentro dela, como os dos repositórios
+    /// internos, cada um na própria transação, depois do sync da raiz. Um checkout desses
+    /// indisponível, ou cujo disco não pôde ser lido, fica de fora com
     /// [`SyncWarning::RepositorySkipped`], sem parar os outros.
     pub fn sync_checkout(&mut self, checkout: CheckoutId) -> Result<Synced, DbError> {
         let (mut synced, inner) = self.sync_alone(checkout)?;
@@ -535,8 +562,8 @@ impl Db {
         Ok(synced)
     }
 
-    /// O sync de um checkout só, numa transação; devolve também os checkouts de repositório que
-    /// ficam dentro dele.
+    /// O sync de um checkout só, numa transação; devolve também os checkouts do mesmo workspace
+    /// que ficam dentro dele.
     fn sync_alone(&mut self, checkout: CheckoutId) -> Result<(Synced, Vec<CheckoutId>), DbError> {
         self.write(|tx, clock| {
             let now = clock.now();

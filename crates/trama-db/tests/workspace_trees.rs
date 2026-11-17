@@ -372,3 +372,90 @@ fn a_file_of_the_root_timeline_inside_the_folder_of_a_repository_is_not_written_
     );
     assert_eq!(env.tree_paths(&api), [".trama/.gitignore", "main.rs"]);
 }
+
+/// O cenário da E39: `acme/clientes` é um workspace com o repositório `web`, aberto antes de `acme`,
+/// que não o adota. Devolve `acme` e `acme/clientes` abertos.
+fn with_workspace_inside(env: &mut Env) -> (Opened, Opened) {
+    env.repo("clientes/web");
+    env.write("README.md", "acme\n");
+    env.write("clientes/notas.md", "notas\n");
+    env.write("clientes/web/index.html", "<p>web</p>\n");
+    let clientes = env.db.open_workspace(&env.root.join("clientes")).unwrap();
+    let acme = env.open();
+    assert!(acme.repositories.is_empty(), "web fica em clientes (E39)");
+    (acme, clientes)
+}
+
+#[test]
+fn the_tree_of_a_checkout_leaves_out_a_folder_that_is_a_checkout_of_another_workspace() {
+    let mut env = env();
+    let (acme, clientes) = with_workspace_inside(&mut env);
+    let web = env.checkout(&clientes, "clientes/web");
+
+    let synced = env.db.sync_checkout(acme.checkout.id).unwrap();
+
+    assert!(synced.warnings.is_empty(), "{:?}", synced.warnings);
+    assert_eq!(
+        env.tree_paths(&acme.checkout),
+        [".trama/.gitignore", "README.md"]
+    );
+    assert!(
+        env.db.mounted_timeline(web.id).unwrap().is_none(),
+        "o sync de acme não roda o de outro workspace"
+    );
+    env.db.sync_checkout(clientes.checkout.id).unwrap();
+    assert_eq!(
+        env.tree_paths(&clientes.checkout),
+        [".trama/.gitignore", "notas.md"]
+    );
+    assert_eq!(env.tree_paths(&web), [".trama/.gitignore", "index.html"]);
+}
+
+#[test]
+fn a_file_of_the_timeline_inside_a_checkout_of_another_workspace_is_not_written_there() {
+    use trama_db::{MergeWarning, PostponeReason};
+
+    let mut env = env();
+    let (acme, clientes) = with_workspace_inside(&mut env);
+    let web = env.checkout(&clientes, "clientes/web");
+    env.db.sync_checkout(clientes.checkout.id).unwrap();
+    let web_before = env.tree_paths(&web);
+    let main = env.db.sync_checkout(acme.checkout.id).unwrap().timeline;
+    let fork = env.db.fork_timeline(main.id).unwrap();
+    // Montada fora de acme, a linha do tempo não tem o outro workspace: lá `clientes` é uma pasta
+    // comum.
+    let elsewhere = env.root.parent().unwrap().join("acme-fork");
+    let agent = env.db.mount_timeline(fork.id, &elsewhere).unwrap();
+    fs::create_dir_all(agent.root.join("clientes/web")).unwrap();
+    fs::write(
+        agent.root.join("clientes/web/intruso.html"),
+        "<p>de acme</p>\n",
+    )
+    .unwrap();
+
+    let merged = env.db.merge_timeline(fork.id, main.id).unwrap();
+
+    let excluded = PostponeReason::Excluded {
+        within: "clientes".to_owned(),
+    };
+    assert_eq!(
+        merged.warnings,
+        [MergeWarning::Postponed {
+            checkout: acme.checkout.id,
+            path: PathBuf::from("clientes/web/intruso.html"),
+            reason: excluded.clone(),
+        }]
+    );
+    assert!(!env.root.join("clientes/web/intruso.html").exists());
+    let synced = env.db.sync_checkout(acme.checkout.id).unwrap();
+    assert_eq!(
+        synced.warnings,
+        [SyncWarning::Postponed {
+            checkout: acme.checkout.id,
+            path: PathBuf::from("clientes/web/intruso.html"),
+            reason: excluded,
+        }]
+    );
+    env.db.sync_checkout(clientes.checkout.id).unwrap();
+    assert_eq!(env.tree_paths(&web), web_before);
+}
