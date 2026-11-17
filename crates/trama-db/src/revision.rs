@@ -38,7 +38,11 @@ impl Db {
                 })?;
             let info = |message| CommitInfo { message, time: now };
             let (mut tree, created) = Tree::create(trees::actor(tx)?, info("create tree"))?;
-            let timeline = trees::insert_tree(tx, &created.change, &created.heads, now)?;
+            let origin = trees::Origin {
+                checkout,
+                base_revision: Some(&read.commit),
+            };
+            let timeline = trees::insert_tree(tx, origin, &created.change, &created.heads, now)?;
             let message = format!("import from git {}", read.commit);
             if let Some(commit) = tree.apply(&created.heads, &read.edits, info(&message))? {
                 trees::insert_changes(tx, timeline.tree_id, std::slice::from_ref(&commit.change))?;

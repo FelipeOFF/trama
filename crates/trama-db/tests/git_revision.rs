@@ -205,3 +205,114 @@ fn a_dot_git_folder_in_a_handmade_revision_stays_out_of_the_tree_at_any_level() 
     let files = env.db.timeline_files(timeline.id).unwrap();
     assert_eq!(paths(&files), ["pasta/ok.txt"]);
 }
+
+#[test]
+fn the_tree_keeps_the_commit_of_the_revision_as_its_base_and_belongs_to_the_checkout_without_mounting()
+ {
+    let (mut env, checkout, root) = repository();
+    write(&root, "README.md", "versão 1\n");
+    let first = commit(&root, &["README.md"], "primeiro");
+    write(&root, "README.md", "versão 2\n");
+    commit(&root, &["README.md"], "segundo");
+    let synced = env.db.sync_checkout(checkout).unwrap();
+
+    let timeline = env.db.tree_from_git_revision(checkout, "HEAD~1").unwrap();
+
+    assert_eq!(timeline.origin_id, None);
+    assert!(!timeline.archived);
+    let tree = env.db.tree(timeline.tree_id).unwrap();
+    assert_eq!(tree.base_revision.as_deref(), Some(first.as_str()));
+    assert_eq!(tree.checkout_id, checkout);
+    let disk = env.db.tree(synced.timeline.tree_id).unwrap();
+    assert_eq!(disk.base_revision, None);
+    assert_eq!(disk.checkout_id, checkout);
+    assert_eq!(
+        env.db.checkout_trees(checkout).unwrap(),
+        [disk, tree.clone()]
+    );
+    // O checkout continua montando a linha do tempo do disco.
+    assert_eq!(
+        env.db.mounted_timeline(checkout).unwrap(),
+        Some(synced.timeline)
+    );
+    let files = env.db.timeline_files(timeline.id).unwrap();
+
+    env.reopen();
+
+    assert_eq!(env.db.tree(timeline.tree_id).unwrap(), tree);
+    assert_eq!(env.db.timeline_files(timeline.id).unwrap(), files);
+}
+
+#[test]
+fn a_tree_recorded_before_trees_had_a_checkout_belongs_to_the_checkout_that_mounts_its_main_timeline()
+ {
+    use rusqlite::{Connection, params};
+    use trama_core::{TimelineId, Timestamp, TreeId, WorkspaceId};
+    use trama_db::{Db, MIGRATIONS};
+
+    let (dir, clock, _) = common::temp_db();
+    let root = dir.path().join("projeto");
+    fs::create_dir(&root).unwrap();
+    let path = dir.path().join("m2.db");
+    let (workspace, checkout, other) = (WorkspaceId::new(), CheckoutId::new(), CheckoutId::new());
+    let (tree, main, fork) = (TreeId::new(), TimelineId::new(), TimelineId::new());
+    {
+        // Um banco na versão 7: uma árvore do primeiro sync, com a linha do tempo principal
+        // montada no checkout e um fork montado em outro.
+        let conn = Connection::open(&path).unwrap();
+        for migration in &MIGRATIONS[..7] {
+            conn.execute_batch(migration.sql).unwrap();
+        }
+        conn.pragma_update(None, "user_version", 7).unwrap();
+        conn.execute(
+            "INSERT INTO workspaces (id, name, created_at, last_opened_at)
+             VALUES (?1, 'projeto', 0, 0)",
+            [workspace.as_bytes()],
+        )
+        .unwrap();
+        for id in [other, checkout] {
+            conn.execute(
+                "INSERT INTO checkouts (id, workspace_id, root_path, vcs, identity, created_at,
+                 last_opened_at) VALUES (?1, ?2, ?3, 'none', 'marker', 0, 0)",
+                params![id.as_bytes(), workspace.as_bytes(), root.to_str().unwrap()],
+            )
+            .unwrap();
+        }
+        conn.execute(
+            "INSERT INTO trees (id, created_at) VALUES (?1, 5)",
+            [tree.as_bytes()],
+        )
+        .unwrap();
+        for (timeline, origin) in [(main, None), (fork, Some(main))] {
+            conn.execute(
+                "INSERT INTO timelines (id, tree_id, heads, origin_id, created_at)
+                 VALUES (?1, ?2, zeroblob(32), ?3, 5)",
+                params![
+                    timeline.as_bytes(),
+                    tree.as_bytes(),
+                    origin.map(|id: TimelineId| *id.as_bytes())
+                ],
+            )
+            .unwrap();
+        }
+        for (mounted_in, timeline) in [(other, fork), (checkout, main)] {
+            conn.execute(
+                "INSERT INTO mounts (checkout_id, timeline_id, created_at) VALUES (?1, ?2, 5)",
+                params![mounted_in.as_bytes(), timeline.as_bytes()],
+            )
+            .unwrap();
+        }
+    }
+
+    let db = Db::open(&path, clock).unwrap();
+
+    let expected = trama_core::Tree {
+        id: tree,
+        checkout_id: checkout,
+        base_revision: None,
+        created_at: Timestamp::from_millis(5),
+    };
+    assert_eq!(db.tree(tree).unwrap(), expected);
+    assert_eq!(db.checkout_trees(checkout).unwrap(), [expected]);
+    assert_eq!(db.checkout_trees(other).unwrap(), []);
+}

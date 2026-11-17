@@ -30,7 +30,7 @@ pub use thread::{MutationVersion, Thread, ThreadStatus};
 #[cfg(any(test, feature = "test-support"))]
 pub use time::FixedClock;
 pub use time::{Clock, SystemClock, Timestamp};
-pub use tree::{FileKind, Timeline};
+pub use tree::{FileKind, Timeline, Tree};
 pub use turn::{
     FailureCategory, InvalidTransition, ModelRef, StopReason, TokenUsage, Turn, TurnState,
 };
