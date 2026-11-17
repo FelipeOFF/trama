@@ -220,7 +220,7 @@ fn path_text(path: &Path) -> Result<&str, DbError> {
 ///
 /// O ancestral mais próximo que existe é canonicalizado, e os trechos que ainda não existem são
 /// acrescentados como vieram.
-fn target_path(dir: &Path) -> Result<(PathBuf, bool), DbError> {
+pub(crate) fn target_path(dir: &Path) -> Result<(PathBuf, bool), DbError> {
     let invalid = |reason: String| DbError::InvalidDirectory {
         path: dir.to_path_buf(),
         reason,
