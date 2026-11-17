@@ -15,6 +15,7 @@ pub mod migrate;
 mod mounts;
 mod queue;
 mod repositories;
+mod revision;
 mod search;
 mod stored;
 mod sync;

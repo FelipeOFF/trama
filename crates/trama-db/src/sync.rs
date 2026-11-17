@@ -46,7 +46,7 @@ pub enum SyncWarning {
     },
 }
 
-fn checkout_root(conn: &Connection, checkout: CheckoutId) -> Result<String, DbError> {
+pub(crate) fn checkout_root(conn: &Connection, checkout: CheckoutId) -> Result<String, DbError> {
     conn.query_row(
         "SELECT root_path FROM checkouts WHERE id = ?1",
         [checkout.as_bytes()],
@@ -75,7 +75,11 @@ fn mounted_tree(
         time: now,
     };
     let (tree, commit) = Tree::create(actor, info)?;
-    let timeline = trees::insert_tree(tx, &commit.change, &commit.heads, now)?;
+    let origin = trees::Origin {
+        checkout,
+        base_revision: None,
+    };
+    let timeline = trees::insert_tree(tx, origin, &commit.change, &commit.heads, now)?;
     tx.execute(
         "INSERT INTO mounts (checkout_id, timeline_id, created_at) VALUES (?1, ?2, ?3)",
         params![checkout.as_bytes(), timeline.id.as_bytes(), now.as_millis()],
