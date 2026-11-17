@@ -3,6 +3,7 @@
 //! O `trama-core` não lê disco nem rede: quem persiste é o `trama-db`. O único contato com o
 //! ambiente é o relógio do sistema, isolado atrás de [`Clock`] para os testes poderem trocá-lo.
 
+pub mod hooks;
 pub mod ids;
 pub mod message;
 pub mod queue;
@@ -12,6 +13,7 @@ pub mod time;
 pub mod turn;
 pub mod workspace;
 
+pub use hooks::{HookEvent, UnknownHookEvent};
 pub use ids::{
     CheckoutId, DatabaseId, IdError, MessageId, QueuedId, RunnerId, ThreadId, TurnId, WorkspaceId,
 };
