@@ -148,12 +148,16 @@ impl Db {
 
     /// Importa um pacote de mudanças e devolve a linha do tempo que espelha a de origem.
     ///
-    /// Quando a instância não tem a árvore, ela nasce aqui com o id e o epoch do pacote, como se
-    /// tivesse nascido em `checkout`: é no workspace desse checkout que as linhas do tempo dela
-    /// são montadas. A linha do tempo que espelha a de origem tem o id dela e os heads do pacote;
-    /// se já existe, recebe os heads do pacote juntados aos dela, e o próximo sync de um checkout
-    /// que a monta escreve o resultado no disco. Quando a árvore já existe, `checkout` não muda
-    /// nada. A árvore passa a constar como compartilhada, e a compactação dela fica indisponível.
+    /// Quando a instância não tem a árvore, ela nasce aqui com o id e o epoch do pacote, e
+    /// `checkout` vira o checkout de origem dela ([`trama_core::Tree::checkout_id`]), como se ela
+    /// tivesse nascido nele: [`Db::checkout_trees`] a lista entre as árvores desse checkout, as
+    /// linhas do tempo dela são montadas no workspace dele, e a árvore acompanha o checkout quando
+    /// o workspace dele é adotado. Quando a árvore já existe, `checkout` não muda nada.
+    ///
+    /// A linha do tempo que espelha a de origem tem o id dela e os heads do pacote; se já existe,
+    /// recebe os heads do pacote juntados aos dela, e o próximo sync de um checkout que a monta
+    /// escreve o resultado no disco. A árvore passa a constar como compartilhada, e a compactação
+    /// dela fica indisponível.
     pub fn import_changes(
         &mut self,
         checkout: CheckoutId,
