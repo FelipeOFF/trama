@@ -312,3 +312,58 @@ fn a_missing_path_or_a_file_is_not_a_directory_to_open() {
     ));
     assert!(env.db.list_workspaces().unwrap().is_empty());
 }
+
+#[test]
+fn a_new_folder_at_the_path_of_a_moved_checkout_gets_its_own_ids_and_the_moved_one_keeps_them() {
+    let mut env = env();
+    let original = env.folder("projeto");
+    let first = env.db.open_dir(&original).unwrap();
+    let moved = env.dir.path().join("movido");
+    fs::rename(&original, &moved).unwrap();
+    let newcomer = env.folder("projeto");
+
+    let at_old_path = env.db.open_dir(&newcomer).unwrap();
+    let after_move = env.db.open_dir(&moved).unwrap();
+
+    assert_ne!(at_old_path.checkout.id, first.checkout.id);
+    assert_ne!(at_old_path.workspace.id, first.workspace.id);
+    assert_eq!(after_move.checkout.id, first.checkout.id);
+    assert_eq!(after_move.workspace.id, first.workspace.id);
+    assert_eq!(after_move.checkout.root, fs::canonicalize(&moved).unwrap());
+}
+
+#[test]
+fn without_a_marker_the_git_common_dir_decides_before_the_registered_path() {
+    let mut env = env();
+    let first_repo = env.folder("primeiro");
+    git(&first_repo, &["init", "-q"]);
+    git(
+        &first_repo,
+        &["commit", "-q", "--allow-empty", "-m", "inicio"],
+    );
+    git(&first_repo, &["worktree", "add", "-q", "../wt", "-b", "wt"]);
+    let worktree = fs::canonicalize(env.dir.path().join("wt")).unwrap();
+    let old = env.db.open_dir(&worktree).unwrap();
+    git(&first_repo, &["worktree", "remove", "--force", "../wt"]);
+    let second_repo = env.folder("segundo");
+    git(&second_repo, &["init", "-q"]);
+    git(
+        &second_repo,
+        &["commit", "-q", "--allow-empty", "-m", "inicio"],
+    );
+    git(
+        &second_repo,
+        &["worktree", "add", "-q", "../wt", "-b", "wt"],
+    );
+    let second = env.db.open_dir(&second_repo).unwrap();
+
+    let reused_path = env.db.open_dir(&worktree).unwrap();
+
+    assert_eq!(reused_path.workspace.id, second.workspace.id);
+    assert_ne!(reused_path.checkout.id, old.checkout.id);
+    assert_eq!(env.db.checkouts(second.workspace.id).unwrap().len(), 2);
+    assert_eq!(
+        env.db.checkouts(old.workspace.id).unwrap(),
+        std::slice::from_ref(&old.checkout)
+    );
+}

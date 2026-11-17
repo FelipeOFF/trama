@@ -225,15 +225,48 @@ fn workspace_of_common_dir(
         .transpose()?)
 }
 
+/// Quem o diretório aberto é.
+enum Identified {
+    /// Um checkout já registrado.
+    Known(Checkout),
+    /// Um checkout novo, no workspace do repositório git, se ele já tem um.
+    New { workspace: Option<WorkspaceId> },
+}
+
+/// Reconhece o diretório na ordem da D04: o marcador, depois o git common dir e, como recurso
+/// para diretório sem escrita, o caminho canônico de um checkout sem marcador.
+fn identify(
+    tx: &Transaction<'_>,
+    root: &Path,
+    root_text: &str,
+    found: Option<Marker>,
+    common: Option<&str>,
+) -> Result<Identified, DbError> {
+    if let Some(found) = found
+        && let Some(checkout) = recognize(tx, root, found)?
+    {
+        return Ok(Identified::Known(checkout));
+    }
+    let workspace = match common {
+        Some(common) => workspace_of_common_dir(tx, common)?,
+        None => None,
+    };
+    let by_path = checkout_where(tx, "root_path = ?1 AND identity = 'path'", root_text)?;
+    Ok(match by_path {
+        Some(checkout) => Identified::Known(checkout),
+        None => Identified::New { workspace },
+    })
+}
+
 impl Db {
     /// Abre um diretório como workspace.
     ///
     /// Qualquer diretório existente serve, com ou sem git e sem remote. O Trama reconhece o
-    /// diretório primeiro pelo marcador em `.trama/`, depois pelo caminho canônico já registrado
-    /// e depois pelo git common dir, que junta os worktrees de um repositório no mesmo
-    /// workspace. Sem nenhum dos três, cria um workspace novo com o nome da pasta. Quando o
-    /// diretório não aceita escrita, o checkout fica identificado pelo caminho e a abertura
-    /// devolve um aviso.
+    /// diretório primeiro pelo marcador em `.trama/`, depois pelo git common dir, que junta os
+    /// worktrees de um repositório no mesmo workspace. Sem os dois, cria um workspace novo com o
+    /// nome da pasta. Quando o diretório não aceita escrita, o checkout fica identificado pelo
+    /// caminho canônico e a abertura devolve um aviso; só esse checkout é reconhecido pelo
+    /// caminho.
     pub fn open_dir(&mut self, dir: &Path) -> Result<Opened, DbError> {
         let root = canonical_dir(dir)?;
         let root_text = path_text(&root)?.to_owned();
@@ -252,16 +285,9 @@ impl Db {
 
         self.write(|tx, clock| {
             let now = clock.now();
-            let known = match found {
-                Some(found) => recognize(tx, &root, found)?,
-                None => None,
-            };
-            let known = match known {
-                Some(checkout) => Some(checkout),
-                None => checkout_where(tx, "root_path = ?1", root_text.as_str())?,
-            };
-            let (checkout_id, workspace_id) = match known {
-                Some(checkout) => {
+            let identified = identify(tx, &root, &root_text, found, common_text.as_deref())?;
+            let (checkout_id, workspace_id) = match identified {
+                Identified::Known(checkout) => {
                     tx.execute(
                         "UPDATE checkouts SET root_path = ?2, vcs = ?3, git_common_dir = ?4,
                          last_opened_at = ?5 WHERE id = ?1",
@@ -275,12 +301,8 @@ impl Db {
                     )?;
                     (checkout.id, checkout.workspace_id)
                 }
-                None => {
-                    let existing = match common_text.as_deref() {
-                        Some(common) => workspace_of_common_dir(tx, common)?,
-                        None => None,
-                    };
-                    let workspace_id = match existing {
+                Identified::New { workspace } => {
+                    let workspace_id = match workspace {
                         Some(id) => id,
                         None => insert_workspace(tx, &root, now)?,
                     };
