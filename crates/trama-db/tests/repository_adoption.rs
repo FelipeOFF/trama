@@ -344,3 +344,32 @@ fn the_adoption_is_atomic_and_a_failure_moving_one_thread_leaves_everything_wher
         BTreeSet::from([at_api.id, at_feature.id])
     );
 }
+
+#[test]
+fn an_adopted_checkout_keeps_its_mounted_timeline_and_its_files() {
+    let mut env = env();
+    let root = env.folder("acme");
+    let api = env.repo("acme/api");
+    fs::write(api.join("README.md"), "api\n").unwrap();
+    let own = env.db.open_workspace(&api).unwrap();
+    let synced = env.db.sync_checkout(own.checkout.id).unwrap();
+    let files = env.db.timeline_files(synced.timeline.id).unwrap();
+
+    env.db.open_workspace(&root).unwrap();
+
+    assert_eq!(
+        env.db.mounted_timeline(own.checkout.id).unwrap(),
+        Some(synced.timeline.clone())
+    );
+    assert_eq!(env.db.timeline_files(synced.timeline.id).unwrap(), files);
+    fs::write(api.join("NOTAS.md"), "depois\n").unwrap();
+    let again = env.db.sync_checkout(own.checkout.id).unwrap();
+    assert_eq!(again.timeline.id, synced.timeline.id);
+    assert!(
+        env.db
+            .timeline_files(again.timeline.id)
+            .unwrap()
+            .iter()
+            .any(|file| file.path == Path::new("NOTAS.md"))
+    );
+}
