@@ -1,0 +1,202 @@
+//! O sync do checkout: traz o disco para a linha do tempo montada e guarda o índice da montagem.
+
+use std::path::Path;
+
+use rusqlite::{Connection, OptionalExtension, ToSql, Transaction, params};
+use trama_core::{Availability, CheckoutId, FileId, Timeline, Timestamp};
+use trama_sync::{CommitInfo, ContentHash, IndexEntry, Tree};
+
+use crate::stored::{non_negative, parse, saturated};
+use crate::workspaces::availability_of;
+use crate::{Db, DbError, batch, marker, trees};
+
+/// O resultado de um sync do checkout.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Synced {
+    /// A linha do tempo montada no checkout, depois do sync.
+    pub timeline: Timeline,
+    /// O que a pessoa precisa saber sobre o sync.
+    pub warnings: Vec<SyncWarning>,
+}
+
+/// Um aviso do sync do checkout.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SyncWarning {
+    /// O checkout não aceita escrita: o sync só importou do disco, e o que mudar na linha do
+    /// tempo espera até o diretório aceitar escrita de novo.
+    NotWritable {
+        /// Por que a escrita falhou.
+        reason: String,
+    },
+}
+
+fn checkout_root(conn: &Connection, checkout: CheckoutId) -> Result<String, DbError> {
+    conn.query_row(
+        "SELECT root_path FROM checkouts WHERE id = ?1",
+        [checkout.as_bytes()],
+        |row| row.get(0),
+    )
+    .optional()?
+    .ok_or_else(|| DbError::NotFound {
+        entity: "checkout",
+        id: checkout.to_string(),
+    })
+}
+
+/// A árvore da linha do tempo montada no checkout; no primeiro sync, uma árvore nova, com a
+/// linha do tempo principal montada nele.
+fn mounted_tree(
+    tx: &Transaction<'_>,
+    checkout: CheckoutId,
+    actor: [u8; 16],
+    now: Timestamp,
+) -> Result<(Tree, Timeline), DbError> {
+    if let Some(timeline) = trees::mounted(tx, checkout)? {
+        return Ok((trees::load(tx, timeline.tree_id, actor)?, timeline));
+    }
+    let info = CommitInfo {
+        message: "create tree",
+        time: now,
+    };
+    let (tree, commit) = Tree::create(actor, info)?;
+    let timeline = trees::insert_tree(tx, &commit.change, &commit.heads, now)?;
+    tx.execute(
+        "INSERT INTO mounts (checkout_id, timeline_id, created_at) VALUES (?1, ?2, ?3)",
+        params![checkout.as_bytes(), timeline.id.as_bytes(), now.as_millis()],
+    )?;
+    Ok((tree, timeline))
+}
+
+fn read_index(tx: &Transaction<'_>, checkout: CheckoutId) -> Result<Vec<IndexEntry>, DbError> {
+    let mut statement = tx.prepare(
+        "SELECT path, file_id, kind, executable, size, mtime_ns, hash FROM mount_files
+         WHERE checkout_id = ?1",
+    )?;
+    let rows = statement.query_map([checkout.as_bytes()], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, Vec<u8>>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, bool>(3)?,
+            row.get::<_, i64>(4)?,
+            row.get::<_, Option<i64>>(5)?,
+            row.get::<_, Vec<u8>>(6)?,
+        ))
+    })?;
+    rows.map(|row| {
+        let (path, file, kind, executable, size, mtime, hash) = row?;
+        Ok(IndexEntry {
+            path,
+            file: FileId::from_bytes(&file)?,
+            kind: parse("mount_files.kind", &kind)?,
+            executable,
+            size: non_negative("mount_files.size", size)?,
+            mtime,
+            hash: ContentHash::from_bytes(&hash)?,
+        })
+    })
+    .collect()
+}
+
+fn write_index(
+    tx: &Transaction<'_>,
+    checkout: CheckoutId,
+    upserted: &[IndexEntry],
+    removed: &[String],
+) -> Result<(), DbError> {
+    let owner = checkout.as_bytes();
+    let removed: Vec<&dyn ToSql> = removed.iter().map(|path| path as &dyn ToSql).collect();
+    batch::delete(tx, "mount_files", ("checkout_id", owner), "path", &removed)?;
+    let values: Vec<_> = upserted
+        .iter()
+        .map(|entry| {
+            (
+                entry.file.as_bytes(),
+                entry.kind.as_str(),
+                saturated(entry.size),
+                entry.hash.as_bytes(),
+            )
+        })
+        .collect();
+    let rows: Vec<[&dyn ToSql; 8]> = upserted
+        .iter()
+        .zip(&values)
+        .map(|(entry, (file, kind, size, hash))| {
+            [
+                owner as &dyn ToSql,
+                &entry.path,
+                file,
+                kind,
+                &entry.executable,
+                size,
+                &entry.mtime,
+                hash,
+            ]
+        })
+        .collect();
+    batch::insert(
+        tx,
+        "mount_files",
+        [
+            "checkout_id",
+            "path",
+            "file_id",
+            "kind",
+            "executable",
+            "size",
+            "mtime_ns",
+            "hash",
+        ],
+        "ON CONFLICT (checkout_id, path) DO UPDATE SET file_id = excluded.file_id,
+         kind = excluded.kind, executable = excluded.executable, size = excluded.size,
+         mtime_ns = excluded.mtime_ns, hash = excluded.hash",
+        &rows,
+    )
+}
+
+impl Db {
+    /// Sincroniza o checkout com a linha do tempo montada nele.
+    ///
+    /// O primeiro sync cria a árvore a partir do disco e a linha do tempo principal, montada no
+    /// checkout. Os seguintes trazem para a linha do tempo montada o que mudou no disco desde o
+    /// último sync. Nada fica gravado se o disco não pôde ser lido. Num checkout sem escrita, o
+    /// sync só importa e devolve [`SyncWarning::NotWritable`].
+    pub fn sync_checkout(&mut self, checkout: CheckoutId) -> Result<Synced, DbError> {
+        self.write(|tx, clock| {
+            let now = clock.now();
+            let root = checkout_root(tx, checkout)?;
+            let root = Path::new(&root);
+            // Um diretório sumido não pode virar a exclusão de todos os arquivos da árvore.
+            if availability_of(tx, checkout)? == Availability::Unavailable {
+                return Err(DbError::CheckoutUnavailable {
+                    checkout: checkout.to_string(),
+                });
+            }
+            let (mut tree, timeline) = mounted_tree(tx, checkout, trees::actor(tx)?, now)?;
+            let index = read_index(tx, checkout)?;
+            let import = trama_sync::import(root, &marker::local_paths(), &index)?;
+            let info = CommitInfo {
+                message: "import from disk",
+                time: now,
+            };
+            if let Some(commit) =
+                tree.apply(&trees::heads(tx, timeline.id)?, &import.edits, info)?
+            {
+                trees::insert_changes(tx, timeline.tree_id, std::slice::from_ref(&commit.change))?;
+                trees::set_heads(tx, timeline.id, &commit.heads)?;
+            }
+            trees::insert_blobs(tx, timeline.tree_id, &import.blobs)?;
+            write_index(tx, checkout, &import.upserted, &import.removed)?;
+            let mut warnings = Vec::new();
+            if let Err(error) = trama_sync::check_writable(root) {
+                warnings.push(SyncWarning::NotWritable {
+                    reason: error.to_string(),
+                });
+            }
+            Ok(Synced {
+                timeline: trees::timeline(tx, timeline.id)?,
+                warnings,
+            })
+        })
+    }
+}

@@ -1,0 +1,278 @@
+//! Árvores, linhas do tempo e blobs: o que o `trama-sync` edita em memória, guardado no banco.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+use rusqlite::{Connection, OptionalExtension, ToSql, Transaction, params};
+use trama_core::{CheckoutId, DatabaseId, FileId, Timeline, TimelineId, Timestamp, TreeId};
+use trama_sync::{Change, Content, ContentHash, Heads, Tree};
+
+use crate::{Db, DbError, batch};
+
+/// Um arquivo de uma linha do tempo.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TimelineFile {
+    /// O id do arquivo, que fica o mesmo quando ele é renomeado.
+    pub id: FileId,
+    /// O caminho relativo à raiz do checkout.
+    pub path: PathBuf,
+    pub executable: bool,
+    pub content: FileContent,
+}
+
+/// O conteúdo de um arquivo de uma linha do tempo; o tipo do arquivo sai da variante.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FileContent {
+    /// Texto UTF-8 de até 1 MiB.
+    Text(String),
+    /// Qualquer outro conteúdo, inteiro.
+    Binary(Vec<u8>),
+    /// Um symlink, pelo alvo.
+    Link(PathBuf),
+}
+
+const TIMELINE_COLUMNS: &str = "id, tree_id, origin_id, archived, created_at";
+
+struct RawTimeline {
+    id: Vec<u8>,
+    tree_id: Vec<u8>,
+    origin_id: Option<Vec<u8>>,
+    archived: bool,
+    created_at: i64,
+}
+
+impl RawTimeline {
+    fn into_timeline(self) -> Result<Timeline, DbError> {
+        Ok(Timeline {
+            id: TimelineId::from_bytes(&self.id)?,
+            tree_id: TreeId::from_bytes(&self.tree_id)?,
+            origin_id: self
+                .origin_id
+                .map(|bytes| TimelineId::from_bytes(&bytes))
+                .transpose()?,
+            archived: self.archived,
+            created_at: Timestamp::from_millis(self.created_at),
+        })
+    }
+}
+
+fn read_timeline(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawTimeline> {
+    Ok(RawTimeline {
+        id: row.get(0)?,
+        tree_id: row.get(1)?,
+        origin_id: row.get(2)?,
+        archived: row.get(3)?,
+        created_at: row.get(4)?,
+    })
+}
+
+/// A linha do tempo pelo id.
+pub(crate) fn timeline(conn: &Connection, id: TimelineId) -> Result<Timeline, DbError> {
+    conn.query_row(
+        &format!("SELECT {TIMELINE_COLUMNS} FROM timelines WHERE id = ?1"),
+        [id.as_bytes()],
+        read_timeline,
+    )
+    .optional()?
+    .ok_or_else(|| DbError::NotFound {
+        entity: "linha do tempo",
+        id: id.to_string(),
+    })?
+    .into_timeline()
+}
+
+/// A linha do tempo montada no checkout, se ele já monta uma.
+pub(crate) fn mounted(
+    conn: &Connection,
+    checkout: CheckoutId,
+) -> Result<Option<Timeline>, DbError> {
+    conn.query_row(
+        &format!(
+            "SELECT {TIMELINE_COLUMNS} FROM timelines
+             WHERE id = (SELECT timeline_id FROM mounts WHERE checkout_id = ?1)"
+        ),
+        [checkout.as_bytes()],
+        read_timeline,
+    )
+    .optional()?
+    .map(RawTimeline::into_timeline)
+    .transpose()
+}
+
+/// Os heads gravados da linha do tempo.
+pub(crate) fn heads(conn: &Connection, timeline: TimelineId) -> Result<Heads, DbError> {
+    let bytes: Vec<u8> = conn.query_row(
+        "SELECT heads FROM timelines WHERE id = ?1",
+        [timeline.as_bytes()],
+        |row| row.get(0),
+    )?;
+    Ok(Heads::from_bytes(&bytes)?)
+}
+
+pub(crate) fn set_heads(
+    tx: &Transaction<'_>,
+    timeline: TimelineId,
+    heads: &Heads,
+) -> Result<(), DbError> {
+    tx.execute(
+        "UPDATE timelines SET heads = ?2 WHERE id = ?1",
+        params![timeline.as_bytes(), heads.to_bytes()],
+    )?;
+    Ok(())
+}
+
+/// O actor desta instância nas árvores: o id do banco.
+pub(crate) fn actor(conn: &Connection) -> Result<[u8; 16], DbError> {
+    let id: Vec<u8> = conn.query_row("SELECT id FROM database WHERE singleton = 1", [], |row| {
+        row.get(0)
+    })?;
+    Ok(*DatabaseId::from_bytes(&id)?.as_bytes())
+}
+
+/// A árvore com todas as mudanças gravadas.
+pub(crate) fn load(conn: &Connection, tree: TreeId, actor: [u8; 16]) -> Result<Tree, DbError> {
+    let mut statement = conn.prepare("SELECT bytes FROM tree_changes WHERE tree_id = ?1")?;
+    let changes = statement
+        .query_map([tree.as_bytes()], |row| row.get::<_, Vec<u8>>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(Tree::load(&changes, actor)?)
+}
+
+/// Grava uma árvore nova com a primeira mudança e a linha do tempo principal, nela.
+pub(crate) fn insert_tree(
+    tx: &Transaction<'_>,
+    change: &Change,
+    heads: &Heads,
+    now: Timestamp,
+) -> Result<Timeline, DbError> {
+    let tree = TreeId::new();
+    tx.execute(
+        "INSERT INTO trees (id, created_at) VALUES (?1, ?2)",
+        params![tree.as_bytes(), now.as_millis()],
+    )?;
+    insert_changes(tx, tree, std::slice::from_ref(change))?;
+    let timeline = TimelineId::new();
+    tx.execute(
+        "INSERT INTO timelines (id, tree_id, heads, created_at) VALUES (?1, ?2, ?3, ?4)",
+        params![
+            timeline.as_bytes(),
+            tree.as_bytes(),
+            heads.to_bytes(),
+            now.as_millis()
+        ],
+    )?;
+    self::timeline(tx, timeline)
+}
+
+pub(crate) fn insert_changes(
+    tx: &Transaction<'_>,
+    tree: TreeId,
+    changes: &[Change],
+) -> Result<(), DbError> {
+    let tree = tree.as_bytes();
+    let bytes: Vec<&[u8]> = changes.iter().map(Change::bytes).collect();
+    let rows: Vec<[&dyn ToSql; 3]> = changes
+        .iter()
+        .zip(&bytes)
+        .map(|(change, bytes)| [tree as &dyn ToSql, change.hash(), bytes])
+        .collect();
+    batch::insert(
+        tx,
+        "tree_changes",
+        ["tree_id", "hash", "bytes"],
+        "ON CONFLICT DO NOTHING",
+        &rows,
+    )
+}
+
+pub(crate) fn insert_blobs(
+    tx: &Transaction<'_>,
+    tree: TreeId,
+    blobs: &[(ContentHash, Vec<u8>)],
+) -> Result<(), DbError> {
+    let tree = tree.as_bytes();
+    let rows: Vec<[&dyn ToSql; 3]> = blobs
+        .iter()
+        .map(|(hash, bytes)| [tree as &dyn ToSql, hash.as_bytes(), bytes])
+        .collect();
+    batch::insert(
+        tx,
+        "blobs",
+        ["tree_id", "hash", "bytes"],
+        "ON CONFLICT DO NOTHING",
+        &rows,
+    )
+}
+
+/// Os blobs pedidos, pelo hash; um só statement por bloco de hashes.
+fn blobs(
+    conn: &Connection,
+    tree: TreeId,
+    hashes: &[ContentHash],
+) -> Result<HashMap<ContentHash, Vec<u8>>, DbError> {
+    let mut found = HashMap::new();
+    for chunk in hashes.chunks(batch::MAX_PARAMETERS - 1) {
+        let list = vec!["?"; chunk.len()].join(", ");
+        let mut statement = conn.prepare(&format!(
+            "SELECT hash, bytes FROM blobs WHERE tree_id = ? AND hash IN ({list})"
+        ))?;
+        let parameters: Vec<&dyn ToSql> = std::iter::once(tree.as_bytes() as &dyn ToSql)
+            .chain(chunk.iter().map(|hash| hash.as_bytes() as &dyn ToSql))
+            .collect();
+        let rows = statement.query_map(parameters.as_slice(), |row| {
+            Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, Vec<u8>>(1)?))
+        })?;
+        for row in rows {
+            let (hash, bytes) = row?;
+            found.insert(ContentHash::from_bytes(&hash)?, bytes);
+        }
+    }
+    Ok(found)
+}
+
+impl Db {
+    /// A linha do tempo montada no checkout, se ele já monta uma.
+    pub fn mounted_timeline(&self, checkout: CheckoutId) -> Result<Option<Timeline>, DbError> {
+        mounted(&self.conn, checkout)
+    }
+
+    /// Os arquivos de uma linha do tempo, por caminho, com tipo, bit de execução e conteúdo.
+    pub fn timeline_files(&self, id: TimelineId) -> Result<Vec<TimelineFile>, DbError> {
+        self.read(|tx| {
+            let timeline = timeline(tx, id)?;
+            let tree = load(tx, timeline.tree_id, actor(tx)?)?;
+            let files = tree.files(&heads(tx, id)?)?;
+            let hashes: Vec<ContentHash> = files
+                .iter()
+                .filter_map(|file| match file.content {
+                    Content::Binary(hash) => Some(hash),
+                    _ => None,
+                })
+                .collect();
+            let blobs = blobs(tx, timeline.tree_id, &hashes)?;
+            files
+                .into_iter()
+                .map(|file| {
+                    let content = match file.content {
+                        Content::Text(text) => FileContent::Text(text),
+                        Content::Link(target) => FileContent::Link(PathBuf::from(target)),
+                        Content::Binary(hash) => {
+                            FileContent::Binary(blobs.get(&hash).cloned().ok_or_else(|| {
+                                DbError::NotFound {
+                                    entity: "blob",
+                                    id: hash.to_string(),
+                                }
+                            })?)
+                        }
+                    };
+                    Ok(TimelineFile {
+                        id: file.id,
+                        path: PathBuf::from(file.path),
+                        executable: file.executable,
+                        content,
+                    })
+                })
+                .collect()
+        })
+    }
+}

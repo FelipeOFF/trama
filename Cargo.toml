@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/trama-core", "crates/trama-db"]
+members = ["crates/trama-core", "crates/trama-db", "crates/trama-sync"]
 
 [workspace.package]
 version = "0.1.0"
@@ -12,9 +12,13 @@ publish = false
 
 [workspace.dependencies]
 trama-core = { path = "crates/trama-core" }
+trama-sync = { path = "crates/trama-sync" }
+automerge = "0.12"
+ignore = "0.4"
 rusqlite = { version = "0.43", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.11"
 tempfile = "3"
 thiserror = "2"
 uuid = { version = "1", features = ["v4"] }
@@ -25,3 +29,9 @@ missing_debug_implementations = "warn"
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
+
+
+# Sem otimização, o Automerge leva segundos com 1 MiB de texto, o limite da árvore; os testes
+# compilam as dependências otimizadas.
+[profile.dev.package."*"]
+opt-level = 3

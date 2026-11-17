@@ -3,6 +3,7 @@
 //! Usa o `rusqlite` com a SQLite embarcada (feature `bundled`) e API síncrona. Toda conexão liga
 //! o journal WAL e as foreign keys, e toda mutação roda numa transação `BEGIN IMMEDIATE`.
 
+mod batch;
 mod content;
 mod db;
 mod error;
@@ -13,7 +14,9 @@ pub mod migrate;
 mod queue;
 mod repositories;
 mod stored;
+mod sync;
 mod threads;
+mod trees;
 mod turns;
 mod workspaces;
 
@@ -21,5 +24,7 @@ pub use db::{ConnectionSettings, DatabaseInfo, Db};
 pub use error::DbError;
 pub use migrate::{MIGRATIONS, Migration, SCHEMA_VERSION};
 pub use repositories::ListedRepository;
+pub use sync::{SyncWarning, Synced};
+pub use trees::{FileContent, TimelineFile};
 pub use turns::{Submitted, Transcript, TurnRecord};
 pub use workspaces::{OpenWarning, Opened, WorkspaceAvailability, WorkspaceUnavailable};
