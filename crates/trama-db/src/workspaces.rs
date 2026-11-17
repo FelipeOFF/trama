@@ -11,6 +11,7 @@ use trama_core::{
     WorkspaceId,
 };
 
+use crate::adoption::{self, Stray};
 use crate::marker::{self, Found, Kind, Marker};
 use crate::repositories::{self, ListedRepository};
 use crate::stored::parse;
@@ -323,7 +324,9 @@ fn checkout_where(
 /// O checkout que o marcador aponta, se ele ainda é o mesmo diretório.
 ///
 /// No caminho registrado é o mesmo checkout. Em outro caminho, é o checkout movido, a menos que
-/// o caminho registrado ainda exista com o mesmo marcador: aí o diretório aberto é uma cópia.
+/// o caminho registrado ainda exista com o mesmo marcador: aí o diretório aberto é uma cópia. O
+/// workspace do marcador pode ser o antigo de um checkout adotado por outro workspace; o checkout
+/// vale, e a abertura regrava o marcador.
 fn recognize(
     tx: &Transaction<'_>,
     root: &Path,
@@ -332,9 +335,6 @@ fn recognize(
     let Some(existing) = checkout_where(tx, "id = ?1", found.checkout.as_bytes())? else {
         return Ok(None);
     };
-    if existing.workspace_id != found.workspace {
-        return Ok(None);
-    }
     if existing.root == root {
         return Ok(Some(existing));
     }
@@ -641,7 +641,9 @@ fn open_checkout(
 /// Registra no workspace as pastas que a busca encontrou dentro da raiz e devolve os avisos.
 ///
 /// Cada pasta vira um checkout do workspace com o próprio marcador, reconhecido como na abertura,
-/// e entra no repositório dela. Uma pasta que já pertence a outro workspace fica nele.
+/// e entra no repositório dela. Uma pasta que pertence a outro workspace, pelo marcador ou pelo
+/// git common dir, é adotada: o repositório dela vem para este workspace, com os checkouts e as
+/// threads.
 fn register(
     tx: &Transaction<'_>,
     now: Timestamp,
@@ -652,18 +654,30 @@ fn register(
     let mut warnings = Vec::new();
     let mut repositories = Vec::new();
     for seen in found {
-        let checkout = match identify(tx, seen)? {
-            Identified::Known(checkout) if checkout.workspace_id == workspace => {
-                update_checkout(tx, checkout.id, seen, None)?;
-                checkout.id
+        let (owner, known) = match identify(tx, seen)? {
+            Identified::Known(checkout) => (Some(checkout.workspace_id), Some(checkout.id)),
+            Identified::New { workspace: owner } => (owner, None),
+        };
+        if let Some(from) = owner.filter(|&owner| owner != workspace) {
+            let Ok(path) = seen.root.strip_prefix(root) else {
+                continue;
+            };
+            let stray = Stray {
+                from,
+                checkout: known,
+                common: seen.common.as_deref(),
+                path,
+            };
+            if !adoption::adopt(tx, workspace, &stray)? {
+                continue;
             }
-            Identified::New { workspace: None } => {
-                insert_checkout(tx, workspace, seen, false, now)?
+        }
+        let checkout = match known {
+            Some(checkout) => {
+                update_checkout(tx, checkout, seen, None)?;
+                checkout
             }
-            Identified::New {
-                workspace: Some(id),
-            } if id == workspace => insert_checkout(tx, workspace, seen, false, now)?,
-            _ => continue,
+            None => insert_checkout(tx, workspace, seen, false, now)?,
         };
         let repository = repositories::link(
             tx,
