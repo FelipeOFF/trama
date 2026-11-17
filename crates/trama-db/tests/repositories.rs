@@ -120,7 +120,7 @@ fn a_linked_worktree_is_the_same_repository_as_the_main_checkout_whatever_opens_
 }
 
 #[test]
-fn a_subfolder_of_a_repository_without_its_own_dot_git_is_not_part_of_it() {
+fn a_subfolder_of_a_repository_without_its_own_dot_git_is_not_registered_as_part_of_it() {
     let mut env = env();
     let repo = env.folder("app");
     git(&repo, &["init", "-q"]);
@@ -129,15 +129,16 @@ fn a_subfolder_of_a_repository_without_its_own_dot_git_is_not_part_of_it() {
 
     let opened = env.db.open_workspace(&src).unwrap();
 
-    assert_eq!(opened.checkout.vcs, Vcs::None);
-    assert_eq!(opened.checkout.git_common_dir, None);
-    assert_eq!(opened.checkout.repository_id, None);
-    assert_ne!(opened.workspace.id, repository.workspace.id);
-    assert!(env.db.repositories(opened.workspace.id).unwrap().is_empty());
+    assert_eq!(opened.workspace.id, repository.workspace.id);
+    assert_eq!(opened.checkout.id, repository.checkout.id);
     assert_eq!(
-        env.db.repositories(repository.workspace.id).unwrap().len(),
-        1
+        env.db.checkouts(repository.workspace.id).unwrap().len(),
+        1,
+        "a subpasta não vira checkout"
     );
+    let listed = env.db.repositories(repository.workspace.id).unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].repository.path, PathBuf::new());
 }
 
 #[test]

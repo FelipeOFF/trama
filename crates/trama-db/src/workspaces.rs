@@ -38,9 +38,50 @@ pub enum WorkspaceAvailability {
         /// O workspace do diretório.
         workspace: WorkspaceId,
     },
+    /// O diretório fica dentro de um checkout de um workspace e não é um checkout: a ação abre
+    /// esse workspace no checkout que contém o diretório, o mais próximo dele.
+    OpenEnclosing {
+        /// O workspace de cima.
+        workspace: WorkspaceId,
+        /// A raiz do checkout que contém o diretório.
+        checkout_root: PathBuf,
+    },
     /// O diretório não pertence a nenhum workspace: a ação cria o diretório, se ele não existe,
     /// e um workspace com raiz nele.
     Create,
+    /// A ação não vale para o diretório; quem a mostra a desabilita com o motivo.
+    Unavailable(WorkspaceUnavailable),
+}
+
+/// Por que a ação "abrir ou criar workspace" não vale para um diretório.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum WorkspaceUnavailable {
+    /// O diretório fica dentro de um repositório git que não pertence a nenhum workspace, sem
+    /// ser ele mesmo um repositório; a raiz do repositório é que pode virar workspace.
+    #[error(
+        "{dir} fica dentro do repositório git em {repository_root}, que não pertence a nenhum \
+         workspace; abra a raiz do repositório"
+    )]
+    InsideRepository {
+        /// O diretório pedido.
+        dir: PathBuf,
+        /// A raiz do repositório que contém o diretório.
+        repository_root: PathBuf,
+    },
+    /// O diretório ainda não existe e fica dentro de um workspace: criar um workspace nele o
+    /// deixaria dentro de outro.
+    #[error(
+        "{dir} fica dentro do workspace com o checkout em {checkout_root}; um workspace não pode \
+         ser criado dentro de outro"
+    )]
+    InsideWorkspace {
+        /// O diretório pedido.
+        dir: PathBuf,
+        /// O workspace que contém o diretório.
+        workspace: WorkspaceId,
+        /// A raiz do checkout desse workspace que contém o diretório.
+        checkout_root: PathBuf,
+    },
 }
 
 /// Um aviso da abertura de um diretório.
@@ -222,13 +263,7 @@ struct Seen {
 }
 
 impl Seen {
-    /// Os ids do marcador, se o diretório tem um.
-    fn ids(&self) -> Option<Marker> {
-        self.marker.map(|found| found.marker)
-    }
-}
-
-impl Seen {
+    /// Lê o marcador e o git de `root`; um diretório que não existe não tem nenhum dos dois.
     fn of(root: PathBuf) -> Result<Seen, DbError> {
         let text = path_text(&root)?.to_owned();
         let common = git::common_dir(&root)
@@ -245,15 +280,9 @@ impl Seen {
         })
     }
 
-    /// Um diretório que ainda não existe: sem marcador e sem git.
-    fn missing(root: PathBuf) -> Result<Seen, DbError> {
-        let text = path_text(&root)?.to_owned();
-        Ok(Seen {
-            root,
-            text,
-            marker: None,
-            common: None,
-        })
+    /// Os ids do marcador, se o diretório tem um.
+    fn ids(&self) -> Option<Marker> {
+        self.marker.map(|found| found.marker)
     }
 }
 
@@ -379,21 +408,28 @@ fn marker_kind(tx: &Transaction<'_>, checkout: CheckoutId) -> Result<Kind, DbErr
     })
 }
 
-/// O diretório que a ação recebe, visto no disco antes da transação que decide o que fazer.
+/// O diretório que a ação recebe e os ancestrais dele, vistos no disco antes da transação que
+/// decide o que fazer.
 struct Probe {
     target: Seen,
     exists: bool,
+    /// Do pai do diretório até a raiz do sistema de arquivos.
+    ancestors: Vec<Seen>,
 }
 
 impl Probe {
     fn of(dir: &Path) -> Result<Probe, DbError> {
         let (target, exists) = target_path(dir)?;
-        let target = if exists {
-            Seen::of(target)?
-        } else {
-            Seen::missing(target)?
-        };
-        Ok(Probe { target, exists })
+        let ancestors = target
+            .ancestors()
+            .skip(1)
+            .map(|ancestor| Seen::of(ancestor.to_path_buf()))
+            .collect::<Result<_, _>>()?;
+        Ok(Probe {
+            target: Seen::of(target)?,
+            exists,
+            ancestors,
+        })
     }
 }
 
@@ -413,14 +449,50 @@ fn workspace_of(tx: &Transaction<'_>, seen: &Seen) -> Result<Option<WorkspaceId>
     )
 }
 
-/// O que a ação vai fazer no diretório; a consulta e a ação decidem pela mesma função.
-fn decide(tx: &Transaction<'_>, probe: &Probe) -> Result<WorkspaceAvailability, DbError> {
+/// O que a ação vai fazer no diretório e qual diretório ela abre como checkout; a consulta e a
+/// ação decidem pela mesma função.
+fn decide<'p>(
+    tx: &Transaction<'_>,
+    probe: &'p Probe,
+) -> Result<(WorkspaceAvailability, &'p Seen), DbError> {
     if probe.exists
         && let Some(workspace) = workspace_of(tx, &probe.target)?
     {
-        return Ok(WorkspaceAvailability::Open { workspace });
+        return Ok((WorkspaceAvailability::Open { workspace }, &probe.target));
     }
-    Ok(WorkspaceAvailability::Create)
+    // O repositório mais próximo que contém o diretório, quando ele mesmo não é um.
+    let mut repository = None;
+    for ancestor in &probe.ancestors {
+        if let Some(workspace) = workspace_of(tx, ancestor)? {
+            let checkout_root = ancestor.root.clone();
+            let availability = if probe.exists {
+                WorkspaceAvailability::OpenEnclosing {
+                    workspace,
+                    checkout_root,
+                }
+            } else {
+                WorkspaceAvailability::Unavailable(WorkspaceUnavailable::InsideWorkspace {
+                    dir: probe.target.root.clone(),
+                    workspace,
+                    checkout_root,
+                })
+            };
+            return Ok((availability, ancestor));
+        }
+        if repository.is_none() && probe.target.common.is_none() && ancestor.common.is_some() {
+            repository = Some(ancestor);
+        }
+    }
+    let availability = match repository {
+        Some(repository) => {
+            WorkspaceAvailability::Unavailable(WorkspaceUnavailable::InsideRepository {
+                dir: probe.target.root.clone(),
+                repository_root: repository.root.clone(),
+            })
+        }
+        None => WorkspaceAvailability::Create,
+    };
+    Ok((availability, &probe.target))
 }
 
 /// Abre o diretório visto como checkout e grava o marcador nele.
@@ -549,7 +621,7 @@ impl Db {
     /// O que a ação "abrir ou criar workspace" vai fazer em `dir`, sem gravar nada.
     pub fn workspace_availability(&self, dir: &Path) -> Result<WorkspaceAvailability, DbError> {
         let probe = Probe::of(dir)?;
-        self.read(|tx| decide(tx, &probe))
+        self.read(|tx| Ok(decide(tx, &probe)?.0))
     }
 
     /// A ação "abrir ou criar workspace": a porta de entrada para a pessoa trabalhar num
@@ -562,8 +634,12 @@ impl Db {
         // dentro da transação que grava a decisão.
         let probe = Probe::of(dir)?;
         self.write(|tx, clock| match decide(tx, &probe)? {
-            WorkspaceAvailability::Open { .. } => open_checkout(tx, clock.now(), &probe.target),
-            WorkspaceAvailability::Create => {
+            (
+                WorkspaceAvailability::Open { .. } | WorkspaceAvailability::OpenEnclosing { .. },
+                seen,
+            ) => open_checkout(tx, clock.now(), seen),
+            (WorkspaceAvailability::Unavailable(reason), _) => Err(reason.into()),
+            (WorkspaceAvailability::Create, _) => {
                 if !probe.exists {
                     fs::create_dir_all(&probe.target.root).map_err(|error| {
                         DbError::InvalidDirectory {
