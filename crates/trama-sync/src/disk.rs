@@ -7,8 +7,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ignore::{DirEntry, WalkBuilder};
 
-use crate::SyncError;
 use crate::content::Read;
+use crate::{SyncError, paths};
 
 /// Quanto antes do walk um mtime ainda não prova que o arquivo parou de mudar. Cobre os relógios
 /// de disco grossos, de até 2 s, em que uma edição logo depois do sync fica com o mesmo mtime.
@@ -57,8 +57,8 @@ fn relative(root: &Path, path: &Path) -> Result<String, SyncError> {
 ///
 /// Segue os `.gitignore` do checkout mesmo fora de um repositório git, e só eles: nem os de
 /// fora da raiz, nem o `.git/info/exclude`, nem o global da pessoa, que mudam de máquina para
-/// máquina. Pula todo `.git`, em qualquer nível, e os caminhos de `excluded`, relativos à raiz.
-/// Um symlink vira entrada e não é seguido.
+/// máquina. Pula todo `.git`, em qualquer nível, e os caminhos de `excluded`, relativos à raiz,
+/// sem diferenciar maiúsculas. Um symlink vira entrada e não é seguido.
 pub(crate) fn walk(root: &Path, excluded: &[PathBuf]) -> Result<Vec<Entry>, SyncError> {
     let mut builder = WalkBuilder::new(root);
     builder
@@ -69,9 +69,14 @@ pub(crate) fn walk(root: &Path, excluded: &[PathBuf]) -> Result<Vec<Entry>, Sync
         .parents(false)
         .follow_links(false)
         .sort_by_file_name(|a, b| a.cmp(b));
-    let excluded: Vec<PathBuf> = excluded.iter().map(|path| root.join(path)).collect();
+    let excluded = excluded.to_vec();
+    let base = root.to_path_buf();
     builder.filter_entry(move |entry: &DirEntry| {
-        entry.file_name() != ".git" && !excluded.iter().any(|path| entry.path() == path)
+        // Um nome fora de UTF-8 não decide aqui: a leitura dele dá o erro tipado.
+        let Ok(path) = relative(&base, entry.path()) else {
+            return true;
+        };
+        !paths::through_git(&path) && paths::excluded_by(&path, &excluded).is_none()
     });
     let settled_before = settled_before();
     let mut entries = Vec::new();

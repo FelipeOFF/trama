@@ -40,6 +40,16 @@ pub enum SyncError {
     UnknownFile(FileId),
 }
 
+impl SyncError {
+    /// O disco não pôde ser escrito em `path`, pelo motivo de `error`.
+    pub fn write(path: &std::path::Path, error: impl ToString) -> Self {
+        SyncError::Write {
+            path: path.to_path_buf(),
+            reason: error.to_string(),
+        }
+    }
+}
+
 impl From<automerge::AutomergeError> for SyncError {
     fn from(error: automerge::AutomergeError) -> Self {
         SyncError::Document(error.to_string())

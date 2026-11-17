@@ -162,13 +162,6 @@ fn tree_workspace(conn: &Connection, tree: TreeId) -> Result<WorkspaceId, DbErro
     Ok(WorkspaceId::from_bytes(&found)?)
 }
 
-fn write_error(path: &Path, error: impl ToString) -> DbError {
-    DbError::Sync(SyncError::Write {
-        path: path.to_path_buf(),
-        reason: error.to_string(),
-    })
-}
-
 /// Escreve a linha do tempo em `dir`, criado se preciso, e registra nele um checkout novo do
 /// workspace da árvore, com a linha do tempo montada e o índice do que foi escrito.
 fn mount(
@@ -184,11 +177,11 @@ fn mount(
     let files = tree.files(&heads)?;
     let blobs = trees::blobs_of(tx, mounted.tree_id, &files)?;
 
-    fs::create_dir_all(dir).map_err(|error| write_error(dir, error))?;
+    fs::create_dir_all(dir).map_err(|error| SyncError::write(dir, error))?;
     let exported = trama_sync::export(dir, &marker::local_paths(), &files, &[], &blobs)?;
     // O diretório é novo: um arquivo que não pôde ser escrito derruba a montagem.
     if let Some(postponed) = exported.postponed.first() {
-        return Err(write_error(&dir.join(&postponed.path), &postponed.reason));
+        return Err(SyncError::write(&dir.join(&postponed.path), &postponed.reason).into());
     }
     let index = exported.upserted;
     let checkout = CheckoutId::new();
@@ -207,7 +200,7 @@ fn mount(
         workspace,
         checkout,
     };
-    marker::write(dir, ids, Kind::Checkout).map_err(|error| write_error(dir, error))?;
+    marker::write(dir, ids, Kind::Checkout).map_err(|error| SyncError::write(dir, error))?;
     workspaces::checkout(tx, checkout)
 }
 

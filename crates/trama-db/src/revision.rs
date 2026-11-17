@@ -2,11 +2,10 @@
 
 use std::path::Path;
 
-use trama_core::{Availability, CheckoutId, Timeline};
+use trama_core::{CheckoutId, Timeline};
 use trama_sync::{CommitInfo, Tree};
 
-use crate::sync::checkout_root;
-use crate::workspaces::availability_of;
+use crate::sync::{checkout_root, ensure_available};
 use crate::{Db, DbError, git, marker, trees};
 
 impl Db {
@@ -22,11 +21,7 @@ impl Db {
     ) -> Result<Timeline, DbError> {
         self.write(|tx, clock| {
             let now = clock.now();
-            if availability_of(tx, checkout)? == Availability::Unavailable {
-                return Err(DbError::CheckoutUnavailable {
-                    checkout: checkout.to_string(),
-                });
-            }
+            ensure_available(tx, checkout)?;
             let root = checkout_root(tx, checkout)?;
             let git_dir =
                 git::git_dir(Path::new(&root)).ok_or_else(|| DbError::NotARepository {

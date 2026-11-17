@@ -11,6 +11,11 @@ pub(crate) fn is_git(part: &str) -> bool {
     part.eq_ignore_ascii_case(".git")
 }
 
+/// Se o caminho, separado por `/`, passa por uma pasta `.git`.
+pub(crate) fn through_git(path: &str) -> bool {
+    path.split('/').any(is_git)
+}
+
 /// O caminho de `excluded`, relativo à raiz, que é `path` ou fica acima dele, separado por `/`, se
 /// houver.
 pub(crate) fn excluded_by(path: &str, excluded: &[PathBuf]) -> Option<String> {

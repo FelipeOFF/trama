@@ -5,7 +5,7 @@ use std::collections::HashSet;
 
 use rusqlite::{Connection, OptionalExtension, ToSql, Transaction, params};
 use trama_core::{CheckoutId, Timeline, TimelineId, TreeId};
-use trama_sync::{Content, ContentHash, Heads};
+use trama_sync::{ContentHash, Heads};
 
 use crate::{Db, DbError, batch, stored, trees};
 
@@ -222,10 +222,7 @@ fn compact(tx: &Transaction<'_>, tree: TreeId, ready: Ready) -> Result<(), DbErr
         .document
         .files(&ready.state)?
         .into_iter()
-        .filter_map(|file| match file.content {
-            Content::Binary(hash) => Some(hash),
-            _ => None,
-        })
+        .filter_map(|file| file.content.blob())
         .collect();
     let unused: Vec<ContentHash> = trees::blob_hashes(tx, tree)?
         .into_iter()

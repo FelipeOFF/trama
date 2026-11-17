@@ -93,12 +93,15 @@ pub struct Change {
     bytes: Vec<u8>,
 }
 
+/// A mudança do Automerge nos bytes dela.
+fn decode(bytes: &[u8]) -> Result<automerge::Change, SyncError> {
+    automerge::Change::try_from(bytes).map_err(|error| SyncError::Document(error.to_string()))
+}
+
 impl Change {
     /// Lê uma mudança nos bytes do Automerge; o hash sai dos bytes.
     pub fn from_bytes(bytes: &[u8]) -> Result<Change, SyncError> {
-        let change = automerge::Change::try_from(bytes)
-            .map_err(|error| SyncError::Document(error.to_string()))?;
-        Ok(Change::of(&change))
+        Ok(Change::of(&decode(bytes)?))
     }
 
     fn of(change: &automerge::Change) -> Change {
@@ -110,9 +113,7 @@ impl Change {
 
     /// Os hashes dos blobs que a mudança grava num arquivo, sem repetição.
     pub fn blobs(&self) -> Result<Vec<ContentHash>, SyncError> {
-        let change = automerge::Change::try_from(self.bytes.as_slice())
-            .map_err(|error| SyncError::Document(error.to_string()))?;
-        let mut blobs = cited_blobs(&change);
+        let mut blobs = cited_blobs(&decode(&self.bytes)?);
         blobs.sort();
         blobs.dedup();
         Ok(blobs)
@@ -245,10 +246,7 @@ impl Tree {
     pub fn load<B: AsRef<[u8]>>(changes: &[B], actor: [u8; 16]) -> Result<Tree, SyncError> {
         let changes = changes
             .iter()
-            .map(|bytes| {
-                automerge::Change::try_from(bytes.as_ref())
-                    .map_err(|error| SyncError::Document(error.to_string()))
-            })
+            .map(|bytes| decode(bytes.as_ref()))
             .collect::<Result<Vec<_>, _>>()?;
         let mut doc = Automerge::new().with_actor(ActorId::from(actor));
         doc.apply_changes(changes)?;
@@ -525,10 +523,7 @@ impl Tree {
         })?;
         Ok(Commit {
             heads: Heads::new(vec![hash]),
-            change: Change {
-                hash: hash.0,
-                bytes: change.raw_bytes().to_vec(),
-            },
+            change: Change::of(&change),
         })
     }
 }

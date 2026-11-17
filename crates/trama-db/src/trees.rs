@@ -424,10 +424,7 @@ pub(crate) fn blobs_of<'a>(
 ) -> Result<HashMap<ContentHash, Vec<u8>>, DbError> {
     let hashes: Vec<ContentHash> = files
         .into_iter()
-        .filter_map(|file| match file.content {
-            Content::Binary(hash) => Some(hash),
-            _ => None,
-        })
+        .filter_map(|file| file.content.blob())
         .collect();
     blobs(conn, tree, &hashes)
 }

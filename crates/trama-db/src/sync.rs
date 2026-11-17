@@ -303,19 +303,12 @@ pub(crate) fn import(
         trees::set_disk_heads(tx, checkout, &disk_after)?;
     }
     trees::insert_blobs(tx, timeline.tree_id, &import.blobs)?;
-    write_index(tx, checkout, &import.upserted, &import.removed)?;
-    let behind_after: HashMap<String, Heads> = updated(index, import.upserted, &import.removed)
-        .into_iter()
-        .filter_map(|entry| {
-            let heads = base
-                .get(&entry.file)
-                .filter(|heads| **heads != disk_after)?;
-            Some((entry.path, heads.clone()))
-        })
-        .collect();
-    if behind_after != behind {
-        write_behind(tx, checkout, &behind_after)?;
-    }
+    let changed = (import.upserted, import.removed.as_slice());
+    rewrite_index(tx, checkout, index, changed, &behind, |entry| {
+        base.get(&entry.file)
+            .filter(|heads| **heads != disk_after)
+            .cloned()
+    })?;
     Ok(excluded.inner)
 }
 
@@ -334,7 +327,6 @@ pub(crate) fn export(
     let blobs = trees::blobs_of(tx, tree, trama_sync::outdated(files, &index))?;
     let excluded = excluded(tx, checkout, root)?;
     let exported = trama_sync::export(root, &excluded.paths, files, &index, &blobs)?;
-    write_index(tx, checkout, &exported.upserted, &exported.removed)?;
     // O disco passa a refletir `heads`, menos nos arquivos que a escrita deixou como estavam, que
     // guardam os heads de antes.
     let disk = trees::disk_heads(tx, checkout)?;
@@ -343,28 +335,42 @@ pub(crate) fn export(
         .iter()
         .map(|file| (file.path.as_str(), file))
         .collect();
-    let after = updated(index, exported.upserted, &exported.removed);
+    let changed = (exported.upserted, exported.removed.as_slice());
+    let after = rewrite_index(tx, checkout, index, changed, &behind, |entry| {
+        let reflected = wanted
+            .get(entry.path.as_str())
+            .is_some_and(|file| entry.reflects(file));
+        (!reflected).then(|| behind.get(&entry.path).unwrap_or(&disk).clone())
+    })?;
     // Um arquivo sem entrada no índice, como um novo num caminho ocupado, não fica em
     // `mount_files_behind`; a montagem lembra que o disco não o tem, e o próximo sync escreve.
     let indexed: HashSet<&str> = after.iter().map(|entry| entry.path.as_str()).collect();
     let unwritten = wanted.keys().any(|path| !indexed.contains(path));
-    let behind_after: HashMap<String, Heads> = after
-        .into_iter()
-        .filter(|entry| {
-            !wanted
-                .get(entry.path.as_str())
-                .is_some_and(|file| entry.reflects(file))
-        })
-        .map(|entry| {
-            let heads = behind.get(&entry.path).unwrap_or(&disk).clone();
-            (entry.path, heads)
-        })
-        .collect();
-    if behind_after != behind {
-        write_behind(tx, checkout, &behind_after)?;
-    }
     trees::set_written(tx, checkout, heads, unwritten)?;
     Ok(exported.postponed)
+}
+
+/// Grava no índice o que a importação ou a escrita mudou e guarda os heads que o disco reflete
+/// em cada arquivo do índice novo que ficou atrás dos da montagem, pelos heads que `behind_of`
+/// devolve; `behind` são os de antes. Devolve o índice novo.
+fn rewrite_index(
+    tx: &Transaction<'_>,
+    checkout: CheckoutId,
+    index: Vec<IndexEntry>,
+    (upserted, removed): (Vec<IndexEntry>, &[String]),
+    behind: &HashMap<String, Heads>,
+    behind_of: impl Fn(&IndexEntry) -> Option<Heads>,
+) -> Result<Vec<IndexEntry>, DbError> {
+    write_index(tx, checkout, &upserted, removed)?;
+    let after = updated(index, upserted, removed);
+    let behind_after: HashMap<String, Heads> = after
+        .iter()
+        .filter_map(|entry| Some((entry.path.clone(), behind_of(entry)?)))
+        .collect();
+    if behind_after != *behind {
+        write_behind(tx, checkout, &behind_after)?;
+    }
+    Ok(after)
 }
 
 /// O índice depois de tirar `removed` e gravar `upserted`.

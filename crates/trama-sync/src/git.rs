@@ -7,7 +7,7 @@ use std::process::{Command, Output, Stdio};
 use trama_core::FileId;
 
 use crate::content::Read;
-use crate::{ContentHash, Edit, SyncError};
+use crate::{ContentHash, Edit, SyncError, paths};
 
 /// Os arquivos de uma revisão git, prontos para entrar numa árvore nova.
 #[derive(Debug, Clone)]
@@ -36,12 +36,7 @@ pub fn read_revision(
     };
     let mut entries = list(git_dir, &commit)?;
     entries.retain(|entry| {
-        let path = Path::new(&entry.path);
-        !excluded.iter().any(|excluded| path.starts_with(excluded))
-            && !entry
-                .path
-                .split('/')
-                .any(|part| part.eq_ignore_ascii_case(".git"))
+        !paths::through_git(&entry.path) && paths::excluded_by(&entry.path, excluded).is_none()
     });
     let objects: Vec<&str> = entries.iter().map(|entry| entry.object.as_str()).collect();
     let mut contents = cat(git_dir, &objects)?.into_iter();

@@ -15,13 +15,6 @@ use crate::{Content, ContentHash, File, IndexEntry, SyncError, disk, paths};
 const TEMPORARY_PREFIX: &str = ".trama-";
 const TEMPORARY_SUFFIX: &str = ".tmp";
 
-fn write_error(path: &Path, error: impl ToString) -> SyncError {
-    SyncError::Write {
-        path: path.to_path_buf(),
-        reason: error.to_string(),
-    }
-}
-
 /// O que a escrita fez no disco, para o índice da montagem.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Exported {
@@ -301,7 +294,7 @@ fn remove(root: &Path, relative: &str) -> Result<(), SyncError> {
     match fs::remove_file(&path) {
         Ok(()) => {}
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(write_error(&path, error)),
+        Err(error) => return Err(SyncError::write(&path, error)),
     }
     for dir in path.ancestors().skip(1) {
         if dir == root || fs::remove_dir(dir).is_err() {
@@ -321,7 +314,7 @@ fn write(
 ) -> Result<IndexEntry, SyncError> {
     let path = root.join(&file.path);
     let dir = path.parent().unwrap_or(root);
-    fs::create_dir_all(dir).map_err(|error| write_error(dir, error))?;
+    fs::create_dir_all(dir).map_err(|error| SyncError::write(dir, error))?;
     let temporary = match &file.content {
         Content::Text(text) => regular(dir, text.as_bytes(), file.executable).map(Temporary::File),
         Content::Binary(hash) => {
@@ -332,10 +325,10 @@ fn write(
         }
         Content::Link(target) => link(dir, target).map(Temporary::Link),
     };
-    let temporary = temporary.map_err(|error| write_error(&path, error))?;
+    let temporary = temporary.map_err(|error| SyncError::write(&path, error))?;
     temporary
         .persist(&path, overwrite)
-        .map_err(|error| write_error(&path, error))?;
+        .map_err(|error| SyncError::write(&path, error))?;
     let entry = disk::stat(root, &file.path)?;
     Ok(IndexEntry::of(
         file.id,

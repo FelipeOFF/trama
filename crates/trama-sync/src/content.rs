@@ -67,6 +67,14 @@ impl Content {
         }
     }
 
+    /// O hash do blob, quando o conteúdo é binário e o blob fica fora do documento.
+    pub fn blob(&self) -> Option<ContentHash> {
+        match self {
+            Content::Binary(hash) => Some(*hash),
+            Content::Text(_) | Content::Link(_) => None,
+        }
+    }
+
     /// O hash que o índice registra deste conteúdo; num link, o do alvo.
     pub fn hash(&self) -> ContentHash {
         match self {
