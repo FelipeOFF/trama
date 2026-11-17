@@ -5,11 +5,15 @@ Harness desktop local-first de agentes de codificação: threads persistentes em
 ## Workspace e checkouts
 
 **Workspace**:
-O que a pessoa abriu no Trama: um diretório qualquer ou um repositório git, com ou sem remote.
-_Avoid_: Projeto, repositório
+O que a pessoa abriu no Trama: um diretório qualquer, com ou sem git, que pode conter repositórios.
+_Avoid_: Projeto
+
+**Repositório**:
+Um repositório git que pertence a um workspace: a própria raiz, quando ela tem git, ou um repositório encontrado dentro dela.
+_Avoid_: Projeto, repo
 
 **Checkout**:
-Um diretório concreto de um workspace onde as threads trabalham. Sem git, o workspace tem um único checkout.
+Um diretório concreto de um workspace onde as threads trabalham; pode pertencer a um repositório do workspace. Cada diretório onde uma linha do tempo é montada é outro checkout.
 _Avoid_: Worktree (fora do sentido git), pasta
 
 **Checkout indisponível**:
@@ -18,6 +22,34 @@ Um checkout cujo caminho registrado não existe mais. Suas threads continuam vis
 **Marcador do checkout**:
 A identidade local que o Trama grava na pasta `.trama/` de um checkout, para reconhecê-lo depois de movido.
 _Avoid_: Lockfile, arquivo de projeto
+
+## Árvore e linhas do tempo
+
+**Árvore**:
+Os arquivos de um checkout como um documento versionado que se mescla sem conflito.
+_Avoid_: Worktree, snapshot
+
+**Linha do tempo**:
+Um ramo da árvore. Nasce de um fork e pode ser mesclada em outra linha do tempo da mesma árvore.
+_Avoid_: Timeline, branch
+
+**Linha do tempo montada**:
+A linha do tempo que um checkout mostra no disco. Um checkout monta uma por vez.
+_Avoid_: Mount
+
+**Sync do checkout**:
+Trazer as edições do disco para a linha do tempo montada e escrever no disco o que mudou nela.
+
+**Epoch**:
+O corte da árvore depois de uma compactação; o histórico anterior a ele é descartado.
+
+**Instância**:
+Uma instalação do Trama com o seu próprio banco.
+_Avoid_: Réplica
+
+**Pacote de mudanças**:
+As mudanças de uma árvore que uma instância exporta para outra.
+_Avoid_: Pack, patch
 
 ## Threads e turnos
 
