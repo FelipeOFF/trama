@@ -1,4 +1,4 @@
-use trama_core::IdError;
+use trama_core::{EvolutionError, IdError};
 
 /// Erros do banco local.
 #[derive(Debug, thiserror::Error)]
@@ -77,9 +77,9 @@ pub enum DbError {
     /// Uma transição de estado que o turno não permite.
     #[error(transparent)]
     InvalidTransition(#[from] trama_core::InvalidTransition),
-    /// O conteúdo gravado de uma mensagem não é JSON válido.
-    #[error("o conteúdo gravado da mensagem é inválido: {0}")]
-    Content(#[from] serde_json::Error),
+    /// O conteúdo gravado de uma mensagem não chegou à versão atual do formato; nada foi regravado.
+    #[error("o conteúdo gravado da mensagem não pôde ser lido: {0}")]
+    Content(#[from] EvolutionError),
     /// Um nome vazio ou só com espaços.
     #[error("o nome não pode ficar vazio")]
     EmptyName,

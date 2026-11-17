@@ -5,29 +5,34 @@
 
 use rusqlite::{OptionalExtension, Transaction, params};
 use trama_core::{
-    ContentBlock, Message, ModelRef, MutationVersion, QueuedId, QueuedMessage, Role, ThreadId,
-    Timestamp, Turn, TurnId, TurnState,
+    ContentBlock, Decoded, Message, ModelRef, MutationVersion, QueuedId, QueuedMessage, Role,
+    ThreadId, Timestamp, Turn, TurnId, TurnState,
 };
 
+use crate::content::{self, Evolved};
 use crate::threads::{claim_version, load_thread};
 use crate::turns::{
-    CONTENT_VERSION, ensure_accepts_prompt, insert_message, load_turn, open_turn_with,
-    set_turn_state,
+    ensure_accepts_prompt, insert_message, load_turn, open_turn_with, set_turn_state,
 };
 use crate::{Db, DbError};
 
-const QUEUE_COLUMNS: &str = "id, thread_id, seq, content_json, created_at";
+const QUEUE_COLUMNS: &str = "id, thread_id, seq, content_json, content_version, created_at";
 
-struct RawQueued(Vec<u8>, Vec<u8>, u32, String, i64);
+struct RawQueued(Vec<u8>, Vec<u8>, u32, String, u32, i64);
 
 impl RawQueued {
-    fn into_queued(self) -> Result<QueuedMessage, DbError> {
-        Ok(QueuedMessage {
-            id: QueuedId::from_bytes(&self.0)?,
-            thread_id: ThreadId::from_bytes(&self.1)?,
-            seq: self.2,
-            content: serde_json::from_str(&self.3)?,
-            created_at: Timestamp::from_millis(self.4),
+    /// A mensagem da fila, com o conteúdo evoluído até a versão atual do formato.
+    fn into_queued(self) -> Result<Decoded<QueuedMessage>, DbError> {
+        let content = content::decode(self.4, &self.3)?;
+        Ok(Decoded {
+            value: QueuedMessage {
+                id: QueuedId::from_bytes(&self.0)?,
+                thread_id: ThreadId::from_bytes(&self.1)?,
+                seq: self.2,
+                content: content.value,
+                created_at: Timestamp::from_millis(self.5),
+            },
+            evolved_from: content.evolved_from,
         })
     }
 }
@@ -39,13 +44,14 @@ fn read_queued(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawQueued> {
         row.get(2)?,
         row.get(3)?,
         row.get(4)?,
+        row.get(5)?,
     ))
 }
 
 fn read_queue(
     conn: &rusqlite::Connection,
     thread: ThreadId,
-) -> Result<Vec<QueuedMessage>, DbError> {
+) -> Result<Vec<Decoded<QueuedMessage>>, DbError> {
     let mut statement = conn.prepare(&format!(
         "SELECT {QUEUE_COLUMNS} FROM queued_messages WHERE thread_id = ?1 ORDER BY seq"
     ))?;
@@ -66,6 +72,7 @@ pub(crate) fn enqueue(
         |row| row.get(0),
     )?;
     let id = QueuedId::new();
+    let (version, json) = content::encode(content)?;
     tx.execute(
         "INSERT INTO queued_messages (id, thread_id, seq, content_json, content_version,
          created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
@@ -73,8 +80,8 @@ pub(crate) fn enqueue(
             id.as_bytes(),
             thread.as_bytes(),
             seq,
-            serde_json::to_string(content)?,
-            CONTENT_VERSION,
+            json,
+            version,
             now.as_millis()
         ],
     )?;
@@ -94,7 +101,7 @@ pub(crate) fn take_queue(
 ) -> Result<Vec<Vec<ContentBlock>>, DbError> {
     let contents = read_queue(tx, thread)?
         .into_iter()
-        .map(|queued| queued.content)
+        .map(|queued| queued.value.content)
         .collect();
     tx.execute(
         "DELETE FROM queued_messages WHERE thread_id = ?1",
@@ -117,9 +124,24 @@ fn open_turn_id(tx: &Transaction<'_>, thread: ThreadId) -> Result<Option<TurnId>
 
 impl Db {
     /// A fila da thread, na ordem em que vai ser entregue.
+    ///
+    /// Como no transcript, um conteúdo gravado numa versão antiga do formato volta na versão
+    /// atual e é regravado nela; se algum não chega à versão atual, nada é regravado.
     pub fn queue(&self, thread: ThreadId) -> Result<Vec<QueuedMessage>, DbError> {
         load_thread(&self.conn, thread)?;
-        read_queue(&self.conn, thread)
+        let queue = read_queue(&self.conn, thread)?;
+        let evolved: Vec<_> = queue
+            .iter()
+            .filter_map(|queued| {
+                queued.evolved_from.map(|from| Evolved {
+                    id: *queued.value.id.as_bytes(),
+                    from,
+                    blocks: queued.value.content.clone(),
+                })
+            })
+            .collect();
+        content::rewrite(self, "queued_messages", &evolved)?;
+        Ok(queue.into_iter().map(|queued| queued.value).collect())
     }
 
     /// Entrega a fila numa pausa do turno aberto: cada mensagem da fila vira uma mensagem `user`
