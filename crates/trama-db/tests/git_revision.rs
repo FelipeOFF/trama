@@ -514,3 +514,24 @@ fn the_revision_is_read_the_same_under_a_git_environment_and_configs_that_break_
         String::from_utf8_lossy(&child.stderr)
     );
 }
+
+#[test]
+fn in_a_linked_git_worktree_the_revision_is_read_from_the_head_of_that_worktree() {
+    let (mut env, _, root) = repository();
+    write(&root, "README.md", "principal\n");
+    commit(&root, &["README.md"], "principal");
+    let worktree = env.dir.path().join("ramo");
+    let target = worktree.to_str().unwrap();
+    common::git(&root, &["worktree", "add", "-q", "-b", "ramo", target]);
+    write(&worktree, "README.md", "do ramo\n");
+    commit(&worktree, &["README.md"], "no ramo");
+    let checkout = env.db.open_dir(&worktree).unwrap().checkout.id;
+
+    let timeline = env.db.tree_from_git_revision(checkout, "HEAD").unwrap();
+
+    let files = env.db.timeline_files(timeline.id).unwrap();
+    assert_eq!(
+        content(&files, "README.md"),
+        &FileContent::Text("do ramo\n".to_owned())
+    );
+}

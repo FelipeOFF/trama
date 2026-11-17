@@ -25,8 +25,7 @@ pub struct Revision {
 /// Os arquivos seguem as regras de conteúdo do disco: texto UTF-8 de até [`crate::TEXT_LIMIT`]
 /// bytes, o resto binário, e links pelo alvo. Submódulos ficam de fora, e também toda pasta `.git`,
 /// que só uma árvore montada à mão teria, e os caminhos de `excluded`, relativos à raiz, como o
-/// marcador. Devolve `None` quando a revisão não existe ou
-/// não aponta para um commit.
+/// marcador. Devolve `None` quando a revisão não existe ou não aponta para um commit.
 pub fn read_revision(
     git_dir: &Path,
     revision: &str,
