@@ -84,6 +84,17 @@ O Felipe confirmou o fechamento do grill (R6-Q4), condicionado à validação da
 | E40 `adoption-whole-workspace` | Quando o repositório adotado é a raiz do workspace antigo, o workspace antigo vem inteiro: os checkouts que não viram repositório do workspace que abre (como um repositório interno de um repositório interno, E38) entram como checkouts comuns, com as threads, e o workspace antigo é apagado. |
 | E41 `merge-missing-checkout` | Se o diretório de um checkout envolvido no merge sumiu, o merge acontece sem ele e devolve um aviso, em vez de dar erro. |
 
+## Revisão de código
+
+| Id | Decisão |
+|---|---|
+| E42 `pack-validation` | Um pacote vindo de outra instância é conferido inteiro antes de gravar e recusado sem gravar nada quando traz caminho com `..`, absoluto, vazio ou com parte `.`, `.git` ou o marcador em qualquer nível (sem diferenciar maiúsculas), blob cujo hash não bate, blob citado que falta, ou dependência que não está no pacote nem na árvore. Emenda a E19, que só recusava epoch diferente. |
+| E43 `no-write-through-link` | O sync nunca escreve nem apaga um arquivo através de uma pasta que é symlink no disco: o arquivo fica para o próximo sync, com o motivo. |
+| E44 `extra-unavailability` | Além dos motivos já decididos, ficam indisponíveis com o motivo: compactar enquanto o disco de algum checkout espera um merge (senão o sync seguinte desfaria o merge); compactar uma árvore sem nenhuma linha do tempo viva; montar uma linha do tempo arquivada (senão a compactação apagaria uma linha do tempo montada). |
+| E45 `build-extras` | Ficam a dependência `sha2`, que já vinha pelo Automerge, para os hashes de conteúdo, e o `opt-level = 3` só para as dependências no perfil dev, porque sem ele 1 MiB de texto leva até 21 s nos testes. |
+| E46 `case-insensitive-collision` | Dois caminhos que só diferem em maiúsculas e minúsculas contam como colisão em qualquer sistema, com o sufixo ` (conflito …)` da E05, para o resultado ser igual em toda instância (o disco padrão do macOS não diferencia). Num repositório Linux com `README` e `readme`, um dos dois ganha o sufixo no Trama. |
+| E47 `foreign-checkout-excluded` | A árvore de um checkout deixa de fora toda pasta dentro dele que já é checkout de qualquer workspace, inclusive um repositório que a E39 deixou em outro workspace (como `acme/clientes/web` dentro de `acme`), para duas árvores nunca cobrirem os mesmos arquivos. |
+
 ## Em aberto
 
 - Nada. O grill fechou com a E34 validada no app de referência.
