@@ -189,7 +189,20 @@ impl Db {
     /// checkout. Os seguintes trazem para a linha do tempo montada o que mudou no disco desde o
     /// último sync. Nada fica gravado se o disco não pôde ser lido. Num checkout sem escrita, o
     /// sync só importa e devolve [`SyncWarning::NotWritable`].
+    ///
+    /// O sync do checkout da raiz de um workspace roda também o sync dos checkouts dos
+    /// repositórios internos, cada um na própria transação, depois do sync da raiz.
     pub fn sync_checkout(&mut self, checkout: CheckoutId) -> Result<Synced, DbError> {
+        let (synced, inner) = self.sync_alone(checkout)?;
+        for repository in inner {
+            self.sync_alone(repository)?;
+        }
+        Ok(synced)
+    }
+
+    /// O sync de um checkout só, numa transação; devolve também os checkouts de repositório que
+    /// ficam dentro dele.
+    fn sync_alone(&mut self, checkout: CheckoutId) -> Result<(Synced, Vec<CheckoutId>), DbError> {
         self.write(|tx, clock| {
             let now = clock.now();
             let root = checkout_root(tx, checkout)?;
@@ -203,12 +216,9 @@ impl Db {
             let (mut tree, timeline) = mounted_tree(tx, checkout, trees::actor(tx)?, now)?;
             let index = read_index(tx, checkout)?;
             // Cada repositório interno tem a própria árvore; a da raiz deixa as pastas deles de fora.
+            let inner = inner_checkouts(tx, checkout, root)?;
             let mut excluded = marker::local_paths();
-            excluded.extend(
-                inner_checkouts(tx, checkout, root)?
-                    .into_iter()
-                    .map(|(_, path)| path),
-            );
+            excluded.extend(inner.iter().map(|(_, path)| path.clone()));
             let import = trama_sync::import(root, &excluded, &index)?;
             let info = CommitInfo {
                 message: "import from disk",
@@ -228,10 +238,11 @@ impl Db {
                     reason: error.to_string(),
                 });
             }
-            Ok(Synced {
+            let synced = Synced {
                 timeline: trees::timeline(tx, timeline.id)?,
                 warnings,
-            })
+            };
+            Ok((synced, inner.into_iter().map(|(id, _)| id).collect()))
         })
     }
 }

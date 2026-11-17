@@ -11,7 +11,7 @@ use std::sync::Arc;
 use common::git;
 use tempfile::TempDir;
 use trama_core::{Checkout, FixedClock};
-use trama_db::{Db, Opened, TimelineFile};
+use trama_db::{Db, FileContent, Opened, TimelineFile};
 
 struct Env {
     _dir: TempDir,
@@ -152,4 +152,38 @@ fn each_repository_checkout_has_its_own_tree_following_its_own_gitignore() {
         env.tree_paths(&api),
         [".gitignore", ".trama/.gitignore", "debug.log", "main.rs"]
     );
+}
+
+#[test]
+fn the_sync_of_the_root_also_syncs_the_repositories_and_an_edit_from_the_root_reaches_their_tree() {
+    let mut env = env();
+    env.repo("api");
+    env.repo("clientes/web");
+    env.write("api/main.rs", "fn main() {}\n");
+    env.write("clientes/web/index.html", "<p>web</p>\n");
+    let opened = env.open();
+    let api = env.checkout(&opened, "api");
+    let web = env.checkout(&opened, "clientes/web");
+
+    env.db.sync_checkout(opened.checkout.id).unwrap();
+    assert_eq!(env.tree_paths(&api), [".trama/.gitignore", "main.rs"]);
+    assert_eq!(env.tree_paths(&web), [".trama/.gitignore", "index.html"]);
+
+    // Uma thread na raiz edita o repositório pelo caminho dele dentro da raiz.
+    env.write("api/main.rs", "fn main() { println!(\"oi\"); }\n");
+    env.write("api/src/lib.rs", "// lib\n");
+    let synced = env.db.sync_checkout(opened.checkout.id).unwrap();
+
+    assert!(synced.warnings.is_empty(), "{:?}", synced.warnings);
+    let timeline = env.db.mounted_timeline(api.id).unwrap().unwrap();
+    let files = env.db.timeline_files(timeline.id).unwrap();
+    assert_eq!(
+        paths(&files),
+        [".trama/.gitignore", "main.rs", "src/lib.rs"]
+    );
+    assert_eq!(
+        files[1].content,
+        FileContent::Text("fn main() { println!(\"oi\"); }\n".to_owned())
+    );
+    assert_eq!(env.tree_paths(&opened.checkout), [".trama/.gitignore"]);
 }
