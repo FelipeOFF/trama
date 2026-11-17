@@ -94,3 +94,64 @@ fn a_later_sync_brings_the_files_created_edited_and_deleted_on_disk_to_the_mount
     };
     assert_eq!(edited(&after), edited(&before));
 }
+
+fn paths(files: &[TimelineFile]) -> Vec<&str> {
+    files
+        .iter()
+        .map(|file| file.path.to_str().unwrap())
+        .collect()
+}
+
+#[test]
+fn the_sync_follows_the_gitignore_of_a_directory_without_git() {
+    let mut env = common::env();
+    let checkout = env.opened.checkout.id;
+    let root = env.opened.checkout.root.clone();
+    fs::remove_dir_all(root.join(".trama")).unwrap();
+    // Um .gitignore acima do checkout não vale para ele.
+    write(env.dir.path(), ".gitignore", "*.md\n");
+    write(&root, ".gitignore", "target/\n*.log\n!keep.log\n");
+    write(&root, "README.md", "leia\n");
+    write(&root, "target/debug/app", "binário");
+    write(&root, "erro.log", "erro\n");
+    write(&root, "keep.log", "fica\n");
+    write(&root, "src/.gitignore", "gen/\n");
+    write(&root, "src/gen/out.rs", "// gerado\n");
+    write(&root, "src/lib.rs", "// lib\n");
+    write(&root, ".env", "A=1\n");
+
+    let synced = env.db.sync_checkout(checkout).unwrap();
+
+    let files = env.db.timeline_files(synced.timeline.id).unwrap();
+    assert_eq!(
+        paths(&files),
+        [
+            ".env",
+            ".gitignore",
+            "README.md",
+            "keep.log",
+            "src/.gitignore",
+            "src/lib.rs"
+        ]
+    );
+}
+
+#[test]
+fn the_sync_never_brings_dot_git_nor_the_marker_and_versions_the_rest_of_dot_trama() {
+    let mut env = common::env();
+    let root = env.opened.checkout.root.clone();
+    common::git(&root, &["init", "-q"]);
+    let checkout = env.db.open_dir(&root).unwrap().checkout.id;
+    write(&root, "vendor/lib/.git", "gitdir: ../../.git/modules/lib\n");
+    write(&root, "vendor/lib/lib.rs", "// lib\n");
+    // Sem o .gitignore de .trama/, o marcador continua fora.
+    fs::remove_file(root.join(".trama/.gitignore")).unwrap();
+    write(&root, ".trama/checkout.local.json.tmp", "{}");
+    write(&root, ".trama/notas.md", "notas\n");
+    assert!(root.join(".trama/checkout.local.json").is_file());
+
+    let synced = env.db.sync_checkout(checkout).unwrap();
+
+    let files = env.db.timeline_files(synced.timeline.id).unwrap();
+    assert_eq!(paths(&files), [".trama/notas.md", "vendor/lib/lib.rs"]);
+}
