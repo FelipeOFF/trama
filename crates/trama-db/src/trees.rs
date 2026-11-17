@@ -201,6 +201,31 @@ pub(crate) fn set_disk_heads(
     Ok(())
 }
 
+/// Se a última escrita deixou de fora do disco do checkout um arquivo da linha do tempo que o
+/// índice não tem, como um arquivo novo num caminho ocupado.
+pub(crate) fn unwritten(conn: &Connection, checkout: CheckoutId) -> Result<bool, DbError> {
+    Ok(conn.query_row(
+        "SELECT unwritten FROM mounts WHERE checkout_id = ?1",
+        [checkout.as_bytes()],
+        |row| row.get(0),
+    )?)
+}
+
+/// O disco do checkout passa a refletir `heads`, menos os arquivos que a escrita deixou de fora
+/// quando `unwritten`.
+pub(crate) fn set_written(
+    tx: &Transaction<'_>,
+    checkout: CheckoutId,
+    heads: &Heads,
+    unwritten: bool,
+) -> Result<(), DbError> {
+    tx.execute(
+        "UPDATE mounts SET disk_heads = ?2, unwritten = ?3 WHERE checkout_id = ?1",
+        params![checkout.as_bytes(), heads.to_bytes(), unwritten],
+    )?;
+    Ok(())
+}
+
 /// Os checkouts que montam a linha do tempo, do mais antigo para o mais novo.
 pub(crate) fn mounting(
     conn: &Connection,

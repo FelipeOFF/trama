@@ -57,6 +57,9 @@ CREATE TABLE mounts (
     -- sem escrita, a linha do tempo fica à frente do disco; a importação parte destes heads, e não
     -- dos da linha do tempo, para que o texto do disco não desfaça o que veio do merge.
     disk_heads  BLOB    NOT NULL CHECK (length(disk_heads) > 0 AND length(disk_heads) % 32 = 0),
+    -- Se a escrita deixou de fora do disco um arquivo da linha do tempo que o índice não tem, como
+    -- um arquivo novo num caminho ocupado; o próximo sync escreve de novo.
+    unwritten   INTEGER NOT NULL DEFAULT 0 CHECK (unwritten IN (0, 1)),
     created_at  INTEGER NOT NULL
 ) STRICT;
 

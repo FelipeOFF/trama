@@ -1,7 +1,7 @@
 //! O sync do checkout: traz o disco para a linha do tempo montada, escreve no disco o que mudou
 //! nela e guarda o índice da montagem.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, OptionalExtension, ToSql, Transaction};
@@ -326,7 +326,12 @@ pub(crate) fn export(
         .iter()
         .map(|file| (file.path.as_str(), file))
         .collect();
-    let behind_after: HashMap<String, Heads> = updated(index, exported.upserted, &exported.removed)
+    let after = updated(index, exported.upserted, &exported.removed);
+    // Um arquivo sem entrada no índice, como um novo num caminho ocupado, não fica em
+    // `mount_files_behind`; a montagem lembra que o disco não o tem, e o próximo sync escreve.
+    let indexed: HashSet<&str> = after.iter().map(|entry| entry.path.as_str()).collect();
+    let unwritten = wanted.keys().any(|path| !indexed.contains(path));
+    let behind_after: HashMap<String, Heads> = after
         .into_iter()
         .filter(|entry| {
             !wanted
@@ -341,7 +346,7 @@ pub(crate) fn export(
     if behind_after != behind {
         write_behind(tx, checkout, &behind_after)?;
     }
-    trees::set_disk_heads(tx, checkout, heads)?;
+    trees::set_written(tx, checkout, heads, unwritten)?;
     Ok(exported.postponed)
 }
 
@@ -477,6 +482,7 @@ impl Db {
                     // escrita que pulou arquivos.
                     if trees::disk_heads(tx, checkout)? != heads
                         || !read_behind(tx, checkout)?.is_empty()
+                        || trees::unwritten(tx, checkout)?
                     {
                         let files = tree.files(&heads)?;
                         let postponed = export(tx, checkout, timeline.tree_id, &heads, &files)?;
