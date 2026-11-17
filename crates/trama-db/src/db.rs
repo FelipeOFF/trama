@@ -108,6 +108,20 @@ impl Db {
         tx.commit()?;
         Ok(value)
     }
+
+    /// Grava, numa transação `BEGIN IMMEDIATE`, o que uma leitura precisou acertar sem mudar o
+    /// conteúdo lógico, como um payload evoluído até a versão atual.
+    ///
+    /// Recebe `&self` porque roda depois de uma leitura; sem erro, faz o commit.
+    pub(crate) fn rewrite(
+        &self,
+        change: impl FnOnce(&Transaction<'_>) -> Result<(), DbError>,
+    ) -> Result<(), DbError> {
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        change(&tx)?;
+        tx.commit()?;
+        Ok(())
+    }
 }
 
 /// Lê a versão de schema de um banco que já existe sem escrever nada nele.

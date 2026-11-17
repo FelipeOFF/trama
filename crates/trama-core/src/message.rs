@@ -1,7 +1,9 @@
 //! Mensagens do transcript, com conteúdo em blocos tipados.
 
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 
+use crate::evolution::{Evolving, Step};
 use crate::{MessageId, ThreadId, Timestamp, TurnId};
 
 /// Quem fala numa mensagem.
@@ -64,6 +66,33 @@ pub enum ContentBlock {
     },
 }
 
+/// O conteúdo de uma mensagem como ele é gravado: os blocos dentro de um objeto, que pode ganhar
+/// campos sem mudar de forma.
+///
+/// Versões: a v1 era a lista de blocos solta; a v2 põe a lista em `blocks`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MessageContent {
+    /// Os blocos, em ordem.
+    pub blocks: Vec<ContentBlock>,
+}
+
+impl Evolving for MessageContent {
+    const KIND: &'static str = "message_content";
+    const CURRENT: u32 = 2;
+    const STEPS: &'static [Step] = &[Step {
+        from: 1,
+        evolve: wrap_blocks,
+    }];
+}
+
+/// v1 → v2: a lista de blocos passa para o campo `blocks`.
+fn wrap_blocks(value: Value) -> Result<Value, String> {
+    if !value.is_array() {
+        return Err("a v1 do conteúdo é uma lista de blocos".to_owned());
+    }
+    Ok(json!({ "blocks": value }))
+}
+
 /// Um item do transcript dentro de um turno.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Message {
@@ -86,6 +115,7 @@ pub struct Message {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::evolution::{decode, encode};
 
     #[test]
     fn every_block_round_trips_through_json() {
@@ -114,6 +144,31 @@ mod tests {
 
         assert_eq!(back, blocks);
         assert!(json.contains(r#""type":"tool_use""#));
+    }
+
+    #[test]
+    fn content_stored_as_a_bare_v1_list_reads_as_the_current_version_with_the_same_blocks() {
+        let v1 = r#"[{"type":"text","text":"olá"},{"type":"tool_result","tool_use_id":"toolu_1","content":"ok"}]"#;
+
+        let decoded = decode::<MessageContent>(1, v1).unwrap();
+
+        assert_eq!(decoded.evolved_from, Some(1));
+        assert_eq!(
+            decoded.value.blocks,
+            [
+                ContentBlock::Text {
+                    text: "olá".to_owned(),
+                },
+                ContentBlock::ToolResult {
+                    tool_use_id: "toolu_1".to_owned(),
+                    content: "ok".to_owned(),
+                    is_error: false,
+                },
+            ]
+        );
+        let (version, json) = encode(&decoded.value).unwrap();
+        assert_eq!(version, 2);
+        assert!(json.starts_with(r#"{"blocks":[{"type":"text""#));
     }
 
     #[test]

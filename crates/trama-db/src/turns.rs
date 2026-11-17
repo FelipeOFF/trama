@@ -5,23 +5,22 @@ use std::path::Path;
 
 use rusqlite::{OptionalExtension, Transaction, params};
 use trama_core::{
-    ContentBlock, FailureCategory, Message, MessageId, ModelRef, MutationVersion, QueuedMessage,
-    Role, Runner, RunnerId, RunnerKind, StopReason, Thread, ThreadId, ThreadStatus, Timestamp,
-    TokenUsage, Turn, TurnId, TurnState,
+    ContentBlock, Decoded, FailureCategory, Message, MessageId, ModelRef, MutationVersion,
+    QueuedMessage, Role, Runner, RunnerId, RunnerKind, StopReason, Thread, ThreadId, ThreadStatus,
+    Timestamp, TokenUsage, Turn, TurnId, TurnState,
 };
 
+use crate::content::{self, Evolved};
 use crate::queue::{enqueue, take_queue};
 use crate::threads::{claim_version, load_thread};
 use crate::{Db, DbError};
-
-/// A versão do formato JSON do conteúdo das mensagens.
-pub(crate) const CONTENT_VERSION: u32 = 1;
 
 pub(crate) const TURN_COLUMNS: &str = "id, thread_id, turn_index, runner_id, provider_id, model_id, state, \
                             stop_reason, failure_category, failure_message, resume_at, \
                             input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, \
                             started_at, finished_at";
-const MESSAGE_COLUMNS: &str = "id, thread_id, turn_id, seq, role, content_json, created_at";
+const MESSAGE_COLUMNS: &str =
+    "id, thread_id, turn_id, seq, role, content_json, content_version, created_at";
 
 /// O transcript de uma thread: os turnos em ordem, cada um com as suas mensagens.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -228,6 +227,7 @@ pub(crate) struct RawMessage {
     seq: u32,
     role: String,
     content: String,
+    content_version: u32,
     created_at: i64,
 }
 
@@ -239,20 +239,26 @@ pub(crate) fn read_message(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawMessa
         seq: row.get(3)?,
         role: row.get(4)?,
         content: row.get(5)?,
-        created_at: row.get(6)?,
+        content_version: row.get(6)?,
+        created_at: row.get(7)?,
     })
 }
 
 impl RawMessage {
-    pub(crate) fn into_message(self) -> Result<Message, DbError> {
-        Ok(Message {
-            id: MessageId::from_bytes(&self.id)?,
-            thread_id: ThreadId::from_bytes(&self.thread_id)?,
-            turn_id: TurnId::from_bytes(&self.turn_id)?,
-            seq: self.seq,
-            role: parse_role(&self.role)?,
-            content: serde_json::from_str(&self.content)?,
-            created_at: Timestamp::from_millis(self.created_at),
+    /// A mensagem, com o conteúdo evoluído até a versão atual do formato.
+    pub(crate) fn into_message(self) -> Result<Decoded<Message>, DbError> {
+        let content = content::decode(self.content_version, &self.content)?;
+        Ok(Decoded {
+            value: Message {
+                id: MessageId::from_bytes(&self.id)?,
+                thread_id: ThreadId::from_bytes(&self.thread_id)?,
+                turn_id: TurnId::from_bytes(&self.turn_id)?,
+                seq: self.seq,
+                role: parse_role(&self.role)?,
+                content: content.value,
+                created_at: Timestamp::from_millis(self.created_at),
+            },
+            evolved_from: content.evolved_from,
         })
     }
 }
@@ -319,6 +325,7 @@ pub(crate) fn insert_message(
         |row| row.get(0),
     )?;
     let id = MessageId::new();
+    let (version, json) = content::encode(content)?;
     tx.execute(
         "INSERT INTO messages (id, thread_id, turn_id, seq, role, content_json, content_version,
          created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
@@ -328,8 +335,8 @@ pub(crate) fn insert_message(
             turn.id.as_bytes(),
             seq,
             role.name(),
-            serde_json::to_string(content)?,
-            CONTENT_VERSION,
+            json,
+            version,
             now.as_millis()
         ],
     )?;
@@ -591,14 +598,29 @@ impl Db {
     }
 
     /// O transcript da thread: os turnos em ordem, cada um com as suas mensagens.
+    ///
+    /// Uma mensagem gravada numa versão antiga do formato volta na versão atual e é regravada
+    /// nela, sem subir a `mutation_version`. Se algum conteúdo não chega à versão atual, a leitura
+    /// falha com [`DbError::Content`] e nada é regravado.
     pub fn load_transcript(&self, thread: ThreadId) -> Result<Transcript, DbError> {
         let thread = load_thread(&self.conn, thread)?;
         let mut messages: HashMap<TurnId, Vec<Message>> = HashMap::new();
+        let mut evolved = Vec::new();
         let mut statement = self.conn.prepare(&format!(
             "SELECT {MESSAGE_COLUMNS} FROM messages WHERE thread_id = ?1 ORDER BY turn_id, seq"
         ))?;
         for row in statement.query_map([thread.id.as_bytes()], read_message)? {
-            let message = row?.into_message()?;
+            let Decoded {
+                value: message,
+                evolved_from,
+            } = row?.into_message()?;
+            if let Some(from) = evolved_from {
+                evolved.push(Evolved {
+                    id: *message.id.as_bytes(),
+                    from,
+                    blocks: message.content.clone(),
+                });
+            }
             messages.entry(message.turn_id).or_default().push(message);
         }
         let mut statement = self.conn.prepare(&format!(
@@ -612,6 +634,7 @@ impl Db {
                 Ok(TurnRecord { turn, messages })
             })
             .collect::<Result<_, DbError>>()?;
+        content::rewrite(self, "messages", &evolved)?;
         Ok(Transcript { thread, turns })
     }
 
