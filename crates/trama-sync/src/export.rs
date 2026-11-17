@@ -42,14 +42,19 @@ pub struct Postponed {
 }
 
 /// Por que a escrita deixou um caminho do disco para o próximo sync.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum PostponeReason {
     /// O arquivo mudou no disco depois do último sync e a mudança ainda não entrou na árvore; o
     /// próximo sync a importa.
+    #[error("o arquivo mudou no disco depois do último sync")]
     Changed,
     /// O caminho tem algo que o índice não conhece e que a árvore nunca importou, como um arquivo
     /// ignorado pelo `.gitignore` do checkout.
+    #[error("o caminho tem um arquivo que a árvore nunca importou")]
     Occupied,
+    /// A escrita falhou, pelo motivo dado, como uma pasta sem permissão de escrita.
+    #[error("{0}")]
+    Failed(String),
 }
 
 /// Os arquivos da linha do tempo que o disco, pelo índice, ainda não tem como estão nela.
@@ -75,8 +80,9 @@ pub fn outdated<'a>(files: &'a [File], index: &[IndexEntry]) -> Vec<&'a File> {
 /// Antes de substituir ou apagar um arquivo, confere que o disco ainda tem o que o índice registra,
 /// pelo conteúdo. Um arquivo que mudou depois do último sync e ainda não entrou na árvore não é
 /// tocado: ele fica em [`Exported::postponed`], o índice deixa de confiar no mtime dele, e o
-/// próximo sync o importa. Um arquivo que muda de caminho só sai do caminho antigo quando é escrito
-/// no novo.
+/// próximo sync o importa. O mesmo vale para um caminho que o índice não tem e onde já há algo, e
+/// para o arquivo cuja escrita falhou. Um arquivo que muda de caminho só sai do caminho antigo
+/// quando é escrito no novo.
 ///
 /// Cada arquivo é escrito por inteiro num temporário na pasta de destino e só então renomeado
 /// para o caminho: quem olha o disco nunca vê um arquivo pela metade. O bit de execução é mantido,
@@ -128,14 +134,23 @@ pub fn export(
         }
     }
     for entry in gone {
-        plan.remove(entry)?;
+        plan.remove(entry);
     }
+    let mut failed = HashSet::new();
     for (file, overwrite) in writes {
-        let written = write(root, file, blobs, overwrite)?;
-        plan.exported.upserted.push(written);
+        match write(root, file, blobs, overwrite) {
+            Ok(written) => plan.exported.upserted.push(written),
+            Err(error @ SyncError::Document(_)) => return Err(error),
+            Err(error) => {
+                plan.fail(&file.path, error);
+                failed.insert(file.id);
+            }
+        }
     }
     for entry in sources {
-        plan.remove(entry)?;
+        if !failed.contains(&entry.file) {
+            plan.remove(entry);
+        }
     }
     Ok(plan.exported)
 }
@@ -203,10 +218,19 @@ impl<'a> Plan<'a> {
         occupied
     }
 
-    fn remove(&mut self, entry: &IndexEntry) -> Result<(), SyncError> {
-        remove(self.root, &entry.path)?;
-        self.exported.removed.push(entry.path.clone());
-        Ok(())
+    /// Apaga o arquivo da entrada; se não der, ele fica no disco e no índice até o próximo sync.
+    fn remove(&mut self, entry: &IndexEntry) {
+        match remove(self.root, &entry.path) {
+            Ok(()) => self.exported.removed.push(entry.path.clone()),
+            Err(error) => self.fail(&entry.path, error),
+        }
+    }
+
+    fn fail(&mut self, path: &str, error: SyncError) {
+        self.exported.postponed.push(Postponed {
+            path: path.to_owned(),
+            reason: PostponeReason::Failed(error.to_string()),
+        });
     }
 }
 
@@ -244,7 +268,7 @@ fn remove(root: &Path, relative: &str) -> Result<(), SyncError> {
 }
 
 /// Escreve um arquivo de forma atômica e devolve como ele ficou no disco. Sem `overwrite`, um
-/// caminho ocupado é um erro.
+/// caminho ocupado é um erro. Só um blob que falta é [`SyncError::Document`]; o resto é do disco.
 fn write(
     root: &Path,
     file: &File,

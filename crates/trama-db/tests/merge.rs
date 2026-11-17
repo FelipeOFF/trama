@@ -404,3 +404,66 @@ fn the_merge_never_overwrites_a_file_the_target_never_imported_such_as_an_ignore
         ""
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn a_file_the_merge_cannot_write_waits_for_the_next_sync_without_stopping_the_others() {
+    use std::os::unix::fs::PermissionsExt;
+    use trama_db::{MergeWarning, PostponeReason};
+
+    let (mut env, main, fork, agent) = with_agent();
+    let root = env.opened.checkout.root.clone();
+    let lock = |mode: u32| {
+        fs::set_permissions(root.join("src"), fs::Permissions::from_mode(mode)).unwrap();
+    };
+    fs::rename(agent.root.join("a.txt"), agent.root.join("src/a.txt")).unwrap();
+    write(&agent.root, "b.txt", "b\n");
+
+    lock(0o555);
+    let merged = env.db.merge_timeline(fork.id, main.id);
+    lock(0o755);
+    let merged = merged.unwrap();
+
+    assert!(
+        matches!(
+            merged.warnings.as_slice(),
+            [MergeWarning::Postponed { checkout, path, reason: PostponeReason::Failed(reason) }]
+                if *checkout == env.opened.checkout.id
+                    && *path == Path::new("src/a.txt")
+                    && !reason.is_empty()
+        ),
+        "{:?}",
+        merged.warnings
+    );
+    // O arquivo só sai do caminho antigo quando chega no novo.
+    assert_eq!(
+        disk_paths(&root),
+        [
+            ".trama/",
+            ".trama/.gitignore",
+            "a.txt",
+            "b.txt",
+            "src/",
+            "src/lib.rs"
+        ]
+    );
+
+    let synced = env.db.sync_checkout(env.opened.checkout.id).unwrap();
+
+    assert_eq!(synced.warnings, []);
+    assert_eq!(
+        disk_paths(&root),
+        [
+            ".trama/",
+            ".trama/.gitignore",
+            "b.txt",
+            "src/",
+            "src/a.txt",
+            "src/lib.rs"
+        ]
+    );
+    assert_eq!(
+        env.db.timeline_files(main.id).unwrap(),
+        env.db.timeline_files(fork.id).unwrap()
+    );
+}
