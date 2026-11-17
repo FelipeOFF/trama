@@ -81,6 +81,16 @@ _Avoid_: Interromper, forçar envio
 **Retomada automática**:
 A volta de um turno em `waiting` a `streaming` no horário em que o limite de uso do provider se renova.
 
+**Provider**:
+O serviço de modelo que responde a um turno, como Anthropic, OpenAI ou um serviço compatível com a API da OpenAI.
+_Avoid_: Backend, LLM
+
+**Categoria de falha**:
+O motivo, entre os que o provider sabe distinguir, pelo qual um turno terminou em `failed`, como limite de uso, sobrecarga ou credencial recusada.
+
+**Motivo de parada**:
+Por que o modelo encerrou a resposta de um turno concluído: fim natural, limite de saída, pedido de tool, sequência de parada ou recusa.
+
 **Mensagem**:
 Um item do transcript dentro de um turno, com papel `system`, `user` ou `assistant`.
 
