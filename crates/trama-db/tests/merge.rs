@@ -366,3 +366,41 @@ fn the_merge_never_overwrites_a_file_changed_since_the_last_sync_which_waits_for
         Some(("a.txt", Some(joined)))
     );
 }
+
+#[test]
+fn the_merge_never_overwrites_a_file_the_target_never_imported_such_as_an_ignored_one() {
+    use trama_db::{MergeWarning, PostponeReason};
+
+    let mut env = common::env();
+    let origin = env.opened.checkout.clone();
+    write(&origin.root, ".gitignore", "*.log\n");
+    write(&origin.root, "debug.log", "log da pessoa\n");
+    let main = env.db.sync_checkout(origin.id).unwrap().timeline;
+    let fork = env.db.fork_timeline(main.id).unwrap();
+    let agent = env
+        .db
+        .mount_timeline(fork.id, &path(&env, "agente"))
+        .unwrap();
+    // O agente deixa de ignorar os logs e cria um no mesmo caminho.
+    write(&agent.root, ".gitignore", "");
+    write(&agent.root, "debug.log", "log do agente\n");
+
+    let merged = env.db.merge_timeline(fork.id, main.id).unwrap();
+
+    assert_eq!(
+        merged.warnings,
+        [MergeWarning::Postponed {
+            checkout: origin.id,
+            path: PathBuf::from("debug.log"),
+            reason: PostponeReason::Occupied,
+        }]
+    );
+    assert_eq!(
+        fs::read_to_string(origin.root.join("debug.log")).unwrap(),
+        "log da pessoa\n"
+    );
+    assert_eq!(
+        fs::read_to_string(origin.root.join(".gitignore")).unwrap(),
+        ""
+    );
+}

@@ -47,6 +47,9 @@ pub enum PostponeReason {
     /// O arquivo mudou no disco depois do último sync e a mudança ainda não entrou na árvore; o
     /// próximo sync a importa.
     Changed,
+    /// O caminho tem algo que o índice não conhece e que a árvore nunca importou, como um arquivo
+    /// ignorado pelo `.gitignore` do checkout.
+    Occupied,
 }
 
 /// Os arquivos da linha do tempo que o disco, pelo índice, ainda não tem como estão nela.
@@ -101,7 +104,8 @@ pub fn export(
             .flatten()
             .map(|entry| plan.changed(entry))
             .collect();
-        if changed.contains(&true) {
+        let occupied = target.is_none() && plan.occupied(&file.path);
+        if changed.contains(&true) || occupied {
             plan.held.insert(file.id);
         } else {
             writes.push((file, target.is_some()));
@@ -182,6 +186,21 @@ impl<'a> Plan<'a> {
             });
         }
         changed
+    }
+
+    /// Se o caminho, que o índice não tem, já tem algo no disco. O que estiver lá fica.
+    fn occupied(&mut self, path: &str) -> bool {
+        let occupied = !matches!(
+            fs::symlink_metadata(self.root.join(path)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound
+        );
+        if occupied {
+            self.exported.postponed.push(Postponed {
+                path: path.to_owned(),
+                reason: PostponeReason::Occupied,
+            });
+        }
+        occupied
     }
 
     fn remove(&mut self, entry: &IndexEntry) -> Result<(), SyncError> {

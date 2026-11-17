@@ -39,8 +39,8 @@ pub enum SyncWarning {
         /// Por que a escrita falhou.
         reason: String,
     },
-    /// A escrita deixou um arquivo do checkout como estava, para o próximo sync: ele mudou no disco
-    /// depois do último sync, e a mudança ainda não entrou na árvore.
+    /// A escrita deixou um caminho do checkout como estava, para o próximo sync, pelo motivo em
+    /// `reason`.
     Postponed {
         /// O checkout do arquivo.
         checkout: CheckoutId,

@@ -28,8 +28,8 @@ pub enum MergeWarning {
         /// Por que a escrita falhou.
         reason: String,
     },
-    /// A escrita deixou um arquivo de um checkout do destino como estava, para o próximo sync: ele
-    /// mudou no disco depois do último sync, e a mudança ainda não entrou na árvore.
+    /// A escrita deixou um caminho de um checkout do destino como estava, para o próximo sync, pelo
+    /// motivo em `reason`.
     Postponed {
         /// O checkout do arquivo.
         checkout: CheckoutId,
