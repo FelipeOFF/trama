@@ -29,3 +29,9 @@ missing_debug_implementations = "warn"
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
+
+
+# Sem otimização, o Automerge leva segundos com 1 MiB de texto, o limite da árvore; os testes
+# compilam as dependências otimizadas.
+[profile.dev.package."*"]
+opt-level = 3

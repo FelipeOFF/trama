@@ -155,3 +155,64 @@ fn the_sync_never_brings_dot_git_nor_the_marker_and_versions_the_rest_of_dot_tra
     let files = env.db.timeline_files(synced.timeline.id).unwrap();
     assert_eq!(paths(&files), [".trama/notas.md", "vendor/lib/lib.rs"]);
 }
+
+fn content<'a>(files: &'a [TimelineFile], path: &str) -> &'a FileContent {
+    &files
+        .iter()
+        .find(|file| file.path == Path::new(path))
+        .unwrap_or_else(|| panic!("{path} não está na linha do tempo"))
+        .content
+}
+
+#[cfg(unix)]
+#[test]
+fn utf8_text_up_to_one_mib_is_text_the_rest_is_whole_binary_and_a_symlink_is_a_link() {
+    use std::os::unix::fs::symlink;
+
+    let mut env = common::env();
+    let checkout = env.opened.checkout.id;
+    let root = env.opened.checkout.root.clone();
+    let limit = 1024 * 1024;
+    write(&root, "texto.txt", "olá\r\nmundo ✓\n");
+    // O limite é em bytes; cada caractere tem 4, o que poupa o Automerge de 1 Mi de caracteres.
+    let at_limit = "🙂".repeat(limit / 4);
+    write(&root, "limite.txt", &at_limit);
+    write(&root, "grande.txt", "a".repeat(limit + 1));
+    write(&root, "imagem.bin", [0xff, 0x00, 0x10, 0x80]);
+    write(&root, "copia.bin", [0xff, 0x00, 0x10, 0x80]);
+    write(env.dir.path(), "fora/segredo.txt", "fora do checkout\n");
+    symlink("texto.txt", root.join("link-arquivo")).unwrap();
+    symlink("../fora", root.join("link-fora")).unwrap();
+
+    let synced = env.db.sync_checkout(checkout).unwrap();
+
+    let files = env.db.timeline_files(synced.timeline.id).unwrap();
+    assert_eq!(
+        content(&files, "texto.txt"),
+        &FileContent::Text("olá\r\nmundo ✓\n".to_owned())
+    );
+    assert_eq!(content(&files, "limite.txt"), &FileContent::Text(at_limit));
+    assert_eq!(
+        content(&files, "grande.txt"),
+        &FileContent::Binary(vec![b'a'; limit + 1])
+    );
+    for binary in ["imagem.bin", "copia.bin"] {
+        assert_eq!(
+            content(&files, binary),
+            &FileContent::Binary(vec![0xff, 0x00, 0x10, 0x80])
+        );
+    }
+    assert_eq!(
+        content(&files, "link-arquivo"),
+        &FileContent::Link(PathBuf::from("texto.txt"))
+    );
+    assert_eq!(
+        content(&files, "link-fora"),
+        &FileContent::Link(PathBuf::from("../fora"))
+    );
+    assert!(
+        !paths(&files)
+            .iter()
+            .any(|path| path.starts_with("link-fora/"))
+    );
+}
