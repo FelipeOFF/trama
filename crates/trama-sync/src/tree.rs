@@ -47,7 +47,7 @@ impl Heads {
 
     /// Lê os heads gravados por [`Heads::to_bytes`].
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, SyncError> {
-        if bytes.len() % 32 != 0 {
+        if !bytes.len().is_multiple_of(32) {
             return Err(SyncError::Document(format!(
                 "os heads têm {} bytes, que não é múltiplo de 32",
                 bytes.len()

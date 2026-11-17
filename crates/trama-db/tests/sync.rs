@@ -59,3 +59,38 @@ fn the_first_sync_creates_the_tree_and_the_main_timeline_mounted_in_the_checkout
         ]
     );
 }
+
+#[test]
+fn a_later_sync_brings_the_files_created_edited_and_deleted_on_disk_to_the_mounted_timeline() {
+    let mut env = common::env();
+    let checkout = env.opened.checkout.id;
+    let root = env.opened.checkout.root.clone();
+    fs::remove_dir_all(root.join(".trama")).unwrap();
+    write(&root, "editado.txt", "antes\n");
+    write(&root, "apagado.txt", "some\n");
+    let first = env.db.sync_checkout(checkout).unwrap();
+    let before = env.db.timeline_files(first.timeline.id).unwrap();
+
+    write(&root, "editado.txt", "depois, mais longo\n");
+    fs::remove_file(root.join("apagado.txt")).unwrap();
+    write(&root, "novo/criado.txt", "novo\n");
+    let second = env.db.sync_checkout(checkout).unwrap();
+
+    assert_eq!(second.timeline.id, first.timeline.id);
+    let after = env.db.timeline_files(second.timeline.id).unwrap();
+    assert_eq!(
+        texts(&after),
+        [
+            text("editado.txt", "depois, mais longo\n"),
+            text("novo/criado.txt", "novo\n"),
+        ]
+    );
+    let edited = |files: &[TimelineFile]| {
+        files
+            .iter()
+            .find(|file| file.path == Path::new("editado.txt"))
+            .unwrap()
+            .id
+    };
+    assert_eq!(edited(&after), edited(&before));
+}

@@ -1,5 +1,6 @@
 //! A importação: o que mudou no disco desde o último sync, como edições da árvore.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use trama_core::{FileId, FileKind};
@@ -38,28 +39,71 @@ pub struct Import {
 
 /// Compara o checkout em `root` com o índice da montagem e devolve as diferenças.
 ///
+/// Um arquivo com o mesmo tamanho, mtime, tipo e bit de execução do índice não é lido de novo.
 /// `excluded` são caminhos relativos à raiz que nunca entram na árvore, como o marcador.
 pub fn import(
     root: &Path,
     excluded: &[PathBuf],
-    _index: &[IndexEntry],
+    index: &[IndexEntry],
 ) -> Result<Import, SyncError> {
+    let mut known: BTreeMap<&str, &IndexEntry> = index
+        .iter()
+        .map(|entry| (entry.path.as_str(), entry))
+        .collect();
     let mut import = Import::default();
     for entry in disk::walk(root, excluded)? {
+        let previous = known.remove(entry.path.as_str());
+        if previous.is_some_and(|previous| unchanged(previous, &entry)) {
+            continue;
+        }
         let read = disk::read(root, &entry)?;
-        let id = FileId::new();
+        let mut written = true;
+        let id = match previous {
+            Some(previous) => {
+                written = read.hash != previous.hash || read.content.kind() != previous.kind;
+                if written {
+                    import.edits.push(Edit::Write {
+                        id: previous.file,
+                        content: read.content.clone(),
+                    });
+                }
+                if entry.executable != previous.executable {
+                    import.edits.push(Edit::SetExecutable {
+                        id: previous.file,
+                        executable: entry.executable,
+                    });
+                }
+                previous.file
+            }
+            None => {
+                let id = FileId::new();
+                import.edits.push(Edit::Create {
+                    id,
+                    path: entry.path.clone(),
+                    executable: entry.executable,
+                    content: read.content.clone(),
+                });
+                id
+            }
+        };
         import.upserted.push(index_entry(&entry, id, &read));
-        if let Some(blob) = read.blob {
+        if written && let Some(blob) = read.blob {
             import.blobs.push((read.hash, blob));
         }
-        import.edits.push(Edit::Create {
-            id,
-            path: entry.path,
-            executable: entry.executable,
-            content: read.content,
-        });
+    }
+    for (path, gone) in known {
+        import.edits.push(Edit::Delete { id: gone.file });
+        import.removed.push(path.to_owned());
     }
     Ok(import)
+}
+
+/// Se a entrada do disco tem o que o índice registra, sem precisar ler o conteúdo.
+fn unchanged(previous: &IndexEntry, entry: &Entry) -> bool {
+    previous.size == entry.size
+        && previous.mtime == entry.mtime
+        && previous.executable == entry.executable
+        && (previous.kind == FileKind::Link) == entry.link
 }
 
 fn index_entry(entry: &Entry, file: FileId, read: &disk::Read) -> IndexEntry {
