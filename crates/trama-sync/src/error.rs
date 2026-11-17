@@ -1,0 +1,31 @@
+use std::path::PathBuf;
+
+use trama_core::FileId;
+
+/// Erros da árvore e da leitura do disco.
+#[derive(Debug, thiserror::Error)]
+pub enum SyncError {
+    /// O disco não pôde ser lido; nada foi importado.
+    #[error("não foi possível ler {path}: {reason}")]
+    Disk {
+        /// O caminho que falhou.
+        path: PathBuf,
+        /// O erro do sistema.
+        reason: String,
+    },
+    /// Um caminho do checkout não é UTF-8, e a árvore só guarda caminhos em UTF-8.
+    #[error("o caminho {path} não é UTF-8")]
+    NonUtf8Path { path: PathBuf },
+    /// O documento da árvore não pôde ser lido ou editado.
+    #[error("o documento da árvore é inválido: {0}")]
+    Document(String),
+    /// Uma edição citou um arquivo que não existe na árvore.
+    #[error("o arquivo {0} não existe na árvore")]
+    UnknownFile(FileId),
+}
+
+impl From<automerge::AutomergeError> for SyncError {
+    fn from(error: automerge::AutomergeError) -> Self {
+        SyncError::Document(error.to_string())
+    }
+}

@@ -1,0 +1,406 @@
+//! O modelo da árvore sobre um documento Automerge.
+//!
+//! A raiz do documento tem o mapa `files`, com um mapa por arquivo, na chave do id do arquivo.
+//! Cada arquivo guarda `path`, `kind`, `executable`, o registrador `state` e o conteúdo do tipo:
+//! `text` (objeto de texto), `blob` (o hash) ou `target` (o alvo do link).
+//!
+//! A chave de um arquivo nunca sai do mapa. Apagar grava [`DELETED`] no registrador `state`, e
+//! cada edição grava nele um valor novo, maior que os que ela viu. Assim uma edição e uma exclusão
+//! concorrentes deixam os dois valores no registrador, e a leitura decide: o arquivo fica vivo se
+//! algum valor não é a exclusão. Apagar a chave faria a exclusão vencer sempre.
+
+use std::collections::BTreeMap;
+
+use automerge::transaction::{CommitOptions, Transactable, Transaction};
+use automerge::{ActorId, Automerge, ChangeHash, ObjId, ObjType, PatchLog, ROOT, ReadDoc, Value};
+use trama_core::{FileId, FileKind, Timestamp};
+
+use crate::{Content, ContentHash, SyncError};
+
+const FILES: &str = "files";
+const PATH: &str = "path";
+const KIND: &str = "kind";
+const EXECUTABLE: &str = "executable";
+const STATE: &str = "state";
+const TEXT: &str = "text";
+const BLOB: &str = "blob";
+const TARGET: &str = "target";
+
+/// O valor do registrador `state` de um arquivo apagado. Um arquivo vivo tem valor maior.
+const DELETED: i64 = 0;
+
+/// O estado de uma linha do tempo: os heads do histórico da árvore, em ordem.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct Heads(Vec<ChangeHash>);
+
+impl Heads {
+    fn new(mut hashes: Vec<ChangeHash>) -> Self {
+        hashes.sort();
+        hashes.dedup();
+        Self(hashes)
+    }
+
+    /// Os hashes de 32 bytes concatenados, como ficam gravados.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        self.0.iter().flat_map(|hash| hash.0).collect()
+    }
+
+    /// Lê os heads gravados por [`Heads::to_bytes`].
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, SyncError> {
+        if bytes.len() % 32 != 0 {
+            return Err(SyncError::Document(format!(
+                "os heads têm {} bytes, que não é múltiplo de 32",
+                bytes.len()
+            )));
+        }
+        let hashes = bytes
+            .chunks_exact(32)
+            .map(|chunk| {
+                ChangeHash::try_from(chunk).map_err(|error| SyncError::Document(error.to_string()))
+            })
+            .collect::<Result<_, _>>()?;
+        Ok(Self::new(hashes))
+    }
+
+    /// Os heads das duas linhas do tempo juntos: o estado que vê as mudanças de ambas.
+    pub fn union(&self, other: &Heads) -> Heads {
+        Self::new(self.0.iter().chain(&other.0).copied().collect())
+    }
+}
+
+/// Uma mudança da árvore, nos bytes do Automerge.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Change {
+    hash: [u8; 32],
+    bytes: Vec<u8>,
+}
+
+impl Change {
+    /// O hash da mudança, que a identifica no histórico.
+    pub fn hash(&self) -> &[u8; 32] {
+        &self.hash
+    }
+
+    /// Os bytes da mudança, que [`Tree::load`] lê de volta.
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+}
+
+/// O resultado de gravar edições: a mudança nova e os heads depois dela.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Commit {
+    /// Os heads da linha do tempo que recebeu as edições.
+    pub heads: Heads,
+    /// A mudança, para o banco guardar.
+    pub change: Change,
+}
+
+/// A mensagem e o instante gravados numa mudança.
+#[derive(Debug, Clone, Copy)]
+pub struct CommitInfo<'a> {
+    pub message: &'a str,
+    pub time: Timestamp,
+}
+
+impl CommitInfo<'_> {
+    fn options(self) -> CommitOptions {
+        CommitOptions::default()
+            .with_message(self.message)
+            .with_time(self.time.as_millis().div_euclid(1000))
+    }
+}
+
+/// Um arquivo vivo numa linha do tempo.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct File {
+    pub id: FileId,
+    /// O caminho relativo à raiz do checkout, separado por `/`.
+    pub path: String,
+    pub executable: bool,
+    pub content: Content,
+}
+
+/// Uma edição de um arquivo da árvore.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Edit {
+    /// Um arquivo novo, com um id que a árvore ainda não tem.
+    Create {
+        id: FileId,
+        path: String,
+        executable: bool,
+        content: Content,
+    },
+    /// O arquivo muda de caminho e mantém o id.
+    Rename { id: FileId, path: String },
+    /// O arquivo passa a ter este conteúdo.
+    Write { id: FileId, content: Content },
+    /// O bit de execução do arquivo muda.
+    SetExecutable { id: FileId, executable: bool },
+    /// O arquivo é apagado.
+    Delete { id: FileId },
+}
+
+/// A árvore: o histórico de mudanças de um documento Automerge.
+#[derive(Debug, Clone)]
+pub struct Tree {
+    doc: Automerge,
+}
+
+impl Tree {
+    /// Uma árvore nova, com a primeira mudança: o mapa de arquivos, vazio.
+    ///
+    /// O `actor` identifica quem edita; cada instância usa o seu.
+    pub fn create(actor: [u8; 16], info: CommitInfo<'_>) -> Result<(Tree, Commit), SyncError> {
+        let mut doc = Automerge::new().with_actor(ActorId::from(actor));
+        let mut tx = doc.transaction();
+        tx.put_object(ROOT, FILES, ObjType::Map)?;
+        let (hash, _) = tx.commit_with(info.options());
+        let hash = hash.ok_or_else(|| SyncError::Document("a árvore nasceu vazia".to_owned()))?;
+        let mut tree = Tree { doc };
+        let commit = tree.commit(hash)?;
+        Ok((tree, commit))
+    }
+
+    /// A árvore a partir das mudanças gravadas, em qualquer ordem.
+    pub fn load<B: AsRef<[u8]>>(changes: &[B], actor: [u8; 16]) -> Result<Tree, SyncError> {
+        let changes = changes
+            .iter()
+            .map(|bytes| {
+                automerge::Change::try_from(bytes.as_ref())
+                    .map_err(|error| SyncError::Document(error.to_string()))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut doc = Automerge::new().with_actor(ActorId::from(actor));
+        doc.apply_changes(changes)?;
+        let missing = doc.get_missing_deps(&[]);
+        if !missing.is_empty() {
+            return Err(SyncError::Document(format!(
+                "faltam {} mudanças de que outras dependem",
+                missing.len()
+            )));
+        }
+        Ok(Tree { doc })
+    }
+
+    /// Os arquivos vivos da linha do tempo, por caminho.
+    pub fn files(&self, at: &Heads) -> Result<Vec<File>, SyncError> {
+        let heads = self.known(at)?;
+        let files = files_object(self.doc.get_at(ROOT, FILES, heads)?)?;
+        let mut found = Vec::new();
+        for key in self.doc.keys_at(&files, heads) {
+            let id = file_id(&key)?;
+            let file = map_object(self.doc.get_at(&files, key.as_str(), heads)?, id)?;
+            if let Some(file) = read_file(&self.doc, id, &file, heads)? {
+                found.push(file);
+            }
+        }
+        found.sort_by(|a, b| a.path.cmp(&b.path).then(a.id.cmp(&b.id)));
+        Ok(found)
+    }
+
+    /// Grava as edições numa mudança nova, feita a partir dos heads `at`.
+    ///
+    /// Devolve `None` quando as edições não mudam nada.
+    pub fn apply(
+        &mut self,
+        at: &Heads,
+        edits: &[Edit],
+        info: CommitInfo<'_>,
+    ) -> Result<Option<Commit>, SyncError> {
+        let heads = self.known(at)?.to_vec();
+        let mut tx = self
+            .doc
+            .transaction_at(PatchLog::inactive(), &heads)
+            .map_err(|error| SyncError::Document(error.to_string()))?;
+        let files = files_object(tx.get(ROOT, FILES)?)?;
+        // O registrador `state` de cada arquivo tocado recebe um valor só, no fim.
+        let mut touched: BTreeMap<FileId, (ObjId, bool)> = BTreeMap::new();
+        for edit in edits {
+            match edit {
+                Edit::Create {
+                    id,
+                    path,
+                    executable,
+                    content,
+                } => {
+                    let file = tx.put_object(&files, id.to_string(), ObjType::Map)?;
+                    tx.put(&file, PATH, path.as_str())?;
+                    tx.put(&file, EXECUTABLE, *executable)?;
+                    write_content(&mut tx, &file, content)?;
+                    touched.insert(*id, (file, true));
+                }
+                Edit::Rename { id, path } => {
+                    let file = existing(&tx, &files, *id)?;
+                    tx.put(&file, PATH, path.as_str())?;
+                    touched.insert(*id, (file, true));
+                }
+                Edit::Write { id, content } => {
+                    let file = existing(&tx, &files, *id)?;
+                    write_content(&mut tx, &file, content)?;
+                    touched.insert(*id, (file, true));
+                }
+                Edit::SetExecutable { id, executable } => {
+                    let file = existing(&tx, &files, *id)?;
+                    tx.put(&file, EXECUTABLE, *executable)?;
+                    touched.insert(*id, (file, true));
+                }
+                Edit::Delete { id } => {
+                    let file = existing(&tx, &files, *id)?;
+                    touched.insert(*id, (file, false));
+                }
+            }
+        }
+        for (file, alive) in touched.values() {
+            let state = if *alive {
+                next_state(&tx, file)?
+            } else {
+                DELETED
+            };
+            tx.put(file, STATE, state)?;
+        }
+        let (hash, _) = tx.commit_with(info.options());
+        hash.map(|hash| self.commit(hash)).transpose()
+    }
+
+    /// Os heads, se todos são mudanças que a árvore tem.
+    fn known<'a>(&self, at: &'a Heads) -> Result<&'a [ChangeHash], SyncError> {
+        match at
+            .0
+            .iter()
+            .find(|hash| self.doc.get_change_by_hash(hash).is_none())
+        {
+            Some(unknown) => Err(SyncError::Document(format!(
+                "a linha do tempo aponta para a mudança {unknown}, que a árvore não tem"
+            ))),
+            None => Ok(&at.0),
+        }
+    }
+
+    fn commit(&mut self, hash: ChangeHash) -> Result<Commit, SyncError> {
+        let change = self.doc.get_change_by_hash(&hash).ok_or_else(|| {
+            SyncError::Document(format!("a mudança {hash} sumiu depois do commit"))
+        })?;
+        Ok(Commit {
+            heads: Heads::new(vec![hash]),
+            change: Change {
+                hash: hash.0,
+                bytes: change.raw_bytes().to_vec(),
+            },
+        })
+    }
+}
+
+fn files_object(found: Option<(Value<'_>, ObjId)>) -> Result<ObjId, SyncError> {
+    match found {
+        Some((Value::Object(ObjType::Map), id)) => Ok(id),
+        _ => Err(SyncError::Document(
+            "o documento não tem o mapa de arquivos".to_owned(),
+        )),
+    }
+}
+
+fn file_id(key: &str) -> Result<FileId, SyncError> {
+    key.parse()
+        .map_err(|_| SyncError::Document(format!("{key:?} não é o id de um arquivo")))
+}
+
+fn map_object(found: Option<(Value<'_>, ObjId)>, id: FileId) -> Result<ObjId, SyncError> {
+    match found {
+        Some((Value::Object(ObjType::Map), object)) => Ok(object),
+        _ => Err(SyncError::Document(format!("o arquivo {id} não é um mapa"))),
+    }
+}
+
+fn existing(tx: &Transaction<'_>, files: &ObjId, id: FileId) -> Result<ObjId, SyncError> {
+    match tx.get(files, id.to_string())? {
+        Some((Value::Object(ObjType::Map), object)) => Ok(object),
+        _ => Err(SyncError::UnknownFile(id)),
+    }
+}
+
+/// Um valor do registrador `state` maior que todos os que a edição vê.
+fn next_state(tx: &Transaction<'_>, file: &ObjId) -> Result<i64, SyncError> {
+    let seen = tx
+        .get_all(file, STATE)?
+        .iter()
+        .filter_map(|(value, _)| value.as_i64())
+        .max()
+        .unwrap_or(DELETED);
+    Ok(seen.max(DELETED) + 1)
+}
+
+fn write_content(
+    tx: &mut Transaction<'_>,
+    file: &ObjId,
+    content: &Content,
+) -> Result<(), SyncError> {
+    tx.put(file, KIND, content.kind().as_str())?;
+    match content {
+        Content::Text(text) => match tx.get(file, TEXT)? {
+            Some((Value::Object(ObjType::Text), object)) => tx.update_text(&object, text)?,
+            _ => {
+                let object = tx.put_object(file, TEXT, ObjType::Text)?;
+                tx.splice_text(&object, 0, 0, text)?;
+            }
+        },
+        Content::Binary(hash) => tx.put(file, BLOB, hash.as_bytes().to_vec())?,
+        Content::Link(target) => tx.put(file, TARGET, target.as_str())?,
+    }
+    Ok(())
+}
+
+/// O arquivo na linha do tempo, ou `None` se ele está apagado.
+fn read_file(
+    doc: &Automerge,
+    id: FileId,
+    file: &ObjId,
+    heads: &[ChangeHash],
+) -> Result<Option<File>, SyncError> {
+    // Vivo se algum valor do registrador não é a exclusão: a edição vence a exclusão concorrente.
+    let alive = doc
+        .get_all_at(file, STATE, heads)?
+        .iter()
+        .any(|(value, _)| value.as_i64().is_some_and(|state| state > DELETED));
+    if !alive {
+        return Ok(None);
+    }
+    let invalid = |what: &str| SyncError::Document(format!("o arquivo {id} não tem {what}"));
+    let scalar = |key: &str| -> Result<Value<'_>, SyncError> {
+        doc.get_at(file, key, heads)?
+            .map(|(value, _)| value)
+            .ok_or_else(|| invalid(key))
+    };
+    let path = scalar(PATH)?
+        .as_str()
+        .ok_or_else(|| invalid(PATH))?
+        .to_owned();
+    let executable = scalar(EXECUTABLE)?
+        .as_bool()
+        .ok_or_else(|| invalid(EXECUTABLE))?;
+    let kind: FileKind = scalar(KIND)?
+        .as_str()
+        .and_then(|kind| kind.parse().ok())
+        .ok_or_else(|| invalid(KIND))?;
+    let content = match kind {
+        FileKind::Text => match doc.get_at(file, TEXT, heads)? {
+            Some((Value::Object(ObjType::Text), text)) => Content::Text(doc.text_at(&text, heads)?),
+            _ => return Err(invalid(TEXT)),
+        },
+        FileKind::Binary => Content::Binary(ContentHash::from_bytes(
+            scalar(BLOB)?.as_bytes().ok_or_else(|| invalid(BLOB))?,
+        )?),
+        FileKind::Link => Content::Link(
+            scalar(TARGET)?
+                .as_str()
+                .ok_or_else(|| invalid(TARGET))?
+                .to_owned(),
+        ),
+    };
+    Ok(Some(File {
+        id,
+        path,
+        executable,
+        content,
+    }))
+}

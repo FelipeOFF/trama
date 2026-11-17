@@ -32,6 +32,19 @@ fn path(root: &Path) -> PathBuf {
     root.join(DIR).join(FILE)
 }
 
+fn temporary_name() -> String {
+    format!("{FILE}.tmp")
+}
+
+/// Os caminhos, relativos à raiz do checkout, que só valem nesta máquina e nunca entram na
+/// árvore: o marcador e o temporário da gravação dele. O resto de `.trama/` é versionado.
+pub(crate) fn local_paths() -> Vec<PathBuf> {
+    vec![
+        Path::new(DIR).join(FILE),
+        Path::new(DIR).join(temporary_name()),
+    ]
+}
+
 /// O marcador gravado na raiz, ou `None` se ele não existe ou não é válido.
 pub(crate) fn read(root: &Path) -> Option<Marker> {
     let text = fs::read_to_string(path(root)).ok()?;
@@ -70,7 +83,7 @@ pub(crate) fn write(root: &Path, marker: Marker) -> io::Result<()> {
     };
     let json = serde_json::to_string_pretty(&file).map_err(io::Error::other)?;
     // Grava num arquivo temporário e renomeia, para nunca deixar um marcador pela metade.
-    let temporary = dir.join(format!("{FILE}.tmp"));
+    let temporary = dir.join(temporary_name());
     fs::write(&temporary, format!("{json}\n"))?;
     fs::rename(&temporary, path(root))
 }

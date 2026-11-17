@@ -120,6 +120,21 @@ define_id!(
     QueuedId
 );
 
+define_id!(
+    /// Identidade de uma árvore: os arquivos de um checkout como um documento versionado.
+    TreeId
+);
+
+define_id!(
+    /// Identidade de uma linha do tempo: um ramo da árvore.
+    TimelineId
+);
+
+define_id!(
+    /// Identidade de um arquivo da árvore, que fica a mesma quando o arquivo é renomeado.
+    FileId
+);
+
 #[cfg(test)]
 mod tests {
     use super::*;
