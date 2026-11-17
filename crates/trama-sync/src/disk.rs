@@ -28,7 +28,7 @@ pub(crate) struct Entry {
     pub(crate) unsettled: bool,
 }
 
-fn disk_error(path: &Path, error: impl ToString) -> SyncError {
+pub(crate) fn disk_error(path: &Path, error: impl ToString) -> SyncError {
     SyncError::Disk {
         path: path.to_path_buf(),
         reason: error.to_string(),
@@ -73,9 +73,7 @@ pub(crate) fn walk(root: &Path, excluded: &[PathBuf]) -> Result<Vec<Entry>, Sync
     builder.filter_entry(move |entry: &DirEntry| {
         entry.file_name() != ".git" && !excluded.iter().any(|path| entry.path() == path)
     });
-    let settled_before = SystemTime::now()
-        .checked_sub(UNSETTLED)
-        .unwrap_or(UNIX_EPOCH);
+    let settled_before = settled_before();
     let mut entries = Vec::new();
     for found in builder.build() {
         let found = found.map_err(|error| disk_error(root, error))?;
@@ -85,21 +83,37 @@ pub(crate) fn walk(root: &Path, excluded: &[PathBuf]) -> Result<Vec<Entry>, Sync
         if found.depth() == 0 || !(file_type.is_file() || file_type.is_symlink()) {
             continue;
         }
-        let path = found.path();
-        let metadata = fs::symlink_metadata(path).map_err(|error| disk_error(path, error))?;
-        let modified = metadata
-            .modified()
-            .map_err(|error| disk_error(path, error))?;
-        entries.push(Entry {
-            path: relative(root, path)?,
-            link: file_type.is_symlink(),
-            executable: !file_type.is_symlink() && executable(&metadata),
-            size: metadata.len(),
-            mtime: nanos(modified),
-            unsettled: modified >= settled_before,
-        });
+        entries.push(entry(root, found.path(), settled_before)?);
     }
     Ok(entries)
+}
+
+/// A entrada no caminho `relative`, como o walk a veria agora.
+pub(crate) fn stat(root: &Path, relative: &str) -> Result<Entry, SyncError> {
+    entry(root, &root.join(relative), settled_before())
+}
+
+/// O instante antes do qual um mtime prova que o arquivo parou de mudar.
+fn settled_before() -> SystemTime {
+    SystemTime::now()
+        .checked_sub(UNSETTLED)
+        .unwrap_or(UNIX_EPOCH)
+}
+
+fn entry(root: &Path, path: &Path, settled_before: SystemTime) -> Result<Entry, SyncError> {
+    let metadata = fs::symlink_metadata(path).map_err(|error| disk_error(path, error))?;
+    let modified = metadata
+        .modified()
+        .map_err(|error| disk_error(path, error))?;
+    let link = metadata.file_type().is_symlink();
+    Ok(Entry {
+        path: relative(root, path)?,
+        link,
+        executable: !link && executable(&metadata),
+        size: metadata.len(),
+        mtime: nanos(modified),
+        unsettled: modified >= settled_before,
+    })
 }
 
 #[cfg(unix)]

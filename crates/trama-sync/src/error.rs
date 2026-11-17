@@ -13,6 +13,14 @@ pub enum SyncError {
         /// O erro do sistema.
         reason: String,
     },
+    /// O disco não pôde ser escrito.
+    #[error("não foi possível escrever {path}: {reason}")]
+    Write {
+        /// O caminho que falhou.
+        path: PathBuf,
+        /// O erro do sistema.
+        reason: String,
+    },
     /// Um caminho do checkout não é UTF-8, e a árvore só guarda caminhos em UTF-8.
     #[error("o caminho {path} não é UTF-8")]
     NonUtf8Path { path: PathBuf },

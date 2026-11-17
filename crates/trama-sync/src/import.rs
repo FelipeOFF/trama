@@ -26,6 +26,21 @@ pub struct IndexEntry {
     pub hash: ContentHash,
 }
 
+impl IndexEntry {
+    /// O registro de uma entrada do disco com o conteúdo de `kind` e `hash`, do arquivo `file`.
+    pub(crate) fn of(file: FileId, entry: Entry, kind: FileKind, hash: ContentHash) -> Self {
+        IndexEntry {
+            path: entry.path,
+            file,
+            kind,
+            executable: entry.executable,
+            size: entry.size,
+            mtime: (!entry.unsettled).then_some(entry.mtime),
+            hash,
+        }
+    }
+}
+
 /// O que um sync traz do disco para a árvore e para o índice.
 #[derive(Debug, Clone, Default)]
 pub struct Import {
@@ -139,15 +154,8 @@ impl Import {
 
     /// Registra a entrada no índice e, se o conteúdo foi escrito na árvore, guarda o blob.
     fn index(&mut self, file: FileId, entry: Entry, read: Read, written: bool) {
-        self.upserted.push(IndexEntry {
-            path: entry.path,
-            file,
-            kind: read.content.kind(),
-            executable: entry.executable,
-            size: entry.size,
-            mtime: (!entry.unsettled).then_some(entry.mtime),
-            hash: read.hash,
-        });
+        self.upserted
+            .push(IndexEntry::of(file, entry, read.content.kind(), read.hash));
         if written && let Some(blob) = read.blob {
             self.blobs.push((read.hash, blob));
         }

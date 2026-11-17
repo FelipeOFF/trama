@@ -1,6 +1,6 @@
 use trama_core::{EvolutionError, IdError};
 
-use crate::WorkspaceUnavailable;
+use crate::{MountUnavailable, WorkspaceUnavailable};
 
 /// Erros do banco local.
 #[derive(Debug, thiserror::Error)]
@@ -79,6 +79,9 @@ pub enum DbError {
     /// A ação "abrir ou criar workspace" não vale para o diretório; nada foi gravado.
     #[error(transparent)]
     WorkspaceUnavailable(#[from] WorkspaceUnavailable),
+    /// A linha do tempo não pode ser montada no diretório; nada foi gravado.
+    #[error(transparent)]
+    MountUnavailable(#[from] MountUnavailable),
     /// Um nome vazio ou só com espaços.
     #[error("o nome não pode ficar vazio")]
     EmptyName,
@@ -93,7 +96,8 @@ pub enum DbError {
     /// Um id gravado no banco não é um UUID v4 de 16 bytes.
     #[error("o id gravado no banco é inválido: {0}")]
     InvalidId(#[from] IdError),
-    /// A árvore, o disco do checkout ou o repositório git não puderam ser lidos; nada foi gravado.
+    /// A árvore, o disco do checkout ou o repositório git não puderam ser lidos, ou o disco não
+    /// pôde ser escrito; nada foi gravado no banco.
     #[error(transparent)]
     Sync(#[from] trama_sync::SyncError),
     /// Erro da SQLite.
