@@ -144,7 +144,10 @@ impl Db {
     /// `target`. A origem continua viva e editável.
     ///
     /// Antes, importa o disco dos checkouts que montam as duas linhas do tempo. Depois, une os
-    /// heads no destino: edições concorrentes no mesmo texto se juntam por caractere. A escrita
+    /// heads no destino: edições concorrentes no mesmo texto se juntam por caractere, a edição
+    /// vence a exclusão concorrente, e dois arquivos no mesmo caminho ficam os dois, o de id maior
+    /// com ` (conflito <8 hex do id>)` antes da extensão (as regras de
+    /// [`trama_sync::Tree::files`]). A escrita
     /// nunca sobrescreve um arquivo que mudou no disco depois do último sync; ele fica para o
     /// próximo, com [`MergeWarning::Postponed`]. Num checkout sem escrita, o resultado espera na
     /// linha do tempo, com [`MergeWarning::NotWritable`], e vai para o disco num sync depois que o

@@ -583,3 +583,213 @@ fn the_tree_waits_to_compact_while_a_checkout_disk_waits_for_a_merge_and_merges_
         "um, na origem\ndois\ntrês, do agente, compactado\n"
     );
 }
+
+/// Os arquivos e links abaixo de `root`, como em [`disk_paths`], com os bytes de cada um.
+fn disk(root: &Path) -> Vec<(String, Vec<u8>)> {
+    disk_paths(root)
+        .into_iter()
+        .filter(|path| !path.ends_with('/'))
+        .map(|path| {
+            let bytes = fs::read(root.join(&path)).unwrap();
+            (path, bytes)
+        })
+        .collect()
+}
+
+/// O id do arquivo em `path` na linha do tempo.
+fn file_id(env: &common::Env, timeline: &Timeline, path: &str) -> trama_core::FileId {
+    env.db
+        .timeline_files(timeline.id)
+        .unwrap()
+        .into_iter()
+        .find(|file| file.path == Path::new(path))
+        .unwrap()
+        .id
+}
+
+#[test]
+fn two_files_created_at_the_same_path_both_stay_on_disk_and_the_larger_id_gets_the_suffix() {
+    let (mut env, main, fork, agent) = with_agent();
+    let root = env.opened.checkout.root.clone();
+    write(&root, "notas.txt", "da pessoa\n");
+    write(&agent.root, "notas.txt", "do agente\n");
+    env.db.sync_checkout(env.opened.checkout.id).unwrap();
+    env.db.sync_checkout(agent.id).unwrap();
+    let mine = (file_id(&env, &main, "notas.txt"), "da pessoa\n");
+    let theirs = (file_id(&env, &fork, "notas.txt"), "do agente\n");
+    let (kept, suffixed) = if mine.0 < theirs.0 {
+        (mine, theirs)
+    } else {
+        (theirs, mine)
+    };
+    let suffixed_path = format!("notas (conflito {}).txt", &suffixed.0.to_string()[..8]);
+
+    let merged = env.db.merge_timeline(fork.id, main.id).unwrap();
+
+    assert_eq!(merged.warnings, []);
+    assert_eq!(fs::read_to_string(root.join("notas.txt")).unwrap(), kept.1);
+    assert_eq!(
+        fs::read_to_string(root.join(&suffixed_path)).unwrap(),
+        suffixed.1
+    );
+    assert_eq!(file_id(&env, &main, "notas.txt"), kept.0);
+    assert_eq!(file_id(&env, &main, &suffixed_path), suffixed.0);
+    // O disco já é a linha do tempo: o sync seguinte não traz nada.
+    let files = env.db.timeline_files(main.id).unwrap();
+    let synced = env.db.sync_checkout(env.opened.checkout.id).unwrap();
+    assert_eq!(synced.warnings, []);
+    assert_eq!(env.db.timeline_files(main.id).unwrap(), files);
+    // O merge no sentido oposto chega ao mesmo disco.
+    env.db.merge_timeline(main.id, fork.id).unwrap();
+    assert_eq!(disk(&agent.root), disk(&root));
+}
+
+#[test]
+fn an_edit_in_the_file_with_the_suffix_goes_into_that_file_and_a_rename_ends_the_conflict() {
+    let (mut env, main, fork, agent) = with_agent();
+    let root = env.opened.checkout.root.clone();
+    write(&root, "notas.txt", "da pessoa\n");
+    write(&agent.root, "notas.txt", "do agente\n");
+    env.db.merge_timeline(fork.id, main.id).unwrap();
+    let suffixed = disk_paths(&root)
+        .into_iter()
+        .find(|path| path.starts_with("notas (conflito "))
+        .unwrap();
+    let id = file_id(&env, &main, &suffixed);
+
+    write(&root, &suffixed, "editado com sufixo\n");
+    env.db.sync_checkout(env.opened.checkout.id).unwrap();
+
+    let files = env.db.timeline_files(main.id).unwrap();
+    let edited = files.iter().find(|file| file.id == id).unwrap();
+    assert_eq!(edited.path, Path::new(&suffixed));
+    assert_eq!(
+        edited.content,
+        FileContent::Text("editado com sufixo\n".to_owned())
+    );
+
+    fs::rename(root.join(&suffixed), root.join("outras notas.txt")).unwrap();
+    env.db.sync_checkout(env.opened.checkout.id).unwrap();
+
+    assert_eq!(file_id(&env, &main, "outras notas.txt"), id);
+    assert_eq!(
+        disk_paths(&root),
+        [
+            ".trama/",
+            ".trama/.gitignore",
+            "a.txt",
+            "notas.txt",
+            "outras notas.txt",
+            "src/",
+            "src/lib.rs"
+        ]
+    );
+}
+
+#[test]
+fn an_edit_wins_over_a_concurrent_deletion_of_the_same_file_in_the_merge() {
+    let (mut env, main, fork, agent) = with_agent();
+    let root = env.opened.checkout.root.clone();
+    fs::remove_file(root.join("a.txt")).unwrap();
+    write(&agent.root, "a.txt", "um\ndois\ntrês, do agente\n");
+
+    env.db.merge_timeline(fork.id, main.id).unwrap();
+
+    assert_eq!(
+        fs::read_to_string(root.join("a.txt")).unwrap(),
+        "um\ndois\ntrês, do agente\n"
+    );
+    env.db.merge_timeline(main.id, fork.id).unwrap();
+    assert_eq!(disk(&agent.root), disk(&root));
+}
+
+#[test]
+fn concurrent_renames_of_the_same_file_end_at_one_path_on_both_disks() {
+    let (mut env, main, fork, agent) = with_agent();
+    let root = env.opened.checkout.root.clone();
+    fs::rename(root.join("a.txt"), root.join("b.txt")).unwrap();
+    fs::rename(agent.root.join("a.txt"), agent.root.join("c.txt")).unwrap();
+
+    env.db.merge_timeline(fork.id, main.id).unwrap();
+    env.db.merge_timeline(main.id, fork.id).unwrap();
+
+    let renamed: Vec<String> = disk_paths(&root)
+        .into_iter()
+        .filter(|path| ["a.txt", "b.txt", "c.txt"].contains(&path.as_str()))
+        .collect();
+    assert!(renamed == ["b.txt"] || renamed == ["c.txt"], "{renamed:?}");
+    assert_eq!(
+        fs::read_to_string(root.join(&renamed[0])).unwrap(),
+        "um\ndois\ntrês\n"
+    );
+    assert_eq!(disk(&agent.root), disk(&root));
+}
+
+#[test]
+fn a_rename_concurrent_with_an_edit_ends_on_disk_renamed_and_edited() {
+    let (mut env, main, fork, agent) = with_agent();
+    let root = env.opened.checkout.root.clone();
+    fs::create_dir(root.join("docs")).unwrap();
+    fs::rename(root.join("a.txt"), root.join("docs/a.txt")).unwrap();
+    write(&agent.root, "a.txt", "um\ndois\ntrês, do agente\n");
+
+    env.db.merge_timeline(fork.id, main.id).unwrap();
+
+    assert_eq!(
+        disk_paths(&root),
+        [
+            ".trama/",
+            ".trama/.gitignore",
+            "docs/",
+            "docs/a.txt",
+            "src/",
+            "src/lib.rs"
+        ]
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("docs/a.txt")).unwrap(),
+        "um\ndois\ntrês, do agente\n"
+    );
+    env.db.merge_timeline(main.id, fork.id).unwrap();
+    assert_eq!(disk(&agent.root), disk(&root));
+}
+
+#[test]
+fn concurrent_edits_of_a_binary_end_with_the_same_winner_on_both_disks() {
+    let (mut env, main, fork, agent) = with_agent();
+    let root = env.opened.checkout.root.clone();
+    write(&root, "imagem.bin", [0xff, 0x00]);
+    env.db.merge_timeline(main.id, fork.id).unwrap();
+    write(&root, "imagem.bin", [0xff, 0x01]);
+    write(&agent.root, "imagem.bin", [0xff, 0x02]);
+
+    env.db.merge_timeline(fork.id, main.id).unwrap();
+    env.db.merge_timeline(main.id, fork.id).unwrap();
+
+    let winner = fs::read(root.join("imagem.bin")).unwrap();
+    assert!(
+        winner == [0xff, 0x01] || winner == [0xff, 0x02],
+        "{winner:?}"
+    );
+    assert_eq!(disk(&agent.root), disk(&root));
+}
+
+#[test]
+fn after_compacting_both_files_of_a_path_collision_stay_where_they_are_on_disk() {
+    let (mut env, main, fork, agent) = with_agent();
+    let root = env.opened.checkout.root.clone();
+    write(&root, "notas.txt", "da pessoa\n");
+    write(&agent.root, "notas.txt", "do agente\n");
+    env.db.merge_timeline(fork.id, main.id).unwrap();
+    env.db.merge_timeline(main.id, fork.id).unwrap();
+    let files = env.db.timeline_files(main.id).unwrap();
+    let before = disk(&root);
+
+    env.db.compact_tree(main.tree_id).unwrap();
+    let synced = env.db.sync_checkout(env.opened.checkout.id).unwrap();
+
+    assert_eq!(synced.warnings, []);
+    assert_eq!(env.db.timeline_files(main.id).unwrap(), files);
+    assert_eq!(disk(&root), before);
+    assert_eq!(disk(&agent.root), before);
+}
