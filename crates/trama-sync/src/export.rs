@@ -56,7 +56,7 @@ pub enum PostponeReason {
     #[error("{0}")]
     Failed(String),
     /// Uma pasta do caminho é um symlink no disco, e a escrita não passa por links: o arquivo
-    /// iria parar onde o link aponta, talvez fora do checkout.
+    /// iria parar, ou seria apagado, onde o link aponta, talvez fora do checkout.
     #[error("a pasta {folder} do caminho é um symlink no disco")]
     ThroughLink {
         /// A pasta, relativa à raiz do checkout, separada por `/`.
@@ -255,7 +255,15 @@ impl<'a> Plan<'a> {
     }
 
     /// Apaga o arquivo da entrada; se não der, ele fica no disco e no índice até o próximo sync.
+    /// Uma pasta do caminho que virou symlink também o deixa onde está: apagar passaria pelo link.
     fn remove(&mut self, entry: &IndexEntry) {
+        if let Some(folder) = disk::link_in_path(self.root, &entry.path) {
+            self.exported.postponed.push(Postponed {
+                path: entry.path.clone(),
+                reason: PostponeReason::ThroughLink { folder },
+            });
+            return;
+        }
         match remove(self.root, &entry.path) {
             Ok(()) => self.exported.removed.push(entry.path.clone()),
             Err(error) => self.fail(&entry.path, error),
