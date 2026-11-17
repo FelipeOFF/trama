@@ -482,7 +482,7 @@ fn threads_of_an_unavailable_checkout_stay_listed_and_accept_prompts_after_reope
         .collect();
     assert_eq!(listed, [thread.id]);
 
-    let reopened = env.db.open_dir(&moved).unwrap();
+    let reopened = env.db.open_workspace(&moved).unwrap();
     assert_eq!(reopened.checkout.id, env.opened.checkout.id);
     let (turn, _) = env
         .db

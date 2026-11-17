@@ -286,7 +286,7 @@ fn a_turn_that_ends_with_the_checkout_unavailable_keeps_the_queue_until_the_chec
     assert_eq!(env.db.load_transcript(thread.id).unwrap().turns.len(), 1);
     assert_eq!(env.queued_texts(&thread), ["um", "dois"]);
 
-    env.db.open_dir(&moved).unwrap();
+    env.db.open_workspace(&moved).unwrap();
     let version = env.version(&thread);
     env.db
         .submit_prompt(thread.id, text("três"), model(), version)
