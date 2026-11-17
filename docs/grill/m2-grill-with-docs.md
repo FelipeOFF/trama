@@ -74,6 +74,13 @@ O Felipe respondeu na R5-Q2 que bastam os repositórios que estão dentro do wor
 
 O Felipe confirmou o fechamento do grill (R6-Q4), condicionado à validação da E34 no app de referência.
 
+## Durante a implementação
+
+| Id | Decisão |
+|---|---|
+| E37 `inside-repo-unavailable` | Na implementação do #20 apareceu o caso de um repositório git na home (dotfiles), que deixaria indisponível toda pasta abaixo dela. O Felipe escolheu manter a regra da E34: usar a ação numa subpasta de um repositório que não é de nenhum workspace continua indisponível, com o motivo e a raiz do repositório. |
+| E38 `git-root-workspace` | Um workspace com git na raiz também pode ter repositórios com git dentro (workspace com git → repositório com git). A busca sempre parte da raiz e desce por ela, tenha ela `.git` ou não; a raiz com `.git` é um repositório, e toda pasta com `.git` dentro dela também é, menos as que ficam dentro de um repositório interno e os submódulos (declarados no `.gitmodules` do repositório que os contém, ou com `.git` apontando para dentro de `.git/modules` dele). Emenda a E34, onde a raiz com git era o único repositório. |
+
 ## Em aberto
 
 - Nada. O grill fechou com a E34 validada no app de referência.
