@@ -18,7 +18,8 @@ pub mod workspace;
 pub use evolution::{Decoded, EvolutionError, Evolving, Step};
 pub use hooks::{HookEvent, UnknownHookEvent};
 pub use ids::{
-    CheckoutId, DatabaseId, IdError, MessageId, QueuedId, RunnerId, ThreadId, TurnId, WorkspaceId,
+    CheckoutId, DatabaseId, IdError, MessageId, QueuedId, RepositoryId, RunnerId, ThreadId, TurnId,
+    WorkspaceId,
 };
 pub use message::{ContentBlock, Message, MessageContent, Role};
 pub use names::UnknownName;
@@ -31,4 +32,4 @@ pub use time::{Clock, SystemClock, Timestamp};
 pub use turn::{
     FailureCategory, InvalidTransition, ModelRef, StopReason, TokenUsage, Turn, TurnState,
 };
-pub use workspace::{Availability, Checkout, Identity, NotInCheckout, Vcs, Workspace};
+pub use workspace::{Availability, Checkout, Identity, NotInCheckout, Repository, Vcs, Workspace};

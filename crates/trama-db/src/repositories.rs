@@ -1,0 +1,154 @@
+//! Os repositórios de um workspace e o vínculo de cada checkout com o seu.
+
+use std::path::{Path, PathBuf};
+
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use trama_core::{Availability, CheckoutId, Repository, RepositoryId, Timestamp, WorkspaceId};
+
+use crate::{Db, DbError};
+
+/// Um repositório do workspace e se a pasta dele ainda existe.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListedRepository {
+    pub repository: Repository,
+    /// Se a pasta do repositório existe sob a raiz atual do workspace.
+    pub availability: Availability,
+}
+
+const COLUMNS: &str = "id, workspace_id, path, git_common_dir, created_at";
+
+struct RawRepository {
+    id: Vec<u8>,
+    workspace_id: Vec<u8>,
+    path: String,
+    git_common_dir: String,
+    created_at: i64,
+}
+
+impl RawRepository {
+    fn into_repository(self) -> Result<Repository, DbError> {
+        Ok(Repository {
+            id: RepositoryId::from_bytes(&self.id)?,
+            workspace_id: WorkspaceId::from_bytes(&self.workspace_id)?,
+            path: PathBuf::from(self.path),
+            git_common_dir: PathBuf::from(self.git_common_dir),
+            created_at: Timestamp::from_millis(self.created_at),
+        })
+    }
+}
+
+fn read_repository(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawRepository> {
+    Ok(RawRepository {
+        id: row.get(0)?,
+        workspace_id: row.get(1)?,
+        path: row.get(2)?,
+        git_common_dir: row.get(3)?,
+        created_at: row.get(4)?,
+    })
+}
+
+/// A raiz atual do workspace: o caminho registrado do checkout da raiz.
+fn workspace_root(conn: &Connection, workspace: WorkspaceId) -> Result<Option<PathBuf>, DbError> {
+    let root: Option<String> = conn
+        .query_row(
+            "SELECT root_path FROM checkouts WHERE workspace_id = ?1 AND workspace_root = 1",
+            [workspace.as_bytes()],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(root.map(PathBuf::from))
+}
+
+fn repository_with_common_dir(
+    tx: &Transaction<'_>,
+    workspace: WorkspaceId,
+    common: &str,
+) -> Result<Option<RepositoryId>, DbError> {
+    let found: Option<Vec<u8>> = tx
+        .query_row(
+            "SELECT id FROM repositories WHERE workspace_id = ?1 AND git_common_dir = ?2
+             ORDER BY created_at, id LIMIT 1",
+            params![workspace.as_bytes(), common],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(found
+        .map(|bytes| RepositoryId::from_bytes(&bytes))
+        .transpose()?)
+}
+
+/// Liga o checkout aberto ao repositório do workspace com o mesmo git common dir.
+///
+/// Sem esse repositório, o checkout é registrado como um repositório novo, com o caminho relativo
+/// à raiz do workspace. Um checkout fora da raiz do workspace, como um worktree git em outro
+/// lugar, só entra num repositório que já existe.
+pub(crate) fn link(
+    tx: &Transaction<'_>,
+    checkout: CheckoutId,
+    workspace: WorkspaceId,
+    root: &Path,
+    common: Option<&str>,
+    now: Timestamp,
+) -> Result<(), DbError> {
+    let Some(common) = common else {
+        return Ok(());
+    };
+    let repository = match repository_with_common_dir(tx, workspace, common)? {
+        Some(id) => id,
+        None => {
+            let Some(workspace_root) = workspace_root(tx, workspace)? else {
+                return Ok(());
+            };
+            let Ok(path) = root.strip_prefix(&workspace_root) else {
+                return Ok(());
+            };
+            let id = RepositoryId::new();
+            tx.execute(
+                "INSERT INTO repositories (id, workspace_id, path, git_common_dir, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![
+                    id.as_bytes(),
+                    workspace.as_bytes(),
+                    path.to_string_lossy(),
+                    common,
+                    now.as_millis()
+                ],
+            )?;
+            id
+        }
+    };
+    tx.execute(
+        "UPDATE checkouts SET repository_id = ?2 WHERE id = ?1",
+        params![checkout.as_bytes(), repository.as_bytes()],
+    )?;
+    Ok(())
+}
+
+impl Db {
+    /// Os repositórios de um workspace, pelo caminho, cada um com a disponibilidade da pasta.
+    pub fn repositories(&self, workspace: WorkspaceId) -> Result<Vec<ListedRepository>, DbError> {
+        self.read(|tx| {
+            let root = workspace_root(tx, workspace)?;
+            let mut statement = tx.prepare(&format!(
+                "SELECT {COLUMNS} FROM repositories WHERE workspace_id = ?1
+                 ORDER BY path, created_at, id"
+            ))?;
+            let rows = statement.query_map([workspace.as_bytes()], read_repository)?;
+            rows.map(|row| {
+                let repository = row?.into_repository()?;
+                let present = root
+                    .as_ref()
+                    .is_some_and(|root| root.join(&repository.path).is_dir());
+                Ok(ListedRepository {
+                    repository,
+                    availability: if present {
+                        Availability::Available
+                    } else {
+                        Availability::Unavailable
+                    },
+                })
+            })
+            .collect()
+        })
+    }
+}

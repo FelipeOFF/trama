@@ -1,14 +1,14 @@
-//! Workspaces e checkouts.
+//! Workspaces, repositórios e checkouts.
 //!
-//! Um workspace é o que a pessoa abriu no Trama: um diretório qualquer ou um repositório git, com
-//! ou sem remote. Ele agrupa checkouts, os diretórios concretos onde as threads trabalham. Sem git,
-//! o workspace tem um único checkout, o próprio diretório.
+//! Um workspace é o que a pessoa abriu no Trama: um diretório qualquer, com ou sem git e sem
+//! exigir remote. Os repositórios dele são as pastas com `.git` direto nelas, e os checkouts são
+//! os diretórios concretos onde as threads trabalham; um checkout pode pertencer a um repositório.
 
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use crate::names::{self, UnknownName};
-use crate::{CheckoutId, Timestamp, WorkspaceId};
+use crate::{CheckoutId, RepositoryId, Timestamp, WorkspaceId};
 
 /// O que a pessoa abriu no Trama.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -21,12 +21,12 @@ pub struct Workspace {
     pub last_opened_at: Timestamp,
 }
 
-/// Se o checkout está num repositório git.
+/// Se o checkout é um repositório git.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Vcs {
-    /// Diretório sem git.
+    /// Diretório sem `.git` direto nele, mesmo que fique dentro de um repositório.
     None,
-    /// Diretório dentro de um repositório git.
+    /// Diretório com `.git` direto nele, em pasta ou em arquivo (worktree git ligado).
     Git,
 }
 
@@ -81,13 +81,29 @@ impl FromStr for Identity {
     }
 }
 
-/// Se o caminho registrado do checkout ainda existe.
+/// Se o caminho registrado de um checkout ou de um repositório ainda existe.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Availability {
     /// O diretório está no caminho registrado.
     Available,
     /// O caminho registrado sumiu; as threads continuam visíveis, mas sem aceitar prompt.
     Unavailable,
+}
+
+/// Uma pasta do workspace que é um repositório git: tem `.git` direto nela.
+///
+/// Os worktrees git do repositório são checkouts dele, reconhecidos pelo git common dir.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Repository {
+    pub id: RepositoryId,
+    /// O workspace a que o repositório pertence.
+    pub workspace_id: WorkspaceId,
+    /// A raiz do repositório relativa à raiz do workspace; vazia quando é a própria raiz.
+    pub path: PathBuf,
+    /// O git common dir, compartilhado pelos worktrees git do repositório.
+    pub git_common_dir: PathBuf,
+    /// Quando o repositório foi registrado.
+    pub created_at: Timestamp,
 }
 
 /// Um diretório concreto de um workspace onde as threads trabalham.
@@ -98,10 +114,12 @@ pub struct Checkout {
     pub workspace_id: WorkspaceId,
     /// Caminho absoluto e canônico da raiz; muda quando o checkout é movido.
     pub root: PathBuf,
-    /// Se o checkout está num repositório git.
+    /// Se o checkout é um repositório git.
     pub vcs: Vcs,
     /// O git common dir do repositório, compartilhado pelos worktrees dele.
     pub git_common_dir: Option<PathBuf>,
+    /// O repositório do workspace a que o checkout pertence, se pertence a um.
+    pub repository_id: Option<RepositoryId>,
     /// Como o checkout é reconhecido.
     pub identity: Identity,
     /// Quando o checkout foi registrado.
@@ -150,6 +168,7 @@ mod tests {
             root: PathBuf::from(root),
             vcs: Vcs::None,
             git_common_dir: None,
+            repository_id: None,
             identity: Identity::Marker,
             created_at: Timestamp::from_millis(0),
             last_opened_at: Timestamp::from_millis(0),

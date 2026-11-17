@@ -91,6 +91,11 @@ define_id!(
 );
 
 define_id!(
+    /// Identidade de um repositório: uma pasta do workspace com `.git` direto nela.
+    RepositoryId
+);
+
+define_id!(
     /// Identidade de uma thread.
     ThreadId
 );
