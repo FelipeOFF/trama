@@ -6,7 +6,21 @@
 use std::str::FromStr;
 
 use crate::names::{self, UnknownName};
-use crate::{TimelineId, Timestamp, TreeId};
+use crate::{CheckoutId, TimelineId, Timestamp, TreeId};
+
+/// Os arquivos de um checkout como um documento versionado que se mescla sem conflito.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Tree {
+    pub id: TreeId,
+    /// O checkout de onde a árvore nasceu: o do disco importado no primeiro sync, ou o do
+    /// repositório git da revisão. Uma linha do tempo da árvore montada num diretório novo vira
+    /// outro checkout do workspace dele.
+    pub checkout_id: CheckoutId,
+    /// O id completo do commit de onde a árvore nasceu, quando ela nasceu de uma revisão git: a
+    /// base do diff e do blame.
+    pub base_revision: Option<String>,
+    pub created_at: Timestamp,
+}
 
 /// Um ramo da árvore: nasce de um fork e pode ser mesclado em outra linha do tempo da mesma árvore.
 #[derive(Debug, Clone, PartialEq, Eq)]
