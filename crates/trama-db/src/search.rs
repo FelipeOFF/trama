@@ -12,7 +12,8 @@ use crate::git;
 /// A busca desce pela raiz, tenha ela `.git` ou não, e para em cada pasta com `.git` direto nela:
 /// o que fica dentro de um repositório interno é dele. Pula as pastas ocultas, não segue links
 /// simbólicos e ignora as pastas que não consegue ler. Os submódulos do repositório da raiz
-/// nunca contam.
+/// nunca contam. Ela não segue o `.gitignore`: numa raiz com git, desce também por pastas grandes
+/// e ignoradas, como `node_modules` ou `target`.
 pub(crate) fn inner_repositories(root: &Path) -> Vec<PathBuf> {
     let submodules = Submodules::of(root);
     let mut found = Vec::new();

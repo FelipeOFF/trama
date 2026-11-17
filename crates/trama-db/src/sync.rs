@@ -505,6 +505,10 @@ impl Db {
     /// [`SyncWarning::Postponed`]. Nada fica gravado se o disco não pôde ser lido. Num checkout sem
     /// escrita, o sync só importa e devolve [`SyncWarning::NotWritable`].
     ///
+    /// A escrita no disco e o commit do banco não são uma operação só: se o processo cair entre os
+    /// dois, o banco fica como antes do sync, e o sync seguinte lê o que foi escrito como edição
+    /// da pessoa, a partir dos heads que o disco refletia.
+    ///
     /// O sync do checkout da raiz de um workspace roda também o sync dos checkouts que ficam dentro
     /// dela, como os dos repositórios internos, cada um na própria transação, depois do sync da
     /// raiz. Um checkout desses indisponível, ou cujo disco não pôde ser lido, fica de fora com
