@@ -21,6 +21,9 @@ pub struct Tree {
     pub base_revision: Option<String>,
     /// O epoch atual: começa em 0 e sobe a cada compactação, que descarta o histórico anterior.
     pub epoch: u64,
+    /// Se a árvore já trocou pacote de mudanças com outra instância; uma árvore compartilhada não
+    /// compacta.
+    pub shared: bool,
     pub created_at: Timestamp,
 }
 

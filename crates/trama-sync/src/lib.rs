@@ -12,6 +12,7 @@ mod error;
 mod export;
 mod git;
 mod import;
+mod pack;
 mod tree;
 
 pub use content::{Content, ContentHash, TEXT_LIMIT};
@@ -20,4 +21,5 @@ pub use error::SyncError;
 pub use export::{Exported, PostponeReason, Postponed, export, outdated};
 pub use git::{Revision, read_revision};
 pub use import::{Import, IndexEntry, import};
+pub use pack::{Pack, PackError};
 pub use tree::{Change, Commit, CommitInfo, Edit, File, Heads, Tree};

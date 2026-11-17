@@ -1,0 +1,181 @@
+//! Pacotes de mudanças: uma instância exporta as mudanças de uma linha do tempo, e outra as
+//! importa, sem rede.
+
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use trama_core::{CheckoutId, Timeline, TimelineId, Timestamp, TreeId};
+use trama_sync::{ContentHash, Heads, Pack, Tree};
+
+use crate::{Db, DbError, stored, sync, trees};
+
+/// O epoch da árvore, se a instância a tem.
+fn epoch_of(conn: &Connection, tree: TreeId) -> Result<Option<u64>, DbError> {
+    conn.query_row(
+        "SELECT epoch FROM trees WHERE id = ?1",
+        [tree.as_bytes()],
+        |row| row.get::<_, i64>(0),
+    )
+    .optional()?
+    .map(|epoch| stored::non_negative("trees.epoch", epoch))
+    .transpose()
+}
+
+/// A árvore passa a constar como compartilhada, e a compactação fica indisponível.
+fn mark_shared(tx: &Transaction<'_>, tree: TreeId) -> Result<(), DbError> {
+    tx.execute(
+        "UPDATE trees SET shared = 1 WHERE id = ?1",
+        [tree.as_bytes()],
+    )?;
+    Ok(())
+}
+
+/// Grava a árvore que chega num pacote, com o id e o epoch dela, nascida no checkout de destino.
+fn insert_tree(
+    tx: &Transaction<'_>,
+    pack: &Pack,
+    checkout: CheckoutId,
+    now: Timestamp,
+) -> Result<(), DbError> {
+    tx.execute(
+        "INSERT INTO trees (id, checkout_id, epoch, created_at) VALUES (?1, ?2, ?3, ?4)",
+        params![
+            pack.tree.as_bytes(),
+            checkout.as_bytes(),
+            stored::saturated(pack.epoch),
+            now.as_millis()
+        ],
+    )?;
+    Ok(())
+}
+
+/// A linha do tempo que espelha a de origem, com os heads dela: criada com o id da origem, ou,
+/// se já existe, com os heads do pacote juntados aos dela.
+fn mirror(
+    tx: &Transaction<'_>,
+    document: &Tree,
+    pack: &Pack,
+    now: Timestamp,
+) -> Result<Timeline, DbError> {
+    let existing = tx
+        .query_row(
+            "SELECT 1 FROM timelines WHERE id = ?1",
+            [pack.timeline.as_bytes()],
+            |_| Ok(()),
+        )
+        .optional()?;
+    match existing {
+        Some(()) => {
+            let heads = document.union(&trees::heads(tx, pack.timeline)?, &pack.heads)?;
+            trees::set_heads(tx, pack.timeline, &heads)?;
+        }
+        None => {
+            tx.execute(
+                "INSERT INTO timelines (id, tree_id, heads, created_at) VALUES (?1, ?2, ?3, ?4)",
+                params![
+                    pack.timeline.as_bytes(),
+                    pack.tree.as_bytes(),
+                    pack.heads.to_bytes(),
+                    now.as_millis()
+                ],
+            )?;
+        }
+    }
+    trees::timeline(tx, pack.timeline)
+}
+
+impl Db {
+    /// Os heads de todas as mudanças que a instância tem da árvore, de todas as linhas do tempo.
+    ///
+    /// É o que esta instância manda à outra para receber, em [`Db::export_changes`], só as
+    /// mudanças que lhe faltam.
+    pub fn tree_heads(&self, tree: TreeId) -> Result<Heads, DbError> {
+        self.read(|tx| {
+            trees::tree(tx, tree)?;
+            Ok(trees::load(tx, tree, trees::actor(tx)?)?.heads())
+        })
+    }
+
+    /// Exporta um pacote de mudanças da linha do tempo: o id da árvore, o epoch, a linha do tempo
+    /// com os heads dela, as mudanças pedidas e os blobs que essas mudanças citam.
+    ///
+    /// As mudanças pedidas são as que levam ao estado da linha do tempo e que não estão no
+    /// histórico de `have`, os heads que a outra instância informou por [`Db::tree_heads`]; sem
+    /// `have`, todas. A árvore passa a constar como compartilhada, e a compactação dela fica
+    /// indisponível.
+    pub fn export_changes(
+        &mut self,
+        timeline: TimelineId,
+        have: Option<&Heads>,
+    ) -> Result<Vec<u8>, DbError> {
+        self.write(|tx, _clock| {
+            let found = trees::timeline(tx, timeline)?;
+            let tree = trees::tree(tx, found.tree_id)?;
+            let document = trees::load(tx, tree.id, trees::actor(tx)?)?;
+            let heads = trees::heads(tx, timeline)?;
+            let changes = document.changes(&heads, have)?;
+            let mut cited: Vec<ContentHash> = Vec::new();
+            for change in &changes {
+                cited.extend(change.blobs()?);
+            }
+            cited.sort();
+            cited.dedup();
+            let mut found_blobs = trees::blobs(tx, tree.id, &cited)?;
+            let blobs = cited
+                .into_iter()
+                .map(|hash| {
+                    let bytes = found_blobs.remove(&hash).ok_or_else(|| DbError::NotFound {
+                        entity: "blob",
+                        id: hash.to_string(),
+                    })?;
+                    Ok((hash, bytes))
+                })
+                .collect::<Result<_, DbError>>()?;
+            mark_shared(tx, tree.id)?;
+            let pack = Pack {
+                tree: tree.id,
+                epoch: tree.epoch,
+                timeline,
+                heads,
+                changes,
+                blobs,
+            };
+            Ok(pack.to_bytes())
+        })
+    }
+
+    /// Importa um pacote de mudanças e devolve a linha do tempo que espelha a de origem.
+    ///
+    /// Quando a instância não tem a árvore, ela nasce aqui com o id e o epoch do pacote, como se
+    /// tivesse nascido em `checkout`: é no workspace desse checkout que as linhas do tempo dela
+    /// são montadas. A linha do tempo que espelha a de origem tem o id dela e os heads do pacote;
+    /// se já existe, recebe os heads do pacote juntados aos dela, e o próximo sync de um checkout
+    /// que a monta escreve o resultado no disco. Quando a árvore já existe, `checkout` não muda
+    /// nada. A árvore passa a constar como compartilhada, e a compactação dela fica indisponível.
+    pub fn import_changes(
+        &mut self,
+        checkout: CheckoutId,
+        pack: &[u8],
+    ) -> Result<Timeline, DbError> {
+        let pack = Pack::from_bytes(pack)?;
+        self.write(|tx, clock| {
+            let now = clock.now();
+            let actor = trees::actor(tx)?;
+            let existing = epoch_of(tx, pack.tree)?;
+            let mut document = match existing {
+                Some(_) => trees::load(tx, pack.tree, actor)?,
+                None => {
+                    sync::checkout_root(tx, checkout)?;
+                    Tree::load::<Vec<u8>>(&[], actor)?
+                }
+            };
+            document.receive(&pack)?;
+            if existing.is_none() {
+                insert_tree(tx, &pack, checkout, now)?;
+            }
+            trees::insert_changes(tx, pack.tree, &pack.changes)?;
+            trees::insert_blobs(tx, pack.tree, &pack.blobs)?;
+            let timeline = mirror(tx, &document, &pack, now)?;
+            mark_shared(tx, pack.tree)?;
+            Ok(timeline)
+        })
+    }
+}

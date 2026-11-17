@@ -12,11 +12,14 @@
 use std::collections::{BTreeMap, HashSet};
 
 use automerge::transaction::{CommitOptions, Transactable, Transaction};
-use automerge::{ActorId, Automerge, ChangeHash, ObjId, ObjType, PatchLog, ROOT, ReadDoc, Value};
+use automerge::{
+    ActorId, Automerge, ChangeHash, ObjId, ObjType, PatchLog, ROOT, ReadDoc, ScalarValue, Value,
+    legacy,
+};
 use trama_core::{FileId, FileKind, Timestamp, TreeId};
 use uuid::Uuid;
 
-use crate::{Content, ContentHash, SyncError};
+use crate::{Content, ContentHash, Pack, PackError, SyncError};
 
 const FILES: &str = "files";
 const PATH: &str = "path";
@@ -86,6 +89,51 @@ impl Heads {
 pub struct Change {
     hash: [u8; 32],
     bytes: Vec<u8>,
+}
+
+impl Change {
+    /// Lê uma mudança nos bytes do Automerge; o hash sai dos bytes.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Change, SyncError> {
+        let change = automerge::Change::try_from(bytes)
+            .map_err(|error| SyncError::Document(error.to_string()))?;
+        Ok(Change::of(&change))
+    }
+
+    fn of(change: &automerge::Change) -> Change {
+        Change {
+            hash: change.hash().0,
+            bytes: change.raw_bytes().to_vec(),
+        }
+    }
+
+    /// Os hashes dos blobs que a mudança grava num arquivo, sem repetição.
+    pub fn blobs(&self) -> Result<Vec<ContentHash>, SyncError> {
+        let change = automerge::Change::try_from(self.bytes.as_slice())
+            .map_err(|error| SyncError::Document(error.to_string()))?;
+        let mut blobs: Vec<ContentHash> = puts(&change, BLOB)
+            .into_iter()
+            .filter_map(|value| match value {
+                ScalarValue::Bytes(bytes) => ContentHash::from_bytes(&bytes).ok(),
+                _ => None,
+            })
+            .collect();
+        blobs.sort();
+        blobs.dedup();
+        Ok(blobs)
+    }
+}
+
+/// Os valores que a mudança grava, com `put`, nas chaves `key` de qualquer mapa.
+fn puts(change: &automerge::Change, key: &str) -> Vec<ScalarValue> {
+    change
+        .decode()
+        .operations
+        .into_iter()
+        .filter_map(|op| match (op.key, op.action) {
+            (legacy::Key::Map(name), legacy::OpType::Put(value)) if name == key => Some(value),
+            _ => None,
+        })
+        .collect()
 }
 
 impl Change {
@@ -262,14 +310,7 @@ impl Tree {
     pub fn union(&self, a: &Heads, b: &Heads) -> Result<Heads, SyncError> {
         let all = a.union(b);
         let candidates = self.known(&all)?;
-        let mut to_visit: Vec<ChangeHash> =
-            candidates.iter().flat_map(|hash| self.deps(hash)).collect();
-        let mut ancestors = HashSet::new();
-        while let Some(hash) = to_visit.pop() {
-            if ancestors.insert(hash) {
-                to_visit.extend(self.deps(&hash));
-            }
-        }
+        let ancestors = self.reachable(candidates.iter().flat_map(|hash| self.deps(hash)));
         Ok(Heads::new(
             candidates
                 .iter()
@@ -277,6 +318,82 @@ impl Tree {
                 .copied()
                 .collect(),
         ))
+    }
+
+    /// Os heads de todas as mudanças que a árvore tem, de todas as linhas do tempo: o que outra
+    /// instância informa para receber só o que lhe falta.
+    pub fn heads(&self) -> Heads {
+        Heads::new(self.doc.get_heads())
+    }
+
+    /// As mudanças que levam ao estado `upto` e que não estão no histórico de `have`, as
+    /// dependências antes de quem depende delas. Sem `have`, todas as que levam a `upto`.
+    ///
+    /// Um head de `have` que a árvore não tem é ignorado: é uma mudança do outro lado, e o que
+    /// ele tem abaixo dela pode vir de novo, sem prejuízo.
+    pub fn changes(&self, upto: &Heads, have: Option<&Heads>) -> Result<Vec<Change>, SyncError> {
+        let wanted = self.reachable(self.known(upto)?.iter().copied());
+        let have: Vec<ChangeHash> = have
+            .map(|have| {
+                have.0
+                    .iter()
+                    .filter(|hash| self.has(hash))
+                    .copied()
+                    .collect()
+            })
+            .unwrap_or_default();
+        Ok(self
+            .doc
+            .get_changes(&have)
+            .iter()
+            .filter(|change| wanted.contains(&change.hash()))
+            .map(Change::of)
+            .collect())
+    }
+
+    /// Aplica as mudanças do pacote; um pacote recusado não muda a árvore.
+    ///
+    /// Recusa o pacote cujas mudanças dependem de outras que nem ele nem a árvore têm, ou cujos
+    /// heads não formam um estado legível.
+    pub fn receive(&mut self, pack: &Pack) -> Result<(), PackError> {
+        let changes = pack
+            .changes
+            .iter()
+            .map(|change| automerge::Change::try_from(change.bytes()))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| PackError::Document(error.to_string()))?;
+        let mut doc = self.doc.clone();
+        doc.apply_changes(changes)
+            .map_err(|error| PackError::Document(error.to_string()))?;
+        let missing = doc.get_missing_deps(&pack.heads.0);
+        if !missing.is_empty() {
+            return Err(PackError::MissingChanges {
+                count: missing.len(),
+            });
+        }
+        let received = Tree { doc };
+        received
+            .files(&pack.heads)
+            .map_err(|error| PackError::Document(error.to_string()))?;
+        *self = received;
+        Ok(())
+    }
+
+    /// Se a árvore tem a mudança.
+    fn has(&self, hash: &ChangeHash) -> bool {
+        self.doc.get_change_meta_by_hash(hash).is_some()
+    }
+
+    /// As mudanças de `start` e todas de que elas dependem.
+    fn reachable(&self, start: impl IntoIterator<Item = ChangeHash>) -> HashSet<ChangeHash> {
+        let mut to_visit: Vec<ChangeHash> = start.into_iter().collect();
+        let mut found = HashSet::new();
+        while let Some(hash) = to_visit.pop() {
+            if found.insert(hash) {
+                to_visit.extend(self.deps(&hash));
+            }
+        }
+        found
     }
 
     /// As mudanças de que a mudança depende diretamente.
