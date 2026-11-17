@@ -981,7 +981,14 @@ impl Db {
             .into_iter()
             .filter_map(|folder| Seen::of(folder).ok())
             .collect();
-        self.write(|tx, clock| register(tx, clock.now(), workspace, &root, &found))
+        self.write(|tx, clock| {
+            // Outra conexão pode ter movido a raiz enquanto o disco era lido: as pastas são da raiz
+            // antiga, e o registro espera a busca que parte da nova.
+            if repositories::workspace_root(tx, workspace)?.as_ref() != Some(&root) {
+                return Ok(Vec::new());
+            }
+            register(tx, clock.now(), workspace, &root, &found)
+        })
     }
 
     /// Os workspaces, do último aberto para o mais antigo.
