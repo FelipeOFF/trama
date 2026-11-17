@@ -26,7 +26,7 @@ Seams de teste: a API pública do `Db` (inclusive duas instâncias trocando paco
 | E11 `merge-scope` | O merge do M2 é entre linhas do tempo da mesma árvore. Dois worktrees git do mesmo repositório têm árvores separadas, e quem os mescla é o git. |
 | E12 `mount-target` | Montar uma linha do tempo só vale para diretório inexistente ou vazio. Para os outros, a ação fica indisponível e informa o motivo, sem erro. |
 | E13 `merge-syncs-destination` | Mesclar uma linha do tempo em outra roda o sync do checkout de destino: importa o disco e escreve o resultado. (Conferir no app de referência.) |
-| E14 `source-after-merge` | A linha do tempo de origem continua viva depois do merge. Arquivar é explícito e só vale para linha do tempo não montada; enquanto ela estiver viva e diferente das outras, a compactação espera. (Conferir no app de referência.) |
+| E14 `source-after-merge` | A linha do tempo de origem continua viva depois do merge. Arquivar é explícito e só vale para linha do tempo não montada; enquanto ela estiver viva e diferente das outras, a compactação espera. Conferido: na referência a origem segue viva e só se arquiva o que não tem diretório montado (`docs/research/m2-reference-merge.md`). |
 
 ## Rodada 3 (com a pesquisa em `docs/research/m2-reference-workspace.md`)
 
@@ -38,7 +38,42 @@ Seams de teste: a API pública do `Db` (inclusive duas instâncias trocando paco
 | E18 `m2-vocabulary` | Termos do M2 no glossário: árvore, linha do tempo, linha do tempo montada, sync do checkout, epoch, instância e pacote de mudanças. |
 | E19 `workspace-repositories` | O workspace é o diretório aberto, com git ou sem; um repositório é um repositório git do workspace (a raiz, quando tem git, ou um encontrado dentro dela); um checkout pode pertencer a um repositório. |
 
+## Rodada 4 (com a pesquisa em `docs/research/m2-reference-merge.md`)
+
+| Id | Decisão |
+|---|---|
+| E20 `workspace-marker-action` | Uma opção "abrir ou criar workspace" grava a pasta `.trama/` no diretório e o identifica como workspace, que pode ter N repositórios internos. A busca de repositórios parte do workspace, não de a raiz ter git. (Detalhes na rodada 5.) |
+| E21 `repo-rescan` | A busca de repositórios roda a cada abertura do workspace e por uma ação explícita. Repositório cuja pasta sumiu fica indisponível, com as threads visíveis. |
+| E22 `thread-scope` | Thread aberta na raiz do workspace aponta para o checkout da raiz e enxerga todos os repositórios; thread aberta num repositório enxerga só ele. Repositório principal por thread fica para depois. |
+| E23 `inner-repo-open` | Abrir direto um repositório que já pertence a um workspace (pelo git common dir) abre nesse workspace, com o checkout do repositório. Abrir um workspace que contém um repositório que tinha workspace próprio adota o repositório com threads e checkouts; o workspace antigo, vazio, deixa de existir. |
+| E24 `open-create` | Abrir: diretório existente, com detecção dos repositórios. Criar: diretório novo e vazio, onde os repositórios postos depois aparecem na próxima busca. Workspace "virtual" com repositórios de lugares diferentes fica fora. (Revisto na rodada 5.) |
+| E25 `repo-markers` | Cada checkout de repositório tem o próprio marcador em `.trama/`, como na D04; mover um repositório interno mantém a identidade. |
+| E26 `trees-in-workspace` | A árvore do checkout da raiz exclui as pastas dos repositórios internos; cada checkout de repositório tem árvore própria e segue o próprio `.gitignore`; o sync do checkout da raiz sincroniza também os checkouts dos repositórios internos. |
+| E27 `m1b` | O workspace com repositórios vira o marco M1b, com spec e tickets próprios, antes do M2. |
+| E28 `merge-imports-both` | Emenda a E13: antes de mesclar, o Trama importa as edições pendentes do disco dos checkouts das duas linhas do tempo; depois mescla e escreve o resultado no checkout do destino. |
+| E29 `merge-guards` | Mesclar uma linha do tempo nela mesma ou numa linha do tempo de outra árvore fica indisponível com o motivo. Destino sem escrita: o merge acontece na linha do tempo e espera para ir ao disco (E17). |
+| E30 `mount-availability` | Confirma a E12: antes de montar, o Trama diz se o diretório serve; com arquivos, a montagem fica indisponível com o motivo e quem mostra a ação a desabilita; chamada mesmo assim, nada é gravado e volta o motivo. Adotar diretório ocupado fica fora do M2. |
+
+## Rodada 5
+
+| Id | Decisão |
+|---|---|
+| E31 `single-action` | "Abrir ou criar workspace" é uma ação só: a pessoa escolhe um diretório; se não existe, o Trama cria; se não tem `.trama/`, grava o marcador de workspace; depois procura os repositórios dentro. Substitui as duas ações da E24. |
+| E32 `no-nested-workspace` | Usar a ação num subdiretório de um workspace existente, que não é repositório dele, abre o workspace de cima; criar workspace dentro de outro fica indisponível com o motivo. Num repositório interno vale a E23. |
+| E33 `submodules` | Submódulos não contam como repositórios do workspace: pertencem ao repositório que os declara. |
+| E36 `mount-overlap` | Como no app de referência, montar uma linha do tempo num diretório igual, dentro ou em volta de outro checkout fica indisponível com o motivo. |
+
+O Felipe respondeu na R5-Q2 que bastam os repositórios que estão dentro do workspace, sem busca "um dentro do outro", e que a IDE, quando tiver árvore de arquivos, pode deixar a pessoa definir o que é repositório. Isso conflita com a parte da R5-Q3 sobre repositórios aninhados: vai para a rodada 6.
+
+## Rodada 6
+
+| Id | Decisão |
+|---|---|
+| E34 `repo-detection` | Segue o app de referência (`docs/research/m2-reference-repositories.md`): uma pasta é repositório quando tem `.git` direto nela, em pasta ou arquivo (worktree git ligado conta); a raiz do repositório é a própria pasta; repositório bare não conta; subpasta de repositório não é repositório. A adição do Trama é a opção de workspace: dentro dele, são repositórios a raiz, se tiver `.git`, e toda pasta com `.git` que não fica dentro de outro repositório. A busca pula pastas ocultas e não desce dentro de um repositório, então submódulos e repositórios aninhados ficam de fora (substitui a parte de aninhados da R5-Q3, como o Felipe pediu na R5-Q2). Usar a ação numa subpasta de um repositório que não é de nenhum workspace fica indisponível com o motivo e indica a raiz do repositório. Dois diretórios do mesmo repositório continuam reconhecidos pelo git common dir (ADR 0003), porque o Trama não exige remote, ao contrário da referência. |
+| E35 `worktree-term` | "Worktree" fica reservado ao sentido git; "workspace" é o diretório que a pessoa abriu ou criou. |
+
+O Felipe confirmou o fechamento do grill (R6-Q4), condicionado à validação da E34 no app de referência.
+
 ## Em aberto
 
-- R2-Q5 (montagem indisponível), E13 e E14: esperando a pesquisa de merge e montagem no app de referência.
-- Pedido novo do Felipe: poder iniciar num diretório sem git que contém repositórios dentro; o Trama reconhece os repositórios e trata o diretório como um workspace, com opções de abrir workspace e criar workspace. Segundo ele, o app de referência só abre diretório com git e remote. Mexe em D02–D04 e no ADR 0003.
+- Nada. O grill fechou com a E34 validada no app de referência.

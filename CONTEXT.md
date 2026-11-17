@@ -5,11 +5,11 @@ Harness desktop local-first de agentes de codificação: threads persistentes em
 ## Workspace e checkouts
 
 **Workspace**:
-O que a pessoa abriu no Trama: um diretório qualquer, com ou sem git, que pode conter repositórios.
+Um diretório que a pessoa abriu ou criou como workspace no Trama, com ou sem git, e que pode conter vários repositórios.
 _Avoid_: Projeto
 
 **Repositório**:
-Um repositório git que pertence a um workspace: a própria raiz, quando ela tem git, ou um repositório encontrado dentro dela.
+Uma pasta do workspace que é um repositório git e não fica dentro de outro repositório: a própria raiz, quando ela tem git, ou uma pasta dentro dela.
 _Avoid_: Projeto, repo
 
 **Checkout**:
