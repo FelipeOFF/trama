@@ -142,7 +142,7 @@ fn read_index(tx: &Transaction<'_>, checkout: CheckoutId) -> Result<Vec<IndexEnt
     .collect()
 }
 
-fn write_index(
+pub(crate) fn write_index(
     tx: &Transaction<'_>,
     checkout: CheckoutId,
     upserted: &[IndexEntry],

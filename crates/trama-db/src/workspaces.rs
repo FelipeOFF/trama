@@ -220,7 +220,7 @@ fn read_checkout(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawCheckout> {
     })
 }
 
-fn path_text(path: &Path) -> Result<&str, DbError> {
+pub(crate) fn path_text(path: &Path) -> Result<&str, DbError> {
     path.to_str().ok_or_else(|| DbError::InvalidDirectory {
         path: path.to_path_buf(),
         reason: "o caminho não é UTF-8".to_owned(),
@@ -231,7 +231,7 @@ fn path_text(path: &Path) -> Result<&str, DbError> {
 ///
 /// O ancestral mais próximo que existe é canonicalizado, e os trechos que ainda não existem são
 /// acrescentados como vieram.
-fn target_path(dir: &Path) -> Result<(PathBuf, bool), DbError> {
+pub(crate) fn target_path(dir: &Path) -> Result<(PathBuf, bool), DbError> {
     let invalid = |reason: String| DbError::InvalidDirectory {
         path: dir.to_path_buf(),
         reason,
@@ -318,6 +318,21 @@ fn checkout_where(
     .optional()?
     .map(RawCheckout::into_checkout)
     .transpose()
+}
+
+/// O checkout pelo id.
+pub(crate) fn checkout(conn: &rusqlite::Connection, id: CheckoutId) -> Result<Checkout, DbError> {
+    conn.query_row(
+        &format!("SELECT {CHECKOUT_COLUMNS} FROM checkouts WHERE id = ?1"),
+        [id.as_bytes()],
+        read_checkout,
+    )
+    .optional()?
+    .ok_or_else(|| DbError::NotFound {
+        entity: "checkout",
+        id: id.to_string(),
+    })?
+    .into_checkout()
 }
 
 /// O checkout que o marcador aponta, se ele ainda é o mesmo diretório.
