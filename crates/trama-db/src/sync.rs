@@ -1,4 +1,5 @@
-//! O sync do checkout: traz o disco para a linha do tempo montada e guarda o índice da montagem.
+//! O sync do checkout: traz o disco para a linha do tempo montada, escreve no disco o que mudou
+//! nela e guarda o índice da montagem.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -421,8 +422,11 @@ impl Db {
     ///
     /// O primeiro sync cria a árvore a partir do disco e a linha do tempo principal, montada no
     /// checkout. Os seguintes trazem para a linha do tempo montada o que mudou no disco desde o
-    /// último sync. Nada fica gravado se o disco não pôde ser lido. Num checkout sem escrita, o
-    /// sync só importa e devolve [`SyncWarning::NotWritable`].
+    /// último sync e depois escrevem no disco o que a linha do tempo tem que o disco ainda não
+    /// tem, como o resultado de um merge que esperava o diretório aceitar escrita. A escrita nunca
+    /// sobrescreve um arquivo que mudou depois do último sync; ele fica para o próximo, com
+    /// [`SyncWarning::Postponed`]. Nada fica gravado se o disco não pôde ser lido. Num checkout sem
+    /// escrita, o sync só importa e devolve [`SyncWarning::NotWritable`].
     ///
     /// O sync do checkout da raiz de um workspace roda também o sync dos checkouts dos
     /// repositórios internos, cada um na própria transação, depois do sync da raiz. Um repositório

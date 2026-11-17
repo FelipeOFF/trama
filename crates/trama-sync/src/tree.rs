@@ -62,7 +62,8 @@ impl Heads {
         Ok(Self::new(hashes))
     }
 
-    /// Os heads das duas linhas do tempo juntos: o estado que vê as mudanças de ambas.
+    /// Os heads das duas linhas do tempo juntos: o estado que vê as mudanças de ambas. Os que são
+    /// ancestrais de outro continuam; [`Tree::union`] os tira.
     pub fn union(&self, other: &Heads) -> Heads {
         Self::new(self.0.iter().chain(&other.0).copied().collect())
     }
