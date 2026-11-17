@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use trama_core::{FileId, FileKind};
 
+use crate::content::Read;
 use crate::disk::{self, Entry};
 use crate::{ContentHash, Edit, SyncError};
 
@@ -92,7 +93,7 @@ pub fn import(
 
 impl Import {
     /// Um arquivo do índice que continua no caminho, com conteúdo ou modo diferente.
-    fn changed(&mut self, previous: &IndexEntry, entry: Entry, read: disk::Read) {
+    fn changed(&mut self, previous: &IndexEntry, entry: Entry, read: Read) {
         let written = read.hash != previous.hash || read.content.kind() != previous.kind;
         if written {
             self.edits.push(Edit::Write {
@@ -105,7 +106,7 @@ impl Import {
     }
 
     /// Um arquivo do índice que sumiu do caminho e reapareceu em outro, com o mesmo conteúdo.
-    fn renamed(&mut self, previous: &IndexEntry, entry: Entry, read: disk::Read) {
+    fn renamed(&mut self, previous: &IndexEntry, entry: Entry, read: Read) {
         self.edits.push(Edit::Rename {
             id: previous.file,
             path: entry.path.clone(),
@@ -116,7 +117,7 @@ impl Import {
     }
 
     /// Um arquivo que o índice não tem.
-    fn created(&mut self, entry: Entry, read: disk::Read) {
+    fn created(&mut self, entry: Entry, read: Read) {
         let id = FileId::new();
         self.edits.push(Edit::Create {
             id,
@@ -137,7 +138,7 @@ impl Import {
     }
 
     /// Registra a entrada no índice e, se o conteúdo foi escrito na árvore, guarda o blob.
-    fn index(&mut self, file: FileId, entry: Entry, read: disk::Read, written: bool) {
+    fn index(&mut self, file: FileId, entry: Entry, read: Read, written: bool) {
         self.upserted.push(IndexEntry {
             path: entry.path,
             file,
