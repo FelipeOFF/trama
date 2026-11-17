@@ -31,12 +31,13 @@ pub enum FileContent {
     Link(PathBuf),
 }
 
-const TREE_COLUMNS: &str = "id, checkout_id, base_revision, created_at";
+const TREE_COLUMNS: &str = "id, checkout_id, base_revision, epoch, created_at";
 
 struct RawTree {
     id: Vec<u8>,
     checkout_id: Option<Vec<u8>>,
     base_revision: Option<String>,
+    epoch: i64,
     created_at: i64,
 }
 
@@ -50,6 +51,7 @@ impl RawTree {
             id: TreeId::from_bytes(&self.id)?,
             checkout_id: CheckoutId::from_bytes(&checkout)?,
             base_revision: self.base_revision,
+            epoch: stored::non_negative("trees.epoch", self.epoch)?,
             created_at: Timestamp::from_millis(self.created_at),
         })
     }
@@ -60,7 +62,8 @@ fn read_tree(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawTree> {
         id: row.get(0)?,
         checkout_id: row.get(1)?,
         base_revision: row.get(2)?,
-        created_at: row.get(3)?,
+        epoch: row.get(3)?,
+        created_at: row.get(4)?,
     })
 }
 
@@ -112,6 +115,21 @@ pub(crate) fn timeline(conn: &Connection, id: TimelineId) -> Result<Timeline, Db
         id: id.to_string(),
     })?
     .into_timeline()
+}
+
+/// A árvore pelo id.
+pub(crate) fn tree(conn: &Connection, id: TreeId) -> Result<trama_core::Tree, DbError> {
+    conn.query_row(
+        &format!("SELECT {TREE_COLUMNS} FROM trees WHERE id = ?1"),
+        [id.as_bytes()],
+        read_tree,
+    )
+    .optional()?
+    .ok_or_else(|| DbError::NotFound {
+        entity: "árvore",
+        id: id.to_string(),
+    })?
+    .into_tree()
 }
 
 /// As linhas do tempo da árvore, arquivadas inclusive, da mais antiga para a mais nova.
@@ -259,6 +277,14 @@ pub(crate) fn insert_blobs(
     )
 }
 
+/// Os hashes de todos os blobs guardados da árvore.
+pub(crate) fn blob_hashes(conn: &Connection, tree: TreeId) -> Result<Vec<ContentHash>, DbError> {
+    let mut statement = conn.prepare("SELECT hash FROM blobs WHERE tree_id = ?1")?;
+    let rows = statement.query_map([tree.as_bytes()], |row| row.get::<_, Vec<u8>>(0))?;
+    rows.map(|hash| Ok(ContentHash::from_bytes(&hash?)?))
+        .collect()
+}
+
 /// Os blobs dos binários entre os arquivos, pelo hash.
 pub(crate) fn blobs_of(
     conn: &Connection,
@@ -302,20 +328,9 @@ fn blobs(
 }
 
 impl Db {
-    /// A árvore pelo id, com o checkout de onde ela nasceu e a revisão base.
+    /// A árvore pelo id, com o checkout de onde ela nasceu, a revisão base e o epoch.
     pub fn tree(&self, id: TreeId) -> Result<trama_core::Tree, DbError> {
-        self.conn
-            .query_row(
-                &format!("SELECT {TREE_COLUMNS} FROM trees WHERE id = ?1"),
-                [id.as_bytes()],
-                read_tree,
-            )
-            .optional()?
-            .ok_or_else(|| DbError::NotFound {
-                entity: "árvore",
-                id: id.to_string(),
-            })?
-            .into_tree()
+        tree(&self.conn, id)
     }
 
     /// As árvores que nasceram no checkout, da mais antiga para a mais nova: a do disco e as das
@@ -355,7 +370,7 @@ impl Db {
     /// [`Timeline::archived`] ligado.
     pub fn timelines(&self, tree: TreeId) -> Result<Vec<Timeline>, DbError> {
         self.read(|tx| {
-            self.tree(tree)?;
+            self::tree(tx, tree)?;
             timelines_of(tx, tree)
         })
     }

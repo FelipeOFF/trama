@@ -19,6 +19,8 @@ pub struct Tree {
     /// O id completo do commit de onde a árvore nasceu, quando ela nasceu de uma revisão git: a
     /// base do diff e do blame.
     pub base_revision: Option<String>,
+    /// O epoch atual: começa em 0 e sobe a cada compactação, que descarta o histórico anterior.
+    pub epoch: u64,
     pub created_at: Timestamp,
 }
 

@@ -1,10 +1,13 @@
 //! Arquivar uma linha do tempo, que deixa de segurar a compactação, e compactar a árvore num
 //! epoch novo.
 
-use rusqlite::{Connection, OptionalExtension, params};
-use trama_core::{CheckoutId, Timeline, TimelineId, TreeId};
+use std::collections::HashSet;
 
-use crate::{Db, DbError, trees};
+use rusqlite::{Connection, OptionalExtension, ToSql, Transaction, params};
+use trama_core::{CheckoutId, Timeline, TimelineId, TreeId};
+use trama_sync::{Content, ContentHash, Heads};
+
+use crate::{Db, DbError, batch, stored, trees};
 
 /// Se uma linha do tempo pode ser arquivada.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -67,14 +70,25 @@ pub enum CompactUnavailable {
     },
 }
 
-/// Por que a árvore não pode ser compactada; `None` quando pode. A consulta e a ação decidem por
-/// esta função.
-fn decide_compact(conn: &Connection, tree: TreeId) -> Result<Option<CompactUnavailable>, DbError> {
-    let shared: bool = conn
+/// A árvore pronta para compactar: o documento e o estado em que todas as linhas do tempo vivas
+/// estão.
+struct Ready {
+    document: trama_sync::Tree,
+    state: Heads,
+    epoch: u64,
+}
+
+/// A árvore pronta para compactar ou o motivo de não poder. A consulta e a ação decidem por esta
+/// função.
+fn decide_compact(
+    conn: &Connection,
+    tree: TreeId,
+) -> Result<Result<Ready, CompactUnavailable>, DbError> {
+    let (shared, epoch): (bool, i64) = conn
         .query_row(
-            "SELECT shared FROM trees WHERE id = ?1",
+            "SELECT shared, epoch FROM trees WHERE id = ?1",
             [tree.as_bytes()],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()?
         .ok_or_else(|| DbError::NotFound {
@@ -82,14 +96,14 @@ fn decide_compact(conn: &Connection, tree: TreeId) -> Result<Option<CompactUnava
             id: tree.to_string(),
         })?;
     if shared {
-        return Ok(Some(CompactUnavailable::Shared { tree }));
+        return Ok(Err(CompactUnavailable::Shared { tree }));
     }
     let live: Vec<Timeline> = trees::timelines_of(conn, tree)?
         .into_iter()
         .filter(|timeline| !timeline.archived)
         .collect();
     let Some((reference, others)) = live.split_first() else {
-        return Ok(Some(CompactUnavailable::NoLiveTimeline { tree }));
+        return Ok(Err(CompactUnavailable::NoLiveTimeline { tree }));
     };
     let document = trees::load(conn, tree, trees::actor(conn)?)?;
     let state = trees::heads(conn, reference.id)?;
@@ -99,14 +113,60 @@ fn decide_compact(conn: &Connection, tree: TreeId) -> Result<Option<CompactUnava
             diverged.push(timeline.id);
         }
     }
-    if diverged.is_empty() {
-        return Ok(None);
+    if !diverged.is_empty() {
+        return Ok(Err(CompactUnavailable::Diverged {
+            tree,
+            reference: reference.id,
+            diverged,
+        }));
     }
-    Ok(Some(CompactUnavailable::Diverged {
-        tree,
-        reference: reference.id,
-        diverged,
+    Ok(Ok(Ready {
+        document,
+        state,
+        epoch: stored::non_negative("trees.epoch", epoch)?,
     }))
+}
+
+/// Troca o histórico da árvore pelo epoch seguinte, com o estado das linhas do tempo vivas, que
+/// passam a apontar para ele. Descarta as linhas do tempo arquivadas, as mudanças do epoch
+/// anterior e os blobs que o estado não usa. O disco e os índices das montagens não mudam: o
+/// epoch mantém os ids dos arquivos.
+fn compact(tx: &Transaction<'_>, tree: TreeId, ready: Ready) -> Result<(), DbError> {
+    let epoch = ready.epoch + 1;
+    let commit = ready.document.compact(&ready.state, tree, epoch)?;
+    let owner = tree.as_bytes();
+    tx.execute("DELETE FROM tree_changes WHERE tree_id = ?1", [owner])?;
+    trees::insert_changes(tx, tree, std::slice::from_ref(&commit.change))?;
+    tx.execute(
+        "UPDATE timelines SET heads = ?2 WHERE tree_id = ?1 AND archived = 0",
+        params![owner, commit.heads.to_bytes()],
+    )?;
+    tx.execute(
+        "DELETE FROM timelines WHERE tree_id = ?1 AND archived = 1",
+        [owner],
+    )?;
+    tx.execute(
+        "UPDATE trees SET epoch = ?2 WHERE id = ?1",
+        params![owner, stored::saturated(epoch)],
+    )?;
+    let used: HashSet<ContentHash> = ready
+        .document
+        .files(&ready.state)?
+        .into_iter()
+        .filter_map(|file| match file.content {
+            Content::Binary(hash) => Some(hash),
+            _ => None,
+        })
+        .collect();
+    let unused: Vec<ContentHash> = trees::blob_hashes(tx, tree)?
+        .into_iter()
+        .filter(|hash| !used.contains(hash))
+        .collect();
+    let unused: Vec<&dyn ToSql> = unused
+        .iter()
+        .map(|hash| hash.as_bytes() as &dyn ToSql)
+        .collect();
+    batch::delete(tx, "blobs", ("tree_id", owner), "hash", &unused)
 }
 
 /// Por que a linha do tempo não pode ser arquivada; `None` quando pode. A consulta e a ação
@@ -144,9 +204,26 @@ impl Db {
     pub fn compact_availability(&self, tree: TreeId) -> Result<CompactAvailability, DbError> {
         self.read(|tx| {
             Ok(match decide_compact(tx, tree)? {
-                Some(reason) => CompactAvailability::Unavailable(reason),
-                None => CompactAvailability::Available,
+                Ok(_) => CompactAvailability::Available,
+                Err(reason) => CompactAvailability::Unavailable(reason),
             })
+        })
+    }
+
+    /// Compacta a árvore: o estado das linhas do tempo vivas vira um epoch novo, e o histórico
+    /// anterior, as linhas do tempo arquivadas e os blobs que o estado não usa são descartados.
+    /// Devolve a árvore com o epoch novo.
+    ///
+    /// O epoch é determinístico: duas árvores com o mesmo id, o mesmo epoch e o mesmo estado geram
+    /// os mesmos bytes. O conteúdo das linhas do tempo vivas e o disco dos checkouts não mudam.
+    ///
+    /// Faz o que [`Db::compact_availability`] diz: sem poder rodar, não grava nada e devolve o
+    /// mesmo motivo.
+    pub fn compact_tree(&mut self, tree: TreeId) -> Result<trama_core::Tree, DbError> {
+        self.write(|tx, _clock| {
+            let ready = decide_compact(tx, tree)??;
+            compact(tx, tree, ready)?;
+            trees::tree(tx, tree)
         })
     }
 
@@ -181,5 +258,57 @@ impl Db {
             )?;
             trees::timeline(tx, timeline)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use trama_core::{FixedClock, Timestamp};
+
+    use super::*;
+
+    fn count(db: &Db, table: &str, tree: TreeId) -> i64 {
+        db.conn
+            .query_row(
+                &format!("SELECT count(*) FROM {table} WHERE tree_id = ?1"),
+                [tree.as_bytes()],
+                |row| row.get(0),
+            )
+            .unwrap()
+    }
+
+    // O descarte só aparece no espaço gravado; a API pública ainda não lista as mudanças.
+    #[test]
+    fn compacting_keeps_only_the_epoch_change_and_the_blobs_of_the_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("projeto");
+        fs::create_dir(&root).unwrap();
+        let clock = FixedClock::at(Timestamp::from_millis(0));
+        let mut db = Db::open(&dir.path().join("trama.db"), clock).unwrap();
+        let checkout = db.open_workspace(&root).unwrap().checkout.id;
+        fs::write(root.join("velho.bin"), [0xff, 0x00]).unwrap();
+        fs::write(root.join("fica.bin"), [0xff, 0x01]).unwrap();
+        let main = db.sync_checkout(checkout).unwrap().timeline;
+        fs::remove_file(root.join("velho.bin")).unwrap();
+        fs::write(root.join("a.txt"), "a\n").unwrap();
+        db.sync_checkout(checkout).unwrap();
+        assert!(count(&db, "tree_changes", main.tree_id) > 1);
+        assert_eq!(count(&db, "blobs", main.tree_id), 2);
+
+        db.compact_tree(main.tree_id).unwrap();
+
+        assert_eq!(count(&db, "tree_changes", main.tree_id), 1);
+        assert_eq!(count(&db, "blobs", main.tree_id), 1);
+        let kept: Vec<u8> = db
+            .conn
+            .query_row(
+                "SELECT hash FROM blobs WHERE tree_id = ?1",
+                [main.tree_id.as_bytes()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(kept, ContentHash::of(&[0xff, 0x01]).as_bytes());
     }
 }

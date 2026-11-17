@@ -4,8 +4,10 @@
 
 mod common;
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use trama_core::Timeline;
 use trama_db::{
@@ -22,6 +24,33 @@ fn write(root: &Path, relative: &str, body: impl AsRef<[u8]>) {
 /// O caminho canônico de `name` dentro do diretório temporário do teste, sem criar nada.
 fn path(env: &common::Env, name: &str) -> PathBuf {
     fs::canonicalize(env.dir.path()).unwrap().join(name)
+}
+
+/// O que o disco tem abaixo de `root`, sem seguir links: por caminho relativo, o conteúdo (ou o
+/// alvo do link) e o mtime.
+fn disk(root: &Path) -> BTreeMap<PathBuf, (Vec<u8>, SystemTime)> {
+    fn visit(root: &Path, dir: &Path, found: &mut BTreeMap<PathBuf, (Vec<u8>, SystemTime)>) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            let metadata = fs::symlink_metadata(&path).unwrap();
+            let content = if metadata.is_dir() {
+                visit(root, &path, found);
+                continue;
+            } else if metadata.is_symlink() {
+                fs::read_link(&path)
+                    .unwrap()
+                    .into_os_string()
+                    .into_encoded_bytes()
+            } else {
+                fs::read(&path).unwrap()
+            };
+            let relative = path.strip_prefix(root).unwrap().to_path_buf();
+            found.insert(relative, (content, metadata.modified().unwrap()));
+        }
+    }
+    let mut found = BTreeMap::new();
+    visit(root, root, &mut found);
+    found
 }
 
 /// O workspace de `common::env`, com `a.txt` e `src/lib.rs` sincronizados na linha do tempo
@@ -184,5 +213,119 @@ fn a_tree_without_a_live_timeline_does_not_compact() {
     assert_eq!(
         env.db.compact_availability(main.tree_id).unwrap(),
         CompactAvailability::Unavailable(CompactUnavailable::NoLiveTimeline { tree: main.tree_id })
+    );
+}
+
+#[test]
+fn compacting_starts_an_epoch_with_the_current_state_and_drops_the_archived_timelines() {
+    let (mut env, main) = synced();
+    let checkout = env.opened.checkout.clone();
+    // Uma linha do tempo que fica para trás e é arquivada, e outra no estado da principal, montada.
+    let behind = env.db.fork_timeline(main.id).unwrap();
+    write(&checkout.root, "a.txt", "um, editado\n");
+    fs::remove_file(checkout.root.join("src/lib.rs")).unwrap();
+    write(&checkout.root, "imagem.bin", [0xff, 0x00, 0x10]);
+    env.db.sync_checkout(checkout.id).unwrap();
+    env.db.archive_timeline(behind.id).unwrap();
+    let fork = env.db.fork_timeline(main.id).unwrap();
+    let agent = env
+        .db
+        .mount_timeline(fork.id, &path(&env, "agente"))
+        .unwrap();
+    let before = env.db.tree(main.tree_id).unwrap();
+    let files = env.db.timeline_files(main.id).unwrap();
+    let disks = (disk(&checkout.root), disk(&agent.root));
+
+    let compacted = env.db.compact_tree(main.tree_id).unwrap();
+
+    assert_eq!(
+        compacted,
+        trama_core::Tree {
+            epoch: 1,
+            ..before.clone()
+        }
+    );
+    assert_eq!(env.db.tree(main.tree_id).unwrap(), compacted);
+    assert_eq!(
+        env.db.timelines(main.tree_id).unwrap(),
+        [main.clone(), fork.clone()]
+    );
+    assert!(matches!(
+        env.db.timeline_files(behind.id),
+        Err(DbError::NotFound { .. })
+    ));
+    assert_eq!(env.db.timeline_files(main.id).unwrap(), files);
+    assert_eq!(env.db.timeline_files(fork.id).unwrap(), files);
+    assert_eq!((disk(&checkout.root), disk(&agent.root)), disks);
+}
+
+#[test]
+fn compacting_an_unavailable_tree_returns_the_reason_and_records_nothing() {
+    let (mut env, main) = synced();
+    let fork = env.db.fork_timeline(main.id).unwrap();
+    write(&env.opened.checkout.root, "a.txt", "um, editado\n");
+    env.db.sync_checkout(env.opened.checkout.id).unwrap();
+    let before = env.db.tree(main.tree_id).unwrap();
+    let reason = CompactUnavailable::Diverged {
+        tree: main.tree_id,
+        reference: main.id,
+        diverged: vec![fork.id],
+    };
+
+    assert!(matches!(
+        env.db.compact_tree(main.tree_id),
+        Err(DbError::CompactUnavailable(found)) if found == reason
+    ));
+    assert_eq!(env.db.tree(main.tree_id).unwrap(), before);
+    assert_eq!(env.db.timelines(main.tree_id).unwrap(), [main, fork]);
+}
+
+#[test]
+fn after_compacting_the_checkouts_keep_syncing_and_the_epoch_survives_reopening() {
+    let (mut env, main) = synced();
+    let checkout = env.opened.checkout.clone();
+    let fork = env.db.fork_timeline(main.id).unwrap();
+    let agent = env
+        .db
+        .mount_timeline(fork.id, &path(&env, "agente"))
+        .unwrap();
+    env.db.compact_tree(main.tree_id).unwrap();
+
+    write(&checkout.root, "a.txt", "um, depois da compactação\n");
+    write(&agent.root, "novo.txt", "novo\n");
+    env.db.sync_checkout(checkout.id).unwrap();
+    env.db.sync_checkout(agent.id).unwrap();
+    env.reopen();
+
+    assert_eq!(env.db.tree(main.tree_id).unwrap().epoch, 1);
+    let texts = |timeline| {
+        env.db
+            .timeline_files(timeline)
+            .unwrap()
+            .into_iter()
+            .filter_map(|file| match file.content {
+                trama_db::FileContent::Text(text) => {
+                    Some((file.path.to_str().unwrap().to_owned(), text))
+                }
+                _ => None,
+            })
+            .filter(|(path, _)| !path.starts_with(".trama"))
+            .collect::<Vec<_>>()
+    };
+    let text = |path: &str, body: &str| (path.to_owned(), body.to_owned());
+    assert_eq!(
+        texts(main.id),
+        [
+            text("a.txt", "um, depois da compactação\n"),
+            text("src/lib.rs", "// lib\n")
+        ]
+    );
+    assert_eq!(
+        texts(fork.id),
+        [
+            text("a.txt", "um\n"),
+            text("novo.txt", "novo\n"),
+            text("src/lib.rs", "// lib\n")
+        ]
     );
 }
