@@ -8,7 +8,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use trama_core::{FileId, Timeline, Timestamp};
-use trama_db::{CompactAvailability, CompactUnavailable, Db, DbError, PackError};
+use trama_db::{
+    CompactAvailability, CompactUnavailable, Db, DbError, PackError, PostponeReason, SyncWarning,
+};
 use trama_sync::{Change, CommitInfo, Content, Edit, File, Pack, Tree, UnsafePath};
 
 fn write(root: &Path, relative: &str, body: impl AsRef<[u8]>) {
@@ -351,6 +353,98 @@ fn a_package_whose_timeline_belongs_to_another_tree_here_is_refused() {
         b.db.tree(main.tree_id),
         Err(DbError::NotFound { .. })
     ));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_under_a_folder_that_is_a_symlink_on_disk_is_not_written_through_it() {
+    let (mut a, main) = synced();
+    let mut b = common::env();
+    let exported = a.db.export_changes(main.id, None).unwrap();
+    b.db.import_changes(b.opened.checkout.id, &exported)
+        .unwrap();
+    let copy = b.db.mount_timeline(main.id, &path(&b, "copia")).unwrap();
+    // Na cópia, `pasta` é um link para um diretório fora do checkout; o sync o guarda como link.
+    let outside = path(&b, "fora");
+    fs::create_dir(&outside).unwrap();
+    std::os::unix::fs::symlink(&outside, copy.root.join("pasta")).unwrap();
+    b.db.sync_checkout(copy.id).unwrap();
+    // Um pacote com um arquivo dentro de `pasta`, que no disco da cópia é o link.
+    let inside = tampered(&exported, |_| {
+        vec![Edit::Create {
+            id: FileId::new(),
+            path: "pasta/x.txt".to_owned(),
+            executable: false,
+            content: Content::Text("x\n".to_owned()),
+        }]
+    });
+    b.db.import_changes(b.opened.checkout.id, &inside).unwrap();
+
+    let synced = b.db.sync_checkout(copy.id).unwrap();
+
+    assert!(
+        synced.warnings.contains(&SyncWarning::Postponed {
+            checkout: copy.id,
+            path: PathBuf::from("pasta/x.txt"),
+            reason: PostponeReason::ThroughLink {
+                folder: "pasta".to_owned()
+            },
+        }),
+        "{:?}",
+        synced.warnings
+    );
+    assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
+    assert!(
+        fs::symlink_metadata(copy.root.join("pasta"))
+            .unwrap()
+            .is_symlink()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_written_in_the_same_sync_is_not_followed_by_the_files_under_it() {
+    let (mut a, main) = synced();
+    let mut b = common::env();
+    let exported = a.db.export_changes(main.id, None).unwrap();
+    b.db.import_changes(b.opened.checkout.id, &exported)
+        .unwrap();
+    let copy = b.db.mount_timeline(main.id, &path(&b, "copia")).unwrap();
+    let outside = path(&b, "fora");
+    fs::create_dir(&outside).unwrap();
+    // O link e o arquivo debaixo dele chegam juntos, e a escrita do link vem antes.
+    let both = tampered(&exported, |_| {
+        vec![
+            Edit::Create {
+                id: FileId::new(),
+                path: "pasta".to_owned(),
+                executable: false,
+                content: Content::Link(outside.to_str().unwrap().to_owned()),
+            },
+            Edit::Create {
+                id: FileId::new(),
+                path: "pasta/x.txt".to_owned(),
+                executable: false,
+                content: Content::Text("x\n".to_owned()),
+            },
+        ]
+    });
+    b.db.import_changes(b.opened.checkout.id, &both).unwrap();
+
+    let synced = b.db.sync_checkout(copy.id).unwrap();
+
+    assert_eq!(
+        synced.warnings,
+        [SyncWarning::Postponed {
+            checkout: copy.id,
+            path: PathBuf::from("pasta/x.txt"),
+            reason: PostponeReason::ThroughLink {
+                folder: "pasta".to_owned()
+            },
+        }]
+    );
+    assert_eq!(fs::read_link(copy.root.join("pasta")).unwrap(), outside);
+    assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
 }
 
 #[test]
