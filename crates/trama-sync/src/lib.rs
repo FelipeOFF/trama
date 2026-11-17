@@ -16,7 +16,7 @@ mod pack;
 mod paths;
 mod tree;
 
-pub use content::{Content, ContentHash, TEXT_LIMIT};
+pub use content::{Blob, Content, ContentHash, TEXT_LIMIT};
 pub use disk::check_writable;
 pub use error::SyncError;
 pub use export::{Exported, PostponeReason, Postponed, export, outdated};

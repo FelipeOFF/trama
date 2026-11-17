@@ -1,7 +1,5 @@
 //! A árvore a partir de uma revisão git: começa a linha do tempo de um commit conhecido.
 
-use std::path::Path;
-
 use trama_core::{CheckoutId, Timeline};
 use trama_sync::{CommitInfo, Tree as Document};
 
@@ -23,10 +21,9 @@ impl Db {
             let now = clock.now();
             ensure_available(tx, checkout)?;
             let root = checkout_root(tx, checkout)?;
-            let git_dir =
-                git::git_dir(Path::new(&root)).ok_or_else(|| DbError::NotARepository {
-                    checkout: checkout.to_string(),
-                })?;
+            let git_dir = git::git_dir(&root).ok_or_else(|| DbError::NotARepository {
+                checkout: checkout.to_string(),
+            })?;
             let read = trama_sync::read_revision(&git_dir, revision, &marker::local_paths())?
                 .ok_or_else(|| DbError::RevisionNotFound {
                     revision: revision.to_owned(),

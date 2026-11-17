@@ -5,7 +5,7 @@ use std::collections::{BTreeSet, HashSet};
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use trama_core::{CheckoutId, Timeline, TimelineId, Timestamp, TreeId};
-use trama_sync::{ContentHash, Heads, Pack, PackError, Tree as Document};
+use trama_sync::{Blob, ContentHash, Heads, Pack, PackError, Tree as Document};
 
 use crate::{Db, DbError, marker, stored, sync, trees};
 
@@ -130,7 +130,7 @@ impl Db {
                         entity: "blob",
                         id: hash.to_string(),
                     })?;
-                    Ok((hash, bytes))
+                    Ok(Blob { hash, bytes })
                 })
                 .collect::<Result<_, DbError>>()?;
             mark_shared(tx, tree.id)?;

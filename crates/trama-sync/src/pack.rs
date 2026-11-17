@@ -11,7 +11,7 @@ use std::path::{Component, Path, PathBuf};
 
 use trama_core::{TimelineId, TreeId};
 
-use crate::{Change, ContentHash, Heads, paths};
+use crate::{Blob, Change, ContentHash, Heads, paths};
 
 const MAGIC: &[u8; 8] = b"TRAMAPAK";
 const VERSION: u16 = 1;
@@ -30,7 +30,7 @@ pub struct Pack {
     /// As mudanças pedidas, as dependências antes de quem depende delas.
     pub changes: Vec<Change>,
     /// Os blobs que as mudanças citam, pelo hash.
-    pub blobs: Vec<(ContentHash, Vec<u8>)>,
+    pub blobs: Vec<Blob>,
 }
 
 /// Por que um pacote de mudanças foi recusado.
@@ -134,9 +134,9 @@ impl Pack {
             put_bytes(&mut out, change.bytes());
         }
         put_count(&mut out, self.blobs.len());
-        for (hash, bytes) in &self.blobs {
-            out.extend_from_slice(hash.as_bytes());
-            put_bytes(&mut out, bytes);
+        for blob in &self.blobs {
+            out.extend_from_slice(blob.hash.as_bytes());
+            put_bytes(&mut out, &blob.bytes);
         }
         out
     }
@@ -165,7 +165,8 @@ impl Pack {
         let mut blobs = Vec::new();
         for _ in 0..input.count()? {
             let hash = ContentHash::from_bytes(input.take(32)?).map_err(format_error)?;
-            blobs.push((hash, input.sized()?.to_vec()));
+            let bytes = input.sized()?.to_vec();
+            blobs.push(Blob { hash, bytes });
         }
         if !input.0.is_empty() {
             return Err(format_error("sobram bytes depois dos blobs"));

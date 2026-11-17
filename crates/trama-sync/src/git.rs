@@ -7,7 +7,7 @@ use std::process::{Command, Output, Stdio};
 use trama_core::FileId;
 
 use crate::content::Loaded;
-use crate::{ContentHash, Edit, SyncError, paths};
+use crate::{Blob, Edit, SyncError, paths};
 
 /// Os arquivos de uma revisão git, prontos para entrar numa árvore nova.
 #[derive(Debug, Clone)]
@@ -17,7 +17,7 @@ pub struct Revision {
     /// Um [`Edit::Create`] por arquivo, por caminho.
     pub edits: Vec<Edit>,
     /// Os blobs dos binários, pelo hash.
-    pub blobs: Vec<(ContentHash, Vec<u8>)>,
+    pub blobs: Vec<Blob>,
 }
 
 /// Lê os arquivos da revisão `revision` do repositório cujo git dir é `git_dir`.
@@ -57,7 +57,10 @@ pub fn read_revision(
             }
         };
         if let Some(blob) = read.blob {
-            blobs.push((read.hash, blob));
+            blobs.push(Blob {
+                hash: read.hash,
+                bytes: blob,
+            });
         }
         edits.push(Edit::Create {
             id: FileId::new(),

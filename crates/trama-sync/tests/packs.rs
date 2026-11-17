@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use trama_core::{FileId, TimelineId, Timestamp, TreeId};
 use trama_sync::{
-    Change, CommitInfo, Content, ContentHash, Edit, Heads, Pack, PackError, Tree, UnsafePath,
+    Blob, Change, CommitInfo, Content, ContentHash, Edit, Heads, Pack, PackError, Tree, UnsafePath,
 };
 
 const INFO: CommitInfo<'static> = CommitInfo {
@@ -36,7 +36,7 @@ fn text(body: &str) -> Content {
 }
 
 /// Um pacote com a árvore inteira de outra instância, depois de cada lote de edições, em ordem.
-fn pack(batches: &[Vec<Edit>], blobs: Vec<(ContentHash, Vec<u8>)>) -> Pack {
+fn pack(batches: &[Vec<Edit>], blobs: Vec<Blob>) -> Pack {
     let (mut origin, created) = Tree::create([1; 16], INFO).unwrap();
     let mut heads = created.heads.clone();
     let mut changes = vec![created.change];
@@ -161,7 +161,10 @@ fn a_package_with_a_blob_whose_content_does_not_match_its_hash_is_refused() {
     let hash = ContentHash::of(&[0xff, 0x00]);
     let pack = pack(
         &[vec![create("imagem.bin", Content::Binary(hash))]],
-        vec![(hash, vec![0xff, 0x01])],
+        vec![Blob {
+            hash,
+            bytes: vec![0xff, 0x01],
+        }],
     );
     let mut tree = receiver();
     let before = tree.heads();

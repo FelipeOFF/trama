@@ -46,6 +46,13 @@ impl fmt::Debug for ContentHash {
     }
 }
 
+/// Os bytes de um binário, guardados fora do documento, e o hash que os endereça.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Blob {
+    pub hash: ContentHash,
+    pub bytes: Vec<u8>,
+}
+
 /// O conteúdo de um arquivo na árvore.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Content {

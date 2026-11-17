@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use rusqlite::{Connection, OptionalExtension, ToSql, Transaction, params};
 use trama_core::{CheckoutId, DatabaseId, FileId, Timeline, TimelineId, Timestamp, Tree, TreeId};
-use trama_sync::{Change, Content, ContentHash, File, Heads, Tree as Document};
+use trama_sync::{Blob, Change, Content, ContentHash, File, Heads, Tree as Document};
 
 use crate::{Db, DbError, batch, stored};
 
@@ -392,12 +392,12 @@ pub(crate) fn insert_changes(
 pub(crate) fn insert_blobs(
     tx: &Transaction<'_>,
     tree: TreeId,
-    blobs: &[(ContentHash, Vec<u8>)],
+    blobs: &[Blob],
 ) -> Result<(), DbError> {
     let tree = tree.as_bytes();
     let rows: Vec<[&dyn ToSql; 3]> = blobs
         .iter()
-        .map(|(hash, bytes)| [tree as &dyn ToSql, hash.as_bytes(), bytes])
+        .map(|blob| [tree as &dyn ToSql, blob.hash.as_bytes(), &blob.bytes])
         .collect();
     batch::insert(
         tx,

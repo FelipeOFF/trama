@@ -60,14 +60,16 @@ pub enum SyncWarning {
     },
 }
 
-pub(crate) fn checkout_root(conn: &Connection, checkout: CheckoutId) -> Result<String, DbError> {
-    conn.query_row(
-        "SELECT root_path FROM checkouts WHERE id = ?1",
-        [checkout.as_bytes()],
-        |row| row.get(0),
-    )
-    .optional()?
-    .ok_or_else(|| DbError::NotFound {
+/// A raiz registrada do checkout.
+pub(crate) fn checkout_root(conn: &Connection, checkout: CheckoutId) -> Result<PathBuf, DbError> {
+    let root: Option<String> = conn
+        .query_row(
+            "SELECT root_path FROM checkouts WHERE id = ?1",
+            [checkout.as_bytes()],
+            |row| row.get(0),
+        )
+        .optional()?;
+    root.map(PathBuf::from).ok_or_else(|| DbError::NotFound {
         entity: "checkout",
         id: checkout.to_string(),
     })
@@ -258,10 +260,9 @@ pub(crate) fn import(
     now: Timestamp,
 ) -> Result<Vec<CheckoutId>, DbError> {
     let root = checkout_root(tx, checkout)?;
-    let root = Path::new(&root);
     let index = read_index(tx, checkout)?;
-    let excluded = excluded(tx, checkout, root)?;
-    let import = trama_sync::import(root, &excluded.paths, &index)?;
+    let excluded = excluded(tx, checkout, &root)?;
+    let import = trama_sync::import(&root, &excluded.paths, &index)?;
     let info = CommitInfo {
         message: "import from disk",
         time: now,
@@ -323,11 +324,10 @@ fn export(
     files: &[File],
 ) -> Result<Vec<Postponed>, DbError> {
     let root = checkout_root(tx, checkout)?;
-    let root = Path::new(&root);
     let index = read_index(tx, checkout)?;
     let blobs = trees::blobs_of(tx, tree, trama_sync::outdated(files, &index))?;
-    let excluded = excluded(tx, checkout, root)?;
-    let exported = trama_sync::export(root, &excluded.paths, files, &index, &blobs)?;
+    let excluded = excluded(tx, checkout, &root)?;
+    let exported = trama_sync::export(&root, &excluded.paths, files, &index, &blobs)?;
     // O disco passa a refletir `heads`, menos nos arquivos que a escrita deixou como estavam, que
     // guardam os heads de antes.
     let disk = trees::disk_heads(tx, checkout)?;
@@ -407,7 +407,7 @@ pub(crate) fn write_disk<W: DiskWarning>(
     files: Option<&[File]>,
 ) -> Result<Vec<W>, DbError> {
     let root = checkout_root(tx, checkout)?;
-    if let Err(error) = trama_sync::check_writable(Path::new(&root)) {
+    if let Err(error) = trama_sync::check_writable(&root) {
         return Ok(vec![W::not_writable(checkout, error.to_string())]);
     }
     let Some(files) = files else {

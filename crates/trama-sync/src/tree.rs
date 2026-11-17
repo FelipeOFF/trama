@@ -390,11 +390,11 @@ impl Tree {
             cited.extend(cited_blobs(change));
         }
         let mut carried = HashSet::new();
-        for (hash, bytes) in &pack.blobs {
-            if ContentHash::of(bytes) != *hash {
-                return Err(PackError::BlobHash { hash: *hash });
+        for blob in &pack.blobs {
+            if ContentHash::of(&blob.bytes) != blob.hash {
+                return Err(PackError::BlobHash { hash: blob.hash });
             }
-            carried.insert(*hash);
+            carried.insert(blob.hash);
         }
         if let Some(hash) = cited
             .into_iter()

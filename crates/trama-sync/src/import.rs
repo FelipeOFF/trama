@@ -7,7 +7,7 @@ use trama_core::{FileId, FileKind};
 
 use crate::content::Loaded;
 use crate::disk::{self, Entry};
-use crate::{ContentHash, Edit, File, SyncError};
+use crate::{Blob, ContentHash, Edit, File, SyncError};
 
 /// O que o índice da montagem guarda de um arquivo: como o disco estava no último sync.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -82,7 +82,7 @@ pub struct Import {
     /// As edições da árvore, numa ordem que só depende do disco e do índice.
     pub edits: Vec<Edit>,
     /// Os blobs dos binários lidos, pelo hash.
-    pub blobs: Vec<(ContentHash, Vec<u8>)>,
+    pub blobs: Vec<Blob>,
     /// As entradas do índice que entram ou mudam.
     pub upserted: Vec<IndexEntry>,
     /// Os caminhos que saem do índice.
@@ -192,7 +192,10 @@ impl Import {
         self.upserted
             .push(IndexEntry::of(file, entry, read.content.kind(), read.hash));
         if written && let Some(blob) = read.blob {
-            self.blobs.push((read.hash, blob));
+            self.blobs.push(Blob {
+                hash: read.hash,
+                bytes: blob,
+            });
         }
     }
 }
