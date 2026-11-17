@@ -6,8 +6,10 @@ mod common;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use trama_core::{Identity, Timeline, Timestamp, Vcs};
-use trama_db::{MountAvailability, MountUnavailable, WorkspaceAvailability};
+use trama_core::{FileId, Identity, Timeline, Timestamp, Vcs};
+use trama_db::{
+    DbError, FileContent, MountAvailability, MountUnavailable, TimelineFile, WorkspaceAvailability,
+};
 
 fn write(root: &Path, relative: &str, body: impl AsRef<[u8]>) {
     let path = root.join(relative);
@@ -218,4 +220,134 @@ fn mounting_creates_the_directory_a_new_checkout_of_the_same_workspace_and_write
     let mode = |path: &str| fs::metadata(dir.join(path)).unwrap().permissions().mode();
     assert_ne!(mode("bin/run.sh") & 0o111, 0);
     assert_eq!(mode("README.md") & 0o111, 0);
+}
+
+#[test]
+fn mounting_where_the_directory_does_not_serve_records_nothing_and_gives_the_same_reason() {
+    let (mut env, main) = synced();
+    let workspace = env.opened.workspace.id;
+    let root = env.opened.checkout.root.clone();
+    let occupied = path(&env, "ocupado");
+    write(&occupied, "x.txt", "x\n");
+    let inside = root.join("src/novo");
+    let checkouts = env.db.checkouts(workspace).unwrap();
+    let files = env.db.timeline_files(main.id).unwrap();
+
+    for dir in [occupied.clone(), root.clone(), inside.clone()] {
+        let disk = disk_paths(&path(&env, ""));
+        let MountAvailability::Unavailable(reason) =
+            env.db.mount_availability(main.id, &dir).unwrap()
+        else {
+            panic!("{} serve para a montagem", dir.display());
+        };
+
+        let error = env.db.mount_timeline(main.id, &dir).unwrap_err();
+
+        assert!(
+            matches!(&error, DbError::MountUnavailable(refused) if *refused == reason),
+            "{error:?}"
+        );
+        assert_eq!(disk_paths(&path(&env, "")), disk, "{}", dir.display());
+    }
+    assert!(!inside.exists());
+    assert_eq!(env.db.checkouts(workspace).unwrap(), checkouts);
+    assert_eq!(env.db.timeline_files(main.id).unwrap(), files);
+}
+
+/// Caminho e texto de cada arquivo da linha do tempo; um arquivo que não é texto sai com `None`.
+fn texts(files: &[TimelineFile]) -> Vec<(&str, Option<&str>)> {
+    files
+        .iter()
+        .map(|file| {
+            let text = match &file.content {
+                FileContent::Text(text) => Some(text.as_str()),
+                _ => None,
+            };
+            (file.path.to_str().unwrap(), text)
+        })
+        .collect()
+}
+
+fn id_of(files: &[TimelineFile], path: &str) -> FileId {
+    files
+        .iter()
+        .find(|file| file.path == Path::new(path))
+        .unwrap_or_else(|| panic!("{path} não está na linha do tempo"))
+        .id
+}
+
+#[test]
+fn a_sync_in_the_mounted_directory_brings_its_edits_to_the_mounted_timeline_only() {
+    let (mut env, main) = synced();
+    let origin = env.opened.checkout.clone();
+    let before = env.db.timeline_files(main.id).unwrap();
+    let fork = env.db.fork_timeline(main.id).unwrap();
+    let dir = path(&env, "agente");
+    let mounted = env.db.mount_timeline(fork.id, &dir).unwrap();
+
+    // Logo depois da montagem, o disco é a linha do tempo: o sync não traz nada.
+    assert_eq!(env.db.sync_checkout(mounted.id).unwrap().timeline, fork);
+    assert_eq!(env.db.timeline_files(fork.id).unwrap(), before);
+
+    write(&dir, "a.txt", "um e dois\n");
+    write(&dir, "novo.txt", "novo\n");
+    fs::remove_file(dir.join("src/lib.rs")).unwrap();
+    let synced = env.db.sync_checkout(mounted.id).unwrap();
+
+    assert_eq!(synced.timeline, fork);
+    let edited = env.db.timeline_files(fork.id).unwrap();
+    assert_eq!(
+        texts(&edited),
+        [
+            (".trama/.gitignore", Some("checkout.local.json\n")),
+            ("a.txt", Some("um e dois\n")),
+            ("novo.txt", Some("novo\n")),
+        ]
+    );
+    assert_eq!(id_of(&edited, "a.txt"), id_of(&before, "a.txt"));
+    assert_eq!(env.db.timeline_files(main.id).unwrap(), before);
+
+    // A origem segue editável, sem levar nada para a linha do tempo montada.
+    write(&origin.root, "a.txt", "um, na origem\n");
+    env.db.sync_checkout(origin.id).unwrap();
+    let main_files = env.db.timeline_files(main.id).unwrap();
+    assert_eq!(
+        texts(&main_files),
+        [
+            (".trama/.gitignore", Some("checkout.local.json\n")),
+            ("a.txt", Some("um, na origem\n")),
+            ("src/lib.rs", Some("// lib\n")),
+        ]
+    );
+    assert_eq!(env.db.timeline_files(fork.id).unwrap(), edited);
+}
+
+#[test]
+fn the_fork_and_the_mount_survive_reopening_the_database() {
+    let (mut env, main) = synced();
+    let workspace = env.opened.workspace.id;
+    let fork = env.db.fork_timeline(main.id).unwrap();
+    let dir = path(&env, "agente");
+    let mounted = env.db.mount_timeline(fork.id, &dir).unwrap();
+    let checkouts = env.db.checkouts(workspace).unwrap();
+    let before = env.db.timeline_files(fork.id).unwrap();
+
+    env.reopen();
+
+    assert_eq!(env.db.checkouts(workspace).unwrap(), checkouts);
+    assert_eq!(
+        env.db.mounted_timeline(mounted.id).unwrap(),
+        Some(fork.clone())
+    );
+    assert_eq!(env.db.timeline_files(fork.id).unwrap(), before);
+    write(&dir, "a.txt", "um, no agente\n");
+    let synced = env.db.sync_checkout(mounted.id).unwrap();
+    assert_eq!(synced.timeline, fork);
+    let after = env.db.timeline_files(fork.id).unwrap();
+    assert_eq!(id_of(&after, "a.txt"), id_of(&before, "a.txt"));
+    assert_eq!(
+        texts(&after).into_iter().find(|(path, _)| *path == "a.txt"),
+        Some(("a.txt", Some("um, no agente\n")))
+    );
+    assert_ne!(env.db.timeline_files(main.id).unwrap(), after);
 }
