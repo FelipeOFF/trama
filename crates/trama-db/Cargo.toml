@@ -1,0 +1,23 @@
+[package]
+name = "trama-db"
+description = "Persistência do Trama em SQLite."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+trama-core.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+trama-core = { workspace = true, features = ["test-support"] }
+
+[lints]
+workspace = true

@@ -1,0 +1,23 @@
+//! Persistência do Trama em SQLite.
+//!
+//! Usa o `rusqlite` com a SQLite embarcada (feature `bundled`) e API síncrona. Toda conexão liga
+//! o journal WAL e as foreign keys, e toda mutação roda numa transação `BEGIN IMMEDIATE`.
+
+mod content;
+mod db;
+mod error;
+mod git;
+mod limits;
+mod marker;
+pub mod migrate;
+mod queue;
+mod stored;
+mod threads;
+mod turns;
+mod workspaces;
+
+pub use db::{ConnectionSettings, DatabaseInfo, Db};
+pub use error::DbError;
+pub use migrate::{MIGRATIONS, Migration, SCHEMA_VERSION};
+pub use turns::{Submitted, Transcript, TurnRecord};
+pub use workspaces::{OpenWarning, Opened};

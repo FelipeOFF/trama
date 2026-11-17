@@ -1,0 +1,88 @@
+use trama_core::{EvolutionError, IdError};
+
+/// Erros do banco local.
+#[derive(Debug, thiserror::Error)]
+pub enum DbError {
+    /// O banco foi gravado por uma versão mais nova do Trama; o arquivo não foi alterado.
+    #[error(
+        "o banco tem schema na versão {found}, mais nova que a {supported} que este binário conhece"
+    )]
+    SchemaTooNew {
+        /// A versão de schema gravada no banco.
+        found: u32,
+        /// A última versão de schema que este binário conhece.
+        supported: u32,
+    },
+    /// Um pragma da conexão não ficou com o valor exigido.
+    #[error("a conexão não aceitou {pragma} = {expected}; ficou {actual}")]
+    Pragma {
+        /// O pragma configurado.
+        pragma: &'static str,
+        /// O valor exigido.
+        expected: &'static str,
+        /// O valor que a SQLite devolveu.
+        actual: String,
+    },
+    /// O caminho aberto não é um diretório existente com caminho em UTF-8.
+    #[error("{path} não pode ser aberto como workspace: {reason}")]
+    InvalidDirectory {
+        /// O caminho pedido.
+        path: std::path::PathBuf,
+        /// Por que ele foi recusado.
+        reason: String,
+    },
+    /// O registro pedido não existe no banco.
+    #[error("{entity} {id} não existe no banco")]
+    NotFound {
+        /// O tipo do registro.
+        entity: &'static str,
+        /// O id procurado.
+        id: String,
+    },
+    /// A escrita declarou uma `mutation_version` diferente da atual; nada foi gravado.
+    #[error("a thread {thread} está na mutation_version {actual}, e a escrita declarou {expected}")]
+    Conflict {
+        /// A thread da escrita.
+        thread: String,
+        /// A versão que a escrita declarou.
+        expected: u64,
+        /// A versão atual da thread.
+        actual: u64,
+    },
+    /// A thread está arquivada e não aceita prompt até ser desarquivada.
+    #[error("a thread {thread} está arquivada e não aceita prompt")]
+    ThreadArchived { thread: String },
+    /// O checkout da thread está indisponível; ela volta a aceitar prompt quando a pessoa abre o
+    /// checkout no caminho novo.
+    #[error("o checkout {checkout} da thread está indisponível")]
+    CheckoutUnavailable { checkout: String },
+    /// O turno já está num estado final e não recebe mensagens.
+    #[error("o turno {turn} já terminou")]
+    TurnClosed { turn: String },
+    /// O turno não está em `waiting`, então não há o que retomar.
+    #[error("o turno {turn} não está esperando a volta de um limite de uso")]
+    NotWaiting { turn: String },
+    /// Uma transição de estado que o turno não permite.
+    #[error(transparent)]
+    InvalidTransition(#[from] trama_core::InvalidTransition),
+    /// O conteúdo gravado de uma mensagem não chegou à versão atual do formato; nada foi regravado.
+    #[error("o conteúdo gravado da mensagem não pôde ser lido: {0}")]
+    Content(#[from] EvolutionError),
+    /// Um nome vazio ou só com espaços.
+    #[error("o nome não pode ficar vazio")]
+    EmptyName,
+    /// Um valor gravado no banco não é nenhum dos valores conhecidos.
+    #[error("valor desconhecido em {column}: {value}")]
+    UnknownValue {
+        /// A coluna lida.
+        column: &'static str,
+        /// O valor encontrado.
+        value: String,
+    },
+    /// Um id gravado no banco não é um UUID v4 de 16 bytes.
+    #[error("o id gravado no banco é inválido: {0}")]
+    InvalidId(#[from] IdError),
+    /// Erro da SQLite.
+    #[error(transparent)]
+    Sqlite(#[from] rusqlite::Error),
+}

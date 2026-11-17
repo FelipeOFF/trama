@@ -1,0 +1,34 @@
+//! Tipos e regras do Trama, sem I/O.
+//!
+//! O `trama-core` não lê disco nem rede: quem persiste é o `trama-db`. O único contato com o
+//! ambiente é o relógio do sistema, isolado atrás de [`Clock`] para os testes poderem trocá-lo.
+
+pub mod evolution;
+pub mod hooks;
+pub mod ids;
+pub mod message;
+pub mod names;
+pub mod queue;
+pub mod runner;
+pub mod thread;
+pub mod time;
+pub mod turn;
+pub mod workspace;
+
+pub use evolution::{Decoded, EvolutionError, Evolving, Step};
+pub use hooks::{HookEvent, UnknownHookEvent};
+pub use ids::{
+    CheckoutId, DatabaseId, IdError, MessageId, QueuedId, RunnerId, ThreadId, TurnId, WorkspaceId,
+};
+pub use message::{ContentBlock, Message, MessageContent, Role};
+pub use names::UnknownName;
+pub use queue::QueuedMessage;
+pub use runner::{Runner, RunnerKind};
+pub use thread::{MutationVersion, Thread, ThreadStatus};
+#[cfg(any(test, feature = "test-support"))]
+pub use time::FixedClock;
+pub use time::{Clock, SystemClock, Timestamp};
+pub use turn::{
+    FailureCategory, InvalidTransition, ModelRef, StopReason, TokenUsage, Turn, TurnState,
+};
+pub use workspace::{Availability, Checkout, Identity, NotInCheckout, Vcs, Workspace};
