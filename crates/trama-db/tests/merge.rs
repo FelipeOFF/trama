@@ -467,3 +467,61 @@ fn a_file_the_merge_cannot_write_waits_for_the_next_sync_without_stopping_the_ot
         env.db.timeline_files(fork.id).unwrap()
     );
 }
+
+#[test]
+fn the_source_timeline_stays_alive_and_editable_after_the_merge() {
+    let (mut env, main, fork, agent) = with_agent();
+    let root = env.opened.checkout.root.clone();
+    write(&agent.root, "a.txt", "um\ndois\ntrês, do agente\n");
+    env.db.merge_timeline(fork.id, main.id).unwrap();
+    let merged = env.db.timeline_files(main.id).unwrap();
+
+    write(&agent.root, "a.txt", "um\ndois\ntrês, do agente de novo\n");
+    let synced = env.db.sync_checkout(agent.id).unwrap();
+
+    assert_eq!(synced.timeline, fork);
+    assert_eq!(
+        env.db.mounted_timeline(agent.id).unwrap(),
+        Some(fork.clone())
+    );
+    assert_eq!(env.db.timeline_files(main.id).unwrap(), merged);
+    assert_eq!(
+        fs::read_to_string(root.join("a.txt")).unwrap(),
+        "um\ndois\ntrês, do agente\n"
+    );
+    // Um merge seguinte traz só o que mudou na origem desde o anterior.
+    write(&root, "a.txt", "um, na origem\ndois\ntrês, do agente\n");
+    env.db.merge_timeline(fork.id, main.id).unwrap();
+    assert_eq!(
+        fs::read_to_string(root.join("a.txt")).unwrap(),
+        "um, na origem\ndois\ntrês, do agente de novo\n"
+    );
+}
+
+#[test]
+fn a_checkout_whose_directory_is_gone_does_not_block_the_merge_and_is_reported() {
+    use trama_db::MergeWarning;
+
+    let (mut env, main, fork, agent) = with_agent();
+    let root = env.opened.checkout.root.clone();
+    write(&agent.root, "a.txt", "um\ndois\ntrês, do agente\n");
+    env.db.sync_checkout(agent.id).unwrap();
+    fs::remove_dir_all(&agent.root).unwrap();
+
+    let into_main = env.db.merge_timeline(fork.id, main.id).unwrap();
+    write(&root, "a.txt", "um, na origem\ndois\ntrês, do agente\n");
+    let into_fork = env.db.merge_timeline(main.id, fork.id).unwrap();
+
+    let unavailable = [MergeWarning::CheckoutUnavailable { checkout: agent.id }];
+    assert_eq!(into_main.warnings, unavailable);
+    assert_eq!(into_fork.warnings, unavailable);
+    assert_eq!(
+        fs::read_to_string(root.join("a.txt")).unwrap(),
+        "um, na origem\ndois\ntrês, do agente\n"
+    );
+    assert_eq!(
+        env.db.timeline_files(fork.id).unwrap(),
+        env.db.timeline_files(main.id).unwrap()
+    );
+    assert!(!agent.root.exists());
+}
