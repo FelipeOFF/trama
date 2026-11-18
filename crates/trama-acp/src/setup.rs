@@ -12,17 +12,42 @@ use crate::ConfigSetting;
 pub struct SessionSetup {
     pub(crate) thread: ThreadId,
     pub(crate) checkout: PathBuf,
+    pub(crate) workspace: PathBuf,
+    pub(crate) home: Option<PathBuf>,
     pub(crate) config: Vec<(String, ConfigSetting)>,
 }
 
 impl SessionSetup {
     /// A sessão da thread no checkout montado dela.
     pub fn new(thread: ThreadId, checkout: impl Into<PathBuf>) -> Self {
+        let checkout = checkout.into();
         SessionSetup {
             thread,
-            checkout: checkout.into(),
+            workspace: checkout.clone(),
+            home: std::env::var_os("HOME").map(PathBuf::from),
+            checkout,
             config: Vec::new(),
         }
+    }
+
+    /// O workspace cujas instruções continuam disponíveis ao agente (G16).
+    pub fn workspace(mut self, workspace: impl Into<PathBuf>) -> Self {
+        self.workspace = workspace.into();
+        self
+    }
+
+    /// O home da pessoa, injetável para executar sem depender do ambiente do Trama.
+    pub fn home(mut self, home: impl Into<PathBuf>) -> Self {
+        self.home = Some(home.into());
+        self
+    }
+
+    pub(crate) fn canonicalized(&self) -> Self {
+        let mut setup = self.clone();
+        setup.checkout = crate::meta::canonical(&setup.checkout);
+        setup.workspace = crate::meta::canonical(&setup.workspace);
+        setup.home = setup.home.as_deref().map(crate::meta::canonical);
+        setup
     }
 
     /// Mais uma config option que a thread quer na sessão nova, aplicada na ordem (G10).

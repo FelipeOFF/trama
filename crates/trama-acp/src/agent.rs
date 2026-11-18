@@ -113,11 +113,12 @@ impl Agent {
     /// sessão abrir, e a que a sessão não aceita fica como estava, com log. Nos dois casos,
     /// [`Session::config_options`] diz com que valores a sessão ficou.
     pub async fn open_session(&self, setup: &SessionSetup) -> Result<Session, Error> {
+        let setup = setup.canonicalized();
         let process = self.process().await?;
         let initial_config = accepts_initial_config(&process);
         let checkout = &setup.checkout;
-        let mut request = schema::NewSessionRequest::new(checkout.clone())
-            .meta(meta::session(setup.thread, checkout));
+        let mut request =
+            schema::NewSessionRequest::new(checkout.clone()).meta(meta::session(&setup));
         if initial_config {
             request = request.config_options(
                 setup
@@ -163,17 +164,18 @@ impl Agent {
         setup: &SessionSetup,
         binding: &SessionBinding,
     ) -> Result<Session, Error> {
-        if binding.cwd != setup.checkout {
+        let setup = setup.canonicalized();
+        if meta::canonical(&binding.cwd) != setup.checkout {
             tracing::info!(
                 "replacing ACP session {} whose working directory is no longer attached",
                 binding.session_id
             );
-            return self.open_session(setup).await;
+            return self.open_session(&setup).await;
         }
         let process = self.process().await?;
         let request =
             schema::ResumeSessionRequest::new(binding.session_id.clone(), setup.checkout.clone())
-                .meta(meta::session(setup.thread, &setup.checkout));
+                .meta(meta::session(&setup));
         let resumed = process.connection.send_request(request).block_task().await;
         match resumed {
             Ok(response) => Ok(Session::new(
@@ -188,7 +190,7 @@ impl Agent {
                     "replacing ACP session {} that the agent no longer has",
                     binding.session_id
                 );
-                self.open_session(setup).await
+                self.open_session(&setup).await
             }
             Err(error) => Err(Error::from_acp("session/resume", error)),
         }
