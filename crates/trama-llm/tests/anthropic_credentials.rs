@@ -163,3 +163,55 @@ async fn a_subscription_login_is_not_an_anthropic_key() {
     assert_eq!(failure.category, FailureCategory::Authentication);
     assert!(server.requests().is_empty());
 }
+
+#[tokio::test]
+async fn the_model_list_and_the_token_count_use_the_resolved_key_too() {
+    let server = TestServer::start().await;
+    server.reply(Reply::json(
+        200,
+        json!({ "data": [], "has_more": false, "last_id": null }),
+    ));
+    server.reply(Reply::json(200, json!({ "input_tokens": 7 })));
+    let dir = tempfile::tempdir().unwrap();
+    let credentials = Credentials::new(dir.path(), MemoryKey::empty());
+    credentials
+        .set(
+            &ProviderId::Anthropic,
+            Credential::api_key("sk-ant-guardada"),
+        )
+        .unwrap();
+    let provider =
+        Anthropic::from_credentials(Arc::new(credentials)).with_base_url(server.base_url());
+
+    provider.models().await.unwrap();
+    let tokens = provider
+        .count_tokens(&Request::new(
+            "claude-opus-5-5",
+            vec![message(Role::User, "oi")],
+            64,
+        ))
+        .await
+        .unwrap();
+
+    assert_eq!(tokens, 7);
+    let requests = server.requests();
+    let keys: Vec<_> = requests
+        .iter()
+        .map(|request| request.header("x-api-key"))
+        .collect();
+    assert_eq!(keys, [Some("sk-ant-guardada"); 2]);
+}
+
+#[tokio::test]
+async fn without_a_key_the_model_list_fails_without_a_request() {
+    let server = TestServer::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let provider =
+        Anthropic::from_credentials(Arc::new(Credentials::new(dir.path(), MemoryKey::empty())))
+            .with_base_url(server.base_url());
+
+    let failure = provider.models().await.unwrap_err();
+
+    assert_eq!(failure.category, FailureCategory::Authentication);
+    assert!(server.requests().is_empty());
+}
