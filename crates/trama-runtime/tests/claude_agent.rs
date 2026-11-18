@@ -240,7 +240,7 @@ async fn authentication_required_by_session_options_fails_the_turn_with_login_in
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_refused_model_change_fails_the_turn_as_not_found_without_sending_the_prompt() {
+async fn a_refused_model_change_fails_the_turn_as_unknown_without_sending_the_prompt() {
     let server = TestServer::start().await;
     let fake = FakeAgent::new([Script::handshake()
         .new_session("sess-1", &[model_option("default")])
@@ -255,7 +255,7 @@ async fn a_refused_model_change_fails_the_turn_as_not_found_without_sending_the_
     assert!(
         matches!(
             &outcome.turn.state,
-            TurnState::Failed { category: FailureCategory::NotFound, message, resume_at: None }
+            TurnState::Failed { category: FailureCategory::Unknown, message, resume_at: None }
                 if message.contains("Model unavailable")
         ),
         "{:?}",

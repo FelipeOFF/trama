@@ -6,7 +6,7 @@
 //! chega (G03, H20). O fim do agente vira o estado do turno, sem uso de tokens (G08, G15). Depois,
 //! o checkout é sincronizado com a árvore, porque o agente grava direto no disco (G04).
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use tokio::sync::mpsc;
@@ -53,6 +53,7 @@ pub fn spawn(inner: Arc<Inner>, turn: Turn, agent: Result<Agent, Failure>) -> Tu
 /// Onde a thread trabalha e a sessão que ela guardou.
 struct Place {
     checkout_id: CheckoutId,
+    checkout_root: PathBuf,
     setup: SessionSetup,
     binding: Option<SessionBinding>,
 }
@@ -70,12 +71,71 @@ impl AcpTurn {
     async fn run(mut self, agent: Result<Agent, Failure>) -> Result<TurnOutcome, RuntimeError> {
         let agent = match agent {
             Ok(agent) => agent,
-            Err(failure) => return self.fail(failure).await,
+            Err(failure) => return self.finish(Outcome::Failed(failure)).await,
         };
+        let thread = self.turn.thread_id;
+        let (transcript, place) = self.start().await?;
+        let opened = self
+            .cancel
+            .run_until_cancelled(self.session(&agent, &place))
+            .await;
+        let session = match opened {
+            Some(Ok(session)) => session,
+            Some(Err(failure)) => return self.finish(Outcome::Failed(failure)).await,
+            None => return self.finish(Outcome::Cancelled).await,
+        };
+        let saved = self.bind(place.binding.as_ref(), &session).await?;
+        let configured = self
+            .cancel
+            .run_until_cancelled(apply_model(&session, &self.turn.model.model_id))
+            .await;
+        match configured {
+            Some(Ok(())) => {}
+            Some(Err(failure)) => {
+                self.inner.claude_agent.keep_session(thread, session);
+                return self.finish(Outcome::Failed(failure)).await;
+            }
+            None => return self.finish(Outcome::Cancelled).await,
+        }
+        let prompted = self
+            .cancel
+            .run_until_cancelled(self.prompt(&agent, &place.setup, session, &transcript))
+            .await;
+        let Some((session, stream)) = prompted else {
+            return self.finish(Outcome::Cancelled).await;
+        };
+        self.follow_session(session, saved, stream, place.checkout_id)
+            .await
+    }
+
+    async fn follow_session(
+        &mut self,
+        session: Session,
+        saved: SessionBinding,
+        stream: Result<TurnStream, Failure>,
+        checkout: CheckoutId,
+    ) -> Result<TurnOutcome, RuntimeError> {
+        let end = match stream {
+            Ok(stream) => self.follow(stream).await,
+            Err(failure) => Ok(failed_end(failure, Vec::new())),
+        };
+        let closed = async {
+            let end = end?;
+            self.bind(Some(&saved), &session).await?;
+            self.inner
+                .claude_agent
+                .keep_session(self.turn.thread_id, session);
+            self.reply.close(end).await
+        }
+        .await;
+        self.sync(checkout).await;
+        Ok(TurnOutcome { turn: closed? })
+    }
+
+    async fn start(&self) -> Result<(Transcript, Place), RuntimeError> {
         let (thread, id) = (self.turn.thread_id, self.turn.id);
         let home = self.inner.home.clone();
-        let (transcript, place) = self
-            .inner
+        self.inner
             .db
             .write(thread, move |db, version| {
                 db.advance_turn(id, TurnState::Streaming, None, version)?;
@@ -84,40 +144,31 @@ impl AcpTurn {
                     place(db, thread, home.as_deref())?,
                 ))
             })
-            .await?;
-        let session = match self.session(&agent, &place).await {
-            Ok(session) => session,
-            Err(failure) => return self.fail(failure).await,
-        };
-        if let Err(failure) = apply_model(&session, &self.turn.model.model_id).await {
-            self.inner.claude_agent.keep_session(thread, session);
-            return self.fail(failure).await;
-        }
-        let saved = self.bind(place.binding.as_ref(), &session).await?;
-        let (session, stream) = self
-            .prompt(&agent, &place.setup, session, &transcript)
-            .await;
-        let end = match stream {
-            Ok(stream) => self.follow(stream).await?,
-            Err(failure) => failed_end(failure, Vec::new()),
-        };
-        self.bind(Some(&saved), &session).await?;
-        self.inner.claude_agent.keep_session(thread, session);
-        let closed = self.reply.close(end).await?;
-        self.sync(place.checkout_id).await;
-        Ok(TurnOutcome { turn: closed })
+            .await
     }
 
-    /// Fecha o turno com a falha, antes de o agente receber o prompt.
-    async fn fail(self, failure: Failure) -> Result<TurnOutcome, RuntimeError> {
-        let closed = self.reply.close(failed_end(failure, Vec::new())).await?;
+    /// Fecha o turno antes de o agente receber o prompt.
+    async fn finish(self, outcome: Outcome) -> Result<TurnOutcome, RuntimeError> {
+        let closed = self
+            .reply
+            .close(TurnEnd {
+                outcome,
+                content: Vec::new(),
+            })
+            .await?;
         Ok(TurnOutcome { turn: closed })
     }
 
     /// A sessão da thread: a que o runtime guarda aberta, senão a guardada no banco, retomada
     /// sem replay, senão uma nova (G07).
     async fn session(&self, agent: &Agent, place: &Place) -> Result<Session, Failure> {
-        if let Some(session) = self.inner.claude_agent.take_session(self.turn.thread_id) {
+        if let Some(session) = self.inner.claude_agent.take_session(self.turn.thread_id)
+            && session.binding().cwd == place.checkout_root
+            && place
+                .binding
+                .as_ref()
+                .is_none_or(|binding| *binding == session.binding())
+        {
             return Ok(session);
         }
         let opened = match &place.binding {
@@ -158,25 +209,39 @@ impl AcpTurn {
         let (earlier, text) = split(transcript, self.turn.id);
         let prompt = || Prompt::new(text.clone()).in_turn(self.turn.id, &earlier);
         match session.prompt(prompt(), self.cancel.clone()) {
-            Ok(stream) => (session, Ok(stream)),
-            Err(PromptRefusal::Ended) => {
-                match agent.resume_session(setup, &session.binding()).await {
-                    Ok(resumed) => {
-                        let stream = resumed
-                            .prompt(prompt(), self.cancel.clone())
-                            .map_err(refused);
-                        (resumed, stream)
-                    }
-                    Err(error) => (session, Err(claude_agent::failure(&error))),
-                }
-            }
-            Err(refusal) => (session, Err(refused(refusal))),
+            Ok(stream) => return (session, Ok(stream)),
+            Err(PromptRefusal::Ended) => {}
+            Err(refusal) => return (session, Err(refused(refusal))),
         }
+        let resumed = match agent.resume_session(setup, &session.binding()).await {
+            Ok(session) => session,
+            Err(error) => return (session, Err(claude_agent::failure(&error))),
+        };
+        let stream = match apply_model(&resumed, &self.turn.model.model_id).await {
+            Ok(()) => resumed
+                .prompt(prompt(), self.cancel.clone())
+                .map_err(refused),
+            Err(failure) => Err(failure),
+        };
+        (resumed, stream)
     }
 
     /// Lê o turno do agente até o fim: repassa cada evento a quem lê o turno e grava o conteúdo
     /// externo a cada intervalo.
     async fn follow(&mut self, mut stream: TurnStream) -> Result<TurnEnd, RuntimeError> {
+        let result = self.read(&mut stream).await;
+        if result.is_err() {
+            self.cancel.cancel();
+            while let Some(event) = stream.next().await {
+                if matches!(event, trama_acp::TurnEvent::End(_)) {
+                    break;
+                }
+            }
+        }
+        result
+    }
+
+    async fn read(&mut self, stream: &mut TurnStream) -> Result<TurnEnd, RuntimeError> {
         let replies = stream.replies();
         let mut batch = tokio::time::interval(self.inner.flush_interval);
         batch.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -270,6 +335,7 @@ fn place(db: &Db, thread: ThreadId, home: Option<&Path>) -> Result<Place, DbErro
     }
     Ok(Place {
         checkout_id: checkout.id,
+        checkout_root: checkout.root,
         setup,
         binding: db.session_binding(thread)?,
     })
@@ -289,7 +355,13 @@ async fn apply_model(session: &Session, model: &str) -> Result<(), Failure> {
     session
         .set_config(&option.config_id, ConfigSetting::Select(model.to_owned()))
         .await
-        .map_err(|error| Failure::new(FailureCategory::NotFound, error.to_string()))
+        .map_err(|error| match error {
+            trama_acp::Error::UnknownConfigOption { .. }
+            | trama_acp::Error::UnlistedConfigValue { .. } => {
+                Failure::new(FailureCategory::NotFound, error.to_string())
+            }
+            _ => claude_agent::failure(&error),
+        })
 }
 
 /// O transcript antes do turno e o texto do turno: as mensagens da pessoa nele, em ordem.

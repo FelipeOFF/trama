@@ -180,6 +180,79 @@ async fn a_session_whose_agent_process_ended_is_resumed_in_the_next_process() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_resumed_session_uses_the_requested_model_after_the_process_ends() {
+    let server = TestServer::start().await;
+    let fake = FakeAgent::new([
+        first_turn().exit(0),
+        Script::handshake()
+            .expect("session/resume")
+            .reply(json!({"configOptions": [model_option("default")]}))
+            .expect("session/set_config_option")
+            .reply(json!({"configOptions": [model_option("opus")]}))
+            .accept_prompt()
+            .idle("sess-1", "end_turn"),
+    ]);
+    let env = Env::with_agent(&server, &fake).await;
+    let (_, first) = finish(start(&env, claude("Oi")).await).await;
+    fake.gone(0).await;
+
+    let handle = env
+        .runtime
+        .prompt_thread(
+            first.turn.thread_id,
+            Prompt::text("Continua").with_model(ModelSpec::new("claude-agent", "opus")),
+        )
+        .await
+        .unwrap();
+    let (_, second) = finish(handle).await;
+
+    assert!(completed(&second.turn.state), "{:?}", second.turn.state);
+    assert_eq!(second.turn.model.model_id, "opus");
+    assert_eq!(
+        fake.params("session/set_config_option"),
+        [json!({"sessionId": "sess-1", "configId": "model", "type": "id", "value": "opus"})]
+    );
+    assert_eq!(prompts(&fake), [["Oi"], ["Continua"]]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn moving_the_checkout_replaces_the_cached_session_and_hands_off_the_transcript() {
+    let server = TestServer::start().await;
+    let fake = FakeAgent::new([first_turn()
+        .new_session("sess-2", &[model_option("default")])
+        .accept_prompt()
+        .idle("sess-2", "end_turn")]);
+    let env = Env::with_agent(&server, &fake).await;
+    let (_, first) = finish(start(&env, claude("Oi")).await).await;
+    let moved = env.dir.path().join("movido");
+    std::fs::rename(env.project(), &moved).unwrap();
+    let opened = env.runtime.open_workspace(&moved).await.unwrap();
+
+    let (_, second) = finish(prompt(&env.runtime, first.turn.thread_id, "Continua").await).await;
+
+    assert!(completed(&second.turn.state), "{:?}", second.turn.state);
+    assert_eq!(fake.params("session/new").len(), 2);
+    assert_eq!(
+        fake.params("session/new")[1]["cwd"],
+        json!(opened.opened.checkout.root)
+    );
+    assert_eq!(fake.params("session/prompt")[1]["sessionId"], "sess-2");
+    let sent = prompts(&fake);
+    assert!(sent[1][0].contains("[user]\nOi\n\n[assistant]\nOlá, mundo"));
+    assert_eq!(sent[1][1], "Continua");
+    assert_eq!(
+        env.other_connection()
+            .session_binding(first.turn.thread_id)
+            .unwrap(),
+        Some(SessionBinding {
+            session_id: SessionId::new("sess-2"),
+            cwd: moved.canonicalize().unwrap(),
+            cursor: Some(second.turn.id),
+        })
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_thread_that_talked_to_a_provider_hands_its_transcript_to_the_claude_agent() {
     let server = TestServer::start().await;
     server.reply(Reply::sse(

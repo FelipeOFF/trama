@@ -256,6 +256,17 @@ impl FakeAgent {
             .collect()
     }
 
+    /// Espera o agente receber este método, sem pressupor quanto o runtime leva para enviá-lo.
+    pub async fn wait_for(&self, method: &str) {
+        tokio::time::timeout(super::PATIENCE, async {
+            while self.params(method).is_empty() {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("o agente não recebeu o método esperado");
+    }
+
     /// As respostas que o cliente deu ao pedido `id`, em ordem.
     pub fn answers(&self, id: &Value) -> Vec<Value> {
         self.received()
