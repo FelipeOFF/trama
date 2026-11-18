@@ -259,6 +259,38 @@ fn the_plan_reads_as_a_checklist() {
 }
 
 #[test]
+fn empty_messages_and_both_forms_of_empty_plans_do_not_reach_the_provider() {
+    use crate::external::PlanContent;
+
+    for empty in [
+        message(MessageKind::Agent, "empty", Vec::new()),
+        external(ExternalBlock::Plan(Plan {
+            plan_id: "items".to_owned(),
+            content: PlanContent::Items {
+                entries: Vec::new(),
+            },
+        })),
+        external(ExternalBlock::Plan(Plan {
+            plan_id: "markdown".to_owned(),
+            content: PlanContent::Markdown {
+                markdown: String::new(),
+                path: Some("plan.md".into()),
+            },
+        })),
+    ] {
+        assert_eq!(&*as_text(std::slice::from_ref(&empty)), &[]);
+        assert_eq!(
+            read(&[
+                message(MessageKind::Agent, "before", vec![text("Antes.")]),
+                empty,
+                message(MessageKind::Agent, "after", vec![text("Depois.")]),
+            ]),
+            "Antes.\n\nDepois."
+        );
+    }
+}
+
+#[test]
 fn each_run_of_external_content_becomes_one_text_block_and_a_run_without_text_goes_away() {
     let notice = Notice {
         severity: NoticeSeverity::Warning,

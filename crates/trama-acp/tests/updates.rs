@@ -85,6 +85,36 @@ async fn tool_cards_use_portuguese_labels_when_a_provider_reads_them() {
 }
 
 #[tokio::test]
+async fn a_tool_call_keeps_the_session_reference_to_its_subagent() {
+    let events = turn_with(vec![json!({
+        "sessionUpdate": "tool_call_content_chunk",
+        "toolCallId": "parent-call",
+        "content": {"type": "session", "sessionId": "child-1"},
+    })])
+    .await;
+    let section = ToolCallSection::Subagent {
+        session_id: "child-1".into(),
+    };
+
+    assert_eq!(
+        external(&events),
+        [ExternalEvent::ToolCallContent {
+            tool_call_id: "parent-call".into(),
+            section: section.clone(),
+        }]
+    );
+    assert_eq!(
+        content(&events),
+        [ContentBlock::External(ExternalBlock::ToolCall(
+            ExternalToolCall {
+                sections: vec![section],
+                ..ExternalToolCall::new("parent-call")
+            }
+        ))]
+    );
+}
+
+#[tokio::test]
 async fn a_tool_call_becomes_a_card_patched_by_its_id_with_content_diff_and_terminal_sections() {
     let events = turn_with(tool_card_updates()).await;
 

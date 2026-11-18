@@ -320,7 +320,7 @@ fn plan(plan_id: &str, entries: Vec<PlanEntry>) -> Plan {
 
 #[test]
 fn a_plan_update_replaces_the_plan_with_the_same_id_and_a_removal_takes_it_out() {
-    let blocks = applied([
+    let mut blocks = applied([
         ExternalEvent::Plan(plan("p1", vec![entry("Ler o main", PlanStatus::Pending)])),
         ExternalEvent::Plan(plan(
             "p2",
@@ -333,10 +333,30 @@ fn a_plan_update_replaces_the_plan_with_the_same_id_and_a_removal_takes_it_out()
                 entry("Editar o main", PlanStatus::InProgress),
             ],
         )),
+    ]);
+
+    assert_eq!(
+        blocks,
+        [
+            ContentBlock::External(ExternalBlock::Plan(plan(
+                "p1",
+                vec![
+                    entry("Ler o main", PlanStatus::Completed),
+                    entry("Editar o main", PlanStatus::InProgress),
+                ]
+            ))),
+            ContentBlock::External(ExternalBlock::Plan(plan(
+                "p2",
+                vec![entry("Rodar os testes", PlanStatus::Pending)]
+            ))),
+        ]
+    );
+    apply(
+        &mut blocks,
         ExternalEvent::PlanRemoved {
             plan_id: "p2".to_owned(),
         },
-    ]);
+    );
 
     assert_eq!(
         blocks,
