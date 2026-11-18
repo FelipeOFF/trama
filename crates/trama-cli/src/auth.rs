@@ -240,7 +240,7 @@ async fn status(auth: &Auth) -> Result<String, AuthError> {
     for entry in auth.status().await {
         let _ = writeln!(
             text,
-            "{:<14}{}",
+            "{:<13} {}",
             provider_name(&entry.provider),
             describe(&entry.found)
         );
