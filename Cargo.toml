@@ -1,6 +1,12 @@
 [workspace]
 resolver = "3"
-members = ["crates/trama-core", "crates/trama-db", "crates/trama-llm", "crates/trama-sync"]
+members = [
+    "crates/trama-acp",
+    "crates/trama-core",
+    "crates/trama-db",
+    "crates/trama-llm",
+    "crates/trama-sync",
+]
 
 [workspace.package]
 version = "0.1.0"
@@ -13,6 +19,8 @@ publish = false
 [workspace.dependencies]
 trama-core = { path = "crates/trama-core" }
 trama-sync = { path = "crates/trama-sync" }
+# O ACP v2 fica atrás de um feature instável, que pode mudar numa versão minor.
+agent-client-protocol = { version = "=5.3.0", features = ["unstable_protocol_v2"] }
 automerge = "0.12"
 base64 = "0.23"
 chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc", "getrandom", "zeroize"] }
@@ -28,6 +36,7 @@ tempfile = "3"
 thiserror = "2"
 tokio = "1"
 tokio-util = "0.7"
+tracing = "0.1"
 uuid = { version = "1", features = ["v4", "v5"] }
 zeroize = "1"
 

@@ -1,0 +1,66 @@
+//! O ambiente comum dos testes do `trama-acp`: o agente falso, o roteiro dele e a leitura do turno
+//! até o fim.
+
+// Cada arquivo de teste usa só uma parte deste módulo.
+#![allow(dead_code, unused_imports)]
+
+pub mod fake;
+
+use std::time::Duration;
+
+use trama_acp::{Agent, Session, TurnEvent, TurnStream};
+use trama_core::ThreadId;
+
+pub use fake::{FakeAgent, Script};
+
+/// Quanto um teste espera antes de desistir, para um defeito não travar a suíte.
+pub const PATIENCE: Duration = Duration::from_secs(10);
+
+/// O checkout dos testes que não olham o disco: o agente falso não abre o diretório.
+pub const CHECKOUT: &str = "/trama-test/workspace/repo";
+
+/// Sobe o agente falso e negocia o ACP.
+pub async fn start(fake: &FakeAgent) -> Agent {
+    within(Agent::start(fake.command()))
+        .await
+        .expect("o agente falso não subiu")
+}
+
+/// Sobe o agente falso e abre uma sessão no [`CHECKOUT`].
+pub async fn session(fake: &FakeAgent) -> (Agent, Session) {
+    let agent = start(fake).await;
+    let session = within(agent.new_session(ThreadId::new(), CHECKOUT.as_ref()))
+        .await
+        .expect("o agente falso não abriu a sessão");
+    (agent, session)
+}
+
+/// Lê o turno até ele acabar e devolve todos os eventos, o fim inclusive.
+pub async fn collect(stream: TurnStream) -> Vec<TurnEvent> {
+    collect_within(stream, PATIENCE).await
+}
+
+/// Como [`collect`], com outra paciência.
+pub async fn collect_within(mut stream: TurnStream, patience: Duration) -> Vec<TurnEvent> {
+    tokio::time::timeout(patience, async move {
+        let mut events = Vec::new();
+        while let Some(event) = stream.next().await {
+            events.push(event);
+        }
+        events
+    })
+    .await
+    .expect("o turno não terminou a tempo")
+}
+
+/// O próximo evento do turno, sem esperar além da paciência.
+pub async fn next(stream: &mut TurnStream) -> Option<TurnEvent> {
+    within(stream.next()).await
+}
+
+/// Espera `future` por no máximo [`PATIENCE`].
+pub async fn within<F: Future>(future: F) -> F::Output {
+    tokio::time::timeout(PATIENCE, future)
+        .await
+        .expect("o agente não respondeu a tempo")
+}
