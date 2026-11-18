@@ -10,8 +10,8 @@ use std::path::Path;
 use common::{START, env, model, text};
 use rusqlite::{Connection, params};
 use trama_core::{
-    CheckoutId, ContentBlock, FailureCategory, FixedClock, MessageId, MutationVersion, Role,
-    RunnerId, StopReason, ThreadId, ThreadStatus, Timestamp, TokenUsage, TurnId, TurnState,
+    CheckoutId, ContentBlock, FailureCategory, FixedClock, MessageId, MutationVersion, Reasoning,
+    Role, RunnerId, StopReason, ThreadId, ThreadStatus, Timestamp, TokenUsage, TurnId, TurnState,
     WorkspaceId,
 };
 use trama_db::{Db, DbError, MIGRATIONS};
@@ -300,10 +300,10 @@ fn messages_of_every_role_and_block_come_back_the_same_after_reopening() {
         .turn()
         .unwrap();
     let assistant = vec![
-        ContentBlock::Thinking {
+        ContentBlock::Thinking(Reasoning::Anthropic {
             thinking: "vou ler o arquivo".to_owned(),
-            signature: Some("sig".to_owned()),
-        },
+            signature: "sig".to_owned(),
+        }),
         ContentBlock::ToolUse {
             id: "toolu_1".to_owned(),
             name: "read_file".to_owned(),
@@ -341,6 +341,46 @@ fn messages_of_every_role_and_block_come_back_the_same_after_reopening() {
     assert_eq!(messages[3].content, tool_result);
     let seqs: Vec<_> = messages.iter().map(|message| message.seq).collect();
     assert_eq!(seqs, [0, 1, 2, 3]);
+}
+
+#[test]
+fn every_kind_of_reasoning_comes_back_with_its_opaque_data_intact_after_reopening() {
+    let mut env = env();
+    let (thread, turn) = env.prompted();
+    let reasoning = vec![
+        ContentBlock::Thinking(Reasoning::Plain {
+            thinking: "lendo o main".to_owned(),
+        }),
+        ContentBlock::Thinking(Reasoning::Anthropic {
+            thinking: String::new(),
+            signature: "EosnCkYICxIMMb3LzNrMu+/8w2hUQXcLnbVx3XJ0dGNoRZ==".to_owned(),
+        }),
+        ContentBlock::Thinking(Reasoning::AnthropicRedacted {
+            data: "EmwKAhgBEgy3va3pzix/LafPsn4aDFIT2Xlxh0L5L8rLVyIwxtE3rAFBa8cr3qpP=".to_owned(),
+        }),
+        ContentBlock::Thinking(Reasoning::Responses {
+            id: "rs_6876cf02e0bc8192b74af0fb64b715ff06fa2fcced15a5ac".to_owned(),
+            encrypted_content: "gAAAAABoaH_9vK3x1Wm/Lw+QzR8sT2pYc0dVn4uJ6eFgHiKaLbMcNdOe=="
+                .to_owned(),
+            summary: vec![
+                "**Lendo o main**".to_owned(),
+                "**Conferindo os testes**".to_owned(),
+            ],
+        }),
+        ContentBlock::Thinking(Reasoning::Gemini {
+            thinking: String::new(),
+            signature: "CiQB0e2Kb3vX9mN+8pQ/rS7tU6wY5zA4bC3dE2fG1hI0jK==".to_owned(),
+        }),
+    ];
+    let version = env.version(&thread);
+    env.db
+        .append_message(turn.id, Role::Assistant, reasoning.clone(), version)
+        .unwrap();
+
+    env.reopen();
+
+    let transcript = env.db.load_transcript(thread.id).unwrap();
+    assert_eq!(transcript.turns[0].messages[1].content, reasoning);
 }
 
 fn serde_json_value() -> serde_json::Value {

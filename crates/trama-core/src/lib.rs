@@ -22,7 +22,7 @@ pub use ids::{
     CheckoutId, DatabaseId, FileId, IdError, MessageId, QueuedId, RepositoryId, RunnerId, ThreadId,
     TimelineId, TreeId, TurnId, WorkspaceId,
 };
-pub use message::{ContentBlock, Message, MessageContent, Role};
+pub use message::{ContentBlock, Message, MessageContent, Reasoning, Role};
 pub use names::UnknownName;
 pub use queue::QueuedMessage;
 pub use runner::{Runner, RunnerKind};
