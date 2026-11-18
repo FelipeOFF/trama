@@ -142,7 +142,7 @@ fn block(block: &ContentBlock) -> Option<Value> {
 // TODO(#35): classificar pelo status, pelo `error.type` e pela mensagem.
 fn unclassified(status: Option<u16>, message: String) -> Failure {
     Failure {
-        category: FailureCategory::Internal,
+        category: FailureCategory::Unknown,
         status,
         message,
     }
