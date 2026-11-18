@@ -40,6 +40,10 @@ const COUNT_TIMEOUT: Duration = Duration::from_secs(20);
 #[derive(Clone)]
 pub struct Anthropic {
     auth: Auth,
+    /// Se a chave vai como `Authorization: Bearer` no lugar do `x-api-key`, como no Copilot.
+    bearer: bool,
+    /// Os betas de todo request de modelo, no lugar dos betas de cada modelo da Anthropic.
+    betas: Option<&'static [&'static str]>,
     base_url: String,
     workspace: Option<String>,
     /// Os headers extras de um provider custom na Messages.
@@ -63,6 +67,8 @@ impl Anthropic {
     pub(crate) fn with_auth(auth: Auth) -> Self {
         Anthropic {
             auth,
+            bearer: false,
+            betas: None,
             base_url: DEFAULT_BASE_URL.to_owned(),
             workspace: None,
             headers: Headers::default(),
@@ -77,6 +83,17 @@ impl Anthropic {
 
     pub(crate) fn add_header(&mut self, name: &str, value: &str) -> Result<(), InvalidHeader> {
         self.headers.push(name, value)
+    }
+
+    /// Manda a chave como `Authorization: Bearer`, como os serviços que falam a Messages com um
+    /// token.
+    pub(crate) fn set_bearer(&mut self) {
+        self.bearer = true;
+    }
+
+    /// Manda estes betas em todo request de modelo, no lugar dos da tabela da Anthropic.
+    pub(crate) fn set_betas(&mut self, betas: &'static [&'static str]) {
+        self.betas = Some(betas);
     }
 
     /// Troca o endereço base, para um proxy ou o servidor local dos testes.
@@ -166,6 +183,7 @@ impl Anthropic {
             .apply(self.client.request(method, url), session)
             .header("anthropic-version", API_VERSION);
         match api_key {
+            Some(api_key) if self.bearer => http.bearer_auth(api_key.trim()),
             Some(api_key) => http.header("x-api-key", api_key.trim()),
             None => http,
         }
@@ -197,7 +215,7 @@ impl Anthropic {
         let http = self
             .scoped(reqwest::Method::POST, self.url(path), session, api_key)
             .header("content-type", "application/json");
-        let betas = models::betas(model);
+        let betas = self.betas.unwrap_or_else(|| models::betas(model));
         if betas.is_empty() {
             http
         } else {

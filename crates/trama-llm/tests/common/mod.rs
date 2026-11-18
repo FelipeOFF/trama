@@ -6,6 +6,7 @@
 
 pub mod anthropic;
 pub mod chat;
+pub mod copilot;
 pub mod gemini;
 pub mod keys;
 pub mod openai;

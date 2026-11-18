@@ -102,6 +102,38 @@ where
     EventStream { events }
 }
 
+/// O stream que `prepare` abre depois de um passo assíncrono, como resolver o token e a API do
+/// modelo. A falha de `prepare` vira o fim do stream, e o cancelamento durante ele termina como
+/// cancelado.
+pub(crate) fn deferred<F>(cancel: CancellationToken, prepare: F) -> EventStream
+where
+    F: Future<Output = Result<EventStream, Failure>> + Send + 'static,
+{
+    let (sender, events) = mpsc::channel(BUFFER);
+    tokio::spawn(async move {
+        let prepared = tokio::select! {
+            biased;
+            () = cancel.cancelled() => Err(Outcome::Cancelled),
+            () = sender.closed() => return,
+            prepared = prepare => prepared.map_err(Outcome::Failed),
+        };
+        let mut inner = match prepared {
+            Ok(inner) => inner,
+            Err(outcome) => {
+                let end = Partial::default().finish(outcome);
+                let _ = sender.send(StreamEvent::End(end)).await;
+                return;
+            }
+        };
+        while let Some(event) = inner.next().await {
+            if sender.send(event).await.is_err() {
+                return;
+            }
+        }
+    });
+    EventStream { events }
+}
+
 /// As tentativas até o fim: concluída, ou com a falha que a política não repete.
 async fn run<A, F>(
     policy: RetryPolicy,
