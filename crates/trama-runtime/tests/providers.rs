@@ -60,6 +60,27 @@ fn assert_completed(outcome: &TurnOutcome) {
     );
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_custom_provider_id_with_a_dot_is_one_settings_key() {
+    let server = TestServer::start().await;
+    let settings = json!({ "providers": { "local.test": {
+        "api": "chat_completions",
+        "base_url": server.base_url(),
+    } } });
+    let env = env_with(&server, &[], &settings).await;
+    server.reply(Reply::json(
+        200,
+        json!({ "data": [{ "id": "test-model" }] }),
+    ));
+    server.reply(chat_answer("Oi"));
+
+    let (text, outcome) = turn(&env, "local.test/test-model").await;
+
+    assert_completed(&outcome);
+    assert_eq!(text, "Oi");
+    assert_eq!(paths(&server.requests()), ["/models", "/chat/completions"]);
+}
+
 fn paths(requests: &[Recorded]) -> Vec<String> {
     requests
         .iter()

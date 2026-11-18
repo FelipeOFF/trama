@@ -94,12 +94,20 @@ impl Settings {
 
     /// O valor da chave, lido como `T`, ou `None` quando nenhuma camada a define.
     pub fn get<T: DeserializeOwned>(&self, key: &str) -> Result<Option<T>, SettingsError> {
-        let Some((value, file)) = self.value(&path(key)) else {
+        self.get_at(&path(key))
+    }
+
+    /// Lê nomes separados, preservando pontos que fazem parte de um id de provider.
+    pub(crate) fn get_at<T: DeserializeOwned>(
+        &self,
+        path: &[&str],
+    ) -> Result<Option<T>, SettingsError> {
+        let Some((value, file)) = self.value(path) else {
             return Ok(None);
         };
         serde_json::from_value(value)
             .map(Some)
-            .map_err(|error| SettingsError::invalid(key, file, error.to_string()))
+            .map_err(|error| SettingsError::invalid(&path.join("."), file, error.to_string()))
     }
 
     /// As chaves de primeiro nível dentro de `key` que têm valor, em ordem alfabética.

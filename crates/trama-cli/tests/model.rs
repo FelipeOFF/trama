@@ -12,7 +12,7 @@ use std::path::Path;
 use common::anthropic::{listed, listed_thinking, listing, message_end, message_start, text_block};
 use common::{Cli, Reply, TestServer, output, stderr, stdout};
 use serde_json::{Value, json};
-use trama_core::ModelRef;
+use trama_core::{Effort, ModelRef};
 
 fn hello() -> Reply {
     Reply::sse(message_start("msg_1", 12) + &text_block(0, &["Olá"]) + &message_end("end_turn", 7))
@@ -39,10 +39,7 @@ fn thread_models(cli: &Cli) -> Vec<ModelRef> {
 }
 
 fn anthropic(model: &str) -> ModelRef {
-    ModelRef {
-        provider_id: "anthropic".to_owned(),
-        model_id: model.to_owned(),
-    }
+    ModelRef::new("anthropic", model)
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -50,6 +47,7 @@ async fn the_model_flag_chooses_the_model_and_its_effort_and_the_thread_records_
     let server = TestServer::start().await;
     let cli = Cli::new();
     let mut command = cli.trama(&server);
+    let mut continuation = cli.trama(&server);
     server.always(
         "GET",
         "/v1/models",
@@ -59,6 +57,7 @@ async fn the_model_flag_chooses_the_model_and_its_effort_and_the_thread_records_
             &["low", "high"],
         )]),
     );
+    server.reply(hello());
     server.reply(hello());
 
     let run = output(command.args([
@@ -75,7 +74,18 @@ async fn the_model_flag_chooses_the_model_and_its_effort_and_the_thread_records_
     assert_eq!(body["model"], "claude-sonnet-5-5");
     assert_eq!(body["max_tokens"], 64_000);
     assert_eq!(body["output_config"], json!({ "effort": "low" }));
-    assert_eq!(thread_models(&cli), [anthropic("claude-sonnet-5-5")]);
+    assert_eq!(
+        thread_models(&cli),
+        [ModelRef {
+            effort: Some(Effort::Low),
+            ..anthropic("claude-sonnet-5-5")
+        }]
+    );
+    let continued = output(continuation.args(["run", "--continue", "Continue"])).await;
+    assert_eq!(continued.status.code(), Some(0), "{}", stderr(&continued));
+    let continued_body = server.requests()[1].json();
+    assert_eq!(continued_body["model"], "claude-sonnet-5-5");
+    assert_eq!(continued_body["output_config"], json!({ "effort": "low" }));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -176,6 +186,7 @@ async fn a_provider_without_a_credential_fails_the_turn_as_authentication() {
         [ModelRef {
             provider_id: "openai".to_owned(),
             model_id: "gpt-5.5".to_owned(),
+            effort: None,
         }]
     );
 }

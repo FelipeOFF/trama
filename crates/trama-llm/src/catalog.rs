@@ -6,7 +6,7 @@
 use std::future::Future;
 use std::pin::Pin;
 
-use serde::Serialize;
+pub use trama_core::Effort;
 
 use crate::{Failure, Thinking};
 
@@ -94,33 +94,6 @@ pub enum ThinkingMode {
     Budget { tokens: u32 },
     /// Thinking adaptativo: o modelo decide quanto pensar, guiado pelo esforço.
     Adaptive,
-}
-
-/// O nível de esforço de um modelo adaptativo.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Effort {
-    /// O menor, abaixo de `Low`: o `MINIMAL` do Gemini.
-    Minimal,
-    Low,
-    Medium,
-    High,
-    XHigh,
-    Max,
-}
-
-impl Effort {
-    /// O nome do nível, como ele vai no request.
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Minimal => "minimal",
-            Self::Low => "low",
-            Self::Medium => "medium",
-            Self::High => "high",
-            Self::XHigh => "xhigh",
-            Self::Max => "max",
-        }
-    }
 }
 
 /// As APIs de modelo que os adapters falam.
