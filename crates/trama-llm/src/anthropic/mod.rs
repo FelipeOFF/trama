@@ -2,9 +2,12 @@
 
 mod events;
 mod models;
+mod workspace;
 
 use std::fmt;
+use std::time::Duration;
 
+use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
@@ -13,17 +16,23 @@ use trama_core::{ContentBlock, FailureCategory, Reasoning, Role};
 use crate::stream::{self, SseAttempt};
 use crate::{EventStream, Failure, Model, ModelsFuture, Provider, Request, Thinking};
 
+pub use workspace::{Workspace, needs_workspace};
+
 /// O endereço base da API da Anthropic.
 pub const DEFAULT_BASE_URL: &str = "https://api.anthropic.com";
 
 /// A versão da API que vai em `anthropic-version` (F13).
 const API_VERSION: &str = "2023-06-01";
 
-/// A Anthropic, com uma chave de API e um endereço base.
+/// Quanto a contagem remota de tokens espera antes de desistir (F12).
+const COUNT_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// A Anthropic, com uma chave de API, um endereço base e, para a chave que exige, um workspace.
 #[derive(Clone)]
 pub struct Anthropic {
     api_key: String,
     base_url: String,
+    workspace: Option<String>,
     client: reqwest::Client,
 }
 
@@ -33,6 +42,7 @@ impl Anthropic {
         Anthropic {
             api_key: api_key.into(),
             base_url: DEFAULT_BASE_URL.to_owned(),
+            workspace: None,
             client: reqwest::Client::new(),
         }
     }
@@ -41,6 +51,47 @@ impl Anthropic {
     pub fn with_base_url(mut self, base_url: impl Into<String>) -> Self {
         self.base_url = base_url.into();
         self
+    }
+
+    /// Escolhe o workspace da organização na Anthropic, que vai em `anthropic-workspace-id` nos
+    /// requests de modelo. A lista sai de [`Anthropic::workspaces`].
+    pub fn with_workspace(mut self, workspace: impl Into<String>) -> Self {
+        self.workspace = Some(workspace.into());
+        self
+    }
+
+    /// Os workspaces que a chave alcança, para a chave que exige um (ver [`needs_workspace`]).
+    pub async fn workspaces(&self) -> Result<Vec<Workspace>, Failure> {
+        self.list("/v1/organizations/workspaces", 100, |url| {
+            self.request(reqwest::Method::GET, url)
+        })
+        .await
+    }
+
+    /// Conta os tokens de entrada do request no `count_tokens` da API, com os mesmos headers do
+    /// stream. Desiste em 20 s, com falha `Timeout`.
+    pub async fn count_tokens(&self, request: &Request) -> Result<u64, Failure> {
+        let mut body = body(request);
+        if let Some(fields) = body.as_object_mut() {
+            // O count_tokens só lê a entrada: o que controla a saída não vai.
+            for field in ["stream", "max_tokens", "output_config"] {
+                fields.remove(field);
+            }
+        }
+        let http = self
+            .model_request("/v1/messages/count_tokens", &request.model)
+            .body(body.to_string());
+        let count = tokio::time::timeout(COUNT_TIMEOUT, Self::json::<Count>(http))
+            .await
+            .map_err(|_| Failure {
+                category: FailureCategory::Timeout,
+                status: None,
+                message: format!(
+                    "a contagem de tokens da Anthropic passou de {} s",
+                    COUNT_TIMEOUT.as_secs()
+                ),
+            })??;
+        Ok(count.input_tokens)
     }
 
     /// O endereço de um caminho da API, como `/v1/models`.
@@ -58,6 +109,32 @@ impl Anthropic {
             .request(method, url)
             .header("x-api-key", self.api_key.trim())
             .header("anthropic-version", API_VERSION)
+    }
+
+    /// Um request de modelo: com a chave, a versão e o workspace escolhido.
+    fn scoped(
+        &self,
+        method: reqwest::Method,
+        url: impl reqwest::IntoUrl,
+    ) -> reqwest::RequestBuilder {
+        let http = self.request(method, url);
+        match &self.workspace {
+            Some(workspace) => http.header("anthropic-workspace-id", workspace),
+            None => http,
+        }
+    }
+
+    /// Um POST de modelo com corpo JSON e os betas do modelo em `anthropic-beta`.
+    fn model_request(&self, path: &str, model: &str) -> reqwest::RequestBuilder {
+        let http = self
+            .scoped(reqwest::Method::POST, self.url(path))
+            .header("content-type", "application/json");
+        let betas = models::betas(model);
+        if betas.is_empty() {
+            http
+        } else {
+            http.header("anthropic-beta", betas.join(","))
+        }
     }
 
     /// Lê a resposta JSON de um request: status fora de 2xx e corpo ilegível viram falha.
@@ -78,29 +155,60 @@ impl Anthropic {
         })
     }
 
-    /// Todos os modelos da listagem, página por página.
-    async fn list_models(&self) -> Result<Vec<Model>, Failure> {
-        let mut models = Vec::new();
+    /// Todos os itens de uma listagem da API, página por página, com `limit` itens por página.
+    async fn list<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        limit: u32,
+        request: impl Fn(reqwest::Url) -> reqwest::RequestBuilder,
+    ) -> Result<Vec<T>, Failure> {
+        let mut items = Vec::new();
         let mut after: Option<String> = None;
         loop {
-            let mut url =
-                reqwest::Url::parse(&self.url("/v1/models")).map_err(|error| Failure {
-                    category: FailureCategory::Internal,
-                    status: None,
-                    message: format!("endereço inválido da Anthropic: {error}"),
-                })?;
-            url.query_pairs_mut().append_pair("limit", "1000");
+            let mut url = reqwest::Url::parse(&self.url(path)).map_err(|error| Failure {
+                category: FailureCategory::Internal,
+                status: None,
+                message: format!("endereço inválido da Anthropic: {error}"),
+            })?;
+            url.query_pairs_mut()
+                .append_pair("limit", &limit.to_string());
             if let Some(after) = &after {
                 url.query_pairs_mut().append_pair("after_id", after);
             }
-            let page: models::Page = Self::json(self.request(reqwest::Method::GET, url)).await?;
-            models.extend(page.data.into_iter().map(models::Listed::into_model));
+            let page: Page<T> = Self::json(request(url)).await?;
+            items.extend(page.data);
             match page.last_id {
                 Some(last) if page.has_more => after = Some(last),
-                _ => return Ok(models),
+                _ => return Ok(items),
             }
         }
     }
+
+    /// Todos os modelos da listagem.
+    async fn list_models(&self) -> Result<Vec<Model>, Failure> {
+        let listed: Vec<models::Listed> = self
+            .list("/v1/models", 1000, |url| {
+                self.scoped(reqwest::Method::GET, url)
+            })
+            .await?;
+        Ok(listed.into_iter().map(models::Listed::into_model).collect())
+    }
+}
+
+/// A resposta do `count_tokens`.
+#[derive(Debug, Deserialize)]
+struct Count {
+    input_tokens: u64,
+}
+
+/// Uma página de uma listagem da API.
+#[derive(Debug, Deserialize)]
+struct Page<T> {
+    data: Vec<T>,
+    #[serde(default)]
+    has_more: bool,
+    #[serde(default)]
+    last_id: Option<String>,
 }
 
 impl fmt::Debug for Anthropic {
@@ -108,6 +216,7 @@ impl fmt::Debug for Anthropic {
         // A chave fica fora do Debug para não vazar em log.
         f.debug_struct("Anthropic")
             .field("base_url", &self.base_url)
+            .field("workspace", &self.workspace)
             .finish_non_exhaustive()
     }
 }
@@ -118,14 +227,9 @@ impl Provider for Anthropic {
     }
 
     fn stream(&self, request: Request, cancel: CancellationToken) -> EventStream {
-        let mut http = self
-            .request(reqwest::Method::POST, self.url("/v1/messages"))
-            .header("content-type", "application/json");
-        let betas = models::betas(&request.model);
-        if !betas.is_empty() {
-            http = http.header("anthropic-beta", betas.join(","));
-        }
-        let http = http.body(body(&request).to_string());
+        let http = self
+            .model_request("/v1/messages", &request.model)
+            .body(body(&request).to_string());
         stream::spawn(cancel, async move {
             let response = http.send().await.map_err(|error| stream::network(&error))?;
             let status = response.status();

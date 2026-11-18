@@ -3,11 +3,15 @@
 
 mod common;
 
-use common::{Reply, TestServer, collect, message, sse};
+use std::time::Duration;
+
+use common::{Ending, Reply, TestServer, collect, message, sse};
 use serde_json::{Value, json};
-use trama_core::{ContentBlock, Reasoning, Role};
+use trama_core::{ContentBlock, FailureCategory, Reasoning, Role};
+use trama_llm::anthropic::{self, Workspace};
 use trama_llm::{
-    Anthropic, CancellationToken, Effort, Model, Provider, Request, StreamEvent, ThinkingMode,
+    Anthropic, CancellationToken, Effort, Model, Provider, Request, StreamEvent, Thinking,
+    ThinkingMode,
 };
 
 fn provider(server: &TestServer) -> Anthropic {
@@ -372,5 +376,207 @@ async fn thinking_and_redacted_thinking_go_back_in_the_next_request_intact_and_i
                 { "type": "text", "text": "Pronto." },
             ]
         })
+    );
+}
+
+fn api_error(status: u16, kind: &str, message: &str) -> Reply {
+    Reply::json(
+        status,
+        json!({ "type": "error", "error": { "type": kind, "message": message } }),
+    )
+}
+
+fn workspace(id: &str, name: &str) -> Value {
+    json!({
+        "type": "workspace", "id": id, "name": name, "display_color": "#6C5BB9",
+        "created_at": "2026-01-01T00:00:00Z", "archived_at": null
+    })
+}
+
+#[tokio::test]
+async fn a_key_that_requires_a_workspace_lists_them_and_the_chosen_one_goes_in_every_request() {
+    let server = TestServer::start().await;
+    server.reply(api_error(
+        400,
+        "invalid_request_error",
+        "This API key is not scoped to a workspace. Set the `anthropic-workspace-id` header.",
+    ));
+    server.reply(Reply::json(
+        200,
+        json!({
+            "data": [workspace("wrkspc_01", "Produção")],
+            "has_more": true, "first_id": "wrkspc_01", "last_id": "wrkspc_01"
+        }),
+    ));
+    server.reply(Reply::json(
+        200,
+        json!({
+            "data": [workspace("wrkspc_02", "Testes")],
+            "has_more": false, "first_id": "wrkspc_02", "last_id": "wrkspc_02"
+        }),
+    ));
+    server.reply(page(
+        vec![listed(
+            "claude-opus-5-5",
+            capabilities(true, true, &["high"]),
+        )],
+        false,
+    ));
+    server.reply(Reply::sse(finished()));
+    let provider = provider(&server);
+
+    let failure = provider.models().await.unwrap_err();
+    assert!(anthropic::needs_workspace(&failure), "{failure:?}");
+    let workspaces = provider.workspaces().await.unwrap();
+    assert_eq!(
+        workspaces,
+        [
+            Workspace {
+                id: "wrkspc_01".to_owned(),
+                name: "Produção".to_owned()
+            },
+            Workspace {
+                id: "wrkspc_02".to_owned(),
+                name: "Testes".to_owned()
+            },
+        ]
+    );
+    let provider = provider.with_workspace(&workspaces[1].id);
+    let models = provider.models().await.unwrap();
+    let request = Request::new(&models[0].id, vec![message(Role::User, "Oi")], 8192);
+    collect(provider.stream(request, CancellationToken::new())).await;
+
+    let requests = server.requests();
+    let sent: Vec<_> = requests
+        .iter()
+        .map(|request| {
+            (
+                request.method.as_str(),
+                request.path.as_str(),
+                request.header("x-api-key"),
+                request.header("anthropic-workspace-id"),
+            )
+        })
+        .collect();
+    let key = Some("chave-de-teste");
+    assert_eq!(
+        sent,
+        [
+            ("GET", "/v1/models?limit=1000", key, None),
+            ("GET", "/v1/organizations/workspaces?limit=100", key, None),
+            (
+                "GET",
+                "/v1/organizations/workspaces?limit=100&after_id=wrkspc_01",
+                key,
+                None
+            ),
+            ("GET", "/v1/models?limit=1000", key, Some("wrkspc_02")),
+            ("POST", "/v1/messages", key, Some("wrkspc_02")),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn only_the_failures_about_the_workspace_ask_to_choose_one() {
+    let server = TestServer::start().await;
+    let cases = [
+        (
+            api_error(
+                400,
+                "invalid_request_error",
+                "This API key is not scoped to a workspace. Set the `anthropic-workspace-id` header.",
+            ),
+            true,
+        ),
+        (
+            api_error(404, "not_found_error", "Workspace `wrkspc_99` not found."),
+            true,
+        ),
+        (
+            api_error(401, "authentication_error", "invalid x-api-key"),
+            false,
+        ),
+        (
+            api_error(404, "not_found_error", "model: claude-inexistente"),
+            false,
+        ),
+    ];
+
+    for (reply, expected) in cases {
+        server.reply(reply);
+        let failure = provider(&server).models().await.unwrap_err();
+        assert_eq!(
+            anthropic::needs_workspace(&failure),
+            expected,
+            "{failure:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_remote_count_sends_the_request_as_the_stream_would_without_the_output_settings() {
+    let server = TestServer::start().await;
+    server.reply(Reply::json(200, json!({ "input_tokens": 1234 })));
+    let provider = provider(&server).with_workspace("wrkspc_01");
+    let mut request = Request::new(
+        "claude-opus-5-5",
+        vec![
+            message(Role::User, "Oi"),
+            message(Role::Assistant, "Olá!"),
+            message(Role::User, "Conte os tokens."),
+        ],
+        8192,
+    );
+    request.system = Some("Você é o Trama.".to_owned());
+    request.thinking = Thinking::Adaptive {
+        effort: Some(Effort::High),
+    };
+
+    let tokens = provider.count_tokens(&request).await.unwrap();
+
+    assert_eq!(tokens, 1234);
+    let requests = server.requests();
+    assert_eq!(requests.len(), 1);
+    let sent = &requests[0];
+    assert_eq!(sent.method, "POST");
+    assert_eq!(sent.path, "/v1/messages/count_tokens");
+    assert_eq!(sent.header("x-api-key"), Some("chave-de-teste"));
+    assert_eq!(sent.header("anthropic-version"), Some("2023-06-01"));
+    assert_eq!(sent.header("content-type"), Some("application/json"));
+    assert_eq!(
+        sent.header("anthropic-beta"),
+        Some("fast-mode-2026-02-01,compact-2026-01-12,thinking-binding-controls-2026-08-01")
+    );
+    assert_eq!(sent.header("anthropic-workspace-id"), Some("wrkspc_01"));
+    assert_eq!(
+        sent.json(),
+        json!({
+            "model": "claude-opus-5-5",
+            "system": "Você é o Trama.",
+            "thinking": { "type": "adaptive" },
+            "messages": [
+                { "role": "user", "content": [{ "type": "text", "text": "Oi" }] },
+                { "role": "assistant", "content": [{ "type": "text", "text": "Olá!" }] },
+                { "role": "user", "content": [{ "type": "text", "text": "Conte os tokens." }] },
+            ]
+        })
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_remote_count_gives_up_after_20_seconds_as_a_timeout() {
+    let server = TestServer::start().await;
+    server.reply(Reply::json(200, json!({ "input_tokens": 1 })).ending(Ending::Hang));
+    let request = Request::new("claude-opus-5-5", vec![message(Role::User, "Oi")], 8192);
+    let started = tokio::time::Instant::now();
+
+    let failure = provider(&server).count_tokens(&request).await.unwrap_err();
+
+    assert_eq!(failure.category, FailureCategory::Timeout);
+    assert_eq!(failure.status, None);
+    let waited = started.elapsed();
+    assert!(
+        (Duration::from_secs(20)..Duration::from_secs(21)).contains(&waited),
+        "{waited:?}"
     );
 }

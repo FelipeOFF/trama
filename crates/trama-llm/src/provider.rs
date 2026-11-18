@@ -1,7 +1,8 @@
 //! O trait de provider e o request que ele recebe.
 
+use serde::{Serialize, Serializer};
 use tokio_util::sync::CancellationToken;
-use trama_core::{Message, ThreadId};
+use trama_core::{ContentBlock, Message, ThreadId};
 
 use crate::{Effort, EventStream, ModelsFuture};
 
@@ -35,21 +36,27 @@ pub enum Intent {
 }
 
 /// O que um provider recebe para responder.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// O JSON do request, que dá a estimativa de tokens, leva o que o modelo lê; a thread e a
+/// intenção ficam de fora.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Request {
     /// Id do modelo no provider.
     pub model: String,
     /// O system prompt.
     pub system: Option<String>,
     /// As mensagens do transcript, em ordem.
+    #[serde(serialize_with = "transcript")]
     pub messages: Vec<Message>,
     /// O limite de tokens da resposta.
     pub max_output_tokens: u32,
     /// O raciocínio que o request pede; o do modelo sai de [`crate::Model::thinking_with`].
     pub thinking: Thinking,
     /// A thread do request. Reaproveita a conexão do provider e vai nos headers que pedem thread.
+    #[serde(skip)]
     pub session: Option<ThreadId>,
     /// Para que serve o request.
+    #[serde(skip)]
     pub intent: Intent,
 }
 
@@ -66,10 +73,31 @@ impl Request {
             intent: Intent::default(),
         }
     }
+
+    /// A estimativa local dos tokens de entrada, sem falar com o provider: os bytes do JSON do
+    /// request divididos por 4, arredondando para cima, como na referência (F12).
+    pub fn estimated_input_tokens(&self) -> u64 {
+        let bytes = serde_json::to_vec(self).map_or(0, |json| json.len());
+        (bytes as u64).div_ceil(4)
+    }
+}
+
+/// As mensagens no JSON do request: o papel e os blocos de cada uma.
+fn transcript<S: Serializer>(messages: &[Message], serializer: S) -> Result<S::Ok, S::Error> {
+    #[derive(Serialize)]
+    struct Entry<'a> {
+        role: &'static str,
+        content: &'a [ContentBlock],
+    }
+    serializer.collect_seq(messages.iter().map(|message| Entry {
+        role: message.role.as_str(),
+        content: &message.content,
+    }))
 }
 
 /// O raciocínio que um request pede ao modelo.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
 pub enum Thinking {
     /// Sem pedir raciocínio: o request não fala de thinking.
     #[default]

@@ -6,6 +6,8 @@
 use std::future::Future;
 use std::pin::Pin;
 
+use serde::Serialize;
+
 use crate::{Failure, Thinking};
 
 /// O que [`crate::Provider::models`] devolve: os modelos da listagem, ou a falha dela.
@@ -75,7 +77,8 @@ pub enum ThinkingMode {
 }
 
 /// O nível de esforço de um modelo adaptativo.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Effort {
     Low,
     Medium,

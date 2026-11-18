@@ -33,16 +33,6 @@ pub(super) fn betas(model: &str) -> &'static [&'static str] {
     }
 }
 
-/// Uma página da listagem.
-#[derive(Debug, Deserialize)]
-pub(super) struct Page {
-    pub(super) data: Vec<Listed>,
-    #[serde(default)]
-    pub(super) has_more: bool,
-    #[serde(default)]
-    pub(super) last_id: Option<String>,
-}
-
 /// Um modelo como a listagem o descreve. Modelos antigos vêm sem limites e sem capabilities.
 #[derive(Debug, Deserialize)]
 pub(super) struct Listed {
