@@ -97,11 +97,17 @@ impl Table {
 }
 
 /// Por que um turno não pôde abrir.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Refusal {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum Refusal {
     /// A sessão tem um turno aberto, ou o agente trabalha nela por conta própria.
+    #[error(
+        "a sessão do agente ainda está trabalhando ou esperando uma ação da pessoa. Nada foi enviado; tente de novo quando esse trabalho acabar."
+    )]
     Busy,
     /// A conexão com o agente já acabou.
+    #[error(
+        "o processo do agente desta sessão já acabou. Nada foi enviado; abra a sessão de novo para o agente subir outra vez."
+    )]
     Ended,
 }
 

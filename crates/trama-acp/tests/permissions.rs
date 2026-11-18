@@ -80,7 +80,7 @@ async fn a_permission_request_reaches_the_caller_with_the_agent_options_and_retu
     let script = ask(turn_start(), json!("perm-1"), "sess-1").response(json!("perm-1"));
     let fake = FakeAgent::new(agent_says(script, "Rodei").idle("sess-1", Some("end_turn")));
     let (_agent, session) = session(&fake).await;
-    let mut stream = session.prompt("Oi", CancellationToken::new());
+    let mut stream = session.prompt("Oi", CancellationToken::new()).unwrap();
     let replies = stream.replies();
 
     let request = permission(&mut stream).await;
@@ -151,7 +151,7 @@ async fn dismissing_a_permission_request_answers_cancelled_and_the_turn_goes_on(
     let script = ask(turn_start(), json!(7), "sess-1").response(json!(7));
     let fake = FakeAgent::new(agent_says(script, "Tudo bem").idle("sess-1", Some("end_turn")));
     let (_agent, session) = session(&fake).await;
-    let mut stream = session.prompt("Oi", CancellationToken::new());
+    let mut stream = session.prompt("Oi", CancellationToken::new()).unwrap();
     let replies = stream.replies();
 
     let request = permission(&mut stream).await;
@@ -181,7 +181,7 @@ async fn pending_permission_requests_are_interrupted_when_the_turn_ends() {
     let script = ask(turn_start(), json!("perm-1"), "sess-1").idle("sess-1", Some("end_turn"));
     let fake = FakeAgent::new(script.response(json!("perm-1")));
     let (_agent, session) = session(&fake).await;
-    let stream = session.prompt("Oi", CancellationToken::new());
+    let stream = session.prompt("Oi", CancellationToken::new()).unwrap();
     let replies = stream.replies();
 
     let events = collect(stream).await;
@@ -216,7 +216,7 @@ async fn cancelling_the_turn_interrupts_the_pending_requests_and_the_ones_that_a
     let fake = FakeAgent::new(script);
     let (_agent, session) = session(&fake).await;
     let cancel = CancellationToken::new();
-    let mut stream = session.prompt("Oi", cancel.clone());
+    let mut stream = session.prompt("Oi", cancel.clone()).unwrap();
 
     permission(&mut stream).await;
     cancel.cancel();
@@ -242,7 +242,7 @@ async fn the_agent_can_withdraw_a_request_before_the_answer() {
         .response(json!("perm-1"));
     let fake = FakeAgent::new(agent_says(script, "Deixa").idle("sess-1", Some("end_turn")));
     let (_agent, session) = session(&fake).await;
-    let mut stream = session.prompt("Oi", CancellationToken::new());
+    let mut stream = session.prompt("Oi", CancellationToken::new()).unwrap();
     let replies = stream.replies();
 
     let request = permission(&mut stream).await;
@@ -300,7 +300,7 @@ async fn a_subagent_asks_through_the_turn_of_its_parent_session() {
             .idle("sess-1", Some("end_turn")),
     );
     let (_agent, session) = session(&fake).await;
-    let mut stream = session.prompt("Oi", CancellationToken::new());
+    let mut stream = session.prompt("Oi", CancellationToken::new()).unwrap();
     let replies = stream.replies();
 
     next(&mut stream).await;

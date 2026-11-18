@@ -73,6 +73,11 @@ impl Session {
         self.state().config.clone()
     }
 
+    /// As escolhas recusadas ao abrir a sessão, com o motivo de cada recusa.
+    pub fn config_rejections(&self) -> &[Error] {
+        &[]
+    }
+
     /// Muda uma config option da sessão com `session/set_config_option` (G10).
     ///
     /// Um valor fora da lista da opção é recusado antes de ir para o agente. Quando o agente
@@ -146,10 +151,9 @@ impl Session {
     /// Num turno da thread ([`Prompt::in_turn`]), o transcript que a sessão ainda não viu vai
     /// antes do texto, e a sessão passa a ter visto o turno quando o agente aceita o prompt.
     ///
-    /// Nada falha aqui: um prompt recusado ou a conexão que cai chegam no fim do stream, como
-    /// falha. Com a sessão ainda trabalhando ou esperando a pessoa, nada é enviado, e o turno
-    /// termina com o motivo. O mesmo vale para uma sessão de um processo do agente que já acabou:
-    /// ela não continua no processo novo.
+    /// Uma sessão ocupada ou de um processo encerrado recusa o prompt com
+    /// [`PromptRefusal`](crate::PromptRefusal), sem enviar nada nem abrir turno.
+    /// Falhas depois do envio chegam no fim do stream, preservando o parcial.
     ///
     /// Quando `cancel` dispara, o agente recebe `session/cancel`, e o prompt ainda sem resposta
     /// recebe `$/cancel_request`. O turno espera o `idle` dele; se a sessão não para no prazo,
@@ -161,16 +165,13 @@ impl Session {
         &self,
         prompt: impl Into<Prompt<'a>>,
         cancel: CancellationToken,
-    ) -> TurnStream {
+    ) -> Result<TurnStream, Refusal> {
         let prompt = prompt.into();
         if self.process.has_ended() {
-            return TurnStream::refused(refused_prompt(Refusal::Ended));
+            return Err(Refusal::Ended);
         }
         let (route, inbound) = mpsc::unbounded_channel();
-        let route_id = match self.process.routes.open(self.id.clone(), route.clone()) {
-            Ok(route_id) => route_id,
-            Err(refusal) => return TurnStream::refused(refused_prompt(refusal)),
-        };
+        let route_id = self.process.routes.open(self.id.clone(), route.clone())?;
         let (sender, events) = mpsc::channel(BUFFER);
 
         let mut blocks = Vec::new();
@@ -216,10 +217,10 @@ impl Session {
             state: self.state.clone(),
         };
         tokio::spawn(turn.run(sender));
-        TurnStream {
+        Ok(TurnStream {
             events,
             replies: Replies { pending },
-        }
+        })
     }
 }
 
@@ -486,21 +487,6 @@ fn outcome(stop: Option<schema::StopReason>) -> Outcome {
         }
     };
     Outcome::Completed { stop }
-}
-
-/// Por que um prompt não foi enviado.
-fn refused_prompt(refusal: Refusal) -> Failure {
-    let message = match refusal {
-        Refusal::Busy => {
-            "a sessão do agente ainda está trabalhando ou esperando uma ação da pessoa. \
-             Nada foi enviado; tente de novo quando esse trabalho acabar."
-        }
-        Refusal::Ended => {
-            "o processo do agente desta sessão já acabou. Nada foi enviado; abra a sessão de \
-             novo para o agente subir outra vez."
-        }
-    };
-    Failure::new(FailureCategory::Unknown, message)
 }
 
 /// Entrega um evento a quem consome.

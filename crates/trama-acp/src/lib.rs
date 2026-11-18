@@ -52,6 +52,7 @@ pub use requests::{
     ElicitationAnswer, ElicitationMode, ElicitationRequest, PermissionAnswer, PermissionKind,
     PermissionOption, PermissionRequest, PermissionSubject, Replies, ReplyError, RequestId,
 };
+pub use routes::Refusal as PromptRefusal;
 pub use session::Session;
 pub use setup::{SessionBinding, SessionSetup};
 pub use shell::{login_shell_environment, user_shell};

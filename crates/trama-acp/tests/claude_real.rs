@@ -44,10 +44,12 @@ async fn the_claude_agent_answers_a_turn_in_pieces_until_idle() {
         .await
         .expect("o agente não abriu a sessão");
     let events = collect_within(
-        session.prompt(
-            "Responda só com a palavra trama, em minúsculas, sem usar tools.",
-            CancellationToken::new(),
-        ),
+        session
+            .prompt(
+                "Responda só com a palavra trama, em minúsculas, sem usar tools.",
+                CancellationToken::new(),
+            )
+            .unwrap(),
         Duration::from_secs(180),
     )
     .await;

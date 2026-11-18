@@ -67,7 +67,7 @@ async fn a_form_reaches_the_caller_with_its_schema_and_the_answer_goes_back_to_t
     let script = ask_form(turn_start(), "el-1").response(json!("el-1"));
     let fake = FakeAgent::new(script.idle("sess-1", Some("end_turn")));
     let (_agent, session) = session(&fake).await;
-    let mut stream = session.prompt("Oi", CancellationToken::new());
+    let mut stream = session.prompt("Oi", CancellationToken::new()).unwrap();
     let replies = stream.replies();
 
     let request = elicitation(&mut stream).await;
@@ -122,7 +122,7 @@ async fn a_url_reaches_the_caller_and_the_agent_tells_when_it_completes() {
         .notify("elicitation/complete", json!({"elicitationId": "login-1"}));
     let fake = FakeAgent::new(script.idle("sess-1", Some("end_turn")));
     let (_agent, session) = session(&fake).await;
-    let mut stream = session.prompt("Oi", CancellationToken::new());
+    let mut stream = session.prompt("Oi", CancellationToken::new()).unwrap();
     let replies = stream.replies();
 
     let request = elicitation(&mut stream).await;
@@ -160,7 +160,7 @@ async fn the_caller_can_decline_or_cancel_an_elicitation() {
     let script = ask_form(script, "el-2").response(json!("el-2"));
     let fake = FakeAgent::new(script.idle("sess-1", Some("end_turn")));
     let (_agent, session) = session(&fake).await;
-    let mut stream = session.prompt("Oi", CancellationToken::new());
+    let mut stream = session.prompt("Oi", CancellationToken::new()).unwrap();
     let replies = stream.replies();
 
     let first = elicitation(&mut stream).await;
@@ -184,7 +184,7 @@ async fn a_pending_elicitation_is_cancelled_when_the_turn_ends() {
     let fake = FakeAgent::new(script.response(json!("el-1")));
     let (_agent, session) = session(&fake).await;
 
-    let events = collect(session.prompt("Oi", CancellationToken::new())).await;
+    let events = collect(session.prompt("Oi", CancellationToken::new()).unwrap()).await;
 
     assert!(matches!(events[0], TurnEvent::Elicitation(_)), "{events:?}");
     assert!(completed(&events), "{events:?}");
@@ -214,7 +214,7 @@ async fn an_elicitation_tied_to_a_request_and_not_to_a_session_has_nobody_to_ans
     );
     let (_agent, session) = session(&fake).await;
 
-    let events = collect(session.prompt("Oi", CancellationToken::new())).await;
+    let events = collect(session.prompt("Oi", CancellationToken::new()).unwrap()).await;
 
     assert_eq!(events.len(), 1, "{events:?}");
     assert_eq!(fake.answers(&json!("el-1")), [json!({"action": "cancel"})]);

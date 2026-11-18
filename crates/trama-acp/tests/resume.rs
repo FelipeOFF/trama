@@ -128,7 +128,7 @@ async fn a_session_the_agent_no_longer_has_is_replaced_and_the_next_prompt_hands
         .await
         .unwrap();
     let prompt = Prompt::new("E agora?").in_turn(TurnId::new(), &transcript);
-    collect(session.prompt(prompt, CancellationToken::new())).await;
+    collect(session.prompt(prompt, CancellationToken::new()).unwrap()).await;
 
     assert_eq!(session.id(), "sess-2");
     assert_eq!(
@@ -184,16 +184,24 @@ async fn the_session_exposes_its_id_its_checkout_and_the_last_turn_the_agent_acc
     assert_eq!(session.binding(), unseen);
 
     let accepted = TurnId::new();
-    collect(session.prompt(
-        Prompt::new("Oi").in_turn(accepted, &[]),
-        CancellationToken::new(),
-    ))
+    collect(
+        session
+            .prompt(
+                Prompt::new("Oi").in_turn(accepted, &[]),
+                CancellationToken::new(),
+            )
+            .unwrap(),
+    )
     .await;
     let after_accepted = session.binding();
-    collect(session.prompt(
-        Prompt::new("De novo").in_turn(TurnId::new(), &[]),
-        CancellationToken::new(),
-    ))
+    collect(
+        session
+            .prompt(
+                Prompt::new("De novo").in_turn(TurnId::new(), &[]),
+                CancellationToken::new(),
+            )
+            .unwrap(),
+    )
     .await;
 
     assert_eq!(
@@ -297,10 +305,14 @@ async fn a_resumed_session_receives_only_the_turns_that_came_after_its_cursor() 
         .await
         .unwrap();
     let turn = TurnId::new();
-    collect(session.prompt(
-        Prompt::new("E o próximo passo?").in_turn(turn, &transcript),
-        CancellationToken::new(),
-    ))
+    collect(
+        session
+            .prompt(
+                Prompt::new("E o próximo passo?").in_turn(turn, &transcript),
+                CancellationToken::new(),
+            )
+            .unwrap(),
+    )
     .await;
 
     let history = "<trama-thread-history>

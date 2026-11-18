@@ -24,7 +24,7 @@ async fn cancelling_before_the_prompt_is_accepted_cancels_the_pending_request_to
     );
     let (_agent, session) = session_with_short_deadlines(&fake).await;
     let cancel = CancellationToken::new();
-    let stream = session.prompt("Oi", cancel.clone());
+    let stream = session.prompt("Oi", cancel.clone()).unwrap();
 
     cancel.cancel();
     let events = collect(stream).await;
@@ -67,7 +67,7 @@ async fn a_session_that_does_not_stop_is_closed_and_the_turn_ends_cancelled_with
     );
     let (_agent, session) = session_with_short_deadlines(&fake).await;
     let cancel = CancellationToken::new();
-    let mut stream = session.prompt("Oi", cancel.clone());
+    let mut stream = session.prompt("Oi", cancel.clone()).unwrap();
     assert_eq!(next(&mut stream).await, Some(agent_piece("agent-1", "Olá")));
 
     cancel.cancel();
@@ -109,13 +109,13 @@ async fn a_session_that_does_not_close_restarts_the_agent_and_ends_the_other_ses
     let agent = start_with_short_deadlines(&fake).await;
     let stuck = open_session(&agent).await;
     let other = open_session(&agent).await;
-    let mut other_turn = other.prompt("Oi", CancellationToken::new());
+    let mut other_turn = other.prompt("Oi", CancellationToken::new()).unwrap();
     assert_eq!(
         next(&mut other_turn).await,
         Some(agent_piece("agent-a", "Outra"))
     );
     let cancel = CancellationToken::new();
-    let mut stuck_turn = stuck.prompt("Oi", cancel.clone());
+    let mut stuck_turn = stuck.prompt("Oi", cancel.clone()).unwrap();
     assert_eq!(
         next(&mut stuck_turn).await,
         Some(agent_piece("agent-b", "Olá"))

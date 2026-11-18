@@ -28,7 +28,7 @@ async fn turn_with(updates: Vec<Value>) -> Vec<TurnEvent> {
     }
     let fake = FakeAgent::new(script.idle("sess-1", Some("end_turn")));
     let (_agent, session) = session(&fake).await;
-    collect(session.prompt("Oi", CancellationToken::new())).await
+    collect(session.prompt("Oi", CancellationToken::new()).unwrap()).await
 }
 
 /// Os eventos externos do turno, sem o fim.
@@ -571,7 +571,7 @@ async fn the_work_that_goes_on_after_the_turn_arrives_before_the_end() {
     );
     let (_agent, session) = session(&fake).await;
 
-    let events = collect(session.prompt("Oi", CancellationToken::new())).await;
+    let events = collect(session.prompt("Oi", CancellationToken::new()).unwrap()).await;
 
     let background = vec![BackgroundWork::Terminal {
         terminal_id: "term-1".to_owned(),
@@ -715,7 +715,7 @@ async fn what_happens_in_a_subagent_session_arrives_as_an_event_of_that_child() 
     );
     let (_agent, session) = session(&fake).await;
 
-    let events = collect(session.prompt("Oi", CancellationToken::new())).await;
+    let events = collect(session.prompt("Oi", CancellationToken::new()).unwrap()).await;
 
     assert_eq!(
         events,
@@ -791,7 +791,7 @@ async fn a_malformed_update_is_ignored_and_the_turn_goes_on() {
     );
     let (_agent, session) = session(&fake).await;
 
-    let events = collect(session.prompt("Oi", CancellationToken::new())).await;
+    let events = collect(session.prompt("Oi", CancellationToken::new()).unwrap()).await;
 
     assert_eq!(
         external(&events),

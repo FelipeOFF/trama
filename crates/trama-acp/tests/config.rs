@@ -387,7 +387,12 @@ async fn the_options_the_agent_updates_during_a_turn_become_those_of_the_session
     );
     let (_agent, session) = session(&fake).await;
 
-    collect(session.prompt("Troca para o Opus", CancellationToken::new())).await;
+    collect(
+        session
+            .prompt("Troca para o Opus", CancellationToken::new())
+            .unwrap(),
+    )
+    .await;
     let refused = within(session.set_config("thinking", ConfigSetting::Boolean(false)))
         .await
         .unwrap_err();
@@ -397,4 +402,17 @@ async fn the_options_the_agent_updates_during_a_turn_become_those_of_the_session
         refused.to_string(),
         "a sessão não tem a opção `thinking`; ela ficou com a config atual"
     );
+}
+
+#[tokio::test]
+async fn abertura_informa_configs_recusadas_e_preserva_os_valores_atuais() {
+    let fake = FakeAgent::new(with_options(Script::new().handshake()));
+    let agent = start(&fake).await;
+    let setup = SessionSetup::new(ThreadId::new(), CHECKOUT)
+        .config("model", ConfigSetting::Select("inexistente".into()));
+    let session = within(agent.open_session(&setup)).await.unwrap();
+    assert_eq!(session.config_options(), [model_option("sonnet"), thinking_option(true)]);
+    assert_eq!(session.config_rejections().len(), 1);
+    assert!(matches!(&session.config_rejections()[0], trama_acp::Error::UnlistedConfigValue { config_id, .. } if config_id == "model"));
+    assert!(fake.params("session/set_config_option").is_empty());
 }

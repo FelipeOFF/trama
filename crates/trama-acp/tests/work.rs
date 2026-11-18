@@ -29,7 +29,7 @@ async fn a_terminal_of_the_agent_can_be_cancelled_in_the_middle_of_the_turn() {
             .idle("sess-1", Some("end_turn")),
     );
     let (_agent, session) = session(&fake).await;
-    let mut stream = session.prompt("Oi", CancellationToken::new());
+    let mut stream = session.prompt("Oi", CancellationToken::new()).unwrap();
 
     next(&mut stream).await;
     within(session.cancel_terminal("term-1")).await.unwrap();
