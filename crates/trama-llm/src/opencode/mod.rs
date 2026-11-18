@@ -45,40 +45,40 @@ const UNAUTHORIZED: u16 = 401;
 /// O status do endpoint de uso para a conta sem a assinatura Go.
 const FORBIDDEN: u16 = 403;
 
-/// Qual dos dois serviços do OpenCode.
+/// Qual dos dois planos do OpenCode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Subscription {
+pub enum Plan {
     /// O Zen, cobrado por uso.
     Zen,
     /// O Go, a assinatura.
     Go,
 }
 
-impl Subscription {
+impl Plan {
     fn provider_id(self) -> ProviderId {
         match self {
-            Subscription::Zen => ProviderId::OpenCodeZen,
-            Subscription::Go => ProviderId::OpenCodeGo,
+            Plan::Zen => ProviderId::OpenCodeZen,
+            Plan::Go => ProviderId::OpenCodeGo,
         }
     }
 
     const fn base_url(self) -> &'static str {
         match self {
-            Subscription::Zen => ZEN_BASE_URL,
-            Subscription::Go => GO_BASE_URL,
+            Plan::Zen => ZEN_BASE_URL,
+            Plan::Go => GO_BASE_URL,
         }
     }
 
     /// O provider do serviço no catálogo de metadados.
     const fn catalog_key(self) -> &'static str {
         match self {
-            Subscription::Zen => "opencode",
-            Subscription::Go => "opencode-go",
+            Plan::Zen => "opencode",
+            Plan::Go => "opencode-go",
         }
     }
 }
 
-impl fmt::Display for Subscription {
+impl fmt::Display for Plan {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.provider_id().fmt(f)
     }
@@ -87,7 +87,7 @@ impl fmt::Display for Subscription {
 /// O OpenCode Zen ou o Go, com uma chave de API.
 #[derive(Clone)]
 pub struct OpenCode {
-    subscription: Subscription,
+    plan: Plan,
     auth: Auth,
     base_url: String,
     usage_url: String,
@@ -119,27 +119,27 @@ struct State {
 impl OpenCode {
     /// O OpenCode Zen no endereço padrão, com `api_key`.
     pub fn zen(api_key: impl Into<String>) -> Self {
-        OpenCode::new(Subscription::Zen, Auth::Key(api_key.into()))
+        OpenCode::new(Plan::Zen, Auth::Key(api_key.into()))
     }
 
     /// O OpenCode Go no endereço padrão, com `api_key`.
     pub fn go(api_key: impl Into<String>) -> Self {
-        OpenCode::new(Subscription::Go, Auth::Key(api_key.into()))
+        OpenCode::new(Plan::Go, Auth::Key(api_key.into()))
     }
 
     /// O serviço no endereço padrão, com a chave resolvida nas credenciais a cada request: a
     /// variável de ambiente, a chave guardada e, por fim, a que o CLI do OpenCode guardou no
     /// `auth.json` dele.
-    pub fn from_credentials(subscription: Subscription, credentials: Arc<Credentials>) -> Self {
-        let auth = Auth::Credentials(credentials, subscription.provider_id());
-        OpenCode::new(subscription, auth)
+    pub fn from_credentials(plan: Plan, credentials: Arc<Credentials>) -> Self {
+        let auth = Auth::Credentials(credentials, plan.provider_id());
+        OpenCode::new(plan, auth)
     }
 
-    fn new(subscription: Subscription, auth: Auth) -> Self {
-        let base_url = subscription.base_url().to_owned();
+    fn new(plan: Plan, auth: Auth) -> Self {
+        let base_url = plan.base_url().to_owned();
         OpenCode {
-            subscription,
-            adapters: Adapters::new(subscription, &base_url, &auth),
+            plan,
+            adapters: Adapters::new(plan, &base_url, &auth),
             auth,
             base_url,
             usage_url: USAGE_URL.to_owned(),
@@ -227,14 +227,14 @@ impl OpenCode {
             .await
             .map_err(|error| stream::network(&error))?;
         let status = response.status().as_u16();
-        match (status, self.subscription) {
-            (200..=299, _) | (FORBIDDEN, Subscription::Zen) => Ok(()),
+        match (status, self.plan) {
+            (200..=299, _) | (FORBIDDEN, Plan::Zen) => Ok(()),
             (UNAUTHORIZED, _) => Err(Failure::new(
                 FailureCategory::Authentication,
                 Some(status),
-                format!("o OpenCode recusou a chave de API do {}", self.subscription),
+                format!("o OpenCode recusou a chave de API do {}", self.plan),
             )),
-            (FORBIDDEN, Subscription::Go) => Err(Failure::new(
+            (FORBIDDEN, Plan::Go) => Err(Failure::new(
                 FailureCategory::PermissionDenied,
                 Some(status),
                 "a conta do OpenCode não tem a assinatura Go",
@@ -249,7 +249,7 @@ impl OpenCode {
         let listing: Listing<Available> = self.adapters.chat.get("/models").await?;
         let ids: Vec<String> = listing.data.into_iter().map(|model| model.id).collect();
         let body = self.catalog().await?;
-        let models = catalog::models(&body, self.subscription, &ids)?;
+        let models = catalog::models(&body, self.plan, &ids)?;
         self.state().apis = models
             .iter()
             .filter_map(|model| Some((model.id.clone(), model.api?)))
@@ -287,10 +287,7 @@ impl OpenCode {
             Failure::new(
                 FailureCategory::NotFound,
                 None,
-                format!(
-                    "o modelo `{model}` não está no catálogo do {}",
-                    self.subscription
-                ),
+                format!("o modelo `{model}` não está no catálogo do {}", self.plan),
             )
         })
     }
@@ -307,10 +304,10 @@ struct Available {
 }
 
 impl Adapters {
-    fn new(subscription: Subscription, base_url: &str, auth: &Auth) -> Self {
+    fn new(plan: Plan, base_url: &str, auth: &Auth) -> Self {
         let versioned = format!("{}/v1", base_url.trim_end_matches('/'));
         let mut adapters = Adapters {
-            chat: ChatCompletions::new(subscription.to_string(), versioned.clone(), auth.clone()),
+            chat: ChatCompletions::new(plan.to_string(), versioned.clone(), auth.clone()),
             responses: OpenAi::compatible(versioned, auth.clone()),
             messages: Anthropic::with_auth(auth.clone())
                 .with_base_url(base_url)
@@ -370,7 +367,7 @@ impl fmt::Debug for OpenCode {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         // A chave fica fora do Debug para não vazar em log.
         f.debug_struct("OpenCode")
-            .field("subscription", &self.subscription)
+            .field("plan", &self.plan)
             .field("base_url", &self.base_url)
             .finish_non_exhaustive()
     }

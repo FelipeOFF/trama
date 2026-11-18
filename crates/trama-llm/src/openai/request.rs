@@ -85,7 +85,7 @@ pub(super) fn body(request: &Request, dialect: Dialect) -> Value {
 /// O pedido de raciocínio, ou `None` quando o request não fala de raciocínio.
 fn reasoning(thinking: Thinking, dialect: Dialect) -> Option<Value> {
     let effort = match thinking {
-        Thinking::Off => return None,
+        Thinking::Unrequested => return None,
         Thinking::Disabled => return Some(json!({ "effort": "none" })),
         Thinking::Budget { .. } => None,
         Thinking::Adaptive { effort } => effort,

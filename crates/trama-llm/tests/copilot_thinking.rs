@@ -169,7 +169,7 @@ async fn the_messages_request_asks_for_the_thinking_and_the_beta_only_with_a_bud
     })
     .await;
     let budget = messages(Thinking::Budget { tokens: 16_000 }).await;
-    let off = messages(Thinking::Off).await;
+    let off = messages(Thinking::Unrequested).await;
 
     assert_eq!(
         adaptive.json()["thinking"],
@@ -212,7 +212,7 @@ async fn the_responses_request_asks_for_the_detailed_summary_and_medium_without_
     })
     .await;
     let without_effort = responses(Thinking::Adaptive { effort: None }).await;
-    let off = responses(Thinking::Off).await;
+    let off = responses(Thinking::Unrequested).await;
 
     assert_eq!(
         high["reasoning"],
@@ -239,7 +239,7 @@ async fn the_chat_completions_request_carries_the_thinking_budget_only_with_a_bu
         effort: Some(Effort::Low),
     })
     .await;
-    let off = chat_completions(Thinking::Off).await;
+    let off = chat_completions(Thinking::Unrequested).await;
 
     assert_eq!(budget["thinking_budget"], json!(8000));
     assert_eq!(adaptive.get("thinking_budget"), None);

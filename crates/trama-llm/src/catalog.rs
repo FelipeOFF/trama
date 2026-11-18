@@ -65,7 +65,7 @@ impl Model {
         if self.can_disable_thinking {
             Thinking::Disabled
         } else {
-            Thinking::Off
+            Thinking::Unrequested
         }
     }
 
@@ -74,7 +74,7 @@ impl Model {
     /// [`Model::default_effort`], e, sem ele, o provider escolhe.
     pub fn thinking_with(&self, effort: Option<Effort>) -> Thinking {
         match self.thinking {
-            ThinkingMode::None => Thinking::Off,
+            ThinkingMode::None => Thinking::Unrequested,
             ThinkingMode::Budget { tokens } => Thinking::Budget { tokens },
             ThinkingMode::Adaptive => Thinking::Adaptive {
                 effort: effort

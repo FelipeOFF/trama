@@ -709,7 +709,7 @@ async fn the_usage_splits_the_cached_prompt_and_leaves_the_thoughts_out_like_the
 async fn the_thinking_of_the_request_goes_in_the_thinking_config_with_the_summaries() {
     let server = TestServer::start().await;
     let cases = [
-        (Thinking::Off, None),
+        (Thinking::Unrequested, None),
         // O Gemini não tem pedido para não pensar: vale como sem thinking.
         (Thinking::Disabled, None),
         (

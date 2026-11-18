@@ -190,7 +190,7 @@ impl Login {
         let resolved =
             tokio::task::spawn_blocking(move || credentials.resolve(&ProviderId::Copilot))
                 .await
-                .map_err(|error| stopped(&error))?;
+                .map_err(|error| reading_stopped(&error))?;
         match resolved {
             Ok(Some(Resolved {
                 credential: Credential::ApiKey { key },
@@ -283,11 +283,11 @@ fn identity() -> HeaderMap {
     headers
 }
 
-fn stopped(error: &tokio::task::JoinError) -> Failure {
+fn reading_stopped(error: &tokio::task::JoinError) -> Failure {
     Failure::new(
         FailureCategory::Internal,
         None,
-        format!("a gravação das credenciais parou: {error}"),
+        format!("a leitura das credenciais parou: {error}"),
     )
 }
 

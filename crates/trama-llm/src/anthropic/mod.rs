@@ -433,7 +433,7 @@ fn body(request: &Request) -> Value {
     }
     // O thinking pede o resumo: nos Claude 5, sem `display`, o raciocínio chega vazio (F27).
     match request.thinking {
-        Thinking::Off | Thinking::Disabled => {}
+        Thinking::Unrequested | Thinking::Disabled => {}
         Thinking::Budget { tokens } => {
             body["thinking"] =
                 json!({ "type": "enabled", "budget_tokens": tokens, "display": "summarized" });
