@@ -12,8 +12,6 @@ use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::process::Stdio;
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use common::anthropic::{message_end, message_start, text_block};
 use common::copilot::{device_code as copilot_device_code, endpoint, tokens as copilot_tokens};
@@ -26,6 +24,7 @@ use rustix::pty::{self, OpenptFlags};
 use serde_json::{Value, json};
 use tokio::io::AsyncReadExt;
 use tokio::process::ChildStderr;
+use tokio::sync::oneshot;
 use url::Url;
 
 fn answer(text: &str) -> Reply {
@@ -312,10 +311,12 @@ async fn status_shows_the_claude_agent_login_and_logout_signs_out_of_it() {
     );
 }
 
-/// Um pseudo-terminal: o lado do teste e o caminho do lado que o processo recebe como stdin.
+const CAPTURE_END: &[u8] = b"__TRAMA_PTY_CAPTURE_END__";
+
+/// Um pseudo-terminal: o lado do teste e o lado que o processo recebe como stdin.
 struct Pty {
     master: File,
-    terminal: PathBuf,
+    terminal: File,
 }
 
 impl Pty {
@@ -326,32 +327,44 @@ impl Pty {
         let terminal = pty::ptsname(&master, Vec::new()).unwrap();
         Self {
             master: File::from(master),
-            terminal: PathBuf::from(terminal.into_string().unwrap()),
+            terminal: OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(PathBuf::from(terminal.into_string().unwrap()))
+                .unwrap(),
         }
     }
 
     /// O stdin de um processo neste terminal.
     fn stdin(&self) -> Stdio {
-        let terminal = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(&self.terminal)
-            .unwrap();
-        Stdio::from(terminal)
+        Stdio::from(self.terminal.try_clone().unwrap())
     }
 
-    /// O que o terminal mostra daqui em diante, lido numa thread até o terminal fechar.
-    fn shown(&self) -> Arc<Mutex<Vec<u8>>> {
-        let shown = Arc::new(Mutex::new(Vec::new()));
+    /// Captura a saída até o marcador escrito depois de o processo terminar.
+    fn capture(&self) -> oneshot::Receiver<Vec<u8>> {
+        let (sender, received) = oneshot::channel();
         let mut master = self.master.try_clone().unwrap();
-        let seen = shown.clone();
         std::thread::spawn(move || {
+            let mut shown = Vec::new();
             let mut piece = [0; 256];
             while let Ok(read @ 1..) = master.read(&mut piece) {
-                seen.lock().unwrap().extend_from_slice(&piece[..read]);
+                shown.extend_from_slice(&piece[..read]);
+                if shown.ends_with(CAPTURE_END) {
+                    let _ = sender.send(shown);
+                    return;
+                }
             }
         });
-        shown
+        received
+    }
+
+    async fn finish_capture(&self, received: oneshot::Receiver<Vec<u8>>) -> String {
+        (&self.terminal).write_all(CAPTURE_END).unwrap();
+        let shown = tokio::time::timeout(PATIENCE, received)
+            .await
+            .expect("o marcador não chegou ao terminal")
+            .expect("a captura do terminal parou antes do marcador");
+        String::from_utf8(shown).unwrap()
     }
 }
 
@@ -359,7 +372,7 @@ impl Pty {
 async fn in_a_terminal_the_key_is_typed_without_echo() {
     let cli = Cli::new();
     let mut pty = Pty::open();
-    let shown = pty.shown();
+    let shown = pty.capture();
     let mut child = cli
         .auth()
         .args(["auth", "login", "anthropic"])
@@ -384,12 +397,11 @@ async fn in_a_terminal_the_key_is_typed_without_echo() {
         .await
         .expect("o trama não terminou a tempo")
         .unwrap();
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    let shown = pty.finish_capture(shown).await;
     let status = output(cli.auth().args(["auth", "status"])).await;
 
     assert_eq!(login.status.code(), Some(0));
     assert_eq!(stdout(&login), "Anthropic: chave de API guardada.\n");
-    let shown = String::from_utf8_lossy(&shown.lock().unwrap()).into_owned();
     assert!(
         !shown.contains("chave-do-terminal"),
         "o terminal mostrou: {shown:?}"

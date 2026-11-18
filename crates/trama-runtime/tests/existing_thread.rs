@@ -6,12 +6,10 @@
 
 mod common;
 
-use std::time::Duration;
-
 use common::anthropic::{
-    block_start, block_stop, delta, listed, listing, message_end, message_start, text_block,
+    block_start, delta, listed, listing, message_end, message_start, text_block,
 };
-use common::{Env, Piece, Reply, TestServer, finish, next, text_blocks};
+use common::{Ending, Env, Reply, TestServer, finish, next, text_blocks};
 use serde_json::json;
 use trama_core::{Role, StopReason, ThreadId, TurnState};
 use trama_db::DbError;
@@ -80,10 +78,7 @@ async fn a_thread_with_an_open_turn_refuses_the_prompt_without_queueing_it() {
                 + &block_start(0, json!({ "type": "text", "text": "" }))
                 + &delta(0, json!({ "type": "text_delta", "text": "Primeira" })),
         )
-        .then(Piece::Pause(Duration::from_secs(1)))
-        .then(Piece::Bytes(
-            (block_stop(0) + &message_end("end_turn", 3)).into_bytes(),
-        )),
+        .ending(Ending::Hang),
     );
     let env = Env::new(&server).await;
     let mut first = env.start("Oi").await;
@@ -107,7 +102,8 @@ async fn a_thread_with_an_open_turn_refuses_the_prompt_without_queueing_it() {
     assert!(refused.to_string().contains("turno aberto"), "{refused}");
     let other = env.other_connection();
     assert_eq!(other.queue(thread).unwrap(), []);
-    finish(first).await;
+    first.cancel();
+    assert_eq!(finish(first).await.1.turn.state, TurnState::Cancelled);
     assert_eq!(other.load_transcript(thread).unwrap().turns.len(), 1);
 }
 
