@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use reqwest::header::{HeaderName, HeaderValue};
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use trama_core::ThreadId;
 
 /// A variável que um header usa para levar a thread do request.
@@ -30,18 +30,25 @@ impl Headers {
     /// Põe os headers no request da thread `session`.
     pub(crate) fn apply(
         &self,
-        mut http: reqwest::RequestBuilder,
+        http: reqwest::RequestBuilder,
         session: Option<ThreadId>,
     ) -> reqwest::RequestBuilder {
+        http.headers(self.map(session))
+    }
+
+    /// Os headers de um request da thread `session`.
+    pub(crate) fn map(&self, session: Option<ThreadId>) -> HeaderMap {
+        let mut headers = HeaderMap::new();
         for (name, value) in &self.0 {
             let value = match session {
                 _ if !value.contains(THREAD_ID) => value.clone(),
                 Some(thread) => value.replace(THREAD_ID, &thread.to_string()),
                 None => continue,
             };
-            http = http.header(name.clone(), value);
+            let value = HeaderValue::from_str(&value).expect("o valor foi validado no push");
+            headers.append(name.clone(), value);
         }
-        http
+        headers
     }
 }
 
