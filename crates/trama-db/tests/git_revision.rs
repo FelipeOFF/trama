@@ -144,11 +144,10 @@ fn the_marker_stays_out_of_the_tree_even_when_it_was_committed() {
 /// Roda o `git` em `dir` com `input` na entrada padrão e devolve a saída, sem a quebra de linha.
 fn git_with_input(dir: &Path, args: &[&str], input: &str) -> String {
     use std::io::Write;
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
 
-    let mut child = Command::new("git")
+    let mut child = common::git_command(dir)
         .args(args)
-        .current_dir(dir)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -419,7 +418,7 @@ fn the_revision_is_read_the_same_under_a_git_environment_and_configs_that_break_
         ("XDG_CONFIG_HOME", home.join(".config")),
     ];
     // O ambiente quebra o git que o herda.
-    let naive = std::process::Command::new("git")
+    let naive = common::git_command(&root)
         .arg("--git-dir")
         .arg(root.join(".git"))
         .args(["rev-parse", "HEAD"])
@@ -513,18 +512,11 @@ fn the_timeline_of_a_tree_from_a_git_revision_mounts_in_a_new_directory_of_the_s
 /// passar pelo disco: um nome fora de UTF-8 não existe num disco que, como o APFS, o recusa.
 fn raw_commit(root: &Path, mode: &str, name: &[u8], body: &[u8]) -> String {
     use std::io::Write;
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
 
     let run = |args: &[&str], input: &[u8]| -> String {
-        let mut child = Command::new("git")
-            .args([
-                "-c",
-                "user.name=Trama",
-                "-c",
-                "user.email=trama@example.invalid",
-            ])
+        let mut child = common::git_command(root)
             .args(args)
-            .current_dir(root)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()

@@ -7,7 +7,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use tempfile::TempDir;
 use trama_core::{
@@ -96,9 +96,22 @@ impl Env {
     }
 }
 
-/// Roda o `git` em `dir`, com autor e branch padrão fixos, e devolve a saída padrão.
-pub fn git(dir: &Path, args: &[&str]) -> String {
-    let output = Command::new("git")
+/// Builds fixture commands without the caller's repository-local environment.
+pub fn git_command(dir: &Path) -> Command {
+    static LOCAL_ENV_VARS: OnceLock<String> = OnceLock::new();
+    let local = LOCAL_ENV_VARS.get_or_init(|| {
+        let output = Command::new("git")
+            .args(["rev-parse", "--local-env-vars"])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "git local env vars: {output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    });
+    let mut command = Command::new("git");
+    for key in local.lines() {
+        command.env_remove(key);
+    }
+    command
         .args([
             "-c",
             "user.name=Trama",
@@ -107,10 +120,13 @@ pub fn git(dir: &Path, args: &[&str]) -> String {
             "-c",
             "init.defaultBranch=main",
         ])
-        .args(args)
-        .current_dir(dir)
-        .output()
-        .unwrap();
+        .current_dir(dir);
+    command
+}
+
+/// Roda o `git` em `dir`, com autor e branch padrão fixos, e devolve a saída padrão.
+pub fn git(dir: &Path, args: &[&str]) -> String {
+    let output = git_command(dir).args(args).output().unwrap();
     assert!(output.status.success(), "git {args:?}: {output:?}");
     String::from_utf8(output.stdout).unwrap()
 }
