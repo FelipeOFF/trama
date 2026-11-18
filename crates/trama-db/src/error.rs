@@ -81,6 +81,13 @@ pub enum DbError {
     /// O turno já está num estado final e não recebe mensagens.
     #[error("o turno {turn} já terminou")]
     TurnClosed { turn: String },
+    /// O fechamento do turno pediu um estado que não é final; nada foi gravado.
+    #[error("o estado {state} não fecha o turno {turn}")]
+    NotFinal {
+        turn: String,
+        /// O estado pedido.
+        state: &'static str,
+    },
     /// O turno não está em `waiting`, então não há o que retomar.
     #[error("o turno {turn} não está esperando a volta de um limite de uso")]
     NotWaiting { turn: String },

@@ -1,0 +1,183 @@
+// Asserções e preparação de fixtures devem falhar imediatamente no teste.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stderr)]
+
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use trama_core::{
+    FailureCategory, ModelRef, RunnerId, StopReason, ThreadId, Timestamp, TokenUsage, Turn, TurnId,
+    TurnState,
+};
+use trama_runtime::TurnEvent;
+
+use super::{CANCELLED, COMPLETED, FAILED, Output, status};
+
+fn output(json: bool) -> Output<Vec<u8>, Vec<u8>> {
+    Output::new(Vec::new(), Vec::new(), json)
+}
+
+fn shown(output: &Output<Vec<u8>, Vec<u8>>) -> (String, String) {
+    (
+        String::from_utf8(output.out.clone()).unwrap(),
+        String::from_utf8(output.err.clone()).unwrap(),
+    )
+}
+
+fn turn(state: TurnState, usage: Option<TokenUsage>) -> Turn {
+    Turn {
+        id: TurnId::new(),
+        thread_id: ThreadId::new(),
+        index: 0,
+        runner_id: RunnerId::new(),
+        model: ModelRef {
+            provider_id: "anthropic".to_owned(),
+            model_id: "claude-opus-5-5".to_owned(),
+        },
+        state,
+        usage,
+        started_at: Timestamp::from_millis(0),
+        finished_at: Some(Timestamp::from_millis(1)),
+    }
+}
+
+fn text(text: &str) -> TurnEvent {
+    TurnEvent::Text {
+        index: 0,
+        text: text.to_owned(),
+    }
+}
+
+fn retrying(wait: Duration) -> TurnEvent {
+    TurnEvent::Retrying {
+        attempt: 1,
+        wait,
+        category: FailureCategory::Overloaded,
+        message: "Overloaded".to_owned(),
+    }
+}
+
+#[test]
+fn the_exit_status_follows_the_final_state_of_the_turn() {
+    let failed = TurnState::Failed {
+        category: FailureCategory::Network,
+        message: "caiu".to_owned(),
+        resume_at: None,
+    };
+    let completed = TurnState::Completed {
+        stop: StopReason::MaxTokens,
+    };
+
+    assert_eq!(status(&completed), COMPLETED);
+    assert_eq!(status(&failed), FAILED);
+    assert_eq!(status(&TurnState::Cancelled), CANCELLED);
+    assert_eq!((COMPLETED, FAILED, CANCELLED), (0, 1, 130));
+}
+
+#[test]
+fn a_new_attempt_is_shown_when_it_repeats_shown_text_or_waits_three_seconds() {
+    let mut output = output(false);
+
+    output.event(&retrying(Duration::from_millis(200)));
+    let silent = shown(&output).1;
+    output.event(&retrying(Duration::from_secs(3)));
+    output.event(&text("Olá"));
+    output.event(&retrying(Duration::from_millis(200)));
+
+    assert_eq!(
+        silent, "",
+        "uma espera curta sem texto mostrado é silenciosa"
+    );
+    assert_eq!(
+        shown(&output),
+        (
+            "Olá\n".to_owned(),
+            "· nova tentativa (1) em 3,0 s: Overloaded\n· nova tentativa (1) em 0,2 s: Overloaded\n"
+                .to_owned()
+        )
+    );
+}
+
+#[test]
+fn each_thinking_block_is_announced_once_on_stderr() {
+    let mut output = output(false);
+    let thinking = |index| TurnEvent::Thinking {
+        index,
+        text: "hmm".to_owned(),
+    };
+
+    for event in [thinking(0), thinking(0), text("Oi"), thinking(1)] {
+        output.event(&event);
+    }
+
+    assert_eq!(
+        shown(&output),
+        ("Oi".to_owned(), "· pensando…\n· pensando…\n".to_owned())
+    );
+}
+
+#[test]
+fn a_reply_that_stopped_short_or_was_cancelled_says_why_on_stderr() {
+    let cases = [
+        (
+            StopReason::MaxTokens,
+            "· a resposta parou no limite de saída do modelo\n",
+        ),
+        (StopReason::Refusal, "· o modelo recusou responder\n"),
+        (StopReason::EndTurn, ""),
+    ];
+    for (stop, note) in cases {
+        let mut output = output(false);
+        output.event(&text("linha\n"));
+        output.outcome(&turn(TurnState::Completed { stop }, None));
+        assert_eq!(shown(&output), ("linha\n".to_owned(), note.to_owned()));
+    }
+
+    let mut output = output(false);
+    output.event(&text("Ol"));
+    output.outcome(&turn(TurnState::Cancelled, None));
+    assert_eq!(
+        shown(&output),
+        ("Ol\n".to_owned(), "· turno cancelado\n".to_owned())
+    );
+}
+
+#[test]
+fn json_holds_only_the_result_with_the_failure_and_its_resume_time() {
+    let mut output = output(true);
+    let failed = turn(
+        TurnState::Failed {
+            category: FailureCategory::RateLimited,
+            message: "API Error: 429 devagar".to_owned(),
+            resume_at: Some(Timestamp::from_millis(1_763_316_000_000)),
+        },
+        Some(TokenUsage {
+            input: 3,
+            output: 0,
+            cache_read: 1,
+            cache_write: 2,
+        }),
+    );
+
+    output.event(&text("parcial"));
+    output.outcome(&failed);
+
+    let (out, err) = shown(&output);
+    let result: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(
+        result,
+        json!({
+            "thread": failed.thread_id.to_string(),
+            "turn": failed.id.to_string(),
+            "state": "failed",
+            "stop_reason": null,
+            "failure": {
+                "category": "rate_limited",
+                "message": "API Error: 429 devagar",
+                "resume_at": 1_763_316_000_000_i64,
+            },
+            "usage": { "input": 3, "output": 0, "cache_read": 1, "cache_write": 2 },
+        })
+    );
+    assert_eq!(out.lines().count(), 1);
+    assert_eq!(err, "erro: rate_limited: API Error: 429 devagar\n");
+}

@@ -41,7 +41,7 @@ pub use repositories::{ListedRepository, ThreadScope};
 pub use sync::{SyncWarning, Synced};
 pub use trama_sync::{Heads, PackError, PostponeReason};
 pub use trees::{FileContent, TimelineFile};
-pub use turns::{Submitted, Transcript, TurnRecord};
+pub use turns::{Submitted, Transcript, TurnRecord, TurnReply};
 pub use workspaces::{
     OpenWarning, Opened, RepositorySearch, WorkspaceAvailability, WorkspaceUnavailable,
 };
