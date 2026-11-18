@@ -12,9 +12,11 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
-use trama_core::{ContentBlock, FailureCategory, Reasoning, Role};
+use trama_core::{ContentBlock, FailureCategory, Reasoning, Role, ThreadId};
 
-use crate::credentials::{self, Credentials, ProviderId};
+use crate::auth::Auth;
+use crate::credentials::{Credentials, ProviderId};
+use crate::headers::{Headers, InvalidHeader};
 use crate::stream::{self, SseAttempt};
 use crate::{
     EventStream, Failure, Model, ModelsFuture, Provider, Request, RetryPolicy, Thinking, failure,
@@ -40,17 +42,10 @@ pub struct Anthropic {
     auth: Auth,
     base_url: String,
     workspace: Option<String>,
+    /// Os headers extras de um provider custom na Messages.
+    headers: Headers,
     client: reqwest::Client,
     retry: RetryPolicy,
-}
-
-/// De onde vem a chave de cada request.
-#[derive(Clone)]
-enum Auth {
-    /// A chave que quem chamou passou.
-    Key(String),
-    /// A chave resolvida a cada request: a variável de ambiente, senão a guardada.
-    Credentials(Arc<Credentials>),
 }
 
 impl Anthropic {
@@ -62,17 +57,26 @@ impl Anthropic {
     /// O provider no endereço padrão, com a chave resolvida nas credenciais a cada request:
     /// `ANTHROPIC_API_KEY`, senão a chave guardada.
     pub fn from_credentials(credentials: Arc<Credentials>) -> Self {
-        Anthropic::with_auth(Auth::Credentials(credentials))
+        Anthropic::with_auth(Auth::Credentials(credentials, ProviderId::Anthropic))
     }
 
-    fn with_auth(auth: Auth) -> Self {
+    pub(crate) fn with_auth(auth: Auth) -> Self {
         Anthropic {
             auth,
             base_url: DEFAULT_BASE_URL.to_owned(),
             workspace: None,
+            headers: Headers::default(),
             client: crate::http::client(crate::http::CONNECT_TIMEOUT),
             retry: RetryPolicy::default(),
         }
+    }
+
+    pub(crate) fn set_auth(&mut self, auth: Auth) {
+        self.auth = auth;
+    }
+
+    pub(crate) fn add_header(&mut self, name: &str, value: &str) -> Result<(), InvalidHeader> {
+        self.headers.push(name, value)
     }
 
     /// Troca o endereço base, para um proxy ou o servidor local dos testes.
@@ -102,9 +106,9 @@ impl Anthropic {
 
     /// Os workspaces que a chave alcança, para a chave que exige um (ver [`needs_workspace`]).
     pub async fn workspaces(&self) -> Result<Vec<Workspace>, Failure> {
-        let api_key = self.api_key().await?;
+        let api_key = self.auth.key().await?;
         self.list("/v1/organizations/workspaces", 100, |url| {
-            self.request(reqwest::Method::GET, url, &api_key)
+            self.request(reqwest::Method::GET, url, None, api_key.as_deref())
         })
         .await
     }
@@ -119,9 +123,14 @@ impl Anthropic {
                 fields.remove(field);
             }
         }
-        let api_key = self.api_key().await?;
+        let api_key = self.auth.key().await?;
         let http = self
-            .model_request("/v1/messages/count_tokens", &request.model, &api_key)
+            .model_request(
+                "/v1/messages/count_tokens",
+                &request.model,
+                request.session,
+                api_key.as_deref(),
+            )
             .body(body.to_string());
         let count = tokio::time::timeout(COUNT_TIMEOUT, Self::json::<Count>(http))
             .await
@@ -143,37 +152,34 @@ impl Anthropic {
         format!("{}{path}", self.base_url.trim_end_matches('/'))
     }
 
-    /// A chave do request: a que quem chamou passou, ou a resolvida nas credenciais.
-    async fn api_key(&self) -> Result<String, Failure> {
-        match &self.auth {
-            Auth::Key(key) => Ok(key.clone()),
-            Auth::Credentials(credentials) => {
-                credentials::api_key(credentials.clone(), ProviderId::Anthropic).await
-            }
-        }
-    }
-
-    /// Um request à API com a chave e a versão.
+    /// Um request à API com a versão, os headers extras da thread `session` e a chave, quando há
+    /// uma.
     fn request(
         &self,
         method: reqwest::Method,
         url: impl reqwest::IntoUrl,
-        api_key: &str,
+        session: Option<ThreadId>,
+        api_key: Option<&str>,
     ) -> reqwest::RequestBuilder {
-        self.client
-            .request(method, url)
-            .header("x-api-key", api_key.trim())
-            .header("anthropic-version", API_VERSION)
+        let http = self
+            .headers
+            .apply(self.client.request(method, url), session)
+            .header("anthropic-version", API_VERSION);
+        match api_key {
+            Some(api_key) => http.header("x-api-key", api_key.trim()),
+            None => http,
+        }
     }
 
-    /// Um request de modelo: com a chave, a versão e o workspace escolhido.
+    /// Um request de modelo: como [`Anthropic::request`], com o workspace escolhido.
     fn scoped(
         &self,
         method: reqwest::Method,
         url: impl reqwest::IntoUrl,
-        api_key: &str,
+        session: Option<ThreadId>,
+        api_key: Option<&str>,
     ) -> reqwest::RequestBuilder {
-        let http = self.request(method, url, api_key);
+        let http = self.request(method, url, session, api_key);
         match &self.workspace {
             Some(workspace) => http.header("anthropic-workspace-id", workspace),
             None => http,
@@ -181,9 +187,15 @@ impl Anthropic {
     }
 
     /// Um POST de modelo com corpo JSON e os betas do modelo em `anthropic-beta`.
-    fn model_request(&self, path: &str, model: &str, api_key: &str) -> reqwest::RequestBuilder {
+    fn model_request(
+        &self,
+        path: &str,
+        model: &str,
+        session: Option<ThreadId>,
+        api_key: Option<&str>,
+    ) -> reqwest::RequestBuilder {
         let http = self
-            .scoped(reqwest::Method::POST, self.url(path), api_key)
+            .scoped(reqwest::Method::POST, self.url(path), session, api_key)
             .header("content-type", "application/json");
         let betas = models::betas(model);
         if betas.is_empty() {
@@ -247,10 +259,10 @@ impl Anthropic {
 
     /// Todos os modelos da listagem.
     async fn list_models(&self) -> Result<Vec<Model>, Failure> {
-        let api_key = self.api_key().await?;
+        let api_key = self.auth.key().await?;
         let listed: Vec<models::Listed> = self
             .list("/v1/models", 1000, |url| {
-                self.scoped(reqwest::Method::GET, url, &api_key)
+                self.scoped(reqwest::Method::GET, url, None, api_key.as_deref())
             })
             .await?;
         Ok(listed.into_iter().map(models::Listed::into_model).collect())
@@ -292,16 +304,17 @@ impl Provider for Anthropic {
         let provider = self.clone();
         let body = body(&request).to_string();
         let model = request.model;
+        let session = request.session;
         stream::spawn(cancel, self.retry, move || {
             // Cada tentativa resolve a chave de novo e monta o request do zero.
             let provider = provider.clone();
             let model = model.clone();
             let body = body.clone();
             async move {
-                let api_key = provider.api_key().await?;
+                let api_key = provider.auth.key().await?;
                 open(
                     provider
-                        .model_request("/v1/messages", &model, &api_key)
+                        .model_request("/v1/messages", &model, session, api_key.as_deref())
                         .body(body),
                 )
                 .await

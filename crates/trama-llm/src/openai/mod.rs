@@ -4,7 +4,7 @@
 //! transporte: o WebSocket manda o mesmo corpo e passa os eventos pelo mesmo mapper.
 
 mod events;
-mod failure;
+pub(crate) mod failure;
 mod request;
 mod websocket;
 
@@ -17,7 +17,10 @@ use serde::Deserialize;
 use tokio_util::sync::CancellationToken;
 use trama_core::{FailureCategory, ThreadId};
 
-use crate::credentials::{self, Credentials, ProviderId};
+use crate::auth::Auth;
+use crate::credentials::{Credentials, ProviderId};
+use crate::headers::{Headers, InvalidHeader};
+use crate::retry::{self, Transient};
 use crate::stream::{self, Attempt, SseAttempt, Step};
 use crate::{EventStream, Failure, Intent, Model, ModelsFuture, Provider, Request, RetryPolicy};
 use websocket::{WebSocket, WsAttempt};
@@ -43,20 +46,15 @@ type EnvLookup = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 pub struct OpenAi {
     auth: Auth,
     base_url: String,
+    /// Os headers extras de um provider custom na Responses.
+    headers: Headers,
     client: reqwest::Client,
     connect_timeout: Duration,
     retry: RetryPolicy,
+    /// As falhas que repetem além das da regra comum: o 404, só na OpenAI (F03).
+    transient: Transient,
     websocket: Option<WebSocket>,
     env: EnvLookup,
-}
-
-/// De onde vem a chave de cada request.
-#[derive(Clone)]
-enum Auth {
-    /// A chave que quem chamou passou.
-    Key(String),
-    /// A chave resolvida a cada request: a variável de ambiente, senão a guardada.
-    Credentials(Arc<Credentials>),
 }
 
 impl OpenAi {
@@ -68,16 +66,18 @@ impl OpenAi {
     /// O provider no endereço padrão, com a chave resolvida nas credenciais a cada request:
     /// `OPENAI_API_KEY`, senão a chave guardada.
     pub fn from_credentials(credentials: Arc<Credentials>) -> Self {
-        OpenAi::with_auth(Auth::Credentials(credentials))
+        OpenAi::with_auth(Auth::Credentials(credentials, ProviderId::OpenAi))
     }
 
     fn with_auth(auth: Auth) -> Self {
         OpenAi {
             auth,
             base_url: DEFAULT_BASE_URL.to_owned(),
+            headers: Headers::default(),
             client: crate::http::client(crate::http::CONNECT_TIMEOUT),
             connect_timeout: crate::http::CONNECT_TIMEOUT,
             retry: RetryPolicy::default(),
+            transient: not_found,
             websocket: Some(WebSocket::new(
                 DEFAULT_WEBSOCKET_URL,
                 crate::http::CONNECT_TIMEOUT,
@@ -86,6 +86,25 @@ impl OpenAi {
                 std::env::var_os(name).map(|value| value.to_string_lossy().into_owned())
             }),
         }
+    }
+
+    /// Um serviço que fala a Responses fora da OpenAI, como um provider custom: só por SSE e sem o
+    /// 404 entre as falhas que repetem.
+    pub(crate) fn compatible(base_url: String, auth: Auth) -> Self {
+        OpenAi {
+            transient: retry::no_more,
+            // O WebSocket é só da OpenAI e do ChatGPT (F23).
+            websocket: None,
+            ..OpenAi::with_auth(auth).with_base_url(base_url)
+        }
+    }
+
+    pub(crate) fn set_auth(&mut self, auth: Auth) {
+        self.auth = auth;
+    }
+
+    pub(crate) fn add_header(&mut self, name: &str, value: &str) -> Result<(), InvalidHeader> {
+        self.headers.push(name, value)
     }
 
     /// Troca o endereço base, que já leva a versão (`…/v1`), para um proxy ou o servidor local
@@ -144,32 +163,30 @@ impl OpenAi {
         Some((self.websocket.clone()?, thread))
     }
 
-    /// A chave do request: a que quem chamou passou, ou a resolvida nas credenciais.
-    async fn api_key(&self) -> Result<String, Failure> {
-        match &self.auth {
-            Auth::Key(key) => Ok(key.clone()),
-            Auth::Credentials(credentials) => {
-                credentials::api_key(credentials.clone(), ProviderId::OpenAi).await
-            }
-        }
-    }
-
-    /// Um request a um caminho da API, como `/responses`, com a chave.
+    /// Um request a um caminho da API, como `/responses`, com os headers extras da thread
+    /// `session` e a chave, quando há uma.
     fn request(
         &self,
         method: reqwest::Method,
         path: &str,
-        api_key: &str,
+        session: Option<ThreadId>,
+        api_key: Option<&str>,
     ) -> reqwest::RequestBuilder {
         let url = format!("{}{path}", self.base_url.trim_end_matches('/'));
-        self.client.request(method, url).bearer_auth(api_key.trim())
+        let http = self
+            .headers
+            .apply(self.client.request(method, url), session);
+        match api_key {
+            Some(api_key) => http.bearer_auth(api_key.trim()),
+            None => http,
+        }
     }
 
     /// Os modelos da listagem `/models`. Ela só traz o id: o resto fica no padrão de
     /// [`Model::new`].
     async fn list_models(&self) -> Result<Vec<Model>, Failure> {
-        let api_key = self.api_key().await?;
-        let http = self.request(reqwest::Method::GET, "/models", &api_key);
+        let api_key = self.auth.key().await?;
+        let http = self.request(reqwest::Method::GET, "/models", None, api_key.as_deref());
         let response = http.send().await.map_err(|error| stream::network(&error))?;
         let status = response.status();
         if !status.is_success() {
@@ -223,20 +240,24 @@ impl Provider for OpenAi {
     fn stream(&self, request: Request, cancel: CancellationToken) -> EventStream {
         let provider = self.clone();
         let body = request::body(&request);
+        let session = request.session;
         let websocket = self
             .websocket_for(&request)
             .map(|(websocket, thread)| (websocket, thread, websocket::response_create(&body)));
         let body = body.to_string();
-        stream::spawn_with(cancel, self.retry, not_found, move || {
+        stream::spawn_with(cancel, self.retry, self.transient, move || {
             // Cada tentativa resolve a chave de novo e monta o request do zero.
             let provider = provider.clone();
             let body = body.clone();
             let websocket = websocket.clone();
             async move {
-                let api_key = provider.api_key().await?;
-                if let Some((websocket, thread, message)) = websocket {
+                let api_key = provider.auth.key().await?;
+                // O WebSocket só existe na OpenAI e no ChatGPT, que sempre têm chave.
+                if let (Some((websocket, thread, message)), Some(key)) =
+                    (websocket, api_key.as_deref())
+                {
                     match websocket
-                        .open(thread, &api_key, HeaderMap::new(), &message)
+                        .open(thread, key, HeaderMap::new(), &message)
                         .await
                     {
                         Ok(attempt) => return Ok(Transport::WebSocket(attempt)),
@@ -248,7 +269,12 @@ impl Provider for OpenAi {
                     }
                 }
                 let http = provider
-                    .request(reqwest::Method::POST, "/responses", &api_key)
+                    .request(
+                        reqwest::Method::POST,
+                        "/responses",
+                        session,
+                        api_key.as_deref(),
+                    )
                     .header("content-type", "application/json")
                     .body(body);
                 open(http).await.map(Transport::Sse)

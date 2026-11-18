@@ -11,14 +11,19 @@
 //! runtime tokio, porque a resposta é lida numa task própria.
 
 pub mod anthropic;
+mod auth;
 mod catalog;
+mod chat;
 mod content;
 pub mod credentials;
+pub mod custom;
 mod event;
 mod failure;
 pub mod gemini;
+mod headers;
 mod http;
 pub mod openai;
+pub mod openrouter;
 mod provider;
 mod retry;
 mod sse;
@@ -30,6 +35,7 @@ pub use catalog::{Api, Effort, Model, ModelsFuture, ThinkingMode};
 pub use event::{Failure, Outcome, StreamEnd, StreamEvent};
 pub use gemini::Gemini;
 pub use openai::OpenAi;
+pub use openrouter::OpenRouter;
 pub use provider::{
     Intent, Provider, Request, Thinking, ToolChoice, ToolDefinition, UnsupportedToolChoice,
 };
