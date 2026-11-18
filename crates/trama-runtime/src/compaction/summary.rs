@@ -1,0 +1,193 @@
+//! A compactação por resumo (H18), a dos providers sem compactação nativa: o modelo do turno
+//! resume a conversa num texto de até 64 KiB, que abre os requests seguintes.
+
+use std::fmt::Write as _;
+
+use trama_core::external;
+use trama_core::{CompactionContent, ContentBlock, Message, MessageId, Role};
+use trama_llm::{Intent, Model, Outcome, Request, StreamEvent};
+
+use super::trigger::{REQUEST_LIMIT_BYTES, usable_window};
+use super::{Compacted, Job, Method, Pending};
+
+/// O tamanho máximo do resumo.
+pub const SUMMARY_LIMIT_BYTES: usize = 64 * 1024;
+
+/// O limite de saída do pedido de resumo: o que cabe em 64 KiB, pela estimativa de 4 bytes por
+/// token.
+const SUMMARY_TOKENS: u32 = 16_384;
+
+/// Quantos bytes de texto cabem, no pedido de resumo, em cada token da janela que sobra: menos que
+/// os 4 da estimativa, para o texto da conversa caber com folga.
+const BYTES_PER_TOKEN: u64 = 3;
+
+/// O que vem antes da conversa no pedido de resumo.
+const INTRO: &str = "Below is the transcript of a working session between a person and a coding \
+agent. It is being compacted so the work can continue in a fresh context window.";
+
+/// O que marca o trecho da conversa que ficou fora do pedido de resumo por não caber.
+const OMITTED: &str = "[… part of the conversation omitted to fit the context window …]";
+
+/// O resumo pelo modelo do turno.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Summary;
+
+impl Method for Summary {
+    fn compact<'a>(&'a self, job: Job<'a>) -> Pending<'a> {
+        Box::pin(summarize(job))
+    }
+}
+
+async fn summarize(job: Job<'_>) -> Compacted {
+    let output = job.model.max_output_tokens().min(SUMMARY_TOKENS);
+    let transcript = fitted(
+        &transcript_text(job.messages),
+        budget(&job.model.model, output),
+    );
+    let prompt = format!(
+        "{INTRO}\n\n<transcript>\n{transcript}</transcript>\n\n{}",
+        trama_llm::COMPACTION_PROMPT
+    );
+    let message = Message {
+        id: MessageId::new(),
+        thread_id: job.turn.thread_id,
+        turn_id: job.turn.id,
+        seq: 0,
+        role: Role::User,
+        content: vec![ContentBlock::Text { text: prompt }],
+        created_at: job.turn.started_at,
+    };
+    let mut request = Request::new(&job.turn.model.model_id, vec![message], output);
+    request.thinking = job.model.model.thinking_off();
+    request.intent = Intent::Summary;
+    request.thread = Some(job.turn.thread_id);
+    let mut stream = job.model.provider.stream(request, job.cancel.clone());
+    let mut end = None;
+    while let Some(event) = stream.next().await {
+        if let StreamEvent::End(last) = event {
+            end = Some(last);
+        }
+    }
+    let Some(end) = end else {
+        return Compacted::Failed {
+            message: "o pedido de resumo parou sem o fim".to_owned(),
+            usage: None,
+        };
+    };
+    match end.outcome {
+        Outcome::Completed { .. } => match summary(&end.content) {
+            Some(text) => Compacted::Done {
+                content: CompactionContent::Summary { text },
+                usage: end.usage,
+            },
+            None => Compacted::Failed {
+                message: "o modelo não escreveu o resumo".to_owned(),
+                usage: end.usage,
+            },
+        },
+        Outcome::Cancelled => Compacted::Cancelled,
+        Outcome::Failed(failure) => Compacted::Failed {
+            message: failure.api_error(),
+            usage: end.usage,
+        },
+    }
+}
+
+/// Quantos bytes da conversa cabem no pedido de resumo: a janela útil que sobra depois do resumo,
+/// a 3 bytes por token, e nunca mais que o limite do request.
+fn budget(model: &Model, output: u32) -> usize {
+    let ceiling = REQUEST_LIMIT_BYTES - SUMMARY_LIMIT_BYTES;
+    usable_window(model).map_or(ceiling, |usable| {
+        let room = usable
+            .saturating_sub(u64::from(output))
+            .saturating_mul(BYTES_PER_TOKEN);
+        usize::try_from(room).map_or(ceiling, |room| room.min(ceiling))
+    })
+}
+
+/// A conversa em texto, mensagem por mensagem: o texto, as tool calls e os resultados. O
+/// raciocínio fica de fora, e o conteúdo externo vira o texto que um provider leria.
+fn transcript_text(messages: &[Message]) -> String {
+    let mut text = String::new();
+    for message in messages {
+        let speaker = match message.role {
+            Role::System => "system",
+            Role::User => "person",
+            Role::Assistant => "agent",
+        };
+        for block in external::as_text(&message.content).iter() {
+            match block {
+                ContentBlock::Text { text: said } => {
+                    let _ = write!(text, "[{speaker}]\n{said}\n\n");
+                }
+                ContentBlock::ToolUse { name, input, .. } => {
+                    let _ = write!(text, "[tool call {name}] {input}\n\n");
+                }
+                ContentBlock::ToolResult {
+                    content, is_error, ..
+                } => {
+                    let label = if *is_error {
+                        "tool error"
+                    } else {
+                        "tool result"
+                    };
+                    let _ = write!(text, "[{label}]\n{content}\n\n");
+                }
+                ContentBlock::Thinking(_) | ContentBlock::External(_) => {}
+            }
+        }
+    }
+    text
+}
+
+/// O texto em até `budget` bytes: inteiro quando cabe; senão, o primeiro quarto do orçamento do
+/// começo, onde a tarefa foi pedida, e o resto do fim, onde o trabalho está.
+fn fitted(text: &str, budget: usize) -> String {
+    if text.len() <= budget {
+        return text.to_owned();
+    }
+    let room = budget.saturating_sub(OMITTED.len() + 4);
+    let head = floor_boundary(text, room / 4);
+    let tail = ceil_boundary(text, text.len() - (room - head));
+    format!("{}\n\n{OMITTED}\n\n{}", &text[..head], &text[tail..])
+}
+
+/// O resumo da resposta: o texto dentro de `<summary></summary>`, ou a resposta inteira sem as
+/// marcas, cortado em 64 KiB. Sem texto, não há resumo.
+fn summary(content: &[ContentBlock]) -> Option<String> {
+    let reply: String = content
+        .iter()
+        .filter_map(|block| match block {
+            ContentBlock::Text { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    let inner = reply
+        .split_once("<summary>")
+        .map_or(reply.as_str(), |(_, rest)| {
+            rest.split_once("</summary>")
+                .map_or(rest, |(inner, _)| inner)
+        })
+        .trim();
+    let cut = floor_boundary(inner, SUMMARY_LIMIT_BYTES);
+    let summary = inner[..cut].trim_end();
+    (!summary.is_empty()).then(|| summary.to_owned())
+}
+
+/// O maior limite de caractere em `text` até `index`.
+fn floor_boundary(text: &str, index: usize) -> usize {
+    let mut index = index.min(text.len());
+    while !text.is_char_boundary(index) {
+        index -= 1;
+    }
+    index
+}
+
+/// O menor limite de caractere em `text` a partir de `index`.
+fn ceil_boundary(text: &str, index: usize) -> usize {
+    let mut index = index.min(text.len());
+    while !text.is_char_boundary(index) {
+        index += 1;
+    }
+    index
+}

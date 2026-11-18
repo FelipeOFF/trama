@@ -6,11 +6,11 @@ use std::sync::Arc;
 
 use tokio::sync::mpsc;
 use trama_core::{TokenUsage, Turn, TurnState};
-use trama_db::{Transcript, TurnReply};
+use trama_db::TurnReply;
 use trama_llm::{CancellationToken, Failure, Outcome, Request};
 
+use crate::compaction::{Compactor, View};
 use crate::model::TurnModel;
-use crate::projection;
 use crate::round::{self, Round, RoundEnd, TurnContext};
 use crate::runtime::Inner;
 use crate::system_prompt;
@@ -57,6 +57,7 @@ async fn run(
         events,
         root,
     };
+    let compactor = Compactor::for_turn(&context.turn, &model);
     let mut usage = None;
     let mut retry_attempts = 0;
     loop {
@@ -65,14 +66,31 @@ async fn run(
             .db
             .run(move |db| db.load_transcript(thread))
             .await?;
-        let mut request = request(&context, &model, transcript, &system);
+        let build = |view| request(&context, &model, view, &system);
+        let Some(prepared) = compactor
+            .prepare(&context, &model, transcript, build)
+            .await?
+        else {
+            return close(
+                &context.inner,
+                &context.turn,
+                None,
+                TurnState::Cancelled,
+                usage,
+            )
+            .await;
+        };
+        usage = added(usage, prepared.usage);
+        let mut request = prepared.request;
         request.retry_attempts = retry_attempts;
         let mut round = Round::new(&context);
         let end = round
             .run(model.provider.stream(request, context.cancel.clone()))
             .await;
         usage = added(usage, round.usage());
-        let (reply, state) = match end? {
+        let end = end?;
+        Compactor::finish_round(&context, round.take_compacted(), prepared.through, &end).await?;
+        let (reply, state) = match end {
             RoundEnd::Tools => {
                 retry_attempts = 0;
                 continue;
@@ -90,17 +108,16 @@ async fn run(
     }
 }
 
-/// O request da rodada, montado do transcript gravado, com o prompt de sistema e as tools do
-/// turno.
-fn request(
-    context: &TurnContext,
-    model: &TurnModel,
-    transcript: Transcript,
-    system: &str,
-) -> Request {
+/// O request da rodada, montado da thread como o último marcador a deixa, com o prompt de sistema
+/// e as tools do turno.
+fn request(context: &TurnContext, model: &TurnModel, view: View, system: &str) -> Request {
     let turn = &context.turn;
-    let messages = projection::messages(transcript);
-    let mut request = Request::new(&turn.model.model_id, messages, model.max_output_tokens());
+    let mut request = Request::new(
+        &turn.model.model_id,
+        view.messages,
+        model.max_output_tokens(),
+    );
+    request.compacted = view.native;
     request.thinking = model.thinking();
     request.system = Some(system.to_owned());
     request.thread = Some(turn.thread_id);

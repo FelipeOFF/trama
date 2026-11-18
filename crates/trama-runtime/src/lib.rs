@@ -14,7 +14,9 @@
 //!
 //! O turno de provider anda em rodadas (H04, H28): o modelo pede as tools nativas, que rodam
 //! assim que o input de cada uma fecha, e recebe os resultados no request seguinte, até parar
-//! sem pedir tool.
+//! sem pedir tool. Perto do limite de contexto do modelo, a thread é compactada (H18): pela
+//! compactação nativa na Anthropic e na `OpenAI`, por um resumo nos outros providers. O marcador
+//! da compactação fica no turno, e o transcript guardado não muda (H27).
 //!
 //! Cada turno em execução tem um [`TurnHandle`]: os [`TurnEvent`]s chegam por ele enquanto o
 //! turno anda, e o [`TurnOutcome`] sai dele no fim. O CLI e a UI são clientes desta API.
@@ -38,6 +40,7 @@ mod agent_title;
 pub mod auth;
 mod bridge;
 mod claude_agent;
+mod compaction;
 mod credentials;
 mod draft;
 mod error;
@@ -81,6 +84,7 @@ pub use trama_acp::{
     ElicitationAnswer, ElicitationMode, ElicitationRequest, PermissionAnswer, PermissionKind,
     PermissionOption, PermissionRequest, PermissionSubject, ReplyError, RequestId,
 };
+pub use trama_core::CompactionMethod;
 pub use trama_db::{OpenWarning, Opened, SyncWarning, Transcript, TurnRecord};
 pub use trama_llm::{CancellationToken, Effort};
 pub use turn::{Prompt, TurnEvent, TurnHandle, TurnOutcome};

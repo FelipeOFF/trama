@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use trama_core::external::ExternalEvent;
-use trama_core::{StopReason, Timestamp, TokenUsage, Turn, TurnState};
+use trama_core::{CompactionMethod, StopReason, Timestamp, TokenUsage, Turn, TurnState};
 use trama_runtime::{OpenWarning, SyncWarning, TurnEvent, WorkspaceOpened};
 
 use crate::external::{External, Shown};
@@ -114,6 +114,17 @@ impl<O: Write, E: Write> Output<O, E> {
             TurnEvent::SyncFailed { message } => self.note(format_args!(
                 "o checkout não foi sincronizado com a árvore: {message}"
             )),
+            TurnEvent::Compacted { method } => {
+                self.close_line();
+                self.note(format_args!(
+                    "a thread foi compactada ({})",
+                    compaction_label(*method)
+                ));
+            }
+            TurnEvent::CompactionFailed { message } => {
+                self.close_line();
+                self.note(format_args!("a compactação da thread falhou: {message}"));
+            }
             _ => {}
         }
     }
@@ -218,6 +229,15 @@ impl<O: Write, E: Write> Output<O, E> {
     /// Uma linha curta no stderr.
     fn note(&mut self, line: impl Display) {
         let _ = writeln!(self.err, "· {line}");
+    }
+}
+
+/// Como a thread foi compactada, em poucas palavras.
+pub const fn compaction_label(method: CompactionMethod) -> &'static str {
+    match method {
+        CompactionMethod::Summary => "resumo",
+        CompactionMethod::Anthropic => "nativa da Anthropic",
+        CompactionMethod::Responses => "nativa da OpenAI",
     }
 }
 

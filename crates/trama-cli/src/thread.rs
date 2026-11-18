@@ -6,9 +6,9 @@ use std::path::PathBuf;
 
 use serde_json::{Value, json};
 use trama_core::{
-    ContentBlock, Message, Reasoning, Role, ThreadStatus, Timestamp, Turn, TurnState,
+    Compaction, ContentBlock, Message, Reasoning, Role, ThreadStatus, Timestamp, Turn, TurnState,
 };
-use trama_runtime::{Instance, Runtime, RuntimeError, ThreadSummary, Transcript};
+use trama_runtime::{Instance, Runtime, RuntimeError, ThreadSummary, Transcript, TurnRecord};
 
 use crate::args::{ThreadArgs, ThreadCommand};
 use crate::output;
@@ -100,7 +100,9 @@ fn list_json(threads: &[ThreadSummary]) -> Value {
         .collect()
 }
 
-/// O cabeçalho da thread e, por turno, o estado, o modelo e as mensagens.
+/// O cabeçalho da thread e, por turno, o estado, o modelo, as mensagens e os marcadores das
+/// compactações, cada um depois da última mensagem que ele troca. O marcador que troca mensagens
+/// de um turno anterior abre o turno.
 fn transcript_text(transcript: &Transcript) -> String {
     let thread = &transcript.thread;
     let mut text = format!(
@@ -111,6 +113,13 @@ fn transcript_text(transcript: &Transcript) -> String {
     );
     for record in &transcript.turns {
         let _ = write!(text, "\n── {}\n", turn_heading(&record.turn));
+        let earlier = record.compactions.iter().filter(|compaction| {
+            !record
+                .messages
+                .iter()
+                .any(|message| message.id == compaction.through)
+        });
+        earlier.for_each(|compaction| text.push_str(&compaction_text(compaction)));
         for message in &record.messages {
             let _ = write!(
                 text,
@@ -118,9 +127,35 @@ fn transcript_text(transcript: &Transcript) -> String {
                 role_name(message.role),
                 message_text(message)
             );
+            markers_after(record, message).for_each(|compaction| {
+                text.push_str(&compaction_text(compaction));
+            });
         }
     }
     text
+}
+
+/// Os marcadores do turno que trocam as mensagens até esta.
+fn markers_after<'a>(
+    record: &'a TurnRecord,
+    message: &'a Message,
+) -> impl Iterator<Item = &'a Compaction> {
+    record
+        .compactions
+        .iter()
+        .filter(move |compaction| compaction.through == message.id)
+}
+
+/// O marcador de uma compactação: como ela foi feita e o resumo, quando ele pode ser lido.
+fn compaction_text(compaction: &Compaction) -> String {
+    let summary = compaction
+        .content
+        .readable_summary()
+        .map_or("(resumo cifrado pela OpenAI)", str::trim_end);
+    format!(
+        "\n── compactação · {} · os requests seguintes partem daqui\n{summary}\n",
+        output::compaction_label(compaction.content.method())
+    )
 }
 
 fn transcript_json(transcript: &Transcript) -> Value {
@@ -131,6 +166,7 @@ fn transcript_json(transcript: &Transcript) -> Value {
         .map(|record| {
             let mut turn = turn_json(&record.turn);
             turn["messages"] = record.messages.iter().map(message_json).collect();
+            turn["compactions"] = record.compactions.iter().map(compaction_json).collect();
             turn
         })
         .collect();
@@ -175,6 +211,16 @@ fn message_json(message: &Message) -> Value {
         "role": message.role.as_str(),
         "content": message.content,
         "created_at": message.created_at.as_millis(),
+    })
+}
+
+fn compaction_json(compaction: &Compaction) -> Value {
+    json!({
+        "id": compaction.id.to_string(),
+        "method": compaction.content.method().as_str(),
+        "through": compaction.through.to_string(),
+        "summary": compaction.content.readable_summary(),
+        "created_at": compaction.created_at.as_millis(),
     })
 }
 

@@ -2,21 +2,16 @@
 //! respondida logo depois da mensagem que a pediu.
 
 use trama_core::{ContentBlock, Message, MessageId, Role};
-use trama_db::Transcript;
 
 /// O resultado que o modelo lê de uma tool call sem saída, como a que um retry cancelou (H14).
 pub const DID_NOT_COMPLETE: &str = "Tool call did not complete.";
 
-/// As mensagens do transcript para o request.
+/// As mensagens do transcript, em ordem, para o request.
 ///
 /// A mensagem seguinte a uma resposta com tool calls traz primeiro os resultados delas, na ordem
 /// das calls; uma call sem resultado gravado vira [`DID_NOT_COMPLETE`].
-pub fn messages(transcript: Transcript) -> Vec<Message> {
-    let mut messages = transcript
-        .turns
-        .into_iter()
-        .flat_map(|record| record.messages)
-        .peekable();
+pub fn messages(messages: Vec<Message>) -> Vec<Message> {
+    let mut messages = messages.into_iter().peekable();
     let mut projected = Vec::new();
     while let Some(message) = messages.next() {
         let calls = tool_calls(&message);
