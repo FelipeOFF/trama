@@ -14,6 +14,36 @@ use crate::stream::{SseMapper, Step};
 use crate::tool_use::ToolUses;
 use crate::{Failure, StreamEvent};
 
+/// O erro da API, no formato `google.rpc.Status`, no corpo de uma resposta de erro. O código gRPC
+/// (`status`) não muda a categoria, como na referência.
+#[derive(Debug, Deserialize)]
+pub(super) struct ApiError {
+    #[serde(default)]
+    pub(super) message: String,
+    #[serde(default)]
+    pub(super) details: Vec<ErrorDetail>,
+}
+
+/// Um item de `error.details`; só o `reason` do `ErrorInfo` interessa.
+#[derive(Debug, Deserialize)]
+pub(super) struct ErrorDetail {
+    #[serde(default)]
+    pub(super) reason: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Envelope {
+    error: ApiError,
+}
+
+/// O erro da API no corpo de uma resposta de erro, quando o corpo tem a forma
+/// `{"error": {"code", "message", "status"}}`.
+pub(super) fn api_error(body: &str) -> Option<ApiError> {
+    serde_json::from_str::<Envelope>(body)
+        .ok()
+        .map(|envelope| envelope.error)
+}
+
 /// Um pedaço da resposta.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -21,9 +51,19 @@ struct Response {
     #[serde(default)]
     candidates: Vec<Candidate>,
     #[serde(default)]
+    prompt_feedback: Option<PromptFeedback>,
+    #[serde(default)]
     usage_metadata: Option<UsageMetadata>,
     #[serde(default)]
     response_id: Option<String>,
+}
+
+/// Por que o prompt foi barrado, quando foi.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PromptFeedback {
+    #[serde(default)]
+    block_reason: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -91,8 +131,6 @@ pub(super) struct GenerateContent {
     /// O bloco que ainda recebe pedaços.
     open: Option<(Open, usize)>,
     tool_uses: ToolUses,
-    /// Se a resposta chamou alguma tool.
-    called: bool,
 }
 
 /// O tipo do bloco que ainda recebe pedaços.
@@ -176,7 +214,6 @@ impl GenerateContent {
 
     /// Os passos de uma chamada, que chega com o input inteiro.
     fn function_call(&mut self, call: FunctionCall, steps: &mut VecDeque<Step>) {
-        self.called = true;
         let index = self.new_block();
         let id = call.id.unwrap_or_else(|| format!("call_{index}"));
         let args = call.args.unwrap_or_else(|| Value::Object(Map::new()));
@@ -214,16 +251,32 @@ impl SseMapper for GenerateContent {
             let id = response.response_id.unwrap_or_default();
             steps.push_back(Step::Event(StreamEvent::MessageStart { id }));
         }
-        for candidate in response.candidates.into_iter().take(1) {
+        let blocked = response
+            .prompt_feedback
+            .and_then(|feedback| feedback.block_reason)
+            .is_some();
+        if blocked {
+            // O prompt foi barrado: os candidates não contam, como na referência.
+            self.stop.get_or_insert(StopReason::Refusal);
+        } else if let Some(candidate) = response.candidates.into_iter().next() {
+            let mut called = false;
             for part in candidate
                 .content
                 .into_iter()
                 .flat_map(|content| content.parts)
             {
+                called |= part.function_call.is_some();
                 self.part(part, steps);
             }
-            if let Some(reason) = candidate.finish_reason {
-                self.stop = Some(stop_reason(&reason, self.called));
+            // A API manda `STOP` também quando chama tools.
+            let stop = if called {
+                Some(StopReason::ToolUse)
+            } else {
+                candidate.finish_reason.as_deref().map(stop_reason)
+            };
+            if let Some(stop) = stop {
+                // O primeiro motivo vale, como na referência.
+                self.stop.get_or_insert(stop);
             }
         }
         if let Some(usage) = response.usage_metadata {
@@ -251,11 +304,28 @@ impl SseMapper for GenerateContent {
     }
 }
 
-/// O motivo de parada do Gemini entre os cinco da D14.
-fn stop_reason(_reason: &str, called: bool) -> StopReason {
-    if called {
-        StopReason::ToolUse
-    } else {
-        StopReason::EndTurn
+/// O motivo de parada de um `finishReason` entre os cinco da D14, como na referência: os bloqueios
+/// e os erros de geração são recusa, e um motivo desconhecido é fim natural.
+fn stop_reason(reason: &str) -> StopReason {
+    match reason {
+        "MAX_TOKENS" => StopReason::MaxTokens,
+        "SAFETY"
+        | "RECITATION"
+        | "LANGUAGE"
+        | "OTHER"
+        | "BLOCKLIST"
+        | "PROHIBITED_CONTENT"
+        | "SPII"
+        | "MALFORMED_FUNCTION_CALL"
+        | "IMAGE_SAFETY"
+        | "IMAGE_PROHIBITED_CONTENT"
+        | "IMAGE_OTHER"
+        | "NO_IMAGE"
+        | "IMAGE_RECITATION"
+        | "UNEXPECTED_TOOL_CALL"
+        | "TOO_MANY_TOOL_CALLS"
+        | "MISSING_THOUGHT_SIGNATURE"
+        | "MALFORMED_RESPONSE" => StopReason::Refusal,
+        _ => StopReason::EndTurn,
     }
 }

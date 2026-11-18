@@ -2,12 +2,12 @@
 
 mod common;
 
-use common::gemini::{MODEL, ask, last, parts, provider, usage, usage_metadata};
-use common::{Reply, TestServer, blocks, collect, message};
+use common::gemini::{MODEL, ask, chunk, last, parts, provider, usage, usage_metadata};
+use common::{Ending, Reply, TestServer, blocks, collect, message, next};
 use serde_json::json;
-use trama_core::{ContentBlock, Reasoning, Role, StopReason};
+use trama_core::{ContentBlock, FailureCategory, Reasoning, Role, StopReason};
 use trama_llm::{
-    CancellationToken, Outcome, Provider, Request, StreamEnd, StreamEvent, ToolChoice,
+    CancellationToken, Failure, Outcome, Provider, Request, StreamEnd, StreamEvent, ToolChoice,
     ToolDefinition,
 };
 
@@ -72,6 +72,7 @@ async fn the_request_goes_to_the_model_stream_with_the_key_header_and_the_transc
         vec![
             message(Role::User, "Oi"),
             message(Role::Assistant, "Olá!"),
+            message(Role::System, "Responda em uma linha."),
             message(Role::User, "Tudo bem?"),
         ],
         2048,
@@ -93,7 +94,9 @@ async fn the_request_goes_to_the_model_stream_with_the_key_header_and_the_transc
     assert_eq!(
         sent.json(),
         json!({
-            "systemInstruction": { "parts": [{ "text": "Você é o Trama." }] },
+            "systemInstruction": {
+                "parts": [{ "text": "Você é o Trama.\n\nResponda em uma linha." }]
+            },
             "contents": [
                 { "role": "user", "parts": [{ "text": "Oi" }] },
                 { "role": "model", "parts": [{ "text": "Olá!" }] },
@@ -438,4 +441,221 @@ async fn the_tools_go_as_function_declarations_with_the_calling_mode() {
     );
     assert!(sent[2].get("tools").is_none(), "{}", sent[2]);
     assert!(sent[2].get("toolConfig").is_none(), "{}", sent[2]);
+}
+
+#[tokio::test]
+async fn a_body_that_ends_before_the_finish_reason_fails_as_network_with_the_partial_reply() {
+    let server = TestServer::start().await;
+    server.reply(Reply::sse(parts("resp_1", json!([{ "text": "Olá" }]))));
+
+    let events = collect(ask(&server, "Oi")).await;
+
+    let Some(StreamEvent::End(end)) = events.last() else {
+        panic!("o stream não terminou com o fim: {events:?}");
+    };
+    assert_eq!(
+        end.outcome,
+        Outcome::Failed(Failure::new(
+            FailureCategory::Network,
+            None,
+            "a resposta do Gemini terminou antes do motivo de parada",
+        ))
+    );
+    assert_eq!(end.content, [text("Olá")]);
+}
+
+#[tokio::test]
+async fn cancelling_mid_stream_ends_at_once_as_cancelled_with_what_arrived() {
+    let server = TestServer::start().await;
+    server.reply(
+        Reply::sse(chunk(json!({
+            "candidates": [{ "content": { "role": "model", "parts": [{ "text": "Começo" }] } }],
+            "usageMetadata": usage_metadata(9, 1),
+            "responseId": "resp_1",
+        })))
+        .ending(Ending::Hang),
+    );
+    let cancel = CancellationToken::new();
+    let request = Request::new(MODEL, vec![message(Role::User, "Oi")], 1024);
+    let mut stream = provider(&server).stream(request, cancel.clone());
+
+    while let Some(event) = next(&mut stream).await {
+        if matches!(event, StreamEvent::Usage(_)) {
+            break;
+        }
+    }
+    cancel.cancel();
+
+    assert_eq!(
+        next(&mut stream).await,
+        Some(StreamEvent::End(StreamEnd {
+            outcome: Outcome::Cancelled,
+            content: vec![text("Começo")],
+            usage: Some(usage(9, 1)),
+        }))
+    );
+    assert_eq!(next(&mut stream).await, None);
+}
+
+#[tokio::test]
+async fn tool_results_go_back_as_function_responses_with_the_name_of_their_call() {
+    let server = TestServer::start().await;
+    server.reply(Reply::sse(last(
+        "resp_2",
+        json!([{ "text": "Pronto." }]),
+        "STOP",
+        usage_metadata(9, 1),
+    )));
+    let result = |id: &str, content: &str, is_error: bool| ContentBlock::ToolResult {
+        tool_use_id: id.to_owned(),
+        content: content.to_owned(),
+        is_error,
+    };
+    let request = Request::new(
+        MODEL,
+        vec![
+            message(Role::User, "Leia a.rs e b.rs"),
+            blocks(
+                Role::Assistant,
+                vec![
+                    ContentBlock::Thinking(gemini_reasoning("", "assinatura-1")),
+                    tool_use("call_1", "ler", json!({ "caminho": "a.rs" })),
+                    tool_use("call_2", "listar", json!({ "caminho": "b.rs" })),
+                ],
+            ),
+            blocks(
+                Role::User,
+                vec![
+                    result("call_1", "fn main() {}", false),
+                    result("call_2", "b.rs não existe", true),
+                ],
+            ),
+        ],
+        1024,
+    );
+
+    collect(provider(&server).stream(request, CancellationToken::new())).await;
+
+    let sent = server.requests()[0].json();
+    assert_eq!(
+        sent["contents"][2],
+        json!({
+            "role": "user",
+            "parts": [
+                {
+                    "functionResponse": {
+                        "id": "call_1",
+                        "name": "ler",
+                        "response": { "output": "fn main() {}" }
+                    }
+                },
+                {
+                    "functionResponse": {
+                        "id": "call_2",
+                        "name": "listar",
+                        "response": { "error": "b.rs não existe" }
+                    }
+                },
+            ]
+        })
+    );
+}
+
+/// O motivo de parada de um stream, ou pânico se ele não terminou concluído.
+fn stop_of(events: &[StreamEvent]) -> StopReason {
+    match events.last() {
+        Some(StreamEvent::End(StreamEnd {
+            outcome: Outcome::Completed { stop },
+            ..
+        })) => *stop,
+        _ => panic!("o stream não terminou concluído: {events:?}"),
+    }
+}
+
+#[tokio::test]
+async fn each_finish_reason_becomes_the_stop_reason_of_the_reference() {
+    use StopReason::{EndTurn, MaxTokens, Refusal};
+    let table = [
+        ("STOP", EndTurn),
+        ("MAX_TOKENS", MaxTokens),
+        ("SAFETY", Refusal),
+        ("RECITATION", Refusal),
+        ("LANGUAGE", Refusal),
+        ("OTHER", Refusal),
+        ("BLOCKLIST", Refusal),
+        ("PROHIBITED_CONTENT", Refusal),
+        ("SPII", Refusal),
+        ("MALFORMED_FUNCTION_CALL", Refusal),
+        ("IMAGE_SAFETY", Refusal),
+        ("IMAGE_PROHIBITED_CONTENT", Refusal),
+        ("IMAGE_OTHER", Refusal),
+        ("NO_IMAGE", Refusal),
+        ("IMAGE_RECITATION", Refusal),
+        ("UNEXPECTED_TOOL_CALL", Refusal),
+        ("TOO_MANY_TOOL_CALLS", Refusal),
+        ("MISSING_THOUGHT_SIGNATURE", Refusal),
+        ("MALFORMED_RESPONSE", Refusal),
+        // Os que a referência não conhece fecham como fim natural.
+        ("FINISH_REASON_UNSPECIFIED", EndTurn),
+        ("CONTINUATION", EndTurn),
+        ("UM_MOTIVO_NOVO", EndTurn),
+    ];
+    for (finish_reason, expected) in table {
+        let server = TestServer::start().await;
+        server.reply(Reply::sse(last(
+            "resp_1",
+            json!([{ "text": "Texto." }]),
+            finish_reason,
+            usage_metadata(9, 1),
+        )));
+
+        let events = collect(ask(&server, "Oi")).await;
+
+        assert_eq!(stop_of(&events), expected, "{finish_reason}");
+    }
+}
+
+#[tokio::test]
+async fn a_function_call_makes_it_tool_use_even_with_another_finish_reason_or_none() {
+    let call = json!({ "functionCall": { "id": "call_1", "name": "ler", "args": {} } });
+    let server = TestServer::start().await;
+    server.reply(Reply::sse(last(
+        "resp_1",
+        json!([call]),
+        "SAFETY",
+        usage_metadata(9, 1),
+    )));
+    server.reply(Reply::sse(
+        parts("resp_2", json!([call])) + &last("resp_2", json!([]), "STOP", usage_metadata(9, 1)),
+    ));
+
+    let refused_call = collect(ask(&server, "Leia")).await;
+    let call_then_stop = collect(ask(&server, "Leia")).await;
+
+    assert_eq!(stop_of(&refused_call), StopReason::ToolUse);
+    assert_eq!(stop_of(&call_then_stop), StopReason::ToolUse);
+}
+
+#[tokio::test]
+async fn a_blocked_prompt_is_a_refusal_and_its_candidates_are_ignored() {
+    let server = TestServer::start().await;
+    server.reply(Reply::sse(chunk(json!({
+        "candidates": [{ "content": { "role": "model", "parts": [{ "text": "Não devia." }] } }],
+        "promptFeedback": { "blockReason": "PROHIBITED_CONTENT" },
+        "usageMetadata": usage_metadata(9, 0),
+        "responseId": "resp_1",
+    }))));
+
+    let events = collect(ask(&server, "Algo proibido")).await;
+
+    let Some(StreamEvent::End(end)) = events.last() else {
+        panic!("o stream não terminou com o fim: {events:?}");
+    };
+    assert_eq!(
+        end.outcome,
+        Outcome::Completed {
+            stop: StopReason::Refusal
+        }
+    );
+    assert_eq!(end.content, []);
 }
