@@ -12,8 +12,8 @@ use common::install::{
 use common::server::{Reply, TestServer};
 use common::{FakeAgent, Script, within};
 use serde_json::{Value, json};
-use trama_acp::AgentCommand;
 use trama_acp::install::{Distribution, Installation, Installer};
+use trama_acp::{AgentCommand, StartReason};
 
 const PLATFORM: &str = "darwin-aarch64";
 
@@ -545,6 +545,7 @@ async fn an_update_goes_to_a_new_directory_and_keeps_the_previous_one_while_it_i
 
     let started = within(update.start()).await.unwrap();
     assert!(started.failed_update.is_none());
+    assert_eq!(started.agent.start_reason(), StartReason::Update);
     assert_eq!(started.installation.version(), Some("0.108.0"));
     assert_eq!(new_agent.params("initialize").len(), 1);
 
@@ -585,6 +586,7 @@ async fn an_update_that_does_not_start_goes_back_to_the_previous_installation() 
         Some("a conexão com o agente caiu antes de ele responder ao `initialize`".to_owned())
     );
     assert_eq!(started.installation.version(), Some("0.107.0"));
+    assert_eq!(started.agent.start_reason(), StartReason::UpdateFailed);
     assert_eq!(started.installation.dir(), Some(old_dir.as_path()));
     assert_eq!(old_agent.params("initialize").len(), 1);
     assert_eq!(pointer(root.path()), name(&old_dir));

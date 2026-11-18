@@ -499,7 +499,7 @@ impl Update {
 
     /// Sobe a versão nova; se ela não sobe, volta o ponteiro à anterior e sobe a anterior.
     pub async fn start(self) -> Result<Started, Error> {
-        match self.current.start().await {
+        match Agent::start_installed(self.current.clone(), crate::StartReason::Update).await {
             Ok(agent) => Ok(Started {
                 agent,
                 installation: self.current,
@@ -510,7 +510,9 @@ impl Update {
                     "the Claude Agent update failed to start; starting its previous installation: {error}"
                 );
                 let previous = self.roll_back()?;
-                let agent = previous.start().await?;
+                let agent =
+                    Agent::start_installed(previous.clone(), crate::StartReason::UpdateFailed)
+                        .await?;
                 Ok(Started {
                     agent,
                     installation: previous,
