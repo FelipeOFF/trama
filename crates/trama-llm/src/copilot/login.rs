@@ -241,12 +241,7 @@ impl Login {
     /// Sai: apaga o login guardado. Sem login, não faz nada.
     pub async fn sign_out(&self) -> Result<(), LoginError> {
         let mut cached = self.session.lock().await;
-        let credentials = self.credentials.clone();
-        let removing = tokio::task::spawn_blocking(move || credentials.remove(&PROVIDER));
-        match removing.await {
-            Ok(removed) => removed?,
-            Err(error) => std::panic::resume_unwind(error.into_panic()),
-        }
+        login::forget(&self.credentials, PROVIDER).await?;
         *cached = None;
         Ok(())
     }

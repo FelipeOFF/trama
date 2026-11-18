@@ -408,7 +408,7 @@ async fn signing_out_erases_the_stored_tokens() {
     let login = grok_login(&issuer, &credentials);
     sign_in(&login).await.1.unwrap();
 
-    login.sign_out().unwrap();
+    login.sign_out().await.unwrap();
 
     assert!(credentials.get(&ProviderId::Grok).unwrap().is_none());
 }

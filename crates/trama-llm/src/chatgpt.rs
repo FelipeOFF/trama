@@ -9,7 +9,7 @@ use reqwest::header::{HeaderMap, HeaderValue, USER_AGENT};
 use tokio_util::sync::CancellationToken;
 
 use crate::auth::Auth;
-use crate::credentials::{CredentialError, Credentials, OAuthTokens, ProviderId};
+use crate::credentials::{Credentials, OAuthTokens, ProviderId};
 use crate::headers::THREAD_ID;
 use crate::login::callback::{CALLBACK_PATH, Callback, Returned};
 use crate::login::oauth::{self, Answer, OAuthError, TokenResponse};
@@ -175,9 +175,9 @@ impl ChatGptLogin {
         Ok(SignIn::SignedIn { account_id })
     }
 
-    /// Sai da conta: apaga os tokens guardados.
-    pub fn sign_out(&self) -> Result<(), CredentialError> {
-        self.credentials.remove(&PROVIDER)
+    /// Sai da conta: apaga os tokens guardados. Sem login, não faz nada.
+    pub async fn sign_out(&self) -> Result<(), LoginError> {
+        login::forget(&self.credentials, PROVIDER).await
     }
 
     /// O provider que responde com a assinatura deste login, renovando o access token neste

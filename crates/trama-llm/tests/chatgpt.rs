@@ -423,7 +423,7 @@ async fn without_a_login_the_turn_fails_with_authentication() {
     let (_dir, credentials) = credentials();
     signed_in(&credentials, &ProviderId::ChatGpt, "at-valido", 3600, None);
     let login = chatgpt_login(&issuer, &credentials);
-    login.sign_out().unwrap();
+    login.sign_out().await.unwrap();
 
     let events = collect(
         provider(&issuer, &backend, &credentials).stream(alone(), CancellationToken::new()),

@@ -13,7 +13,7 @@ use tokio_util::sync::CancellationToken;
 use trama_core::FailureCategory;
 
 use crate::auth::Auth;
-use crate::credentials::{CredentialError, Credentials, ProviderId};
+use crate::credentials::{Credentials, ProviderId};
 use crate::login::device::{DeviceAuthorization, Issuer, Step};
 use crate::login::session::Subscription;
 use crate::login::{
@@ -158,9 +158,9 @@ impl GrokLogin {
         Ok(SignIn::SignedIn { account_id: None })
     }
 
-    /// Sai da conta: apaga os tokens guardados.
-    pub fn sign_out(&self) -> Result<(), CredentialError> {
-        self.credentials.remove(&PROVIDER)
+    /// Sai da conta: apaga os tokens guardados. Sem login, não faz nada.
+    pub async fn sign_out(&self) -> Result<(), LoginError> {
+        login::forget(&self.credentials, PROVIDER).await
     }
 
     /// O provider que responde com a assinatura deste login, renovando o access token neste

@@ -234,6 +234,20 @@ pub(crate) fn kept(
     Ok(kept)
 }
 
+/// Apaga o login guardado, fora do runtime: o keychain pode esperar a pessoa. Sem login, não faz
+/// nada.
+pub(crate) async fn forget(
+    credentials: &Arc<Credentials>,
+    provider: ProviderId,
+) -> Result<(), LoginError> {
+    let credentials = credentials.clone();
+    let removing = tokio::task::spawn_blocking(move || credentials.remove(&provider));
+    match removing.await {
+        Ok(removed) => Ok(removed?),
+        Err(error) => std::panic::resume_unwind(error.into_panic()),
+    }
+}
+
 /// Guarda os tokens do login, fora do runtime: o keychain pode esperar a pessoa.
 pub(crate) async fn keep(
     credentials: &Arc<Credentials>,
