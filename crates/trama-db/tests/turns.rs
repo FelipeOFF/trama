@@ -1,17 +1,20 @@
 //! Turnos e transcript: prompt, estados, mensagens, um turno aberto por thread, status derivado,
-//! prompt recusado e a mutation_version dos turnos e das mensagens.
+//! prompt recusado, a mutation_version dos turnos e das mensagens e as categorias de falha
+//! gravadas antes do M3.
 
 mod common;
 
 use std::fs;
+use std::path::Path;
 
 use common::{START, env, model, text};
-use rusqlite::Connection;
+use rusqlite::{Connection, params};
 use trama_core::{
-    ContentBlock, FailureCategory, MutationVersion, Role, StopReason, ThreadStatus, Timestamp,
-    TokenUsage, TurnState,
+    CheckoutId, ContentBlock, FailureCategory, FixedClock, MessageId, MutationVersion, Role,
+    RunnerId, StopReason, ThreadId, ThreadStatus, Timestamp, TokenUsage, TurnId, TurnState,
+    WorkspaceId,
 };
-use trama_db::DbError;
+use trama_db::{Db, DbError, MIGRATIONS};
 
 fn failed() -> TurnState {
     TurnState::Failed {
@@ -200,14 +203,7 @@ fn a_completed_turn_keeps_its_stop_reason_and_a_failed_turn_its_message_and_cate
             .unwrap();
         assert_eq!(done.state, TurnState::Completed { stop });
     }
-    for category in [
-        FailureCategory::RateLimited,
-        FailureCategory::Auth,
-        FailureCategory::InvalidRequest,
-        FailureCategory::PromptTooLong,
-        FailureCategory::Network,
-        FailureCategory::Internal,
-    ] {
+    for category in FailureCategory::ALL {
         let thread = env.thread();
         let (turn, _) = env
             .db
@@ -555,4 +551,125 @@ fn a_finished_turn_takes_no_more_messages() {
             .append_message(turn.id, Role::Assistant, text("tarde"), version),
         Err(DbError::TurnClosed { .. })
     ));
+}
+
+/// Um banco gravado antes do M3, no schema 7, com o checkout em `root` e uma thread com um turno
+/// `failed` por categoria antiga, cada um com a mensagem do prompt. Devolve a thread e os turnos.
+fn database_before_m3(path: &Path, root: &Path, categories: &[&str]) -> (ThreadId, Vec<TurnId>) {
+    let conn = Connection::open(path).unwrap();
+    conn.pragma_update(None, "foreign_keys", true).unwrap();
+    for migration in &MIGRATIONS[..7] {
+        conn.execute_batch(migration.sql).unwrap();
+    }
+    conn.pragma_update(None, "user_version", 7).unwrap();
+    let (workspace, checkout) = (WorkspaceId::new(), CheckoutId::new());
+    let (thread, runner) = (ThreadId::new(), RunnerId::new());
+    conn.execute(
+        "INSERT INTO workspaces (id, name, created_at, last_opened_at) VALUES (?1, 'app', 0, 0)",
+        [workspace.as_bytes()],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO checkouts (id, workspace_id, root_path, vcs, identity, created_at,
+         last_opened_at, workspace_root) VALUES (?1, ?2, ?3, 'none', 'marker', 0, 0, 1)",
+        params![
+            checkout.as_bytes(),
+            workspace.as_bytes(),
+            root.to_str().unwrap()
+        ],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO threads (id, workspace_id, checkout_id, created_at, updated_at)
+         VALUES (?1, ?2, ?3, 0, 0)",
+        params![thread.as_bytes(), workspace.as_bytes(), checkout.as_bytes()],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO runners (id, kind, name, created_at) VALUES (?1, 'local', 'local', 0)",
+        [runner.as_bytes()],
+    )
+    .unwrap();
+    let turns = categories
+        .iter()
+        .enumerate()
+        .map(|(index, category)| {
+            let turn = TurnId::new();
+            conn.execute(
+                "INSERT INTO turns (id, thread_id, turn_index, runner_id, provider_id, model_id,
+                 state, failure_category, failure_message, started_at, finished_at)
+                 VALUES (?1, ?2, ?3, ?4, 'anthropic', 'claude', 'failed', ?5, ?6, 0, 1)",
+                params![
+                    turn.as_bytes(),
+                    thread.as_bytes(),
+                    index as i64,
+                    runner.as_bytes(),
+                    category,
+                    format!("falhou com {category}")
+                ],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO messages (id, thread_id, turn_id, seq, role, content_json,
+                 content_version, created_at) VALUES (?1, ?2, ?3, 0, 'user', ?4, 2, 0)",
+                params![
+                    MessageId::new().as_bytes(),
+                    thread.as_bytes(),
+                    turn.as_bytes(),
+                    r#"{"blocks":[{"type":"text","text":"prompt"}]}"#
+                ],
+            )
+            .unwrap();
+            turn
+        })
+        .collect();
+    (thread, turns)
+}
+
+#[test]
+fn a_turn_stored_with_auth_before_the_m3_reads_as_authentication_and_the_others_keep_their_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, root) = (dir.path().join("m2.db"), dir.path().join("projeto"));
+    fs::create_dir(&root).unwrap();
+    let old = [
+        ("auth", FailureCategory::Authentication),
+        ("rate_limited", FailureCategory::RateLimited),
+        ("overloaded", FailureCategory::Overloaded),
+        ("invalid_request", FailureCategory::InvalidRequest),
+        (
+            "prompt_too_long",
+            FailureCategory::PromptTooLong { tokens: None },
+        ),
+        ("network", FailureCategory::Network),
+        ("internal", FailureCategory::Internal),
+    ];
+    let (thread, turns) = database_before_m3(&path, &root, &old.map(|(name, _)| name));
+
+    let mut db = Db::open(&path, FixedClock::at(START)).unwrap();
+
+    for ((name, category), turn) in old.iter().zip(&turns) {
+        assert_eq!(
+            db.turn(*turn).unwrap().state,
+            TurnState::Failed {
+                category: *category,
+                message: format!("falhou com {name}"),
+                resume_at: None,
+            },
+            "{name}"
+        );
+    }
+    let transcript = db.load_transcript(thread).unwrap();
+    let kept: Vec<_> = transcript
+        .turns
+        .iter()
+        .map(|record| (record.turn.id, record.messages[0].content.clone()))
+        .collect();
+    let expected: Vec<_> = turns.iter().map(|turn| (*turn, text("prompt"))).collect();
+    assert_eq!(kept, expected);
+    let (next, _) = db
+        .submit_prompt(thread, text("de novo"), model(), MutationVersion::INITIAL)
+        .unwrap()
+        .turn()
+        .unwrap();
+    assert_eq!(next.index as usize, old.len());
 }

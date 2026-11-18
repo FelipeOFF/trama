@@ -1,10 +1,13 @@
 //! Os eventos de hook do Claude Code, reservados para plugins e skills.
 //!
-//! O M1 só reserva os nomes, com conversão de e para texto. O motor que dispara os hooks fica
-//! para o M4b. A ordem segue a lista de eventos do Claude Code 2.1.325.
+//! O M1 reservou os nomes, com conversão de e para texto, e o M3 acrescentou a regra de qual hook
+//! o fim de um turno dispara, com o tipo de erro do `StopFailure`. O motor que dispara os hooks
+//! fica para o M4b. A ordem segue a lista de eventos do Claude Code 2.1.325.
 
 use std::fmt;
 use std::str::FromStr;
+
+use crate::{FailureCategory, StopReason, TurnState};
 
 /// Um dos 33 momentos nomeados do Claude Code em que um hook pode rodar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -177,11 +180,120 @@ impl FromStr for HookEvent {
     }
 }
 
+/// O tipo de erro que o hook `StopFailure` recebe em `error`, com o nome do Claude Code.
+///
+/// São só os tipos que o Trama produz; o Claude Code tem outros, ligados à conta dele.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum StopFailureError {
+    /// O provider limitou o uso.
+    RateLimit,
+    /// A credencial foi recusada ou não tem permissão.
+    AuthenticationFailed,
+    /// Saldo ou cota esgotados.
+    BillingError,
+    /// O provider recusou o pedido como ele foi feito.
+    InvalidRequest,
+    /// O provider não achou o modelo.
+    ModelNotFound,
+    /// O provider falhou, demorou ou estava sobrecarregado.
+    ServerError,
+    /// A resposta bateu no limite de tokens de saída.
+    MaxOutputTokens,
+    /// Qualquer outra falha.
+    Unknown,
+}
+
+impl StopFailureError {
+    /// O tipo de erro de um turno que falhou com `category` (F09).
+    pub const fn for_failure(category: FailureCategory) -> Self {
+        use FailureCategory as Category;
+        match category {
+            Category::RateLimited => StopFailureError::RateLimit,
+            Category::Authentication | Category::PermissionDenied => {
+                StopFailureError::AuthenticationFailed
+            }
+            Category::BillingOrQuota => StopFailureError::BillingError,
+            Category::NotFound => StopFailureError::ModelNotFound,
+            Category::Overloaded | Category::Timeout | Category::ServerError => {
+                StopFailureError::ServerError
+            }
+            Category::PromptTooLong { .. }
+            | Category::InvalidRequest
+            | Category::InvalidEncryptedContent
+            | Category::ContentPolicy
+            | Category::Conflict => StopFailureError::InvalidRequest,
+            Category::Unknown | Category::Network | Category::Internal => StopFailureError::Unknown,
+        }
+    }
+
+    /// O nome do tipo, igual ao que o Claude Code põe em `error`.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            StopFailureError::RateLimit => "rate_limit",
+            StopFailureError::AuthenticationFailed => "authentication_failed",
+            StopFailureError::BillingError => "billing_error",
+            StopFailureError::InvalidRequest => "invalid_request",
+            StopFailureError::ModelNotFound => "model_not_found",
+            StopFailureError::ServerError => "server_error",
+            StopFailureError::MaxOutputTokens => "max_output_tokens",
+            StopFailureError::Unknown => "unknown",
+        }
+    }
+}
+
+impl fmt::Display for StopFailureError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// O hook que o fim de um turno dispara (F10).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TurnEndHook {
+    /// O turno terminou bem: dispara `Stop`.
+    Stop,
+    /// O turno falhou, ou bateu no limite de saída: dispara `StopFailure` com o tipo de erro.
+    StopFailure(StopFailureError),
+}
+
+impl TurnEndHook {
+    /// O hook que um turno em `state` dispara.
+    ///
+    /// Um turno `completed` com `max_tokens` continua `completed`, mas dispara `StopFailure` com
+    /// `max_output_tokens`, como no Claude Code. Um turno `failed` dispara `StopFailure` com o
+    /// tipo da categoria e os outros `completed` disparam `Stop`. Um turno `cancelled` ou ainda
+    /// aberto não dispara nenhum.
+    pub const fn for_state(state: &TurnState) -> Option<Self> {
+        match state {
+            TurnState::Completed {
+                stop: StopReason::MaxTokens,
+            } => Some(TurnEndHook::StopFailure(StopFailureError::MaxOutputTokens)),
+            TurnState::Completed { .. } => Some(TurnEndHook::Stop),
+            TurnState::Failed { category, .. } => Some(TurnEndHook::StopFailure(
+                StopFailureError::for_failure(*category),
+            )),
+            TurnState::Cancelled
+            | TurnState::Pending
+            | TurnState::Streaming
+            | TurnState::Waiting { .. } => None,
+        }
+    }
+
+    /// O evento de hook do Claude Code que este fim dispara.
+    pub const fn event(self) -> HookEvent {
+        match self {
+            TurnEndHook::Stop => HookEvent::Stop,
+            TurnEndHook::StopFailure(_) => HookEvent::StopFailure,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;
 
     use super::*;
+    use crate::Timestamp;
 
     /// A lista de eventos do Claude Code 2.1.325, na ordem em que ele a declara.
     const CLAUDE_CODE_EVENTS: [&str; 33] = [
@@ -238,6 +350,131 @@ mod tests {
     fn the_thirty_three_events_are_distinct() {
         let names: HashSet<&str> = HookEvent::ALL.iter().map(|event| event.as_str()).collect();
         assert_eq!(names.len(), 33);
+    }
+
+    #[test]
+    fn each_failure_category_becomes_the_stop_failure_error_of_the_spec_table() {
+        use FailureCategory::*;
+        // A tabela da spec do M3a (F09).
+        let table = [
+            (RateLimited, "rate_limit"),
+            (Authentication, "authentication_failed"),
+            (PermissionDenied, "authentication_failed"),
+            (BillingOrQuota, "billing_error"),
+            (NotFound, "model_not_found"),
+            (Overloaded, "server_error"),
+            (Timeout, "server_error"),
+            (ServerError, "server_error"),
+            (PromptTooLong { tokens: None }, "invalid_request"),
+            (InvalidRequest, "invalid_request"),
+            (InvalidEncryptedContent, "invalid_request"),
+            (ContentPolicy, "invalid_request"),
+            (Conflict, "invalid_request"),
+            (Unknown, "unknown"),
+            (Network, "unknown"),
+            (Internal, "unknown"),
+        ];
+        let covered: HashSet<_> = table.iter().map(|(category, _)| *category).collect();
+        assert_eq!(covered, HashSet::from(FailureCategory::ALL));
+
+        for (category, error) in table {
+            assert_eq!(
+                StopFailureError::for_failure(category).as_str(),
+                error,
+                "{}",
+                category.as_str()
+            );
+        }
+        assert_eq!(
+            StopFailureError::for_failure(PromptTooLong {
+                tokens: Some(250_000)
+            }),
+            StopFailureError::InvalidRequest
+        );
+    }
+
+    fn failed(category: FailureCategory) -> TurnState {
+        TurnState::Failed {
+            category,
+            message: "falhou".to_owned(),
+            resume_at: None,
+        }
+    }
+
+    #[test]
+    fn a_turn_that_hit_the_output_limit_stays_completed_but_fires_stop_failure() {
+        let state = TurnState::Completed {
+            stop: StopReason::MaxTokens,
+        };
+        assert_eq!(
+            TurnEndHook::for_state(&state),
+            Some(TurnEndHook::StopFailure(StopFailureError::MaxOutputTokens))
+        );
+        assert_eq!(
+            StopFailureError::MaxOutputTokens.to_string(),
+            "max_output_tokens"
+        );
+    }
+
+    #[test]
+    fn the_other_completed_turns_fire_stop() {
+        for stop in [
+            StopReason::EndTurn,
+            StopReason::ToolUse,
+            StopReason::StopSequence,
+            StopReason::Refusal,
+        ] {
+            assert_eq!(
+                TurnEndHook::for_state(&TurnState::Completed { stop }),
+                Some(TurnEndHook::Stop),
+                "{}",
+                stop.as_str()
+            );
+        }
+    }
+
+    #[test]
+    fn a_failed_turn_fires_stop_failure_with_the_error_of_its_category() {
+        assert_eq!(
+            TurnEndHook::for_state(&failed(FailureCategory::BillingOrQuota)),
+            Some(TurnEndHook::StopFailure(StopFailureError::BillingError))
+        );
+        assert_eq!(
+            TurnEndHook::for_state(&failed(FailureCategory::Network)),
+            Some(TurnEndHook::StopFailure(StopFailureError::Unknown))
+        );
+        let limited = TurnState::Failed {
+            category: FailureCategory::RateLimited,
+            message: "limite".to_owned(),
+            resume_at: Some(Timestamp::from_millis(9_000)),
+        };
+        assert_eq!(
+            TurnEndHook::for_state(&limited),
+            Some(TurnEndHook::StopFailure(StopFailureError::RateLimit))
+        );
+    }
+
+    #[test]
+    fn a_cancelled_or_open_turn_fires_no_stop_hook() {
+        for state in [
+            TurnState::Cancelled,
+            TurnState::Pending,
+            TurnState::Streaming,
+            TurnState::Waiting {
+                resume_at: Timestamp::from_millis(9_000),
+            },
+        ] {
+            assert_eq!(TurnEndHook::for_state(&state), None, "{}", state.as_str());
+        }
+    }
+
+    #[test]
+    fn each_turn_end_hook_is_its_claude_code_event() {
+        assert_eq!(TurnEndHook::Stop.event(), HookEvent::Stop);
+        assert_eq!(
+            TurnEndHook::StopFailure(StopFailureError::Unknown).event(),
+            HookEvent::StopFailure
+        );
     }
 
     #[test]
