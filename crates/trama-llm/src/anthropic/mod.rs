@@ -8,12 +8,12 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::api_request::{ApiBlock as ContentBlock, ApiRequest};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
-use trama_core::external;
-use trama_core::{ContentBlock, FailureCategory, Reasoning, Role, ThreadId};
+use trama_core::{FailureCategory, Reasoning, Role, ThreadId};
 
 use crate::credentials::{Credentials, ProviderId};
 use crate::headers::InvalidHeader;
@@ -148,7 +148,7 @@ impl Anthropic {
     /// Conta os tokens de entrada do request no `count_tokens` da API, com os mesmos headers do
     /// stream. Desiste em 20 s, com falha `Timeout`.
     pub async fn count_tokens(&self, request: &Request) -> Result<u64, Failure> {
-        let mut body = body(request);
+        let mut body = body(&ApiRequest::from(request.clone()));
         if let Some(fields) = body.as_object_mut() {
             // O count_tokens só lê a entrada: o que controla a saída não vai.
             for field in ["stream", "max_tokens", "output_config"] {
@@ -316,6 +316,7 @@ impl Provider for Anthropic {
     }
 
     fn stream(&self, request: Request, cancel: CancellationToken) -> EventStream {
+        let request = crate::api_request::ApiRequest::from(request);
         let provider = self.clone();
         let body = body(&request).to_string();
         let model = request.model;
@@ -379,7 +380,7 @@ async fn error_response(response: reqwest::Response) -> Failure {
 ///
 /// As mensagens de sistema do transcript entram no `system`, depois do system prompt e na ordem
 /// em que aparecem.
-fn body(request: &Request) -> Value {
+fn body(request: &ApiRequest) -> Value {
     let mut system: Vec<&str> = request.system.iter().map(String::as_str).collect();
     let mut messages = Vec::new();
     for message in &request.messages {
@@ -394,10 +395,7 @@ fn body(request: &Request) -> Value {
                 continue;
             }
         };
-        let content: Vec<Value> = external::as_text(&message.content)
-            .iter()
-            .filter_map(block)
-            .collect();
+        let content: Vec<Value> = message.content.iter().filter_map(block).collect();
         messages.push(json!({ "role": role, "content": content }));
     }
     let mut body = json!({
@@ -469,8 +467,6 @@ fn block(block: &ContentBlock) -> Option<Value> {
         } => json!({
             "type": "tool_result", "tool_use_id": tool_use_id, "content": content, "is_error": is_error
         }),
-        // O conteúdo externo já virou texto em `external::as_text`.
-        ContentBlock::External(_) => return None,
     };
     Some(value)
 }

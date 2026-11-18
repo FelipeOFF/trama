@@ -1,10 +1,10 @@
 //! O corpo do request na Chat Completions.
 
+use crate::api_request::{ApiBlock as ContentBlock, ApiRequest};
 use serde_json::{Value, json};
-use trama_core::external;
-use trama_core::{ContentBlock, Role};
+use trama_core::Role;
 
-use crate::{Request, Thinking};
+use crate::Thinking;
 
 /// O corpo do request, em stream e pedindo o uso no fim (`include_usage`).
 ///
@@ -12,14 +12,14 @@ use crate::{Request, Thinking};
 /// nessa ordem. O raciocínio não volta: os serviços compatíveis não têm um formato comum para ele.
 /// Com `thinking_budget`, o orçamento de raciocínio do request vai em `thinking_budget`, como no
 /// Copilot.
-pub(super) fn body(request: &Request, thinking_budget: bool) -> Value {
+pub(super) fn body(request: &ApiRequest, thinking_budget: bool) -> Value {
     let mut system: Vec<&str> = request.system.iter().map(String::as_str).collect();
     let mut messages = Vec::new();
     for message in &request.messages {
         match message.role {
             Role::System => system.extend(texts(&message.content)),
-            Role::User => user(&external::as_text(&message.content), &mut messages),
-            Role::Assistant => messages.extend(assistant(&external::as_text(&message.content))),
+            Role::User => user(&message.content, &mut messages),
+            Role::Assistant => messages.extend(assistant(&message.content)),
         }
     }
     if !system.is_empty() {

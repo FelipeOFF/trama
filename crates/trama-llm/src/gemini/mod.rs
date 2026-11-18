@@ -185,6 +185,7 @@ impl Provider for Gemini {
     }
 
     fn stream(&self, request: Request, cancel: CancellationToken) -> EventStream {
+        let request = crate::api_request::ApiRequest::from(request);
         let provider = self.clone();
         let body = request::body(&request).to_string();
         let model = request.model;
