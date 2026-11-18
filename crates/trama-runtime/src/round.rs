@@ -13,7 +13,7 @@ use trama_llm::{CancellationToken, EventStream, Failure, Outcome, StreamEnd, Str
 
 use crate::recorder::Recorder;
 use crate::runtime::Inner;
-use crate::tools::{Calls, NestedInstructions, ToolContext, ToolSet};
+use crate::tools::{Calls, NestedInstructions, Pages, ToolContext, ToolSet};
 use crate::{RuntimeError, TurnEvent};
 
 /// O que as rodadas de um turno dividem.
@@ -32,11 +32,12 @@ pub struct TurnContext {
 }
 
 impl TurnContext {
-    /// O que as tools de uma rodada enxergam: a raiz do checkout, as instruções aninhadas e um
-    /// cancelamento próprio da rodada.
+    /// O que as tools de uma rodada enxergam: a raiz do checkout, as saídas guardadas da thread,
+    /// as instruções aninhadas e um cancelamento próprio da rodada.
     fn tool_context(&self) -> ToolContext {
         ToolContext {
             root: self.root.clone(),
+            pages: Pages::new(self.inner.db.clone(), self.turn.thread_id, self.turn.id),
             instructions: self.instructions.clone(),
             cancel: CancellationToken::new(),
         }

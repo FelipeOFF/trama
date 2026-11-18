@@ -10,13 +10,21 @@
 //! resultados e os erros das tools ficam em inglês, como os textos da referência que o modelo lê.
 
 mod apply_patch;
+mod braces;
 mod calls;
 mod edit_file;
+mod expanded;
+mod fetch;
 mod grep;
+mod html;
 mod list_directory;
+mod markdown;
+mod pages;
 mod patch;
 pub mod path;
 mod read_file;
+mod read_tool_output;
+mod symbols;
 mod walk;
 
 use std::fmt;
@@ -31,6 +39,7 @@ use trama_llm::{CancellationToken, ToolDefinition};
 
 pub use crate::nested::NestedInstructions;
 pub use calls::Calls;
+pub use pages::Pages;
 
 /// O fim do erro de uma tool de edição que não gravou nada.
 pub const NO_EDITS: &str = "No edits were made.";
@@ -49,6 +58,13 @@ pub trait Tool: Send + Sync {
 
     /// Uma descrição curta da chamada, para quem acompanha o turno, como o caminho lido.
     fn summary(&self, input: &Value) -> String;
+
+    /// Se uma saída maior que uma página fica guardada em páginas pelo executor, que mostra a
+    /// primeira ao modelo. Uma tool que já devolve uma página só, ou que pagina a saída do seu
+    /// jeito, diz que não.
+    fn pages_long_output(&self) -> bool {
+        true
+    }
 
     /// Executa a chamada com o input completo.
     fn run(&self, input: Value, context: ToolContext) -> ToolFuture;
@@ -74,6 +90,8 @@ pub struct ToolContext {
     pub root: PathBuf,
     /// Os arquivos de instrução aninhados que as tools anexam ao que leem ou editam (H16).
     pub instructions: NestedInstructions,
+    /// As saídas longas guardadas na thread.
+    pub pages: Pages,
     /// Cancelado quando o turno é cancelado com a chamada rodando.
     pub cancel: CancellationToken,
 }
@@ -133,6 +151,8 @@ impl ToolSet {
             Arc::new(read_file::ReadFile),
             Arc::new(list_directory::ListDirectory),
             Arc::new(grep::Grep),
+            Arc::new(read_tool_output::ReadToolOutput),
+            Arc::new(fetch::Fetch),
             Arc::new(edit_file::EditFile),
             Arc::new(apply_patch::ApplyPatch),
         ])
