@@ -15,7 +15,8 @@ import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
-CRATES = ("trama-core", "trama-sync", "trama-db", "trama-llm")
+PRIORITY_CRATES = ("trama-core", "trama-sync", "trama-db", "trama-llm")
+CRATES = PRIORITY_CRATES
 MIN_COVERAGE = 90
 MAX_CYCLOMATIC = 15
 MIN_FREE = 20 * 1024**3
@@ -31,6 +32,24 @@ def say(message):
 
 def capture(*args):
     return subprocess.check_output(args, cwd=ROOT, text=True).strip()
+
+
+def workspace_crates():
+    metadata = json.loads(capture("cargo", "metadata", "--no-deps", "--format-version=1", "--locked"))
+    members = set(metadata["workspace_members"])
+    names = set()
+    for package in metadata["packages"]:
+        if package["id"] not in members:
+            continue
+        name = package["name"]
+        directory = Path(package["manifest_path"]).resolve().parent
+        if directory != ROOT / "crates" / name:
+            raise GateError(f"Crate {name}: o portão espera o código em crates/{name}.")
+        names.add(name)
+    if not names:
+        raise GateError("O workspace não contém crates para validar.")
+    return (tuple(name for name in PRIORITY_CRATES if name in names)
+            + tuple(sorted(names - set(PRIORITY_CRATES))))
 
 
 def disk_check():
@@ -119,8 +138,9 @@ def coverage_stats(lines, changed=None):
         for number, count in counts.items():
             if changed is not None and number not in changed.get(path, set()):
                 continue
-            stats[Path(path).parts[1]][1] += 1
-            stats[Path(path).parts[1]][0] += bool(count)
+            crate = stats.setdefault(Path(path).parts[1], [0, 0])
+            crate[1] += 1
+            crate[0] += bool(count)
             if not count:
                 missing.append(f"{path}:{number}")
     return stats, missing
@@ -257,6 +277,7 @@ def summary(report, out, path):
 
 
 def main():
+    global CRATES
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("commit", "full"), nargs="?", default="commit")
     parser.add_argument("--all", action="store_true", help="No full, mutar o workspace inteiro.")
@@ -280,6 +301,7 @@ def main():
         os.environ.pop(key, None)
     os.environ["CARGO_TERM_COLOR"] = "never"
     os.environ.setdefault("CARGO_BUILD_JOBS", "4")
+    CRATES = workspace_crates()
     out = ROOT / "target/quality" / time.strftime("%Y%m%d-%H%M%S")
     out.mkdir(parents=True)
     diff = out / "staged.diff"

@@ -1,5 +1,6 @@
 """Regressões do portão: diff, denominador e identificação de falhas."""
 
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -46,6 +47,27 @@ DA:1,0
         self.assertEqual(missing, ["crates/trama-core/src/a.rs:3"])
         changed, _ = quality.coverage_stats(lines, {"crates/trama-core/src/a.rs": {3, 4}})
         self.assertEqual(changed["trama-core"], [0, 1])
+
+    def test_cobertura_contabiliza_crate_novo_no_workspace(self):
+        stats, missing = quality.coverage_stats({
+            "crates/trama-acp/src/lib.rs": {1: 1, 2: 0},
+        })
+        self.assertEqual(stats["trama-acp"], [1, 2])
+        self.assertEqual(missing, ["crates/trama-acp/src/lib.rs:2"])
+
+    def test_workspace_descobre_crates_e_preserva_a_prioridade_da_mutacao(self):
+        metadata = {
+            "workspace_members": ["acp", "core"],
+            "packages": [
+                {"id": "acp", "name": "trama-acp",
+                 "manifest_path": str(quality.ROOT / "crates/trama-acp/Cargo.toml")},
+                {"id": "dependency", "name": "dependency", "manifest_path": "/cache/Cargo.toml"},
+                {"id": "core", "name": "trama-core",
+                 "manifest_path": str(quality.ROOT / "crates/trama-core/Cargo.toml")},
+            ],
+        }
+        with patch.object(quality, "capture", return_value=json.dumps(metadata)):
+            self.assertEqual(quality.workspace_crates(), ("trama-core", "trama-acp"))
 
     def test_relatorio_de_complexidade_vazio_reprova(self):
         with tempfile.TemporaryDirectory() as directory:

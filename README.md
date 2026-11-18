@@ -56,7 +56,7 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 ```
 
-O `full` acrescenta `cargo-mutants --in-diff` e Miri quando um nightly já está instalado. A primeira varredura revelou 2.090 mutantes possíveis; por isso a mutação fica fora de cada commit. Em `--all`, a ordem é `trama-core`, `trama-sync`, `trama-db`, `trama-llm`. Cada crate tem orçamento padrão de duas horas (`--mutation-budget <segundos>`); atingir o limite não vira aprovação. A suíte sem mutação não é repetida: `--baseline skip` só é usado depois dos testes instrumentados aprovarem. As execuções de cada mutante são necessárias para medir se os testes o detectam.
+O `full` acrescenta `cargo-mutants --in-diff` e Miri quando um nightly já está instalado. A primeira varredura revelou 2.090 mutantes possíveis; por isso a mutação fica fora de cada commit. Em `--all`, a ordem é `trama-core`, `trama-sync`, `trama-db`, `trama-llm`. Os membros são descobertos pelo Cargo; novos crates entram em seguida, na estrutura `crates/<nome>`. Cada mutante roda os testes do workspace inteiro: as integrações do banco também exercitam o sync. Cada crate tem orçamento padrão de duas horas (`--mutation-budget <segundos>`); atingir o limite não vira aprovação. A suíte sem mutação não é repetida: `--baseline skip` só é usado depois dos testes instrumentados aprovarem. As execuções de cada mutante são necessárias para medir se os testes o detectam.
 
 Para inventariar todos os lints mesmo quando um crate dependente falha, o `full` coleta diagnósticos com `--cap-lints warn` e reprova qualquer warning/error. O `commit` mantém `-D warnings` sem esse ajuste. Ambos retornam código diferente de zero quando algum portão falha.
 
