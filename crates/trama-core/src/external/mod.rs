@@ -5,8 +5,10 @@
 //! patch, terminais, plano e o resto. Os tipos são do Trama; quem traduz o protocolo para eles é o
 //! `trama-acp`.
 
+mod binding;
 mod event;
 mod id;
+pub use binding::SessionBinding;
 pub use id::{SessionId, TerminalId, ToolCallId};
 use std::path::PathBuf;
 mod render;

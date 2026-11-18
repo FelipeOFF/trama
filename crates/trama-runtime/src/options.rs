@@ -1,6 +1,8 @@
 //! O que muda de um runtime para outro: o relógio, o ambiente, a pasta home, a chave das
-//! credenciais, o ritmo das gravações e o da reserva dos turnos.
+//! credenciais, o ritmo das gravações e da reserva dos turnos e o ambiente do Claude Agent.
 
+use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -38,7 +40,7 @@ pub struct LeaseTiming {
 /// O padrão usa o relógio do sistema, as variáveis de ambiente e a pasta home do processo, a chave
 /// das credenciais no keychain (ou no arquivo de [`crate::KEY_FILE_VAR`]), grava o parcial a cada
 /// 250 ms e reserva cada turno por 30 s, renovando a reserva a cada 10 s, e confere o horário de
-/// volta de um turno em `waiting` a cada segundo.
+/// volta de um turno em `waiting` a cada segundo. O Claude Agent usa o ambiente do login shell.
 #[derive(Clone)]
 pub struct Options {
     pub(crate) clock: Arc<dyn Clock>,
@@ -48,6 +50,8 @@ pub struct Options {
     pub(crate) flush_interval: Duration,
     pub(crate) lease: LeaseTiming,
     pub(crate) resume_check: Duration,
+    /// O ambiente do Claude Agent no lugar do login shell.
+    pub(crate) agent_environment: Option<BTreeMap<OsString, OsString>>,
 }
 
 impl Default for Options {
@@ -60,6 +64,7 @@ impl Default for Options {
             flush_interval: FLUSH_INTERVAL,
             lease: LEASE,
             resume_check: RESUME_CHECK,
+            agent_environment: None,
         }
     }
 }
@@ -133,6 +138,26 @@ impl Options {
     #[must_use]
     pub const fn with_resume_check(mut self, every: Duration) -> Self {
         self.resume_check = every;
+        self
+    }
+
+    /// Sobe o Claude Agent só com estas variáveis, no lugar do ambiente do login shell da pessoa
+    /// (G06). A chave de API da Anthropic continua de fora.
+    #[must_use]
+    pub fn with_agent_environment<K, V>(
+        mut self,
+        environment: impl IntoIterator<Item = (K, V)>,
+    ) -> Self
+    where
+        K: Into<OsString>,
+        V: Into<OsString>,
+    {
+        self.agent_environment = Some(
+            environment
+                .into_iter()
+                .map(|(key, value)| (key.into(), value.into()))
+                .collect(),
+        );
         self
     }
 }

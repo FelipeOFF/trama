@@ -8,10 +8,10 @@ use std::time::Duration;
 
 use tokio::sync::mpsc;
 use trama_core::{Timestamp, TokenUsage, Turn, TurnState};
-use trama_db::{DbError, Transcript, TurnReply};
+use trama_db::{Transcript, TurnReply};
 use trama_llm::{CancellationToken, Failure, Outcome, Request};
 
-use crate::lease::Lease;
+use crate::lease;
 use crate::model::TurnModel;
 use crate::projection;
 use crate::round::{self, Round, RoundEnd, TurnContext};
@@ -66,14 +66,13 @@ async fn run(
     cancel: CancellationToken,
     events: mpsc::UnboundedSender<TurnEvent>,
 ) -> Result<TurnOutcome, RuntimeError> {
-    let id = turn.id;
-    let lease = Lease::hold(&inner, id, cancel.clone()).await?;
-    let result = rounds(Arc::clone(&inner), turn, model, settings, cancel, events).await;
-    if lease.is_lost() || matches!(&result, Err(RuntimeError::Db(DbError::TurnClosed { .. }))) {
-        let turn = inner.db.run(move |db| db.turn(id)).await?;
-        return Ok(TurnOutcome { turn });
-    }
-    result
+    lease::run(
+        &inner,
+        turn.id,
+        cancel.clone(),
+        rounds(Arc::clone(&inner), turn, model, settings, cancel, events),
+    )
+    .await
 }
 
 async fn rounds(

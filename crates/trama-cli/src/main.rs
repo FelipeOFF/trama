@@ -8,6 +8,7 @@
 
 mod args;
 mod auth;
+mod external;
 mod interrupts;
 mod output;
 mod run;

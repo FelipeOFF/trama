@@ -22,6 +22,7 @@ mod queue;
 mod repositories;
 mod revision;
 mod search;
+mod sessions;
 mod stored;
 mod sync;
 mod threads;

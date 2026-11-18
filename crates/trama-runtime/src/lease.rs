@@ -3,13 +3,12 @@
 //! vence, e quem encontra o turno aberto o encerra (`Db::close_expired_turn`).
 //!
 //! Vale para os dois tipos de turno, o de provider e o do Claude Agent: quem executa um turno
-//! chama [`Lease::hold`] antes da primeira escrita nele e guarda o valor até fechar o turno.
+//! passa a operação a [`run`], que reserva antes da primeira escrita e renova até fechar o turno.
 //! Quando outro processo encerra o turno porque a reserva venceu, como depois de este processo
-//! ficar parado além do prazo, a renovação falha, o token dado a [`Lease::hold`] é cancelado e
-//! [`Lease::is_lost`] passa a valer: o turno para e devolve o que ficou gravado.
+//! ficar parado além do prazo, a renovação cancela a operação. Uma falha, inclusive ao reservar
+//! ou iniciar o turno, devolve o desfecho já gravado se o turno terminou.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::future::Future;
 
 use tokio::task::JoinHandle;
 use tokio::time::MissedTickBehavior;
@@ -17,22 +16,42 @@ use trama_core::{LeaseOwnerId, TurnId};
 use trama_db::DbError;
 use trama_llm::CancellationToken;
 
-use crate::RuntimeError;
 use crate::bridge::Bridge;
 use crate::options::LeaseTiming;
 use crate::runtime::Inner;
+use crate::{RuntimeError, TurnOutcome};
 
 /// A reserva de um turno, renovada enquanto o valor vive.
 #[derive(Debug)]
 pub struct Lease {
     renewal: JoinHandle<()>,
-    lost: Arc<AtomicBool>,
+}
+
+/// Executa com a reserva viva e reconcilia falhas com o estado final persistido. Um erro num
+/// turno ainda aberto continua sendo erro, inclusive quando outro runtime possui a reserva.
+pub async fn run(
+    inner: &Inner,
+    turn: TurnId,
+    stop: CancellationToken,
+    operation: impl Future<Output = Result<TurnOutcome, RuntimeError>>,
+) -> Result<TurnOutcome, RuntimeError> {
+    let result = match Lease::hold(inner, turn, stop).await {
+        Ok(_lease) => operation.await,
+        Err(error) => Err(error),
+    };
+    if result.is_err()
+        && let Ok(turn) = inner.db.run(move |db| db.turn(turn)).await
+        && !turn.state.is_open()
+    {
+        return Ok(TurnOutcome { turn });
+    }
+    result
 }
 
 impl Lease {
     /// Reserva o turno para este runtime e começa a renová-la. Se a reserva se perder, `stop` é
     /// cancelado. Um turno reservado por outro processo é recusado com `DbError::TurnLeased`.
-    pub async fn hold(
+    async fn hold(
         inner: &Inner,
         turn: TurnId,
         stop: CancellationToken,
@@ -42,20 +61,8 @@ impl Lease {
             .db
             .run(move |db| db.claim_turn(turn, owner, timing.ttl))
             .await?;
-        let lost = Arc::new(AtomicBool::new(false));
-        let renewal = tokio::spawn(renew(
-            inner.db.clone(),
-            (turn, owner),
-            timing,
-            Arc::clone(&lost),
-            stop,
-        ));
-        Ok(Self { renewal, lost })
-    }
-
-    /// Se outro processo encerrou o turno e a reserva se perdeu.
-    pub fn is_lost(&self) -> bool {
-        self.lost.load(Ordering::SeqCst)
+        let renewal = tokio::spawn(renew(inner.db.clone(), (turn, owner), timing, stop));
+        Ok(Self { renewal })
     }
 }
 
@@ -71,7 +78,6 @@ async fn renew(
     db: Bridge,
     (turn, owner): (TurnId, LeaseOwnerId),
     timing: LeaseTiming,
-    lost: Arc<AtomicBool>,
     stop: CancellationToken,
 ) {
     let mut every = tokio::time::interval(timing.renew_every);
@@ -84,7 +90,6 @@ async fn renew(
             .await
         {
             Err(RuntimeError::Db(DbError::LeaseLost { .. })) => {
-                lost.store(true, Ordering::SeqCst);
                 stop.cancel();
                 return;
             }
@@ -93,3 +98,7 @@ async fn renew(
         }
     }
 }
+
+#[cfg(test)]
+#[path = "lease_tests.rs"]
+mod tests;
