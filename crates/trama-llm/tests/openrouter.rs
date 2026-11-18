@@ -59,10 +59,8 @@ async fn a_turn_goes_to_the_chat_completions_with_the_key_and_the_identification
         request.header("authorization"),
         Some("Bearer sk-or-v1-teste")
     );
-    assert_eq!(
-        request.header("http-referer"),
-        Some("https://github.com/FelipeOFF/trama")
-    );
+    // Nenhum dado da conta nem do repositório sai no request (F31).
+    assert_eq!(request.header("http-referer"), None);
     assert_eq!(request.header("x-openrouter-title"), Some("Trama"));
     assert_eq!(
         request.header("x-openrouter-categories"),

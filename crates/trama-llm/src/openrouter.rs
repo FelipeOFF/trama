@@ -15,9 +15,9 @@ use crate::{EventStream, Failure, Model, ModelsFuture, Provider, Request, RetryP
 /// O endereço base da API do OpenRouter, com a versão.
 pub const DEFAULT_BASE_URL: &str = "https://openrouter.ai/api/v1";
 
-/// Os headers com que o Trama se identifica ao OpenRouter, com o nome dele (F20).
-const IDENTIFICATION: [(&str, &str); 3] = [
-    ("http-referer", env!("CARGO_PKG_REPOSITORY")),
+/// Os headers com que o Trama se identifica ao OpenRouter, com o nome dele (F20). Sem
+/// `http-referer`: nenhum dado da conta nem do repositório sai do computador (F31).
+const IDENTIFICATION: [(&str, &str); 2] = [
     ("x-openrouter-title", "Trama"),
     ("x-openrouter-categories", "programming-app"),
 ];
