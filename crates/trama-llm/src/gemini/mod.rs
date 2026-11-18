@@ -10,31 +10,33 @@ use std::time::Duration;
 
 use serde::de::DeserializeOwned;
 use tokio_util::sync::CancellationToken;
-use trama_core::FailureCategory;
+use trama_core::{FailureCategory, ThreadId};
 
-use crate::credentials::{self, Credentials, ProviderId};
+use crate::auth::Auth;
+use crate::credentials::{Credentials, ProviderId};
+use crate::headers::{Headers, InvalidHeader};
 use crate::stream::{self, SseAttempt};
 use crate::{EventStream, Failure, Model, ModelsFuture, Provider, Request, RetryPolicy, failure};
 
 /// O endereço base da API do Gemini.
 pub const DEFAULT_BASE_URL: &str = "https://generativelanguage.googleapis.com";
 
+/// A versão da API no caminho, depois do endereço base.
+const DEFAULT_VERSION: &str = "/v1beta";
+
 /// O Gemini, com uma chave de API e um endereço base.
 #[derive(Clone)]
 pub struct Gemini {
     auth: Auth,
     base_url: String,
+    /// A versão no caminho: `/v1beta` no Google, `/v1` no OpenCode.
+    version: &'static str,
+    /// Os headers extras de quem fala o Gemini fora do Google.
+    headers: Headers,
+    /// Se a chave vai também em `Authorization: Bearer`, como pede o OpenCode.
+    bearer: bool,
     client: reqwest::Client,
     retry: RetryPolicy,
-}
-
-/// De onde vem a chave de cada request.
-#[derive(Clone)]
-enum Auth {
-    /// A chave que quem chamou passou.
-    Key(String),
-    /// A chave resolvida a cada request: `GEMINI_API_KEY`, senão a guardada.
-    Credentials(Arc<Credentials>),
 }
 
 impl Gemini {
@@ -46,16 +48,33 @@ impl Gemini {
     /// O provider no endereço padrão, com a chave resolvida nas credenciais a cada request:
     /// `GEMINI_API_KEY`, senão a chave guardada.
     pub fn from_credentials(credentials: Arc<Credentials>) -> Self {
-        Gemini::with_auth(Auth::Credentials(credentials))
+        Gemini::with_auth(Auth::Credentials(credentials, ProviderId::Google))
     }
 
     fn with_auth(auth: Auth) -> Self {
         Gemini {
             auth,
             base_url: DEFAULT_BASE_URL.to_owned(),
+            version: DEFAULT_VERSION,
+            headers: Headers::default(),
+            bearer: false,
             client: crate::http::client(crate::http::CONNECT_TIMEOUT),
             retry: RetryPolicy::default(),
         }
+    }
+
+    /// Um serviço que fala o Gemini fora do Google, como o OpenCode: a versão `version` no
+    /// caminho e a chave também em `Authorization: Bearer`.
+    pub(crate) fn compatible(base_url: String, version: &'static str, auth: Auth) -> Self {
+        Gemini {
+            version,
+            bearer: true,
+            ..Gemini::with_auth(auth).with_base_url(base_url)
+        }
+    }
+
+    pub(crate) fn add_header(&mut self, name: &str, value: &str) -> Result<(), InvalidHeader> {
+        self.headers.push(name, value)
     }
 
     /// Troca o endereço base, para um proxy ou o servidor local dos testes.
@@ -76,29 +95,44 @@ impl Gemini {
         self
     }
 
-    /// A chave do request: a que quem chamou passou, ou a resolvida nas credenciais.
-    async fn api_key(&self) -> Result<String, Failure> {
-        match &self.auth {
-            Auth::Key(key) => Ok(key.clone()),
-            Auth::Credentials(credentials) => {
-                credentials::api_key(credentials.clone(), ProviderId::Google).await
-            }
+    /// O endereço de um caminho da API depois da versão, como `/models`.
+    fn url(&self, path: &str) -> String {
+        format!(
+            "{}{}{path}",
+            self.base_url.trim_end_matches('/'),
+            self.version
+        )
+    }
+
+    /// Um request à API com os headers extras da thread `session` e a chave, quando há uma.
+    fn request(
+        &self,
+        method: reqwest::Method,
+        url: impl reqwest::IntoUrl,
+        session: Option<ThreadId>,
+        api_key: Option<&str>,
+    ) -> reqwest::RequestBuilder {
+        let http = self
+            .headers
+            .apply(self.client.request(method, url), session);
+        match api_key {
+            Some(api_key) if self.bearer => http
+                .header("x-goog-api-key", api_key.trim())
+                .bearer_auth(api_key.trim()),
+            Some(api_key) => http.header("x-goog-api-key", api_key.trim()),
+            None => http,
         }
     }
 
-    /// O endereço de um caminho da API, como `/v1beta/models`.
-    fn url(&self, path: &str) -> String {
-        format!("{}{path}", self.base_url.trim_end_matches('/'))
-    }
-
     /// O POST do stream de um modelo.
-    fn stream_request(&self, model: &str, api_key: &str) -> reqwest::RequestBuilder {
-        let url = self.url(&format!(
-            "/v1beta/models/{model}:streamGenerateContent?alt=sse"
-        ));
-        self.client
-            .post(url)
-            .header("x-goog-api-key", api_key.trim())
+    fn stream_request(
+        &self,
+        model: &str,
+        session: Option<ThreadId>,
+        api_key: Option<&str>,
+    ) -> reqwest::RequestBuilder {
+        let url = self.url(&format!("/models/{model}:streamGenerateContent?alt=sse"));
+        self.request(reqwest::Method::POST, url, session, api_key)
             .header("content-type", "application/json")
     }
 }
@@ -106,11 +140,11 @@ impl Gemini {
 impl Gemini {
     /// Todos os modelos da listagem, página por página.
     async fn list_models(&self) -> Result<Vec<Model>, Failure> {
-        let api_key = self.api_key().await?;
+        let api_key = self.auth.key().await?;
         let mut models = Vec::new();
         let mut token: Option<String> = None;
         loop {
-            let mut url = reqwest::Url::parse(&self.url("/v1beta/models")).map_err(|error| {
+            let mut url = reqwest::Url::parse(&self.url("/models")).map_err(|error| {
                 Failure::new(
                     FailureCategory::Internal,
                     None,
@@ -122,9 +156,7 @@ impl Gemini {
                 url.query_pairs_mut().append_pair("pageToken", token);
             }
             let http = self
-                .client
-                .get(url)
-                .header("x-goog-api-key", api_key.trim())
+                .request(reqwest::Method::GET, url, None, api_key.as_deref())
                 .header("accept", "application/json");
             let page: models::Page = json(http).await?;
             models.extend(
@@ -179,14 +211,16 @@ impl Provider for Gemini {
         let provider = self.clone();
         let body = request::body(&request).to_string();
         let model = request.model;
+        let session = request.session;
         stream::spawn(cancel, self.retry, move || {
             // Cada tentativa resolve a chave de novo e monta o request do zero.
             let provider = provider.clone();
             let model = model.clone();
             let body = body.clone();
             async move {
-                let api_key = provider.api_key().await?;
-                open(provider.stream_request(&model, &api_key).body(body)).await
+                let api_key = provider.auth.key().await?;
+                let http = provider.stream_request(&model, session, api_key.as_deref());
+                open(http.body(body)).await
             }
         })
     }

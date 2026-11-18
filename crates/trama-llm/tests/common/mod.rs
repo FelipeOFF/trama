@@ -11,6 +11,7 @@ pub mod gemini;
 pub mod keys;
 pub mod login;
 pub mod openai;
+pub mod opencode;
 pub mod server;
 pub mod websocket;
 

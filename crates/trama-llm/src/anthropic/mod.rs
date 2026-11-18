@@ -40,16 +40,27 @@ const COUNT_TIMEOUT: Duration = Duration::from_secs(20);
 #[derive(Clone)]
 pub struct Anthropic {
     auth: Auth,
-    /// Se a chave vai como `Authorization: Bearer` no lugar do `x-api-key`, como no Copilot.
-    bearer: bool,
     /// Os betas de todo request de modelo, no lugar dos betas de cada modelo da Anthropic.
     betas: Option<&'static [&'static str]>,
     base_url: String,
     workspace: Option<String>,
     /// Os headers extras de um provider custom na Messages.
     headers: Headers,
+    /// Em que header a chave vai.
+    key_header: KeyHeader,
     client: reqwest::Client,
     retry: RetryPolicy,
+}
+
+/// Em que header a chave vai.
+#[derive(Debug, Clone, Copy)]
+enum KeyHeader {
+    /// Em `x-api-key`, como na Anthropic.
+    ApiKey,
+    /// Em `x-api-key` e em `Authorization: Bearer`.
+    Both,
+    /// Só em `Authorization: Bearer`.
+    Bearer,
 }
 
 impl Anthropic {
@@ -67,11 +78,11 @@ impl Anthropic {
     pub(crate) fn with_auth(auth: Auth) -> Self {
         Anthropic {
             auth,
-            bearer: false,
             betas: None,
             base_url: DEFAULT_BASE_URL.to_owned(),
             workspace: None,
             headers: Headers::default(),
+            key_header: KeyHeader::ApiKey,
             client: crate::http::client(crate::http::CONNECT_TIMEOUT),
             retry: RetryPolicy::default(),
         }
@@ -85,10 +96,18 @@ impl Anthropic {
         self.headers.push(name, value)
     }
 
-    /// Manda a chave como `Authorization: Bearer`, como os serviços que falam a Messages com um
-    /// token.
-    pub(crate) fn set_bearer(&mut self) {
-        self.bearer = true;
+    /// Manda a chave também em `Authorization: Bearer`, além de `x-api-key`, como pede o
+    /// OpenCode.
+    pub(crate) fn with_bearer(mut self) -> Self {
+        self.key_header = KeyHeader::Both;
+        self
+    }
+
+    /// Manda a chave só em `Authorization: Bearer`, sem `x-api-key`, como os serviços que falam
+    /// a Messages com um token, como o Copilot.
+    pub(crate) fn with_only_bearer(mut self) -> Self {
+        self.key_header = KeyHeader::Bearer;
+        self
     }
 
     /// Manda estes betas em todo request de modelo, no lugar dos da tabela da Anthropic.
@@ -182,10 +201,13 @@ impl Anthropic {
             .headers
             .apply(self.client.request(method, url), session)
             .header("anthropic-version", API_VERSION);
-        match api_key {
-            Some(api_key) if self.bearer => http.bearer_auth(api_key.trim()),
-            Some(api_key) => http.header("x-api-key", api_key.trim()),
-            None => http,
+        let Some(api_key) = api_key.map(str::trim) else {
+            return http;
+        };
+        match self.key_header {
+            KeyHeader::ApiKey => http.header("x-api-key", api_key),
+            KeyHeader::Both => http.header("x-api-key", api_key).bearer_auth(api_key),
+            KeyHeader::Bearer => http.bearer_auth(api_key),
         }
     }
 

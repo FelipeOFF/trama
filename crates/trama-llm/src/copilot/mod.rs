@@ -119,8 +119,7 @@ impl Copilot {
     pub fn new(login: Login) -> Self {
         let mut chat = ChatCompletions::new("GitHub Copilot", DEFAULT_API_URL, Auth::None);
         let mut responses = OpenAi::compatible(DEFAULT_API_URL.to_owned(), Auth::None);
-        let mut messages = Anthropic::with_auth(Auth::None);
-        messages.set_bearer();
+        let mut messages = Anthropic::with_auth(Auth::None).with_only_bearer();
         messages.set_betas(&[INTERLEAVED_THINKING]);
         for (name, value) in IDENTITY {
             add_fixed(chat.add_header(name, value));
@@ -207,7 +206,7 @@ impl Provider for Copilot {
 
     fn stream(&self, request: Request, cancel: CancellationToken) -> EventStream {
         let provider = self.clone();
-        stream::deferred(cancel.clone(), async move {
+        stream::forward(cancel.clone(), async move {
             let session = provider.login.session().await?;
             let auth = Auth::Key(session.token.clone());
             let headers = intent_headers(&request);
