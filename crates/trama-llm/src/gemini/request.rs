@@ -99,7 +99,8 @@ fn parts(blocks: &[ContentBlock], names: &HashMap<&str, &str>) -> Vec<Value> {
     // A assinatura que espera o bloco da mesma parte.
     let mut pending: Option<&str> = None;
     for block in blocks {
-        let mut part = match block {
+        // Só uma parte de texto ou de chamada recebe a assinatura que veio antes dela.
+        let (mut part, signable) = match block {
             ContentBlock::Thinking(Reasoning::Gemini {
                 thinking,
                 signature,
@@ -112,14 +113,16 @@ fn parts(blocks: &[ContentBlock], names: &HashMap<&str, &str>) -> Vec<Value> {
             ContentBlock::Thinking(Reasoning::Gemini {
                 thinking,
                 signature,
-            }) => {
-                json!({ "text": thinking, "thought": true, "thoughtSignature": signature })
-            }
+            }) => (
+                json!({ "text": thinking, "thought": true, "thoughtSignature": signature }),
+                false,
+            ),
             ContentBlock::Thinking(_) => continue,
-            ContentBlock::Text { text } => json!({ "text": text }),
-            ContentBlock::ToolUse { id, name, input } => {
-                json!({ "functionCall": { "id": id, "name": name, "args": input } })
-            }
+            ContentBlock::Text { text } => (json!({ "text": text }), true),
+            ContentBlock::ToolUse { id, name, input } => (
+                json!({ "functionCall": { "id": id, "name": name, "args": input } }),
+                true,
+            ),
             ContentBlock::ToolResult {
                 tool_use_id,
                 content,
@@ -129,21 +132,20 @@ fn parts(blocks: &[ContentBlock], names: &HashMap<&str, &str>) -> Vec<Value> {
                     continue;
                 };
                 let key = if *is_error { "error" } else { "output" };
-                json!({
+                let response = json!({
                     "functionResponse": {
                         "id": tool_use_id,
                         "name": name,
                         "response": { key: content },
                     }
-                })
+                });
+                (response, false)
             }
         };
-        if let Some(signature) = pending.take() {
-            if part.get("thought").is_some() {
-                parts.push(signed_empty_text(signature));
-            } else {
-                part["thoughtSignature"] = Value::String(signature.to_owned());
-            }
+        match pending.take() {
+            Some(signature) if signable => part["thoughtSignature"] = json!(signature),
+            Some(alone) => parts.push(signed_empty_text(alone)),
+            None => {}
         }
         parts.push(part);
     }
