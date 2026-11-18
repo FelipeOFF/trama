@@ -11,13 +11,19 @@
 //! [`TurnStream::replies`]. O que acontece num subagente chega como [`TurnEvent::Child`], e a
 //! [`Session`] para um terminal, uma tool call ou um subagente do agente.
 //!
+//! O [`install::Installer`] instala e atualiza o Claude Agent, e a [`install::Installation`] dele
+//! sobe o agente (G05). O login da conta é do próprio agente: [`Agent::auth_status`] dá o estado,
+//! e [`Agent::terminal_login`] entrega o comando que quem chama roda num terminal (G11).
+//!
 //! O crate é assíncrono, sobre tokio, e é biblioteca: gravar a sessão e os eventos na thread fica
 //! com o runtime (M4). Os testes falam com o agente falso deste crate, o binário
 //! `trama-acp-fake-agent`, que segue um roteiro (G14).
 
 mod agent;
+mod auth;
 mod command;
 mod error;
+pub mod install;
 mod meta;
 mod requests;
 mod routes;
@@ -26,6 +32,7 @@ mod turn;
 mod updates;
 
 pub use agent::Agent;
+pub use auth::{Account, AuthMethod, AuthMethodKind, AuthState, AuthStatus, LoginCommand};
 pub use command::{AgentCommand, EXECUTABLE_ENV, RelativeExecutable};
 pub use error::Error;
 pub use requests::{

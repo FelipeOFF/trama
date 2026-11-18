@@ -114,8 +114,18 @@ pub struct FakeAgent {
 
 impl FakeAgent {
     pub fn new(script: Script) -> Self {
+        Self::write(&script.steps)
+    }
+
+    /// O agente falso que, a cada vez que sobe com o mesmo comando, segue o próximo roteiro.
+    pub fn relaunching(scripts: impl IntoIterator<Item = Script>) -> Self {
+        let launches: Vec<Vec<Value>> = scripts.into_iter().map(|script| script.steps).collect();
+        Self::write(&launches)
+    }
+
+    fn write(script: &impl serde::Serialize) -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let steps = serde_json::to_vec_pretty(&script.steps).unwrap();
+        let steps = serde_json::to_vec_pretty(script).unwrap();
         std::fs::write(dir.path().join("script.json"), steps).unwrap();
         FakeAgent { dir }
     }
@@ -125,6 +135,17 @@ impl FakeAgent {
         AgentCommand::new(env!("CARGO_BIN_EXE_trama-acp-fake-agent"))
             .arg(self.dir.path().join("script.json"))
             .arg(self.record())
+    }
+
+    /// Um script de shell que sobe o agente falso com este roteiro, como o executável de uma
+    /// instalação.
+    pub fn launcher(&self) -> String {
+        format!(
+            "#!/bin/sh\nexec '{}' '{}' '{}' \"$@\"\n",
+            env!("CARGO_BIN_EXE_trama-acp-fake-agent"),
+            self.dir.path().join("script.json").display(),
+            self.record().display(),
+        )
     }
 
     /// Todas as mensagens que o agente recebeu até agora, em ordem.

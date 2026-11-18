@@ -5,6 +5,8 @@
 #![allow(dead_code, unused_imports)]
 
 pub mod fake;
+pub mod install;
+pub mod server;
 
 use std::time::Duration;
 

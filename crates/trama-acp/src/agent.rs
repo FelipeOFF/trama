@@ -8,11 +8,12 @@ use agent_client_protocol as acp;
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v2::{self, InitializeOutcome, schema};
 use tokio::process::{Child, Command};
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
 use trama_core::ThreadId;
 
+use crate::auth::{self, AuthStatus};
 use crate::routes::Routes;
 use crate::session::Session;
 use crate::{AgentCommand, Error, meta};
@@ -23,7 +24,9 @@ use crate::{AgentCommand, Error, meta};
 /// saem de cena, o processo é morto.
 #[derive(Debug, Clone)]
 pub struct Agent {
-    shared: Arc<Shared>,
+    pub(crate) shared: Arc<Shared>,
+    /// A resposta do `initialize`: versão, capabilities e métodos de login do agente.
+    pub(crate) init: Arc<schema::InitializeResponse>,
 }
 
 /// O que o agente e as sessões dele compartilham.
@@ -31,6 +34,10 @@ pub struct Agent {
 pub(crate) struct Shared {
     pub(crate) connection: v2::ConnectionTo<acp::Agent>,
     pub(crate) routes: Routes,
+    /// O comando que subiu o processo, para o login por terminal e o reinício depois dele.
+    pub(crate) command: AgentCommand,
+    /// O último estado do login que o agente informou (G11).
+    pub(crate) auth: watch::Sender<AuthStatus>,
     /// Morre junto com o valor (`kill_on_drop`).
     _child: Child,
     driver: JoinHandle<()>,
@@ -62,14 +69,17 @@ impl Agent {
         let transport = acp::ByteStreams::new(stdin.compat_write(), stdout.compat());
 
         let routes = Routes::default();
+        let auth = watch::Sender::new(AuthStatus::UNKNOWN);
         let (ready, connected) = oneshot::channel();
-        let driver = tokio::spawn(drive(transport, routes.clone(), ready));
+        let driver = tokio::spawn(drive(transport, routes.clone(), auth.clone(), ready));
         let connection = connected.await.map_err(|_| Error::Disconnected {
             method: "initialize",
         })?;
         let shared = Arc::new(Shared {
             connection,
             routes,
+            command,
+            auth,
             _child: child,
             driver,
         });
@@ -81,13 +91,21 @@ impl Agent {
             .await
             .map_err(|error| Error::from_acp("initialize", error))?;
         match outcome {
-            InitializeOutcome::Initialized(_) => Ok(Agent { shared }),
+            InitializeOutcome::Initialized(init) => Ok(Agent {
+                shared,
+                init: Arc::new(init),
+            }),
             InitializeOutcome::LowerVersion(mismatch) => Err(Error::UnsupportedProtocol {
                 selected: mismatch.selected().as_u16(),
             }),
             // O SDK só conhece as duas; uma nova seria outra versão que o Trama não fala.
             _ => Err(Error::UnsupportedProtocol { selected: 0 }),
         }
+    }
+
+    /// A versão que o agente informou no `initialize`.
+    pub fn version(&self) -> &str {
+        &self.init.info.version
     }
 
     /// Abre uma sessão para a thread no checkout montado dela (G04, G10).
@@ -125,6 +143,7 @@ fn initialize_request() -> schema::InitializeRequest {
 async fn drive(
     transport: impl acp::ConnectTo<acp::Client> + 'static,
     routes: Routes,
+    auth: watch::Sender<AuthStatus>,
     ready: oneshot::Sender<v2::ConnectionTo<acp::Agent>>,
 ) {
     let notifications = routes.clone();
@@ -155,7 +174,11 @@ async fn drive(
         )
         .on_receive_notification(
             async move |notification: acp::UntypedMessage, _: v2::ConnectionTo<acp::Agent>| {
-                notifications.deliver(notification);
+                if notification.method() == auth::STATUS_UPDATE {
+                    auth::deliver(&auth, notification.params);
+                } else {
+                    notifications.deliver(notification);
+                }
                 Ok(())
             },
             acp::on_receive_notification!(),

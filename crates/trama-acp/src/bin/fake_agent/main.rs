@@ -10,10 +10,14 @@
 //!
 //! O roteiro é uma lista de passos, executados em ordem; veja [`Step`]. Depois do último, o agente
 //! continua lendo e gravando até o stdin fechar, e sai com 0.
+//!
+//! Para um agente que sobe mais de uma vez, como depois do login, o roteiro é uma lista de
+//! listas: cada subida segue a próxima, contada num arquivo ao lado do roteiro, e todas gravam
+//! no mesmo registro, uma depois da outra.
 
-use std::fs::File;
+use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, Lines, StdinLock, Stdout, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use serde::Deserialize;
@@ -59,7 +63,11 @@ fn main() -> ExitCode {
     };
     let steps: Vec<Step> = match std::fs::read(&script)
         .map_err(|error| error.to_string())
-        .and_then(|bytes| serde_json::from_slice(&bytes).map_err(|error| error.to_string()))
+        .and_then(|bytes| {
+            serde_json::from_slice::<Value>(&bytes).map_err(|error| error.to_string())
+        })
+        .and_then(|steps| launch(steps, &script.with_extension("launches")))
+        .and_then(|steps| serde_json::from_value(steps).map_err(|error| error.to_string()))
     {
         Ok(steps) => steps,
         Err(error) => {
@@ -67,7 +75,7 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let record = match File::create(&record) {
+    let record = match OpenOptions::new().create(true).append(true).open(&record) {
         Ok(file) => file,
         Err(error) => {
             eprintln!("fake agent: cannot create {}: {error}", record.display());
@@ -87,6 +95,26 @@ fn main() -> ExitCode {
     }
     while agent.read().is_some() {}
     ExitCode::SUCCESS
+}
+
+/// Os passos desta subida: o roteiro inteiro, ou a lista da vez num roteiro de várias subidas,
+/// contadas em `launches`.
+fn launch(script: Value, launches: &Path) -> Result<Value, String> {
+    let Value::Array(steps) = script else {
+        return Ok(script);
+    };
+    if !steps.first().is_some_and(Value::is_array) {
+        return Ok(Value::Array(steps));
+    }
+    let count: usize = std::fs::read_to_string(launches)
+        .ok()
+        .and_then(|count| count.trim().parse().ok())
+        .unwrap_or(0);
+    std::fs::write(launches, (count + 1).to_string()).map_err(|error| error.to_string())?;
+    steps
+        .into_iter()
+        .nth(count)
+        .ok_or_else(|| format!("the script has no launch {}", count + 1))
 }
 
 #[derive(Debug)]
