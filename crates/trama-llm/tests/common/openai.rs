@@ -1,7 +1,7 @@
 //! Roteiros da Responses API da OpenAI para o servidor local de teste.
 
 use serde_json::{Value, json};
-use trama_core::{Role, TokenUsage};
+use trama_core::{Role, ThreadId, TokenUsage};
 use trama_llm::{CancellationToken, EventStream, OpenAi, Provider, Request, RetryPolicy};
 
 use super::{Reply, TestServer, message, sse};
@@ -13,6 +13,21 @@ pub fn provider(server: &TestServer) -> OpenAi {
     OpenAi::new("chave-de-teste")
         .with_base_url(server.base_url())
         .with_retry(RetryPolicy::never())
+}
+
+/// O provider sem retry, com o WebSocket no servidor de teste e sem variável de ambiente que o
+/// desligue.
+pub fn websocket_provider(server: &TestServer) -> OpenAi {
+    provider(server)
+        .with_websocket_url(server.ws_url("/responses"))
+        .with_env(|_| None)
+}
+
+/// Um request de uma mensagem da pessoa na thread.
+pub fn in_thread(thread: ThreadId, text: &str) -> Request {
+    let mut request = Request::new(MODEL, vec![message(Role::User, text)], 1024);
+    request.session = Some(thread);
+    request
 }
 
 /// Um request de uma mensagem da pessoa, sem cancelamento.
