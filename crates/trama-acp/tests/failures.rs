@@ -181,3 +181,36 @@ async fn a_prompt_while_the_agent_works_on_its_own_is_refused_until_it_goes_idle
     );
     assert_eq!(fake.params("session/prompt").len(), 1);
 }
+
+#[tokio::test]
+async fn falta_de_login_na_abertura_retomada_e_opcoes_tem_categoria_tipada() {
+    use trama_acp::{Error, SessionBinding, SessionSetup};
+    for method in ["session/new", "session/resume", "session/options"] {
+        let fake = FakeAgent::new(
+            Script::new()
+                .handshake_with(json!({"session": {"options": {}}}))
+                .expect(method)
+                .fail(-32000, "Entre na conta"),
+        );
+        let agent = common::start(&fake).await;
+        let setup = SessionSetup::new(ThreadId::new(), CHECKOUT);
+        let error = match method {
+            "session/new" => within(agent.open_session(&setup)).await.unwrap_err(),
+            "session/resume" => within(agent.resume_session(
+                &setup,
+                &SessionBinding {
+                    session_id: "sess-1".into(),
+                    cwd: CHECKOUT.into(),
+                    cursor: None,
+                },
+            ))
+            .await
+            .unwrap_err(),
+            _ => within(agent.session_options(CHECKOUT.as_ref()))
+                .await
+                .unwrap_err(),
+        };
+        assert!(error.to_string().contains("Entre na conta"));
+        assert!(matches!(error, Error::Authentication { .. }));
+    }
+}

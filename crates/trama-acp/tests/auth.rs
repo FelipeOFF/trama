@@ -7,9 +7,7 @@ use std::ffi::OsString;
 
 use common::{CHECKOUT, FakeAgent, Script, start, within};
 use serde_json::{Value, json};
-use trama_acp::{
-    Account, AuthMethod, AuthMethodKind, AuthState, AuthStatus, Error, LoginCommand, StartReason,
-};
+use trama_acp::{Account, AuthMethod, AuthMethodKind, AuthState, AuthStatus, Error, StartReason};
 use trama_core::ThreadId;
 
 /// O `initialize` de um agente com `auth/status` e os dois tipos de login.

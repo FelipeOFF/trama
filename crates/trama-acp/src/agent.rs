@@ -130,12 +130,7 @@ impl Agent {
                     .collect(),
             );
         }
-        let response = process
-            .connection
-            .send_request(request)
-            .block_task()
-            .await
-            .map_err(|error| Error::from_acp("session/new", error))?;
+        let response = process.request("session/new", request).await?;
         let session = Session::new(
             response.session_id,
             checkout.clone(),
@@ -176,7 +171,7 @@ impl Agent {
         let request =
             schema::ResumeSessionRequest::new(binding.session_id.clone(), setup.checkout.clone())
                 .meta(meta::session(&setup));
-        let resumed = process.connection.send_request(request).block_task().await;
+        let resumed = process.request("session/resume", request).await;
         match resumed {
             Ok(response) => Ok(Session::new(
                 schema::SessionId::new(binding.session_id.as_str()),
@@ -185,14 +180,17 @@ impl Agent {
                 binding.cursor,
                 config::options(response.config_options),
             )),
-            Err(error) if error.code.value() == SESSION_NOT_FOUND => {
+            Err(Error::Rejected {
+                code: SESSION_NOT_FOUND,
+                ..
+            }) => {
                 tracing::info!(
                     "replacing ACP session {} that the agent no longer has",
                     binding.session_id
                 );
                 self.open_session(&setup).await
             }
-            Err(error) => Err(Error::from_acp("session/resume", error)),
+            Err(error) => Err(error),
         }
     }
 
@@ -208,11 +206,11 @@ impl Agent {
             return Ok(None);
         }
         let response = process
-            .connection
-            .send_request(schema::SessionOptionsRequest::new(checkout.to_path_buf()))
-            .block_task()
-            .await
-            .map_err(|error| Error::from_acp("session/options", error))?;
+            .request(
+                "session/options",
+                schema::SessionOptionsRequest::new(checkout.to_path_buf()),
+            )
+            .await?;
         Ok(Some(config::options(response.config_options)))
     }
 
@@ -224,11 +222,11 @@ impl Agent {
             return Ok(());
         }
         process
-            .connection
-            .send_request(schema::DeleteSessionRequest::new(session_id))
-            .block_task()
-            .await
-            .map_err(|error| Error::from_acp("session/delete", error))?;
+            .request(
+                "session/delete",
+                schema::DeleteSessionRequest::new(session_id),
+            )
+            .await?;
         Ok(())
     }
 

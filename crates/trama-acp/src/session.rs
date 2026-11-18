@@ -12,6 +12,7 @@ use tokio_util::sync::CancellationToken;
 use trama_core::external::{self, ConfigOption, ExternalEvent};
 use trama_core::{ContentBlock, FailureCategory, StopReason, TurnId};
 
+use crate::error::{agent_error, is_disconnection};
 use crate::process::{Ending, Process, StartReason};
 use crate::requests::{self, Open, Pending};
 use crate::routes::{Inbound, Refusal, RouteId};
@@ -100,11 +101,8 @@ impl Session {
             schema::SetSessionConfigOptionRequest::new(self.id.clone(), config_id, setting.wire());
         let response = self
             .process
-            .connection
-            .send_request(request)
-            .block_task()
-            .await
-            .map_err(|error| Error::from_acp("session/set_config_option", error))?;
+            .request("session/set_config_option", request)
+            .await?;
         self.state().config = config::options(response.config_options);
         Ok(())
     }
@@ -122,24 +120,14 @@ impl Session {
     /// Para um terminal do agente nesta sessão (G04). O fim dele chega como update do terminal.
     pub async fn cancel_terminal(&self, terminal_id: &str) -> Result<(), Error> {
         let request = schema::CancelTerminalRequest::new(self.id.clone(), terminal_id.to_owned());
-        self.process
-            .connection
-            .send_request(request)
-            .block_task()
-            .await
-            .map_err(|error| Error::from_acp("terminal/cancel", error))?;
+        self.process.request("terminal/cancel", request).await?;
         Ok(())
     }
 
     /// Para uma tool call do agente nesta sessão. O fim dela chega como update do card.
     pub async fn cancel_tool_call(&self, tool_call_id: &str) -> Result<(), Error> {
         let request = schema::CancelToolCallRequest::new(self.id.clone(), tool_call_id.to_owned());
-        self.process
-            .connection
-            .send_request(request)
-            .block_task()
-            .await
-            .map_err(|error| Error::from_acp("tool_call/cancel", error))?;
+        self.process.request("tool_call/cancel", request).await?;
         Ok(())
     }
 
@@ -498,21 +486,6 @@ fn outcome(stop: Option<schema::StopReason>) -> Outcome {
         }
     };
     Outcome::Completed { stop }
-}
-
-/// Se o pedido falhou porque a conexão com o agente acabou.
-fn is_disconnection(error: &acp::Error) -> bool {
-    acp::is_connection_terminated(error) || acp::is_incoming_transport_closed(error)
-}
-
-/// Um erro que o agente informou no turno. O `-32000` é falta de login (G08).
-fn agent_error(code: i32, message: &str) -> Failure {
-    let category = if code == acp::ErrorCode::AUTH_REQUIRED.value() {
-        FailureCategory::Authentication
-    } else {
-        FailureCategory::Unknown
-    };
-    Failure::new(category, format!("ACP error {code}: {message}"))
 }
 
 /// Por que um prompt não foi enviado.

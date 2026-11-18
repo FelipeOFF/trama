@@ -311,6 +311,19 @@ impl Process {
         }))
     }
 
+    /// Envia um pedido e associa a falha ao método que o originou.
+    pub(crate) async fn request<R: acp::JsonRpcRequest>(
+        &self,
+        method: &'static str,
+        request: R,
+    ) -> Result<R::Response, Error> {
+        self.connection
+            .send_request(request)
+            .block_task()
+            .await
+            .map_err(|error| Error::from_acp(method, error))
+    }
+
     /// Se o processo já acabou.
     pub(crate) fn has_ended(&self) -> bool {
         self.ending.borrow().is_some()

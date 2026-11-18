@@ -151,11 +151,8 @@ impl Agent {
             return Ok(self.inner.auth.borrow().clone());
         }
         let response = process
-            .connection
-            .send_request(schema::AuthStatusRequest::new())
-            .block_task()
-            .await
-            .map_err(|error| Error::from_acp("auth/status", error))?;
+            .request("auth/status", schema::AuthStatusRequest::new())
+            .await?;
         let status = AuthStatus::from_wire(response.state, response.accounts);
         self.inner.auth.send_replace(status.clone());
         Ok(status)
@@ -210,11 +207,8 @@ impl Agent {
         };
         self.process()
             .await?
-            .connection
-            .send_request(schema::LoginAuthRequest::new(id))
-            .block_task()
-            .await
-            .map_err(|error| Error::from_acp("auth/login", error))?;
+            .request("auth/login", schema::LoginAuthRequest::new(id))
+            .await?;
         self.auth_status().await
     }
 
@@ -232,11 +226,8 @@ impl Agent {
         }
         self.process()
             .await?
-            .connection
-            .send_request(schema::LogoutAuthRequest::new())
-            .block_task()
-            .await
-            .map_err(|error| Error::from_acp("auth/logout", error))?;
+            .request("auth/logout", schema::LogoutAuthRequest::new())
+            .await?;
         self.auth_status().await
     }
 
