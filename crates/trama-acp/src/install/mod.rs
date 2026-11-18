@@ -560,7 +560,8 @@ impl Update {
         }
     }
 
-    /// Volta o ponteiro à instalação anterior e apaga a nova.
+    /// Volta o ponteiro à instalação anterior se ele ainda aponta esta atualização.
+    /// Uma atualização posterior mantém o ponteiro dela.
     pub async fn roll_back(self) -> Result<Installation, InstallError> {
         let _guard = self.installer.lock().await?;
         let Update {
@@ -568,7 +569,9 @@ impl Update {
             previous,
             current,
         } = self;
-        installer.point_to(&previous)?;
+        if installer.current().as_ref().and_then(Installation::dir) == current.dir() {
+            installer.point_to(&previous)?;
+        }
         drop(current);
         installer.prune_locked();
         Ok(previous)

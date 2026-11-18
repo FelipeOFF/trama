@@ -83,6 +83,23 @@ async fn concurrent_installers_share_one_installation() {
     let _agent = within(a.start()).await.unwrap();
 }
 
+#[tokio::test]
+async fn a_late_rollback_preserves_a_newer_installation() {
+    let fake = FakeAgent::new(Script::new().handshake());
+    let server = TestServer::start().await;
+    serve_binary(&server, "0.107.0", agent_zip(&fake));
+    let root = tempfile::tempdir().unwrap();
+    let installer = installer(&server, root.path()).check_every(Duration::ZERO);
+    let _original = within(installer.install()).await.unwrap();
+    serve_binary(&server, "0.108.0", agent_zip(&fake));
+    let older = within(installer.update()).await.unwrap().unwrap();
+    serve_binary(&server, "0.109.0", agent_zip(&fake));
+    let newer = within(installer.update()).await.unwrap().unwrap();
+
+    within(older.roll_back()).await.unwrap();
+    assert_eq!(installer.current().unwrap().dir(), newer.current().dir());
+}
+
 /// O caminho de um arquivo de release no servidor de teste.
 fn release(version: &str, file: &str) -> String {
     format!("{RELEASES}v{version}/{file}")
