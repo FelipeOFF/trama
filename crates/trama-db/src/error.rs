@@ -128,6 +128,9 @@ pub enum DbError {
     /// O pacote de mudanças foi recusado inteiro; nada foi gravado.
     #[error("o pacote de mudanças foi recusado: {0}")]
     InvalidPack(#[from] trama_sync::PackError),
+    /// Uma saída de tool sem nenhuma página para guardar; nada foi gravado.
+    #[error("a saída de tool não tem nenhuma página para guardar")]
+    EmptyToolOutput,
     /// Um nome vazio ou só com espaços.
     #[error("o nome não pode ficar vazio")]
     EmptyName,

@@ -1,9 +1,9 @@
 //! O executor das chamadas de tool de uma tentativa (H14): cada chamada roda numa task própria
 //! assim que o input dela fecha, em paralelo e sem limite, e os resultados saem na ordem dos
-//! `tool_use`, não na de término.
+//! `tool_use`, não na de término. Uma saída maior que uma página fica guardada em páginas, e o
+//! resultado leva a primeira (H12).
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use serde_json::Value;
@@ -30,11 +30,11 @@ struct Call {
 }
 
 impl Calls {
-    /// O executor das tools de `tools`, com os caminhos relativos a `root`.
-    pub fn new(tools: Arc<ToolSet>, root: PathBuf) -> Self {
+    /// O executor das tools de `tools`, que rodam no contexto do turno.
+    pub fn new(tools: Arc<ToolSet>, context: ToolContext) -> Self {
         Self {
             tools,
-            context: ToolContext { root },
+            context,
             running: JoinSet::new(),
             calls: BTreeMap::new(),
         }
@@ -42,13 +42,24 @@ impl Calls {
 
     /// Começa a chamada do bloco `index`, com o input completo, e devolve o evento que a anuncia.
     pub fn start(&mut self, index: usize, id: &str, name: &str, input: Value) -> TurnEvent {
-        let (summary, run): (String, ToolFuture) = if let Some(tool) = self.tools.get(name) {
-            (tool.summary(&input), tool.run(input, self.context.clone()))
-        } else {
-            let missing = ToolOutput::error(format!("There is no tool named `{name}`."));
-            (String::new(), Box::pin(async move { missing }))
-        };
-        self.running.spawn(async move { (index, run.await) });
+        let (summary, run, paged): (String, ToolFuture, bool) =
+            if let Some(tool) = self.tools.get(name) {
+                let summary = tool.summary(&input);
+                let run = tool.run(input, self.context.clone());
+                (summary, run, tool.pages_long_output())
+            } else {
+                let missing = ToolOutput::error(format!("There is no tool named `{name}`."));
+                (String::new(), Box::pin(async move { missing }), false)
+            };
+        let (pages, call) = (self.context.pages.clone(), id.to_owned());
+        self.running.spawn(async move {
+            let output = run.await;
+            if paged {
+                (index, pages.shown(&call, output).await)
+            } else {
+                (index, output)
+            }
+        });
         let call = Call {
             id: id.to_owned(),
             output: None,

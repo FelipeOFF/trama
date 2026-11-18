@@ -8,8 +8,10 @@
 mod calls;
 mod grep;
 mod list_directory;
+mod pages;
 mod path;
 mod read_file;
+mod read_tool_output;
 
 use std::future::Future;
 use std::path::PathBuf;
@@ -21,6 +23,7 @@ use serde_json::Value;
 use trama_llm::ToolDefinition;
 
 pub use calls::Calls;
+pub use pages::Pages;
 
 /// A execução de uma chamada, que termina com a saída da tool.
 pub type ToolFuture = Pin<Box<dyn Future<Output = ToolOutput> + Send>>;
@@ -33,6 +36,13 @@ pub trait Tool: Send + Sync {
     /// Uma descrição curta da chamada, para quem acompanha o turno, como o caminho lido.
     fn summary(&self, input: &Value) -> String;
 
+    /// Se uma saída maior que uma página fica guardada em páginas pelo executor, que mostra a
+    /// primeira ao modelo. Uma tool que já devolve uma página só, ou que pagina a saída do seu
+    /// jeito, diz que não.
+    fn pages_long_output(&self) -> bool {
+        true
+    }
+
     /// Executa a chamada com o input completo.
     fn run(&self, input: Value, context: ToolContext) -> ToolFuture;
 }
@@ -42,6 +52,8 @@ pub trait Tool: Send + Sync {
 pub struct ToolContext {
     /// A raiz do checkout da thread, de onde saem os caminhos relativos.
     pub root: PathBuf,
+    /// As saídas longas guardadas na thread.
+    pub pages: Pages,
 }
 
 /// O que a tool devolve ao modelo.
@@ -89,6 +101,7 @@ impl ToolSet {
             Arc::new(read_file::ReadFile),
             Arc::new(list_directory::ListDirectory),
             Arc::new(grep::Grep),
+            Arc::new(read_tool_output::ReadToolOutput),
         ])
     }
 
