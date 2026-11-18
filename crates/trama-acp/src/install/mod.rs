@@ -65,8 +65,11 @@ pub(crate) const fn minimum_version() -> semver::Version {
 /// Agent não publica binário.
 pub fn platform() -> Option<&'static str> {
     use std::env::consts::{ARCH, OS};
-    let musl = cfg!(target_env = "musl");
-    Some(match (OS, ARCH, musl) {
+    platform_for(OS, ARCH, cfg!(target_env = "musl"))
+}
+
+fn platform_for(os: &str, arch: &str, musl: bool) -> Option<&'static str> {
+    Some(match (os, arch, musl) {
         ("macos", "aarch64", _) => "darwin-aarch64",
         ("macos", "x86_64", _) => "darwin-x86_64",
         ("linux", "aarch64", false) => "linux-aarch64",
@@ -78,6 +81,10 @@ pub fn platform() -> Option<&'static str> {
         _ => return None,
     })
 }
+
+#[cfg(test)]
+#[path = "platform_tests.rs"]
+mod platform_tests;
 
 /// Instala e atualiza o Claude Agent numa raiz própria.
 #[derive(Debug, Clone)]
