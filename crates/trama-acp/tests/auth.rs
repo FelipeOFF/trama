@@ -208,14 +208,9 @@ async fn the_terminal_login_is_the_agent_command_with_the_method_args_and_env() 
     let command = fake.command();
     let mut args = command.args.clone();
     args.push(OsString::from("--cli"));
-    assert_eq!(
-        login,
-        LoginCommand {
-            program: command.program,
-            args,
-            env: [(OsString::from("CLAUDE_LOGIN"), OsString::from("1"))].into(),
-        }
-    );
+    let mut expected = command.env("CLAUDE_LOGIN", "1");
+    expected.args = args;
+    assert_eq!(login, expected);
     assert_eq!(
         by_agent.to_string(),
         "o login `gateway` é conduzido pelo agente, sem terminal"

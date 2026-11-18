@@ -21,7 +21,6 @@ mod error;
 mod npm;
 mod registry;
 
-use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
@@ -403,14 +402,14 @@ impl Installation {
         Installation {
             distribution: record.distribution,
             version: Some(record.version),
-            command: AgentCommand {
-                program: record.program,
-                args: record
+            command: {
+                let mut command = AgentCommand::new(record.program);
+                command.args = record
                     .args
                     .into_iter()
                     .map(PathBuf::into_os_string)
-                    .collect(),
-                env: BTreeMap::new(),
+                    .collect();
+                command
             },
             dir: Some(dir),
             _lease: Some(lease),
@@ -458,16 +457,7 @@ impl Installation {
     /// Sobe o agente. O executável de `TRAMA_CLAUDE_ACP_EXECUTABLE` precisa informar no
     /// `initialize` uma versão a partir de [`MINIMUM_VERSION`].
     pub async fn start(&self) -> Result<Agent, Error> {
-        let agent = Agent::start(self.command.clone()).await?;
-        if self.distribution == Distribution::Override {
-            let reported = agent.version();
-            let recent =
-                semver::Version::parse(&reported).is_ok_and(|version| version >= minimum_version());
-            if !recent {
-                return Err(Error::AdapterTooOld { reported });
-            }
-        }
-        Ok(agent)
+        Agent::start(self.command.clone()).await
     }
 }
 

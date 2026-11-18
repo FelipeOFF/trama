@@ -20,6 +20,7 @@ pub struct AgentCommand {
     /// da pessoa ([`login_shell_environment`](crate::login_shell_environment)) mais os extras.
     /// [`API_KEY_ENV`] fica de fora mesmo quando está aqui.
     pub env: BTreeMap<OsString, OsString>,
+    pub(crate) verify_version: bool,
 }
 
 impl AgentCommand {
@@ -29,6 +30,7 @@ impl AgentCommand {
             program: program.into(),
             args: Vec::new(),
             env: BTreeMap::new(),
+            verify_version: false,
         }
     }
 
@@ -68,7 +70,9 @@ impl AgentCommand {
     pub fn from_override(value: &OsStr) -> Result<Self, RelativeExecutable> {
         let path = Path::new(value);
         if path.is_absolute() {
-            Ok(AgentCommand::new(path))
+            let mut command = AgentCommand::new(path);
+            command.verify_version = true;
+            Ok(command)
         } else {
             Err(RelativeExecutable(path.to_owned()))
         }

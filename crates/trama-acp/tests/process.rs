@@ -209,7 +209,7 @@ async fn a_restart_ends_the_open_turns_with_the_reason_and_the_next_use_starts_w
     let mut stream = session.prompt("Oi", CancellationToken::new());
     assert_eq!(next(&mut stream).await, Some(agent_piece("agent-1", "Olá")));
 
-    agent.restart(StartReason::SignIn);
+    within(agent.restart_after_login()).await.unwrap();
     let events = collect(stream).await;
     let replacement = open_session(&agent).await;
 
@@ -240,7 +240,7 @@ async fn after_a_restart_the_agent_follows_the_capabilities_of_the_new_process()
     let agent = start(&fake).await;
     within(agent.delete_session("sess-1")).await.unwrap();
 
-    agent.restart(StartReason::Update);
+    within(agent.restart_after_login()).await.unwrap();
     within(agent.delete_session("sess-1")).await.unwrap();
 
     assert_eq!(

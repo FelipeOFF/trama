@@ -468,7 +468,7 @@ async fn an_override_must_report_at_least_the_minimum_version_when_it_starts() {
     assert_eq!(installation.distribution(), Distribution::Override);
     assert_eq!(installation.version(), None);
     assert_eq!(installation.dir(), None);
-    assert_eq!(installation.command(), &AgentCommand::new(&recent_path));
+    assert_eq!(installation.command().program, recent_path);
     assert_eq!(agent.version(), "0.100.0");
 }
 

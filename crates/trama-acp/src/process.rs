@@ -291,6 +291,14 @@ impl Process {
             // O SDK só conhece as duas; uma nova seria outra versão que o Trama não fala.
             _ => return Err(Error::UnsupportedProtocol { selected: 0 }),
         };
+        if command.verify_version
+            && !semver::Version::parse(&init.info.version)
+                .is_ok_and(|version| version >= crate::install::minimum_version())
+        {
+            return Err(Error::AdapterTooOld {
+                reported: init.info.version,
+            });
+        }
         Ok(Arc::new(Process {
             connection,
             routes,

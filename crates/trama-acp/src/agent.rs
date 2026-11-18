@@ -244,7 +244,7 @@ impl Agent {
 
     /// Para o processo atual e mata o grupo dele inteiro. Os turnos abertos terminam com o motivo,
     /// mantendo o parcial, e o próximo uso sobe outro processo com `reason`.
-    pub fn restart(&self, reason: StartReason) {
+    pub(crate) fn restart(&self, reason: StartReason) {
         self.current().terminate(Ending::Restarted(reason));
     }
 
