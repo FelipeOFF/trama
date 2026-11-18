@@ -22,7 +22,7 @@ use trama_runtime::auth::{
     Auth, AuthTarget, CredentialStatus, DeviceCode, Found, GitHub, LoginKind, PROVIDERS,
     ProviderId, SignIn, login_kind, provider_name,
 };
-use trama_runtime::{CancellationToken, Instance, Options, RuntimeError};
+use trama_runtime::{CancellationToken, Instance, KeyFile, Options, RuntimeError};
 
 /// Uma instância num diretório temporário, com a chave de cifra num arquivo e só as variáveis
 /// dadas no ambiente.
@@ -33,13 +33,10 @@ struct Setup {
 
 impl Setup {
     fn new() -> Self {
-        let dir = tempfile::tempdir().unwrap();
-        let mut env = HashMap::new();
-        env.insert(
-            "TRAMA_CREDENTIALS_KEY_FILE".to_owned(),
-            dir.path().join("chave").display().to_string(),
-        );
-        Self { dir, env }
+        Self {
+            dir: tempfile::tempdir().unwrap(),
+            env: HashMap::new(),
+        }
     }
 
     fn with(mut self, name: &str, value: &str) -> Self {
@@ -64,6 +61,7 @@ impl Setup {
         let env = self.env.clone();
         let options = Options::default()
             .with_home(self.home())
+            .with_key_source(KeyFile::new(self.key_file()))
             .with_env(move |name| env.get(name).cloned());
         Auth::new(self.instance(), &options)
     }
@@ -346,7 +344,7 @@ async fn a_relative_claude_agent_executable_is_refused() {
 }
 
 #[tokio::test]
-async fn the_debug_of_auth_leaves_the_environment_out() {
+async fn the_debug_of_auth_leaves_the_environment_and_the_key_file_out() {
     let setup = Setup::new().with("ANTHROPIC_API_KEY", "segredo-do-ambiente");
 
     let shown = format!("{:?}", setup.auth());

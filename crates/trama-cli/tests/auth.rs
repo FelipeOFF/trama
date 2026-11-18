@@ -19,8 +19,8 @@ use common::anthropic::{message_end, message_start, text_block};
 use common::copilot::{device_code as copilot_device_code, endpoint, tokens as copilot_tokens};
 use common::login::{chatgpt_access, device_code, free_port, get, jwt, oauth_error, tokens};
 use common::{
-    Cli, FakeAgent, PATIENCE, Reply, TestServer, agent_handshake, output, output_with_stdin,
-    stderr, stdout,
+    Cli, FakeAgent, PATIENCE, Reply, TestServer, agent_handshake, default_catalog, output,
+    output_with_stdin, stderr, stdout,
 };
 use rustix::pty::{self, OpenptFlags};
 use serde_json::{Value, json};
@@ -35,6 +35,7 @@ fn answer(text: &str) -> Reply {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_key_typed_into_login_is_stored_and_used_by_the_next_run() {
     let server = TestServer::start().await;
+    server.always("GET", "/v1/models", default_catalog());
     server.reply(answer("Oi"));
     let cli = Cli::new();
 

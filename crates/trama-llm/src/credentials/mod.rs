@@ -43,13 +43,12 @@ pub fn user_dir() -> Option<PathBuf> {
 /// sem home.
 pub fn opencode_cli_auth_files() -> Vec<PathBuf> {
     std::env::home_dir()
-        .map(|home| opencode_cli_auth_files_at(&home))
+        .map(|home| opencode_cli_auth_files_in(&home))
         .unwrap_or_default()
 }
 
-/// Onde o CLI do `OpenCode` guarda o `auth.json` dele a partir desta pasta home, na ordem em que a
-/// chave é procurada.
-pub fn opencode_cli_auth_files_at(home: &Path) -> Vec<PathBuf> {
+/// Como [`opencode_cli_auth_files`], a partir da pasta home dada.
+pub fn opencode_cli_auth_files_in(home: &Path) -> Vec<PathBuf> {
     opencode::default_files(home)
 }
 

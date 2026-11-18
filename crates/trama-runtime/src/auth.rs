@@ -153,12 +153,13 @@ impl std::fmt::Debug for Auth {
 }
 
 impl Auth {
-    /// As credenciais guardadas no diretório da instância, com o ambiente e a pasta home de
-    /// `options`.
+    /// As credenciais guardadas no diretório da instância, com o ambiente, a chave de cifra e a
+    /// pasta home de `options`.
     pub fn new(instance: Instance, options: &Options) -> Self {
         let credentials = Arc::new(credentials::for_instance(
             &instance,
             &options.env,
+            options.keys.clone(),
             options.home.as_deref(),
         ));
         Self {

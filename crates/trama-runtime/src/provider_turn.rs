@@ -13,26 +13,36 @@ use trama_llm::{
 
 use crate::bridge::Bridge;
 use crate::draft::Draft;
-use crate::model::MAX_OUTPUT_TOKENS;
+use crate::model::TurnModel;
 use crate::runtime::Inner;
 use crate::system_prompt;
 use crate::{RuntimeError, TurnEvent, TurnHandle, TurnOutcome};
 
-/// Começa a executar o turno numa task própria.
-pub fn spawn(inner: Arc<Inner>, turn: Turn) -> TurnHandle {
+/// Começa a executar o turno numa task própria. Sem o modelo pronto, como quando o catálogo do
+/// provider falhou, o turno termina com a falha.
+pub fn spawn(inner: Arc<Inner>, turn: Turn, model: Result<TurnModel, Failure>) -> TurnHandle {
     let (events, receiver) = mpsc::unbounded_channel();
     let cancel = CancellationToken::new();
     let (thread, id) = (turn.thread_id, turn.id);
-    let task = tokio::spawn(run(inner, turn, cancel.clone(), events));
+    let task = tokio::spawn(run(inner, turn, model, cancel.clone(), events));
     TurnHandle::new(thread, id, receiver, cancel, task)
 }
 
 async fn run(
     inner: Arc<Inner>,
     turn: Turn,
+    model: Result<TurnModel, Failure>,
     cancel: CancellationToken,
     events: mpsc::UnboundedSender<TurnEvent>,
 ) -> Result<TurnOutcome, RuntimeError> {
+    let mut recorder = Recorder::new(inner.db.clone(), &turn);
+    let model = match model {
+        Ok(model) => model,
+        Err(failure) => {
+            let closed = recorder.close(failed_end(failure)).await?;
+            return Ok(TurnOutcome { turn: closed });
+        }
+    };
     let (thread, id) = (turn.thread_id, turn.id);
     let transcript = inner
         .db
@@ -42,22 +52,23 @@ async fn run(
         })
         .await?;
     let system = system_prompt::for_turn(&inner, &turn).await?;
-    let mut recorder = Recorder::new(inner.db.clone(), &turn);
-    let provider = inner.providers.for_model(&turn.model);
-    let stream = provider.stream(request(&turn, transcript, system), cancel);
+    let stream = model
+        .provider
+        .stream(request(&turn, &model, transcript, system), cancel);
     let end = follow(stream, &mut recorder, &events, &inner).await?;
     let closed = recorder.close(end).await?;
     Ok(TurnOutcome { turn: closed })
 }
 
 /// O request da rodada, montado do transcript gravado, com o prompt de sistema do turno.
-fn request(turn: &Turn, transcript: Transcript, system: String) -> Request {
+fn request(turn: &Turn, model: &TurnModel, transcript: Transcript, system: String) -> Request {
     let messages = transcript
         .turns
         .into_iter()
         .flat_map(|record| record.messages)
         .collect();
-    let mut request = Request::new(&turn.model.model_id, messages, MAX_OUTPUT_TOKENS);
+    let mut request = Request::new(&turn.model.model_id, messages, model.max_output_tokens());
+    request.thinking = model.thinking();
     request.system = Some(system);
     request.thread = Some(turn.thread_id);
     request
@@ -96,7 +107,15 @@ async fn follow(
 
 /// O fim de um stream que acabou sem o fim, como o de uma task do provider que caiu.
 fn lost_end() -> StreamEnd {
-    let failure = Failure::new(FailureCategory::Internal, None, "o stream parou sem o fim");
+    failed_end(Failure::new(
+        FailureCategory::Internal,
+        None,
+        "o stream parou sem o fim",
+    ))
+}
+
+/// O fim de um turno que falhou sem resposta.
+const fn failed_end(failure: Failure) -> StreamEnd {
     StreamEnd {
         outcome: Outcome::Failed(failure),
         content: Vec::new(),

@@ -2560,6 +2560,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "trama-jev"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "futures-util",
+ "indexmap 2.14.2",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
 name = "trama-llm"
 version = "0.1.0"
 dependencies = [
@@ -2590,6 +2604,7 @@ dependencies = [
  "base64",
  "futures-util",
  "reqwest",
+ "serde",
  "serde_json",
  "tempfile",
  "thiserror",

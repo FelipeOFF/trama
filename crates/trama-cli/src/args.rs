@@ -2,6 +2,7 @@
 
 use clap::{Args, Parser, Subcommand};
 use trama_core::ThreadId;
+use trama_runtime::ModelSpec;
 use trama_runtime::auth::{AuthTarget, CLAUDE_AGENT, PROVIDERS, provider_name};
 
 /// Harness local de agentes de codificação.
@@ -33,6 +34,11 @@ pub struct RunArgs {
     /// Manda o prompt para a última thread do checkout do diretório atual.
     #[arg(long = "continue", id = "resume")]
     pub resume: bool,
+    /// O modelo do turno, `provider/model-id[effort=LEVEL]`, que fica sendo o da thread. Sem ele,
+    /// vale o do último turno da thread, depois o da setting `model` e, sem ela, o padrão do
+    /// primeiro provider com credencial.
+    #[arg(long, value_name = "PROVIDER/MODEL")]
+    pub model: Option<ModelSpec>,
     /// Imprime só o resultado no fim, em JSON: thread, turno, estado, motivo de parada ou falha
     /// e uso.
     #[arg(long)]

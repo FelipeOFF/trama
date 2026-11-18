@@ -28,10 +28,12 @@ enum RunError {
 }
 
 impl RunError {
-    /// O código de saída: o prompt vazio é um erro de uso.
+    /// O código de saída: o prompt vazio, um provider ou modelo que não existe e settings que não
+    /// valem são erros de uso.
     const fn status(&self) -> u8 {
         match self {
             Self::EmptyPrompt => output::USAGE,
+            Self::Runtime(error) if error.is_usage() => output::USAGE,
             Self::Stdin(_)
             | Self::CurrentDir(_)
             | Self::NothingToContinue(_)
@@ -59,7 +61,10 @@ async fn execute(
     args: RunArgs,
     output: &mut Output<io::Stdout, io::Stderr>,
 ) -> Result<TurnOutcome, RunError> {
-    let prompt = Prompt::text(read_prompt(args.prompt)?);
+    let mut prompt = Prompt::text(read_prompt(args.prompt)?);
+    if let Some(model) = args.model {
+        prompt = prompt.with_model(model);
+    }
     let runtime = Runtime::open(Instance::from_env()?).await?;
     let mut turn = match (args.thread, args.resume) {
         (Some(thread), _) => runtime.prompt_thread(thread, prompt).await?,

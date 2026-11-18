@@ -6,33 +6,46 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use trama_llm::credentials::{CipherKey, Credentials, KeyError, KeySource, Keychain};
+use trama_llm::credentials::{
+    CipherKey, Credentials, KeyError, KeySource, Keychain, opencode_cli_auth_files_in,
+};
 
 use crate::Instance;
-use crate::options::EnvLookup;
+use crate::options::{EnvLookup, SharedKeys};
 
-/// A variável que aponta um arquivo com a chave de cifra das credenciais, no lugar do keychain:
-/// para os sistemas sem keychain e para as instâncias de teste.
+/// A variável que aponta um arquivo com a chave de cifra das credenciais no lugar do keychain.
+///
+/// Serve aos sistemas sem keychain e às instâncias de teste. As [`crate::Options`] padrão a leem
+/// do ambiente do processo.
 pub const KEY_FILE_VAR: &str = "TRAMA_CREDENTIALS_KEY_FILE";
 
-/// As credenciais guardadas no diretório da instância, com as variáveis de `env` na frente e as
-/// chaves do CLI do `OpenCode` da pasta `home` no fim.
-pub fn for_instance(instance: &Instance, env: &EnvLookup, home: Option<&Path>) -> Credentials {
-    let credentials = match env(KEY_FILE_VAR).filter(|path| !path.trim().is_empty()) {
-        Some(path) => Credentials::new(instance.dir(), KeyFile::new(path)),
-        None => Credentials::new(instance.dir(), Keychain::default()),
-    };
-    let opencode = home
-        .map(trama_llm::credentials::opencode_cli_auth_files_at)
-        .unwrap_or_default();
+/// A fonte da chave das credenciais do processo: o arquivo de [`KEY_FILE_VAR`], quando a variável
+/// está definida, senão o keychain.
+pub fn process_keys() -> SharedKeys {
+    match std::env::var(KEY_FILE_VAR) {
+        Ok(path) if !path.trim().is_empty() => SharedKeys::new(KeyFile::new(path)),
+        _ => SharedKeys::new(Keychain::default()),
+    }
+}
+
+/// As credenciais guardadas no diretório da instância, cifradas com a chave de `keys`, com as
+/// variáveis de `env` na frente e as chaves que o CLI do `OpenCode` guarda em `home` no fim.
+pub fn for_instance(
+    instance: &Instance,
+    env: &EnvLookup,
+    keys: SharedKeys,
+    home: Option<&Path>,
+) -> Credentials {
+    let opencode = home.map(opencode_cli_auth_files_in).unwrap_or_default();
     let lookup = env.clone();
-    credentials
+    Credentials::new(instance.dir(), keys)
         .with_env(move |name| lookup(name))
         .with_opencode_auth_files(opencode)
 }
 
-/// A chave de cifra num arquivo, em 64 dígitos hexadecimais, só com permissão do dono.
-struct KeyFile {
+/// A chave de cifra das credenciais num arquivo, em 64 dígitos hexadecimais, só com permissão do
+/// dono. O arquivo nasce na primeira credencial guardada.
+pub struct KeyFile {
     path: PathBuf,
 }
 
@@ -44,7 +57,8 @@ impl std::fmt::Debug for KeyFile {
 }
 
 impl KeyFile {
-    fn new(path: impl Into<PathBuf>) -> Self {
+    /// A chave no arquivo em `path`.
+    pub fn new(path: impl Into<PathBuf>) -> Self {
         Self { path: path.into() }
     }
 

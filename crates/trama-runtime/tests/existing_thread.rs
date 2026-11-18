@@ -8,7 +8,9 @@ mod common;
 
 use std::time::Duration;
 
-use common::anthropic::{block_start, block_stop, delta, message_end, message_start, text_block};
+use common::anthropic::{
+    block_start, block_stop, delta, listed, listing, message_end, message_start, text_block,
+};
 use common::{Env, Piece, Reply, TestServer, finish, next, text_blocks};
 use serde_json::json;
 use trama_core::{Role, StopReason, ThreadId, TurnState};
@@ -202,4 +204,82 @@ async fn a_thread_that_does_not_exist_is_refused() {
         "{refused:?}"
     );
     assert!(server.requests().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_next_turn_keeps_the_model_of_the_thread_unless_the_prompt_asks_for_another() {
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    server.always(
+        "GET",
+        "/v1/models",
+        listing(vec![
+            listed("claude-opus-5-5", 32_000),
+            listed("da-thread", 10_000),
+        ]),
+    );
+    for text in ["Um", "Dois", "Três"] {
+        server.reply(answer(text));
+    }
+    let opened = env.runtime.open_workspace(env.project()).await.unwrap();
+    let first = env
+        .runtime
+        .start_thread(
+            opened.opened.checkout.id,
+            Prompt::text("Oi").with_model("anthropic/da-thread".parse().unwrap()),
+        )
+        .await
+        .unwrap();
+    let thread = first.thread();
+    finish(first).await;
+
+    let kept = env
+        .runtime
+        .prompt_thread(thread, Prompt::text("De novo"))
+        .await
+        .unwrap();
+    let kept = finish(kept).await.1;
+    let switched = env
+        .runtime
+        .prompt_thread(
+            thread,
+            Prompt::text("Troca").with_model("anthropic/claude-opus-5-5".parse().unwrap()),
+        )
+        .await
+        .unwrap();
+    let switched = finish(switched).await.1;
+
+    assert_eq!(kept.turn.model.model_id, "da-thread");
+    assert_eq!(switched.turn.model.model_id, "claude-opus-5-5");
+    let models: Vec<_> = server
+        .requests()
+        .iter()
+        .map(|request| request.json()["model"].clone())
+        .collect();
+    assert_eq!(models, ["da-thread", "da-thread", "claude-opus-5-5"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_thread_says_why_before_the_requested_model_is_checked() {
+    let server = TestServer::start().await;
+    server.reply(answer("Primeira"));
+    let env = Env::new(&server).await;
+    let thread = answered_thread(&env).await;
+    let mut other = env.other_connection();
+    let version = other.thread(thread).unwrap().mutation_version;
+    other.set_archived(thread, true, version).unwrap();
+
+    let refused = env
+        .runtime
+        .prompt_thread(
+            thread,
+            Prompt::text("De novo").with_model("nao-existe/modelo".parse().unwrap()),
+        )
+        .await
+        .unwrap_err();
+
+    assert!(
+        matches!(refused, RuntimeError::ThreadArchived { .. }),
+        "{refused:?}"
+    );
 }

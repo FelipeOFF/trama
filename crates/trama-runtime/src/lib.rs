@@ -10,10 +10,14 @@
 //!
 //! O [`auth::Auth`] cuida das credenciais e dos logins da instância sem abrir o banco: as chaves
 //! de API, os logins por assinatura e o Claude Agent. A chave de cifra das credenciais fica no
-//! keychain, ou no arquivo de [`KEY_FILE_VAR`].
+//! keychain, ou no [`KeyFile`] que [`KEY_FILE_VAR`] aponta.
 //!
 //! Cada turno em execução tem um [`TurnHandle`]: os [`TurnEvent`]s chegam por ele enquanto o
 //! turno anda, e o [`TurnOutcome`] sai dele no fim. O CLI e a UI são clientes desta API.
+//!
+//! O turno roda em qualquer provider da M3a (H02), no modelo que o [`Prompt`] pede, no da thread,
+//! no das [`Settings`] do workspace ou no padrão do primeiro provider com credencial (H17), com o
+//! limite de saída e o thinking que o catálogo do provider dá ao modelo.
 //!
 //! O crate é assíncrono, sobre tokio: o runtime precisa ser aberto e usado dentro de um runtime
 //! tokio.
@@ -28,18 +32,24 @@ mod instructions;
 mod model;
 mod options;
 mod provider_turn;
+mod providers;
 mod runtime;
+mod settings;
 mod system_prompt;
 mod threads;
 mod turn;
 
-pub use credentials::KEY_FILE_VAR;
+pub use credentials::{KEY_FILE_VAR, KeyFile};
 pub use error::RuntimeError;
 pub use instance::Instance;
-pub use model::{DEFAULT_MODEL, DEFAULT_PROVIDER};
+pub use model::{
+    ChosenModel, DEFAULT_MODEL, DEFAULT_PROVIDER, MODEL_SETTING, ModelSource, ModelSpec,
+    ModelSpecError,
+};
 pub use options::Options;
 pub use runtime::{Runtime, WorkspaceOpened};
+pub use settings::{Settings, SettingsError};
 pub use threads::ThreadSummary;
 pub use trama_db::{OpenWarning, Opened, Transcript, TurnRecord};
-pub use trama_llm::CancellationToken;
+pub use trama_llm::{CancellationToken, Effort};
 pub use turn::{Prompt, TurnEvent, TurnHandle, TurnOutcome};

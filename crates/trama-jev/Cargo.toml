@@ -1,0 +1,26 @@
+[package]
+name = "trama-jev"
+description = "Porte em Rust do fast-jev-compaction: o Jev decide quais tool calls antigas saem da thread."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+# Derivado do fast-jev-compaction (MIT); a licença original está em LICENSE-fast-jev-compaction.
+license = "MIT"
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+futures-util.workspace = true
+indexmap.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+# A ordem das chaves e o parse exato dos números reproduzem o JSON.stringify e o JSON.parse da lib.
+serde_json = { workspace = true, features = ["float_roundtrip", "preserve_order"] }
+thiserror.workspace = true
+
+[dev-dependencies]
+flate2.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync"] }
+
+[lints]
+workspace = true
