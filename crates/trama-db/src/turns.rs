@@ -16,7 +16,7 @@ use crate::threads::{claim_version, load_thread};
 use crate::workspaces::availability_of;
 use crate::{Db, DbError};
 
-pub(crate) const TURN_COLUMNS: &str = "id, thread_id, turn_index, runner_id, provider_id, model_id, state, \
+pub const TURN_COLUMNS: &str = "id, thread_id, turn_index, runner_id, provider_id, model_id, state, \
                             stop_reason, failure_category, failure_message, resume_at, \
                             input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, \
                             started_at, finished_at";
@@ -73,7 +73,7 @@ fn state_columns(state: &TurnState) -> StateColumns {
     columns
 }
 
-pub(crate) struct RawTurn {
+pub struct RawTurn {
     id: Vec<u8>,
     thread_id: Vec<u8>,
     index: u32,
@@ -109,17 +109,7 @@ impl RawUsage {
     }
 }
 
-pub(crate) fn read_turn(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawTurn> {
-    let input: Option<i64> = row.get(11)?;
-    let usage = match input {
-        Some(input) => Some(RawUsage {
-            input,
-            output: row.get(12)?,
-            cache_read: row.get(13)?,
-            cache_write: row.get(14)?,
-        }),
-        None => None,
-    };
+pub fn read_turn(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawTurn> {
     Ok(RawTurn {
         id: row.get(0)?,
         thread_id: row.get(1)?,
@@ -132,9 +122,22 @@ pub(crate) fn read_turn(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawTurn> {
         category: row.get(8)?,
         message: row.get(9)?,
         resume_at: row.get(10)?,
-        usage,
+        usage: read_usage(row)?,
         started_at: row.get(15)?,
         finished_at: row.get(16)?,
+    })
+}
+
+fn read_usage(row: &rusqlite::Row<'_>) -> rusqlite::Result<Option<RawUsage>> {
+    let input: Option<i64> = row.get(11)?;
+    Ok(match input {
+        Some(input) => Some(RawUsage {
+            input,
+            output: row.get(12)?,
+            cache_read: row.get(13)?,
+            cache_write: row.get(14)?,
+        }),
+        None => None,
     })
 }
 
@@ -181,7 +184,7 @@ impl RawTurn {
     }
 }
 
-pub(crate) struct RawMessage {
+pub struct RawMessage {
     id: Vec<u8>,
     thread_id: Vec<u8>,
     turn_id: Vec<u8>,
@@ -192,7 +195,7 @@ pub(crate) struct RawMessage {
     created_at: i64,
 }
 
-pub(crate) fn read_message(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawMessage> {
+pub fn read_message(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawMessage> {
     Ok(RawMessage {
         id: row.get(0)?,
         thread_id: row.get(1)?,
@@ -224,7 +227,7 @@ impl RawMessage {
     }
 }
 
-pub(crate) fn load_turn(conn: &rusqlite::Connection, id: TurnId) -> Result<Turn, DbError> {
+pub fn load_turn(conn: &rusqlite::Connection, id: TurnId) -> Result<Turn, DbError> {
     conn.query_row(
         &format!("SELECT {TURN_COLUMNS} FROM turns WHERE id = ?1"),
         [id.as_bytes()],
@@ -259,7 +262,7 @@ fn load_runner(tx: &Transaction<'_>) -> Result<Option<Runner>, DbError> {
 }
 
 /// O runner local, criado na primeira vez em que é pedido.
-pub(crate) fn local_runner_in(tx: &Transaction<'_>, now: Timestamp) -> Result<Runner, DbError> {
+pub fn local_runner_in(tx: &Transaction<'_>, now: Timestamp) -> Result<Runner, DbError> {
     if let Some(runner) = load_runner(tx)? {
         return Ok(runner);
     }
@@ -277,7 +280,7 @@ pub(crate) fn local_runner_in(tx: &Transaction<'_>, now: Timestamp) -> Result<Ru
 ///
 /// O próximo `seq` do turno é lido uma vez, e cada mensagem entra com `seq` seguido pelo mesmo
 /// statement preparado.
-pub(crate) fn insert_messages(
+pub fn insert_messages(
     tx: &Transaction<'_>,
     turn: &Turn,
     role: Role,
@@ -336,15 +339,12 @@ fn prompt_refusal(tx: &Transaction<'_>, thread: &Thread) -> Result<Option<DbErro
 }
 
 /// Recusa prompt numa thread arquivada ou de checkout indisponível.
-pub(crate) fn ensure_accepts_prompt(tx: &Transaction<'_>, thread: &Thread) -> Result<(), DbError> {
+pub fn ensure_accepts_prompt(tx: &Transaction<'_>, thread: &Thread) -> Result<(), DbError> {
     prompt_refusal(tx, thread)?.map_or(Ok(()), Err)
 }
 
 /// O turno aberto da thread, se houver; há no máximo um.
-pub(crate) fn open_turn_id(
-    tx: &Transaction<'_>,
-    thread: ThreadId,
-) -> Result<Option<TurnId>, DbError> {
+pub fn open_turn_id(tx: &Transaction<'_>, thread: ThreadId) -> Result<Option<TurnId>, DbError> {
     let found: Option<Vec<u8>> = tx
         .query_row(
             "SELECT id FROM turns WHERE thread_id = ?1
@@ -357,7 +357,7 @@ pub(crate) fn open_turn_id(
 }
 
 /// O turno, se ele ainda está aberto; um turno em estado final não recebe mensagens.
-pub(crate) fn load_open_turn(tx: &Transaction<'_>, id: TurnId) -> Result<Turn, DbError> {
+pub fn load_open_turn(tx: &Transaction<'_>, id: TurnId) -> Result<Turn, DbError> {
     let turn = load_turn(tx, id)?;
     if turn.state.is_final() {
         return Err(DbError::TurnClosed {
@@ -385,22 +385,22 @@ impl Submitted {
     /// O turno e a mensagem, se o prompt abriu um turno.
     pub fn turn(self) -> Option<(Turn, Message)> {
         match self {
-            Submitted::Started { turn, message } => Some((*turn, *message)),
-            Submitted::Queued(_) => None,
+            Self::Started { turn, message } => Some((*turn, *message)),
+            Self::Queued(_) => None,
         }
     }
 
     /// A mensagem na fila, se o prompt entrou na fila.
     pub fn queued(self) -> Option<QueuedMessage> {
         match self {
-            Submitted::Queued(queued) => Some(queued),
-            Submitted::Started { .. } => None,
+            Self::Queued(queued) => Some(queued),
+            Self::Started { .. } => None,
         }
     }
 }
 
 /// Abre um turno `pending` na thread, com uma mensagem `user` para cada conteúdo, em ordem.
-pub(crate) fn open_turn_with(
+pub fn open_turn_with(
     tx: &Transaction<'_>,
     thread: ThreadId,
     model: &ModelRef,
@@ -438,7 +438,7 @@ pub(crate) fn open_turn_with(
 }
 
 /// Abre um turno com as mensagens da fila, em ordem, seguidas do conteúdo novo; a fila esvazia.
-pub(crate) fn open_turn_after_queue(
+pub fn open_turn_after_queue(
     tx: &Transaction<'_>,
     thread: ThreadId,
     model: &ModelRef,
@@ -453,7 +453,7 @@ pub(crate) fn open_turn_after_queue(
 /// Leva o turno a `next` dentro da transação: confere a transição, sobe a `mutation_version`,
 /// grava o estado e, se o turno terminou com mensagens na fila, abre o próximo turno com elas.
 /// Numa thread arquivada ou de checkout indisponível, a fila fica guardada.
-pub(crate) fn advance_in(
+pub fn advance_in(
     tx: &Transaction<'_>,
     turn: TurnId,
     next: &TurnState,
@@ -476,7 +476,7 @@ pub(crate) fn advance_in(
 }
 
 /// Grava o novo estado do turno; um estado final ganha `finished_at`.
-pub(crate) fn set_turn_state(
+pub fn set_turn_state(
     tx: &Transaction<'_>,
     turn: TurnId,
     next: &TurnState,
@@ -553,7 +553,7 @@ impl Db {
             let (turn, mut messages) = open_turn_after_queue(tx, thread, &model, content, now)?;
             let message = messages
                 .pop()
-                .expect("o turno abre com a mensagem do prompt");
+                .ok_or_else(|| unknown("messages", "o prompt não gerou mensagem"))?;
             Ok(Submitted::Started {
                 turn: Box::new(turn),
                 message: Box::new(message),
@@ -590,7 +590,9 @@ impl Db {
             let current = load_open_turn(tx, turn)?;
             claim_version(tx, current.thread_id, expected, now)?;
             let mut messages = insert_messages(tx, &current, role, &[content], now)?;
-            Ok(messages.pop().expect("uma mensagem gravada"))
+            messages
+                .pop()
+                .ok_or_else(|| unknown("messages", "nenhuma mensagem gravada"))
         })
     }
 

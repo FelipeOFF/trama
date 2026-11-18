@@ -59,7 +59,7 @@ impl WsReply {
             .filter_map(|line| line.strip_prefix("data: "))
             .map(|data| WsFrame::Text(data.to_owned()))
             .collect();
-        WsReply {
+        Self {
             frames,
             ending: WsEnding::Wait,
         }
@@ -72,14 +72,14 @@ impl WsReply {
     }
 
     /// Troca o que a conexão faz depois da resposta.
-    pub fn ending(mut self, ending: WsEnding) -> Self {
+    pub const fn ending(mut self, ending: WsEnding) -> Self {
         self.ending = ending;
         self
     }
 }
 
 /// O que o cliente mandou numa conexão.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Heard {
     /// Uma mensagem de texto, lida como JSON.
     Message(serde_json::Value),
@@ -147,7 +147,7 @@ pub(super) async fn serve(mut socket: TcpStream, request: &Recorded, state: Arc<
             .unwrap()
             .websocket
             .heard
-            .push((connection, heard))
+            .push((connection, heard));
     };
     loop {
         let message = match ws.next().await {
@@ -178,7 +178,11 @@ pub(super) async fn serve(mut socket: TcpStream, request: &Recorded, state: Arc<
 }
 
 /// Toca a resposta; `false` quando a conexão não segue.
-async fn play(ws: &mut WebSocketStream<TcpStream>, reply: WsReply, hear: &impl Fn(Heard)) -> bool {
+async fn play(
+    ws: &mut WebSocketStream<TcpStream>,
+    reply: WsReply,
+    hear: &(impl Fn(Heard) + Sync),
+) -> bool {
     for frame in reply.frames {
         match frame {
             WsFrame::Text(text) => {
@@ -220,7 +224,7 @@ async fn play(ws: &mut WebSocketStream<TcpStream>, reply: WsReply, hear: &impl F
 }
 
 /// Lê até o heartbeat do cliente; `false` quando a conexão acaba antes.
-async fn await_ping(ws: &mut WebSocketStream<TcpStream>, hear: &impl Fn(Heard)) -> bool {
+async fn await_ping(ws: &mut WebSocketStream<TcpStream>, hear: &(impl Fn(Heard) + Sync)) -> bool {
     loop {
         match ws.next().await {
             Some(Ok(Message::Ping(_))) => {

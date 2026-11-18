@@ -1,6 +1,9 @@
 //! Repositórios de um workspace: pasta com `.git` direto nela, worktree git ligado, subpasta e
 //! repositório bare de fora, listagem com disponibilidade e persistência.
 
+// Asserções e preparação de fixtures devem falhar imediatamente no teste.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stderr)]
+
 mod common;
 
 use std::fs;
@@ -275,7 +278,7 @@ fn a_workspace_from_an_m1_database_registers_its_repository_when_its_checkout_is
         )
         .unwrap();
     }
-    let mut db = Db::open(&path, env.clock.clone()).unwrap();
+    let mut db = Db::open(&path, env.clock).unwrap();
 
     let opened = db.open_workspace(&repo).unwrap();
 

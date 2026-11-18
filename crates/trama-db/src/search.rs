@@ -14,7 +14,7 @@ use crate::git;
 /// simbólicos e ignora as pastas que não consegue ler. Os submódulos do repositório da raiz
 /// nunca contam. Ela não segue o `.gitignore`: numa raiz com git, desce também por pastas grandes
 /// e ignoradas, como `node_modules` ou `target`.
-pub(crate) fn inner_repositories(root: &Path) -> Vec<PathBuf> {
+pub fn inner_repositories(root: &Path) -> Vec<PathBuf> {
     let submodules = Submodules::of(root);
     let mut found = Vec::new();
     let mut pending = vec![root.to_path_buf()];
@@ -35,7 +35,7 @@ pub(crate) fn inner_repositories(root: &Path) -> Vec<PathBuf> {
 /// Se a busca a partir de `root` encontra `folder`, sem percorrer o resto do workspace: `folder`
 /// tem `.git` direto nela, fica dentro de `root` sem pasta oculta, link simbólico nem outra pasta
 /// com `.git` no caminho e não é submódulo do repositório da raiz.
-pub(crate) fn finds(root: &Path, folder: &Path) -> bool {
+pub fn finds(root: &Path, folder: &Path) -> bool {
     let Ok(relative) = folder.strip_prefix(root) else {
         return false;
     };
@@ -84,9 +84,9 @@ struct Submodules {
 }
 
 impl Submodules {
-    fn of(root: &Path) -> Submodules {
+    fn of(root: &Path) -> Self {
         let Some(git_dir) = git::git_dir(root) else {
-            return Submodules {
+            return Self {
                 declared: Vec::new(),
                 modules: Vec::new(),
             };
@@ -99,7 +99,7 @@ impl Submodules {
             .into_iter()
             .map(|path| root.join(path))
             .collect();
-        Submodules { declared, modules }
+        Self { declared, modules }
     }
 
     fn contains(&self, folder: &Path) -> bool {

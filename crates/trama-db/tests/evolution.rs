@@ -1,6 +1,9 @@
 //! Evolução do conteúdo das mensagens na leitura: o formato antigo volta na versão atual e é
-//! regravado nela sem subir a mutation_version (D29); o que não chega à versão atual falha com
+//! regravado nela sem subir a `mutation_version` (D29); o que não chega à versão atual falha com
 //! erro tipado e fica como estava.
+
+// Asserções e preparação de fixtures devem falhar imediatamente no teste.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stderr)]
 
 mod common;
 

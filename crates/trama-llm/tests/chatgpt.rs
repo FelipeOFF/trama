@@ -1,5 +1,8 @@
-//! O provider ChatGPT no backend do Codex (F17, F18): os headers de conta e de thread, o corpo,
+//! O provider `ChatGPT` no backend do Codex (F17, F18): os headers de conta e de thread, o corpo,
 //! o WebSocket e a renovação do access token direto no emissor, com o cache de 300 s.
+
+// Asserções e preparação de fixtures devem falhar imediatamente no teste.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stderr)]
 
 mod common;
 
@@ -17,7 +20,7 @@ use common::openai::{
 use common::{Piece, Reply, TestServer, WsReply, collect, message};
 use serde_json::json;
 use trama_core::{FailureCategory, Role, ThreadId};
-use trama_llm::chatgpt::{ChatGpt, DEFAULT_CLIENT_ID};
+use trama_llm::chatgpt::{ChatGpt, ChatGptLogin, DEFAULT_CLIENT_ID};
 use trama_llm::credentials::{Credentials, ProviderId};
 use trama_llm::{
     CancellationToken, Effort, Failure, Model, Outcome, Provider, Request, RetryPolicy,
@@ -55,6 +58,30 @@ async fn outcome(provider: &ChatGpt, request: Request) -> Outcome {
     match events.last() {
         Some(StreamEvent::End(end)) => end.outcome.clone(),
         other => panic!("o stream não terminou com o fim: {other:?}"),
+    }
+}
+
+#[test]
+fn debug_identifies_the_backend_without_exposing_the_account_or_tokens() {
+    let (_dir, credentials) = credentials();
+    signed_in(
+        &credentials,
+        &ProviderId::ChatGpt,
+        "access-token-secret",
+        3600,
+        Some("private-account"),
+    );
+    let provider = ChatGptLogin::new(credentials)
+        .provider()
+        .with_base_url("http://localhost:1234/codex")
+        .without_websocket();
+
+    let debug = format!("{provider:?}");
+
+    assert!(debug.starts_with("ChatGpt {"), "{debug}");
+    assert!(debug.contains("http://localhost:1234/codex"), "{debug}");
+    for secret in ["access-token-secret", "rt-guardado", "private-account"] {
+        assert!(!debug.contains(secret), "o diagnóstico expôs {secret}");
     }
 }
 
@@ -145,7 +172,7 @@ async fn the_codex_body_always_has_instructions_and_no_output_limit() {
     let bodies: Vec<_> = backend
         .requests()
         .iter()
-        .map(|request| request.json())
+        .map(common::server::Recorded::json)
         .collect();
     for body in &bodies {
         assert_eq!(body.get("max_output_tokens"), None, "{body}");

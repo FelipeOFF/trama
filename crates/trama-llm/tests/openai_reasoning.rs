@@ -1,4 +1,7 @@
-//! O raciocínio que o request da OpenAI pede, pelas capacidades do modelo no catálogo (F30).
+//! O raciocínio que o request da `OpenAI` pede, pelas capacidades do modelo no catálogo (F30).
+
+// Asserções e preparação de fixtures devem falhar imediatamente no teste.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stderr)]
 
 mod common;
 
@@ -10,7 +13,7 @@ use serde_json::{Value, json};
 use trama_core::Role;
 use trama_llm::{CancellationToken, Effort, Model, OpenAi, Provider, Request, Thinking};
 
-/// A API e o backend do ChatGPT, com o catálogo já lido: o gpt-5.6-sol da tabela fixa, um modelo
+/// A API e o backend do `ChatGPT`, com o catálogo já lido: o gpt-5.6-sol da tabela fixa, um modelo
 /// do catálogo que aceita `none` e um que não aceita.
 async fn models() -> (TestServer, OpenAi, Vec<Model>) {
     let api = TestServer::start().await;

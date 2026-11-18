@@ -167,7 +167,7 @@ struct UsageMetadata {
 impl UsageMetadata {
     /// Junta o uso que chegou ao anterior: cada contador que vem substitui o anterior, e o que
     /// falta fica como estava (F12).
-    fn update(&mut self, new: UsageMetadata) {
+    fn update(&mut self, new: Self) {
         let fields = [
             (new.prompt_token_count, &mut self.prompt_token_count),
             (
@@ -228,7 +228,7 @@ enum Open {
 
 impl GenerateContent {
     /// Um índice novo, fechando o bloco que recebia pedaços.
-    fn new_block(&mut self) -> usize {
+    const fn new_block(&mut self) -> usize {
         self.open = None;
         let index = self.next;
         self.next += 1;

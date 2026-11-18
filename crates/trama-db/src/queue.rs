@@ -68,7 +68,7 @@ fn read_queue(
 }
 
 /// Põe o conteúdo no fim da fila da thread.
-pub(crate) fn enqueue(
+pub fn enqueue(
     tx: &Transaction<'_>,
     thread: ThreadId,
     content: &[ContentBlock],
@@ -103,7 +103,7 @@ pub(crate) fn enqueue(
 }
 
 /// Tira todas as mensagens da fila da thread e devolve o conteúdo delas, na ordem da fila.
-pub(crate) fn take_queue(
+pub fn take_queue(
     tx: &Transaction<'_>,
     thread: ThreadId,
 ) -> Result<Vec<Vec<ContentBlock>>, DbError> {

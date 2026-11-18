@@ -1,6 +1,9 @@
 //! Árvore a partir de uma revisão git: os arquivos da revisão entram numa árvore nova, que guarda
 //! a revisão base, sem que o git rode hooks ou peça nada no terminal.
 
+// Asserções e preparação de fixtures devem falhar imediatamente no teste.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stderr)]
+
 mod common;
 
 use std::fs;
@@ -408,7 +411,7 @@ fn the_revision_is_read_the_same_under_a_git_environment_and_configs_that_break_
         ("GIT_CONFIG_SYSTEM", broken.clone()),
         ("GIT_CONFIG_COUNT", PathBuf::from("1")),
         ("GIT_CONFIG_KEY_0", PathBuf::from("include.path")),
-        ("GIT_CONFIG_VALUE_0", broken.clone()),
+        ("GIT_CONFIG_VALUE_0", broken),
         ("GIT_DIR", dir.path().join("nenhum")),
         ("GIT_OBJECT_DIRECTORY", dir.path().join("objetos-vazios")),
         ("GIT_TERMINAL_PROMPT", PathBuf::from("1")),

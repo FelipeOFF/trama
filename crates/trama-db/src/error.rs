@@ -36,7 +36,7 @@ pub enum DbError {
         pragma: &'static str,
         /// O valor exigido.
         expected: &'static str,
-        /// O valor que a SQLite devolveu.
+        /// O valor que a `SQLite` devolveu.
         actual: String,
     },
     /// O caminho aberto não é um diretório existente com caminho em UTF-8.
@@ -139,7 +139,7 @@ pub enum DbError {
     /// pôde ser escrito; nada foi gravado no banco.
     #[error(transparent)]
     Sync(#[from] trama_sync::SyncError),
-    /// Erro da SQLite.
+    /// Erro da `SQLite`.
     #[error(transparent)]
     Sqlite(#[from] rusqlite::Error),
 }

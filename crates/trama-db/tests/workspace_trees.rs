@@ -2,6 +2,9 @@
 //! pastas dos repositórios, cada checkout de repositório tem a própria árvore, e o sync da raiz
 //! roda também o sync dos checkouts dos repositórios.
 
+// Asserções e preparação de fixtures devem falhar imediatamente no teste.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stderr)]
+
 mod common;
 
 use std::fs;

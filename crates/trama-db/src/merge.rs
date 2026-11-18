@@ -1,7 +1,9 @@
 //! O merge de uma linha do tempo em outra da mesma árvore, e a consulta que diz antes se ele pode
 //! acontecer.
 
+use rusqlite::Transaction;
 use std::path::PathBuf;
+use trama_sync::Tree as Document;
 
 use trama_core::{CheckoutId, Timeline, TimelineId, TreeId};
 use trama_sync::{PostponeReason, Postponed};
@@ -75,11 +77,11 @@ pub enum MergeUnavailable {
 
 impl DiskWarning for MergeWarning {
     fn not_writable(checkout: CheckoutId, reason: String) -> Self {
-        MergeWarning::NotWritable { checkout, reason }
+        Self::NotWritable { checkout, reason }
     }
 
     fn postponed(checkout: CheckoutId, postponed: Postponed) -> Self {
-        MergeWarning::Postponed {
+        Self::Postponed {
             checkout,
             path: PathBuf::from(postponed.path),
             reason: postponed.reason,
@@ -148,41 +150,82 @@ impl Db {
             // Nada que esteja só no disco dos checkouts das duas linhas do tempo fica de fora. Um
             // checkout cujo diretório sumiu não tem o que importar nem onde escrever.
             let mounting = trees::mounting(tx, &[source.id, target.id])?;
-            let mut available = Vec::new();
-            for timeline in [&source, &target] {
-                for mounted in mounting
-                    .iter()
-                    .filter(|mounted| mounted.timeline == timeline.id)
-                {
-                    if !mounted.root.is_dir() {
-                        warnings.push(MergeWarning::CheckoutUnavailable {
-                            checkout: mounted.checkout,
-                        });
-                        continue;
-                    }
-                    sync::import(tx, &mut tree, mounted.checkout, timeline, clock.now())?;
-                    available.push(mounted);
-                }
-            }
-            let heads = tree.union(&trees::heads(tx, source.id)?, &trees::heads(tx, target.id)?)?;
-            trees::set_heads(tx, target.id, &heads)?;
-            let files = tree.files(&heads)?;
-            for mounted in available
-                .iter()
-                .filter(|mounted| mounted.timeline == target.id)
-            {
-                warnings.extend(sync::write_disk(
-                    tx,
-                    mounted.checkout,
-                    target.tree_id,
-                    &heads,
-                    Some(&files),
-                )?);
-            }
+            let available = import_mounted(
+                tx,
+                &mut tree,
+                [&source, &target],
+                &mounting,
+                clock,
+                &mut warnings,
+            )?;
+            let heads = unite(tx, &tree, source.id, target.id)?;
+            warnings.extend(write_merged(tx, &target, &tree, &heads, &available)?);
             Ok(Merged {
                 timeline: trees::timeline(tx, target.id)?,
                 warnings,
             })
         })
     }
+}
+
+fn import_mounted<'a>(
+    tx: &Transaction<'_>,
+    tree: &mut Document,
+    timelines: [&Timeline; 2],
+    mounting: &'a [trees::Mounting],
+    clock: &dyn trama_core::Clock,
+    warnings: &mut Vec<MergeWarning>,
+) -> Result<Vec<&'a trees::Mounting>, DbError> {
+    let mut available = Vec::new();
+    for timeline in timelines {
+        for mounted in mounting
+            .iter()
+            .filter(|mounted| mounted.timeline == timeline.id)
+        {
+            if !mounted.root.is_dir() {
+                warnings.push(MergeWarning::CheckoutUnavailable {
+                    checkout: mounted.checkout,
+                });
+                continue;
+            }
+            sync::import(tx, tree, mounted.checkout, timeline, clock.now())?;
+            available.push(mounted);
+        }
+    }
+    Ok(available)
+}
+
+fn write_merged(
+    tx: &Transaction<'_>,
+    target: &Timeline,
+    tree: &Document,
+    heads: &trama_sync::Heads,
+    available: &[&trees::Mounting],
+) -> Result<Vec<MergeWarning>, DbError> {
+    let mut warnings = Vec::new();
+    let files = tree.files(heads)?;
+    for mounted in available
+        .iter()
+        .filter(|mounted| mounted.timeline == target.id)
+    {
+        warnings.extend(sync::write_disk(
+            tx,
+            mounted.checkout,
+            target.tree_id,
+            heads,
+            Some(&files),
+        )?);
+    }
+    Ok(warnings)
+}
+
+fn unite(
+    tx: &Transaction<'_>,
+    tree: &Document,
+    source: TimelineId,
+    target: TimelineId,
+) -> Result<trama_sync::Heads, DbError> {
+    let heads = tree.union(&trees::heads(tx, source)?, &trees::heads(tx, target)?)?;
+    trees::set_heads(tx, target, &heads)?;
+    Ok(heads)
 }

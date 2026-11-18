@@ -89,7 +89,7 @@ pub enum UnsafePath {
 /// Se o caminho, separado por `/`, pode ser escrito no checkout: relativo, sem `..`, sem `.git` em
 /// nenhum nível e fora dos caminhos de `excluded`, relativos à raiz, como o marcador, sem
 /// diferenciar maiúsculas.
-pub(crate) fn check_path(path: &str, excluded: &[PathBuf]) -> Result<(), UnsafePath> {
+pub fn check_path(path: &str, excluded: &[PathBuf]) -> Result<(), UnsafePath> {
     let native = Path::new(path);
     if path.starts_with('/') || native.has_root() || native.is_absolute() {
         return Err(UnsafePath::Absolute);
@@ -119,7 +119,7 @@ pub(crate) fn check_path(path: &str, excluded: &[PathBuf]) -> Result<(), UnsafeP
 
 impl Pack {
     /// O pacote em bytes, no formato descrito no módulo.
-    pub fn to_bytes(&self) -> Vec<u8> {
+    pub fn to_bytes(&self) -> Result<Vec<u8>, PackError> {
         let mut out = Vec::new();
         out.extend_from_slice(MAGIC);
         out.extend_from_slice(&VERSION.to_le_bytes());
@@ -127,22 +127,22 @@ impl Pack {
         out.extend_from_slice(&self.epoch.to_le_bytes());
         out.extend_from_slice(self.timeline.as_bytes());
         let heads = self.heads.to_bytes();
-        put_count(&mut out, heads.len() / 32);
+        put_count(&mut out, heads.len() / 32)?;
         out.extend_from_slice(&heads);
-        put_count(&mut out, self.changes.len());
+        put_count(&mut out, self.changes.len())?;
         for change in &self.changes {
             put_bytes(&mut out, change.bytes());
         }
-        put_count(&mut out, self.blobs.len());
+        put_count(&mut out, self.blobs.len())?;
         for blob in &self.blobs {
             out.extend_from_slice(blob.hash.as_bytes());
             put_bytes(&mut out, &blob.bytes);
         }
-        out
+        Ok(out)
     }
 
     /// Lê um pacote gravado por [`Pack::to_bytes`].
-    pub fn from_bytes(bytes: &[u8]) -> Result<Pack, PackError> {
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, PackError> {
         let mut input = Input(bytes);
         if input.take(MAGIC.len())? != MAGIC {
             return Err(format_error("a assinatura não é a de um pacote"));
@@ -154,24 +154,13 @@ impl Pack {
         let tree = TreeId::from_bytes(input.take(16)?).map_err(format_error)?;
         let epoch = u64::from_le_bytes(input.array()?);
         let timeline = TimelineId::from_bytes(input.take(16)?).map_err(format_error)?;
-        let count = input.count()?;
-        let heads = input.take(count.checked_mul(32).ok_or_else(too_long)?)?;
-        let heads = Heads::from_bytes(heads).map_err(format_error)?;
-        let mut changes = Vec::new();
-        for _ in 0..input.count()? {
-            let bytes = input.sized()?;
-            changes.push(Change::from_bytes(bytes).map_err(format_error)?);
-        }
-        let mut blobs = Vec::new();
-        for _ in 0..input.count()? {
-            let hash = ContentHash::from_bytes(input.take(32)?).map_err(format_error)?;
-            let bytes = input.sized()?.to_vec();
-            blobs.push(Blob { hash, bytes });
-        }
+        let heads = input.heads()?;
+        let changes = input.changes()?;
+        let blobs = input.blobs()?;
         if !input.0.is_empty() {
             return Err(format_error("sobram bytes depois dos blobs"));
         }
-        Ok(Pack {
+        Ok(Self {
             tree,
             epoch,
             timeline,
@@ -190,9 +179,10 @@ fn too_long() -> PackError {
     format_error("um tamanho passa do fim do pacote")
 }
 
-fn put_count(out: &mut Vec<u8>, count: usize) {
-    let count = u32::try_from(count).expect("um pacote tem menos de 2^32 itens de cada tipo");
+fn put_count(out: &mut Vec<u8>, count: usize) -> Result<(), PackError> {
+    let count = u32::try_from(count).map_err(|_| too_long())?;
     out.extend_from_slice(&count.to_le_bytes());
+    Ok(())
 }
 
 fn put_bytes(out: &mut Vec<u8>, bytes: &[u8]) {
@@ -204,6 +194,30 @@ fn put_bytes(out: &mut Vec<u8>, bytes: &[u8]) {
 struct Input<'a>(&'a [u8]);
 
 impl<'a> Input<'a> {
+    fn heads(&mut self) -> Result<Heads, PackError> {
+        let count = self.count()?;
+        let heads = self.take(count.checked_mul(32).ok_or_else(too_long)?)?;
+        let heads = Heads::from_bytes(heads).map_err(format_error)?;
+        Ok(heads)
+    }
+    fn changes(&mut self) -> Result<Vec<Change>, PackError> {
+        let mut changes = Vec::new();
+        for _ in 0..self.count()? {
+            let bytes = self.sized()?;
+            changes.push(Change::from_bytes(bytes).map_err(format_error)?);
+        }
+        Ok(changes)
+    }
+    fn blobs(&mut self) -> Result<Vec<Blob>, PackError> {
+        let mut blobs = Vec::new();
+        for _ in 0..self.count()? {
+            let hash = ContentHash::from_bytes(self.take(32)?).map_err(format_error)?;
+            let bytes = self.sized()?.to_vec();
+            blobs.push(Blob { hash, bytes });
+        }
+        Ok(blobs)
+    }
+
     fn take(&mut self, len: usize) -> Result<&'a [u8], PackError> {
         if len > self.0.len() {
             return Err(too_long());
@@ -215,7 +229,7 @@ impl<'a> Input<'a> {
 
     fn array<const N: usize>(&mut self) -> Result<[u8; N], PackError> {
         let bytes = self.take(N)?;
-        Ok(bytes.try_into().expect("take devolve N bytes"))
+        bytes.try_into().map_err(|_| too_long())
     }
 
     fn count(&mut self) -> Result<usize, PackError> {

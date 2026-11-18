@@ -8,11 +8,11 @@ use crate::{Effort, Thinking};
 
 /// Qual backend da Responses recebe o corpo.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(crate) enum Dialect {
-    /// A API da OpenAI e os serviços compatíveis.
+pub enum Dialect {
+    /// A API da `OpenAI` e os serviços compatíveis.
     #[default]
     Api,
-    /// O backend do Codex, do ChatGPT por assinatura: exige `instructions` e recusa
+    /// O backend do Codex, do `ChatGPT` por assinatura: exige `instructions` e recusa
     /// `max_output_tokens`, como o Codex CLI e a referência mandam.
     Codex,
     /// A Responses do Copilot: o raciocínio pede o resumo detalhado e, sem esforço, o `medium`,
@@ -20,7 +20,7 @@ pub(crate) enum Dialect {
     Copilot,
 }
 
-/// O corpo do request: sem guardar a resposta na OpenAI (`store: false`) e pedindo o raciocínio
+/// O corpo do request: sem guardar a resposta na `OpenAI` (`store: false`) e pedindo o raciocínio
 /// cifrado, que volta no request seguinte.
 ///
 /// O system prompt e as mensagens de sistema do transcript vão nas `instructions`, nessa ordem.

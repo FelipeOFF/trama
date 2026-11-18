@@ -87,79 +87,80 @@ pub struct UnknownHookEvent(pub String);
 
 impl HookEvent {
     /// Todos os eventos, na ordem da lista do Claude Code.
-    pub const ALL: [HookEvent; 33] = [
-        HookEvent::PreToolUse,
-        HookEvent::PostToolUse,
-        HookEvent::PostToolUseFailure,
-        HookEvent::PostToolBatch,
-        HookEvent::Notification,
-        HookEvent::UserPromptSubmit,
-        HookEvent::UserPromptExpansion,
-        HookEvent::SessionStart,
-        HookEvent::SessionEnd,
-        HookEvent::Stop,
-        HookEvent::StopFailure,
-        HookEvent::SubagentStart,
-        HookEvent::SubagentStop,
-        HookEvent::PreCompact,
-        HookEvent::PostCompact,
-        HookEvent::PreModelSwitch,
-        HookEvent::PostModelSwitch,
-        HookEvent::PermissionRequest,
-        HookEvent::PermissionDenied,
-        HookEvent::Setup,
-        HookEvent::TeammateIdle,
-        HookEvent::TaskCreated,
-        HookEvent::TaskCompleted,
-        HookEvent::Elicitation,
-        HookEvent::ElicitationResult,
-        HookEvent::ConfigChange,
-        HookEvent::WorktreeCreate,
-        HookEvent::WorktreeRemove,
-        HookEvent::InstructionsLoaded,
-        HookEvent::CwdChanged,
-        HookEvent::FileChanged,
-        HookEvent::DirectoryAdded,
-        HookEvent::MessageDisplay,
+    pub const ALL: [Self; 33] = [
+        Self::PreToolUse,
+        Self::PostToolUse,
+        Self::PostToolUseFailure,
+        Self::PostToolBatch,
+        Self::Notification,
+        Self::UserPromptSubmit,
+        Self::UserPromptExpansion,
+        Self::SessionStart,
+        Self::SessionEnd,
+        Self::Stop,
+        Self::StopFailure,
+        Self::SubagentStart,
+        Self::SubagentStop,
+        Self::PreCompact,
+        Self::PostCompact,
+        Self::PreModelSwitch,
+        Self::PostModelSwitch,
+        Self::PermissionRequest,
+        Self::PermissionDenied,
+        Self::Setup,
+        Self::TeammateIdle,
+        Self::TaskCreated,
+        Self::TaskCompleted,
+        Self::Elicitation,
+        Self::ElicitationResult,
+        Self::ConfigChange,
+        Self::WorktreeCreate,
+        Self::WorktreeRemove,
+        Self::InstructionsLoaded,
+        Self::CwdChanged,
+        Self::FileChanged,
+        Self::DirectoryAdded,
+        Self::MessageDisplay,
     ];
 
     /// O nome do evento, igual ao que o Claude Code usa nas configurações de hook.
     pub const fn as_str(self) -> &'static str {
-        match self {
-            HookEvent::PreToolUse => "PreToolUse",
-            HookEvent::PostToolUse => "PostToolUse",
-            HookEvent::PostToolUseFailure => "PostToolUseFailure",
-            HookEvent::PostToolBatch => "PostToolBatch",
-            HookEvent::Notification => "Notification",
-            HookEvent::UserPromptSubmit => "UserPromptSubmit",
-            HookEvent::UserPromptExpansion => "UserPromptExpansion",
-            HookEvent::SessionStart => "SessionStart",
-            HookEvent::SessionEnd => "SessionEnd",
-            HookEvent::Stop => "Stop",
-            HookEvent::StopFailure => "StopFailure",
-            HookEvent::SubagentStart => "SubagentStart",
-            HookEvent::SubagentStop => "SubagentStop",
-            HookEvent::PreCompact => "PreCompact",
-            HookEvent::PostCompact => "PostCompact",
-            HookEvent::PreModelSwitch => "PreModelSwitch",
-            HookEvent::PostModelSwitch => "PostModelSwitch",
-            HookEvent::PermissionRequest => "PermissionRequest",
-            HookEvent::PermissionDenied => "PermissionDenied",
-            HookEvent::Setup => "Setup",
-            HookEvent::TeammateIdle => "TeammateIdle",
-            HookEvent::TaskCreated => "TaskCreated",
-            HookEvent::TaskCompleted => "TaskCompleted",
-            HookEvent::Elicitation => "Elicitation",
-            HookEvent::ElicitationResult => "ElicitationResult",
-            HookEvent::ConfigChange => "ConfigChange",
-            HookEvent::WorktreeCreate => "WorktreeCreate",
-            HookEvent::WorktreeRemove => "WorktreeRemove",
-            HookEvent::InstructionsLoaded => "InstructionsLoaded",
-            HookEvent::CwdChanged => "CwdChanged",
-            HookEvent::FileChanged => "FileChanged",
-            HookEvent::DirectoryAdded => "DirectoryAdded",
-            HookEvent::MessageDisplay => "MessageDisplay",
-        }
+        const NAMES: [&str; 33] = [
+            "PreToolUse",
+            "PostToolUse",
+            "PostToolUseFailure",
+            "PostToolBatch",
+            "Notification",
+            "UserPromptSubmit",
+            "UserPromptExpansion",
+            "SessionStart",
+            "SessionEnd",
+            "Stop",
+            "StopFailure",
+            "SubagentStart",
+            "SubagentStop",
+            "PreCompact",
+            "PostCompact",
+            "PreModelSwitch",
+            "PostModelSwitch",
+            "PermissionRequest",
+            "PermissionDenied",
+            "Setup",
+            "TeammateIdle",
+            "TaskCreated",
+            "TaskCompleted",
+            "Elicitation",
+            "ElicitationResult",
+            "ConfigChange",
+            "WorktreeCreate",
+            "WorktreeRemove",
+            "InstructionsLoaded",
+            "CwdChanged",
+            "FileChanged",
+            "DirectoryAdded",
+            "MessageDisplay",
+        ];
+        NAMES[self as usize]
     }
 }
 
@@ -173,7 +174,7 @@ impl FromStr for HookEvent {
     type Err = UnknownHookEvent;
 
     fn from_str(name: &str) -> Result<Self, Self::Err> {
-        HookEvent::ALL
+        Self::ALL
             .into_iter()
             .find(|event| event.as_str() == name)
             .ok_or_else(|| UnknownHookEvent(name.to_owned()))
@@ -208,35 +209,31 @@ impl StopFailureError {
     pub const fn for_failure(category: FailureCategory) -> Self {
         use FailureCategory as Category;
         match category {
-            Category::RateLimited => StopFailureError::RateLimit,
-            Category::Authentication | Category::PermissionDenied => {
-                StopFailureError::AuthenticationFailed
-            }
-            Category::BillingOrQuota => StopFailureError::BillingError,
-            Category::NotFound => StopFailureError::ModelNotFound,
-            Category::Overloaded | Category::Timeout | Category::ServerError => {
-                StopFailureError::ServerError
-            }
+            Category::RateLimited => Self::RateLimit,
+            Category::Authentication | Category::PermissionDenied => Self::AuthenticationFailed,
+            Category::BillingOrQuota => Self::BillingError,
+            Category::NotFound => Self::ModelNotFound,
+            Category::Overloaded | Category::Timeout | Category::ServerError => Self::ServerError,
             Category::PromptTooLong { .. }
             | Category::InvalidRequest
             | Category::InvalidEncryptedContent
             | Category::ContentPolicy
-            | Category::Conflict => StopFailureError::InvalidRequest,
-            Category::Unknown | Category::Network | Category::Internal => StopFailureError::Unknown,
+            | Category::Conflict => Self::InvalidRequest,
+            Category::Unknown | Category::Network | Category::Internal => Self::Unknown,
         }
     }
 
     /// O nome do tipo, igual ao que o Claude Code põe em `error`.
     pub const fn as_str(self) -> &'static str {
         match self {
-            StopFailureError::RateLimit => "rate_limit",
-            StopFailureError::AuthenticationFailed => "authentication_failed",
-            StopFailureError::BillingError => "billing_error",
-            StopFailureError::InvalidRequest => "invalid_request",
-            StopFailureError::ModelNotFound => "model_not_found",
-            StopFailureError::ServerError => "server_error",
-            StopFailureError::MaxOutputTokens => "max_output_tokens",
-            StopFailureError::Unknown => "unknown",
+            Self::RateLimit => "rate_limit",
+            Self::AuthenticationFailed => "authentication_failed",
+            Self::BillingError => "billing_error",
+            Self::InvalidRequest => "invalid_request",
+            Self::ModelNotFound => "model_not_found",
+            Self::ServerError => "server_error",
+            Self::MaxOutputTokens => "max_output_tokens",
+            Self::Unknown => "unknown",
         }
     }
 }
@@ -267,11 +264,11 @@ impl TurnEndHook {
         match state {
             TurnState::Completed {
                 stop: StopReason::MaxTokens,
-            } => Some(TurnEndHook::StopFailure(StopFailureError::MaxOutputTokens)),
-            TurnState::Completed { .. } => Some(TurnEndHook::Stop),
-            TurnState::Failed { category, .. } => Some(TurnEndHook::StopFailure(
-                StopFailureError::for_failure(*category),
-            )),
+            } => Some(Self::StopFailure(StopFailureError::MaxOutputTokens)),
+            TurnState::Completed { .. } => Some(Self::Stop),
+            TurnState::Failed { category, .. } => {
+                Some(Self::StopFailure(StopFailureError::for_failure(*category)))
+            }
             TurnState::Cancelled
             | TurnState::Pending
             | TurnState::Streaming
@@ -282,207 +279,12 @@ impl TurnEndHook {
     /// O evento de hook do Claude Code que este fim dispara.
     pub const fn event(self) -> HookEvent {
         match self {
-            TurnEndHook::Stop => HookEvent::Stop,
-            TurnEndHook::StopFailure(_) => HookEvent::StopFailure,
+            Self::Stop => HookEvent::Stop,
+            Self::StopFailure(_) => HookEvent::StopFailure,
         }
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use std::collections::HashSet;
-
-    use super::*;
-    use crate::Timestamp;
-
-    /// A lista de eventos do Claude Code 2.1.325, na ordem em que ele a declara.
-    const CLAUDE_CODE_EVENTS: [&str; 33] = [
-        "PreToolUse",
-        "PostToolUse",
-        "PostToolUseFailure",
-        "PostToolBatch",
-        "Notification",
-        "UserPromptSubmit",
-        "UserPromptExpansion",
-        "SessionStart",
-        "SessionEnd",
-        "Stop",
-        "StopFailure",
-        "SubagentStart",
-        "SubagentStop",
-        "PreCompact",
-        "PostCompact",
-        "PreModelSwitch",
-        "PostModelSwitch",
-        "PermissionRequest",
-        "PermissionDenied",
-        "Setup",
-        "TeammateIdle",
-        "TaskCreated",
-        "TaskCompleted",
-        "Elicitation",
-        "ElicitationResult",
-        "ConfigChange",
-        "WorktreeCreate",
-        "WorktreeRemove",
-        "InstructionsLoaded",
-        "CwdChanged",
-        "FileChanged",
-        "DirectoryAdded",
-        "MessageDisplay",
-    ];
-
-    #[test]
-    fn the_names_are_the_claude_code_events_in_order() {
-        let names: Vec<&str> = HookEvent::ALL.iter().map(|event| event.as_str()).collect();
-        assert_eq!(names, CLAUDE_CODE_EVENTS);
-    }
-
-    #[test]
-    fn every_event_round_trips_through_its_name() {
-        for event in HookEvent::ALL {
-            assert_eq!(event.as_str().parse::<HookEvent>(), Ok(event));
-            assert_eq!(event.to_string(), event.as_str());
-        }
-    }
-
-    #[test]
-    fn the_thirty_three_events_are_distinct() {
-        let names: HashSet<&str> = HookEvent::ALL.iter().map(|event| event.as_str()).collect();
-        assert_eq!(names.len(), 33);
-    }
-
-    #[test]
-    fn each_failure_category_becomes_the_stop_failure_error_of_the_spec_table() {
-        use FailureCategory::*;
-        // A tabela da spec do M3a (F09).
-        let table = [
-            (RateLimited, "rate_limit"),
-            (Authentication, "authentication_failed"),
-            (PermissionDenied, "authentication_failed"),
-            (BillingOrQuota, "billing_error"),
-            (NotFound, "model_not_found"),
-            (Overloaded, "server_error"),
-            (Timeout, "server_error"),
-            (ServerError, "server_error"),
-            (PromptTooLong { tokens: None }, "invalid_request"),
-            (InvalidRequest, "invalid_request"),
-            (InvalidEncryptedContent, "invalid_request"),
-            (ContentPolicy, "invalid_request"),
-            (Conflict, "invalid_request"),
-            (Unknown, "unknown"),
-            (Network, "unknown"),
-            (Internal, "unknown"),
-        ];
-        let covered: HashSet<_> = table.iter().map(|(category, _)| *category).collect();
-        assert_eq!(covered, HashSet::from(FailureCategory::ALL));
-
-        for (category, error) in table {
-            assert_eq!(
-                StopFailureError::for_failure(category).as_str(),
-                error,
-                "{}",
-                category.as_str()
-            );
-        }
-        assert_eq!(
-            StopFailureError::for_failure(PromptTooLong {
-                tokens: Some(250_000)
-            }),
-            StopFailureError::InvalidRequest
-        );
-    }
-
-    fn failed(category: FailureCategory) -> TurnState {
-        TurnState::Failed {
-            category,
-            message: "falhou".to_owned(),
-            resume_at: None,
-        }
-    }
-
-    #[test]
-    fn a_turn_that_hit_the_output_limit_stays_completed_but_fires_stop_failure() {
-        let state = TurnState::Completed {
-            stop: StopReason::MaxTokens,
-        };
-        assert_eq!(
-            TurnEndHook::for_state(&state),
-            Some(TurnEndHook::StopFailure(StopFailureError::MaxOutputTokens))
-        );
-        assert_eq!(
-            StopFailureError::MaxOutputTokens.to_string(),
-            "max_output_tokens"
-        );
-    }
-
-    #[test]
-    fn the_other_completed_turns_fire_stop() {
-        for stop in [
-            StopReason::EndTurn,
-            StopReason::ToolUse,
-            StopReason::StopSequence,
-            StopReason::Refusal,
-        ] {
-            assert_eq!(
-                TurnEndHook::for_state(&TurnState::Completed { stop }),
-                Some(TurnEndHook::Stop),
-                "{}",
-                stop.as_str()
-            );
-        }
-    }
-
-    #[test]
-    fn a_failed_turn_fires_stop_failure_with_the_error_of_its_category() {
-        assert_eq!(
-            TurnEndHook::for_state(&failed(FailureCategory::BillingOrQuota)),
-            Some(TurnEndHook::StopFailure(StopFailureError::BillingError))
-        );
-        assert_eq!(
-            TurnEndHook::for_state(&failed(FailureCategory::Network)),
-            Some(TurnEndHook::StopFailure(StopFailureError::Unknown))
-        );
-        let limited = TurnState::Failed {
-            category: FailureCategory::RateLimited,
-            message: "limite".to_owned(),
-            resume_at: Some(Timestamp::from_millis(9_000)),
-        };
-        assert_eq!(
-            TurnEndHook::for_state(&limited),
-            Some(TurnEndHook::StopFailure(StopFailureError::RateLimit))
-        );
-    }
-
-    #[test]
-    fn a_cancelled_or_open_turn_fires_no_stop_hook() {
-        for state in [
-            TurnState::Cancelled,
-            TurnState::Pending,
-            TurnState::Streaming,
-            TurnState::Waiting {
-                resume_at: Timestamp::from_millis(9_000),
-            },
-        ] {
-            assert_eq!(TurnEndHook::for_state(&state), None, "{}", state.as_str());
-        }
-    }
-
-    #[test]
-    fn each_turn_end_hook_is_its_claude_code_event() {
-        assert_eq!(TurnEndHook::Stop.event(), HookEvent::Stop);
-        assert_eq!(
-            TurnEndHook::StopFailure(StopFailureError::Unknown).event(),
-            HookEvent::StopFailure
-        );
-    }
-
-    #[test]
-    fn an_unknown_name_is_refused_with_a_typed_error() {
-        assert_eq!(
-            "pretooluse".parse::<HookEvent>(),
-            Err(UnknownHookEvent("pretooluse".to_owned()))
-        );
-        assert!("".parse::<HookEvent>().is_err());
-    }
-}
+#[path = "hooks_tests.rs"]
+mod tests;

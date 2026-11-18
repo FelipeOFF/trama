@@ -1,0 +1,394 @@
+#!/usr/bin/env python3
+"""Portão local de qualidade; relatórios completos ficam em target/quality/."""
+
+import argparse
+import collections
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+
+ROOT = Path(__file__).resolve().parents[1]
+PRIORITY_CRATES = ("trama-core", "trama-sync", "trama-db", "trama-llm")
+CRATES = PRIORITY_CRATES
+MIN_COVERAGE = 90
+MAX_CYCLOMATIC = 15
+MIN_FREE = 20 * 1024**3
+
+
+class GateError(Exception):
+    pass
+
+
+def say(message):
+    print(message, flush=True)
+
+
+def capture(*args):
+    return subprocess.check_output(args, cwd=ROOT, text=True).strip()
+
+
+def workspace_crates():
+    metadata = json.loads(capture("cargo", "metadata", "--no-deps", "--format-version=1", "--locked"))
+    members = set(metadata["workspace_members"])
+    names = set()
+    for package in metadata["packages"]:
+        if package["id"] not in members:
+            continue
+        name = package["name"]
+        directory = Path(package["manifest_path"]).resolve().parent
+        if directory != ROOT / "crates" / name:
+            raise GateError(f"Crate {name}: o portão espera o código em crates/{name}.")
+        names.add(name)
+    if not names:
+        raise GateError("O workspace não contém crates para validar.")
+    return (tuple(name for name in PRIORITY_CRATES if name in names)
+            + tuple(sorted(names - set(PRIORITY_CRATES))))
+
+
+def disk_check():
+    subprocess.run(["df", "-h", str(Path.home())], check=True)
+    for path in (ROOT, Path.home(), Path(tempfile.gettempdir())):
+        if shutil.disk_usage(path).free < MIN_FREE:
+            raise GateError(f"Disco em {path}: libere espaço até ter 20 GiB livres.")
+
+
+def run(command, log, *, timeout=None, env=None, heavy=False):
+    if heavy:
+        disk_check()
+    say(f"Executando {command[0]} {' '.join(command[1:4])}; saída: {log.relative_to(ROOT)}")
+    started = time.monotonic()
+    with log.open("w") as output:
+        process = subprocess.Popen(command, cwd=ROOT, stdout=output,
+                                   stderr=subprocess.STDOUT, env=env, start_new_session=True)
+        try:
+            while process.poll() is None:
+                if heavy and shutil.disk_usage(ROOT).free < MIN_FREE:
+                    raise GateError("Disco abaixo de 20 GiB; etapa interrompida.")
+                if timeout is not None and time.monotonic() - started >= timeout:
+                    raise TimeoutError
+                time.sleep(1)
+        except (TimeoutError, GateError, KeyboardInterrupt):
+            os.killpg(process.pid, signal.SIGTERM)
+            try:
+                process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                os.killpg(process.pid, signal.SIGKILL)
+                process.wait()
+            if sys.exc_info()[0] is TimeoutError:
+                return 124
+            raise
+    return process.returncode
+
+
+def production(path):
+    parts = Path(path).parts
+    return (len(parts) >= 4 and parts[0] == "crates" and parts[2] == "src"
+            and path.endswith(".rs") and not Path(path).stem.endswith("_tests"))
+
+
+def changed_lines(diff):
+    result = collections.defaultdict(set)
+    path = None
+    for line in diff.splitlines():
+        if line.startswith("+++ b/"):
+            path = line[6:]
+        elif line.startswith("+++ "):
+            path = None
+        elif path and line.startswith("@@ "):
+            match = re.search(r"\+(\d+)(?:,(\d+))? @@", line)
+            if match:
+                start, count = int(match[1]), int(match[2] or 1)
+                result[path].update(range(start, start + count))
+    return result
+
+
+def lcov_lines(text):
+    result = collections.defaultdict(dict)
+    path = None
+    for line in text.splitlines():
+        if line.startswith("SF:"):
+            source = Path(line[3:])
+            try:
+                path = str(source.relative_to(ROOT)) if source.is_absolute() else str(source)
+            except ValueError:
+                path = None
+            if path and not production(path):
+                path = None
+        elif path and line.startswith("DA:"):
+            number, count, *_ = line[3:].split(",")
+            result[path][int(number)] = max(result[path].get(int(number), 0), int(count))
+    return result
+
+
+def ratio(covered, total):
+    return 100.0 * covered / total if total else None
+
+
+def coverage_stats(lines, changed=None):
+    stats = {crate: [0, 0] for crate in CRATES}
+    missing = []
+    for path, counts in lines.items():
+        for number, count in counts.items():
+            if changed is not None and number not in changed.get(path, set()):
+                continue
+            crate = stats.setdefault(Path(path).parts[1], [0, 0])
+            crate[1] += 1
+            crate[0] += bool(count)
+            if not count:
+                missing.append(f"{path}:{number}")
+    return stats, missing
+
+
+def diagnostics(log):
+    unique = {}
+    for line in log.read_text().splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if event.get("reason") != "compiler-message":
+            continue
+        msg = event["message"]
+        if msg["level"] not in ("warning", "error"):
+            continue
+        for span in msg["spans"]:
+            path = span["file_name"]
+            if span["is_primary"] and path.startswith("crates/"):
+                key = (path, span["line_start"], (msg.get("code") or {}).get("code"), msg["message"])
+                unique[key] = {"arquivo": path, "linha": span["line_start"],
+                               "lint": key[2], "mensagem": msg["message"]}
+    return list(unique.values())
+
+
+def complexity(directory):
+    violations = []
+    checked = set()
+
+    def visit(space, path):
+        if space["kind"] in ("function", "closure"):
+            # sum inclui filhos; subtraí-los dá a ciclomática desta função apenas.
+            own = space["metrics"]["cyclomatic"]["sum"] - sum(
+                child["metrics"]["cyclomatic"]["sum"] for child in space["spaces"])
+            if own > MAX_CYCLOMATIC:
+                violations.append({"arquivo": path, "linha": space["start_line"],
+                                   "função": space["name"], "ciclomática": own})
+        for child in space["spaces"]:
+            visit(child, path)
+
+    for file in directory.rglob("*.json"):
+        data = json.loads(file.read_text())
+        path = data["name"]
+        if production(path):
+            checked.add(path)
+            visit(data, path)
+    expected = {str(p.relative_to(ROOT)) for p in (ROOT / "crates").glob("*/src/**/*.rs")
+                if production(str(p.relative_to(ROOT)))}
+    if expected != checked:
+        raise GateError(f"Complexidade incompleta: {sorted(expected - checked)}")
+    return violations
+
+
+def mutations(args, out, diff):
+    results = {}
+    # Congela código e testes antes das cópias por crate, sem tocar no índice/worktree.
+    source = out / "fonte"
+    source.mkdir()
+    paths = subprocess.check_output(["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z"], cwd=ROOT)
+    for raw in paths.split(b"\0"):
+        if not raw:
+            continue
+        relative = Path(os.fsdecode(raw))
+        original = ROOT / relative
+        if original.is_file():
+            destination = source / relative
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(original, destination)
+    say(f"Base dos mutantes congelada em {source.relative_to(ROOT)}.")
+    for crate in CRATES:
+        destination = out / crate
+        destination.mkdir()
+        command = ["cargo", "mutants", "--dir", str(source), "-p", crate, "--test-workspace", "true",
+                   "--baseline", "skip", "--timeout", "120", "--build-timeout", "600",
+                   "--jobs", "2", "--output", str(destination), "--colors", "never",
+                   "--exclude", "**/*_tests.rs"]
+        if not args.all:
+            command += ["--in-diff", str(diff)]
+        with tempfile.TemporaryDirectory(prefix="mutants-", dir=out) as scratch:
+            env = os.environ | {"TMPDIR": scratch}
+            code = run(command, destination / "execução.log", timeout=args.mutation_budget,
+                       heavy=True, env=env)
+        result_file = destination / "mutants.out/outcomes.json"
+        result = json.loads(result_file.read_text()) if result_file.exists() else {}
+        results[crate] = {"saída": code, "resultado": result}
+        say(f"Mutação em {crate}: código {code}; detalhes em {destination.relative_to(ROOT)}")
+    return results
+
+
+def nightly_check(out):
+    installed = capture("rustup", "toolchain", "list").splitlines()
+    nightly = next((line.split()[0] for line in installed if line.startswith("nightly")), None)
+    if nightly is None:
+        say("Concorrência dinâmica não executada: nightly não instalado.")
+        return {"estado": "não executado: nightly não instalado"}
+    # Miri cobre o núcleo sem FFI; banco, rede e keychain exigem TSan/outro ambiente.
+    component = run(["rustup", "component", "add", "miri", "--toolchain", nightly],
+                    out / "miri-instalação.log", heavy=True)
+    if component:
+        return {"estado": "falha ao preparar Miri", "saída": component}
+    code = run(["cargo", f"+{nightly}", "miri", "test", "-p", "trama-core", "--lib"],
+               out / "miri.log", heavy=True)
+    return {"estado": "Miri em trama-core; FFI/rede fora do escopo", "saída": code}
+
+
+def summary(report, out, path):
+    rows = ["# Primeiro resultado do portão de qualidade", "",
+            f"Commit de referência: `{report['referência']}`.",
+            f"Modo: `{report['modo']}`. Relatórios: `{out.relative_to(ROOT)}`.", "",
+            "| Crate | Lints | Funções > 15 | Linhas cobertas | Mutação |",
+            "|---|---:|---:|---:|---|"]
+    for crate in CRATES:
+        lint = sum(f"/{crate}/" in d["arquivo"] for d in report["lints"])
+        complexity_count = sum(f"/{crate}/" in d["arquivo"] for d in report["complexidade"])
+        hit, total = report.get("cobertura", {}).get(crate, [0, 0])
+        cov = f"{hit}/{total} ({ratio(hit, total):.2f}%)" if total else "não medida"
+        mut = report.get("mutação", {}).get(crate, {})
+        outcome = mut.get("resultado", {})
+        counts = {key: outcome.get(key) for key in ("caught", "missed", "timeout", "unviable", "total_mutants")}
+        rows.append(f"| {crate} | {lint} | {complexity_count} | {cov} | {counts}; saída {mut.get('saída', 'não executada')} |")
+    rows += ["", f"Testes: {report.get('testes', 'não medidos')}.",
+             f"Concorrência: {report.get('concorrência', 'não executada')}.",
+             f"Falhas: {', '.join(report['falhas']) or 'nenhuma'}.", "",
+             "Testes ignorados não foram executados. Código de teste em `tests/` e `*_tests.rs` excluído.",
+             "Ciclomática por função medida pelo rust-code-analysis-cli; closures são medidas separadamente.",
+             "O full coleta todos os lints com cap-lints=warn e reprova qualquer diagnóstico; o commit usa -D warnings.",
+             "Miri não cobre rede/SQLite/keychain nem prova ausência de check-then-act lógico.", "",
+             "## Violações de complexidade", "", "```json",
+             json.dumps(report["complexidade"], ensure_ascii=False, indent=2), "```", "",
+             "## Lints", "", "```json", json.dumps(report["lints"], ensure_ascii=False, indent=2), "```", ""]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(rows))
+
+
+def main():
+    global CRATES
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("mode", choices=("commit", "full"), nargs="?", default="commit")
+    parser.add_argument("--all", action="store_true", help="No full, mutar o workspace inteiro.")
+    parser.add_argument("--report", type=Path, help="Salvar também o resultado em Markdown.")
+    parser.add_argument("--mutation-budget", type=int, default=7200,
+                        help="Limite de segundos por crate; execução incompleta reprova (padrão: 7200).")
+    args = parser.parse_args()
+    os.chdir(ROOT)
+    if args.all and args.mode != "full":
+        raise GateError("--all só vale no modo full.")
+    if args.mode == "commit":
+        if subprocess.run(["git", "diff", "--quiet"], cwd=ROOT).returncode:
+            raise GateError("Há mudanças fora do staged. Prepare os arquivos antes de validar o commit.")
+        if capture("git", "ls-files", "--others", "--exclude-standard"):
+            raise GateError("Há arquivos não rastreados. Adicione ou ignore os arquivos antes de validar.")
+    for tool in ("cargo", "rustup", "rust-code-analysis-cli"):
+        if not shutil.which(tool):
+            raise GateError(f"Falta {tool}; veja a instalação no README.md.")
+    # Evita que flags externas suprimam lints ou alterem a instrumentação.
+    for key in ("RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "RUSTDOCFLAGS"):
+        os.environ.pop(key, None)
+    os.environ["CARGO_TERM_COLOR"] = "never"
+    os.environ.setdefault("CARGO_BUILD_JOBS", "4")
+    CRATES = workspace_crates()
+    out = ROOT / "target/quality" / time.strftime("%Y%m%d-%H%M%S")
+    out.mkdir(parents=True)
+    diff = out / "staged.diff"
+    diff.write_text(subprocess.check_output(
+        ["git", "-c", "core.quotePath=false", "diff", "--cached", "--no-ext-diff",
+         "--no-renames", "--unified=0"], cwd=ROOT, text=True))
+    staged_tree = capture("git", "write-tree")
+    report = {"modo": args.mode, "referência": capture("git", "rev-parse", "HEAD"),
+              "staged": staged_tree, "falhas": [], "lints": [], "complexidade": []}
+    if run([sys.executable, "-m", "unittest", "discover", "-s", "scripts", "-p", "test_*.py"],
+           out / "script-testes.log"):
+        report["falhas"].append("regressões do script")
+    fmt = run(["cargo", "fmt", "--all", "--check"], out / "fmt.log")
+    if fmt:
+        report["falhas"].append("formatação")
+    command = ["cargo", "clippy", "--workspace", "--all-targets", "--locked",
+               "--message-format=json", "--", "-D", "warnings"]
+    if args.mode == "full":
+        command += ["--cap-lints", "warn"]
+    clippy = run(command, out / "clippy.jsonl", heavy=True)
+    report["lints"] = diagnostics(out / "clippy.jsonl")
+    if clippy or report["lints"]:
+        report["falhas"].append("clippy")
+    metrics = out / "metrics"
+    metrics.mkdir()
+    code = run(["rust-code-analysis-cli", "-m", "-O", "json", "-p", "crates", "-o", str(metrics)],
+               out / "complexidade.log")
+    if code:
+        raise GateError(f"Análise de complexidade falhou: {out / 'complexidade.log'}")
+    report["complexidade"] = complexity(metrics)
+    if report["complexidade"]:
+        report["falhas"].append("complexidade")
+    tests = run(["cargo", "llvm-cov", "--workspace", "--locked", "--lcov",
+                 "--output-path", str(out / "coverage.lcov")], out / "testes.log", heavy=True)
+    log = (out / "testes.log").read_text()
+    report["testes"] = {"aprovados": sum(map(int, re.findall(r"test result: ok\. (\d+) passed", log))),
+                        "ignorados": sum(map(int, re.findall(r"; (\d+) ignored;", log))), "saída": tests}
+    if tests:
+        report["falhas"].append("testes/cobertura")
+    if (out / "coverage.lcov").exists():
+        lines = lcov_lines((out / "coverage.lcov").read_text())
+        if not lines or any(not any(f"/{crate}/" in path for path in lines) for crate in CRATES):
+            raise GateError("Relatório de cobertura vazio ou sem algum crate.")
+        stats, missing = coverage_stats(lines)
+        changed, diff_missing = coverage_stats(lines, changed_lines(diff.read_text()))
+        report["cobertura"], report["cobertura_diff"] = stats, changed
+        (out / "linhas-sem-cobertura.txt").write_text("\n".join(missing))
+        (out / "diff-sem-cobertura.txt").write_text("\n".join(diff_missing))
+        for name, values in (("workspace", stats), ("staged", changed)):
+            hit, total = map(sum, zip(*values.values()))
+            say(f"Cobertura {name}: {hit}/{total}" + (f" ({ratio(hit, total):.2f}%)." if total else " (sem linhas executáveis)."))
+            if (total and hit * 100 < total * MIN_COVERAGE) or (name == "workspace" and not total):
+                report["falhas"].append(f"cobertura {name} < 90%")
+    if args.mode == "full":
+        if tests == 0:
+            report["mutação"] = mutations(args, out, diff)
+            if any(value["saída"] != 0 for value in report["mutação"].values()):
+                report["falhas"].append("mutação (sobreviventes, timeout ou execução incompleta)")
+        else:
+            report["falhas"].append("mutação não executada: testes falharam")
+        report["concorrência"] = nightly_check(out)
+        if report["concorrência"].get("saída", 0):
+            report["falhas"].append("Miri")
+    if args.mode == "commit" and (
+        capture("git", "write-tree") != staged_tree
+        or subprocess.run(["git", "diff", "--quiet"], cwd=ROOT).returncode
+        or capture("git", "ls-files", "--others", "--exclude-standard")
+    ):
+        report["falhas"].append("arquivos alterados durante a validação; execute novamente")
+    (out / "resultado.json").write_text(json.dumps(report, ensure_ascii=False, indent=2))
+    summary(report, out, out / "resultado.md")
+    if args.report:
+        summary(report, out, args.report)
+    say(f"Relatório: {out.relative_to(ROOT) / 'resultado.md'}")
+    if report["falhas"]:
+        say("Portão reprovado: " + ", ".join(report["falhas"]) + ".")
+        return 1
+    say("Portão aprovado.")
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (GateError, OSError, subprocess.CalledProcessError) as error:
+        say(f"Portão interrompido: {error}")
+        sys.exit(1)
+    except KeyboardInterrupt:
+        say("Portão interrompido pela pessoa; nenhuma aprovação registrada.")
+        sys.exit(130)

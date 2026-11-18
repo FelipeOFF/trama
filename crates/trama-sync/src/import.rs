@@ -29,7 +29,7 @@ pub struct IndexEntry {
 impl IndexEntry {
     /// O registro de uma entrada do disco com o conteúdo de `kind` e `hash`, do arquivo `file`.
     pub(crate) fn of(file: FileId, entry: Entry, kind: FileKind, hash: ContentHash) -> Self {
-        IndexEntry {
+        Self {
             path: entry.path,
             file,
             kind,
@@ -68,11 +68,14 @@ impl IndexEntry {
     /// Se o disco, por esta entrada, tem o arquivo da linha do tempo como ele está nela: no mesmo
     /// caminho, com o mesmo conteúdo e o mesmo bit de execução.
     pub fn reflects(&self, file: &File) -> bool {
-        self.path == file.path
-            && self.file == file.id
-            && self.kind == file.content.kind()
-            && self.hash == file.content.hash()
-            && self.executable == file.executable
+        (&self.path, self.file, self.kind, self.hash, self.executable)
+            == (
+                &file.path,
+                file.id,
+                file.content.kind(),
+                file.content.hash(),
+                file.executable,
+            )
     }
 }
 

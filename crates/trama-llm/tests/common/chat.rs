@@ -87,7 +87,7 @@ pub fn call_arguments(index: usize, piece: &str) -> String {
     )
 }
 
-pub fn usage(input: u64, output: u64, cache_read: u64) -> TokenUsage {
+pub const fn usage(input: u64, output: u64, cache_read: u64) -> TokenUsage {
     TokenUsage {
         input,
         output,

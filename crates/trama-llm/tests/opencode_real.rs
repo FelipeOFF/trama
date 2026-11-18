@@ -1,4 +1,4 @@
-//! O contrato com o OpenCode Zen e o Go reais. Desligado por padrão: custa tokens.
+//! O contrato com o `OpenCode` Zen e o Go reais. Desligado por padrão: custa tokens.
 //!
 //! ```sh
 //! OPENCODE_API_KEY=… OPENCODE_GO_API_KEY=… cargo test -p trama-llm --test opencode_real -- --ignored
@@ -7,6 +7,9 @@
 //! `OPENCODE_API_KEY` é a chave do Zen só para este teste; o provider lê a do Zen nas credenciais
 //! ou no `auth.json` do CLI. Cada teste confere a chave, lista os modelos e manda um turno ao
 //! primeiro modelo de cada API. Sem a variável, o teste avisa e passa sem chamar o serviço.
+
+// Asserções e preparação de fixtures devem falhar imediatamente no teste.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stderr)]
 
 mod common;
 

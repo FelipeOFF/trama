@@ -11,7 +11,7 @@ use crate::login::session::Subscription;
 
 /// De onde vem a credencial de cada request.
 #[derive(Clone)]
-pub(crate) enum RequestCredential {
+pub enum RequestCredential {
     /// A chave que quem chamou passou.
     Key(String),
     /// A chave resolvida nas credenciais a cada request: a variável de ambiente do provider,
@@ -31,7 +31,7 @@ pub(crate) enum RequestCredential {
 }
 
 /// A chave de um request, com os headers que vão junto dela, como a conta de um login.
-pub(crate) struct Bearer {
+pub struct Bearer {
     pub(crate) key: String,
     pub(crate) headers: HeaderMap,
 }
@@ -45,11 +45,11 @@ impl RequestCredential {
     /// A chave do request com os headers dela, ou `None` quando ele vai sem.
     pub(crate) async fn bearer(&self) -> Result<Option<Bearer>, Failure> {
         let key = match self {
-            RequestCredential::Key(key) => Some(key.clone()),
-            RequestCredential::Credentials(credentials, provider) => {
+            Self::Key(key) => Some(key.clone()),
+            Self::Credentials(credentials, provider) => {
                 Some(credentials::api_key(credentials.clone(), provider.clone()).await?)
             }
-            RequestCredential::Optional {
+            Self::Optional {
                 credentials,
                 provider,
                 variables,
@@ -57,10 +57,10 @@ impl RequestCredential {
                 credentials::optional_api_key(credentials.clone(), provider.clone(), variables)
                     .await?
             }
-            RequestCredential::Subscription(subscription) => {
+            Self::Subscription(subscription) => {
                 return subscription.bearer().await.map(Some);
             }
-            RequestCredential::None => None,
+            Self::None => None,
         };
         Ok(key.map(|key| Bearer {
             key,

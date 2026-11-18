@@ -1,6 +1,9 @@
 //! O pacote de mudanças recebido em memória: um pacote vindo de outra instância só entra inteiro,
 //! depois de conferido.
 
+// Asserções e preparação de fixtures devem falhar imediatamente no teste.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stderr)]
+
 use std::collections::HashSet;
 use std::path::PathBuf;
 
@@ -192,7 +195,9 @@ fn a_package_without_a_blob_its_changes_cite_is_refused_unless_the_tree_already_
 
 #[test]
 fn bytes_that_are_not_a_package_are_refused() {
-    let bytes = pack(&[vec![create("a.txt", text("x\n"))]], vec![]).to_bytes();
+    let bytes = pack(&[vec![create("a.txt", text("x\n"))]], vec![])
+        .to_bytes()
+        .unwrap();
 
     for broken in [
         &b"nada"[..],
@@ -205,7 +210,7 @@ fn bytes_that_are_not_a_package_are_refused() {
         ));
     }
     assert_eq!(
-        Pack::from_bytes(&bytes).unwrap().to_bytes(),
+        Pack::from_bytes(&bytes).unwrap().to_bytes().unwrap(),
         bytes,
         "o pacote lido volta aos mesmos bytes"
     );

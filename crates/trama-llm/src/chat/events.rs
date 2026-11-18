@@ -41,10 +41,10 @@ struct Choice {
 struct Delta {
     #[serde(default)]
     content: Option<String>,
-    /// O raciocínio no DeepSeek, no LM Studio e no vLLM.
+    /// O raciocínio no `DeepSeek`, no LM Studio e no vLLM.
     #[serde(default)]
     reasoning_content: Option<String>,
-    /// O raciocínio no OpenRouter e no Ollama.
+    /// O raciocínio no `OpenRouter` e no Ollama.
     #[serde(default)]
     reasoning: Option<String>,
     #[serde(default)]
@@ -137,7 +137,7 @@ pub(super) struct Chat {
 
 impl Chat {
     pub(super) fn new(provider: String) -> Self {
-        Chat {
+        Self {
             provider,
             started: false,
             next_block: 0,
@@ -149,7 +149,7 @@ impl Chat {
     }
 
     /// O índice do próximo bloco da mensagem.
-    fn open_block(&mut self) -> usize {
+    const fn open_block(&mut self) -> usize {
         let index = self.next_block;
         self.next_block += 1;
         index
@@ -206,16 +206,15 @@ impl Chat {
             .function
             .map(|function| (function.name, function.arguments))
             .unwrap_or_default();
-        let block = match open {
-            Some(block) => block,
-            None => {
-                let block = self.open_block();
-                self.open = None;
-                self.calls.push((chunk.index, block));
-                let (id, name) = (chunk.id.unwrap_or_default(), name.unwrap_or_default());
-                steps.push_back(self.tool_uses.start(block, id, name));
-                block
-            }
+        let block = if let Some(block) = open {
+            block
+        } else {
+            let block = self.open_block();
+            self.open = None;
+            self.calls.push((chunk.index, block));
+            let (id, name) = (chunk.id.unwrap_or_default(), name.unwrap_or_default());
+            steps.push_back(self.tool_uses.start(block, id, name));
+            block
         };
         if let Some(arguments) = arguments {
             steps.extend(self.tool_uses.push(block, &arguments));
@@ -279,7 +278,7 @@ impl Chat {
     }
 }
 
-/// A falha de um erro no meio do stream: pelo `code` e pelo `type`, como na OpenAI. O OpenRouter
+/// A falha de um erro no meio do stream: pelo `code` e pelo `type`, como na `OpenAI`. O `OpenRouter`
 /// manda o `code` como o status HTTP do erro, que então classifica a falha.
 fn stream_error(error: ApiError) -> Failure {
     let status = error

@@ -1,7 +1,7 @@
-//! As capacidades dos modelos da OpenAI, como na referência (F30): uma tabela fixa e, para os
-//! outros modelos, o catálogo de modelos do backend do ChatGPT.
+//! As capacidades dos modelos da `OpenAI`, como na referência (F30): uma tabela fixa e, para os
+//! outros modelos, o catálogo de modelos do backend do `ChatGPT`.
 //!
-//! O provider de chave busca o catálogo com a chave de API; o login do ChatGPT busca o mesmo
+//! O provider de chave busca o catálogo com a chave de API; o login do `ChatGPT` busca o mesmo
 //! catálogo com o token da assinatura.
 
 use std::time::Duration;
@@ -17,22 +17,22 @@ use crate::{Effort, Failure, Model, ThinkingMode, http};
 const CLIENT_VERSION: &str = "0.999.0";
 
 /// Quanto o pedido do catálogo espera pela resposta inteira, como na referência.
-pub(crate) const TIMEOUT: Duration = Duration::from_secs(5);
+pub const TIMEOUT: Duration = Duration::from_secs(5);
 
-/// A identidade do Trama nos requests do backend do ChatGPT (F20).
-pub(crate) const ORIGINATOR: &str = "trama";
+/// A identidade do Trama nos requests do backend do `ChatGPT` (F20).
+pub const ORIGINATOR: &str = "trama";
 
 /// A janela de contexto de um modelo do catálogo que não informa a dele, como na referência.
 const DEFAULT_CONTEXT_WINDOW: u64 = 272_000;
 
 /// Os modelos do catálogo, em ordem de prioridade: `GET {base_url}/models` com `token`, os
-/// headers do Trama e os `headers` de quem chama (a conta, no ChatGPT).
+/// headers do Trama e os `headers` de quem chama (a conta, no `ChatGPT`).
 ///
 /// Ficam os modelos visíveis no seletor (`visibility: list`); com `api_only`, sai também o que o
 /// catálogo marca como fora da API (`supported_in_api: false`). Sem resposta em [`TIMEOUT`],
 /// falha como `Timeout`.
-pub(crate) async fn fetch(
-    client: &reqwest::Client,
+pub async fn fetch(
+    client: &crate::http::Client,
     base_url: &str,
     token: &str,
     headers: HeaderMap,
@@ -43,7 +43,7 @@ pub(crate) async fn fetch(
         base_url.trim_end_matches('/')
     );
     let http = client
-        .get(url)
+        .get(url)?
         .header(ACCEPT, "application/json")
         .header("originator", ORIGINATOR)
         .header("openai-beta", "responses=experimental")
@@ -76,7 +76,7 @@ async fn read(http: reqwest::RequestBuilder) -> Result<Vec<Listed>, Failure> {
 
 /// O modelo `id` com as capacidades da tabela fixa; fora dela, as do catálogo; fora dos dois,
 /// sem raciocínio.
-pub(crate) fn model(id: String, catalog: &[Listed]) -> Model {
+pub fn model(id: String, catalog: &[Listed]) -> Model {
     if let Some(model) = fixed(&id) {
         return model;
     }
@@ -100,7 +100,7 @@ const UP_TO_XHIGH: &[Effort] = &[Effort::Low, Effort::Medium, Effort::High, Effo
 
 /// As capacidades fixas dos modelos que a referência conhece pelo id, que valem mesmo com o
 /// catálogo dizendo outra coisa.
-pub(crate) fn fixed(id: &str) -> Option<Model> {
+pub fn fixed(id: &str) -> Option<Model> {
     let (efforts, default, context) = match id {
         "gpt-5.6-sol" => (UP_TO_MAX, Effort::Low, 372_000),
         "gpt-5.6-terra" | "gpt-5.6-luna" => (UP_TO_MAX, Effort::Medium, 372_000),
@@ -122,9 +122,9 @@ struct Listing {
     models: Vec<Listed>,
 }
 
-/// Um modelo do catálogo, como o backend do ChatGPT o descreve.
+/// Um modelo do catálogo, como o backend do `ChatGPT` o descreve.
 #[derive(Debug, Clone, Deserialize)]
-pub(crate) struct Listed {
+pub struct Listed {
     /// O id do modelo, o que vai no request.
     pub(crate) slug: String,
     #[serde(default)]

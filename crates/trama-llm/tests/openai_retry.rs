@@ -1,5 +1,8 @@
-//! O retry do stream pela OpenAI: o 404 temporário da OpenAI, as falhas que não repetem e o
+//! O retry do stream pela `OpenAI`: o 404 temporário da `OpenAI`, as falhas que não repetem e o
 //! cancelamento durante a espera (F03, F05, F07, F21).
+
+// Asserções e preparação de fixtures devem falhar imediatamente no teste.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stderr)]
 
 mod common;
 
@@ -18,7 +21,7 @@ use trama_llm::{
 };
 
 /// Uma política com esperas curtas e sem jitter, para os testes saberem cada espera.
-fn fast() -> RetryPolicy {
+const fn fast() -> RetryPolicy {
     RetryPolicy {
         provider_delay: Duration::from_millis(5),
         provider_max_delay: Duration::from_millis(20),
@@ -31,7 +34,7 @@ fn fast() -> RetryPolicy {
 }
 
 /// Uma política com a primeira espera de 30 s, para cancelar no meio dela.
-fn slow() -> RetryPolicy {
+const fn slow() -> RetryPolicy {
     RetryPolicy {
         provider_delay: Duration::from_secs(30),
         provider_max_delay: Duration::from_secs(30),

@@ -1,6 +1,9 @@
 //! Sync do checkout com a árvore: o primeiro sync cria a árvore e a linha do tempo principal a
 //! partir do disco, e a leitura da linha do tempo devolve os arquivos.
 
+// Asserções e preparação de fixtures devem falhar imediatamente no teste.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stderr)]
+
 mod common;
 
 use std::fs;

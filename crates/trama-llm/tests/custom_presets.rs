@@ -1,6 +1,9 @@
 //! Os presets dos providers custom, o reconhecimento pelo endereço e a chave resolvida nas
 //! credenciais: a variável do preset, a guardada ou nenhuma (F17, F19).
 
+// Asserções e preparação de fixtures devem falhar imediatamente no teste.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stderr)]
+
 mod common;
 
 use std::sync::Arc;

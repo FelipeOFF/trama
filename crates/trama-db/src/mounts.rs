@@ -171,13 +171,7 @@ fn mount(
     let files = tree.files(&heads)?;
     let blobs = trees::blobs_of(tx, mounted.tree_id, &files)?;
 
-    fs::create_dir_all(dir).map_err(|error| SyncError::write(dir, error))?;
-    let exported = trama_sync::export(dir, &marker::local_paths(), &files, &[], &blobs)?;
-    // O diretório é novo: um arquivo que não pôde ser escrito derruba a montagem.
-    if let Some(postponed) = exported.postponed.first() {
-        return Err(SyncError::write(&dir.join(&postponed.path), &postponed.reason).into());
-    }
-    let index = exported.upserted;
+    let index = write_new_checkout(dir, &files, &blobs)?;
     let checkout = CheckoutId::new();
     let new = NewCheckout {
         id: checkout,
@@ -234,4 +228,18 @@ impl Db {
             }
         })
     }
+}
+
+fn write_new_checkout(
+    dir: &Path,
+    files: &[trama_sync::File],
+    blobs: &std::collections::HashMap<trama_sync::ContentHash, Vec<u8>>,
+) -> Result<Vec<trama_sync::IndexEntry>, DbError> {
+    fs::create_dir_all(dir).map_err(|error| SyncError::write(dir, error))?;
+    let exported = trama_sync::export(dir, &marker::local_paths(), files, &[], blobs)?;
+    // O diretório é novo: um arquivo que não pôde ser escrito derruba a montagem.
+    if let Some(postponed) = exported.postponed.first() {
+        return Err(SyncError::write(&dir.join(&postponed.path), &postponed.reason).into());
+    }
+    Ok(exported.upserted)
 }

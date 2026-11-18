@@ -1,5 +1,8 @@
-//! As falhas na Chat Completions: a resposta de erro, classificada como na OpenAI (pelo `code`,
+//! As falhas na Chat Completions: a resposta de erro, classificada como na `OpenAI` (pelo `code`,
 //! pelo `type` e pelo status), e o erro que chega no meio do stream (F08).
+
+// Asserções e preparação de fixtures devem falhar imediatamente no teste.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stderr)]
 
 mod common;
 

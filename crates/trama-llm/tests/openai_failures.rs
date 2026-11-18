@@ -1,5 +1,8 @@
-//! As falhas da OpenAI: a classificação pelo `code`, depois pelo `type`, depois pelo status, como
+//! As falhas da `OpenAI`: a classificação pelo `code`, depois pelo `type`, depois pelo status, como
 //! na referência, nas respostas de erro e nos eventos de erro do stream (F08).
+
+// Asserções e preparação de fixtures devem falhar imediatamente no teste.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stderr)]
 
 mod common;
 
@@ -21,6 +24,10 @@ async fn failure_of(reply: Reply) -> Failure {
 }
 
 #[tokio::test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "A matriz de eventos e resultados fica junto da asserção que descreve o protocolo."
+)]
 async fn the_code_decides_first_then_the_type_then_the_status() {
     let prompt_too_long = FailureCategory::PromptTooLong { tokens: None };
     let cases = [

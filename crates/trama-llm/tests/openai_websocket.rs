@@ -1,5 +1,8 @@
-//! A Responses da OpenAI por WebSocket: o `response.create`, os mesmos eventos do SSE, o fallback
+//! A Responses da `OpenAI` por WebSocket: o `response.create`, os mesmos eventos do SSE, o fallback
 //! para SSE, o reaproveitamento da conexão por thread e quando o WebSocket é pulado (F23).
+
+// Asserções e preparação de fixtures devem falhar imediatamente no teste.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stderr)]
 
 mod common;
 

@@ -21,7 +21,7 @@ impl ContentHash {
     }
 
     /// Os 32 bytes do hash.
-    pub fn as_bytes(&self) -> &[u8; 32] {
+    pub const fn as_bytes(&self) -> &[u8; 32] {
         &self.0
     }
 
@@ -66,35 +66,35 @@ pub enum Content {
 
 impl Content {
     /// O tipo do arquivo com este conteúdo.
-    pub fn kind(&self) -> FileKind {
+    pub const fn kind(&self) -> FileKind {
         match self {
-            Content::Text(_) => FileKind::Text,
-            Content::Binary(_) => FileKind::Binary,
-            Content::Link(_) => FileKind::Link,
+            Self::Text(_) => FileKind::Text,
+            Self::Binary(_) => FileKind::Binary,
+            Self::Link(_) => FileKind::Link,
         }
     }
 
     /// O hash do blob, quando o conteúdo é binário e o blob fica fora do documento.
-    pub fn blob(&self) -> Option<ContentHash> {
+    pub const fn blob(&self) -> Option<ContentHash> {
         match self {
-            Content::Binary(hash) => Some(*hash),
-            Content::Text(_) | Content::Link(_) => None,
+            Self::Binary(hash) => Some(*hash),
+            Self::Text(_) | Self::Link(_) => None,
         }
     }
 
     /// O hash que o índice registra deste conteúdo; num link, o do alvo.
     pub fn hash(&self) -> ContentHash {
         match self {
-            Content::Text(text) => ContentHash::of(text.as_bytes()),
-            Content::Binary(hash) => *hash,
-            Content::Link(target) => ContentHash::of(target.as_bytes()),
+            Self::Text(text) => ContentHash::of(text.as_bytes()),
+            Self::Binary(hash) => *hash,
+            Self::Link(target) => ContentHash::of(target.as_bytes()),
         }
     }
 }
 
 /// O conteúdo lido de um arquivo, com o hash que o índice registra.
 #[derive(Debug, Clone)]
-pub(crate) struct Loaded {
+pub struct Loaded {
     pub(crate) content: Content,
     pub(crate) hash: ContentHash,
     /// Os bytes, quando o conteúdo é binário e vai para um blob.
@@ -103,32 +103,32 @@ pub(crate) struct Loaded {
 
 impl Loaded {
     /// Um arquivo comum: texto UTF-8 de até [`TEXT_LIMIT`] bytes, ou binário.
-    pub(crate) fn file(bytes: Vec<u8>) -> Loaded {
+    pub(crate) fn file(bytes: Vec<u8>) -> Self {
         let hash = ContentHash::of(&bytes);
         if bytes.len() > TEXT_LIMIT {
-            return Loaded::binary(hash, bytes);
+            return Self::binary(hash, bytes);
         }
         match String::from_utf8(bytes) {
-            Ok(text) => Loaded {
+            Ok(text) => Self {
                 content: Content::Text(text),
                 hash,
                 blob: None,
             },
-            Err(error) => Loaded::binary(hash, error.into_bytes()),
+            Err(error) => Self::binary(hash, error.into_bytes()),
         }
     }
 
     /// Um symlink, pelo alvo; o hash é o do alvo.
-    pub(crate) fn link(target: String) -> Loaded {
-        Loaded {
+    pub(crate) fn link(target: String) -> Self {
+        Self {
             hash: ContentHash::of(target.as_bytes()),
             content: Content::Link(target),
             blob: None,
         }
     }
 
-    fn binary(hash: ContentHash, bytes: Vec<u8>) -> Loaded {
-        Loaded {
+    const fn binary(hash: ContentHash, bytes: Vec<u8>) -> Self {
+        Self {
             content: Content::Binary(hash),
             hash,
             blob: Some(bytes),

@@ -8,7 +8,7 @@ use serde_json::Value;
 use trama_core::{Clock, SystemClock, Timestamp};
 
 /// A resposta de um endpoint de token.
-pub(crate) enum Answer {
+pub enum Answer {
     /// Status de sucesso, com o corpo.
     Success(String),
     /// Um erro OAuth (RFC 6749, 5.2; RFC 8628, 3.5).
@@ -19,7 +19,7 @@ pub(crate) enum Answer {
 
 /// Um erro OAuth: o código e a descrição.
 #[derive(Debug, Clone, Deserialize)]
-pub(crate) struct OAuthError {
+pub struct OAuthError {
     /// O status da resposta do emissor; `None` no erro que volta pelo navegador.
     #[serde(skip)]
     pub(crate) status: Option<u16>,
@@ -46,7 +46,7 @@ impl OAuthError {
 }
 
 /// Se o código OAuth diz que o emissor recusou o cliente; os dois últimos são do GitHub.
-pub(crate) fn refuses_client(error: &str) -> bool {
+pub fn refuses_client(error: &str) -> bool {
     matches!(
         error,
         "invalid_client"
@@ -58,7 +58,7 @@ pub(crate) fn refuses_client(error: &str) -> bool {
 
 /// Os tokens que um emissor devolve.
 #[derive(Deserialize)]
-pub(crate) struct TokenResponse {
+pub struct TokenResponse {
     pub(crate) access_token: String,
     #[serde(default)]
     pub(crate) refresh_token: Option<String>,
@@ -83,17 +83,17 @@ impl TokenResponse {
 }
 
 /// Manda um formulário ao emissor e lê a resposta.
-pub(crate) async fn post_form(
-    client: &reqwest::Client,
+pub async fn post_form(
+    client: &crate::http::Client,
     url: &str,
     headers: &HeaderMap,
     fields: &[(&str, &str)],
-) -> Result<Answer, reqwest::Error> {
+) -> Result<Answer, crate::http::RequestError> {
     let body = url::form_urlencoded::Serializer::new(String::new())
         .extend_pairs(fields)
         .finish();
     let response = client
-        .post(url)
+        .post(url)?
         .headers(headers.clone())
         .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
         .body(body)
@@ -117,7 +117,7 @@ pub(crate) async fn post_form(
 
 /// As claims de um JWT, sem conferir a assinatura: o Trama só lê a conta e a expiração do token
 /// que o próprio emissor acabou de mandar.
-pub(crate) fn claims(token: &str) -> Option<Value> {
+pub fn claims(token: &str) -> Option<Value> {
     let payload = token.split('.').nth(1)?;
     let bytes = URL_SAFE_NO_PAD.decode(payload.trim_end_matches('=')).ok()?;
     serde_json::from_slice(&bytes).ok()

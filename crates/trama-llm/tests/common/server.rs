@@ -89,7 +89,7 @@ pub struct Reply {
 impl Reply {
     /// Um 200 com `text/event-stream` e o corpo num pedaço só.
     pub fn sse(body: impl Into<String>) -> Self {
-        Reply {
+        Self {
             status: 200,
             headers: vec![("content-type".to_owned(), "text/event-stream".to_owned())],
             body: vec![Piece::Bytes(body.into().into_bytes())],
@@ -99,7 +99,7 @@ impl Reply {
 
     /// Uma resposta com `status` e um corpo JSON.
     pub fn json(status: u16, body: serde_json::Value) -> Self {
-        Reply {
+        Self {
             status,
             headers: vec![("content-type".to_owned(), "application/json".to_owned())],
             body: vec![Piece::Bytes(body.to_string().into_bytes())],
@@ -109,7 +109,7 @@ impl Reply {
 
     /// Uma resposta com `status` e um corpo de texto puro.
     pub fn text(status: u16, body: &str) -> Self {
-        Reply {
+        Self {
             status,
             headers: vec![("content-type".to_owned(), "text/plain".to_owned())],
             body: vec![Piece::Bytes(body.as_bytes().to_vec())],
@@ -140,7 +140,7 @@ impl Reply {
     }
 
     /// Troca o fim da resposta.
-    pub fn ending(mut self, ending: Ending) -> Self {
+    pub const fn ending(mut self, ending: Ending) -> Self {
         self.ending = ending;
         self
     }
@@ -180,7 +180,7 @@ impl TestServer {
         let addr = listener.local_addr().unwrap();
         let state = Arc::new(Mutex::new(State::default()));
         let accept = tokio::spawn(accept(listener, Arc::clone(&state)));
-        TestServer {
+        Self {
             addr,
             state,
             accept,
@@ -309,7 +309,8 @@ async fn read_request(socket: &mut TcpStream) -> Option<Recorded> {
 pub(super) async fn write_reply(mut socket: TcpStream, reply: Reply) {
     let mut head = format!("HTTP/1.1 {} Scripted\r\n", reply.status);
     for (name, value) in &reply.headers {
-        head.push_str(&format!("{name}: {value}\r\n"));
+        use std::fmt::Write as _;
+        write!(head, "{name}: {value}\r\n").unwrap();
     }
     head.push_str("transfer-encoding: chunked\r\nconnection: close\r\n\r\n");
     if socket.write_all(head.as_bytes()).await.is_err() {

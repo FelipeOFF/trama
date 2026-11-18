@@ -2,7 +2,7 @@
 
 /// Um evento SSE completo.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct SseEvent {
+pub struct SseEvent {
     /// O campo `event:`, quando veio.
     pub(crate) event: Option<String>,
     /// As linhas `data:` do evento, juntas com `\n`.
@@ -14,7 +14,7 @@ pub(crate) struct SseEvent {
 /// Um pedaço pode cortar uma linha, um terminador `\r\n` ou um caractere UTF-8 no meio: os bytes
 /// ficam guardados até a linha fechar.
 #[derive(Debug, Default)]
-pub(crate) struct SseParser {
+pub struct SseParser {
     pending: Vec<u8>,
     event: Option<String>,
     data: Option<String>,

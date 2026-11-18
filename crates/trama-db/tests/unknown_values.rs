@@ -1,6 +1,9 @@
 //! Valores gravados que o Trama não reconhece: a leitura falha com erro tipado, sem inventar um
 //! valor no lugar.
 
+// Asserções e preparação de fixtures devem falhar imediatamente no teste.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stderr)]
+
 mod common;
 
 use common::{Env, env};

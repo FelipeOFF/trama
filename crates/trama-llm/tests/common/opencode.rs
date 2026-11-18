@@ -1,4 +1,4 @@
-//! O OpenCode Zen e o Go no servidor local de teste: a validação da chave, a listagem de modelos,
+//! O `OpenCode` Zen e o Go no servidor local de teste: a validação da chave, a listagem de modelos,
 //! o catálogo de metadados e o request de cada API.
 
 use serde_json::{Value, json};
@@ -25,12 +25,12 @@ pub fn on_server(provider: OpenCode, server: &TestServer) -> OpenCode {
         .with_retry(RetryPolicy::never())
 }
 
-/// O OpenCode Zen com uma chave fixa, no servidor de teste.
+/// O `OpenCode` Zen com uma chave fixa, no servidor de teste.
 pub fn zen(server: &TestServer) -> OpenCode {
     on_server(OpenCode::zen(ZEN_KEY), server)
 }
 
-/// O OpenCode Go com uma chave fixa, no servidor de teste.
+/// O `OpenCode` Go com uma chave fixa, no servidor de teste.
 pub fn go(server: &TestServer) -> OpenCode {
     on_server(OpenCode::go(GO_KEY), server)
 }
@@ -46,7 +46,7 @@ pub fn usage_ok() -> Reply {
     Reply::json(200, json!({ "usage": [] }))
 }
 
-/// A listagem `/v1/models` com estes ids, no formato da OpenAI.
+/// A listagem `/v1/models` com estes ids, no formato da `OpenAI`.
 pub fn listing(ids: &[&str]) -> Reply {
     let data: Vec<Value> = ids
         .iter()

@@ -143,11 +143,7 @@ fn parts(blocks: &[ContentBlock], names: &HashMap<&str, &str>) -> Vec<Value> {
                 (response, false)
             }
         };
-        match pending.take() {
-            Some(signature) if signable => part["thoughtSignature"] = json!(signature),
-            Some(alone) => parts.push(signed_empty_text(alone)),
-            None => {}
-        }
+        attach_signature(&mut parts, &mut pending, &mut part, signable);
         parts.push(part);
     }
     if let Some(alone) = pending {
@@ -159,4 +155,17 @@ fn parts(blocks: &[ContentBlock], names: &HashMap<&str, &str>) -> Vec<Value> {
 /// A parte de texto vazio em que uma assinatura chegou sozinha.
 fn signed_empty_text(signature: &str) -> Value {
     json!({ "text": "", "thoughtSignature": signature })
+}
+
+fn attach_signature(
+    parts: &mut Vec<Value>,
+    pending: &mut Option<&str>,
+    part: &mut Value,
+    signable: bool,
+) {
+    match pending.take() {
+        Some(signature) if signable => part["thoughtSignature"] = json!(signature),
+        Some(alone) => parts.push(signed_empty_text(alone)),
+        None => {}
+    }
 }

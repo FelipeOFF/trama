@@ -1,5 +1,8 @@
-//! A listagem de modelos da OpenAI (F24) e as capacidades de cada modelo, da tabela fixa e do
-//! catálogo do backend do ChatGPT (F30).
+//! A listagem de modelos da `OpenAI` (F24) e as capacidades de cada modelo, da tabela fixa e do
+//! catálogo do backend do `ChatGPT` (F30).
+
+// Asserções e preparação de fixtures devem falhar imediatamente no teste.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stderr)]
 
 mod common;
 

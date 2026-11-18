@@ -82,7 +82,8 @@ impl Heads {
 
     /// Os heads das duas linhas do tempo juntos: o estado que vê as mudanças de ambas. Os que são
     /// ancestrais de outro continuam; [`Tree::union`] os tira.
-    pub fn concat(&self, other: &Heads) -> Heads {
+    #[must_use]
+    pub fn concat(&self, other: &Self) -> Self {
         Self::new(self.0.iter().chain(&other.0).copied().collect())
     }
 }
@@ -101,12 +102,12 @@ fn decode(bytes: &[u8]) -> Result<automerge::Change, SyncError> {
 
 impl Change {
     /// Lê uma mudança nos bytes do Automerge; o hash sai dos bytes.
-    pub fn from_bytes(bytes: &[u8]) -> Result<Change, SyncError> {
-        Ok(Change::of(&decode(bytes)?))
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, SyncError> {
+        Ok(Self::of(&decode(bytes)?))
     }
 
-    fn of(change: &automerge::Change) -> Change {
-        Change {
+    fn of(change: &automerge::Change) -> Self {
+        Self {
             hash: change.hash().0,
             bytes: change.raw_bytes().to_vec(),
         }
@@ -121,7 +122,7 @@ impl Change {
     }
 
     /// O hash da mudança, que a identifica no histórico.
-    pub fn hash(&self) -> &[u8; 32] {
+    pub const fn hash(&self) -> &[u8; 32] {
         &self.hash
     }
 
@@ -211,13 +212,13 @@ pub enum Edit {
 
 impl Edit {
     /// O arquivo que a edição muda.
-    pub fn file(&self) -> FileId {
+    pub const fn file(&self) -> FileId {
         match self {
-            Edit::Create { id, .. }
-            | Edit::Rename { id, .. }
-            | Edit::Write { id, .. }
-            | Edit::SetExecutable { id, .. }
-            | Edit::Delete { id } => *id,
+            Self::Create { id, .. }
+            | Self::Rename { id, .. }
+            | Self::Write { id, .. }
+            | Self::SetExecutable { id, .. }
+            | Self::Delete { id } => *id,
         }
     }
 }
@@ -232,19 +233,19 @@ impl Tree {
     /// Uma árvore nova, com a primeira mudança: o mapa de arquivos, vazio.
     ///
     /// O `actor` identifica quem edita; cada instância usa o seu.
-    pub fn create(actor: [u8; 16], info: CommitInfo<'_>) -> Result<(Tree, Commit), SyncError> {
+    pub fn create(actor: [u8; 16], info: CommitInfo<'_>) -> Result<(Self, Commit), SyncError> {
         let mut doc = Automerge::new().with_actor(ActorId::from(actor));
         let mut tx = doc.transaction();
         tx.put_object(ROOT, FILES, ObjType::Map)?;
         let (hash, _) = tx.commit_with(info.options());
         let hash = hash.ok_or_else(|| SyncError::Document("a árvore nasceu vazia".to_owned()))?;
-        let mut tree = Tree { doc };
+        let tree = Self { doc };
         let commit = tree.commit(hash)?;
         Ok((tree, commit))
     }
 
     /// A árvore a partir das mudanças gravadas, em qualquer ordem.
-    pub fn load<B: AsRef<[u8]>>(changes: &[B], actor: [u8; 16]) -> Result<Tree, SyncError> {
+    pub fn load<B: AsRef<[u8]>>(changes: &[B], actor: [u8; 16]) -> Result<Self, SyncError> {
         let changes = changes
             .iter()
             .map(|bytes| decode(bytes.as_ref()))
@@ -258,7 +259,7 @@ impl Tree {
                 missing.len()
             )));
         }
-        Ok(Tree { doc })
+        Ok(Self { doc })
     }
 
     /// Os arquivos vivos da linha do tempo, por caminho, um caminho para cada arquivo.
@@ -416,7 +417,7 @@ impl Tree {
                 count: missing.len(),
             });
         }
-        let received = Tree { doc };
+        let received = Self { doc };
         received
             .files(&pack.heads)
             .map_err(|error| PackError::Document(error.to_string()))?;
@@ -478,7 +479,7 @@ impl Tree {
             .with_time(0);
         let (hash, _) = tx.commit_with(options);
         let hash = hash.ok_or_else(|| SyncError::Document("o epoch nasceu vazio".to_owned()))?;
-        Tree { doc }.commit(hash)
+        Self { doc }.commit(hash)
     }
 
     /// Se as duas linhas do tempo estão no mesmo estado: se viram as mesmas mudanças.
@@ -521,7 +522,7 @@ impl Tree {
         }
     }
 
-    fn commit(&mut self, hash: ChangeHash) -> Result<Commit, SyncError> {
+    fn commit(&self, hash: ChangeHash) -> Result<Commit, SyncError> {
         let change = self.doc.get_change_by_hash(&hash).ok_or_else(|| {
             SyncError::Document(format!("a mudança {hash} sumiu depois do commit"))
         })?;
@@ -625,39 +626,7 @@ fn write_edits(tx: &mut Transaction<'_>, files: &ObjId, edits: &[Edit]) -> Resul
     // O registrador `state` de cada arquivo tocado recebe um valor só, no fim.
     let mut touched: BTreeMap<FileId, (ObjId, bool)> = BTreeMap::new();
     for edit in edits {
-        match edit {
-            Edit::Create {
-                id,
-                path,
-                executable,
-                content,
-            } => {
-                let file = tx.put_object(files, id.to_string(), ObjType::Map)?;
-                tx.put(&file, PATH, path.as_str())?;
-                tx.put(&file, EXECUTABLE, *executable)?;
-                write_content(tx, &file, content)?;
-                touched.insert(*id, (file, true));
-            }
-            Edit::Rename { id, path } => {
-                let file = existing(tx, files, *id)?;
-                tx.put(&file, PATH, path.as_str())?;
-                touched.insert(*id, (file, true));
-            }
-            Edit::Write { id, content } => {
-                let file = existing(tx, files, *id)?;
-                write_content(tx, &file, content)?;
-                touched.insert(*id, (file, true));
-            }
-            Edit::SetExecutable { id, executable } => {
-                let file = existing(tx, files, *id)?;
-                tx.put(&file, EXECUTABLE, *executable)?;
-                touched.insert(*id, (file, true));
-            }
-            Edit::Delete { id } => {
-                let file = existing(tx, files, *id)?;
-                touched.insert(*id, (file, false));
-            }
-        }
+        write_edit(tx, files, edit, &mut touched)?;
     }
     for (file, alive) in touched.values() {
         let state = if *alive {
@@ -716,13 +685,14 @@ fn write_content(
 ) -> Result<(), SyncError> {
     tx.put(file, KIND, content.kind().as_str())?;
     match content {
-        Content::Text(text) => match tx.get(file, TEXT)? {
-            Some((Value::Object(ObjType::Text), object)) => tx.update_text(&object, text)?,
-            _ => {
+        Content::Text(text) => {
+            if let Some((Value::Object(ObjType::Text), object)) = tx.get(file, TEXT)? {
+                tx.update_text(&object, text)?;
+            } else {
                 let object = tx.put_object(file, TEXT, ObjType::Text)?;
                 tx.splice_text(&object, 0, 0, text)?;
             }
-        },
+        }
         Content::Binary(hash) => tx.put(file, BLOB, hash.as_bytes().to_vec())?,
         Content::Link(target) => tx.put(file, TARGET, target.as_str())?,
     }
@@ -757,6 +727,22 @@ fn read_file(
     let executable = scalar(EXECUTABLE)?
         .as_bool()
         .ok_or_else(|| invalid(EXECUTABLE))?;
+    let content = read_content(doc, file, heads, scalar, invalid)?;
+    Ok(Some(File {
+        id,
+        path,
+        executable,
+        content,
+    }))
+}
+
+fn read_content<'a>(
+    doc: &'a Automerge,
+    file: &ObjId,
+    heads: &[ChangeHash],
+    scalar: impl Fn(&str) -> Result<Value<'a>, SyncError>,
+    invalid: impl Fn(&str) -> SyncError,
+) -> Result<Content, SyncError> {
     let kind: FileKind = scalar(KIND)?
         .as_str()
         .and_then(|kind| kind.parse().ok())
@@ -776,10 +762,55 @@ fn read_file(
                 .to_owned(),
         ),
     };
-    Ok(Some(File {
-        id,
-        path,
-        executable,
-        content,
-    }))
+    Ok(content)
+}
+
+fn write_edit(
+    tx: &mut Transaction<'_>,
+    files: &ObjId,
+    edit: &Edit,
+    touched: &mut BTreeMap<FileId, (ObjId, bool)>,
+) -> Result<(), SyncError> {
+    let file = match edit {
+        Edit::Create {
+            id,
+            path,
+            executable,
+            content,
+        } => create_file(tx, files, *id, path, *executable, content)?,
+        _ => existing(tx, files, edit.file())?,
+    };
+    let alive = match edit {
+        Edit::Rename { path, .. } => {
+            tx.put(&file, PATH, path.as_str())?;
+            true
+        }
+        Edit::Write { content, .. } => {
+            write_content(tx, &file, content)?;
+            true
+        }
+        Edit::SetExecutable { executable, .. } => {
+            tx.put(&file, EXECUTABLE, *executable)?;
+            true
+        }
+        Edit::Delete { .. } => false,
+        Edit::Create { .. } => true,
+    };
+    touched.insert(edit.file(), (file, alive));
+    Ok(())
+}
+
+fn create_file(
+    tx: &mut Transaction<'_>,
+    files: &ObjId,
+    id: FileId,
+    path: &str,
+    executable: bool,
+    content: &Content,
+) -> Result<ObjId, SyncError> {
+    let file = tx.put_object(files, id.to_string(), ObjType::Map)?;
+    tx.put(&file, PATH, path)?;
+    tx.put(&file, EXECUTABLE, executable)?;
+    write_content(tx, &file, content)?;
+    Ok(file)
 }

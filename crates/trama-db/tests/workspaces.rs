@@ -1,6 +1,9 @@
 //! Abrir qualquer diretório como workspace: marcador, git common dir, pasta movida, cópia,
 //! diretório sem escrita, checkout indisponível, nome, renomeação e ordem.
 
+// Asserções e preparação de fixtures devem falhar imediatamente no teste.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stderr)]
+
 mod common;
 
 use std::fs;

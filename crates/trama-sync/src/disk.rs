@@ -16,7 +16,7 @@ const UNSETTLED: Duration = Duration::from_secs(2);
 
 /// Uma entrada do disco: um arquivo comum ou um symlink, com o que o índice compara.
 #[derive(Debug, Clone)]
-pub(crate) struct Entry {
+pub struct Entry {
     /// O caminho relativo à raiz, separado por `/`.
     pub(crate) path: String,
     pub(crate) link: bool,
@@ -28,7 +28,7 @@ pub(crate) struct Entry {
     pub(crate) unsettled: bool,
 }
 
-pub(crate) fn disk_error(path: &Path, error: impl ToString) -> SyncError {
+pub fn disk_error(path: &Path, error: impl ToString) -> SyncError {
     SyncError::Disk {
         path: path.to_path_buf(),
         reason: error.to_string(),
@@ -59,7 +59,7 @@ fn relative(root: &Path, path: &Path) -> Result<String, SyncError> {
 /// fora da raiz, nem o `.git/info/exclude`, nem o global da pessoa, que mudam de máquina para
 /// máquina. Pula todo `.git`, em qualquer nível, e os caminhos de `excluded`, relativos à raiz,
 /// sem diferenciar maiúsculas. Um symlink vira entrada e não é seguido.
-pub(crate) fn walk(root: &Path, excluded: &[PathBuf]) -> Result<Vec<Entry>, SyncError> {
+pub fn walk(root: &Path, excluded: &[PathBuf]) -> Result<Vec<Entry>, SyncError> {
     let mut builder = WalkBuilder::new(root);
     builder
         .standard_filters(false)
@@ -68,7 +68,7 @@ pub(crate) fn walk(root: &Path, excluded: &[PathBuf]) -> Result<Vec<Entry>, Sync
         .hidden(false)
         .parents(false)
         .follow_links(false)
-        .sort_by_file_name(|a, b| a.cmp(b));
+        .sort_by_file_name(std::cmp::Ord::cmp);
     let excluded = excluded.to_vec();
     let base = root.to_path_buf();
     builder.filter_entry(move |entry: &DirEntry| {
@@ -94,13 +94,13 @@ pub(crate) fn walk(root: &Path, excluded: &[PathBuf]) -> Result<Vec<Entry>, Sync
 }
 
 /// A entrada no caminho `relative`, como o walk a veria agora.
-pub(crate) fn stat(root: &Path, relative: &str) -> Result<Entry, SyncError> {
+pub fn stat(root: &Path, relative: &str) -> Result<Entry, SyncError> {
     entry(root, &root.join(relative), settled_before())
 }
 
 /// A primeira pasta do caminho `relative` que é um symlink no disco, se houver: escrever no
 /// caminho passaria por ela. Uma pasta que não existe é criada de verdade pela escrita.
-pub(crate) fn link_in_path(root: &Path, relative: &str) -> Option<String> {
+pub fn link_in_path(root: &Path, relative: &str) -> Option<String> {
     let parts: Vec<&str> = relative.split('/').collect();
     for end in 1..parts.len() {
         let folder = parts[..end].join("/");
@@ -116,7 +116,7 @@ pub(crate) fn link_in_path(root: &Path, relative: &str) -> Option<String> {
 /// Se o disco tem `name` em `dir`; quando ele o tem com outra caixa, renomeia para `name`. Num disco
 /// que não diferencia maiúsculas, `dir/name` já leva à entrada, mas ela guarda a grafia de quem a
 /// criou. Num disco que diferencia, `dir/name` só existe com a grafia exata, e nada é renomeado.
-pub(crate) fn respell(dir: &Path, name: &str) -> io::Result<bool> {
+pub fn respell(dir: &Path, name: &str) -> io::Result<bool> {
     let wanted = dir.join(name);
     match fs::symlink_metadata(&wanted) {
         Ok(_) => {}
@@ -145,7 +145,7 @@ pub(crate) fn respell(dir: &Path, name: &str) -> io::Result<bool> {
 /// Se os dois caminhos levam à mesma entrada do disco, como num disco que não diferencia
 /// maiúsculas dois caminhos que só diferem nelas.
 #[cfg(unix)]
-pub(crate) fn same_entry(root: &Path, a: &str, b: &str) -> bool {
+pub fn same_entry(root: &Path, a: &str, b: &str) -> bool {
     use std::os::unix::fs::MetadataExt;
     match (
         fs::symlink_metadata(root.join(a)),
@@ -204,7 +204,7 @@ fn nanos(time: SystemTime) -> i64 {
 
 /// O conteúdo da entrada: texto UTF-8 de até [`crate::TEXT_LIMIT`] bytes, binário ou o alvo do
 /// link.
-pub(crate) fn read(root: &Path, entry: &Entry) -> Result<Loaded, SyncError> {
+pub fn read(root: &Path, entry: &Entry) -> Result<Loaded, SyncError> {
     let path = root.join(&entry.path);
     if entry.link {
         let target = fs::read_link(&path).map_err(|error| disk_error(&path, error))?;
@@ -226,24 +226,5 @@ pub fn check_writable(root: &Path) -> io::Result<()> {
 }
 
 #[cfg(all(test, unix))]
-mod tests {
-    use std::ffi::OsStr;
-    use std::os::unix::ffi::OsStrExt;
-
-    use super::*;
-
-    // Um nome fora de UTF-8 só existe num disco que o aceita, como os do Linux; o APFS o recusa, e o
-    // teste fica no caminho, sem passar pelo disco.
-    #[test]
-    fn a_path_that_is_not_utf8_is_a_typed_error() {
-        let root = Path::new("/checkout");
-        let path = root.join("src").join(OsStr::from_bytes(b"\xff.txt"));
-
-        let error = relative(root, &path).unwrap_err();
-
-        assert!(
-            matches!(&error, SyncError::NonUtf8Path { path: found } if *found == path),
-            "{error:?}"
-        );
-    }
-}
+#[path = "disk_tests.rs"]
+mod tests;

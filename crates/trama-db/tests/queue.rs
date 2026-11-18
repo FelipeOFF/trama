@@ -1,6 +1,9 @@
 //! A fila de mensagens e o enviar agora: enfileirar, entregar na pausa, retirar, a sobra que abre
 //! o próximo turno e enviar agora.
 
+// Asserções e preparação de fixtures devem falhar imediatamente no teste.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stderr)]
+
 mod common;
 
 use common::{Env, env, model, text};

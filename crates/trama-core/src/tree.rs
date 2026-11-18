@@ -53,14 +53,14 @@ pub enum FileKind {
 
 impl FileKind {
     /// Todos os valores.
-    pub const ALL: [FileKind; 3] = [FileKind::Text, FileKind::Binary, FileKind::Link];
+    pub const ALL: [Self; 3] = [Self::Text, Self::Binary, Self::Link];
 
     /// O nome, como ele fica gravado.
     pub const fn as_str(self) -> &'static str {
         match self {
-            FileKind::Text => "text",
-            FileKind::Binary => "binary",
-            FileKind::Link => "link",
+            Self::Text => "text",
+            Self::Binary => "binary",
+            Self::Link => "link",
         }
     }
 }
@@ -74,16 +74,5 @@ impl FromStr for FileKind {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn file_kinds_read_back_from_their_stored_names() {
-        let stored: Vec<_> = FileKind::ALL.into_iter().map(FileKind::as_str).collect();
-        assert_eq!(stored, ["text", "binary", "link"]);
-        for kind in FileKind::ALL {
-            assert_eq!(kind.as_str().parse::<FileKind>(), Ok(kind));
-        }
-        assert!("directory".parse::<FileKind>().is_err());
-    }
-}
+#[path = "tree_tests.rs"]
+mod tests;

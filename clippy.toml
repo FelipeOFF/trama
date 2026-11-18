@@ -1,0 +1,9 @@
+# 20 decisões aninhadas exigem dividir a responsabilidade da função.
+cognitive-complexity-threshold = 20
+# 100 linhas permitem um fluxo completo, sem esconder fases independentes.
+too-many-lines-threshold = 100
+# Mais de 7 entradas pede um tipo que nomeie a operação.
+too-many-arguments-threshold = 7
+# Falhas em asserções encerram o teste; produção deve propagar erros.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true

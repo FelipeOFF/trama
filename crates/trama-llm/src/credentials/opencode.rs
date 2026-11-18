@@ -1,4 +1,4 @@
-//! As chaves que o CLI do OpenCode guarda no `auth.json` dele.
+//! As chaves que o CLI do `OpenCode` guarda no `auth.json` dele.
 
 use std::collections::HashMap;
 use std::fs;
@@ -30,7 +30,7 @@ fn read(file: &Path, id: &str) -> Option<String> {
     (!key.is_empty()).then(|| key.to_owned())
 }
 
-/// Onde o CLI do OpenCode guarda o `auth.json`, como a referência procura, a partir do home.
+/// Onde o CLI do `OpenCode` guarda o `auth.json`, como a referência procura, a partir do home.
 pub(super) fn default_files(home: &Path) -> Vec<PathBuf> {
     let mut files = vec![
         home.join(".local/share/opencode/auth.json"),

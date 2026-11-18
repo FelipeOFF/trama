@@ -104,7 +104,7 @@ impl Unopened {
             match tokio::time::timeout(Duration::from_millis(200), connect).await {
                 Ok(stream) => queued.push(stream.unwrap()),
                 Err(_) => {
-                    return Unopened {
+                    return Self {
                         addr,
                         _listener: listener,
                         _queued: queued,

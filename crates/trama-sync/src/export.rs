@@ -112,39 +112,7 @@ pub fn export(
 ) -> Result<Exported, SyncError> {
     let mut plan = Plan::new(root, index);
     let wanted: HashSet<&str> = files.iter().map(|file| file.path.as_str()).collect();
-    let mut writes = Vec::new();
-    let mut after_vacated = Vec::new();
-    for file in outdated(files, index) {
-        if let Some(within) = paths::excluded_by(&file.path, excluded) {
-            plan.exported.postponed.push(Postponed {
-                path: file.path.clone(),
-                reason: PostponeReason::Excluded { within },
-            });
-            plan.held.insert(file.id);
-            continue;
-        }
-        let target = plan.at_path.get(file.path.as_str()).copied();
-        let source = plan
-            .of_file
-            .get(&file.id)
-            .copied()
-            .filter(|entry| entry.path != file.path);
-        // O arquivo no caminho e a cópia antiga só saem do disco se não mudaram desde o sync.
-        let changed: Vec<bool> = [target, source]
-            .into_iter()
-            .flatten()
-            .map(|entry| plan.postpone_if_changed(entry))
-            .collect();
-        let vacated = target.is_none() && plan.case_variant_indexed(&file.path);
-        let occupied = target.is_none() && !vacated && plan.postpone_if_occupied(&file.path);
-        if changed.contains(&true) || occupied {
-            plan.held.insert(file.id);
-        } else if vacated {
-            after_vacated.push(file);
-        } else {
-            writes.push((file, target.is_some()));
-        }
-    }
+    let (writes, after_vacated) = plan.schedule(excluded, files, index);
     let late: HashSet<FileId> = after_vacated.iter().map(|file| file.id).collect();
     let moved: HashSet<FileId> = writes
         .iter()
@@ -187,29 +155,7 @@ pub fn export(
     // deles está livre, a não ser que ele tenha ficado, por ter mudado, ou que haja outra coisa lá.
     // O arquivo que só muda a caixa do próprio caminho, num disco que leva os dois ao mesmo lugar,
     // já está lá: o caminho antigo só sai do índice.
-    let mut in_place = HashSet::new();
-    for file in after_vacated {
-        let written = match plan.respell_in_place(file, blobs)? {
-            Some(written) => {
-                in_place.insert(file.id);
-                written
-            }
-            None => !plan.postpone_if_occupied(&file.path) && plan.write(file, blobs, false)?,
-        };
-        if !written {
-            failed.insert(file.id);
-        }
-    }
-    for entry in sources_late {
-        if failed.contains(&entry.file) {
-            continue;
-        }
-        if in_place.contains(&entry.file) {
-            plan.exported.removed.push(entry.path.clone());
-        } else {
-            plan.remove(entry);
-        }
-    }
+    plan.write_late(after_vacated, sources_late, blobs, &mut failed)?;
     Ok(plan.exported)
 }
 
@@ -230,6 +176,81 @@ struct Plan<'a> {
 }
 
 impl<'a> Plan<'a> {
+    fn write_late(
+        &mut self,
+        after_vacated: Vec<&File>,
+        sources_late: Vec<&IndexEntry>,
+        blobs: &HashMap<ContentHash, Vec<u8>>,
+        failed: &mut HashSet<FileId>,
+    ) -> Result<(), SyncError> {
+        let mut in_place = HashSet::new();
+        for file in after_vacated {
+            let written = match self.respell_in_place(file, blobs)? {
+                Some(written) => {
+                    in_place.insert(file.id);
+                    written
+                }
+                None => !self.postpone_if_occupied(&file.path) && self.write(file, blobs, false)?,
+            };
+            if !written {
+                failed.insert(file.id);
+            }
+        }
+        for entry in sources_late {
+            if failed.contains(&entry.file) {
+                continue;
+            }
+            if in_place.contains(&entry.file) {
+                self.exported.removed.push(entry.path.clone());
+            } else {
+                self.remove(entry);
+            }
+        }
+        Ok(())
+    }
+
+    fn schedule<'b>(
+        &mut self,
+        excluded: &[PathBuf],
+        files: &'b [File],
+        index: &[IndexEntry],
+    ) -> (Vec<(&'b File, bool)>, Vec<&'b File>) {
+        let mut writes = Vec::new();
+        let mut after_vacated = Vec::new();
+        for file in outdated(files, index) {
+            if let Some(within) = paths::excluded_by(&file.path, excluded) {
+                self.exported.postponed.push(Postponed {
+                    path: file.path.clone(),
+                    reason: PostponeReason::Excluded { within },
+                });
+                self.held.insert(file.id);
+                continue;
+            }
+            let target = self.at_path.get(file.path.as_str()).copied();
+            let source = self
+                .of_file
+                .get(&file.id)
+                .copied()
+                .filter(|entry| entry.path != file.path);
+            // O arquivo no caminho e a cópia antiga só saem do disco se não mudaram desde o sync.
+            let changed: Vec<bool> = [target, source]
+                .into_iter()
+                .flatten()
+                .map(|entry| self.postpone_if_changed(entry))
+                .collect();
+            let vacated = target.is_none() && self.case_variant_indexed(&file.path);
+            let occupied = target.is_none() && !vacated && self.postpone_if_occupied(&file.path);
+            if changed.contains(&true) || occupied {
+                self.held.insert(file.id);
+            } else if vacated {
+                after_vacated.push(file);
+            } else {
+                writes.push((file, target.is_some()));
+            }
+        }
+        (writes, after_vacated)
+    }
+
     fn new(root: &'a Path, index: &'a [IndexEntry]) -> Self {
         Plan {
             root,
@@ -481,12 +502,12 @@ impl Temporary {
     /// falhar, o temporário é apagado.
     fn persist(self, path: &Path, overwrite: bool) -> io::Result<()> {
         match (self, overwrite) {
-            (Temporary::File(file), true) => file.persist(path).map(drop).map_err(|e| e.error),
-            (Temporary::File(file), false) => {
+            (Self::File(file), true) => file.persist(path).map(drop).map_err(|e| e.error),
+            (Self::File(file), false) => {
                 file.persist_noclobber(path).map(drop).map_err(|e| e.error)
             }
-            (Temporary::Link(link), true) => link.persist(path).map_err(|e| e.error),
-            (Temporary::Link(link), false) => link.persist_noclobber(path).map_err(|e| e.error),
+            (Self::Link(link), true) => link.persist(path).map_err(|e| e.error),
+            (Self::Link(link), false) => link.persist_noclobber(path).map_err(|e| e.error),
         }
     }
 }

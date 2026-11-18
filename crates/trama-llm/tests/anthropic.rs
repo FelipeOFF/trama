@@ -1,5 +1,8 @@
 //! O provider Anthropic pela Messages API em SSE, contra o servidor local de teste.
 
+// Asserções e preparação de fixtures devem falhar imediatamente no teste.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stderr)]
+
 mod common;
 
 use common::anthropic::{

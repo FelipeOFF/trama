@@ -15,7 +15,7 @@ use crate::{Outcome, StreamEnd, StreamEvent};
 ///
 /// O uso soma o das tentativas descartadas ao último que a tentativa em curso informou (F32).
 #[derive(Debug, Default)]
-pub(crate) struct Partial {
+pub struct Partial {
     blocks: BTreeMap<usize, ContentBlock>,
     usage: Option<TokenUsage>,
     /// O uso das tentativas descartadas.
@@ -117,7 +117,7 @@ impl Partial {
 }
 
 /// A soma de dois usos, campo a campo.
-fn added(a: TokenUsage, b: TokenUsage) -> TokenUsage {
+const fn added(a: TokenUsage, b: TokenUsage) -> TokenUsage {
     TokenUsage {
         input: a.input.saturating_add(b.input),
         output: a.output.saturating_add(b.output),
