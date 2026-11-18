@@ -323,6 +323,82 @@ pub fn insert_messages(
     Ok(messages)
 }
 
+/// Uma mensagem pelo id.
+fn load_message(tx: &Transaction<'_>, id: MessageId) -> Result<Message, DbError> {
+    Ok(tx
+        .query_row(
+            &format!("SELECT {MESSAGE_COLUMNS} FROM messages WHERE id = ?1"),
+            [id.as_bytes()],
+            read_message,
+        )
+        .optional()?
+        .ok_or_else(|| DbError::NotFound {
+            entity: "mensagem",
+            id: id.to_string(),
+        })?
+        .into_message()?
+        .value)
+}
+
+/// Troca o conteúdo da mensagem, mantendo a posição e o instante de criação.
+fn replace_content(
+    tx: &Transaction<'_>,
+    mut message: Message,
+    content: Vec<ContentBlock>,
+) -> Result<Message, DbError> {
+    let (version, json) = content::encode(&content)?;
+    tx.execute(
+        "UPDATE messages SET content_json = ?2, content_version = ?3 WHERE id = ?1",
+        params![message.id.as_bytes(), json, version],
+    )?;
+    message.content = content;
+    Ok(message)
+}
+
+/// A mensagem do assistente que fecha um turno.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TurnReply {
+    /// Grava uma mensagem nova no fim do turno; sem blocos, nenhuma mensagem é gravada.
+    Append(Vec<ContentBlock>),
+    /// Troca no lugar o conteúdo do parcial já gravado no turno. Sem blocos, o parcial sai do
+    /// turno, como o de uma tentativa descartada sem nada depois dela.
+    Replace {
+        /// O parcial gravado no turno.
+        message: MessageId,
+        content: Vec<ContentBlock>,
+    },
+}
+
+/// Grava a mensagem que fecha o turno.
+fn write_reply(
+    tx: &Transaction<'_>,
+    turn: &Turn,
+    reply: TurnReply,
+    now: Timestamp,
+) -> Result<(), DbError> {
+    match reply {
+        TurnReply::Append(content) if content.is_empty() => {}
+        TurnReply::Append(content) => {
+            insert_messages(tx, turn, Role::Assistant, &[content], now)?;
+        }
+        TurnReply::Replace { message, content } => {
+            let saved = load_message(tx, message)?;
+            if saved.turn_id != turn.id {
+                return Err(DbError::NotFound {
+                    entity: "mensagem",
+                    id: message.to_string(),
+                });
+            }
+            if content.is_empty() {
+                tx.execute("DELETE FROM messages WHERE id = ?1", [message.as_bytes()])?;
+            } else {
+                replace_content(tx, saved, content)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Por que a thread recusa prompt agora, se recusa: arquivada ou de checkout indisponível.
 fn prompt_refusal(tx: &Transaction<'_>, thread: &Thread) -> Result<Option<DbError>, DbError> {
     if thread.archived {
@@ -527,6 +603,16 @@ impl Db {
         load_turn(&self.conn, id)
     }
 
+    /// O turno aberto da thread (`pending`, `streaming` ou `waiting`), se houver; há no máximo um.
+    pub fn open_turn(&self, thread: ThreadId) -> Result<Option<Turn>, DbError> {
+        self.read(|tx| {
+            load_thread(tx, thread)?;
+            open_turn_id(tx, thread)?
+                .map(|id| load_turn(tx, id))
+                .transpose()
+        })
+    }
+
     /// Envia um prompt à thread.
     ///
     /// Sem turno aberto, abre um turno `pending` com a mensagem `user`, executado pelo runner
@@ -577,6 +663,36 @@ impl Db {
         self.write(|tx, clock| advance_in(tx, turn, &next, usage, expected, clock.now()))
     }
 
+    /// Fecha o turno: grava a mensagem final, o estado final e o uso numa transação só, com uma
+    /// `mutation_version`. Se algo for recusado, nem a mensagem nem o estado ficam gravados.
+    ///
+    /// O estado precisa ser final ([`DbError::NotFinal`]) e a transição, permitida. Como em
+    /// [`Db::advance_turn`], sem `usage` o uso gravado fica, e a fila da thread abre o próximo
+    /// turno.
+    pub fn close_turn(
+        &mut self,
+        turn: TurnId,
+        reply: Option<TurnReply>,
+        next: TurnState,
+        usage: Option<TokenUsage>,
+        expected: MutationVersion,
+    ) -> Result<Turn, DbError> {
+        if next.is_open() {
+            return Err(DbError::NotFinal {
+                turn: turn.to_string(),
+                state: next.as_str(),
+            });
+        }
+        self.write(|tx, clock| {
+            let now = clock.now();
+            let current = load_open_turn(tx, turn)?;
+            if let Some(reply) = reply {
+                write_reply(tx, &current, reply, now)?;
+            }
+            advance_in(tx, turn, &next, usage, expected, now)
+        })
+    }
+
     /// Grava uma mensagem no fim de um turno aberto.
     pub fn append_message(
         &mut self,
@@ -593,6 +709,23 @@ impl Db {
             messages
                 .pop()
                 .ok_or_else(|| unknown("messages", "nenhuma mensagem gravada"))
+        })
+    }
+
+    /// Troca no lugar o conteúdo de uma mensagem de um turno aberto, como o parcial da resposta
+    /// que chega em stream (H20). A mensagem fica na mesma posição e com o mesmo instante de
+    /// criação.
+    pub fn update_message(
+        &mut self,
+        message: MessageId,
+        content: Vec<ContentBlock>,
+        expected: MutationVersion,
+    ) -> Result<Message, DbError> {
+        self.write(|tx, clock| {
+            let current = load_message(tx, message)?;
+            load_open_turn(tx, current.turn_id)?;
+            claim_version(tx, current.thread_id, expected, clock.now())?;
+            replace_content(tx, current, content)
         })
     }
 
