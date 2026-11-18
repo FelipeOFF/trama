@@ -138,6 +138,28 @@ async fn a_turn_another_process_closed_for_an_expired_reservation_stops_as_it_wa
     assert_eq!(server.requests().len(), 1);
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_turn_closed_elsewhere_returns_its_saved_outcome_before_the_next_renewal() {
+    let server = TestServer::start().await;
+    server.reply(hanging());
+    let env = Env::with(&server, |options| {
+        options.with_turn_lease(TTL, Duration::from_secs(3_600))
+    })
+    .await;
+    let mut handle = env.start("Oi").await;
+    next(&mut handle).await;
+    let later = FixedClock::at(Timestamp::from_millis(START.as_millis() + 60_000));
+    let mut other = Db::open(&env.runtime.instance().database(), later).unwrap();
+    let closed = other.close_expired_turn(handle.thread()).unwrap().unwrap();
+
+    handle.cancel();
+    let (_, outcome) = finish(handle).await;
+
+    assert_eq!(outcome.turn, closed);
+    assert_eq!(outcome.turn.state, interrupted());
+    assert_eq!(server.requests().len(), 1);
+}
+
 /// Uma thread com um turno que um processo morto deixou aberto: reservado por outro dono até
 /// 30 s depois de [`START`], com "Olá" já gravado na resposta.
 async fn orphan(env: &Env) -> (Db, ThreadId, TurnId) {

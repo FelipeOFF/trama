@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use tokio::sync::mpsc;
 use trama_core::{Timestamp, TokenUsage, Turn, TurnState};
-use trama_db::{Transcript, TurnReply};
+use trama_db::{DbError, Transcript, TurnReply};
 use trama_llm::{CancellationToken, Failure, Outcome, Request};
 
 use crate::lease::Lease;
@@ -70,7 +70,7 @@ async fn run(
     let id = turn.id;
     let lease = Lease::hold(&inner, id, cancel.clone()).await?;
     let result = rounds(Arc::clone(&inner), turn, model, settings, cancel, events).await;
-    if lease.is_lost() {
+    if lease.is_lost() || matches!(&result, Err(RuntimeError::Db(DbError::TurnClosed { .. }))) {
         let turn = inner.db.run(move |db| db.turn(id)).await?;
         return Ok(TurnOutcome { turn });
     }
