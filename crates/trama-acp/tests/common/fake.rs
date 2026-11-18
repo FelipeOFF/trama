@@ -1,4 +1,4 @@
-//! O agente falso (`src/bin/fake_agent`) visto dos testes: o roteiro, o comando que o sobe e as
+//! O agente falso (`tests/support/fake_agent.rs`) visto dos testes: o roteiro, o comando que o sobe e as
 //! mensagens que ele recebeu.
 
 use std::collections::BTreeMap;
@@ -27,6 +27,14 @@ impl Script {
     /// Responde ao pedido corrente com este `result`.
     pub fn reply(self, result: Value) -> Self {
         self.step(json!({"reply": result}))
+    }
+
+    pub fn save_request(self, name: &str) -> Self {
+        self.step(json!({"save_request": name}))
+    }
+
+    pub fn reply_saved(self, name: &str, result: Value) -> Self {
+        self.step(json!({"reply_saved": {"name": name, "result": result}}))
     }
 
     /// Responde ao pedido corrente com um erro JSON-RPC.

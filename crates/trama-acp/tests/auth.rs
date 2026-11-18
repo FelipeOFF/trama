@@ -386,3 +386,34 @@ async fn login_valida_o_metodo_no_mesmo_processo_que_receberia_o_pedido() {
     );
     assert!(fake.params("auth/login").is_empty());
 }
+
+#[tokio::test]
+async fn the_newest_auth_query_wins_in_both_response_orders() {
+    for newest_first in [false, true] {
+        let script = handshake_with_login(Script::new())
+            .expect("auth/status")
+            .save_request("old")
+            .expect("auth/status");
+        let old = json!({"state":"unauthenticated"});
+        let new = json!({"state":"authenticated"});
+        let script = if newest_first {
+            script.reply(new).reply_saved("old", old)
+        } else {
+            script.reply_saved("old", old).reply(new)
+        };
+        let fake = FakeAgent::new(script);
+        let agent = start(&fake).await;
+        let (_, newest) =
+            within(async { tokio::join!(biased; agent.auth_status(), agent.auth_status()) }).await;
+        assert_eq!(
+            newest.unwrap().state,
+            AuthState::Authenticated,
+            "newest_first={newest_first}"
+        );
+        assert_eq!(
+            agent.auth_updates().borrow().state,
+            AuthState::Authenticated
+        );
+        assert_eq!(fake.params("auth/status"), [json!({}), json!({})]);
+    }
+}

@@ -302,3 +302,7 @@ impl AuthUpdates {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "auth_tests.rs"]
+mod tests;

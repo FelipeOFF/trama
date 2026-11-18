@@ -661,6 +661,56 @@ async fn the_update_waits_for_the_check_interval_before_asking_the_registry_agai
 }
 
 #[tokio::test]
+async fn the_default_update_interval_is_one_hour() {
+    let fake = FakeAgent::new(Script::new());
+    let server = TestServer::start().await;
+    let archive_path = serve_binary(&server, "0.107.0", agent_zip(&fake));
+    let root = tempfile::tempdir().unwrap();
+    let installer = installer(&server, root.path());
+    within(installer.install()).await.unwrap();
+
+    let check_path = root.path().join("claude-acp/update-check.json");
+    for elapsed in [1800, 3600] {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        std::fs::write(
+            &check_path,
+            serde_json::to_vec(&json!({
+                "registry_version": "0.107.0",
+                "checked_at": now - elapsed,
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(within(installer.update()).await.unwrap().is_none());
+        let mut expected = vec![REGISTRY.to_owned(), archive_path.clone()];
+        if elapsed == 3600 {
+            expected.push(REGISTRY.to_owned());
+        }
+        assert_eq!(server.paths(), expected, "elapsed={elapsed}");
+    }
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[tokio::test]
+async fn the_native_platform_selects_the_binary_without_an_override() {
+    let fake = FakeAgent::new(Script::new().handshake());
+    let server = TestServer::start().await;
+    let archive_path = serve_binary(&server, "0.107.0", agent_zip(&fake));
+    let root = tempfile::tempdir().unwrap();
+    let installer = Installer::new(root.path())
+        .registry_url(server.url(REGISTRY))
+        .releases_url(server.url(RELEASES));
+
+    let installation = within(installer.install()).await.unwrap();
+    assert_eq!(installation.distribution(), Distribution::Binary);
+    assert_eq!(server.paths(), [REGISTRY.to_owned(), archive_path]);
+    let _agent = within(installation.start()).await.unwrap();
+}
+
+#[tokio::test]
 async fn npm_failure_keeps_only_the_utf8_tail_and_does_not_publish_an_installation() {
     let server = TestServer::start().await;
     server.route(

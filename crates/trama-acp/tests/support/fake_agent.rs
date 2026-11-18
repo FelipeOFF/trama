@@ -16,6 +16,7 @@
 //! Um roteiro é uma lista de passos, executados em ordem; veja [`Step`]. Depois do último, o agente
 //! continua lendo e gravando até o stdin fechar, e sai com 0.
 
+use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, Lines, StdinLock, Stdout, Write};
 use std::path::{Path, PathBuf};
@@ -35,6 +36,12 @@ enum Step {
     Expect(String),
     /// Responde ao pedido corrente com este `result`.
     Reply(Value),
+    /// Guarda o id corrente para responder depois de outros pedidos chegarem.
+    SaveRequest(String),
+    ReplySaved {
+        name: String,
+        result: Value,
+    },
     /// Responde ao pedido corrente com um erro JSON-RPC.
     Fail {
         code: i64,
@@ -43,7 +50,10 @@ enum Step {
         data: Option<Value>,
     },
     /// Manda uma notificação ao cliente, como `session/update`.
-    Notify { method: String, params: Value },
+    Notify {
+        method: String,
+        params: Value,
+    },
     /// Escreve este texto no stderr.
     Stderr(String),
     /// Sobe este comando como filho, sem stdio, e anota o pid dele em `spawned`.
@@ -92,6 +102,7 @@ fn execute() -> Result<ExitCode, Box<dyn std::error::Error>> {
         record,
         spawned: dir.join("spawned"),
         current: None,
+        saved: BTreeMap::new(),
     };
     for step in steps {
         if let Some(code) = agent.run(step)? {
@@ -143,6 +154,7 @@ struct FakeAgent {
     spawned: PathBuf,
     /// O id do pedido que `reply` e `fail` respondem.
     current: Option<Value>,
+    saved: BTreeMap<String, Value>,
 }
 
 impl FakeAgent {
@@ -150,6 +162,20 @@ impl FakeAgent {
     fn run(&mut self, step: Step) -> std::io::Result<Option<ExitCode>> {
         match step {
             Step::Expect(method) => return self.expect(&method),
+            Step::SaveRequest(name) => {
+                let id = self
+                    .current
+                    .take()
+                    .ok_or_else(|| std::io::Error::other("no current request to save"))?;
+                self.saved.insert(name, id);
+            }
+            Step::ReplySaved { name, result } => {
+                let id = self
+                    .saved
+                    .remove(&name)
+                    .ok_or_else(|| std::io::Error::other("unknown saved request"))?;
+                self.write(&json!({"jsonrpc":"2.0", "id":id, "result":result}))?;
+            }
             Step::Reply(result) => {
                 let id = self.current.take();
                 self.write(&json!({"jsonrpc": "2.0", "id": id, "result": result}))?;
