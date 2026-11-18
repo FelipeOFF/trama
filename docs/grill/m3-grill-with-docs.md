@@ -70,3 +70,10 @@ Pesquisa na referência: `docs/research/m3b-reference-acp.md`.
 | G13 `acp-elicitation` | Como na referência: o pedido de elicitation (form ou url) é entregue a quem chama, que responde, recusa ou cancela. |
 | G14 `acp-test-seams` | Um agente falso, binário de teste que fala ACP v2 por stdio com roteiro (updates, permissões, elicitation, erros, login, sessão perdida, processo que morre), e um teste real com o `claude-agent-acp` instalado, desligado por padrão. |
 | G15 `acp-stop-reasons` | Os motivos de parada do agente viram os da D14: `end_turn`, `max_tokens` e `refusal` passam direto, `max_turn_requests` vira `max_tokens`, e `cancelled` termina o turno como cancelado. (Proposta do Claude; o Felipe pode reabrir.) |
+
+## Rodada 4 (achados da implementação da M3a)
+
+| Id | Decisão |
+|---|---|
+| F29 `openai-401` | Como na referência: a ordem `code`, depois `type`, depois status vale também para a chave inválida da OpenAI. O 401 com `type: invalid_request_error` e `code: invalid_api_key` vira `InvalidRequest`, o hook recebe `invalid_request`, e o WebSocket cai para SSE antes de falhar. |
+| F30 `openai-reasoning` | Como na referência: as capacidades dos modelos da OpenAI vêm de uma tabela fixa (gpt-5.6-sol, terra e luna com esforço de `low` a `max` e contexto de 372 mil; gpt-5.5, 5.4 e 5.4-mini de `low` a `xhigh`, com 272 mil) e do catálogo de modelos do backend do ChatGPT (`context_window`, `supported_reasoning_levels`, `default_reasoning_level`). O request leva `reasoning: {effort, summary: "auto"}`; com thinking desligado, `effort: "none"` quando o modelo aceita, senão sem `reasoning`. |
