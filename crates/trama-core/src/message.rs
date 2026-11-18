@@ -49,12 +49,7 @@ pub enum ContentBlock {
     /// Texto.
     Text { text: String },
     /// Raciocínio do modelo.
-    Thinking {
-        thinking: String,
-        /// Assinatura que o provider devolve com o raciocínio.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        signature: Option<String>,
-    },
+    Thinking(Reasoning),
     /// Uma chamada de tool feita pelo modelo.
     ToolUse {
         /// Id da chamada.
@@ -75,10 +70,37 @@ pub enum ContentBlock {
     },
 }
 
+/// O raciocínio de um bloco, na forma da API que o produziu, com o dado que essa API exige receber
+/// de volta no turno seguinte. O dado opaco é guardado como veio, sem interpretar.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "format", rename_all = "snake_case")]
+pub enum Reasoning {
+    /// Raciocínio sem dado para devolver, como o de uma API que não pede nada de volta ou o de um
+    /// bloco que parou antes da assinatura.
+    Plain { thinking: String },
+    /// Bloco `thinking` da Messages da Anthropic. O texto vem vazio quando o modelo não o mostra.
+    Anthropic { thinking: String, signature: String },
+    /// Bloco `redacted_thinking` da Anthropic: só o dado cifrado, sem texto.
+    AnthropicRedacted { data: String },
+    /// Item `reasoning` da Responses, pedido com `store: false`.
+    Responses {
+        /// O id do item.
+        id: String,
+        /// O raciocínio cifrado.
+        encrypted_content: String,
+        /// Os trechos do resumo, em ordem.
+        summary: Vec<String>,
+    },
+    /// Pensamento do Gemini com a `thoughtSignature` da parte. O texto vem vazio quando a
+    /// assinatura chegou numa parte sem pensamento, como uma function call.
+    Gemini { thinking: String, signature: String },
+}
+
 /// O conteúdo de uma mensagem como ele é gravado: os blocos dentro de um objeto, que pode ganhar
 /// campos sem mudar de forma.
 ///
-/// Versões: a v1 era a lista de blocos solta; a v2 põe a lista em `blocks`.
+/// Versões: a v1 era a lista de blocos solta; a v2 põe a lista em `blocks`; a v3 diz em `format`
+/// de que API veio cada raciocínio.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MessageContent {
     /// Os blocos, em ordem.
@@ -87,11 +109,17 @@ pub struct MessageContent {
 
 impl Evolving for MessageContent {
     const KIND: &'static str = "message_content";
-    const CURRENT: u32 = 2;
-    const STEPS: &'static [Step] = &[Step {
-        from: 1,
-        evolve: wrap_blocks,
-    }];
+    const CURRENT: u32 = 3;
+    const STEPS: &'static [Step] = &[
+        Step {
+            from: 1,
+            evolve: wrap_blocks,
+        },
+        Step {
+            from: 2,
+            evolve: tag_reasoning_format,
+        },
+    ];
 }
 
 /// v1 → v2: a lista de blocos passa para o campo `blocks`.
@@ -100,6 +128,29 @@ fn wrap_blocks(value: Value) -> Result<Value, String> {
         return Err("a v1 do conteúdo é uma lista de blocos".to_owned());
     }
     Ok(json!({ "blocks": value }))
+}
+
+/// v2 → v3: cada raciocínio ganha o `format`. A assinatura da v2 seguia a do `thinking` da
+/// Anthropic, então o raciocínio assinado vira `anthropic`; sem assinatura, vira `plain`.
+fn tag_reasoning_format(mut value: Value) -> Result<Value, String> {
+    let blocks = value
+        .get_mut("blocks")
+        .and_then(Value::as_array_mut)
+        .ok_or("a v2 do conteúdo é um objeto com a lista de blocos em blocks")?;
+    for block in blocks.iter_mut().filter_map(Value::as_object_mut) {
+        if block.get("type").and_then(Value::as_str) != Some("thinking") {
+            continue;
+        }
+        let signed = block
+            .get("signature")
+            .is_some_and(|signature| !signature.is_null());
+        if !signed {
+            block.remove("signature");
+        }
+        let format = if signed { "anthropic" } else { "plain" };
+        block.insert("format".to_owned(), format.into());
+    }
+    Ok(value)
 }
 
 /// Um item do transcript dentro de um turno.
@@ -122,16 +173,77 @@ mod tests {
     use super::*;
     use crate::evolution::{decode, encode};
 
+    /// Os blocos depois de gravados e lidos de volta, que não podem ter evoluído no caminho.
+    fn stored_and_read(blocks: &[ContentBlock]) -> Vec<ContentBlock> {
+        let (version, json) = encode(&MessageContent {
+            blocks: blocks.to_vec(),
+        })
+        .unwrap();
+        let decoded = decode::<MessageContent>(version, &json).unwrap();
+        assert_eq!(decoded.evolved_from, None);
+        decoded.value.blocks
+    }
+
+    #[test]
+    fn an_anthropic_thinking_with_empty_text_keeps_its_signature_through_storage() {
+        let blocks = [ContentBlock::Thinking(Reasoning::Anthropic {
+            thinking: String::new(),
+            signature: "EosnCkYICxIMMb3LzNrMu+/8w2hUQXcLnbVx3XJ0dGNoRZ==".to_owned(),
+        })];
+
+        assert_eq!(stored_and_read(&blocks), blocks);
+    }
+
+    #[test]
+    fn an_anthropic_redacted_thinking_keeps_its_opaque_data_through_storage() {
+        let blocks = [ContentBlock::Thinking(Reasoning::AnthropicRedacted {
+            data: "EmwKAhgBEgy3va3pzix/LafPsn4aDFIT2Xlxh0L5L8rLVyIwxtE3rAFBa8cr3qpPkNRj2YfWXGmKDxH4mPnZ5sQ7vB5URj2pY=".to_owned(),
+        })];
+
+        assert_eq!(stored_and_read(&blocks), blocks);
+    }
+
+    #[test]
+    fn a_responses_encrypted_reasoning_keeps_its_item_id_content_and_summary_through_storage() {
+        let blocks = [ContentBlock::Thinking(Reasoning::Responses {
+            id: "rs_6876cf02e0bc8192b74af0fb64b715ff06fa2fcced15a5ac".to_owned(),
+            encrypted_content: "gAAAAABoaH_9vK3x1Wm/Lw+QzR8sT2pYc0dVn4uJ6eFgHiKaLbMcNdOe=="
+                .to_owned(),
+            summary: vec![
+                "**Lendo o main**\n\nVou abrir o arquivo.".to_owned(),
+                "**Conferindo os testes**".to_owned(),
+            ],
+        })];
+
+        assert_eq!(stored_and_read(&blocks), blocks);
+    }
+
+    #[test]
+    fn a_gemini_thought_keeps_its_signature_through_storage() {
+        let blocks = [
+            ContentBlock::Thinking(Reasoning::Gemini {
+                thinking: "**Planejando a leitura**".to_owned(),
+                signature: "CiQB0e2Kb3vX9mN+8pQ/rS7tU6wY5zA4bC3dE2fG1hI0jK==".to_owned(),
+            }),
+            ContentBlock::Thinking(Reasoning::Gemini {
+                thinking: String::new(),
+                signature: "CiUB0e2Kb7Zl/9xW+3qR6sT5uV4wX3yZ2aB1cD0eF9gH8i==".to_owned(),
+            }),
+        ];
+
+        assert_eq!(stored_and_read(&blocks), blocks);
+    }
+
     #[test]
     fn every_block_round_trips_through_json() {
         let blocks = vec![
             ContentBlock::Text {
                 text: "olá".to_owned(),
             },
-            ContentBlock::Thinking {
+            ContentBlock::Thinking(Reasoning::Anthropic {
                 thinking: "pensando".to_owned(),
-                signature: Some("assinatura".to_owned()),
-            },
+                signature: "assinatura".to_owned(),
+            }),
             ContentBlock::ToolUse {
                 id: "toolu_1".to_owned(),
                 name: "read_file".to_owned(),
@@ -172,8 +284,33 @@ mod tests {
             ]
         );
         let (version, json) = encode(&decoded.value).unwrap();
-        assert_eq!(version, 2);
+        assert_eq!(version, 3);
         assert!(json.starts_with(r#"{"blocks":[{"type":"text""#));
+    }
+
+    #[test]
+    fn content_stored_at_v2_reads_its_signed_thinking_as_anthropic_and_the_rest_without_opaque_data()
+     {
+        let v2 = r#"{"blocks":[{"type":"thinking","thinking":"","signature":"EqQBCgIYAhIM1gbcDa9GJwZA2b=="},{"type":"thinking","thinking":"vou ler"},{"type":"text","text":"li o main"}]}"#;
+
+        let decoded = decode::<MessageContent>(2, v2).unwrap();
+
+        assert_eq!(decoded.evolved_from, Some(2));
+        assert_eq!(
+            decoded.value.blocks,
+            [
+                ContentBlock::Thinking(Reasoning::Anthropic {
+                    thinking: String::new(),
+                    signature: "EqQBCgIYAhIM1gbcDa9GJwZA2b==".to_owned(),
+                }),
+                ContentBlock::Thinking(Reasoning::Plain {
+                    thinking: "vou ler".to_owned(),
+                }),
+                ContentBlock::Text {
+                    text: "li o main".to_owned(),
+                },
+            ]
+        );
     }
 
     #[test]
