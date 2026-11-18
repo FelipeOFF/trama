@@ -95,6 +95,8 @@ impl Listed {
         }
         model.context_window = self.capabilities.limits.max_context_window_tokens;
         model.max_output_tokens = self.capabilities.limits.max_output_tokens;
+        // A janela do Copilot é o total da conversa, com a resposta.
+        model.output_in_window = true;
         let supports = &self.capabilities.supports;
         model.efforts = supports
             .reasoning_effort

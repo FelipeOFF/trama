@@ -1,0 +1,109 @@
+//! A compactação da thread (H18, H27): o marcador que troca o começo da thread, no que o provider
+//! recebe, por uma versão menor. O transcript guardado não muda.
+
+use serde::{Deserialize, Serialize};
+
+use crate::evolution::{Evolving, Step};
+use crate::{CompactionId, MessageId, ThreadId, Timestamp, TurnId};
+
+/// O começo da conversa compactado pelo próprio provider, no formato da API que o produziu. Volta
+/// no request seguinte no lugar das mensagens que ele resume.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "api", rename_all = "snake_case")]
+pub enum NativeCompaction {
+    /// O bloco `compaction` da Messages API da Anthropic, com o resumo que ela escreveu.
+    Anthropic { content: String },
+    /// O item `compaction` da Responses API, cifrado: só a própria API o lê.
+    Responses {
+        /// O id do item, quando a API deu um.
+        id: Option<String>,
+        encrypted_content: String,
+    },
+}
+
+/// O que um marcador põe no lugar do começo da thread.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "method", rename_all = "snake_case")]
+pub enum CompactionContent {
+    /// O resumo que o modelo escreveu, nos providers sem compactação nativa.
+    Summary { text: String },
+    /// A compactação nativa do provider.
+    Native { native: NativeCompaction },
+}
+
+impl CompactionContent {
+    /// Como a thread foi compactada.
+    pub const fn method(&self) -> CompactionMethod {
+        match self {
+            Self::Summary { .. } => CompactionMethod::Summary,
+            Self::Native {
+                native: NativeCompaction::Anthropic { .. },
+            } => CompactionMethod::Anthropic,
+            Self::Native {
+                native: NativeCompaction::Responses { .. },
+            } => CompactionMethod::Responses,
+        }
+    }
+
+    /// O resumo em texto, quando ele pode ser lido: o do resumo e o da Anthropic. O item da
+    /// Responses é cifrado.
+    pub fn readable_summary(&self) -> Option<&str> {
+        match self {
+            Self::Summary { text }
+            | Self::Native {
+                native: NativeCompaction::Anthropic { content: text },
+            } => Some(text),
+            Self::Native {
+                native: NativeCompaction::Responses { .. },
+            } => None,
+        }
+    }
+}
+
+impl Evolving for CompactionContent {
+    const KIND: &'static str = "compaction_content";
+    const CURRENT: u32 = 1;
+    const STEPS: &'static [Step] = &[];
+}
+
+/// Como uma compactação foi feita.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CompactionMethod {
+    /// O resumo escrito pelo modelo, nos providers sem compactação nativa.
+    Summary,
+    /// A compactação nativa da Messages API da Anthropic.
+    Anthropic,
+    /// A compactação nativa da Responses API da `OpenAI`.
+    Responses,
+}
+
+impl CompactionMethod {
+    /// O nome do método, como ele aparece no transcript.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Summary => "summary",
+            Self::Anthropic => "anthropic",
+            Self::Responses => "responses",
+        }
+    }
+}
+
+/// O marcador de uma compactação, gravado no turno em que ela aconteceu (H27).
+///
+/// Os requests seguintes trocam as mensagens da thread até [`Compaction::through`], inclusive,
+/// pelo [`Compaction::content`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Compaction {
+    pub id: CompactionId,
+    pub thread_id: ThreadId,
+    /// O turno em que a compactação aconteceu.
+    pub turn_id: TurnId,
+    /// A última mensagem que a compactação troca. Pode ser de um turno anterior.
+    pub through: MessageId,
+    pub content: CompactionContent,
+    pub created_at: Timestamp,
+}
+
+#[cfg(test)]
+#[path = "compaction_tests.rs"]
+mod tests;

@@ -6,7 +6,7 @@ use std::str::FromStr;
 use serde::{Serialize, Serializer};
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
-use trama_core::{ContentBlock, Message, ThreadId};
+use trama_core::{ContentBlock, Message, NativeCompaction, ThreadId};
 
 use crate::{Effort, EventStream, ModelsFuture};
 
@@ -73,6 +73,13 @@ pub struct Request {
     /// de executar tools. Uma rodada nova começa em zero.
     #[serde(skip)]
     pub retry_attempts: u32,
+    /// O começo da conversa que uma compactação nativa já trocou, que vai antes das `messages`.
+    /// Só os providers da API que o produziu o mandam.
+    pub compacted: Option<NativeCompaction>,
+    /// Pede a compactação nativa quando a entrada chegar a este número de tokens (H18). Os
+    /// providers sem compactação nativa ignoram o pedido.
+    #[serde(skip)]
+    pub compact_at: Option<u64>,
 }
 
 impl Request {
@@ -89,6 +96,8 @@ impl Request {
             thread: None,
             intent: Intent::default(),
             retry_attempts: 0,
+            compacted: None,
+            compact_at: None,
         }
     }
 

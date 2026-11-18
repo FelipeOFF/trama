@@ -4,11 +4,12 @@ use std::collections::HashMap;
 
 use rusqlite::{OptionalExtension, Transaction, params};
 use trama_core::{
-    Availability, ContentBlock, Decoded, Message, MessageId, ModelRef, MutationVersion,
+    Availability, Compaction, ContentBlock, Decoded, Message, MessageId, ModelRef, MutationVersion,
     QueuedMessage, Role, Runner, RunnerId, RunnerKind, Thread, ThreadId, ThreadStatus, Timestamp,
     TokenUsage, Turn, TurnId, TurnState,
 };
 
+use crate::compactions::load_compactions;
 use crate::content::{self, Evolved};
 use crate::queue::{enqueue, take_queue};
 use crate::stored::{non_negative, parse, saturated, unknown};
@@ -31,12 +32,14 @@ pub struct Transcript {
     pub turns: Vec<TurnRecord>,
 }
 
-/// Um turno e as suas mensagens, em ordem.
+/// Um turno, as suas mensagens e os marcadores das compactações feitas nele, em ordem.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TurnRecord {
     pub turn: Turn,
     /// As mensagens do turno, pela posição.
     pub messages: Vec<Message>,
+    /// Os marcadores das compactações do turno, na ordem em que foram gravados (H27).
+    pub compactions: Vec<Compaction>,
 }
 
 /// As colunas de estado de um turno: estado, motivo de parada, categoria, mensagem e volta.
@@ -782,6 +785,7 @@ impl Db {
                 ));
                 messages.entry(message.turn_id).or_default().push(message);
             }
+            let mut compactions = load_compactions(tx, thread.id)?;
             let mut statement = tx.prepare(&format!(
                 "SELECT {TURN_COLUMNS} FROM turns WHERE thread_id = ?1 ORDER BY turn_index"
             ))?;
@@ -790,7 +794,12 @@ impl Db {
                 .map(|row| {
                     let turn = row?.into_turn()?;
                     let messages = messages.remove(&turn.id).unwrap_or_default();
-                    Ok(TurnRecord { turn, messages })
+                    let compactions = compactions.remove(&turn.id).unwrap_or_default();
+                    Ok(TurnRecord {
+                        turn,
+                        messages,
+                        compactions,
+                    })
                 })
                 .collect::<Result<_, DbError>>()?;
             Ok((Transcript { thread, turns }, evolved))

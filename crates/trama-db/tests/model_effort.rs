@@ -6,7 +6,7 @@ mod common;
 
 use common::{env, model, text};
 use trama_core::{Effort, TurnState};
-use trama_db::Db;
+use trama_db::{Db, SCHEMA_VERSION};
 
 #[test]
 fn every_effort_survives_reopening_and_is_inherited_by_the_queued_turn() {
@@ -51,7 +51,9 @@ fn upgrading_from_version_eight_to_ten_keeps_turns_and_adds_effort_and_sessions(
     let before = env.db.load_transcript(thread.id).unwrap();
     let conn = rusqlite::Connection::open(env.db_path()).unwrap();
     conn.execute_batch(
-        "DROP TABLE acp_sessions;
+        "DROP TABLE thread_compactions;
+         DROP INDEX messages_id_thread;
+         DROP TABLE acp_sessions;
          DROP INDEX turns_id_thread;
          ALTER TABLE turns DROP COLUMN model_effort;
          DELETE FROM schema_migrations WHERE version > 8;
@@ -66,12 +68,15 @@ fn upgrading_from_version_eight_to_ten_keeps_turns_and_adds_effort_and_sessions(
 
     let upgraded = Db::open(&env.db_path(), env.clock.clone()).unwrap();
 
-    assert_eq!(upgraded.info().unwrap().schema_version, 10);
+    assert_eq!(upgraded.info().unwrap().schema_version, SCHEMA_VERSION);
     assert_eq!(upgraded.turn(turn.id).unwrap().model.effort, None);
     assert_eq!(upgraded.load_transcript(thread.id).unwrap(), before);
     assert_eq!(upgraded.session_binding(thread.id).unwrap(), None);
     let migrations: Vec<(u32, String)> = conn
-        .prepare("SELECT version, name FROM schema_migrations WHERE version > 8 ORDER BY version")
+        .prepare(
+            "SELECT version, name FROM schema_migrations WHERE version IN (9, 10)
+             ORDER BY version",
+        )
         .unwrap()
         .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
         .unwrap()

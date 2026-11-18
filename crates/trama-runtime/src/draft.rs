@@ -57,6 +57,7 @@ impl Draft {
                 (*index, true)
             }
             StreamEvent::MessageStart { .. }
+            | StreamEvent::Compacted(_)
             | StreamEvent::Usage(_)
             | StreamEvent::Retrying { .. }
             | StreamEvent::End(_) => return false,

@@ -5,7 +5,7 @@
 use std::collections::{HashSet, VecDeque};
 
 use serde::Deserialize;
-use trama_core::{FailureCategory, Reasoning, StopReason, TokenUsage};
+use trama_core::{FailureCategory, NativeCompaction, Reasoning, StopReason, TokenUsage};
 
 use super::failure::ApiError;
 use crate::sse::SseEvent;
@@ -78,6 +78,13 @@ enum Item {
         name: String,
         #[serde(default)]
         arguments: String,
+    },
+    /// O resumo cifrado da compactação do servidor, que só vem no item final.
+    Compaction {
+        #[serde(default)]
+        id: Option<String>,
+        #[serde(default)]
+        encrypted_content: Option<String>,
     },
     #[serde(other)]
     Other,
@@ -351,7 +358,17 @@ impl Responses {
                     self.stop = Some(StopReason::ToolUse);
                 }
             }
-            Item::Message { .. } | Item::Other => {}
+            Item::Compaction {
+                id,
+                encrypted_content: Some(encrypted_content),
+            } => {
+                let native = NativeCompaction::Responses {
+                    id,
+                    encrypted_content,
+                };
+                steps.push_back(Step::Event(StreamEvent::Compacted(native)));
+            }
+            Item::Compaction { .. } | Item::Message { .. } | Item::Other => {}
         }
     }
 }

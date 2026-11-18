@@ -3,7 +3,7 @@
 use std::collections::{HashMap, VecDeque};
 
 use serde::Deserialize;
-use trama_core::{FailureCategory, Reasoning, StopReason, TokenUsage};
+use trama_core::{FailureCategory, NativeCompaction, Reasoning, StopReason, TokenUsage};
 
 use crate::sse::SseEvent;
 use crate::stream::{SseMapper, Step};
@@ -86,6 +86,11 @@ enum Block {
     RedactedThinking { data: String },
     /// O input vem depois, em `input_json_delta`; o `input` do início é sempre vazio.
     ToolUse { id: String, name: String },
+    /// O resumo da compactação nativa, que chega inteiro num `compaction_delta`.
+    Compaction {
+        #[serde(default)]
+        content: Option<String>,
+    },
     #[serde(other)]
     Other,
 }
@@ -102,6 +107,11 @@ enum Delta {
     Signature { signature: String },
     #[serde(rename = "input_json_delta")]
     InputJson { partial_json: String },
+    #[serde(rename = "compaction_delta")]
+    Compaction {
+        #[serde(default)]
+        content: Option<String>,
+    },
     #[serde(other)]
     Other,
 }
@@ -132,6 +142,8 @@ pub(super) struct Messages {
     stop: Option<StopReason>,
     /// Os blocos de raciocínio abertos, por índice: o texto e a assinatura até aqui.
     thinking: HashMap<usize, (String, String)>,
+    /// Os blocos de compactação abertos, por índice, com o resumo quando ele já chegou.
+    compactions: HashMap<usize, Option<String>>,
     tool_uses: ToolUses,
 }
 
@@ -249,6 +261,9 @@ impl Messages {
             Block::ToolUse { id, name } => {
                 steps.push_back(self.tool_uses.start(index, id, name));
             }
+            Block::Compaction { content } => {
+                self.compactions.insert(index, content);
+            }
             Block::Other => {}
         }
     }
@@ -272,6 +287,11 @@ impl Messages {
             Delta::InputJson { partial_json } => {
                 steps.extend(self.tool_uses.push(index, &partial_json));
             }
+            Delta::Compaction { content } => {
+                if let Some(summary) = self.compactions.get_mut(&index) {
+                    *summary = content;
+                }
+            }
             Delta::Other => {}
         }
     }
@@ -280,6 +300,11 @@ impl Messages {
 impl Messages {
     fn stop_block(&mut self, index: usize, steps: &mut VecDeque<Step>) {
         steps.extend(self.tool_uses.finish(index));
+        // Sem resumo, a API não compactou nada e ignora o bloco.
+        if let Some(Some(content)) = self.compactions.remove(&index) {
+            let native = NativeCompaction::Anthropic { content };
+            steps.push_back(Step::Event(StreamEvent::Compacted(native)));
+        }
         if let Some((thinking, signature)) = self.thinking.remove(&index) {
             // Sem assinatura, o raciocínio fica como os pedaços o montaram.
             if !signature.is_empty() {

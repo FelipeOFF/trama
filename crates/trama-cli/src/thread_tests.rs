@@ -66,7 +66,11 @@ fn transcript(state: TurnState, messages: Vec<(Role, Vec<ContentBlock>)>) -> Tra
         .collect();
     Transcript {
         thread,
-        turns: vec![TurnRecord { turn, messages }],
+        turns: vec![TurnRecord {
+            turn,
+            messages,
+            compactions: Vec::new(),
+        }],
     }
 }
 

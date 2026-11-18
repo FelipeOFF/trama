@@ -100,6 +100,7 @@ impl Partial {
                 self.blocks.insert(*index, block);
             }
             StreamEvent::MessageStart { .. }
+            | StreamEvent::Compacted(_)
             | StreamEvent::Usage(_)
             | StreamEvent::Retrying { .. }
             | StreamEvent::End(_) => {}
