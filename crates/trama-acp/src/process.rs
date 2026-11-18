@@ -324,6 +324,31 @@ impl Process {
             .map_err(|error| Error::from_acp(method, error))
     }
 
+    /// Instala a sessão na ordem do fio, antes das notificações seguintes à resposta.
+    pub(crate) async fn request_map<R, T>(
+        &self,
+        method: &'static str,
+        request: R,
+        map: impl FnOnce(R::Response) -> T + Send + 'static,
+    ) -> Result<T, Error>
+    where
+        R: acp::JsonRpcRequest,
+        T: Send + 'static,
+    {
+        let (sender, receiver) = oneshot::channel();
+        self.connection
+            .prepare_request(request)
+            .on_receiving_result(move |response| {
+                let _ = sender.send(response.map(map));
+                std::future::ready(Ok(()))
+            })
+            .map_err(|error| Error::from_acp(method, error))?;
+        receiver
+            .await
+            .map_err(|_| Error::Disconnected { method })?
+            .map_err(|error| Error::from_acp(method, error))
+    }
+
     /// Se o processo já acabou.
     pub(crate) fn has_ended(&self) -> bool {
         self.ending.borrow().is_some()

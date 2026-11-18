@@ -32,6 +32,7 @@ pub struct Session {
     cwd: PathBuf,
     process: Arc<Process>,
     state: Arc<Mutex<State>>,
+    mailbox: Arc<crate::session_events::Mailbox>,
     pub(crate) config_rejections: Arc<Vec<Error>>,
 }
 
@@ -51,17 +52,24 @@ impl Session {
         config: Vec<ConfigOption>,
     ) -> Self {
         process.routes.initial_config(&id, config);
+        let mailbox = crate::session_events::Mailbox::new(&process, id.clone());
         Session {
             id,
             cwd,
             process,
             state: Arc::new(Mutex::new(State { cursor })),
+            mailbox,
             config_rejections: Arc::new(Vec::new()),
         }
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
         lock(&self.state)
+    }
+
+    /// Recebe os eventos que chegam fora de um turno.
+    pub fn events(&self) -> Result<crate::SessionEvents, Error> {
+        self.mailbox.listen(self.process.clone())
     }
 
     /// O id que o agente deu à sessão.
@@ -255,11 +263,9 @@ impl Turn {
         };
         // Nada responde mais aos pedidos deste turno, nem aos que ainda estão na fila.
         self.pending.interrupt_all(true);
-        self.process.routes.close(&self.session, self.route_id);
-        self.inbound.close();
-        while let Ok(inbound) = self.inbound.try_recv() {
-            inbound.interrupt();
-        }
+        self.process
+            .routes
+            .finish_turn(&self.session, self.route_id, &mut self.inbound);
         if let Some(outcome) = outcome {
             let _ = sender
                 .send(TurnEvent::End(TurnEnd { outcome, content }))

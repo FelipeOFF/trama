@@ -36,6 +36,7 @@ mod prompt;
 mod requests;
 mod routes;
 mod session;
+mod session_events;
 mod setup;
 mod shell;
 mod turn;
@@ -54,6 +55,7 @@ pub use requests::{
 };
 pub use routes::Refusal as PromptRefusal;
 pub use session::Session;
+pub use session_events::{SessionEvent, SessionEvents};
 pub use setup::{SessionBinding, SessionSetup};
 pub use shell::{login_shell_environment, user_shell};
 /// O sinal de cancelamento que [`Session::prompt`] recebe.

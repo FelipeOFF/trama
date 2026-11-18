@@ -69,6 +69,7 @@ pub(crate) struct Routes(Arc<Mutex<Option<Table>>>);
 struct Table {
     next: u64,
     configs: HashMap<schema::SessionId, ConfigState>,
+    background: HashMap<schema::SessionId, BackgroundRoute>,
     open: HashMap<schema::SessionId, (RouteId, mpsc::UnboundedSender<Inbound>)>,
     /// As sessões que trabalham ou esperam a pessoa, pelo último `state_update` de cada uma. Uma
     /// sessão nova começa ociosa.
@@ -78,6 +79,13 @@ struct Table {
     parents: HashMap<schema::SessionId, schema::SessionId>,
     /// A sessão de cada elicitation em url, para o aviso de que ela terminou.
     urls: HashMap<schema::ElicitationId, schema::SessionId>,
+}
+
+#[derive(Debug)]
+struct BackgroundRoute {
+    id: RouteId,
+    sender: mpsc::UnboundedSender<Inbound>,
+    listening: bool,
 }
 
 #[derive(Debug, Default)]
@@ -92,16 +100,37 @@ impl Table {
     fn route(
         &self,
         session: &schema::SessionId,
+        request: bool,
     ) -> Option<(&mpsc::UnboundedSender<Inbound>, bool)> {
         let mut current = session;
-        // Uma volta a mais que os vínculos: um ciclo, que o agente não deveria mandar, para aqui.
+        let mut background = None;
         for _ in 0..=self.parents.len() {
             if let Some((_, route)) = self.open.get(current) {
                 return Some((route, current != session));
             }
-            current = self.parents.get(current)?;
+            if background.is_none()
+                && let Some(route) = self.background.get(current)
+                && (!request || route.listening)
+            {
+                background = Some((&route.sender, current != session));
+            }
+            let Some(parent) = self.parents.get(current) else {
+                break;
+            };
+            current = parent;
         }
-        None
+        background
+    }
+
+    fn send(&self, session: &schema::SessionId, inbound: Inbound) {
+        let request = matches!(inbound, Inbound::Permission(..) | Inbound::Elicitation(..));
+        let unrouted = match self.route(session, request) {
+            Some((route, _)) => route.send(inbound).err().map(|unsent| unsent.0),
+            None => Some(inbound),
+        };
+        if let Some(inbound) = unrouted {
+            inbound.interrupt();
+        }
     }
 }
 
@@ -127,6 +156,46 @@ impl Default for Routes {
 }
 
 impl Routes {
+    pub(crate) fn register_background(
+        &self,
+        session: schema::SessionId,
+        sender: mpsc::UnboundedSender<Inbound>,
+    ) -> Option<RouteId> {
+        let mut table = self.lock();
+        let table = table.as_mut()?;
+        let id = RouteId(table.next);
+        table.next += 1;
+        table.background.insert(
+            session,
+            BackgroundRoute {
+                id,
+                sender,
+                listening: false,
+            },
+        );
+        Some(id)
+    }
+
+    pub(crate) fn listen(&self, session: &schema::SessionId, id: RouteId, listening: bool) {
+        if let Some(table) = self.lock().as_mut()
+            && let Some(route) = table.background.get_mut(session)
+            && route.id == id
+        {
+            route.listening = listening;
+        }
+    }
+
+    pub(crate) fn remove_background(&self, session: &schema::SessionId, id: RouteId) {
+        if let Some(table) = self.lock().as_mut()
+            && table
+                .background
+                .get(session)
+                .is_some_and(|route| route.id == id)
+        {
+            table.background.remove(session);
+        }
+    }
+
     pub(crate) fn initial_config(&self, session: &schema::SessionId, options: Vec<ConfigOption>) {
         if let Some(table) = self.lock().as_mut() {
             table.configs.entry(session.clone()).or_insert(ConfigState {
@@ -194,12 +263,25 @@ impl Routes {
         Ok(id)
     }
 
-    /// Tira a rota da sessão, se ela ainda é `id`.
-    pub(crate) fn close(&self, session: &schema::SessionId, id: RouteId) {
-        if let Some(table) = self.lock().as_mut()
+    /// Fecha o turno e encaminha o que chegou depois dele antes de liberar novas notificações.
+    pub(crate) fn finish_turn(
+        &self,
+        session: &schema::SessionId,
+        id: RouteId,
+        inbound: &mut mpsc::UnboundedReceiver<Inbound>,
+    ) {
+        let mut table = self.lock();
+        if let Some(table) = table.as_mut()
             && table.open.get(session).is_some_and(|(open, _)| *open == id)
         {
             table.open.remove(session);
+            while let Ok(event) = inbound.try_recv() {
+                table.send(session, event);
+            }
+        }
+        inbound.close();
+        while let Ok(event) = inbound.try_recv() {
+            event.interrupt();
         }
     }
 
@@ -244,7 +326,7 @@ impl Routes {
                 .entry(subagent.session_id.clone())
                 .or_insert_with(|| notification.session_id.clone());
         }
-        let Some((route, child)) = table.route(&notification.session_id) else {
+        let Some((route, child)) = table.route(&notification.session_id, false) else {
             tracing::debug!(
                 "dropped an update for ACP session {} with no open turn",
                 notification.session_id
@@ -312,21 +394,18 @@ impl Routes {
             tracing::debug!("ignored the completion of an unknown ACP elicitation");
             return;
         };
-        if let Some((route, _)) = table.route(&session) {
+        if let Some((route, _)) = table.route(&session, false) {
             let _ = route.send(Inbound::ElicitationComplete(
                 complete.elicitation_id.to_string(),
             ));
         }
     }
 
-    /// Manda `inbound` à rota que atende `session`, ou o interrompe quando não há nenhuma.
+    /// Manda o pedido sob a mesma trava que protege as rotas.
     fn send(&self, session: &schema::SessionId, inbound: Inbound) {
-        let unrouted = match self.lock().as_ref().and_then(|table| table.route(session)) {
-            Some((route, _)) => route.send(inbound).err().map(|unsent| unsent.0),
-            None => Some(inbound),
-        };
-        if let Some(inbound) = unrouted {
-            tracing::debug!("interrupted an ACP request for session {session} with no open turn");
+        if let Some(table) = self.lock().as_ref() {
+            table.send(session, inbound);
+        } else {
             inbound.interrupt();
         }
     }

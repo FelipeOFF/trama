@@ -144,14 +144,19 @@ impl Agent {
                 .collect();
             request = request.config_options(desired);
         }
-        let response = process.request("session/new", request).await?;
-        let mut session = Session::new(
-            response.session_id,
-            checkout.clone(),
-            process,
-            None,
-            config::options(response.config_options),
-        );
+        let owner = process.clone();
+        let cwd = checkout.clone();
+        let mut session = process
+            .request_map("session/new", request, move |response| {
+                Session::new(
+                    response.session_id,
+                    cwd,
+                    owner,
+                    None,
+                    config::options(response.config_options),
+                )
+            })
+            .await?;
         if !initial_config {
             for (config_id, setting) in &setup.config {
                 if let Err(error) = session.set_config(config_id, setting.clone()).await {
@@ -186,15 +191,23 @@ impl Agent {
         let request =
             schema::ResumeSessionRequest::new(binding.session_id.clone(), setup.checkout.clone())
                 .meta(meta::session(&setup));
-        let resumed = process.request("session/resume", request).await;
+        let owner = process.clone();
+        let cwd = setup.checkout.clone();
+        let session_id = schema::SessionId::new(binding.session_id.as_str());
+        let cursor = binding.cursor;
+        let resumed = process
+            .request_map("session/resume", request, move |response| {
+                Session::new(
+                    session_id,
+                    cwd,
+                    owner,
+                    cursor,
+                    config::options(response.config_options),
+                )
+            })
+            .await;
         match resumed {
-            Ok(response) => Ok(Session::new(
-                schema::SessionId::new(binding.session_id.as_str()),
-                setup.checkout.clone(),
-                process,
-                binding.cursor,
-                config::options(response.config_options),
-            )),
+            Ok(session) => Ok(session),
             Err(Error::Rejected {
                 code: SESSION_NOT_FOUND,
                 ..

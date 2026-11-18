@@ -69,6 +69,9 @@ pub enum Error {
     /// O método de login é conduzido pelo agente, e não num terminal.
     #[error("o login `{method}` é conduzido pelo agente, sem terminal")]
     AgentLogin { method: String },
+    /// O canal da sessão já foi entregue a um consumidor.
+    #[error("o canal de eventos desta sessão já foi entregue")]
+    SessionEventsTaken,
     /// O agente não permite sair da conta.
     #[error("o agente não permite sair da conta")]
     SignOutUnavailable,
