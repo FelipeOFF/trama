@@ -47,7 +47,7 @@ pub(super) fn body(request: &Request) -> Value {
     }
     // Com thinking, o request pede os resumos do pensamento, que o stream mostra.
     let thinking = match request.thinking {
-        Thinking::Off => None,
+        Thinking::Off | Thinking::Disabled => None,
         Thinking::Budget { tokens } => {
             Some(json!({ "includeThoughts": true, "thinkingBudget": tokens }))
         }

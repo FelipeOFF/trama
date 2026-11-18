@@ -710,6 +710,8 @@ async fn the_thinking_of_the_request_goes_in_the_thinking_config_with_the_summar
     let server = TestServer::start().await;
     let cases = [
         (Thinking::Off, None),
+        // O Gemini não tem pedido para não pensar: vale como sem thinking.
+        (Thinking::Disabled, None),
         (
             Thinking::Budget { tokens: 8192 },
             Some(json!({ "includeThoughts": true, "thinkingBudget": 8192 })),

@@ -60,7 +60,8 @@ pub struct Request {
     pub tool_choice: ToolChoice,
     /// O limite de tokens da resposta.
     pub max_output_tokens: u32,
-    /// O raciocínio que o request pede; o do modelo sai de [`crate::Model::thinking_with`].
+    /// O raciocínio que o request pede; o do modelo sai de [`crate::Model::thinking_with`] e, com
+    /// o raciocínio desligado, de [`crate::Model::thinking_off`].
     pub thinking: Thinking,
     /// A thread do request. Reaproveita a conexão do provider e vai nos headers que pedem thread.
     #[serde(skip)]
@@ -114,6 +115,9 @@ pub enum Thinking {
     /// Sem pedir raciocínio: o request não fala de thinking.
     #[default]
     Off,
+    /// Pede para o modelo não raciocinar, no modelo que aceita ([`crate::Model::thinking_off`]):
+    /// o esforço `none` da OpenAI. Nas APIs sem esse pedido, vale como [`Thinking::Off`].
+    Disabled,
     /// Raciocínio com um orçamento fixo de tokens.
     Budget { tokens: u32 },
     /// Raciocínio adaptativo, com o esforço quando há um; sem esforço, vale o padrão do modelo.
