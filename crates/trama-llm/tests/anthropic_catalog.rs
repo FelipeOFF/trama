@@ -239,20 +239,25 @@ async fn thinking_follows_the_mode_the_model_announces_with_the_effort_it_accept
         (
             &models[0],
             Some(Effort::High),
-            json!({ "type": "adaptive" }),
+            json!({ "type": "adaptive", "display": "summarized" }),
             Some(json!({ "effort": "high" })),
         ),
         (
             &models[0],
             Some(Effort::Max),
-            json!({ "type": "adaptive" }),
+            json!({ "type": "adaptive", "display": "summarized" }),
             None,
         ),
-        (&models[0], None, json!({ "type": "adaptive" }), None),
+        (
+            &models[0],
+            None,
+            json!({ "type": "adaptive", "display": "summarized" }),
+            None,
+        ),
         (
             &models[1],
             Some(Effort::High),
-            json!({ "type": "enabled", "budget_tokens": 4096 }),
+            json!({ "type": "enabled", "budget_tokens": 4096, "display": "summarized" }),
             None,
         ),
         (&models[2], Some(Effort::High), Value::Null, None),
@@ -270,6 +275,76 @@ async fn thinking_follows_the_mode_the_model_announces_with_the_effort_it_accept
         assert_eq!(body.get("output_config"), output_config.as_ref(), "{case}");
         assert_eq!(body["max_tokens"], 8192, "{case}");
     }
+}
+
+#[tokio::test]
+async fn a_request_with_thinking_asks_for_the_summary_and_it_arrives_as_thinking_text() {
+    let server = TestServer::start().await;
+    let block = |index: usize, kind: &str, delta: Value| {
+        sse(
+            kind,
+            json!({ "type": kind, "index": index, "delta": delta, "content_block": delta }),
+        )
+    };
+    server.reply(Reply::sse(
+        sse(
+            "message_start",
+            json!({
+                "type": "message_start",
+                "message": { "id": "msg_1", "usage": { "input_tokens": 1, "output_tokens": 1 } }
+            }),
+        ) + &block(
+            0,
+            "content_block_start",
+            json!({ "type": "thinking", "thinking": "", "signature": "" }),
+        ) + &block(
+            0,
+            "content_block_delta",
+            json!({ "type": "thinking_delta", "thinking": "Resumo: a pessoa " }),
+        ) + &block(
+            0,
+            "content_block_delta",
+            json!({ "type": "thinking_delta", "thinking": "quer um oi." }),
+        ) + &block(
+            0,
+            "content_block_delta",
+            json!({ "type": "signature_delta", "signature": "c2lnbmF0dXJh" }),
+        ) + &sse(
+            "content_block_stop",
+            json!({ "type": "content_block_stop", "index": 0 }),
+        ) + &sse(
+            "message_delta",
+            json!({ "type": "message_delta", "delta": { "stop_reason": "end_turn" }, "usage": { "output_tokens": 9 } }),
+        ) + &sse("message_stop", json!({ "type": "message_stop" })),
+    ));
+    let mut request = Request::new("claude-opus-5-5", vec![message(Role::User, "Oi")], 8192);
+    request.thinking = Thinking::Adaptive { effort: None };
+
+    let events = collect(provider(&server).stream(request, CancellationToken::new())).await;
+
+    let body = server.requests().pop().unwrap().json();
+    assert_eq!(
+        body["thinking"],
+        json!({ "type": "adaptive", "display": "summarized" })
+    );
+    let summary: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            StreamEvent::Thinking { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(summary, ["Resumo: a pessoa ", "quer um oi."]);
+    let Some(StreamEvent::End(end)) = events.last() else {
+        panic!("o stream não terminou com o fim: {events:?}");
+    };
+    assert_eq!(
+        end.content,
+        [ContentBlock::Thinking(Reasoning::Anthropic {
+            thinking: "Resumo: a pessoa quer um oi.".to_owned(),
+            signature: "c2lnbmF0dXJh".to_owned(),
+        })]
+    );
 }
 
 #[tokio::test]
@@ -553,7 +628,7 @@ async fn the_remote_count_sends_the_request_as_the_stream_would_without_the_outp
         json!({
             "model": "claude-opus-5-5",
             "system": "Você é o Trama.",
-            "thinking": { "type": "adaptive" },
+            "thinking": { "type": "adaptive", "display": "summarized" },
             "messages": [
                 { "role": "user", "content": [{ "type": "text", "text": "Oi" }] },
                 { "role": "assistant", "content": [{ "type": "text", "text": "Olá!" }] },

@@ -3,6 +3,7 @@
 //! O corpo do request ([`request`]) e a tradução dos eventos ([`events`]) não dependem do
 //! transporte: o WebSocket manda o mesmo corpo e passa os eventos pelo mesmo mapper.
 
+pub(crate) mod catalog;
 mod events;
 pub(crate) mod failure;
 mod request;
@@ -31,6 +32,10 @@ pub const DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";
 /// O endereço do WebSocket da Responses. Não segue o endereço base, como na referência.
 pub const DEFAULT_WEBSOCKET_URL: &str = "wss://api.openai.com/v1/responses";
 
+/// O endereço do backend do ChatGPT, de onde vem o catálogo com o raciocínio de cada modelo
+/// (F30).
+pub const CHATGPT_BASE_URL: &str = "https://chatgpt.com/backend-api/codex";
+
 /// A variável de ambiente que desliga o WebSocket quando está definida, com qualquer valor.
 pub const DISABLE_WEBSOCKET_VARIABLE: &str = "TRAMA_DISABLE_OPENAI_WEBSOCKET";
 
@@ -54,6 +59,8 @@ pub struct OpenAi {
     /// As falhas que repetem além das da regra comum: o 404, só na OpenAI (F03).
     transient: Transient,
     websocket: Option<WebSocket>,
+    /// O backend do ChatGPT, com o catálogo de modelos. Só a OpenAI tem.
+    catalog_url: Option<String>,
     env: EnvLookup,
 }
 
@@ -82,6 +89,7 @@ impl OpenAi {
                 DEFAULT_WEBSOCKET_URL,
                 crate::http::CONNECT_TIMEOUT,
             )),
+            catalog_url: Some(CHATGPT_BASE_URL.to_owned()),
             env: Arc::new(|name| {
                 std::env::var_os(name).map(|value| value.to_string_lossy().into_owned())
             }),
@@ -95,6 +103,7 @@ impl OpenAi {
             transient: retry::no_more,
             // O WebSocket é só da OpenAI e do ChatGPT (F23).
             websocket: None,
+            catalog_url: None,
             ..OpenAi::with_auth(auth).with_base_url(base_url)
         }
     }
@@ -118,6 +127,13 @@ impl OpenAi {
     /// testes. Liga o WebSocket, se estava desligado.
     pub fn with_websocket_url(mut self, url: impl Into<String>) -> Self {
         self.websocket = Some(WebSocket::new(url, self.connect_timeout));
+        self
+    }
+
+    /// Troca o endereço do backend do ChatGPT ([`CHATGPT_BASE_URL`]), de onde vem o catálogo de
+    /// modelos, para um proxy ou o servidor local dos testes.
+    pub fn with_catalog_url(mut self, url: impl Into<String>) -> Self {
+        self.catalog_url = Some(url.into());
         self
     }
 
@@ -182,8 +198,8 @@ impl OpenAi {
         }
     }
 
-    /// Os modelos da listagem `/models`. Ela só traz o id: o resto fica no padrão de
-    /// [`Model::new`].
+    /// Os modelos da listagem `/models`, com as capacidades da tabela fixa e do catálogo do
+    /// ChatGPT, porque a listagem só traz o id. Um modelo fora dos dois fica sem raciocínio.
     async fn list_models(&self) -> Result<Vec<Model>, Failure> {
         let api_key = self.auth.key().await?;
         let http = self.request(reqwest::Method::GET, "/models", None, api_key.as_deref());
@@ -203,11 +219,23 @@ impl OpenAi {
                 format!("resposta ilegível da OpenAI: {error}"),
             )
         })?;
+        let catalog = self.catalog(api_key.as_deref()).await;
         Ok(listing
             .data
             .into_iter()
-            .map(|listed| Model::new(listed.id))
+            .map(|listed| catalog::model(listed.id, &catalog))
             .collect())
+    }
+
+    /// O catálogo do backend do ChatGPT, pedido com a chave de API, como na referência. Sem ele
+    /// (falha, demora ou sem chave), a lista fica vazia.
+    async fn catalog(&self, api_key: Option<&str>) -> Vec<catalog::Listed> {
+        let (Some(url), Some(api_key)) = (&self.catalog_url, api_key) else {
+            return Vec::new();
+        };
+        catalog::fetch(&self.client, url, api_key, HeaderMap::new(), true)
+            .await
+            .unwrap_or_default()
     }
 }
 
