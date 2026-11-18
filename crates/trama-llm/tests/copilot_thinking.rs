@@ -1,6 +1,9 @@
 //! O raciocínio dos modelos do Copilot, como na referência: as capacidades de
 //! `capabilities.supports` da listagem e o pedido de raciocínio na API de cada modelo.
 
+// Asserções e preparação de fixtures devem falhar imediatamente no teste.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stderr)]
+
 mod common;
 
 use std::time::Duration;
@@ -25,6 +28,10 @@ fn supporting(id: &str, endpoint: &str, supports: Value, max_output: u64) -> Val
 }
 
 #[tokio::test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "A matriz de eventos e resultados fica junto da asserção que descreve o protocolo."
+)]
 async fn the_listing_gives_each_model_the_thinking_its_capabilities_support() {
     let server = TestServer::start().await;
     server.reply(models(vec![

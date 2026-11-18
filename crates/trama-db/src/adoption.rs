@@ -9,7 +9,7 @@ use trama_core::{CheckoutId, RepositoryId, Timestamp, WorkspaceId};
 use crate::{DbError, batch};
 
 /// Uma pasta que a busca encontrou no workspace e que pertence a outro.
-pub(crate) struct Stray<'a> {
+pub struct Stray<'a> {
     /// O workspace a que a pasta pertence hoje.
     pub(crate) from: WorkspaceId,
     /// O checkout da pasta, quando ela já é um.
@@ -39,7 +39,7 @@ pub(crate) struct Stray<'a> {
 ///
 /// Lê e grava em lote, numa consulta ou num statement por tabela, e tudo roda na transação de quem
 /// chama: ou tudo muda, ou nada.
-pub(crate) fn adopt(
+pub fn adopt(
     tx: &Transaction<'_>,
     now: Timestamp,
     workspace: WorkspaceId,
@@ -75,11 +75,7 @@ pub(crate) fn adopt(
         let Some(root) = roots.iter().find(|root| root.workspace == stray.from) else {
             continue;
         };
-        let is_root = Some(root.id) == stray.checkout
-            || (repository.is_some() && root.repository == repository)
-            || (root.repository.is_none()
-                && root.common.is_some()
-                && root.common.as_deref() == stray.common);
+        let is_root = is_origin(root, stray, repository);
         if !is_root {
             continue;
         }
@@ -256,4 +252,12 @@ fn roots_of(tx: &Transaction<'_>, workspaces: &[WorkspaceId]) -> Result<Vec<Root
         })
     })
     .collect()
+}
+
+fn is_origin(root: &Root, stray: &Stray<'_>, repository: Option<RepositoryId>) -> bool {
+    Some(root.id) == stray.checkout
+        || (repository.is_some() && root.repository == repository)
+        || (root.repository.is_none()
+            && root.common.is_some()
+            && root.common.as_deref() == stray.common)
 }

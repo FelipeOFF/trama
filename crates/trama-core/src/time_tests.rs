@@ -1,3 +1,6 @@
+// Asserções e preparação de fixtures devem falhar imediatamente no teste.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stderr)]
+
 use super::*;
 
 #[test]
@@ -11,7 +14,10 @@ fn system_clock_counts_milliseconds_since_the_unix_epoch() {
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_millis();
-    assert!(i128::from(now) >= before as i128 && i128::from(now) <= after as i128);
+    assert!(
+        i128::from(now) >= i128::try_from(before).unwrap()
+            && i128::from(now) <= i128::try_from(after).unwrap()
+    );
 }
 
 #[test]

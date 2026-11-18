@@ -7,18 +7,18 @@
 use std::path::PathBuf;
 
 /// Se a parte de um caminho é uma pasta `.git`, que nunca entra na árvore.
-pub(crate) fn is_git(part: &str) -> bool {
+pub const fn is_git(part: &str) -> bool {
     part.eq_ignore_ascii_case(".git")
 }
 
 /// Se o caminho, separado por `/`, passa por uma pasta `.git`.
-pub(crate) fn through_git(path: &str) -> bool {
+pub fn through_git(path: &str) -> bool {
     path.split('/').any(is_git)
 }
 
 /// O caminho de `excluded`, relativo à raiz, que é `path` ou fica acima dele, separado por `/`, se
 /// houver.
-pub(crate) fn excluded_by(path: &str, excluded: &[PathBuf]) -> Option<String> {
+pub fn excluded_by(path: &str, excluded: &[PathBuf]) -> Option<String> {
     let parts: Vec<&str> = path.split('/').collect();
     excluded.iter().find_map(|excluded| {
         let prefix: Vec<&str> = excluded.iter().filter_map(|part| part.to_str()).collect();
@@ -36,6 +36,6 @@ pub(crate) fn excluded_by(path: &str, excluded: &[PathBuf]) -> Option<String> {
 /// caminhos assim colidirem em toda instância. Cada parte, pastas inclusive, passa pela
 /// `to_lowercase` simples, sem normalização Unicode (NFC/NFD): o resultado depende só do texto,
 /// nunca do disco.
-pub(crate) fn folded(path: &str) -> String {
+pub fn folded(path: &str) -> String {
     path.to_lowercase()
 }

@@ -1,4 +1,4 @@
-//! O ChatGPT por assinatura: o login pelo navegador (OAuth com PKCE) e o provider no backend do
+//! O `ChatGPT` por assinatura: o login pelo navegador (OAuth com PKCE) e o provider no backend do
 //! Codex (F17, F18).
 
 use std::fmt;
@@ -19,17 +19,17 @@ use crate::openai::Dialect;
 use crate::request_credential::RequestCredential;
 use crate::{EventStream, ModelsFuture, OpenAi, Provider, Request, RetryPolicy};
 
-/// O emissor OAuth da OpenAI.
+/// O emissor OAuth da `OpenAI`.
 pub const DEFAULT_ISSUER: &str = "https://auth.openai.com";
 
-/// O client id público que a referência usa no login do ChatGPT. O Trama não tem app registrado
-/// na OpenAI; o emissor pode recusá-lo (F20).
+/// O client id público que a referência usa no login do `ChatGPT`. O Trama não tem app registrado
+/// na `OpenAI`; o emissor pode recusá-lo (F20).
 pub const DEFAULT_CLIENT_ID: &str = "app_EMoamEEZ73f0CkXaXp7hrann";
 
 /// As portas do retorno do navegador, em ordem: a 1457 é a reserva da 1455.
 pub const CALLBACK_PORTS: [u16; 2] = [1455, 1457];
 
-/// O backend do Codex, onde os turnos do ChatGPT vão pela Responses.
+/// O backend do Codex, onde os turnos do `ChatGPT` vão pela Responses.
 pub const DEFAULT_BASE_URL: &str = "https://chatgpt.com/backend-api/codex";
 
 /// O WebSocket da Responses no backend do Codex.
@@ -38,12 +38,12 @@ pub const DEFAULT_WEBSOCKET_URL: &str = "wss://chatgpt.com/backend-api/codex/res
 /// O que o login pede à conta.
 const SCOPE: &str = "openid profile email offline_access";
 
-/// A claim do JWT da OpenAI com a conta do ChatGPT.
+/// A claim do JWT da `OpenAI` com a conta do `ChatGPT`.
 const AUTH_CLAIM: &str = "https://api.openai.com/auth";
 
 const PROVIDER: ProviderId = ProviderId::ChatGpt;
 
-/// O login do ChatGPT pelo navegador.
+/// O login do `ChatGPT` pelo navegador.
 ///
 /// O Trama abre um retorno local em `localhost:1455` (ou na 1457), quem chama abre a página de
 /// autorização no navegador, e o code que volta é trocado pelos tokens no emissor. O refresh
@@ -57,7 +57,7 @@ pub struct ChatGptLogin {
     issuer: String,
     client_id: String,
     callback_ports: Vec<u16>,
-    client: reqwest::Client,
+    client: crate::http::Client,
     gate: Gate,
     subscription: Arc<Subscription>,
 }
@@ -74,12 +74,12 @@ impl fmt::Debug for ChatGptLogin {
 }
 
 impl ChatGptLogin {
-    /// O login no emissor da OpenAI, com o client id padrão, guardando os tokens em
+    /// O login no emissor da `OpenAI`, com o client id padrão, guardando os tokens em
     /// `credentials`.
     pub fn new(credentials: Arc<Credentials>) -> Self {
         let issuer = DEFAULT_ISSUER.to_owned();
         let client_id = DEFAULT_CLIENT_ID.to_owned();
-        ChatGptLogin {
+        Self {
             subscription: subscription(&credentials, &issuer, &client_id),
             credentials,
             issuer,
@@ -91,13 +91,18 @@ impl ChatGptLogin {
     }
 
     /// Troca o emissor (`https://auth.openai.com`), para o servidor local dos testes.
+    #[must_use]
     pub fn with_issuer(mut self, issuer: impl Into<String>) -> Self {
-        self.issuer = issuer.into().trim_end_matches('/').to_owned();
+        issuer
+            .into()
+            .trim_end_matches('/')
+            .clone_into(&mut self.issuer);
         self.subscription = subscription(&self.credentials, &self.issuer, &self.client_id);
         self
     }
 
     /// Troca o client id. O login volta a ficar disponível: a recusa era do outro cliente.
+    #[must_use]
     pub fn with_client_id(mut self, client_id: impl Into<String>) -> Self {
         self.client_id = client_id.into();
         self.gate = Gate::default();
@@ -106,6 +111,7 @@ impl ChatGptLogin {
     }
 
     /// Troca as portas do retorno local, tentadas em ordem.
+    #[must_use]
     pub fn with_callback_ports(mut self, ports: impl IntoIterator<Item = u16>) -> Self {
         self.callback_ports = ports.into_iter().collect();
         self
@@ -116,7 +122,7 @@ impl ChatGptLogin {
         self.gate.availability()
     }
 
-    /// Entra com a conta do ChatGPT.
+    /// Entra com a conta do `ChatGPT`.
     ///
     /// `open_browser` recebe a página de autorização, para abrir no navegador; o login espera o
     /// navegador voltar ao retorno local até `cancel` disparar ou outro login pedir a porta.
@@ -128,12 +134,12 @@ impl ChatGptLogin {
         if let Some(reason) = self.gate.reason() {
             return Ok(SignIn::Unavailable { reason });
         }
-        let pkce = Pkce::generate();
-        let state = pkce::state();
+        let pkce = Pkce::generate()?;
+        let state = pkce::state()?;
         let callback = Callback::bind(&self.callback_ports).await?;
         let redirect_uri = format!("http://localhost:{}{CALLBACK_PATH}", callback.port());
         open_browser(
-            self.authorize_url(&redirect_uri, &pkce.challenge, &state)
+            self.authorize_url(&redirect_uri, &pkce.challenge, &state)?
                 .as_str(),
         );
         let code = match callback.wait(&state, &cancel).await? {
@@ -188,7 +194,12 @@ impl ChatGptLogin {
     }
 
     /// A página de autorização, com o PKCE e o `state`.
-    fn authorize_url(&self, redirect_uri: &str, challenge: &str, state: &str) -> url::Url {
+    fn authorize_url(
+        &self,
+        redirect_uri: &str,
+        challenge: &str,
+        state: &str,
+    ) -> Result<url::Url, LoginError> {
         url::Url::parse_with_params(
             &format!("{}/oauth/authorize", self.issuer),
             [
@@ -204,11 +215,15 @@ impl ChatGptLogin {
                 ("originator", ORIGINATOR),
             ],
         )
-        .expect("o emissor é um endereço")
+        .map_err(|error| LoginError::Issuer {
+            provider: PROVIDER,
+            status: None,
+            message: format!("endereço inválido do emissor: {error}"),
+        })
     }
 }
 
-/// O ChatGPT por assinatura: a Responses no backend do Codex, por WebSocket numa thread e por SSE
+/// O `ChatGPT` por assinatura: a Responses no backend do Codex, por WebSocket numa thread e por SSE
 /// no resto, como o provider [`OpenAi`] (F23).
 ///
 /// Cada request leva o access token do login, renovado no emissor quando faltam menos de 300 s
@@ -224,7 +239,7 @@ impl fmt::Debug for ChatGpt {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ChatGpt")
             .field("responses", &self.responses)
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -242,11 +257,9 @@ impl ChatGpt {
             ("thread-id", THREAD_ID),
             ("user-agent", login::USER_AGENT),
         ] {
-            responses
-                .add_header(name, value)
-                .expect("os headers fixos do ChatGPT são válidos");
+            responses.add_static_header(name, value);
         }
-        ChatGpt {
+        Self {
             responses,
             subscription,
         }
@@ -254,6 +267,7 @@ impl ChatGpt {
 
     /// Troca o endereço do backend (`…/backend-api/codex`), dos turnos e do catálogo, para o
     /// servidor local dos testes.
+    #[must_use]
     pub fn with_base_url(mut self, base_url: impl Into<String>) -> Self {
         self.responses = self.responses.with_base_url(base_url);
         self
@@ -261,12 +275,14 @@ impl ChatGpt {
 
     /// Troca o endereço do WebSocket (`wss://…/codex/responses`). Liga o WebSocket, se estava
     /// desligado.
+    #[must_use]
     pub fn with_websocket_url(mut self, url: impl Into<String>) -> Self {
         self.responses = self.responses.with_websocket_url(url);
         self
     }
 
     /// Desliga o WebSocket: todo request vai por SSE.
+    #[must_use]
     pub fn without_websocket(mut self) -> Self {
         self.responses = self.responses.without_websocket();
         self
@@ -274,6 +290,7 @@ impl ChatGpt {
 
     /// Lê as variáveis de ambiente com `lookup`; a [`crate::openai::DISABLE_WEBSOCKET_VARIABLE`] desliga
     /// o WebSocket aqui também.
+    #[must_use]
     pub fn with_env(
         mut self,
         lookup: impl Fn(&str) -> Option<String> + Send + Sync + 'static,
@@ -283,12 +300,14 @@ impl ChatGpt {
     }
 
     /// Troca quanto o provider espera a conexão abrir; o padrão é 10 s.
+    #[must_use]
     pub fn with_connect_timeout(mut self, connect_timeout: Duration) -> Self {
         self.responses = self.responses.with_connect_timeout(connect_timeout);
         self
     }
 
     /// Troca a política de retry.
+    #[must_use]
     pub fn with_retry(mut self, retry: RetryPolicy) -> Self {
         self.responses = self.responses.with_retry(retry);
         self
@@ -347,7 +366,7 @@ fn kept_tokens(
     login::kept(PROVIDER, tokens, previous, account)
 }
 
-/// A conta do ChatGPT na claim da OpenAI do JWT.
+/// A conta do `ChatGPT` na claim da `OpenAI` do JWT.
 fn account_id(token: &str) -> Option<String> {
     let claims = oauth::claims(token)?;
     let account = claims

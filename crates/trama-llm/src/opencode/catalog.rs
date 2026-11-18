@@ -1,4 +1,4 @@
-//! O catálogo de metadados do OpenCode: o que cada modelo listado suporta e a API dele, pelo
+//! O catálogo de metadados do `OpenCode`: o que cada modelo listado suporta e a API dele, pelo
 //! pacote do AI SDK que o catálogo indica, como na referência.
 
 use std::collections::HashMap;

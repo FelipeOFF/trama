@@ -1,6 +1,9 @@
 //! As credenciais da pessoa: guardadas cifradas numa pasta, com a chave de cifra numa fonte
-//! trocável, e resolvidas com as variáveis de ambiente e o `auth.json` do OpenCode na frente ou
+//! trocável, e resolvidas com as variáveis de ambiente e o `auth.json` do `OpenCode` na frente ou
 //! atrás do que está guardado.
+
+// Asserções e preparação de fixtures devem falhar imediatamente no teste.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stderr)]
 
 mod common;
 

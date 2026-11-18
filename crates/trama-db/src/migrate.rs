@@ -73,7 +73,7 @@ pub(crate) fn user_version(conn: &Connection) -> Result<u32, DbError> {
 /// Aplica as migrations pendentes e devolve a versão final do schema.
 ///
 /// As foreign keys ficam desligadas enquanto as migrations rodam, como pede o procedimento da
-/// SQLite para refazer uma tabela que outras referenciam, e voltam ligadas no fim. Antes do
+/// `SQLite` para refazer uma tabela que outras referenciam, e voltam ligadas no fim. Antes do
 /// commit, cada migration confere que nenhuma linha aponta para uma linha que não existe; se
 /// alguma apontar, ela não é gravada.
 pub(crate) fn apply(conn: &mut Connection, clock: &dyn Clock) -> Result<u32, DbError> {

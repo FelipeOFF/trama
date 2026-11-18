@@ -11,7 +11,7 @@ pub struct MutationVersion(u64);
 
 impl MutationVersion {
     /// A versão de uma thread recém-criada.
-    pub const INITIAL: MutationVersion = MutationVersion(0);
+    pub const INITIAL: Self = Self(0);
 
     /// A versão a partir do valor gravado.
     pub const fn new(value: u64) -> Self {
@@ -24,6 +24,7 @@ impl MutationVersion {
     }
 
     /// A versão seguinte, depois de uma mutação.
+    #[must_use]
     pub const fn next(self) -> Self {
         Self(self.0 + 1)
     }
@@ -61,11 +62,11 @@ pub enum ThreadStatus {
 
 impl ThreadStatus {
     /// O status a partir do estado do último turno da thread, se houver.
-    pub fn derive(last: Option<&TurnState>) -> Self {
+    pub const fn derive(last: Option<&TurnState>) -> Self {
         match last {
-            Some(state) if state.is_open() => ThreadStatus::Running,
-            Some(TurnState::Failed { .. }) => ThreadStatus::Failed,
-            _ => ThreadStatus::Idle,
+            Some(state) if state.is_open() => Self::Running,
+            Some(TurnState::Failed { .. }) => Self::Failed,
+            _ => Self::Idle,
         }
     }
 }

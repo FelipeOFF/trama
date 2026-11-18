@@ -37,10 +37,10 @@ pub struct RetryPolicy {
 impl RetryPolicy {
     /// A política que nunca repete: cada falha termina o stream.
     pub fn never() -> Self {
-        RetryPolicy {
+        Self {
             provider_retries: 0,
             network_retries: 0,
-            ..RetryPolicy::default()
+            ..Self::default()
         }
     }
 }
@@ -49,7 +49,7 @@ impl Default for RetryPolicy {
     /// A política da referência: erro do provider com `min(5 s × 2^(n−1), 40 s)` até 4 vezes,
     /// rede com `0,2 s × 2^n` até 5 vezes, jitter de até 10% e corte do limite de uso em 60 s.
     fn default() -> Self {
-        RetryPolicy {
+        Self {
             provider_delay: Duration::from_secs(5),
             provider_max_delay: Duration::from_secs(40),
             provider_retries: 4,
@@ -61,17 +61,17 @@ impl Default for RetryPolicy {
     }
 }
 
-/// O que um adapter acrescenta às falhas temporárias da regra comum (F03), como o 404 da OpenAI.
-pub(crate) type Transient = fn(&Failure) -> bool;
+/// O que um adapter acrescenta às falhas temporárias da regra comum (F03), como o 404 da `OpenAI`.
+pub type Transient = fn(&Failure) -> bool;
 
 /// A regra comum sozinha: nenhum adapter acrescenta nada.
-pub(crate) fn no_more(_: &Failure) -> bool {
+pub const fn no_more(_: &Failure) -> bool {
     false
 }
 
 /// O que o stream faz depois de uma tentativa que falhou.
 #[derive(Debug)]
-pub(crate) enum Next {
+pub enum Next {
     /// Refaz o request depois da espera, descartando a tentativa que falhou.
     Retry { wait: Duration, failure: Failure },
     /// Termina com a falha.
@@ -121,7 +121,7 @@ impl RetryPolicy {
 
 /// Se a falha do provider é temporária (F03): pela categoria, pelo status ou por ter
 /// `retry-after`.
-fn is_transient(failure: &Failure) -> bool {
+const fn is_transient(failure: &Failure) -> bool {
     let category = matches!(
         failure.category,
         FailureCategory::RateLimited
@@ -134,7 +134,7 @@ fn is_transient(failure: &Failure) -> bool {
 }
 
 /// `delay × 2^times`, sem estourar.
-fn doubled(delay: Duration, times: u32) -> Duration {
+const fn doubled(delay: Duration, times: u32) -> Duration {
     delay.saturating_mul(2_u32.saturating_pow(times))
 }
 
@@ -155,6 +155,10 @@ fn with_jitter(wait: Duration, fraction: f64) -> Duration {
 ///
 /// Cada `RandomState` nasce com chaves novas, então o hash de um valor fixo já é sorteado; o
 /// jitter não precisa de mais que isso.
+#[allow(
+    clippy::cast_precision_loss,
+    reason = "O deslocamento limita o numerador a 53 bits; ambos os operandos são exatos em f64."
+)]
 fn unit_random() -> f64 {
     let bits = RandomState::new().hash_one(0_u8);
     // Os 53 bits de cima cabem na mantissa de um `f64` sem arredondar para 1.

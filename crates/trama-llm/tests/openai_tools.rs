@@ -1,6 +1,9 @@
 //! As function calls da Responses: o input parcial reparado a cada pedaço, o input final e o
 //! motivo de parada `tool_use` (F14, F22).
 
+// Asserções e preparação de fixtures devem falhar imediatamente no teste.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stderr)]
+
 mod common;
 
 use common::anthropic::{failed, text};

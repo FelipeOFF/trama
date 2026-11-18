@@ -56,7 +56,7 @@ pub struct Login {
     credentials: Arc<Credentials>,
     github: GitHub,
     polling: DevicePolling,
-    client: reqwest::Client,
+    client: crate::http::Client,
     /// Se o GitHub recusou o cliente do Trama, dividido entre os clones (F20).
     gate: Gate,
     /// A sessão em uso, até 300 s antes de o token expirar. O lock também faz uma renovação por
@@ -76,7 +76,7 @@ impl fmt::Debug for Login {
 impl Login {
     /// O login no github.com, guardado em `credentials`.
     pub fn new(credentials: Arc<Credentials>) -> Self {
-        Login {
+        Self {
             credentials,
             github: GitHub::default(),
             polling: DevicePolling::default(),
@@ -87,13 +87,15 @@ impl Login {
     }
 
     /// Entra em outro GitHub, como um GitHub Enterprise.
+    #[must_use]
     pub fn with_github(mut self, github: GitHub) -> Self {
         self.github = github;
         self
     }
 
     /// Troca as esperas entre as consultas ao GitHub.
-    pub fn with_polling(mut self, polling: DevicePolling) -> Self {
+    #[must_use]
+    pub const fn with_polling(mut self, polling: DevicePolling) -> Self {
         self.polling = polling;
         self
     }
@@ -167,6 +169,7 @@ impl Login {
         login::keep(&self.credentials, PROVIDER, kept).await?;
         // O próximo request usa a conta nova.
         *cached = None;
+        drop(cached);
         Ok(SignIn::SignedIn { account_id: None })
     }
 
@@ -181,6 +184,7 @@ impl Login {
         }
         let session = self.resolve().await?;
         *cached = Some(session.clone());
+        drop(cached);
         Ok(session)
     }
 
@@ -243,6 +247,7 @@ impl Login {
         let mut cached = self.session.lock().await;
         login::forget(&self.credentials, PROVIDER).await?;
         *cached = None;
+        drop(cached);
         Ok(())
     }
 
@@ -252,7 +257,7 @@ impl Login {
     async fn endpoint(&self, access_token: &str) -> Result<String, Failure> {
         let response = self
             .client
-            .post(self.github.graphql_url())
+            .post(self.github.graphql_url())?
             .headers(identity())
             .header("content-type", "application/json")
             .bearer_auth(access_token)

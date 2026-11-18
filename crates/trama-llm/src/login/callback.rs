@@ -1,4 +1,4 @@
-//! O retorno do navegador no login do ChatGPT: um servidor HTTP mínimo em `127.0.0.1`, na
+//! O retorno do navegador no login do `ChatGPT`: um servidor HTTP mínimo em `127.0.0.1`, na
 //! primeira porta da lista que abrir, que recebe o code do emissor e atende `GET /cancel`.
 //!
 //! Como na referência, uma porta ocupada recebe um `GET /cancel`, que encerra o login anterior
@@ -19,7 +19,7 @@ use tokio_util::sync::CancellationToken;
 use super::LoginError;
 
 /// O caminho do retorno, no `redirect_uri`.
-pub(crate) const CALLBACK_PATH: &str = "/auth/callback";
+pub const CALLBACK_PATH: &str = "/auth/callback";
 
 /// Quantas vezes uma porta ocupada é tentada.
 const BIND_ATTEMPTS: u32 = 10;
@@ -37,13 +37,13 @@ const READ_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_HEAD: usize = 16 * 1024;
 
 /// O servidor do retorno, ouvindo numa porta.
-pub(crate) struct Callback {
+pub struct Callback {
     listener: TcpListener,
     port: u16,
 }
 
 /// O que o navegador trouxe de volta do emissor, com o `state` certo.
-pub(crate) enum Returned {
+pub enum Returned {
     /// O code da autorização.
     Code(String),
     /// O emissor voltou com um erro OAuth, ou sem o code.
@@ -59,14 +59,14 @@ impl Callback {
         let mut failures = Vec::new();
         for &port in ports {
             match bind_port(port).await {
-                Ok(listener) => return Ok(Callback { listener, port }),
+                Ok(listener) => return Ok(Self { listener, port }),
                 Err(error) => failures.push(format!("porta {port}: {error}")),
             }
         }
         Err(LoginError::Callback(failures.join("; ")))
     }
 
-    pub(crate) fn port(&self) -> u16 {
+    pub(crate) const fn port(&self) -> u16 {
         self.port
     }
 
@@ -95,19 +95,19 @@ impl Callback {
 
 /// Abre a porta, pedindo ao login anterior que a solte enquanto ela estiver ocupada.
 async fn bind_port(port: u16) -> io::Result<TcpListener> {
-    let mut in_use = None;
+    let mut in_use = io::Error::from(io::ErrorKind::AddrInUse);
     for _ in 0..BIND_ATTEMPTS {
         match TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await {
             Ok(listener) => return Ok(listener),
             Err(error) if error.kind() == io::ErrorKind::AddrInUse => {
                 cancel_previous(port).await;
-                in_use = Some(error);
+                in_use = error;
                 tokio::time::sleep(BIND_PAUSE).await;
             }
             Err(error) => return Err(error),
         }
     }
-    Err(in_use.expect("houve ao menos uma tentativa"))
+    Err(in_use)
 }
 
 /// Manda `GET /cancel` a quem ocupa a porta. Quem não for um login simplesmente não solta.

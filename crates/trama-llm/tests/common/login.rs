@@ -38,7 +38,7 @@ pub fn credentials() -> (tempfile::TempDir, Arc<Credentials>) {
     (dir, credentials)
 }
 
-/// O login do ChatGPT com o emissor no servidor de teste e o callback em duas portas livres.
+/// O login do `ChatGPT` com o emissor no servidor de teste e o callback em duas portas livres.
 pub fn chatgpt_login(issuer: &TestServer, credentials: &Arc<Credentials>) -> ChatGptLogin {
     ChatGptLogin::new(credentials.clone())
         .with_issuer(issuer.base_url())
@@ -90,7 +90,7 @@ pub fn jwt(claims: Value) -> String {
     format!("{header}.{payload}.assinatura")
 }
 
-/// O access token do ChatGPT, com a conta na claim da OpenAI.
+/// O access token do `ChatGPT`, com a conta na claim da `OpenAI`.
 pub fn chatgpt_access(account: &str) -> String {
     jwt(json!({
         "https://api.openai.com/auth": { "chatgpt_account_id": account, "chatgpt_plan_type": "plus" },
@@ -146,14 +146,17 @@ pub fn signed_in(
 
 /// O instante daqui a `seconds` segundos, pelo relógio do sistema.
 pub fn in_seconds(seconds: i64) -> Timestamp {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_millis() as i64;
+    let now = i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis(),
+    )
+    .unwrap();
     Timestamp::from_millis(now + seconds * 1000)
 }
 
-/// Um login do ChatGPT em andamento, com a página de autorização que o "navegador" abriu.
+/// Um login do `ChatGPT` em andamento, com a página de autorização que o "navegador" abriu.
 #[derive(Debug)]
 pub struct PendingLogin {
     pub authorize: Url,
@@ -163,7 +166,7 @@ pub struct PendingLogin {
 impl PendingLogin {
     /// Começa o login e espera o navegador abrir.
     pub async fn start(login: &ChatGptLogin) -> Self {
-        PendingLogin::start_with(login, CancellationToken::new()).await
+        Self::start_with(login, CancellationToken::new()).await
     }
 
     /// Como [`PendingLogin::start`], com o cancelamento dado.
@@ -184,7 +187,7 @@ impl PendingLogin {
             .await
             .expect("o login não abriu o navegador a tempo")
             .expect("o login terminou sem abrir o navegador");
-        PendingLogin {
+        Self {
             authorize: Url::parse(&url).unwrap(),
             task,
         }

@@ -180,63 +180,11 @@ impl SseMapper for Messages {
             Event::ContentBlockStart {
                 index,
                 content_block,
-            } => match content_block {
-                Block::Text { text } => text_piece(index, text, steps),
-                Block::Thinking {
-                    thinking,
-                    signature,
-                } => {
-                    self.thinking.insert(index, (thinking.clone(), signature));
-                    thinking_piece(index, thinking, steps);
-                }
-                Block::RedactedThinking { data } => {
-                    let reasoning = Reasoning::AnthropicRedacted { data };
-                    steps.push_back(Step::Event(StreamEvent::ThinkingDone { index, reasoning }));
-                }
-                Block::ToolUse { id, name } => {
-                    steps.push_back(self.tool_uses.start(index, id, name))
-                }
-                Block::Other => {}
-            },
-            Event::ContentBlockDelta { index, delta } => match delta {
-                Delta::Text { text } => text_piece(index, text, steps),
-                Delta::Thinking { thinking } => {
-                    if let Some((whole, _)) = self.thinking.get_mut(&index) {
-                        whole.push_str(&thinking);
-                    }
-                    thinking_piece(index, thinking, steps);
-                }
-                Delta::Signature { signature } => {
-                    if let Some((_, whole)) = self.thinking.get_mut(&index) {
-                        *whole = signature;
-                    }
-                }
-                Delta::InputJson { partial_json } => {
-                    steps.extend(self.tool_uses.push(index, &partial_json));
-                }
-                Delta::Other => {}
-            },
-            Event::ContentBlockStop { index } => {
-                steps.extend(self.tool_uses.finish(index));
-                if let Some((thinking, signature)) = self.thinking.remove(&index) {
-                    // Sem assinatura, o raciocínio fica como os pedaços o montaram.
-                    if !signature.is_empty() {
-                        let reasoning = Reasoning::Anthropic {
-                            thinking,
-                            signature,
-                        };
-                        steps
-                            .push_back(Step::Event(StreamEvent::ThinkingDone { index, reasoning }));
-                    }
-                }
-            }
+            } => self.start_block(index, content_block, steps),
+            Event::ContentBlockDelta { index, delta } => self.delta(index, delta, steps),
+            Event::ContentBlockStop { index } => self.stop_block(index, steps),
             Event::MessageDelta { delta, usage } => {
-                if let Some(reason) = delta.stop_reason {
-                    self.stop = Some(stop_reason(&reason));
-                }
-                if let Some(usage) = usage {
-                    self.usage(usage, steps);
-                }
+                self.message_delta(delta.stop_reason, usage, steps);
             }
             Event::MessageStop => {
                 steps.push_back(Step::Completed(self.stop.unwrap_or(StopReason::EndTurn)));
@@ -280,5 +228,83 @@ fn stop_reason(reason: &str) -> StopReason {
         "stop_sequence" => StopReason::StopSequence,
         "refusal" => StopReason::Refusal,
         _ => StopReason::EndTurn,
+    }
+}
+
+impl Messages {
+    fn start_block(&mut self, index: usize, content_block: Block, steps: &mut VecDeque<Step>) {
+        match content_block {
+            Block::Text { text } => text_piece(index, text, steps),
+            Block::Thinking {
+                thinking,
+                signature,
+            } => {
+                self.thinking.insert(index, (thinking.clone(), signature));
+                thinking_piece(index, thinking, steps);
+            }
+            Block::RedactedThinking { data } => {
+                let reasoning = Reasoning::AnthropicRedacted { data };
+                steps.push_back(Step::Event(StreamEvent::ThinkingDone { index, reasoning }));
+            }
+            Block::ToolUse { id, name } => {
+                steps.push_back(self.tool_uses.start(index, id, name));
+            }
+            Block::Other => {}
+        }
+    }
+}
+
+impl Messages {
+    fn delta(&mut self, index: usize, delta: Delta, steps: &mut VecDeque<Step>) {
+        match delta {
+            Delta::Text { text } => text_piece(index, text, steps),
+            Delta::Thinking { thinking } => {
+                if let Some((whole, _)) = self.thinking.get_mut(&index) {
+                    whole.push_str(&thinking);
+                }
+                thinking_piece(index, thinking, steps);
+            }
+            Delta::Signature { signature } => {
+                if let Some((_, whole)) = self.thinking.get_mut(&index) {
+                    *whole = signature;
+                }
+            }
+            Delta::InputJson { partial_json } => {
+                steps.extend(self.tool_uses.push(index, &partial_json));
+            }
+            Delta::Other => {}
+        }
+    }
+}
+
+impl Messages {
+    fn stop_block(&mut self, index: usize, steps: &mut VecDeque<Step>) {
+        steps.extend(self.tool_uses.finish(index));
+        if let Some((thinking, signature)) = self.thinking.remove(&index) {
+            // Sem assinatura, o raciocínio fica como os pedaços o montaram.
+            if !signature.is_empty() {
+                let reasoning = Reasoning::Anthropic {
+                    thinking,
+                    signature,
+                };
+                steps.push_back(Step::Event(StreamEvent::ThinkingDone { index, reasoning }));
+            }
+        }
+    }
+}
+
+impl Messages {
+    fn message_delta(
+        &mut self,
+        reason: Option<String>,
+        usage: Option<Usage>,
+        steps: &mut VecDeque<Step>,
+    ) {
+        if let Some(reason) = reason {
+            self.stop = Some(stop_reason(&reason));
+        }
+        if let Some(usage) = usage {
+            self.usage(usage, steps);
+        }
     }
 }

@@ -1,6 +1,9 @@
 //! O retry do stream pela Anthropic: as curvas, o aviso com o descarte do parcial, o corte do 429
 //! e o cancelamento durante a espera (F03, F04, F05, F07, F21).
 
+// Asserções e preparação de fixtures devem falhar imediatamente no teste.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stderr)]
+
 mod common;
 
 use std::time::Duration;
@@ -18,7 +21,7 @@ use trama_llm::{
 };
 
 /// Uma política com esperas curtas e sem jitter, para os testes saberem cada espera.
-fn fast() -> RetryPolicy {
+const fn fast() -> RetryPolicy {
     RetryPolicy {
         provider_delay: Duration::from_millis(5),
         provider_max_delay: Duration::from_millis(20),
@@ -112,7 +115,7 @@ fn waits(events: &[StreamEvent]) -> Vec<Duration> {
         .collect()
 }
 
-fn ms(millis: u64) -> Duration {
+const fn ms(millis: u64) -> Duration {
     Duration::from_millis(millis)
 }
 
@@ -221,7 +224,7 @@ async fn only_temporary_failures_repeat() {
 }
 
 /// Uma política em que a curva do provider é longa: uma repetição rápida só vem do `retry-after`.
-fn slow_curve() -> RetryPolicy {
+const fn slow_curve() -> RetryPolicy {
     RetryPolicy {
         provider_delay: Duration::from_secs(30),
         provider_max_delay: Duration::from_secs(30),

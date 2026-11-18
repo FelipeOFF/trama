@@ -1,4 +1,4 @@
-//! O contrato com a API real da OpenAI. Desligado por padrão: custa tokens.
+//! O contrato com a API real da `OpenAI`. Desligado por padrão: custa tokens.
 //!
 //! ```sh
 //! OPENAI_API_KEY=… cargo test -p trama-llm --test openai_real -- --ignored
@@ -6,6 +6,9 @@
 //!
 //! `OPENAI_MODEL` troca o modelo, que é um com raciocínio. Sem `OPENAI_API_KEY`, os testes
 //! avisam e passam sem chamar a API.
+
+// Asserções e preparação de fixtures devem falhar imediatamente no teste.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stderr)]
 
 mod common;
 

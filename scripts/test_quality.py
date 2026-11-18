@@ -3,6 +3,8 @@
 import tempfile
 import unittest
 from pathlib import Path
+import subprocess
+from unittest.mock import patch
 
 import quality
 
@@ -53,6 +55,24 @@ DA:1,0
     def test_sem_linhas_nao_inventa_cem_por_cento(self):
         self.assertIsNone(quality.ratio(0, 0))
         self.assertLess(quality.ratio(89999, 100000), 90)
+
+    def test_parser_mede_decisoes_reais_e_nao_comentarios(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "crates/trama-core/src/lib.rs"
+            source.parent.mkdir(parents=True)
+            source.write_text("fn complex(mut x: i32) -> i32 {\n"
+                              + "if x > 0 { x -= 1; }\n" * 16 + "x\n}\n"
+                              + "fn simple() { /* if while match && || ? */ }\n")
+            metrics = root / "metrics"
+            metrics.mkdir()
+            subprocess.run(["rust-code-analysis-cli", "-m", "-O", "json", "-p", "crates",
+                            "-o", str(metrics)], cwd=root, check=True, capture_output=True)
+            with patch.object(quality, "ROOT", root):
+                result = quality.complexity(metrics)
+            self.assertEqual(len(result), 1)
+            self.assertEqual(result[0]["função"], "complex")
+            self.assertEqual(result[0]["ciclomática"], 17)
 
 
 if __name__ == "__main__":

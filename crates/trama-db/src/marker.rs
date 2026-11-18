@@ -21,7 +21,7 @@ const M1_VERSION: u32 = 1;
 
 /// Os ids que o marcador guarda.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Marker {
+pub struct Marker {
     pub(crate) workspace: WorkspaceId,
     pub(crate) checkout: CheckoutId,
 }
@@ -29,7 +29,7 @@ pub(crate) struct Marker {
 /// O que o marcador diz do diretório.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub(crate) enum Kind {
+pub enum Kind {
     /// A raiz de um workspace, com os ids do workspace e do checkout da raiz.
     Workspace,
     /// Um checkout do workspace que não é a raiz dele.
@@ -38,7 +38,7 @@ pub(crate) enum Kind {
 
 /// Um marcador lido do disco.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Found {
+pub struct Found {
     pub(crate) marker: Marker,
     /// O tipo; `None` num marcador do M1, que não o gravava.
     pub(crate) kind: Option<Kind>,
@@ -63,7 +63,7 @@ fn temporary_name() -> String {
 
 /// Os caminhos, relativos à raiz do checkout, que só valem nesta máquina e nunca entram na
 /// árvore: o marcador e o temporário da gravação dele. O resto de `.trama/` é versionado.
-pub(crate) fn local_paths() -> Vec<PathBuf> {
+pub fn local_paths() -> Vec<PathBuf> {
     vec![
         Path::new(DIR).join(FILE),
         Path::new(DIR).join(temporary_name()),
@@ -71,7 +71,7 @@ pub(crate) fn local_paths() -> Vec<PathBuf> {
 }
 
 /// O marcador gravado na raiz, ou `None` se ele não existe ou não é válido.
-pub(crate) fn read(root: &Path) -> Option<Found> {
+pub fn read(root: &Path) -> Option<Found> {
     let text = fs::read_to_string(path(root)).ok()?;
     let file: MarkerFile = serde_json::from_str(&text).ok()?;
     let kind = match file.version {
@@ -89,7 +89,7 @@ pub(crate) fn read(root: &Path) -> Option<Found> {
 }
 
 /// Grava o marcador e garante que o `.gitignore` de `.trama/` o deixe fora do git.
-pub(crate) fn write(root: &Path, marker: Marker, kind: Kind) -> io::Result<()> {
+pub fn write(root: &Path, marker: Marker, kind: Kind) -> io::Result<()> {
     let dir = root.join(DIR);
     fs::create_dir_all(&dir)?;
     let gitignore = dir.join(".gitignore");

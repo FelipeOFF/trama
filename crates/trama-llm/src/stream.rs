@@ -47,7 +47,7 @@ impl futures_core::Stream for EventStream {
 
 /// Um passo de uma tentativa.
 #[derive(Debug)]
-pub(crate) enum Step {
+pub enum Step {
     /// Um evento para quem consome; nunca [`StreamEvent::End`].
     Event(StreamEvent),
     /// O provider terminou a resposta.
@@ -57,7 +57,7 @@ pub(crate) enum Step {
 }
 
 /// Um request ao provider, lido passo a passo. Depois de um passo final, não é lido mais.
-pub(crate) trait Attempt: Send {
+pub trait Attempt: Send {
     fn next(&mut self) -> impl Future<Output = Step> + Send;
 }
 
@@ -65,7 +65,7 @@ pub(crate) trait Attempt: Send {
 ///
 /// Uma tentativa que falha com um erro temporário é descartada e `open` abre outra depois da
 /// espera da política, com um [`StreamEvent::Retrying`] antes da espera.
-pub(crate) fn spawn<A, F, O>(cancel: CancellationToken, policy: RetryPolicy, open: O) -> EventStream
+pub fn spawn<A, F, O>(cancel: CancellationToken, policy: RetryPolicy, open: O) -> EventStream
 where
     A: Attempt + 'static,
     F: Future<Output = Result<A, Failure>> + Send + 'static,
@@ -75,7 +75,7 @@ where
 }
 
 /// Como [`spawn`], repetindo também as falhas que `transient` aceita.
-pub(crate) fn spawn_with<A, F, O>(
+pub fn spawn_with<A, F, O>(
     cancel: CancellationToken,
     policy: RetryPolicy,
     transient: Transient,
@@ -106,7 +106,7 @@ where
 ///
 /// Quando `open` falha, o stream termina com a falha, sem blocos; cancelar antes de ele abrir
 /// termina como cancelado. Depois de aberto, o fim é o do stream repassado.
-pub(crate) fn forward<F>(cancel: CancellationToken, open: F) -> EventStream
+pub fn forward<F>(cancel: CancellationToken, open: F) -> EventStream
 where
     F: Future<Output = Result<EventStream, Failure>> + Send + 'static,
 {
@@ -203,7 +203,7 @@ async fn deliver(sender: &mpsc::Sender<StreamEvent>, event: StreamEvent) {
 }
 
 /// Traduz os eventos SSE de uma API em passos.
-pub(crate) trait SseMapper: Send {
+pub trait SseMapper: Send {
     /// Os passos que um evento SSE produz.
     fn map(&mut self, event: SseEvent, steps: &mut VecDeque<Step>);
     /// O passo quando o corpo acaba sem o evento final da API.
@@ -211,7 +211,7 @@ pub(crate) trait SseMapper: Send {
 }
 
 /// Uma tentativa que lê um corpo SSE.
-pub(crate) struct SseAttempt<M> {
+pub struct SseAttempt<M> {
     response: reqwest::Response,
     parser: SseParser,
     mapper: M,
@@ -220,7 +220,7 @@ pub(crate) struct SseAttempt<M> {
 
 impl<M: SseMapper> SseAttempt<M> {
     pub(crate) fn new(response: reqwest::Response, mapper: M) -> Self {
-        SseAttempt {
+        Self {
             response,
             parser: SseParser::default(),
             mapper,
@@ -249,7 +249,7 @@ impl<M: SseMapper> Attempt for SseAttempt<M> {
 }
 
 /// A falha de um erro de rede ou de stream.
-pub(crate) fn network(error: &reqwest::Error) -> Failure {
+pub fn network(error: &reqwest::Error) -> Failure {
     Failure::new(
         FailureCategory::Network,
         None,

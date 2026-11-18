@@ -1,6 +1,9 @@
 //! Merge de linha do tempo: uma linha do tempo mesclada em outra da mesma árvore, com o disco dos
 //! checkouts que montam as duas importado antes e o resultado escrito no checkout de destino.
 
+// Asserções e preparação de fixtures devem falhar imediatamente no teste.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stderr)]
+
 mod common;
 
 use std::fs;

@@ -9,7 +9,7 @@ use crate::migrate::{self, SCHEMA_VERSION};
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// O banco local do Trama: uma conexão SQLite configurada e migrada.
+/// O banco local do Trama: uma conexão `SQLite` configurada e migrada.
 #[derive(Debug)]
 pub struct Db {
     pub(crate) conn: Connection,

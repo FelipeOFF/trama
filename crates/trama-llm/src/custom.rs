@@ -17,9 +17,9 @@ pub use crate::headers::InvalidHeader;
 /// A API que um provider custom fala.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CustomApi {
-    /// A Chat Completions da OpenAI, a dos serviços compatíveis.
+    /// A Chat Completions da `OpenAI`, a dos serviços compatíveis.
     ChatCompletions,
-    /// A Responses da OpenAI.
+    /// A Responses da `OpenAI`.
     Responses,
     /// A Messages da Anthropic.
     Messages,
@@ -43,42 +43,42 @@ pub enum Preset {
 
 impl Preset {
     /// Todos os presets, na ordem em que aparecem para a pessoa.
-    pub const ALL: [Preset; 8] = [
-        Preset::Ollama,
-        Preset::LmStudio,
-        Preset::LiteLlm,
-        Preset::DeepSeek,
-        Preset::Mistral,
-        Preset::ZAi,
-        Preset::XAi,
-        Preset::Baseten,
+    pub const ALL: [Self; 8] = [
+        Self::Ollama,
+        Self::LmStudio,
+        Self::LiteLlm,
+        Self::DeepSeek,
+        Self::Mistral,
+        Self::ZAi,
+        Self::XAi,
+        Self::Baseten,
     ];
 
     /// O nome do serviço, para mostrar.
     pub const fn name(self) -> &'static str {
         match self {
-            Preset::Ollama => "Ollama",
-            Preset::LmStudio => "LM Studio",
-            Preset::LiteLlm => "LiteLLM",
-            Preset::DeepSeek => "DeepSeek",
-            Preset::Mistral => "Mistral",
-            Preset::ZAi => "z.ai",
-            Preset::XAi => "xAI",
-            Preset::Baseten => "Baseten",
+            Self::Ollama => "Ollama",
+            Self::LmStudio => "LM Studio",
+            Self::LiteLlm => "LiteLLM",
+            Self::DeepSeek => "DeepSeek",
+            Self::Mistral => "Mistral",
+            Self::ZAi => "z.ai",
+            Self::XAi => "xAI",
+            Self::Baseten => "Baseten",
         }
     }
 
     /// O endereço base padrão do serviço.
     pub const fn base_url(self) -> &'static str {
         match self {
-            Preset::Ollama => "http://localhost:11434/v1",
-            Preset::LmStudio => "http://localhost:1234/v1",
-            Preset::LiteLlm => "http://localhost:4000",
-            Preset::DeepSeek => "https://api.deepseek.com/v1",
-            Preset::Mistral => "https://api.mistral.ai/v1",
-            Preset::ZAi => "https://api.z.ai/api/paas/v4",
-            Preset::XAi => "https://api.x.ai/v1",
-            Preset::Baseten => "https://inference.baseten.co/v1",
+            Self::Ollama => "http://localhost:11434/v1",
+            Self::LmStudio => "http://localhost:1234/v1",
+            Self::LiteLlm => "http://localhost:4000",
+            Self::DeepSeek => "https://api.deepseek.com/v1",
+            Self::Mistral => "https://api.mistral.ai/v1",
+            Self::ZAi => "https://api.z.ai/api/paas/v4",
+            Self::XAi => "https://api.x.ai/v1",
+            Self::Baseten => "https://inference.baseten.co/v1",
         }
     }
 
@@ -89,40 +89,44 @@ impl Preset {
 
     /// O preset de um endereço conhecido, como na referência: pelo host dos serviços na nuvem e,
     /// em `localhost`, pela porta padrão dos servidores locais.
-    pub fn from_url(url: &str) -> Option<Preset> {
+    pub fn from_url(url: &str) -> Option<Self> {
         let url = reqwest::Url::parse(url).ok()?;
         if !matches!(url.scheme(), "http" | "https") {
             return None;
         }
         let preset = match url.host_str()? {
-            "ollama.com" => Preset::Ollama,
-            "api.deepseek.com" => Preset::DeepSeek,
-            "api.mistral.ai" => Preset::Mistral,
-            "api.z.ai" => Preset::ZAi,
-            "api.x.ai" => Preset::XAi,
-            "inference.baseten.co" => Preset::Baseten,
-            "localhost" | "127.0.0.1" => match url.port()? {
-                11434 => Preset::Ollama,
-                1234 => Preset::LmStudio,
-                4000 => Preset::LiteLlm,
-                _ => return None,
-            },
+            "ollama.com" => Self::Ollama,
+            "api.deepseek.com" => Self::DeepSeek,
+            "api.mistral.ai" => Self::Mistral,
+            "api.z.ai" => Self::ZAi,
+            "api.x.ai" => Self::XAi,
+            "inference.baseten.co" => Self::Baseten,
+            "localhost" | "127.0.0.1" => return Self::local_port(url.port()),
             _ => return None,
         };
         Some(preset)
     }
 
+    const fn local_port(port: Option<u16>) -> Option<Self> {
+        match port {
+            Some(11434) => Some(Self::Ollama),
+            Some(1234) => Some(Self::LmStudio),
+            Some(4000) => Some(Self::LiteLlm),
+            _ => None,
+        }
+    }
+
     /// As variáveis da chave, na forma que a resolução das credenciais lê.
     const fn variables(self) -> &'static [&'static str] {
         match self {
-            Preset::Ollama => &["OLLAMA_API_KEY"],
-            Preset::LmStudio => &["LM_API_TOKEN"],
-            Preset::LiteLlm => &["LITELLM_API_KEY"],
-            Preset::DeepSeek => &["DEEPSEEK_API_KEY"],
-            Preset::Mistral => &["MISTRAL_API_KEY"],
-            Preset::ZAi => &["ZAI_API_KEY"],
-            Preset::XAi => &["XAI_API_KEY"],
-            Preset::Baseten => &["BASETEN_API_KEY"],
+            Self::Ollama => &["OLLAMA_API_KEY"],
+            Self::LmStudio => &["LM_API_TOKEN"],
+            Self::LiteLlm => &["LITELLM_API_KEY"],
+            Self::DeepSeek => &["DEEPSEEK_API_KEY"],
+            Self::Mistral => &["MISTRAL_API_KEY"],
+            Self::ZAi => &["ZAI_API_KEY"],
+            Self::XAi => &["XAI_API_KEY"],
+            Self::Baseten => &["BASETEN_API_KEY"],
         }
     }
 }
@@ -140,7 +144,7 @@ pub struct CustomProvider {
 #[derive(Clone)]
 enum Api {
     Chat(ChatCompletions),
-    /// O adapter da OpenAI, sem o que só vale na OpenAI.
+    /// O adapter da `OpenAI`, sem o que só vale na `OpenAI`.
     Responses(OpenAi),
     Messages(Anthropic),
 }
@@ -168,21 +172,22 @@ impl CustomProvider {
                 Anthropic::with_credential(RequestCredential::None).with_base_url(base_url),
             ),
         };
-        CustomProvider { id, preset, api }
+        Self { id, preset, api }
     }
 
     /// Um provider custom com o endereço e a API do preset, sem chave.
     pub fn from_preset(id: impl Into<String>, preset: Preset) -> Self {
-        CustomProvider {
+        Self {
             preset: Some(preset),
             // Todos os serviços dos presets falam a Chat Completions.
-            ..CustomProvider::new(id, preset.base_url(), CustomApi::ChatCompletions)
+            ..Self::new(id, preset.base_url(), CustomApi::ChatCompletions)
         }
     }
 
     /// Resolve a chave nas credenciais a cada request: a variável de ambiente do preset, senão a
     /// chave guardada para o provider (`ProviderId::Custom` com o id dele). Sem nenhuma, o
     /// request vai sem chave.
+    #[must_use]
     pub fn with_credentials(mut self, credentials: Arc<Credentials>) -> Self {
         let credential = RequestCredential::Optional {
             credentials,
@@ -195,6 +200,7 @@ impl CustomProvider {
 
     /// Troca o endereço base, como o de um servidor local em outra porta. O preset continua o
     /// mesmo.
+    #[must_use]
     pub fn with_base_url(mut self, base_url: impl Into<String>) -> Self {
         self.api = match self.api {
             Api::Chat(mut chat) => {
@@ -208,6 +214,7 @@ impl CustomProvider {
     }
 
     /// Manda `api_key` em cada request.
+    #[must_use]
     pub fn with_api_key(mut self, api_key: impl Into<String>) -> Self {
         self.set_credential(RequestCredential::Key(api_key.into()));
         self
@@ -225,6 +232,7 @@ impl CustomProvider {
     }
 
     /// Troca quanto o provider espera a conexão abrir; o padrão é 10 s.
+    #[must_use]
     pub fn with_connect_timeout(mut self, connect_timeout: Duration) -> Self {
         self.api = match self.api {
             Api::Chat(mut chat) => {
@@ -240,6 +248,7 @@ impl CustomProvider {
     }
 
     /// Troca a política de retry.
+    #[must_use]
     pub fn with_retry(mut self, retry: RetryPolicy) -> Self {
         self.api = match self.api {
             Api::Chat(mut chat) => {

@@ -62,20 +62,20 @@ enum KeyHeader {
 impl Anthropic {
     /// O provider no endereço padrão, com `api_key`.
     pub fn new(api_key: impl Into<String>) -> Self {
-        Anthropic::with_credential(RequestCredential::Key(api_key.into()))
+        Self::with_credential(RequestCredential::Key(api_key.into()))
     }
 
     /// O provider no endereço padrão, com a chave resolvida nas credenciais a cada request:
     /// `ANTHROPIC_API_KEY`, senão a chave guardada.
     pub fn from_credentials(credentials: Arc<Credentials>) -> Self {
-        Anthropic::with_credential(RequestCredential::Credentials(
+        Self::with_credential(RequestCredential::Credentials(
             credentials,
             ProviderId::Anthropic,
         ))
     }
 
     pub(crate) fn with_credential(credential: RequestCredential) -> Self {
-        Anthropic {
+        Self {
             service: Service::new(DEFAULT_BASE_URL, credential),
             betas: None,
             workspace: None,
@@ -87,49 +87,57 @@ impl Anthropic {
         self.service.credential = credential;
     }
 
+    pub(crate) fn add_static_header(&mut self, name: &'static str, value: &'static str) {
+        self.service.headers.push_static(name, value);
+    }
+
     pub(crate) fn add_header(&mut self, name: &str, value: &str) -> Result<(), InvalidHeader> {
         self.service.add_header(name, value)
     }
 
     /// Manda a chave também em `Authorization: Bearer`, além de `x-api-key`, como pede o
-    /// OpenCode.
-    pub(crate) fn with_bearer(mut self) -> Self {
+    /// `OpenCode`.
+    pub(crate) const fn with_bearer(mut self) -> Self {
         self.key_header = KeyHeader::Both;
         self
     }
 
     /// Manda a chave só em `Authorization: Bearer`, sem `x-api-key`, como os serviços que falam
     /// a Messages com um token, como o Copilot.
-    pub(crate) fn with_only_bearer(mut self) -> Self {
+    pub(crate) const fn with_only_bearer(mut self) -> Self {
         self.key_header = KeyHeader::Bearer;
         self
     }
 
     /// Manda estes betas em todo request de modelo, no lugar dos da tabela da Anthropic.
-    pub(crate) fn set_betas(&mut self, betas: &'static [&'static str]) {
+    pub(crate) const fn set_betas(&mut self, betas: &'static [&'static str]) {
         self.betas = Some(betas);
     }
 
     /// Troca o endereço base, para um proxy ou o servidor local dos testes.
+    #[must_use]
     pub fn with_base_url(mut self, base_url: impl Into<String>) -> Self {
         self.service.base_url = base_url.into();
         self
     }
 
     /// Troca quanto o provider espera a conexão abrir; o padrão é 10 s.
+    #[must_use]
     pub fn with_connect_timeout(mut self, connect_timeout: Duration) -> Self {
         self.service.set_connect_timeout(connect_timeout);
         self
     }
 
     /// Troca a política de retry.
-    pub fn with_retry(mut self, retry: RetryPolicy) -> Self {
+    #[must_use]
+    pub const fn with_retry(mut self, retry: RetryPolicy) -> Self {
         self.service.retry = retry;
         self
     }
 
     /// Escolhe o workspace da organização na Anthropic, que vai em `anthropic-workspace-id` nos
     /// requests de modelo. A lista sai de [`Anthropic::workspaces`].
+    #[must_use]
     pub fn with_workspace(mut self, workspace: impl Into<String>) -> Self {
         self.workspace = Some(workspace.into());
         self
@@ -161,7 +169,7 @@ impl Anthropic {
                 &request.model,
                 request.thread,
                 api_key.as_deref(),
-            )
+            )?
             .body(body.to_string());
         let count = tokio::time::timeout(COUNT_TIMEOUT, json::<Count>(http))
             .await
@@ -186,19 +194,19 @@ impl Anthropic {
         url: impl reqwest::IntoUrl,
         thread: Option<ThreadId>,
         api_key: Option<&str>,
-    ) -> reqwest::RequestBuilder {
+    ) -> Result<reqwest::RequestBuilder, Failure> {
         let http = self
             .service
-            .request(method, url, thread)
+            .request(method, url, thread)?
             .header("anthropic-version", API_VERSION);
         let Some(api_key) = api_key.map(str::trim) else {
-            return http;
+            return Ok(http);
         };
-        match self.key_header {
+        Ok(match self.key_header {
             KeyHeader::ApiKey => http.header("x-api-key", api_key),
             KeyHeader::Both => http.header("x-api-key", api_key).bearer_auth(api_key),
             KeyHeader::Bearer => http.bearer_auth(api_key),
-        }
+        })
     }
 
     /// Um request de modelo: como [`Anthropic::request`], com o workspace escolhido.
@@ -208,12 +216,12 @@ impl Anthropic {
         url: impl reqwest::IntoUrl,
         thread: Option<ThreadId>,
         api_key: Option<&str>,
-    ) -> reqwest::RequestBuilder {
-        let http = self.request(method, url, thread, api_key);
-        match &self.workspace {
+    ) -> Result<reqwest::RequestBuilder, Failure> {
+        let http = self.request(method, url, thread, api_key)?;
+        Ok(match &self.workspace {
             Some(workspace) => http.header("anthropic-workspace-id", workspace),
             None => http,
-        }
+        })
     }
 
     /// Um POST de modelo com corpo JSON e os betas do modelo em `anthropic-beta`.
@@ -223,21 +231,21 @@ impl Anthropic {
         model: &str,
         thread: Option<ThreadId>,
         api_key: Option<&str>,
-    ) -> reqwest::RequestBuilder {
+    ) -> Result<reqwest::RequestBuilder, Failure> {
         let http = self
             .scoped(
                 reqwest::Method::POST,
                 self.service.url(path),
                 thread,
                 api_key,
-            )
+            )?
             .header("content-type", "application/json");
         let betas = self.betas.unwrap_or_else(|| models::betas(model));
-        if betas.is_empty() {
+        Ok(if betas.is_empty() {
             http
         } else {
             http.header("anthropic-beta", betas.join(","))
-        }
+        })
     }
 
     /// Todos os itens de uma listagem da API, página por página, com `limit` itens por página.
@@ -245,7 +253,7 @@ impl Anthropic {
         &self,
         path: &str,
         limit: u32,
-        request: impl Fn(reqwest::Url) -> reqwest::RequestBuilder,
+        request: impl Fn(reqwest::Url) -> Result<reqwest::RequestBuilder, Failure>,
     ) -> Result<Vec<T>, Failure> {
         let mut items = Vec::new();
         let mut after: Option<String> = None;
@@ -262,7 +270,7 @@ impl Anthropic {
             if let Some(after) = &after {
                 url.query_pairs_mut().append_pair("after_id", after);
             }
-            let page: Page<T> = json(request(url)).await?;
+            let page: Page<T> = json(request(url)?).await?;
             items.extend(page.data);
             match page.last_id {
                 Some(last) if page.has_more => after = Some(last),
@@ -328,7 +336,7 @@ impl Provider for Anthropic {
                 let api_key = provider.service.credential.key().await?;
                 open(
                     provider
-                        .model_request("/v1/messages", &model, thread, api_key.as_deref())
+                        .model_request("/v1/messages", &model, thread, api_key.as_deref())?
                         .body(body),
                 )
                 .await
@@ -483,19 +491,10 @@ fn api_failure(status: Option<u16>, error: events::ApiError) -> Failure {
     Failure::new(category(&error), status, error.message)
 }
 
-/// O começo da mensagem de saldo esgotado, que a API manda como `invalid_request_error`.
-const LOW_CREDIT: &str = "Your credit balance is too low to access the Anthropic API.";
-
 /// A categoria de um erro da API pelo `error.type` e, no pedido inválido, pela mensagem.
 fn category(error: &events::ApiError) -> FailureCategory {
     match error.kind.as_str() {
-        "invalid_request_error" => match failure::prompt_too_long(&error.message) {
-            Some(tokens) => FailureCategory::PromptTooLong {
-                tokens: Some(tokens),
-            },
-            None if error.message.starts_with(LOW_CREDIT) => FailureCategory::BillingOrQuota,
-            None => FailureCategory::InvalidRequest,
-        },
+        "invalid_request_error" => invalid_request(error),
         "authentication_error" => FailureCategory::Authentication,
         "billing_error" => FailureCategory::BillingOrQuota,
         "permission_error" => FailureCategory::PermissionDenied,
@@ -509,5 +508,20 @@ fn category(error: &events::ApiError) -> FailureCategory {
         "api_error" => FailureCategory::ServerError,
         "overloaded_error" => FailureCategory::Overloaded,
         _ => FailureCategory::Unknown,
+    }
+}
+
+fn invalid_request(error: &events::ApiError) -> FailureCategory {
+    match failure::prompt_too_long(&error.message) {
+        Some(tokens) => FailureCategory::PromptTooLong {
+            tokens: Some(tokens),
+        },
+        None if error
+            .message
+            .starts_with("Your credit balance is too low to access the Anthropic API.") =>
+        {
+            FailureCategory::BillingOrQuota
+        }
+        None => FailureCategory::InvalidRequest,
     }
 }

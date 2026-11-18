@@ -1,6 +1,9 @@
 //! As regras de conflito do merge na árvore em memória: o resultado sai da leitura, o mesmo em
 //! qualquer instância.
 
+// Asserções e preparação de fixtures devem falhar imediatamente no teste.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stderr)]
+
 use trama_core::{FileId, Timestamp, TreeId};
 use trama_sync::{Change, Commit, CommitInfo, Content, ContentHash, Edit, File, Heads, Tree};
 

@@ -17,8 +17,8 @@ impl<R> From<Option<R>> for ActionAvailability<R> {
     /// Indisponível com o motivo, quando há um.
     fn from(reason: Option<R>) -> Self {
         match reason {
-            Some(reason) => ActionAvailability::Unavailable(reason),
-            None => ActionAvailability::Available,
+            Some(reason) => Self::Unavailable(reason),
+            None => Self::Available,
         }
     }
 }

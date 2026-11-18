@@ -53,7 +53,7 @@ pub struct GrokLogin {
     issuer: String,
     client_id: String,
     polling: DevicePolling,
-    client: reqwest::Client,
+    client: crate::http::Client,
     gate: Gate,
     subscription: Arc<Subscription>,
 }
@@ -74,7 +74,7 @@ impl GrokLogin {
     pub fn new(credentials: Arc<Credentials>) -> Self {
         let issuer = DEFAULT_ISSUER.to_owned();
         let client_id = DEFAULT_CLIENT_ID.to_owned();
-        GrokLogin {
+        Self {
             subscription: subscription(&credentials, &issuer, &client_id),
             credentials,
             issuer,
@@ -86,13 +86,18 @@ impl GrokLogin {
     }
 
     /// Troca o emissor (`https://auth.x.ai`), para o servidor local dos testes.
+    #[must_use]
     pub fn with_issuer(mut self, issuer: impl Into<String>) -> Self {
-        self.issuer = issuer.into().trim_end_matches('/').to_owned();
+        issuer
+            .into()
+            .trim_end_matches('/')
+            .clone_into(&mut self.issuer);
         self.subscription = subscription(&self.credentials, &self.issuer, &self.client_id);
         self
     }
 
     /// Troca o client id. O login volta a ficar disponível: a recusa era do outro cliente.
+    #[must_use]
     pub fn with_client_id(mut self, client_id: impl Into<String>) -> Self {
         self.client_id = client_id.into();
         self.gate = Gate::default();
@@ -101,7 +106,8 @@ impl GrokLogin {
     }
 
     /// Troca as esperas entre as consultas ao emissor.
-    pub fn with_polling(mut self, polling: DevicePolling) -> Self {
+    #[must_use]
+    pub const fn with_polling(mut self, polling: DevicePolling) -> Self {
         self.polling = polling;
         self
     }
@@ -203,26 +209,27 @@ impl Grok {
             ("x-grok-client-identifier", "trama"),
             ("user-agent", login::USER_AGENT),
         ] {
-            responses
-                .add_header(name, value)
-                .expect("os headers fixos do Grok são válidos");
+            responses.add_static_header(name, value);
         }
-        Grok { responses }
+        Self { responses }
     }
 
     /// Troca o endereço do proxy (`…/v1`), para o servidor local dos testes.
+    #[must_use]
     pub fn with_base_url(mut self, base_url: impl Into<String>) -> Self {
         self.responses = self.responses.with_base_url(base_url);
         self
     }
 
     /// Troca quanto o provider espera a conexão abrir; o padrão é 10 s.
+    #[must_use]
     pub fn with_connect_timeout(mut self, connect_timeout: Duration) -> Self {
         self.responses = self.responses.with_connect_timeout(connect_timeout);
         self
     }
 
     /// Troca a política de retry.
+    #[must_use]
     pub fn with_retry(mut self, retry: RetryPolicy) -> Self {
         self.responses = self.responses.with_retry(retry);
         self

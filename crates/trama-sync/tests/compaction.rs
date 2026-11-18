@@ -1,5 +1,8 @@
 //! A árvore em memória: o estado de uma linha do tempo e a compactação num epoch novo.
 
+// Asserções e preparação de fixtures devem falhar imediatamente no teste.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stderr)]
+
 use trama_core::{FileId, Timestamp, TreeId};
 use trama_sync::{CommitInfo, Content, ContentHash, Edit, File, Heads, SyncError, Tree};
 

@@ -1,5 +1,8 @@
-//! O provider ChatGPT no backend do Codex (F17, F18): os headers de conta e de thread, o corpo,
+//! O provider `ChatGPT` no backend do Codex (F17, F18): os headers de conta e de thread, o corpo,
 //! o WebSocket e a renovação do access token direto no emissor, com o cache de 300 s.
+
+// Asserções e preparação de fixtures devem falhar imediatamente no teste.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stderr)]
 
 mod common;
 
@@ -145,7 +148,7 @@ async fn the_codex_body_always_has_instructions_and_no_output_limit() {
     let bodies: Vec<_> = backend
         .requests()
         .iter()
-        .map(|request| request.json())
+        .map(common::server::Recorded::json)
         .collect();
     for body in &bodies {
         assert_eq!(body.get("max_output_tokens"), None, "{body}");

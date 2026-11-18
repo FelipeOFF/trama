@@ -21,7 +21,7 @@ pub enum IdError {
     Parse(String),
 }
 
-fn checked(uuid: Uuid) -> Result<Uuid, IdError> {
+const fn checked(uuid: Uuid) -> Result<Uuid, IdError> {
     match uuid.get_version_num() {
         4 => Ok(uuid),
         other => Err(IdError::Version(other)),
@@ -41,7 +41,7 @@ macro_rules! define_id {
             }
 
             /// Os 16 bytes que vão para a coluna BLOB.
-            pub fn as_bytes(&self) -> &[u8; 16] {
+            pub const fn as_bytes(&self) -> &[u8; 16] {
                 self.0.as_bytes()
             }
 

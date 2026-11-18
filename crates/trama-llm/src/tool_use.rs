@@ -14,7 +14,7 @@ use crate::{Failure, StreamEvent};
 
 /// As chamadas abertas de uma resposta, pelo índice do bloco.
 #[derive(Debug, Default)]
-pub(crate) struct ToolUses {
+pub struct ToolUses {
     open: HashMap<usize, Open>,
 }
 
@@ -90,7 +90,7 @@ impl ToolUses {
 }
 
 /// Lê um JSON cortado no meio, fechando o que ficou aberto. `None` quando nem assim ele é JSON.
-pub(crate) fn repair(partial: &str) -> Option<Value> {
+pub fn repair(partial: &str) -> Option<Value> {
     serde_json::from_str(&close(partial)).ok()
 }
 
@@ -119,62 +119,15 @@ struct Frame {
 /// sai inteiro, e um número sai sem o sinal, ponto ou expoente que ficou pendurado. A chave sem
 /// valor ganha `null`, a vírgula do fim sai, e os objetos e arrays abertos fecham.
 fn close(partial: &str) -> String {
-    let mut stack: Vec<Frame> = Vec::new();
-    let mut string: Option<OpenString> = None;
-    // Onde começou o literal ou número que está sendo lido.
-    let mut scalar: Option<usize> = None;
+    let mut state = RepairState::default();
     for (at, c) in partial.char_indices() {
-        if let Some(open) = &mut string {
-            if !open.read(at, c) {
-                string = None;
-            }
-            continue;
-        }
-        if scalar.is_some() {
-            if c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.') {
-                continue;
-            }
-            scalar = None;
-            value_arrived(&mut stack);
-        }
-        match c {
-            '{' | '[' => {
-                value_arrived(&mut stack);
-                let object = c == '{';
-                let expect = if object { Expect::Key } else { Expect::Value };
-                stack.push(Frame { object, expect });
-            }
-            '}' | ']' => {
-                stack.pop();
-            }
-            '"' => {
-                string = Some(OpenString::default());
-                if let Some(top) = stack.last_mut() {
-                    // Fechada no fim, a string já completa a chave ou o valor.
-                    top.expect = match top.expect {
-                        Expect::Key => Expect::Colon,
-                        _ => Expect::Next,
-                    };
-                }
-            }
-            ':' => {
-                if let Some(top) = stack.last_mut() {
-                    top.expect = Expect::Value;
-                }
-            }
-            ',' => {
-                if let Some(top) = stack.last_mut() {
-                    top.expect = if top.object {
-                        Expect::Key
-                    } else {
-                        Expect::Value
-                    };
-                }
-            }
-            ' ' | '\t' | '\n' | '\r' => {}
-            _ => scalar = Some(at),
-        }
+        state.read(at, c);
     }
+    let RepairState {
+        mut stack,
+        string,
+        scalar,
+    } = state;
 
     let mut closed = partial.to_owned();
     if let Some(open) = string {
@@ -208,7 +161,7 @@ fn close(partial: &str) -> String {
 }
 
 /// Marca que o objeto ou array aberto recebeu um valor.
-fn value_arrived(stack: &mut [Frame]) {
+const fn value_arrived(stack: &mut [Frame]) {
     if let Some(top) = stack.last_mut() {
         top.expect = Expect::Next;
     }
@@ -290,6 +243,79 @@ impl OpenString {
                 self.unfinished = None;
                 true
             }
+        }
+    }
+}
+
+#[derive(Default)]
+struct RepairState {
+    stack: Vec<Frame>,
+    string: Option<OpenString>,
+    scalar: Option<usize>,
+}
+
+impl RepairState {
+    fn read(&mut self, at: usize, c: char) {
+        if let Some(open) = &mut self.string {
+            if !open.read(at, c) {
+                self.string = None;
+            }
+            return;
+        }
+        if self.scalar.is_some() {
+            if c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.') {
+                return;
+            }
+            self.scalar = None;
+            value_arrived(&mut self.stack);
+        }
+        self.structural(at, c);
+    }
+
+    fn structural(&mut self, at: usize, c: char) {
+        match c {
+            '{' | '[' => {
+                value_arrived(&mut self.stack);
+                let object = c == '{';
+                let expect = if object { Expect::Key } else { Expect::Value };
+                self.stack.push(Frame { object, expect });
+            }
+            '}' | ']' => {
+                self.stack.pop();
+            }
+            '"' | ':' | ',' => self.punctuation(c),
+            ' ' | '\t' | '\n' | '\r' => {}
+            _ => self.scalar = Some(at),
+        }
+    }
+
+    fn punctuation(&mut self, c: char) {
+        match c {
+            '"' => {
+                self.string = Some(OpenString::default());
+                if let Some(top) = self.stack.last_mut() {
+                    // Fechada no fim, a self.string já completa a chave ou o valor.
+                    top.expect = match top.expect {
+                        Expect::Key => Expect::Colon,
+                        _ => Expect::Next,
+                    };
+                }
+            }
+            ':' => {
+                if let Some(top) = self.stack.last_mut() {
+                    top.expect = Expect::Value;
+                }
+            }
+            ',' => {
+                if let Some(top) = self.stack.last_mut() {
+                    top.expect = if top.object {
+                        Expect::Key
+                    } else {
+                        Expect::Value
+                    };
+                }
+            }
+            _ => {}
         }
     }
 }

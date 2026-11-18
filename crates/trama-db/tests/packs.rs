@@ -1,6 +1,9 @@
 //! Pacotes de mudanças entre instâncias: uma instância exporta as mudanças de uma linha do tempo e
 //! outra as importa, sem rede.
 
+// Asserções e preparação de fixtures devem falhar imediatamente no teste.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stderr)]
+
 mod common;
 
 use std::collections::BTreeSet;
@@ -234,7 +237,7 @@ fn tampered(exported: &[u8], edits: impl FnOnce(&[File]) -> Vec<Edit>) -> Vec<u8
     let commit = tree.apply(&pack.heads, &edits, TAMPERED).unwrap().unwrap();
     pack.changes.push(commit.change);
     pack.heads = commit.heads;
-    pack.to_bytes()
+    pack.to_bytes().unwrap()
 }
 
 /// O id do arquivo no caminho.
@@ -338,7 +341,7 @@ fn a_package_whose_timeline_belongs_to_another_tree_here_is_refused() {
     let before = b.db.timeline_files(other.id).unwrap();
 
     let error =
-        b.db.import_changes(b.opened.checkout.id, &pack.to_bytes())
+        b.db.import_changes(b.opened.checkout.id, &pack.to_bytes().unwrap())
             .unwrap_err();
 
     assert!(

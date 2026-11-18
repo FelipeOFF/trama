@@ -1,6 +1,9 @@
 //! O login do GitHub Copilot pelo device flow do GitHub (F18), com o GitHub simulado no servidor
 //! local.
 
+// Asserções e preparação de fixtures devem falhar imediatamente no teste.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stderr)]
+
 mod common;
 
 use std::sync::{Arc, Mutex};

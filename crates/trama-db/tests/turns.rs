@@ -1,6 +1,9 @@
 //! Turnos e transcript: prompt, estados, mensagens, um turno aberto por thread, status derivado,
-//! prompt recusado, a mutation_version dos turnos e das mensagens e as categorias de falha
+//! prompt recusado, a `mutation_version` dos turnos e das mensagens e as categorias de falha
 //! gravadas antes do M3.
+
+// Asserções e preparação de fixtures devem falhar imediatamente no teste.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stderr)]
 
 mod common;
 
@@ -642,7 +645,7 @@ fn database_before_m3(path: &Path, root: &Path, categories: &[&str]) -> (ThreadI
                 params![
                     turn.as_bytes(),
                     thread.as_bytes(),
-                    index as i64,
+                    i64::try_from(index).unwrap(),
                     runner.as_bytes(),
                     category,
                     format!("falhou com {category}")

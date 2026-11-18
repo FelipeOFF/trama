@@ -1,6 +1,9 @@
 //! O catálogo de modelos da Anthropic, o thinking de cada modelo, os headers por modelo e por
 //! workspace e a contagem de tokens, contra o servidor local de teste.
 
+// Asserções e preparação de fixtures devem falhar imediatamente no teste.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stderr)]
+
 mod common;
 
 use std::time::Duration;

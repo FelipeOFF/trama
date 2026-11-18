@@ -1,6 +1,9 @@
 //! A ação "abrir ou criar workspace" e a consulta de disponibilidade que diz antes o que ela vai
 //! fazer num diretório.
 
+// Asserções e preparação de fixtures devem falhar imediatamente no teste.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stderr)]
+
 mod common;
 
 use std::fs;

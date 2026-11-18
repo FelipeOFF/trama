@@ -1,3 +1,6 @@
+// Asserções e preparação de fixtures devem falhar imediatamente no teste.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stderr)]
+
 use std::fs;
 
 use trama_core::{FixedClock, Timestamp};

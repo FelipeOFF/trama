@@ -118,13 +118,8 @@ fn decide_compact(
             diverged,
         }));
     }
-    for disk in live_disks(conn, tree)? {
-        if disk.behind || !document.same_state(&disk.heads, state)? {
-            return Ok(Err(CompactUnavailable::DiskBehind {
-                tree,
-                checkout: disk.checkout,
-            }));
-        }
+    if let Some(checkout) = behind_checkout(conn, tree, &document, state)? {
+        return Ok(Err(CompactUnavailable::DiskBehind { tree, checkout }));
     }
     Ok(Ok(Ready {
         document,
@@ -309,3 +304,17 @@ impl Db {
 #[cfg(test)]
 #[path = "compaction_tests.rs"]
 mod tests;
+
+fn behind_checkout(
+    conn: &Connection,
+    tree: TreeId,
+    document: &Document,
+    state: &Heads,
+) -> Result<Option<CheckoutId>, DbError> {
+    for disk in live_disks(conn, tree)? {
+        if disk.behind || !document.same_state(&disk.heads, state)? {
+            return Ok(Some(disk.checkout));
+        }
+    }
+    Ok(None)
+}

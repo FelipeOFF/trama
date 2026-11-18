@@ -4,8 +4,8 @@ use rusqlite::{Connection, Row, ToSql, Transaction};
 
 use crate::DbError;
 
-/// O máximo de parâmetros que a SQLite embarcada aceita num statement.
-pub(crate) const MAX_PARAMETERS: usize = 32_766;
+/// O máximo de parâmetros que a `SQLite` embarcada aceita num statement.
+pub const MAX_PARAMETERS: usize = 32_766;
 
 /// A consulta com `{list}` trocado por `count` marcadores.
 fn with_list(query: &str, count: usize) -> String {
@@ -14,7 +14,7 @@ fn with_list(query: &str, count: usize) -> String {
 
 /// Roda a consulta uma vez por bloco de `values`, com `{list}` trocado pelos marcadores do bloco,
 /// e junta as linhas. Os parâmetros de `fixed` vêm antes dos do bloco, na ordem dos marcadores.
-pub(crate) fn select<T>(
+pub fn select<T>(
     conn: &Connection,
     query: &str,
     fixed: &[&dyn ToSql],
@@ -34,7 +34,7 @@ pub(crate) fn select<T>(
 
 /// Executa o statement uma vez por bloco de `values`, com `{list}` trocado pelos marcadores do
 /// bloco. Os parâmetros de `fixed` vêm antes dos do bloco, na ordem dos marcadores.
-pub(crate) fn execute(
+pub fn execute(
     tx: &Transaction<'_>,
     query: &str,
     fixed: &[&dyn ToSql],
@@ -50,7 +50,7 @@ pub(crate) fn execute(
 /// Executa o statement uma vez por bloco de linhas, com `{rows}` trocado por `(?, …), …`: um
 /// `INSERT … VALUES {rows}` ou um `UPDATE … FROM (VALUES {rows})`, em que as colunas das linhas
 /// se chamam `column1`, `column2` e assim por diante.
-pub(crate) fn rows<const N: usize>(
+pub fn rows<const N: usize>(
     tx: &Transaction<'_>,
     query: &str,
     rows: &[[&dyn ToSql; N]],
@@ -66,7 +66,7 @@ pub(crate) fn rows<const N: usize>(
 
 /// Insere as linhas em `table`, muitas por `INSERT`. `tail` vem depois do `VALUES`, como um
 /// `ON CONFLICT`.
-pub(crate) fn insert<const N: usize>(
+pub fn insert<const N: usize>(
     tx: &Transaction<'_>,
     table: &str,
     columns: [&str; N],
@@ -82,7 +82,7 @@ pub(crate) fn insert<const N: usize>(
 }
 
 /// Apaga de `table` as linhas em que `scope` é `owner` e `column` é um dos `values`.
-pub(crate) fn delete(
+pub fn delete(
     tx: &Transaction<'_>,
     table: &str,
     (scope, owner): (&str, &dyn ToSql),

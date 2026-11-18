@@ -6,7 +6,6 @@
 //! e renova no emissor. É a divergência obrigatória da F18.
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use trama_core::{Clock, FailureCategory, SystemClock, Timestamp};
@@ -17,13 +16,13 @@ use crate::request_credential::Bearer;
 use crate::{Failure, failure, stream};
 
 /// Até quanto antes de expirar o access token guardado vale.
-const EXPIRY_MARGIN: Duration = Duration::from_secs(300);
+const EXPIRY_MARGIN_MILLIS: i64 = 300_000;
 
 /// A conta que uma resposta de tokens traz, quando o provider manda a conta em header.
-pub(crate) type AccountOf = fn(&TokenResponse) -> Option<String>;
+pub type AccountOf = fn(&TokenResponse) -> Option<String>;
 
 /// O login de um provider, para os requests dele.
-pub(crate) struct Subscription {
+pub struct Subscription {
     provider: ProviderId,
     credentials: Arc<Credentials>,
     /// O endpoint de token do emissor.
@@ -34,7 +33,7 @@ pub(crate) struct Subscription {
     /// O header que leva a conta nos requests, quando o provider pede.
     account_header: Option<HeaderName>,
     account_of: AccountOf,
-    client: reqwest::Client,
+    client: crate::http::Client,
     /// Uma renovação por vez: o emissor pode trocar o refresh token, e duas renovações com o
     /// mesmo token perderiam uma à outra.
     renewing: tokio::sync::Mutex<()>,
@@ -48,7 +47,7 @@ impl Subscription {
         client_id: String,
         identity: HeaderMap,
     ) -> Self {
-        Subscription {
+        Self {
             provider,
             credentials,
             token_url,
@@ -123,10 +122,10 @@ impl Subscription {
 
 /// Onde um login guardado é renovado: o endpoint de token do emissor, com o client id e os
 /// headers de identidade. Serve a todo login por assinatura; quem chama faz uma renovação por vez.
-pub(crate) struct Renewal<'a> {
+pub struct Renewal<'a> {
     pub(crate) provider: &'a ProviderId,
     pub(crate) credentials: &'a Arc<Credentials>,
-    pub(crate) client: &'a reqwest::Client,
+    pub(crate) client: &'a crate::http::Client,
     pub(crate) token_url: &'a str,
     pub(crate) client_id: &'a str,
     pub(crate) identity: &'a HeaderMap,
@@ -148,7 +147,7 @@ impl Renewal<'_> {
         let key = tokens
             .access_token
             .clone()
-            .expect("o token fresco ou renovado tem access token");
+            .ok_or_else(|| authentication("o emissor não devolveu access token".to_owned()))?;
         Ok((key, tokens))
     }
 
@@ -183,7 +182,7 @@ impl Renewal<'_> {
         };
         let account = (self.account_of)(&tokens);
         let renewed = super::kept(provider.clone(), &tokens, Some(&previous), account)
-            .expect("com os tokens anteriores, sempre há refresh token");
+            .map_err(|error| authentication(error.to_string()))?;
         // O login renovado vale, mas sem gravá-lo o próximo request não o acha (F35).
         super::keep(self.credentials, provider.clone(), renewed.clone())
             .await
@@ -238,10 +237,13 @@ impl Renewal<'_> {
 
 /// Se o access token que expira em `expires_at` vale por mais de 300 s. Um token sem expiração
 /// conhecida não vale: é renovado.
-pub(crate) fn fresh(expires_at: Option<Timestamp>) -> bool {
-    let margin = i64::try_from(EXPIRY_MARGIN.as_millis()).expect("300 s cabem em i64");
+pub fn fresh(expires_at: Option<Timestamp>) -> bool {
     expires_at.is_some_and(|expires_at| {
-        expires_at.as_millis() > SystemClock.now().as_millis().saturating_add(margin)
+        expires_at.as_millis()
+            > SystemClock
+                .now()
+                .as_millis()
+                .saturating_add(EXPIRY_MARGIN_MILLIS)
     })
 }
 

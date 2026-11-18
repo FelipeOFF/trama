@@ -1,6 +1,9 @@
 //! A busca dos repositórios internos de um workspace: as pastas com `.git` dentro dele, fora de
 //! outro repositório interno, sem submódulos nem pastas ocultas, cada uma com o próprio checkout.
 
+// Asserções e preparação de fixtures devem falhar imediatamente no teste.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stderr)]
+
 mod common;
 
 use std::fs;

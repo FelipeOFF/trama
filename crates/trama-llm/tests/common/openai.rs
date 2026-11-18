@@ -1,4 +1,4 @@
-//! Roteiros da Responses API da OpenAI para o servidor local de teste.
+//! Roteiros da Responses API da `OpenAI` para o servidor local de teste.
 
 use serde_json::{Value, json};
 use trama_core::{Role, ThreadId, TokenUsage};
@@ -8,8 +8,8 @@ use super::{Reply, TestServer, message, sse};
 
 pub const MODEL: &str = "gpt-6-astra";
 
-/// O provider sem retry: cada falha termina o stream. O catálogo do ChatGPT fica no mesmo
-/// servidor; os testes do catálogo põem o backend do ChatGPT num servidor próprio.
+/// O provider sem retry: cada falha termina o stream. O catálogo do `ChatGPT` fica no mesmo
+/// servidor; os testes do catálogo põem o backend do `ChatGPT` num servidor próprio.
 pub fn provider(server: &TestServer) -> OpenAi {
     OpenAi::new("chave-de-teste")
         .with_base_url(server.base_url())
@@ -17,7 +17,7 @@ pub fn provider(server: &TestServer) -> OpenAi {
         .with_retry(RetryPolicy::never())
 }
 
-/// O provider sem retry, com a API em `api` e o backend do ChatGPT em `chatgpt`.
+/// O provider sem retry, com a API em `api` e o backend do `ChatGPT` em `chatgpt`.
 pub fn with_catalog(api: &TestServer, chatgpt: &TestServer) -> OpenAi {
     provider(api).with_catalog_url(chatgpt.base_url())
 }
@@ -31,12 +31,12 @@ pub fn listing(ids: &[&str]) -> Reply {
     Reply::json(200, json!({ "object": "list", "data": data }))
 }
 
-/// O catálogo de modelos do backend do ChatGPT com estes modelos.
+/// O catálogo de modelos do backend do `ChatGPT` com estes modelos.
 pub fn catalog(models: Vec<Value>) -> Reply {
     Reply::json(200, json!({ "models": models }))
 }
 
-/// Um modelo do catálogo do ChatGPT, visível e aceito na API, com os níveis de raciocínio, o
+/// Um modelo do catálogo do `ChatGPT`, visível e aceito na API, com os níveis de raciocínio, o
 /// padrão e a janela de contexto.
 pub fn catalog_model(slug: &str, levels: &[&str], default: Option<&str>, context: u64) -> Value {
     let levels: Vec<Value> = levels
@@ -268,7 +268,7 @@ pub fn function_call_item(
     }))
 }
 
-pub fn usage(input: u64, output: u64, cache_read: u64) -> TokenUsage {
+pub const fn usage(input: u64, output: u64, cache_read: u64) -> TokenUsage {
     TokenUsage {
         input,
         output,

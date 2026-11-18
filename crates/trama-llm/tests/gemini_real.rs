@@ -7,6 +7,9 @@
 //! `GEMINI_MODEL` troca o modelo. Sem `GEMINI_API_KEY`, os testes avisam e passam sem chamar a
 //! API.
 
+// Asserções e preparação de fixtures devem falhar imediatamente no teste.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stderr)]
+
 mod common;
 
 use std::time::Duration;

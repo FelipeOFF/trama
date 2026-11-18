@@ -1,4 +1,4 @@
-//! O OpenRouter, pela Chat Completions (F17).
+//! O `OpenRouter`, pela Chat Completions (F17).
 
 use std::fmt;
 use std::sync::Arc;
@@ -12,17 +12,17 @@ use crate::credentials::{Credentials, ProviderId};
 use crate::request_credential::RequestCredential;
 use crate::{EventStream, Failure, Model, ModelsFuture, Provider, Request, RetryPolicy};
 
-/// O endereço base da API do OpenRouter, com a versão.
+/// O endereço base da API do `OpenRouter`, com a versão.
 pub const DEFAULT_BASE_URL: &str = "https://openrouter.ai/api/v1";
 
-/// Os headers com que o Trama se identifica ao OpenRouter, com o nome dele (F20). Sem
+/// Os headers com que o Trama se identifica ao `OpenRouter`, com o nome dele (F20). Sem
 /// `http-referer`: nenhum dado da conta nem do repositório sai do computador (F31).
 const IDENTIFICATION: [(&str, &str); 2] = [
     ("x-openrouter-title", "Trama"),
     ("x-openrouter-categories", "programming-app"),
 ];
 
-/// O OpenRouter, com uma chave de API e um endereço base.
+/// O `OpenRouter`, com uma chave de API e um endereço base.
 #[derive(Clone)]
 pub struct OpenRouter {
     chat: ChatCompletions,
@@ -31,13 +31,13 @@ pub struct OpenRouter {
 impl OpenRouter {
     /// O provider no endereço padrão, com `api_key`.
     pub fn new(api_key: impl Into<String>) -> Self {
-        OpenRouter::with_credential(RequestCredential::Key(api_key.into()))
+        Self::with_credential(RequestCredential::Key(api_key.into()))
     }
 
     /// O provider no endereço padrão, com a chave resolvida nas credenciais a cada request:
     /// `OPENROUTER_API_KEY`, senão a chave guardada.
     pub fn from_credentials(credentials: Arc<Credentials>) -> Self {
-        OpenRouter::with_credential(RequestCredential::Credentials(
+        Self::with_credential(RequestCredential::Credentials(
             credentials,
             ProviderId::OpenRouter,
         ))
@@ -46,27 +46,29 @@ impl OpenRouter {
     fn with_credential(credential: RequestCredential) -> Self {
         let mut chat = ChatCompletions::new("OpenRouter", DEFAULT_BASE_URL, credential);
         for (name, value) in IDENTIFICATION {
-            chat.add_header(name, value)
-                .expect("os headers de identificação são válidos");
+            chat.add_static_header(name, value);
         }
-        OpenRouter { chat }
+        Self { chat }
     }
 
     /// Troca o endereço base, que já leva a versão (`…/v1`), para um proxy ou o servidor local
     /// dos testes.
+    #[must_use]
     pub fn with_base_url(mut self, base_url: impl Into<String>) -> Self {
         self.chat.set_base_url(base_url.into());
         self
     }
 
     /// Troca quanto o provider espera a conexão abrir; o padrão é 10 s.
+    #[must_use]
     pub fn with_connect_timeout(mut self, connect_timeout: Duration) -> Self {
         self.chat.set_connect_timeout(connect_timeout);
         self
     }
 
     /// Troca a política de retry.
-    pub fn with_retry(mut self, retry: RetryPolicy) -> Self {
+    #[must_use]
+    pub const fn with_retry(mut self, retry: RetryPolicy) -> Self {
         self.chat.set_retry(retry);
         self
     }
@@ -79,7 +81,7 @@ impl OpenRouter {
     }
 }
 
-/// Um modelo da listagem do OpenRouter.
+/// Um modelo da listagem do `OpenRouter`.
 #[derive(Debug, Deserialize)]
 struct Listed {
     id: String,
@@ -91,7 +93,7 @@ struct Listed {
     top_provider: Option<TopProvider>,
 }
 
-/// O provider principal do modelo no OpenRouter, que dá o limite de saída.
+/// O provider principal do modelo no `OpenRouter`, que dá o limite de saída.
 #[derive(Debug, Deserialize)]
 struct TopProvider {
     #[serde(default)]

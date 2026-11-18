@@ -1,5 +1,8 @@
-//! O provider OpenAI pela Responses API em SSE: o request, o texto, o raciocínio, as tools, o uso
+//! O provider `OpenAI` pela Responses API em SSE: o request, o texto, o raciocínio, as tools, o uso
 //! e os motivos de parada (F01, F11, F22, F23).
+
+// Asserções e preparação de fixtures devem falhar imediatamente no teste.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stderr)]
 
 mod common;
 
@@ -286,7 +289,7 @@ async fn the_request_carries_the_tools_the_tool_choice_and_the_reasoning_with_it
     let bodies: Vec<_> = server
         .requests()
         .iter()
-        .map(|request| request.json())
+        .map(common::server::Recorded::json)
         .collect();
     assert_eq!(
         bodies[0]["tools"],

@@ -13,7 +13,6 @@ use trama_core::{ContentBlock, Role};
 
 use crate::chat::{ChatCompletions, Listing};
 use crate::credentials::Credentials;
-use crate::headers::InvalidHeader;
 use crate::openai::Dialect;
 use crate::request_credential::RequestCredential;
 use crate::stream;
@@ -55,7 +54,7 @@ pub struct GitHub {
 impl GitHub {
     /// O github.com.
     pub fn dotcom() -> Self {
-        GitHub::at("https://github.com", "https://api.github.com")
+        Self::at("https://github.com", "https://api.github.com")
     }
 
     /// Um GitHub Enterprise com residência de dados, pelo host do site (`empresa.ghe.com`): o site
@@ -68,12 +67,12 @@ impl GitHub {
             .or_else(|| host.strip_prefix("http://"))
             .unwrap_or(host);
         let host = host.split('/').next().unwrap_or(host).to_ascii_lowercase();
-        GitHub::at(format!("https://{host}"), format!("https://api.{host}"))
+        Self::at(format!("https://{host}"), format!("https://api.{host}"))
     }
 
     /// O GitHub nestes endereços do site e da API, como um proxy ou o servidor local dos testes.
     pub fn at(web_url: impl Into<String>, api_url: impl Into<String>) -> Self {
-        GitHub {
+        Self {
             web_url: web_url.into().trim_end_matches('/').to_owned(),
             api_url: api_url.into().trim_end_matches('/').to_owned(),
         }
@@ -100,7 +99,7 @@ impl GitHub {
 
 impl Default for GitHub {
     fn default() -> Self {
-        GitHub::dotcom()
+        Self::dotcom()
     }
 }
 
@@ -125,11 +124,11 @@ impl Copilot {
         responses.set_dialect(Dialect::Copilot);
         let mut messages = Anthropic::with_credential(RequestCredential::None).with_only_bearer();
         for (name, value) in IDENTITY {
-            add_fixed(chat.add_header(name, value));
-            add_fixed(responses.add_header(name, value));
-            add_fixed(messages.add_header(name, value));
+            chat.add_static_header(name, value);
+            responses.add_static_header(name, value);
+            messages.add_static_header(name, value);
         }
-        Copilot {
+        Self {
             login,
             chat,
             responses,
@@ -140,10 +139,11 @@ impl Copilot {
 
     /// O provider com o login do github.com guardado em `credentials`.
     pub fn from_credentials(credentials: Arc<Credentials>) -> Self {
-        Copilot::new(Login::new(credentials))
+        Self::new(Login::new(credentials))
     }
 
     /// Troca a política de retry.
+    #[must_use]
     pub fn with_retry(mut self, retry: RetryPolicy) -> Self {
         self.chat.set_retry(retry);
         self.responses = self.responses.with_retry(retry);
@@ -175,6 +175,7 @@ impl Copilot {
                 .iter()
                 .filter_map(|model| Some((model.id.clone(), model.api?))),
         );
+        drop(apis);
         Ok(models)
     }
 
@@ -218,7 +219,7 @@ impl Provider for Copilot {
                     let mut responses = provider.responses.clone().with_base_url(&session.api_url);
                     responses.set_credential(credential);
                     for (name, value) in headers {
-                        add_fixed(responses.add_header(name, value));
+                        responses.add_static_header(name, value);
                     }
                     responses.stream(request, cancel)
                 }
@@ -229,14 +230,14 @@ impl Provider for Copilot {
                     let budget = matches!(request.thinking, Thinking::Budget { .. });
                     messages.set_betas(if budget { INTERLEAVED_THINKING } else { &[] });
                     for (name, value) in headers {
-                        add_fixed(messages.add_header(name, value));
+                        messages.add_static_header(name, value);
                     }
                     messages.stream(request, cancel)
                 }
                 _ => {
                     let mut chat = provider.chat(&session);
                     for (name, value) in headers {
-                        add_fixed(chat.add_header(name, value));
+                        chat.add_static_header(name, value);
                     }
                     chat.stream(request, cancel)
                 }
@@ -277,9 +278,4 @@ fn answers_a_prompt(request: &Request) -> bool {
                 .iter()
                 .any(|block| matches!(block, ContentBlock::ToolResult { .. }))
     })
-}
-
-/// Os headers do Copilot são fixos e sempre válidos.
-fn add_fixed(added: Result<(), InvalidHeader>) {
-    added.expect("os headers fixos do Copilot são válidos");
 }

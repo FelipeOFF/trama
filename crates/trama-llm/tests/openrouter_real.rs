@@ -1,4 +1,4 @@
-//! O contrato com a API real do OpenRouter e com um provider custom real. Desligados por
+//! O contrato com a API real do `OpenRouter` e com um provider custom real. Desligados por
 //! padrão: custam tokens ou pedem um servidor rodando.
 //!
 //! ```sh
@@ -7,8 +7,11 @@
 //!     cargo test -p trama-llm --test openrouter_real -- --ignored
 //! ```
 //!
-//! `OPENROUTER_MODEL` troca o modelo do OpenRouter. Sem a variável de cada um, o teste avisa e
+//! `OPENROUTER_MODEL` troca o modelo do `OpenRouter`. Sem a variável de cada um, o teste avisa e
 //! passa sem chamar nada.
+
+// Asserções e preparação de fixtures devem falhar imediatamente no teste.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stderr)]
 
 mod common;
 

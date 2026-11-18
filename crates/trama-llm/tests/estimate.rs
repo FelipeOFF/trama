@@ -1,5 +1,8 @@
 //! A estimativa local dos tokens de entrada de um request, sem falar com o provider.
 
+// Asserções e preparação de fixtures devem falhar imediatamente no teste.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stderr)]
+
 mod common;
 
 use common::message;

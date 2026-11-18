@@ -1,5 +1,8 @@
-//! O login do ChatGPT pelo navegador (F18): OAuth com PKCE, o callback local em
+//! O login do `ChatGPT` pelo navegador (F18): OAuth com PKCE, o callback local em
 //! `localhost:1455` com reserva na 1457, a troca do code no emissor e o que fica guardado.
+
+// Asserções e preparação de fixtures devem falhar imediatamente no teste.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stderr)]
 
 mod common;
 

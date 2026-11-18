@@ -1,5 +1,8 @@
 //! Os motivos de parada da Responses, como na referência (F22).
 
+// Asserções e preparação de fixtures devem falhar imediatamente no teste.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stderr)]
+
 mod common;
 
 use common::openai::{

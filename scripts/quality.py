@@ -229,7 +229,7 @@ def nightly_check(out):
 
 def summary(report, out, path):
     rows = ["# Primeiro resultado do portão de qualidade", "",
-            f"Commit de referência: `{capture('git', 'rev-parse', 'HEAD')}`.",
+            f"Commit de referência: `{report['referência']}`.",
             f"Modo: `{report['modo']}`. Relatórios: `{out.relative_to(ROOT)}`.", "",
             "| Crate | Lints | Funções > 15 | Linhas cobertas | Mutação |",
             "|---|---:|---:|---:|---|"]
@@ -283,9 +283,12 @@ def main():
     out = ROOT / "target/quality" / time.strftime("%Y%m%d-%H%M%S")
     out.mkdir(parents=True)
     diff = out / "staged.diff"
-    diff.write_text(capture("git", "-c", "core.quotePath=false", "diff", "--cached", "--no-ext-diff",
-                            "--no-renames", "--unified=0") + "\n")
-    report = {"modo": args.mode, "falhas": [], "lints": [], "complexidade": []}
+    diff.write_text(subprocess.check_output(
+        ["git", "-c", "core.quotePath=false", "diff", "--cached", "--no-ext-diff",
+         "--no-renames", "--unified=0"], cwd=ROOT, text=True))
+    staged_tree = capture("git", "write-tree")
+    report = {"modo": args.mode, "referência": capture("git", "rev-parse", "HEAD"),
+              "staged": staged_tree, "falhas": [], "lints": [], "complexidade": []}
     if run([sys.executable, "-m", "unittest", "discover", "-s", "scripts", "-p", "test_*.py"],
            out / "script-testes.log"):
         report["falhas"].append("regressões do script")
@@ -340,6 +343,12 @@ def main():
         report["concorrência"] = nightly_check(out)
         if report["concorrência"].get("saída", 0):
             report["falhas"].append("Miri")
+    if args.mode == "commit" and (
+        capture("git", "write-tree") != staged_tree
+        or subprocess.run(["git", "diff", "--quiet"], cwd=ROOT).returncode
+        or capture("git", "ls-files", "--others", "--exclude-standard")
+    ):
+        report["falhas"].append("arquivos alterados durante a validação; execute novamente")
     (out / "resultado.json").write_text(json.dumps(report, ensure_ascii=False, indent=2))
     summary(report, out, out / "resultado.md")
     if args.report:

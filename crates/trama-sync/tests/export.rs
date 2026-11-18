@@ -1,6 +1,9 @@
 //! A escrita da linha do tempo no disco, pela API pública do `trama-sync`, com o índice que a
 //! importação devolve.
 
+// Asserções e preparação de fixtures devem falhar imediatamente no teste.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stderr)]
+
 use std::collections::HashMap;
 use std::fs;
 

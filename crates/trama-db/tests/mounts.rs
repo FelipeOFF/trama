@@ -1,6 +1,9 @@
 //! Fork e montagem de linha do tempo: uma linha do tempo nova a partir de outra, montada num
 //! diretório novo, que vira outro checkout do mesmo workspace.
 
+// Asserções e preparação de fixtures devem falhar imediatamente no teste.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stderr)]
+
 mod common;
 
 use std::fs;
@@ -128,7 +131,7 @@ fn a_directory_equal_to_inside_or_around_another_checkout_does_not_serve_and_say
             MountUnavailable::InsideCheckout {
                 dir: inside,
                 checkout: checkout.id,
-                checkout_root: checkout.root.clone(),
+                checkout_root: checkout.root,
             },
         ),
         (
@@ -136,7 +139,7 @@ fn a_directory_equal_to_inside_or_around_another_checkout_does_not_serve_and_say
             MountUnavailable::ContainsCheckout {
                 dir: around,
                 checkout: other.id,
-                checkout_root: other.root.clone(),
+                checkout_root: other.root,
             },
         ),
     ];
@@ -233,7 +236,7 @@ fn mounting_where_the_directory_does_not_serve_records_nothing_and_gives_the_sam
     let checkouts = env.db.checkouts(workspace).unwrap();
     let files = env.db.timeline_files(main.id).unwrap();
 
-    for dir in [occupied.clone(), root.clone(), inside.clone()] {
+    for dir in [occupied, root, inside.clone()] {
         let disk = disk_paths(&path(&env, ""));
         let MountAvailability::Unavailable(reason) =
             env.db.mount_availability(main.id, &dir).unwrap()

@@ -1,5 +1,8 @@
 //! O catálogo de modelos do Gemini, pela listagem da API, contra o servidor local de teste.
 
+// Asserções e preparação de fixtures devem falhar imediatamente no teste.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stderr)]
+
 mod common;
 
 use common::gemini::provider;

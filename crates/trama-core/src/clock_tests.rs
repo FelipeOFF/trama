@@ -1,3 +1,6 @@
+// Asserções e preparação de fixtures devem falhar imediatamente no teste.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stderr)]
+
 use std::sync::atomic::{AtomicI64, Ordering};
 
 use super::{Clock, Timestamp};
@@ -8,7 +11,7 @@ pub struct FixedClock(AtomicI64);
 
 impl FixedClock {
     /// Um relógio parado no instante dado.
-    pub fn at(now: Timestamp) -> Self {
+    pub const fn at(now: Timestamp) -> Self {
         Self(AtomicI64::new(now.as_millis()))
     }
 

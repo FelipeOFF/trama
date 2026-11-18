@@ -53,14 +53,14 @@ pub enum FileKind {
 
 impl FileKind {
     /// Todos os valores.
-    pub const ALL: [FileKind; 3] = [FileKind::Text, FileKind::Binary, FileKind::Link];
+    pub const ALL: [Self; 3] = [Self::Text, Self::Binary, Self::Link];
 
     /// O nome, como ele fica gravado.
     pub const fn as_str(self) -> &'static str {
         match self {
-            FileKind::Text => "text",
-            FileKind::Binary => "binary",
-            FileKind::Link => "link",
+            Self::Text => "text",
+            Self::Binary => "binary",
+            Self::Link => "link",
         }
     }
 }

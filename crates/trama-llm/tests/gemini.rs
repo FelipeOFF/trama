@@ -1,5 +1,8 @@
 //! O provider Gemini pelo `streamGenerateContent` em SSE, contra o servidor local de teste.
 
+// Asserções e preparação de fixtures devem falhar imediatamente no teste.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stderr)]
+
 mod common;
 
 use common::gemini::{MODEL, ask, chunk, last, parts, provider, usage, usage_metadata};
@@ -421,7 +424,11 @@ async fn the_tools_go_as_function_declarations_with_the_calling_mode() {
     collect(ask_with(vec![read], ToolChoice::None)).await;
     collect(ask_with(Vec::new(), ToolChoice::Auto)).await;
 
-    let sent: Vec<_> = server.requests().iter().map(|sent| sent.json()).collect();
+    let sent: Vec<_> = server
+        .requests()
+        .iter()
+        .map(common::server::Recorded::json)
+        .collect();
     let declarations = json!([{
         "functionDeclarations": [{
             "name": "ler",

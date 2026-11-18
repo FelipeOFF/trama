@@ -22,14 +22,14 @@ pub enum Role {
 
 impl Role {
     /// Todos os papéis.
-    pub const ALL: [Role; 3] = [Role::System, Role::User, Role::Assistant];
+    pub const ALL: [Self; 3] = [Self::System, Self::User, Self::Assistant];
 
     /// O nome do papel, como ele fica gravado.
     pub const fn as_str(self) -> &'static str {
         match self {
-            Role::System => "system",
-            Role::User => "user",
-            Role::Assistant => "assistant",
+            Self::System => "system",
+            Self::User => "user",
+            Self::Assistant => "assistant",
         }
     }
 }

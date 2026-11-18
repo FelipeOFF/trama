@@ -32,13 +32,13 @@ pub enum Vcs {
 
 impl Vcs {
     /// Todos os valores.
-    pub const ALL: [Vcs; 2] = [Vcs::None, Vcs::Git];
+    pub const ALL: [Self; 2] = [Self::None, Self::Git];
 
     /// O nome, como ele fica gravado.
     pub const fn as_str(self) -> &'static str {
         match self {
-            Vcs::None => "none",
-            Vcs::Git => "git",
+            Self::None => "none",
+            Self::Git => "git",
         }
     }
 }
@@ -62,13 +62,13 @@ pub enum Identity {
 
 impl Identity {
     /// Todos os valores.
-    pub const ALL: [Identity; 2] = [Identity::Marker, Identity::PathFallback];
+    pub const ALL: [Self; 2] = [Self::Marker, Self::PathFallback];
 
     /// O nome, como ele fica gravado.
     pub const fn as_str(self) -> &'static str {
         match self {
-            Identity::Marker => "marker",
-            Identity::PathFallback => "path",
+            Self::Marker => "marker",
+            Self::PathFallback => "path",
         }
     }
 }
