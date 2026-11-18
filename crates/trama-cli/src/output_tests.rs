@@ -32,6 +32,7 @@ fn turn(state: TurnState, usage: Option<TokenUsage>) -> Turn {
         model: ModelRef {
             provider_id: "anthropic".to_owned(),
             model_id: "claude-opus-5-5".to_owned(),
+            effort: None,
         },
         state,
         usage,

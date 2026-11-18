@@ -46,19 +46,10 @@ impl ModelSpec {
         ModelRef {
             provider_id: self.provider.clone(),
             model_id: self.model.clone(),
+            effort: self.effort,
         }
     }
 }
-
-/// Os níveis de esforço, pelo nome com que a pessoa os escreve.
-const EFFORTS: [Effort; 6] = [
-    Effort::Minimal,
-    Effort::Low,
-    Effort::Medium,
-    Effort::High,
-    Effort::XHigh,
-    Effort::Max,
-];
 
 impl FromStr for ModelSpec {
     type Err = ModelSpecError;
@@ -92,10 +83,9 @@ fn effort(option: &str) -> Result<Effort, ModelSpecError> {
     let Some(level) = option.strip_prefix("effort=") else {
         return Err(ModelSpecError::Option(option.to_owned()));
     };
-    EFFORTS
-        .into_iter()
-        .find(|effort| effort.as_str() == level)
-        .ok_or_else(|| ModelSpecError::Effort(level.to_owned()))
+    level
+        .parse()
+        .map_err(|_| ModelSpecError::Effort(level.to_owned()))
 }
 
 impl fmt::Display for ModelSpec {
@@ -157,30 +147,27 @@ pub struct ChosenModel {
 /// Escolhe o modelo do turno (H17): o pedido, senão o do último turno da thread, senão o das
 /// settings, senão o padrão do primeiro provider com credencial.
 ///
-/// O esforço vem com o modelo pedido ou com o das settings; o modelo da thread usa o esforço
-/// das settings quando elas apontam o mesmo modelo, e o padrão também. Um provider que não existe
-/// é recusado.
+/// O esforço acompanha o modelo escolhido. Uma camada de menor prioridade só é lida quando
+/// nenhuma das anteriores escolheu o modelo. Um provider que não existe é recusado.
 pub async fn choose(
     providers: &Providers,
     settings: &Settings,
     thread: Option<ModelRef>,
     requested: Option<ModelSpec>,
 ) -> Result<ChosenModel, RuntimeError> {
-    let configured: Option<ModelSpec> = settings.get(MODEL_SETTING)?;
-    let (spec, source) = match (requested, thread, configured) {
-        (Some(spec), _, _) => (spec, ModelSource::Prompt),
-        (None, Some(model), configured) => {
-            let effort = configured
-                .filter(|spec| spec.model_ref() == model)
-                .and_then(|spec| spec.effort);
+    let (spec, source) = match (requested, thread) {
+        (Some(spec), _) => (spec, ModelSource::Prompt),
+        (None, Some(model)) => {
             let spec = ModelSpec {
-                effort,
+                effort: model.effort,
                 ..ModelSpec::new(model.provider_id, model.model_id)
             };
             (spec, ModelSource::Thread)
         }
-        (None, None, Some(spec)) => (spec, ModelSource::Settings),
-        (None, None, None) => (providers.default_model().await, ModelSource::Default),
+        (None, None) => match settings.get(MODEL_SETTING)? {
+            Some(spec) => (spec, ModelSource::Settings),
+            None => (providers.default_model().await, ModelSource::Default),
+        },
     };
     if !providers::exists(&spec.provider, settings) {
         return Err(RuntimeError::UnknownProvider {
