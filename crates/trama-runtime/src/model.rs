@@ -182,7 +182,9 @@ pub async fn choose(
         (None, None, Some(spec)) => (spec, ModelSource::Settings),
         (None, None, None) => (providers.default_model().await, ModelSource::Default),
     };
-    if !providers::exists(&spec.provider, settings) {
+    if spec.provider != crate::claude_agent::PROVIDER
+        && !providers::exists(&spec.provider, settings)
+    {
         return Err(RuntimeError::UnknownProvider {
             provider: spec.provider,
         });

@@ -2605,6 +2605,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tokio-tungstenite",
+ "trama-acp",
  "trama-core",
  "trama-db",
  "trama-llm",

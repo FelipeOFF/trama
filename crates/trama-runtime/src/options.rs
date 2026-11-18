@@ -1,6 +1,8 @@
 //! O que muda de um runtime para outro: o relógio, o ambiente, a pasta home, a chave das
-//! credenciais e o ritmo das gravações.
+//! credenciais, o ritmo das gravações e o ambiente do Claude Agent.
 
+use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -18,7 +20,8 @@ const FLUSH_INTERVAL: Duration = Duration::from_millis(250);
 /// As opções de um [`crate::Runtime`].
 ///
 /// O padrão usa o relógio do sistema, as variáveis de ambiente e a pasta home do processo, a chave
-/// das credenciais no keychain e grava o parcial a cada 250 ms.
+/// das credenciais no keychain, grava o parcial a cada 250 ms e sobe o Claude Agent com o ambiente
+/// do login shell da pessoa.
 #[derive(Clone)]
 pub struct Options {
     pub(crate) clock: Arc<dyn Clock>,
@@ -26,6 +29,8 @@ pub struct Options {
     pub(crate) home: Option<PathBuf>,
     pub(crate) keys: SharedKeys,
     pub(crate) flush_interval: Duration,
+    /// O ambiente do Claude Agent no lugar do login shell.
+    pub(crate) agent_environment: Option<BTreeMap<OsString, OsString>>,
 }
 
 impl Default for Options {
@@ -36,6 +41,7 @@ impl Default for Options {
             home: std::env::home_dir(),
             keys: SharedKeys(Arc::new(Keychain::default())),
             flush_interval: FLUSH_INTERVAL,
+            agent_environment: None,
         }
     }
 }
@@ -91,6 +97,26 @@ impl Options {
     #[must_use]
     pub const fn with_flush_interval(mut self, interval: Duration) -> Self {
         self.flush_interval = interval;
+        self
+    }
+
+    /// Sobe o Claude Agent só com estas variáveis, no lugar do ambiente do login shell da pessoa
+    /// (G06). A chave de API da Anthropic continua de fora.
+    #[must_use]
+    pub fn with_agent_environment<K, V>(
+        mut self,
+        environment: impl IntoIterator<Item = (K, V)>,
+    ) -> Self
+    where
+        K: Into<OsString>,
+        V: Into<OsString>,
+    {
+        self.agent_environment = Some(
+            environment
+                .into_iter()
+                .map(|(key, value)| (key.into(), value.into()))
+                .collect(),
+        );
         self
     }
 }

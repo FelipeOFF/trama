@@ -14,10 +14,19 @@
 //! no das [`Settings`] do workspace ou no padrão do primeiro provider com credencial (H17), com o
 //! limite de saída e o thinking que o catálogo do provider dá ao modelo.
 //!
+//! O Claude Agent é um provider próprio, [`CLAUDE_AGENT`], cujo modelo é a config option de
+//! modelo da sessão: o agente externo roda o turno inteiro pelo ACP. Um processo dele por runtime
+//! atende as threads, cada uma com a sua sessão, retomada nos turnos seguintes. O conteúdo externo
+//! chega em [`TurnEvent::External`], e os pedidos do agente, em [`TurnEvent::Permission`] e
+//! [`TurnEvent::Elicitation`], com o jeito de respondê-los; sem resposta, vão como `cancelled`.
+//!
 //! O crate é assíncrono, sobre tokio: o runtime precisa ser aberto e usado dentro de um runtime
 //! tokio.
 
+mod acp_turn;
+mod agent_requests;
 mod bridge;
+mod claude_agent;
 mod draft;
 mod error;
 mod instance;
@@ -31,6 +40,8 @@ mod settings;
 mod system_prompt;
 mod turn;
 
+pub use agent_requests::{ElicitationPrompt, PermissionPrompt};
+pub use claude_agent::PROVIDER as CLAUDE_AGENT;
 pub use error::RuntimeError;
 pub use instance::Instance;
 pub use model::{
@@ -40,6 +51,10 @@ pub use model::{
 pub use options::Options;
 pub use runtime::{Runtime, WorkspaceOpened};
 pub use settings::{Settings, SettingsError};
-pub use trama_db::{OpenWarning, Opened};
+pub use trama_acp::{
+    ElicitationAnswer, ElicitationMode, ElicitationRequest, PermissionAnswer, PermissionKind,
+    PermissionOption, PermissionRequest, PermissionSubject, ReplyError, RequestId,
+};
+pub use trama_db::{OpenWarning, Opened, SyncWarning};
 pub use trama_llm::{CancellationToken, Effort};
 pub use turn::{Prompt, TurnEvent, TurnHandle, TurnOutcome};

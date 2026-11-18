@@ -13,6 +13,7 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
+trama-acp.workspace = true
 trama-core.workspace = true
 trama-db.workspace = true
 trama-llm.workspace = true
