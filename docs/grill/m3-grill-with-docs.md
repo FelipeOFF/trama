@@ -77,3 +77,10 @@ Pesquisa na referência: `docs/research/m3b-reference-acp.md`.
 |---|---|
 | F29 `openai-401` | Como na referência: a ordem `code`, depois `type`, depois status vale também para a chave inválida da OpenAI. O 401 com `type: invalid_request_error` e `code: invalid_api_key` vira `InvalidRequest`, o hook recebe `invalid_request`, e o WebSocket cai para SSE antes de falhar. |
 | F30 `openai-reasoning` | Como na referência: as capacidades dos modelos da OpenAI vêm de uma tabela fixa (gpt-5.6-sol, terra e luna com esforço de `low` a `max` e contexto de 372 mil; gpt-5.5, 5.4 e 5.4-mini de `low` a `xhigh`, com 272 mil) e do catálogo de modelos do backend do ChatGPT (`context_window`, `supported_reasoning_levels`, `default_reasoning_level`). O request leva `reasoning: {effort, summary: "auto"}`; com thinking desligado, `effort: "none"` quando o modelo aceita, senão sem `reasoning`. |
+
+## Rodada 5 (achados da implementação)
+
+| Id | Decisão |
+|---|---|
+| F31 `openrouter-referer` | O request do OpenRouter não leva `http-referer`, só `x-openrouter-title: Trama`, para nenhum dado da conta nem do repositório do Felipe sair do computador. |
+| G16 `acp-instruction-excludes` | Substitui a parte de exclusões da G10. Os arquivos de instrução considerados são `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`, `AGENT.md` e `.claude/CLAUDE.md`. O agente continua lendo os que estão dentro do workspace, no home (`~`) e em `~/.claude`; os das outras pastas acima do checkout entram nas exclusões do `_meta`. |
