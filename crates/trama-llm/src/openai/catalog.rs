@@ -1,5 +1,5 @@
-//! O catálogo de modelos do backend do ChatGPT, de onde vem o raciocínio dos modelos da OpenAI,
-//! como na referência (F30).
+//! As capacidades dos modelos da OpenAI, como na referência (F30): uma tabela fixa e, para os
+//! outros modelos, o catálogo de modelos do backend do ChatGPT.
 //!
 //! O provider de chave busca o catálogo com a chave de API; o login do ChatGPT busca o mesmo
 //! catálogo com o token da assinatura.
@@ -88,12 +88,46 @@ async fn read(http: reqwest::RequestBuilder) -> Result<Vec<Listed>, Failure> {
     Ok(listing.models)
 }
 
-/// O modelo `id` com as capacidades do catálogo, quando ele está lá; senão, sem raciocínio.
+/// O modelo `id` com as capacidades da tabela fixa; fora dela, as do catálogo; fora dos dois,
+/// sem raciocínio.
 pub(crate) fn model(id: String, catalog: &[Listed]) -> Model {
+    if let Some(model) = fixed(&id) {
+        return model;
+    }
     match catalog.iter().find(|listed| listed.slug == id) {
         Some(listed) => listed.model(),
         None => Model::new(id),
     }
+}
+
+/// Os níveis de `low` a `max`, dos gpt-5.6.
+const UP_TO_MAX: &[Effort] = &[
+    Effort::Low,
+    Effort::Medium,
+    Effort::High,
+    Effort::XHigh,
+    Effort::Max,
+];
+
+/// Os níveis de `low` a `xhigh`, dos gpt-5.5 e 5.4.
+const UP_TO_XHIGH: &[Effort] = &[Effort::Low, Effort::Medium, Effort::High, Effort::XHigh];
+
+/// As capacidades fixas dos modelos que a referência conhece pelo id, que valem mesmo com o
+/// catálogo dizendo outra coisa.
+pub(crate) fn fixed(id: &str) -> Option<Model> {
+    let (efforts, default, context) = match id {
+        "gpt-5.6-sol" => (UP_TO_MAX, Effort::Low, 372_000),
+        "gpt-5.6-terra" | "gpt-5.6-luna" => (UP_TO_MAX, Effort::Medium, 372_000),
+        "gpt-5.5" | "gpt-5.4" | "gpt-5.4-mini" => (UP_TO_XHIGH, Effort::Medium, 272_000),
+        _ => return None,
+    };
+    Some(Model {
+        context_window: Some(context),
+        thinking: ThinkingMode::Adaptive,
+        efforts: efforts.to_vec(),
+        default_effort: Some(default),
+        ..Model::new(id)
+    })
 }
 
 /// A listagem do catálogo.

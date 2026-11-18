@@ -296,3 +296,57 @@ async fn pass(duration: Duration) {
     tokio::time::advance(duration).await;
     tokio::time::resume();
 }
+
+/// As capacidades da tabela fixa da referência.
+fn fixed(id: &str, efforts: Vec<Effort>, default: Effort, context: u64) -> Model {
+    Model {
+        context_window: Some(context),
+        thinking: ThinkingMode::Adaptive,
+        efforts,
+        default_effort: Some(default),
+        ..Model::new(id)
+    }
+}
+
+#[tokio::test]
+async fn the_reference_models_take_their_capabilities_from_the_fixed_table_with_or_without_the_catalog()
+ {
+    let up_to_max = vec![
+        Effort::Low,
+        Effort::Medium,
+        Effort::High,
+        Effort::XHigh,
+        Effort::Max,
+    ];
+    let up_to_xhigh = vec![Effort::Low, Effort::Medium, Effort::High, Effort::XHigh];
+    let expected = vec![
+        fixed("gpt-5.6-sol", up_to_max.clone(), Effort::Low, 372_000),
+        fixed("gpt-5.6-terra", up_to_max.clone(), Effort::Medium, 372_000),
+        fixed("gpt-5.6-luna", up_to_max, Effort::Medium, 372_000),
+        fixed("gpt-5.5", up_to_xhigh.clone(), Effort::Medium, 272_000),
+        fixed("gpt-5.4", up_to_xhigh.clone(), Effort::Medium, 272_000),
+        fixed("gpt-5.4-mini", up_to_xhigh, Effort::Medium, 272_000),
+    ];
+    let ids = expected
+        .iter()
+        .map(|model| model.id.as_str())
+        .collect::<Vec<_>>();
+    let other = catalog(vec![catalog_model(
+        "gpt-5.5",
+        &["none", "low"],
+        Some("low"),
+        1000,
+    )]);
+    let unavailable = api_error(503, Some("server_error"), None, "indisponível");
+
+    for reply in [other, unavailable] {
+        let api = TestServer::start().await;
+        let chatgpt = TestServer::start().await;
+        api.reply(listing(&ids));
+        chatgpt.reply(reply);
+
+        let models = with_catalog(&api, &chatgpt).models().await;
+
+        assert_eq!(models.as_ref(), Ok(&expected));
+    }
+}
