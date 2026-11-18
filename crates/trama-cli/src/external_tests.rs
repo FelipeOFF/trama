@@ -71,6 +71,35 @@ fn agent_messages_show_their_text_once_and_each_new_message_is_separated() {
 }
 
 #[test]
+fn whole_messages_complete_or_replace_the_text_already_shown() {
+    let mut external = External::new();
+    let shown = [
+        chunk(MessageKind::Agent, "msg-1", "Olá"),
+        whole(MessageKind::Agent, "msg-1", vec![text("Olá, mundo")]),
+        whole(MessageKind::Agent, "msg-1", vec![text("Olá, mundo")]),
+        whole(MessageKind::Agent, "msg-1", vec![text("Corrigido")]),
+        chunk(MessageKind::Agent, "msg-1", "."),
+        whole(MessageKind::Agent, "msg-1", vec![text("Corrigido.")]),
+        whole(MessageKind::Agent, "msg-1", vec![]),
+        whole(MessageKind::Agent, "msg-1", vec![text("Novo")]),
+    ]
+    .map(|event| external.show(&event));
+    assert_eq!(
+        shown,
+        [
+            Some(shown_text("Olá", false)),
+            Some(shown_text(", mundo", false)),
+            None,
+            Some(shown_text("Corrigido", true)),
+            Some(shown_text(".", false)),
+            None,
+            None,
+            Some(shown_text("Novo", true)),
+        ]
+    );
+}
+
+#[test]
 fn a_thought_is_announced_once_per_message() {
     let mut external = External::new();
 

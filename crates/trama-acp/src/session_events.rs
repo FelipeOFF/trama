@@ -6,9 +6,9 @@ use crate::{ElicitationRequest, PermissionRequest, Replies, RequestId};
 use crate::{Error, updates};
 use agent_client_protocol::v2::schema;
 use std::sync::{Arc, Mutex, PoisonError};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
-use trama_core::external::ExternalEvent;
+use trama_core::external::{ExternalEvent, Patch};
 
 use crate::SessionId;
 /// Um evento da sessão que não pertence a um turno aberto.
@@ -50,17 +50,22 @@ pub struct Mailbox {
     id: Option<RouteId>,
     routes: Routes,
     receiver: Mutex<Option<mpsc::UnboundedReceiver<Inbound>>>,
+    pub(crate) title: watch::Receiver<Patch<String>>,
 }
 
 impl Mailbox {
     pub(crate) fn new(process: &Process, session: schema::SessionId) -> Arc<Self> {
         let (sender, receiver) = mpsc::unbounded_channel();
-        let id = process.routes.register_background(session.clone(), sender);
+        let (title_sender, title) = watch::channel(Patch::Unchanged);
+        let id = process
+            .routes
+            .register_background(session.clone(), sender, title_sender);
         Arc::new(Self {
             session,
             id,
             routes: process.routes.clone(),
             receiver: Mutex::new(Some(receiver)),
+            title,
         })
     }
 
@@ -119,7 +124,7 @@ impl Mailbox {
 impl Drop for Mailbox {
     fn drop(&mut self) {
         if let Some(id) = self.id {
-            self.routes.remove_background(&self.session, id);
+            self.routes.remove_session(&self.session, id);
         }
         let receiver = self
             .receiver

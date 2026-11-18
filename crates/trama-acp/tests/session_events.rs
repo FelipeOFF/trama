@@ -6,7 +6,38 @@ mod common;
 use common::{FakeAgent, Script, within};
 use serde_json::json;
 use trama_acp::{CancellationToken, SessionEvent};
-use trama_core::external::ExternalEvent;
+use trama_core::external::{ExternalEvent, Patch};
+
+#[tokio::test]
+async fn the_latest_title_survives_turn_boundaries_and_process_exit() {
+    let title = |value| json!({"sessionUpdate": "session_info_update", "title": value});
+    let fake = FakeAgent::new(
+        Script::new()
+            .handshake()
+            .new_session("sess-1")
+            .update("sess-1", title(json!("Antes")))
+            .accept_prompt("user-1")
+            .update("sess-1", title(json!("Durante")))
+            .idle("sess-1", Some("end_turn"))
+            .update("sess-1", title(json!("Depois")))
+            .update("sess-1", json!({"sessionUpdate": "session_info_update"}))
+            .expect("terminal/cancel")
+            .reply(json!({}))
+            .update("sess-1", title(serde_json::Value::Null))
+            .exit(0),
+    );
+    let (_agent, session) = common::session(&fake).await;
+    let mut titles = session.titles();
+    common::eventually(|| (*titles.borrow() == Patch::Set("Antes".into())).then_some(())).await;
+    common::collect(session.prompt("Oi", CancellationToken::new()).unwrap()).await;
+    common::eventually(|| (*titles.borrow() == Patch::Set("Depois".into())).then_some(())).await;
+    within(session.cancel_terminal(&"continue".into()))
+        .await
+        .unwrap();
+    within(async { while titles.changed().await.is_ok() {} }).await;
+    assert_eq!(*titles.borrow(), Patch::Cleared);
+    assert_eq!(*session.titles().borrow(), Patch::Cleared);
+}
 
 #[tokio::test]
 async fn updates_antes_e_depois_do_turno_chegam_no_canal_da_sessao() {

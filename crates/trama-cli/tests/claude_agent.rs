@@ -69,6 +69,29 @@ async fn the_reply_of_the_agent_goes_to_stdout_and_its_tool_calls_to_stderr() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn whole_messages_complete_and_correct_the_streamed_text_on_stdout() {
+    let cli = Cli::new();
+    let whole = |text: &str| {
+        update(json!({
+            "sessionUpdate": "agent_message", "messageId": "msg-1",
+            "content": [{"type": "text", "text": text}],
+        }))
+    };
+    let agent = ClaudeAgent::new(&script([
+        chunk("msg-1", "Olá"),
+        whole("Olá, mundo"),
+        whole("Olá, mundo"),
+        whole("Corrigido."),
+        idle("end_turn"),
+    ]));
+
+    let result = output(&mut run(&cli, &agent, &["Oi"])).await;
+
+    assert_eq!(result.status.code(), Some(0), "{}", stderr(&result));
+    assert_eq!(stdout(&result), "Olá, mundo\n\nCorrigido.\n");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn without_a_terminal_the_requests_of_the_agent_are_answered_cancelled() {
     let cli = Cli::new();
     let agent = ClaudeAgent::new(&script([

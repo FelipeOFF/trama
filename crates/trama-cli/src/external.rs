@@ -2,7 +2,7 @@
 //! agente no stdout conforme chega, e o pensamento, as tool calls e os avisos em linhas curtas no
 //! stderr.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use trama_core::external::{
     ExternalContent, ExternalEvent, MessageKind, Notice, Patch, ToolCallPatch,
@@ -21,8 +21,8 @@ pub enum Shown {
 /// O que já apareceu do conteúdo externo do turno.
 #[derive(Debug)]
 pub struct External {
-    /// As mensagens do agente que já tiveram texto mostrado.
-    messages: BTreeSet<String>,
+    /// O texto mais recente de cada mensagem do agente.
+    messages: BTreeMap<String, String>,
     /// Os pensamentos já avisados.
     thoughts: BTreeSet<String>,
     /// As tool calls já anunciadas.
@@ -32,7 +32,7 @@ pub struct External {
 impl External {
     pub const fn new() -> Self {
         Self {
-            messages: BTreeSet::new(),
+            messages: BTreeMap::new(),
             thoughts: BTreeSet::new(),
             tools: BTreeSet::new(),
         }
@@ -57,8 +57,7 @@ impl External {
         }
     }
 
-    /// Um pedaço ou uma mensagem inteira. A mensagem inteira de um id cujo texto já apareceu em
-    /// pedaços não se repete.
+    /// Um pedaço ou uma mensagem inteira, sem repetir o prefixo já mostrado.
     fn message(
         &mut self,
         kind: MessageKind,
@@ -67,24 +66,37 @@ impl External {
         chunk: bool,
     ) -> Option<Shown> {
         match kind {
-            MessageKind::Agent => {
-                let text = texts(content);
-                if text.is_empty() {
-                    return None;
-                }
-                let first = self.messages.is_empty();
-                let starts = self.messages.insert(message_id.to_owned());
-                (starts || chunk).then_some(Shown::Text {
-                    text,
-                    separate: starts && !first,
-                })
-            }
+            MessageKind::Agent => self.agent_message(message_id, texts(content), chunk),
             MessageKind::Thought => self
                 .thoughts
                 .insert(message_id.to_owned())
                 .then(|| Shown::Note("pensando…".to_owned())),
             MessageKind::User => None,
         }
+    }
+
+    fn agent_message(&mut self, id: &str, text: String, chunk: bool) -> Option<Shown> {
+        let first = self.messages.is_empty();
+        if text.is_empty() && !self.messages.contains_key(id) {
+            return None;
+        }
+        let previous = self.messages.entry(id.to_owned()).or_default();
+        let mut separate = previous.is_empty() && !first;
+        let shown = if chunk {
+            previous.push_str(&text);
+            text
+        } else {
+            // stdout pode ser um pipe: uma substituição que muda o prefixo abre outro parágrafo.
+            let suffix = text.strip_prefix(previous.as_str());
+            separate |= suffix.is_none() && !first;
+            let shown = suffix.unwrap_or(&text).to_owned();
+            *previous = text;
+            shown
+        };
+        (!shown.is_empty()).then_some(Shown::Text {
+            text: shown,
+            separate,
+        })
     }
 
     /// A primeira vez que uma tool call aparece com título.

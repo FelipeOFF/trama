@@ -85,10 +85,12 @@ impl AcpTurn {
             None => return self.finish(Outcome::Cancelled).await,
         };
         let saved = self.bind(place.binding.as_ref(), &session).await?;
+        self.watch_title(&session);
         let configured = self
             .cancel
             .run_until_cancelled(apply_model(&session, &self.turn.model.model_id))
             .await;
+        crate::agent_title::sync(&self.inner.db, thread, &session).await?;
         match configured {
             Some(Ok(())) => {}
             Some(Err(failure)) => {
@@ -115,6 +117,7 @@ impl AcpTurn {
         stream: Result<TurnStream, Failure>,
         checkout: CheckoutId,
     ) -> Result<TurnOutcome, RuntimeError> {
+        self.watch_title(&session);
         let end = match stream {
             Ok(stream) => self.follow(stream).await,
             Err(failure) => Ok(failed_end(failure, Vec::new())),
@@ -122,6 +125,7 @@ impl AcpTurn {
         let closed = async {
             let end = end?;
             self.bind(Some(&saved), &session).await?;
+            crate::agent_title::sync(&self.inner.db, self.turn.thread_id, &session).await?;
             self.inner
                 .claude_agent
                 .keep_session(self.turn.thread_id, session);
@@ -250,7 +254,7 @@ impl AcpTurn {
             tokio::select! {
                 event = stream.next() => match event {
                     Some(trama_acp::TurnEvent::End(end)) => return Ok(end),
-                    Some(event) => self.receive(event, &replies).await?,
+                    Some(event) => self.receive(event, &replies),
                     None => return Ok(lost_end(std::mem::take(&mut self.reply.content))),
                 },
                 _ = batch.tick() => self.reply.flush().await?,
@@ -258,17 +262,10 @@ impl AcpTurn {
         }
     }
 
-    async fn receive(
-        &mut self,
-        event: trama_acp::TurnEvent,
-        replies: &Replies,
-    ) -> Result<(), RuntimeError> {
+    fn receive(&mut self, event: trama_acp::TurnEvent, replies: &Replies) {
         use trama_acp::TurnEvent as Acp;
         let event = match event {
             Acp::External(event) => {
-                if let ExternalEvent::Title(title) = &event {
-                    self.rename(title.clone()).await?;
-                }
                 self.reply.apply(event.clone());
                 TurnEvent::External(event)
             }
@@ -283,24 +280,17 @@ impl AcpTurn {
             }
             Acp::Withdrawn(id) => TurnEvent::Withdrawn(id),
             // Os subagentes ainda não têm thread filha.
-            Acp::Child { .. } | Acp::End(_) => return Ok(()),
+            Acp::Child { .. } | Acp::End(_) => return,
         };
         // Quem consome pode ter parado de ler; o turno segue, e um pedido sem leitor vai ao agente
         // como `cancelled`.
         let _ = self.events.send(event);
-        Ok(())
     }
 
-    /// Dá à thread o título que o agente mandou (H19).
-    async fn rename(&self, title: Option<String>) -> Result<(), RuntimeError> {
-        let thread = self.turn.thread_id;
+    fn watch_title(&self, session: &Session) {
         self.inner
-            .db
-            .write(thread, move |db, version| {
-                db.rename_thread(thread, title.as_deref(), version)
-            })
-            .await?;
-        Ok(())
+            .claude_agent
+            .watch_title(self.inner.db.clone(), self.turn.thread_id, session);
     }
 
     /// Leva as mudanças que o agente fez no disco à linha do tempo montada (G04).

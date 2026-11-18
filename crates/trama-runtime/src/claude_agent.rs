@@ -17,6 +17,8 @@ use trama_acp::{
 use trama_core::external::{ConfigCategory, ConfigChoices, ConfigOption, ConfigValue};
 use trama_core::{FailureCategory, ThreadId};
 
+use crate::agent_title::TitleTask;
+use crate::bridge::Bridge;
 use crate::options::EnvLookup;
 use crate::{Instance, ModelSpec, Options, RuntimeError};
 
@@ -31,6 +33,7 @@ pub struct ClaudeAgent {
     environment: Option<BTreeMap<OsString, OsString>>,
     agent: tokio::sync::Mutex<Option<Agent>>,
     sessions: Mutex<HashMap<ThreadId, Session>>,
+    titles: Mutex<HashMap<ThreadId, TitleTask>>,
 }
 
 impl std::fmt::Debug for ClaudeAgent {
@@ -49,6 +52,7 @@ impl ClaudeAgent {
             environment: options.agent_environment.clone(),
             agent: tokio::sync::Mutex::new(None),
             sessions: Mutex::new(HashMap::new()),
+            titles: Mutex::new(HashMap::new()),
         }
     }
 
@@ -127,6 +131,12 @@ impl ClaudeAgent {
     /// Guarda a sessão da thread aberta para o próximo turno.
     pub fn keep_session(&self, thread: ThreadId, session: Session) {
         self.sessions().insert(thread, session);
+    }
+
+    pub fn watch_title(&self, db: Bridge, thread: ThreadId, session: &Session) {
+        let mut titles = self.titles.lock().unwrap_or_else(PoisonError::into_inner);
+        titles.remove(&thread);
+        titles.insert(thread, TitleTask::watch(db, thread, session));
     }
 
     fn sessions(&self) -> MutexGuard<'_, HashMap<ThreadId, Session>> {

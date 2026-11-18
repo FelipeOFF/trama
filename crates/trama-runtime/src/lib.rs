@@ -34,6 +34,7 @@
 
 mod acp_turn;
 mod agent_requests;
+mod agent_title;
 pub mod auth;
 mod bridge;
 mod claude_agent;
