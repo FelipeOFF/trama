@@ -136,6 +136,12 @@ impl<O: Write, E: Write> Output<O, E> {
         }
     }
 
+    /// Confirma o primeiro Ctrl-C enquanto o cancelamento ainda está em andamento.
+    pub fn cancelling(&mut self) {
+        self.close_line();
+        self.note("cancelando o turno (outro Ctrl-C sai agora)");
+    }
+
     /// Avisa que o processo sai no segundo Ctrl-C, sem esperar o turno cancelado terminar.
     pub fn abandoned(&mut self) {
         self.close_line();

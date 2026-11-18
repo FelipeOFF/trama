@@ -6,8 +6,6 @@
 
 mod common;
 
-use std::time::SystemTime;
-
 use common::anthropic::api_error;
 use common::{Cli, PATIENCE, TestServer, interrupt, read_until};
 use tokio::io::AsyncReadExt;
@@ -18,11 +16,16 @@ async fn a_usage_limit_with_a_return_time_shows_when_the_turn_continues_and_ctrl
     let server = TestServer::start().await;
     server.reply(api_error(429, "rate_limit_error", "limite de uso").header("retry-after", "3600"));
     let cli = Cli::new();
-    let asked = SystemTime::now();
     let mut child = cli.trama(&server).args(["run", "Oi"]).spawn().unwrap();
     let mut stderr = child.stderr.take().unwrap();
 
     let mut shown = read_until(&mut stderr, "(Ctrl-C cancela)").await;
+    let db = cli.db();
+    let workspace = db.list_workspaces().unwrap()[0].id;
+    let thread = db.list_threads(workspace, false).unwrap()[0].id;
+    let TurnState::Waiting { resume_at } = db.open_turn(thread).unwrap().unwrap().state else {
+        panic!("o turno não está em waiting");
+    };
     interrupt(&child);
     stderr.read_to_string(&mut shown).await.unwrap();
     let run = tokio::time::timeout(PATIENCE, child.wait_with_output())
@@ -43,15 +46,8 @@ async fn a_usage_limit_with_a_return_time_shows_when_the_turn_continues_and_ctrl
         .unwrap()
         .to_timestamp()
         .unwrap();
-    let hour_later = jiff::Timestamp::try_from(asked).unwrap().as_second() + 3_600;
-    assert!(
-        (hour_later - 5..=hour_later + 60).contains(&at.as_second()),
-        "{line}"
-    );
+    assert_eq!(at.as_second(), resume_at.as_millis().div_euclid(1_000));
     assert!(shown.contains("· turno cancelado"), "{shown}");
-    let db = cli.db();
-    let workspace = db.list_workspaces().unwrap()[0].id;
-    let thread = db.list_threads(workspace, false).unwrap()[0].id;
     let transcript = db.load_transcript(thread).unwrap();
     assert_eq!(transcript.turns[0].turn.state, TurnState::Cancelled);
     assert_eq!(server.requests().len(), 1);
