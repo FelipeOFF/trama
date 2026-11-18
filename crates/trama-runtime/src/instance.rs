@@ -1,0 +1,72 @@
+//! O diretório da instância (H05): o banco, as credenciais e o que mais a instância guarda.
+
+use std::ffi::OsString;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use crate::RuntimeError;
+
+/// A variável que troca o diretório da instância inteiro.
+pub const HOME_VAR: &str = "TRAMA_HOME";
+
+/// O diretório da instância dentro da pasta home, quando `TRAMA_HOME` não está definida.
+const DEFAULT_DIR: &str = ".trama";
+
+/// O arquivo do banco dentro do diretório da instância.
+const DATABASE: &str = "trama.db";
+
+/// Uma instalação do Trama com o seu próprio banco: o diretório onde ela guarda tudo.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Instance {
+    dir: PathBuf,
+}
+
+impl Instance {
+    /// A instância no diretório dado.
+    pub fn at(dir: impl Into<PathBuf>) -> Self {
+        Self { dir: dir.into() }
+    }
+
+    /// A instância do processo: `TRAMA_HOME` quando definida e não vazia, senão `~/.trama`.
+    pub fn from_env() -> Result<Self, RuntimeError> {
+        Self::resolve(std::env::var_os(HOME_VAR), std::env::home_dir())
+    }
+
+    /// A instância de `trama_home` quando ela não é vazia, senão a de `.trama` dentro de `home`.
+    pub fn resolve(
+        trama_home: Option<OsString>,
+        home: Option<PathBuf>,
+    ) -> Result<Self, RuntimeError> {
+        if let Some(dir) = trama_home.filter(|dir| !dir.is_empty()) {
+            return Ok(Self::at(dir));
+        }
+        home.filter(|home| !home.as_os_str().is_empty())
+            .map(|home| Self::at(home.join(DEFAULT_DIR)))
+            .ok_or(RuntimeError::NoHome)
+    }
+
+    /// O diretório da instância.
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    /// O arquivo do banco da instância, `trama.db`.
+    pub fn database(&self) -> PathBuf {
+        self.dir.join(DATABASE)
+    }
+
+    /// Cria o diretório da instância, se falta, só com permissão do dono: as credenciais ficam
+    /// nele.
+    pub(crate) fn prepare(&self) -> Result<(), RuntimeError> {
+        let mut builder = fs::DirBuilder::new();
+        builder.recursive(true);
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        builder
+            .create(&self.dir)
+            .map_err(|source| RuntimeError::InstanceDir {
+                path: self.dir.clone(),
+                source,
+            })
+    }
+}

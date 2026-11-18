@@ -1,0 +1,35 @@
+[package]
+name = "trama-cli"
+description = "O CLI do Trama: o comando trama, um cliente fino do runtime."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "trama"
+path = "src/main.rs"
+
+[dependencies]
+clap.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread"] }
+trama-core.workspace = true
+trama-runtime.workspace = true
+
+[dev-dependencies]
+# O servidor local roteirizado vem dos testes do trama-llm, incluído pelo caminho, com as
+# dependências dele.
+futures-util.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "rt", "rt-multi-thread", "sync", "time"] }
+tokio-tungstenite.workspace = true
+trama-db.workspace = true
+trama-llm.workspace = true
+url.workspace = true
+
+[lints]
+workspace = true
