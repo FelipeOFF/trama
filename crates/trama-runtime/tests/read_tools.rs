@@ -216,8 +216,13 @@ async fn grep_lists_each_matching_line_with_its_path_and_number() {
     assert_eq!(
         found,
         Answer::ok(
-            "docs/notas.md:1:A função soma(a, b) devolve a + b.\n\
-             src/conta.rs:2:fn soma(a: i32, b: i32) -> i32 {\n"
+            "## docs/notas.md:1\n\
+             1:A função soma(a, b) devolve a + b.\n\
+             \n\
+             ## src/conta.rs:2 › fn soma\n\
+             2:fn soma(a: i32, b: i32) -> i32 {\n\
+             3-    a + b\n\
+             4-}\n"
         )
     );
     assert_eq!(nothing, Answer::ok("No matches for `subtrai`."));
@@ -244,20 +249,26 @@ async fn grep_narrows_the_search_by_path_and_globs() {
         )
         .await;
 
+    let in_main = "## src/main.rs:2 › fn main\n\
+                   1-fn main() {\n\
+                   2:    let total = soma(1, 2);\n\
+                   3-}\n";
     assert_eq!(
         in_src,
         Answer::ok(
-            "src/conta.rs:2:fn soma(a: i32, b: i32) -> i32 {\n\
-             src/main.rs:2:    let total = soma(1, 2);\n"
+            &("## src/conta.rs:2 › fn soma\n\
+               2:fn soma(a: i32, b: i32) -> i32 {\n\
+               3-    a + b\n\
+               4-}\n\
+               \n"
+            .to_owned()
+                + in_main)
         )
     );
-    assert_eq!(
-        one_file,
-        Answer::ok("src/main.rs:2:    let total = soma(1, 2);\n")
-    );
+    assert_eq!(one_file, Answer::ok(in_main));
     assert_eq!(
         markdown,
-        Answer::ok("docs/notas.md:1:A função soma(a, b) devolve a + b.\n")
+        Answer::ok("## docs/notas.md:1\n1:A função soma(a, b) devolve a + b.\n")
     );
     assert_eq!(not_markdown, Answer::ok("src/conta.rs\nsrc/main.rs\n"));
 }
@@ -287,8 +298,13 @@ async fn grep_matches_case_and_literal_text_as_asked() {
     assert_eq!(
         literal,
         Answer::ok(
-            "docs/notas.md:1:A função soma(a, b) devolve a + b.\n\
-             src/conta.rs:3:    a + b\n"
+            "## docs/notas.md:1\n\
+             1:A função soma(a, b) devolve a + b.\n\
+             \n\
+             ## src/conta.rs:3 › fn soma\n\
+             2-fn soma(a: i32, b: i32) -> i32 {\n\
+             3:    a + b\n\
+             4-}\n"
         )
     );
 }
@@ -333,6 +349,184 @@ async fn grep_stops_at_50_matches_by_default_and_never_shows_more_than_200() {
         shown(200)
             + "\nShowing the first 200 matches; there are more. Narrow the search, or \
                       raise max_matches (up to 200).\n"
+    );
+}
+
+/// Um arquivo Rust maior que uma página: uma struct, um impl com dois métodos, o segundo com 500
+/// linhas de comentário, e uma função de uma linha só.
+fn large_rust() -> String {
+    let mut text =
+        "//! Contas grandes.\n\npub struct Conta {\n    saldo: i64,\n}\n\nimpl Conta {\n    \
+                    pub fn nova() -> Self {\n        Self { saldo: 0 }\n    }\n\n    \
+                    pub fn soma(&mut self, valor: i64) {\n"
+            .to_owned();
+    for line in 1..=500 {
+        let _ = writeln!(text, "        // linha de preenchimento {line}");
+    }
+    text + "        self.saldo += valor;\n    }\n}\n\nfn main() {}\n"
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn read_file_returns_the_outline_of_a_large_file_with_symbols() {
+    let project = Project::new().await;
+    project.file("src/grande.rs", &large_rust());
+
+    let outline = project
+        .call("read_file", json!({ "path": "src/grande.rs" }))
+        .await;
+    let range = project
+        .call(
+            "read_file",
+            json!({ "path": "src/grande.rs", "start_line": 512, "end_line": 515 }),
+        )
+        .await;
+
+    assert_eq!(
+        outline,
+        Answer::ok(
+            "`src/grande.rs` is too large to read at once, so this is its outline, with the \
+             lines of each symbol. Read the lines you need with start_line and end_line.\n\n\
+             struct Conta (lines 3-5)\n\
+             impl Conta (lines 7-515)\n\
+             \x20 fn nova (lines 8-10)\n\
+             \x20 fn soma (lines 12-514)\n\
+             fn main (line 517)\n"
+        )
+    );
+    assert_eq!(
+        range,
+        Answer::ok(
+            "   512\t        // linha de preenchimento 500\n\
+             \x20  513\t        self.saldo += valor;\n\
+             \x20  514\t    }\n\
+             \x20  515\t}\n"
+        )
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn outlines_and_grep_keep_real_symbols_after_multiline_strings() {
+    let project = Project::new().await;
+    let source = "fn before() {\n    let text = \"a\\\nb\";\n    let sample = r#\"\nfn phantom() {}\n\"#;\n}\nfn after() {\n    target();\n}\n";
+    project.file(
+        "src/strings.rs",
+        &(source.to_owned() + &"// padding to make the source larger than one page\n".repeat(500)),
+    );
+
+    let outline = project
+        .call("read_file", json!({ "path": "src/strings.rs" }))
+        .await;
+    assert!(!outline.is_error);
+    assert!(
+        outline
+            .content
+            .ends_with("fn before (lines 1-7)\nfn after (lines 8-10)\n"),
+        "{outline:?}"
+    );
+    assert!(!outline.content.contains("phantom"));
+    let found = project
+        .call(
+            "grep",
+            json!({ "pattern": "target", "path": "src/strings.rs" }),
+        )
+        .await;
+    assert_eq!(
+        found,
+        Answer::ok("## src/strings.rs:9 › fn after\n8-fn after() {\n9:    target();\n10-}\n")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn outlines_and_grep_keep_typescript_bodies_with_return_types_and_regexes() {
+    let project = Project::new().await;
+    let source = "function make(): { value: number } {\n  return { value: 1 };\n}\nexport const load = (\n id: number,\n) => {\n  const pattern = /}/;\n  return make();\n};\n";
+    project.file(
+        "src/typed.ts",
+        &(source.to_owned() + &"// padding to make the source larger than one page\n".repeat(500)),
+    );
+
+    let outline = project
+        .call("read_file", json!({ "path": "src/typed.ts" }))
+        .await;
+    assert!(!outline.is_error);
+    assert!(
+        outline
+            .content
+            .ends_with("function make (lines 1-3)\nconst load (lines 4-9)\n"),
+        "{outline:?}"
+    );
+    let found = project
+        .call(
+            "grep",
+            json!({ "pattern": "return make", "path": "src/typed.ts" }),
+        )
+        .await;
+    assert_eq!(
+        found,
+        Answer::ok(
+            "## src/typed.ts:8 › const load\n4-export const load = (\n5- id: number,\n6-) => {\n7-  const pattern = /}/;\n8:  return make();\n9-};\n"
+        )
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn grep_expands_a_match_deep_in_a_symbol_to_its_head_and_neighbours() {
+    let project = Project::new().await;
+    project.file("src/grande.rs", &large_rust());
+
+    let found = project
+        .call("grep", json!({ "pattern": r"saldo \+= valor" }))
+        .await;
+
+    assert_eq!(
+        found,
+        Answer::ok(
+            "## src/grande.rs:513 › impl Conta › fn soma\n\
+             12-    pub fn soma(&mut self, valor: i64) {\n\
+             13-        // linha de preenchimento 1\n\
+             14-        // linha de preenchimento 2\n\
+             …\n\
+             511-        // linha de preenchimento 499\n\
+             512-        // linha de preenchimento 500\n\
+             513:        self.saldo += valor;\n\
+             514-    }\n\
+             (496 more lines in `fn soma`; read the file to see the rest)\n"
+        )
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn grep_expands_up_to_5_matches_and_lists_more_as_lines() {
+    let project = Project::new().await;
+    project.file("lista.txt", "a1\na2\na3\na4\na5\na6\n");
+
+    let five = project.call("grep", json!({ "pattern": "a[1-5]" })).await;
+    let six = project.call("grep", json!({ "pattern": "a[1-6]" })).await;
+    let narrowed = project
+        .call("grep", json!({ "pattern": "a[1-5]", "max_matches": 4 }))
+        .await;
+
+    assert!(
+        five.content
+            .starts_with("## lista.txt:1\n1:a1\n2-a2\n3-a3\n\n## lista.txt:2\n"),
+        "{five:?}"
+    );
+    assert_eq!(five.content.matches("## lista.txt:").count(), 5);
+    assert!(
+        five.content
+            .ends_with("## lista.txt:5\n3-a3\n4-a4\n5:a5\n6-a6\n"),
+        "{five:?}"
+    );
+    assert_eq!(
+        six,
+        Answer::ok(
+            "lista.txt:1:a1\nlista.txt:2:a2\nlista.txt:3:a3\nlista.txt:4:a4\nlista.txt:5:a5\n\
+             lista.txt:6:a6\n"
+        )
+    );
+    assert!(
+        narrowed.content.starts_with("lista.txt:1:a1\n"),
+        "{narrowed:?}"
     );
 }
 
@@ -431,7 +625,7 @@ async fn special_files_cannot_hold_a_read_or_a_search_open() {
 
     let _ignore = Fifo::new(project.path(".gitignore"));
     let searched = project.call("grep", json!({ "pattern": "needle" })).await;
-    assert_eq!(searched, Answer::ok("a.txt:1:needle\n"));
+    assert_eq!(searched, Answer::ok("## a.txt:1\n1:needle\n"));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -505,7 +699,7 @@ async fn grep_only_loads_linked_ignore_rules_when_they_stay_inside_the_checkout(
     std::os::unix::fs::symlink(&outside, project.path(".gitignore")).unwrap();
 
     let external = project.call("grep", json!({ "pattern": "needle" })).await;
-    assert_eq!(external, Answer::ok("a.txt:1:needle\n"));
+    assert_eq!(external, Answer::ok("## a.txt:1\n1:needle\n"));
 
     fs::remove_file(project.path(".gitignore")).unwrap();
     project.file("rules", "*.txt\n");

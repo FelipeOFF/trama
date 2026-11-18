@@ -45,7 +45,7 @@ fn every_effort_survives_reopening_and_is_inherited_by_the_queued_turn() {
 }
 
 #[test]
-fn upgrading_from_version_eight_to_eleven_keeps_turns_and_adds_effort_and_sessions() {
+fn upgrading_from_version_eight_to_twelve_keeps_turns_and_adds_the_pending_migrations() {
     let mut env = env();
     let (thread, turn) = env.prompted();
     let before = env.db.load_transcript(thread.id).unwrap();
@@ -53,6 +53,8 @@ fn upgrading_from_version_eight_to_eleven_keeps_turns_and_adds_effort_and_sessio
     conn.execute_batch(
         "DROP TABLE thread_compactions;
          DROP INDEX messages_id_thread;
+         DROP TABLE tool_output_pages;
+         DROP TABLE tool_outputs;
          ALTER TABLE turns DROP COLUMN lease_expires_at;
          ALTER TABLE turns DROP COLUMN lease_owner;
          DROP TABLE acp_sessions;
@@ -77,7 +79,7 @@ fn upgrading_from_version_eight_to_eleven_keeps_turns_and_adds_effort_and_sessio
     assert_eq!(upgraded.session_binding(thread.id).unwrap(), None);
     let migrations: Vec<(u32, String)> = conn
         .prepare(
-            "SELECT version, name FROM schema_migrations WHERE version BETWEEN 9 AND 11
+            "SELECT version, name FROM schema_migrations WHERE version BETWEEN 9 AND 12
              ORDER BY version",
         )
         .unwrap()
@@ -90,7 +92,8 @@ fn upgrading_from_version_eight_to_eleven_keeps_turns_and_adds_effort_and_sessio
         [
             (9, "model_effort".to_owned()),
             (10, "acp_sessions".to_owned()),
-            (11, "turn_leases".to_owned())
+            (11, "turn_leases".to_owned()),
+            (12, "tool_outputs".to_owned())
         ]
     );
 }

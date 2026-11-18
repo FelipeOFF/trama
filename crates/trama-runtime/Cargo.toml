@@ -11,6 +11,7 @@ publish.workspace = true
 [dependencies]
 ignore.workspace = true
 regex.workspace = true
+reqwest.workspace = true
 rustix = { workspace = true, features = ["fs"] }
 serde.workspace = true
 serde_json.workspace = true
@@ -28,7 +29,6 @@ trama-llm.workspace = true
 # pelo caminho, com as dependências deles.
 base64.workspace = true
 futures-util.workspace = true
-reqwest.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "rt-multi-thread", "sync", "time"] }
 tokio-tungstenite.workspace = true
 trama-core = { workspace = true, features = ["test-support"] }

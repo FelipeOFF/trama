@@ -128,6 +128,8 @@ fn upgrading_from_version_ten_keeps_the_session_and_adds_turn_leases() {
     conn.execute_batch(
         "DROP TABLE thread_compactions;
          DROP INDEX messages_id_thread;
+         DROP TABLE tool_output_pages;
+         DROP TABLE tool_outputs;
          ALTER TABLE turns DROP COLUMN lease_expires_at;
          ALTER TABLE turns DROP COLUMN lease_owner;
          DELETE FROM schema_migrations WHERE version > 10;
