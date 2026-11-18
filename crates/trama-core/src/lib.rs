@@ -4,6 +4,7 @@
 //! ambiente é o relógio do sistema, isolado atrás de [`Clock`] para os testes poderem trocá-lo.
 
 pub mod evolution;
+pub mod external;
 pub mod hooks;
 pub mod ids;
 pub mod message;
