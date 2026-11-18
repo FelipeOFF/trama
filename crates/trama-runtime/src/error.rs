@@ -1,6 +1,7 @@
 use std::io;
 use std::path::PathBuf;
 
+use trama_core::{ThreadId, TurnId};
 use trama_db::DbError;
 
 use crate::SettingsError;
@@ -20,6 +21,9 @@ pub enum RuntimeError {
     /// O banco recusou a operação.
     #[error(transparent)]
     Db(#[from] DbError),
+    /// A thread já tem um turno aberto, e o prompt é recusado sem entrar na fila.
+    #[error("a thread {thread} já tem um turno aberto ({turn}); espere ele terminar")]
+    TurnOpen { thread: ThreadId, turn: TurnId },
     /// O runtime parou antes de terminar a operação, como a thread do banco que caiu.
     #[error("o runtime parou antes de terminar a operação")]
     Stopped,

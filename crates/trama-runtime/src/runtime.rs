@@ -4,12 +4,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use trama_core::{CheckoutId, ContentBlock, ModelRef, ThreadId, Turn, WorkspaceId};
+use trama_acp::Agent;
+use trama_core::{CheckoutId, ModelRef, ThreadId, Turn, WorkspaceId};
 use trama_db::{Opened, WorkspaceAvailability};
+use trama_llm::Failure;
 
 use crate::bridge::Bridge;
 use crate::claude_agent::{self, ClaudeAgent};
-use crate::model;
+use crate::model::{self, TurnModel};
 use crate::providers::Providers;
 use crate::settings;
 use crate::{
@@ -166,43 +168,17 @@ impl Runtime {
     ) -> Result<TurnHandle, RuntimeError> {
         let requested = prompt.model().cloned();
         let content = prompt.into_content();
-        let (checkout_root, root) = self
+        let place = self
             .inner
             .db
             .run(move |db| {
                 let checkout = db.checkout(checkout)?;
-                Ok((checkout.root, db.workspace_root(checkout.workspace_id)?))
+                let root = db.workspace_root(checkout.workspace_id)?;
+                Ok((checkout.root, root))
             })
             .await?;
-        let settings = self.inner.settings(root.as_deref())?;
-        let chosen = model::choose(&self.inner.providers, &settings, None, requested).await?;
-        let model = chosen.spec.model_ref();
-        if chosen.spec.provider == claude_agent::PROVIDER {
-            let agent = self
-                .inner
-                .claude_agent
-                .prepare(&chosen.spec, &checkout_root)
-                .await?;
-            let turn = self.open_thread(checkout, content, model).await?;
-            return Ok(acp_turn::spawn(Arc::clone(&self.inner), turn, agent));
-        }
-        let prepared = model::prepare(&self.inner.providers, &settings, &chosen.spec).await?;
-        let turn = self.open_thread(checkout, content, model).await?;
-        Ok(provider_turn::spawn(
-            Arc::clone(&self.inner),
-            turn,
-            prepared,
-        ))
-    }
-
-    /// Cria a thread no checkout e abre nela o turno com o prompt.
-    async fn open_thread(
-        &self,
-        checkout: CheckoutId,
-        content: Vec<ContentBlock>,
-        model: ModelRef,
-    ) -> Result<Turn, RuntimeError> {
-        Ok(self
+        let (model, prepared) = self.prepare(place, None, requested).await?;
+        let turn = self
             .inner
             .db
             .run(move |db| {
@@ -214,6 +190,90 @@ impl Runtime {
             .await?
             // Uma thread que acabou de nascer não tem turno aberto para o prompt entrar na fila.
             .ok_or(RuntimeError::Stopped)?
-            .0)
+            .0;
+        Ok(self.spawn(turn, prepared))
     }
+
+    /// Começa um turno com o prompt numa thread que já existe (H03), no modelo pedido no prompt,
+    /// no da thread, no das settings ou no padrão (H17). Na thread do Claude Agent, o turno vai à
+    /// sessão dela, retomada se o runtime não a tem aberta (G07).
+    ///
+    /// Uma thread com turno aberto recusa o prompt ([`RuntimeError::TurnOpen`]), sem pôr nada na
+    /// fila.
+    pub async fn prompt_thread(
+        &self,
+        thread: ThreadId,
+        prompt: Prompt,
+    ) -> Result<TurnHandle, RuntimeError> {
+        let requested = prompt.model().cloned();
+        let content = prompt.into_content();
+        let place = self
+            .inner
+            .db
+            .run(move |db| {
+                let record = db.thread(thread)?;
+                let checkout = db.checkout(record.checkout_id)?;
+                Ok((checkout.root, db.workspace_root(record.workspace_id)?))
+            })
+            .await?;
+        let thread_model = self.inner.thread_model(thread).await?;
+        let (model, prepared) = self.prepare(place, thread_model, requested).await?;
+        let submitted = self
+            .inner
+            .db
+            .write(thread, move |db, version| {
+                if let Some(open) = db.open_turn(thread)? {
+                    return Ok(Err(open.id));
+                }
+                db.submit_prompt(thread, content.clone(), model.clone(), version)
+                    .map(|submitted| Ok(submitted.turn()))
+            })
+            .await?;
+        let turn = submitted
+            .map_err(|turn| RuntimeError::TurnOpen { thread, turn })?
+            .ok_or(RuntimeError::Stopped)?
+            .0;
+        Ok(self.spawn(turn, prepared))
+    }
+
+    /// Escolhe o modelo do turno e o prepara: o provider com o modelo do catálogo, ou o Claude
+    /// Agent de pé com o modelo entre os que ele oferece.
+    async fn prepare(
+        &self,
+        (checkout_root, workspace_root): (PathBuf, Option<PathBuf>),
+        thread_model: Option<ModelRef>,
+        requested: Option<ModelSpec>,
+    ) -> Result<(ModelRef, Prepared), RuntimeError> {
+        let settings = self.inner.settings(workspace_root.as_deref())?;
+        let chosen =
+            model::choose(&self.inner.providers, &settings, thread_model, requested).await?;
+        let prepared = if chosen.spec.provider == claude_agent::PROVIDER {
+            Prepared::Agent(
+                self.inner
+                    .claude_agent
+                    .prepare(&chosen.spec, &checkout_root)
+                    .await?,
+            )
+        } else {
+            Prepared::Provider(
+                model::prepare(&self.inner.providers, &settings, &chosen.spec).await?,
+            )
+        };
+        Ok((chosen.spec.model_ref(), prepared))
+    }
+
+    /// Executa o turno no provider ou no Claude Agent.
+    fn spawn(&self, turn: Turn, prepared: Prepared) -> TurnHandle {
+        let inner = Arc::clone(&self.inner);
+        match prepared {
+            Prepared::Provider(model) => provider_turn::spawn(inner, turn, model),
+            Prepared::Agent(agent) => acp_turn::spawn(inner, turn, agent),
+        }
+    }
+}
+
+/// O que o turno precisa para começar, ou a falha com que ele termina.
+enum Prepared {
+    Provider(Result<TurnModel, Failure>),
+    Agent(Result<Agent, trama_acp::Failure>),
 }

@@ -210,6 +210,29 @@ impl FakeAgent {
         launch["env"].clone()
     }
 
+    /// Espera o processo `n` do agente acabar e o runtime recolhê-lo.
+    pub async fn gone(&self, n: usize) {
+        let pid = self.environment_of(n)["pid"].to_string();
+        tokio::time::timeout(super::PATIENCE, async {
+            while std::process::Command::new("kill")
+                .args(["-0", &pid])
+                .stderr(std::process::Stdio::null())
+                .status()
+                .unwrap()
+                .success()
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("o processo do agente continuou vivo");
+    }
+
+    fn environment_of(&self, n: usize) -> Value {
+        let path = self.dir.path().join(format!("launch-{n}.json"));
+        serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
+    }
+
     /// Todas as mensagens que os processos receberam até agora, em ordem.
     pub fn received(&self) -> Vec<Value> {
         (0..self.launched())
