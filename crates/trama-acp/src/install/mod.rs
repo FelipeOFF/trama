@@ -58,7 +58,7 @@ const RECORD: &str = "installation.json";
 const PREFIX: &str = "agent-";
 
 pub(crate) fn minimum_version() -> semver::Version {
-    semver::Version::parse(MINIMUM_VERSION).expect("MINIMUM_VERSION is semver")
+    semver::Version::parse(MINIMUM_VERSION).expect("MINIMUM_VERSION é uma versão semver")
 }
 
 /// A chave da plataforma no registry do ACP, como `darwin-aarch64`, ou `None` onde o Claude
@@ -334,7 +334,7 @@ impl Installer {
         let name = installation
             .dir()
             .and_then(Path::file_name)
-            .expect("an installed agent has its own directory");
+            .expect("o agente instalado tem diretório próprio");
         write_atomically(&self.agent_root().join(POINTER), name.as_encoded_bytes())
     }
 
@@ -357,7 +357,7 @@ impl Installer {
                 .duration_since(UNIX_EPOCH)
                 .map_or(0, |since| since.as_secs()),
         };
-        let bytes = serde_json::to_vec(&check).expect("the check serializes");
+        let bytes = serde_json::to_vec(&check).expect("a checagem pode ser serializada");
         write_atomically(&self.agent_root().join(UPDATE_CHECK), &bytes)
     }
 

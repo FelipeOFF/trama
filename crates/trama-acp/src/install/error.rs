@@ -76,8 +76,8 @@ pub enum InstallError {
     #[error("não há npm ao lado do Node.js em `{}` nem no PATH do login shell", .node.display())]
     NpmNotFound { node: PathBuf },
     /// O npm terminou com erro.
-    #[error("o npm não instalou o Claude Agent ({status}): {stderr}")]
-    Npm { status: String, stderr: String },
+    #[error("o npm não instalou o Claude Agent ({termination}): {stderr}")]
+    Npm { termination: String, stderr: String },
     /// O pacote instalado pelo npm não declara o executável.
     #[error("o pacote npm do Claude Agent não declara o executável: {reason}")]
     NpmPackage { reason: String },

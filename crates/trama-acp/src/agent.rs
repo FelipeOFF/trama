@@ -193,7 +193,7 @@ impl Agent {
         Ok(session)
     }
 
-    /// Continua a sessão guardada da thread com `session/resume`, sem replay do histórico (G07),
+    /// Continua a sessão guardada da thread com `session/resume`, sem replay do transcript (G07),
     /// subindo o agente de novo se o processo acabou.
     ///
     /// Se o agente não tem mais a sessão, ou se ela trabalhava num checkout que não é mais o da

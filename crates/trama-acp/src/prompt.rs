@@ -24,7 +24,7 @@ impl<'a> Prompt<'a> {
     /// O prompt abre `turn` da thread, depois de `transcript`.
     ///
     /// Antes do texto, o agente recebe a parte do transcript que a sessão ainda não viu: tudo,
-    /// numa sessão nova, ou o que veio depois do cursor dela, como os turnos de outro backend.
+    /// numa sessão nova, ou o que veio depois do cursor dela, como os turnos de outro provider.
     pub fn in_turn(mut self, turn: TurnId, transcript: &'a [Message]) -> Self {
         self.turn = Some((turn, transcript));
         self
@@ -74,7 +74,7 @@ pub(crate) fn handoff(transcript: &[Message], cursor: Option<TurnId>) -> Option<
 
 /// Uma mensagem do transcript em texto, ou `None` quando nada dela vai para o agente.
 ///
-/// As instruções de sistema e o raciocínio são de outros backends e ficam de fora. Uma mensagem
+/// As instruções de sistema e o raciocínio são de outros providers e ficam de fora. Uma mensagem
 /// só com resultados de tool não ganha cabeçalho e vem marcada como continuação: ela segue a
 /// linha `[tool]` da anterior.
 fn render(message: &Message) -> Option<(bool, String)> {

@@ -208,7 +208,9 @@ struct Starting {
 
 impl Starting {
     fn ready(mut self) -> JoinHandle<()> {
-        self.driver.take().expect("the driver is there until ready")
+        self.driver
+            .take()
+            .expect("o driver existe até a conexão ficar pronta")
     }
 }
 
@@ -248,12 +250,12 @@ impl Process {
                 source,
             })?;
         let group = Group::of(&child);
-        let stdin = child.stdin.take().expect("stdin is piped");
-        let stdout = child.stdout.take().expect("stdout is piped");
+        let stdin = child.stdin.take().expect("stdin usa pipe");
+        let stdout = child.stdout.take().expect("stdout usa pipe");
         let transport = acp::ByteStreams::new(stdin.compat_write(), stdout.compat());
         stderr.clear();
         let stderr = tokio::spawn(keep_tail(
-            child.stderr.take().expect("stderr is piped"),
+            child.stderr.take().expect("stderr usa pipe"),
             stderr,
         ));
 
@@ -366,7 +368,7 @@ impl Process {
     pub(crate) async fn ending(&self) -> Ending {
         let mut ending = self.ending.subscribe();
         match ending.wait_for(Option::is_some).await {
-            Ok(ending) => ending.expect("waited for an ending"),
+            Ok(ending) => ending.expect("a espera terminou com o fim do processo"),
             // O `Process` guarda o sender: o canal não fecha enquanto há quem pergunte.
             Err(_) => Ending::ConnectionEnded,
         }
