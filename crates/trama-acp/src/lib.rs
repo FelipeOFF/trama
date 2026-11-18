@@ -14,15 +14,19 @@ mod agent;
 mod command;
 mod error;
 mod meta;
+mod prompt;
 mod routes;
 mod session;
+mod setup;
 mod turn;
 mod updates;
 
 pub use agent::Agent;
 pub use command::{AgentCommand, EXECUTABLE_ENV, RelativeExecutable};
 pub use error::Error;
+pub use prompt::Prompt;
 pub use session::Session;
+pub use setup::{SessionBinding, SessionSetup};
 /// O sinal de cancelamento que [`Session::prompt`] recebe.
 pub use tokio_util::sync::CancellationToken;
 pub use turn::{Failure, Outcome, TurnEnd, TurnEvent, TurnStream};

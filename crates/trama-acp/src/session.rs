@@ -1,17 +1,20 @@
 //! A sessão de uma thread no agente e os turnos dela.
 
-use std::sync::Arc;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use agent_client_protocol as acp;
 use agent_client_protocol::v2::schema;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use trama_core::external;
-use trama_core::{ContentBlock, FailureCategory, StopReason};
+use trama_core::{ContentBlock, FailureCategory, StopReason, TurnId};
 
 use crate::agent::Shared;
 use crate::routes::{Inbound, RouteId};
-use crate::{Failure, Outcome, TurnEnd, TurnEvent, TurnStream, updates};
+use crate::{
+    Failure, Outcome, Prompt, SessionBinding, TurnEnd, TurnEvent, TurnStream, prompt, updates,
+};
 
 /// Quantos eventos esperam na fila quando quem consome lê mais devagar que o agente manda.
 const BUFFER: usize = 64;
@@ -20,12 +23,36 @@ const BUFFER: usize = 64;
 #[derive(Debug, Clone)]
 pub struct Session {
     id: schema::SessionId,
+    /// O checkout em que a sessão trabalha.
+    cwd: PathBuf,
     shared: Arc<Shared>,
+    state: Arc<Mutex<State>>,
+}
+
+/// O que muda na sessão enquanto ela vive, compartilhado entre os clones dela.
+#[derive(Debug)]
+struct State {
+    /// O último turno da thread que a sessão viu.
+    cursor: Option<TurnId>,
 }
 
 impl Session {
-    pub(crate) fn new(id: schema::SessionId, shared: Arc<Shared>) -> Self {
-        Session { id, shared }
+    pub(crate) fn new(
+        id: schema::SessionId,
+        cwd: PathBuf,
+        shared: Arc<Shared>,
+        cursor: Option<TurnId>,
+    ) -> Self {
+        Session {
+            id,
+            cwd,
+            shared,
+            state: Arc::new(Mutex::new(State { cursor })),
+        }
+    }
+
+    fn state(&self) -> MutexGuard<'_, State> {
+        lock(&self.state)
     }
 
     /// O id que o agente deu à sessão.
@@ -33,30 +60,59 @@ impl Session {
         &self.id.0
     }
 
+    /// O que o runtime guarda para continuar a sessão: o id, o checkout e o último turno da
+    /// thread que o agente já recebeu.
+    pub fn binding(&self) -> SessionBinding {
+        SessionBinding {
+            session_id: self.id.to_string(),
+            cwd: self.cwd.clone(),
+            cursor: self.state().cursor,
+        }
+    }
+
     /// Manda o prompt e devolve o turno aos pedaços, até o `idle` do agente.
+    ///
+    /// Num turno da thread ([`Prompt::in_turn`]), o transcript que a sessão ainda não viu vai
+    /// antes do texto, e a sessão passa a ter visto o turno quando o agente aceita o prompt.
     ///
     /// Nada falha aqui: um prompt recusado ou a conexão que cai chegam no fim do stream, como
     /// falha. Quando `cancel` dispara, o agente recebe `session/cancel`, e o turno segue até o
     /// `idle` dele.
     ///
     /// Precisa ser chamado dentro de um runtime tokio.
-    pub fn prompt(&self, text: impl Into<String>, cancel: CancellationToken) -> TurnStream {
+    pub fn prompt<'a>(
+        &self,
+        prompt: impl Into<Prompt<'a>>,
+        cancel: CancellationToken,
+    ) -> TurnStream {
+        let prompt = prompt.into();
         let (sender, events) = mpsc::channel(BUFFER);
         let (route, inbound) = mpsc::unbounded_channel();
         let route_id = self.shared.routes.open(self.id.clone(), route.clone());
 
-        let request = schema::PromptRequest::new(
-            self.id.clone(),
-            vec![schema::ContentBlock::from(text.into())],
-        );
+        let mut blocks = Vec::new();
+        if let Some((_, transcript)) = prompt.turn
+            && let Some(history) = prompt::handoff(transcript, self.state().cursor)
+        {
+            blocks.push(schema::ContentBlock::from(history));
+        }
+        blocks.push(schema::ContentBlock::from(prompt.text));
+        let request = schema::PromptRequest::new(self.id.clone(), blocks);
         // A resposta entra na fila do turno na ordem do fio, junto dos updates: o que vem antes
         // dela é do estado anterior da sessão.
         let accepted = route.clone();
+        let seen = prompt.turn.map(|(turn, _)| turn);
+        let state = self.state.clone();
         let published = self
             .shared
             .connection
             .prepare_request(request)
             .on_receiving_result(move |response| {
+                if response.is_ok()
+                    && let Some(turn) = seen
+                {
+                    lock(&state).cursor = Some(turn);
+                }
                 let _ = accepted.send(Inbound::Accepted(response));
                 std::future::ready(Ok(()))
             });
@@ -75,6 +131,10 @@ impl Session {
         tokio::spawn(turn.run(sender));
         TurnStream { events }
     }
+}
+
+fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
+    state.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Um turno aberto, lido numa task própria.

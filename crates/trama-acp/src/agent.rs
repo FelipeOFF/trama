@@ -15,7 +15,7 @@ use trama_core::ThreadId;
 
 use crate::routes::Routes;
 use crate::session::Session;
-use crate::{AgentCommand, Error, meta};
+use crate::{AgentCommand, Error, SessionBinding, SessionSetup, meta};
 
 /// Um agente ACP rodando: o processo e a conexão já negociada em ACP v2.
 ///
@@ -101,9 +101,61 @@ impl Agent {
             .block_task()
             .await
             .map_err(|error| Error::from_acp("session/new", error))?;
-        Ok(Session::new(response.session_id, self.shared.clone()))
+        Ok(Session::new(
+            response.session_id,
+            checkout.to_path_buf(),
+            self.shared.clone(),
+            None,
+        ))
+    }
+
+    /// Continua a sessão guardada da thread com `session/resume`, sem replay do histórico (G07).
+    ///
+    /// Se o agente não tem mais a sessão, ou se ela trabalhava num checkout que não é mais o da
+    /// thread, abre outra no checkout, que ainda não viu nada: o próximo prompt da thread leva o
+    /// transcript inteiro.
+    pub async fn resume_session(
+        &self,
+        setup: &SessionSetup,
+        binding: &SessionBinding,
+    ) -> Result<Session, Error> {
+        if binding.cwd != setup.checkout {
+            tracing::info!(
+                "replacing ACP session {} whose working directory is no longer attached",
+                binding.session_id
+            );
+            return self.new_session(setup.thread, &setup.checkout).await;
+        }
+        let request =
+            schema::ResumeSessionRequest::new(binding.session_id.clone(), setup.checkout.clone())
+                .meta(meta::session(setup.thread, &setup.checkout));
+        let resumed = self
+            .shared
+            .connection
+            .send_request(request)
+            .block_task()
+            .await;
+        match resumed {
+            Ok(_) => Ok(Session::new(
+                schema::SessionId::new(binding.session_id.as_str()),
+                setup.checkout.clone(),
+                self.shared.clone(),
+                binding.cursor,
+            )),
+            Err(error) if error.code.value() == SESSION_NOT_FOUND => {
+                tracing::info!(
+                    "replacing ACP session {} that the agent no longer has",
+                    binding.session_id
+                );
+                self.new_session(setup.thread, &setup.checkout).await
+            }
+            Err(error) => Err(Error::from_acp("session/resume", error)),
+        }
     }
 }
+
+/// O erro do ACP v2 para uma sessão que o agente não conhece.
+const SESSION_NOT_FOUND: i32 = -32002;
 
 /// O `initialize` do Trama: ACP v2, só login por terminal e elicitation em form e url (G01).
 fn initialize_request() -> schema::InitializeRequest {
