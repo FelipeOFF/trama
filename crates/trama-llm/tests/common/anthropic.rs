@@ -119,3 +119,36 @@ pub fn text(text: &str) -> ContentBlock {
         text: text.to_owned(),
     }
 }
+
+/// Um modelo da listagem `/v1/models`, com o limite de saída e sem thinking.
+pub fn listed(id: &str, max_tokens: u32) -> Value {
+    json!({
+        "type": "model", "id": id, "display_name": format!("Nome de {id}"),
+        "created_at": "2026-10-01T00:00:00Z",
+        "max_input_tokens": 1_000_000, "max_tokens": max_tokens,
+    })
+}
+
+/// Um modelo da listagem com o limite de saída e o thinking: adaptativo com os níveis de esforço
+/// dados, ou por orçamento quando não há nível.
+pub fn listed_thinking(id: &str, max_tokens: u32, efforts: &[&str]) -> Value {
+    let mut model = listed(id, max_tokens);
+    let adaptive = !efforts.is_empty();
+    let mut effort = json!({ "supported": adaptive });
+    for level in ["low", "medium", "high", "xhigh", "max"] {
+        effort[level] = json!({ "supported": efforts.contains(&level) });
+    }
+    model["capabilities"] = json!({
+        "thinking": {
+            "supported": true,
+            "types": { "enabled": { "supported": !adaptive }, "adaptive": { "supported": adaptive } }
+        },
+        "effort": effort,
+    });
+    model
+}
+
+/// A listagem `/v1/models` numa página só.
+pub fn listing(models: Vec<Value>) -> Reply {
+    Reply::json(200, json!({ "data": models, "has_more": false }))
+}

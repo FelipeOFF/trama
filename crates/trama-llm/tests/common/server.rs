@@ -162,7 +162,21 @@ impl Reply {
 pub(super) struct State {
     replies: VecDeque<Reply>,
     requests: Vec<Recorded>,
+    /// As respostas fixas, por método e caminho sem a query.
+    fixed: Vec<(String, String, Reply)>,
+    /// Os requests atendidos por uma resposta fixa.
+    fixed_requests: Vec<Recorded>,
     pub(super) websocket: WsState,
+}
+
+impl State {
+    fn fixed_reply(&self, request: &Recorded) -> Option<Reply> {
+        let path = request.path.split('?').next().unwrap_or_default();
+        self.fixed
+            .iter()
+            .find(|(method, fixed, _)| *method == request.method && fixed == path)
+            .map(|(_, _, reply)| reply.clone())
+    }
 }
 
 /// O servidor, ouvindo numa porta livre de `127.0.0.1` até ser descartado.
@@ -197,10 +211,29 @@ impl TestServer {
         self.state.lock().unwrap().replies.push_back(reply);
     }
 
-    /// Os requests recebidos até aqui, na ordem de chegada. Os pedidos de WebSocket entram
-    /// também, como `GET` com `upgrade: websocket`.
+    /// Os requests recebidos até aqui, na ordem de chegada, sem os que tiveram resposta fixa. Os
+    /// pedidos de WebSocket entram também, como `GET` com `upgrade: websocket`.
     pub fn requests(&self) -> Vec<Recorded> {
         self.state.lock().unwrap().requests.clone()
+    }
+
+    /// Responde todo request `method` em `path` (sem a query) com `reply`, sem tirar nada da fila,
+    /// como uma listagem de modelos que vale para o teste inteiro. Esses requests ficam fora de
+    /// [`TestServer::requests`] e entram em [`TestServer::fixed_requests`]. Uma resposta fixa
+    /// nova para o mesmo método e caminho troca a anterior.
+    pub fn always(&self, method: &str, path: &str, reply: Reply) {
+        let mut state = self.state.lock().unwrap();
+        state
+            .fixed
+            .retain(|(fixed_method, fixed, _)| !(fixed_method == method && fixed == path));
+        state
+            .fixed
+            .push((method.to_owned(), path.to_owned(), reply));
+    }
+
+    /// Os requests atendidos por uma resposta fixa, na ordem de chegada.
+    pub fn fixed_requests(&self) -> Vec<Recorded> {
+        self.state.lock().unwrap().fixed_requests.clone()
     }
 
     /// O endereço WebSocket de `path`, como `ws://127.0.0.1:1234/responses`.
@@ -249,8 +282,13 @@ async fn serve(mut socket: TcpStream, state: Arc<Mutex<State>>) {
     }
     let reply = {
         let mut state = state.lock().unwrap();
-        state.requests.push(request);
-        state.replies.pop_front()
+        if let Some(reply) = state.fixed_reply(&request) {
+            state.fixed_requests.push(request);
+            Some(reply)
+        } else {
+            state.requests.push(request);
+            state.replies.pop_front()
+        }
     };
     let reply = reply.unwrap_or_else(|| {
         Reply::json(
