@@ -99,7 +99,11 @@ impl<'a> Round<'a> {
             self.recorder.finish_reply(end.content).await?;
             return self.wait_tools().await;
         }
-        self.stop_tools().await?;
+        if matches!(end.outcome, Outcome::Cancelled) {
+            self.cancel_tools().await?;
+        } else {
+            self.stop_tools().await?;
+        }
         Ok(RoundEnd::Close {
             state: final_state(end.outcome),
             reply: Some(self.recorder.closing(end.content)),
@@ -177,7 +181,7 @@ impl<'a> Round<'a> {
                     self.recorder.results(self.calls.results()).await?;
                 }
                 () = self.context.cancel.cancelled() => {
-                    self.stop_tools().await?;
+                    self.cancel_tools().await?;
                     return Ok(RoundEnd::Close { state: TurnState::Cancelled, reply: None });
                 }
             }
@@ -185,7 +189,14 @@ impl<'a> Round<'a> {
         Ok(RoundEnd::Tools)
     }
 
-    /// Cancela as tools que ainda rodam e grava as que terminaram.
+    /// Cancela as tools que ainda rodam com o turno e grava a saída de cada uma, com a de
+    /// cancelamento nas que não tinham terminado (H22).
+    async fn cancel_tools(&mut self) -> Result<(), RuntimeError> {
+        self.calls.cancel().await;
+        self.recorder.results(self.calls.results()).await
+    }
+
+    /// Derruba as tools que ainda rodam, sem saída, e grava as que terminaram.
     async fn stop_tools(&mut self) -> Result<(), RuntimeError> {
         self.calls.abort();
         self.recorder.results(self.calls.results()).await

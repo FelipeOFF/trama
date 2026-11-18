@@ -116,6 +116,12 @@ impl<O: Write, E: Write> Output<O, E> {
         }
     }
 
+    /// Avisa que o processo sai no segundo Ctrl-C, sem esperar o turno cancelado terminar.
+    pub fn abandoned(&mut self) {
+        self.close_line();
+        self.note("saindo sem esperar o turno terminar");
+    }
+
     /// Mostra um erro no stderr.
     pub fn error(&mut self, error: impl Display) {
         let _ = writeln!(self.err, "erro: {error}");

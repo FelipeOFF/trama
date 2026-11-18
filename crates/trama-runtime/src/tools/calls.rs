@@ -1,6 +1,7 @@
 //! O executor das chamadas de tool de uma tentativa (H14): cada chamada roda numa task própria
 //! assim que o input dela fecha, em paralelo e sem limite, e os resultados saem na ordem dos
-//! `tool_use`, não na de término.
+//! `tool_use`, não na de término. O cancelamento do turno dá a cada chamada que roda a saída de
+//! cancelamento (H22); o de uma tentativa refeita as derruba sem saída.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -9,8 +10,9 @@ use std::sync::Arc;
 use serde_json::Value;
 use tokio::task::{JoinError, JoinSet};
 use trama_core::ContentBlock;
+use trama_llm::CancellationToken;
 
-use super::{ToolContext, ToolFuture, ToolOutput, ToolSet};
+use super::{INTERRUPTED, ToolContext, ToolFuture, ToolOutput, ToolSet};
 use crate::TurnEvent;
 
 /// As chamadas de uma tentativa, pelo índice do bloco `tool_use` na resposta.
@@ -34,7 +36,10 @@ impl Calls {
     pub fn new(tools: Arc<ToolSet>, root: PathBuf) -> Self {
         Self {
             tools,
-            context: ToolContext { root },
+            context: ToolContext {
+                root,
+                cancel: CancellationToken::new(),
+            },
             running: JoinSet::new(),
             calls: BTreeMap::new(),
         }
@@ -43,7 +48,13 @@ impl Calls {
     /// Começa a chamada do bloco `index`, com o input completo, e devolve o evento que a anuncia.
     pub fn start(&mut self, index: usize, id: &str, name: &str, input: Value) -> TurnEvent {
         let (summary, run): (String, ToolFuture) = if let Some(tool) = self.tools.get(name) {
-            (tool.summary(&input), tool.run(input, self.context.clone()))
+            let summary = tool.summary(&input);
+            let run = tool.run(input, self.context.clone());
+            if tool.records_cancellation() {
+                (summary, run)
+            } else {
+                (summary, interruptible(run, self.context.cancel.clone()))
+            }
         } else {
             let missing = ToolOutput::error(format!("There is no tool named `{name}`."));
             (String::new(), Box::pin(async move { missing }))
@@ -93,8 +104,17 @@ impl Calls {
             .collect()
     }
 
-    /// Cancela as chamadas que ainda rodam: a task delas cai sem saída. As que já terminaram
-    /// ficam com o resultado.
+    /// Cancela as chamadas que ainda rodam e espera cada uma terminar com a saída de cancelamento:
+    /// a própria, numa tool que a grava, ou [`INTERRUPTED`].
+    pub async fn cancel(&mut self) {
+        self.context.cancel.cancel();
+        while self.is_running() {
+            self.finish_next().await;
+        }
+    }
+
+    /// Derruba as chamadas que ainda rodam: a task delas cai sem saída, e o modelo as lê como não
+    /// concluídas. As que já terminaram ficam com o resultado.
     pub fn abort(&mut self) {
         while let Some(finished) = self.running.try_join_next() {
             self.keep(finished);
@@ -110,3 +130,18 @@ impl Calls {
         }
     }
 }
+
+/// A chamada de uma tool que não grava a própria saída de cancelamento: cancelada, termina na hora
+/// com [`INTERRUPTED`], mesmo presa numa leitura do disco.
+fn interruptible(run: ToolFuture, cancel: CancellationToken) -> ToolFuture {
+    Box::pin(async move {
+        tokio::select! {
+            output = run => output,
+            () = cancel.cancelled() => ToolOutput::error(INTERRUPTED),
+        }
+    })
+}
+
+#[cfg(test)]
+#[path = "calls_tests.rs"]
+mod tests;

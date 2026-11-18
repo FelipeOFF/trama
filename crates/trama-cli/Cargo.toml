@@ -16,7 +16,7 @@ path = "src/main.rs"
 clap.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "signal"] }
 trama-core.workspace = true
 trama-runtime.workspace = true
 
@@ -24,6 +24,8 @@ trama-runtime.workspace = true
 # O servidor local roteirizado vem dos testes do trama-llm, incluído pelo caminho, com as
 # dependências dele.
 futures-util.workspace = true
+# Prende a escrita do banco nos testes do segundo Ctrl-C.
+rusqlite.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "rt", "rt-multi-thread", "sync", "time"] }
 tokio-tungstenite.workspace = true

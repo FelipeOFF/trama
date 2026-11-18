@@ -2,7 +2,11 @@
 //! conjunto que o modelo vê e o contexto de uma chamada.
 //!
 //! Uma tool nova implementa [`Tool`] e entra em [`ToolSet::native`]; o laço das rodadas e o
-//! executor ([`Calls`]) não mudam. O que a tool devolve vai ao modelo, então as descrições, os
+//! executor ([`Calls`]) não mudam.
+//!
+//! Quando o turno é cancelado com uma chamada rodando, a chamada recebe a saída de cancelamento
+//! (H22): a própria, numa tool que a grava, como o terminal com o que já mostrou, ou
+//! [`INTERRUPTED`]. O que a tool devolve vai ao modelo, então as descrições, os
 //! resultados e os erros das tools ficam em inglês, como os textos da referência que o modelo lê.
 
 mod calls;
@@ -18,9 +22,13 @@ use std::sync::Arc;
 
 use serde::de::DeserializeOwned;
 use serde_json::Value;
-use trama_llm::ToolDefinition;
+use trama_llm::{CancellationToken, ToolDefinition};
 
 pub use calls::Calls;
+
+/// A saída de uma chamada que o cancelamento do turno interrompeu, numa tool que não grava a
+/// própria saída de cancelamento.
+pub const INTERRUPTED: &str = "Tool call was interrupted by the user.";
 
 /// A execução de uma chamada, que termina com a saída da tool.
 pub type ToolFuture = Pin<Box<dyn Future<Output = ToolOutput> + Send>>;
@@ -35,6 +43,13 @@ pub trait Tool: Send + Sync {
 
     /// Executa a chamada com o input completo.
     fn run(&self, input: Value, context: ToolContext) -> ToolFuture;
+
+    /// Se a chamada grava a própria saída de cancelamento: ela observa [`ToolContext::cancel`] e,
+    /// cancelada, termina logo com o que fez até ali. A chamada de uma tool que não grava termina
+    /// com [`INTERRUPTED`] assim que o turno é cancelado.
+    fn records_cancellation(&self) -> bool {
+        false
+    }
 }
 
 /// O que uma chamada enxerga do turno.
@@ -42,6 +57,8 @@ pub trait Tool: Send + Sync {
 pub struct ToolContext {
     /// A raiz do checkout da thread, de onde saem os caminhos relativos.
     pub root: PathBuf,
+    /// Cancelado quando o turno é cancelado com a chamada rodando.
+    pub cancel: CancellationToken,
 }
 
 /// O que a tool devolve ao modelo.

@@ -1,10 +1,14 @@
 //! O `trama run`: um turno numa thread nova do workspace do diretório atual (H03).
+//!
+//! O primeiro Ctrl-C cancela o turno, que termina `cancelled` com o parcial gravado; o segundo
+//! sai na hora, sem esperar o cancelamento, e a reserva vencida encerra o turno depois (H22, H10).
 
 use std::io;
 
-use trama_runtime::{Instance, ModelSpec, Prompt, Runtime, RuntimeError, TurnOutcome};
+use trama_runtime::{Instance, ModelSpec, Prompt, Runtime, RuntimeError, TurnHandle, TurnOutcome};
 
 use crate::args::RunArgs;
+use crate::interrupts::Interrupts;
 use crate::output::{self, Output};
 
 /// Por que o `trama run` parou antes do fim do turno.
@@ -16,6 +20,11 @@ enum RunError {
     Stdin(io::Error),
     #[error("não foi possível ler o diretório atual: {0}")]
     CurrentDir(io::Error),
+    #[error("não foi possível ouvir o Ctrl-C: {0}")]
+    Interrupts(io::Error),
+    /// O segundo Ctrl-C: o processo sai sem esperar o turno terminar.
+    #[error("o processo saiu sem esperar o turno terminar")]
+    Abandoned,
     #[error(transparent)]
     Runtime(#[from] RuntimeError),
 }
@@ -27,7 +36,10 @@ impl RunError {
         match self {
             Self::EmptyPrompt => output::USAGE,
             Self::Runtime(error) if error.is_usage() => output::USAGE,
-            Self::Stdin(_) | Self::CurrentDir(_) | Self::Runtime(_) => output::FAILED,
+            Self::Abandoned => output::CANCELLED,
+            Self::Stdin(_) | Self::CurrentDir(_) | Self::Interrupts(_) | Self::Runtime(_) => {
+                output::FAILED
+            }
         }
     }
 }
@@ -39,6 +51,10 @@ pub async fn run(args: RunArgs) -> u8 {
         Ok(outcome) => {
             output.outcome(&outcome.turn);
             output::status(&outcome.turn.state)
+        }
+        Err(RunError::Abandoned) => {
+            output.abandoned();
+            output::CANCELLED
         }
         Err(error) => {
             output.error(&error);
@@ -60,13 +76,37 @@ async fn execute(
     let dir = std::env::current_dir().map_err(RunError::CurrentDir)?;
     let opened = runtime.open_workspace(dir).await?;
     output.workspace(&opened);
+    let mut interrupts = Interrupts::listen().map_err(RunError::Interrupts)?;
     let mut turn = runtime
         .start_thread(opened.opened.checkout.id, prompt)
         .await?;
-    while let Some(event) = turn.next_event().await {
-        output.event(&event);
-    }
+    follow(&mut turn, &mut interrupts, output).await?;
     Ok(turn.outcome().await?)
+}
+
+/// Mostra os eventos do turno até ele terminar. O primeiro Ctrl-C cancela o turno; o segundo
+/// desiste de esperar o cancelamento.
+async fn follow(
+    turn: &mut TurnHandle,
+    interrupts: &mut Interrupts,
+    output: &mut Output<io::Stdout, io::Stderr>,
+) -> Result<(), RunError> {
+    let mut cancelled = false;
+    loop {
+        tokio::select! {
+            event = turn.next_event() => match event {
+                Some(event) => output.event(&event),
+                None => return Ok(()),
+            },
+            () = interrupts.next() => {
+                if cancelled {
+                    return Err(RunError::Abandoned);
+                }
+                cancelled = true;
+                turn.cancel();
+            }
+        }
+    }
 }
 
 /// O prompt do argumento ou, sem ele, do stdin; só espaços não é prompt.

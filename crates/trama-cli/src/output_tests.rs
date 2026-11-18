@@ -208,3 +208,19 @@ fn json_holds_only_the_result_with_the_failure_and_its_resume_time() {
     assert_eq!(out.lines().count(), 1);
     assert_eq!(err, "erro: rate_limited: API Error: 429 devagar\n");
 }
+
+#[test]
+fn leaving_on_the_second_ctrl_c_closes_the_reply_line_and_says_so() {
+    let mut output = output(false);
+    output.event(&text("Olá"));
+
+    output.abandoned();
+
+    assert_eq!(
+        shown(&output),
+        (
+            "Olá\n".to_owned(),
+            "· saindo sem esperar o turno terminar\n".to_owned()
+        )
+    );
+}
