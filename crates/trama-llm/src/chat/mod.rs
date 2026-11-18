@@ -31,6 +31,8 @@ pub(crate) struct ChatCompletions {
     headers: Headers,
     client: reqwest::Client,
     retry: RetryPolicy,
+    /// Se o orçamento de raciocínio vai no request, como no Copilot.
+    thinking_budget: bool,
 }
 
 impl ChatCompletions {
@@ -42,7 +44,13 @@ impl ChatCompletions {
             headers: Headers::default(),
             client: crate::http::client(crate::http::CONNECT_TIMEOUT),
             retry: RetryPolicy::default(),
+            thinking_budget: false,
         }
+    }
+
+    /// Manda o orçamento de raciocínio do request em `thinking_budget`.
+    pub(crate) fn send_thinking_budget(&mut self) {
+        self.thinking_budget = true;
     }
 
     pub(crate) fn set_auth(&mut self, auth: Auth) {
@@ -119,7 +127,7 @@ impl ChatCompletions {
 
     pub(crate) fn stream(&self, request: Request, cancel: CancellationToken) -> EventStream {
         let provider = self.clone();
-        let body = request::body(&request).to_string();
+        let body = request::body(&request, self.thinking_budget).to_string();
         let session = request.session;
         stream::spawn(cancel, self.retry, move || {
             // Cada tentativa resolve a chave de novo e monta o request do zero.

@@ -374,7 +374,7 @@ async fn a_responses_model_answers_on_the_copilot_responses_endpoint() {
 }
 
 #[tokio::test]
-async fn a_messages_model_answers_on_the_copilot_messages_endpoint_with_interleaved_thinking() {
+async fn a_messages_model_answers_on_the_copilot_messages_endpoint_with_the_token_as_bearer() {
     let server = TestServer::start().await;
     server.reply(models(vec![listed("claude-opus-5.5", &["/v1/messages"])]));
     server.reply(Reply::sse(
@@ -397,10 +397,8 @@ async fn a_messages_model_answers_on_the_copilot_messages_endpoint_with_interlea
     assert_eq!(messages.path, "/v1/messages");
     assert_eq!(messages.header("authorization"), Some("Bearer ghu_acesso"));
     assert_eq!(messages.header("x-api-key"), None);
-    assert_eq!(
-        messages.header("anthropic-beta"),
-        Some("interleaved-thinking-2025-05-14")
-    );
+    // Sem raciocínio por orçamento, sem o beta de thinking intercalado.
+    assert_eq!(messages.header("anthropic-beta"), None);
     assert_eq!(messages.json()["model"], "claude-opus-5.5");
 }
 

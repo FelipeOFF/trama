@@ -3,7 +3,7 @@
 use serde_json::{Value, json};
 use trama_core::{ContentBlock, Reasoning, Role};
 
-use crate::{Request, Thinking};
+use crate::{Effort, Request, Thinking};
 
 /// Qual backend da Responses recebe o corpo.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -14,6 +14,9 @@ pub(crate) enum Dialect {
     /// O backend do Codex, do ChatGPT por assinatura: exige `instructions` e recusa
     /// `max_output_tokens`, como o Codex CLI e a referência mandam.
     Codex,
+    /// A Responses do Copilot: o raciocínio pede o resumo detalhado e, sem esforço, o `medium`,
+    /// como na referência.
+    Copilot,
 }
 
 /// O corpo do request: sem guardar a resposta na OpenAI (`store: false`) e pedindo o raciocínio
@@ -55,15 +58,8 @@ pub(super) fn body(request: &Request, dialect: Dialect) -> Value {
     }
     // A Responses não tem orçamento de tokens de raciocínio: o pedido de raciocínio leva só o
     // esforço, quando há um, e o resumo, que é o que o stream mostra.
-    match request.thinking {
-        Thinking::Off => {}
-        Thinking::Disabled => body["reasoning"] = json!({ "effort": "none" }),
-        Thinking::Budget { .. } | Thinking::Adaptive { effort: None } => {
-            body["reasoning"] = json!({ "summary": "auto" });
-        }
-        Thinking::Adaptive {
-            effort: Some(effort),
-        } => body["reasoning"] = json!({ "effort": effort.as_str(), "summary": "auto" }),
+    if let Some(reasoning) = reasoning(request.thinking, dialect) {
+        body["reasoning"] = reasoning;
     }
     // Como na Messages, o `tool_choice` só vai com as tools.
     if !request.tools.is_empty() {
@@ -84,6 +80,24 @@ pub(super) fn body(request: &Request, dialect: Dialect) -> Value {
         body["tool_choice"] = Value::String(request.tool_choice.as_str().to_owned());
     }
     body
+}
+
+/// O pedido de raciocínio, ou `None` quando o request não fala de raciocínio.
+fn reasoning(thinking: Thinking, dialect: Dialect) -> Option<Value> {
+    let effort = match thinking {
+        Thinking::Off => return None,
+        Thinking::Disabled => return Some(json!({ "effort": "none" })),
+        Thinking::Budget { .. } => None,
+        Thinking::Adaptive { effort } => effort,
+    };
+    Some(match (dialect, effort) {
+        (Dialect::Copilot, effort) => json!({
+            "effort": effort.map_or("medium", Effort::as_str),
+            "summary": "detailed",
+        }),
+        (_, Some(effort)) => json!({ "effort": effort.as_str(), "summary": "auto" }),
+        (_, None) => json!({ "summary": "auto" }),
+    })
 }
 
 /// Um bloco do transcript como item do `input`.
