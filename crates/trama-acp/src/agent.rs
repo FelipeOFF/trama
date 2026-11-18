@@ -194,9 +194,9 @@ impl Agent {
     /// Apaga a sessão de uma thread que foi apagada, quando o agente anuncia `session.delete`;
     /// senão, não manda nada (G07).
     pub async fn delete_session(&self, session_id: &str) -> Result<(), Error> {
-        if !self
+        if self
             .session_capabilities()
-            .is_some_and(|session| session.delete.is_some())
+            .is_none_or(|session| session.delete.is_none())
         {
             return Ok(());
         }
