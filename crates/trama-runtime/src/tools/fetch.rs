@@ -151,7 +151,7 @@ fn media_type(content_type: &str) -> String {
 fn render(content_type: &str, body: &[u8], page: &Url) -> Result<String, String> {
     let text = String::from_utf8_lossy(body);
     let shown = match content_type {
-        "text/html" | "application/xhtml+xml" => markdown::convert(&text, Some(page)),
+        "text/html" | "application/xhtml+xml" => markdown::convert(&text, Some(page))?,
         json if json == "application/json" || json.ends_with("+json") => {
             format!("```json\n{}\n```\n", text.trim_end())
         }

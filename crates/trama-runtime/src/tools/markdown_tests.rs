@@ -4,7 +4,7 @@
 use super::*;
 
 fn markdown(html: &str) -> String {
-    convert(html, None)
+    convert(html, None).unwrap()
 }
 
 #[test]
@@ -38,7 +38,7 @@ fn links_and_images_become_absolute_from_the_page_address() {
          <img src=\"/logo.png\" alt=\"Logo\"><img src=\"data:image/png;base64,AAAA\" alt=\"embutida\">\
          <img src=\"data:x\">",
         Some(&base),
-    );
+    ).unwrap();
 
     assert_eq!(
         converted,
@@ -116,4 +116,66 @@ fn tags_closed_out_of_order_or_never_closed_still_convert() {
         markdown("<dl><dt>termo<dd>definição</dl>"),
         "termo\n\ndefinição\n"
     );
+}
+
+#[test]
+fn optional_head_closing_does_not_hide_the_body() {
+    for body in [
+        "<body><p>conteúdo</p></body>",
+        "<p>conteúdo</p>",
+        "conteúdo",
+    ] {
+        assert_eq!(
+            markdown(&format!("<html><head><title>T</title>{body}</html>")),
+            "conteúdo\n"
+        );
+    }
+    assert_eq!(
+        markdown("<head><meta charset=utf-8><hr><p>fim</p>"),
+        "---\n\nfim\n"
+    );
+}
+
+#[test]
+fn a_raw_text_close_requires_the_whole_element_name() {
+    assert_eq!(
+        markdown("<script>const x = '</scripture><script>';</script><p>conteúdo</p>"),
+        "conteúdo\n"
+    );
+    assert_eq!(
+        markdown("<style>a::after { content: '</stylesheet><style>' }</STYLE ><p>fim</p>"),
+        "fim\n"
+    );
+}
+
+#[test]
+fn ordered_list_numbers_do_not_overflow() {
+    assert_eq!(
+        markdown("<ol start=18446744073709551615><li>a<li>b</ol>"),
+        "18446744073709551615. a\n18446744073709551615. b\n"
+    );
+}
+
+#[test]
+fn html_expansion_is_bounded_before_pagination() {
+    let nested = "<blockquote>x".repeat(800) + &"</blockquote>".repeat(800);
+    assert!(
+        convert(&nested, None)
+            .unwrap_err()
+            .contains("128 nested elements")
+    );
+    for body in [
+        "x<br>".repeat(20_000),
+        format!("<pre>{}</pre>", "x\n".repeat(20_000)),
+    ] {
+        let html = "<blockquote>".repeat(64) + &body + &"</blockquote>".repeat(64);
+        assert!(html.len() < 512 * 1024);
+        assert!(
+            convert(&html, None)
+                .unwrap_err()
+                .contains("2 MiB of Markdown")
+        );
+    }
+    let ordinary = "<blockquote>".repeat(64) + "texto" + &"</blockquote>".repeat(64);
+    assert_eq!(markdown(&ordinary), "> ".repeat(64) + "texto\n");
 }

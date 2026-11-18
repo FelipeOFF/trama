@@ -48,7 +48,7 @@ impl<'a> Tokens<'a> {
     /// O conteúdo do elemento de texto cru aberto, até a tag que o fecha ou o fim do documento.
     fn raw_text(&mut self, name: &str) -> Token<'a> {
         let rest = self.rest();
-        let end = find_ignoring_case(rest, &format!("</{name}")).unwrap_or(rest.len());
+        let end = find_raw_close(rest, &format!("</{name}")).unwrap_or(rest.len());
         self.at += end;
         Token::Text(Cow::Borrowed(&rest[..end]))
     }
@@ -208,11 +208,19 @@ fn whitespace(rest: &str) -> usize {
     rest.len() - rest.trim_start().len()
 }
 
-fn find_ignoring_case(haystack: &str, needle: &str) -> Option<usize> {
+fn find_raw_close(haystack: &str, needle: &str) -> Option<usize> {
     haystack
         .as_bytes()
         .windows(needle.len())
-        .position(|window| window.eq_ignore_ascii_case(needle.as_bytes()))
+        .enumerate()
+        .find(|(at, window)| {
+            window.eq_ignore_ascii_case(needle.as_bytes())
+                && haystack
+                    .as_bytes()
+                    .get(at + needle.len())
+                    .is_some_and(|byte| byte.is_ascii_whitespace() || matches!(byte, b'>' | b'/'))
+        })
+        .map(|(at, _)| at)
 }
 
 /// As entidades com nome que a decodificação conhece; as outras ficam como vieram.

@@ -5,14 +5,19 @@
 //! O conversor lê os tokens de [`super::html`] em ordem, com uma pilha dos elementos abertos: uma
 //! tag fechada fora de ordem fecha os elementos abertos depois dela, e uma tag que não está aberta
 //! é ignorada. Não há recursão, então nenhum aninhamento estoura a pilha.
+//! A conversão recusa mais de 128 elementos aninhados ou 2 MiB de Markdown, para limitar a
+//! expansão de prefixos e links antes da paginação.
 
 use reqwest::Url;
 
 use super::html::{Token, Tokens};
 
+const MAX_DEPTH: usize = 128;
+const MAX_MARKDOWN: usize = 2 * 1024 * 1024;
+
 /// Converte o HTML de uma página em Markdown. Os links e as imagens relativos ficam absolutos a
 /// partir de `base`, o endereço da página.
-pub fn convert(html: &str, base: Option<&Url>) -> String {
+pub fn convert(html: &str, base: Option<&Url>) -> Result<String, String> {
     let mut converter = Converter::new(base);
     for token in Tokens::new(html) {
         match token {
@@ -20,6 +25,7 @@ pub fn convert(html: &str, base: Option<&Url>) -> String {
             Token::Close { name } => converter.close(&name),
             Token::Text(text) => converter.text(&text),
         }
+        converter.check_limits()?;
     }
     converter.finish()
 }
@@ -142,13 +148,13 @@ impl<'a> Converter<'a> {
     }
 
     fn open(&mut self, name: &str, attributes: &[(String, String)]) {
+        self.close_implied(name);
         if VOID.contains(&name) {
             if self.skipped == 0 {
                 self.void(name, attributes);
             }
             return;
         }
-        self.close_implied(name);
         let end = if SKIPPED.contains(&name) {
             self.skipped += 1;
             End::Skip
@@ -175,6 +181,14 @@ impl<'a> Converter<'a> {
     }
 
     fn text(&mut self, text: &str) {
+        if self
+            .open
+            .last()
+            .is_some_and(|element| element.name == "head")
+            && !text.trim().is_empty()
+        {
+            self.close("head");
+        }
         if self.skipped > 0 {
             return;
         }
@@ -186,11 +200,24 @@ impl<'a> Converter<'a> {
         }
     }
 
-    fn finish(mut self) -> String {
+    fn finish(mut self) -> Result<String, String> {
         while let Some(element) = self.open.pop() {
             self.end(element.end);
+            self.check_limits()?;
         }
-        self.out.finish()
+        Ok(self.out.finish())
+    }
+
+    fn check_limits(&self) -> Result<(), String> {
+        if self.open.len() > MAX_DEPTH {
+            return Err(
+                "The HTML exceeds 128 nested elements; fetch a more specific page.".to_owned(),
+            );
+        }
+        if let Some(error) = self.out.error {
+            return Err(error.to_owned());
+        }
+        Ok(())
     }
 
     /// Fecha os elementos que a tag nova fecha sem a tag de fechamento deles, como um `li`
@@ -306,8 +333,9 @@ impl<'a> Converter<'a> {
         self.out.line();
         let marker = match self.lists.last_mut() {
             Some(list) if list.ordered => {
-                list.next += 1;
-                format!("{}. ", list.next - 1)
+                let next = list.next;
+                list.next = list.next.saturating_add(1);
+                format!("{next}. ")
             }
             _ => "- ".to_owned(),
         };
@@ -430,6 +458,10 @@ impl<'a> Converter<'a> {
 /// Se abrir `opening` fecha o elemento aberto `open` sem a tag de fechamento dele.
 fn closes(opening: &str, open: &str) -> bool {
     match open {
+        "head" => !matches!(
+            opening,
+            "base" | "link" | "meta" | "title" | "noscript" | "style" | "script" | "template"
+        ),
         "p" => BLOCKS.contains(&opening) || heading(opening).is_some() || is_structure(opening),
         "li" => opening == "li",
         "dt" | "dd" => matches!(opening, "dt" | "dd"),
@@ -484,6 +516,7 @@ fn language(attributes: &[(String, String)]) -> Option<String> {
 #[derive(Debug, Default)]
 struct Writer {
     out: String,
+    error: Option<&'static str>,
     /// Os prefixos de cada linha, de fora para dentro.
     prefixes: Vec<String>,
     /// Quantas quebras de linha esperam o próximo conteúdo: 1 para outra linha, 2 para outro
@@ -501,6 +534,16 @@ struct Writer {
 }
 
 impl Writer {
+    fn push(&mut self, text: &str) {
+        if self.out.len().saturating_add(text.len()) > MAX_MARKDOWN {
+            self.error = Some(
+                "The HTML expands to more than 2 MiB of Markdown; fetch a more specific page.",
+            );
+        } else if self.error.is_none() {
+            self.out.push_str(text);
+        }
+    }
+
     /// O próximo conteúdo começa outro bloco.
     fn block(&mut self) {
         self.want_breaks(2);
@@ -538,7 +581,10 @@ impl Writer {
                 self.space = true;
             } else {
                 self.flush();
-                self.out.push(character);
+                self.push(character.encode_utf8(&mut [0; 4]));
+            }
+            if self.error.is_some() {
+                return;
             }
         }
     }
@@ -553,12 +599,12 @@ impl Writer {
     /// Uma marcação inteira, como uma imagem: vai depois das quebras e do espaço que esperam.
     fn atom(&mut self, atom: &str) {
         self.flush();
-        self.out.push_str(atom);
+        self.push(atom);
     }
 
     /// A marcação que fecha um trecho: fica colada no conteúdo, antes do espaço que espera.
     fn close_mark(&mut self, mark: &str) {
-        self.out.push_str(mark);
+        self.push(mark);
     }
 
     /// Texto de bloco de código, como veio, com os prefixos em cada linha nova.
@@ -569,8 +615,15 @@ impl Writer {
             text
         };
         let prefix = self.prefixes.concat();
-        self.out
-            .push_str(&text.replace('\n', &format!("\n{prefix}")));
+        for line in text.split_inclusive('\n') {
+            self.push(line);
+            if line.ends_with('\n') {
+                self.push(&prefix);
+            }
+            if self.error.is_some() {
+                return;
+            }
+        }
     }
 
     /// Termina a linha do bloco de código, se o texto dele não terminou numa.
@@ -586,17 +639,17 @@ impl Writer {
         if self.breaks > 0 || self.out.is_empty() {
             let prefix = self.prefixes.concat();
             if self.breaks > 1 {
-                self.out.push('\n');
-                self.out.push_str(prefix.trim_end());
+                self.push("\n");
+                self.push(prefix.trim_end());
             }
             if self.breaks > 0 {
-                self.out.push('\n');
+                self.push("\n");
             }
-            self.out.push_str(&prefix);
+            self.push(&prefix);
             self.breaks = 0;
             self.space = false;
         } else if self.space && !self.fresh {
-            self.out.push(' ');
+            self.push(" ");
         }
         self.space = false;
         self.fresh = false;

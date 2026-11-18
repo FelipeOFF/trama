@@ -139,6 +139,39 @@ async fn fetch_follows_redirects_to_the_final_page() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn fetch_keeps_body_text_with_optional_head_close_and_script_end_prefixes() {
+    let web = Web::new().await;
+    web.page(
+        "/html",
+        reply(
+            "text/html",
+            "<html><head><title>T</title><body><script>const x = '</scripture><script>';</script>\
+         <p>conteúdo</p><ol start=18446744073709551615><li>a<li>b</ol></body></html>",
+        ),
+    );
+
+    assert_eq!(
+        web.fetch(&web.url("/html")).await,
+        Answer::ok("conteúdo\n\n18446744073709551615. a\n18446744073709551615. b\n")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn fetch_reports_excessive_html_expansion_as_a_tool_error() {
+    let web = Web::new().await;
+    let html = "<blockquote>x".repeat(800) + &"</blockquote>".repeat(800);
+    web.page("/deep", reply("text/html", &html));
+    web.fetch(&web.url("/deep"))
+        .await
+        .assert_error_mentions("128 nested elements");
+    let html = "<blockquote>".repeat(64) + &"x<br>".repeat(20_000) + &"</blockquote>".repeat(64);
+    web.page("/expanded", reply("text/html", &html));
+    web.fetch(&web.url("/expanded"))
+        .await
+        .assert_error_mentions("2 MiB of Markdown");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn fetch_reads_text_and_json_as_they_come() {
     let web = Web::new().await;
     web.page("/notas.txt", reply("text/plain", "linha 1\n  linha 2\n"));
