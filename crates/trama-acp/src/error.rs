@@ -4,6 +4,8 @@ use std::path::PathBuf;
 
 use agent_client_protocol as acp;
 
+use crate::install::{InstallError, MINIMUM_VERSION};
+
 /// Por que o agente não subiu ou não atendeu um pedido.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -29,6 +31,26 @@ pub enum Error {
     /// A conexão com o agente acabou antes da resposta.
     #[error("a conexão com o agente caiu antes de ele responder ao `{method}`")]
     Disconnected { method: &'static str },
+    /// O executável de `TRAMA_CLAUDE_ACP_EXECUTABLE` informou uma versão abaixo da mínima (G05).
+    #[error(
+        "o adaptador ACP informa a versão {reported}, e o Trama precisa da {MINIMUM_VERSION} ou mais: instale o claude-agent-acp {MINIMUM_VERSION} ou mais pelo seu gerenciador de pacotes"
+    )]
+    AdapterTooOld { reported: String },
+    /// A instalação do agente falhou.
+    #[error(transparent)]
+    Install(#[from] InstallError),
+    /// O agente não anunciou o método de login pedido (G11).
+    #[error("o agente não oferece o método de login `{method}`")]
+    UnknownAuthMethod { method: String },
+    /// O método de login roda num terminal, e não pelo `auth/login`.
+    #[error("o login `{method}` roda num terminal, com o comando que o Trama entrega")]
+    TerminalLogin { method: String },
+    /// O método de login é conduzido pelo agente, e não num terminal.
+    #[error("o login `{method}` é conduzido pelo agente, sem terminal")]
+    AgentLogin { method: String },
+    /// O agente não permite sair da conta.
+    #[error("o agente não permite sair da conta")]
+    SignOutUnavailable,
 }
 
 impl Error {
