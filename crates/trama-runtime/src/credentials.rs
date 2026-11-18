@@ -3,7 +3,7 @@
 
 use std::fmt::Write as _;
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 use trama_llm::credentials::{
@@ -72,7 +72,7 @@ impl KeyFile {
 
 impl KeySource for KeyFile {
     fn load(&self) -> Result<Option<CipherKey>, KeyError> {
-        let text = match fs::read_to_string(&self.path) {
+        let text = match read_private_key(&self.path) {
             Ok(text) => text,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(self.refused(error)),
@@ -83,15 +83,39 @@ impl KeySource for KeyFile {
     }
 
     fn store(&self, key: &CipherKey) -> Result<(), KeyError> {
-        let mut options = fs::OpenOptions::new();
-        options.write(true).create(true).truncate(true);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        options
-            .open(&self.path)
-            .and_then(|mut file| writeln!(file, "{}", encode(key.as_bytes())))
-            .map_err(|error| self.refused(error))
+        let parent = self
+            .path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        // O temporário nasce com 0600; o rename não expõe uma chave parcial nem herda o modo antigo.
+        let mut temporary =
+            tempfile::NamedTempFile::new_in(parent).map_err(|error| self.refused(error))?;
+        writeln!(temporary, "{}", encode(key.as_bytes()))
+            .and_then(|()| temporary.as_file().sync_all())
+            .map_err(|error| self.refused(error))?;
+        temporary
+            .persist(&self.path)
+            .map_err(|error| self.refused(error.error))?;
+        Ok(())
     }
+}
+
+fn read_private_key(path: &Path) -> io::Result<String> {
+    let mut file = fs::File::open(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if file.metadata()?.permissions().mode() & 0o077 != 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "restrinja as permissões do arquivo da chave a 0600",
+            ));
+        }
+    }
+    let mut text = String::new();
+    file.read_to_string(&mut text)?;
+    Ok(text)
 }
 
 fn encode(bytes: &[u8; 32]) -> String {
