@@ -8,6 +8,7 @@ use agent_client_protocol::v2::schema;
 use serde_json::Value;
 use tokio::sync::watch;
 
+use crate::process::Process;
 use crate::{API_KEY_ENV, Agent, AgentCommand, Error, StartReason};
 
 /// O método da notificação com que o agente avisa que o estado do login mudou.
@@ -142,6 +143,10 @@ impl Agent {
     /// [`AuthState::Unknown`].
     pub async fn auth_status(&self) -> Result<AuthStatus, Error> {
         let process = self.process().await?;
+        self.auth_status_for(&process).await
+    }
+
+    async fn auth_status_for(&self, process: &Process) -> Result<AuthStatus, Error> {
         let reports = process
             .init
             .capabilities
@@ -168,7 +173,7 @@ impl Agent {
     /// O comando do login por terminal do método `method`, para quem chama rodar num terminal.
     /// Quando ele termina, [`Agent::restart_after_login`] faz o agente ler a credencial nova.
     pub fn terminal_login(&self, method: &str) -> Result<LoginCommand, Error> {
-        match self.auth_method(method)? {
+        match Self::auth_method(&self.current(), method)? {
             schema::AuthMethod::Terminal(terminal) => {
                 let command = &self.inner.command;
                 let mut login = command.clone();
@@ -198,7 +203,8 @@ impl Agent {
     /// Entra na conta pelo método `method`, que o próprio agente conduz (`auth/login`), e
     /// pergunta o estado de novo. Um método de terminal é recusado sem nada ir ao agente.
     pub async fn login(&self, method: &str) -> Result<AuthStatus, Error> {
-        let id = match self.auth_method(method)? {
+        let process = self.process().await?;
+        let id = match Self::auth_method(&process, method)? {
             schema::AuthMethod::Terminal(_) => {
                 return Err(Error::TerminalLogin {
                     method: method.to_owned(),
@@ -206,11 +212,10 @@ impl Agent {
             }
             other => other.method_id().clone(),
         };
-        self.process()
-            .await?
+        process
             .request("auth/login", schema::LoginAuthRequest::new(id))
             .await?;
-        self.auth_status().await
+        self.auth_status_for(&process).await
     }
 
     /// Se o agente permite sair da conta: só o que anunciou métodos de login atende o
@@ -222,18 +227,18 @@ impl Agent {
     /// Sai da conta (`auth/logout`) e pergunta o estado de novo. Sem [`Agent::can_sign_out`], é
     /// recusado sem nada ir ao agente.
     pub async fn logout(&self) -> Result<AuthStatus, Error> {
-        if !self.can_sign_out() {
+        let process = self.process().await?;
+        if process.init.auth_methods.is_empty() {
             return Err(Error::SignOutUnavailable);
         }
-        self.process()
-            .await?
+        process
             .request("auth/logout", schema::LogoutAuthRequest::new())
             .await?;
-        self.auth_status().await
+        self.auth_status_for(&process).await
     }
 
-    fn auth_method(&self, method: &str) -> Result<schema::AuthMethod, Error> {
-        self.current()
+    fn auth_method(process: &Process, method: &str) -> Result<schema::AuthMethod, Error> {
+        process
             .init
             .auth_methods
             .iter()

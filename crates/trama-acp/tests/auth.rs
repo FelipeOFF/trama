@@ -371,8 +371,16 @@ async fn login_valida_o_metodo_no_mesmo_processo_que_receberia_o_pedido() {
         })).expect("auth/login").reply(json!({})),
     ]);
     let (agent, session) = common::session(&fake).await;
-    common::collect(session.prompt("Oi", trama_acp::CancellationToken::new()).unwrap()).await;
+    common::collect(
+        session
+            .prompt("Oi", trama_acp::CancellationToken::new())
+            .unwrap(),
+    )
+    .await;
     let result = within(agent.login("gateway")).await;
-    assert!(matches!(result, Err(Error::TerminalLogin { .. })), "{result:?}");
+    assert!(
+        matches!(result, Err(Error::TerminalLogin { .. })),
+        "{result:?}"
+    );
     assert!(fake.params("auth/login").is_empty());
 }
