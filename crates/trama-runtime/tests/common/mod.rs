@@ -70,6 +70,17 @@ pub fn sse(name: &str, data: Value) -> String {
     format!("event: {name}\ndata: {data}\n\n")
 }
 
+/// Um bloco `tool_use` inteiro da Messages API: o início, o input num `input_json_delta` e o fim.
+pub fn tool_use_block(index: usize, id: &str, name: &str, input: &Value) -> String {
+    anthropic::block_start(
+        index,
+        serde_json::json!({ "type": "tool_use", "id": id, "name": name, "input": {} }),
+    ) + &anthropic::delta(
+        index,
+        serde_json::json!({ "type": "input_json_delta", "partial_json": input.to_string() }),
+    ) + &anthropic::block_stop(index)
+}
+
 pub fn text_blocks(text: &str) -> Vec<ContentBlock> {
     vec![ContentBlock::Text {
         text: text.to_owned(),

@@ -1,0 +1,416 @@
+//! As tools de leitura pela API do runtime: o modelo pede a tool num turno, e o teste lê o
+//! resultado que o request seguinte leva de volta a ele.
+
+// Asserções e preparação de fixtures devem falhar imediatamente no teste.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stderr)]
+
+mod common;
+
+use std::fmt::Write;
+use std::fs;
+use std::path::PathBuf;
+
+use common::anthropic::{message_end, message_start, text_block};
+use common::{Env, Reply, TestServer, finish, tool_use_block};
+use serde_json::{Value, json};
+use trama_core::{StopReason, TurnState};
+
+/// Um projeto com arquivos e um modelo roteirizado que chama uma tool por turno.
+struct Project {
+    server: TestServer,
+    env: Env,
+}
+
+/// O resultado que o modelo recebe de uma chamada.
+#[derive(Debug, PartialEq, Eq)]
+struct Answer {
+    content: String,
+    is_error: bool,
+}
+
+impl Answer {
+    fn ok(content: &str) -> Self {
+        Self {
+            content: content.to_owned(),
+            is_error: false,
+        }
+    }
+
+    /// Falha se a chamada não falhou ou se o motivo não cita `expected`.
+    fn assert_error_mentions(&self, expected: &str) {
+        assert!(self.is_error, "a chamada não falhou: {self:?}");
+        assert!(self.content.contains(expected), "{self:?}");
+    }
+}
+
+impl Project {
+    async fn new() -> Self {
+        let server = TestServer::start().await;
+        let env = Env::new(&server).await;
+        Self { server, env }
+    }
+
+    fn path(&self, relative: &str) -> PathBuf {
+        self.env.project().join(relative)
+    }
+
+    /// Grava um arquivo no projeto, com as pastas que faltam.
+    fn file(&self, relative: &str, content: &str) {
+        let path = self.path(relative);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, content).unwrap();
+    }
+
+    /// Roda um turno em que o modelo chama `name` com `input`, e devolve o resultado.
+    async fn call(&self, name: &str, input: Value) -> Answer {
+        self.server.reply(Reply::sse(
+            message_start("msg_1", 10)
+                + &tool_use_block(0, "toolu_1", name, &input)
+                + &message_end("tool_use", 5),
+        ));
+        self.server.reply(Reply::sse(
+            message_start("msg_2", 10) + &text_block(0, &["Pronto."]) + &message_end("end_turn", 1),
+        ));
+        let (_, outcome) = finish(self.env.start("Use a tool").await).await;
+        assert_eq!(
+            outcome.turn.state,
+            TurnState::Completed {
+                stop: StopReason::EndTurn
+            }
+        );
+        let request = self.server.requests().last().unwrap().json();
+        let result = &request["messages"][2]["content"][0];
+        assert_eq!(result["tool_use_id"], "toolu_1");
+        Answer {
+            content: result["content"].as_str().unwrap().to_owned(),
+            is_error: result["is_error"].as_bool().unwrap(),
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn read_file_reads_the_requested_line_range() {
+    let project = Project::new().await;
+    project.file("src/letras.txt", "a\nb\nc\nd\ne\n");
+
+    let middle = project
+        .call(
+            "read_file",
+            json!({ "path": "src/letras.txt", "start_line": 2, "end_line": 4 }),
+        )
+        .await;
+    let tail = project
+        .call(
+            "read_file",
+            json!({ "path": "src/letras.txt", "start_line": 4 }),
+        )
+        .await;
+    let head = project
+        .call(
+            "read_file",
+            json!({ "path": "src/letras.txt", "end_line": 2 }),
+        )
+        .await;
+
+    assert_eq!(middle, Answer::ok("     2\tb\n     3\tc\n     4\td\n"));
+    assert_eq!(tail, Answer::ok("     4\td\n     5\te\n"));
+    assert_eq!(head, Answer::ok("     1\ta\n     2\tb\n"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn read_file_explains_what_it_cannot_read() {
+    let project = Project::new().await;
+    project.file("src/letras.txt", "a\nb\n");
+
+    let missing = project
+        .call("read_file", json!({ "path": "src/nada.txt" }))
+        .await;
+    let directory = project.call("read_file", json!({ "path": "src" })).await;
+    let past_the_end = project
+        .call(
+            "read_file",
+            json!({ "path": "src/letras.txt", "start_line": 3 }),
+        )
+        .await;
+    let backwards = project
+        .call(
+            "read_file",
+            json!({ "path": "src/letras.txt", "start_line": 2, "end_line": 1 }),
+        )
+        .await;
+    let without_path = project.call("read_file", json!({})).await;
+
+    missing.assert_error_mentions("does not exist");
+    directory.assert_error_mentions("list_directory");
+    past_the_end.assert_error_mentions("2 lines");
+    backwards.assert_error_mentions("end_line");
+    without_path.assert_error_mentions("path");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn read_file_says_when_the_file_is_empty() {
+    let project = Project::new().await;
+    project.file("vazio.txt", "");
+
+    let empty = project
+        .call("read_file", json!({ "path": "vazio.txt" }))
+        .await;
+
+    assert_eq!(empty, Answer::ok("`vazio.txt` is empty."));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn list_directory_lists_the_immediate_children_from_the_checkout_root() {
+    let project = Project::new().await;
+    project.file("src/lib.rs", "");
+    project.file("src/tools/grep.rs", "");
+    project.file("src/.env.example", "");
+    fs::create_dir(project.path("src/vazia")).unwrap();
+
+    let listed = project
+        .call("list_directory", json!({ "path": "src" }))
+        .await;
+    let empty = project
+        .call("list_directory", json!({ "path": "src/vazia" }))
+        .await;
+    let file = project
+        .call("list_directory", json!({ "path": "src/lib.rs" }))
+        .await;
+    let root = project.call("list_directory", json!({})).await;
+
+    assert_eq!(
+        listed,
+        Answer::ok("src/.env.example\nsrc/lib.rs\nsrc/tools/\nsrc/vazia/\n")
+    );
+    assert_eq!(empty, Answer::ok("`src/vazia` is empty."));
+    file.assert_error_mentions("read_file");
+    assert!(root.content.lines().any(|line| line == "src/"), "{root:?}");
+}
+
+/// Um projeto com código para as buscas.
+async fn searchable() -> Project {
+    let project = Project::new().await;
+    project.file(
+        "src/main.rs",
+        "fn main() {\n    let total = soma(1, 2);\n}\n",
+    );
+    project.file(
+        "src/conta.rs",
+        "// Soma dois números.\nfn soma(a: i32, b: i32) -> i32 {\n    a + b\n}\n",
+    );
+    project.file("docs/notas.md", "A função soma(a, b) devolve a + b.\n");
+    project
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn grep_lists_each_matching_line_with_its_path_and_number() {
+    let project = searchable().await;
+
+    let found = project
+        .call("grep", json!({ "pattern": r"soma\([a-z]" }))
+        .await;
+    let nothing = project.call("grep", json!({ "pattern": "subtrai" })).await;
+    let invalid = project.call("grep", json!({ "pattern": "soma(" })).await;
+
+    assert_eq!(
+        found,
+        Answer::ok(
+            "docs/notas.md:1:A função soma(a, b) devolve a + b.\n\
+             src/conta.rs:2:fn soma(a: i32, b: i32) -> i32 {\n"
+        )
+    );
+    assert_eq!(nothing, Answer::ok("No matches for `subtrai`."));
+    invalid.assert_error_mentions("regex");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn grep_narrows_the_search_by_path_and_globs() {
+    let project = searchable().await;
+
+    let in_src = project
+        .call("grep", json!({ "pattern": "soma", "path": "src" }))
+        .await;
+    let one_file = project
+        .call("grep", json!({ "pattern": "soma", "path": "src/main.rs" }))
+        .await;
+    let markdown = project
+        .call("grep", json!({ "pattern": "soma", "globs": ["*.md"] }))
+        .await;
+    let not_markdown = project
+        .call(
+            "grep",
+            json!({ "pattern": "soma", "globs": ["!*.md"], "output_mode": "files" }),
+        )
+        .await;
+
+    assert_eq!(
+        in_src,
+        Answer::ok(
+            "src/conta.rs:2:fn soma(a: i32, b: i32) -> i32 {\n\
+             src/main.rs:2:    let total = soma(1, 2);\n"
+        )
+    );
+    assert_eq!(
+        one_file,
+        Answer::ok("src/main.rs:2:    let total = soma(1, 2);\n")
+    );
+    assert_eq!(
+        markdown,
+        Answer::ok("docs/notas.md:1:A função soma(a, b) devolve a + b.\n")
+    );
+    assert_eq!(not_markdown, Answer::ok("src/conta.rs\nsrc/main.rs\n"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn grep_matches_case_and_literal_text_as_asked() {
+    let project = searchable().await;
+
+    let sensitive = project
+        .call("grep", json!({ "pattern": "Soma", "output_mode": "files" }))
+        .await;
+    let insensitive = project
+        .call(
+            "grep",
+            json!({ "pattern": "Soma", "case_sensitive": false, "output_mode": "files" }),
+        )
+        .await;
+    let literal = project
+        .call("grep", json!({ "pattern": "a + b", "literal": true }))
+        .await;
+
+    assert_eq!(sensitive, Answer::ok("src/conta.rs\n"));
+    assert_eq!(
+        insensitive,
+        Answer::ok("docs/notas.md\nsrc/conta.rs\nsrc/main.rs\n")
+    );
+    assert_eq!(
+        literal,
+        Answer::ok(
+            "docs/notas.md:1:A função soma(a, b) devolve a + b.\n\
+             src/conta.rs:3:    a + b\n"
+        )
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn grep_stops_at_50_matches_by_default_and_never_shows_more_than_200() {
+    let project = Project::new().await;
+    let lines = (1..=250).fold(String::new(), |mut lines, line| {
+        let _ = writeln!(lines, "linha {line}");
+        lines
+    });
+    project.file("muitas.txt", &lines);
+    let shown = |count: usize| {
+        (1..=count).fold(String::new(), |mut shown, line| {
+            let _ = writeln!(shown, "muitas.txt:{line}:linha {line}");
+            shown
+        })
+    };
+
+    let default = project.call("grep", json!({ "pattern": "linha" })).await;
+    let few = project
+        .call("grep", json!({ "pattern": "linha", "max_matches": 3 }))
+        .await;
+    let too_many = project
+        .call("grep", json!({ "pattern": "linha", "max_matches": 1000 }))
+        .await;
+
+    assert_eq!(
+        default.content,
+        shown(50)
+            + "\nShowing the first 50 matches; there are more. Narrow the search, or raise \
+                     max_matches (up to 200).\n"
+    );
+    assert_eq!(
+        few.content,
+        shown(3)
+            + "\nShowing the first 3 matches; there are more. Narrow the search, or raise \
+                    max_matches (up to 200).\n"
+    );
+    assert_eq!(
+        too_many.content,
+        shown(200)
+            + "\nShowing the first 200 matches; there are more. Narrow the search, or \
+                      raise max_matches (up to 200).\n"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn grep_skips_ignored_files_and_the_vcs_folders() {
+    let project = searchable().await;
+    project.file(".gitignore", "target/\n");
+    project.file("target/gerado.rs", "fn soma() {}\n");
+    project.file(".git/HEAD", "soma\n");
+    project.file(".github/notas.md", "soma\n");
+
+    let found = project
+        .call("grep", json!({ "pattern": "soma", "output_mode": "files" }))
+        .await;
+
+    assert_eq!(
+        found,
+        Answer::ok(".github/notas.md\ndocs/notas.md\nsrc/conta.rs\nsrc/main.rs\n")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_tools_refuse_paths_that_leave_the_checkout() {
+    let project = Project::new().await;
+    let outside = project.env.dir.path().join("fora");
+    fs::create_dir(&outside).unwrap();
+    fs::write(outside.join("segredo.txt"), "segredo\n").unwrap();
+    std::os::unix::fs::symlink(&outside, project.path("atalho")).unwrap();
+    std::os::unix::fs::symlink(outside.join("segredo.txt"), project.path("segredo.txt")).unwrap();
+    project.file("a.txt", "a\n");
+    std::os::unix::fs::symlink(project.path("a.txt"), project.path("dentro.txt")).unwrap();
+
+    let through_folder = project
+        .call("read_file", json!({ "path": "atalho/segredo.txt" }))
+        .await;
+    let file_link = project
+        .call("read_file", json!({ "path": "segredo.txt" }))
+        .await;
+    let listed = project
+        .call("list_directory", json!({ "path": "atalho" }))
+        .await;
+    let searched = project
+        .call("grep", json!({ "pattern": "segredo", "path": "atalho" }))
+        .await;
+    let parent = project
+        .call("read_file", json!({ "path": "../fora/segredo.txt" }))
+        .await;
+    let absolute = project
+        .call(
+            "read_file",
+            json!({ "path": outside.join("segredo.txt").to_str().unwrap() }),
+        )
+        .await;
+    let link_inside = project
+        .call("read_file", json!({ "path": "dentro.txt" }))
+        .await;
+    let whole_checkout = project.call("grep", json!({ "pattern": "segredo" })).await;
+
+    through_folder.assert_error_mentions("symlink that leaves the checkout");
+    file_link.assert_error_mentions("symlink that leaves the checkout");
+    listed.assert_error_mentions("symlink that leaves the checkout");
+    searched.assert_error_mentions("symlink that leaves the checkout");
+    parent.assert_error_mentions("outside the checkout");
+    absolute.assert_error_mentions("outside the checkout");
+    assert_eq!(link_inside, Answer::ok("     1\ta\n"));
+    assert_eq!(whole_checkout, Answer::ok("No matches for `segredo`."));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tool_that_does_not_exist_answers_the_model_with_an_error() {
+    let project = Project::new().await;
+
+    let missing = project.call("apaga_tudo", json!({})).await;
+
+    assert_eq!(
+        missing,
+        Answer {
+            content: "There is no tool named `apaga_tudo`.".to_owned(),
+            is_error: true,
+        }
+    );
+}
