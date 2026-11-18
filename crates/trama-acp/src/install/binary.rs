@@ -1,0 +1,104 @@
+//! O binário de release: baixa o arquivo, confere o SHA-256 do registry e abre no diretório da
+//! instalação (G05).
+
+use std::fs::File;
+use std::path::{Component, Path, PathBuf};
+
+use sha2::{Digest, Sha256};
+use tokio::io::AsyncWriteExt;
+
+use super::InstallError;
+
+/// O nome do arquivo baixado dentro do diretório da instalação, apagado depois de aberto.
+const DOWNLOAD: &str = ".download";
+
+/// Instala o binário em `dir` e devolve o caminho do comando.
+pub(crate) async fn install(
+    http: &reqwest::Client,
+    archive: &str,
+    sha256: &str,
+    cmd: &str,
+    dir: &Path,
+) -> Result<PathBuf, InstallError> {
+    let download = dir.join(DOWNLOAD);
+    let got = fetch(http, archive, &download).await?;
+    if got != sha256 {
+        let _ = std::fs::remove_file(&download);
+        return Err(InstallError::HashMismatch {
+            expected: sha256.to_owned(),
+            got,
+        });
+    }
+    let zip = archive.ends_with(".zip");
+    let target = dir.to_path_buf();
+    tokio::task::spawn_blocking(move || unpack(&download, &target, zip))
+        .await
+        .map_err(|error| InstallError::Archive {
+            reason: error.to_string(),
+        })??;
+    let program = dir.join(
+        Path::new(cmd)
+            .components()
+            .filter(|part| *part != Component::CurDir)
+            .collect::<PathBuf>(),
+    );
+    if !program.is_file() {
+        return Err(InstallError::MissingCommand {
+            cmd: cmd.to_owned(),
+        });
+    }
+    Ok(program)
+}
+
+/// Baixa `url` para `path` e devolve o SHA-256 do que chegou, em hex minúsculo.
+async fn fetch(http: &reqwest::Client, url: &str, path: &Path) -> Result<String, InstallError> {
+    let failed = |reason: String| InstallError::Download {
+        url: url.to_owned(),
+        reason,
+    };
+    let mut response = http
+        .get(url)
+        .send()
+        .await
+        .map_err(|error| failed(error.to_string()))?;
+    if !response.status().is_success() {
+        return Err(failed(format!("HTTP {}", response.status().as_u16())));
+    }
+    let mut file = tokio::fs::File::create(path)
+        .await
+        .map_err(InstallError::io(path))?;
+    let mut hash = Sha256::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|error| failed(error.to_string()))?
+    {
+        hash.update(&chunk);
+        file.write_all(&chunk)
+            .await
+            .map_err(InstallError::io(path))?;
+    }
+    file.flush().await.map_err(InstallError::io(path))?;
+    Ok(hash
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect())
+}
+
+/// Abre o `.zip` ou o `.tar.gz` em `dir`, com as permissões de cada arquivo, e apaga o baixado.
+fn unpack(download: &Path, dir: &Path, zip: bool) -> Result<(), InstallError> {
+    let archive = |reason: String| InstallError::Archive { reason };
+    let file = File::open(download).map_err(InstallError::io(download))?;
+    if zip {
+        zip::ZipArchive::new(file)
+            .and_then(|mut zip| zip.extract(dir))
+            .map_err(|error| archive(error.to_string()))?;
+    } else {
+        let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(file));
+        tar.set_preserve_permissions(true);
+        tar.unpack(dir)
+            .map_err(|error| archive(error.to_string()))?;
+    }
+    std::fs::remove_file(download).map_err(InstallError::io(download))
+}
