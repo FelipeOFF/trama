@@ -12,6 +12,7 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
+use trama_core::external;
 use trama_core::{ContentBlock, FailureCategory, Reasoning, Role};
 
 use crate::credentials::{self, Credentials, ProviderId};
@@ -366,7 +367,10 @@ fn body(request: &Request) -> Value {
                 continue;
             }
         };
-        let content: Vec<Value> = message.content.iter().filter_map(block).collect();
+        let content: Vec<Value> = external::as_text(&message.content)
+            .iter()
+            .filter_map(block)
+            .collect();
         messages.push(json!({ "role": role, "content": content }));
     }
     let mut body = json!({
@@ -436,6 +440,8 @@ fn block(block: &ContentBlock) -> Option<Value> {
         } => json!({
             "type": "tool_result", "tool_use_id": tool_use_id, "content": content, "is_error": is_error
         }),
+        // O conteúdo externo já virou texto em `external::as_text`.
+        ContentBlock::External(_) => return None,
     };
     Some(value)
 }

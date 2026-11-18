@@ -6,8 +6,12 @@ use common::anthropic::{
     MODEL, ask, block_start, block_stop, delta, failed, message_end, message_start, provider, text,
     text_block, usage,
 };
-use common::{Ending, Reply, TestServer, collect, message, next, sse};
+use common::{Ending, Reply, TestServer, blocks, collect, message, next, sse};
 use serde_json::json;
+use trama_core::external::{
+    ExternalBlock, ExternalContent, ExternalMessage, ExternalSession, ExternalToolCall,
+    MessageKind, ToolCallSection, ToolCallStatus,
+};
 use trama_core::{ContentBlock, FailureCategory, Reasoning, Role, StopReason, TokenUsage};
 use trama_llm::{CancellationToken, Outcome, Provider, Request, StreamEnd, StreamEvent};
 
@@ -89,6 +93,62 @@ async fn the_request_goes_to_the_base_url_with_the_key_the_version_and_a_streami
                 { "role": "assistant", "content": [{ "type": "text", "text": "Olá!" }] },
                 { "role": "user", "content": [{ "type": "text", "text": "Tudo bem?" }] },
             ]
+        })
+    );
+}
+
+#[tokio::test]
+async fn the_turn_of_an_external_agent_goes_to_the_api_as_text() {
+    let server = TestServer::start().await;
+    server.reply(Reply::sse(
+        message_start("msg_1", 12) + &message_end("end_turn", 1),
+    ));
+    let agent_message = |kind, message_id: &str, text: &str| {
+        ContentBlock::External(ExternalBlock::Message(ExternalMessage {
+            kind,
+            message_id: message_id.to_owned(),
+            content: vec![ExternalContent::Text {
+                text: text.to_owned(),
+            }],
+        }))
+    };
+    let card = ExternalToolCall {
+        title: Some("Lendo src/main.rs".to_owned()),
+        status: ToolCallStatus::Completed,
+        raw_input: Some(json!({ "path": "src/main.rs" })),
+        sections: vec![ToolCallSection::Content(ExternalContent::Text {
+            text: "fn main() {}".to_owned(),
+        })],
+        ..ExternalToolCall::new("toolu_1")
+    };
+    let request = Request::new(
+        MODEL,
+        vec![
+            message(Role::User, "Leia o main"),
+            blocks(
+                Role::Assistant,
+                vec![
+                    agent_message(MessageKind::Thought, "m1", "Vou abrir o arquivo."),
+                    agent_message(MessageKind::Agent, "m1", "Vou ler."),
+                    ContentBlock::External(ExternalBlock::ToolCall(card)),
+                    ContentBlock::External(ExternalBlock::Session(ExternalSession::default())),
+                ],
+            ),
+            message(Role::User, "E agora?"),
+        ],
+        1024,
+    );
+
+    collect(provider(&server).stream(request, CancellationToken::new())).await;
+
+    assert_eq!(
+        server.requests()[0].json()["messages"][1],
+        json!({
+            "role": "assistant",
+            "content": [{
+                "type": "text",
+                "text": "Vou ler.\n\nTool call: Lendo src/main.rs (concluída)\nEntrada:\n```json\n{\n  \"path\": \"src/main.rs\"\n}\n```\nSaída:\n```\nfn main() {}\n```"
+            }]
         })
     );
 }

@@ -9,6 +9,11 @@ use std::path::Path;
 
 use common::{START, env, model, text};
 use rusqlite::{Connection, params};
+use serde_json::json;
+use trama_core::external::{
+    self, ExternalContent, ExternalEvent, MessageKind, Patch, TerminalPatch, ToolCallPatch,
+    ToolCallSection, ToolCallStatus, ToolKind,
+};
 use trama_core::{
     CheckoutId, ContentBlock, FailureCategory, FixedClock, MessageId, MutationVersion, Reasoning,
     Role, RunnerId, StopReason, ThreadId, ThreadStatus, Timestamp, TokenUsage, TurnId, TurnState,
@@ -381,6 +386,69 @@ fn every_kind_of_reasoning_comes_back_with_its_opaque_data_intact_after_reopenin
 
     let transcript = env.db.load_transcript(thread.id).unwrap();
     assert_eq!(transcript.turns[0].messages[1].content, reasoning);
+}
+
+#[test]
+fn the_content_of_an_external_agent_turn_comes_back_the_same_after_reopening() {
+    let mut env = env();
+    let (thread, turn) = env.prompted();
+    let text = |text: &str| ExternalContent::Text {
+        text: text.to_owned(),
+    };
+    let mut content = Vec::new();
+    for event in [
+        ExternalEvent::MessageChunk {
+            kind: MessageKind::Thought,
+            message_id: "m1".to_owned(),
+            content: text("Vou rodar os testes."),
+        },
+        ExternalEvent::MessageChunk {
+            kind: MessageKind::Agent,
+            message_id: "m1".to_owned(),
+            content: text("Rodando os "),
+        },
+        ExternalEvent::ToolCall(ToolCallPatch {
+            title: Patch::Set("cargo test".to_owned()),
+            kind: Patch::Set(ToolKind::Execute),
+            raw_input: Patch::Set(json!({ "command": "cargo test" })),
+            ..ToolCallPatch::new("toolu_1")
+        }),
+        ExternalEvent::ToolCallContent {
+            tool_call_id: "toolu_1".to_owned(),
+            section: ToolCallSection::Terminal {
+                terminal_id: "term_1".to_owned(),
+            },
+        },
+        ExternalEvent::Terminal(TerminalPatch {
+            command: Patch::Set("cargo test".to_owned()),
+            ..TerminalPatch::new("term_1")
+        }),
+        ExternalEvent::TerminalOutput {
+            terminal_id: "term_1".to_owned(),
+            data: b"\x1b[32mok\x1b[0m \xff\n".to_vec(),
+        },
+        ExternalEvent::ToolCall(ToolCallPatch {
+            status: Patch::Set(ToolCallStatus::Completed),
+            ..ToolCallPatch::new("toolu_1")
+        }),
+        ExternalEvent::MessageChunk {
+            kind: MessageKind::Agent,
+            message_id: "m1".to_owned(),
+            content: text("testes."),
+        },
+        ExternalEvent::Title(Some("Rodar os testes".to_owned())),
+    ] {
+        external::apply(&mut content, event);
+    }
+    let version = env.version(&thread);
+    env.db
+        .append_message(turn.id, Role::Assistant, content.clone(), version)
+        .unwrap();
+
+    env.reopen();
+
+    let transcript = env.db.load_transcript(thread.id).unwrap();
+    assert_eq!(transcript.turns[0].messages[1].content, content);
 }
 
 fn serde_json_value() -> serde_json::Value {

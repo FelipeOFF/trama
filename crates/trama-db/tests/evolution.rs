@@ -106,7 +106,7 @@ fn a_message_stored_in_the_old_format_reads_at_the_current_version_and_is_rewrit
     assert_eq!(
         env.stored(old),
         (
-            3,
+            4,
             r#"{"blocks":[{"type":"thinking","format":"plain","thinking":"vou ler"},{"type":"text","text":"li o main"}]}"#
                 .to_owned()
         )
@@ -151,12 +151,42 @@ fn a_message_stored_before_reasoning_had_a_format_keeps_its_signature_and_is_rew
     assert_eq!(
         env.stored(old),
         (
-            3,
+            4,
             format!(
                 r#"{{"blocks":[{{"type":"thinking","format":"anthropic","thinking":"","signature":"{signature}"}},{{"type":"text","text":"li o main"}}]}}"#
             )
         )
     );
+    assert_eq!(
+        env.version(&thread),
+        version,
+        "D29: regravar o payload evoluído na leitura não sobe a mutation_version"
+    );
+}
+
+#[test]
+fn a_message_stored_before_external_content_reads_the_same_and_is_rewritten_at_the_current_version()
+{
+    let mut env = env();
+    let (thread, turn) = env.prompted();
+    let v3 = r#"{"blocks":[{"type":"thinking","format":"plain","thinking":"vou ler"},{"type":"text","text":"li o main"}]}"#;
+    let old = env.plant(&turn, 1, 3, v3);
+    let version = env.version(&thread);
+
+    let transcript = env.db.load_transcript(thread.id).unwrap();
+
+    assert_eq!(
+        transcript.turns[0].messages[1].content,
+        [
+            ContentBlock::Thinking(Reasoning::Plain {
+                thinking: "vou ler".to_owned(),
+            }),
+            ContentBlock::Text {
+                text: "li o main".to_owned(),
+            },
+        ]
+    );
+    assert_eq!(env.stored(old), (4, v3.to_owned()));
     assert_eq!(
         env.version(&thread),
         version,
@@ -193,14 +223,14 @@ fn messages_and_queued_messages_are_written_at_the_current_version() {
     assert_eq!(
         env.stored(message.id),
         (
-            3,
+            4,
             r#"{"blocks":[{"type":"text","text":"leia o main"}]}"#.to_owned()
         )
     );
     assert_eq!(
         env.stored_queued(queued.id),
         (
-            3,
+            4,
             r#"{"blocks":[{"type":"text","text":"e os testes?"}]}"#.to_owned()
         )
     );
@@ -213,7 +243,7 @@ fn content_that_cannot_reach_the_current_version_fails_typed_and_nothing_is_rewr
     let old_json = r#"[{"type":"text","text":"antiga"}]"#;
     let newer_json = r#"{"blocks":[],"anexos":[]}"#;
     let old = env.plant(&turn, 1, 1, old_json);
-    let newer = env.plant(&turn, 2, 4, newer_json);
+    let newer = env.plant(&turn, 2, 5, newer_json);
 
     let error = env.db.load_transcript(thread.id).unwrap_err();
 
@@ -221,15 +251,15 @@ fn content_that_cannot_reach_the_current_version_fails_typed_and_nothing_is_rewr
         matches!(
             error,
             DbError::Content(EvolutionError::TooNew {
-                stored: 4,
-                current: 3,
+                stored: 5,
+                current: 4,
                 ..
             })
         ),
         "{error:?}"
     );
     assert_eq!(env.stored(old), (1, old_json.to_owned()));
-    assert_eq!(env.stored(newer), (4, newer_json.to_owned()));
+    assert_eq!(env.stored(newer), (5, newer_json.to_owned()));
 }
 
 #[test]
@@ -269,7 +299,7 @@ fn a_queued_message_stored_in_the_old_format_reads_at_the_current_version_and_is
     assert_eq!(
         env.stored_queued(queued),
         (
-            3,
+            4,
             r#"{"blocks":[{"type":"text","text":"e os testes?"}]}"#.to_owned()
         )
     );
@@ -290,7 +320,7 @@ fn every_old_message_of_a_long_transcript_is_rewritten_at_the_current_version() 
         assert_eq!(
             env.stored(id),
             (
-                3,
+                4,
                 r#"{"blocks":[{"type":"text","text":"antiga"}]}"#.to_owned()
             )
         );
