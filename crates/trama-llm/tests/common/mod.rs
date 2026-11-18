@@ -6,6 +6,7 @@
 
 pub mod anthropic;
 pub mod keys;
+pub mod openai;
 pub mod server;
 
 use std::time::Duration;
