@@ -10,10 +10,10 @@
 //! Para estender (rotas por caminho), o ponto de entrada é [`serve`]: ele lê o request e decide o
 //! que responder.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -30,6 +30,8 @@ pub struct Recorded {
     /// Os headers na ordem em que chegaram, com o nome em minúsculas.
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
+    /// Quando o request terminou de chegar.
+    pub received_at: Instant,
 }
 
 impl Recorded {
@@ -45,6 +47,13 @@ impl Recorded {
     /// O corpo lido como JSON.
     pub fn json(&self) -> serde_json::Value {
         serde_json::from_slice(&self.body).expect("o corpo do request não é JSON")
+    }
+
+    /// O corpo lido como formulário (`application/x-www-form-urlencoded`).
+    pub fn form(&self) -> BTreeMap<String, String> {
+        url::form_urlencoded::parse(&self.body)
+            .into_owned()
+            .collect()
     }
 }
 
@@ -293,6 +302,7 @@ async fn read_request(socket: &mut TcpStream) -> Option<Recorded> {
         path,
         headers,
         body,
+        received_at: Instant::now(),
     })
 }
 

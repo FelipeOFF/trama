@@ -8,6 +8,7 @@ pub mod anthropic;
 pub mod chat;
 pub mod gemini;
 pub mod keys;
+pub mod login;
 pub mod openai;
 pub mod server;
 pub mod websocket;
