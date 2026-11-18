@@ -45,7 +45,7 @@ fn every_effort_survives_reopening_and_is_inherited_by_the_queued_turn() {
 }
 
 #[test]
-fn upgrading_from_version_eight_to_eleven_keeps_turns_and_adds_effort_sessions_and_outputs() {
+fn upgrading_from_version_eight_to_twelve_keeps_turns_and_adds_the_pending_migrations() {
     let mut env = env();
     let (thread, turn) = env.prompted();
     let before = env.db.load_transcript(thread.id).unwrap();
@@ -53,6 +53,8 @@ fn upgrading_from_version_eight_to_eleven_keeps_turns_and_adds_effort_sessions_a
     conn.execute_batch(
         "DROP TABLE tool_output_pages;
          DROP TABLE tool_outputs;
+         ALTER TABLE turns DROP COLUMN lease_expires_at;
+         ALTER TABLE turns DROP COLUMN lease_owner;
          DROP TABLE acp_sessions;
          DROP INDEX turns_id_thread;
          ALTER TABLE turns DROP COLUMN model_effort;
@@ -68,8 +70,9 @@ fn upgrading_from_version_eight_to_eleven_keeps_turns_and_adds_effort_sessions_a
 
     let upgraded = Db::open(&env.db_path(), env.clock.clone()).unwrap();
 
-    assert_eq!(upgraded.info().unwrap().schema_version, 11);
+    assert_eq!(upgraded.info().unwrap().schema_version, 12);
     assert_eq!(upgraded.turn(turn.id).unwrap().model.effort, None);
+    assert_eq!(upgraded.turn_lease(turn.id).unwrap(), None);
     assert_eq!(upgraded.load_transcript(thread.id).unwrap(), before);
     assert_eq!(upgraded.session_binding(thread.id).unwrap(), None);
     let migrations: Vec<(u32, String)> = conn
@@ -84,7 +87,8 @@ fn upgrading_from_version_eight_to_eleven_keeps_turns_and_adds_effort_sessions_a
         [
             (9, "model_effort".to_owned()),
             (10, "acp_sessions".to_owned()),
-            (11, "tool_outputs".to_owned())
+            (11, "turn_leases".to_owned()),
+            (12, "tool_outputs".to_owned())
         ]
     );
 }

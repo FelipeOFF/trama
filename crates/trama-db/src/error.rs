@@ -88,6 +88,17 @@ pub enum DbError {
         /// O estado pedido.
         state: &'static str,
     },
+    /// Outro processo reservou o turno para executá-lo (H10); nada foi gravado.
+    #[error("o turno {turn} está reservado pelo processo {owner}")]
+    TurnLeased {
+        turn: String,
+        /// O dono da reserva.
+        owner: String,
+    },
+    /// A reserva do turno não é mais de quem a renova: o turno terminou, como quando outro
+    /// processo o encerrou por reserva vencida, ou é de outro dono; nada foi gravado.
+    #[error("a reserva do turno {turn} se perdeu: o turno terminou ou é de outro processo")]
+    LeaseLost { turn: String },
     /// O turno não está em `waiting`, então não há o que retomar.
     #[error("o turno {turn} não está esperando a volta de um limite de uso")]
     NotWaiting { turn: String },

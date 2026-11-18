@@ -8,7 +8,7 @@ mod common;
 
 use common::env;
 use trama_core::external::{SessionBinding, SessionId};
-use trama_core::{TurnId, TurnState};
+use trama_core::{LeaseOwnerId, TurnId, TurnState};
 use trama_db::{Db, DbError, RetainedOutput};
 
 fn pages(texts: &[&str]) -> Vec<String> {
@@ -16,7 +16,7 @@ fn pages(texts: &[&str]) -> Vec<String> {
 }
 
 #[test]
-fn upgrading_from_version_ten_to_eleven_keeps_data_and_adds_readable_output_pages() {
+fn upgrading_from_version_eleven_to_twelve_keeps_data_and_adds_readable_output_pages() {
     let mut env = env();
     let (thread, turn) = env.streaming();
     let binding = SessionBinding {
@@ -27,31 +27,41 @@ fn upgrading_from_version_ten_to_eleven_keeps_data_and_adds_readable_output_page
     env.db
         .bind_session(thread.id, &binding, env.version(&thread))
         .unwrap();
+    let lease = env
+        .db
+        .claim_turn(
+            turn.id,
+            LeaseOwnerId::new(),
+            std::time::Duration::from_secs(30),
+        )
+        .unwrap();
     let before = env.db.load_transcript(thread.id).unwrap();
     let conn = rusqlite::Connection::open(env.db_path()).unwrap();
     conn.execute_batch(
         "DROP TABLE tool_output_pages;
          DROP TABLE tool_outputs;
-         DELETE FROM schema_migrations WHERE version = 11;
-         PRAGMA user_version = 10;",
+         DELETE FROM schema_migrations WHERE version = 12;
+         PRAGMA user_version = 11;",
     )
     .unwrap();
-    assert_eq!(env.db.info().unwrap().schema_version, 10);
+    assert_eq!(env.db.info().unwrap().schema_version, 11);
     let previous = migration_history(&conn);
 
     env.reopen();
 
-    assert_eq!(env.db.info().unwrap().schema_version, 11);
+    assert_eq!(env.db.info().unwrap().schema_version, 12);
     assert_eq!(env.db.load_transcript(thread.id).unwrap(), before);
     assert_eq!(env.db.session_binding(thread.id).unwrap(), Some(binding));
+    assert_eq!(env.db.turn_lease(turn.id).unwrap(), Some(lease));
     let migrated = migration_history(&conn);
-    assert_eq!(&migrated[..10], previous);
-    assert_eq!(migrated.len(), 11);
+    assert_eq!(&migrated[..11], previous);
+    assert_eq!(migrated.len(), 12);
     assert_eq!(migrated[8].1, "model_effort");
     assert_eq!(migrated[9].1, "acp_sessions");
+    assert_eq!(migrated[10].1, "turn_leases");
     assert_eq!(
-        (migrated[10].0, migrated[10].1.as_str()),
-        (11, "tool_outputs")
+        (migrated[11].0, migrated[11].1.as_str()),
+        (12, "tool_outputs")
     );
     let retained = env
         .db

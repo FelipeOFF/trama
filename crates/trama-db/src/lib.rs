@@ -11,6 +11,7 @@ mod content;
 mod db;
 mod error;
 mod git;
+mod leases;
 mod limits;
 mod marker;
 mod merge;
@@ -36,6 +37,7 @@ pub use compaction::{
 };
 pub use db::{ConnectionSettings, DatabaseInfo, Db};
 pub use error::DbError;
+pub use leases::{INTERRUPTED, UNCLAIMED_LEASE};
 pub use merge::{MergeAvailability, MergeUnavailable, MergeWarning, Merged};
 pub use migrate::{MIGRATIONS, Migration, SCHEMA_VERSION};
 pub use mounts::{MountAvailability, MountUnavailable};

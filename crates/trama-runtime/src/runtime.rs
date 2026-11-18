@@ -5,13 +5,17 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use trama_acp::Agent;
-use trama_core::{Availability, CheckoutId, ModelRef, ThreadId, Turn, WorkspaceId};
+use trama_core::{
+    Availability, CheckoutId, Clock, LeaseOwnerId, ModelRef, ThreadId, Turn, WorkspaceId,
+};
 use trama_db::{Db, DbError, Opened, WorkspaceAvailability};
 use trama_llm::Failure;
 
 use crate::bridge::Bridge;
 use crate::claude_agent::{self, ClaudeAgent};
 use crate::model::{self, TurnModel};
+use crate::options::LeaseTiming;
+use crate::provider_turn::TurnSettings;
 use crate::providers::Providers;
 use crate::settings;
 use crate::tools::ToolSet;
@@ -39,6 +43,12 @@ pub struct Inner {
     /// A pasta home das instruções pessoais e das chaves do CLI do `OpenCode`, se há uma.
     pub home: Option<PathBuf>,
     pub flush_interval: Duration,
+    /// O dono das reservas dos turnos que este runtime executa (H10).
+    pub owner: LeaseOwnerId,
+    pub lease: LeaseTiming,
+    /// O relógio do banco, que diz quando um turno em `waiting` volta.
+    pub clock: Arc<dyn Clock>,
+    pub resume_check: Duration,
     pub tools: Arc<ToolSet>,
 }
 
@@ -87,7 +97,7 @@ impl Runtime {
     /// nele, migrado até a versão deste binário.
     pub async fn open_with(instance: Instance, options: Options) -> Result<Self, RuntimeError> {
         instance.prepare()?;
-        let db = Bridge::open(instance.database(), options.clock.clone()).await?;
+        let db = Bridge::open(instance.database(), Arc::clone(&options.clock)).await?;
         let claude_agent = ClaudeAgent::new(&instance, &options);
         let providers = Providers::new(
             &instance,
@@ -103,6 +113,10 @@ impl Runtime {
                 claude_agent,
                 home: options.home,
                 flush_interval: options.flush_interval,
+                owner: LeaseOwnerId::new(),
+                lease: options.lease,
+                clock: options.clock,
+                resume_check: options.resume_check,
                 tools: Arc::new(ToolSet::native()),
             }),
         })
@@ -111,6 +125,25 @@ impl Runtime {
     /// A instância do runtime.
     pub fn instance(&self) -> &Instance {
         &self.inner.instance
+    }
+
+    /// O dono com que este runtime reserva os turnos que executa (H10); cada runtime aberto tem o
+    /// seu.
+    pub fn lease_owner(&self) -> LeaseOwnerId {
+        self.inner.owner
+    }
+
+    /// Encerra o turno aberto da thread se a reserva dele venceu, como o de um processo que
+    /// morreu (H10): o turno termina `failed` (`internal`, "interrompido") com o parcial que já
+    /// estava gravado, e a fila da thread abre o turno seguinte. Devolve o turno encerrado.
+    ///
+    /// [`Runtime::prompt_thread`] faz isto antes de mandar o prompt, para a thread não ficar presa
+    /// num turno sem dono.
+    pub async fn close_expired_turn(&self, thread: ThreadId) -> Result<Option<Turn>, RuntimeError> {
+        self.inner
+            .db
+            .run(move |db| db.close_expired_turn(thread))
+            .await
     }
 
     /// O workspace do diretório (H29): o do marcador do diretório ou o que o contém. Sem nenhum,
@@ -216,8 +249,10 @@ impl Runtime {
                     .await?,
             )
         } else {
+            let turn_settings = TurnSettings::read(&settings)?;
             Prepared::Provider(
                 model::prepare(&self.inner.providers, &settings, &chosen.spec).await?,
+                turn_settings,
             )
         };
         Ok((chosen.spec.model_ref(), prepared))
@@ -227,7 +262,9 @@ impl Runtime {
     fn spawn(&self, turn: Turn, prepared: Prepared) -> TurnHandle {
         let inner = Arc::clone(&self.inner);
         match prepared {
-            Prepared::Provider(model) => provider_turn::spawn(inner, turn, model),
+            Prepared::Provider(model, settings) => {
+                provider_turn::spawn(inner, turn, model, settings)
+            }
             Prepared::Agent(agent) => acp_turn::spawn(inner, turn, agent),
         }
     }
@@ -238,7 +275,7 @@ impl Runtime {
     ///
     /// Uma thread arquivada, com o checkout indisponível ou com turno aberto recusa o prompt antes
     /// de o modelo ser preparado; o turno aberto ([`RuntimeError::TurnOpen`]) não põe nada na
-    /// fila.
+    /// fila. Um turno com a reserva vencida é encerrado antes da preparação (H10).
     pub async fn prompt_thread(
         &self,
         thread: ThreadId,
@@ -250,6 +287,7 @@ impl Runtime {
             .inner
             .db
             .run(move |db| {
+                db.close_expired_turn(thread)?;
                 let record = db.thread(thread)?;
                 let checkout = db.checkout(record.checkout_id)?;
                 let root = db.workspace_root(record.workspace_id)?;
@@ -298,6 +336,6 @@ fn refusal(db: &Db, id: ThreadId) -> Result<Option<RuntimeError>, DbError> {
 
 /// O que o turno precisa para começar, ou a falha com que ele termina.
 enum Prepared {
-    Provider(Result<TurnModel, Failure>),
+    Provider(Result<TurnModel, Failure>, TurnSettings),
     Agent(Result<Agent, trama_acp::Failure>),
 }

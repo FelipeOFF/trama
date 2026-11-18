@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 
 use super::websocket::{self, Heard, WsReply, WsState};
@@ -64,6 +65,8 @@ pub enum Piece {
     Bytes(Vec<u8>),
     /// Uma pausa antes do próximo pedaço.
     Pause(Duration),
+    /// Espera o teste liberar o próximo pedaço.
+    Wait(Arc<Notify>),
 }
 
 /// Como a resposta termina depois do último pedaço.
@@ -150,7 +153,7 @@ impl Reply {
             .iter()
             .filter_map(|piece| match piece {
                 Piece::Bytes(bytes) => Some(bytes.as_slice()),
-                Piece::Pause(_) => None,
+                Piece::Pause(_) | Piece::Wait(_) => None,
             })
             .flatten()
             .copied()
@@ -366,6 +369,7 @@ pub(super) async fn write_reply(mut socket: TcpStream, reply: Reply) {
                 }
             }
             Piece::Pause(pause) => tokio::time::sleep(pause).await,
+            Piece::Wait(release) => release.notified().await,
         }
     }
     match reply.ending {

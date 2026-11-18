@@ -29,8 +29,8 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use tempfile::TempDir;
-use tokio::io::AsyncWriteExt;
-use tokio::process::Command;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
+use tokio::process::{Child, Command};
 use trama_core::{
     ContentBlock, Message, MessageId, Role, SystemClock, ThreadId, Timestamp, TurnId,
 };
@@ -178,6 +178,33 @@ pub fn stderr(output: &Output) -> String {
 /// O marcador do checkout num diretório.
 pub fn marker(dir: &Path) -> PathBuf {
     dir.join(".trama").join("checkout.local.json")
+}
+
+/// Lê o pipe do processo até ele mostrar `expected`, sem esperar além da paciência, e devolve o
+/// que leu.
+pub async fn read_until(pipe: &mut (impl AsyncRead + Unpin), expected: &str) -> String {
+    let mut shown = Vec::new();
+    tokio::time::timeout(PATIENCE, async {
+        let mut piece = [0; 1024];
+        while !String::from_utf8_lossy(&shown).contains(expected) {
+            let read = pipe.read(&mut piece).await.unwrap();
+            assert!(read > 0, "o pipe fechou sem mostrar {expected:?}");
+            shown.extend_from_slice(&piece[..read]);
+        }
+    })
+    .await
+    .expect("o trama não mostrou o esperado a tempo");
+    String::from_utf8(shown).unwrap()
+}
+
+/// Manda ao processo um SIGINT, o Ctrl-C do terminal.
+pub fn interrupt(child: &Child) {
+    let pid = child.id().expect("o processo já terminou");
+    let sent = std::process::Command::new("kill")
+        .args(["-INT", &pid.to_string()])
+        .status()
+        .unwrap();
+    assert!(sent.success(), "kill -INT falhou");
 }
 
 impl Cli {
