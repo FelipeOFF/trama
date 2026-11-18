@@ -17,7 +17,7 @@ pub mod turn;
 pub mod workspace;
 
 pub use evolution::{Decoded, EvolutionError, Evolving, Step};
-pub use hooks::{HookEvent, UnknownHookEvent};
+pub use hooks::{HookEvent, StopFailureError, TurnEndHook, UnknownHookEvent};
 pub use ids::{
     CheckoutId, DatabaseId, FileId, IdError, MessageId, QueuedId, RepositoryId, RunnerId, ThreadId,
     TimelineId, TreeId, TurnId, WorkspaceId,

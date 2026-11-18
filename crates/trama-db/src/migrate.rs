@@ -4,7 +4,7 @@
 //! deixa uma linha em `schema_migrations`. Cada migration roda na sua própria transação
 //! `BEGIN IMMEDIATE`, que confere a versão de novo antes de aplicar.
 
-use rusqlite::{Connection, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use trama_core::Clock;
 
 use crate::DbError;
@@ -56,6 +56,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "trees",
         sql: include_str!("../migrations/0007_trees.sql"),
     },
+    Migration {
+        version: 8,
+        name: "failure_categories",
+        sql: include_str!("../migrations/0008_failure_categories.sql"),
+    },
 ];
 
 /// A versão de schema mais nova que este binário conhece.
@@ -66,29 +71,61 @@ pub(crate) fn user_version(conn: &Connection) -> Result<u32, DbError> {
 }
 
 /// Aplica as migrations pendentes e devolve a versão final do schema.
+///
+/// As foreign keys ficam desligadas enquanto as migrations rodam, como pede o procedimento da
+/// SQLite para refazer uma tabela que outras referenciam, e voltam ligadas no fim. Antes do
+/// commit, cada migration confere que nenhuma linha aponta para uma linha que não existe; se
+/// alguma apontar, ela não é gravada.
 pub(crate) fn apply(conn: &mut Connection, clock: &dyn Clock) -> Result<u32, DbError> {
-    for migration in MIGRATIONS {
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        // Outra conexão pode ter migrado entre a abertura e esta transação.
-        let current = user_version(&tx)?;
-        if current > SCHEMA_VERSION {
-            return Err(DbError::SchemaTooNew {
-                found: current,
-                supported: SCHEMA_VERSION,
-            });
-        }
-        if current >= migration.version {
-            continue;
-        }
-        tx.execute_batch(migration.sql)?;
-        tx.execute(
-            "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?1, ?2, ?3)",
-            params![migration.version, migration.name, clock.now().as_millis()],
-        )?;
-        tx.pragma_update(None, "user_version", migration.version)?;
-        tx.commit()?;
-    }
+    // O pragma não tem efeito dentro de uma transação.
+    conn.pragma_update(None, "foreign_keys", false)?;
+    let applied = MIGRATIONS
+        .iter()
+        .try_for_each(|migration| apply_one(conn, clock, migration));
+    let restored = conn.pragma_update(None, "foreign_keys", true);
+    applied?;
+    restored?;
     user_version(conn)
+}
+
+fn apply_one(
+    conn: &mut Connection,
+    clock: &dyn Clock,
+    migration: &Migration,
+) -> Result<(), DbError> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    // Outra conexão pode ter migrado entre a abertura e esta transação.
+    let current = user_version(&tx)?;
+    if current > SCHEMA_VERSION {
+        return Err(DbError::SchemaTooNew {
+            found: current,
+            supported: SCHEMA_VERSION,
+        });
+    }
+    if current >= migration.version {
+        return Ok(());
+    }
+    tx.execute_batch(migration.sql)?;
+    if let Some(table) = broken_reference(&tx)? {
+        return Err(DbError::BrokenReference {
+            version: migration.version,
+            table,
+        });
+    }
+    tx.execute(
+        "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?1, ?2, ?3)",
+        params![migration.version, migration.name, clock.now().as_millis()],
+    )?;
+    tx.pragma_update(None, "user_version", migration.version)?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// A tabela da primeira linha que aponta para uma linha que não existe, se houver uma.
+fn broken_reference(conn: &Connection) -> Result<Option<String>, DbError> {
+    Ok(conn
+        .query_row("PRAGMA foreign_key_check", [], |row| row.get(0))
+        .optional()?)
 }
 
 #[cfg(test)]
