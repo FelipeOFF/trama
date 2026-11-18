@@ -5,9 +5,12 @@
 //! executor ([`Calls`]) não mudam. O que a tool devolve vai ao modelo, então as descrições, os
 //! resultados e os erros das tools ficam em inglês, como os textos da referência que o modelo lê.
 
+mod apply_patch;
 mod calls;
+mod edit_file;
 mod grep;
 mod list_directory;
+mod patch;
 mod path;
 mod read_file;
 mod walk;
@@ -23,6 +26,9 @@ use serde_json::Value;
 use trama_llm::ToolDefinition;
 
 pub use calls::Calls;
+
+/// O fim do erro de uma tool de edição que não gravou nada.
+pub const NO_EDITS: &str = "No edits were made.";
 
 /// A execução de uma chamada, que termina com a saída da tool.
 pub type ToolFuture = Pin<Box<dyn Future<Output = ToolOutput> + Send>>;
@@ -94,13 +100,35 @@ impl fmt::Debug for ToolSet {
 }
 
 impl ToolSet {
-    /// As tools nativas do Trama.
+    /// As tools nativas do Trama, com as duas formas de edição; [`ToolSet::for_model`] deixa a
+    /// do modelo.
     pub fn native() -> Self {
         Self::new(vec![
             Arc::new(read_file::ReadFile),
             Arc::new(list_directory::ListDirectory),
             Arc::new(grep::Grep),
+            Arc::new(edit_file::EditFile),
+            Arc::new(apply_patch::ApplyPatch),
         ])
+    }
+
+    /// As tools que um modelo vê (H12): `apply_patch` para quem aceita tool call livre, e
+    /// `edit_file` para os outros.
+    #[must_use]
+    pub fn for_model(&self, freeform: bool) -> Self {
+        let left_out = if freeform {
+            edit_file::NAME
+        } else {
+            apply_patch::NAME
+        };
+        Self {
+            tools: self
+                .tools
+                .iter()
+                .filter(|(definition, _)| definition.name != left_out)
+                .cloned()
+                .collect(),
+        }
     }
 
     pub(crate) fn new(tools: Vec<Arc<dyn Tool>>) -> Self {

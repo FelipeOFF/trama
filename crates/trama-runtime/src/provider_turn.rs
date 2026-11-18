@@ -50,7 +50,7 @@ async fn run(
         .await?;
     let system = system_prompt::for_turn(&inner, &turn).await?;
     let context = TurnContext {
-        tools: Arc::clone(&inner.tools),
+        tools: Arc::new(inner.tools.for_model(model.model.freeform_tools)),
         inner,
         turn,
         cancel,
@@ -99,7 +99,10 @@ fn request(
     system: &str,
 ) -> Request {
     let turn = &context.turn;
-    let messages = projection::messages(transcript);
+    let mut messages = projection::messages(transcript);
+    if !model.model.freeform_tools {
+        projection::freeform_as_json(&mut messages);
+    }
     let mut request = Request::new(&turn.model.model_id, messages, model.max_output_tokens());
     request.thinking = model.thinking();
     request.system = Some(system.to_owned());

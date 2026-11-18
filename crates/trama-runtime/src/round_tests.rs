@@ -115,7 +115,7 @@ async fn a_tool_call_runs_and_the_next_round_sends_the_result_until_the_model_st
     assert_eq!(requests.len(), 2);
     assert_eq!(
         offered_tools(&requests[0].json()),
-        ["read_file", "list_directory", "grep"]
+        ["read_file", "list_directory", "grep", "edit_file"]
     );
     assert_eq!(
         requests[1].json()["messages"],

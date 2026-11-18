@@ -1,6 +1,7 @@
 //! O transcript como o provider o lê: as mensagens dos turnos em ordem, com cada tool call
 //! respondida logo depois da mensagem que a pediu.
 
+use serde_json::{Value, json};
 use trama_core::{ContentBlock, Message, MessageId, Role};
 use trama_db::Transcript;
 
@@ -81,4 +82,17 @@ fn take_result(results: &mut Vec<ContentBlock>, id: &str) -> ContentBlock {
         },
         |index| results.swap_remove(index),
     )
+}
+
+/// Troca o input de texto das chamadas de tool livre, como as do `apply_patch`, por um objeto com
+/// o texto em `input`: um modelo sem tool call livre só lê input JSON (H12). Assim a thread segue
+/// num modelo de outro provider.
+pub fn freeform_as_json(messages: &mut [Message]) {
+    for block in messages.iter_mut().flat_map(|message| &mut message.content) {
+        if let ContentBlock::ToolUse { input, .. } = block
+            && let Value::String(text) = input
+        {
+            *input = json!({ "input": std::mem::take(text) });
+        }
+    }
 }
