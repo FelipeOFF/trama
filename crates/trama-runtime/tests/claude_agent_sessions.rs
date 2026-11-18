@@ -12,7 +12,7 @@ use common::anthropic::{message_end, message_start, text_block};
 use common::{Env, Reply, TestServer, finish};
 use serde_json::json;
 use trama_core::external::{SessionBinding, SessionId};
-use trama_core::{ThreadId, TurnState};
+use trama_core::{Effort, ThreadId, TurnState};
 use trama_runtime::{ModelSpec, Prompt, Runtime, RuntimeError, TurnHandle};
 
 fn claude(text: &str) -> Prompt {
@@ -109,6 +109,40 @@ async fn another_runtime_resumes_the_session_of_the_thread_without_replay() {
     let project = env.project().canonicalize().unwrap();
     assert_eq!(resumed[0]["cwd"], json!(project));
     assert_eq!(fake.params("session/new").len(), 1);
+    assert_eq!(prompts(&fake), [["Oi"], ["Tchau"]]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_persisted_agent_model_keeps_its_effort_ahead_of_invalid_settings() {
+    let server = TestServer::start().await;
+    let fake = FakeAgent::new([
+        first_turn(),
+        Script::handshake()
+            .expect("session/resume")
+            .reply(json!({"configOptions": [model_option("default")]}))
+            .accept_prompt()
+            .idle("sess-1", "end_turn"),
+    ]);
+    let env = Env::with_agent(&server, &fake).await;
+    std::fs::write(env.runtime.instance().settings(), r#"{"model": 5}"#).unwrap();
+    let chosen: ModelSpec = "claude-agent/default[effort=high]".parse().unwrap();
+    let (_, first) = finish(start(&env, Prompt::text("Oi").with_model(chosen.clone())).await).await;
+    let other = env.reopen_with_agent(&server, &fake).await;
+
+    let (_, second) = finish(prompt(&other, first.turn.thread_id, "Tchau").await).await;
+
+    assert!(completed(&first.turn.state), "{:?}", first.turn.state);
+    assert!(completed(&second.turn.state), "{:?}", second.turn.state);
+    assert_eq!(second.turn.model.effort, Some(Effort::High));
+    let transcript = env
+        .other_connection()
+        .load_transcript(first.turn.thread_id)
+        .unwrap();
+    assert_eq!(transcript.turns.len(), 2);
+    for record in transcript.turns {
+        assert_eq!(record.turn.model, chosen.model_ref());
+    }
+    assert_eq!(fake.params("session/resume").len(), 1);
     assert_eq!(prompts(&fake), [["Oi"], ["Tchau"]]);
 }
 

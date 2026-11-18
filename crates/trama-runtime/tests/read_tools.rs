@@ -11,6 +11,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use common::anthropic::{message_end, message_start, text_block};
+use common::fifo::Fifo;
 use common::{Env, Reply, TestServer, finish, tool_use_block};
 use serde_json::{Value, json};
 use trama_core::{StopReason, TurnState};
@@ -413,4 +414,102 @@ async fn a_tool_that_does_not_exist_answers_the_model_with_an_error() {
             is_error: true,
         }
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn special_files_cannot_hold_a_read_or_a_search_open() {
+    let project = Project::new().await;
+    project.file("a.txt", "needle\n");
+    let _pipe = Fifo::new(project.path("pipe"));
+
+    let read = project.call("read_file", json!({ "path": "pipe" })).await;
+    read.assert_error_mentions("regular files");
+    let listed = project
+        .call("list_directory", json!({ "path": "pipe" }))
+        .await;
+    listed.assert_error_mentions("read_file");
+
+    let _ignore = Fifo::new(project.path(".gitignore"));
+    let searched = project.call("grep", json!({ "pattern": "needle" })).await;
+    assert_eq!(searched, Answer::ok("a.txt:1:needle\n"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn grep_applies_nested_ignores_and_explicit_globs_in_precedence_order() {
+    let project = Project::new().await;
+    project.file(".gitignore", "ignored/\n*.tmp\n");
+    project.file("ignored/hidden.rs", "needle\n");
+    project.file("src/.gitignore", "*.rs\n!keep.rs\n[\n");
+    project.file("src/a.rs", "needle\n");
+    project.file("src/keep.rs", "needle\n");
+    project.file("src/file.tmp", "needle\n");
+    project.file("src/deep/.gitignore", "!deep.rs\n");
+    project.file("src/deep/deep.rs", "needle\n");
+    project.file(".jj/store", "needle\n");
+
+    let searched = project
+        .call(
+            "grep",
+            json!({
+                "pattern": "needle", "path": "src", "output_mode": "files"
+            }),
+        )
+        .await;
+    assert_eq!(searched, Answer::ok("src/deep/deep.rs\nsrc/keep.rs\n"));
+
+    let explicit = project
+        .call(
+            "grep",
+            json!({
+                "pattern": "needle", "globs": ["*.rs"], "output_mode": "files"
+            }),
+        )
+        .await;
+    assert_eq!(
+        explicit,
+        Answer::ok("src/a.rs\nsrc/deep/deep.rs\nsrc/keep.rs\n")
+    );
+
+    let invalid = project
+        .call("grep", json!({ "pattern": "needle", "globs": ["["] }))
+        .await;
+    invalid.assert_error_mentions("not a valid glob");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn grep_keeps_checkout_ignores_across_nested_repositories() {
+    let project = Project::new().await;
+    project.file(".gitignore", "*.tmp\n");
+    project.file("root.tmp", "needle\n");
+    project.file("vendor/.git", "gitdir: elsewhere\n");
+    project.file("vendor/.gitignore", "\u{feff}hidden.rs\n");
+    project.file("vendor/hidden.rs", "needle\n");
+    project.file("vendor/parent.tmp", "needle\n");
+    project.file("vendor/shown.rs", "needle\n");
+
+    let found = project
+        .call(
+            "grep",
+            json!({ "pattern": "needle", "output_mode": "files" }),
+        )
+        .await;
+    assert_eq!(found, Answer::ok("vendor/shown.rs\n"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn grep_only_loads_linked_ignore_rules_when_they_stay_inside_the_checkout() {
+    let project = Project::new().await;
+    project.file("a.txt", "needle\n");
+    let outside = project.env.dir.path().join("outside-ignore");
+    fs::write(&outside, "*.txt\n").unwrap();
+    std::os::unix::fs::symlink(&outside, project.path(".gitignore")).unwrap();
+
+    let external = project.call("grep", json!({ "pattern": "needle" })).await;
+    assert_eq!(external, Answer::ok("a.txt:1:needle\n"));
+
+    fs::remove_file(project.path(".gitignore")).unwrap();
+    project.file("rules", "*.txt\n");
+    std::os::unix::fs::symlink(project.path("rules"), project.path(".gitignore")).unwrap();
+    let internal = project.call("grep", json!({ "pattern": "needle" })).await;
+    assert_eq!(internal, Answer::ok("No matches for `needle`."));
 }

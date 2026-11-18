@@ -290,6 +290,7 @@ impl Provider for OpenAi {
     }
 
     fn stream(&self, request: Request, cancel: CancellationToken) -> EventStream {
+        let retries = request.retry_attempts;
         let request = crate::api_request::ApiRequest::from(request);
         let provider = self.clone();
         let body = request::body(&request, self.dialect);
@@ -298,44 +299,51 @@ impl Provider for OpenAi {
             .websocket_for(&request)
             .map(|(websocket, thread)| (websocket, thread, websocket::response_create(&body)));
         let body = body.to_string();
-        stream::spawn_with(cancel, self.service.retry, self.transient, move || {
-            // Cada tentativa resolve a chave de novo e monta o request do zero.
-            let provider = provider.clone();
-            let body = body.clone();
-            let websocket = websocket.clone();
-            async move {
-                let bearer = provider.service.credential.bearer().await?;
-                // O WebSocket só existe na OpenAI e no ChatGPT, que sempre têm chave.
-                if let (Some((websocket, thread, message)), Some(bearer)) = (websocket, &bearer) {
-                    let mut headers = provider.service.headers.map(Some(thread))?;
-                    headers.extend(bearer.headers.clone());
-                    match websocket.open(thread, &bearer.key, headers, &message).await {
-                        Ok(attempt) => return Ok(Transport::WebSocket(attempt)),
-                        // A credencial recusada no WebSocket seria recusada no SSE também.
-                        Err(failure) if failure.category == FailureCategory::Authentication => {
-                            return Err(failure);
+        stream::spawn_with(
+            cancel,
+            self.service.retry,
+            retries,
+            self.transient,
+            move || {
+                // Cada tentativa resolve a chave de novo e monta o request do zero.
+                let provider = provider.clone();
+                let body = body.clone();
+                let websocket = websocket.clone();
+                async move {
+                    let bearer = provider.service.credential.bearer().await?;
+                    // O WebSocket só existe na OpenAI e no ChatGPT, que sempre têm chave.
+                    if let (Some((websocket, thread, message)), Some(bearer)) = (websocket, &bearer)
+                    {
+                        let mut headers = provider.service.headers.map(Some(thread))?;
+                        headers.extend(bearer.headers.clone());
+                        match websocket.open(thread, &bearer.key, headers, &message).await {
+                            Ok(attempt) => return Ok(Transport::WebSocket(attempt)),
+                            // A credencial recusada no WebSocket seria recusada no SSE também.
+                            Err(failure) if failure.category == FailureCategory::Authentication => {
+                                return Err(failure);
+                            }
+                            Err(_) => {}
                         }
-                        Err(_) => {}
                     }
+                    let mut http = provider
+                        .service
+                        .bearer_request(
+                            reqwest::Method::POST,
+                            "/responses",
+                            thread,
+                            bearer.as_ref().map(|bearer| bearer.key.as_str()),
+                        )?
+                        .header("content-type", "application/json")
+                        .body(body);
+                    if let Some(bearer) = bearer {
+                        http = http.headers(bearer.headers);
+                    }
+                    http::open(http, events::Responses::default(), failure::error_response)
+                        .await
+                        .map(Transport::Sse)
                 }
-                let mut http = provider
-                    .service
-                    .bearer_request(
-                        reqwest::Method::POST,
-                        "/responses",
-                        thread,
-                        bearer.as_ref().map(|bearer| bearer.key.as_str()),
-                    )?
-                    .header("content-type", "application/json")
-                    .body(body);
-                if let Some(bearer) = bearer {
-                    http = http.headers(bearer.headers);
-                }
-                http::open(http, events::Responses::default(), failure::error_response)
-                    .await
-                    .map(Transport::Sse)
-            }
-        })
+            },
+        )
     }
 }
 

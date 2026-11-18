@@ -14,6 +14,7 @@ use crate::claude_agent::{self, ClaudeAgent};
 use crate::model::{self, TurnModel};
 use crate::providers::Providers;
 use crate::settings;
+use crate::tools::ToolSet;
 use crate::{
     ChosenModel, Instance, ModelSpec, Options, Prompt, RuntimeError, Settings, TurnHandle,
     acp_turn, provider_turn,
@@ -38,6 +39,7 @@ pub struct Inner {
     /// A pasta home das instruções pessoais e das chaves do CLI do `OpenCode`, se há uma.
     pub home: Option<PathBuf>,
     pub flush_interval: Duration,
+    pub tools: Arc<ToolSet>,
 }
 
 /// O workspace aberto num diretório.
@@ -101,6 +103,7 @@ impl Runtime {
                 claude_agent,
                 home: options.home,
                 flush_interval: options.flush_interval,
+                tools: Arc::new(ToolSet::native()),
             }),
         })
     }

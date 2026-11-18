@@ -158,7 +158,11 @@ fn turn_json(turn: &Turn) -> Value {
         "state": turn.state.as_str(),
         "stop_reason": stop_reason,
         "failure": failure,
-        "model": { "provider": turn.model.provider_id, "model": turn.model.model_id },
+        "model": {
+            "provider": turn.model.provider_id,
+            "model": turn.model.model_id,
+            "effort": turn.model.effort,
+        },
         "usage": turn.usage.map(output::usage),
         "started_at": turn.started_at.as_millis(),
         "finished_at": turn.finished_at.map(Timestamp::as_millis),
@@ -209,6 +213,9 @@ fn turn_heading(turn: &Turn) -> String {
         " · {}/{}",
         turn.model.provider_id, turn.model.model_id
     );
+    if let Some(effort) = turn.model.effort {
+        let _ = write!(heading, "[effort={}]", effort.as_str());
+    }
     heading
 }
 

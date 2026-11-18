@@ -10,6 +10,7 @@ use common::agent::{ClaudeAgent, chunk, idle, turn_start, update};
 use common::{Cli, output, stderr, stdout};
 use serde_json::{Value, json};
 use tokio::process::Command;
+use trama_core::{Effort, ModelRef};
 
 /// O `trama run` no Claude Agent, sem nenhuma chave de provider no ambiente.
 fn run(cli: &Cli, agent: &ClaudeAgent, args: &[&str]) -> Command {
@@ -26,6 +27,37 @@ fn script(steps: impl IntoIterator<Item = Value>) -> Value {
     let mut launch = turn_start();
     launch.extend(steps);
     json!([launch])
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_agent_model_flag_overrides_invalid_settings_and_persists_its_effort() {
+    let cli = Cli::new();
+    let agent = ClaudeAgent::new(&script([chunk("msg-1", "Olá"), idle("end_turn")]));
+    std::fs::create_dir_all(cli.instance()).unwrap();
+    std::fs::write(cli.instance().join("settings.json"), r#"{"model": 5}"#).unwrap();
+
+    let result = output(
+        cli.bare()
+            .env("TRAMA_HOME", cli.instance())
+            .env("TRAMA_CLAUDE_ACP_EXECUTABLE", agent.executable())
+            .args(["run", "--model", "claude-agent/default[effort=high]", "Oi"]),
+    )
+    .await;
+
+    assert_eq!(result.status.code(), Some(0), "{}", stderr(&result));
+    assert_eq!(stdout(&result), "Olá\n");
+    let db = cli.db();
+    let workspace = db.list_workspaces().unwrap()[0].id;
+    let threads = db.list_threads(workspace, false).unwrap();
+    assert_eq!(threads.len(), 1);
+    let transcript = db.load_transcript(threads[0].id).unwrap();
+    assert_eq!(
+        transcript.turns[0].turn.model,
+        ModelRef {
+            effort: Some(Effort::High),
+            ..ModelRef::new("claude-agent", "default")
+        }
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

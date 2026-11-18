@@ -30,6 +30,8 @@ pub mod server;
 #[path = "../../../trama-llm/tests/common/websocket.rs"]
 pub mod websocket;
 
+pub mod fifo;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

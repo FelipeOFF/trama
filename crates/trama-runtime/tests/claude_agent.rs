@@ -346,6 +346,7 @@ async fn a_turn_in_the_claude_agent_streams_its_reply_and_records_the_completed_
         ModelRef {
             provider_id: "claude-agent".to_owned(),
             model_id: "default".to_owned(),
+            effort: None,
         }
     );
     let transcript = env.other_connection().load_transcript(thread).unwrap();
