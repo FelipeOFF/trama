@@ -4,7 +4,7 @@
 //! transporte: o WebSocket manda o mesmo corpo e passa os eventos pelo mesmo mapper (F23).
 
 mod events;
-mod failure;
+pub(crate) mod failure;
 mod request;
 
 use std::fmt;
@@ -13,9 +13,12 @@ use std::time::Duration;
 
 use serde::Deserialize;
 use tokio_util::sync::CancellationToken;
-use trama_core::FailureCategory;
+use trama_core::{FailureCategory, ThreadId};
 
-use crate::credentials::{self, Credentials, ProviderId};
+use crate::auth::Auth;
+use crate::credentials::{Credentials, ProviderId};
+use crate::headers::{Headers, InvalidHeader};
+use crate::retry::{self, Transient};
 use crate::stream::{self, SseAttempt};
 use crate::{EventStream, Failure, Model, ModelsFuture, Provider, Request, RetryPolicy};
 
@@ -27,17 +30,12 @@ pub const DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";
 pub struct OpenAi {
     auth: Auth,
     base_url: String,
+    /// Os headers extras de um provider custom na Responses.
+    headers: Headers,
     client: reqwest::Client,
     retry: RetryPolicy,
-}
-
-/// De onde vem a chave de cada request.
-#[derive(Clone)]
-enum Auth {
-    /// A chave que quem chamou passou.
-    Key(String),
-    /// A chave resolvida a cada request: a variável de ambiente, senão a guardada.
-    Credentials(Arc<Credentials>),
+    /// As falhas que repetem além das da regra comum: o 404, só na OpenAI (F03).
+    transient: Transient,
 }
 
 impl OpenAi {
@@ -49,16 +47,35 @@ impl OpenAi {
     /// O provider no endereço padrão, com a chave resolvida nas credenciais a cada request:
     /// `OPENAI_API_KEY`, senão a chave guardada.
     pub fn from_credentials(credentials: Arc<Credentials>) -> Self {
-        OpenAi::with_auth(Auth::Credentials(credentials))
+        OpenAi::with_auth(Auth::Credentials(credentials, ProviderId::OpenAi))
     }
 
     fn with_auth(auth: Auth) -> Self {
         OpenAi {
             auth,
             base_url: DEFAULT_BASE_URL.to_owned(),
+            headers: Headers::default(),
             client: crate::http::client(crate::http::CONNECT_TIMEOUT),
             retry: RetryPolicy::default(),
+            transient: not_found,
         }
+    }
+
+    /// Um serviço que fala a Responses fora da OpenAI, como um provider custom: sem o 404 entre
+    /// as falhas que repetem.
+    pub(crate) fn compatible(base_url: String, auth: Auth) -> Self {
+        OpenAi {
+            transient: retry::no_more,
+            ..OpenAi::with_auth(auth).with_base_url(base_url)
+        }
+    }
+
+    pub(crate) fn set_auth(&mut self, auth: Auth) {
+        self.auth = auth;
+    }
+
+    pub(crate) fn add_header(&mut self, name: &str, value: &str) -> Result<(), InvalidHeader> {
+        self.headers.push(name, value)
     }
 
     /// Troca o endereço base, que já leva a versão (`…/v1`), para um proxy ou o servidor local
@@ -80,32 +97,30 @@ impl OpenAi {
         self
     }
 
-    /// A chave do request: a que quem chamou passou, ou a resolvida nas credenciais.
-    async fn api_key(&self) -> Result<String, Failure> {
-        match &self.auth {
-            Auth::Key(key) => Ok(key.clone()),
-            Auth::Credentials(credentials) => {
-                credentials::api_key(credentials.clone(), ProviderId::OpenAi).await
-            }
-        }
-    }
-
-    /// Um request a um caminho da API, como `/responses`, com a chave.
+    /// Um request a um caminho da API, como `/responses`, com os headers extras da thread
+    /// `session` e a chave, quando há uma.
     fn request(
         &self,
         method: reqwest::Method,
         path: &str,
-        api_key: &str,
+        session: Option<ThreadId>,
+        api_key: Option<&str>,
     ) -> reqwest::RequestBuilder {
         let url = format!("{}{path}", self.base_url.trim_end_matches('/'));
-        self.client.request(method, url).bearer_auth(api_key.trim())
+        let http = self
+            .headers
+            .apply(self.client.request(method, url), session);
+        match api_key {
+            Some(api_key) => http.bearer_auth(api_key.trim()),
+            None => http,
+        }
     }
 
     /// Os modelos da listagem `/models`. Ela só traz o id: o resto fica no padrão de
     /// [`Model::new`].
     async fn list_models(&self) -> Result<Vec<Model>, Failure> {
-        let api_key = self.api_key().await?;
-        let http = self.request(reqwest::Method::GET, "/models", &api_key);
+        let api_key = self.auth.key().await?;
+        let http = self.request(reqwest::Method::GET, "/models", None, api_key.as_deref());
         let response = http.send().await.map_err(|error| stream::network(&error))?;
         let status = response.status();
         if !status.is_success() {
@@ -158,14 +173,20 @@ impl Provider for OpenAi {
     fn stream(&self, request: Request, cancel: CancellationToken) -> EventStream {
         let provider = self.clone();
         let body = request::body(&request).to_string();
-        stream::spawn_with(cancel, self.retry, not_found, move || {
+        let session = request.session;
+        stream::spawn_with(cancel, self.retry, self.transient, move || {
             // Cada tentativa resolve a chave de novo e monta o request do zero.
             let provider = provider.clone();
             let body = body.clone();
             async move {
-                let api_key = provider.api_key().await?;
+                let api_key = provider.auth.key().await?;
                 let http = provider
-                    .request(reqwest::Method::POST, "/responses", &api_key)
+                    .request(
+                        reqwest::Method::POST,
+                        "/responses",
+                        session,
+                        api_key.as_deref(),
+                    )
                     .header("content-type", "application/json")
                     .body(body);
                 open(http).await

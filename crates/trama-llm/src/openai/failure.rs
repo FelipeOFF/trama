@@ -11,13 +11,13 @@ use crate::{Failure, failure};
 /// Um erro da API: no corpo de uma resposta de erro, num evento `error` ou numa resposta
 /// `failed`. O `code` e o `type` podem faltar ou vir `null`.
 #[derive(Debug, Default, Deserialize)]
-pub(super) struct ApiError {
+pub(crate) struct ApiError {
     #[serde(default)]
-    pub(super) message: Option<String>,
+    pub(crate) message: Option<String>,
     #[serde(default, rename = "type")]
-    pub(super) kind: Option<Value>,
+    pub(crate) kind: Option<Value>,
     #[serde(default)]
-    pub(super) code: Option<Value>,
+    pub(crate) code: Option<Value>,
 }
 
 impl ApiError {
@@ -32,7 +32,7 @@ impl ApiError {
 
     /// A falha de um erro que chegou no meio do stream, sem status: `Unknown` quando nem o
     /// `code` nem o `type` são conhecidos.
-    pub(super) fn into_failure(self) -> Failure {
+    pub(crate) fn into_failure(self) -> Failure {
         let category = self.category().unwrap_or(FailureCategory::Unknown);
         Failure::new(category, None, self.message.unwrap_or_default())
     }
@@ -46,7 +46,7 @@ struct ErrorBody {
 
 /// A falha de uma resposta com status de erro: pelo corpo, quando ele tem a forma de erro da API,
 /// senão pelo status, com o corpo como mensagem. O corpo cortado é erro de rede.
-pub(super) async fn error_response(response: reqwest::Response) -> Failure {
+pub(crate) async fn error_response(response: reqwest::Response) -> Failure {
     let status = response.status().as_u16();
     let retry_after = failure::retry_after(response.headers());
     let body = match response.text().await {

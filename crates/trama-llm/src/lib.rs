@@ -11,11 +11,15 @@
 //! runtime tokio, porque a resposta é lida numa task própria.
 
 pub mod anthropic;
+mod auth;
 mod catalog;
+mod chat;
 mod content;
 pub mod credentials;
+pub mod custom;
 mod event;
 mod failure;
+mod headers;
 mod http;
 pub mod openai;
 mod provider;

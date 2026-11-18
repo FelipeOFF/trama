@@ -5,6 +5,7 @@
 #![allow(dead_code, unused_imports)]
 
 pub mod anthropic;
+pub mod chat;
 pub mod keys;
 pub mod openai;
 pub mod server;

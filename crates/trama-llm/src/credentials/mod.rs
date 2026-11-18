@@ -342,7 +342,17 @@ impl Credentials {
     /// Uma variável vazia não conta. As variáveis valem mesmo quando o arquivo não decifra; sem
     /// variável, o erro do arquivo volta.
     pub fn resolve(&self, provider: &ProviderId) -> Result<Option<Resolved>, CredentialError> {
-        for &variable in provider.env_vars() {
+        self.resolve_with(provider, provider.env_vars())
+    }
+
+    /// Como [`Credentials::resolve`], lendo `variables` no lugar das variáveis do provider. Serve
+    /// aos providers custom, cuja variável vem do preset.
+    pub fn resolve_with(
+        &self,
+        provider: &ProviderId,
+        variables: &[&'static str],
+    ) -> Result<Option<Resolved>, CredentialError> {
+        for &variable in variables {
             if let Some(value) = (self.env)(variable) {
                 let value = value.trim();
                 if !value.is_empty() {
@@ -502,9 +512,30 @@ pub(crate) async fn api_key(
     credentials: Arc<Credentials>,
     provider: ProviderId,
 ) -> Result<String, Failure> {
+    let variables = provider.env_vars();
+    if let Some(key) = optional_api_key(credentials, provider.clone(), variables).await? {
+        return Ok(key);
+    }
+    let message = match variables {
+        [] => format!("nenhuma chave de API para {provider}: guarde uma nas credenciais do Trama"),
+        vars => format!(
+            "nenhuma chave de API para {provider}: defina {} ou guarde uma nas credenciais do Trama",
+            vars.join(" ou ")
+        ),
+    };
+    Err(Failure::new(FailureCategory::Authentication, None, message))
+}
+
+/// Como [`api_key`], lendo `variables` no lugar das variáveis do provider, e sem falhar quando
+/// não há chave: o request vai sem.
+pub(crate) async fn optional_api_key(
+    credentials: Arc<Credentials>,
+    provider: ProviderId,
+    variables: &'static [&'static str],
+) -> Result<Option<String>, Failure> {
     let resolved = {
         let provider = provider.clone();
-        tokio::task::spawn_blocking(move || credentials.resolve(&provider))
+        tokio::task::spawn_blocking(move || credentials.resolve_with(&provider, variables))
             .await
             .map_err(|error| {
                 Failure::new(
@@ -518,22 +549,14 @@ pub(crate) async fn api_key(
         Ok(Some(Resolved {
             credential: Credential::ApiKey { key },
             ..
-        })) => return Ok(key),
+        })) => return Ok(Some(key)),
+        Ok(None) => return Ok(None),
         Ok(Some(Resolved {
             credential: Credential::OAuth(_),
             ..
         })) => format!(
             "a credencial guardada para {provider} é um login por assinatura, não uma chave de API"
         ),
-        Ok(None) => match provider.env_vars() {
-            [] => {
-                format!("nenhuma chave de API para {provider}: guarde uma nas credenciais do Trama")
-            }
-            vars => format!(
-                "nenhuma chave de API para {provider}: defina {} ou guarde uma nas credenciais do Trama",
-                vars.join(" ou ")
-            ),
-        },
         Err(error) => format!("não foi possível ler a chave de {provider}: {error}"),
     };
     Err(Failure::new(FailureCategory::Authentication, None, message))
