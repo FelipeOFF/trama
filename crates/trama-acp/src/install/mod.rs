@@ -22,7 +22,8 @@ mod npm;
 mod registry;
 
 use std::ffi::{OsStr, OsString};
-use std::fs::{File, OpenOptions};
+use std::fs::{File, OpenOptions, TryLockError};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -171,6 +172,7 @@ impl Installer {
 
     /// A instalação atual ou, sem ela, a versão que o registry lista, instalada agora.
     pub async fn install(&self) -> Result<Installation, InstallError> {
+        let _guard = self.lock().await?;
         if let Some(current) = self.current() {
             return Ok(current);
         }
@@ -186,6 +188,7 @@ impl Installer {
     /// disco enquanto alguém a segura. Sem instalação atual, não faz nada: isso é
     /// [`Installer::install`].
     pub async fn update(&self) -> Result<Option<Update>, InstallError> {
+        let _guard = self.lock().await?;
         let Some(previous) = self.current() else {
             return Ok(None);
         };
@@ -203,7 +206,7 @@ impl Installer {
         }
         let current = self.install_release(&release).await?;
         self.point_to(&current)?;
-        self.prune();
+        self.prune_locked();
         Ok(Some(Update {
             installer: self.clone(),
             previous,
@@ -213,6 +216,13 @@ impl Installer {
 
     /// Apaga as instalações que não são a atual e que ninguém segura.
     pub fn prune(&self) {
+        let Ok(guard) = self.lock_file() else { return };
+        if guard.try_lock().is_ok() {
+            self.prune_locked();
+        }
+    }
+
+    fn prune_locked(&self) {
         let current = std::fs::read_to_string(self.agent_root().join(POINTER)).ok();
         let Ok(entries) = std::fs::read_dir(self.agent_root()) else {
             return;
@@ -230,6 +240,34 @@ impl Installer {
                     && let Err(error) = std::fs::remove_dir_all(&path)
                 {
                     tracing::warn!("could not remove {}: {error}", path.display());
+                }
+            }
+        }
+    }
+
+    fn lock_file(&self) -> Result<File, InstallError> {
+        let root = self.agent_root();
+        std::fs::create_dir_all(&root).map_err(InstallError::io(&root))?;
+        let path = root.join(".install.lock");
+        OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&path)
+            .map_err(InstallError::io(&path))
+    }
+
+    async fn lock(&self) -> Result<File, InstallError> {
+        let guard = self.lock_file()?;
+        loop {
+            match guard.try_lock() {
+                Ok(()) => return Ok(guard),
+                Err(TryLockError::WouldBlock) => {
+                    tokio::time::sleep(Duration::from_millis(10)).await
+                }
+                Err(TryLockError::Error(error)) => {
+                    return Err(InstallError::io(self.agent_root())(error));
                 }
             }
         }
@@ -509,7 +547,7 @@ impl Update {
                 tracing::warn!(
                     "the Claude Agent update failed to start; starting its previous installation: {error}"
                 );
-                let previous = self.roll_back()?;
+                let previous = self.roll_back().await?;
                 let agent =
                     Agent::start_installed(previous.clone(), crate::StartReason::UpdateFailed)
                         .await?;
@@ -523,7 +561,8 @@ impl Update {
     }
 
     /// Volta o ponteiro à instalação anterior e apaga a nova.
-    pub fn roll_back(self) -> Result<Installation, InstallError> {
+    pub async fn roll_back(self) -> Result<Installation, InstallError> {
+        let _guard = self.installer.lock().await?;
         let Update {
             installer,
             previous,
@@ -531,7 +570,7 @@ impl Update {
         } = self;
         installer.point_to(&previous)?;
         drop(current);
-        installer.prune();
+        installer.prune_locked();
         Ok(previous)
     }
 }
@@ -549,7 +588,13 @@ fn lease_file(dir: &Path) -> Result<File, InstallError> {
 
 /// Grava `bytes` em `path` por um arquivo ao lado, trocado de uma vez.
 fn write_atomically(path: &Path, bytes: &[u8]) -> Result<(), InstallError> {
-    let staging = path.with_extension("staging");
-    std::fs::write(&staging, bytes).map_err(InstallError::io(&staging))?;
-    std::fs::rename(&staging, path).map_err(InstallError::io(path))
+    let parent = path
+        .parent()
+        .expect("o arquivo da instalação tem diretório pai");
+    let mut staging = tempfile::NamedTempFile::new_in(parent).map_err(InstallError::io(parent))?;
+    staging.write_all(bytes).map_err(InstallError::io(path))?;
+    staging
+        .persist(path)
+        .map_err(|error| InstallError::io(path)(error.error))?;
+    Ok(())
 }

@@ -66,6 +66,23 @@ fn installer(server: &TestServer, root: &Path) -> Installer {
         .platform(PLATFORM)
 }
 
+#[tokio::test]
+async fn concurrent_installers_share_one_installation() {
+    let fake = FakeAgent::new(Script::new().handshake());
+    let server = TestServer::start().await;
+    let archive_path = serve_binary(&server, "0.107.0", agent_zip(&fake));
+    let root = tempfile::tempdir().unwrap();
+    let first = installer(&server, root.path());
+    let second = installer(&server, root.path());
+
+    let (a, b) = within(async { tokio::join!(first.install(), second.install()) }).await;
+    let (a, b) = (a.unwrap(), b.unwrap());
+    assert_eq!(a.dir(), b.dir());
+    assert_eq!(installations(root.path()).len(), 1);
+    assert_eq!(server.paths(), [REGISTRY.to_owned(), archive_path]);
+    let _agent = within(a.start()).await.unwrap();
+}
+
 /// O caminho de um arquivo de release no servidor de teste.
 fn release(version: &str, file: &str) -> String {
     format!("{RELEASES}v{version}/{file}")
