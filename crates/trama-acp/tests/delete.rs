@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Apagar a thread apaga a sessão dela no agente, quando ele permite (G07).
 
 mod common;

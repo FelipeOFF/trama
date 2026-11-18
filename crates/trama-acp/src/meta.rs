@@ -19,7 +19,7 @@ const ANCESTOR_INSTRUCTIONS: [&str; 5] = [
 ];
 
 /// O `_meta` de uma sessão da thread no checkout.
-pub(crate) fn session(setup: &SessionSetup) -> Map<String, Value> {
+pub fn session(setup: &SessionSetup) -> Map<String, Value> {
     let options = json!({
         "env": {
             "TRAMA_CURRENT_THREAD_ID": setup.thread.to_string(),
@@ -63,14 +63,12 @@ fn ancestor_instructions(setup: &SessionSetup) -> Vec<PathBuf> {
 }
 
 /// Resolve também o prefixo existente de um arquivo de instruções ainda ausente.
-pub(crate) fn canonical(path: &Path) -> PathBuf {
+pub fn canonical(path: &Path) -> PathBuf {
     for ancestor in path.ancestors() {
-        if let Ok(mut resolved) = ancestor.canonicalize() {
-            for component in path
-                .strip_prefix(ancestor)
-                .expect("o ancestral é prefixo")
-                .components()
-            {
+        if let Ok(mut resolved) = ancestor.canonicalize()
+            && let Ok(suffix) = path.strip_prefix(ancestor)
+        {
+            for component in suffix.components() {
                 match component {
                     std::path::Component::ParentDir => {
                         resolved.pop();

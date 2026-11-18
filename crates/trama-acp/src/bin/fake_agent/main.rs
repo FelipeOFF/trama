@@ -64,39 +64,28 @@ enum Step {
 }
 
 fn main() -> ExitCode {
-    let Some(dir) = std::env::args_os().nth(1).map(PathBuf::from) else {
-        eprintln!("usage: trama-acp-fake-agent <dir>");
-        return ExitCode::from(2);
-    };
-    let launches: Vec<Vec<Step>> = match std::fs::read(dir.join("script.json"))
-        .map_err(|error| error.to_string())
-        .and_then(|bytes| serde_json::from_slice(&bytes).map_err(|error| error.to_string()))
-    {
-        Ok(launches) => launches,
+    match execute() {
+        Ok(code) => code,
         Err(error) => {
-            eprintln!("fake agent: bad script in {}: {error}", dir.display());
-            return ExitCode::from(2);
+            let _ = writeln!(std::io::stderr(), "fake agent: {error}");
+            ExitCode::from(2)
         }
-    };
-    let launch = match claim_launch(&dir) {
-        Ok(launch) => launch,
-        Err(error) => {
-            eprintln!("fake agent: cannot record the launch: {error}");
-            return ExitCode::from(2);
-        }
-    };
-    let Some(steps) = launches.into_iter().nth(launch) else {
-        eprintln!("fake agent: no script for launch {launch}");
-        return ExitCode::from(2);
-    };
-    let record = dir.join(format!("received-{launch}.jsonl"));
-    let record = match File::create(&record) {
-        Ok(file) => file,
-        Err(error) => {
-            eprintln!("fake agent: cannot create {}: {error}", record.display());
-            return ExitCode::from(2);
-        }
-    };
+    }
+}
+
+fn execute() -> Result<ExitCode, Box<dyn std::error::Error>> {
+    let dir = std::env::args_os()
+        .nth(1)
+        .map(PathBuf::from)
+        .ok_or("usage: trama-acp-fake-agent <dir>")?;
+    let launches: Vec<Vec<Step>> =
+        serde_json::from_slice(&std::fs::read(dir.join("script.json"))?)?;
+    let launch = claim_launch(&dir)?;
+    let steps = launches
+        .into_iter()
+        .nth(launch)
+        .ok_or_else(|| format!("no script for launch {launch}"))?;
+    let record = File::create(dir.join(format!("received-{launch}.jsonl")))?;
     let mut agent = FakeAgent {
         input: BufReader::new(std::io::stdin().lock()).lines(),
         output: std::io::stdout(),
@@ -105,12 +94,12 @@ fn main() -> ExitCode {
         current: None,
     };
     for step in steps {
-        if let Some(code) = agent.run(step) {
-            return code;
+        if let Some(code) = agent.run(step)? {
+            return Ok(code);
         }
     }
-    while agent.read().is_some() {}
-    ExitCode::SUCCESS
+    while agent.read()?.is_some() {}
+    Ok(ExitCode::SUCCESS)
 }
 
 /// Toma o próximo número de processo, criando `launch-<n>.json` com o que este processo recebeu
@@ -136,7 +125,7 @@ fn claim_launch(dir: &Path) -> std::io::Result<usize> {
                 writeln!(file, "{launch}")?;
                 return Ok(n);
             }
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(error) => return Err(error),
         }
     }
@@ -156,105 +145,112 @@ struct FakeAgent {
 
 impl FakeAgent {
     /// Executa um passo; devolve o código de saída quando o processo deve parar.
-    fn run(&mut self, step: Step) -> Option<ExitCode> {
+    fn run(&mut self, step: Step) -> std::io::Result<Option<ExitCode>> {
         match step {
-            Step::Expect(method) => loop {
-                let Some(message) = self.read() else {
-                    eprintln!("fake agent: stdin closed while expecting {method}");
-                    return Some(ExitCode::FAILURE);
-                };
-                if message["method"] == method.as_str() {
-                    if let Some(id) = message.get("id") {
-                        self.current = Some(id.clone());
-                    }
-                    break None;
-                }
-            },
+            Step::Expect(method) => return self.expect(&method),
             Step::Reply(result) => {
                 let id = self.current.take();
-                self.write(&json!({"jsonrpc": "2.0", "id": id, "result": result}));
-                None
+                self.write(&json!({"jsonrpc": "2.0", "id": id, "result": result}))?;
             }
             Step::Fail {
                 code,
                 message,
                 data,
-            } => {
-                let id = self.current.take();
-                let mut error = json!({"code": code, "message": message});
-                if let Some(data) = data {
-                    error["data"] = data;
-                }
-                self.write(&json!({"jsonrpc": "2.0", "id": id, "error": error}));
-                None
-            }
+            } => return self.fail(code, message, data),
             Step::Notify { method, params } => {
-                self.write(&json!({"jsonrpc": "2.0", "method": method, "params": params}));
-                None
+                self.write(&json!({"jsonrpc": "2.0", "method": method, "params": params}))?;
             }
-            Step::Stderr(text) => {
-                eprint!("{text}");
-                None
-            }
-            Step::Spawn(command) => {
-                let (program, args) = command
-                    .split_first()
-                    .expect("a criação do processo exige um programa");
-                #[expect(
-                    clippy::zombie_processes,
-                    reason = "o filho fica no grupo do agente, para os testes verem o grupo morrer"
-                )]
-                let child = Command::new(program)
-                    .args(args)
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .spawn()
-                    .expect("agente falso: não deu para criar o processo");
-                let mut spawned = OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(&self.spawned)
-                    .expect("agente falso: não deu para abrir a lista de processos");
-                writeln!(spawned, "{}", child.id())
-                    .expect("agente falso: não deu para gravar um pid");
-                None
-            }
-            Step::SleepMs(millis) => {
-                std::thread::sleep(Duration::from_millis(millis));
-                None
-            }
+            Step::Stderr(text) => std::io::stderr().write_all(text.as_bytes())?,
+            Step::Spawn(command) => return self.spawn(&command).map(|()| None),
+            Step::SleepMs(millis) => std::thread::sleep(Duration::from_millis(millis)),
             Step::Request { id, method, params } => {
                 self.write(
                     &json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}),
-                );
-                None
+                )?;
             }
-            Step::Response(id) => loop {
-                let Some(message) = self.read() else {
-                    eprintln!("fake agent: stdin closed while expecting the response to {id}");
-                    return Some(ExitCode::FAILURE);
-                };
-                if message.get("method").is_none() && message["id"] == id {
-                    break None;
+            Step::Response(id) => return self.response(&id),
+            Step::Exit(code) => return Ok(Some(ExitCode::from(code))),
+        }
+        Ok(None)
+    }
+
+    fn fail(
+        &mut self,
+        code: i64,
+        message: String,
+        data: Option<Value>,
+    ) -> std::io::Result<Option<ExitCode>> {
+        let id = self.current.take();
+        let mut error = json!({"code": code, "message": message});
+        if let Some(data) = data {
+            error["data"] = data;
+        }
+        self.write(&json!({"jsonrpc": "2.0", "id": id, "error": error}))?;
+        Ok(None)
+    }
+
+    fn expect(&mut self, method: &str) -> std::io::Result<Option<ExitCode>> {
+        loop {
+            let Some(message) = self.read()? else {
+                writeln!(
+                    std::io::stderr(),
+                    "fake agent: stdin closed while expecting {method}"
+                )?;
+                return Ok(Some(ExitCode::FAILURE));
+            };
+            if message["method"] == method {
+                if let Some(id) = message.get("id") {
+                    self.current = Some(id.clone());
                 }
-            },
-            Step::Exit(code) => Some(ExitCode::from(code)),
+                return Ok(None);
+            }
         }
     }
 
-    /// A próxima mensagem do cliente, já gravada no registro; `None` quando o stdin fecha.
-    fn read(&mut self) -> Option<Value> {
-        let line = self.input.next()?.ok()?;
-        let message: Value = serde_json::from_str(&line).unwrap_or(Value::String(line));
-        writeln!(self.record, "{message}").expect("agente falso: não deu para gravar o registro");
-        Some(message)
+    fn response(&mut self, id: &Value) -> std::io::Result<Option<ExitCode>> {
+        loop {
+            let Some(message) = self.read()? else {
+                writeln!(
+                    std::io::stderr(),
+                    "fake agent: stdin closed while expecting the response to {id}"
+                )?;
+                return Ok(Some(ExitCode::FAILURE));
+            };
+            if message.get("method").is_none() && message["id"] == *id {
+                return Ok(None);
+            }
+        }
     }
 
-    fn write(&mut self, message: &Value) {
-        writeln!(self.output, "{message}").expect("agente falso: não deu para escrever no stdout");
-        self.output
-            .flush()
-            .expect("agente falso: não deu para descarregar o stdout");
+    fn spawn(&self, command: &[String]) -> std::io::Result<()> {
+        let (program, args) = command
+            .split_first()
+            .ok_or_else(|| std::io::Error::other("spawn requires a program"))?;
+        let child = Command::new(program)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+        let mut spawned = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.spawned)?;
+        writeln!(spawned, "{}", child.id())
+    }
+
+    /// A próxima mensagem do cliente, já gravada; `None` quando o stdin fecha.
+    fn read(&mut self) -> std::io::Result<Option<Value>> {
+        let Some(line) = self.input.next().transpose()? else {
+            return Ok(None);
+        };
+        let message: Value = serde_json::from_str(&line).unwrap_or(Value::String(line));
+        writeln!(self.record, "{message}")?;
+        Ok(Some(message))
+    }
+
+    fn write(&mut self, message: &Value) -> std::io::Result<()> {
+        writeln!(self.output, "{message}")?;
+        self.output.flush()
     }
 }

@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Os pedidos de elicitation do agente: chegam a quem chama, que responde, recusa ou cancela
 //! (G13).
 
@@ -50,7 +52,7 @@ async fn elicitation(stream: &mut TurnStream) -> ElicitationRequest {
     }
 }
 
-fn completed(events: &[TurnEvent]) -> bool {
+const fn completed(events: &[TurnEvent]) -> bool {
     matches!(
         events.last(),
         Some(TurnEvent::End(TurnEnd {

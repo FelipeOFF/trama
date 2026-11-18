@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! O cancelamento do turno (G08): `session/cancel`, `$/cancel_request`, `session/close` e, em
 //! último caso, o reinício do agente, contra o agente falso.
 

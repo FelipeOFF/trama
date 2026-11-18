@@ -25,7 +25,8 @@ impl<'a> Prompt<'a> {
     ///
     /// Antes do texto, o agente recebe a parte do transcript que a sessão ainda não viu: tudo,
     /// numa sessão nova, ou o que veio depois do cursor dela, como os turnos de outro provider.
-    pub fn in_turn(mut self, turn: TurnId, transcript: &'a [Message]) -> Self {
+    #[must_use]
+    pub const fn in_turn(mut self, turn: TurnId, transcript: &'a [Message]) -> Self {
         self.turn = Some((turn, transcript));
         self
     }
@@ -49,7 +50,7 @@ come from other agents or models.";
 
 /// O handoff das mensagens de `transcript` depois do último turno que a sessão viu, ou `None`
 /// quando não há nada que ela não tenha visto.
-pub(crate) fn handoff(transcript: &[Message], cursor: Option<TurnId>) -> Option<String> {
+pub fn handoff(transcript: &[Message], cursor: Option<TurnId>) -> Option<String> {
     let start = cursor
         .and_then(|turn| {
             transcript
@@ -90,7 +91,7 @@ fn render(message: &Message) -> Option<(bool, String)> {
         match block {
             ContentBlock::Text { text } => lines.push(text.clone()),
             ContentBlock::ToolUse { name, input, .. } => {
-                lines.push(format!("[tool] {name} {input}"))
+                lines.push(format!("[tool] {name} {input}"));
             }
             ContentBlock::ToolResult { content, .. } => {
                 lines.push(format!("<tool_result>\n{content}\n</tool_result>"));

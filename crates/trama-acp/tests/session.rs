@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! O `session/new` da thread, contra o agente falso.
 
 mod common;

@@ -53,7 +53,7 @@ impl Session {
     ) -> Self {
         process.routes.initial_config(&id, config);
         let mailbox = crate::session_events::Mailbox::new(&process, id.clone());
-        Session {
+        Self {
             id,
             cwd,
             process,
@@ -315,78 +315,140 @@ impl Turn {
                 }
                 inbound = self.inbound.recv() => inbound,
             };
-            let cancelling = stopping != Stopping::No;
-            match inbound {
-                None if cancelling => return Outcome::Cancelled,
-                None => return Outcome::Failed(self.process.ending().await.failure()),
-                Some(Inbound::Accepted(Ok(_))) => accepted = true,
-                // A mensagem não entrou na sessão: nada foi enviado.
-                Some(Inbound::Accepted(Err(_))) if cancelling => return Outcome::Cancelled,
-                Some(Inbound::Accepted(Err(error))) if is_disconnection(&error) => {
-                    return Outcome::Failed(self.process.ending().await.failure());
+            if let Some(outcome) = self
+                .receive(
+                    inbound,
+                    &mut accepted,
+                    stopping != Stopping::No,
+                    content,
+                    sender,
+                )
+                .await
+            {
+                return outcome;
+            }
+        }
+    }
+
+    async fn receive(
+        &mut self,
+        inbound: Option<Inbound>,
+        accepted: &mut bool,
+        cancelling: bool,
+        content: &mut Vec<ContentBlock>,
+        sender: &mpsc::Sender<TurnEvent>,
+    ) -> Option<Outcome> {
+        match inbound {
+            None if cancelling => Some(Outcome::Cancelled),
+            None => Some(Outcome::Failed(self.process.ending().await.failure())),
+            Some(Inbound::Accepted(result)) => self.acceptance(result, accepted, cancelling).await,
+            Some(Inbound::Closed(Err(error)))
+                if error.code != acp::ErrorCode::RESOURCE_NOT_FOUND
+                    && !is_disconnection(&error) =>
+            {
+                tracing::warn!(session = %self.session, "the ACP session did not close: {error}");
+                Some(self.restart_agent())
+            }
+            Some(Inbound::Closed(_)) => Some(Outcome::Cancelled),
+            Some(Inbound::Update(update)) => {
+                self.receive_update(*update, *accepted, content, sender)
+                    .await
+            }
+            Some(inbound) => {
+                self.receive_request(inbound, cancelling, sender).await;
+                None
+            }
+        }
+    }
+
+    async fn acceptance(
+        &self,
+        result: Result<schema::PromptResponse, acp::Error>,
+        accepted: &mut bool,
+        cancelling: bool,
+    ) -> Option<Outcome> {
+        match result {
+            Ok(_) => {
+                *accepted = true;
+                None
+            }
+            Err(_) if cancelling => Some(Outcome::Cancelled),
+            Err(error) if is_disconnection(&error) => {
+                Some(Outcome::Failed(self.process.ending().await.failure()))
+            }
+            Err(error) => Some(Outcome::Failed(agent_error(
+                error.code.value(),
+                &error.message,
+            ))),
+        }
+    }
+
+    async fn receive_update(
+        &self,
+        update: schema::SessionUpdate,
+        accepted: bool,
+        content: &mut Vec<ContentBlock>,
+        sender: &mpsc::Sender<TurnEvent>,
+    ) -> Option<Outcome> {
+        match update {
+            schema::SessionUpdate::StateUpdate(schema::StateUpdate::Idle(idle)) if accepted => {
+                // O trabalho que segue depois do turno entra antes do fim.
+                if let Some(work) = idle.background {
+                    let event = updates::background(work);
+                    external::apply(content, event.clone());
+                    send_turn_event(sender, TurnEvent::External(event)).await;
                 }
-                Some(Inbound::Accepted(Err(error))) => {
-                    return Outcome::Failed(agent_error(error.code.value(), &error.message));
+                Some(outcome(idle.stop_reason))
+            }
+            // Antes da resposta ao prompt, idle ainda descreve o estado anterior.
+            update => {
+                if let Some(event) = updates::translate(update) {
+                    external::apply(content, event.clone());
+                    send_turn_event(sender, TurnEvent::External(event)).await;
                 }
-                Some(Inbound::Closed(Err(error)))
-                    // Fechar uma sessão que o agente não tem mais conta como fechada.
-                    if error.code != acp::ErrorCode::RESOURCE_NOT_FOUND
-                        && !is_disconnection(&error) =>
-                {
-                    tracing::warn!(session = %self.session, "the ACP session did not close: {error}");
-                    return self.restart_agent();
+                None
+            }
+        }
+    }
+
+    async fn receive_request(
+        &mut self,
+        inbound: Inbound,
+        cancelling: bool,
+        sender: &mpsc::Sender<TurnEvent>,
+    ) {
+        match inbound {
+            Inbound::Permission(request, responder) => {
+                let request = *request;
+                let id = request.id.clone();
+                let options = request
+                    .options
+                    .iter()
+                    .map(|option| option.option_id.clone())
+                    .collect();
+                let open = ResponseChannel::Permission { options, responder };
+                if self.open(id, open, cancelling) {
+                    send_turn_event(sender, TurnEvent::Permission(request)).await;
                 }
-                Some(Inbound::Closed(_)) => return Outcome::Cancelled,
-                Some(Inbound::Permission(request, responder)) => {
-                    let request = *request;
-                    let id = request.id.clone();
-                    let options = request
-                        .options
-                        .iter()
-                        .map(|option| option.option_id.clone())
-                        .collect();
-                    let open = ResponseChannel::Permission { options, responder };
-                    if self.open(id, open, cancelling) {
-                        send_turn_event(sender, TurnEvent::Permission(request)).await;
-                    }
+            }
+            Inbound::Elicitation(request, responder) => {
+                let request = *request;
+                let id = request.id.clone();
+                if self.open(id, ResponseChannel::Elicitation(responder), cancelling) {
+                    send_turn_event(sender, TurnEvent::Elicitation(request)).await;
                 }
-                Some(Inbound::Elicitation(request, responder)) => {
-                    let request = *request;
-                    let id = request.id.clone();
-                    if self.open(id, ResponseChannel::Elicitation(responder), cancelling) {
-                        send_turn_event(sender, TurnEvent::Elicitation(request)).await;
-                    }
+            }
+            Inbound::ElicitationComplete(elicitation_id) => {
+                send_turn_event(sender, TurnEvent::ElicitationComplete { elicitation_id }).await;
+            }
+            Inbound::Child { session, update } => {
+                if let Some(event) = updates::translate(*update) {
+                    let session_id = session.to_string().into();
+                    send_turn_event(sender, TurnEvent::Child { session_id, event }).await;
                 }
-                Some(Inbound::ElicitationComplete(elicitation_id)) => {
-                    send_turn_event(sender, TurnEvent::ElicitationComplete { elicitation_id }).await;
-                }
-                Some(Inbound::Child { session, update }) => {
-                    if let Some(event) = updates::translate(*update) {
-                        let session_id = session.to_string().into();
-                        send_turn_event(sender, TurnEvent::Child { session_id, event }).await;
-                    }
-                }
-                Some(Inbound::Update(update)) => match *update {
-                    schema::SessionUpdate::StateUpdate(schema::StateUpdate::Idle(idle))
-                        if accepted =>
-                    {
-                        // O trabalho que segue depois do turno entra antes do fim.
-                        if let Some(work) = idle.background {
-                            let event = updates::background(work);
-                            external::apply(content, event.clone());
-                            send_turn_event(sender, TurnEvent::External(event)).await;
-                        }
-                        return outcome(idle.stop_reason);
-                    }
-                    // Um `idle` antes da resposta ao prompt é o estado anterior da sessão, como o
-                    // que o agente manda depois do `session/new`.
-                    update => {
-                        if let Some(event) = updates::translate(update) {
-                            external::apply(content, event.clone());
-                            send_turn_event(sender, TurnEvent::External(event)).await;
-                        }
-                    }
-                },
+            }
+            Inbound::Accepted(_) | Inbound::Closed(_) | Inbound::Update(_) => {
+                unreachable!("turn state is handled before requests")
             }
         }
     }

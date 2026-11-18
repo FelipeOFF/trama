@@ -22,7 +22,7 @@ impl SessionSetup {
     /// A sessão da thread no checkout montado dela.
     pub fn new(thread: ThreadId, checkout: impl Into<PathBuf>) -> Self {
         let checkout = checkout.into();
-        SessionSetup {
+        Self {
             thread,
             workspace: checkout.clone(),
             home: std::env::var_os("HOME").map(PathBuf::from),
@@ -32,12 +32,14 @@ impl SessionSetup {
     }
 
     /// O workspace cujas instruções continuam disponíveis ao agente (G16).
+    #[must_use]
     pub fn workspace(mut self, workspace: impl Into<PathBuf>) -> Self {
         self.workspace = workspace.into();
         self
     }
 
     /// O home da pessoa, injetável para executar sem depender do ambiente do Trama.
+    #[must_use]
     pub fn home(mut self, home: impl Into<PathBuf>) -> Self {
         self.home = Some(home.into());
         self
@@ -52,6 +54,7 @@ impl SessionSetup {
     }
 
     /// Mais uma config option que a thread quer na sessão nova, aplicada na ordem (G10).
+    #[must_use]
     pub fn config(mut self, config_id: impl Into<String>, setting: ConfigSetting) -> Self {
         self.config.push((config_id.into(), setting));
         self

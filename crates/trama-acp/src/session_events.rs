@@ -45,7 +45,7 @@ impl SessionEvents {
 
 /// Guarda updates desde a resposta de abertura, mas só encaminha pedidos após a assinatura.
 #[derive(Debug)]
-pub(crate) struct Mailbox {
+pub struct Mailbox {
     session: schema::SessionId,
     id: Option<RouteId>,
     routes: Routes,
@@ -97,50 +97,8 @@ impl Mailbox {
                     }
                     inbound = inbound.recv() => inbound,
                 };
-                let event = match inbound {
-                    None => break,
-                    Some(Inbound::Update(update)) => {
-                        updates::translate(*update).map(SessionEvent::External)
-                    }
-                    Some(Inbound::Child { session, update }) => {
-                        updates::translate(*update).map(|event| SessionEvent::Child {
-                            session_id: session.to_string().into(),
-                            event,
-                        })
-                    }
-                    Some(Inbound::ElicitationComplete(elicitation_id)) => {
-                        Some(SessionEvent::ElicitationComplete { elicitation_id })
-                    }
-                    Some(Inbound::Permission(request, responder)) => {
-                        let request = *request;
-                        let options = request
-                            .options
-                            .iter()
-                            .map(|option| option.option_id.clone())
-                            .collect();
-                        pending
-                            .track(
-                                request.id.clone(),
-                                ResponseChannel::Permission { options, responder },
-                                &mut withdrawals,
-                            )
-                            .then_some(SessionEvent::Permission(request))
-                    }
-                    Some(Inbound::Elicitation(request, responder)) => {
-                        let request = *request;
-                        pending
-                            .track(
-                                request.id.clone(),
-                                ResponseChannel::Elicitation(responder),
-                                &mut withdrawals,
-                            )
-                            .then_some(SessionEvent::Elicitation(request))
-                    }
-                    Some(other) => {
-                        other.interrupt();
-                        None
-                    }
-                };
+                let Some(inbound) = inbound else { break };
+                let event = background_event(inbound, &pending, &mut withdrawals);
                 if let Some(event) = event {
                     let _ = sender.send(event);
                 }
@@ -163,16 +121,64 @@ impl Drop for Mailbox {
         if let Some(id) = self.id {
             self.routes.remove_background(&self.session, id);
         }
-        if let Some(mut receiver) = self
+        let receiver = self
             .receiver
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .take()
-        {
+            .take();
+        if let Some(mut receiver) = receiver {
             receiver.close();
             while let Ok(event) = receiver.try_recv() {
                 event.interrupt();
             }
+        }
+    }
+}
+
+fn background_event(
+    inbound: Inbound,
+    pending: &Pending,
+    withdrawals: &mut JoinSet<(RequestId, agent_client_protocol::RequestCancellation)>,
+) -> Option<SessionEvent> {
+    match inbound {
+        Inbound::Update(update) => updates::translate(*update).map(SessionEvent::External),
+        Inbound::Child { session, update } => {
+            updates::translate(*update).map(|event| SessionEvent::Child {
+                session_id: session.to_string().into(),
+                event,
+            })
+        }
+        Inbound::ElicitationComplete(elicitation_id) => {
+            Some(SessionEvent::ElicitationComplete { elicitation_id })
+        }
+        Inbound::Permission(request, responder) => {
+            let request = *request;
+            let options = request
+                .options
+                .iter()
+                .map(|option| option.option_id.clone())
+                .collect();
+            pending
+                .track(
+                    request.id.clone(),
+                    ResponseChannel::Permission { options, responder },
+                    withdrawals,
+                )
+                .then_some(SessionEvent::Permission(request))
+        }
+        Inbound::Elicitation(request, responder) => {
+            let request = *request;
+            pending
+                .track(
+                    request.id.clone(),
+                    ResponseChannel::Elicitation(responder),
+                    withdrawals,
+                )
+                .then_some(SessionEvent::Elicitation(request))
+        }
+        other => {
+            other.interrupt();
+            None
         }
     }
 }

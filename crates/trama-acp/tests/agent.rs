@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! O processo do agente e o `initialize` do ACP v2, contra o agente falso.
 
 mod common;

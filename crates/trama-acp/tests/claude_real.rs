@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! O contrato com o Claude Agent real (`claude-agent-acp`). Desligado por padrão: usa a conta
 //! Claude logada no agente.
 //!
@@ -26,7 +28,11 @@ async fn the_claude_agent_answers_a_turn_in_pieces_until_idle() {
     let command = match AgentCommand::from_env() {
         Ok(Some(command)) => command,
         Ok(None) => {
-            eprintln!("TRAMA_CLAUDE_ACP_EXECUTABLE is not set; skipping the real agent test");
+            use std::io::Write as _;
+            let _ = writeln!(
+                std::io::stderr(),
+                "TRAMA_CLAUDE_ACP_EXECUTABLE is not set; skipping the real agent test"
+            );
             return;
         }
         Err(error) => panic!("{error}"),

@@ -24,7 +24,7 @@ pub struct Deadlines {
 
 impl Default for Deadlines {
     fn default() -> Self {
-        Deadlines {
+        Self {
             cancel: Duration::from_secs(10),
             close: Duration::from_secs(10),
         }
@@ -46,7 +46,7 @@ pub struct Agent {
 }
 
 #[derive(Debug)]
-pub(crate) struct Inner {
+pub struct Inner {
     /// O comando que sobe cada processo, também para o login por terminal.
     pub(crate) command: AgentCommand,
     deadlines: Deadlines,
@@ -65,19 +65,19 @@ impl Agent {
     /// padrão de cancelamento.
     ///
     /// Precisa ser chamado dentro de um runtime tokio: a conexão roda numa task própria.
-    pub async fn start(command: AgentCommand) -> Result<Agent, Error> {
-        Agent::start_with(command, Deadlines::default()).await
+    pub async fn start(command: AgentCommand) -> Result<Self, Error> {
+        Self::start_with(command, Deadlines::default()).await
     }
 
     /// Como [`Agent::start`], com outros prazos de cancelamento.
-    pub async fn start_with(command: AgentCommand, deadlines: Deadlines) -> Result<Agent, Error> {
+    pub async fn start_with(command: AgentCommand, deadlines: Deadlines) -> Result<Self, Error> {
         Self::launch(command, deadlines, StartReason::FirstUse, None).await
     }
 
     pub(crate) async fn start_installed(
         installation: crate::install::Installation,
         reason: StartReason,
-    ) -> Result<Agent, Error> {
+    ) -> Result<Self, Error> {
         Self::launch(
             installation.command().clone(),
             Deadlines::default(),
@@ -92,7 +92,7 @@ impl Agent {
         deadlines: Deadlines,
         reason: StartReason,
         installation: Option<crate::install::Installation>,
-    ) -> Result<Agent, Error> {
+    ) -> Result<Self, Error> {
         let stderr = Arc::new(StderrTail::default());
         let auth = AuthUpdates::new();
         let process = Process::start(
@@ -104,7 +104,7 @@ impl Agent {
             installation.clone(),
         )
         .await?;
-        Ok(Agent {
+        Ok(Self {
             inner: Arc::new(Inner {
                 command,
                 deadlines,
@@ -341,7 +341,7 @@ impl Agent {
 
 /// As capabilities de sessão que o processo anunciou no `initialize`: cada processo novo traz as
 /// dele.
-fn session_capabilities(process: &Process) -> Option<&schema::SessionCapabilities> {
+const fn session_capabilities(process: &Process) -> Option<&schema::SessionCapabilities> {
     process.init.capabilities.session.as_ref()
 }
 

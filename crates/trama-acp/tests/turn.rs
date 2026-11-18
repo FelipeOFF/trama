@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Um turno do agente: o prompt, os eventos externos aos pedaços e o fim no `idle`.
 
 mod common;

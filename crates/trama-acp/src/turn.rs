@@ -70,7 +70,7 @@ pub struct Failure {
 
 impl Failure {
     pub fn new(category: FailureCategory, message: impl Into<String>) -> Self {
-        Failure {
+        Self {
             category,
             message: message.into(),
         }

@@ -15,7 +15,7 @@ const STDERR_TAIL: usize = 2000;
 
 /// O Node.js a usar: o configurado, ou o primeiro `node` do PATH do login shell. A versão é
 /// conferida.
-pub(crate) async fn node(
+pub async fn node(
     configured: Option<&Path>,
     environment: &[(OsString, OsString)],
 ) -> Result<PathBuf, InstallError> {
@@ -57,7 +57,7 @@ pub(crate) async fn node(
 
 /// Instala `package` (`nome@versão`) em `dir` com o npm ao lado de `node`, ou o do PATH, e o
 /// cache em `cache`. Devolve o script que `node` roda para subir o agente.
-pub(crate) async fn install(
+pub async fn install(
     node: &Path,
     package: &str,
     dir: &Path,

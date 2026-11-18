@@ -26,8 +26,8 @@ pub enum RequestId {
 impl fmt::Display for RequestId {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            RequestId::Number(number) => write!(formatter, "{number}"),
-            RequestId::Text(text) => write!(formatter, "`{text}`"),
+            Self::Number(number) => write!(formatter, "{number}"),
+            Self::Text(text) => write!(formatter, "`{text}`"),
         }
     }
 }
@@ -35,8 +35,8 @@ impl fmt::Display for RequestId {
 impl From<&schema::RequestId> for RequestId {
     fn from(id: &schema::RequestId) -> Self {
         match id {
-            schema::RequestId::Number(number) => RequestId::Number(*number),
-            schema::RequestId::Str(text) => RequestId::Text(text.clone()),
+            schema::RequestId::Number(number) => Self::Number(*number),
+            schema::RequestId::Str(text) => Self::Text(text.clone()),
         }
     }
 }
@@ -236,10 +236,10 @@ fn content_value(value: Value) -> schema::ElicitationContentValue {
 
 /// Os pedidos abertos de um turno, que o turno e os [`Replies`] dele dividem.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct Pending(Arc<Mutex<PendingRequests>>);
+pub struct Pending(Arc<Mutex<PendingRequests>>);
 
 #[derive(Debug, Default)]
-pub(crate) struct PendingRequests {
+pub struct PendingRequests {
     /// Depois do fim do turno, nenhum pedido entra.
     closed: bool,
     requests: HashMap<RequestId, PendingRequest>,
@@ -253,7 +253,7 @@ struct PendingRequest {
 }
 
 #[derive(Debug)]
-pub(crate) enum ResponseChannel {
+pub enum ResponseChannel {
     Permission {
         /// Os ids das opções que o agente ofereceu.
         options: Vec<String>,
@@ -266,8 +266,8 @@ impl ResponseChannel {
     /// O sinal de que o agente desistiu do pedido.
     pub(crate) fn cancellation(&self) -> agent_client_protocol::RequestCancellation {
         match self {
-            ResponseChannel::Permission { responder, .. } => responder.cancellation(),
-            ResponseChannel::Elicitation(responder) => responder.cancellation(),
+            Self::Permission { responder, .. } => responder.cancellation(),
+            Self::Elicitation(responder) => responder.cancellation(),
         }
     }
 
@@ -275,12 +275,12 @@ impl ResponseChannel {
     /// elicitation como cancelada.
     pub(crate) fn interrupt(self) {
         let answered = match self {
-            ResponseChannel::Permission { responder, .. } => {
+            Self::Permission { responder, .. } => {
                 responder.respond(schema::RequestPermissionResponse::new(
                     schema::CancelledPermissionOutcome::new().into(),
                 ))
             }
-            ResponseChannel::Elicitation(responder) => responder.respond(
+            Self::Elicitation(responder) => responder.respond(
                 schema::CreateElicitationResponse::new(schema::ElicitationAction::Cancel),
             ),
         };
@@ -306,7 +306,7 @@ impl Pending {
         let request = pending
             .requests
             .remove(id)
-            .expect("o pedido foi validado sob a mesma guarda");
+            .ok_or_else(|| ReplyError::NotPending { id: id.clone() })?;
         drop(pending);
         request.watcher.abort();
         Ok((request.kind, value))
@@ -370,10 +370,7 @@ impl Pending {
 }
 
 /// O pedido de permissão do agente no formato do Trama.
-pub(crate) fn permission(
-    id: RequestId,
-    request: schema::RequestPermissionRequest,
-) -> PermissionRequest {
+pub fn permission(id: RequestId, request: schema::RequestPermissionRequest) -> PermissionRequest {
     use schema::PermissionOptionKind as Kind;
     let subject = request.subject.and_then(|subject| match subject {
         schema::RequestPermissionSubject::ToolCall(subject) => Some(PermissionSubject::ToolCall(
@@ -417,7 +414,7 @@ pub(crate) fn permission(
 
 /// A elicitation do agente no formato do Trama, quando ela é de uma sessão e num modo que o
 /// Trama mostra.
-pub(crate) fn elicitation(
+pub fn elicitation(
     id: RequestId,
     request: schema::CreateElicitationRequest,
 ) -> Option<ElicitationRequest> {

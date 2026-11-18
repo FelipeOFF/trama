@@ -46,10 +46,12 @@ pub fn tar_gz(entries: &[Entry]) -> Vec<u8> {
 
 /// O SHA-256 em hex minúsculo, como o registry dá.
 pub fn sha256(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    use std::fmt::Write as _;
+    let mut digest = String::new();
+    for byte in Sha256::digest(bytes) {
+        write!(digest, "{byte:02x}").unwrap();
+    }
+    digest
 }
 
 /// O registry com o Claude Agent `version` e as distribuições dadas, entre outros agentes.

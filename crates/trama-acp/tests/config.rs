@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Modos e modelos do agente como config options da sessão (G10).
 
 mod common;

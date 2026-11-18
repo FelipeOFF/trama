@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! A instalação e a atualização do Claude Agent (G05), contra o servidor local de teste no lugar
 //! do registry e das releases, e o Node.js e o npm falsos.
 

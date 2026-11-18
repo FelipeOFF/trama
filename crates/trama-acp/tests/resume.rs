@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Reabrir a thread: o `session/resume` da sessão guardada, a troca da sessão que se perdeu e o
 //! handoff do transcript que o agente ainda não viu (G07).
 

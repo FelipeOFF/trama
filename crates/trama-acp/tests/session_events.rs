@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Eventos da sessão entre turnos, observados pelo runtime (G03).
 mod common;
 

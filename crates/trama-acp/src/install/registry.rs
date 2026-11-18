@@ -10,20 +10,16 @@ use serde_json::Value;
 
 use super::{AGENT_ID, InstallError, NPM_PACKAGE, minimum_version};
 
-/// A cópia guardada do registry, com o ETag da resposta que a trouxe.
+/// A cópia guardada do registry, com o `ETag` da resposta que a trouxe.
 #[derive(Debug, Serialize, Deserialize)]
 struct Cached {
     etag: Option<String>,
     registry: Value,
 }
 
-/// O registry atual: pergunta com o ETag da cópia guardada e fica com ela no `304`. Sem resposta
+/// O registry atual: pergunta com o `ETag` da cópia guardada e fica com ela no `304`. Sem resposta
 /// do servidor, a cópia guardada vale.
-pub(crate) async fn fetch(
-    http: &reqwest::Client,
-    url: &str,
-    cache: &Path,
-) -> Result<Value, InstallError> {
+pub async fn fetch(http: &reqwest::Client, url: &str, cache: &Path) -> Result<Value, InstallError> {
     let mut cached: Option<Cached> = std::fs::read(cache)
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok());
@@ -85,14 +81,14 @@ fn save(path: &Path, cached: &Cached) {
 
 /// A versão do Claude Agent que o registry lista e como instalá-la nesta plataforma.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Release {
+pub struct Release {
     pub(crate) version: semver::Version,
     pub(crate) source: Source,
 }
 
 /// De onde vem a versão: o binário de release da plataforma ou o pacote npm.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Source {
+pub enum Source {
     Binary(BinaryRelease),
     /// O pacote com a versão, como `@agentclientprotocol/claude-agent-acp@0.107.0`.
     Npm {
@@ -102,7 +98,7 @@ pub(crate) enum Source {
 
 /// Um binário já validado contra a política do registry.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct BinaryRelease {
+pub struct BinaryRelease {
     pub(crate) archive: String,
     pub(crate) cmd: String,
     pub(crate) sha256: String,
@@ -110,7 +106,7 @@ pub(crate) struct BinaryRelease {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ArchiveFormat {
+pub enum ArchiveFormat {
     Zip,
     TarGz,
 }
@@ -145,7 +141,7 @@ struct Npx {
 /// A versão do Claude Agent no registry, conferida pela política: versão mínima, nome exato do
 /// pacote npm e, para o binário, as releases do `claude-agent-acp`, `.tar.gz` ou `.zip`, SHA-256
 /// em hex e comando relativo. O binário da plataforma vem antes do npm.
-pub(crate) fn release(
+pub fn release(
     registry: &Value,
     platform: Option<&str>,
     releases: &str,
@@ -202,7 +198,10 @@ fn check_binary(binary: &Binary, releases: &str) -> Result<Source, InstallError>
     }
     let format = if binary.archive.ends_with(".tar.gz") {
         ArchiveFormat::TarGz
-    } else if binary.archive.ends_with(".zip") {
+    } else if Path::new(&binary.archive)
+        .extension()
+        .is_some_and(|extension| extension == "zip")
+    {
         ArchiveFormat::Zip
     } else {
         return Err(InstallError::UnsupportedArchive {

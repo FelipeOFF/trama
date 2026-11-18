@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! O login da conta no agente (G11), contra o agente falso: o estado, o login por terminal com o
 //! reinício depois dele, o `auth/login` e o `auth/logout`.
 
@@ -36,7 +38,7 @@ fn status(script: Script, result: Value) -> Script {
     script.expect("auth/status").reply(result)
 }
 
-fn unauthenticated() -> AuthStatus {
+const fn unauthenticated() -> AuthStatus {
     AuthStatus {
         state: AuthState::Unauthenticated,
         accounts: Vec::new(),

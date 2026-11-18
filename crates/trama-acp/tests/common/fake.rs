@@ -16,7 +16,7 @@ pub struct Script {
 
 impl Script {
     pub fn new() -> Self {
-        Script::default()
+        Self::default()
     }
 
     /// Espera a próxima mensagem com este método; um pedido vira o pedido corrente.
@@ -150,7 +150,7 @@ pub struct Launch {
 impl FakeAgent {
     /// Um agente que sobe uma vez, com este roteiro.
     pub fn new(script: Script) -> Self {
-        FakeAgent::relaunching([script])
+        Self::relaunching([script])
     }
 
     /// Um agente que sobe uma vez por roteiro, com o mesmo comando: o primeiro processo segue o
@@ -160,7 +160,7 @@ impl FakeAgent {
         let launches: Vec<Vec<Value>> = scripts.into_iter().map(|script| script.steps).collect();
         let launches = serde_json::to_vec_pretty(&launches).unwrap();
         std::fs::write(dir.path().join("script.json"), launches).unwrap();
-        FakeAgent { dir }
+        Self { dir }
     }
 
     /// O comando que sobe o agente falso com estes roteiros.

@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Os pedidos de permissão do agente: chegam a quem chama e voltam com a escolha (G12).
 
 mod common;
@@ -63,7 +65,7 @@ async fn permission(stream: &mut TurnStream) -> PermissionRequest {
     }
 }
 
-fn completed(events: &[TurnEvent]) -> bool {
+const fn completed(events: &[TurnEvent]) -> bool {
     matches!(
         events.last(),
         Some(TurnEvent::End(TurnEnd {
