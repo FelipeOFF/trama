@@ -15,8 +15,9 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
-use reqwest::header::HeaderMap;
+use reqwest::header::{ACCEPT, HeaderMap};
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 use tokio_util::sync::CancellationToken;
 use trama_core::{FailureCategory, ThreadId};
 
@@ -205,6 +206,40 @@ impl OpenAi {
             Some(api_key) => http.bearer_auth(api_key.trim()),
             None => http,
         }
+    }
+
+    /// Lê a resposta JSON de um GET a um caminho da API, com a chave e os headers do provider:
+    /// status fora de 2xx vira a falha classificada, e corpo ilegível, falha `Internal`. `name` é
+    /// o nome do provider nas mensagens.
+    pub(crate) async fn get<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        name: &str,
+    ) -> Result<T, Failure> {
+        let bearer = self.auth.bearer().await?;
+        let key = bearer.as_ref().map(|bearer| bearer.key.as_str());
+        let mut http = self
+            .request(reqwest::Method::GET, path, None, key)
+            .header(ACCEPT, "application/json");
+        if let Some(bearer) = &bearer {
+            http = http.headers(bearer.headers.clone());
+        }
+        let response = http.send().await.map_err(|error| stream::network(&error))?;
+        let status = response.status();
+        if !status.is_success() {
+            return Err(failure::error_response(response).await);
+        }
+        let body = response
+            .text()
+            .await
+            .map_err(|error| stream::network(&error))?;
+        serde_json::from_str(&body).map_err(|error| {
+            Failure::new(
+                FailureCategory::Internal,
+                Some(status.as_u16()),
+                format!("resposta ilegível de {name}: {error}"),
+            )
+        })
     }
 
     /// Os modelos da listagem `/models`, com as capacidades da tabela fixa e do catálogo do

@@ -1,6 +1,8 @@
 //! O Grok por assinatura: o login com código de dispositivo (device flow OAuth, RFC 8628) e o
 //! provider no proxy do Grok pela Responses (F17, F18).
 
+mod models;
+
 use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
@@ -17,7 +19,7 @@ use crate::login::session::Subscription;
 use crate::login::{
     self, Availability, CLIENT_VERSION, DeviceCode, DevicePolling, Gate, LoginError, SignIn,
 };
-use crate::{EventStream, Failure, ModelsFuture, OpenAi, Provider, Request, RetryPolicy};
+use crate::{EventStream, Failure, Model, ModelsFuture, OpenAi, Provider, Request, RetryPolicy};
 
 /// O emissor OAuth da xAI.
 pub const DEFAULT_ISSUER: &str = "https://auth.x.ai";
@@ -28,6 +30,9 @@ pub const DEFAULT_CLIENT_ID: &str = "b1a00492-073a-47ea-816f-4c329264a828";
 
 /// O proxy do Grok, onde os turnos vão pela Responses.
 pub const DEFAULT_BASE_URL: &str = "https://cli-chat-proxy.grok.com/v1";
+
+/// Quanto a listagem de modelos espera a resposta, como na referência.
+const LISTING_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// O que o login pede à conta.
 const SCOPE: &str = "openid profile email offline_access grok-cli:access api:access";
@@ -224,16 +229,42 @@ impl Grok {
     }
 }
 
-impl Provider for Grok {
-    /// O catálogo da conta do Grok ainda não está no Trama: a listagem falha com o motivo.
-    fn models(&self) -> ModelsFuture<'_> {
-        Box::pin(async {
-            Err(Failure::new(
-                FailureCategory::Unknown,
+impl Grok {
+    /// Os modelos da listagem do proxy que o Trama usa (F24). Sem nenhum, a conta não tem acesso
+    /// a um modelo do Trama, e a listagem falha.
+    async fn list_models(&self) -> Result<Vec<Model>, Failure> {
+        let listing = tokio::time::timeout(
+            LISTING_TIMEOUT,
+            self.responses.get::<models::Listing>("/models", "Grok"),
+        )
+        .await
+        .map_err(|_| {
+            Failure::new(
+                FailureCategory::Timeout,
                 None,
-                "o catálogo de modelos do Grok ainda não está disponível no Trama",
-            ))
-        })
+                format!(
+                    "a listagem de modelos do Grok não respondeu em {} s",
+                    LISTING_TIMEOUT.as_secs()
+                ),
+            )
+        })??;
+        let models = listing.models();
+        if models.is_empty() {
+            return Err(Failure::new(
+                FailureCategory::PermissionDenied,
+                None,
+                "a conta do Grok não tem nenhum modelo que o Trama sabe usar",
+            ));
+        }
+        Ok(models)
+    }
+}
+
+impl Provider for Grok {
+    /// Os modelos da listagem do proxy, como na referência: só os que ela aceita, com a janela
+    /// de contexto e os níveis de esforço da listagem.
+    fn models(&self) -> ModelsFuture<'_> {
+        Box::pin(self.list_models())
     }
 
     fn stream(&self, request: Request, cancel: CancellationToken) -> EventStream {
