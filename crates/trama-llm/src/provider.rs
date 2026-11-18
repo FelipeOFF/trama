@@ -69,6 +69,10 @@ pub struct Request {
     /// Para que serve o request.
     #[serde(skip)]
     pub intent: Intent,
+    /// As repetições já consumidas pela rodada, quando o runtime reconstrói o request depois
+    /// de executar tools. Uma rodada nova começa em zero.
+    #[serde(skip)]
+    pub retry_attempts: u32,
 }
 
 impl Request {
@@ -84,6 +88,7 @@ impl Request {
             thinking: Thinking::Unrequested,
             thread: None,
             intent: Intent::default(),
+            retry_attempts: 0,
         }
     }
 

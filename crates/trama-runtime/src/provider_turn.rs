@@ -59,21 +59,27 @@ async fn run(
         root,
     };
     let mut usage = None;
+    let mut retry_attempts = 0;
     loop {
         let transcript = context
             .inner
             .db
             .run(move |db| db.load_transcript(thread))
             .await?;
-        let request = request(&context, &model, transcript, &system);
+        let mut request = request(&context, &model, transcript, &system);
+        request.retry_attempts = retry_attempts;
         let mut round = Round::new(&context);
         let end = round
             .run(model.provider.stream(request, context.cancel.clone()))
             .await;
         usage = added(usage, round.usage());
         let (reply, state) = match end? {
-            RoundEnd::Tools => continue,
-            RoundEnd::Retry { wait } => {
+            RoundEnd::Tools => {
+                retry_attempts = 0;
+                continue;
+            }
+            RoundEnd::Retry { attempt, wait } => {
+                retry_attempts = attempt;
                 tokio::select! {
                     () = tokio::time::sleep(wait) => continue,
                     () = context.cancel.cancelled() => (None, TurnState::Cancelled),
