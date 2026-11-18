@@ -9,6 +9,8 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 trama-core.workspace = true
@@ -19,7 +21,6 @@ trama-llm.workspace = true
 # O servidor local roteirizado vem dos testes do trama-llm, incluído pelo caminho, com as
 # dependências dele.
 futures-util.workspace = true
-serde_json.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "rt-multi-thread", "sync", "time"] }
 tokio-tungstenite.workspace = true

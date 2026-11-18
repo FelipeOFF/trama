@@ -5,6 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::RuntimeError;
+use crate::settings;
 
 /// A variável que troca o diretório da instância inteiro.
 pub const HOME_VAR: &str = "TRAMA_HOME";
@@ -53,6 +54,11 @@ impl Instance {
     /// O arquivo do banco da instância, `trama.db`.
     pub fn database(&self) -> PathBuf {
         self.dir.join(DATABASE)
+    }
+
+    /// O arquivo das settings da instância, `settings.json`.
+    pub fn settings(&self) -> PathBuf {
+        self.dir.join(settings::FILE_NAME)
     }
 
     /// Cria o diretório da instância, se falta, só com permissão do dono: as credenciais ficam

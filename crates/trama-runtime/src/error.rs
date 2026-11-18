@@ -3,6 +3,8 @@ use std::path::PathBuf;
 
 use trama_db::DbError;
 
+use crate::SettingsError;
+
 /// Erros do runtime.
 #[derive(Debug, thiserror::Error)]
 pub enum RuntimeError {
@@ -21,4 +23,28 @@ pub enum RuntimeError {
     /// O runtime parou antes de terminar a operação, como a thread do banco que caiu.
     #[error("o runtime parou antes de terminar a operação")]
     Stopped,
+    /// As settings da instância ou do workspace não puderam ser lidas.
+    #[error(transparent)]
+    Settings(#[from] SettingsError),
+    /// O provider não é um da M3a nem um custom das settings.
+    #[error(
+        "o provider `{provider}` não existe: use anthropic, openai, chatgpt, google, grok, \
+         copilot, openrouter, opencode, opencode-go ou um provider custom das settings"
+    )]
+    UnknownProvider { provider: String },
+    /// O modelo não está no catálogo do provider.
+    #[error("o modelo `{model}` não está no catálogo do provider `{provider}`")]
+    UnknownModel { provider: String, model: String },
+}
+
+impl RuntimeError {
+    /// Se o erro é de uso: um provider ou um modelo que não existe, ou settings que não valem.
+    pub const fn is_usage(&self) -> bool {
+        matches!(
+            self,
+            Self::UnknownProvider { .. }
+                | Self::UnknownModel { .. }
+                | Self::Settings(SettingsError::Malformed { .. } | SettingsError::Invalid { .. })
+        )
+    }
 }

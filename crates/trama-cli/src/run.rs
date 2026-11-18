@@ -2,7 +2,7 @@
 
 use std::io;
 
-use trama_runtime::{Instance, Prompt, Runtime, RuntimeError, TurnOutcome};
+use trama_runtime::{Instance, ModelSpec, Prompt, Runtime, RuntimeError, TurnOutcome};
 
 use crate::args::RunArgs;
 use crate::output::{self, Output};
@@ -21,10 +21,12 @@ enum RunError {
 }
 
 impl RunError {
-    /// O código de saída: o prompt vazio é um erro de uso.
+    /// O código de saída: o prompt vazio, um provider ou modelo que não existe e settings que não
+    /// valem são erros de uso.
     const fn status(&self) -> u8 {
         match self {
             Self::EmptyPrompt => output::USAGE,
+            Self::Runtime(error) if error.is_usage() => output::USAGE,
             Self::Stdin(_) | Self::CurrentDir(_) | Self::Runtime(_) => output::FAILED,
         }
     }
@@ -33,7 +35,7 @@ impl RunError {
 /// Roda o turno e devolve o código de saída do processo.
 pub async fn run(args: RunArgs) -> u8 {
     let mut output = Output::new(io::stdout(), io::stderr(), args.json);
-    match execute(args.prompt, &mut output).await {
+    match execute(args.prompt, args.model, &mut output).await {
         Ok(outcome) => {
             output.outcome(&outcome.turn);
             output::status(&outcome.turn.state)
@@ -47,15 +49,19 @@ pub async fn run(args: RunArgs) -> u8 {
 
 async fn execute(
     prompt: Option<String>,
+    model: Option<ModelSpec>,
     output: &mut Output<io::Stdout, io::Stderr>,
 ) -> Result<TurnOutcome, RunError> {
-    let prompt = read_prompt(prompt)?;
+    let mut prompt = Prompt::text(read_prompt(prompt)?);
+    if let Some(model) = model {
+        prompt = prompt.with_model(model);
+    }
     let runtime = Runtime::open(Instance::from_env()?).await?;
     let dir = std::env::current_dir().map_err(RunError::CurrentDir)?;
     let opened = runtime.open_workspace(dir).await?;
     output.workspace(&opened);
     let mut turn = runtime
-        .start_thread(opened.opened.checkout.id, Prompt::text(prompt))
+        .start_thread(opened.opened.checkout.id, prompt)
         .await?;
     while let Some(event) = turn.next_event().await {
         output.event(&event);

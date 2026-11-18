@@ -57,6 +57,12 @@ pub fn sse(name: &str, data: Value) -> String {
     format!("event: {name}\ndata: {data}\n\n")
 }
 
+/// O modelo padrão no catálogo que o servidor da Anthropic lista: 32 mil tokens de saída e sem
+/// thinking.
+pub fn default_catalog() -> Reply {
+    anthropic::listing(vec![anthropic::listed("claude-opus-5-5", 32_000)])
+}
+
 /// As pastas de um teste: a home, a instância e o diretório `projeto`, de onde o `trama` roda.
 pub struct Cli {
     pub dir: TempDir,
@@ -83,8 +89,10 @@ impl Cli {
         self.dir.path().join("projeto")
     }
 
-    /// O `trama` no projeto, com `TRAMA_HOME` na instância e a Anthropic no servidor local.
+    /// O `trama` no projeto, com `TRAMA_HOME` na instância e a Anthropic no servidor local, que
+    /// lista o [`default_catalog`].
     pub fn trama(&self, server: &TestServer) -> Command {
+        server.always("GET", "/v1/models", default_catalog());
         let mut command = self.bare();
         command
             .env("TRAMA_HOME", self.instance())

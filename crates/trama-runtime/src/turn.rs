@@ -7,18 +7,34 @@ use tokio::task::JoinHandle;
 use trama_core::{ContentBlock, FailureCategory, ThreadId, Turn, TurnId};
 use trama_llm::CancellationToken;
 
-use crate::RuntimeError;
+use crate::{ModelSpec, RuntimeError};
 
-/// O que a pessoa manda a uma thread.
+/// O que a pessoa manda a uma thread: os blocos e, quando ela escolhe, o modelo do turno.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Prompt {
     content: Vec<ContentBlock>,
+    model: Option<ModelSpec>,
 }
 
 impl Prompt {
     /// Um prompt com estes blocos.
     pub const fn new(content: Vec<ContentBlock>) -> Self {
-        Self { content }
+        Self {
+            content,
+            model: None,
+        }
+    }
+
+    /// O prompt com o modelo do turno, que fica sendo o da thread (H17).
+    #[must_use]
+    pub fn with_model(mut self, model: ModelSpec) -> Self {
+        self.model = Some(model);
+        self
+    }
+
+    /// O modelo pedido para o turno.
+    pub const fn model(&self) -> Option<&ModelSpec> {
+        self.model.as_ref()
     }
 
     /// Um prompt só com texto.

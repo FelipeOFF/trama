@@ -1049,4 +1049,15 @@ impl Db {
     pub fn checkout_availability(&self, id: CheckoutId) -> Result<Availability, DbError> {
         availability_of(&self.conn, id)
     }
+
+    /// Um checkout pelo id.
+    pub fn checkout(&self, id: CheckoutId) -> Result<Checkout, DbError> {
+        checkout(&self.conn, id)
+    }
+
+    /// A raiz atual do workspace, o caminho registrado do checkout da raiz; `None` quando o
+    /// workspace só tem checkouts fora dela.
+    pub fn workspace_root(&self, workspace: WorkspaceId) -> Result<Option<PathBuf>, DbError> {
+        repositories::workspace_root(&self.conn, workspace)
+    }
 }
