@@ -142,6 +142,24 @@ pub struct ToolDefinition {
     pub input_schema: Value,
 }
 
+impl ToolDefinition {
+    /// Uma tool de input livre: o modelo manda texto, não um objeto JSON, como o patch do
+    /// `apply_patch` (H12). Só vai a um modelo que aceita tool call livre
+    /// ([`crate::Model::freeform_tools`]); a chamada chega com o texto como input.
+    pub fn freeform(name: impl Into<String>, description: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            description: description.into(),
+            input_schema: serde_json::json!({ "type": "string" }),
+        }
+    }
+
+    /// Se o input da tool é texto livre, e não um objeto JSON.
+    pub fn is_freeform(&self) -> bool {
+        self.input_schema.get("type").and_then(Value::as_str) == Some("string")
+    }
+}
+
 /// Se o modelo pode chamar as tools do request (F14).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize)]
 #[serde(rename_all = "snake_case")]

@@ -38,11 +38,15 @@ pub struct Model {
     /// A API do modelo, nos providers que escolhem a API por modelo (Copilot, `OpenCode`). `None`
     /// é a API do próprio provider.
     pub api: Option<Api>,
+    /// Se o modelo aceita tool call livre: as tools custom da `OpenAI`, cujo input é texto e não
+    /// JSON, como o patch do `apply_patch` (H12). Como na referência, só os modelos da `OpenAI` e do
+    /// `ChatGPT` aceitam.
+    pub freeform_tools: bool,
 }
 
 impl Model {
-    /// Um modelo sem nada além do id: sem limites conhecidos, sem thinking, sem esforço e sem
-    /// betas, na API do provider.
+    /// Um modelo sem nada além do id: sem limites conhecidos, sem thinking, sem esforço, sem
+    /// betas e sem tool call livre, na API do provider.
     pub fn new(id: impl Into<String>) -> Self {
         let id = id.into();
         Self {
@@ -56,6 +60,7 @@ impl Model {
             can_disable_thinking: false,
             betas: Vec::new(),
             api: None,
+            freeform_tools: false,
         }
     }
 
