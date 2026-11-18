@@ -285,6 +285,22 @@ fn body(request: &Request) -> Value {
             }
         }
     }
+    // A API recusa `tool_choice` sem tools. `eager_input_streaming` fica de fora (F14).
+    if !request.tools.is_empty() {
+        let tools: Vec<Value> = request
+            .tools
+            .iter()
+            .map(|tool| {
+                json!({
+                    "name": tool.name,
+                    "description": tool.description,
+                    "input_schema": tool.input_schema,
+                })
+            })
+            .collect();
+        body["tools"] = Value::Array(tools);
+        body["tool_choice"] = json!({ "type": request.tool_choice.as_str() });
+    }
     body
 }
 

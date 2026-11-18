@@ -14,11 +14,14 @@ mod event;
 mod provider;
 mod sse;
 mod stream;
+mod tool_use;
 
 pub use anthropic::Anthropic;
 pub use catalog::{Api, Effort, Model, ModelsFuture, ThinkingMode};
 pub use event::{Failure, Outcome, StreamEnd, StreamEvent};
-pub use provider::{Intent, Provider, Request, Thinking};
+pub use provider::{
+    Intent, Provider, Request, Thinking, ToolChoice, ToolDefinition, UnsupportedToolChoice,
+};
 pub use stream::EventStream;
 /// O sinal de cancelamento que [`Provider::stream`] recebe.
 pub use tokio_util::sync::CancellationToken;
