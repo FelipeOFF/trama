@@ -13,6 +13,7 @@
 pub mod anthropic;
 mod catalog;
 mod content;
+pub mod credentials;
 mod event;
 mod failure;
 mod http;
