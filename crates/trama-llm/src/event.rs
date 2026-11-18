@@ -1,5 +1,6 @@
 //! Os eventos do stream e o fim dele.
 
+use serde_json::Value;
 use trama_core::{ContentBlock, FailureCategory, Reasoning, StopReason, TokenUsage};
 
 /// Um evento da resposta de um provider.
@@ -20,6 +21,23 @@ pub enum StreamEvent {
     /// O raciocínio do bloco terminou, com o dado opaco que o provider exige de volta no request
     /// seguinte, como a assinatura da Anthropic. Substitui o que os pedaços montaram.
     ThinkingDone { index: usize, reasoning: Reasoning },
+    /// O modelo abriu uma chamada de tool. O input chega depois, aos pedaços.
+    ToolUseStart {
+        index: usize,
+        /// O id da chamada, que o tool result cita.
+        id: String,
+        name: String,
+    },
+    /// O input da chamada até aqui, acumulado e fechado como JSON válido; substitui o anterior.
+    /// Serve para mostrar o input se formando, não para rodar a tool.
+    ToolUseInput { index: usize, input: Value },
+    /// A chamada terminou, com o input final.
+    ToolUseDone {
+        index: usize,
+        id: String,
+        name: String,
+        input: Value,
+    },
     /// O uso de tokens até aqui; substitui o anterior.
     Usage(TokenUsage),
     /// O fim do stream. É sempre o último evento.

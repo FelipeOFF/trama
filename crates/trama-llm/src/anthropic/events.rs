@@ -7,6 +7,7 @@ use trama_core::{FailureCategory, Reasoning, StopReason, TokenUsage};
 
 use crate::sse::SseEvent;
 use crate::stream::{SseMapper, Step};
+use crate::tool_use::ToolUses;
 use crate::{Failure, StreamEvent};
 
 /// Um evento da Messages API, pelo `type` do JSON. Um tipo novo cai em `Other` e é ignorado.
@@ -69,6 +70,8 @@ enum Block {
         #[serde(default)]
         signature: String,
     },
+    /// O input vem depois, em `input_json_delta`; o `input` do início é sempre vazio.
+    ToolUse { id: String, name: String },
     #[serde(other)]
     Other,
 }
@@ -83,6 +86,8 @@ enum Delta {
     Thinking { thinking: String },
     #[serde(rename = "signature_delta")]
     Signature { signature: String },
+    #[serde(rename = "input_json_delta")]
+    InputJson { partial_json: String },
     #[serde(other)]
     Other,
 }
@@ -113,6 +118,7 @@ pub(super) struct Messages {
     stop: Option<StopReason>,
     /// Os blocos de raciocínio abertos, por índice: o texto e a assinatura até aqui.
     thinking: HashMap<usize, (String, String)>,
+    tool_uses: ToolUses,
 }
 
 impl Messages {
@@ -169,6 +175,9 @@ impl SseMapper for Messages {
                     self.thinking.insert(index, (thinking.clone(), signature));
                     thinking_piece(index, thinking, steps);
                 }
+                Block::ToolUse { id, name } => {
+                    steps.push_back(self.tool_uses.start(index, id, name))
+                }
                 Block::Other => {}
             },
             Event::ContentBlockDelta { index, delta } => match delta {
@@ -184,9 +193,13 @@ impl SseMapper for Messages {
                         *whole = signature;
                     }
                 }
+                Delta::InputJson { partial_json } => {
+                    steps.extend(self.tool_uses.push(index, &partial_json));
+                }
                 Delta::Other => {}
             },
             Event::ContentBlockStop { index } => {
+                steps.extend(self.tool_uses.finish(index));
                 if let Some((thinking, signature)) = self.thinking.remove(&index) {
                     // Sem assinatura, o raciocínio fica como os pedaços o montaram.
                     if !signature.is_empty() {

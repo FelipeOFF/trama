@@ -1,5 +1,9 @@
 //! O trait de provider e o request que ele recebe.
 
+use std::fmt;
+use std::str::FromStr;
+
+use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 use trama_core::{Message, ThreadId};
 
@@ -40,6 +44,10 @@ pub struct Request {
     pub system: Option<String>,
     /// As mensagens do transcript, em ordem.
     pub messages: Vec<Message>,
+    /// As tools que o modelo pode chamar.
+    pub tools: Vec<ToolDefinition>,
+    /// Se o modelo pode chamar as tools.
+    pub tool_choice: ToolChoice,
     /// O limite de tokens da resposta.
     pub max_output_tokens: u32,
     /// A thread do request. Reaproveita a conexão do provider e vai nos headers que pedem thread.
@@ -49,15 +57,83 @@ pub struct Request {
 }
 
 impl Request {
-    /// Um request de conversa, sem system prompt e sem thread.
+    /// Um request de conversa, sem system prompt, sem tools e sem thread.
     pub fn new(model: impl Into<String>, messages: Vec<Message>, max_output_tokens: u32) -> Self {
         Request {
             model: model.into(),
             system: None,
             messages,
+            tools: Vec::new(),
+            tool_choice: ToolChoice::default(),
             max_output_tokens,
             session: None,
             intent: Intent::default(),
         }
     }
 }
+
+/// Uma tool que o modelo pode chamar.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolDefinition {
+    /// O nome com que o modelo chama a tool.
+    pub name: String,
+    /// O que a tool faz, para o modelo decidir quando chamá-la.
+    pub description: String,
+    /// O JSON Schema do input.
+    pub input_schema: Value,
+}
+
+/// Se o modelo pode chamar as tools do request (F14).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum ToolChoice {
+    /// O modelo decide se chama alguma.
+    #[default]
+    Auto,
+    /// O modelo não chama nenhuma, mesmo com as tools no request.
+    None,
+}
+
+impl ToolChoice {
+    /// O nome do valor, como nas APIs.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ToolChoice::Auto => "auto",
+            ToolChoice::None => "none",
+        }
+    }
+}
+
+impl fmt::Display for ToolChoice {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for ToolChoice {
+    type Err = UnsupportedToolChoice;
+
+    /// Lê `auto` ou `none`. Os outros valores das APIs (`any`, `tool`, `required`) são recusados.
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "auto" => Ok(ToolChoice::Auto),
+            "none" => Ok(ToolChoice::None),
+            other => Err(UnsupportedToolChoice(other.to_owned())),
+        }
+    }
+}
+
+/// Um `tool_choice` que o Trama não aceita, com o valor recusado.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnsupportedToolChoice(pub String);
+
+impl fmt::Display for UnsupportedToolChoice {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "tool_choice `{}` não é aceito: use `auto` ou `none`",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for UnsupportedToolChoice {}

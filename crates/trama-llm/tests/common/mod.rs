@@ -4,6 +4,7 @@
 // Cada arquivo de teste usa só uma parte deste módulo.
 #![allow(dead_code, unused_imports)]
 
+pub mod anthropic;
 pub mod server;
 
 use std::time::Duration;
@@ -19,15 +20,23 @@ pub const PATIENCE: Duration = Duration::from_secs(10);
 
 /// Uma mensagem do transcript com um bloco de texto.
 pub fn message(role: Role, text: &str) -> Message {
+    blocks(
+        role,
+        vec![ContentBlock::Text {
+            text: text.to_owned(),
+        }],
+    )
+}
+
+/// Uma mensagem do transcript com estes blocos.
+pub fn blocks(role: Role, content: Vec<ContentBlock>) -> Message {
     Message {
         id: MessageId::new(),
         thread_id: ThreadId::new(),
         turn_id: TurnId::new(),
         seq: 0,
         role,
-        content: vec![ContentBlock::Text {
-            text: text.to_owned(),
-        }],
+        content,
         created_at: Timestamp::from_millis(0),
     }
 }
