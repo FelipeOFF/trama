@@ -42,8 +42,20 @@ pub enum TurnEvent {
     Text { index: usize, text: String },
     /// Um pedaço do raciocínio do modelo.
     Thinking { index: usize, text: String },
-    /// O request falhou com um erro temporário e vai ser refeito do zero depois da espera. O que
-    /// chegou desde o início da tentativa foi descartado, e a próxima o substitui (F21).
+    /// O modelo pediu uma tool, e ela começou a rodar com o input completo.
+    ToolStarted {
+        /// O id da chamada.
+        id: String,
+        /// O nome da tool.
+        name: String,
+        /// O que a chamada faz, em poucas palavras, como o caminho lido; vazio numa tool que não
+        /// existe.
+        summary: String,
+    },
+    /// O request falhou com um erro temporário e vai ser refeito depois da espera. O texto que
+    /// chegou desde o início da tentativa foi descartado, e a próxima o substitui (F21). As tools
+    /// que a tentativa pediu ficam: as que terminaram, com o resultado, e as que ainda rodavam,
+    /// canceladas e sem saída (H14).
     Retrying {
         /// Quantas vezes o request já foi refeito, contando esta: 1 na primeira.
         attempt: u32,

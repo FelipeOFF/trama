@@ -1,0 +1,131 @@
+//! As tools nativas do turno de provider (H12) e o que elas dividem: o contrato de uma tool, o
+//! conjunto que o modelo vê e o contexto de uma chamada.
+//!
+//! Uma tool nova implementa [`Tool`] e entra em [`ToolSet::native`]; o laço das rodadas e o
+//! executor ([`Calls`]) não mudam. O que a tool devolve vai ao modelo, então as descrições, os
+//! resultados e os erros das tools ficam em inglês, como os textos da referência que o modelo lê.
+
+mod calls;
+mod grep;
+mod list_directory;
+mod path;
+mod read_file;
+
+use std::future::Future;
+use std::path::PathBuf;
+use std::pin::Pin;
+use std::sync::Arc;
+
+use serde::de::DeserializeOwned;
+use serde_json::Value;
+use trama_llm::ToolDefinition;
+
+pub use calls::Calls;
+
+/// A execução de uma chamada, que termina com a saída da tool.
+pub type ToolFuture = Pin<Box<dyn Future<Output = ToolOutput> + Send>>;
+
+/// Uma tool que o modelo pode chamar.
+pub trait Tool: Send + Sync {
+    /// O nome, a descrição e o schema do input, como o modelo os vê.
+    fn definition(&self) -> ToolDefinition;
+
+    /// Uma descrição curta da chamada, para quem acompanha o turno, como o caminho lido.
+    fn summary(&self, input: &Value) -> String;
+
+    /// Executa a chamada com o input completo.
+    fn run(&self, input: Value, context: ToolContext) -> ToolFuture;
+}
+
+/// O que uma chamada enxerga do turno.
+#[derive(Debug, Clone)]
+pub struct ToolContext {
+    /// A raiz do checkout da thread, de onde saem os caminhos relativos.
+    pub root: PathBuf,
+}
+
+/// O que a tool devolve ao modelo.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolOutput {
+    pub content: String,
+    /// Se a chamada falhou: o conteúdo diz por quê.
+    pub is_error: bool,
+}
+
+impl ToolOutput {
+    pub fn ok(content: impl Into<String>) -> Self {
+        Self {
+            content: content.into(),
+            is_error: false,
+        }
+    }
+
+    pub fn error(content: impl Into<String>) -> Self {
+        Self {
+            content: content.into(),
+            is_error: true,
+        }
+    }
+}
+
+impl From<Result<String, String>> for ToolOutput {
+    fn from(result: Result<String, String>) -> Self {
+        match result {
+            Ok(content) => Self::ok(content),
+            Err(content) => Self::error(content),
+        }
+    }
+}
+
+/// As tools de um turno, na ordem em que o request as oferece.
+pub struct ToolSet {
+    tools: Vec<(ToolDefinition, Arc<dyn Tool>)>,
+}
+
+impl ToolSet {
+    /// As tools nativas do Trama.
+    pub fn native() -> Self {
+        Self::new(vec![
+            Arc::new(read_file::ReadFile),
+            Arc::new(list_directory::ListDirectory),
+            Arc::new(grep::Grep),
+        ])
+    }
+
+    fn new(tools: Vec<Arc<dyn Tool>>) -> Self {
+        Self {
+            tools: tools
+                .into_iter()
+                .map(|tool| (tool.definition(), tool))
+                .collect(),
+        }
+    }
+
+    /// O que o request oferece ao modelo.
+    pub fn definitions(&self) -> Vec<ToolDefinition> {
+        self.tools.iter().map(|(tool, _)| tool.clone()).collect()
+    }
+
+    /// A tool com este nome.
+    pub fn get(&self, name: &str) -> Option<&Arc<dyn Tool>> {
+        self.tools
+            .iter()
+            .find(|(tool, _)| tool.name == name)
+            .map(|(_, tool)| tool)
+    }
+}
+
+/// O input da chamada no formato da tool, ou o erro que explica ao modelo o que veio errado.
+pub fn parse<T: DeserializeOwned>(input: Value) -> Result<T, String> {
+    serde_json::from_value(input).map_err(|error| format!("Invalid input: {error}"))
+}
+
+/// Roda `work` numa thread de bloqueio: as tools de arquivo leem o disco de forma síncrona.
+pub fn blocking(work: impl FnOnce() -> Result<String, String> + Send + 'static) -> ToolFuture {
+    Box::pin(async move {
+        tokio::task::spawn_blocking(work).await.map_or_else(
+            |_| ToolOutput::error("The tool stopped before finishing."),
+            ToolOutput::from,
+        )
+    })
+}

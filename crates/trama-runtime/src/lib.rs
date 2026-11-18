@@ -5,6 +5,10 @@
 //! um diretório, abre threads e executa os turnos delas contra o provider, gravando o parcial da
 //! resposta enquanto ela chega (H20) e o fim do turno numa transação só.
 //!
+//! O turno de provider anda em rodadas (H04, H28): o modelo pede as tools nativas, que rodam
+//! assim que o input de cada uma fecha, e recebe os resultados no request seguinte, até parar
+//! sem pedir tool.
+//!
 //! Cada turno em execução tem um [`TurnHandle`]: os [`TurnEvent`]s chegam por ele enquanto o
 //! turno anda, e o [`TurnOutcome`] sai dele no fim. O CLI e a UI são clientes desta API.
 //!
@@ -17,8 +21,12 @@ mod error;
 mod instance;
 mod model;
 mod options;
+mod projection;
 mod provider_turn;
+mod recorder;
+mod round;
 mod runtime;
+mod tools;
 mod turn;
 
 pub use error::RuntimeError;
