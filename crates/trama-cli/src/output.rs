@@ -7,9 +7,10 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use trama_core::external::ExternalEvent;
-use trama_core::{StopReason, Timestamp, TokenUsage, Turn, TurnState};
+use trama_core::{StopReason, ThreadId, Timestamp, TokenUsage, Turn, TurnState};
 use trama_runtime::{OpenWarning, SyncWarning, TurnEvent, WorkspaceOpened};
 
+use crate::children::{self, Children};
 use crate::external::{External, Shown};
 
 /// O código de saída de um turno `completed`.
@@ -47,6 +48,10 @@ pub struct Output<O, E> {
     shown: bool,
     /// O que já apareceu do conteúdo externo de um turno do agente.
     external: External,
+    /// O que já apareceu das threads filhas dos subagentes (H11).
+    children: Children,
+    /// A thread filha cujo texto deixou uma linha aberta no stderr.
+    child_line: Option<ThreadId>,
 }
 
 // Uma escrita que falha, como num pipe fechado, não muda o desfecho do turno.
@@ -60,6 +65,8 @@ impl<O: Write, E: Write> Output<O, E> {
             thinking: None,
             shown: false,
             external: External::new(),
+            children: Children::new(),
+            child_line: None,
         }
     }
 
@@ -114,6 +121,12 @@ impl<O: Write, E: Write> Output<O, E> {
             TurnEvent::SyncFailed { message } => self.note(format_args!(
                 "o checkout não foi sincronizado com a árvore: {message}"
             )),
+            TurnEvent::ChildStarted {
+                thread,
+                parent,
+                title,
+            } => self.child_started(*thread, *parent, title.as_deref()),
+            TurnEvent::Child { thread, event } => self.child(*thread, event),
             _ => {}
         }
     }
@@ -143,7 +156,55 @@ impl<O: Write, E: Write> Output<O, E> {
 
     /// Mostra um erro no stderr.
     pub fn error(&mut self, error: impl Display) {
+        self.close_child_line();
         let _ = writeln!(self.err, "erro: {error}");
+    }
+
+    /// Um subagente começou a trabalhar: a linha dele fica no nível de quem o abriu.
+    fn child_started(&mut self, thread: ThreadId, parent: ThreadId, title: Option<&str>) {
+        let depth = self.children.started(thread, parent);
+        self.close_line();
+        let mother = children::indent(depth - 1);
+        match title {
+            Some(title) => self.line(format_args!("{mother}· subagente: {title}")),
+            None => self.line(format_args!("{mother}· subagente")),
+        }
+    }
+
+    /// O que um subagente faz, recuado no nível da filha dele: o texto, que com `--json` não
+    /// aparece, e as linhas curtas.
+    fn child(&mut self, thread: ThreadId, event: &ExternalEvent) {
+        let Some((depth, shown)) = self.children.show(thread, event) else {
+            return;
+        };
+        self.close_line();
+        let indent = children::indent(depth);
+        match shown {
+            Shown::Note(line) => self.line(format_args!("{indent}· {line}")),
+            Shown::Text { .. } if self.json => {}
+            Shown::Text { text, separate } => {
+                if separate || self.child_line.is_some_and(|open| open != thread) {
+                    self.close_child_line();
+                }
+                let mut shown = String::new();
+                for (index, line) in text.split_inclusive('\n').enumerate() {
+                    if index > 0 || self.child_line.is_none() {
+                        shown.push_str(&indent);
+                    }
+                    shown.push_str(line);
+                }
+                let _ = self.err.write_all(shown.as_bytes());
+                let _ = self.err.flush();
+                self.child_line = (!text.ends_with('\n')).then_some(thread);
+            }
+        }
+    }
+
+    /// Termina a linha que o texto de um subagente deixou aberta no stderr.
+    fn close_child_line(&mut self) {
+        if self.child_line.take().is_some() {
+            let _ = writeln!(self.err);
+        }
     }
 
     /// Mostra o conteúdo externo: o texto do agente no stdout, com cada mensagem nova num
@@ -210,6 +271,7 @@ impl<O: Write, E: Write> Output<O, E> {
         if self.json || text.is_empty() {
             return;
         }
+        self.close_child_line();
         let _ = self.out.write_all(text.as_bytes());
         let _ = self.out.flush();
         self.open_line = !text.ends_with('\n');
@@ -217,7 +279,13 @@ impl<O: Write, E: Write> Output<O, E> {
 
     /// Uma linha curta no stderr.
     fn note(&mut self, line: impl Display) {
-        let _ = writeln!(self.err, "· {line}");
+        self.line(format_args!("· {line}"));
+    }
+
+    /// Uma linha no stderr, numa linha própria.
+    fn line(&mut self, line: impl Display) {
+        self.close_child_line();
+        let _ = writeln!(self.err, "{line}");
     }
 }
 
