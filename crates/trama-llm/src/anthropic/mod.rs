@@ -391,13 +391,15 @@ fn body(request: &Request) -> Value {
     if !system.is_empty() {
         body["system"] = Value::String(system.join("\n\n"));
     }
+    // O thinking pede o resumo: nos Claude 5, sem `display`, o raciocínio chega vazio (F27).
     match request.thinking {
         Thinking::Off => {}
         Thinking::Budget { tokens } => {
-            body["thinking"] = json!({ "type": "enabled", "budget_tokens": tokens });
+            body["thinking"] =
+                json!({ "type": "enabled", "budget_tokens": tokens, "display": "summarized" });
         }
         Thinking::Adaptive { effort } => {
-            body["thinking"] = json!({ "type": "adaptive" });
+            body["thinking"] = json!({ "type": "adaptive", "display": "summarized" });
             if let Some(effort) = effort {
                 body["output_config"] = json!({ "effort": effort.as_str() });
             }
