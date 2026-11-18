@@ -13,7 +13,7 @@ use trama_llm::{CancellationToken, EventStream, Failure, Outcome, StreamEnd, Str
 
 use crate::recorder::Recorder;
 use crate::runtime::Inner;
-use crate::tools::{Calls, ToolSet};
+use crate::tools::{Calls, NestedInstructions, ToolContext, ToolSet};
 use crate::{RuntimeError, TurnEvent};
 
 /// O que as rodadas de um turno dividem.
@@ -25,9 +25,19 @@ pub struct TurnContext {
     pub tools: Arc<ToolSet>,
     /// A raiz do checkout da thread.
     pub root: PathBuf,
+    /// Os arquivos de instrução aninhados do turno (H16).
+    pub instructions: NestedInstructions,
 }
 
 impl TurnContext {
+    /// O que as tools do turno enxergam: a raiz do checkout e as instruções aninhadas.
+    fn tool_context(&self) -> ToolContext {
+        ToolContext {
+            root: self.root.clone(),
+            instructions: self.instructions.clone(),
+        }
+    }
+
     /// Manda o evento a quem acompanha o turno. Quem consome pode ter parado de ler; o turno
     /// segue.
     fn notify(&self, event: TurnEvent) {
@@ -74,7 +84,7 @@ impl<'a> Round<'a> {
         Self {
             context,
             recorder: Recorder::new(context.inner.db.clone(), &context.turn),
-            calls: Calls::new(Arc::clone(&context.tools), context.root.clone()),
+            calls: Calls::new(Arc::clone(&context.tools), context.tool_context()),
             usage: None,
         }
     }

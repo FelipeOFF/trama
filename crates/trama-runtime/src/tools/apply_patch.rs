@@ -8,6 +8,7 @@
 use std::collections::HashSet;
 use std::fmt::Write;
 use std::io;
+use std::path::PathBuf;
 
 use serde_json::Value;
 use trama_llm::ToolDefinition;
@@ -116,7 +117,20 @@ fn apply(input: Value, context: &ToolContext) -> Result<String, String> {
         }
         let _ = writeln!(applied, "{}", line(change));
     }
-    Ok(format!("Applied the patch:\n{applied}"))
+    Ok(context
+        .instructions
+        .attach(format!("Applied the patch:\n{applied}"), &touched(&changes)))
+}
+
+/// Os caminhos reais que o patch tocou: os arquivos e, num movimento, também o destino.
+fn touched(changes: &[Change]) -> Vec<PathBuf> {
+    changes
+        .iter()
+        .flat_map(|change| match change {
+            Change::Write { file, .. } | Change::Remove { file } => vec![file.real.clone()],
+            Change::Move { file, to, .. } => vec![file.real.clone(), to.real.clone()],
+        })
+        .collect()
 }
 
 /// As mudanças do patch, conferidas contra os arquivos como estão agora, sem gravar nada.

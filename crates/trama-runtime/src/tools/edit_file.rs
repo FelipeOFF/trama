@@ -110,11 +110,12 @@ fn edit(input: Value, context: &ToolContext) -> Result<String, String> {
     file.write(&file.real, text.as_bytes(), creating)
         .map_err(|error| format!("`{}` cannot be written: {error}", input.path))?;
     let shown = file.shown(&file.real);
-    Ok(if creating {
+    let done = if creating {
         format!("Created `{shown}`.")
     } else {
         format!("Edited `{shown}` with {} edits.", input.edits.len())
-    })
+    };
+    Ok(context.instructions.attach(done, &[file.real]))
 }
 
 /// O texto em que as edições começam: o do arquivo, ou o da primeira edição, que cria o arquivo

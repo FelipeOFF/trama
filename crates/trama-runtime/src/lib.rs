@@ -34,6 +34,7 @@ mod error;
 mod instance;
 mod instructions;
 mod model;
+mod nested;
 mod options;
 mod projection;
 mod provider_turn;

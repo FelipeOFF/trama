@@ -1,4 +1,5 @@
-//! `read_file`: as linhas de um arquivo do checkout, numeradas, inteiras ou num intervalo.
+//! `read_file`: as linhas de um arquivo do checkout, numeradas, inteiras ou num intervalo, com os
+//! arquivos de instrução aninhados da pasta dele (H16).
 
 use std::fmt::Write;
 use std::io;
@@ -57,7 +58,14 @@ impl Tool for ReadFile {
     }
 
     fn run(&self, input: Value, context: ToolContext) -> ToolFuture {
-        blocking(move || read(input, &context))
+        blocking(move || {
+            let file = input["path"]
+                .as_str()
+                .and_then(|shown| path::resolve(&context.root, shown).ok());
+            let shown = read(input, &context)?;
+            let touched: Vec<_> = file.into_iter().map(|file| file.real).collect();
+            Ok(context.instructions.attach(shown, &touched))
+        })
     }
 }
 

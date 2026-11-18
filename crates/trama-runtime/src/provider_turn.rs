@@ -48,7 +48,7 @@ async fn run(
             Ok(db.thread_scope(thread)?.root)
         })
         .await?;
-    let system = system_prompt::for_turn(&inner, &turn).await?;
+    let (system, instructions) = system_prompt::for_turn(&inner, &turn).await?;
     let context = TurnContext {
         tools: Arc::new(inner.tools.for_model(model.model.freeform_tools)),
         inner,
@@ -56,6 +56,7 @@ async fn run(
         cancel,
         events,
         root,
+        instructions,
     };
     let mut usage = None;
     let mut retry_attempts = 0;

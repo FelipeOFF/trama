@@ -9,6 +9,7 @@ use trama_db::{Db, DbError};
 
 use crate::RuntimeError;
 use crate::instructions::{Instruction, Instructions};
+use crate::nested::NestedInstructions;
 use crate::runtime::Inner;
 
 /// A base, escrita do zero para o Trama (ADR 0001).
@@ -26,8 +27,12 @@ struct Place {
     repositories: Vec<PathBuf>,
 }
 
-/// O prompt de sistema do turno.
-pub async fn for_turn(inner: &Inner, turn: &Turn) -> Result<String, RuntimeError> {
+/// O prompt de sistema do turno e os arquivos aninhados que as tools podem anexar, sem os que o
+/// prompt já leva.
+pub async fn for_turn(
+    inner: &Inner,
+    turn: &Turn,
+) -> Result<(String, NestedInstructions), RuntimeError> {
     let thread = turn.thread_id;
     let mut place = inner.db.run(move |db| place(db, thread)).await?;
     let model = turn.model.clone();
@@ -41,7 +46,12 @@ pub async fn for_turn(inner: &Inner, turn: &Turn) -> Result<String, RuntimeError
             .map(PathBuf::as_path)
             .collect();
         let instructions = Instructions::load(&instance, home.as_deref(), &roots);
-        assemble(&model, &place, &instructions)
+        let nested = NestedInstructions::new(
+            &place.root,
+            &place.repositories,
+            instructions.loaded.iter().cloned(),
+        );
+        (assemble(&model, &place, &instructions), nested)
     })
     .await
     .map_err(|_| RuntimeError::Stopped)

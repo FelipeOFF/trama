@@ -11,7 +11,7 @@ mod edit_file;
 mod grep;
 mod list_directory;
 mod patch;
-mod path;
+pub mod path;
 mod read_file;
 mod walk;
 
@@ -25,6 +25,7 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 use trama_llm::ToolDefinition;
 
+pub use crate::nested::NestedInstructions;
 pub use calls::Calls;
 
 /// O fim do erro de uma tool de edição que não gravou nada.
@@ -50,6 +51,8 @@ pub trait Tool: Send + Sync {
 pub struct ToolContext {
     /// A raiz do checkout da thread, de onde saem os caminhos relativos.
     pub root: PathBuf,
+    /// Os arquivos de instrução aninhados que as tools anexam ao que leem ou editam (H16).
+    pub instructions: NestedInstructions,
 }
 
 /// O que a tool devolve ao modelo.

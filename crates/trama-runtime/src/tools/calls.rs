@@ -3,7 +3,6 @@
 //! `tool_use`, não na de término.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use serde_json::Value;
@@ -30,11 +29,11 @@ struct Call {
 }
 
 impl Calls {
-    /// O executor das tools de `tools`, com os caminhos relativos a `root`.
-    pub fn new(tools: Arc<ToolSet>, root: PathBuf) -> Self {
+    /// O executor das tools de `tools`, que rodam no contexto do turno.
+    pub fn new(tools: Arc<ToolSet>, context: ToolContext) -> Self {
         Self {
             tools,
-            context: ToolContext { root },
+            context,
             running: JoinSet::new(),
             calls: BTreeMap::new(),
         }
