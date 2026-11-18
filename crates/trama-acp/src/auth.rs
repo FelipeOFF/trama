@@ -2,13 +2,12 @@
 //! terminal, o `auth/login` e o `auth/logout`.
 
 use std::ffi::OsString;
-use std::path::PathBuf;
 
 use agent_client_protocol::v2::schema;
 use serde_json::Value;
 use tokio::sync::watch;
 
-use crate::{Agent, Error, StartReason};
+use crate::{API_KEY_ENV, Agent, AgentCommand, Error, StartReason};
 
 /// O método da notificação com que o agente avisa que o estado do login mudou.
 pub(crate) const STATUS_UPDATE: &str = "auth/status_update";
@@ -104,15 +103,10 @@ pub enum AuthMethodKind {
     Agent,
 }
 
-/// O comando do login por terminal: o programa do agente com os argumentos e o ambiente do
-/// método. Sair com 0 quer dizer que o login deu certo.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LoginCommand {
-    pub program: PathBuf,
-    pub args: Vec<OsString>,
-    /// As variáveis que o método pede, por cima do ambiente com que o agente sobe.
-    pub env: Vec<(String, String)>,
-}
+/// O comando do login por terminal, com o ambiente completo do agente e os extras do método.
+/// Quem abre o terminal deve limpar o ambiente herdado antes de aplicar [`AgentCommand::env`].
+/// Sair com 0 quer dizer que o login deu certo.
+pub type LoginCommand = AgentCommand;
 
 impl Agent {
     /// Os métodos de login que o agente anunciou. Os de tipo que o Trama não conhece ficam de
@@ -179,20 +173,16 @@ impl Agent {
         match self.auth_method(method)? {
             schema::AuthMethod::Terminal(terminal) => {
                 let command = &self.inner.command;
-                Ok(LoginCommand {
-                    program: command.program.clone(),
-                    args: command
-                        .args
-                        .iter()
-                        .cloned()
-                        .chain(terminal.args.iter().map(OsString::from))
-                        .collect(),
-                    env: terminal
+                let mut login = command.clone();
+                login.args.extend(terminal.args.iter().map(OsString::from));
+                login.env.extend(
+                    terminal
                         .env
                         .iter()
-                        .map(|var| (var.name.clone(), var.value.clone()))
-                        .collect(),
-                })
+                        .map(|var| (OsString::from(&var.name), OsString::from(&var.value))),
+                );
+                login.env.remove(std::ffi::OsStr::new(API_KEY_ENV));
+                Ok(login)
             }
             _ => Err(Error::AgentLogin {
                 method: method.to_owned(),

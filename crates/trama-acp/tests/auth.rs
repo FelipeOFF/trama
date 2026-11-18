@@ -213,7 +213,7 @@ async fn the_terminal_login_is_the_agent_command_with_the_method_args_and_env() 
         LoginCommand {
             program: command.program,
             args,
-            env: vec![("CLAUDE_LOGIN".to_owned(), "1".to_owned())],
+            env: [(OsString::from("CLAUDE_LOGIN"), OsString::from("1"))].into(),
         }
     );
     assert_eq!(
@@ -304,4 +304,46 @@ async fn logout_runs_only_when_the_agent_allows_it() {
     assert!(!without_login.can_sign_out());
     assert_eq!(refused.to_string(), "o agente não permite sair da conta");
     assert_eq!(methods(&refuses), ["initialize", "session/new"]);
+}
+
+#[tokio::test]
+async fn login_recebe_o_ambiente_inteiro_do_agente_sem_chave_de_api() {
+    use trama_acp::{API_KEY_ENV, Agent};
+    let fake = FakeAgent::relaunching([
+        handshake_with_login(Script::new()),
+        Script::new().handshake(),
+    ]);
+    let agent = within(Agent::start(
+        fake.command()
+            .env("HOME", "/home/pessoa")
+            .env("PATH", "/usr/bin:/bin")
+            .env("TRAMA_TEST_EXTRA", "preservado")
+            .env(API_KEY_ENV, "chave-falsa"),
+    ))
+    .await
+    .unwrap();
+    let login = agent.terminal_login("claude-login").unwrap();
+    let env: std::collections::BTreeMap<_, _> = login
+        .env
+        .iter()
+        .map(|(key, value)| {
+            (
+                key.to_string_lossy().into_owned(),
+                value.to_string_lossy().into_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(env.get("HOME").map(String::as_str), Some("/home/pessoa"));
+    assert_eq!(
+        env.get("TRAMA_TEST_EXTRA").map(String::as_str),
+        Some("preservado")
+    );
+    assert_eq!(env.get("CLAUDE_LOGIN").map(String::as_str), Some("1"));
+    assert!(!env.contains_key(API_KEY_ENV));
+    let login_agent = within(Agent::start(login)).await.unwrap();
+    assert_eq!(
+        fake.launched()[1].env.get("HOME"),
+        Some(&"/home/pessoa".to_owned())
+    );
+    drop(login_agent);
 }
