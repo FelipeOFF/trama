@@ -1,0 +1,28 @@
+//! Os argumentos do `trama`.
+
+use clap::{Args, Parser, Subcommand};
+
+/// Harness local de agentes de codificação.
+#[derive(Debug, Parser)]
+#[command(name = "trama", version)]
+pub struct Cli {
+    #[command(subcommand)]
+    pub command: Command,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum Command {
+    /// Manda um prompt numa thread nova do workspace do diretório atual e mostra a resposta
+    /// conforme ela chega.
+    Run(RunArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct RunArgs {
+    /// O prompt. Sem ele, o prompt é lido do stdin.
+    pub prompt: Option<String>,
+    /// Imprime só o resultado no fim, em JSON: thread, turno, estado, motivo de parada ou falha
+    /// e uso.
+    #[arg(long)]
+    pub json: bool,
+}

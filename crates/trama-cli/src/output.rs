@@ -1,0 +1,195 @@
+//! O que o `trama` mostra (H06): o texto da resposta no stdout conforme chega e o resto no stderr
+//! em linhas curtas, ou, com `--json`, só o resultado no fim.
+
+use std::fmt::Display;
+use std::io::Write;
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use trama_core::{StopReason, Timestamp, TokenUsage, Turn, TurnState};
+use trama_runtime::{OpenWarning, TurnEvent, WorkspaceOpened};
+
+/// O código de saída de um turno `completed`.
+pub const COMPLETED: u8 = 0;
+/// O código de saída de um turno `failed` ou de um erro antes do turno.
+pub const FAILED: u8 = 1;
+/// O código de saída de um turno `cancelled`, o de um processo interrompido por SIGINT.
+pub const CANCELLED: u8 = 130;
+/// O código de saída de um erro de uso.
+pub const USAGE: u8 = 2;
+
+/// A espera a partir da qual uma nova tentativa é avisada mesmo sem texto mostrado (F03).
+const VISIBLE_WAIT: Duration = Duration::from_secs(3);
+
+/// O código de saída do processo para o estado final do turno (H22).
+pub const fn status(state: &TurnState) -> u8 {
+    match state {
+        TurnState::Completed { .. } => COMPLETED,
+        TurnState::Cancelled => CANCELLED,
+        _ => FAILED,
+    }
+}
+
+/// Onde o `trama` escreve, e o que já escreveu na resposta em curso.
+#[derive(Debug)]
+pub struct Output<O, E> {
+    out: O,
+    err: E,
+    json: bool,
+    /// Se o stdout recebeu texto sem a quebra de linha do fim.
+    open_line: bool,
+    /// O bloco de raciocínio que já foi avisado.
+    thinking: Option<usize>,
+    /// Se a tentativa em curso já mostrou texto, que a próxima vai repetir.
+    shown: bool,
+}
+
+// Uma escrita que falha, como num pipe fechado, não muda o desfecho do turno.
+impl<O: Write, E: Write> Output<O, E> {
+    pub const fn new(out: O, err: E, json: bool) -> Self {
+        Self {
+            out,
+            err,
+            json,
+            open_line: false,
+            thinking: None,
+            shown: false,
+        }
+    }
+
+    /// Avisa quando o diretório virou um workspace novo ou o marcador não pôde ser gravado.
+    pub fn workspace(&mut self, opened: &WorkspaceOpened) {
+        if opened.created {
+            let root = opened.opened.checkout.root.display();
+            self.note(format_args!("{root} virou um workspace novo do Trama"));
+        }
+        for warning in &opened.opened.warnings {
+            match warning {
+                OpenWarning::MarkerNotWritten { dir, reason } => self.note(format_args!(
+                    "o marcador do checkout não foi gravado em {}: {reason}",
+                    dir.display()
+                )),
+            }
+        }
+    }
+
+    /// Mostra um evento do turno.
+    pub fn event(&mut self, event: &TurnEvent) {
+        match event {
+            TurnEvent::Text { text, .. } => self.text(text),
+            TurnEvent::Thinking { index, .. } => {
+                if self.thinking.replace(*index) != Some(*index) {
+                    self.note("pensando…");
+                }
+            }
+            TurnEvent::Retrying {
+                attempt,
+                wait,
+                message,
+                ..
+            } => self.retrying(*attempt, *wait, message),
+            _ => {}
+        }
+    }
+
+    /// Mostra o fim do turno: o resultado em JSON, ou a quebra de linha que faltou e, num turno
+    /// que não terminou bem, o motivo no stderr.
+    pub fn outcome(&mut self, turn: &Turn) {
+        if self.json {
+            let _ = writeln!(self.out, "{}", result(turn));
+        } else if self.open_line {
+            let _ = writeln!(self.out);
+        }
+        match &turn.state {
+            TurnState::Completed {
+                stop: StopReason::MaxTokens,
+            } => self.note("a resposta parou no limite de saída do modelo"),
+            TurnState::Completed {
+                stop: StopReason::Refusal,
+            } => self.note("o modelo recusou responder"),
+            TurnState::Failed {
+                category, message, ..
+            } => self.error(format_args!("{}: {message}", category.as_str())),
+            TurnState::Cancelled => self.note("turno cancelado"),
+            _ => {}
+        }
+    }
+
+    /// Mostra um erro no stderr.
+    pub fn error(&mut self, error: impl Display) {
+        let _ = writeln!(self.err, "erro: {error}");
+    }
+
+    /// Avisa a nova tentativa quando ela vai repetir o texto mostrado ou espera 3 s ou mais, e
+    /// começa a resposta nova numa linha própria.
+    fn retrying(&mut self, attempt: u32, wait: Duration, message: &str) {
+        if self.open_line {
+            let _ = writeln!(self.out);
+            self.open_line = false;
+        }
+        if self.shown || wait >= VISIBLE_WAIT {
+            let seconds = format!("{:.1}", wait.as_secs_f64()).replace('.', ",");
+            self.note(format_args!(
+                "nova tentativa ({attempt}) em {seconds} s: {message}"
+            ));
+        }
+        self.shown = false;
+        self.thinking = None;
+    }
+
+    fn text(&mut self, text: &str) {
+        self.shown = true;
+        if self.json || text.is_empty() {
+            return;
+        }
+        let _ = self.out.write_all(text.as_bytes());
+        let _ = self.out.flush();
+        self.open_line = !text.ends_with('\n');
+    }
+
+    /// Uma linha curta no stderr.
+    fn note(&mut self, line: impl Display) {
+        let _ = writeln!(self.err, "· {line}");
+    }
+}
+
+/// O resultado do turno em JSON: thread, turno, estado, motivo de parada ou falha e uso.
+fn result(turn: &Turn) -> Value {
+    let (stop_reason, failure) = match &turn.state {
+        TurnState::Completed { stop } => (Some(stop.as_str()), None),
+        TurnState::Failed {
+            category,
+            message,
+            resume_at,
+        } => (
+            None,
+            Some(json!({
+                "category": category.as_str(),
+                "message": message,
+                "resume_at": resume_at.map(Timestamp::as_millis),
+            })),
+        ),
+        _ => (None, None),
+    };
+    json!({
+        "thread": turn.thread_id.to_string(),
+        "turn": turn.id.to_string(),
+        "state": turn.state.as_str(),
+        "stop_reason": stop_reason,
+        "failure": failure,
+        "usage": turn.usage.map(usage),
+    })
+}
+
+fn usage(usage: TokenUsage) -> Value {
+    json!({
+        "input": usage.input,
+        "output": usage.output,
+        "cache_read": usage.cache_read,
+        "cache_write": usage.cache_write,
+    })
+}
+
+#[cfg(test)]
+#[path = "output_tests.rs"]
+mod tests;
