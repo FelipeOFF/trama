@@ -28,7 +28,7 @@ async fn turn_with(updates: Vec<Value>) -> Vec<TurnEvent> {
     }
     let fake = FakeAgent::new(script.idle("sess-1", Some("end_turn")));
     let (_agent, session) = session(&fake).await;
-    collect(session.prompt("Oi", CancellationToken::new())).await
+    collect(session.prompt("Oi", CancellationToken::new()).unwrap()).await
 }
 
 /// Os eventos externos do turno, sem o fim.
@@ -59,6 +59,27 @@ fn text(text: &str) -> ExternalContent {
     ExternalContent::Text {
         text: text.to_owned(),
     }
+}
+
+#[tokio::test]
+async fn tool_cards_use_portuguese_labels_when_a_provider_reads_them() {
+    let events = turn_with(vec![json!({
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": "call-1",
+        "title": "Editar main.rs",
+        "status": "completed",
+        "content": [{
+            "type": "diff",
+            "changes": [{"operation": "modify", "path": "/repo/src/main.rs"}],
+        }],
+    })])
+    .await;
+    assert_eq!(
+        trama_core::external::as_text(&content(&events)).as_ref(),
+        [ContentBlock::Text {
+            text: "Chamada de ferramenta: Editar main.rs (concluída)\nAlterações:\n```\nmodificado /repo/src/main.rs\n```".into(),
+        }],
+    );
 }
 
 #[tokio::test]
@@ -119,7 +140,7 @@ async fn a_tool_call_becomes_a_card_patched_by_its_id_with_content_diff_and_term
         patch: Some("diff --git a/x b/x\n".to_owned()),
     });
     let terminal = ToolCallSection::Terminal {
-        terminal_id: "term-1".to_owned(),
+        terminal_id: "term-1".into(),
     };
     let location = ToolCallLocation {
         path: "/repo/src/main.rs".to_owned(),
@@ -138,15 +159,15 @@ async fn a_tool_call_becomes_a_card_patched_by_its_id_with_content_diff_and_term
                 ..ToolCallPatch::new("call-1")
             }),
             ExternalEvent::ToolCallContent {
-                tool_call_id: "call-1".to_owned(),
+                tool_call_id: "call-1".into(),
                 section: ToolCallSection::Content(text("editado")),
             },
             ExternalEvent::ToolCallContent {
-                tool_call_id: "call-1".to_owned(),
+                tool_call_id: "call-1".into(),
                 section: diff.clone(),
             },
             ExternalEvent::ToolCallContent {
-                tool_call_id: "call-1".to_owned(),
+                tool_call_id: "call-1".into(),
                 section: terminal.clone(),
             },
             ExternalEvent::ToolCall(ToolCallPatch {
@@ -207,13 +228,13 @@ async fn a_terminal_of_the_agent_carries_its_output_decoded_from_base64() {
         [
             ExternalEvent::Terminal(TerminalPatch {
                 command: Patch::Set("cargo test".to_owned()),
-                cwd: Patch::Set("/repo".to_owned()),
+                cwd: Patch::Set("/repo".into()),
                 output: Patch::Set(b"ok\n".to_vec()),
                 size: Patch::Set(size),
                 ..TerminalPatch::new("term-1")
             }),
             ExternalEvent::TerminalOutput {
-                terminal_id: "term-1".to_owned(),
+                terminal_id: "term-1".into(),
                 data: vec![0xff, 0xfe, b'\n'],
             },
             ExternalEvent::Terminal(TerminalPatch {
@@ -227,7 +248,7 @@ async fn a_terminal_of_the_agent_carries_its_output_decoded_from_base64() {
         [ContentBlock::External(ExternalBlock::Terminal(
             ExternalTerminal {
                 command: Some("cargo test".to_owned()),
-                cwd: Some("/repo".to_owned()),
+                cwd: Some("/repo".into()),
                 output: vec![b'o', b'k', b'\n', 0xff, 0xfe, b'\n'],
                 exit_status: Some(exit),
                 size: Some(size),
@@ -284,18 +305,20 @@ async fn plans_notices_and_compactions_become_their_events() {
 
     let plan = Plan {
         plan_id: "plan-1".to_owned(),
-        entries: vec![
-            PlanEntry {
-                content: "Ler o código".to_owned(),
-                priority: PlanPriority::High,
-                status: PlanStatus::Completed,
-            },
-            PlanEntry {
-                content: "Escrever o teste".to_owned(),
-                priority: PlanPriority::Medium,
-                status: PlanStatus::InProgress,
-            },
-        ],
+        content: trama_core::external::PlanContent::Items {
+            entries: vec![
+                PlanEntry {
+                    content: "Ler o código".to_owned(),
+                    priority: PlanPriority::High,
+                    status: PlanStatus::Completed,
+                },
+                PlanEntry {
+                    content: "Escrever o teste".to_owned(),
+                    priority: PlanPriority::Medium,
+                    status: PlanStatus::InProgress,
+                },
+            ],
+        },
     };
     let warning = Notice {
         severity: NoticeSeverity::Warning,
@@ -314,11 +337,13 @@ async fn plans_notices_and_compactions_become_their_events() {
             ExternalEvent::Plan(plan.clone()),
             ExternalEvent::Plan(Plan {
                 plan_id: "plan-2".to_owned(),
-                entries: vec![PlanEntry {
-                    content: "Rascunho".to_owned(),
-                    priority: PlanPriority::Low,
-                    status: PlanStatus::Pending,
-                }],
+                content: trama_core::external::PlanContent::Items {
+                    entries: vec![PlanEntry {
+                        content: "Rascunho".to_owned(),
+                        priority: PlanPriority::Low,
+                        status: PlanStatus::Pending,
+                    }]
+                },
             }),
             ExternalEvent::PlanRemoved {
                 plan_id: "plan-2".to_owned(),
@@ -506,13 +531,13 @@ async fn the_state_of_the_session_and_the_background_work_become_their_events() 
     ];
     let background = vec![
         BackgroundWork::Terminal {
-            terminal_id: "term-1".to_owned(),
+            terminal_id: "term-1".into(),
         },
         BackgroundWork::ToolCall {
-            tool_call_id: "call-1".to_owned(),
+            tool_call_id: "call-1".into(),
         },
         BackgroundWork::Subagent {
-            session_id: "child-1".to_owned(),
+            session_id: "child-1".into(),
         },
     ];
     assert_eq!(
@@ -571,10 +596,10 @@ async fn the_work_that_goes_on_after_the_turn_arrives_before_the_end() {
     );
     let (_agent, session) = session(&fake).await;
 
-    let events = collect(session.prompt("Oi", CancellationToken::new())).await;
+    let events = collect(session.prompt("Oi", CancellationToken::new()).unwrap()).await;
 
     let background = vec![BackgroundWork::Terminal {
-        terminal_id: "term-1".to_owned(),
+        terminal_id: "term-1".into(),
     }];
     assert_eq!(
         events,
@@ -635,13 +660,13 @@ async fn subagents_and_the_messages_between_sessions_become_their_events() {
                 title: Patch::Set("Revisor".to_owned()),
                 description: Patch::Set("Revisa o diff".to_owned()),
                 state: Patch::Set(SessionState::Running),
-                cwd: Patch::Set("/repo/child".to_owned()),
-                additional_directories: Patch::Set(vec!["/repo/docs".to_owned()]),
+                cwd: Patch::Set("/repo/child".into()),
+                additional_directories: Patch::Set(vec!["/repo/docs".into()]),
                 ..SubagentPatch::new("child-1")
             }),
             ExternalEvent::SessionMessage(SessionMessagePatch {
-                sender_session_id: Patch::Set("sess-1".to_owned()),
-                recipient_session_id: Patch::Set("child-1".to_owned()),
+                sender_session_id: Patch::Set("sess-1".into()),
+                recipient_session_id: Patch::Set("child-1".into()),
                 content: Patch::Set(vec![text("Revise")]),
                 ..SessionMessagePatch::new("msg-1")
             }),
@@ -662,13 +687,13 @@ async fn subagents_and_the_messages_between_sessions_become_their_events() {
             ContentBlock::External(ExternalBlock::Subagent(Subagent {
                 title: Some("Revisor".to_owned()),
                 state: Some(SessionState::Idle),
-                cwd: Some("/repo/child".to_owned()),
-                additional_directories: vec!["/repo/docs".to_owned()],
+                cwd: Some("/repo/child".into()),
+                additional_directories: vec!["/repo/docs".into()],
                 ..Subagent::new("child-1")
             })),
             ContentBlock::External(ExternalBlock::SessionMessage(SessionMessage {
-                sender_session_id: Some("sess-1".to_owned()),
-                recipient_session_id: Some("child-1".to_owned()),
+                sender_session_id: Some("sess-1".into()),
+                recipient_session_id: Some("child-1".into()),
                 content: vec![text("Revise o diff")],
                 ..SessionMessage::new("msg-1")
             })),
@@ -715,14 +740,14 @@ async fn what_happens_in_a_subagent_session_arrives_as_an_event_of_that_child() 
     );
     let (_agent, session) = session(&fake).await;
 
-    let events = collect(session.prompt("Oi", CancellationToken::new())).await;
+    let events = collect(session.prompt("Oi", CancellationToken::new()).unwrap()).await;
 
     assert_eq!(
         events,
         [
             TurnEvent::External(ExternalEvent::Subagent(SubagentPatch::new("child-1"))),
             TurnEvent::Child {
-                session_id: "child-1".to_owned(),
+                session_id: "child-1".into(),
                 event: ExternalEvent::MessageChunk {
                     kind: MessageKind::Agent,
                     message_id: "agent-9".to_owned(),
@@ -730,11 +755,11 @@ async fn what_happens_in_a_subagent_session_arrives_as_an_event_of_that_child() 
                 },
             },
             TurnEvent::Child {
-                session_id: "child-1".to_owned(),
+                session_id: "child-1".into(),
                 event: ExternalEvent::Subagent(SubagentPatch::new("child-2")),
             },
             TurnEvent::Child {
-                session_id: "child-2".to_owned(),
+                session_id: "child-2".into(),
                 event: ExternalEvent::Notice(Notice {
                     severity: NoticeSeverity::Info,
                     title: "Neto".to_owned(),
@@ -791,7 +816,7 @@ async fn a_malformed_update_is_ignored_and_the_turn_goes_on() {
     );
     let (_agent, session) = session(&fake).await;
 
-    let events = collect(session.prompt("Oi", CancellationToken::new())).await;
+    let events = collect(session.prompt("Oi", CancellationToken::new()).unwrap()).await;
 
     assert_eq!(
         external(&events),
@@ -809,5 +834,28 @@ async fn a_malformed_update_is_ignored_and_the_turn_goes_on() {
             }))
         ),
         "{events:?}"
+    );
+}
+
+#[tokio::test]
+async fn plano_markdown_vira_evento_conteudo_e_texto_para_o_provider() {
+    let events = turn_with(vec![json!({
+        "sessionUpdate": "plan_update",
+        "plan": {"type": "markdown", "planId": "plan-md", "content": "# Plano\n\n- Conferir o ACP", "path": "/repo/PLAN.md"},
+    })]).await;
+    assert!(matches!(
+        external(&events).as_slice(),
+        [ExternalEvent::Plan(_)]
+    ));
+    let blocks = content(&events);
+    assert_eq!(
+        serde_json::to_value(&blocks[0]).unwrap()["markdown"],
+        json!("# Plano\n\n- Conferir o ACP")
+    );
+    assert_eq!(
+        trama_core::external::as_text(&blocks).as_ref(),
+        [ContentBlock::Text {
+            text: "Plano:\n# Plano\n\n- Conferir o ACP".into()
+        }]
     );
 }

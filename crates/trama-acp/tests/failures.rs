@@ -35,7 +35,7 @@ async fn an_error_answer_to_the_prompt_ends_the_turn_failed_with_the_acp_error()
     );
     let (_agent, session) = session(&fake).await;
 
-    let events = collect(session.prompt("Oi", CancellationToken::new())).await;
+    let events = collect(session.prompt("Oi", CancellationToken::new()).unwrap()).await;
 
     assert_eq!(
         events,
@@ -59,7 +59,7 @@ async fn an_error_stop_reason_ends_the_turn_failed_with_the_acp_error_and_keeps_
     );
     let (_agent, session) = session(&fake).await;
 
-    let events = collect(session.prompt("Oi", CancellationToken::new())).await;
+    let events = collect(session.prompt("Oi", CancellationToken::new()).unwrap()).await;
 
     assert_eq!(
         events,
@@ -97,8 +97,8 @@ async fn the_auth_required_error_ends_the_turn_as_an_authentication_failure() {
         content: vec![],
     })];
 
-    let refused = collect(session.prompt("Oi", CancellationToken::new())).await;
-    let stopped = collect(session.prompt("Oi", CancellationToken::new())).await;
+    let refused = collect(session.prompt("Oi", CancellationToken::new()).unwrap()).await;
+    let stopped = collect(session.prompt("Oi", CancellationToken::new()).unwrap()).await;
 
     assert_eq!(refused, expected, "no erro do session/prompt");
     assert_eq!(stopped, expected, "no stopReason do idle");
@@ -119,18 +119,15 @@ async fn a_prompt_while_the_turn_is_open_is_refused_without_sending_and_the_open
             .update("sess-1", agent_chunk("agent-1", "Olá")),
     );
     let (_agent, session) = session(&fake).await;
-    let mut open = session.prompt("Oi", CancellationToken::new());
+    let mut open = session.prompt("Oi", CancellationToken::new()).unwrap();
     assert_eq!(next(&mut open).await, Some(agent_piece("agent-1", "Olá")));
 
-    let refused = collect(session.prompt("De novo", CancellationToken::new())).await;
+    let refused = session
+        .prompt("De novo", CancellationToken::new())
+        .unwrap_err();
 
-    assert_eq!(
-        refused,
-        [TurnEvent::End(TurnEnd {
-            outcome: failed(FailureCategory::Unknown, BUSY),
-            content: vec![],
-        })]
-    );
+    assert_eq!(refused, trama_acp::PromptRefusal::Busy);
+    assert_eq!(refused.to_string(), BUSY);
     assert_eq!(
         fake.params("session/prompt"),
         [json!({"sessionId": "sess-1", "prompt": [{"type": "text", "text": "Oi"}]})]
@@ -157,19 +154,14 @@ async fn a_prompt_while_the_agent_works_on_its_own_is_refused_until_it_goes_idle
     );
     let (agent, session) = session(&fake).await;
 
-    let refused = collect(session.prompt("Oi", CancellationToken::new())).await;
+    let refused = session.prompt("Oi", CancellationToken::new()).unwrap_err();
     within(agent.new_session(ThreadId::new(), CHECKOUT.as_ref()))
         .await
         .unwrap();
-    let accepted = collect(session.prompt("Oi", CancellationToken::new())).await;
+    let accepted = collect(session.prompt("Oi", CancellationToken::new()).unwrap()).await;
 
-    assert_eq!(
-        refused,
-        [TurnEvent::End(TurnEnd {
-            outcome: failed(FailureCategory::Unknown, BUSY),
-            content: vec![],
-        })]
-    );
+    assert_eq!(refused, trama_acp::PromptRefusal::Busy);
+    assert_eq!(refused.to_string(), BUSY);
     assert_eq!(
         accepted,
         [TurnEvent::End(TurnEnd {
@@ -180,4 +172,37 @@ async fn a_prompt_while_the_agent_works_on_its_own_is_refused_until_it_goes_idle
         })]
     );
     assert_eq!(fake.params("session/prompt").len(), 1);
+}
+
+#[tokio::test]
+async fn falta_de_login_na_abertura_retomada_e_opcoes_tem_categoria_tipada() {
+    use trama_acp::{Error, SessionBinding, SessionSetup};
+    for method in ["session/new", "session/resume", "session/options"] {
+        let fake = FakeAgent::new(
+            Script::new()
+                .handshake_with(json!({"session": {"options": {}}}))
+                .expect(method)
+                .fail(-32000, "Entre na conta"),
+        );
+        let agent = common::start(&fake).await;
+        let setup = SessionSetup::new(ThreadId::new(), CHECKOUT);
+        let error = match method {
+            "session/new" => within(agent.open_session(&setup)).await.unwrap_err(),
+            "session/resume" => within(agent.resume_session(
+                &setup,
+                &SessionBinding {
+                    session_id: "sess-1".into(),
+                    cwd: CHECKOUT.into(),
+                    cursor: None,
+                },
+            ))
+            .await
+            .unwrap_err(),
+            _ => within(agent.session_options(CHECKOUT.as_ref()))
+                .await
+                .unwrap_err(),
+        };
+        assert!(error.to_string().contains("Entre na conta"));
+        assert!(matches!(error, Error::Authentication { .. }));
+    }
 }

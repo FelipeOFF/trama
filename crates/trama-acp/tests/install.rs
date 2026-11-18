@@ -12,16 +12,98 @@ use common::install::{
 use common::server::{Reply, TestServer};
 use common::{FakeAgent, Script, within};
 use serde_json::{Value, json};
-use trama_acp::AgentCommand;
 use trama_acp::install::{Distribution, Installation, Installer};
+use trama_acp::{AgentCommand, StartReason};
 
 const PLATFORM: &str = "darwin-aarch64";
+
+#[test]
+fn prune_installations_in_child() {
+    if let Some(root) = std::env::var_os("TRAMA_TEST_PRUNE_ROOT") {
+        Installer::new(root).prune();
+    }
+}
+
+async fn prune_in_another_process(root: &Path) {
+    let output = within(
+        tokio::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "prune_installations_in_child"])
+            .env("TRAMA_TEST_PRUNE_ROOT", root)
+            .output(),
+    )
+    .await
+    .unwrap();
+    assert!(output.status.success(), "{output:?}");
+}
+
+#[tokio::test]
+async fn a_live_agent_keeps_its_installation_even_when_another_process_prunes() {
+    let old_fake = FakeAgent::new(Script::new().handshake().new_session("held"));
+    let new_fake = FakeAgent::new(Script::new().handshake());
+    let server = TestServer::start().await;
+    serve_binary(&server, "0.107.0", agent_zip(&old_fake));
+    let root = tempfile::tempdir().unwrap();
+    let installer = installer(&server, root.path()).check_every(Duration::ZERO);
+    let old = within(installer.install()).await.unwrap();
+    let old_dir = old.dir().unwrap().to_owned();
+    let agent = within(old.start()).await.unwrap();
+    let session = within(agent.new_session(trama_core::ThreadId::new(), root.path()))
+        .await
+        .unwrap();
+    drop(old);
+    serve_binary(&server, "0.108.0", agent_zip(&new_fake));
+    let update = within(installer.update()).await.unwrap().unwrap();
+    let _started = within(update.start()).await.unwrap();
+
+    prune_in_another_process(root.path()).await;
+    assert!(old_dir.exists(), "o processo vivo segura sua instalação");
+    drop(agent);
+    prune_in_another_process(root.path()).await;
+    assert!(old_dir.exists(), "a sessão também mantém o processo vivo");
+    drop(session);
+    prune_in_another_process(root.path()).await;
+    assert!(!old_dir.exists(), "sem agente nem handle, o lease acabou");
+}
 
 fn installer(server: &TestServer, root: &Path) -> Installer {
     Installer::new(root)
         .registry_url(server.url(REGISTRY))
         .releases_url(server.url(RELEASES))
         .platform(PLATFORM)
+}
+
+#[tokio::test]
+async fn concurrent_installers_share_one_installation() {
+    let fake = FakeAgent::new(Script::new().handshake());
+    let server = TestServer::start().await;
+    let archive_path = serve_binary(&server, "0.107.0", agent_zip(&fake));
+    let root = tempfile::tempdir().unwrap();
+    let first = installer(&server, root.path());
+    let second = installer(&server, root.path());
+
+    let (a, b) = within(async { tokio::join!(first.install(), second.install()) }).await;
+    let (a, b) = (a.unwrap(), b.unwrap());
+    assert_eq!(a.dir(), b.dir());
+    assert_eq!(installations(root.path()).len(), 1);
+    assert_eq!(server.paths(), [REGISTRY.to_owned(), archive_path]);
+    let _agent = within(a.start()).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_late_rollback_preserves_a_newer_installation() {
+    let fake = FakeAgent::new(Script::new().handshake());
+    let server = TestServer::start().await;
+    serve_binary(&server, "0.107.0", agent_zip(&fake));
+    let root = tempfile::tempdir().unwrap();
+    let installer = installer(&server, root.path()).check_every(Duration::ZERO);
+    let _original = within(installer.install()).await.unwrap();
+    serve_binary(&server, "0.108.0", agent_zip(&fake));
+    let older = within(installer.update()).await.unwrap().unwrap();
+    serve_binary(&server, "0.109.0", agent_zip(&fake));
+    let newer = within(installer.update()).await.unwrap().unwrap();
+
+    within(older.roll_back()).await.unwrap();
+    assert_eq!(installer.current().unwrap().dir(), newer.current().dir());
 }
 
 /// O caminho de um arquivo de release no servidor de teste.
@@ -468,7 +550,7 @@ async fn an_override_must_report_at_least_the_minimum_version_when_it_starts() {
     assert_eq!(installation.distribution(), Distribution::Override);
     assert_eq!(installation.version(), None);
     assert_eq!(installation.dir(), None);
-    assert_eq!(installation.command(), &AgentCommand::new(&recent_path));
+    assert_eq!(installation.command().program, recent_path);
     assert_eq!(agent.version(), "0.100.0");
 }
 
@@ -503,6 +585,7 @@ async fn an_update_goes_to_a_new_directory_and_keeps_the_previous_one_while_it_i
 
     let started = within(update.start()).await.unwrap();
     assert!(started.failed_update.is_none());
+    assert_eq!(started.agent.start_reason(), StartReason::Update);
     assert_eq!(started.installation.version(), Some("0.108.0"));
     assert_eq!(new_agent.params("initialize").len(), 1);
 
@@ -543,6 +626,7 @@ async fn an_update_that_does_not_start_goes_back_to_the_previous_installation() 
         Some("a conexão com o agente caiu antes de ele responder ao `initialize`".to_owned())
     );
     assert_eq!(started.installation.version(), Some("0.107.0"));
+    assert_eq!(started.agent.start_reason(), StartReason::UpdateFailed);
     assert_eq!(started.installation.dir(), Some(old_dir.as_path()));
     assert_eq!(old_agent.params("initialize").len(), 1);
     assert_eq!(pointer(root.path()), name(&old_dir));

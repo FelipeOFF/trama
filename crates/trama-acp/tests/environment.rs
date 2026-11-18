@@ -85,3 +85,41 @@ async fn a_login_shell_that_fails_is_reported_with_how_it_exited() {
         )
     );
 }
+
+#[tokio::test]
+async fn shell_parte_do_ambiente_minimo_e_agente_recebe_so_o_resultado_e_extras() {
+    use common::{FakeAgent, Script};
+    use trama_acp::{API_KEY_ENV, Agent};
+    assert!(std::env::var_os("CARGO_MANIFEST_DIR").is_some());
+    let dir = tempfile::tempdir().unwrap();
+    let shell = fake_shell(&dir, "export DO_SHELL=sim\nexec /bin/sh -c \"$4\"");
+    let environment = within(login_shell_environment(&shell)).await.unwrap();
+    assert!(!environment.contains_key(&OsString::from("CARGO_MANIFEST_DIR")));
+    assert_eq!(
+        environment.get(&OsString::from("PATH")).unwrap(),
+        "/usr/bin:/bin:/usr/sbin:/sbin"
+    );
+    assert!(environment.keys().all(|key| {
+        [
+            "HOME", "USER", "LOGNAME", "SHELL", "PATH", "TMPDIR", "DO_SHELL",
+        ]
+        .iter()
+        .chain(SH_BOOKKEEPING.iter())
+        .any(|allowed| key == allowed)
+    }));
+    let fake = FakeAgent::new(Script::new().handshake());
+    let agent = within(Agent::start(
+        fake.command()
+            .envs(environment)
+            .env("EXTRA", "sim")
+            .env(API_KEY_ENV, "chave-falsa"),
+    ))
+    .await
+    .unwrap();
+    let launch = &fake.launched()[0];
+    assert_eq!(launch.env.get("DO_SHELL").map(String::as_str), Some("sim"));
+    assert_eq!(launch.env.get("EXTRA").map(String::as_str), Some("sim"));
+    assert!(!launch.env.contains_key(API_KEY_ENV));
+    assert!(!launch.env.contains_key("CARGO_MANIFEST_DIR"));
+    drop(agent);
+}

@@ -1,10 +1,10 @@
 //! O corpo do request na Responses API, o mesmo no SSE e no WebSocket (F23).
 
+use crate::api_request::{ApiBlock as ContentBlock, ApiRequest};
 use serde_json::{Value, json};
-use trama_core::external;
-use trama_core::{ContentBlock, Reasoning, Role};
+use trama_core::{Reasoning, Role};
 
-use crate::{Effort, Request, Thinking};
+use crate::{Effort, Thinking};
 
 /// Qual backend da Responses recebe o corpo.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -24,7 +24,7 @@ pub(crate) enum Dialect {
 /// cifrado, que volta no request seguinte.
 ///
 /// O system prompt e as mensagens de sistema do transcript vão nas `instructions`, nessa ordem.
-pub(super) fn body(request: &Request, dialect: Dialect) -> Value {
+pub(super) fn body(request: &ApiRequest, dialect: Dialect) -> Value {
     let mut instructions: Vec<&str> = request.system.iter().map(String::as_str).collect();
     let mut input = Vec::new();
     for message in &request.messages {
@@ -39,11 +39,7 @@ pub(super) fn body(request: &Request, dialect: Dialect) -> Value {
                 continue;
             }
         };
-        input.extend(
-            external::as_text(&message.content)
-                .iter()
-                .filter_map(|block| item(role, block)),
-        );
+        input.extend(message.content.iter().filter_map(|block| item(role, block)));
     }
     let mut body = json!({
         "model": request.model,
@@ -145,8 +141,6 @@ fn item(role: &str, block: &ContentBlock) -> Option<Value> {
             content,
             ..
         } => json!({ "type": "function_call_output", "call_id": tool_use_id, "output": content }),
-        // O conteúdo externo já virou texto em `external::as_text`.
-        ContentBlock::External(_) => return None,
     };
     Some(item)
 }

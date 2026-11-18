@@ -7,7 +7,9 @@ use agent_client_protocol as acp;
 use agent_client_protocol::v2::{self, schema};
 use tokio::sync::mpsc;
 
-use crate::requests::{self, Open};
+use crate::requests::{self, ResponseChannel};
+use crate::{ConfigSetting, Error, config};
+use trama_core::external::ConfigOption;
 
 /// O que chega ao turno aberto de uma sessão, na ordem do fio.
 #[derive(Debug)]
@@ -21,12 +23,12 @@ pub(crate) enum Inbound {
     },
     /// Um pedido de permissão da sessão ou de um subagente dela.
     Permission(
-        Box<schema::RequestPermissionRequest>,
+        Box<crate::PermissionRequest>,
         v2::Responder<schema::RequestPermissionResponse>,
     ),
     /// Um pedido de elicitation da sessão ou de um subagente dela.
     Elicitation(
-        Box<schema::CreateElicitationRequest>,
+        Box<crate::ElicitationRequest>,
         v2::Responder<schema::CreateElicitationResponse>,
     ),
     /// O agente avisou que a elicitation em url terminou.
@@ -41,12 +43,14 @@ impl Inbound {
     /// Um pedido que não tem quem responda é interrompido; o resto some.
     pub(crate) fn interrupt(self) {
         match self {
-            Inbound::Permission(_, responder) => Open::Permission {
+            Inbound::Permission(_, responder) => ResponseChannel::Permission {
                 options: Vec::new(),
                 responder,
             }
             .interrupt(),
-            Inbound::Elicitation(_, responder) => Open::Elicitation(responder).interrupt(),
+            Inbound::Elicitation(_, responder) => {
+                ResponseChannel::Elicitation(responder).interrupt()
+            }
             _ => {}
         }
     }
@@ -61,11 +65,13 @@ pub(crate) struct RouteId(u64);
 /// O handler da conexão entrega os updates na ordem do fio. Quando a conexão acaba, a tabela vira
 /// `None`: as rotas caem, os turnos abertos veem o canal fechar e um turno novo já nasce sem rota.
 #[derive(Debug, Clone)]
-pub(crate) struct Routes(Arc<Mutex<Option<Table>>>);
+pub(crate) struct Routes(Arc<Mutex<Option<RoutingTable>>>);
 
 #[derive(Debug, Default)]
-struct Table {
+struct RoutingTable {
     next: u64,
+    configs: HashMap<schema::SessionId, ConfigState>,
+    background: HashMap<schema::SessionId, BackgroundRoute>,
     open: HashMap<schema::SessionId, (RouteId, mpsc::UnboundedSender<Inbound>)>,
     /// As sessões que trabalham ou esperam a pessoa, pelo último `state_update` de cada uma. Uma
     /// sessão nova começa ociosa.
@@ -77,41 +83,169 @@ struct Table {
     urls: HashMap<schema::ElicitationId, schema::SessionId>,
 }
 
-impl Table {
+#[derive(Debug)]
+struct BackgroundRoute {
+    id: RouteId,
+    sender: mpsc::UnboundedSender<Inbound>,
+    listening: bool,
+}
+
+#[derive(Debug, Default)]
+struct ConfigState {
+    revision: u64,
+    options: Vec<ConfigOption>,
+}
+
+impl RoutingTable {
     /// A rota que recebe o que chega a `session`: a dela ou a da sessão mais próxima acima dela
     /// com turno aberto. O booleano diz se `session` é um subagente dessa sessão.
     fn route(
         &self,
         session: &schema::SessionId,
+        request: bool,
     ) -> Option<(&mpsc::UnboundedSender<Inbound>, bool)> {
         let mut current = session;
-        // Uma volta a mais que os vínculos: um ciclo, que o agente não deveria mandar, para aqui.
+        let mut background = None;
         for _ in 0..=self.parents.len() {
             if let Some((_, route)) = self.open.get(current) {
                 return Some((route, current != session));
             }
-            current = self.parents.get(current)?;
+            if background.is_none()
+                && let Some(route) = self.background.get(current)
+                && (!request || route.listening)
+            {
+                background = Some((&route.sender, current != session));
+            }
+            let Some(parent) = self.parents.get(current) else {
+                break;
+            };
+            current = parent;
         }
-        None
+        background
+    }
+
+    fn send(&self, session: &schema::SessionId, inbound: Inbound) {
+        let request = matches!(inbound, Inbound::Permission(..) | Inbound::Elicitation(..));
+        let unrouted = match self.route(session, request) {
+            Some((route, _)) => route.send(inbound).err().map(|unsent| unsent.0),
+            None => Some(inbound),
+        };
+        if let Some(inbound) = unrouted {
+            inbound.interrupt();
+        }
     }
 }
 
 /// Por que um turno não pôde abrir.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Refusal {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum Refusal {
     /// A sessão tem um turno aberto, ou o agente trabalha nela por conta própria.
+    #[error(
+        "a sessão do agente ainda está trabalhando ou esperando uma ação da pessoa. Nada foi enviado; tente de novo quando esse trabalho acabar."
+    )]
     Busy,
     /// A conexão com o agente já acabou.
+    #[error(
+        "o processo do agente desta sessão já acabou. Nada foi enviado; abra a sessão de novo para o agente subir outra vez."
+    )]
     Ended,
 }
 
 impl Default for Routes {
     fn default() -> Self {
-        Routes(Arc::new(Mutex::new(Some(Table::default()))))
+        Routes(Arc::new(Mutex::new(Some(RoutingTable::default()))))
     }
 }
 
 impl Routes {
+    pub(crate) fn register_background(
+        &self,
+        session: schema::SessionId,
+        sender: mpsc::UnboundedSender<Inbound>,
+    ) -> Option<RouteId> {
+        let mut table = self.lock();
+        let table = table.as_mut()?;
+        let id = RouteId(table.next);
+        table.next += 1;
+        table.background.insert(
+            session,
+            BackgroundRoute {
+                id,
+                sender,
+                listening: false,
+            },
+        );
+        Some(id)
+    }
+
+    pub(crate) fn listen(&self, session: &schema::SessionId, id: RouteId, listening: bool) {
+        if let Some(table) = self.lock().as_mut()
+            && let Some(route) = table.background.get_mut(session)
+            && route.id == id
+        {
+            route.listening = listening;
+        }
+    }
+
+    pub(crate) fn remove_background(&self, session: &schema::SessionId, id: RouteId) {
+        if let Some(table) = self.lock().as_mut()
+            && table
+                .background
+                .get(session)
+                .is_some_and(|route| route.id == id)
+        {
+            table.background.remove(session);
+        }
+    }
+
+    pub(crate) fn initial_config(&self, session: &schema::SessionId, options: Vec<ConfigOption>) {
+        if let Some(table) = self.lock().as_mut() {
+            table.configs.entry(session.clone()).or_insert(ConfigState {
+                revision: 0,
+                options,
+            });
+        }
+    }
+
+    pub(crate) fn config_options(&self, session: &schema::SessionId) -> Vec<ConfigOption> {
+        self.lock()
+            .as_ref()
+            .and_then(|table| table.configs.get(session))
+            .map(|config| config.options.clone())
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn begin_config(
+        &self,
+        session: &schema::SessionId,
+        id: &str,
+        setting: &ConfigSetting,
+    ) -> Result<u64, Error> {
+        let mut table = self.lock();
+        let table = table.as_mut().ok_or(Error::Disconnected {
+            method: "session/set_config_option",
+        })?;
+        let config = table.configs.entry(session.clone()).or_default();
+        config::validate(&config.options, id, setting)?;
+        config.revision += 1;
+        Ok(config.revision)
+    }
+
+    pub(crate) fn complete_config(
+        &self,
+        session: &schema::SessionId,
+        revision: u64,
+        options: Vec<ConfigOption>,
+    ) {
+        if let Some(table) = self.lock().as_mut()
+            && let Some(config) = table.configs.get_mut(session)
+            && config.revision == revision
+        {
+            config.revision += 1;
+            config.options = options;
+        }
+    }
+
     /// Manda o que chega à sessão para `route`, se ela está ociosa e a conexão segue de pé.
     pub(crate) fn open(
         &self,
@@ -131,22 +265,35 @@ impl Routes {
         Ok(id)
     }
 
-    /// Tira a rota da sessão, se ela ainda é `id`.
-    pub(crate) fn close(&self, session: &schema::SessionId, id: RouteId) {
-        if let Some(table) = self.lock().as_mut()
+    /// Fecha o turno e encaminha o que chegou depois dele antes de liberar novas notificações.
+    pub(crate) fn finish_turn(
+        &self,
+        session: &schema::SessionId,
+        id: RouteId,
+        inbound: &mut mpsc::UnboundedReceiver<Inbound>,
+    ) {
+        let mut table = self.lock();
+        if let Some(table) = table.as_mut()
             && table.open.get(session).is_some_and(|(open, _)| *open == id)
         {
             table.open.remove(session);
+            while let Ok(event) = inbound.try_recv() {
+                table.send(session, event);
+            }
+        }
+        inbound.close();
+        while let Ok(event) = inbound.try_recv() {
+            event.interrupt();
         }
     }
 
     /// Entrega uma notificação do agente ao turno da sessão dela. Update malformado é ignorado.
-    pub(crate) fn deliver(&self, notification: acp::UntypedMessage) {
+    pub(crate) fn handle_notification(&self, notification: acp::UntypedMessage) {
         let (method, params) = notification.into_parts();
-        if method == "elicitation/complete" {
+        if method == crate::notifications::ELICITATION_COMPLETE {
             return self.complete(params);
         }
-        if method != "session/update" {
+        if method != crate::notifications::SESSION_UPDATE {
             return;
         }
         let notification: schema::UpdateSessionNotification = match serde_json::from_value(params) {
@@ -160,6 +307,14 @@ impl Routes {
         let Some(table) = table.as_mut() else {
             return;
         };
+        if let schema::SessionUpdate::ConfigOptionUpdate(update) = &notification.update {
+            let config = table
+                .configs
+                .entry(notification.session_id.clone())
+                .or_default();
+            config.revision += 1;
+            config.options = config::options(update.config_options.clone());
+        }
         if let schema::SessionUpdate::StateUpdate(state) = &notification.update {
             if matches!(state, schema::StateUpdate::Idle(_)) {
                 table.busy.remove(&notification.session_id);
@@ -173,7 +328,7 @@ impl Routes {
                 .entry(subagent.session_id.clone())
                 .or_insert_with(|| notification.session_id.clone());
         }
-        let Some((route, child)) = table.route(&notification.session_id) else {
+        let Some((route, child)) = table.route(&notification.session_id, false) else {
             tracing::debug!(
                 "dropped an update for ACP session {} with no open turn",
                 notification.session_id
@@ -191,14 +346,14 @@ impl Routes {
         });
     }
 
-    /// Entrega um pedido de permissão ao turno da sessão que pede. Sem turno aberto, não há quem
-    /// responda, e o pedido é interrompido.
+    /// Entrega o pedido ao turno ou ao consumidor da sessão. Sem nenhum, ele é interrompido.
     pub(crate) fn permission(
         &self,
         request: schema::RequestPermissionRequest,
         responder: v2::Responder<schema::RequestPermissionResponse>,
     ) {
         let session = request.session_id.clone();
+        let request = requests::permission(crate::RequestId::from(responder.id()), request);
         self.send(&session, Inbound::Permission(Box::new(request), responder));
     }
 
@@ -209,18 +364,22 @@ impl Routes {
         request: schema::CreateElicitationRequest,
         responder: v2::Responder<schema::CreateElicitationResponse>,
     ) {
-        let Some(session) = requests::elicitation_session(&request).cloned() else {
-            tracing::warn!("cancelled an ACP elicitation that nobody in a turn may answer");
-            return Open::Elicitation(responder).interrupt();
+        let Some(request) = requests::elicitation(crate::RequestId::from(responder.id()), request)
+        else {
+            return ResponseChannel::Elicitation(responder).interrupt();
         };
-        if let schema::ElicitationMode::Url(url) = &request.mode
-            && let Some(table) = self.lock().as_mut()
-        {
-            table
-                .urls
-                .insert(url.elicitation_id.clone(), session.clone());
+        let session = schema::SessionId::new(request.session_id.as_str());
+        let mut table = self.lock();
+        let Some(table) = table.as_mut() else {
+            return ResponseChannel::Elicitation(responder).interrupt();
+        };
+        if let crate::ElicitationMode::Url { elicitation_id, .. } = &request.mode {
+            table.urls.insert(
+                schema::ElicitationId::new(elicitation_id.as_str()),
+                session.clone(),
+            );
         }
-        self.send(&session, Inbound::Elicitation(Box::new(request), responder));
+        table.send(&session, Inbound::Elicitation(Box::new(request), responder));
     }
 
     /// Avisa o turno que a elicitation em url terminou.
@@ -241,21 +400,18 @@ impl Routes {
             tracing::debug!("ignored the completion of an unknown ACP elicitation");
             return;
         };
-        if let Some((route, _)) = table.route(&session) {
+        if let Some((route, _)) = table.route(&session, false) {
             let _ = route.send(Inbound::ElicitationComplete(
                 complete.elicitation_id.to_string(),
             ));
         }
     }
 
-    /// Manda `inbound` à rota que atende `session`, ou o interrompe quando não há nenhuma.
+    /// Manda o pedido sob a mesma trava que protege as rotas.
     fn send(&self, session: &schema::SessionId, inbound: Inbound) {
-        let unrouted = match self.lock().as_ref().and_then(|table| table.route(session)) {
-            Some((route, _)) => route.send(inbound).err().map(|unsent| unsent.0),
-            None => Some(inbound),
-        };
-        if let Some(inbound) = unrouted {
-            tracing::debug!("interrupted an ACP request for session {session} with no open turn");
+        if let Some(table) = self.lock().as_ref() {
+            table.send(session, inbound);
+        } else {
             inbound.interrupt();
         }
     }
@@ -265,7 +421,7 @@ impl Routes {
         self.lock().take();
     }
 
-    fn lock(&self) -> MutexGuard<'_, Option<Table>> {
+    fn lock(&self) -> MutexGuard<'_, Option<RoutingTable>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }

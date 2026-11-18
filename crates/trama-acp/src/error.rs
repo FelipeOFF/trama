@@ -4,7 +4,9 @@ use std::path::PathBuf;
 
 use agent_client_protocol as acp;
 
+use crate::Failure;
 use crate::install::{InstallError, MINIMUM_VERSION};
+use trama_core::FailureCategory;
 
 /// Por que o agente não subiu ou não atendeu um pedido.
 #[derive(Debug, thiserror::Error)]
@@ -26,6 +28,12 @@ pub enum Error {
     Rejected {
         method: &'static str,
         code: i32,
+        message: String,
+    },
+    /// O agente exige login para atender este pedido (G08).
+    #[error("o agente precisa de login para `{method}`: ACP error -32000: {message}")]
+    Authentication {
+        method: &'static str,
         message: String,
     },
     /// A sessão não tem a config option pedida (G10).
@@ -61,6 +69,9 @@ pub enum Error {
     /// O método de login é conduzido pelo agente, e não num terminal.
     #[error("o login `{method}` é conduzido pelo agente, sem terminal")]
     AgentLogin { method: String },
+    /// O canal da sessão já foi entregue a um consumidor.
+    #[error("o canal de eventos desta sessão já foi entregue")]
+    SessionEventsTaken,
     /// O agente não permite sair da conta.
     #[error("o agente não permite sair da conta")]
     SignOutUnavailable,
@@ -69,8 +80,14 @@ pub enum Error {
 impl Error {
     /// A falha de um pedido `method` que voltou com `error`.
     pub(crate) fn from_acp(method: &'static str, error: acp::Error) -> Self {
-        if acp::is_connection_terminated(&error) || acp::is_incoming_transport_closed(&error) {
+        if is_disconnection(&error) {
             return Error::Disconnected { method };
+        }
+        if error.code == acp::ErrorCode::AUTH_REQUIRED {
+            return Error::Authentication {
+                method,
+                message: error.message,
+            };
         }
         Error::Rejected {
             method,
@@ -78,4 +95,19 @@ impl Error {
             message: error.message,
         }
     }
+}
+
+/// Se o pedido falhou porque a conexão com o agente acabou.
+pub(crate) fn is_disconnection(error: &acp::Error) -> bool {
+    acp::is_connection_terminated(error) || acp::is_incoming_transport_closed(error)
+}
+
+/// Um erro que o agente informou no turno. O `-32000` é falta de login (G08).
+pub(crate) fn agent_error(code: i32, message: &str) -> Failure {
+    let category = if code == acp::ErrorCode::AUTH_REQUIRED.value() {
+        FailureCategory::Authentication
+    } else {
+        FailureCategory::Unknown
+    };
+    Failure::new(category, format!("ACP error {code}: {message}"))
 }

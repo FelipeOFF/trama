@@ -2,16 +2,14 @@
 //! terminal, o `auth/login` e o `auth/logout`.
 
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use agent_client_protocol::v2::schema;
 use serde_json::Value;
 use tokio::sync::watch;
 
-use crate::{Agent, Error, StartReason};
-
-/// O método da notificação com que o agente avisa que o estado do login mudou.
-pub(crate) const STATUS_UPDATE: &str = "auth/status_update";
+use crate::process::Process;
+use crate::{API_KEY_ENV, Agent, AgentCommand, Error, StartReason};
 
 /// O estado do login no agente e as contas dele.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -104,15 +102,10 @@ pub enum AuthMethodKind {
     Agent,
 }
 
-/// O comando do login por terminal: o programa do agente com os argumentos e o ambiente do
-/// método. Sair com 0 quer dizer que o login deu certo.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LoginCommand {
-    pub program: PathBuf,
-    pub args: Vec<OsString>,
-    /// As variáveis que o método pede, por cima do ambiente com que o agente sobe.
-    pub env: Vec<(String, String)>,
-}
+/// O comando do login por terminal, com o ambiente completo do agente e os extras do método.
+/// Quem abre o terminal deve limpar o ambiente herdado antes de aplicar [`AgentCommand::env`].
+/// Sair com 0 quer dizer que o login deu certo.
+pub type LoginCommand = AgentCommand;
 
 impl Agent {
     /// Os métodos de login que o agente anunciou. Os de tipo que o Trama não conhece ficam de
@@ -147,6 +140,10 @@ impl Agent {
     /// [`AuthState::Unknown`].
     pub async fn auth_status(&self) -> Result<AuthStatus, Error> {
         let process = self.process().await?;
+        self.auth_status_for(&process).await
+    }
+
+    async fn auth_status_for(&self, process: &Process) -> Result<AuthStatus, Error> {
         let reports = process
             .init
             .capabilities
@@ -154,17 +151,14 @@ impl Agent {
             .as_ref()
             .is_some_and(|auth| auth.status.is_some());
         if !reports {
-            return Ok(self.inner.auth.borrow().clone());
+            return Ok(self.inner.auth.current());
         }
+        let revision = self.inner.auth.begin();
         let response = process
-            .connection
-            .send_request(schema::AuthStatusRequest::new())
-            .block_task()
-            .await
-            .map_err(|error| Error::from_acp("auth/status", error))?;
+            .request("auth/status", schema::AuthStatusRequest::new())
+            .await?;
         let status = AuthStatus::from_wire(response.state, response.accounts);
-        self.inner.auth.send_replace(status.clone());
-        Ok(status)
+        Ok(self.inner.auth.complete(revision, status))
     }
 
     /// O estado do login a cada mudança: a resposta de cada [`Agent::auth_status`] e cada
@@ -176,23 +170,19 @@ impl Agent {
     /// O comando do login por terminal do método `method`, para quem chama rodar num terminal.
     /// Quando ele termina, [`Agent::restart_after_login`] faz o agente ler a credencial nova.
     pub fn terminal_login(&self, method: &str) -> Result<LoginCommand, Error> {
-        match self.auth_method(method)? {
+        match Self::auth_method(&self.current(), method)? {
             schema::AuthMethod::Terminal(terminal) => {
                 let command = &self.inner.command;
-                Ok(LoginCommand {
-                    program: command.program.clone(),
-                    args: command
-                        .args
-                        .iter()
-                        .cloned()
-                        .chain(terminal.args.iter().map(OsString::from))
-                        .collect(),
-                    env: terminal
+                let mut login = command.clone();
+                login.args.extend(terminal.args.iter().map(OsString::from));
+                login.env.extend(
+                    terminal
                         .env
                         .iter()
-                        .map(|var| (var.name.clone(), var.value.clone()))
-                        .collect(),
-                })
+                        .map(|var| (OsString::from(&var.name), OsString::from(&var.value))),
+                );
+                login.env.remove(std::ffi::OsStr::new(API_KEY_ENV));
+                Ok(login)
             }
             _ => Err(Error::AgentLogin {
                 method: method.to_owned(),
@@ -210,7 +200,8 @@ impl Agent {
     /// Entra na conta pelo método `method`, que o próprio agente conduz (`auth/login`), e
     /// pergunta o estado de novo. Um método de terminal é recusado sem nada ir ao agente.
     pub async fn login(&self, method: &str) -> Result<AuthStatus, Error> {
-        let id = match self.auth_method(method)? {
+        let process = self.process().await?;
+        let id = match Self::auth_method(&process, method)? {
             schema::AuthMethod::Terminal(_) => {
                 return Err(Error::TerminalLogin {
                     method: method.to_owned(),
@@ -218,14 +209,10 @@ impl Agent {
             }
             other => other.method_id().clone(),
         };
-        self.process()
-            .await?
-            .connection
-            .send_request(schema::LoginAuthRequest::new(id))
-            .block_task()
-            .await
-            .map_err(|error| Error::from_acp("auth/login", error))?;
-        self.auth_status().await
+        process
+            .request("auth/login", schema::LoginAuthRequest::new(id))
+            .await?;
+        self.auth_status_for(&process).await
     }
 
     /// Se o agente permite sair da conta: só o que anunciou métodos de login atende o
@@ -237,21 +224,18 @@ impl Agent {
     /// Sai da conta (`auth/logout`) e pergunta o estado de novo. Sem [`Agent::can_sign_out`], é
     /// recusado sem nada ir ao agente.
     pub async fn logout(&self) -> Result<AuthStatus, Error> {
-        if !self.can_sign_out() {
+        let process = self.process().await?;
+        if process.init.auth_methods.is_empty() {
             return Err(Error::SignOutUnavailable);
         }
-        self.process()
-            .await?
-            .connection
-            .send_request(schema::LogoutAuthRequest::new())
-            .block_task()
-            .await
-            .map_err(|error| Error::from_acp("auth/logout", error))?;
-        self.auth_status().await
+        process
+            .request("auth/logout", schema::LogoutAuthRequest::new())
+            .await?;
+        self.auth_status_for(&process).await
     }
 
-    fn auth_method(&self, method: &str) -> Result<schema::AuthMethod, Error> {
-        self.current()
+    fn auth_method(process: &Process, method: &str) -> Result<schema::AuthMethod, Error> {
+        process
             .init
             .auth_methods
             .iter()
@@ -263,12 +247,54 @@ impl Agent {
     }
 }
 
-/// Guarda o estado de um `auth/status_update`. Notificação malformada é ignorada.
-pub(crate) fn deliver(auth: &watch::Sender<AuthStatus>, params: Value) {
-    match serde_json::from_value::<schema::AuthStatusUpdateNotification>(params) {
-        Ok(update) => {
-            auth.send_replace(AuthStatus::from_wire(update.state, update.accounts));
+/// Ordena consultas e notificações para uma resposta atrasada não restaurar estado antigo.
+#[derive(Debug, Clone)]
+pub(crate) struct AuthUpdates {
+    sender: watch::Sender<AuthStatus>,
+    revision: Arc<Mutex<u64>>,
+}
+
+impl AuthUpdates {
+    pub(crate) fn new() -> Self {
+        Self {
+            sender: watch::Sender::new(AuthStatus::UNKNOWN),
+            revision: Arc::new(Mutex::new(0)),
         }
-        Err(error) => tracing::warn!("ignored a malformed ACP auth status update: {error}"),
+    }
+
+    fn begin(&self) -> u64 {
+        let mut revision = self.revision.lock().unwrap_or_else(PoisonError::into_inner);
+        *revision += 1;
+        *revision
+    }
+
+    fn current(&self) -> AuthStatus {
+        self.sender.borrow().clone()
+    }
+
+    fn subscribe(&self) -> watch::Receiver<AuthStatus> {
+        self.sender.subscribe()
+    }
+
+    fn complete(&self, expected: u64, status: AuthStatus) -> AuthStatus {
+        let mut revision = self.revision.lock().unwrap_or_else(PoisonError::into_inner);
+        if *revision == expected {
+            *revision += 1;
+            self.sender.send_replace(status);
+        }
+        self.current()
+    }
+
+    /// Notificação malformada não muda a sequência nem o estado do login.
+    pub(crate) fn notify(&self, params: Value) {
+        match serde_json::from_value::<schema::AuthStatusUpdateNotification>(params) {
+            Ok(update) => {
+                let mut revision = self.revision.lock().unwrap_or_else(PoisonError::into_inner);
+                *revision += 1;
+                self.sender
+                    .send_replace(AuthStatus::from_wire(update.state, update.accounts));
+            }
+            Err(error) => tracing::warn!("ignored a malformed ACP auth status update: {error}"),
+        }
     }
 }

@@ -2,18 +2,18 @@
 
 use std::collections::HashMap;
 
+use crate::api_request::{ApiBlock as ContentBlock, ApiRequest};
 use serde_json::{Value, json};
-use trama_core::external;
-use trama_core::{ContentBlock, Reasoning, Role};
+use trama_core::{Reasoning, Role};
 
-use crate::{Request, Thinking, ToolChoice};
+use crate::{Thinking, ToolChoice};
 
 /// O corpo do request.
 ///
 /// Como na referência, a mensagem de sistema do transcript vai como da pessoa, no lugar dela; só
 /// o system prompt vai no `systemInstruction`. Mensagem que fica sem partes não vai: a API recusa
 /// conteúdo vazio.
-pub(super) fn body(request: &Request) -> Value {
+pub(super) fn body(request: &ApiRequest) -> Value {
     // O `functionResponse` leva o nome da função, que o tool result não guarda.
     let names: HashMap<&str, &str> = request
         .messages
@@ -32,7 +32,7 @@ pub(super) fn body(request: &Request) -> Value {
                 Role::Assistant => "model",
                 Role::User | Role::System => "user",
             };
-            let parts = parts(&external::as_text(&message.content), &names);
+            let parts = parts(&message.content, &names);
             (!parts.is_empty()).then(|| json!({ "role": role, "parts": parts }))
         })
         .collect();
@@ -119,8 +119,6 @@ fn parts(blocks: &[ContentBlock], names: &HashMap<&str, &str>) -> Vec<Value> {
                 false,
             ),
             ContentBlock::Thinking(_) => continue,
-            // O conteúdo externo já virou texto em `external::as_text`.
-            ContentBlock::External(_) => continue,
             ContentBlock::Text { text } => (json!({ "text": text }), true),
             ContentBlock::ToolUse { id, name, input } => (
                 json!({ "functionCall": { "id": id, "name": name, "args": input } }),

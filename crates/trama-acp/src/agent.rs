@@ -5,11 +5,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use agent_client_protocol::v2::schema;
-use tokio::sync::watch;
 use trama_core::ThreadId;
 use trama_core::external::ConfigOption;
 
-use crate::auth::AuthStatus;
+use crate::auth::AuthUpdates;
 use crate::process::{Ending, Process, StartReason, StderrTail};
 use crate::session::Session;
 use crate::{AgentCommand, Error, SessionBinding, SessionSetup, config, meta};
@@ -57,7 +56,8 @@ pub(crate) struct Inner {
     /// O fim do stderr do último processo, mesmo de um que não chegou a negociar o ACP.
     stderr: Arc<StderrTail>,
     /// O último estado do login que o agente informou (G11), de um processo ao outro.
-    pub(crate) auth: watch::Sender<AuthStatus>,
+    pub(crate) auth: AuthUpdates,
+    installation: Option<crate::install::Installation>,
 }
 
 impl Agent {
@@ -71,14 +71,37 @@ impl Agent {
 
     /// Como [`Agent::start`], com outros prazos de cancelamento.
     pub async fn start_with(command: AgentCommand, deadlines: Deadlines) -> Result<Agent, Error> {
+        Self::launch(command, deadlines, StartReason::FirstUse, None).await
+    }
+
+    pub(crate) async fn start_installed(
+        installation: crate::install::Installation,
+        reason: StartReason,
+    ) -> Result<Agent, Error> {
+        Self::launch(
+            installation.command().clone(),
+            Deadlines::default(),
+            reason,
+            Some(installation),
+        )
+        .await
+    }
+
+    async fn launch(
+        command: AgentCommand,
+        deadlines: Deadlines,
+        reason: StartReason,
+        installation: Option<crate::install::Installation>,
+    ) -> Result<Agent, Error> {
         let stderr = Arc::new(StderrTail::default());
-        let auth = watch::Sender::new(AuthStatus::UNKNOWN);
+        let auth = AuthUpdates::new();
         let process = Process::start(
             &command,
             deadlines,
-            StartReason::FirstUse,
+            reason,
             stderr.clone(),
             auth.clone(),
+            installation.clone(),
         )
         .await?;
         Ok(Agent {
@@ -89,6 +112,7 @@ impl Agent {
                 current: Mutex::new(process),
                 stderr,
                 auth,
+                installation,
             }),
         })
     }
@@ -108,51 +132,68 @@ impl Agent {
     /// Abre uma sessão como a thread pede, com a config que ela quer (G10), subindo o agente de
     /// novo se o processo acabou.
     ///
-    /// A config vai no `session/new` quando o agente aceita config inicial, e o agente ignora o
-    /// valor que não cabe. Senão, cada opção vai por `session/set_config_option` depois de a
-    /// sessão abrir, e a que a sessão não aceita fica como estava, com log. Nos dois casos,
-    /// [`Session::config_options`] diz com que valores a sessão ficou.
+    /// Valida as escolhas contra as opções anunciadas e envia as válidas no `session/new`
+    /// ou por `session/set_config_option`, conforme a capability do agente. As recusadas ficam
+    /// em [`Session::config_rejections`], e [`Session::config_options`] mantém a config atual.
     pub async fn open_session(&self, setup: &SessionSetup) -> Result<Session, Error> {
+        let setup = setup.canonicalized();
         let process = self.process().await?;
         let initial_config = accepts_initial_config(&process);
         let checkout = &setup.checkout;
-        let mut request = schema::NewSessionRequest::new(checkout.clone())
-            .meta(meta::session(setup.thread, checkout));
-        if initial_config {
-            request = request.config_options(
-                setup
-                    .config
-                    .iter()
-                    .map(|(config_id, setting)| {
-                        schema::InitialSessionConfigOption::new(config_id.as_str(), setting.wire())
-                    })
-                    .collect(),
-            );
+        let mut request =
+            schema::NewSessionRequest::new(checkout.clone()).meta(meta::session(&setup));
+        let mut rejections = Vec::new();
+        if initial_config && !setup.config.is_empty() {
+            let response = process
+                .request(
+                    "session/options",
+                    schema::SessionOptionsRequest::new(checkout.clone()),
+                )
+                .await?;
+            let options = config::options(response.config_options);
+            let desired = setup
+                .config
+                .iter()
+                .filter_map(|(config_id, setting)| {
+                    match config::validate(&options, config_id, setting) {
+                        Ok(()) => Some(schema::InitialSessionConfigOption::new(
+                            config_id.as_str(),
+                            setting.wire(),
+                        )),
+                        Err(error) => {
+                            rejections.push(error);
+                            None
+                        }
+                    }
+                })
+                .collect();
+            request = request.config_options(desired);
         }
-        let response = process
-            .connection
-            .send_request(request)
-            .block_task()
-            .await
-            .map_err(|error| Error::from_acp("session/new", error))?;
-        let session = Session::new(
-            response.session_id,
-            checkout.clone(),
-            process,
-            None,
-            config::options(response.config_options),
-        );
+        let owner = process.clone();
+        let cwd = checkout.clone();
+        let mut session = process
+            .request_map("session/new", request, move |response| {
+                Session::new(
+                    response.session_id,
+                    cwd,
+                    owner,
+                    None,
+                    config::options(response.config_options),
+                )
+            })
+            .await?;
         if !initial_config {
             for (config_id, setting) in &setup.config {
                 if let Err(error) = session.set_config(config_id, setting.clone()).await {
-                    tracing::warn!("kept the current {config_id} of the new ACP session: {error}");
+                    rejections.push(error);
                 }
             }
         }
+        session.config_rejections = Arc::new(rejections);
         Ok(session)
     }
 
-    /// Continua a sessão guardada da thread com `session/resume`, sem replay do histórico (G07),
+    /// Continua a sessão guardada da thread com `session/resume`, sem replay do transcript (G07),
     /// subindo o agente de novo se o processo acabou.
     ///
     /// Se o agente não tem mais a sessão, ou se ela trabalhava num checkout que não é mais o da
@@ -163,34 +204,46 @@ impl Agent {
         setup: &SessionSetup,
         binding: &SessionBinding,
     ) -> Result<Session, Error> {
-        if binding.cwd != setup.checkout {
+        let setup = setup.canonicalized();
+        if meta::canonical(&binding.cwd) != setup.checkout {
             tracing::info!(
                 "replacing ACP session {} whose working directory is no longer attached",
                 binding.session_id
             );
-            return self.open_session(setup).await;
+            return self.open_session(&setup).await;
         }
         let process = self.process().await?;
         let request =
-            schema::ResumeSessionRequest::new(binding.session_id.clone(), setup.checkout.clone())
-                .meta(meta::session(setup.thread, &setup.checkout));
-        let resumed = process.connection.send_request(request).block_task().await;
+            schema::ResumeSessionRequest::new(binding.session_id.as_str(), setup.checkout.clone())
+                .meta(meta::session(&setup));
+        let owner = process.clone();
+        let cwd = setup.checkout.clone();
+        let session_id = schema::SessionId::new(binding.session_id.as_str());
+        let cursor = binding.cursor;
+        let resumed = process
+            .request_map("session/resume", request, move |response| {
+                Session::new(
+                    session_id,
+                    cwd,
+                    owner,
+                    cursor,
+                    config::options(response.config_options),
+                )
+            })
+            .await;
         match resumed {
-            Ok(response) => Ok(Session::new(
-                schema::SessionId::new(binding.session_id.as_str()),
-                setup.checkout.clone(),
-                process,
-                binding.cursor,
-                config::options(response.config_options),
-            )),
-            Err(error) if error.code.value() == SESSION_NOT_FOUND => {
+            Ok(session) => Ok(session),
+            Err(Error::Rejected {
+                code: SESSION_NOT_FOUND,
+                ..
+            }) => {
                 tracing::info!(
                     "replacing ACP session {} that the agent no longer has",
                     binding.session_id
                 );
-                self.open_session(setup).await
+                self.open_session(&setup).await
             }
-            Err(error) => Err(Error::from_acp("session/resume", error)),
+            Err(error) => Err(error),
         }
     }
 
@@ -206,27 +259,27 @@ impl Agent {
             return Ok(None);
         }
         let response = process
-            .connection
-            .send_request(schema::SessionOptionsRequest::new(checkout.to_path_buf()))
-            .block_task()
-            .await
-            .map_err(|error| Error::from_acp("session/options", error))?;
+            .request(
+                "session/options",
+                schema::SessionOptionsRequest::new(meta::canonical(checkout)),
+            )
+            .await?;
         Ok(Some(config::options(response.config_options)))
     }
 
     /// Apaga a sessão de uma thread que foi apagada, quando o agente anuncia `session.delete`;
     /// senão, não manda nada (G07).
-    pub async fn delete_session(&self, session_id: &str) -> Result<(), Error> {
+    pub async fn delete_session(&self, session_id: &crate::SessionId) -> Result<(), Error> {
         let process = self.process().await?;
         if session_capabilities(&process).is_none_or(|session| session.delete.is_none()) {
             return Ok(());
         }
         process
-            .connection
-            .send_request(schema::DeleteSessionRequest::new(session_id))
-            .block_task()
-            .await
-            .map_err(|error| Error::from_acp("session/delete", error))?;
+            .request(
+                "session/delete",
+                schema::DeleteSessionRequest::new(session_id.as_str()),
+            )
+            .await?;
         Ok(())
     }
 
@@ -242,7 +295,7 @@ impl Agent {
 
     /// Para o processo atual e mata o grupo dele inteiro. Os turnos abertos terminam com o motivo,
     /// mantendo o parcial, e o próximo uso sobe outro processo com `reason`.
-    pub fn restart(&self, reason: StartReason) {
+    pub(crate) fn restart(&self, reason: StartReason) {
         self.current().terminate(Ending::Restarted(reason));
     }
 
@@ -265,6 +318,7 @@ impl Agent {
             reason,
             self.inner.stderr.clone(),
             self.inner.auth.clone(),
+            self.inner.installation.clone(),
         )
         .await?;
         *self

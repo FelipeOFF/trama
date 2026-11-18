@@ -67,7 +67,7 @@ async fn the_prompt_goes_to_the_session_and_messages_and_thought_arrive_in_piece
     );
     let (_agent, session) = session(&fake).await;
 
-    let events = collect(session.prompt("Oi", CancellationToken::new())).await;
+    let events = collect(session.prompt("Oi", CancellationToken::new()).unwrap()).await;
 
     assert_eq!(
         fake.params("session/prompt"),
@@ -144,7 +144,7 @@ async fn the_stop_reason_of_the_idle_becomes_the_end_of_the_turn() {
     let (_agent, session) = session(&fake).await;
 
     for (stop_reason, expected) in cases {
-        let events = collect(session.prompt("Oi", CancellationToken::new())).await;
+        let events = collect(session.prompt("Oi", CancellationToken::new()).unwrap()).await;
 
         assert_eq!(
             events,
@@ -173,7 +173,7 @@ async fn an_idle_that_arrives_before_the_prompt_is_accepted_does_not_end_the_tur
     );
     let (_agent, session) = session(&fake).await;
 
-    let events = collect(session.prompt("Oi", CancellationToken::new())).await;
+    let events = collect(session.prompt("Oi", CancellationToken::new()).unwrap()).await;
 
     assert_eq!(
         events,
@@ -225,7 +225,7 @@ async fn a_whole_message_keeps_each_kind_of_content_and_skips_the_unknown_ones()
     );
     let (_agent, session) = session(&fake).await;
 
-    let events = collect(session.prompt("Oi", CancellationToken::new())).await;
+    let events = collect(session.prompt("Oi", CancellationToken::new()).unwrap()).await;
 
     assert_eq!(
         events[0],
@@ -280,7 +280,7 @@ async fn cancelling_sends_session_cancel_and_the_turn_ends_cancelled_with_the_pa
     );
     let (_agent, session) = session(&fake).await;
     let cancel = CancellationToken::new();
-    let mut stream = session.prompt("Oi", cancel.clone());
+    let mut stream = session.prompt("Oi", cancel.clone()).unwrap();
 
     assert_eq!(
         next(&mut stream).await,
@@ -315,7 +315,7 @@ async fn an_agent_that_dies_mid_turn_ends_the_turn_with_the_partial() {
     );
     let (_agent, session) = session(&fake).await;
 
-    let events = collect(session.prompt("Oi", CancellationToken::new())).await;
+    let events = collect(session.prompt("Oi", CancellationToken::new()).unwrap()).await;
 
     let [first, TurnEvent::End(end)] = &events[..] else {
         panic!("o turno não terminou depois do pedaço: {events:?}");
@@ -339,7 +339,7 @@ async fn an_agent_that_dies_before_accepting_the_prompt_ends_the_turn_with_how_i
     );
     let (_agent, session) = session(&fake).await;
 
-    let events = collect(session.prompt("Oi", CancellationToken::new())).await;
+    let events = collect(session.prompt("Oi", CancellationToken::new()).unwrap()).await;
 
     assert_eq!(
         events,

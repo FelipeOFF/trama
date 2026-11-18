@@ -31,11 +31,13 @@ mod config;
 mod error;
 pub mod install;
 mod meta;
+mod notifications;
 mod process;
 mod prompt;
 mod requests;
 mod routes;
 mod session;
+mod session_events;
 mod setup;
 mod shell;
 mod turn;
@@ -52,9 +54,13 @@ pub use requests::{
     ElicitationAnswer, ElicitationMode, ElicitationRequest, PermissionAnswer, PermissionKind,
     PermissionOption, PermissionRequest, PermissionSubject, Replies, ReplyError, RequestId,
 };
+pub use routes::Refusal as PromptRefusal;
 pub use session::Session;
+pub use session_events::{SessionEvent, SessionEvents};
 pub use setup::{SessionBinding, SessionSetup};
 pub use shell::{login_shell_environment, user_shell};
 /// O sinal de cancelamento que [`Session::prompt`] recebe.
 pub use tokio_util::sync::CancellationToken;
 pub use turn::{Failure, Outcome, TurnEnd, TurnEvent, TurnStream};
+
+pub use trama_core::external::{SessionId, TerminalId, ToolCallId};

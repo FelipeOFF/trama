@@ -43,6 +43,13 @@ pub async fn login_shell_environment(shell: &Path) -> Result<BTreeMap<OsString, 
     );
     let output = Command::new(shell)
         .args(["-l", "-i", "-c", &script])
+        .env_clear()
+        .envs(
+            ["HOME", "USER", "LOGNAME", "SHELL", "TMPDIR"]
+                .into_iter()
+                .filter_map(|key| std::env::var_os(key).map(|value| (key, value))),
+        )
+        .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())

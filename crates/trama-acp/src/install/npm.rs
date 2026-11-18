@@ -84,7 +84,7 @@ pub(crate) async fn install(
         .output()
         .await
         .map_err(|error| InstallError::Npm {
-            status: format!("não rodou `{}`", npm.display()),
+            termination: format!("não rodou `{}`", npm.display()),
             stderr: error.to_string(),
         })?;
     if !output.status.success() {
@@ -94,7 +94,7 @@ pub(crate) async fn install(
             .find(|&at| stderr.is_char_boundary(at))
             .unwrap_or(stderr.len());
         return Err(InstallError::Npm {
-            status: output.status.to_string(),
+            termination: output.status.to_string(),
             stderr: stderr[start..].trim().to_owned(),
         });
     }

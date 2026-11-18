@@ -4,13 +4,14 @@
 //! [`Replies`] do turno. Os pedidos que ainda esperam quando o turno termina ou é cancelado são
 //! interrompidos: o agente recebe a dispensa.
 
+use crate::{SessionId, TerminalId, ToolCallId};
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use agent_client_protocol::v2::{self, schema};
 use serde_json::{Map, Value};
-use tokio::task::AbortHandle;
+use tokio::task::{AbortHandle, JoinSet};
 use trama_core::external::ToolCallPatch;
 
 use crate::updates;
@@ -46,7 +47,7 @@ impl From<&schema::RequestId> for RequestId {
 pub struct PermissionRequest {
     pub id: RequestId,
     /// A sessão que pede: a do turno ou a de um subagente dela.
-    pub session_id: String,
+    pub session_id: SessionId,
     /// O que o agente quer fazer, para a pessoa ler.
     pub title: String,
     pub description: Option<String>,
@@ -65,9 +66,9 @@ pub enum PermissionSubject {
     Command {
         command: String,
         /// O diretório absoluto em que o comando rodaria.
-        cwd: String,
-        tool_call_id: Option<String>,
-        terminal_id: Option<String>,
+        cwd: std::path::PathBuf,
+        tool_call_id: Option<ToolCallId>,
+        terminal_id: Option<TerminalId>,
     },
 }
 
@@ -105,9 +106,9 @@ pub enum PermissionAnswer {
 pub struct ElicitationRequest {
     pub id: RequestId,
     /// A sessão que pergunta: a do turno ou a de um subagente dela.
-    pub session_id: String,
+    pub session_id: SessionId,
     /// A tool call que precisa da resposta, quando o agente diz.
-    pub tool_call_id: Option<String>,
+    pub tool_call_id: Option<ToolCallId>,
     /// O que o agente pergunta, para a pessoa ler.
     pub message: String,
     pub mode: ElicitationMode,
@@ -154,7 +155,7 @@ pub enum ReplyError {
     Disconnected { id: RequestId },
 }
 
-/// Responde aos pedidos do agente num turno. Clonar é barato, e os clones respondem aos mesmos
+/// Responde aos pedidos do agente no turno ou no canal da sessão. Os clones respondem aos mesmos
 /// pedidos.
 #[derive(Debug, Clone)]
 pub struct Replies {
@@ -165,37 +166,29 @@ impl Replies {
     /// Responde a um pedido de permissão. Uma opção que o agente não ofereceu é recusada antes de
     /// ir ao agente, e o pedido segue aberto.
     pub fn permission(&self, id: &RequestId, answer: PermissionAnswer) -> Result<(), ReplyError> {
-        let mut pending = self.pending.lock();
-        let Some(open) = pending.requests.get(id) else {
-            return Err(ReplyError::NotPending { id: id.clone() });
-        };
-        let Open::Permission { options, .. } = &open.kind else {
-            return Err(ReplyError::WrongKind {
-                id: id.clone(),
-                expected: "permissão",
-            });
-        };
-        let outcome = match answer {
-            PermissionAnswer::Selected(option_id) => {
-                if !options.contains(&option_id) {
-                    return Err(ReplyError::UnknownOption {
-                        id: id.clone(),
-                        option_id,
-                    });
+        let (channel, outcome) = self.pending.take(id, |channel| {
+            let ResponseChannel::Permission { options, .. } = channel else {
+                return Err(ReplyError::WrongKind {
+                    id: id.clone(),
+                    expected: "permissão",
+                });
+            };
+            match answer {
+                PermissionAnswer::Selected(option_id) => {
+                    if !options.contains(&option_id) {
+                        return Err(ReplyError::UnknownOption {
+                            id: id.clone(),
+                            option_id,
+                        });
+                    }
+                    Ok(schema::RequestPermissionOutcome::Selected(
+                        schema::SelectedPermissionOutcome::new(option_id),
+                    ))
                 }
-                schema::RequestPermissionOutcome::Selected(schema::SelectedPermissionOutcome::new(
-                    option_id,
-                ))
+                PermissionAnswer::Dismissed => Ok(schema::CancelledPermissionOutcome::new().into()),
             }
-            PermissionAnswer::Dismissed => schema::CancelledPermissionOutcome::new().into(),
-        };
-        let open = pending
-            .requests
-            .remove(id)
-            .expect("o pedido foi achado acima");
-        drop(pending);
-        open.watcher.abort();
-        let Open::Permission { responder, .. } = open.kind else {
+        })?;
+        let ResponseChannel::Permission { responder, .. } = channel else {
             unreachable!("o tipo do pedido foi conferido acima");
         };
         responder
@@ -205,24 +198,14 @@ impl Replies {
 
     /// Responde a uma elicitation.
     pub fn elicitation(&self, id: &RequestId, answer: ElicitationAnswer) -> Result<(), ReplyError> {
-        let mut pending = self.pending.lock();
-        match pending.requests.get(id).map(|open| &open.kind) {
-            None => return Err(ReplyError::NotPending { id: id.clone() }),
-            Some(Open::Permission { .. }) => {
-                return Err(ReplyError::WrongKind {
-                    id: id.clone(),
-                    expected: "elicitation",
-                });
-            }
-            Some(Open::Elicitation(_)) => {}
-        }
-        let open = pending
-            .requests
-            .remove(id)
-            .expect("o pedido foi achado acima");
-        drop(pending);
-        open.watcher.abort();
-        let Open::Elicitation(responder) = open.kind else {
+        let (channel, ()) = self.pending.take(id, |channel| match channel {
+            ResponseChannel::Permission { .. } => Err(ReplyError::WrongKind {
+                id: id.clone(),
+                expected: "elicitation",
+            }),
+            ResponseChannel::Elicitation(_) => Ok(()),
+        })?;
+        let ResponseChannel::Elicitation(responder) = channel else {
             unreachable!("o tipo do pedido foi conferido acima");
         };
         let action = match answer {
@@ -253,24 +236,24 @@ fn content_value(value: Value) -> schema::ElicitationContentValue {
 
 /// Os pedidos abertos de um turno, que o turno e os [`Replies`] dele dividem.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct Pending(Arc<Mutex<Table>>);
+pub(crate) struct Pending(Arc<Mutex<PendingRequests>>);
 
 #[derive(Debug, Default)]
-pub(crate) struct Table {
+pub(crate) struct PendingRequests {
     /// Depois do fim do turno, nenhum pedido entra.
     closed: bool,
-    requests: HashMap<RequestId, OpenRequest>,
+    requests: HashMap<RequestId, PendingRequest>,
 }
 
 #[derive(Debug)]
-struct OpenRequest {
-    kind: Open,
+struct PendingRequest {
+    kind: ResponseChannel,
     /// A espera pela desistência do agente, que sai quando o pedido fecha.
     watcher: AbortHandle,
 }
 
 #[derive(Debug)]
-pub(crate) enum Open {
+pub(crate) enum ResponseChannel {
     Permission {
         /// Os ids das opções que o agente ofereceu.
         options: Vec<String>,
@@ -279,12 +262,12 @@ pub(crate) enum Open {
     Elicitation(v2::Responder<schema::CreateElicitationResponse>),
 }
 
-impl Open {
+impl ResponseChannel {
     /// O sinal de que o agente desistiu do pedido.
     pub(crate) fn cancellation(&self) -> agent_client_protocol::RequestCancellation {
         match self {
-            Open::Permission { responder, .. } => responder.cancellation(),
-            Open::Elicitation(responder) => responder.cancellation(),
+            ResponseChannel::Permission { responder, .. } => responder.cancellation(),
+            ResponseChannel::Elicitation(responder) => responder.cancellation(),
         }
     }
 
@@ -292,12 +275,12 @@ impl Open {
     /// elicitation como cancelada.
     pub(crate) fn interrupt(self) {
         let answered = match self {
-            Open::Permission { responder, .. } => {
+            ResponseChannel::Permission { responder, .. } => {
                 responder.respond(schema::RequestPermissionResponse::new(
                     schema::CancelledPermissionOutcome::new().into(),
                 ))
             }
-            Open::Elicitation(responder) => responder.respond(
+            ResponseChannel::Elicitation(responder) => responder.respond(
                 schema::CreateElicitationResponse::new(schema::ElicitationAction::Cancel),
             ),
         };
@@ -308,8 +291,45 @@ impl Open {
 }
 
 impl Pending {
+    /// Valida e retira a resposta sob a mesma guarda, antes de encerrar sua espera.
+    fn take<T>(
+        &self,
+        id: &RequestId,
+        validate: impl FnOnce(&ResponseChannel) -> Result<T, ReplyError>,
+    ) -> Result<(ResponseChannel, T), ReplyError> {
+        let mut pending = self.lock();
+        let request = pending
+            .requests
+            .get(id)
+            .ok_or_else(|| ReplyError::NotPending { id: id.clone() })?;
+        let value = validate(&request.kind)?;
+        let request = pending
+            .requests
+            .remove(id)
+            .expect("o pedido foi validado sob a mesma guarda");
+        drop(pending);
+        request.watcher.abort();
+        Ok((request.kind, value))
+    }
+
+    /// Acompanha a desistência do agente e mantém o pedido respondível enquanto aberto.
+    pub(crate) fn track(
+        &self,
+        id: RequestId,
+        kind: ResponseChannel,
+        withdrawals: &mut JoinSet<(RequestId, agent_client_protocol::RequestCancellation)>,
+    ) -> bool {
+        let cancellation = kind.cancellation();
+        let watched = id.clone();
+        let watcher = withdrawals.spawn(async move {
+            cancellation.cancelled().await;
+            (watched, cancellation)
+        });
+        self.open(id, kind, watcher)
+    }
+
     /// Abre o pedido `id`. Depois do fim do turno, o pedido é interrompido na hora.
-    pub(crate) fn open(&self, id: RequestId, kind: Open, watcher: AbortHandle) -> bool {
+    pub(crate) fn open(&self, id: RequestId, kind: ResponseChannel, watcher: AbortHandle) -> bool {
         let mut table = self.lock();
         if table.closed {
             drop(table);
@@ -317,7 +337,7 @@ impl Pending {
             kind.interrupt();
             return false;
         }
-        table.requests.insert(id, OpenRequest { kind, watcher });
+        table.requests.insert(id, PendingRequest { kind, watcher });
         true
     }
 
@@ -344,7 +364,7 @@ impl Pending {
         }
     }
 
-    fn lock(&self) -> MutexGuard<'_, Table> {
+    fn lock(&self) -> MutexGuard<'_, PendingRequests> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
@@ -361,9 +381,9 @@ pub(crate) fn permission(
         )),
         schema::RequestPermissionSubject::Command(command) => Some(PermissionSubject::Command {
             command: command.command,
-            cwd: command.cwd.0.to_string_lossy().into_owned(),
-            tool_call_id: command.tool_call_id.map(|id| id.to_string()),
-            terminal_id: command.terminal_id.map(|id| id.to_string()),
+            cwd: command.cwd.0,
+            tool_call_id: command.tool_call_id.map(|id| id.to_string().into()),
+            terminal_id: command.terminal_id.map(|id| id.to_string().into()),
         }),
         _ => {
             tracing::warn!("skipped the subject of a permission request the Trama does not show");
@@ -387,26 +407,11 @@ pub(crate) fn permission(
         .collect();
     PermissionRequest {
         id,
-        session_id: request.session_id.to_string(),
+        session_id: request.session_id.to_string().into(),
         title: request.title,
         description: request.description,
         subject,
         options,
-    }
-}
-
-/// A sessão de uma elicitation, quando ela é de uma sessão e num modo que o Trama mostra.
-pub(crate) fn elicitation_session(
-    request: &schema::CreateElicitationRequest,
-) -> Option<&schema::SessionId> {
-    let scope = match &request.mode {
-        schema::ElicitationMode::Form(form) => &form.scope,
-        schema::ElicitationMode::Url(url) => &url.scope,
-        _ => return None,
-    };
-    match scope {
-        schema::ElicitationScope::Session(scope) => Some(&scope.session_id),
-        _ => None,
     }
 }
 
@@ -437,8 +442,8 @@ pub(crate) fn elicitation(
     };
     Some(ElicitationRequest {
         id,
-        session_id: scope.session_id.to_string(),
-        tool_call_id: scope.tool_call_id.map(|id| id.to_string()),
+        session_id: scope.session_id.to_string().into(),
+        tool_call_id: scope.tool_call_id.map(|id| id.to_string().into()),
         message: request.message,
         mode,
     })

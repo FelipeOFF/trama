@@ -60,3 +60,36 @@ async fn an_agent_that_refuses_the_initialize_is_refused_with_its_reason() {
         "o agente recusou o `initialize`: ACP error -32022: Unsupported protocol version"
     );
 }
+
+#[tokio::test]
+async fn override_confere_a_versao_em_todo_inicio_inclusive_reinicio() {
+    use trama_acp::AgentCommand;
+    let initialize = |version: &str| {
+        Script::new().expect("initialize").reply(json!({
+            "protocolVersion": 2,
+            "info": {"name": "agente-falso", "version": version},
+            "capabilities": {"session": {}},
+        }))
+    };
+    for first in ["0.99.0", "0.100.0"] {
+        let fake = FakeAgent::relaunching([initialize(first), initialize("0.99.0")]);
+        let command = fake.command();
+        let mut command_override =
+            AgentCommand::from_override(command.program.as_os_str()).unwrap();
+        command_override.args = command.args;
+        let started = within(Agent::start(command_override)).await;
+        let error = if first == "0.100.0" {
+            let agent = started.unwrap();
+            within(agent.restart_after_login()).await.unwrap_err()
+        } else {
+            started.unwrap_err()
+        };
+        assert!(
+            matches!(error, Error::AdapterTooOld { ref reported } if reported == "0.99.0"),
+            "{error:?}"
+        );
+        for launch in fake.launched() {
+            common::gone(launch.pid).await;
+        }
+    }
+}

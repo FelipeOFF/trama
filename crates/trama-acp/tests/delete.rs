@@ -16,7 +16,9 @@ async fn deleting_the_thread_deletes_its_session_when_the_agent_supports_it() {
     );
     let agent = start(&fake).await;
 
-    within(agent.delete_session("sess-1")).await.unwrap();
+    within(agent.delete_session(&"sess-1".into()))
+        .await
+        .unwrap();
 
     assert_eq!(
         fake.params("session/delete"),
@@ -29,7 +31,9 @@ async fn an_agent_that_does_not_delete_sessions_gets_nothing_when_the_thread_is_
     let fake = FakeAgent::new(Script::new().handshake().new_session("sess-2"));
     let agent = start(&fake).await;
 
-    within(agent.delete_session("sess-1")).await.unwrap();
+    within(agent.delete_session(&"sess-1".into()))
+        .await
+        .unwrap();
     // O que o Trama mandasse antes do `session/new` estaria no registro antes dele.
     within(agent.new_session(ThreadId::new(), CHECKOUT.as_ref()))
         .await

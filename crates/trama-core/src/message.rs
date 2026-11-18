@@ -400,10 +400,10 @@ mod tests {
                     patch: None,
                 }),
                 ToolCallSection::Terminal {
-                    terminal_id: "term_1".to_owned(),
+                    terminal_id: "term_1".into(),
                 },
                 ToolCallSection::Subagent {
-                    session_id: "sess_child".to_owned(),
+                    session_id: "sess_child".into(),
                 },
             ],
             ..ExternalToolCall::new("toolu_1")
@@ -454,13 +454,13 @@ mod tests {
             ],
             background: vec![
                 BackgroundWork::Terminal {
-                    terminal_id: "term_1".to_owned(),
+                    terminal_id: "term_1".into(),
                 },
                 BackgroundWork::ToolCall {
-                    tool_call_id: "toolu_1".to_owned(),
+                    tool_call_id: "toolu_1".into(),
                 },
                 BackgroundWork::Subagent {
-                    session_id: "sess_child".to_owned(),
+                    session_id: "sess_child".into(),
                 },
             ],
         };
@@ -473,7 +473,7 @@ mod tests {
             ExternalBlock::ToolCall(card),
             ExternalBlock::Terminal(ExternalTerminal {
                 command: Some("cargo test".to_owned()),
-                cwd: Some("/repo".to_owned()),
+                cwd: Some("/repo".into()),
                 output: b"ok \xff\xfe\n".to_vec(),
                 exit_status: Some(TerminalExit {
                     exit_code: None,
@@ -484,11 +484,13 @@ mod tests {
             }),
             ExternalBlock::Plan(Plan {
                 plan_id: "p1".to_owned(),
-                entries: vec![PlanEntry {
-                    content: "Ler o main".to_owned(),
-                    priority: PlanPriority::High,
-                    status: PlanStatus::Completed,
-                }],
+                content: crate::external::PlanContent::Items {
+                    entries: vec![PlanEntry {
+                        content: "Ler o main".to_owned(),
+                        priority: PlanPriority::High,
+                        status: PlanStatus::Completed,
+                    }],
+                },
             }),
             ExternalBlock::Notice(Notice {
                 severity: NoticeSeverity::Info,
@@ -507,7 +509,7 @@ mod tests {
                 ..Subagent::new("sess_child")
             }),
             ExternalBlock::SessionMessage(SessionMessage {
-                sender_session_id: Some("sess_child".to_owned()),
+                sender_session_id: Some("sess_child".into()),
                 content: vec![content[0].clone()],
                 ..SessionMessage::new("sm1")
             }),

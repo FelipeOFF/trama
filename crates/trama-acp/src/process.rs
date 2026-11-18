@@ -20,7 +20,7 @@ use tokio::time;
 use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
 use trama_core::FailureCategory;
 
-use crate::auth::{self, AuthStatus};
+use crate::auth::AuthUpdates;
 use crate::routes::Routes;
 use crate::{API_KEY_ENV, AgentCommand, Deadlines, Error, Failure};
 
@@ -190,6 +190,7 @@ pub(crate) struct Process {
     ending: watch::Sender<Option<Ending>>,
     group: Group,
     driver: JoinHandle<()>,
+    _installation: Option<crate::install::Installation>,
 }
 
 impl Drop for Process {
@@ -207,7 +208,9 @@ struct Starting {
 
 impl Starting {
     fn ready(mut self) -> JoinHandle<()> {
-        self.driver.take().expect("the driver is there until ready")
+        self.driver
+            .take()
+            .expect("o driver existe até a conexão ficar pronta")
     }
 }
 
@@ -229,7 +232,8 @@ impl Process {
         deadlines: Deadlines,
         reason: StartReason,
         stderr: Arc<StderrTail>,
-        auth: watch::Sender<AuthStatus>,
+        auth: AuthUpdates,
+        installation: Option<crate::install::Installation>,
     ) -> Result<Arc<Process>, Error> {
         let mut child = Command::new(&command.program)
             .args(&command.args)
@@ -246,12 +250,12 @@ impl Process {
                 source,
             })?;
         let group = Group::of(&child);
-        let stdin = child.stdin.take().expect("stdin is piped");
-        let stdout = child.stdout.take().expect("stdout is piped");
+        let stdin = child.stdin.take().expect("stdin usa pipe");
+        let stdout = child.stdout.take().expect("stdout usa pipe");
         let transport = acp::ByteStreams::new(stdin.compat_write(), stdout.compat());
         stderr.clear();
         let stderr = tokio::spawn(keep_tail(
-            child.stderr.take().expect("stderr is piped"),
+            child.stderr.take().expect("stderr usa pipe"),
             stderr,
         ));
 
@@ -291,6 +295,14 @@ impl Process {
             // O SDK só conhece as duas; uma nova seria outra versão que o Trama não fala.
             _ => return Err(Error::UnsupportedProtocol { selected: 0 }),
         };
+        if command.verify_version
+            && !semver::Version::parse(&init.info.version)
+                .is_ok_and(|version| version >= crate::install::minimum_version())
+        {
+            return Err(Error::AdapterTooOld {
+                reported: init.info.version,
+            });
+        }
         Ok(Arc::new(Process {
             connection,
             routes,
@@ -300,7 +312,46 @@ impl Process {
             ending,
             group,
             driver: starting.ready(),
+            _installation: installation,
         }))
+    }
+
+    /// Envia um pedido e associa a falha ao método que o originou.
+    pub(crate) async fn request<R: acp::JsonRpcRequest>(
+        &self,
+        method: &'static str,
+        request: R,
+    ) -> Result<R::Response, Error> {
+        self.connection
+            .send_request(request)
+            .block_task()
+            .await
+            .map_err(|error| Error::from_acp(method, error))
+    }
+
+    /// Instala a sessão na ordem do fio, antes das notificações seguintes à resposta.
+    pub(crate) async fn request_map<R, T>(
+        &self,
+        method: &'static str,
+        request: R,
+        map: impl FnOnce(R::Response) -> T + Send + 'static,
+    ) -> Result<T, Error>
+    where
+        R: acp::JsonRpcRequest,
+        T: Send + 'static,
+    {
+        let (sender, receiver) = oneshot::channel();
+        self.connection
+            .prepare_request(request)
+            .on_receiving_result(move |response| {
+                let _ = sender.send(response.map(map));
+                std::future::ready(Ok(()))
+            })
+            .map_err(|error| Error::from_acp(method, error))?;
+        receiver
+            .await
+            .map_err(|_| Error::Disconnected { method })?
+            .map_err(|error| Error::from_acp(method, error))
     }
 
     /// Se o processo já acabou.
@@ -317,7 +368,7 @@ impl Process {
     pub(crate) async fn ending(&self) -> Ending {
         let mut ending = self.ending.subscribe();
         match ending.wait_for(Option::is_some).await {
-            Ok(ending) => ending.expect("waited for an ending"),
+            Ok(ending) => ending.expect("a espera terminou com o fim do processo"),
             // O `Process` guarda o sender: o canal não fecha enquanto há quem pergunte.
             Err(_) => Ending::ConnectionEnded,
         }
@@ -369,7 +420,7 @@ async fn keep_tail(mut stderr: ChildStderr, tail: Arc<StderrTail>) {
 struct Driver<T> {
     transport: T,
     routes: Routes,
-    auth: watch::Sender<AuthStatus>,
+    auth: AuthUpdates,
     ready: oneshot::Sender<v2::ConnectionTo<acp::Agent>>,
     child: Child,
     stderr: JoinHandle<()>,
@@ -418,10 +469,10 @@ async fn drive(driver: Driver<impl acp::ConnectTo<acp::Client> + 'static>) {
         )
         .on_receive_notification(
             async move |notification: acp::UntypedMessage, _: v2::ConnectionTo<acp::Agent>| {
-                if notification.method() == auth::STATUS_UPDATE {
-                    auth::deliver(&auth, notification.params);
+                if notification.method() == crate::notifications::AUTH_STATUS_UPDATE {
+                    auth.notify(notification.params);
                 } else {
-                    notifications.deliver(notification);
+                    notifications.handle_notification(notification);
                 }
                 Ok(())
             },

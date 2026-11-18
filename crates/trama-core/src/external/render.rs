@@ -63,7 +63,7 @@ fn render(block: &ExternalBlock, terminals: &[&ExternalTerminal]) -> Option<Stri
             MessageKind::Agent | MessageKind::User | MessageKind::Thought => None,
         },
         ExternalBlock::ToolCall(card) => Some(tool_call(card, terminals)),
-        ExternalBlock::Plan(plan) if !plan.entries.is_empty() => Some(plan_text(plan)),
+        ExternalBlock::Plan(plan) if !plan.content.is_empty() => Some(plan_text(plan)),
         ExternalBlock::Plan(_)
         | ExternalBlock::Terminal(_)
         | ExternalBlock::Notice(_)
@@ -95,8 +95,11 @@ fn tool_call(card: &ExternalToolCall, terminals: &[&ExternalTerminal]) -> String
         .title
         .as_deref()
         .or(card.name.as_deref())
-        .unwrap_or(&card.tool_call_id);
-    let mut lines = vec![format!("Tool call: {label} ({})", status(card.status))];
+        .unwrap_or(card.tool_call_id.as_str());
+    let mut lines = vec![format!(
+        "Chamada de ferramenta: {label} ({})",
+        status(card.status)
+    )];
     if !card.locations.is_empty() {
         let locations: Vec<String> = card
             .locations
@@ -143,7 +146,7 @@ fn tool_call(card: &ExternalToolCall, terminals: &[&ExternalTerminal]) -> String
         });
     }
     for diff in diffs {
-        lines.push("Diff:".to_owned());
+        lines.push("Alterações:".to_owned());
         lines.push(diff);
     }
     lines.join("\n")
@@ -252,7 +255,11 @@ fn without_escapes(text: &str) -> String {
 
 fn plan_text(plan: &Plan) -> String {
     let mut lines = vec!["Plano:".to_owned()];
-    for entry in &plan.entries {
+    let entries = match &plan.content {
+        super::PlanContent::Markdown { markdown, .. } => return format!("Plano:\n{markdown}"),
+        super::PlanContent::Items { entries } => entries,
+    };
+    for entry in entries {
         let (mark, note) = match entry.status {
             PlanStatus::Completed => ("x", ""),
             PlanStatus::Pending => (" ", ""),
@@ -356,7 +363,7 @@ mod tests {
             read(&blocks),
             "Vou editar o main.
 
-Tool call: Editando src/main.rs (concluída)
+Chamada de ferramenta: Editando src/main.rs (concluída)
 Arquivos: /repo/src/main.rs:3
 Entrada:
 ```json
@@ -368,7 +375,7 @@ Saída:
 ```
 Editei o main.
 ```
-Diff:
+Alterações:
 ```diff
 diff --git a/repo/src/main.rs b/repo/src/main.rs
 -old
@@ -387,7 +394,7 @@ Pronto."
             status: ToolCallStatus::Failed,
             raw_input: Some(json!({ "command": "cargo test" })),
             sections: vec![ToolCallSection::Terminal {
-                terminal_id: "term_1".to_owned(),
+                terminal_id: "term_1".into(),
             }],
             ..ExternalToolCall::new("toolu_2")
         };
@@ -408,7 +415,7 @@ Pronto."
 
         assert_eq!(
             read(&blocks),
-            "Tool call: Rodando os testes (falhou)
+            "Chamada de ferramenta: Rodando os testes (falhou)
 Entrada:
 ```json
 {
@@ -458,7 +465,7 @@ test x ... FAILED
         let search = ExternalToolCall {
             raw_output: Some(json!({ "matches": 2 })),
             sections: vec![ToolCallSection::Subagent {
-                session_id: "sess_child".to_owned(),
+                session_id: "sess_child".into(),
             }],
             ..ExternalToolCall::new("toolu_4")
         };
@@ -518,12 +525,12 @@ cargo test
 
 [recurso file:///repo/logo.bin]
 
-Tool call: Read (em andamento)
+Chamada de ferramenta: Read (em andamento)
 Saída:
 ```
 fn main() {}
 ```
-Diff:
+Alterações:
 ```
 adicionado /repo/a.rs
 apagado /repo/b.rs
@@ -532,7 +539,7 @@ movido /repo/d.rs para /repo/e.rs
 copiado /repo/f.rs para /repo/g.rs
 ```
 
-Tool call: toolu_4 (pendente)
+Chamada de ferramenta: toolu_4 (pendente)
 Saída:
 ```
 subagente sess_child
@@ -549,12 +556,14 @@ subagente sess_child
         };
         let blocks = [external(ExternalBlock::Plan(Plan {
             plan_id: "p1".to_owned(),
-            entries: vec![
-                entry("Ler o main", PlanStatus::Completed),
-                entry("Editar o main", PlanStatus::InProgress),
-                entry("Rodar os testes", PlanStatus::Pending),
-                entry("Publicar", PlanStatus::Cancelled),
-            ],
+            content: crate::external::PlanContent::Items {
+                entries: vec![
+                    entry("Ler o main", PlanStatus::Completed),
+                    entry("Editar o main", PlanStatus::InProgress),
+                    entry("Rodar os testes", PlanStatus::Pending),
+                    entry("Publicar", PlanStatus::Cancelled),
+                ],
+            },
         }))];
 
         assert_eq!(

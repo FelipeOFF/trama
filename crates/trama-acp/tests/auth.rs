@@ -7,9 +7,7 @@ use std::ffi::OsString;
 
 use common::{CHECKOUT, FakeAgent, Script, start, within};
 use serde_json::{Value, json};
-use trama_acp::{
-    Account, AuthMethod, AuthMethodKind, AuthState, AuthStatus, Error, LoginCommand, StartReason,
-};
+use trama_acp::{Account, AuthMethod, AuthMethodKind, AuthState, AuthStatus, Error, StartReason};
 use trama_core::ThreadId;
 
 /// O `initialize` de um agente com `auth/status` e os dois tipos de login.
@@ -208,14 +206,9 @@ async fn the_terminal_login_is_the_agent_command_with_the_method_args_and_env() 
     let command = fake.command();
     let mut args = command.args.clone();
     args.push(OsString::from("--cli"));
-    assert_eq!(
-        login,
-        LoginCommand {
-            program: command.program,
-            args,
-            env: vec![("CLAUDE_LOGIN".to_owned(), "1".to_owned())],
-        }
-    );
+    let mut expected = command.env("CLAUDE_LOGIN", "1");
+    expected.args = args;
+    assert_eq!(login, expected);
     assert_eq!(
         by_agent.to_string(),
         "o login `gateway` é conduzido pelo agente, sem terminal"
@@ -304,4 +297,90 @@ async fn logout_runs_only_when_the_agent_allows_it() {
     assert!(!without_login.can_sign_out());
     assert_eq!(refused.to_string(), "o agente não permite sair da conta");
     assert_eq!(methods(&refuses), ["initialize", "session/new"]);
+}
+
+#[tokio::test]
+async fn login_recebe_o_ambiente_inteiro_do_agente_sem_chave_de_api() {
+    use trama_acp::{API_KEY_ENV, Agent};
+    let fake = FakeAgent::relaunching([
+        handshake_with_login(Script::new()),
+        Script::new().handshake(),
+    ]);
+    let agent = within(Agent::start(
+        fake.command()
+            .env("HOME", "/home/pessoa")
+            .env("PATH", "/usr/bin:/bin")
+            .env("TRAMA_TEST_EXTRA", "preservado")
+            .env(API_KEY_ENV, "chave-falsa"),
+    ))
+    .await
+    .unwrap();
+    let login = agent.terminal_login("claude-login").unwrap();
+    let env: std::collections::BTreeMap<_, _> = login
+        .env
+        .iter()
+        .map(|(key, value)| {
+            (
+                key.to_string_lossy().into_owned(),
+                value.to_string_lossy().into_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(env.get("HOME").map(String::as_str), Some("/home/pessoa"));
+    assert_eq!(
+        env.get("TRAMA_TEST_EXTRA").map(String::as_str),
+        Some("preservado")
+    );
+    assert_eq!(env.get("CLAUDE_LOGIN").map(String::as_str), Some("1"));
+    assert!(!env.contains_key(API_KEY_ENV));
+    let login_agent = within(Agent::start(login)).await.unwrap();
+    assert_eq!(
+        fake.launched()[1].env.get("HOME"),
+        Some(&"/home/pessoa".to_owned())
+    );
+    drop(login_agent);
+}
+
+#[tokio::test]
+async fn resposta_de_status_nao_sobrescreve_notificacao_mais_nova() {
+    let fake = FakeAgent::new(
+        handshake_with_login(Script::new())
+            .expect("auth/status")
+            .notify(
+                "auth/status_update",
+                json!({"state": "authenticated", "accounts": [{"label": "Conta nova"}]}),
+            )
+            .reply(json!({"state": "unauthenticated"})),
+    );
+    let agent = start(&fake).await;
+    let status = within(agent.auth_status()).await.unwrap();
+    assert_eq!(status.state, AuthState::Authenticated);
+    assert_eq!(status.accounts[0].label, "Conta nova");
+    assert_eq!(*agent.auth_updates().borrow(), status);
+}
+
+#[tokio::test]
+async fn login_valida_o_metodo_no_mesmo_processo_que_receberia_o_pedido() {
+    let fake = FakeAgent::relaunching([
+        handshake_with_login(Script::new()).new_session("sess-1").accept_prompt("user-1").exit(3),
+        Script::new().expect("initialize").reply(json!({
+            "protocolVersion": 2,
+            "info": {"name": "agente-falso", "version": "0.107.0"},
+            "capabilities": {"session": {}},
+            "authMethods": [{"type": "terminal", "methodId": "gateway", "name": "Login", "args": []}],
+        })).expect("auth/login").reply(json!({})),
+    ]);
+    let (agent, session) = common::session(&fake).await;
+    common::collect(
+        session
+            .prompt("Oi", trama_acp::CancellationToken::new())
+            .unwrap(),
+    )
+    .await;
+    let result = within(agent.login("gateway")).await;
+    assert!(
+        matches!(result, Err(Error::TerminalLogin { .. })),
+        "{result:?}"
+    );
+    assert!(fake.params("auth/login").is_empty());
 }

@@ -11,7 +11,7 @@ use super::blocks;
 
 /// O texto em que [`agent_turn`] chega ao provider: a resposta e o card da tool call, sem o
 /// pensamento nem o estado da sessão.
-pub const AGENT_TURN_TEXT: &str = "Vou ler.\n\nTool call: Lendo src/main.rs (concluída)\nEntrada:\n```json\n{\n  \"path\": \"src/main.rs\"\n}\n```\nSaída:\n```\nfn main() {}\n```";
+pub const AGENT_TURN_TEXT: &str = "Vou ler.\n\nChamada de ferramenta: Lendo src/main.rs (concluída)\nEntrada:\n```json\n{\n  \"path\": \"src/main.rs\"\n}\n```\nSaída:\n```\nfn main() {}\n```";
 
 /// O turno de um agente externo: um pensamento, uma resposta, o card de uma tool call concluída
 /// e o estado da sessão.

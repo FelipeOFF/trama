@@ -172,7 +172,10 @@ impl OpenAi {
     }
 
     /// O WebSocket e a thread do request, quando ele vai por WebSocket.
-    fn websocket_for(&self, request: &Request) -> Option<(WebSocket, ThreadId)> {
+    fn websocket_for(
+        &self,
+        request: &crate::api_request::ApiRequest,
+    ) -> Option<(WebSocket, ThreadId)> {
         let thread = request.thread?;
         let skipped_intent = matches!(request.intent, Intent::Summary | Intent::CommitMessage);
         if skipped_intent || (self.env)(DISABLE_WEBSOCKET_VARIABLE).is_some() {
@@ -276,6 +279,7 @@ impl Provider for OpenAi {
     }
 
     fn stream(&self, request: Request, cancel: CancellationToken) -> EventStream {
+        let request = crate::api_request::ApiRequest::from(request);
         let provider = self.clone();
         let body = request::body(&request, self.dialect);
         let thread = request.thread;

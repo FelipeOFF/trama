@@ -26,9 +26,12 @@ pub enum InstallError {
     WrongPackage { package: String },
     /// Não há binário para a plataforma nem distribuição npm.
     #[error(
-        "o Claude Agent {version} não tem binário para esta plataforma ({platform}) nem distribuição npm"
+        "o Claude Agent {version} não tem binário para esta plataforma ({}) nem distribuição npm", .platform.as_deref().unwrap_or("não reconhecida")
     )]
-    NoDistribution { version: String, platform: String },
+    NoDistribution {
+        version: String,
+        platform: Option<String>,
+    },
     /// O binário não vem das releases do `claude-agent-acp`.
     #[error("o binário do Claude Agent precisa vir das releases em {releases}, e não de {url}")]
     ForeignArchive { url: String, releases: String },
@@ -73,8 +76,8 @@ pub enum InstallError {
     #[error("não há npm ao lado do Node.js em `{}` nem no PATH do login shell", .node.display())]
     NpmNotFound { node: PathBuf },
     /// O npm terminou com erro.
-    #[error("o npm não instalou o Claude Agent ({status}): {stderr}")]
-    Npm { status: String, stderr: String },
+    #[error("o npm não instalou o Claude Agent ({termination}): {stderr}")]
+    Npm { termination: String, stderr: String },
     /// O pacote instalado pelo npm não declara o executável.
     #[error("o pacote npm do Claude Agent não declara o executável: {reason}")]
     NpmPackage { reason: String },

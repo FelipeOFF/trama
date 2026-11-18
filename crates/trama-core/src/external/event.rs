@@ -1,6 +1,8 @@
 //! Os eventos externos e como cada um muda os blocos do turno.
 
+use super::{SessionId, TerminalId, ToolCallId};
 use serde_json::Value;
+use std::path::PathBuf;
 
 use super::{
     BackgroundWork, Command, Compaction, CompactionStatus, ConfigOption, ContextUsage, Cost,
@@ -29,13 +31,16 @@ pub enum ExternalEvent {
     ToolCall(ToolCallPatch),
     /// Uma seção a mais no card da tool call.
     ToolCallContent {
-        tool_call_id: String,
+        tool_call_id: ToolCallId,
         section: ToolCallSection,
     },
     /// Cria ou atualiza um terminal do agente.
     Terminal(TerminalPatch),
     /// Bytes a mais na saída do terminal.
-    TerminalOutput { terminal_id: String, data: Vec<u8> },
+    TerminalOutput {
+        terminal_id: TerminalId,
+        data: Vec<u8>,
+    },
     /// Um plano, que substitui o plano do mesmo id.
     Plan(Plan),
     /// O plano saiu.
@@ -99,7 +104,7 @@ impl<T> Patch<T> {
 /// O patch de um card de tool call. Card novo começa nos valores padrão do protocolo.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolCallPatch {
-    pub tool_call_id: String,
+    pub tool_call_id: ToolCallId,
     pub name: Patch<String>,
     pub title: Patch<String>,
     pub kind: Patch<ToolKind>,
@@ -113,7 +118,7 @@ pub struct ToolCallPatch {
 
 impl ToolCallPatch {
     /// Um patch que não muda nada no card `tool_call_id`.
-    pub fn new(tool_call_id: impl Into<String>) -> Self {
+    pub fn new(tool_call_id: impl Into<ToolCallId>) -> Self {
         ToolCallPatch {
             tool_call_id: tool_call_id.into(),
             name: Patch::Unchanged,
@@ -131,9 +136,9 @@ impl ToolCallPatch {
 /// O patch de um terminal do agente.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TerminalPatch {
-    pub terminal_id: String,
+    pub terminal_id: TerminalId,
     pub command: Patch<String>,
-    pub cwd: Patch<String>,
+    pub cwd: Patch<PathBuf>,
     /// Substitui a saída inteira.
     pub output: Patch<Vec<u8>>,
     pub exit_status: Patch<TerminalExit>,
@@ -142,7 +147,7 @@ pub struct TerminalPatch {
 
 impl TerminalPatch {
     /// Um patch que não muda nada no terminal `terminal_id`.
-    pub fn new(terminal_id: impl Into<String>) -> Self {
+    pub fn new(terminal_id: impl Into<TerminalId>) -> Self {
         TerminalPatch {
             terminal_id: terminal_id.into(),
             command: Patch::Unchanged,
@@ -167,17 +172,17 @@ pub struct CompactionPatch {
 /// O patch de um subagente.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SubagentPatch {
-    pub session_id: String,
+    pub session_id: SessionId,
     pub title: Patch<String>,
     pub description: Patch<String>,
     pub state: Patch<SessionState>,
-    pub cwd: Patch<String>,
-    pub additional_directories: Patch<Vec<String>>,
+    pub cwd: Patch<PathBuf>,
+    pub additional_directories: Patch<Vec<PathBuf>>,
 }
 
 impl SubagentPatch {
     /// Um patch que não muda nada no subagente `session_id`.
-    pub fn new(session_id: impl Into<String>) -> Self {
+    pub fn new(session_id: impl Into<SessionId>) -> Self {
         SubagentPatch {
             session_id: session_id.into(),
             title: Patch::Unchanged,
@@ -193,8 +198,8 @@ impl SubagentPatch {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionMessagePatch {
     pub message_id: String,
-    pub sender_session_id: Patch<String>,
-    pub recipient_session_id: Patch<String>,
+    pub sender_session_id: Patch<SessionId>,
+    pub recipient_session_id: Patch<SessionId>,
     /// Substitui o conteúdo inteiro.
     pub content: Patch<Vec<ExternalContent>>,
 }
@@ -262,12 +267,7 @@ pub fn apply(blocks: &mut Vec<ContentBlock>, event: ExternalEvent) {
                     _ => None,
                 },
                 |stored| stored.plan_id == plan_id,
-                || {
-                    ExternalBlock::Plan(Plan {
-                        plan_id: plan_id.clone(),
-                        entries: Vec::new(),
-                    })
-                },
+                || ExternalBlock::Plan(plan.clone()),
             );
             *stored = plan;
         }
@@ -372,7 +372,7 @@ fn message(
 }
 
 /// O card `tool_call_id`, criado nos valores padrão se ainda não existe.
-fn tool_call(blocks: &mut Vec<ContentBlock>, tool_call_id: String) -> &mut ExternalToolCall {
+fn tool_call(blocks: &mut Vec<ContentBlock>, tool_call_id: ToolCallId) -> &mut ExternalToolCall {
     entry(
         blocks,
         |block| match block {
@@ -385,7 +385,7 @@ fn tool_call(blocks: &mut Vec<ContentBlock>, tool_call_id: String) -> &mut Exter
 }
 
 /// O terminal `terminal_id`, criado sem nada conhecido se ainda não existe.
-fn terminal(blocks: &mut Vec<ContentBlock>, terminal_id: String) -> &mut ExternalTerminal {
+fn terminal(blocks: &mut Vec<ContentBlock>, terminal_id: TerminalId) -> &mut ExternalTerminal {
     entry(
         blocks,
         |block| match block {
@@ -418,7 +418,7 @@ fn compaction(blocks: &mut Vec<ContentBlock>, compaction_id: String) -> &mut Com
 }
 
 /// O subagente `session_id`, criado sem nada conhecido se ainda não existe.
-fn subagent(blocks: &mut Vec<ContentBlock>, session_id: String) -> &mut Subagent {
+fn subagent(blocks: &mut Vec<ContentBlock>, session_id: SessionId) -> &mut Subagent {
     entry(
         blocks,
         |block| match block {
@@ -613,7 +613,7 @@ mod tests {
         assert_eq!(
             tool_call(&blocks),
             &ExternalToolCall {
-                tool_call_id: "toolu_1".to_owned(),
+                tool_call_id: "toolu_1".into(),
                 name: Some("Read".to_owned()),
                 title: Some("Lendo src/main.rs".to_owned()),
                 kind: ToolKind::Read,
@@ -662,7 +662,7 @@ mod tests {
         assert_eq!(
             tool_call(&blocks),
             &ExternalToolCall {
-                tool_call_id: "toolu_2".to_owned(),
+                tool_call_id: "toolu_2".into(),
                 name: None,
                 title: None,
                 kind: ToolKind::Other,
@@ -685,7 +685,7 @@ mod tests {
         });
         let blocks = applied([
             ExternalEvent::ToolCallContent {
-                tool_call_id: "toolu_3".to_owned(),
+                tool_call_id: "toolu_3".into(),
                 section: ToolCallSection::Content(text_content("Editei o main.")),
             },
             ExternalEvent::ToolCall(ToolCallPatch {
@@ -693,7 +693,7 @@ mod tests {
                 ..ToolCallPatch::new("toolu_3")
             }),
             ExternalEvent::ToolCallContent {
-                tool_call_id: "toolu_3".to_owned(),
+                tool_call_id: "toolu_3".into(),
                 section: diff.clone(),
             },
         ]);
@@ -718,7 +718,7 @@ mod tests {
 
     fn output(terminal_id: &str, data: &[u8]) -> ExternalEvent {
         ExternalEvent::TerminalOutput {
-            terminal_id: terminal_id.to_owned(),
+            terminal_id: terminal_id.into(),
             data: data.to_vec(),
         }
     }
@@ -728,7 +728,7 @@ mod tests {
         let blocks = applied([
             ExternalEvent::Terminal(TerminalPatch {
                 command: Patch::Set("cargo test".to_owned()),
-                cwd: Patch::Set("/repo".to_owned()),
+                cwd: Patch::Set("/repo".into()),
                 size: Patch::Set(TerminalSize { cols: 80, rows: 24 }),
                 ..TerminalPatch::new("term_1")
             }),
@@ -746,9 +746,9 @@ mod tests {
         assert_eq!(
             terminal(&blocks),
             &ExternalTerminal {
-                terminal_id: "term_1".to_owned(),
+                terminal_id: "term_1".into(),
                 command: Some("cargo test".to_owned()),
-                cwd: Some("/repo".to_owned()),
+                cwd: Some("/repo".into()),
                 output: "test result: ok \u{2713}\n".as_bytes().to_vec(),
                 exit_status: Some(TerminalExit {
                     exit_code: Some(0),
@@ -784,7 +784,7 @@ mod tests {
     fn plan(plan_id: &str, entries: Vec<PlanEntry>) -> Plan {
         Plan {
             plan_id: plan_id.to_owned(),
-            entries,
+            content: crate::external::PlanContent::Items { entries },
         }
     }
 
@@ -899,13 +899,13 @@ mod tests {
                 title: Patch::Set("Revisor".to_owned()),
                 description: Patch::Set("Revisa o diff".to_owned()),
                 state: Patch::Set(SessionState::Running),
-                cwd: Patch::Set("/repo".to_owned()),
+                cwd: Patch::Set("/repo".into()),
                 ..SubagentPatch::new("sess_child")
             }),
             ExternalEvent::Subagent(SubagentPatch {
                 state: Patch::Set(SessionState::Idle),
                 description: Patch::Cleared,
-                additional_directories: Patch::Set(vec!["/docs".to_owned()]),
+                additional_directories: Patch::Set(vec!["/docs".into()]),
                 ..SubagentPatch::new("sess_child")
             }),
         ]);
@@ -913,12 +913,12 @@ mod tests {
         assert_eq!(
             blocks,
             [ContentBlock::External(ExternalBlock::Subagent(Subagent {
-                session_id: "sess_child".to_owned(),
+                session_id: "sess_child".into(),
                 title: Some("Revisor".to_owned()),
                 description: None,
                 state: Some(SessionState::Idle),
-                cwd: Some("/repo".to_owned()),
-                additional_directories: vec!["/docs".to_owned()],
+                cwd: Some("/repo".into()),
+                additional_directories: vec!["/docs".into()],
             }))]
         );
     }
@@ -932,8 +932,8 @@ mod tests {
         let blocks = applied([
             piece("Revise o "),
             ExternalEvent::SessionMessage(SessionMessagePatch {
-                sender_session_id: Patch::Set("sess_parent".to_owned()),
-                recipient_session_id: Patch::Set("sess_child".to_owned()),
+                sender_session_id: Patch::Set("sess_parent".into()),
+                recipient_session_id: Patch::Set("sess_child".into()),
                 ..SessionMessagePatch::new("sm1")
             }),
             piece("diff do main."),
@@ -944,8 +944,8 @@ mod tests {
             [ContentBlock::External(ExternalBlock::SessionMessage(
                 SessionMessage {
                     message_id: "sm1".to_owned(),
-                    sender_session_id: Some("sess_parent".to_owned()),
-                    recipient_session_id: Some("sess_child".to_owned()),
+                    sender_session_id: Some("sess_parent".into()),
+                    recipient_session_id: Some("sess_child".into()),
                     content: vec![text_content("Revise o diff do main.")],
                 }
             ))]
@@ -1008,14 +1008,14 @@ mod tests {
         let blocks = applied([
             ExternalEvent::Title(Some("Primeiro título".to_owned())),
             ExternalEvent::Background(vec![BackgroundWork::Terminal {
-                terminal_id: "term_1".to_owned(),
+                terminal_id: "term_1".into(),
             }]),
             chunk(MessageKind::Agent, "m1", "Li o main."),
             ExternalEvent::Title(Some("Ler o main".to_owned())),
             ExternalEvent::Commands(commands.clone()),
             ExternalEvent::ConfigOptions(vec![model.clone()]),
             ExternalEvent::Background(vec![BackgroundWork::Subagent {
-                session_id: "sess_child".to_owned(),
+                session_id: "sess_child".into(),
             }]),
         ]);
 
@@ -1031,7 +1031,7 @@ mod tests {
                 commands,
                 config_options: vec![model],
                 background: vec![BackgroundWork::Subagent {
-                    session_id: "sess_child".to_owned(),
+                    session_id: "sess_child".into(),
                 }],
             }
         );

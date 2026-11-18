@@ -9,8 +9,8 @@ fn an_absolute_override_points_the_agent_executable() {
     let command = AgentCommand::from_override(OsStr::new("/opt/claude/claude-agent-acp"));
 
     assert_eq!(
-        command,
-        Ok(AgentCommand::new("/opt/claude/claude-agent-acp"))
+        command.unwrap().program,
+        std::path::PathBuf::from("/opt/claude/claude-agent-acp")
     );
 }
 

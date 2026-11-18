@@ -33,12 +33,12 @@ pub(crate) fn translate(update: schema::SessionUpdate) -> Option<ExternalEvent> 
         }
         Update::ToolCallUpdate(update) => Some(ExternalEvent::ToolCall(tool_call(update))),
         Update::ToolCallContentChunk(chunk) => Some(ExternalEvent::ToolCallContent {
-            tool_call_id: chunk.tool_call_id.to_string(),
+            tool_call_id: chunk.tool_call_id.to_string().into(),
             section: section(chunk.content)?,
         }),
         Update::TerminalUpdate(update) => Some(ExternalEvent::Terminal(terminal(update))),
         Update::TerminalOutputChunk(chunk) => Some(ExternalEvent::TerminalOutput {
-            terminal_id: chunk.terminal_id.to_string(),
+            terminal_id: chunk.terminal_id.to_string().into(),
             data: decode(&chunk.data)?,
         }),
         Update::PlanUpdate(update) => plan(update.plan),
@@ -94,16 +94,18 @@ pub(crate) fn translate(update: schema::SessionUpdate) -> Option<ExternalEvent> 
             title: patch(update.title, |title| title),
             description: patch(update.description, |description| description),
             state: patch_some(update.state, session_state),
-            cwd: patch(update.cwd, path),
+            cwd: patch(update.cwd, |path| path.0),
             additional_directories: patch(update.additional_directories, |directories| {
-                directories.into_iter().map(path).collect()
+                directories.into_iter().map(|path| path.0).collect()
             }),
             ..SubagentPatch::new(update.session_id.to_string())
         })),
         Update::SessionMessage(message) => {
             Some(ExternalEvent::SessionMessage(SessionMessagePatch {
-                sender_session_id: patch(message.sender_session_id, |id| id.to_string()),
-                recipient_session_id: patch(message.recipient_session_id, |id| id.to_string()),
+                sender_session_id: patch(message.sender_session_id, |id| id.to_string().into()),
+                recipient_session_id: patch(message.recipient_session_id, |id| {
+                    id.to_string().into()
+                }),
                 content: patch(message.content, contents),
                 ..SessionMessagePatch::new(message.message_id.to_string())
             }))
@@ -149,13 +151,13 @@ pub(crate) fn background(work: Vec<schema::BackgroundWork>) -> ExternalEvent {
         .into_iter()
         .filter_map(|work| match work {
             Wire::Terminal(terminal) => Some(BackgroundWork::Terminal {
-                terminal_id: terminal.terminal_id.to_string(),
+                terminal_id: terminal.terminal_id.to_string().into(),
             }),
             Wire::ToolCall(call) => Some(BackgroundWork::ToolCall {
-                tool_call_id: call.tool_call_id.to_string(),
+                tool_call_id: call.tool_call_id.to_string().into(),
             }),
             Wire::Subagent(subagent) => Some(BackgroundWork::Subagent {
-                session_id: subagent.session_id.to_string(),
+                session_id: subagent.session_id.to_string().into(),
             }),
             _ => {
                 tracing::warn!("skipped background work of a kind the Trama does not show");
@@ -210,11 +212,23 @@ fn contents(blocks: Vec<schema::ContentBlock>) -> Vec<ExternalContent> {
     blocks.into_iter().filter_map(content).collect()
 }
 
-/// Um plano em itens. O plano em markdown fica de fora: o Trama ainda não tem onde guardá-lo.
+/// O plano do agente, em itens ou markdown.
 fn plan(plan: schema::PlanUpdateContent) -> Option<ExternalEvent> {
-    let schema::PlanUpdateContent::Items(items) = plan else {
-        tracing::warn!("skipped a plan in a format the Trama does not show");
-        return None;
+    let items = match plan {
+        schema::PlanUpdateContent::Items(items) => items,
+        schema::PlanUpdateContent::Markdown(markdown) => {
+            return Some(ExternalEvent::Plan(Plan {
+                plan_id: markdown.plan_id.to_string(),
+                content: trama_core::external::PlanContent::Markdown {
+                    markdown: markdown.content,
+                    path: markdown.path.map(|path| path.0),
+                },
+            }));
+        }
+        _ => {
+            tracing::warn!("skipped an unknown ACP plan format");
+            return None;
+        }
     };
     let entries = items
         .entries
@@ -236,7 +250,7 @@ fn plan(plan: schema::PlanUpdateContent) -> Option<ExternalEvent> {
         .collect();
     Some(ExternalEvent::Plan(Plan {
         plan_id: items.plan_id.to_string(),
-        entries,
+        content: trama_core::external::PlanContent::Items { entries },
     }))
 }
 
@@ -254,7 +268,7 @@ fn decode(data: &str) -> Option<Vec<u8>> {
 fn terminal(update: schema::TerminalUpdate) -> TerminalPatch {
     TerminalPatch {
         command: patch(update.command, |command| command),
-        cwd: patch(update.cwd, path),
+        cwd: patch(update.cwd, |path| path.0),
         output: patch_some(update.output, |output| decode(&output.data)),
         exit_status: patch(update.exit_status, |exit| TerminalExit {
             exit_code: exit.exit_code,
@@ -347,10 +361,10 @@ fn section(content: schema::ToolCallContent) -> Option<ToolCallSection> {
             }),
         }),
         Wire::Terminal(terminal) => ToolCallSection::Terminal {
-            terminal_id: terminal.terminal_id.to_string(),
+            terminal_id: terminal.terminal_id.to_string().into(),
         },
         Wire::Session(reference) => ToolCallSection::Subagent {
-            session_id: reference.session_id.to_string(),
+            session_id: reference.session_id.to_string().into(),
         },
         _ => {
             tracing::warn!("skipped tool call content of a kind the Trama does not show");

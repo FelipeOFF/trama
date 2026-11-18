@@ -197,7 +197,9 @@ impl FakeAgent {
                 None
             }
             Step::Spawn(command) => {
-                let (program, args) = command.split_first().expect("spawn needs a program");
+                let (program, args) = command
+                    .split_first()
+                    .expect("a criação do processo exige um programa");
                 #[expect(
                     clippy::zombie_processes,
                     reason = "o filho fica no grupo do agente, para os testes verem o grupo morrer"
@@ -208,13 +210,14 @@ impl FakeAgent {
                     .stdout(Stdio::null())
                     .stderr(Stdio::null())
                     .spawn()
-                    .expect("fake agent: cannot spawn");
+                    .expect("agente falso: não deu para criar o processo");
                 let mut spawned = OpenOptions::new()
                     .create(true)
                     .append(true)
                     .open(&self.spawned)
-                    .expect("fake agent: cannot open the spawned list");
-                writeln!(spawned, "{}", child.id()).expect("fake agent: cannot write a pid");
+                    .expect("agente falso: não deu para abrir a lista de processos");
+                writeln!(spawned, "{}", child.id())
+                    .expect("agente falso: não deu para gravar um pid");
                 None
             }
             Step::SleepMs(millis) => {
@@ -244,14 +247,14 @@ impl FakeAgent {
     fn read(&mut self) -> Option<Value> {
         let line = self.input.next()?.ok()?;
         let message: Value = serde_json::from_str(&line).unwrap_or(Value::String(line));
-        writeln!(self.record, "{message}").expect("fake agent: cannot write the record");
+        writeln!(self.record, "{message}").expect("agente falso: não deu para gravar o registro");
         Some(message)
     }
 
     fn write(&mut self, message: &Value) {
-        writeln!(self.output, "{message}").expect("fake agent: cannot write to stdout");
+        writeln!(self.output, "{message}").expect("agente falso: não deu para escrever no stdout");
         self.output
             .flush()
-            .expect("fake agent: cannot flush stdout");
+            .expect("agente falso: não deu para descarregar o stdout");
     }
 }

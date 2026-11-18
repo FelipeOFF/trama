@@ -20,6 +20,7 @@ doc = false
 agent-client-protocol.workspace = true
 base64.workspace = true
 flate2.workspace = true
+# O contrato Stream dos eventos de turno e sessão, sem executor nem combinadores.
 futures-core.workspace = true
 reqwest.workspace = true
 rustix.workspace = true

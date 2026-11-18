@@ -11,6 +11,7 @@
 //! runtime tokio, porque a resposta é lida numa task própria.
 
 pub mod anthropic;
+mod api_request;
 mod catalog;
 mod chat;
 pub mod chatgpt;

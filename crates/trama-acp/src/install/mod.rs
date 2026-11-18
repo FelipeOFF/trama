@@ -21,10 +21,11 @@ mod error;
 mod npm;
 mod registry;
 
-use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
+use std::fs::{File, OpenOptions, TryLockError};
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -57,7 +58,7 @@ const RECORD: &str = "installation.json";
 const PREFIX: &str = "agent-";
 
 pub(crate) fn minimum_version() -> semver::Version {
-    semver::Version::parse(MINIMUM_VERSION).expect("MINIMUM_VERSION is semver")
+    semver::Version::parse(MINIMUM_VERSION).expect("MINIMUM_VERSION é uma versão semver")
 }
 
 /// A chave da plataforma no registry do ACP, como `darwin-aarch64`, ou `None` onde o Claude
@@ -84,7 +85,7 @@ pub struct Installer {
     root: PathBuf,
     registry_url: String,
     releases_url: String,
-    platform: String,
+    platform: Option<String>,
     node: Option<PathBuf>,
     environment: Vec<(OsString, OsString)>,
     check_every: Duration,
@@ -99,7 +100,7 @@ impl Installer {
             root: root.into(),
             registry_url: REGISTRY_URL.to_owned(),
             releases_url: RELEASES_URL.to_owned(),
-            platform: platform().unwrap_or("unsupported").to_owned(),
+            platform: platform().map(str::to_owned),
             node: None,
             environment: Vec::new(),
             check_every: CHECK_EVERY,
@@ -124,7 +125,7 @@ impl Installer {
 
     /// Outra chave de plataforma do registry.
     pub fn platform(mut self, platform: impl Into<String>) -> Self {
-        self.platform = platform.into();
+        self.platform = Some(platform.into());
         self
     }
 
@@ -171,6 +172,7 @@ impl Installer {
 
     /// A instalação atual ou, sem ela, a versão que o registry lista, instalada agora.
     pub async fn install(&self) -> Result<Installation, InstallError> {
+        let _guard = self.lock().await?;
         if let Some(current) = self.current() {
             return Ok(current);
         }
@@ -186,6 +188,7 @@ impl Installer {
     /// disco enquanto alguém a segura. Sem instalação atual, não faz nada: isso é
     /// [`Installer::install`].
     pub async fn update(&self) -> Result<Option<Update>, InstallError> {
+        let _guard = self.lock().await?;
         let Some(previous) = self.current() else {
             return Ok(None);
         };
@@ -203,7 +206,7 @@ impl Installer {
         }
         let current = self.install_release(&release).await?;
         self.point_to(&current)?;
-        self.prune();
+        self.prune_locked();
         Ok(Some(Update {
             installer: self.clone(),
             previous,
@@ -213,6 +216,13 @@ impl Installer {
 
     /// Apaga as instalações que não são a atual e que ninguém segura.
     pub fn prune(&self) {
+        let Ok(guard) = self.lock_file() else { return };
+        if guard.try_lock().is_ok() {
+            self.prune_locked();
+        }
+    }
+
+    fn prune_locked(&self) {
         let current = std::fs::read_to_string(self.agent_root().join(POINTER)).ok();
         let Ok(entries) = std::fs::read_dir(self.agent_root()) else {
             return;
@@ -222,12 +232,43 @@ impl Installer {
             let is_installation = name.to_string_lossy().starts_with(PREFIX);
             let is_current = current.as_deref().map(str::trim) == name.to_str();
             let path = entry.path();
-            if is_installation
-                && !is_current
-                && !leased(&path)
-                && let Err(error) = std::fs::remove_dir_all(&path)
-            {
-                tracing::warn!("could not remove {}: {error}", path.display());
+            if is_installation && !is_current {
+                let Ok(lease) = lease_file(&path) else {
+                    continue;
+                };
+                if lease.try_lock().is_ok()
+                    && let Err(error) = std::fs::remove_dir_all(&path)
+                {
+                    tracing::warn!("could not remove {}: {error}", path.display());
+                }
+            }
+        }
+    }
+
+    fn lock_file(&self) -> Result<File, InstallError> {
+        let root = self.agent_root();
+        std::fs::create_dir_all(&root).map_err(InstallError::io(&root))?;
+        let path = root.join(".install.lock");
+        OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&path)
+            .map_err(InstallError::io(&path))
+    }
+
+    async fn lock(&self) -> Result<File, InstallError> {
+        let guard = self.lock_file()?;
+        loop {
+            match guard.try_lock() {
+                Ok(()) => return Ok(guard),
+                Err(TryLockError::WouldBlock) => {
+                    tokio::time::sleep(Duration::from_millis(10)).await
+                }
+                Err(TryLockError::Error(error)) => {
+                    return Err(InstallError::io(self.agent_root())(error));
+                }
             }
         }
     }
@@ -240,7 +281,7 @@ impl Installer {
             &self.root.join("registry.json"),
         )
         .await?;
-        registry::release(&registry, &self.platform, &self.releases_url)
+        registry::release(&registry, self.platform.as_deref(), &self.releases_url)
     }
 
     async fn install_release(&self, release: &Release) -> Result<Installation, InstallError> {
@@ -253,18 +294,14 @@ impl Installer {
             .map_err(InstallError::io(&agent_root))?;
         let version = release.version.to_string();
         let record = match &release.source {
-            Source::Binary {
-                archive,
-                cmd,
-                sha256,
-            } => {
-                let program = binary::install(&self.http, archive, sha256, cmd, dir.path()).await?;
+            Source::Binary(binary) => {
+                let program = binary::install(&self.http, binary, dir.path()).await?;
                 Record {
                     agent_id: AGENT_ID.to_owned(),
                     distribution: Distribution::Binary,
-                    package: archive.clone(),
+                    package: binary.archive.clone(),
                     version,
-                    integrity: Some(format!("sha256-{sha256}")),
+                    integrity: Some(format!("sha256-{}", binary.sha256)),
                     program,
                     args: Vec::new(),
                 }
@@ -290,14 +327,14 @@ impl Installer {
             .map_err(std::io::Error::other)
             .and_then(|bytes| std::fs::write(&path, bytes))
             .map_err(InstallError::io(&path))?;
-        Ok(Installation::installed(dir.keep(), record).environment(self.environment.clone()))
+        Ok(Installation::installed(dir.keep(), record)?.environment(self.environment.clone()))
     }
 
     fn point_to(&self, installation: &Installation) -> Result<(), InstallError> {
         let name = installation
             .dir()
             .and_then(Path::file_name)
-            .expect("an installed agent has its own directory");
+            .expect("o agente instalado tem diretório próprio");
         write_atomically(&self.agent_root().join(POINTER), name.as_encoded_bytes())
     }
 
@@ -320,7 +357,7 @@ impl Installer {
                 .duration_since(UNIX_EPOCH)
                 .map_or(0, |since| since.as_secs()),
         };
-        let bytes = serde_json::to_vec(&check).expect("the check serializes");
+        let bytes = serde_json::to_vec(&check).expect("a checagem pode ser serializada");
         write_atomically(&self.agent_root().join(UPDATE_CHECK), &bytes)
     }
 
@@ -366,14 +403,14 @@ pub enum Distribution {
 /// Um Claude Agent instalado, pronto para subir.
 ///
 /// Enquanto um valor (ou um clone) existe, [`Installer::prune`] não apaga o diretório dele:
-/// segure a instalação enquanto o agente dela roda.
+/// o agente mantém esse lease por conta própria enquanto existe, inclusive entre processos.
 #[derive(Debug, Clone)]
 pub struct Installation {
     distribution: Distribution,
     version: Option<String>,
     command: AgentCommand,
     dir: Option<PathBuf>,
-    _lease: Option<Arc<PathBuf>>,
+    _lease: Option<Arc<File>>,
 }
 
 impl Installation {
@@ -398,30 +435,33 @@ impl Installation {
         }
     }
 
-    fn installed(dir: PathBuf, record: Record) -> Self {
-        let lease = lease(&dir);
-        Installation {
+    fn installed(dir: PathBuf, record: Record) -> Result<Self, InstallError> {
+        let lease = lease_file(&dir)?;
+        lease.lock_shared().map_err(InstallError::io(&dir))?;
+        Ok(Installation {
             distribution: record.distribution,
             version: Some(record.version),
-            command: AgentCommand {
-                program: record.program,
-                args: record
+            command: {
+                let mut command = AgentCommand::new(record.program);
+                command.args = record
                     .args
                     .into_iter()
                     .map(PathBuf::into_os_string)
-                    .collect(),
-                env: BTreeMap::new(),
+                    .collect();
+                command
             },
             dir: Some(dir),
-            _lease: Some(lease),
-        }
+            _lease: Some(Arc::new(lease)),
+        })
     }
 
     fn read(dir: &Path) -> Option<Self> {
         let bytes = std::fs::read(dir.join(RECORD)).ok()?;
         let record: Record = serde_json::from_slice(&bytes).ok()?;
         (record.agent_id == AGENT_ID && record.program.is_file())
-            .then(|| Self::installed(dir.to_owned(), record))
+            .then(|| Self::installed(dir.to_owned(), record).ok())
+            .flatten()
+            .filter(|installation| installation.command.program.is_file())
     }
 
     pub fn distribution(&self) -> Distribution {
@@ -458,16 +498,7 @@ impl Installation {
     /// Sobe o agente. O executável de `TRAMA_CLAUDE_ACP_EXECUTABLE` precisa informar no
     /// `initialize` uma versão a partir de [`MINIMUM_VERSION`].
     pub async fn start(&self) -> Result<Agent, Error> {
-        let agent = Agent::start(self.command.clone()).await?;
-        if self.distribution == Distribution::Override {
-            let reported = agent.version();
-            let recent =
-                semver::Version::parse(&reported).is_ok_and(|version| version >= minimum_version());
-            if !recent {
-                return Err(Error::AdapterTooOld { reported });
-            }
-        }
-        Ok(agent)
+        Agent::start_installed(self.clone(), crate::StartReason::FirstUse).await
     }
 }
 
@@ -502,7 +533,7 @@ impl Update {
 
     /// Sobe a versão nova; se ela não sobe, volta o ponteiro à anterior e sobe a anterior.
     pub async fn start(self) -> Result<Started, Error> {
-        match self.current.start().await {
+        match Agent::start_installed(self.current.clone(), crate::StartReason::Update).await {
             Ok(agent) => Ok(Started {
                 agent,
                 installation: self.current,
@@ -512,8 +543,10 @@ impl Update {
                 tracing::warn!(
                     "the Claude Agent update failed to start; starting its previous installation: {error}"
                 );
-                let previous = self.roll_back()?;
-                let agent = previous.start().await?;
+                let previous = self.roll_back().await?;
+                let agent =
+                    Agent::start_installed(previous.clone(), crate::StartReason::UpdateFailed)
+                        .await?;
                 Ok(Started {
                     agent,
                     installation: previous,
@@ -523,43 +556,44 @@ impl Update {
         }
     }
 
-    /// Volta o ponteiro à instalação anterior e apaga a nova.
-    pub fn roll_back(self) -> Result<Installation, InstallError> {
+    /// Volta o ponteiro à instalação anterior se ele ainda aponta esta atualização.
+    /// Uma atualização posterior mantém o ponteiro dela.
+    pub async fn roll_back(self) -> Result<Installation, InstallError> {
+        let _guard = self.installer.lock().await?;
         let Update {
             installer,
             previous,
             current,
         } = self;
-        installer.point_to(&previous)?;
+        if installer.current().as_ref().and_then(Installation::dir) == current.dir() {
+            installer.point_to(&previous)?;
+        }
         drop(current);
-        installer.prune();
+        installer.prune_locked();
         Ok(previous)
     }
 }
 
-/// As instalações seguradas neste processo, pelo diretório.
-static LEASES: Mutex<Vec<Weak<PathBuf>>> = Mutex::new(Vec::new());
-
-fn lease(dir: &Path) -> Arc<PathBuf> {
-    let lease = Arc::new(dir.to_owned());
-    let mut leases = LEASES.lock().unwrap_or_else(PoisonError::into_inner);
-    leases.retain(|lease| lease.strong_count() > 0);
-    leases.push(Arc::downgrade(&lease));
-    lease
-}
-
-fn leased(dir: &Path) -> bool {
-    LEASES
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .iter()
-        .filter_map(Weak::upgrade)
-        .any(|lease| lease.as_path() == dir)
+fn lease_file(dir: &Path) -> Result<File, InstallError> {
+    let path = dir.join(".lease");
+    OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&path)
+        .map_err(InstallError::io(&path))
 }
 
 /// Grava `bytes` em `path` por um arquivo ao lado, trocado de uma vez.
 fn write_atomically(path: &Path, bytes: &[u8]) -> Result<(), InstallError> {
-    let staging = path.with_extension("staging");
-    std::fs::write(&staging, bytes).map_err(InstallError::io(&staging))?;
-    std::fs::rename(&staging, path).map_err(InstallError::io(path))
+    let parent = path
+        .parent()
+        .expect("o arquivo da instalação tem diretório pai");
+    let mut staging = tempfile::NamedTempFile::new_in(parent).map_err(InstallError::io(parent))?;
+    staging.write_all(bytes).map_err(InstallError::io(path))?;
+    staging
+        .persist(path)
+        .map_err(|error| InstallError::io(path)(error.error))?;
+    Ok(())
 }
