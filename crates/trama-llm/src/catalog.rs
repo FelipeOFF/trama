@@ -28,6 +28,9 @@ pub struct Model {
     pub thinking: ThinkingMode,
     /// Os níveis de esforço que o modelo aceita, do menor ao maior.
     pub efforts: Vec<Effort>,
+    /// O esforço que o request leva quando quem chama não escolhe um. `None` deixa a escolha com
+    /// o provider.
+    pub default_effort: Option<Effort>,
     /// Os betas que vão no request do modelo, como os `anthropic-beta` da Anthropic.
     pub betas: Vec<String>,
     /// A API do modelo, nos providers que escolhem a API por modelo (Copilot, OpenCode). `None`
@@ -47,6 +50,7 @@ impl Model {
             max_output_tokens: None,
             thinking: ThinkingMode::None,
             efforts: Vec::new(),
+            default_effort: None,
             betas: Vec::new(),
             api: None,
         }
