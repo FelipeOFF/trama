@@ -96,7 +96,10 @@ fn tool_call(card: &ExternalToolCall, terminals: &[&ExternalTerminal]) -> String
         .as_deref()
         .or(card.name.as_deref())
         .unwrap_or(card.tool_call_id.as_str());
-    let mut lines = vec![format!("Tool call: {label} ({})", status(card.status))];
+    let mut lines = vec![format!(
+        "Chamada de ferramenta: {label} ({})",
+        status(card.status)
+    )];
     if !card.locations.is_empty() {
         let locations: Vec<String> = card
             .locations
@@ -143,7 +146,7 @@ fn tool_call(card: &ExternalToolCall, terminals: &[&ExternalTerminal]) -> String
         });
     }
     for diff in diffs {
-        lines.push("Diff:".to_owned());
+        lines.push("Alterações:".to_owned());
         lines.push(diff);
     }
     lines.join("\n")
@@ -360,7 +363,7 @@ mod tests {
             read(&blocks),
             "Vou editar o main.
 
-Tool call: Editando src/main.rs (concluída)
+Chamada de ferramenta: Editando src/main.rs (concluída)
 Arquivos: /repo/src/main.rs:3
 Entrada:
 ```json
@@ -372,7 +375,7 @@ Saída:
 ```
 Editei o main.
 ```
-Diff:
+Alterações:
 ```diff
 diff --git a/repo/src/main.rs b/repo/src/main.rs
 -old
@@ -412,7 +415,7 @@ Pronto."
 
         assert_eq!(
             read(&blocks),
-            "Tool call: Rodando os testes (falhou)
+            "Chamada de ferramenta: Rodando os testes (falhou)
 Entrada:
 ```json
 {
@@ -522,12 +525,12 @@ cargo test
 
 [recurso file:///repo/logo.bin]
 
-Tool call: Read (em andamento)
+Chamada de ferramenta: Read (em andamento)
 Saída:
 ```
 fn main() {}
 ```
-Diff:
+Alterações:
 ```
 adicionado /repo/a.rs
 apagado /repo/b.rs
@@ -536,7 +539,7 @@ movido /repo/d.rs para /repo/e.rs
 copiado /repo/f.rs para /repo/g.rs
 ```
 
-Tool call: toolu_4 (pendente)
+Chamada de ferramenta: toolu_4 (pendente)
 Saída:
 ```
 subagente sess_child

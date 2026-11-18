@@ -62,6 +62,27 @@ fn text(text: &str) -> ExternalContent {
 }
 
 #[tokio::test]
+async fn tool_cards_use_portuguese_labels_when_a_provider_reads_them() {
+    let events = turn_with(vec![json!({
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": "call-1",
+        "title": "Editar main.rs",
+        "status": "completed",
+        "content": [{
+            "type": "diff",
+            "changes": [{"operation": "modify", "path": "/repo/src/main.rs"}],
+        }],
+    })])
+    .await;
+    assert_eq!(
+        trama_core::external::as_text(&content(&events)).as_ref(),
+        [ContentBlock::Text {
+            text: "Chamada de ferramenta: Editar main.rs (concluída)\nAlterações:\n```\nmodificado /repo/src/main.rs\n```".into(),
+        }],
+    );
+}
+
+#[tokio::test]
 async fn a_tool_call_becomes_a_card_patched_by_its_id_with_content_diff_and_terminal_sections() {
     let events = turn_with(vec![
         json!({
