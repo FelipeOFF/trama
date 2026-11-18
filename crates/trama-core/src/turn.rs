@@ -24,21 +24,45 @@ pub enum StopReason {
 }
 
 /// A categoria da falha de um turno.
+///
+/// As 14 primeiras são as categorias de erro do provider na referência (F08). `Network` e
+/// `Internal` são as falhas de fora do provider.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FailureCategory {
+    /// O prompt passou da janela de contexto.
+    PromptTooLong {
+        /// Os tokens do prompt, quando a mensagem do provider traz.
+        tokens: Option<u64>,
+    },
+    /// O provider recusou o conteúdo cifrado de raciocínio devolvido a ele.
+    InvalidEncryptedContent,
+    /// O provider recusou a credencial.
+    Authentication,
+    /// A credencial não tem permissão para o pedido.
+    PermissionDenied,
+    /// O pedido bateu numa política de conteúdo do provider.
+    ContentPolicy,
+    /// O provider não achou o modelo ou o recurso pedido.
+    NotFound,
+    /// Saldo ou cota esgotados.
+    BillingOrQuota,
     /// O provider limitou o uso.
     RateLimited,
     /// O provider estava sobrecarregado.
     Overloaded,
-    /// A autenticação com o provider falhou.
-    Auth,
     /// O provider recusou a requisição.
     InvalidRequest,
-    /// O prompt passou da janela de contexto.
-    PromptTooLong,
+    /// O pedido conflita com o estado do recurso no provider.
+    Conflict,
+    /// O provider não respondeu a tempo.
+    Timeout,
+    /// Erro do servidor do provider.
+    ServerError,
+    /// Um erro do provider que nenhuma outra categoria descreve.
+    Unknown,
     /// A rede falhou.
     Network,
-    /// Erro interno do Trama.
+    /// Erro interno do Trama, como uma resposta ilegível ou o JSON final de uma tool inválido.
     Internal,
 }
 
@@ -73,25 +97,44 @@ impl FromStr for StopReason {
 }
 
 impl FailureCategory {
-    /// Todas as categorias de falha.
-    pub const ALL: [FailureCategory; 7] = [
+    /// Todas as categorias de falha; `PromptTooLong` aparece sem os tokens.
+    pub const ALL: [FailureCategory; 16] = [
+        FailureCategory::PromptTooLong { tokens: None },
+        FailureCategory::InvalidEncryptedContent,
+        FailureCategory::Authentication,
+        FailureCategory::PermissionDenied,
+        FailureCategory::ContentPolicy,
+        FailureCategory::NotFound,
+        FailureCategory::BillingOrQuota,
         FailureCategory::RateLimited,
         FailureCategory::Overloaded,
-        FailureCategory::Auth,
         FailureCategory::InvalidRequest,
-        FailureCategory::PromptTooLong,
+        FailureCategory::Conflict,
+        FailureCategory::Timeout,
+        FailureCategory::ServerError,
+        FailureCategory::Unknown,
         FailureCategory::Network,
         FailureCategory::Internal,
     ];
 
-    /// O nome da categoria, como ela fica gravada.
+    /// O nome da categoria, como ela fica gravada. Os tokens de `PromptTooLong` não entram no
+    /// nome: lido de volta, o nome dá a categoria sem eles.
     pub const fn as_str(self) -> &'static str {
         match self {
+            FailureCategory::PromptTooLong { .. } => "prompt_too_long",
+            FailureCategory::InvalidEncryptedContent => "invalid_encrypted_content",
+            FailureCategory::Authentication => "authentication",
+            FailureCategory::PermissionDenied => "permission_denied",
+            FailureCategory::ContentPolicy => "content_policy",
+            FailureCategory::NotFound => "not_found",
+            FailureCategory::BillingOrQuota => "billing_or_quota",
             FailureCategory::RateLimited => "rate_limited",
             FailureCategory::Overloaded => "overloaded",
-            FailureCategory::Auth => "auth",
             FailureCategory::InvalidRequest => "invalid_request",
-            FailureCategory::PromptTooLong => "prompt_too_long",
+            FailureCategory::Conflict => "conflict",
+            FailureCategory::Timeout => "timeout",
+            FailureCategory::ServerError => "server_error",
+            FailureCategory::Unknown => "unknown",
             FailureCategory::Network => "network",
             FailureCategory::Internal => "internal",
         }
@@ -396,11 +439,20 @@ mod tests {
         assert_eq!(
             categories,
             [
+                "prompt_too_long",
+                "invalid_encrypted_content",
+                "authentication",
+                "permission_denied",
+                "content_policy",
+                "not_found",
+                "billing_or_quota",
                 "rate_limited",
                 "overloaded",
-                "auth",
                 "invalid_request",
-                "prompt_too_long",
+                "conflict",
+                "timeout",
+                "server_error",
+                "unknown",
                 "network",
                 "internal"
             ]
@@ -419,6 +471,18 @@ mod tests {
                 value: "cosmic_ray".to_owned()
             })
         );
+    }
+
+    #[test]
+    fn a_prompt_too_long_carries_the_prompt_tokens_when_known_but_its_name_does_not() {
+        let known = FailureCategory::PromptTooLong {
+            tokens: Some(250_000),
+        };
+        let unknown = FailureCategory::PromptTooLong { tokens: None };
+
+        assert_ne!(known, unknown);
+        assert_eq!(known.as_str(), "prompt_too_long");
+        assert_eq!("prompt_too_long".parse::<FailureCategory>(), Ok(unknown));
     }
 
     #[test]

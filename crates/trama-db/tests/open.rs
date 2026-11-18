@@ -95,6 +95,43 @@ fn reopening_does_not_apply_migrations_again_or_change_the_identity() {
 }
 
 #[test]
+fn a_migration_that_would_leave_a_broken_reference_is_refused_and_the_schema_stays_as_it_was() {
+    let (_dir, path) = temp_db();
+    let before = MIGRATIONS.len() - 1;
+    {
+        // Um checkout que aponta para um workspace que não existe, gravado sem foreign keys.
+        let conn = raw(&path);
+        conn.pragma_update(None, "foreign_keys", false).unwrap();
+        for migration in &MIGRATIONS[..before] {
+            conn.execute_batch(migration.sql).unwrap();
+        }
+        conn.pragma_update(None, "user_version", before as u32)
+            .unwrap();
+        conn.execute(
+            "INSERT INTO checkouts (id, workspace_id, root_path, vcs, identity, created_at,
+             last_opened_at) VALUES (?1, ?2, '/sumiu', 'none', 'marker', 0, 0)",
+            [[1u8; 16], [2u8; 16]],
+        )
+        .unwrap();
+    }
+
+    let error = Db::open(&path, FixedClock::at(CREATED_AT)).unwrap_err();
+
+    assert!(
+        matches!(
+            &error,
+            DbError::BrokenReference { version, table }
+                if *version == SCHEMA_VERSION && table == "checkouts"
+        ),
+        "{error:?}"
+    );
+    let stored: u32 = raw(&path)
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .unwrap();
+    assert_eq!(stored as usize, before);
+}
+
+#[test]
 fn a_newer_schema_is_refused_with_a_typed_error_and_the_file_is_left_intact() {
     let (dir, path) = temp_db();
     {
