@@ -5,6 +5,7 @@
 #![allow(dead_code, unused_imports)]
 
 pub mod anthropic;
+pub mod gemini;
 pub mod keys;
 pub mod server;
 
