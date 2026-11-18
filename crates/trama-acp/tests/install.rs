@@ -659,3 +659,36 @@ async fn the_update_waits_for_the_check_interval_before_asking_the_registry_agai
     .unwrap();
     assert_eq!(check["registry_version"], "0.107.0");
 }
+
+#[tokio::test]
+async fn npm_failure_keeps_only_the_utf8_tail_and_does_not_publish_an_installation() {
+    let server = TestServer::start().await;
+    server.route(
+        REGISTRY,
+        Reply::json(&registry("0.107.0", json!({"npx": npx("0.107.0")}))),
+    );
+    let root = tempfile::tempdir().unwrap();
+    let tools = tempfile::tempdir().unwrap();
+    let node = node(tools.path(), "v22.0.0");
+    let stderr = format!("{}!", "é".repeat(1_001));
+    executable(
+        &tools.path().join("npm"),
+        &format!("#!/bin/sh\nprintf '%s' '{stderr}' >&2\nexit 17\n"),
+    );
+
+    let error = within(installer(&server, root.path()).node(&node).install())
+        .await
+        .unwrap_err();
+
+    let trama_acp::install::InstallError::Npm {
+        termination,
+        stderr,
+    } = error
+    else {
+        panic!("expected npm failure, got {error:?}");
+    };
+    assert_eq!(termination, "exit status: 17");
+    assert_eq!(stderr, format!("{}!", "é".repeat(999)));
+    assert_eq!(installations(root.path()), Vec::<String>::new());
+    assert!(!root.path().join("claude-acp/cached-installation").exists());
+}

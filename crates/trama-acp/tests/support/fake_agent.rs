@@ -108,6 +108,8 @@ fn claim_launch(dir: &Path) -> std::io::Result<usize> {
     let pid = std::process::id();
     let pgid = rustix::process::getpgid(None)?.as_raw_pid();
     let env: serde_json::Map<String, Value> = std::env::vars_os()
+        // O runtime de cobertura injeta esta marca depois de o processo iniciar.
+        .filter(|(key, _)| key != "__LLVM_PROFILE_RT_INIT_ONCE")
         .map(|(key, value)| {
             let value = value.to_string_lossy().into_owned();
             (key.to_string_lossy().into_owned(), Value::String(value))

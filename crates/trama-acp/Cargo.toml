@@ -12,7 +12,7 @@ publish.workspace = true
 # `CARGO_BIN_EXE_trama-acp-fake-agent`.
 [[bin]]
 name = "trama-acp-fake-agent"
-path = "src/bin/fake_agent/main.rs"
+path = "tests/support/fake_agent.rs"
 test = false
 doc = false
 
