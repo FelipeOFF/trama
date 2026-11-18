@@ -19,6 +19,8 @@ pub mod copilot;
 pub mod gemini;
 #[path = "../../../trama-llm/tests/common/keys.rs"]
 pub mod keys;
+#[path = "../../../trama-llm/tests/common/login.rs"]
+pub mod login;
 #[path = "../../../trama-llm/tests/common/openai.rs"]
 pub mod openai;
 #[path = "../../../trama-llm/tests/common/opencode.rs"]

@@ -2,10 +2,15 @@
 //!
 //! Um [`Runtime`] abre o banco de uma [`Instance`] e é o dono único dele: a conexão fica numa
 //! thread própria, e o código async fala com ela por mensagens. O runtime resolve o workspace de
-//! um diretório, abre threads e executa os turnos delas contra o provider, gravando o parcial da
-//! resposta enquanto ela chega (H20) e o fim do turno numa transação só. O prompt de sistema é
-//! montado no início de cada turno, com as instruções pessoais e as do projeto relidas do disco
-//! (H16, H30).
+//! um diretório, abre threads ou manda o prompt a uma que já existe e executa os turnos delas
+//! contra o provider, gravando o parcial da resposta enquanto ela chega (H20) e o fim do turno
+//! numa transação só. O prompt de sistema é montado no início de cada turno, com as instruções
+//! pessoais e as do projeto relidas do disco (H16, H30). O runtime também lista as threads de um
+//! workspace e lê o transcript delas.
+//!
+//! O [`auth::Auth`] cuida das credenciais e dos logins da instância sem abrir o banco: as chaves
+//! de API, os logins por assinatura e o Claude Agent. A chave de cifra das credenciais fica no
+//! keychain, ou no [`KeyFile`] que [`KEY_FILE_VAR`] aponta.
 //!
 //! O turno de provider anda em rodadas (H04, H28): o modelo pede as tools nativas, que rodam
 //! assim que o input de cada uma fecha, e recebe os resultados no request seguinte, até parar
@@ -29,8 +34,10 @@
 
 mod acp_turn;
 mod agent_requests;
+pub mod auth;
 mod bridge;
 mod claude_agent;
+mod credentials;
 mod draft;
 mod error;
 mod instance;
@@ -45,11 +52,13 @@ mod round;
 mod runtime;
 mod settings;
 mod system_prompt;
+mod threads;
 mod tools;
 mod turn;
 
 pub use agent_requests::{ElicitationPrompt, PermissionPrompt};
 pub use claude_agent::PROVIDER as CLAUDE_AGENT;
+pub use credentials::{KEY_FILE_VAR, KeyFile};
 pub use error::RuntimeError;
 pub use instance::Instance;
 pub use model::{
@@ -59,10 +68,11 @@ pub use model::{
 pub use options::Options;
 pub use runtime::{Runtime, WorkspaceOpened};
 pub use settings::{Settings, SettingsError};
+pub use threads::ThreadSummary;
 pub use trama_acp::{
     ElicitationAnswer, ElicitationMode, ElicitationRequest, PermissionAnswer, PermissionKind,
     PermissionOption, PermissionRequest, PermissionSubject, ReplyError, RequestId,
 };
-pub use trama_db::{OpenWarning, Opened, SyncWarning};
+pub use trama_db::{OpenWarning, Opened, SyncWarning, Transcript, TurnRecord};
 pub use trama_llm::{CancellationToken, Effort};
 pub use turn::{Prompt, TurnEvent, TurnHandle, TurnOutcome};

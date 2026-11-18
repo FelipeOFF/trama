@@ -239,7 +239,20 @@ fn sync_warning(warning: &SyncWarning) -> String {
 
 /// O resultado do turno em JSON: thread, turno, estado, motivo de parada ou falha e uso.
 fn result(turn: &Turn) -> Value {
-    let (stop_reason, failure) = match &turn.state {
+    let (stop_reason, failure) = ending(&turn.state);
+    json!({
+        "thread": turn.thread_id.to_string(),
+        "turn": turn.id.to_string(),
+        "state": turn.state.as_str(),
+        "stop_reason": stop_reason,
+        "failure": failure,
+        "usage": turn.usage.map(usage),
+    })
+}
+
+/// O motivo de parada de um turno concluído e a falha de um turno `failed`, em JSON.
+pub fn ending(state: &TurnState) -> (Option<&'static str>, Option<Value>) {
+    match state {
         TurnState::Completed { stop } => (Some(stop.as_str()), None),
         TurnState::Failed {
             category,
@@ -254,18 +267,11 @@ fn result(turn: &Turn) -> Value {
             })),
         ),
         _ => (None, None),
-    };
-    json!({
-        "thread": turn.thread_id.to_string(),
-        "turn": turn.id.to_string(),
-        "state": turn.state.as_str(),
-        "stop_reason": stop_reason,
-        "failure": failure,
-        "usage": turn.usage.map(usage),
-    })
+    }
 }
 
-fn usage(usage: TokenUsage) -> Value {
+/// O uso de tokens em JSON.
+pub fn usage(usage: TokenUsage) -> Value {
     json!({
         "input": usage.input,
         "output": usage.output,

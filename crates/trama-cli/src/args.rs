@@ -1,7 +1,9 @@
 //! Os argumentos do `trama`.
 
 use clap::{Args, Parser, Subcommand};
+use trama_core::ThreadId;
 use trama_runtime::ModelSpec;
+use trama_runtime::auth::{AuthTarget, CLAUDE_AGENT, PROVIDERS, provider_name};
 
 /// Harness local de agentes de codificação.
 #[derive(Debug, Parser)]
@@ -13,22 +15,94 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
-    /// Manda um prompt numa thread nova do workspace do diretório atual e mostra a resposta
-    /// conforme ela chega.
+    /// Manda um prompt numa thread nova do workspace do diretório atual, ou numa thread que já
+    /// existe, e mostra a resposta conforme ela chega.
     Run(RunArgs),
+    /// Mostra as threads do workspace atual e o transcript delas.
+    Thread(ThreadArgs),
+    /// Cuida das chaves de API, dos logins por assinatura e do login do Claude Agent.
+    Auth(AuthArgs),
 }
 
 #[derive(Debug, Args)]
 pub struct RunArgs {
     /// O prompt. Sem ele, o prompt é lido do stdin.
     pub prompt: Option<String>,
+    /// Manda o prompt para esta thread.
+    #[arg(long, value_name = "ID", conflicts_with = "resume")]
+    pub thread: Option<ThreadId>,
+    /// Manda o prompt para a última thread do checkout do diretório atual.
+    #[arg(long = "continue", id = "resume")]
+    pub resume: bool,
     /// O modelo do turno, `provider/model-id[effort=LEVEL]`, que fica sendo o da thread. Sem ele,
-    /// vale o da setting `model` e, sem ela, o padrão do primeiro provider com credencial. No
-    /// Claude Agent, `claude-agent/<modelo>` usa um dos modelos que o agente oferece.
+    /// vale o do último turno da thread, depois o da setting `model` e, sem ela, o padrão do
+    /// primeiro provider com credencial. No Claude Agent, `claude-agent/<modelo>` usa um dos
+    /// modelos que o agente oferece.
     #[arg(long, value_name = "PROVIDER/MODEL")]
     pub model: Option<ModelSpec>,
     /// Imprime só o resultado no fim, em JSON: thread, turno, estado, motivo de parada ou falha
     /// e uso.
     #[arg(long)]
     pub json: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct ThreadArgs {
+    #[command(subcommand)]
+    pub command: ThreadCommand,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ThreadCommand {
+    /// As threads do workspace do diretório atual, da mais recente para a mais antiga.
+    List {
+        /// Imprime a lista em JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// O transcript de uma thread.
+    Show {
+        /// A thread.
+        #[arg(value_name = "ID")]
+        thread: ThreadId,
+        /// Imprime o transcript em JSON.
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Debug, Args)]
+pub struct AuthArgs {
+    #[command(subcommand)]
+    pub command: AuthCommand,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum AuthCommand {
+    /// Guarda a chave de API do provider, entra na assinatura dele ou entra no Claude Agent.
+    Login {
+        /// O provider: anthropic, openai, google, openrouter, opencode, opencode-go, chatgpt,
+        /// grok, copilot, custom:<id> ou claude-agent.
+        #[arg(value_name = "PROVIDER", value_parser = target)]
+        target: AuthTarget,
+    },
+    /// Remove a credencial guardada do provider ou sai da conta do Claude Agent.
+    Logout {
+        /// O provider, como no login.
+        #[arg(value_name = "PROVIDER", value_parser = target)]
+        target: AuthTarget,
+    },
+    /// Mostra, por provider, se há credencial e de onde ela vem, e o login do Claude Agent.
+    Status,
+}
+
+/// O provider pelo nome, ou o motivo com os nomes conhecidos.
+fn target(name: &str) -> Result<AuthTarget, String> {
+    AuthTarget::parse(name).ok_or_else(|| {
+        let known: Vec<String> = PROVIDERS.iter().map(provider_name).collect();
+        format!(
+            "provider desconhecido; use {}, custom:<id> ou {CLAUDE_AGENT}",
+            known.join(", ")
+        )
+    })
 }
