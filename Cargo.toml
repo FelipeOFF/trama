@@ -41,6 +41,27 @@ missing_debug_implementations = "warn"
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+nursery = { level = "warn", priority = -1 }
+unwrap_used = "warn"
+expect_used = "warn"
+dbg_macro = "warn"
+todo = "warn"
+print_stdout = "warn"
+print_stderr = "warn"
+await_holding_lock = "warn"
+await_holding_refcell_ref = "warn"
+significant_drop_tightening = "warn"
+significant_drop_in_scrutinee = "warn"
+rc_mutex = "warn"
+mutex_atomic = "warn"
+exit = "warn"
+# Accessors já retornam tipos claros; reservar must_use para contratos que exigem consumo.
+must_use_candidate = "allow"
+# O enum de erro documenta o contrato; repetir cada variante em cada método desatualiza fácil.
+missing_errors_doc = "allow"
+# Nomes públicos carregam o domínio também quando importados sem o módulo.
+module_name_repetitions = "allow"
 
 
 # Sem otimização, o Automerge leva segundos com 1 MiB de texto, o limite da árvore; os testes
