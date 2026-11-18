@@ -354,3 +354,37 @@ fn without_a_marker_the_git_common_dir_decides_before_the_registered_path() {
         std::slice::from_ref(&old.checkout)
     );
 }
+
+#[test]
+fn a_checkout_is_read_by_id_and_the_workspace_root_is_the_path_of_the_root_checkout() {
+    let mut env = env();
+    let repo = env.folder("repo");
+    git(&repo, &["init", "-q"]);
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "inicio"]);
+    git(
+        &repo,
+        &["worktree", "add", "-q", "../feature", "-b", "feature"],
+    );
+    let worktree = fs::canonicalize(env.dir.path().join("feature")).unwrap();
+    let main = env.db.open_workspace(&repo).unwrap();
+    let other = env.db.open_workspace(&worktree).unwrap();
+
+    assert_eq!(env.db.checkout(other.checkout.id).unwrap(), other.checkout);
+    assert_eq!(
+        env.db.workspace_root(other.workspace.id).unwrap(),
+        Some(repo)
+    );
+    assert_eq!(env.db.workspace_root(WorkspaceId::new()).unwrap(), None);
+    let missing = env.db.checkout(trama_core::CheckoutId::new());
+    assert!(
+        matches!(
+            missing,
+            Err(DbError::NotFound {
+                entity: "checkout",
+                ..
+            })
+        ),
+        "{missing:?}"
+    );
+    assert_eq!(main.workspace.id, other.workspace.id);
+}

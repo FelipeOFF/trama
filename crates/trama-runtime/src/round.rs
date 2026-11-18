@@ -213,7 +213,7 @@ fn lost_end() -> StreamEnd {
 }
 
 /// O estado final do turno para o fim do stream.
-fn final_state(outcome: Outcome) -> TurnState {
+pub fn final_state(outcome: Outcome) -> TurnState {
     match outcome {
         Outcome::Completed { stop } => TurnState::Completed { stop },
         Outcome::Cancelled => TurnState::Cancelled,

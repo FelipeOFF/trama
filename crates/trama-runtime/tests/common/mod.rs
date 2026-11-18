@@ -1,14 +1,27 @@
 //! O ambiente comum dos testes do runtime: uma instância temporária, um diretório de trabalho e
 //! o servidor local roteirizado dos testes do `trama-llm`, no lugar da Anthropic.
 //!
-//! O servidor e os roteiros da Messages API são os mesmos arquivos do `trama-llm`, incluídos pelo
-//! caminho: um só servidor falso de provider para os dois crates.
+//! O servidor e os roteiros dos providers são os mesmos arquivos do `trama-llm`, incluídos pelo
+//! caminho: um só servidor falso de provider para os dois crates. A chave das credenciais fica na
+//! memória do teste, nunca no keychain.
 
 // Cada arquivo de teste usa só uma parte deste módulo.
 #![allow(dead_code, unused_imports)]
 
 #[path = "../../../trama-llm/tests/common/anthropic.rs"]
 pub mod anthropic;
+#[path = "../../../trama-llm/tests/common/chat.rs"]
+pub mod chat;
+#[path = "../../../trama-llm/tests/common/copilot.rs"]
+pub mod copilot;
+#[path = "../../../trama-llm/tests/common/gemini.rs"]
+pub mod gemini;
+#[path = "../../../trama-llm/tests/common/keys.rs"]
+pub mod keys;
+#[path = "../../../trama-llm/tests/common/openai.rs"]
+pub mod openai;
+#[path = "../../../trama-llm/tests/common/opencode.rs"]
+pub mod opencode;
 #[path = "../../../trama-llm/tests/common/server.rs"]
 pub mod server;
 #[path = "../../../trama-llm/tests/common/websocket.rs"]
@@ -27,7 +40,9 @@ use trama_core::{
 use trama_db::{Db, Transcript};
 use trama_runtime::{Instance, Options, Prompt, Runtime, TurnEvent, TurnHandle, TurnOutcome};
 
+pub use keys::MemoryKey;
 pub use server::{Ending, Piece, Recorded, Reply, TestServer};
+pub use websocket::{Heard, WsReply};
 
 /// Quanto um teste espera por um evento ou por uma gravação antes de desistir.
 pub const PATIENCE: Duration = Duration::from_secs(10);
@@ -72,14 +87,22 @@ pub fn text_blocks(text: &str) -> Vec<ContentBlock> {
     }]
 }
 
+/// O modelo padrão no catálogo que o servidor da Anthropic lista: 32 mil tokens de saída e sem
+/// thinking.
+pub fn default_catalog() -> Reply {
+    anthropic::listing(vec![anthropic::listed("claude-opus-5-5", 32_000)])
+}
+
 /// Uma instância num diretório temporário, com o relógio parado em [`START`], a Anthropic no
-/// servidor local e uma pasta home vazia, e um diretório `projeto` ainda sem workspace.
+/// servidor local, que lista o [`default_catalog`], e uma pasta home vazia, e um diretório
+/// `projeto` ainda sem workspace.
 ///
 /// A pasta home é temporária para os turnos nunca lerem as instruções pessoais de quem roda os
-/// testes.
+/// testes, e a chave das credenciais fica na memória do teste.
 pub struct Env {
     pub dir: TempDir,
     pub clock: Arc<FixedClock>,
+    pub keys: MemoryKey,
     pub runtime: Runtime,
 }
 
@@ -92,12 +115,15 @@ impl Env {
     pub async fn with(server: &TestServer, adjust: impl FnOnce(Options) -> Options) -> Self {
         let dir = tempfile::tempdir().unwrap();
         fs::create_dir(dir.path().join("projeto")).unwrap();
+        server.always("GET", "/v1/models", default_catalog());
         fs::create_dir(dir.path().join("home")).unwrap();
         let clock = Arc::new(FixedClock::at(START));
+        let keys = MemoryKey::empty();
         let base_url = server.base_url();
         let options = Options::default()
             .with_clock(clock.clone())
             .with_home(dir.path().join("home"))
+            .with_key_source(keys.clone())
             .with_env(move |name| match name {
                 "ANTHROPIC_API_KEY" => Some(KEY.to_owned()),
                 "ANTHROPIC_BASE_URL" => Some(base_url.clone()),
@@ -108,6 +134,7 @@ impl Env {
         Self {
             dir,
             clock,
+            keys,
             runtime,
         }
     }

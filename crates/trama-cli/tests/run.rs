@@ -12,8 +12,8 @@ use common::anthropic::{
     api_error, block_start, block_stop, delta, message_end, message_start, text_block,
 };
 use common::{
-    Cli, Ending, KEY, PATIENCE, Piece, Reply, TestServer, marker, output, output_with_stdin,
-    stderr, stdout, tool_use_block,
+    Cli, Ending, KEY, PATIENCE, Piece, Reply, TestServer, default_catalog, marker, output,
+    output_with_stdin, stderr, stdout, tool_use_block,
 };
 use serde_json::{Value, json};
 use tokio::io::AsyncReadExt;
@@ -158,6 +158,7 @@ async fn the_text_reaches_stdout_while_the_reply_is_still_arriving() {
 #[tokio::test(flavor = "multi_thread")]
 async fn without_trama_home_the_instance_is_dot_trama_in_the_home_folder() {
     let server = TestServer::start().await;
+    server.always("GET", "/v1/models", default_catalog());
     server.reply(hello());
     let cli = Cli::new();
 
