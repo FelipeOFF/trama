@@ -7,7 +7,6 @@ use std::time::Duration;
 
 use reqwest::header::{HeaderMap, HeaderValue, USER_AGENT};
 use tokio_util::sync::CancellationToken;
-use trama_core::FailureCategory;
 
 use crate::auth::Auth;
 use crate::credentials::{CredentialError, Credentials, OAuthTokens, ProviderId};
@@ -18,7 +17,7 @@ use crate::login::pkce::{self, Pkce};
 use crate::login::session::Subscription;
 use crate::login::{self, Availability, Gate, LoginError, ORIGINATOR, SignIn};
 use crate::openai::Dialect;
-use crate::{EventStream, Failure, ModelsFuture, OpenAi, Provider, Request, RetryPolicy};
+use crate::{EventStream, ModelsFuture, OpenAi, Provider, Request, RetryPolicy};
 
 /// O emissor OAuth da OpenAI.
 pub const DEFAULT_ISSUER: &str = "https://auth.openai.com";
@@ -217,9 +216,11 @@ impl ChatGptLogin {
 ///
 /// Cada request leva o access token do login, renovado no emissor quando faltam menos de 300 s
 /// para ele expirar, a conta (`chatgpt-account-id`) e, numa thread, `session-id` e `thread-id`.
+/// Os modelos vêm do catálogo do mesmo backend.
 #[derive(Clone)]
 pub struct ChatGpt {
     responses: OpenAi,
+    subscription: Arc<Subscription>,
 }
 
 impl fmt::Debug for ChatGpt {
@@ -232,7 +233,8 @@ impl fmt::Debug for ChatGpt {
 
 impl ChatGpt {
     fn new(subscription: Subscription) -> Self {
-        let mut responses = OpenAi::with_auth(Auth::Subscription(Arc::new(subscription)))
+        let subscription = Arc::new(subscription);
+        let mut responses = OpenAi::with_auth(Auth::Subscription(subscription.clone()))
             .with_base_url(DEFAULT_BASE_URL)
             .with_websocket_url(DEFAULT_WEBSOCKET_URL);
         responses.set_dialect(Dialect::Codex);
@@ -247,10 +249,14 @@ impl ChatGpt {
                 .add_header(name, value)
                 .expect("os headers fixos do ChatGPT são válidos");
         }
-        ChatGpt { responses }
+        ChatGpt {
+            responses,
+            subscription,
+        }
     }
 
-    /// Troca o endereço do backend (`…/backend-api/codex`), para o servidor local dos testes.
+    /// Troca o endereço do backend (`…/backend-api/codex`), dos turnos e do catálogo, para o
+    /// servidor local dos testes.
     pub fn with_base_url(mut self, base_url: impl Into<String>) -> Self {
         self.responses = self.responses.with_base_url(base_url);
         self
@@ -293,14 +299,12 @@ impl ChatGpt {
 }
 
 impl Provider for ChatGpt {
-    /// O catálogo do backend do ChatGPT ainda não está no Trama: a listagem falha com o motivo.
+    /// Os modelos do catálogo do backend do Codex, com as capacidades da tabela fixa por cima,
+    /// inclusive os que só existem na assinatura (F30).
     fn models(&self) -> ModelsFuture<'_> {
         Box::pin(async {
-            Err(Failure::new(
-                FailureCategory::Unknown,
-                None,
-                "o catálogo de modelos do ChatGPT ainda não está disponível no Trama",
-            ))
+            let bearer = self.subscription.bearer().await?;
+            self.responses.backend_models(bearer).await
         })
     }
 

@@ -20,7 +20,7 @@ use serde::Deserialize;
 use tokio_util::sync::CancellationToken;
 use trama_core::{FailureCategory, ThreadId};
 
-use crate::auth::Auth;
+use crate::auth::{Auth, Bearer};
 use crate::credentials::{Credentials, ProviderId};
 use crate::headers::{Headers, InvalidHeader};
 use crate::retry::{self, Transient};
@@ -245,6 +245,20 @@ impl OpenAi {
         catalog::fetch(&self.client, url, api_key, HeaderMap::new(), true)
             .await
             .unwrap_or_default()
+    }
+
+    /// Os modelos do catálogo que o próprio backend serve, a listagem inteira de um login por
+    /// assinatura: pedido com o token e a conta do login e os headers do provider, sem tirar o
+    /// que o catálogo marca como fora da API. A falha do catálogo é a da listagem.
+    pub(crate) async fn backend_models(&self, bearer: Bearer) -> Result<Vec<Model>, Failure> {
+        let mut headers = self.headers.map(None);
+        headers.extend(bearer.headers);
+        let listed =
+            catalog::fetch(&self.client, &self.base_url, &bearer.key, headers, false).await?;
+        Ok(listed
+            .iter()
+            .map(|model| catalog::fixed(&model.slug).unwrap_or_else(|| model.model()))
+            .collect())
     }
 }
 

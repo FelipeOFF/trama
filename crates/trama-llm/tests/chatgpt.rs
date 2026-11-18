@@ -10,14 +10,18 @@ use common::login::{
     chatgpt_access, chatgpt_login, credentials, oauth_error, signed_in, stored, tokens,
 };
 use common::openai::{
-    MODEL, completed, created, in_thread, message_item, message_json, usage_json,
+    MODEL, api_error, catalog, catalog_model, completed, created, in_thread, message_item,
+    message_json, usage_json,
 };
 use common::{Reply, TestServer, WsReply, collect, message};
 use serde_json::json;
 use trama_core::{FailureCategory, Role, ThreadId};
 use trama_llm::chatgpt::{ChatGpt, DEFAULT_CLIENT_ID};
 use trama_llm::credentials::{Credentials, ProviderId};
-use trama_llm::{CancellationToken, Outcome, Provider, Request, RetryPolicy, StreamEvent};
+use trama_llm::{
+    CancellationToken, Effort, Failure, Model, Outcome, Provider, Request, RetryPolicy,
+    StreamEvent, ThinkingMode,
+};
 
 /// Uma resposta curta da Responses.
 fn short_answer() -> String {
@@ -361,18 +365,134 @@ async fn without_a_login_the_turn_fails_with_authentication() {
 }
 
 #[tokio::test]
-async fn the_catalog_is_not_available_yet_and_says_why() {
+async fn the_models_are_the_codex_catalog_asked_with_the_login_and_the_account() {
+    let issuer = TestServer::start().await;
+    let backend = TestServer::start().await;
+    let mut spark = catalog_model(
+        "gpt-5.3-codex-spark",
+        &["none", "low", "high"],
+        Some("high"),
+        128_000,
+    );
+    spark["supported_in_api"] = json!(false);
+    spark["priority"] = json!(3);
+    let mut hidden = catalog_model("gpt-oculto", &["low"], Some("low"), 1000);
+    hidden["visibility"] = json!("hide");
+    let mut fixed = catalog_model("gpt-5.5", &["low"], Some("low"), 1000);
+    fixed["priority"] = json!(2);
+    let codex = catalog_model(
+        "gpt-5.3-codex",
+        &["low", "medium", "high", "xhigh"],
+        Some("medium"),
+        400_000,
+    );
+    backend.reply(catalog(vec![spark, hidden, fixed, codex]));
+    let (_dir, credentials) = credentials();
+    signed_in(
+        &credentials,
+        &ProviderId::ChatGpt,
+        "at-valido",
+        3600,
+        Some("acct-7"),
+    );
+
+    let models = provider(&issuer, &backend, &credentials).models().await;
+
+    let up_to_xhigh = vec![Effort::Low, Effort::Medium, Effort::High, Effort::XHigh];
+    assert_eq!(
+        models,
+        Ok(vec![
+            Model {
+                context_window: Some(400_000),
+                thinking: ThinkingMode::Adaptive,
+                efforts: up_to_xhigh.clone(),
+                default_effort: Some(Effort::Medium),
+                ..Model::new("gpt-5.3-codex")
+            },
+            Model {
+                context_window: Some(272_000),
+                thinking: ThinkingMode::Adaptive,
+                efforts: up_to_xhigh,
+                default_effort: Some(Effort::Medium),
+                ..Model::new("gpt-5.5")
+            },
+            Model {
+                context_window: Some(128_000),
+                thinking: ThinkingMode::Adaptive,
+                efforts: vec![Effort::Low, Effort::High],
+                default_effort: Some(Effort::High),
+                can_disable_thinking: true,
+                ..Model::new("gpt-5.3-codex-spark")
+            },
+        ])
+    );
+    assert!(
+        issuer.requests().is_empty(),
+        "o token válido não é renovado"
+    );
+    let requests = backend.requests();
+    assert_eq!(requests.len(), 1);
+    let listing = &requests[0];
+    assert_eq!(
+        (listing.method.as_str(), listing.path.as_str()),
+        ("GET", "/models?client_version=0.999.0")
+    );
+    let version = env!("CARGO_PKG_VERSION");
+    for (name, value) in [
+        ("authorization", "Bearer at-valido"),
+        ("chatgpt-account-id", "acct-7"),
+        ("accept", "application/json"),
+        ("originator", "trama"),
+        ("openai-beta", "responses=experimental"),
+        ("user-agent", &format!("Trama/{version}")),
+    ] {
+        assert_eq!(listing.header(name), Some(value), "{name}");
+    }
+    assert_eq!(listing.header("session-id"), None);
+    assert_eq!(listing.header("thread-id"), None);
+}
+
+#[tokio::test]
+async fn a_failed_catalog_fails_the_listing_with_the_reason() {
+    let issuer = TestServer::start().await;
+    let backend = TestServer::start().await;
+    backend.reply(api_error(
+        401,
+        None,
+        Some("token_expired"),
+        "Provided authentication token is expired.",
+    ));
+    let (_dir, credentials) = credentials();
+    signed_in(&credentials, &ProviderId::ChatGpt, "at-valido", 3600, None);
+
+    let models = provider(&issuer, &backend, &credentials).models().await;
+
+    assert_eq!(
+        models,
+        Err(Failure::new(
+            FailureCategory::Authentication,
+            Some(401),
+            "Provided authentication token is expired."
+        ))
+    );
+}
+
+#[tokio::test]
+async fn without_a_login_the_listing_fails_with_authentication() {
     let issuer = TestServer::start().await;
     let backend = TestServer::start().await;
     let (_dir, credentials) = credentials();
 
-    let listed = provider(&issuer, &backend, &credentials).models().await;
+    let models = provider(&issuer, &backend, &credentials).models().await;
 
-    let failure = listed.unwrap_err();
-    assert_eq!(failure.category, FailureCategory::Unknown);
     assert_eq!(
-        failure.message,
-        "o catálogo de modelos do ChatGPT ainda não está disponível no Trama"
+        models,
+        Err(Failure::new(
+            FailureCategory::Authentication,
+            None,
+            "nenhum login do ChatGPT: entre com a conta"
+        ))
     );
     assert!(backend.requests().is_empty());
+    assert!(issuer.requests().is_empty());
 }
