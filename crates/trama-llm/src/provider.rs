@@ -60,7 +60,8 @@ pub struct Request {
     pub tool_choice: ToolChoice,
     /// O limite de tokens da resposta.
     pub max_output_tokens: u32,
-    /// O raciocínio que o request pede; o do modelo sai de [`crate::Model::thinking_with`].
+    /// O raciocínio que o request pede; o do modelo sai de [`crate::Model::thinking_with`] e, com
+    /// o raciocínio desligado, de [`crate::Model::thinking_off`].
     pub thinking: Thinking,
     /// A thread do request. Reaproveita a conexão do provider e vai nos headers que pedem thread.
     #[serde(skip)]

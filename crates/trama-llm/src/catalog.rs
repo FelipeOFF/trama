@@ -70,8 +70,8 @@ impl Model {
     }
 
     /// O thinking do request para este modelo, no modo que ele anuncia. O esforço só vale num
-    /// modelo adaptativo e só quando o modelo aceita o nível; senão vai o [`Model::default_effort`],
-    /// e, sem ele, o provider escolhe.
+    /// modelo adaptativo e só quando o modelo aceita o nível; senão vai o
+    /// [`Model::default_effort`], e, sem ele, o provider escolhe.
     pub fn thinking_with(&self, effort: Option<Effort>) -> Thinking {
         match self.thinking {
             ThinkingMode::None => Thinking::Off,

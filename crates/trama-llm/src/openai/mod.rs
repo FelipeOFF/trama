@@ -198,8 +198,8 @@ impl OpenAi {
         }
     }
 
-    /// Os modelos da listagem `/models`, com as capacidades do catálogo do ChatGPT. A listagem só
-    /// traz o id; um modelo fora do catálogo, ou sem catálogo, fica sem raciocínio.
+    /// Os modelos da listagem `/models`, com as capacidades da tabela fixa e do catálogo do
+    /// ChatGPT, porque a listagem só traz o id. Um modelo fora dos dois fica sem raciocínio.
     async fn list_models(&self) -> Result<Vec<Model>, Failure> {
         let api_key = self.auth.key().await?;
         let http = self.request(reqwest::Method::GET, "/models", None, api_key.as_deref());
