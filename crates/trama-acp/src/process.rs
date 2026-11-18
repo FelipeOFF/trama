@@ -20,6 +20,7 @@ use tokio::time;
 use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
 use trama_core::FailureCategory;
 
+use crate::auth::{self, AuthStatus};
 use crate::routes::Routes;
 use crate::{API_KEY_ENV, AgentCommand, Deadlines, Error, Failure};
 
@@ -184,6 +185,8 @@ pub(crate) struct Process {
     pub(crate) deadlines: Deadlines,
     /// Por que este processo subiu.
     pub(crate) reason: StartReason,
+    /// A resposta do `initialize`: versão, capabilities e métodos de login do agente.
+    pub(crate) init: schema::InitializeResponse,
     ending: watch::Sender<Option<Ending>>,
     group: Group,
     driver: JoinHandle<()>,
@@ -196,14 +199,37 @@ impl Drop for Process {
     }
 }
 
+/// Um processo que ainda não negociou o ACP: se o `initialize` não chega ao fim, o grupo morre.
+struct Starting {
+    group: Group,
+    driver: Option<JoinHandle<()>>,
+}
+
+impl Starting {
+    fn ready(mut self) -> JoinHandle<()> {
+        self.driver.take().expect("the driver is there until ready")
+    }
+}
+
+impl Drop for Starting {
+    fn drop(&mut self) {
+        if let Some(driver) = self.driver.take() {
+            driver.abort();
+            self.group.kill();
+        }
+    }
+}
+
 impl Process {
     /// Sobe o processo do agente num grupo próprio, com o ambiente do comando e sem a chave de
-    /// API da Anthropic, e negocia o ACP v2 no `initialize` (G01, G06). O stderr vai para `stderr`.
+    /// API da Anthropic, e negocia o ACP v2 no `initialize` (G01, G06). O stderr vai para `stderr`,
+    /// e o estado do login que o agente notifica, para `auth`.
     pub(crate) async fn start(
         command: &AgentCommand,
         deadlines: Deadlines,
         reason: StartReason,
         stderr: Arc<StderrTail>,
+        auth: watch::Sender<AuthStatus>,
     ) -> Result<Arc<Process>, Error> {
         let mut child = Command::new(&command.program)
             .args(&command.args)
@@ -235,6 +261,7 @@ impl Process {
         let driver = tokio::spawn(drive(Driver {
             transport,
             routes: routes.clone(),
+            auth,
             ready,
             child,
             stderr,
@@ -244,30 +271,36 @@ impl Process {
         let connection = connected.await.map_err(|_| Error::Disconnected {
             method: "initialize",
         })?;
-        let process = Arc::new(Process {
-            connection,
-            routes,
-            deadlines,
-            reason,
-            ending,
-            group,
-            driver,
-        });
-
-        let outcome = process
-            .connection
+        // Se o `initialize` falha, o grupo morre com o `Starting`.
+        let starting = Starting {
+            group: group.clone(),
+            driver: Some(driver),
+        };
+        let outcome = connection
             .send_initialize(initialize_request())
             .block_task()
             .await
             .map_err(|error| Error::from_acp("initialize", error))?;
-        match outcome {
-            InitializeOutcome::Initialized(_) => Ok(process),
-            InitializeOutcome::LowerVersion(mismatch) => Err(Error::UnsupportedProtocol {
-                selected: mismatch.selected().as_u16(),
-            }),
+        let init = match outcome {
+            InitializeOutcome::Initialized(init) => init,
+            InitializeOutcome::LowerVersion(mismatch) => {
+                return Err(Error::UnsupportedProtocol {
+                    selected: mismatch.selected().as_u16(),
+                });
+            }
             // O SDK só conhece as duas; uma nova seria outra versão que o Trama não fala.
-            _ => Err(Error::UnsupportedProtocol { selected: 0 }),
-        }
+            _ => return Err(Error::UnsupportedProtocol { selected: 0 }),
+        };
+        Ok(Arc::new(Process {
+            connection,
+            routes,
+            deadlines,
+            reason,
+            init,
+            ending,
+            group,
+            driver: starting.ready(),
+        }))
     }
 
     /// Se o processo já acabou.
@@ -336,6 +369,7 @@ async fn keep_tail(mut stderr: ChildStderr, tail: Arc<StderrTail>) {
 struct Driver<T> {
     transport: T,
     routes: Routes,
+    auth: watch::Sender<AuthStatus>,
     ready: oneshot::Sender<v2::ConnectionTo<acp::Agent>>,
     child: Child,
     stderr: JoinHandle<()>,
@@ -349,6 +383,7 @@ async fn drive(driver: Driver<impl acp::ConnectTo<acp::Client> + 'static>) {
     let Driver {
         transport,
         routes,
+        auth,
         ready,
         mut child,
         stderr,
@@ -361,7 +396,11 @@ async fn drive(driver: Driver<impl acp::ConnectTo<acp::Client> + 'static>) {
         .name("trama")
         .on_receive_notification(
             async move |notification: acp::UntypedMessage, _: v2::ConnectionTo<acp::Agent>| {
-                notifications.deliver(notification);
+                if notification.method() == auth::STATUS_UPDATE {
+                    auth::deliver(&auth, notification.params);
+                } else {
+                    notifications.deliver(notification);
+                }
                 Ok(())
             },
             acp::on_receive_notification!(),

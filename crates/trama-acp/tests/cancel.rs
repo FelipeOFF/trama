@@ -89,7 +89,7 @@ async fn a_session_that_does_not_stop_is_closed_and_the_turn_ends_cancelled_with
 
 #[tokio::test]
 async fn a_session_that_does_not_close_restarts_the_agent_and_ends_the_other_sessions_with_why() {
-    let fake = FakeAgent::launches([
+    let fake = FakeAgent::relaunching([
         Script::new()
             .handshake()
             .new_session("sess-1")

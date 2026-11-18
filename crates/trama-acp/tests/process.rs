@@ -136,7 +136,7 @@ async fn an_agent_that_dies_mid_turn_keeps_the_partial_and_takes_its_whole_group
 
 #[tokio::test]
 async fn after_the_agent_dies_the_next_use_starts_it_again_with_the_reason() {
-    let fake = FakeAgent::launches([
+    let fake = FakeAgent::relaunching([
         Script::new()
             .handshake()
             .new_session("sess-1")
@@ -196,7 +196,7 @@ async fn the_end_of_the_agent_stderr_is_kept_for_diagnosis() {
 
 #[tokio::test]
 async fn a_restart_ends_the_open_turns_with_the_reason_and_the_next_use_starts_with_it() {
-    let fake = FakeAgent::launches([
+    let fake = FakeAgent::relaunching([
         Script::new()
             .handshake()
             .new_session("sess-1")

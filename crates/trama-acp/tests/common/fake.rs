@@ -130,12 +130,12 @@ pub struct Launch {
 impl FakeAgent {
     /// Um agente que sobe uma vez, com este roteiro.
     pub fn new(script: Script) -> Self {
-        FakeAgent::launches([script])
+        FakeAgent::relaunching([script])
     }
 
-    /// Um agente que sobe uma vez por roteiro: o primeiro processo segue o primeiro, o que o
-    /// substitui segue o segundo, e assim por diante.
-    pub fn launches(scripts: impl IntoIterator<Item = Script>) -> Self {
+    /// Um agente que sobe uma vez por roteiro, com o mesmo comando: o primeiro processo segue o
+    /// primeiro, o que o substitui segue o segundo, e assim por diante.
+    pub fn relaunching(scripts: impl IntoIterator<Item = Script>) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let launches: Vec<Vec<Value>> = scripts.into_iter().map(|script| script.steps).collect();
         let launches = serde_json::to_vec_pretty(&launches).unwrap();
@@ -146,6 +146,16 @@ impl FakeAgent {
     /// O comando que sobe o agente falso com estes roteiros.
     pub fn command(&self) -> AgentCommand {
         AgentCommand::new(env!("CARGO_BIN_EXE_trama-acp-fake-agent")).arg(self.dir.path())
+    }
+
+    /// Um script de shell que sobe o agente falso com estes roteiros, como o executável de uma
+    /// instalação.
+    pub fn launcher(&self) -> String {
+        format!(
+            "#!/bin/sh\nexec '{}' '{}' \"$@\"\n",
+            env!("CARGO_BIN_EXE_trama-acp-fake-agent"),
+            self.dir.path().display(),
+        )
     }
 
     /// Os processos que subiram até agora, em ordem.

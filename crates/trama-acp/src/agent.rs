@@ -5,8 +5,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use agent_client_protocol::v2::schema;
+use tokio::sync::watch;
 use trama_core::ThreadId;
 
+use crate::auth::AuthStatus;
 use crate::process::{Ending, Process, StartReason, StderrTail};
 use crate::session::Session;
 use crate::{AgentCommand, Error, meta};
@@ -40,18 +42,21 @@ impl Default for Deadlines {
 /// saem de cena, o grupo de processos do agente é morto inteiro.
 #[derive(Debug, Clone)]
 pub struct Agent {
-    inner: Arc<Inner>,
+    pub(crate) inner: Arc<Inner>,
 }
 
 #[derive(Debug)]
-struct Inner {
-    command: AgentCommand,
+pub(crate) struct Inner {
+    /// O comando que sobe cada processo, também para o login por terminal.
+    pub(crate) command: AgentCommand,
     deadlines: Deadlines,
     /// Um processo sobe por vez: quem chega enquanto ele sobe espera e usa o mesmo.
     starting: tokio::sync::Mutex<()>,
     current: Mutex<Arc<Process>>,
     /// O fim do stderr do último processo, mesmo de um que não chegou a negociar o ACP.
     stderr: Arc<StderrTail>,
+    /// O último estado do login que o agente informou (G11), de um processo ao outro.
+    pub(crate) auth: watch::Sender<AuthStatus>,
 }
 
 impl Agent {
@@ -66,8 +71,15 @@ impl Agent {
     /// Como [`Agent::start`], com outros prazos de cancelamento.
     pub async fn start_with(command: AgentCommand, deadlines: Deadlines) -> Result<Agent, Error> {
         let stderr = Arc::new(StderrTail::default());
-        let process =
-            Process::start(&command, deadlines, StartReason::FirstUse, stderr.clone()).await?;
+        let auth = watch::Sender::new(AuthStatus::UNKNOWN);
+        let process = Process::start(
+            &command,
+            deadlines,
+            StartReason::FirstUse,
+            stderr.clone(),
+            auth.clone(),
+        )
+        .await?;
         Ok(Agent {
             inner: Arc::new(Inner {
                 command,
@@ -75,8 +87,14 @@ impl Agent {
                 starting: tokio::sync::Mutex::new(()),
                 current: Mutex::new(process),
                 stderr,
+                auth,
             }),
         })
+    }
+
+    /// A versão que o processo atual do agente informou no `initialize`.
+    pub fn version(&self) -> String {
+        self.current().init.info.version.clone()
     }
 
     /// Abre uma sessão para a thread no checkout montado dela (G04, G10), subindo o agente de
@@ -111,7 +129,7 @@ impl Agent {
     }
 
     /// O processo de pé, subindo outro se o atual acabou.
-    async fn process(&self) -> Result<Arc<Process>, Error> {
+    pub(crate) async fn process(&self) -> Result<Arc<Process>, Error> {
         let current = self.current();
         if !current.has_ended() {
             return Ok(current);
@@ -128,6 +146,7 @@ impl Agent {
             self.inner.deadlines,
             reason,
             self.inner.stderr.clone(),
+            self.inner.auth.clone(),
         )
         .await?;
         *self
@@ -138,7 +157,8 @@ impl Agent {
         Ok(process)
     }
 
-    fn current(&self) -> Arc<Process> {
+    /// O processo atual, de pé ou não.
+    pub(crate) fn current(&self) -> Arc<Process> {
         self.inner
             .current
             .lock()
