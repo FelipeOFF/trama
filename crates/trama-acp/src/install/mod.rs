@@ -22,8 +22,9 @@ mod npm;
 mod registry;
 
 use std::ffi::{OsStr, OsString};
+use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -221,12 +222,15 @@ impl Installer {
             let is_installation = name.to_string_lossy().starts_with(PREFIX);
             let is_current = current.as_deref().map(str::trim) == name.to_str();
             let path = entry.path();
-            if is_installation
-                && !is_current
-                && !leased(&path)
-                && let Err(error) = std::fs::remove_dir_all(&path)
-            {
-                tracing::warn!("could not remove {}: {error}", path.display());
+            if is_installation && !is_current {
+                let Ok(lease) = lease_file(&path) else {
+                    continue;
+                };
+                if lease.try_lock().is_ok()
+                    && let Err(error) = std::fs::remove_dir_all(&path)
+                {
+                    tracing::warn!("could not remove {}: {error}", path.display());
+                }
             }
         }
     }
@@ -289,7 +293,7 @@ impl Installer {
             .map_err(std::io::Error::other)
             .and_then(|bytes| std::fs::write(&path, bytes))
             .map_err(InstallError::io(&path))?;
-        Ok(Installation::installed(dir.keep(), record).environment(self.environment.clone()))
+        Ok(Installation::installed(dir.keep(), record)?.environment(self.environment.clone()))
     }
 
     fn point_to(&self, installation: &Installation) -> Result<(), InstallError> {
@@ -365,14 +369,14 @@ pub enum Distribution {
 /// Um Claude Agent instalado, pronto para subir.
 ///
 /// Enquanto um valor (ou um clone) existe, [`Installer::prune`] não apaga o diretório dele:
-/// segure a instalação enquanto o agente dela roda.
+/// o agente mantém esse lease por conta própria enquanto existe, inclusive entre processos.
 #[derive(Debug, Clone)]
 pub struct Installation {
     distribution: Distribution,
     version: Option<String>,
     command: AgentCommand,
     dir: Option<PathBuf>,
-    _lease: Option<Arc<PathBuf>>,
+    _lease: Option<Arc<File>>,
 }
 
 impl Installation {
@@ -397,9 +401,10 @@ impl Installation {
         }
     }
 
-    fn installed(dir: PathBuf, record: Record) -> Self {
-        let lease = lease(&dir);
-        Installation {
+    fn installed(dir: PathBuf, record: Record) -> Result<Self, InstallError> {
+        let lease = lease_file(&dir)?;
+        lease.lock_shared().map_err(InstallError::io(&dir))?;
+        Ok(Installation {
             distribution: record.distribution,
             version: Some(record.version),
             command: {
@@ -412,15 +417,17 @@ impl Installation {
                 command
             },
             dir: Some(dir),
-            _lease: Some(lease),
-        }
+            _lease: Some(Arc::new(lease)),
+        })
     }
 
     fn read(dir: &Path) -> Option<Self> {
         let bytes = std::fs::read(dir.join(RECORD)).ok()?;
         let record: Record = serde_json::from_slice(&bytes).ok()?;
         (record.agent_id == AGENT_ID && record.program.is_file())
-            .then(|| Self::installed(dir.to_owned(), record))
+            .then(|| Self::installed(dir.to_owned(), record).ok())
+            .flatten()
+            .filter(|installation| installation.command.program.is_file())
     }
 
     pub fn distribution(&self) -> Distribution {
@@ -457,7 +464,7 @@ impl Installation {
     /// Sobe o agente. O executável de `TRAMA_CLAUDE_ACP_EXECUTABLE` precisa informar no
     /// `initialize` uma versão a partir de [`MINIMUM_VERSION`].
     pub async fn start(&self) -> Result<Agent, Error> {
-        Agent::start(self.command.clone()).await
+        Agent::start_installed(self.clone(), crate::StartReason::FirstUse).await
     }
 }
 
@@ -527,24 +534,15 @@ impl Update {
     }
 }
 
-/// As instalações seguradas neste processo, pelo diretório.
-static LEASES: Mutex<Vec<Weak<PathBuf>>> = Mutex::new(Vec::new());
-
-fn lease(dir: &Path) -> Arc<PathBuf> {
-    let lease = Arc::new(dir.to_owned());
-    let mut leases = LEASES.lock().unwrap_or_else(PoisonError::into_inner);
-    leases.retain(|lease| lease.strong_count() > 0);
-    leases.push(Arc::downgrade(&lease));
-    lease
-}
-
-fn leased(dir: &Path) -> bool {
-    LEASES
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .iter()
-        .filter_map(Weak::upgrade)
-        .any(|lease| lease.as_path() == dir)
+fn lease_file(dir: &Path) -> Result<File, InstallError> {
+    let path = dir.join(".lease");
+    OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&path)
+        .map_err(InstallError::io(&path))
 }
 
 /// Grava `bytes` em `path` por um arquivo ao lado, trocado de uma vez.

@@ -17,6 +17,48 @@ use trama_acp::install::{Distribution, Installation, Installer};
 
 const PLATFORM: &str = "darwin-aarch64";
 
+#[test]
+fn prune_installations_in_child() {
+    if let Some(root) = std::env::var_os("TRAMA_TEST_PRUNE_ROOT") {
+        Installer::new(root).prune();
+    }
+}
+
+async fn prune_in_another_process(root: &Path) {
+    let status = within(
+        tokio::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "prune_installations_in_child"])
+            .env("TRAMA_TEST_PRUNE_ROOT", root)
+            .status(),
+    )
+    .await
+    .unwrap();
+    assert!(status.success());
+}
+
+#[tokio::test]
+async fn a_live_agent_keeps_its_installation_even_when_another_process_prunes() {
+    let old_fake = FakeAgent::new(Script::new().handshake());
+    let new_fake = FakeAgent::new(Script::new().handshake());
+    let server = TestServer::start().await;
+    serve_binary(&server, "0.107.0", agent_zip(&old_fake));
+    let root = tempfile::tempdir().unwrap();
+    let installer = installer(&server, root.path()).check_every(Duration::ZERO);
+    let old = within(installer.install()).await.unwrap();
+    let old_dir = old.dir().unwrap().to_owned();
+    let agent = within(old.start()).await.unwrap();
+    drop(old);
+    serve_binary(&server, "0.108.0", agent_zip(&new_fake));
+    let update = within(installer.update()).await.unwrap().unwrap();
+    let _started = within(update.start()).await.unwrap();
+
+    prune_in_another_process(root.path()).await;
+    assert!(old_dir.exists(), "o processo vivo segura sua instalação");
+    drop(agent);
+    prune_in_another_process(root.path()).await;
+    assert!(!old_dir.exists(), "sem agente nem handle, o lease acabou");
+}
+
 fn installer(server: &TestServer, root: &Path) -> Installer {
     Installer::new(root)
         .registry_url(server.url(REGISTRY))

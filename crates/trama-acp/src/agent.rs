@@ -57,6 +57,7 @@ pub(crate) struct Inner {
     stderr: Arc<StderrTail>,
     /// O último estado do login que o agente informou (G11), de um processo ao outro.
     pub(crate) auth: AuthUpdates,
+    _installation: Option<crate::install::Installation>,
 }
 
 impl Agent {
@@ -70,16 +71,32 @@ impl Agent {
 
     /// Como [`Agent::start`], com outros prazos de cancelamento.
     pub async fn start_with(command: AgentCommand, deadlines: Deadlines) -> Result<Agent, Error> {
+        Self::launch(command, deadlines, StartReason::FirstUse, None).await
+    }
+
+    pub(crate) async fn start_installed(
+        installation: crate::install::Installation,
+        reason: StartReason,
+    ) -> Result<Agent, Error> {
+        Self::launch(
+            installation.command().clone(),
+            Deadlines::default(),
+            reason,
+            Some(installation),
+        )
+        .await
+    }
+
+    async fn launch(
+        command: AgentCommand,
+        deadlines: Deadlines,
+        reason: StartReason,
+        installation: Option<crate::install::Installation>,
+    ) -> Result<Agent, Error> {
         let stderr = Arc::new(StderrTail::default());
         let auth = AuthUpdates::new();
-        let process = Process::start(
-            &command,
-            deadlines,
-            StartReason::FirstUse,
-            stderr.clone(),
-            auth.clone(),
-        )
-        .await?;
+        let process =
+            Process::start(&command, deadlines, reason, stderr.clone(), auth.clone()).await?;
         Ok(Agent {
             inner: Arc::new(Inner {
                 command,
@@ -88,6 +105,7 @@ impl Agent {
                 current: Mutex::new(process),
                 stderr,
                 auth,
+                _installation: installation,
             }),
         })
     }
