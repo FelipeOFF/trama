@@ -97,7 +97,9 @@ impl Pages {
     ) -> Result<RetainedOutput, RuntimeError> {
         let (turn, id) = (self.turn, tool_use_id.to_owned());
         self.db
-            .run(move |db| db.retain_tool_output(turn, &id, &pages))
+            .write(self.thread, move |db, version| {
+                db.retain_tool_output(turn, &id, &pages, version)
+            })
             .await
     }
 }

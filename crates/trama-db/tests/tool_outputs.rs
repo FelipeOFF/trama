@@ -7,8 +7,8 @@
 mod common;
 
 use common::env;
-use trama_core::TurnId;
-use trama_db::{DbError, RetainedOutput};
+use trama_core::{TurnId, TurnState};
+use trama_db::{Db, DbError, RetainedOutput};
 
 fn pages(texts: &[&str]) -> Vec<String> {
     texts.iter().map(|text| (*text).to_owned()).collect()
@@ -21,7 +21,12 @@ fn the_pages_of_a_retained_output_are_read_back_by_handle_in_the_thread() {
 
     let retained = env
         .db
-        .retain_tool_output(turn.id, "toolu_1", &pages(&["um\n", "dois\n", "três\n"]))
+        .retain_tool_output(
+            turn.id,
+            "toolu_1",
+            &pages(&["um\n", "dois\n", "três\n"]),
+            env.version(&thread),
+        )
         .unwrap();
 
     let handle = retained.handle.as_str();
@@ -57,11 +62,16 @@ fn a_retained_output_belongs_to_its_thread_and_survives_a_reopen() {
     let (other, _) = env.streaming();
     let retained = env
         .db
-        .retain_tool_output(turn.id, "toolu_1", &pages(&["a", "b"]))
+        .retain_tool_output(
+            turn.id,
+            "toolu_1",
+            &pages(&["a", "b"]),
+            env.version(&thread),
+        )
         .unwrap();
     let again = env
         .db
-        .retain_tool_output(turn.id, "toolu_2", &pages(&["c"]))
+        .retain_tool_output(turn.id, "toolu_2", &pages(&["c"]), env.version(&thread))
         .unwrap();
 
     env.reopen();
@@ -99,15 +109,20 @@ fn a_retained_output_belongs_to_its_thread_and_survives_a_reopen() {
 #[test]
 fn an_output_is_retained_only_for_a_turn_that_exists_and_with_some_page() {
     let mut env = env();
-    let (_, turn) = env.streaming();
+    let (thread, turn) = env.streaming();
 
     let missing = env
         .db
-        .retain_tool_output(TurnId::new(), "toolu_1", &pages(&["a"]))
+        .retain_tool_output(
+            TurnId::new(),
+            "toolu_1",
+            &pages(&["a"]),
+            env.version(&thread),
+        )
         .unwrap_err();
     let empty = env
         .db
-        .retain_tool_output(turn.id, "toolu_1", &[])
+        .retain_tool_output(turn.id, "toolu_1", &[], env.version(&thread))
         .unwrap_err();
 
     assert!(
@@ -121,4 +136,90 @@ fn an_output_is_retained_only_for_a_turn_that_exists_and_with_some_page() {
         "{missing:?}"
     );
     assert!(matches!(empty, DbError::EmptyToolOutput), "{empty:?}");
+}
+
+#[test]
+fn retaining_output_advances_the_thread_version() {
+    let mut env = env();
+    let (thread, turn) = env.streaming();
+    let before = env.version(&thread);
+
+    env.db
+        .retain_tool_output(turn.id, "toolu_1", &pages(&["a"]), before)
+        .unwrap();
+
+    assert_eq!(env.version(&thread), before.next());
+}
+
+#[test]
+fn a_closed_turn_does_not_accept_late_tool_output() {
+    let mut env = env();
+    let (thread, turn) = env.streaming();
+    env.db
+        .close_turn(
+            turn.id,
+            None,
+            TurnState::Cancelled,
+            None,
+            env.version(&thread),
+        )
+        .unwrap();
+    let before = env.version(&thread);
+
+    let result = env
+        .db
+        .retain_tool_output(turn.id, "late", &pages(&["a"]), before);
+
+    assert!(
+        matches!(result, Err(DbError::TurnClosed { .. })),
+        "{result:?}"
+    );
+    assert_eq!(env.version(&thread), before);
+    assert_eq!(stored_outputs(&env.db_path()), 0);
+}
+
+#[test]
+fn a_second_connection_cannot_retain_output_with_a_stale_version() {
+    let mut env = env();
+    let (thread, turn) = env.streaming();
+    let mut second = Db::open(&env.db_path(), env.clock.clone()).unwrap();
+    let stale = second.thread(thread.id).unwrap().mutation_version;
+    let first = env
+        .db
+        .retain_tool_output(turn.id, "first", &pages(&["a"]), stale)
+        .unwrap();
+
+    let result = second.retain_tool_output(turn.id, "second", &pages(&["b", "c"]), stale);
+
+    assert!(
+        matches!(result, Err(DbError::Conflict { expected, actual, .. })
+        if expected == stale.get() && actual == stale.next().get()),
+        "{result:?}"
+    );
+    assert_eq!(env.version(&thread), stale.next());
+    assert_eq!(stored_outputs(&env.db_path()), 1);
+    assert_eq!(
+        second
+            .tool_output_page(thread.id, &first.handle, 1)
+            .unwrap(),
+        Some("a".to_owned())
+    );
+
+    let retried = second
+        .retain_tool_output(turn.id, "second", &pages(&["b", "c"]), stale.next())
+        .unwrap();
+    assert_eq!(env.version(&thread), stale.next().next());
+    assert_eq!(
+        env.db
+            .tool_output_page(thread.id, &retried.handle, 2)
+            .unwrap(),
+        Some("c".to_owned())
+    );
+}
+
+fn stored_outputs(path: &std::path::Path) -> i64 {
+    rusqlite::Connection::open(path)
+        .unwrap()
+        .query_row("SELECT count(*) FROM tool_outputs", [], |row| row.get(0))
+        .unwrap()
 }

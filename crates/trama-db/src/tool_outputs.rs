@@ -2,12 +2,13 @@
 //!
 //! O runtime decide o tamanho da página e corta a saída; o banco guarda as páginas de uma tool
 //! call do turno sob um handle `out_…` sorteado e devolve cada página só para a thread do turno.
-//! Guardar uma saída não muda o transcript, então não sobe a `mutation_version` da thread.
+//! A retenção exige um turno aberto e avança a `mutation_version` da thread na mesma transação.
 
 use rusqlite::{OptionalExtension, Transaction, params};
-use trama_core::{ThreadId, Timestamp, TurnId};
+use trama_core::{MutationVersion, ThreadId, Timestamp, TurnId};
 
-use crate::turns::load_turn;
+use crate::threads::claim_version;
+use crate::turns::load_open_turn;
 use crate::{Db, DbError};
 
 /// Uma saída de tool guardada em páginas.
@@ -27,14 +28,17 @@ impl Db {
         turn: TurnId,
         tool_use_id: &str,
         pages: &[String],
+        expected: MutationVersion,
     ) -> Result<RetainedOutput, DbError> {
         if pages.is_empty() {
             return Err(DbError::EmptyToolOutput);
         }
         let count = u32::try_from(pages.len()).unwrap_or(u32::MAX);
         self.write(|tx, clock| {
-            let thread = load_turn(tx, turn)?.thread_id;
-            let handle = insert_output(tx, thread, turn, tool_use_id, count, clock.now())?;
+            let thread = load_open_turn(tx, turn)?.thread_id;
+            let now = clock.now();
+            claim_version(tx, thread, expected, now)?;
+            let handle = insert_output(tx, thread, turn, tool_use_id, count, now)?;
             let mut insert = tx.prepare(
                 "INSERT INTO tool_output_pages (handle, page, content) VALUES (?1, ?2, ?3)",
             )?;
