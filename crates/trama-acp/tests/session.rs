@@ -94,3 +94,31 @@ async fn exclusoes_preservam_workspace_home_e_claude_com_caminhos_canonicos() {
             .all(|path| !path.as_str().unwrap().contains("/alias/"))
     );
 }
+
+#[tokio::test]
+async fn personal_instruction_symlinks_keep_their_canonical_targets_allowed() {
+    use std::os::unix::fs::symlink;
+    use trama_acp::SessionSetup;
+
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let shared = dir.path().join("personal");
+    let checkout = home.join("workspace/checkout");
+    std::fs::create_dir_all(&checkout).unwrap();
+    std::fs::create_dir_all(&shared).unwrap();
+    std::fs::write(shared.join("CLAUDE.md"), "instruções pessoais").unwrap();
+    symlink(&shared, home.join(".claude")).unwrap();
+    symlink(shared.join("CLAUDE.md"), home.join("CLAUDE.md")).unwrap();
+    symlink(&shared, home.join("workspace/.claude")).unwrap();
+    let fake = FakeAgent::new(Script::new().handshake().new_session("sess-1"));
+    let agent = start(&fake).await;
+    let setup = SessionSetup::new(ThreadId::new(), &checkout).home(&home);
+
+    within(agent.open_session(&setup)).await.unwrap();
+
+    let params = &fake.params("session/new")[0];
+    let excludes = params["_meta"]["claudeCode"]["options"]["settings"]["claudeMdExcludes"]
+        .as_array()
+        .unwrap();
+    assert!(!excludes.contains(&json!(shared.join("CLAUDE.md").canonicalize().unwrap())));
+}

@@ -33,10 +33,20 @@ pub(crate) fn session(setup: &SessionSetup) -> Map<String, Value> {
 
 /// Os arquivos de instruções de cada diretório acima do checkout, do mais perto à raiz.
 fn ancestor_instructions(setup: &SessionSetup) -> Vec<PathBuf> {
+    let personal: Vec<PathBuf> = setup
+        .home
+        .iter()
+        .flat_map(|home| ANCESTOR_INSTRUCTIONS.map(|file| canonical(&home.join(file))))
+        .collect();
+    let personal_directory = setup
+        .home
+        .as_ref()
+        .map(|home| canonical(&home.join(".claude")));
     setup
         .checkout
         .ancestors()
         .skip(1)
+        .filter(|dir| !dir.starts_with(&setup.workspace))
         .flat_map(|dir| {
             ANCESTOR_INSTRUCTIONS
                 .iter()
@@ -44,9 +54,10 @@ fn ancestor_instructions(setup: &SessionSetup) -> Vec<PathBuf> {
         })
         .filter(|path| {
             !path.starts_with(&setup.workspace)
-                && !setup.home.as_ref().is_some_and(|home| {
-                    path.parent() == Some(home.as_path()) || path.starts_with(home.join(".claude"))
-                })
+                && !personal.contains(path)
+                && !personal_directory
+                    .as_ref()
+                    .is_some_and(|dir| path.starts_with(dir))
         })
         .collect()
 }
