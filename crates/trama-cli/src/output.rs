@@ -5,9 +5,13 @@ use std::fmt::Display;
 use std::io::Write;
 use std::time::Duration;
 
+use jiff::tz::TimeZone;
 use serde_json::{Value, json};
+use trama_core::external::ExternalEvent;
 use trama_core::{StopReason, Timestamp, TokenUsage, Turn, TurnState};
-use trama_runtime::{OpenWarning, TurnEvent, WorkspaceOpened};
+use trama_runtime::{OpenWarning, SyncWarning, TurnEvent, WorkspaceOpened};
+
+use crate::external::{External, Shown};
 
 /// O código de saída de um turno `completed`.
 pub const COMPLETED: u8 = 0;
@@ -42,11 +46,15 @@ pub struct Output<O, E> {
     thinking: Option<usize>,
     /// Se a tentativa em curso já mostrou texto, que a próxima vai repetir.
     shown: bool,
+    /// O fuso em que os horários aparecem: o do sistema.
+    zone: TimeZone,
+    /// O que já apareceu do conteúdo externo de um turno do agente.
+    external: External,
 }
 
 // Uma escrita que falha, como num pipe fechado, não muda o desfecho do turno.
 impl<O: Write, E: Write> Output<O, E> {
-    pub const fn new(out: O, err: E, json: bool) -> Self {
+    pub fn new(out: O, err: E, json: bool) -> Self {
         Self {
             out,
             err,
@@ -54,6 +62,8 @@ impl<O: Write, E: Write> Output<O, E> {
             open_line: false,
             thinking: None,
             shown: false,
+            zone: TimeZone::system(),
+            external: External::new(),
         }
     }
 
@@ -89,6 +99,33 @@ impl<O: Write, E: Write> Output<O, E> {
                 message,
                 ..
             } => self.retrying(*attempt, *wait, message),
+            TurnEvent::Waiting { resume_at } => {
+                self.close_line();
+                let at = self.local_time(*resume_at);
+                self.note(format_args!(
+                    "limite de uso: o turno continua em {at} (Ctrl-C cancela)"
+                ));
+            }
+            TurnEvent::Resumed => self.note("o limite de uso voltou: o turno continua"),
+            TurnEvent::External(event) => self.external(event),
+            // Sem um terminal para responder, o pedido vai ao agente como `cancelled` quando o
+            // evento sai de cena.
+            TurnEvent::Permission(prompt) => self.unanswered(format_args!(
+                "o agente pediu permissão: {}",
+                prompt.request().title
+            )),
+            TurnEvent::Elicitation(prompt) => self.unanswered(format_args!(
+                "o agente perguntou: {}",
+                prompt.request().message
+            )),
+            TurnEvent::Synced { warnings } => {
+                for warning in warnings {
+                    self.note(sync_warning(warning));
+                }
+            }
+            TurnEvent::SyncFailed { message } => self.note(format_args!(
+                "o checkout não foi sincronizado com a árvore: {message}"
+            )),
             _ => {}
         }
     }
@@ -109,16 +146,63 @@ impl<O: Write, E: Write> Output<O, E> {
                 stop: StopReason::Refusal,
             } => self.note("o modelo recusou responder"),
             TurnState::Failed {
-                category, message, ..
-            } => self.error(format_args!("{}: {message}", category.as_str())),
+                category,
+                message,
+                resume_at,
+            } => {
+                self.error(format_args!("{}: {message}", category.as_str()));
+                if let Some(resume_at) = resume_at {
+                    let at = self.local_time(*resume_at);
+                    self.note(format_args!("o limite de uso volta em {at}"));
+                }
+            }
             TurnState::Cancelled => self.note("turno cancelado"),
             _ => {}
         }
     }
 
+    /// Confirma o primeiro Ctrl-C enquanto o cancelamento ainda está em andamento.
+    pub fn cancelling(&mut self) {
+        self.close_line();
+        self.note("cancelando o turno (outro Ctrl-C sai agora)");
+    }
+
+    /// Avisa que o processo sai no segundo Ctrl-C, sem esperar o turno cancelado terminar.
+    pub fn abandoned(&mut self) {
+        self.close_line();
+        self.note("saindo sem esperar o turno terminar");
+    }
+
     /// Mostra um erro no stderr.
     pub fn error(&mut self, error: impl Display) {
         let _ = writeln!(self.err, "erro: {error}");
+    }
+
+    /// Mostra o conteúdo externo: o texto do agente no stdout, com cada mensagem nova num
+    /// parágrafo próprio, e o resto em linhas curtas.
+    fn external(&mut self, event: &ExternalEvent) {
+        match self.external.show(event) {
+            Some(Shown::Text { text, separate }) => {
+                if separate && !self.json {
+                    self.close_line();
+                    let _ = writeln!(self.out);
+                }
+                self.text(&text);
+            }
+            Some(Shown::Note(line)) => {
+                self.close_line();
+                self.note(line);
+            }
+            None => {}
+        }
+    }
+
+    /// Um pedido do agente que o `trama run` não responde.
+    fn unanswered(&mut self, request: impl Display) {
+        self.close_line();
+        self.note(format_args!(
+            "{request}; sem terminal para responder, o pedido foi cancelado"
+        ));
     }
 
     /// Uma linha curta por tool, com a resposta retomada numa linha nova depois.
@@ -145,6 +229,18 @@ impl<O: Write, E: Write> Output<O, E> {
         self.thinking = None;
     }
 
+    /// O instante no fuso de quem roda o `trama`, como `2026-11-18 15:04:05 -03:00`.
+    fn local_time(&self, at: Timestamp) -> String {
+        jiff::Timestamp::from_millisecond(at.as_millis()).map_or_else(
+            |_| at.as_millis().to_string(),
+            |at| {
+                at.to_zoned(self.zone.clone())
+                    .strftime("%Y-%m-%d %H:%M:%S %:z")
+                    .to_string()
+            },
+        )
+    }
+
     /// Termina a linha da resposta que ficou aberta no stdout.
     fn close_line(&mut self) {
         if self.open_line {
@@ -166,6 +262,22 @@ impl<O: Write, E: Write> Output<O, E> {
     /// Uma linha curta no stderr.
     fn note(&mut self, line: impl Display) {
         let _ = writeln!(self.err, "· {line}");
+    }
+}
+
+/// O aviso do sync do checkout depois do turno do agente.
+fn sync_warning(warning: &SyncWarning) -> String {
+    match warning {
+        SyncWarning::NotWritable { reason } => format!("o checkout não aceita escrita: {reason}"),
+        SyncWarning::RepositoryNotWritable { reason, .. } => {
+            format!("um repositório do checkout não aceita escrita: {reason}")
+        }
+        SyncWarning::Postponed { path, reason, .. } => {
+            format!("{} ficou para o próximo sync: {reason}", path.display())
+        }
+        SyncWarning::RepositorySkipped { reason, .. } => {
+            format!("um repositório do checkout ficou fora do sync: {reason}")
+        }
     }
 }
 

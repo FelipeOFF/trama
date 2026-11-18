@@ -2,12 +2,14 @@
 //!
 //! O texto da resposta sai no stdout conforme chega; o resto vai para o stderr em linhas curtas
 //! (H06). O processo sai com 0 num turno `completed`, 1 em `failed` ou num erro antes do turno,
-//! 130 em `cancelled` e 2 num erro de uso (H22).
+//! 130 em `cancelled` ou no segundo Ctrl-C e 2 num erro de uso (H22).
 //!
 //! Os comandos são `run`, `thread list|show` e `auth login|logout|status` (H09).
 
 mod args;
 mod auth;
+mod external;
+mod interrupts;
 mod output;
 mod run;
 mod secret;

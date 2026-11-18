@@ -67,6 +67,9 @@ fn signed_thinking(index: usize, thinking: &str, signature: &str) -> String {
     ) + &block_stop(index)
 }
 
+/// A saída de uma tool que o cancelamento do turno interrompeu.
+const INTERRUPTED: &str = "Tool call was interrupted by the user.";
+
 /// Os nomes das tools que o request oferece ao modelo.
 fn offered_tools(request: &Value) -> Vec<String> {
     request["tools"]
@@ -370,7 +373,7 @@ async fn a_retry_cancels_running_tools_keeps_finished_ones_and_restarts_from_the
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn cancelling_while_a_tool_runs_ends_the_turn_cancelled_with_the_call_unanswered() {
+async fn cancelling_while_a_tool_runs_records_the_interrupted_output_and_ends_cancelled() {
     let server = TestServer::start().await;
     server.reply(Reply::sse(
         message_start("msg_1", 20)
@@ -406,6 +409,44 @@ async fn cancelling_while_a_tool_runs_ends_the_turn_cancelled_with_the_call_unan
                 Role::Assistant,
                 vec![tool_use("toolu_1", "read_file", json!({ "path": "fila" }))]
             ),
+            (Role::User, vec![tool_result("toolu_1", INTERRUPTED, true)]),
         ]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cancelling_the_stream_while_a_tool_runs_records_the_interrupted_output() {
+    let server = TestServer::start().await;
+    server.reply(
+        Reply::sse(
+            message_start("msg_1", 20)
+                + &tool_use_block(0, "toolu_1", "read_file", &json!({ "path": "fila" }))
+                + &text_block(1, &["Lendo"]),
+        )
+        .ending(Ending::Hang),
+    );
+    let mut env = Env::new(&server).await;
+    let _queue = SlowRead::install(&mut env);
+
+    let mut handle = env.start("Leia a fila").await;
+    let thread = handle.thread();
+    assert_eq!(
+        next(&mut handle).await,
+        Some(tool_started("toolu_1", "read_file", "fila"))
+    );
+    handle.cancel();
+    let (_, outcome) = finish(handle).await;
+
+    assert_eq!(outcome.turn.state, TurnState::Cancelled);
+    let transcript = env.other_connection().load_transcript(thread).unwrap();
+    let messages = &transcript.turns[0].messages;
+    assert_eq!(messages.len(), 3, "{messages:?}");
+    assert_eq!(
+        messages[1].content[0],
+        tool_use("toolu_1", "read_file", json!({ "path": "fila" }))
+    );
+    assert_eq!(
+        messages[2].content,
+        [tool_result("toolu_1", INTERRUPTED, true)]
     );
 }

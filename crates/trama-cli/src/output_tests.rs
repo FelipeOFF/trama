@@ -4,11 +4,15 @@
 use std::time::Duration;
 
 use serde_json::{Value, json};
+use std::path::PathBuf;
 use trama_core::{
     FailureCategory, ModelRef, RunnerId, StopReason, ThreadId, Timestamp, TokenUsage, Turn, TurnId,
     TurnState,
 };
-use trama_runtime::TurnEvent;
+
+use trama_core::CheckoutId;
+use trama_core::external::{ExternalContent, ExternalEvent, MessageKind, Patch, ToolCallPatch};
+use trama_runtime::{SyncWarning, TurnEvent};
 
 use super::{CANCELLED, COMPLETED, FAILED, Output, status};
 
@@ -171,7 +175,7 @@ fn a_reply_that_stopped_short_or_was_cancelled_says_why_on_stderr() {
 
 #[test]
 fn json_holds_only_the_result_with_the_failure_and_its_resume_time() {
-    let mut output = output(true);
+    let mut output = in_utc(true);
     let failed = turn(
         TurnState::Failed {
             category: FailureCategory::RateLimited,
@@ -207,5 +211,160 @@ fn json_holds_only_the_result_with_the_failure_and_its_resume_time() {
         })
     );
     assert_eq!(out.lines().count(), 1);
-    assert_eq!(err, "erro: rate_limited: API Error: 429 devagar\n");
+    assert_eq!(
+        err,
+        "erro: rate_limited: API Error: 429 devagar\n\
+         · o limite de uso volta em 2025-11-16 18:00:00 +00:00\n"
+    );
+}
+
+#[test]
+fn leaving_on_the_second_ctrl_c_closes_the_reply_line_and_says_so() {
+    let mut output = output(false);
+    output.event(&text("Olá"));
+
+    output.abandoned();
+
+    assert_eq!(
+        shown(&output),
+        (
+            "Olá\n".to_owned(),
+            "· saindo sem esperar o turno terminar\n".to_owned()
+        )
+    );
+}
+
+/// 2026-11-18 15:04:05 UTC.
+const RESUME_AT: Timestamp = Timestamp::from_millis(1_795_014_245_000);
+
+fn in_utc(json: bool) -> Output<Vec<u8>, Vec<u8>> {
+    let mut output = output(json);
+    output.zone = jiff::tz::TimeZone::UTC;
+    output
+}
+
+#[test]
+fn a_waiting_turn_shows_when_it_continues_and_says_when_it_resumed() {
+    let mut output = in_utc(false);
+    output.event(&text("Olá"));
+
+    output.event(&TurnEvent::Waiting {
+        resume_at: RESUME_AT,
+    });
+    output.event(&TurnEvent::Resumed);
+
+    assert_eq!(
+        shown(&output),
+        (
+            "Olá\n".to_owned(),
+            "· limite de uso: o turno continua em 2026-11-18 15:04:05 +00:00 (Ctrl-C cancela)\n\
+             · o limite de uso voltou: o turno continua\n"
+                .to_owned()
+        )
+    );
+}
+
+#[test]
+fn a_usage_limit_without_auto_resume_shows_when_the_limit_returns() {
+    let mut output = in_utc(false);
+
+    output.outcome(&turn(
+        TurnState::Failed {
+            category: FailureCategory::RateLimited,
+            message: "API Error: 429 limite".to_owned(),
+            resume_at: Some(RESUME_AT),
+        },
+        None,
+    ));
+
+    assert_eq!(
+        shown(&output).1,
+        "erro: rate_limited: API Error: 429 limite\n\
+         · o limite de uso volta em 2026-11-18 15:04:05 +00:00\n"
+    );
+}
+
+fn agent(message: &str, piece: &str) -> TurnEvent {
+    TurnEvent::External(ExternalEvent::MessageChunk {
+        kind: MessageKind::Agent,
+        message_id: message.to_owned(),
+        content: ExternalContent::Text {
+            text: piece.to_owned(),
+        },
+    })
+}
+
+#[test]
+fn the_messages_of_the_agent_go_to_stdout_in_paragraphs_and_tool_calls_to_stderr() {
+    let mut output = output(false);
+    let tool = TurnEvent::External(ExternalEvent::ToolCall(ToolCallPatch {
+        title: Patch::Set("Ler main.rs".to_owned()),
+        ..ToolCallPatch::new("call-1")
+    }));
+
+    for event in [
+        agent("msg-1", "Vou ler."),
+        tool,
+        agent("msg-2", "Pronto."),
+        agent("msg-3", "Mais\n"),
+    ] {
+        output.event(&event);
+    }
+
+    assert_eq!(
+        shown(&output),
+        (
+            "Vou ler.\n\nPronto.\n\nMais\n".to_owned(),
+            "· Ler main.rs\n".to_owned()
+        )
+    );
+}
+
+#[test]
+fn with_json_the_messages_of_the_agent_stay_out_of_stdout() {
+    let mut output = output(true);
+
+    output.event(&agent("msg-1", "Vou ler."));
+    output.event(&agent("msg-2", "Pronto."));
+
+    assert_eq!(shown(&output), (String::new(), String::new()));
+}
+
+#[test]
+fn the_sync_after_the_turn_shows_its_warnings_and_its_failure() {
+    let mut output = output(false);
+    let checkout = CheckoutId::new();
+
+    output.event(&TurnEvent::Synced {
+        warnings: vec![
+            SyncWarning::NotWritable {
+                reason: "somente leitura".to_owned(),
+            },
+            SyncWarning::RepositoryNotWritable {
+                checkout,
+                reason: "sem permissão".to_owned(),
+            },
+            SyncWarning::Postponed {
+                checkout,
+                path: PathBuf::from("src/main.rs"),
+                reason: trama_db::PostponeReason::Changed,
+            },
+            SyncWarning::RepositorySkipped {
+                checkout,
+                reason: "a pasta sumiu".to_owned(),
+            },
+        ],
+    });
+    output.event(&TurnEvent::SyncFailed {
+        message: "o banco está ocupado".to_owned(),
+    });
+
+    assert_eq!(
+        shown(&output).1,
+        "· o checkout não aceita escrita: somente leitura\n\
+         · um repositório do checkout não aceita escrita: sem permissão\n\
+         · src/main.rs ficou para o próximo sync: o arquivo mudou no disco depois do último sync\n\
+         · um repositório do checkout ficou fora do sync: a pasta sumiu\n\
+         · o checkout não foi sincronizado com a árvore: o banco está ocupado\n"
+    );
 }

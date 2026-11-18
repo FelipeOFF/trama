@@ -33,7 +33,7 @@ pub enum RuntimeError {
         root.display()
     )]
     CheckoutUnavailable { thread: ThreadId, root: PathBuf },
-    /// A thread já tem um turno aberto. Até a fila (H08), o prompt é recusado.
+    /// A thread já tem um turno aberto, e o prompt é recusado sem entrar na fila.
     #[error("a thread {thread} já tem um turno aberto ({turn}); espere ele terminar")]
     TurnOpen { thread: ThreadId, turn: TurnId },
     /// As credenciais guardadas não puderam ser lidas ou gravadas.
@@ -51,10 +51,11 @@ pub enum RuntimeError {
     /// As settings da instância ou do workspace não puderam ser lidas.
     #[error(transparent)]
     Settings(#[from] SettingsError),
-    /// O provider não é um da M3a nem um custom das settings.
+    /// O provider não é um da M3a, o Claude Agent nem um custom das settings.
     #[error(
         "o provider `{provider}` não existe: use anthropic, openai, chatgpt, google, grok, \
-         copilot, openrouter, opencode, opencode-go ou um provider custom das settings"
+         copilot, openrouter, opencode, opencode-go, claude-agent ou um provider custom das \
+         settings"
     )]
     UnknownProvider { provider: String },
     /// O modelo não está no catálogo do provider.
