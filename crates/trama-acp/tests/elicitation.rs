@@ -83,7 +83,7 @@ async fn a_form_reaches_the_caller_with_its_schema_and_the_answer_goes_back_to_t
         request,
         ElicitationRequest {
             id: RequestId::Text("el-1".to_owned()),
-            session_id: "sess-1".to_owned(),
+            session_id: "sess-1".into(),
             tool_call_id: None,
             message: "Preciso do seu nome".to_owned(),
             mode: ElicitationMode::Form { schema: schema() },
@@ -135,8 +135,8 @@ async fn a_url_reaches_the_caller_and_the_agent_tells_when_it_completes() {
         request,
         ElicitationRequest {
             id: RequestId::Number(3),
-            session_id: "sess-1".to_owned(),
-            tool_call_id: Some("call-1".to_owned()),
+            session_id: "sess-1".into(),
+            tool_call_id: Some("call-1".into()),
             message: "Entre na sua conta".to_owned(),
             mode: ElicitationMode::Url {
                 elicitation_id: "login-1".to_owned(),

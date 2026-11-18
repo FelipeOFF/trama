@@ -102,7 +102,7 @@ async fn a_permission_request_reaches_the_caller_with_the_agent_options_and_retu
         request,
         PermissionRequest {
             id: RequestId::Text("perm-1".to_owned()),
-            session_id: "sess-1".to_owned(),
+            session_id: "sess-1".into(),
             title: "Rodar cargo test?".to_owned(),
             description: Some("O agente quer rodar um comando".to_owned()),
             subject: Some(PermissionSubject::ToolCall(ToolCallPatch {
@@ -314,14 +314,14 @@ async fn a_subagent_asks_through_the_turn_of_its_parent_session() {
         request,
         PermissionRequest {
             id: RequestId::Text("perm-1".to_owned()),
-            session_id: "child-1".to_owned(),
+            session_id: "child-1".into(),
             title: "Rodar ls?".to_owned(),
             description: None,
             subject: Some(PermissionSubject::Command {
                 command: "ls".to_owned(),
-                cwd: "/repo".to_owned(),
+                cwd: "/repo".into(),
                 tool_call_id: None,
-                terminal_id: Some("term-1".to_owned()),
+                terminal_id: Some("term-1".into()),
             }),
             options: vec![
                 PermissionOption {

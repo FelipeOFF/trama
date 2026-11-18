@@ -16,7 +16,7 @@ async fn a_new_session_works_in_the_checkout_and_carries_the_thread_env_and_the_
         .await
         .unwrap();
 
-    assert_eq!(session.id(), "sess-1");
+    assert_eq!(session.id().as_str(), "sess-1");
     assert_eq!(
         fake.params("session/new"),
         [json!({

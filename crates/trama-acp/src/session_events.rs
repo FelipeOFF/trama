@@ -10,12 +10,13 @@ use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 use trama_core::external::ExternalEvent;
 
+use crate::SessionId;
 /// Um evento da sessão que não pertence a um turno aberto.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SessionEvent {
     External(ExternalEvent),
     Child {
-        session_id: String,
+        session_id: SessionId,
         event: ExternalEvent,
     },
     Permission(PermissionRequest),
@@ -103,7 +104,7 @@ impl Mailbox {
                     }
                     Some(Inbound::Child { session, update }) => {
                         updates::translate(*update).map(|event| SessionEvent::Child {
-                            session_id: session.to_string(),
+                            session_id: session.to_string().into(),
                             event,
                         })
                     }

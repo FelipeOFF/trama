@@ -71,7 +71,9 @@ async fn pedidos_fora_de_turno_chegam_ao_runtime_e_so_sem_ouvinte_sao_cancelados
     let (_agent, session) = common::session(&fake).await;
     let mut events = session.events().unwrap();
     let replies = events.replies();
-    within(session.cancel_terminal("inicio")).await.unwrap();
+    within(session.cancel_terminal(&"inicio".into()))
+        .await
+        .unwrap();
     let Some(SessionEvent::Permission(request)) = within(events.next()).await else {
         panic!("esperava permissão fora de turno")
     };
@@ -96,7 +98,9 @@ async fn pedidos_fora_de_turno_chegam_ao_runtime_e_so_sem_ouvinte_sao_cancelados
     );
     assert_eq!(fake.answers(&json!(2)), [json!({"action": "accept"})]);
     drop(events);
-    within(session.cancel_terminal("fim")).await.unwrap();
+    within(session.cancel_terminal(&"fim".into()))
+        .await
+        .unwrap();
     let answers = common::eventually(|| {
         let answers = fake.answers(&json!(3));
         (!answers.is_empty()).then_some(answers)
@@ -131,7 +135,7 @@ async fn background_comandos_config_e_subagentes_sao_entregues_sem_prompt() {
         Some(SessionEvent::External(ExternalEvent::Subagent(_)))
     ));
     assert!(
-        matches!(within(events.next()).await, Some(SessionEvent::Child { ref session_id, .. }) if session_id == "child-1")
+        matches!(within(events.next()).await, Some(SessionEvent::Child { ref session_id, .. }) if session_id.as_str() == "child-1")
     );
     assert!(fake.params("session/prompt").is_empty());
 }

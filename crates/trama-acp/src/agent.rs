@@ -214,7 +214,7 @@ impl Agent {
         }
         let process = self.process().await?;
         let request =
-            schema::ResumeSessionRequest::new(binding.session_id.clone(), setup.checkout.clone())
+            schema::ResumeSessionRequest::new(binding.session_id.as_str(), setup.checkout.clone())
                 .meta(meta::session(&setup));
         let owner = process.clone();
         let cwd = setup.checkout.clone();
@@ -269,7 +269,7 @@ impl Agent {
 
     /// Apaga a sessão de uma thread que foi apagada, quando o agente anuncia `session.delete`;
     /// senão, não manda nada (G07).
-    pub async fn delete_session(&self, session_id: &str) -> Result<(), Error> {
+    pub async fn delete_session(&self, session_id: &crate::SessionId) -> Result<(), Error> {
         let process = self.process().await?;
         if session_capabilities(&process).is_none_or(|session| session.delete.is_none()) {
             return Ok(());
@@ -277,7 +277,7 @@ impl Agent {
         process
             .request(
                 "session/delete",
-                schema::DeleteSessionRequest::new(session_id),
+                schema::DeleteSessionRequest::new(session_id.as_str()),
             )
             .await?;
         Ok(())

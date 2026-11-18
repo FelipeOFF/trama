@@ -6,6 +6,9 @@
 //! `trama-acp`.
 
 mod event;
+mod id;
+pub use id::{SessionId, TerminalId, ToolCallId};
+use std::path::PathBuf;
 mod render;
 
 pub use event::{
@@ -105,7 +108,7 @@ pub enum ExternalContent {
 /// O card de uma tool call do agente, chaveado pelo `toolCallId`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExternalToolCall {
-    pub tool_call_id: String,
+    pub tool_call_id: ToolCallId,
     /// O nome da tool no agente.
     pub name: Option<String>,
     /// O que a tool está fazendo, para a pessoa ler.
@@ -124,7 +127,7 @@ pub struct ExternalToolCall {
 
 impl ExternalToolCall {
     /// Um card novo, com os valores padrão do protocolo.
-    pub fn new(tool_call_id: impl Into<String>) -> Self {
+    pub fn new(tool_call_id: impl Into<ToolCallId>) -> Self {
         ExternalToolCall {
             tool_call_id: tool_call_id.into(),
             name: None,
@@ -187,9 +190,9 @@ pub enum ToolCallSection {
     /// As mudanças de arquivo da tool.
     Diff(Diff),
     /// Um terminal do agente, mostrado pelo id.
-    Terminal { terminal_id: String },
+    Terminal { terminal_id: TerminalId },
     /// Um subagente, pela sessão dele.
-    Subagent { session_id: String },
+    Subagent { session_id: SessionId },
 }
 
 /// As mudanças de arquivo de uma tool call.
@@ -214,11 +217,11 @@ pub enum DiffChange {
 /// Um terminal do agente, chaveado pelo `terminalId`. O Trama só mostra a saída.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExternalTerminal {
-    pub terminal_id: String,
+    pub terminal_id: TerminalId,
     /// O comando que roda.
     pub command: Option<String>,
     /// O diretório absoluto em que o comando roda.
-    pub cwd: Option<String>,
+    pub cwd: Option<PathBuf>,
     /// A saída, em bytes como o terminal escreveu. Fica gravada em base64.
     #[serde(with = "base64_bytes")]
     pub output: Vec<u8>,
@@ -230,7 +233,7 @@ pub struct ExternalTerminal {
 
 impl ExternalTerminal {
     /// Um terminal sem nada conhecido ainda.
-    pub fn new(terminal_id: impl Into<String>) -> Self {
+    pub fn new(terminal_id: impl Into<TerminalId>) -> Self {
         ExternalTerminal {
             terminal_id: terminal_id.into(),
             command: None,
@@ -358,20 +361,20 @@ pub enum CompactionStatus {
 /// Um subagente: uma sessão filha da sessão do turno, chaveada pelo id dela.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Subagent {
-    pub session_id: String,
+    pub session_id: SessionId,
     pub title: Option<String>,
     pub description: Option<String>,
     /// O que a sessão do subagente está fazendo.
     pub state: Option<SessionState>,
     /// O diretório absoluto em que o subagente trabalha.
-    pub cwd: Option<String>,
+    pub cwd: Option<PathBuf>,
     /// Os outros diretórios absolutos do subagente.
-    pub additional_directories: Vec<String>,
+    pub additional_directories: Vec<PathBuf>,
 }
 
 impl Subagent {
     /// Um subagente sem nada conhecido ainda.
-    pub fn new(session_id: impl Into<String>) -> Self {
+    pub fn new(session_id: impl Into<SessionId>) -> Self {
         Subagent {
             session_id: session_id.into(),
             title: None,
@@ -398,8 +401,8 @@ pub enum SessionState {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionMessage {
     pub message_id: String,
-    pub sender_session_id: Option<String>,
-    pub recipient_session_id: Option<String>,
+    pub sender_session_id: Option<SessionId>,
+    pub recipient_session_id: Option<SessionId>,
     pub content: Vec<ExternalContent>,
 }
 
@@ -521,9 +524,9 @@ pub struct ConfigChoice {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "work", rename_all = "snake_case")]
 pub enum BackgroundWork {
-    Terminal { terminal_id: String },
-    ToolCall { tool_call_id: String },
-    Subagent { session_id: String },
+    Terminal { terminal_id: TerminalId },
+    ToolCall { tool_call_id: ToolCallId },
+    Subagent { session_id: SessionId },
 }
 
 /// Bytes gravados como texto base64 no JSON.

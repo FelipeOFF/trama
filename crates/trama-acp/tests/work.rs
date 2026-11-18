@@ -32,7 +32,9 @@ async fn a_terminal_of_the_agent_can_be_cancelled_in_the_middle_of_the_turn() {
     let mut stream = session.prompt("Oi", CancellationToken::new()).unwrap();
 
     next(&mut stream).await;
-    within(session.cancel_terminal("term-1")).await.unwrap();
+    within(session.cancel_terminal(&"term-1".into()))
+        .await
+        .unwrap();
     let rest = collect(stream).await;
 
     assert_eq!(
@@ -76,8 +78,8 @@ async fn cancelling_a_tool_call_goes_to_the_agent_and_its_refusal_comes_back() {
     );
     let (_agent, session) = session(&fake).await;
 
-    let cancelled = within(session.cancel_tool_call("call-1")).await;
-    let refused = within(session.cancel_tool_call("call-2")).await;
+    let cancelled = within(session.cancel_tool_call(&"call-1".into())).await;
+    let refused = within(session.cancel_tool_call(&"call-2".into())).await;
 
     assert!(cancelled.is_ok(), "{cancelled:?}");
     assert!(
@@ -102,7 +104,7 @@ async fn cancelling_a_subagent_cancels_the_work_of_its_session() {
     let fake = FakeAgent::new(Script::new().handshake().new_session("sess-1"));
     let (_agent, session) = session(&fake).await;
 
-    session.cancel_subagent("child-1").unwrap();
+    session.cancel_subagent(&"child-1".into()).unwrap();
 
     assert_eq!(
         eventually(|| Some(fake.params("session/cancel")).filter(|sent| !sent.is_empty())).await,

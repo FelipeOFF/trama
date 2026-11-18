@@ -119,7 +119,7 @@ async fn a_tool_call_becomes_a_card_patched_by_its_id_with_content_diff_and_term
         patch: Some("diff --git a/x b/x\n".to_owned()),
     });
     let terminal = ToolCallSection::Terminal {
-        terminal_id: "term-1".to_owned(),
+        terminal_id: "term-1".into(),
     };
     let location = ToolCallLocation {
         path: "/repo/src/main.rs".to_owned(),
@@ -138,15 +138,15 @@ async fn a_tool_call_becomes_a_card_patched_by_its_id_with_content_diff_and_term
                 ..ToolCallPatch::new("call-1")
             }),
             ExternalEvent::ToolCallContent {
-                tool_call_id: "call-1".to_owned(),
+                tool_call_id: "call-1".into(),
                 section: ToolCallSection::Content(text("editado")),
             },
             ExternalEvent::ToolCallContent {
-                tool_call_id: "call-1".to_owned(),
+                tool_call_id: "call-1".into(),
                 section: diff.clone(),
             },
             ExternalEvent::ToolCallContent {
-                tool_call_id: "call-1".to_owned(),
+                tool_call_id: "call-1".into(),
                 section: terminal.clone(),
             },
             ExternalEvent::ToolCall(ToolCallPatch {
@@ -207,13 +207,13 @@ async fn a_terminal_of_the_agent_carries_its_output_decoded_from_base64() {
         [
             ExternalEvent::Terminal(TerminalPatch {
                 command: Patch::Set("cargo test".to_owned()),
-                cwd: Patch::Set("/repo".to_owned()),
+                cwd: Patch::Set("/repo".into()),
                 output: Patch::Set(b"ok\n".to_vec()),
                 size: Patch::Set(size),
                 ..TerminalPatch::new("term-1")
             }),
             ExternalEvent::TerminalOutput {
-                terminal_id: "term-1".to_owned(),
+                terminal_id: "term-1".into(),
                 data: vec![0xff, 0xfe, b'\n'],
             },
             ExternalEvent::Terminal(TerminalPatch {
@@ -227,7 +227,7 @@ async fn a_terminal_of_the_agent_carries_its_output_decoded_from_base64() {
         [ContentBlock::External(ExternalBlock::Terminal(
             ExternalTerminal {
                 command: Some("cargo test".to_owned()),
-                cwd: Some("/repo".to_owned()),
+                cwd: Some("/repo".into()),
                 output: vec![b'o', b'k', b'\n', 0xff, 0xfe, b'\n'],
                 exit_status: Some(exit),
                 size: Some(size),
@@ -510,13 +510,13 @@ async fn the_state_of_the_session_and_the_background_work_become_their_events() 
     ];
     let background = vec![
         BackgroundWork::Terminal {
-            terminal_id: "term-1".to_owned(),
+            terminal_id: "term-1".into(),
         },
         BackgroundWork::ToolCall {
-            tool_call_id: "call-1".to_owned(),
+            tool_call_id: "call-1".into(),
         },
         BackgroundWork::Subagent {
-            session_id: "child-1".to_owned(),
+            session_id: "child-1".into(),
         },
     ];
     assert_eq!(
@@ -578,7 +578,7 @@ async fn the_work_that_goes_on_after_the_turn_arrives_before_the_end() {
     let events = collect(session.prompt("Oi", CancellationToken::new()).unwrap()).await;
 
     let background = vec![BackgroundWork::Terminal {
-        terminal_id: "term-1".to_owned(),
+        terminal_id: "term-1".into(),
     }];
     assert_eq!(
         events,
@@ -639,13 +639,13 @@ async fn subagents_and_the_messages_between_sessions_become_their_events() {
                 title: Patch::Set("Revisor".to_owned()),
                 description: Patch::Set("Revisa o diff".to_owned()),
                 state: Patch::Set(SessionState::Running),
-                cwd: Patch::Set("/repo/child".to_owned()),
-                additional_directories: Patch::Set(vec!["/repo/docs".to_owned()]),
+                cwd: Patch::Set("/repo/child".into()),
+                additional_directories: Patch::Set(vec!["/repo/docs".into()]),
                 ..SubagentPatch::new("child-1")
             }),
             ExternalEvent::SessionMessage(SessionMessagePatch {
-                sender_session_id: Patch::Set("sess-1".to_owned()),
-                recipient_session_id: Patch::Set("child-1".to_owned()),
+                sender_session_id: Patch::Set("sess-1".into()),
+                recipient_session_id: Patch::Set("child-1".into()),
                 content: Patch::Set(vec![text("Revise")]),
                 ..SessionMessagePatch::new("msg-1")
             }),
@@ -666,13 +666,13 @@ async fn subagents_and_the_messages_between_sessions_become_their_events() {
             ContentBlock::External(ExternalBlock::Subagent(Subagent {
                 title: Some("Revisor".to_owned()),
                 state: Some(SessionState::Idle),
-                cwd: Some("/repo/child".to_owned()),
-                additional_directories: vec!["/repo/docs".to_owned()],
+                cwd: Some("/repo/child".into()),
+                additional_directories: vec!["/repo/docs".into()],
                 ..Subagent::new("child-1")
             })),
             ContentBlock::External(ExternalBlock::SessionMessage(SessionMessage {
-                sender_session_id: Some("sess-1".to_owned()),
-                recipient_session_id: Some("child-1".to_owned()),
+                sender_session_id: Some("sess-1".into()),
+                recipient_session_id: Some("child-1".into()),
                 content: vec![text("Revise o diff")],
                 ..SessionMessage::new("msg-1")
             })),
@@ -726,7 +726,7 @@ async fn what_happens_in_a_subagent_session_arrives_as_an_event_of_that_child() 
         [
             TurnEvent::External(ExternalEvent::Subagent(SubagentPatch::new("child-1"))),
             TurnEvent::Child {
-                session_id: "child-1".to_owned(),
+                session_id: "child-1".into(),
                 event: ExternalEvent::MessageChunk {
                     kind: MessageKind::Agent,
                     message_id: "agent-9".to_owned(),
@@ -734,11 +734,11 @@ async fn what_happens_in_a_subagent_session_arrives_as_an_event_of_that_child() 
                 },
             },
             TurnEvent::Child {
-                session_id: "child-1".to_owned(),
+                session_id: "child-1".into(),
                 event: ExternalEvent::Subagent(SubagentPatch::new("child-2")),
             },
             TurnEvent::Child {
-                session_id: "child-2".to_owned(),
+                session_id: "child-2".into(),
                 event: ExternalEvent::Notice(Notice {
                     severity: NoticeSeverity::Info,
                     title: "Neto".to_owned(),

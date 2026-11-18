@@ -73,8 +73,8 @@ impl Session {
     }
 
     /// O id que o agente deu à sessão.
-    pub fn id(&self) -> &str {
-        &self.id.0
+    pub fn id(&self) -> crate::SessionId {
+        self.id.to_string().into()
     }
 
     /// As config options da sessão, como modo e modelo, com o valor atual de cada uma (G10).
@@ -114,30 +114,31 @@ impl Session {
     /// thread que o agente já recebeu.
     pub fn binding(&self) -> SessionBinding {
         SessionBinding {
-            session_id: self.id.to_string(),
+            session_id: self.id(),
             cwd: self.cwd.clone(),
             cursor: self.state().cursor,
         }
     }
 
     /// Para um terminal do agente nesta sessão (G04). O fim dele chega como update do terminal.
-    pub async fn cancel_terminal(&self, terminal_id: &str) -> Result<(), Error> {
-        let request = schema::CancelTerminalRequest::new(self.id.clone(), terminal_id.to_owned());
+    pub async fn cancel_terminal(&self, terminal_id: &crate::TerminalId) -> Result<(), Error> {
+        let request = schema::CancelTerminalRequest::new(self.id.clone(), terminal_id.as_str());
         self.process.request("terminal/cancel", request).await?;
         Ok(())
     }
 
     /// Para uma tool call do agente nesta sessão. O fim dela chega como update do card.
-    pub async fn cancel_tool_call(&self, tool_call_id: &str) -> Result<(), Error> {
-        let request = schema::CancelToolCallRequest::new(self.id.clone(), tool_call_id.to_owned());
+    pub async fn cancel_tool_call(&self, tool_call_id: &crate::ToolCallId) -> Result<(), Error> {
+        let request = schema::CancelToolCallRequest::new(self.id.clone(), tool_call_id.as_str());
         self.process.request("tool_call/cancel", request).await?;
         Ok(())
     }
 
     /// Para o trabalho de um subagente desta sessão, pela sessão dele (G10). A sessão do
     /// subagente continua, e a mãe pode mandar mensagem a ela de novo.
-    pub fn cancel_subagent(&self, session_id: &str) -> Result<(), Error> {
-        let cancel = schema::CancelSessionNotification::new(schema::SessionId::new(session_id));
+    pub fn cancel_subagent(&self, session_id: &crate::SessionId) -> Result<(), Error> {
+        let cancel =
+            schema::CancelSessionNotification::new(schema::SessionId::new(session_id.as_str()));
         self.process
             .connection
             .send_notification(cancel)
@@ -361,7 +362,7 @@ impl Turn {
                 }
                 Some(Inbound::Child { session, update }) => {
                     if let Some(event) = updates::translate(*update) {
-                        let session_id = session.to_string();
+                        let session_id = session.to_string().into();
                         deliver(sender, TurnEvent::Child { session_id, event }).await;
                     }
                 }

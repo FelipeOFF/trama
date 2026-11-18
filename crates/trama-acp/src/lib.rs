@@ -61,3 +61,5 @@ pub use shell::{login_shell_environment, user_shell};
 /// O sinal de cancelamento que [`Session::prompt`] recebe.
 pub use tokio_util::sync::CancellationToken;
 pub use turn::{Failure, Outcome, TurnEnd, TurnEvent, TurnStream};
+
+pub use trama_core::external::{SessionId, TerminalId, ToolCallId};

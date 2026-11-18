@@ -95,7 +95,7 @@ fn tool_call(card: &ExternalToolCall, terminals: &[&ExternalTerminal]) -> String
         .title
         .as_deref()
         .or(card.name.as_deref())
-        .unwrap_or(&card.tool_call_id);
+        .unwrap_or(card.tool_call_id.as_str());
     let mut lines = vec![format!("Tool call: {label} ({})", status(card.status))];
     if !card.locations.is_empty() {
         let locations: Vec<String> = card
@@ -391,7 +391,7 @@ Pronto."
             status: ToolCallStatus::Failed,
             raw_input: Some(json!({ "command": "cargo test" })),
             sections: vec![ToolCallSection::Terminal {
-                terminal_id: "term_1".to_owned(),
+                terminal_id: "term_1".into(),
             }],
             ..ExternalToolCall::new("toolu_2")
         };
@@ -462,7 +462,7 @@ test x ... FAILED
         let search = ExternalToolCall {
             raw_output: Some(json!({ "matches": 2 })),
             sections: vec![ToolCallSection::Subagent {
-                session_id: "sess_child".to_owned(),
+                session_id: "sess_child".into(),
             }],
             ..ExternalToolCall::new("toolu_4")
         };

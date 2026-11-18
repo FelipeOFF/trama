@@ -68,7 +68,7 @@ async fn one_process_serves_every_thread_with_a_session_for_each() {
         .await
         .unwrap();
 
-    assert_eq!((one.id(), other.id()), ("sess-1", "sess-2"));
+    assert_eq!((one.id(), other.id()), ("sess-1".into(), "sess-2".into()));
     assert_eq!(fake.launched().len(), 1);
     let threads: Vec<_> = fake
         .params("session/new")
@@ -159,7 +159,7 @@ async fn after_the_agent_dies_the_next_use_starts_it_again_with_the_reason() {
         stale.to_string(),
         "o processo do agente desta sessão já acabou. Nada foi enviado; abra a sessão de novo para o agente subir outra vez."
     );
-    assert_eq!(replacement.id(), "sess-2");
+    assert_eq!(replacement.id().as_str(), "sess-2");
     assert_eq!(agent.start_reason(), StartReason::AfterFailure);
     assert_eq!(fake.launched().len(), 2);
     assert_eq!(fake.params("session/prompt").len(), 1, "nada foi reenviado");
@@ -220,7 +220,7 @@ async fn a_restart_ends_the_open_turns_with_the_reason_and_the_next_use_starts_w
             content: vec![agent_message("agent-1", "Olá")],
         })]
     );
-    assert_eq!(replacement.id(), "sess-2");
+    assert_eq!(replacement.id().as_str(), "sess-2");
     assert_eq!(agent.start_reason(), StartReason::SignIn);
 }
 
@@ -234,10 +234,14 @@ async fn after_a_restart_the_agent_follows_the_capabilities_of_the_new_process()
             .reply(json!({})),
     ]);
     let agent = start(&fake).await;
-    within(agent.delete_session("sess-1")).await.unwrap();
+    within(agent.delete_session(&"sess-1".into()))
+        .await
+        .unwrap();
 
     within(agent.restart_after_login()).await.unwrap();
-    within(agent.delete_session("sess-1")).await.unwrap();
+    within(agent.delete_session(&"sess-1".into()))
+        .await
+        .unwrap();
 
     assert_eq!(
         fake.params("session/delete"),

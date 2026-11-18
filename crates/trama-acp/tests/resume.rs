@@ -44,7 +44,7 @@ async fn reopening_the_thread_resumes_its_session_in_the_checkout_without_replay
     let agent = start(&fake).await;
     let thread = ThreadId::new();
     let binding = SessionBinding {
-        session_id: "sess-1".to_owned(),
+        session_id: "sess-1".into(),
         cwd: CHECKOUT.into(),
         cursor: None,
     };
@@ -53,7 +53,7 @@ async fn reopening_the_thread_resumes_its_session_in_the_checkout_without_replay
         .await
         .unwrap();
 
-    assert_eq!(session.id(), "sess-1");
+    assert_eq!(session.id().as_str(), "sess-1");
     assert_eq!(
         fake.params("session/resume"),
         [json!({
@@ -119,7 +119,7 @@ async fn a_session_the_agent_no_longer_has_is_replaced_and_the_next_prompt_hands
     ];
     // A sessão perdida já tinha visto o turno, mas a nova não viu nada.
     let binding = SessionBinding {
-        session_id: "sess-1".to_owned(),
+        session_id: "sess-1".into(),
         cwd: CHECKOUT.into(),
         cursor: Some(earlier),
     };
@@ -130,7 +130,7 @@ async fn a_session_the_agent_no_longer_has_is_replaced_and_the_next_prompt_hands
     let prompt = Prompt::new("E agora?").in_turn(TurnId::new(), &transcript);
     collect(session.prompt(prompt, CancellationToken::new()).unwrap()).await;
 
-    assert_eq!(session.id(), "sess-2");
+    assert_eq!(session.id().as_str(), "sess-2");
     assert_eq!(
         fake.params("session/new"),
         [json!({"cwd": "/trama-test/workspace/repo", "_meta": claude_meta(thread)})]
@@ -177,7 +177,7 @@ async fn the_session_exposes_its_id_its_checkout_and_the_last_turn_the_agent_acc
     );
     let (_agent, session) = session(&fake).await;
     let unseen = SessionBinding {
-        session_id: "sess-1".to_owned(),
+        session_id: "sess-1".into(),
         cwd: CHECKOUT.into(),
         cursor: None,
     };
@@ -220,7 +220,7 @@ async fn a_session_whose_checkout_is_no_longer_attached_is_replaced_without_resu
     let fake = FakeAgent::new(Script::new().handshake().new_session("sess-2"));
     let agent = start(&fake).await;
     let binding = SessionBinding {
-        session_id: "sess-1".to_owned(),
+        session_id: "sess-1".into(),
         cwd: "/trama-test/old-workspace/repo".into(),
         cursor: Some(TurnId::new()),
     };
@@ -243,7 +243,7 @@ async fn a_session_whose_checkout_is_no_longer_attached_is_replaced_without_resu
     assert_eq!(
         session.binding(),
         SessionBinding {
-            session_id: "sess-2".to_owned(),
+            session_id: "sess-2".into(),
             cwd: CHECKOUT.into(),
             cursor: None,
         }
@@ -296,7 +296,7 @@ async fn a_resumed_session_receives_only_the_turns_that_came_after_its_cursor() 
         ),
     ];
     let binding = SessionBinding {
-        session_id: "sess-1".to_owned(),
+        session_id: "sess-1".into(),
         cwd: CHECKOUT.into(),
         cursor: Some(by_the_agent),
     };

@@ -148,6 +148,6 @@ async fn a_session_that_does_not_close_restarts_the_agent_and_ends_the_other_ses
         fake.params("session/close"),
         [json!({"sessionId": "sess-1"})]
     );
-    assert_eq!(replacement.id(), "sess-3");
+    assert_eq!(replacement.id().as_str(), "sess-3");
     assert_eq!(agent.start_reason(), StartReason::CloseFailed);
 }

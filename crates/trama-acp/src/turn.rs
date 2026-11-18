@@ -1,5 +1,6 @@
 //! Os eventos de um turno do agente e o fim dele.
 
+use crate::SessionId;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
@@ -19,7 +20,7 @@ pub enum TurnEvent {
     /// os eventos dele não entram nos blocos do turno.
     Child {
         /// A sessão do subagente.
-        session_id: String,
+        session_id: SessionId,
         event: ExternalEvent,
     },
     /// Um pedido de permissão do agente, que espera a resposta por [`TurnStream::replies`] (G12).

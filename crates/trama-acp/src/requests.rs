@@ -4,6 +4,7 @@
 //! [`Replies`] do turno. Os pedidos que ainda esperam quando o turno termina ou é cancelado são
 //! interrompidos: o agente recebe a dispensa.
 
+use crate::{SessionId, TerminalId, ToolCallId};
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -46,7 +47,7 @@ impl From<&schema::RequestId> for RequestId {
 pub struct PermissionRequest {
     pub id: RequestId,
     /// A sessão que pede: a do turno ou a de um subagente dela.
-    pub session_id: String,
+    pub session_id: SessionId,
     /// O que o agente quer fazer, para a pessoa ler.
     pub title: String,
     pub description: Option<String>,
@@ -65,9 +66,9 @@ pub enum PermissionSubject {
     Command {
         command: String,
         /// O diretório absoluto em que o comando rodaria.
-        cwd: String,
-        tool_call_id: Option<String>,
-        terminal_id: Option<String>,
+        cwd: std::path::PathBuf,
+        tool_call_id: Option<ToolCallId>,
+        terminal_id: Option<TerminalId>,
     },
 }
 
@@ -105,9 +106,9 @@ pub enum PermissionAnswer {
 pub struct ElicitationRequest {
     pub id: RequestId,
     /// A sessão que pergunta: a do turno ou a de um subagente dela.
-    pub session_id: String,
+    pub session_id: SessionId,
     /// A tool call que precisa da resposta, quando o agente diz.
-    pub tool_call_id: Option<String>,
+    pub tool_call_id: Option<ToolCallId>,
     /// O que o agente pergunta, para a pessoa ler.
     pub message: String,
     pub mode: ElicitationMode,
@@ -377,9 +378,9 @@ pub(crate) fn permission(
         )),
         schema::RequestPermissionSubject::Command(command) => Some(PermissionSubject::Command {
             command: command.command,
-            cwd: command.cwd.0.to_string_lossy().into_owned(),
-            tool_call_id: command.tool_call_id.map(|id| id.to_string()),
-            terminal_id: command.terminal_id.map(|id| id.to_string()),
+            cwd: command.cwd.0,
+            tool_call_id: command.tool_call_id.map(|id| id.to_string().into()),
+            terminal_id: command.terminal_id.map(|id| id.to_string().into()),
         }),
         _ => {
             tracing::warn!("skipped the subject of a permission request the Trama does not show");
@@ -403,7 +404,7 @@ pub(crate) fn permission(
         .collect();
     PermissionRequest {
         id,
-        session_id: request.session_id.to_string(),
+        session_id: request.session_id.to_string().into(),
         title: request.title,
         description: request.description,
         subject,
@@ -438,8 +439,8 @@ pub(crate) fn elicitation(
     };
     Some(ElicitationRequest {
         id,
-        session_id: scope.session_id.to_string(),
-        tool_call_id: scope.tool_call_id.map(|id| id.to_string()),
+        session_id: scope.session_id.to_string().into(),
+        tool_call_id: scope.tool_call_id.map(|id| id.to_string().into()),
         message: request.message,
         mode,
     })
