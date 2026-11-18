@@ -5,20 +5,22 @@
 //! que vai no fio, inclusive o que um agente real não mandaria.
 //!
 //! ```sh
-//! trama-acp-fake-agent <roteiro.json> <registro.jsonl>
+//! trama-acp-fake-agent <diretório>
 //! ```
 //!
-//! O roteiro é uma lista de passos, executados em ordem; veja [`Step`]. Depois do último, o agente
-//! continua lendo e gravando até o stdin fechar, e sai com 0.
+//! O diretório traz `script.json`, com um roteiro por vez que o agente sobe: o primeiro processo
+//! segue o primeiro roteiro, o que sobe depois dele segue o segundo, e assim por diante. Cada
+//! processo `n` grava ali `launch-<n>.json`, com o pid, o grupo, os argumentos e o ambiente com que
+//! subiu, e `received-<n>.jsonl`, com o que recebeu.
 //!
-//! Para um agente que sobe mais de uma vez, como depois do login, o roteiro é uma lista de
-//! listas: cada subida segue a próxima, contada num arquivo ao lado do roteiro, e todas gravam
-//! no mesmo registro, uma depois da outra.
+//! Um roteiro é uma lista de passos, executados em ordem; veja [`Step`]. Depois do último, o agente
+//! continua lendo e gravando até o stdin fechar, e sai com 0.
 
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, Lines, StdinLock, Stdout, Write};
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
+use std::process::{Command, ExitCode, Stdio};
+use std::time::Duration;
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -28,8 +30,8 @@ use serde_json::{Value, json};
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 enum Step {
     /// Espera a próxima mensagem com este método. Se ela é um pedido, vira o pedido corrente, que
-    /// `reply` e `fail` respondem. As mensagens de outros métodos que chegam antes são gravadas e
-    /// puladas.
+    /// `reply` e `fail` respondem; uma notificação não muda o pedido corrente. As mensagens de
+    /// outros métodos que chegam antes são gravadas e puladas.
     Expect(String),
     /// Responde ao pedido corrente com este `result`.
     Reply(Value),
@@ -42,6 +44,12 @@ enum Step {
     },
     /// Manda uma notificação ao cliente, como `session/update`.
     Notify { method: String, params: Value },
+    /// Escreve este texto no stderr.
+    Stderr(String),
+    /// Sobe este comando como filho, sem stdio, e anota o pid dele em `spawned`.
+    Spawn(Vec<String>),
+    /// Espera tantos milissegundos.
+    SleepMs(u64),
     /// Manda um pedido ao cliente, como `session/request_permission`, sem esperar a resposta.
     Request {
         id: Value,
@@ -56,26 +64,33 @@ enum Step {
 }
 
 fn main() -> ExitCode {
-    let mut args = std::env::args_os().skip(1).map(PathBuf::from);
-    let (Some(script), Some(record)) = (args.next(), args.next()) else {
-        eprintln!("usage: trama-acp-fake-agent <script.json> <record.jsonl>");
+    let Some(dir) = std::env::args_os().nth(1).map(PathBuf::from) else {
+        eprintln!("usage: trama-acp-fake-agent <dir>");
         return ExitCode::from(2);
     };
-    let steps: Vec<Step> = match std::fs::read(&script)
+    let launches: Vec<Vec<Step>> = match std::fs::read(dir.join("script.json"))
         .map_err(|error| error.to_string())
-        .and_then(|bytes| {
-            serde_json::from_slice::<Value>(&bytes).map_err(|error| error.to_string())
-        })
-        .and_then(|steps| launch(steps, &script.with_extension("launches")))
-        .and_then(|steps| serde_json::from_value(steps).map_err(|error| error.to_string()))
+        .and_then(|bytes| serde_json::from_slice(&bytes).map_err(|error| error.to_string()))
     {
-        Ok(steps) => steps,
+        Ok(launches) => launches,
         Err(error) => {
-            eprintln!("fake agent: bad script {}: {error}", script.display());
+            eprintln!("fake agent: bad script in {}: {error}", dir.display());
             return ExitCode::from(2);
         }
     };
-    let record = match OpenOptions::new().create(true).append(true).open(&record) {
+    let launch = match claim_launch(&dir) {
+        Ok(launch) => launch,
+        Err(error) => {
+            eprintln!("fake agent: cannot record the launch: {error}");
+            return ExitCode::from(2);
+        }
+    };
+    let Some(steps) = launches.into_iter().nth(launch) else {
+        eprintln!("fake agent: no script for launch {launch}");
+        return ExitCode::from(2);
+    };
+    let record = dir.join(format!("received-{launch}.jsonl"));
+    let record = match File::create(&record) {
         Ok(file) => file,
         Err(error) => {
             eprintln!("fake agent: cannot create {}: {error}", record.display());
@@ -86,6 +101,7 @@ fn main() -> ExitCode {
         input: BufReader::new(std::io::stdin().lock()).lines(),
         output: std::io::stdout(),
         record,
+        spawned: dir.join("spawned"),
         current: None,
     };
     for step in steps {
@@ -97,24 +113,34 @@ fn main() -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// Os passos desta subida: o roteiro inteiro, ou a lista da vez num roteiro de várias subidas,
-/// contadas em `launches`.
-fn launch(script: Value, launches: &Path) -> Result<Value, String> {
-    let Value::Array(steps) = script else {
-        return Ok(script);
-    };
-    if !steps.first().is_some_and(Value::is_array) {
-        return Ok(Value::Array(steps));
+/// Toma o próximo número de processo, criando `launch-<n>.json` com o que este processo recebeu
+/// ao subir.
+fn claim_launch(dir: &Path) -> std::io::Result<usize> {
+    let pid = std::process::id();
+    let pgid = rustix::process::getpgid(None)?.as_raw_pid();
+    let env: serde_json::Map<String, Value> = std::env::vars_os()
+        .map(|(key, value)| {
+            let value = value.to_string_lossy().into_owned();
+            (key.to_string_lossy().into_owned(), Value::String(value))
+        })
+        .collect();
+    let args: Vec<String> = std::env::args_os()
+        .skip(1)
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
+    let launch = json!({"pid": pid, "pgid": pgid, "args": args, "env": env});
+    for n in 0.. {
+        let path = dir.join(format!("launch-{n}.json"));
+        match OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(mut file) => {
+                writeln!(file, "{launch}")?;
+                return Ok(n);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
     }
-    let count: usize = std::fs::read_to_string(launches)
-        .ok()
-        .and_then(|count| count.trim().parse().ok())
-        .unwrap_or(0);
-    std::fs::write(launches, (count + 1).to_string()).map_err(|error| error.to_string())?;
-    steps
-        .into_iter()
-        .nth(count)
-        .ok_or_else(|| format!("the script has no launch {}", count + 1))
+    unreachable!("there is always a free launch number")
 }
 
 #[derive(Debug)]
@@ -122,6 +148,8 @@ struct FakeAgent {
     input: Lines<BufReader<StdinLock<'static>>>,
     output: Stdout,
     record: File,
+    /// Onde `spawn` anota os pids, um por linha.
+    spawned: PathBuf,
     /// O id do pedido que `reply` e `fail` respondem.
     current: Option<Value>,
 }
@@ -136,7 +164,9 @@ impl FakeAgent {
                     return Some(ExitCode::FAILURE);
                 };
                 if message["method"] == method.as_str() {
-                    self.current = message.get("id").cloned();
+                    if let Some(id) = message.get("id") {
+                        self.current = Some(id.clone());
+                    }
                     break None;
                 }
             },
@@ -160,6 +190,35 @@ impl FakeAgent {
             }
             Step::Notify { method, params } => {
                 self.write(&json!({"jsonrpc": "2.0", "method": method, "params": params}));
+                None
+            }
+            Step::Stderr(text) => {
+                eprint!("{text}");
+                None
+            }
+            Step::Spawn(command) => {
+                let (program, args) = command.split_first().expect("spawn needs a program");
+                #[expect(
+                    clippy::zombie_processes,
+                    reason = "o filho fica no grupo do agente, para os testes verem o grupo morrer"
+                )]
+                let child = Command::new(program)
+                    .args(args)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .expect("fake agent: cannot spawn");
+                let mut spawned = OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&self.spawned)
+                    .expect("fake agent: cannot open the spawned list");
+                writeln!(spawned, "{}", child.id()).expect("fake agent: cannot write a pid");
+                None
+            }
+            Step::SleepMs(millis) => {
+                std::thread::sleep(Duration::from_millis(millis));
                 None
             }
             Step::Request { id, method, params } => {

@@ -1,0 +1,467 @@
+//! Um processo do agente: o grupo dele, a conexão ACP v2, o fim do stderr e como ele acabou (G06).
+
+use std::collections::VecDeque;
+use std::fmt;
+use std::os::unix::process::ExitStatusExt;
+use std::process::{ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use agent_client_protocol as acp;
+use agent_client_protocol::schema::ProtocolVersion;
+use agent_client_protocol::v2::{self, InitializeOutcome, schema};
+use rustix::process::{Pid, Signal};
+use tokio::io::AsyncReadExt;
+use tokio::process::{Child, ChildStderr, Command};
+use tokio::sync::{oneshot, watch};
+use tokio::task::JoinHandle;
+use tokio::time;
+use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
+use trama_core::FailureCategory;
+
+use crate::auth::{self, AuthStatus};
+use crate::routes::Routes;
+use crate::{API_KEY_ENV, AgentCommand, Deadlines, Error, Failure};
+
+/// Quanto do fim do stderr do agente fica guardado para diagnóstico.
+const STDERR_TAIL: usize = 16 * 1024;
+
+/// Quanto o Trama espera o processo sair depois de o agente fechar o stdout, e o resto do stdout e
+/// do stderr chegar depois de ele sair.
+const GRACE: Duration = Duration::from_secs(2);
+
+/// Por que o processo do agente subiu (G06).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartReason {
+    /// O primeiro processo do agente.
+    FirstUse,
+    /// O processo anterior saiu ou a conexão com ele acabou.
+    AfterFailure,
+    /// Uma versão nova do agente foi instalada.
+    Update,
+    /// A versão nova não subiu, e o agente voltou à anterior.
+    UpdateFailed,
+    /// Uma sessão cancelada não fechou no prazo, e o Trama parou o processo anterior.
+    CloseFailed,
+    /// A pessoa entrou na conta, e o agente precisa ler a credencial nova.
+    SignIn,
+}
+
+impl StartReason {
+    /// Por que o Trama parou o processo anterior para subir um com este motivo.
+    fn why(self) -> &'static str {
+        match self {
+            StartReason::FirstUse => "para subi-lo do zero",
+            StartReason::AfterFailure => "depois de uma falha",
+            StartReason::Update => "para usar a versão nova",
+            StartReason::UpdateFailed => "para voltar à versão anterior, porque a nova não subiu",
+            StartReason::CloseFailed => "para parar o trabalho de uma sessão que não fechou",
+            StartReason::SignIn => "para ele ler o login novo",
+        }
+    }
+}
+
+/// Como um processo do agente acabou.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Ending {
+    /// O processo saiu.
+    Exited(ExitStatus),
+    /// O agente fechou o stdout e não saiu; o Trama matou o grupo.
+    ConnectionEnded,
+    /// O Trama parou o processo para subir outro com este motivo.
+    Restarted(StartReason),
+}
+
+impl Ending {
+    /// A falha do turno que estava aberto quando o processo acabou: o parcial fica (G06).
+    pub(crate) fn failure(self) -> Failure {
+        let message = match self {
+            Ending::Exited(status) => format!(
+                "o processo do agente saiu {} antes de a resposta terminar. O parcial ficou, e \
+                 nada foi reenviado.",
+                Exit(status)
+            ),
+            Ending::ConnectionEnded => "a conexão com o agente acabou antes de a resposta \
+                                        terminar. O parcial ficou, e nada foi reenviado."
+                .to_owned(),
+            Ending::Restarted(reason) => format!(
+                "o Trama reiniciou o agente {}, o que encerrou esta resposta. O parcial ficou, e \
+                 nada foi reenviado.",
+                reason.why()
+            ),
+        };
+        Failure::new(FailureCategory::Unknown, message)
+    }
+
+    /// Por que o próximo processo sobe.
+    pub(crate) fn next_start(self) -> StartReason {
+        match self {
+            Ending::Restarted(reason) => reason,
+            Ending::Exited(_) | Ending::ConnectionEnded => StartReason::AfterFailure,
+        }
+    }
+}
+
+/// Como um processo saiu, para a pessoa ler.
+pub(crate) struct Exit(pub(crate) ExitStatus);
+
+impl fmt::Display for Exit {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match (self.0.code(), self.0.signal()) {
+            (Some(code), _) => write!(f, "com o código {code}"),
+            (None, Some(signal)) => write!(f, "pelo sinal {signal}"),
+            (None, None) => f.write_str("sem código de saída"),
+        }
+    }
+}
+
+/// O fim do stderr do agente.
+#[derive(Debug, Default)]
+pub(crate) struct StderrTail(Mutex<VecDeque<u8>>);
+
+impl StderrTail {
+    /// O que está guardado, como texto.
+    pub(crate) fn text(&self) -> String {
+        let mut tail = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        String::from_utf8_lossy(tail.make_contiguous()).into_owned()
+    }
+
+    fn clear(&self) {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+    }
+
+    fn push(&self, bytes: &[u8]) {
+        let mut tail = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        tail.extend(bytes);
+        let excess = tail.len().saturating_sub(STDERR_TAIL);
+        tail.drain(..excess);
+    }
+}
+
+/// O grupo de processos do agente: ele e tudo o que subiu dentro dele.
+#[derive(Debug, Clone)]
+struct Group {
+    leader: Option<Pid>,
+    /// Depois de morto, o número do grupo pode passar a outro processo: mata uma vez só.
+    killed: Arc<AtomicBool>,
+}
+
+impl Group {
+    fn of(child: &Child) -> Self {
+        let leader = child
+            .id()
+            .and_then(|id| i32::try_from(id).ok())
+            .and_then(Pid::from_raw);
+        Group {
+            leader,
+            killed: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    /// Mata o grupo inteiro.
+    fn kill(&self) {
+        let Some(leader) = self.leader else {
+            return;
+        };
+        if self.killed.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        match rustix::process::kill_process_group(leader, Signal::KILL) {
+            Ok(()) | Err(rustix::io::Errno::SRCH) => {}
+            Err(error) => tracing::warn!("could not kill the ACP agent process group: {error}"),
+        }
+    }
+}
+
+/// Um processo do agente rodando, com a conexão já negociada em ACP v2.
+#[derive(Debug)]
+pub(crate) struct Process {
+    pub(crate) connection: v2::ConnectionTo<acp::Agent>,
+    pub(crate) routes: Routes,
+    pub(crate) deadlines: Deadlines,
+    /// Por que este processo subiu.
+    pub(crate) reason: StartReason,
+    /// A resposta do `initialize`: versão, capabilities e métodos de login do agente.
+    pub(crate) init: schema::InitializeResponse,
+    ending: watch::Sender<Option<Ending>>,
+    group: Group,
+    driver: JoinHandle<()>,
+}
+
+impl Drop for Process {
+    fn drop(&mut self) {
+        self.driver.abort();
+        self.group.kill();
+    }
+}
+
+/// Um processo que ainda não negociou o ACP: se o `initialize` não chega ao fim, o grupo morre.
+struct Starting {
+    group: Group,
+    driver: Option<JoinHandle<()>>,
+}
+
+impl Starting {
+    fn ready(mut self) -> JoinHandle<()> {
+        self.driver.take().expect("the driver is there until ready")
+    }
+}
+
+impl Drop for Starting {
+    fn drop(&mut self) {
+        if let Some(driver) = self.driver.take() {
+            driver.abort();
+            self.group.kill();
+        }
+    }
+}
+
+impl Process {
+    /// Sobe o processo do agente num grupo próprio, com o ambiente do comando e sem a chave de
+    /// API da Anthropic, e negocia o ACP v2 no `initialize` (G01, G06). O stderr vai para `stderr`,
+    /// e o estado do login que o agente notifica, para `auth`.
+    pub(crate) async fn start(
+        command: &AgentCommand,
+        deadlines: Deadlines,
+        reason: StartReason,
+        stderr: Arc<StderrTail>,
+        auth: watch::Sender<AuthStatus>,
+    ) -> Result<Arc<Process>, Error> {
+        let mut child = Command::new(&command.program)
+            .args(&command.args)
+            .env_clear()
+            .envs(command.env.iter().filter(|(key, _)| *key != API_KEY_ENV))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .process_group(0)
+            .kill_on_drop(true)
+            .spawn()
+            .map_err(|source| Error::Spawn {
+                program: command.program.clone(),
+                source,
+            })?;
+        let group = Group::of(&child);
+        let stdin = child.stdin.take().expect("stdin is piped");
+        let stdout = child.stdout.take().expect("stdout is piped");
+        let transport = acp::ByteStreams::new(stdin.compat_write(), stdout.compat());
+        stderr.clear();
+        let stderr = tokio::spawn(keep_tail(
+            child.stderr.take().expect("stderr is piped"),
+            stderr,
+        ));
+
+        let routes = Routes::default();
+        let (ending, _) = watch::channel(None);
+        let (ready, connected) = oneshot::channel();
+        let driver = tokio::spawn(drive(Driver {
+            transport,
+            routes: routes.clone(),
+            auth,
+            ready,
+            child,
+            stderr,
+            group: group.clone(),
+            ending: ending.clone(),
+        }));
+        let connection = connected.await.map_err(|_| Error::Disconnected {
+            method: "initialize",
+        })?;
+        // Se o `initialize` falha, o grupo morre com o `Starting`.
+        let starting = Starting {
+            group: group.clone(),
+            driver: Some(driver),
+        };
+        let outcome = connection
+            .send_initialize(initialize_request())
+            .block_task()
+            .await
+            .map_err(|error| Error::from_acp("initialize", error))?;
+        let init = match outcome {
+            InitializeOutcome::Initialized(init) => init,
+            InitializeOutcome::LowerVersion(mismatch) => {
+                return Err(Error::UnsupportedProtocol {
+                    selected: mismatch.selected().as_u16(),
+                });
+            }
+            // O SDK só conhece as duas; uma nova seria outra versão que o Trama não fala.
+            _ => return Err(Error::UnsupportedProtocol { selected: 0 }),
+        };
+        Ok(Arc::new(Process {
+            connection,
+            routes,
+            deadlines,
+            reason,
+            init,
+            ending,
+            group,
+            driver: starting.ready(),
+        }))
+    }
+
+    /// Se o processo já acabou.
+    pub(crate) fn has_ended(&self) -> bool {
+        self.ending.borrow().is_some()
+    }
+
+    /// Como o processo acabou, se já acabou.
+    pub(crate) fn ended(&self) -> Option<Ending> {
+        *self.ending.borrow()
+    }
+
+    /// Espera o processo acabar e diz como.
+    pub(crate) async fn ending(&self) -> Ending {
+        let mut ending = self.ending.subscribe();
+        match ending.wait_for(Option::is_some).await {
+            Ok(ending) => ending.expect("waited for an ending"),
+            // O `Process` guarda o sender: o canal não fecha enquanto há quem pergunte.
+            Err(_) => Ending::ConnectionEnded,
+        }
+    }
+
+    /// Para o processo, que acaba como `ending`, e mata o grupo inteiro. Os turnos abertos
+    /// terminam com esse motivo.
+    pub(crate) fn terminate(&self, ending: Ending) {
+        record(&self.ending, ending);
+        self.group.kill();
+    }
+}
+
+/// Guarda como o processo acabou, se ninguém guardou antes.
+fn record(ending: &watch::Sender<Option<Ending>>, observed: Ending) {
+    ending.send_if_modified(|ending| {
+        if ending.is_some() {
+            return false;
+        }
+        *ending = Some(observed);
+        true
+    });
+}
+
+/// O `initialize` do Trama: ACP v2, só login por terminal e elicitation em form e url (G01).
+fn initialize_request() -> schema::InitializeRequest {
+    let info = schema::Implementation::new("trama", env!("CARGO_PKG_VERSION")).title("Trama");
+    let capabilities = schema::ClientCapabilities::new()
+        .auth(
+            schema::ClientAuthCapabilities::new().terminal(schema::TerminalAuthCapabilities::new()),
+        )
+        .elicitation(
+            schema::ElicitationCapabilities::new()
+                .form(schema::ElicitationFormCapabilities::new())
+                .url(schema::ElicitationUrlCapabilities::new()),
+        );
+    schema::InitializeRequest::new(ProtocolVersion::V2, info).capabilities(capabilities)
+}
+
+/// Lê o stderr do agente até o fim, guardando só o fim dele.
+async fn keep_tail(mut stderr: ChildStderr, tail: Arc<StderrTail>) {
+    let mut buffer = [0; 4096];
+    while let Ok(read @ 1..) = stderr.read(&mut buffer).await {
+        tail.push(&buffer[..read]);
+    }
+}
+
+/// O que a task da conexão precisa.
+struct Driver<T> {
+    transport: T,
+    routes: Routes,
+    auth: watch::Sender<AuthStatus>,
+    ready: oneshot::Sender<v2::ConnectionTo<acp::Agent>>,
+    child: Child,
+    stderr: JoinHandle<()>,
+    group: Group,
+    ending: watch::Sender<Option<Ending>>,
+}
+
+/// Roda a conexão até o processo sair ou o agente fechar o stdout. Então mata o que sobrou do
+/// grupo, guarda como o processo acabou e derruba as rotas: os turnos abertos terminam.
+async fn drive(driver: Driver<impl acp::ConnectTo<acp::Client> + 'static>) {
+    let Driver {
+        transport,
+        routes,
+        auth,
+        ready,
+        mut child,
+        stderr,
+        group,
+        ending,
+    } = driver;
+    let notifications = routes.clone();
+    let permissions = routes.clone();
+    let elicitations = routes.clone();
+    // Os handlers rodam dentro do loop da conexão: eles só repassam o pedido ao turno, que
+    // responde quando quem chama decide.
+    let connection = acp::Client
+        .v2()
+        .name("trama")
+        .on_receive_request(
+            async move |request: schema::RequestPermissionRequest,
+                        responder: v2::Responder<schema::RequestPermissionResponse>,
+                        _: v2::ConnectionTo<acp::Agent>| {
+                permissions.permission(request, responder);
+                Ok(())
+            },
+            acp::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |request: schema::CreateElicitationRequest,
+                        responder: v2::Responder<schema::CreateElicitationResponse>,
+                        _: v2::ConnectionTo<acp::Agent>| {
+                elicitations.elicitation(request, responder);
+                Ok(())
+            },
+            acp::on_receive_request!(),
+        )
+        .on_receive_notification(
+            async move |notification: acp::UntypedMessage, _: v2::ConnectionTo<acp::Agent>| {
+                if notification.method() == auth::STATUS_UPDATE {
+                    auth::deliver(&auth, notification.params);
+                } else {
+                    notifications.deliver(notification);
+                }
+                Ok(())
+            },
+            acp::on_receive_notification!(),
+        )
+        .connect_with(transport, async move |connection| {
+            let _ = ready.send(connection.clone());
+            connection.incoming_closed().await;
+            Ok(())
+        });
+    tokio::pin!(connection);
+
+    let exited = tokio::select! {
+        ended = &mut connection => {
+            if let Err(error) = ended {
+                tracing::debug!("ACP connection ended: {error}");
+            }
+            None
+        }
+        status = child.wait() => Some(status),
+    };
+    let status = match exited {
+        None => time::timeout(GRACE, child.wait()).await.ok(),
+        // O que o agente escreveu antes de sair ainda pode estar no pipe.
+        Some(status) => {
+            let _ = time::timeout(GRACE, &mut connection).await;
+            Some(status)
+        }
+    };
+    group.kill();
+    // O stderr fecha quando o último processo do grupo sai.
+    let _ = time::timeout(GRACE, stderr).await;
+    let observed = match status {
+        Some(Ok(status)) => Ending::Exited(status),
+        Some(Err(error)) => {
+            tracing::debug!("could not wait for the ACP agent process: {error}");
+            Ending::ConnectionEnded
+        }
+        None => Ending::ConnectionEnded,
+    };
+    record(&ending, observed);
+    routes.disconnect();
+}

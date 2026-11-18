@@ -329,7 +329,7 @@ async fn an_agent_that_dies_mid_turn_ends_the_turn_with_the_partial() {
 }
 
 #[tokio::test]
-async fn an_agent_that_dies_before_accepting_the_prompt_ends_the_turn_as_a_lost_connection() {
+async fn an_agent_that_dies_before_accepting_the_prompt_ends_the_turn_with_how_it_exited() {
     let fake = FakeAgent::new(
         Script::new()
             .handshake()
@@ -346,7 +346,8 @@ async fn an_agent_that_dies_before_accepting_the_prompt_ends_the_turn_as_a_lost_
         [TurnEvent::End(TurnEnd {
             outcome: Outcome::Failed(Failure::new(
                 FailureCategory::Unknown,
-                "a conexão com o agente caiu no meio do turno"
+                "o processo do agente saiu com o código 3 antes de a resposta terminar. O \
+                 parcial ficou, e nada foi reenviado."
             )),
             content: vec![],
         })]

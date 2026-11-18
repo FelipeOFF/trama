@@ -7,7 +7,9 @@ use std::ffi::OsString;
 
 use common::{CHECKOUT, FakeAgent, Script, start, within};
 use serde_json::{Value, json};
-use trama_acp::{Account, AuthMethod, AuthMethodKind, AuthState, AuthStatus, Error, LoginCommand};
+use trama_acp::{
+    Account, AuthMethod, AuthMethodKind, AuthState, AuthStatus, Error, LoginCommand, StartReason,
+};
 use trama_core::ThreadId;
 
 /// O `initialize` de um agente com `auth/status` e os dois tipos de login.
@@ -239,12 +241,13 @@ async fn after_the_terminal_login_the_agent_restarts_and_the_status_is_asked_aga
     let agent = start(&fake).await;
     let before = within(agent.auth_status()).await.unwrap();
 
-    let (restarted, after) = within(agent.restart_after_login()).await.unwrap();
+    let after = within(agent.restart_after_login()).await.unwrap();
 
     assert_eq!(before, unauthenticated());
     assert_eq!(after.state, AuthState::Authenticated);
     assert_eq!(after.accounts[0].label, "Claude Max");
-    assert_eq!(*restarted.auth_updates().borrow(), after);
+    assert_eq!(*agent.auth_updates().borrow(), after);
+    assert_eq!(agent.start_reason(), StartReason::SignIn);
     assert_eq!(
         methods(&fake),
         ["initialize", "auth/status", "initialize", "auth/status"]

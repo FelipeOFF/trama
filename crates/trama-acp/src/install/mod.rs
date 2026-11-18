@@ -21,6 +21,7 @@ mod error;
 mod npm;
 mod registry;
 
+use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
@@ -133,7 +134,8 @@ impl Installer {
         self
     }
 
-    /// O ambiente do login shell da pessoa, o único com que o Node.js e o npm rodam.
+    /// O ambiente do login shell da pessoa, o único com que o Node.js, o npm e o agente das
+    /// instalações deste instalador rodam (G06).
     pub fn environment<K, V>(mut self, environment: impl IntoIterator<Item = (K, V)>) -> Self
     where
         K: Into<OsString>,
@@ -156,7 +158,8 @@ impl Installer {
     pub fn current(&self) -> Option<Installation> {
         let name = std::fs::read_to_string(self.agent_root().join(POINTER)).ok()?;
         let dir = self.agent_root().join(name.trim());
-        let installation = Installation::read(&dir);
+        let installation = Installation::read(&dir)
+            .map(|installation| installation.environment(self.environment.clone()));
         if installation.is_none() {
             tracing::info!(
                 "could not remember the Claude Agent installation at {}; installing it again",
@@ -287,7 +290,7 @@ impl Installer {
             .map_err(std::io::Error::other)
             .and_then(|bytes| std::fs::write(&path, bytes))
             .map_err(InstallError::io(&path))?;
-        Ok(Installation::installed(dir.keep(), record))
+        Ok(Installation::installed(dir.keep(), record).environment(self.environment.clone()))
     }
 
     fn point_to(&self, installation: &Installation) -> Result<(), InstallError> {
@@ -407,6 +410,7 @@ impl Installation {
                     .into_iter()
                     .map(PathBuf::into_os_string)
                     .collect(),
+                env: BTreeMap::new(),
             },
             dir: Some(dir),
             _lease: Some(lease),
@@ -435,6 +439,17 @@ impl Installation {
         &self.command
     }
 
+    /// O ambiente com que o agente sobe, em geral o do login shell da pessoa; a chave de API da
+    /// Anthropic fica de fora (G06). As instalações do [`Installer`] já vêm com o dele.
+    pub fn environment<K, V>(mut self, environment: impl IntoIterator<Item = (K, V)>) -> Self
+    where
+        K: Into<OsString>,
+        V: Into<OsString>,
+    {
+        self.command = self.command.envs(environment);
+        self
+    }
+
     /// O diretório da instalação; o executável de `TRAMA_CLAUDE_ACP_EXECUTABLE` não tem.
     pub fn dir(&self) -> Option<&Path> {
         self.dir.as_deref()
@@ -447,11 +462,9 @@ impl Installation {
         if self.distribution == Distribution::Override {
             let reported = agent.version();
             let recent =
-                semver::Version::parse(reported).is_ok_and(|version| version >= minimum_version());
+                semver::Version::parse(&reported).is_ok_and(|version| version >= minimum_version());
             if !recent {
-                return Err(Error::AdapterTooOld {
-                    reported: reported.to_owned(),
-                });
+                return Err(Error::AdapterTooOld { reported });
             }
         }
         Ok(agent)

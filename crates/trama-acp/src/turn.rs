@@ -7,6 +7,7 @@ use tokio::sync::mpsc;
 use trama_core::external::ExternalEvent;
 use trama_core::{ContentBlock, FailureCategory, StopReason};
 
+use crate::requests::Pending;
 use crate::{ElicitationRequest, PermissionRequest, Replies, RequestId};
 
 /// Um evento de um turno do agente.
@@ -86,6 +87,24 @@ pub struct TurnStream {
 }
 
 impl TurnStream {
+    /// Um turno que termina antes de começar, sem nada enviado ao agente nem pedido dele.
+    pub(crate) fn refused(failure: Failure) -> Self {
+        let (sender, events) = mpsc::channel(1);
+        let end = TurnEvent::End(TurnEnd {
+            outcome: Outcome::Failed(failure),
+            content: Vec::new(),
+        });
+        sender
+            .try_send(end)
+            .expect("the channel has room for the end");
+        TurnStream {
+            events,
+            replies: Replies {
+                pending: Pending::default(),
+            },
+        }
+    }
+
     /// Quem responde aos pedidos do agente neste turno.
     pub fn replies(&self) -> Replies {
         self.replies.clone()

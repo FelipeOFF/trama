@@ -2362,6 +2362,7 @@ dependencies = [
  "flate2",
  "futures-core",
  "reqwest",
+ "rustix",
  "semver",
  "serde",
  "serde_json",

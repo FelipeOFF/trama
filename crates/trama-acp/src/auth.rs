@@ -8,7 +8,7 @@ use agent_client_protocol::v2::schema;
 use serde_json::Value;
 use tokio::sync::watch;
 
-use crate::{Agent, Error};
+use crate::{Agent, Error, StartReason};
 
 /// O método da notificação com que o agente avisa que o estado do login mudou.
 pub(crate) const STATUS_UPDATE: &str = "auth/status_update";
@@ -118,7 +118,8 @@ impl Agent {
     /// Os métodos de login que o agente anunciou. Os de tipo que o Trama não conhece ficam de
     /// fora.
     pub fn auth_methods(&self) -> Vec<AuthMethod> {
-        self.init
+        self.current()
+            .init
             .auth_methods
             .iter()
             .filter_map(|method| {
@@ -145,31 +146,31 @@ impl Agent {
     /// `auth/status` não é perguntado: vale o último estado que ele mandou, ou
     /// [`AuthState::Unknown`].
     pub async fn auth_status(&self) -> Result<AuthStatus, Error> {
-        let reports = self
+        let process = self.process().await?;
+        let reports = process
             .init
             .capabilities
             .auth
             .as_ref()
             .is_some_and(|auth| auth.status.is_some());
         if !reports {
-            return Ok(self.shared.auth.borrow().clone());
+            return Ok(self.inner.auth.borrow().clone());
         }
-        let response = self
-            .shared
+        let response = process
             .connection
             .send_request(schema::AuthStatusRequest::new())
             .block_task()
             .await
             .map_err(|error| Error::from_acp("auth/status", error))?;
         let status = AuthStatus::from_wire(response.state, response.accounts);
-        self.shared.auth.send_replace(status.clone());
+        self.inner.auth.send_replace(status.clone());
         Ok(status)
     }
 
     /// O estado do login a cada mudança: a resposta de cada [`Agent::auth_status`] e cada
     /// `auth/status_update` do agente.
     pub fn auth_updates(&self) -> watch::Receiver<AuthStatus> {
-        self.shared.auth.subscribe()
+        self.inner.auth.subscribe()
     }
 
     /// O comando do login por terminal do método `method`, para quem chama rodar num terminal.
@@ -177,7 +178,7 @@ impl Agent {
     pub fn terminal_login(&self, method: &str) -> Result<LoginCommand, Error> {
         match self.auth_method(method)? {
             schema::AuthMethod::Terminal(terminal) => {
-                let command = &self.shared.command;
+                let command = &self.inner.command;
                 Ok(LoginCommand {
                     program: command.program.clone(),
                     args: command
@@ -199,14 +200,11 @@ impl Agent {
         }
     }
 
-    /// Sobe o agente de novo, com o mesmo comando, para ele ler a credencial do login por
-    /// terminal, e pergunta o estado do login a ele. O processo antigo morre quando o último
-    /// clone dele e das sessões dele sai de cena.
-    pub async fn restart_after_login(&self) -> Result<(Agent, AuthStatus), Error> {
-        tracing::info!("restarting the ACP agent to pick up a new sign-in");
-        let agent = Agent::start(self.shared.command.clone()).await?;
-        let status = agent.auth_status().await?;
-        Ok((agent, status))
+    /// Reinicia o agente para ele ler a credencial do login por terminal, e pergunta o estado do
+    /// login a ele. Como todo reinício, encerra os turnos abertos com o motivo (G06, G11).
+    pub async fn restart_after_login(&self) -> Result<AuthStatus, Error> {
+        self.restart(StartReason::SignIn);
+        self.auth_status().await
     }
 
     /// Entra na conta pelo método `method`, que o próprio agente conduz (`auth/login`), e
@@ -220,7 +218,8 @@ impl Agent {
             }
             other => other.method_id().clone(),
         };
-        self.shared
+        self.process()
+            .await?
             .connection
             .send_request(schema::LoginAuthRequest::new(id))
             .block_task()
@@ -232,7 +231,7 @@ impl Agent {
     /// Se o agente permite sair da conta: só o que anunciou métodos de login atende o
     /// `auth/logout`.
     pub fn can_sign_out(&self) -> bool {
-        !self.init.auth_methods.is_empty()
+        !self.current().init.auth_methods.is_empty()
     }
 
     /// Sai da conta (`auth/logout`) e pergunta o estado de novo. Sem [`Agent::can_sign_out`], é
@@ -241,7 +240,8 @@ impl Agent {
         if !self.can_sign_out() {
             return Err(Error::SignOutUnavailable);
         }
-        self.shared
+        self.process()
+            .await?
             .connection
             .send_request(schema::LogoutAuthRequest::new())
             .block_task()
@@ -250,11 +250,13 @@ impl Agent {
         self.auth_status().await
     }
 
-    fn auth_method(&self, method: &str) -> Result<&schema::AuthMethod, Error> {
-        self.init
+    fn auth_method(&self, method: &str) -> Result<schema::AuthMethod, Error> {
+        self.current()
+            .init
             .auth_methods
             .iter()
             .find(|candidate| &*candidate.method_id().0 == method)
+            .cloned()
             .ok_or_else(|| Error::UnknownAuthMethod {
                 method: method.to_owned(),
             })

@@ -1,8 +1,9 @@
 //! O agente falso (`src/bin/fake_agent`) visto dos testes: o roteiro, o comando que o sobe e as
 //! mensagens que ele recebeu.
 
-use std::path::PathBuf;
+use std::collections::BTreeMap;
 
+use serde::Deserialize;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use trama_acp::AgentCommand;
@@ -78,6 +79,30 @@ impl Script {
         self.step(json!({"exit": code}))
     }
 
+    /// Escreve este texto no stderr.
+    pub fn stderr(self, text: &str) -> Self {
+        self.step(json!({"stderr": text}))
+    }
+
+    /// Sobe este comando como filho do agente; o pid dele aparece em [`FakeAgent::spawned`].
+    pub fn spawn(self, command: &[&str]) -> Self {
+        self.step(json!({"spawn": command}))
+    }
+
+    /// Responde ao `initialize` corrente com o ACP v2 e só as sessões básicas.
+    pub fn initialized(self) -> Self {
+        self.initialized_with(json!({"session": {}}))
+    }
+
+    /// Responde ao `initialize` corrente com o ACP v2 e estas `capabilities`.
+    pub fn initialized_with(self, capabilities: Value) -> Self {
+        self.reply(json!({
+            "protocolVersion": 2,
+            "info": {"name": "fake-agent", "version": "0.0.0"},
+            "capabilities": capabilities,
+        }))
+    }
+
     /// Responde o `initialize` com o ACP v2 e só as sessões básicas.
     pub fn handshake(self) -> Self {
         self.handshake_with(json!({"session": {}}))
@@ -85,11 +110,7 @@ impl Script {
 
     /// Responde o `initialize` com o ACP v2 e estas `capabilities`.
     pub fn handshake_with(self, capabilities: Value) -> Self {
-        self.expect("initialize").reply(json!({
-            "protocolVersion": 2,
-            "info": {"name": "fake-agent", "version": "0.0.0"},
-            "capabilities": capabilities,
-        }))
+        self.expect("initialize").initialized_with(capabilities)
     }
 
     /// Abre a sessão `session` no `session/new`.
@@ -110,52 +131,72 @@ impl Script {
     }
 }
 
-/// O agente falso pronto para subir: o roteiro gravado num diretório temporário, onde ele grava
-/// o registro do que recebe.
+/// O agente falso pronto para subir: os roteiros gravados num diretório temporário, onde ele grava
+/// o que recebe.
 #[derive(Debug)]
 pub struct FakeAgent {
     dir: TempDir,
 }
 
+/// Como um processo do agente falso subiu.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Launch {
+    pub pid: u32,
+    pub pgid: i32,
+    pub args: Vec<String>,
+    pub env: BTreeMap<String, String>,
+}
+
 impl FakeAgent {
+    /// Um agente que sobe uma vez, com este roteiro.
     pub fn new(script: Script) -> Self {
-        Self::write(&script.steps)
+        FakeAgent::relaunching([script])
     }
 
-    /// O agente falso que, a cada vez que sobe com o mesmo comando, segue o próximo roteiro.
+    /// Um agente que sobe uma vez por roteiro, com o mesmo comando: o primeiro processo segue o
+    /// primeiro, o que o substitui segue o segundo, e assim por diante.
     pub fn relaunching(scripts: impl IntoIterator<Item = Script>) -> Self {
-        let launches: Vec<Vec<Value>> = scripts.into_iter().map(|script| script.steps).collect();
-        Self::write(&launches)
-    }
-
-    fn write(script: &impl serde::Serialize) -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let steps = serde_json::to_vec_pretty(script).unwrap();
-        std::fs::write(dir.path().join("script.json"), steps).unwrap();
+        let launches: Vec<Vec<Value>> = scripts.into_iter().map(|script| script.steps).collect();
+        let launches = serde_json::to_vec_pretty(&launches).unwrap();
+        std::fs::write(dir.path().join("script.json"), launches).unwrap();
         FakeAgent { dir }
     }
 
-    /// O comando que sobe o agente falso com este roteiro.
+    /// O comando que sobe o agente falso com estes roteiros.
     pub fn command(&self) -> AgentCommand {
-        AgentCommand::new(env!("CARGO_BIN_EXE_trama-acp-fake-agent"))
-            .arg(self.dir.path().join("script.json"))
-            .arg(self.record())
+        AgentCommand::new(env!("CARGO_BIN_EXE_trama-acp-fake-agent")).arg(self.dir.path())
     }
 
-    /// Um script de shell que sobe o agente falso com este roteiro, como o executável de uma
+    /// Um script de shell que sobe o agente falso com estes roteiros, como o executável de uma
     /// instalação.
     pub fn launcher(&self) -> String {
         format!(
-            "#!/bin/sh\nexec '{}' '{}' '{}' \"$@\"\n",
+            "#!/bin/sh\nexec '{}' '{}' \"$@\"\n",
             env!("CARGO_BIN_EXE_trama-acp-fake-agent"),
-            self.dir.path().join("script.json").display(),
-            self.record().display(),
+            self.dir.path().display(),
         )
     }
 
-    /// Todas as mensagens que o agente recebeu até agora, em ordem.
+    /// Os processos que subiram até agora, em ordem.
+    pub fn launched(&self) -> Vec<Launch> {
+        (0..)
+            .map_while(|n| std::fs::read(self.dir.path().join(format!("launch-{n}.json"))).ok())
+            .map(|bytes| serde_json::from_slice(&bytes).unwrap())
+            .collect()
+    }
+
+    /// Todas as mensagens que os processos do agente receberam até agora, em ordem.
     pub fn received(&self) -> Vec<Value> {
-        let Ok(text) = std::fs::read_to_string(self.record()) else {
+        (0..self.launched().len())
+            .flat_map(|n| self.received_by(n))
+            .collect()
+    }
+
+    /// As mensagens que o processo `n` recebeu até agora, em ordem.
+    pub fn received_by(&self, n: usize) -> Vec<Value> {
+        let path = self.dir.path().join(format!("received-{n}.jsonl"));
+        let Ok(text) = std::fs::read_to_string(path) else {
             return Vec::new();
         };
         // Uma linha sem o fim ainda está sendo escrita pelo agente.
@@ -174,6 +215,14 @@ impl FakeAgent {
             .collect()
     }
 
+    /// Os pids do que o roteiro subiu com `spawn`, em ordem.
+    pub fn spawned(&self) -> Vec<u32> {
+        let Ok(text) = std::fs::read_to_string(self.dir.path().join("spawned")) else {
+            return Vec::new();
+        };
+        text.lines().map(|line| line.parse().unwrap()).collect()
+    }
+
     /// As respostas que o cliente deu ao pedido `id`, em ordem: o `result`, ou `{"error": …}`.
     pub fn answers(&self, id: &Value) -> Vec<Value> {
         self.received()
@@ -184,9 +233,5 @@ impl FakeAgent {
                 None => json!({"error": message["error"]}),
             })
             .collect()
-    }
-
-    fn record(&self) -> PathBuf {
-        self.dir.path().join("received.jsonl")
     }
 }

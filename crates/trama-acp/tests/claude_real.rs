@@ -6,15 +6,17 @@
 //!     cargo test -p trama-acp --test claude_real -- --ignored
 //! ```
 //!
-//! Sem `TRAMA_CLAUDE_ACP_EXECUTABLE`, o teste avisa e passa sem subir o agente. O processo herda o
-//! ambiente do teste: sem `ANTHROPIC_API_KEY` nele, o agente usa a assinatura.
+//! Sem `TRAMA_CLAUDE_ACP_EXECUTABLE`, o teste avisa e passa sem subir o agente. O processo sobe
+//! com o ambiente do login shell da pessoa, sem `ANTHROPIC_API_KEY`, e o agente usa a assinatura.
 
 mod common;
 
 use std::time::Duration;
 
 use common::collect_within;
-use trama_acp::{Agent, AgentCommand, CancellationToken, Outcome, TurnEvent};
+use trama_acp::{
+    Agent, AgentCommand, CancellationToken, Outcome, TurnEvent, login_shell_environment, user_shell,
+};
 use trama_core::external::{self, ExternalEvent, MessageKind};
 use trama_core::{ContentBlock, StopReason, ThreadId};
 
@@ -29,6 +31,10 @@ async fn the_claude_agent_answers_a_turn_in_pieces_until_idle() {
         }
         Err(error) => panic!("{error}"),
     };
+    let environment = login_shell_environment(&user_shell())
+        .await
+        .expect("o login shell não montou o ambiente");
+    let command = command.envs(environment);
     let checkout = tempfile::tempdir().unwrap();
     let checkout = checkout.path().canonicalize().unwrap();
 

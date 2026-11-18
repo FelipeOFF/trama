@@ -1,6 +1,6 @@
 //! Para onde vai o que o agente manda a cada sessão: o turno aberto nela, se há um.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use agent_client_protocol as acp;
@@ -33,6 +33,8 @@ pub(crate) enum Inbound {
     ElicitationComplete(String),
     /// A resposta do `session/prompt` do turno.
     Accepted(Result<schema::PromptResponse, acp::Error>),
+    /// A resposta do `session/close` de um turno cancelado que não parou.
+    Closed(Result<schema::CloseSessionResponse, acp::Error>),
 }
 
 impl Inbound {
@@ -65,6 +67,9 @@ pub(crate) struct Routes(Arc<Mutex<Option<Table>>>);
 struct Table {
     next: u64,
     open: HashMap<schema::SessionId, (RouteId, mpsc::UnboundedSender<Inbound>)>,
+    /// As sessões que trabalham ou esperam a pessoa, pelo último `state_update` de cada uma. Uma
+    /// sessão nova começa ociosa.
+    busy: HashSet<schema::SessionId>,
     /// A sessão mãe de cada subagente anunciado. O vínculo não acaba com o trabalho do subagente:
     /// a mãe pode mandar mensagem a ele de novo.
     parents: HashMap<schema::SessionId, schema::SessionId>,
@@ -91,6 +96,15 @@ impl Table {
     }
 }
 
+/// Por que um turno não pôde abrir.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Refusal {
+    /// A sessão tem um turno aberto, ou o agente trabalha nela por conta própria.
+    Busy,
+    /// A conexão com o agente já acabou.
+    Ended,
+}
+
 impl Default for Routes {
     fn default() -> Self {
         Routes(Arc::new(Mutex::new(Some(Table::default()))))
@@ -98,21 +112,23 @@ impl Default for Routes {
 }
 
 impl Routes {
-    /// Manda o que chega à sessão para `route`, no lugar da rota anterior. Com a conexão
-    /// encerrada, `route` cai na hora.
+    /// Manda o que chega à sessão para `route`, se ela está ociosa e a conexão segue de pé.
     pub(crate) fn open(
         &self,
         session: schema::SessionId,
         route: mpsc::UnboundedSender<Inbound>,
-    ) -> RouteId {
+    ) -> Result<RouteId, Refusal> {
         let mut table = self.lock();
         let Some(table) = table.as_mut() else {
-            return RouteId(u64::MAX);
+            return Err(Refusal::Ended);
         };
+        if table.open.contains_key(&session) || table.busy.contains(&session) {
+            return Err(Refusal::Busy);
+        }
         let id = RouteId(table.next);
         table.next += 1;
         table.open.insert(session, (id, route));
-        id
+        Ok(id)
     }
 
     /// Tira a rota da sessão, se ela ainda é `id`.
@@ -144,6 +160,13 @@ impl Routes {
         let Some(table) = table.as_mut() else {
             return;
         };
+        if let schema::SessionUpdate::StateUpdate(state) = &notification.update {
+            if matches!(state, schema::StateUpdate::Idle(_)) {
+                table.busy.remove(&notification.session_id);
+            } else {
+                table.busy.insert(notification.session_id.clone());
+            }
+        }
         if let schema::SessionUpdate::SubagentUpdate(subagent) = &notification.update {
             table
                 .parents

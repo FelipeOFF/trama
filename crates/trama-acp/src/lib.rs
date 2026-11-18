@@ -1,10 +1,15 @@
 //! Agentes externos do Trama pelo ACP v2 (G01, G02).
 //!
 //! [`Agent::start`] sobe o processo do agente com um [`AgentCommand`] e negocia o ACP v2 no
-//! `initialize`. [`Agent::new_session`] abre a sessão de uma thread no checkout montado dela, e
+//! `initialize`. O processo é um só por agente, compartilhado entre as threads, num grupo de
+//! processos próprio e com o ambiente do comando, em geral o do login shell da pessoa
+//! ([`login_shell_environment`]), sem a chave de API da Anthropic. Quando ele acaba, o próximo
+//! uso sobe outro, com o motivo em [`StartReason`] (G06).
+//!
+//! [`Agent::new_session`] abre a sessão de uma thread no checkout montado dela, e
 //! [`Session::prompt`] manda o prompt e devolve o turno num [`TurnStream`]: cada update do agente
 //! chega como [`TurnEvent::External`], e o último evento é sempre um [`TurnEvent::End`],
-//! concluído, cancelado ou com falha, com os blocos do turno.
+//! concluído, cancelado ou com falha, com os blocos do turno (G08).
 //!
 //! No meio do turno, o agente pede permissão ([`TurnEvent::Permission`]) e faz perguntas
 //! ([`TurnEvent::Elicitation`]); quem chama responde pelo [`Replies`] de
@@ -26,19 +31,22 @@ mod config;
 mod error;
 pub mod install;
 mod meta;
+mod process;
 mod prompt;
 mod requests;
 mod routes;
 mod session;
 mod setup;
+mod shell;
 mod turn;
 mod updates;
 
-pub use agent::Agent;
+pub use agent::{Agent, Deadlines};
 pub use auth::{Account, AuthMethod, AuthMethodKind, AuthState, AuthStatus, LoginCommand};
-pub use command::{AgentCommand, EXECUTABLE_ENV, RelativeExecutable};
+pub use command::{API_KEY_ENV, AgentCommand, EXECUTABLE_ENV, RelativeExecutable};
 pub use config::ConfigSetting;
 pub use error::Error;
+pub use process::StartReason;
 pub use prompt::Prompt;
 pub use requests::{
     ElicitationAnswer, ElicitationMode, ElicitationRequest, PermissionAnswer, PermissionKind,
@@ -46,6 +54,7 @@ pub use requests::{
 };
 pub use session::Session;
 pub use setup::{SessionBinding, SessionSetup};
+pub use shell::{login_shell_environment, user_shell};
 /// O sinal de cancelamento que [`Session::prompt`] recebe.
 pub use tokio_util::sync::CancellationToken;
 pub use turn::{Failure, Outcome, TurnEnd, TurnEvent, TurnStream};

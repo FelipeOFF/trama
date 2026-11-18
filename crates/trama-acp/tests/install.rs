@@ -335,7 +335,11 @@ async fn without_a_binary_npm_installs_the_exact_package_with_the_login_shell_no
     assert_eq!(installation.version(), Some("0.107.0"));
     assert_eq!(
         installation.command(),
-        &AgentCommand::new(&node).arg(&script)
+        &AgentCommand::new(&node)
+            .arg(&script)
+            .env("PATH", &path)
+            .env("HOME", "/Users/pessoa"),
+        "o agente sobe com o ambiente do instalador"
     );
     assert_eq!(fake.params("initialize").len(), 1);
     assert_eq!(

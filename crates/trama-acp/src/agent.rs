@@ -1,131 +1,124 @@
-//! O processo do agente e a conexão ACP v2 com ele.
+//! O agente: um processo compartilhado entre as threads, que sobe de novo quando acaba (G06).
 
 use std::path::Path;
-use std::process::Stdio;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
-use agent_client_protocol as acp;
-use agent_client_protocol::schema::ProtocolVersion;
-use agent_client_protocol::v2::{self, InitializeOutcome, schema};
-use tokio::process::{Child, Command};
-use tokio::sync::{oneshot, watch};
-use tokio::task::JoinHandle;
-use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
+use agent_client_protocol::v2::schema;
+use tokio::sync::watch;
 use trama_core::ThreadId;
 use trama_core::external::ConfigOption;
 
-use crate::auth::{self, AuthStatus};
-use crate::routes::Routes;
+use crate::auth::AuthStatus;
+use crate::process::{Ending, Process, StartReason, StderrTail};
 use crate::session::Session;
 use crate::{AgentCommand, Error, SessionBinding, SessionSetup, config, meta};
 
-/// Um agente ACP rodando: o processo e a conexão já negociada em ACP v2.
+/// Quanto o Trama espera o agente parar o trabalho de uma sessão cancelada (G08).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Deadlines {
+    /// Do `session/cancel` ao `idle` com `cancelled`. Passado o prazo, o Trama fecha a sessão.
+    pub cancel: Duration,
+    /// Do `session/close` à resposta dele. Passado o prazo, o Trama reinicia o agente.
+    pub close: Duration,
+}
+
+impl Default for Deadlines {
+    fn default() -> Self {
+        Deadlines {
+            cancel: Duration::from_secs(10),
+            close: Duration::from_secs(10),
+        }
+    }
+}
+
+/// Um agente ACP: um processo por agente, compartilhado entre as threads, com uma sessão por
+/// thread (G06).
+///
+/// Quando o processo acaba, por falha ou porque o Trama o parou, o próximo uso sobe outro, com o
+/// motivo em [`Agent::start_reason`]. As sessões abertas no processo que acabou não continuam no
+/// novo.
 ///
 /// Clonar é barato e compartilha o processo. Quando o último clone e a última [`Session`] dele
-/// saem de cena, o processo é morto.
+/// saem de cena, o grupo de processos do agente é morto inteiro.
 #[derive(Debug, Clone)]
 pub struct Agent {
-    pub(crate) shared: Arc<Shared>,
-    /// A resposta do `initialize`: versão, capabilities e métodos de login do agente.
-    pub(crate) init: Arc<schema::InitializeResponse>,
+    pub(crate) inner: Arc<Inner>,
 }
 
-/// O que o agente e as sessões dele compartilham.
 #[derive(Debug)]
-pub(crate) struct Shared {
-    pub(crate) connection: v2::ConnectionTo<acp::Agent>,
-    pub(crate) routes: Routes,
-    /// O comando que subiu o processo, para o login por terminal e o reinício depois dele.
+pub(crate) struct Inner {
+    /// O comando que sobe cada processo, também para o login por terminal.
     pub(crate) command: AgentCommand,
-    /// O último estado do login que o agente informou (G11).
+    deadlines: Deadlines,
+    /// Um processo sobe por vez: quem chega enquanto ele sobe espera e usa o mesmo.
+    starting: tokio::sync::Mutex<()>,
+    current: Mutex<Arc<Process>>,
+    /// O fim do stderr do último processo, mesmo de um que não chegou a negociar o ACP.
+    stderr: Arc<StderrTail>,
+    /// O último estado do login que o agente informou (G11), de um processo ao outro.
     pub(crate) auth: watch::Sender<AuthStatus>,
-    /// Morre junto com o valor (`kill_on_drop`).
-    _child: Child,
-    driver: JoinHandle<()>,
-}
-
-impl Drop for Shared {
-    fn drop(&mut self) {
-        self.driver.abort();
-    }
 }
 
 impl Agent {
-    /// Sobe o processo do agente e negocia o ACP v2 no `initialize` (G01).
+    /// Sobe o processo do agente e negocia o ACP v2 no `initialize` (G01), com os prazos
+    /// padrão de cancelamento.
     ///
     /// Precisa ser chamado dentro de um runtime tokio: a conexão roda numa task própria.
     pub async fn start(command: AgentCommand) -> Result<Agent, Error> {
-        let mut child = Command::new(&command.program)
-            .args(&command.args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()
-            .map_err(|source| Error::Spawn {
-                program: command.program.clone(),
-                source,
-            })?;
-        let stdin = child.stdin.take().expect("stdin is piped");
-        let stdout = child.stdout.take().expect("stdout is piped");
-        let transport = acp::ByteStreams::new(stdin.compat_write(), stdout.compat());
+        Agent::start_with(command, Deadlines::default()).await
+    }
 
-        let routes = Routes::default();
+    /// Como [`Agent::start`], com outros prazos de cancelamento.
+    pub async fn start_with(command: AgentCommand, deadlines: Deadlines) -> Result<Agent, Error> {
+        let stderr = Arc::new(StderrTail::default());
         let auth = watch::Sender::new(AuthStatus::UNKNOWN);
-        let (ready, connected) = oneshot::channel();
-        let driver = tokio::spawn(drive(transport, routes.clone(), auth.clone(), ready));
-        let connection = connected.await.map_err(|_| Error::Disconnected {
-            method: "initialize",
-        })?;
-        let shared = Arc::new(Shared {
-            connection,
-            routes,
-            command,
-            auth,
-            _child: child,
-            driver,
-        });
-
-        let outcome = shared
-            .connection
-            .send_initialize(initialize_request())
-            .block_task()
-            .await
-            .map_err(|error| Error::from_acp("initialize", error))?;
-        match outcome {
-            InitializeOutcome::Initialized(init) => Ok(Agent {
-                shared,
-                init: Arc::new(init),
+        let process = Process::start(
+            &command,
+            deadlines,
+            StartReason::FirstUse,
+            stderr.clone(),
+            auth.clone(),
+        )
+        .await?;
+        Ok(Agent {
+            inner: Arc::new(Inner {
+                command,
+                deadlines,
+                starting: tokio::sync::Mutex::new(()),
+                current: Mutex::new(process),
+                stderr,
+                auth,
             }),
-            InitializeOutcome::LowerVersion(mismatch) => Err(Error::UnsupportedProtocol {
-                selected: mismatch.selected().as_u16(),
-            }),
-            // O SDK só conhece as duas; uma nova seria outra versão que o Trama não fala.
-            _ => Err(Error::UnsupportedProtocol { selected: 0 }),
-        }
+        })
     }
 
-    /// A versão que o agente informou no `initialize`.
-    pub fn version(&self) -> &str {
-        &self.init.info.version
+    /// A versão que o processo atual do agente informou no `initialize`.
+    pub fn version(&self) -> String {
+        self.current().init.info.version.clone()
     }
 
-    /// Abre uma sessão para a thread no checkout montado dela (G04, G10).
+    /// Abre uma sessão para a thread no checkout montado dela (G04, G10), subindo o agente de
+    /// novo se o processo acabou.
     pub async fn new_session(&self, thread: ThreadId, checkout: &Path) -> Result<Session, Error> {
         self.open_session(&SessionSetup::new(thread, checkout))
             .await
     }
 
-    /// Abre uma sessão como a thread pede, com a config que ela quer (G10).
+    /// Abre uma sessão como a thread pede, com a config que ela quer (G10), subindo o agente de
+    /// novo se o processo acabou.
     ///
     /// A config vai no `session/new` quando o agente aceita config inicial, e o agente ignora o
     /// valor que não cabe. Senão, cada opção vai por `session/set_config_option` depois de a
     /// sessão abrir, e a que a sessão não aceita fica como estava, com log. Nos dois casos,
     /// [`Session::config_options`] diz com que valores a sessão ficou.
     pub async fn open_session(&self, setup: &SessionSetup) -> Result<Session, Error> {
+        let process = self.process().await?;
+        let initial_config = accepts_initial_config(&process);
         let checkout = &setup.checkout;
         let mut request = schema::NewSessionRequest::new(checkout.clone())
             .meta(meta::session(setup.thread, checkout));
-        if self.accepts_initial_config() {
+        if initial_config {
             request = request.config_options(
                 setup
                     .config
@@ -136,8 +129,7 @@ impl Agent {
                     .collect(),
             );
         }
-        let response = self
-            .shared
+        let response = process
             .connection
             .send_request(request)
             .block_task()
@@ -146,11 +138,11 @@ impl Agent {
         let session = Session::new(
             response.session_id,
             checkout.clone(),
-            self.shared.clone(),
+            process,
             None,
             config::options(response.config_options),
         );
-        if !self.accepts_initial_config() {
+        if !initial_config {
             for (config_id, setting) in &setup.config {
                 if let Err(error) = session.set_config(config_id, setting.clone()).await {
                     tracing::warn!("kept the current {config_id} of the new ACP session: {error}");
@@ -160,7 +152,8 @@ impl Agent {
         Ok(session)
     }
 
-    /// Continua a sessão guardada da thread com `session/resume`, sem replay do histórico (G07).
+    /// Continua a sessão guardada da thread com `session/resume`, sem replay do histórico (G07),
+    /// subindo o agente de novo se o processo acabou.
     ///
     /// Se o agente não tem mais a sessão, ou se ela trabalhava num checkout que não é mais o da
     /// thread, abre outra no checkout, que ainda não viu nada: o próximo prompt da thread leva o
@@ -177,20 +170,16 @@ impl Agent {
             );
             return self.open_session(setup).await;
         }
+        let process = self.process().await?;
         let request =
             schema::ResumeSessionRequest::new(binding.session_id.clone(), setup.checkout.clone())
                 .meta(meta::session(setup.thread, &setup.checkout));
-        let resumed = self
-            .shared
-            .connection
-            .send_request(request)
-            .block_task()
-            .await;
+        let resumed = process.connection.send_request(request).block_task().await;
         match resumed {
             Ok(response) => Ok(Session::new(
                 schema::SessionId::new(binding.session_id.as_str()),
                 setup.checkout.clone(),
-                self.shared.clone(),
+                process,
                 binding.cursor,
                 config::options(response.config_options),
             )),
@@ -212,11 +201,11 @@ impl Agent {
         &self,
         checkout: &Path,
     ) -> Result<Option<Vec<ConfigOption>>, Error> {
-        if !self.accepts_initial_config() {
+        let process = self.process().await?;
+        if !accepts_initial_config(&process) {
             return Ok(None);
         }
-        let response = self
-            .shared
+        let response = process
             .connection
             .send_request(schema::SessionOptionsRequest::new(checkout.to_path_buf()))
             .block_task()
@@ -228,13 +217,11 @@ impl Agent {
     /// Apaga a sessão de uma thread que foi apagada, quando o agente anuncia `session.delete`;
     /// senão, não manda nada (G07).
     pub async fn delete_session(&self, session_id: &str) -> Result<(), Error> {
-        if self
-            .session_capabilities()
-            .is_none_or(|session| session.delete.is_none())
-        {
+        let process = self.process().await?;
+        if session_capabilities(&process).is_none_or(|session| session.delete.is_none()) {
             return Ok(());
         }
-        self.shared
+        process
             .connection
             .send_request(schema::DeleteSessionRequest::new(session_id))
             .block_task()
@@ -242,92 +229,73 @@ impl Agent {
             .map_err(|error| Error::from_acp("session/delete", error))?;
         Ok(())
     }
+
+    /// Por que o processo atual do agente subiu.
+    pub fn start_reason(&self) -> StartReason {
+        self.current().reason
+    }
+
+    /// O fim do stderr do último processo do agente, para diagnóstico.
+    pub fn stderr_tail(&self) -> String {
+        self.inner.stderr.text()
+    }
+
+    /// Para o processo atual e mata o grupo dele inteiro. Os turnos abertos terminam com o motivo,
+    /// mantendo o parcial, e o próximo uso sobe outro processo com `reason`.
+    pub fn restart(&self, reason: StartReason) {
+        self.current().terminate(Ending::Restarted(reason));
+    }
+
+    /// O processo de pé, subindo outro se o atual acabou.
+    pub(crate) async fn process(&self) -> Result<Arc<Process>, Error> {
+        let current = self.current();
+        if !current.has_ended() {
+            return Ok(current);
+        }
+        let _starting = self.inner.starting.lock().await;
+        let current = self.current();
+        let Some(ending) = current.ended() else {
+            return Ok(current);
+        };
+        let reason = ending.next_start();
+        tracing::info!(?reason, "restarting the ACP agent");
+        let process = Process::start(
+            &self.inner.command,
+            self.inner.deadlines,
+            reason,
+            self.inner.stderr.clone(),
+            self.inner.auth.clone(),
+        )
+        .await?;
+        *self
+            .inner
+            .current
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = process.clone();
+        Ok(process)
+    }
+
+    /// O processo atual, de pé ou não.
+    pub(crate) fn current(&self) -> Arc<Process> {
+        self.inner
+            .current
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
 }
 
-impl Agent {
-    fn session_capabilities(&self) -> Option<&schema::SessionCapabilities> {
-        self.init.capabilities.session.as_ref()
-    }
+/// As capabilities de sessão que o processo anunciou no `initialize`: cada processo novo traz as
+/// dele.
+fn session_capabilities(process: &Process) -> Option<&schema::SessionCapabilities> {
+    process.init.capabilities.session.as_ref()
+}
 
-    /// Se o agente anuncia `session.options`, que traz o `session/options` e a config inicial
-    /// das sessões.
-    fn accepts_initial_config(&self) -> bool {
-        self.session_capabilities()
-            .is_some_and(|session| session.options.is_some())
-    }
+/// Se o agente anuncia `session.options`, que traz o `session/options` e a config inicial das
+/// sessões.
+fn accepts_initial_config(process: &Process) -> bool {
+    session_capabilities(process).is_some_and(|session| session.options.is_some())
 }
 
 /// O erro do ACP v2 para uma sessão que o agente não conhece.
 const SESSION_NOT_FOUND: i32 = -32002;
-
-/// O `initialize` do Trama: ACP v2, só login por terminal e elicitation em form e url (G01).
-fn initialize_request() -> schema::InitializeRequest {
-    let info = schema::Implementation::new("trama", env!("CARGO_PKG_VERSION")).title("Trama");
-    let capabilities = schema::ClientCapabilities::new()
-        .auth(
-            schema::ClientAuthCapabilities::new().terminal(schema::TerminalAuthCapabilities::new()),
-        )
-        .elicitation(
-            schema::ElicitationCapabilities::new()
-                .form(schema::ElicitationFormCapabilities::new())
-                .url(schema::ElicitationUrlCapabilities::new()),
-        );
-    schema::InitializeRequest::new(ProtocolVersion::V2, info).capabilities(capabilities)
-}
-
-/// Roda a conexão até o agente fechar o stdout. Quando ela acaba, os turnos abertos ficam sem
-/// rota e terminam.
-async fn drive(
-    transport: impl acp::ConnectTo<acp::Client> + 'static,
-    routes: Routes,
-    auth: watch::Sender<AuthStatus>,
-    ready: oneshot::Sender<v2::ConnectionTo<acp::Agent>>,
-) {
-    let notifications = routes.clone();
-    let permissions = routes.clone();
-    let elicitations = routes.clone();
-    // Os handlers rodam dentro do loop da conexão: eles só repassam o pedido ao turno, que
-    // responde quando quem chama decide.
-    let ended = acp::Client
-        .v2()
-        .name("trama")
-        .on_receive_request(
-            async move |request: schema::RequestPermissionRequest,
-                        responder: v2::Responder<schema::RequestPermissionResponse>,
-                        _: v2::ConnectionTo<acp::Agent>| {
-                permissions.permission(request, responder);
-                Ok(())
-            },
-            acp::on_receive_request!(),
-        )
-        .on_receive_request(
-            async move |request: schema::CreateElicitationRequest,
-                        responder: v2::Responder<schema::CreateElicitationResponse>,
-                        _: v2::ConnectionTo<acp::Agent>| {
-                elicitations.elicitation(request, responder);
-                Ok(())
-            },
-            acp::on_receive_request!(),
-        )
-        .on_receive_notification(
-            async move |notification: acp::UntypedMessage, _: v2::ConnectionTo<acp::Agent>| {
-                if notification.method() == auth::STATUS_UPDATE {
-                    auth::deliver(&auth, notification.params);
-                } else {
-                    notifications.deliver(notification);
-                }
-                Ok(())
-            },
-            acp::on_receive_notification!(),
-        )
-        .connect_with(transport, async move |connection| {
-            let _ = ready.send(connection.clone());
-            connection.incoming_closed().await;
-            Ok(())
-        })
-        .await;
-    if let Err(error) = ended {
-        tracing::debug!("ACP connection ended: {error}");
-    }
-    routes.disconnect();
-}

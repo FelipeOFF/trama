@@ -37,6 +37,13 @@ pub enum Error {
     /// A conexão com o agente acabou antes da resposta.
     #[error("a conexão com o agente caiu antes de ele responder ao `{method}`")]
     Disconnected { method: &'static str },
+    /// O login shell da pessoa não montou o ambiente do agente (G06).
+    #[error(
+        "não deu para ler o ambiente do login shell `{}`: {reason}. Conserte a inicialização do \
+         shell e abra o Trama de novo.",
+        .shell.display()
+    )]
+    LoginShell { shell: PathBuf, reason: String },
     /// O executável de `TRAMA_CLAUDE_ACP_EXECUTABLE` informou uma versão abaixo da mínima (G05).
     #[error(
         "o adaptador ACP informa a versão {reported}, e o Trama precisa da {MINIMUM_VERSION} ou mais: instale o claude-agent-acp {MINIMUM_VERSION} ou mais pelo seu gerenciador de pacotes"
