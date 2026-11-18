@@ -20,6 +20,7 @@ repository = "https://github.com/FelipeOFF/trama"
 publish = false
 
 [workspace.dependencies]
+trama-acp = { path = "crates/trama-acp" }
 trama-core = { path = "crates/trama-core" }
 trama-db = { path = "crates/trama-db" }
 trama-llm = { path = "crates/trama-llm" }

@@ -7,7 +7,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use trama_core::{Clock, SystemClock};
-use trama_llm::credentials::{CipherKey, KeyError, KeySource, Keychain};
+use trama_llm::credentials::{CipherKey, KeyError, KeySource};
+
+use crate::credentials;
 
 /// Lê uma variável de ambiente.
 pub type EnvLookup = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
@@ -18,7 +20,8 @@ const FLUSH_INTERVAL: Duration = Duration::from_millis(250);
 /// As opções de um [`crate::Runtime`].
 ///
 /// O padrão usa o relógio do sistema, as variáveis de ambiente e a pasta home do processo, a chave
-/// das credenciais no keychain e grava o parcial a cada 250 ms.
+/// das credenciais no keychain (ou no arquivo de [`crate::KEY_FILE_VAR`]) e grava o parcial a
+/// cada 250 ms.
 #[derive(Clone)]
 pub struct Options {
     pub(crate) clock: Arc<dyn Clock>,
@@ -34,7 +37,7 @@ impl Default for Options {
             clock: Arc::new(SystemClock),
             env: Arc::new(|name| std::env::var(name).ok()),
             home: std::env::home_dir(),
-            keys: SharedKeys(Arc::new(Keychain::default())),
+            keys: credentials::process_keys(),
             flush_interval: FLUSH_INTERVAL,
         }
     }
@@ -82,7 +85,7 @@ impl Options {
     /// Guarda a chave que cifra as credenciais da instância em `keys`, no lugar do keychain.
     #[must_use]
     pub fn with_key_source(mut self, keys: impl KeySource + 'static) -> Self {
-        self.keys = SharedKeys(Arc::new(keys));
+        self.keys = SharedKeys::new(keys);
         self
     }
 
@@ -98,6 +101,12 @@ impl Options {
 /// A fonte da chave das credenciais, dividida entre os clones das opções.
 #[derive(Debug, Clone)]
 pub struct SharedKeys(Arc<dyn KeySource>);
+
+impl SharedKeys {
+    pub fn new(keys: impl KeySource + 'static) -> Self {
+        Self(Arc::new(keys))
+    }
+}
 
 impl KeySource for SharedKeys {
     fn load(&self) -> Result<Option<CipherKey>, KeyError> {

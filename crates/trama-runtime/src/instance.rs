@@ -16,6 +16,9 @@ const DEFAULT_DIR: &str = ".trama";
 /// O arquivo do banco dentro do diretório da instância.
 const DATABASE: &str = "trama.db";
 
+/// O diretório das instalações dos agentes externos dentro do diretório da instância.
+const AGENTS: &str = "agents";
+
 /// Uma instalação do Trama com o seu próprio banco: o diretório onde ela guarda tudo.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Instance {
@@ -59,6 +62,11 @@ impl Instance {
     /// O arquivo das settings da instância, `settings.json`.
     pub fn settings(&self) -> PathBuf {
         self.dir.join(settings::FILE_NAME)
+    }
+
+    /// Onde ficam as instalações dos agentes externos, como a do Claude Agent.
+    pub fn agents(&self) -> PathBuf {
+        self.dir.join(AGENTS)
     }
 
     /// Cria o diretório da instância, se falta, só com permissão do dono: as credenciais ficam

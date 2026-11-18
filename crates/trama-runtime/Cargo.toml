@@ -13,17 +13,20 @@ ignore.workspace = true
 regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+tempfile.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
+trama-acp.workspace = true
 trama-core.workspace = true
 trama-db.workspace = true
 trama-llm.workspace = true
 
 [dev-dependencies]
-# O servidor local roteirizado vem dos testes do trama-llm, incluído pelo caminho, com as
-# dependências dele.
+# O servidor local roteirizado e os emissores dos logins vêm dos testes do trama-llm, incluídos
+# pelo caminho, com as dependências deles.
+base64.workspace = true
 futures-util.workspace = true
-tempfile.workspace = true
+reqwest.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "rt-multi-thread", "sync", "time"] }
 tokio-tungstenite.workspace = true
 trama-core = { workspace = true, features = ["test-support"] }
