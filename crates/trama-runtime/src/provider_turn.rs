@@ -13,11 +13,12 @@ use trama_llm::{CancellationToken, Failure, Outcome, Request};
 
 use crate::lease;
 use crate::model::TurnModel;
+use crate::owner;
 use crate::projection;
 use crate::round::{self, Round, RoundEnd, TurnContext};
 use crate::runtime::Inner;
 use crate::system_prompt;
-use crate::{RuntimeError, Settings, SettingsError, TurnEvent, TurnHandle, TurnOutcome};
+use crate::{RuntimeError, Settings, SettingsError, TurnEvent, TurnOutcome};
 
 /// A setting da retomada automática (D17), ligada por padrão.
 ///
@@ -41,24 +42,10 @@ impl TurnSettings {
     }
 }
 
-/// Começa a executar o turno numa task própria. Sem o modelo pronto, como quando o catálogo do
-/// provider falhou, o turno termina com a falha.
-pub fn spawn(
-    inner: Arc<Inner>,
-    turn: Turn,
-    model: Result<TurnModel, Failure>,
-    settings: TurnSettings,
-) -> TurnHandle {
-    let (events, receiver) = mpsc::unbounded_channel();
-    let cancel = CancellationToken::new();
-    let (thread, id) = (turn.thread_id, turn.id);
-    let task = tokio::spawn(run(inner, turn, model, settings, cancel.clone(), events));
-    TurnHandle::new(thread, id, receiver, cancel, task)
-}
-
-/// Reserva o turno e o executa. Se outro processo o encerrou porque a reserva venceu, vale o que
+/// Reserva o turno e o executa. Sem o modelo pronto, como quando o catálogo do provider falhou,
+/// o turno termina com a falha. Se outro processo o encerrou porque a reserva venceu, vale o que
 /// ele gravou.
-async fn run(
+pub async fn run(
     inner: Arc<Inner>,
     turn: Turn,
     model: Result<TurnModel, Failure>,
@@ -98,6 +85,7 @@ async fn rounds(
             Ok(db.thread_scope(thread)?.root)
         })
         .await?;
+    owner::read_queue(&inner, &turn, &events).await?;
     let system = system_prompt::for_turn(&inner, &turn).await?;
     let context = TurnContext {
         tools: Arc::clone(&inner.tools),
@@ -108,6 +96,15 @@ async fn rounds(
         root,
         auto_resume: settings.auto_resume,
     };
+    follow_rounds(&context, &model, &system).await
+}
+
+async fn follow_rounds(
+    context: &TurnContext,
+    model: &TurnModel,
+    system: &str,
+) -> Result<TurnOutcome, RuntimeError> {
+    let thread = context.turn.thread_id;
     let mut usage = None;
     let mut retry_attempts = 0;
     loop {
@@ -116,9 +113,9 @@ async fn rounds(
             .db
             .run(move |db| db.load_transcript(thread))
             .await?;
-        let mut request = request(&context, &model, transcript, &system);
+        let mut request = request(context, model, transcript, system);
         request.retry_attempts = retry_attempts;
-        let mut round = Round::new(&context);
+        let mut round = Round::new(context);
         let end = round
             .run(model.provider.stream(request, context.cancel.clone()))
             .await;
@@ -126,6 +123,7 @@ async fn rounds(
         let (reply, state) = match end? {
             RoundEnd::Tools => {
                 retry_attempts = 0;
+                owner::read_queue(&context.inner, &context.turn, &context.events).await?;
                 continue;
             }
             RoundEnd::Retry { attempt, wait } => {
@@ -136,7 +134,7 @@ async fn rounds(
                 }
             }
             RoundEnd::Wait { resume_at, reply } => {
-                if wait_for_limit(&context, reply, resume_at, usage).await? {
+                if wait_for_limit(context, reply, resume_at, usage).await? {
                     continue;
                 }
                 (None, TurnState::Cancelled)

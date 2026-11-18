@@ -8,7 +8,9 @@ use std::time::Duration;
 use jiff::tz::TimeZone;
 use serde_json::{Value, json};
 use trama_core::external::ExternalEvent;
-use trama_core::{StopReason, Timestamp, TokenUsage, Turn, TurnState};
+use trama_core::{
+    ContentBlock, Message, QueuedMessage, Role, StopReason, Timestamp, TokenUsage, Turn, TurnState,
+};
 use trama_runtime::{OpenWarning, SyncWarning, TurnEvent, WorkspaceOpened};
 
 use crate::external::{External, Shown};
@@ -87,11 +89,7 @@ impl<O: Write, E: Write> Output<O, E> {
     pub fn event(&mut self, event: &TurnEvent) {
         match event {
             TurnEvent::Text { text, .. } => self.text(text),
-            TurnEvent::Thinking { index, .. } => {
-                if self.thinking.replace(*index) != Some(*index) {
-                    self.note("pensando…");
-                }
-            }
+            TurnEvent::Thinking { index, .. } => self.thinking(*index),
             TurnEvent::ToolStarted { name, summary, .. } => self.tool(name, summary),
             TurnEvent::Retrying {
                 attempt,
@@ -118,11 +116,12 @@ impl<O: Write, E: Write> Output<O, E> {
                 "o agente perguntou: {}",
                 prompt.request().message
             )),
-            TurnEvent::Synced { warnings } => {
-                for warning in warnings {
-                    self.note(sync_warning(warning));
-                }
+            TurnEvent::QueueRead { messages } => {
+                self.close_line();
+                self.show_queue(messages);
             }
+            TurnEvent::NextTurn { ended, next } => self.next_turn(ended, &next.messages),
+            TurnEvent::Synced { warnings } => self.synced(warnings),
             TurnEvent::SyncFailed { message } => self.note(format_args!(
                 "o checkout não foi sincronizado com a árvore: {message}"
             )),
@@ -161,6 +160,25 @@ impl<O: Write, E: Write> Output<O, E> {
         }
     }
 
+    /// Avisa que o prompt entrou na fila do turno aberto da thread (H08): em JSON, a thread e a
+    /// mensagem na fila. Com `model`, avisa também que o modelo pedido não vale para ela.
+    pub fn queued(&mut self, queued: &QueuedMessage, model: bool) {
+        let thread = queued.thread_id;
+        if self.json {
+            let result = json!({ "thread": thread.to_string(), "queued": queued.id.to_string() });
+            let _ = writeln!(self.out, "{result}");
+        }
+        self.note(format_args!(
+            "a thread {thread} tem um turno aberto: a mensagem ficou na fila, e quem executa o \
+             turno a lê na próxima pausa"
+        ));
+        if model {
+            self.note(
+                "o --model não vale para a mensagem na fila: o turno que a lê usa o modelo dele",
+            );
+        }
+    }
+
     /// Confirma o primeiro Ctrl-C enquanto o cancelamento ainda está em andamento.
     pub fn cancelling(&mut self) {
         self.close_line();
@@ -176,6 +194,28 @@ impl<O: Write, E: Write> Output<O, E> {
     /// Mostra um erro no stderr.
     pub fn error(&mut self, error: impl Display) {
         let _ = writeln!(self.err, "erro: {error}");
+    }
+
+    fn thinking(&mut self, index: usize) {
+        if self.thinking.replace(index) != Some(index) {
+            self.note("pensando…");
+        }
+    }
+
+    fn next_turn(&mut self, ended: &Turn, messages: &[Message]) {
+        self.outcome(ended);
+        self.open_line = false;
+        self.thinking = None;
+        self.shown = false;
+        self.external = External::new();
+        self.note("a fila abriu o próximo turno (Ctrl-C cancela)");
+        self.show_queue(messages);
+    }
+
+    fn synced(&mut self, warnings: &[SyncWarning]) {
+        for warning in warnings {
+            self.note(sync_warning(warning));
+        }
     }
 
     /// Mostra o conteúdo externo: o texto do agente no stdout, com cada mensagem nova num
@@ -194,6 +234,23 @@ impl<O: Write, E: Write> Output<O, E> {
                 self.note(line);
             }
             None => {}
+        }
+    }
+
+    /// Uma linha curta por mensagem da fila que o turno leu, com a primeira linha do texto dela.
+    fn show_queue(&mut self, messages: &[Message]) {
+        for message in messages.iter().filter(|message| message.role == Role::User) {
+            let text = message
+                .content
+                .iter()
+                .find_map(|block| match block {
+                    ContentBlock::Text { text } => {
+                        text.lines().find(|line| !line.trim().is_empty())
+                    }
+                    _ => None,
+                })
+                .unwrap_or_default();
+            self.note(format_args!("da fila: {}", clipped(text)));
         }
     }
 
@@ -262,6 +319,20 @@ impl<O: Write, E: Write> Output<O, E> {
     /// Uma linha curta no stderr.
     fn note(&mut self, line: impl Display) {
         let _ = writeln!(self.err, "· {line}");
+    }
+}
+
+/// Quantos caracteres de uma mensagem da fila aparecem no stderr.
+const CLIPPED: usize = 80;
+
+/// O texto até [`CLIPPED`] caracteres, com reticências quando ele é maior.
+fn clipped(text: &str) -> String {
+    let mut chars = text.trim().chars();
+    let head: String = chars.by_ref().take(CLIPPED).collect();
+    if chars.next().is_some() {
+        format!("{head}…")
+    } else {
+        head
     }
 }
 

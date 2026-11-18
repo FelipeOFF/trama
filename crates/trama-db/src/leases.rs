@@ -66,6 +66,29 @@ fn write_lease(
     Ok(TurnLease { owner, expires_at })
 }
 
+fn clear_lease(tx: &Transaction<'_>, turn: TurnId) -> Result<(), DbError> {
+    tx.execute(
+        "UPDATE turns SET lease_owner = NULL, lease_expires_at = NULL WHERE id = ?1",
+        [turn.as_bytes()],
+    )?;
+    Ok(())
+}
+
+/// Reserva `next` para o dono de `ended`, se `ended` tinha um, pelo tempo que um turno aberto
+/// conta como reservado: o dono do turno que terminou executa o turno que a fila abriu no fim
+/// dele (H08) e o reserva de novo quando começa.
+pub fn pass_lease(
+    tx: &Transaction<'_>,
+    ended: TurnId,
+    next: TurnId,
+    now: Timestamp,
+) -> Result<(), DbError> {
+    if let Some(lease) = lease_of(tx, ended)? {
+        write_lease(tx, next, lease.owner, after(now, UNCLAIMED_LEASE))?;
+    }
+    Ok(())
+}
+
 impl Db {
     /// Reserva o turno aberto para `owner` por `ttl`, a partir de agora. Quem já é o dono reserva
     /// de novo; um turno reservado por outro dono é recusado com [`DbError::TurnLeased`], mesmo
@@ -118,30 +141,59 @@ impl Db {
 
     /// Encerra o turno aberto da thread se a reserva dele venceu: o turno vai a `failed`
     /// (`internal`, [`INTERRUPTED`]) com as mensagens que já estavam gravadas, e a fila da thread
-    /// abre o próximo turno, como em qualquer fim de turno. Devolve o turno encerrado.
+    /// abre o próximo turno, como em qualquer fim de turno, sem reserva. Devolve o turno encerrado.
     ///
     /// A reserva vence depois do prazo; um turno que ninguém reservou vence
     /// [`UNCLAIMED_LEASE`] depois de abrir.
     pub fn close_expired_turn(&mut self, thread: ThreadId) -> Result<Option<Turn>, DbError> {
-        self.write(|tx, clock| {
-            let now = clock.now();
-            let version = load_thread(tx, thread)?.mutation_version;
-            let Some(id) = open_turn_id(tx, thread)? else {
-                return Ok(None);
-            };
-            let deadline = match lease_of(tx, id)? {
-                Some(lease) => lease.expires_at,
-                None => after(load_turn(tx, id)?.started_at, UNCLAIMED_LEASE),
-            };
-            if now <= deadline {
-                return Ok(None);
-            }
-            let interrupted = TurnState::Failed {
-                category: FailureCategory::Internal,
-                message: INTERRUPTED.to_owned(),
-                resume_at: None,
-            };
-            advance_in(tx, id, &interrupted, None, version, now).map(Some)
-        })
+        self.write(|tx, clock| close_expired(tx, thread, None, clock.now()))
     }
+
+    /// Como [`Db::close_expired_turn`], e o turno que a fila abre fica reservado para `owner` por
+    /// [`UNCLAIMED_LEASE`], na mesma transação: quem encerra o turno de um processo que parou
+    /// executa a fila dele (H08).
+    pub fn close_expired_turn_for(
+        &mut self,
+        thread: ThreadId,
+        owner: LeaseOwnerId,
+    ) -> Result<Option<Turn>, DbError> {
+        self.write(|tx, clock| close_expired(tx, thread, Some(owner), clock.now()))
+    }
+}
+
+/// Encerra o turno aberto da thread se a reserva dele venceu, e reserva para `heir` o turno que a
+/// fila abre, ou o deixa sem reserva. O dono do turno vencido parou: o turno da fila não fica com
+/// ele.
+fn close_expired(
+    tx: &Transaction<'_>,
+    thread: ThreadId,
+    heir: Option<LeaseOwnerId>,
+    now: Timestamp,
+) -> Result<Option<Turn>, DbError> {
+    let version = load_thread(tx, thread)?.mutation_version;
+    let Some(id) = open_turn_id(tx, thread)? else {
+        return Ok(None);
+    };
+    let deadline = match lease_of(tx, id)? {
+        Some(lease) => lease.expires_at,
+        None => after(load_turn(tx, id)?.started_at, UNCLAIMED_LEASE),
+    };
+    if now <= deadline {
+        return Ok(None);
+    }
+    let interrupted = TurnState::Failed {
+        category: FailureCategory::Internal,
+        message: INTERRUPTED.to_owned(),
+        resume_at: None,
+    };
+    let closed = advance_in(tx, id, &interrupted, None, version, now)?;
+    if let Some(next) = open_turn_id(tx, thread)? {
+        match heir {
+            Some(owner) => {
+                write_lease(tx, next, owner, after(now, UNCLAIMED_LEASE))?;
+            }
+            None => clear_lease(tx, next)?,
+        }
+    }
+    Ok(Some(closed))
 }

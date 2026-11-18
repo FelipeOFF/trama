@@ -9,7 +9,9 @@ mod common;
 use std::time::Duration;
 
 use common::{START, env, model, text};
-use trama_core::{FailureCategory, LeaseOwnerId, Role, Timestamp, TurnLease, TurnState};
+use trama_core::{
+    FailureCategory, LeaseOwnerId, Role, StopReason, Timestamp, TurnLease, TurnState,
+};
 use trama_db::{DbError, INTERRUPTED};
 
 const TTL: Duration = Duration::from_secs(30);
@@ -155,6 +157,109 @@ fn the_queue_of_an_interrupted_turn_opens_the_next_turn() {
     assert_ne!(next.id, turn.id);
     assert_eq!(next.state, TurnState::Pending);
     assert_eq!(env.db.turn_lease(next.id).unwrap(), None);
+    let transcript = env.db.load_transcript(thread.id).unwrap();
+    assert_eq!(transcript.turns[1].messages[0].content, text("segundo"));
+}
+
+#[test]
+fn the_turn_the_queue_opens_when_a_reserved_turn_ends_stays_reserved_for_the_same_owner() {
+    let mut env = env();
+    let (thread, turn) = env.streaming();
+    let owner = LeaseOwnerId::new();
+    env.db.claim_turn(turn.id, owner, TTL).unwrap();
+    let version = env.version(&thread);
+    env.db
+        .submit_prompt(thread.id, text("segundo"), model(), version)
+        .unwrap()
+        .queued()
+        .unwrap();
+
+    env.clock.advance(5_000);
+    let version = env.version(&thread);
+    env.db
+        .close_turn(
+            turn.id,
+            None,
+            TurnState::Completed {
+                stop: StopReason::EndTurn,
+            },
+            None,
+            version,
+        )
+        .unwrap();
+
+    let next = env.db.open_turn(thread.id).unwrap().unwrap();
+    assert_ne!(next.id, turn.id);
+    assert_eq!(
+        env.db.turn_lease(next.id).unwrap(),
+        Some(TurnLease {
+            owner,
+            expires_at: at(35_000)
+        })
+    );
+    assert_eq!(env.db.claim_turn(next.id, owner, TTL).unwrap().owner, owner);
+    assert!(matches!(
+        env.db.claim_turn(next.id, LeaseOwnerId::new(), TTL),
+        Err(DbError::TurnLeased { .. })
+    ));
+}
+
+#[test]
+fn the_turn_the_queue_opens_when_an_unreserved_turn_ends_stays_unreserved() {
+    let mut env = env();
+    let (thread, turn) = env.streaming();
+    let version = env.version(&thread);
+    env.db
+        .submit_prompt(thread.id, text("segundo"), model(), version)
+        .unwrap()
+        .queued()
+        .unwrap();
+
+    let version = env.version(&thread);
+    env.db
+        .advance_turn(turn.id, TurnState::Cancelled, None, version)
+        .unwrap();
+
+    let next = env.db.open_turn(thread.id).unwrap().unwrap();
+    assert_eq!(env.db.turn_lease(next.id).unwrap(), None);
+}
+
+#[test]
+fn whoever_closes_an_expired_turn_for_itself_gets_the_turn_the_queue_opens() {
+    let mut env = env();
+    let (thread, turn) = env.streaming();
+    env.db
+        .claim_turn(turn.id, LeaseOwnerId::new(), TTL)
+        .unwrap();
+    let version = env.version(&thread);
+    env.db
+        .submit_prompt(thread.id, text("segundo"), model(), version)
+        .unwrap()
+        .queued()
+        .unwrap();
+    let closer = LeaseOwnerId::new();
+
+    env.clock.advance(30_000);
+    assert_eq!(
+        env.db.close_expired_turn_for(thread.id, closer).unwrap(),
+        None
+    );
+    env.clock.advance(1);
+    let closed = env
+        .db
+        .close_expired_turn_for(thread.id, closer)
+        .unwrap()
+        .unwrap();
+
+    assert_eq!((closed.id, closed.state), (turn.id, interrupted()));
+    let next = env.db.open_turn(thread.id).unwrap().unwrap();
+    assert_eq!(
+        env.db.turn_lease(next.id).unwrap(),
+        Some(TurnLease {
+            owner: closer,
+            expires_at: at(60_001)
+        })
+    );
     let transcript = env.db.load_transcript(thread.id).unwrap();
     assert_eq!(transcript.turns[1].messages[0].content, text("segundo"));
 }

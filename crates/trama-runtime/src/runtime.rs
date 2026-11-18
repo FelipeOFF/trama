@@ -4,24 +4,25 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use trama_acp::Agent;
+use tokio::sync::mpsc;
 use trama_core::{
-    Availability, CheckoutId, Clock, LeaseOwnerId, ModelRef, ThreadId, Turn, WorkspaceId,
+    Availability, CheckoutId, Clock, ContentBlock, LeaseOwnerId, ModelRef, ThreadId, Turn,
+    WorkspaceId,
 };
-use trama_db::{Db, DbError, Opened, WorkspaceAvailability};
-use trama_llm::Failure;
+use trama_db::{Db, DbError, Opened, Submitted, WorkspaceAvailability};
 
 use crate::bridge::Bridge;
 use crate::claude_agent::{self, ClaudeAgent};
-use crate::model::{self, TurnModel};
+use crate::model;
 use crate::options::LeaseTiming;
+use crate::owner::{self, Prepared};
 use crate::provider_turn::TurnSettings;
 use crate::providers::Providers;
 use crate::settings;
 use crate::tools::ToolSet;
+use crate::turn::Cancel;
 use crate::{
-    ChosenModel, Instance, ModelSpec, Options, Prompt, RuntimeError, Settings, TurnHandle,
-    acp_turn, provider_turn,
+    ChosenModel, Instance, ModelSpec, Options, Prompt, RuntimeError, Sent, Settings, TurnHandle,
 };
 
 /// O motor de uma instância do Trama. Os clones dividem o mesmo banco.
@@ -137,8 +138,9 @@ impl Runtime {
     /// morreu (H10): o turno termina `failed` (`internal`, "interrompido") com o parcial que já
     /// estava gravado, e a fila da thread abre o turno seguinte. Devolve o turno encerrado.
     ///
-    /// [`Runtime::prompt_thread`] faz isto antes de mandar o prompt, para a thread não ficar presa
-    /// num turno sem dono.
+    /// O turno que a fila abre fica sem reserva e sem quem o execute. [`Runtime::prompt_thread`]
+    /// encerra o turno vencido antes de mandar o prompt e assume o turno da fila, para a thread não
+    /// ficar presa num turno sem dono.
     pub async fn close_expired_turn(&self, thread: ThreadId) -> Result<Option<Turn>, RuntimeError> {
         self.inner
             .db
@@ -258,51 +260,147 @@ impl Runtime {
         Ok((chosen.spec.model_ref(), prepared))
     }
 
-    /// Executa o turno no provider ou no Claude Agent.
+    /// Executa o turno no provider ou no Claude Agent numa task própria, com os turnos que a fila
+    /// abrir depois dele.
     fn spawn(&self, turn: Turn, prepared: Prepared) -> TurnHandle {
-        let inner = Arc::clone(&self.inner);
-        match prepared {
-            Prepared::Provider(model, settings) => {
-                provider_turn::spawn(inner, turn, model, settings)
-            }
-            Prepared::Agent(agent) => acp_turn::spawn(inner, turn, agent),
-        }
+        let (events, receiver) = mpsc::unbounded_channel();
+        let cancel = Cancel::default();
+        let (thread, id) = (turn.thread_id, turn.id);
+        let task = tokio::spawn(owner::run(
+            Arc::clone(&self.inner),
+            turn,
+            prepared,
+            cancel.clone(),
+            events,
+        ));
+        TurnHandle::new(thread, id, receiver, cancel, task)
     }
 
-    /// Começa um turno com o prompt numa thread que já existe (H03), no modelo pedido no prompt,
-    /// no do último turno da thread ou no das settings do workspace (H17). Na thread do Claude
-    /// Agent, o turno vai à sessão dela, retomada se o runtime não a tem aberta (G07).
+    /// Manda o prompt a uma thread que já existe (H03, H08). Sem turno aberto, o prompt abre um
+    /// turno no modelo pedido no prompt, no do último turno da thread ou no das settings do
+    /// workspace (H17), e este runtime o executa; na thread do Claude Agent, o turno vai à sessão
+    /// dela, retomada se o runtime não a tem aberta (G07).
     ///
-    /// Uma thread arquivada, com o checkout indisponível ou com turno aberto recusa o prompt antes
-    /// de o modelo ser preparado; o turno aberto ([`RuntimeError::TurnOpen`]) não põe nada na
-    /// fila. Um turno com a reserva vencida é encerrado antes da preparação (H10).
+    /// Com um turno aberto, deste runtime ou de outro processo, o prompt entra na fila da thread
+    /// sem preparar modelo nenhum (D15): quem executa o turno aberto a lê. O modelo pedido não
+    /// vale para a mensagem na fila; o turno que a lê usa o modelo dele.
+    ///
+    /// Um turno com a reserva vencida é encerrado antes (H10). Se a fila dele abre o turno
+    /// seguinte, este runtime o assume: o prompt entra na fila desse turno, que o lê quando
+    /// começa, e o handle devolvido o executa. Uma thread arquivada ou com o checkout indisponível
+    /// recusa o prompt.
     pub async fn prompt_thread(
+        &self,
+        thread: ThreadId,
+        prompt: Prompt,
+    ) -> Result<Sent, RuntimeError> {
+        let requested = prompt.model().cloned();
+        let content = prompt.into_content();
+        let found = self.find(thread, true).await?;
+        let (model, prepared) = if let Some(open) = &found.open {
+            (open.model.clone(), None)
+        } else {
+            let thread_model = self.inner.thread_model(thread).await?;
+            let (model, prepared) = self
+                .prepare(found.place.clone(), thread_model, requested)
+                .await?;
+            (model, Some(prepared))
+        };
+        let turn = match (self.submit(thread, content, model).await?, found.adopted) {
+            (Submitted::Started { turn, .. }, _) => *turn,
+            (Submitted::Queued(_), Some(adopted)) => adopted,
+            (Submitted::Queued(queued), None) => return Ok(Sent::Queued(queued)),
+        };
+        // Sem o modelo pronto, o turno é o que este runtime assumiu, ou o que o prompt abriu porque
+        // o turno aberto terminou entre a leitura e o envio.
+        let prepared = match prepared {
+            Some(prepared) => prepared,
+            None => self.prepare_turn(&turn, found.place).await?,
+        };
+        Ok(Sent::Started(self.spawn(turn, prepared)))
+    }
+
+    /// Envia agora (D16): cancela o turno aberto da thread, mantendo o que ele já gravou, e abre
+    /// um turno novo com as mensagens da fila seguidas do prompt, que este runtime executa. Sem
+    /// turno aberto, o prompt abre o turno do mesmo jeito.
+    ///
+    /// O turno cancelado é de quem o executava, deste runtime ou de outro processo, que para na
+    /// próxima gravação ou na renovação da reserva; um turno aberto com a reserva vencida também
+    /// termina `cancelled`, e a fila dele entra no turno novo.
+    ///
+    /// O modelo é o pedido no prompt, o do último turno da thread ou o das settings (H17). Uma
+    /// thread arquivada ou com o checkout indisponível recusa o prompt.
+    pub async fn send_now(
         &self,
         thread: ThreadId,
         prompt: Prompt,
     ) -> Result<TurnHandle, RuntimeError> {
         let requested = prompt.model().cloned();
         let content = prompt.into_content();
-        let (refused, place) = self
+        let found = self.find(thread, false).await?;
+        let thread_model = self.inner.thread_model(thread).await?;
+        let (model, prepared) = self.prepare(found.place, thread_model, requested).await?;
+        let turn = self
+            .inner
+            .db
+            .write(thread, move |db, version| {
+                if let Some(refusal) = refusal(db, thread)? {
+                    return Ok(Err(refusal));
+                }
+                let (turn, _) = db.send_now(thread, content.clone(), model.clone(), version)?;
+                Ok(Ok(turn))
+            })
+            .await??;
+        Ok(self.spawn(turn, prepared))
+    }
+
+    /// A thread que vai receber um prompt: recusa a thread arquivada ou com o checkout
+    /// indisponível e acha o turno aberto.
+    ///
+    /// Com `close_expired`, encerra antes o turno com a reserva vencida (H10), e este runtime
+    /// assume o turno que a fila dele abrir: o processo que o executava parou, e alguém precisa
+    /// executar a fila.
+    async fn find(&self, thread: ThreadId, close_expired: bool) -> Result<Found, RuntimeError> {
+        let owner = self.inner.owner;
+        let (refused, found) = self
             .inner
             .db
             .run(move |db| {
-                db.close_expired_turn(thread)?;
+                let took_over =
+                    close_expired && db.close_expired_turn_for(thread, owner)?.is_some();
                 let record = db.thread(thread)?;
                 let checkout = db.checkout(record.checkout_id)?;
                 let root = db.workspace_root(record.workspace_id)?;
-                Ok((refusal(db, thread)?, (checkout.root, root)))
+                let open = db.open_turn(thread)?;
+                let adopted = match &open {
+                    Some(turn) if took_over => db
+                        .turn_lease(turn.id)?
+                        .is_some_and(|lease| lease.owner == owner)
+                        .then(|| turn.clone()),
+                    _ => None,
+                };
+                let found = Found {
+                    place: (checkout.root, root),
+                    open,
+                    adopted,
+                };
+                Ok((refusal(db, thread)?, found))
             })
             .await?;
-        if let Some(refused) = refused {
-            return Err(refused);
-        }
-        let thread_model = self.inner.thread_model(thread).await?;
-        let (model, prepared) = self.prepare(place, thread_model, requested).await?;
-        // A recusa é lida de novo depois da `mutation_version`: um turno aberto por outro
-        // processo entre as duas leituras muda a versão, e a escrita é refeita com a recusa nova.
-        let submitted = self
-            .inner
+        refused.map_or(Ok(found), Err)
+    }
+
+    /// Envia o prompt à thread: abre um turno com ele, ou o põe na fila de um turno aberto.
+    ///
+    /// A recusa é lida de novo depois da `mutation_version`: uma mudança de outro processo entre
+    /// as duas leituras muda a versão, e a escrita é refeita com a recusa nova.
+    async fn submit(
+        &self,
+        thread: ThreadId,
+        content: Vec<ContentBlock>,
+        model: ModelRef,
+    ) -> Result<Submitted, RuntimeError> {
+        self.inner
             .db
             .write(thread, move |db, version| {
                 if let Some(refusal) = refusal(db, thread)? {
@@ -311,14 +409,29 @@ impl Runtime {
                 db.submit_prompt(thread, content.clone(), model.clone(), version)
                     .map(Ok)
             })
-            .await??;
-        let turn = submitted.turn().ok_or(RuntimeError::Stopped)?.0;
-        Ok(self.spawn(turn, prepared))
+            .await?
+    }
+
+    /// Prepara o modelo de um turno que já está aberto.
+    async fn prepare_turn(
+        &self,
+        turn: &Turn,
+        place: (PathBuf, Option<PathBuf>),
+    ) -> Result<Prepared, RuntimeError> {
+        Ok(self.prepare(place, Some(turn.model.clone()), None).await?.1)
     }
 }
 
-/// Por que a thread recusa o prompt agora, se recusa: arquivada, com o checkout indisponível ou
-/// com um turno aberto, nesta ordem.
+/// A thread que vai receber um prompt: onde ela trabalha, o turno aberto dela e, se este runtime
+/// acabou de assumi-lo, o turno que a fila de um processo que parou abriu.
+struct Found {
+    place: (PathBuf, Option<PathBuf>),
+    open: Option<Turn>,
+    adopted: Option<Turn>,
+}
+
+/// Por que a thread recusa o prompt agora, se recusa: arquivada ou com o checkout indisponível,
+/// nesta ordem.
 fn refusal(db: &Db, id: ThreadId) -> Result<Option<RuntimeError>, DbError> {
     let thread = db.thread(id)?;
     if thread.archived {
@@ -328,14 +441,5 @@ fn refusal(db: &Db, id: ThreadId) -> Result<Option<RuntimeError>, DbError> {
         let root = db.checkout(thread.checkout_id)?.root;
         return Ok(Some(RuntimeError::CheckoutUnavailable { thread: id, root }));
     }
-    Ok(db.open_turn(id)?.map(|turn| RuntimeError::TurnOpen {
-        thread: id,
-        turn: turn.id,
-    }))
-}
-
-/// O que o turno precisa para começar, ou a falha com que ele termina.
-enum Prepared {
-    Provider(Result<TurnModel, Failure>, TurnSettings),
-    Agent(Result<Agent, trama_acp::Failure>),
+    Ok(None)
 }

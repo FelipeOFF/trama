@@ -96,6 +96,8 @@ async fn cancel_pending_resume(cached: bool) {
     let handle = reopened
         .prompt_thread(first.turn.thread_id, Prompt::text("Continua"))
         .await
+        .unwrap()
+        .started()
         .unwrap();
 
     cancel_pending(&env, &fake, handle, "session/resume").await;
@@ -147,6 +149,8 @@ async fn a_refused_model_after_resuming_never_sends_the_next_prompt() {
             Prompt::text("Continua").with_model(ModelSpec::new("claude-agent", "opus")),
         )
         .await
+        .unwrap()
+        .started()
         .unwrap();
     let (_, outcome) = finish(handle).await;
 

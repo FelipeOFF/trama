@@ -10,6 +10,7 @@ use trama_core::{
 };
 
 use crate::content::{self, Evolved};
+use crate::leases::pass_lease;
 use crate::queue::{enqueue, take_queue};
 use crate::stored::{non_negative, parse, saturated, unknown};
 use crate::threads::{claim_version, load_thread};
@@ -555,8 +556,9 @@ pub fn open_turn_after_queue(
 }
 
 /// Leva o turno a `next` dentro da transação: confere a transição, sobe a `mutation_version`,
-/// grava o estado e, se o turno terminou com mensagens na fila, abre o próximo turno com elas.
-/// Numa thread arquivada ou de checkout indisponível, a fila fica guardada.
+/// grava o estado e, se o turno terminou com mensagens na fila, abre o próximo turno com elas,
+/// reservado para o dono do turno que terminou (H08). Numa thread arquivada ou de checkout
+/// indisponível, a fila fica guardada.
 pub fn advance_in(
     tx: &Transaction<'_>,
     turn: TurnId,
@@ -573,7 +575,8 @@ pub fn advance_in(
     if next.is_final() && prompt_refusal(tx, &load_thread(tx, current.thread_id)?)?.is_none() {
         let queue = take_queue(tx, current.thread_id)?;
         if !queue.is_empty() {
-            open_turn_with(tx, current.thread_id, &current.model, &queue, now)?;
+            let (opened, _) = open_turn_with(tx, current.thread_id, &current.model, &queue, now)?;
+            pass_lease(tx, turn, opened.id, now)?;
         }
     }
     load_turn(tx, turn)
