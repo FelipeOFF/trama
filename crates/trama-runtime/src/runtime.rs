@@ -50,7 +50,7 @@ impl Runtime {
     pub async fn open_with(instance: Instance, options: Options) -> Result<Self, RuntimeError> {
         instance.prepare()?;
         let db = Bridge::open(instance.database(), options.clock).await?;
-        let providers = Providers::new(&instance, options.env);
+        let providers = Providers::new(&instance, options.env, options.home.as_deref());
         Ok(Self {
             inner: Arc::new(Inner {
                 instance,

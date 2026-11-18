@@ -5,15 +5,16 @@
 //! frente da guardada.
 
 use std::fmt;
+use std::path::Path;
 use std::sync::Arc;
 
 use trama_core::ModelRef;
 use trama_llm::anthropic::DEFAULT_BASE_URL;
-use trama_llm::credentials::{Credentials, Keychain};
+use trama_llm::credentials::Credentials;
 use trama_llm::{Anthropic, Provider};
 
-use crate::Instance;
 use crate::options::EnvLookup;
+use crate::{Instance, credentials};
 
 /// O provider do modelo padrão.
 pub const DEFAULT_PROVIDER: &str = "anthropic";
@@ -51,14 +52,11 @@ impl fmt::Debug for Providers {
 }
 
 impl Providers {
-    /// Os providers com as credenciais guardadas no diretório da instância, cifradas com a chave
-    /// do keychain, e as variáveis de `env` na frente delas.
-    pub fn new(instance: &Instance, env: EnvLookup) -> Self {
-        let lookup = Arc::clone(&env);
-        let credentials = Credentials::new(instance.dir(), Keychain::default())
-            .with_env(move |name| lookup(name));
+    /// Os providers com as credenciais guardadas no diretório da instância, as variáveis de `env`
+    /// na frente delas e as chaves do CLI do `OpenCode` da pasta `home`.
+    pub fn new(instance: &Instance, env: EnvLookup, home: Option<&Path>) -> Self {
         Self {
-            credentials: Arc::new(credentials),
+            credentials: Arc::new(credentials::for_instance(instance, &env, home)),
             env,
         }
     }

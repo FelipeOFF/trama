@@ -9,6 +9,12 @@
 
 #[path = "../../../trama-llm/tests/common/anthropic.rs"]
 pub mod anthropic;
+#[path = "../../../trama-llm/tests/common/copilot.rs"]
+pub mod copilot;
+#[path = "../../../trama-llm/tests/common/keys.rs"]
+pub mod keys;
+#[path = "../../../trama-llm/tests/common/login.rs"]
+pub mod login;
 #[path = "../../../trama-llm/tests/common/server.rs"]
 pub mod server;
 #[path = "../../../trama-llm/tests/common/websocket.rs"]
@@ -27,6 +33,7 @@ use trama_core::{
 use trama_db::{Db, Transcript};
 use trama_runtime::{Instance, Options, Prompt, Runtime, TurnEvent, TurnHandle, TurnOutcome};
 
+pub use keys::MemoryKey;
 pub use server::{Ending, Piece, Recorded, Reply, TestServer};
 
 /// Quanto um teste espera por um evento ou por uma gravação antes de desistir.

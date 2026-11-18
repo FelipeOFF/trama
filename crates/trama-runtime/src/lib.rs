@@ -8,13 +8,19 @@
 //! pessoais e as do projeto relidas do disco (H16, H30). O runtime também lista as threads de um
 //! workspace e lê o transcript delas.
 //!
+//! O [`auth::Auth`] cuida das credenciais e dos logins da instância sem abrir o banco: as chaves
+//! de API, os logins por assinatura e o Claude Agent. A chave de cifra das credenciais fica no
+//! keychain, ou no arquivo de [`KEY_FILE_VAR`].
+//!
 //! Cada turno em execução tem um [`TurnHandle`]: os [`TurnEvent`]s chegam por ele enquanto o
 //! turno anda, e o [`TurnOutcome`] sai dele no fim. O CLI e a UI são clientes desta API.
 //!
 //! O crate é assíncrono, sobre tokio: o runtime precisa ser aberto e usado dentro de um runtime
 //! tokio.
 
+pub mod auth;
 mod bridge;
+mod credentials;
 mod draft;
 mod error;
 mod instance;
@@ -27,6 +33,7 @@ mod system_prompt;
 mod threads;
 mod turn;
 
+pub use credentials::KEY_FILE_VAR;
 pub use error::RuntimeError;
 pub use instance::Instance;
 pub use model::{DEFAULT_MODEL, DEFAULT_PROVIDER};

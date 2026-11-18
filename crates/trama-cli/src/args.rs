@@ -2,6 +2,7 @@
 
 use clap::{Args, Parser, Subcommand};
 use trama_core::ThreadId;
+use trama_runtime::auth::{AuthTarget, CLAUDE_AGENT, PROVIDERS, provider_name};
 
 /// Harness local de agentes de codificação.
 #[derive(Debug, Parser)]
@@ -18,6 +19,8 @@ pub enum Command {
     Run(RunArgs),
     /// Mostra as threads do workspace atual e o transcript delas.
     Thread(ThreadArgs),
+    /// Cuida das chaves de API, dos logins por assinatura e do login do Claude Agent.
+    Auth(AuthArgs),
 }
 
 #[derive(Debug, Args)]
@@ -59,4 +62,40 @@ pub enum ThreadCommand {
         #[arg(long)]
         json: bool,
     },
+}
+
+#[derive(Debug, Args)]
+pub struct AuthArgs {
+    #[command(subcommand)]
+    pub command: AuthCommand,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum AuthCommand {
+    /// Guarda a chave de API do provider, entra na assinatura dele ou entra no Claude Agent.
+    Login {
+        /// O provider: anthropic, openai, google, openrouter, opencode, opencode-go, chatgpt,
+        /// grok, copilot, custom:<id> ou claude-agent.
+        #[arg(value_name = "PROVIDER", value_parser = target)]
+        target: AuthTarget,
+    },
+    /// Remove a credencial guardada do provider ou sai da conta do Claude Agent.
+    Logout {
+        /// O provider, como no login.
+        #[arg(value_name = "PROVIDER", value_parser = target)]
+        target: AuthTarget,
+    },
+    /// Mostra, por provider, se há credencial e de onde ela vem, e o login do Claude Agent.
+    Status,
+}
+
+/// O provider pelo nome, ou o motivo com os nomes conhecidos.
+fn target(name: &str) -> Result<AuthTarget, String> {
+    AuthTarget::parse(name).ok_or_else(|| {
+        let known: Vec<String> = PROVIDERS.iter().map(provider_name).collect();
+        format!(
+            "provider desconhecido; use {}, custom:<id> ou {CLAUDE_AGENT}",
+            known.join(", ")
+        )
+    })
 }

@@ -1,6 +1,6 @@
 //! O ambiente comum dos testes do binário `trama`: uma pasta home e uma instância temporárias, um
-//! diretório de trabalho e o servidor local roteirizado dos testes do `trama-llm`, no lugar da
-//! Anthropic.
+//! diretório de trabalho, o servidor local roteirizado e os emissores dos logins dos testes do
+//! `trama-llm`, no lugar da Anthropic e dos emissores reais, e o agente ACP falso do `trama-acp`.
 //!
 //! O processo do `trama` recebe só as variáveis que o teste dá, mais o `PATH` e as da medição de
 //! cobertura: nada do ambiente de quem roda os testes chega a ele, nem uma chave de verdade.
@@ -10,6 +10,12 @@
 
 #[path = "../../../trama-llm/tests/common/anthropic.rs"]
 pub mod anthropic;
+#[path = "../../../trama-llm/tests/common/copilot.rs"]
+pub mod copilot;
+#[path = "../../../trama-llm/tests/common/keys.rs"]
+pub mod keys;
+#[path = "../../../trama-llm/tests/common/login.rs"]
+pub mod login;
 #[path = "../../../trama-llm/tests/common/server.rs"]
 pub mod server;
 #[path = "../../../trama-llm/tests/common/websocket.rs"]
@@ -20,7 +26,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
 use std::time::Duration;
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
@@ -29,6 +35,7 @@ use trama_core::{
 };
 use trama_db::Db;
 
+pub use keys::MemoryKey;
 pub use server::{Ending, Piece, Recorded, Reply, TestServer};
 
 /// Quanto um teste espera o processo antes de desistir.
@@ -151,4 +158,101 @@ pub fn stderr(output: &Output) -> String {
 /// O marcador do checkout num diretório.
 pub fn marker(dir: &Path) -> PathBuf {
     dir.join(".trama").join("checkout.local.json")
+}
+
+impl Cli {
+    /// O arquivo com a chave de cifra das credenciais, no lugar do keychain.
+    pub fn key_file(&self) -> PathBuf {
+        self.dir.path().join("chave")
+    }
+
+    /// O `trama` no projeto, com `TRAMA_HOME` na instância, a chave de cifra num arquivo e
+    /// nenhuma chave de provider no ambiente.
+    pub fn auth(&self) -> Command {
+        let mut command = self.bare();
+        command
+            .env("TRAMA_HOME", self.instance())
+            .env("TRAMA_CREDENTIALS_KEY_FILE", self.key_file());
+        command
+    }
+}
+
+/// O agente ACP falso do `trama-acp`, que o `cargo test --workspace` compila ao lado do `trama`.
+fn fake_agent_binary() -> PathBuf {
+    let path = Path::new(env!("CARGO_BIN_EXE_trama")).with_file_name("trama-acp-fake-agent");
+    assert!(
+        path.is_file(),
+        "o agente falso não está em {}: rode os testes com --workspace",
+        path.display()
+    );
+    path
+}
+
+/// O agente ACP falso com um roteiro por processo que sobe, e o executável que o sobe, para o
+/// `TRAMA_CLAUDE_ACP_EXECUTABLE`.
+pub struct FakeAgent {
+    dir: TempDir,
+}
+
+impl FakeAgent {
+    /// O agente com estes roteiros: o primeiro processo segue o primeiro, e assim por diante.
+    pub fn new(launches: Value) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("script.json"), launches.to_string()).unwrap();
+        let launcher = dir.path().join("claude-agent-acp");
+        fs::write(
+            &launcher,
+            format!(
+                "#!/bin/sh\nexec '{}' '{}' \"$@\"\n",
+                fake_agent_binary().display(),
+                dir.path().display()
+            ),
+        )
+        .unwrap();
+        let mut permissions = fs::metadata(&launcher).unwrap().permissions();
+        std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, 0o755);
+        fs::set_permissions(&launcher, permissions).unwrap();
+        Self { dir }
+    }
+
+    /// O executável que sobe o agente.
+    pub fn executable(&self) -> PathBuf {
+        self.dir.path().join("claude-agent-acp")
+    }
+
+    /// Como o processo `n` subiu: o pid, o grupo, os argumentos e o ambiente.
+    pub fn launch(&self, n: usize) -> Value {
+        let text = fs::read_to_string(self.dir.path().join(format!("launch-{n}.json"))).unwrap();
+        serde_json::from_str(&text).unwrap()
+    }
+
+    /// Os métodos que o processo `n` recebeu, em ordem.
+    pub fn methods(&self, n: usize) -> Vec<String> {
+        let text = fs::read_to_string(self.dir.path().join(format!("received-{n}.jsonl"))).unwrap();
+        text.lines()
+            .filter_map(|line| {
+                let message: Value = serde_json::from_str(line).ok()?;
+                message["method"].as_str().map(str::to_owned)
+            })
+            .collect()
+    }
+}
+
+/// O `initialize` de um Claude Agent com `auth/status` e o login por terminal.
+pub fn agent_handshake() -> Value {
+    json!([
+        { "expect": "initialize" },
+        { "reply": {
+            "protocolVersion": 2,
+            "info": { "name": "@agentclientprotocol/claude-agent-acp", "version": "0.107.0" },
+            "capabilities": { "session": {}, "auth": { "status": {} } },
+            "authMethods": [{
+                "type": "terminal",
+                "methodId": "claude-login",
+                "name": "Entrar com a conta Claude",
+                "args": ["--cli"],
+                "env": [{ "name": "CLAUDE_LOGIN", "value": "1" }],
+            }],
+        } },
+    ])
 }

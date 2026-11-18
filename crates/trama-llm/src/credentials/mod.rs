@@ -43,8 +43,14 @@ pub fn user_dir() -> Option<PathBuf> {
 /// sem home.
 pub fn opencode_cli_auth_files() -> Vec<PathBuf> {
     std::env::home_dir()
-        .map(|home| opencode::default_files(&home))
+        .map(|home| opencode_cli_auth_files_at(&home))
         .unwrap_or_default()
+}
+
+/// Onde o CLI do `OpenCode` guarda o `auth.json` dele a partir desta pasta home, na ordem em que a
+/// chave é procurada.
+pub fn opencode_cli_auth_files_at(home: &Path) -> Vec<PathBuf> {
+    opencode::default_files(home)
 }
 
 /// O provider dono de uma credencial.

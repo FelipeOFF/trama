@@ -1,8 +1,10 @@
 use std::io;
 use std::path::PathBuf;
 
+use trama_acp::RelativeExecutable;
 use trama_core::{ThreadId, TurnId};
 use trama_db::DbError;
+use trama_llm::credentials::CredentialError;
 
 /// Erros do runtime.
 #[derive(Debug, thiserror::Error)]
@@ -32,6 +34,15 @@ pub enum RuntimeError {
     /// A thread já tem um turno aberto. Até a fila (H08), o prompt é recusado.
     #[error("a thread {thread} já tem um turno aberto ({turn}); espere ele terminar")]
     TurnOpen { thread: ThreadId, turn: TurnId },
+    /// As credenciais guardadas não puderam ser lidas ou gravadas.
+    #[error(transparent)]
+    Credentials(#[from] CredentialError),
+    /// O Claude Agent não subiu, não instalou ou não atendeu o pedido.
+    #[error(transparent)]
+    Agent(#[from] trama_acp::Error),
+    /// `TRAMA_CLAUDE_ACP_EXECUTABLE` não aponta um caminho absoluto.
+    #[error(transparent)]
+    AgentExecutable(#[from] RelativeExecutable),
     /// O runtime parou antes de terminar a operação, como a thread do banco que caiu.
     #[error("o runtime parou antes de terminar a operação")]
     Stopped,
