@@ -23,12 +23,12 @@ pub(crate) enum Inbound {
     },
     /// Um pedido de permissão da sessão ou de um subagente dela.
     Permission(
-        Box<schema::RequestPermissionRequest>,
+        Box<crate::PermissionRequest>,
         v2::Responder<schema::RequestPermissionResponse>,
     ),
     /// Um pedido de elicitation da sessão ou de um subagente dela.
     Elicitation(
-        Box<schema::CreateElicitationRequest>,
+        Box<crate::ElicitationRequest>,
         v2::Responder<schema::CreateElicitationResponse>,
     ),
     /// O agente avisou que a elicitation em url terminou.
@@ -352,6 +352,7 @@ impl Routes {
         responder: v2::Responder<schema::RequestPermissionResponse>,
     ) {
         let session = request.session_id.clone();
+        let request = requests::permission(crate::RequestId::from(responder.id()), request);
         self.send(&session, Inbound::Permission(Box::new(request), responder));
     }
 
@@ -362,18 +363,22 @@ impl Routes {
         request: schema::CreateElicitationRequest,
         responder: v2::Responder<schema::CreateElicitationResponse>,
     ) {
-        let Some(session) = requests::elicitation_session(&request).cloned() else {
-            tracing::warn!("cancelled an ACP elicitation that nobody in a turn may answer");
+        let Some(request) = requests::elicitation(crate::RequestId::from(responder.id()), request)
+        else {
             return Open::Elicitation(responder).interrupt();
         };
-        if let schema::ElicitationMode::Url(url) = &request.mode
-            && let Some(table) = self.lock().as_mut()
-        {
-            table
-                .urls
-                .insert(url.elicitation_id.clone(), session.clone());
+        let session = schema::SessionId::new(request.session_id.as_str());
+        let mut table = self.lock();
+        let Some(table) = table.as_mut() else {
+            return Open::Elicitation(responder).interrupt();
+        };
+        if let crate::ElicitationMode::Url { elicitation_id, .. } = &request.mode {
+            table.urls.insert(
+                schema::ElicitationId::new(elicitation_id.as_str()),
+                session.clone(),
+            );
         }
-        self.send(&session, Inbound::Elicitation(Box::new(request), responder));
+        table.send(&session, Inbound::Elicitation(Box::new(request), responder));
     }
 
     /// Avisa o turno que a elicitation em url terminou.

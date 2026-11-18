@@ -14,7 +14,7 @@ use trama_core::{ContentBlock, FailureCategory, StopReason, TurnId};
 
 use crate::error::{agent_error, is_disconnection};
 use crate::process::{Ending, Process, StartReason};
-use crate::requests::{self, Open, Pending};
+use crate::requests::{Open, Pending};
 use crate::routes::{Inbound, Refusal, RouteId};
 use crate::{
     ConfigSetting, Error, Failure, Outcome, Prompt, Replies, RequestId, SessionBinding, TurnEnd,
@@ -337,8 +337,8 @@ impl Turn {
                 }
                 Some(Inbound::Closed(_)) => return Outcome::Cancelled,
                 Some(Inbound::Permission(request, responder)) => {
-                    let id = RequestId::from(responder.id());
-                    let request = requests::permission(id.clone(), *request);
+                    let request = *request;
+                    let id = request.id.clone();
                     let options = request
                         .options
                         .iter()
@@ -350,15 +350,10 @@ impl Turn {
                     }
                 }
                 Some(Inbound::Elicitation(request, responder)) => {
-                    let id = RequestId::from(responder.id());
-                    let open = Open::Elicitation(responder);
-                    match requests::elicitation(id.clone(), *request) {
-                        Some(request) => {
-                            if self.open(id, open, cancelling) {
-                                deliver(sender, TurnEvent::Elicitation(request)).await;
-                            }
-                        }
-                        None => open.interrupt(),
+                    let request = *request;
+                    let id = request.id.clone();
+                    if self.open(id, Open::Elicitation(responder), cancelling) {
+                        deliver(sender, TurnEvent::Elicitation(request)).await;
                     }
                 }
                 Some(Inbound::ElicitationComplete(elicitation_id)) => {
@@ -402,13 +397,7 @@ impl Turn {
             open.interrupt();
             return false;
         }
-        let cancellation = open.cancellation();
-        let watched = id.clone();
-        let watcher = self.withdrawals.spawn(async move {
-            cancellation.cancelled().await;
-            (watched, cancellation)
-        });
-        self.pending.open(id, open, watcher)
+        self.pending.track(id, open, &mut self.withdrawals)
     }
 
     /// A sessão cancelada não fechou: o Trama reinicia o agente, o que encerra as outras sessões

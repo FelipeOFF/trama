@@ -1,12 +1,13 @@
 //! O canal que entrega ao runtime o trabalho da sessão fora de um turno.
 use crate::process::Process;
-use crate::requests::Pending;
+use crate::requests::{Open, Pending};
 use crate::routes::{Inbound, RouteId, Routes};
 use crate::{ElicitationRequest, PermissionRequest, Replies, RequestId};
 use crate::{Error, updates};
 use agent_client_protocol::v2::schema;
 use std::sync::{Arc, Mutex, PoisonError};
 use tokio::sync::mpsc;
+use tokio::task::JoinSet;
 use trama_core::external::ExternalEvent;
 
 /// Um evento da sessão que não pertence a um turno aberto.
@@ -80,10 +81,19 @@ impl Mailbox {
         }
         tokio::spawn(async move {
             let _process = process;
+            let mut withdrawals: JoinSet<(RequestId, agent_client_protocol::RequestCancellation)> =
+                JoinSet::new();
             loop {
                 let inbound = tokio::select! {
                     biased;
                     () = sender.closed() => break,
+                    Some(withdrawn) = withdrawals.join_next(), if !withdrawals.is_empty() => {
+                        if let Ok((id, cancellation)) = withdrawn
+                            && cancellation.is_cancelled() && pending.interrupt(&id) {
+                            let _ = sender.send(SessionEvent::Withdrawn(id));
+                        }
+                        continue;
+                    }
                     inbound = inbound.recv() => inbound,
                 };
                 let event = match inbound {
@@ -99,6 +109,31 @@ impl Mailbox {
                     }
                     Some(Inbound::ElicitationComplete(elicitation_id)) => {
                         Some(SessionEvent::ElicitationComplete { elicitation_id })
+                    }
+                    Some(Inbound::Permission(request, responder)) => {
+                        let request = *request;
+                        let options = request
+                            .options
+                            .iter()
+                            .map(|option| option.option_id.clone())
+                            .collect();
+                        pending
+                            .track(
+                                request.id.clone(),
+                                Open::Permission { options, responder },
+                                &mut withdrawals,
+                            )
+                            .then_some(SessionEvent::Permission(request))
+                    }
+                    Some(Inbound::Elicitation(request, responder)) => {
+                        let request = *request;
+                        pending
+                            .track(
+                                request.id.clone(),
+                                Open::Elicitation(responder),
+                                &mut withdrawals,
+                            )
+                            .then_some(SessionEvent::Elicitation(request))
                     }
                     Some(other) => {
                         other.interrupt();

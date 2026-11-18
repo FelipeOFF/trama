@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use agent_client_protocol::v2::{self, schema};
 use serde_json::{Map, Value};
-use tokio::task::AbortHandle;
+use tokio::task::{AbortHandle, JoinSet};
 use trama_core::external::ToolCallPatch;
 
 use crate::updates;
@@ -308,6 +308,22 @@ impl Open {
 }
 
 impl Pending {
+    /// Acompanha a desistência do agente e mantém o pedido respondível enquanto aberto.
+    pub(crate) fn track(
+        &self,
+        id: RequestId,
+        kind: Open,
+        withdrawals: &mut JoinSet<(RequestId, agent_client_protocol::RequestCancellation)>,
+    ) -> bool {
+        let cancellation = kind.cancellation();
+        let watched = id.clone();
+        let watcher = withdrawals.spawn(async move {
+            cancellation.cancelled().await;
+            (watched, cancellation)
+        });
+        self.open(id, kind, watcher)
+    }
+
     /// Abre o pedido `id`. Depois do fim do turno, o pedido é interrompido na hora.
     pub(crate) fn open(&self, id: RequestId, kind: Open, watcher: AbortHandle) -> bool {
         let mut table = self.lock();
@@ -392,21 +408,6 @@ pub(crate) fn permission(
         description: request.description,
         subject,
         options,
-    }
-}
-
-/// A sessão de uma elicitation, quando ela é de uma sessão e num modo que o Trama mostra.
-pub(crate) fn elicitation_session(
-    request: &schema::CreateElicitationRequest,
-) -> Option<&schema::SessionId> {
-    let scope = match &request.mode {
-        schema::ElicitationMode::Form(form) => &form.scope,
-        schema::ElicitationMode::Url(url) => &url.scope,
-        _ => return None,
-    };
-    match scope {
-        schema::ElicitationScope::Session(scope) => Some(&scope.session_id),
-        _ => None,
     }
 }
 
