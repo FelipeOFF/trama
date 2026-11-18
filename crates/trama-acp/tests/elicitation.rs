@@ -5,7 +5,7 @@
 
 mod common;
 
-use common::{FakeAgent, Script, collect, eventually, next, session};
+use common::{FakeAgent, Script, collect, eventually, next, session, within};
 use serde_json::{Value, json};
 use trama_acp::{
     CancellationToken, ElicitationAnswer, ElicitationMode, ElicitationRequest, Outcome,
@@ -195,6 +195,33 @@ async fn a_pending_elicitation_is_cancelled_when_the_turn_ends() {
             .await,
         [json!({"action": "cancel"})]
     );
+}
+
+#[tokio::test]
+async fn an_elicitation_without_a_session_listener_is_cancelled() {
+    let script = ask_form(
+        Script::new()
+            .handshake()
+            .new_session("sess-1")
+            .expect("terminal/cancel")
+            .reply(json!({})),
+        "unobserved",
+    );
+    let fake = FakeAgent::new(script.response(json!("unobserved")));
+    let (_agent, session) = session(&fake).await;
+    within(session.cancel_terminal(&"ready".into()))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        eventually(|| {
+            let answers = fake.answers(&json!("unobserved"));
+            (!answers.is_empty()).then_some(answers)
+        })
+        .await,
+        [json!({"action": "cancel"})]
+    );
+    assert!(fake.params("session/prompt").is_empty());
 }
 
 #[tokio::test]

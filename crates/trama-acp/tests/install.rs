@@ -258,6 +258,52 @@ async fn the_registry_is_asked_again_with_its_etag_and_a_304_keeps_the_cached_co
 }
 
 #[tokio::test]
+async fn an_http_error_is_not_accepted_as_registry_json() {
+    let server = TestServer::start().await;
+    let mut failure = Reply::json(&json!({"agents": []}));
+    failure.status = 503;
+    server.route(REGISTRY, failure);
+    let root = tempfile::tempdir().unwrap();
+
+    let error = within(installer(&server, root.path()).install())
+        .await
+        .unwrap_err();
+    let trama_acp::install::InstallError::Registry { url, reason } = error else {
+        panic!("expected a registry error, got {error:?}");
+    };
+    assert_eq!(url, server.url(REGISTRY));
+    assert_eq!(reason, "HTTP 503");
+    assert_eq!(server.paths(), [REGISTRY]);
+    assert!(!root.path().join("registry.json").exists());
+    assert!(!root.path().join("claude-acp/cached-installation").exists());
+}
+
+#[tokio::test]
+async fn a_failed_refresh_keeps_the_last_successful_registry() {
+    let fake = FakeAgent::new(Script::new());
+    let server = TestServer::start().await;
+    let archive_path = serve_binary(&server, "0.107.0", agent_zip(&fake));
+    let root = tempfile::tempdir().unwrap();
+    let installer = installer(&server, root.path()).check_every(Duration::ZERO);
+    let installed = within(installer.install()).await.unwrap();
+    let cached = std::fs::read(root.path().join("registry.json")).unwrap();
+    let mut failure = Reply::json(&json!({"agents": []}));
+    failure.status = 503;
+    server.route(REGISTRY, failure);
+
+    assert!(within(installer.update()).await.unwrap().is_none());
+    assert_eq!(installer.current().unwrap().dir(), installed.dir());
+    assert_eq!(
+        std::fs::read(root.path().join("registry.json")).unwrap(),
+        cached
+    );
+    assert_eq!(
+        server.paths(),
+        [REGISTRY.to_owned(), archive_path, REGISTRY.to_owned()]
+    );
+}
+
+#[tokio::test]
 async fn an_archive_with_another_sha256_is_refused_and_nothing_is_installed() {
     let server = TestServer::start().await;
     let path = release("0.107.0", "claude-agent-acp-darwin-arm64.zip");

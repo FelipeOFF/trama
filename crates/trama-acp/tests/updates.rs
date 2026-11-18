@@ -115,6 +115,54 @@ async fn a_tool_call_keeps_the_session_reference_to_its_subagent() {
 }
 
 #[tokio::test]
+async fn added_deleted_and_copied_files_reach_the_tool_card() {
+    let events = turn_with(vec![json!({
+        "sessionUpdate": "tool_call_content_chunk",
+        "toolCallId": "files",
+        "content": {
+            "type": "diff",
+            "changes": [
+                {"operation": "add", "path": "/repo/new.rs"},
+                {"operation": "delete", "path": "/repo/old.rs"},
+                {"operation": "copy", "oldPath": "/repo/template.rs", "path": "/repo/copy.rs"},
+            ],
+        },
+    })])
+    .await;
+    let section = ToolCallSection::Diff(Diff {
+        changes: vec![
+            DiffChange::Add {
+                path: "/repo/new.rs".to_owned(),
+            },
+            DiffChange::Delete {
+                path: "/repo/old.rs".to_owned(),
+            },
+            DiffChange::Copy {
+                old_path: "/repo/template.rs".to_owned(),
+                path: "/repo/copy.rs".to_owned(),
+            },
+        ],
+        patch: None,
+    });
+    assert_eq!(
+        external(&events),
+        [ExternalEvent::ToolCallContent {
+            tool_call_id: "files".into(),
+            section: section.clone(),
+        }]
+    );
+    assert_eq!(
+        content(&events),
+        [ContentBlock::External(ExternalBlock::ToolCall(
+            ExternalToolCall {
+                sections: vec![section],
+                ..ExternalToolCall::new("files")
+            }
+        ))]
+    );
+}
+
+#[tokio::test]
 async fn a_tool_call_becomes_a_card_patched_by_its_id_with_content_diff_and_terminal_sections() {
     let events = turn_with(tool_card_updates()).await;
 
@@ -332,6 +380,43 @@ async fn plans_notices_and_compactions_become_their_events() {
             })),
         ]
     );
+}
+
+#[tokio::test]
+async fn completed_and_cancelled_compactions_keep_their_status_and_summary() {
+    for (wire, status) in [
+        ("completed", CompactionStatus::Completed),
+        ("cancelled", CompactionStatus::Cancelled),
+    ] {
+        let events = turn_with(vec![json!({
+            "sessionUpdate": "compaction_update",
+            "compactionId": "finished",
+            "status": wire,
+            "summary": [{"type": "text", "text": "Resumo final"}],
+            "error": null,
+        })])
+        .await;
+        assert_eq!(
+            external(&events),
+            [ExternalEvent::Compaction(CompactionPatch {
+                compaction_id: "finished".to_owned(),
+                status,
+                summary: Patch::Set(vec![text("Resumo final")]),
+                error: Patch::Cleared,
+            })]
+        );
+        assert_eq!(
+            content(&events),
+            [ContentBlock::External(ExternalBlock::Compaction(
+                Compaction {
+                    compaction_id: "finished".to_owned(),
+                    status,
+                    summary: vec![text("Resumo final")],
+                    error: None,
+                }
+            ))]
+        );
+    }
 }
 
 #[tokio::test]
