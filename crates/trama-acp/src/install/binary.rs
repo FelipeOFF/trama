@@ -1,6 +1,7 @@
 //! O binário de release: baixa o arquivo, confere o SHA-256 do registry e abre no diretório da
 //! instalação (G05).
 
+use std::fmt::Write as _;
 use std::fs::File;
 use std::path::{Component, Path, PathBuf};
 
@@ -14,7 +15,7 @@ use super::registry::{ArchiveFormat, BinaryRelease};
 const DOWNLOAD: &str = ".download";
 
 /// Instala o binário em `dir` e devolve o caminho do comando.
-pub(crate) async fn install(
+pub async fn install(
     http: &reqwest::Client,
     release: &BinaryRelease,
     dir: &Path,
@@ -78,11 +79,13 @@ async fn fetch(http: &reqwest::Client, url: &str, path: &Path) -> Result<String,
             .map_err(InstallError::io(path))?;
     }
     file.flush().await.map_err(InstallError::io(path))?;
-    Ok(hash
-        .finalize()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect())
+    let mut digest = String::new();
+    for byte in hash.finalize() {
+        write!(digest, "{byte:02x}")
+            .map_err(std::io::Error::other)
+            .map_err(InstallError::io(path))?;
+    }
+    Ok(digest)
 }
 
 /// Abre o `.zip` ou o `.tar.gz` em `dir`, com as permissões de cada arquivo, e apaga o baixado.

@@ -128,7 +128,7 @@ pub struct ExternalToolCall {
 impl ExternalToolCall {
     /// Um card novo, com os valores padrão do protocolo.
     pub fn new(tool_call_id: impl Into<ToolCallId>) -> Self {
-        ExternalToolCall {
+        Self {
             tool_call_id: tool_call_id.into(),
             name: None,
             title: None,
@@ -234,7 +234,7 @@ pub struct ExternalTerminal {
 impl ExternalTerminal {
     /// Um terminal sem nada conhecido ainda.
     pub fn new(terminal_id: impl Into<TerminalId>) -> Self {
-        ExternalTerminal {
+        Self {
             terminal_id: terminal_id.into(),
             command: None,
             cwd: None,
@@ -283,7 +283,7 @@ pub enum PlanContent {
 }
 
 impl PlanContent {
-    pub(crate) fn is_empty(&self) -> bool {
+    pub(crate) const fn is_empty(&self) -> bool {
         match self {
             Self::Markdown { markdown, .. } => markdown.is_empty(),
             Self::Items { entries } => entries.is_empty(),
@@ -375,7 +375,7 @@ pub struct Subagent {
 impl Subagent {
     /// Um subagente sem nada conhecido ainda.
     pub fn new(session_id: impl Into<SessionId>) -> Self {
-        Subagent {
+        Self {
             session_id: session_id.into(),
             title: None,
             description: None,
@@ -409,7 +409,7 @@ pub struct SessionMessage {
 impl SessionMessage {
     /// Uma mensagem sem nada conhecido ainda.
     pub fn new(message_id: impl Into<String>) -> Self {
-        SessionMessage {
+        Self {
             message_id: message_id.into(),
             sender_session_id: None,
             recipient_session_id: None,

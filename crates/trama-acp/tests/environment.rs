@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! O ambiente do login shell da pessoa, de onde sai o ambiente do agente (G06), contra um shell
 //! falso.
 

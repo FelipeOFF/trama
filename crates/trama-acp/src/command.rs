@@ -26,7 +26,7 @@ pub struct AgentCommand {
 impl AgentCommand {
     /// O programa, sem argumentos e com o ambiente vazio.
     pub fn new(program: impl Into<PathBuf>) -> Self {
-        AgentCommand {
+        Self {
             program: program.into(),
             args: Vec::new(),
             env: BTreeMap::new(),
@@ -35,18 +35,21 @@ impl AgentCommand {
     }
 
     /// Mais um argumento no fim.
+    #[must_use]
     pub fn arg(mut self, arg: impl Into<OsString>) -> Self {
         self.args.push(arg.into());
         self
     }
 
     /// Uma variável no ambiente do processo, no lugar da que já tinha o mesmo nome.
+    #[must_use]
     pub fn env(mut self, key: impl Into<OsString>, value: impl Into<OsString>) -> Self {
         self.env.insert(key.into(), value.into());
         self
     }
 
     /// Estas variáveis no ambiente do processo, no lugar das que já tinham o mesmo nome.
+    #[must_use]
     pub fn envs<K, V>(mut self, vars: impl IntoIterator<Item = (K, V)>) -> Self
     where
         K: Into<OsString>,
@@ -70,7 +73,7 @@ impl AgentCommand {
     pub fn from_override(value: &OsStr) -> Result<Self, RelativeExecutable> {
         let path = Path::new(value);
         if path.is_absolute() {
-            let mut command = AgentCommand::new(path);
+            let mut command = Self::new(path);
             command.verify_version = true;
             Ok(command)
         } else {

@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Cada `session/update` do agente vira o evento externo correspondente (G03).
 
 mod common;
@@ -83,49 +85,172 @@ async fn tool_cards_use_portuguese_labels_when_a_provider_reads_them() {
 }
 
 #[tokio::test]
-async fn a_tool_call_becomes_a_card_patched_by_its_id_with_content_diff_and_terminal_sections() {
-    let events = turn_with(vec![
-        json!({
-            "sessionUpdate": "tool_call_update",
-            "toolCallId": "call-1",
-            "name": "Edit",
-            "title": "Editar main.rs",
-            "kind": "edit",
-            "status": "in_progress",
-            "locations": [{"path": "/repo/src/main.rs", "line": 3}],
-            "rawInput": {"file": "src/main.rs"},
-        }),
-        json!({
-            "sessionUpdate": "tool_call_content_chunk",
-            "toolCallId": "call-1",
-            "content": {"type": "content", "content": {"type": "text", "text": "editado"}},
-        }),
-        json!({
-            "sessionUpdate": "tool_call_content_chunk",
-            "toolCallId": "call-1",
-            "content": {
-                "type": "diff",
-                "changes": [
-                    {"operation": "modify", "path": "/repo/src/main.rs"},
-                    {"operation": "move", "oldPath": "/repo/a.rs", "path": "/repo/b.rs"},
-                ],
-                "patch": {"format": "git_patch", "text": "diff --git a/x b/x\n"},
-            },
-        }),
-        json!({
-            "sessionUpdate": "tool_call_content_chunk",
-            "toolCallId": "call-1",
-            "content": {"type": "terminal", "terminalId": "term-1"},
-        }),
-        json!({
-            "sessionUpdate": "tool_call_update",
-            "toolCallId": "call-1",
-            "status": "completed",
-            "rawInput": null,
-            "rawOutput": {"ok": true},
-        }),
-    ])
+async fn tool_cards_preserve_the_protocol_kind_and_unknown_kinds_fall_back_to_other() {
+    let cases = [
+        ("read", ToolKind::Read),
+        ("edit", ToolKind::Edit),
+        ("delete", ToolKind::Delete),
+        ("move", ToolKind::Move),
+        ("search", ToolKind::Search),
+        ("execute", ToolKind::Execute),
+        ("think", ToolKind::Think),
+        ("fetch", ToolKind::Fetch),
+        ("switch_mode", ToolKind::SwitchMode),
+        ("future_kind", ToolKind::Other),
+    ];
+    let events = turn_with(
+        cases
+            .iter()
+            .map(|(wire, _)| {
+                json!({"sessionUpdate": "tool_call_update", "toolCallId": wire, "kind": wire})
+            })
+            .collect(),
+    )
     .await;
+    let expected_events: Vec<_> = cases
+        .iter()
+        .map(|(wire, kind)| {
+            ExternalEvent::ToolCall(ToolCallPatch {
+                kind: Patch::Set(*kind),
+                ..ToolCallPatch::new(*wire)
+            })
+        })
+        .collect();
+    let expected_content: Vec<_> = cases
+        .iter()
+        .map(|(wire, kind)| {
+            ContentBlock::External(ExternalBlock::ToolCall(ExternalToolCall {
+                kind: *kind,
+                ..ExternalToolCall::new(*wire)
+            }))
+        })
+        .collect();
+    assert_eq!(external(&events), expected_events);
+    assert_eq!(content(&events), expected_content);
+}
+
+#[tokio::test]
+async fn tool_cards_preserve_every_known_status() {
+    let cases = [
+        ("pending", ToolCallStatus::Pending),
+        ("in_progress", ToolCallStatus::InProgress),
+        ("paused", ToolCallStatus::Paused),
+        ("completed", ToolCallStatus::Completed),
+        ("failed", ToolCallStatus::Failed),
+        ("cancelled", ToolCallStatus::Cancelled),
+    ];
+    let events = turn_with(
+        cases
+            .iter()
+            .map(|(wire, _)| {
+                json!({"sessionUpdate": "tool_call_update", "toolCallId": wire, "status": wire})
+            })
+            .collect(),
+    )
+    .await;
+    let expected_events: Vec<_> = cases
+        .iter()
+        .map(|(wire, status)| {
+            ExternalEvent::ToolCall(ToolCallPatch {
+                status: Patch::Set(*status),
+                ..ToolCallPatch::new(*wire)
+            })
+        })
+        .collect();
+    let expected_content: Vec<_> = cases
+        .iter()
+        .map(|(wire, status)| {
+            ContentBlock::External(ExternalBlock::ToolCall(ExternalToolCall {
+                status: *status,
+                ..ExternalToolCall::new(*wire)
+            }))
+        })
+        .collect();
+    assert_eq!(external(&events), expected_events);
+    assert_eq!(content(&events), expected_content);
+}
+
+#[tokio::test]
+async fn a_tool_call_keeps_the_session_reference_to_its_subagent() {
+    let events = turn_with(vec![json!({
+        "sessionUpdate": "tool_call_content_chunk",
+        "toolCallId": "parent-call",
+        "content": {"type": "session", "sessionId": "child-1"},
+    })])
+    .await;
+    let section = ToolCallSection::Subagent {
+        session_id: "child-1".into(),
+    };
+
+    assert_eq!(
+        external(&events),
+        [ExternalEvent::ToolCallContent {
+            tool_call_id: "parent-call".into(),
+            section: section.clone(),
+        }]
+    );
+    assert_eq!(
+        content(&events),
+        [ContentBlock::External(ExternalBlock::ToolCall(
+            ExternalToolCall {
+                sections: vec![section],
+                ..ExternalToolCall::new("parent-call")
+            }
+        ))]
+    );
+}
+
+#[tokio::test]
+async fn added_deleted_and_copied_files_reach_the_tool_card() {
+    let events = turn_with(vec![json!({
+        "sessionUpdate": "tool_call_content_chunk",
+        "toolCallId": "files",
+        "content": {
+            "type": "diff",
+            "changes": [
+                {"operation": "add", "path": "/repo/new.rs"},
+                {"operation": "delete", "path": "/repo/old.rs"},
+                {"operation": "copy", "oldPath": "/repo/template.rs", "path": "/repo/copy.rs"},
+            ],
+        },
+    })])
+    .await;
+    let section = ToolCallSection::Diff(Diff {
+        changes: vec![
+            DiffChange::Add {
+                path: "/repo/new.rs".to_owned(),
+            },
+            DiffChange::Delete {
+                path: "/repo/old.rs".to_owned(),
+            },
+            DiffChange::Copy {
+                old_path: "/repo/template.rs".to_owned(),
+                path: "/repo/copy.rs".to_owned(),
+            },
+        ],
+        patch: None,
+    });
+    assert_eq!(
+        external(&events),
+        [ExternalEvent::ToolCallContent {
+            tool_call_id: "files".into(),
+            section: section.clone(),
+        }]
+    );
+    assert_eq!(
+        content(&events),
+        [ContentBlock::External(ExternalBlock::ToolCall(
+            ExternalToolCall {
+                sections: vec![section],
+                ..ExternalToolCall::new("files")
+            }
+        ))]
+    );
+}
+
+#[tokio::test]
+async fn a_tool_call_becomes_a_card_patched_by_its_id_with_content_diff_and_terminal_sections() {
+    let events = turn_with(tool_card_updates()).await;
 
     let diff = ToolCallSection::Diff(Diff {
         changes: vec![
@@ -260,48 +385,7 @@ async fn a_terminal_of_the_agent_carries_its_output_decoded_from_base64() {
 
 #[tokio::test]
 async fn plans_notices_and_compactions_become_their_events() {
-    let events = turn_with(vec![
-        json!({
-            "sessionUpdate": "plan_update",
-            "plan": {
-                "type": "items",
-                "planId": "plan-1",
-                "entries": [
-                    {"content": "Ler o código", "priority": "high", "status": "completed"},
-                    {"content": "Escrever o teste", "priority": "medium", "status": "in_progress"},
-                ],
-            },
-        }),
-        json!({
-            "sessionUpdate": "plan_update",
-            "plan": {
-                "type": "items",
-                "planId": "plan-2",
-                "entries": [{"content": "Rascunho", "priority": "low", "status": "pending"}],
-            },
-        }),
-        json!({"sessionUpdate": "plan_removed", "planId": "plan-2"}),
-        json!({
-            "sessionUpdate": "notice",
-            "severity": "warning",
-            "title": "Limite perto",
-            "description": "Faltam 10% do uso",
-        }),
-        json!({"sessionUpdate": "notice", "severity": "shout", "title": "Oi"}),
-        json!({"sessionUpdate": "compaction_update", "compactionId": "comp-1", "status": "in_progress"}),
-        json!({
-            "sessionUpdate": "compaction_summary_chunk",
-            "compactionId": "comp-1",
-            "content": {"type": "text", "text": "Resumo"},
-        }),
-        json!({
-            "sessionUpdate": "compaction_update",
-            "compactionId": "comp-1",
-            "status": "failed",
-            "error": "sem espaço",
-        }),
-    ])
-    .await;
+    let events = turn_with(activity_updates()).await;
 
     let plan = Plan {
         plan_id: "plan-1".to_owned(),
@@ -385,82 +469,49 @@ async fn plans_notices_and_compactions_become_their_events() {
 }
 
 #[tokio::test]
+async fn completed_and_cancelled_compactions_keep_their_status_and_summary() {
+    for (wire, status) in [
+        ("completed", CompactionStatus::Completed),
+        ("cancelled", CompactionStatus::Cancelled),
+    ] {
+        let events = turn_with(vec![json!({
+            "sessionUpdate": "compaction_update",
+            "compactionId": "finished",
+            "status": wire,
+            "summary": [{"type": "text", "text": "Resumo final"}],
+            "error": null,
+        })])
+        .await;
+        assert_eq!(
+            external(&events),
+            [ExternalEvent::Compaction(CompactionPatch {
+                compaction_id: "finished".to_owned(),
+                status,
+                summary: Patch::Set(vec![text("Resumo final")]),
+                error: Patch::Cleared,
+            })]
+        );
+        assert_eq!(
+            content(&events),
+            [ContentBlock::External(ExternalBlock::Compaction(
+                Compaction {
+                    compaction_id: "finished".to_owned(),
+                    status,
+                    summary: vec![text("Resumo final")],
+                    error: None,
+                }
+            ))]
+        );
+    }
+}
+
+#[tokio::test]
 async fn the_state_of_the_session_and_the_background_work_become_their_events() {
-    let events = turn_with(vec![
-        json!({"sessionUpdate": "session_info_update", "title": "Corrigir o login"}),
-        // Sem título: nada muda.
-        json!({"sessionUpdate": "session_info_update", "updatedAt": "2026-11-18T00:00:00Z"}),
-        json!({
-            "sessionUpdate": "usage_update",
-            "used": 1200,
-            "size": 200000,
-            "cost": {"amount": 0.25, "currency": "USD"},
-        }),
-        json!({"sessionUpdate": "usage_update", "used": 1500, "size": 200000}),
-        json!({
-            "sessionUpdate": "available_commands_update",
-            "availableCommands": [
-                {"type": "command", "name": "review", "description": "Revisa o diff"},
-                {
-                    "type": "command",
-                    "name": "plan",
-                    "description": "Planeja",
-                    "input": {"type": "text", "hint": "o que planejar"},
-                },
-                {"type": "macro", "name": "x"},
-            ],
-        }),
-        json!({
-            "sessionUpdate": "config_option_update",
-            "configOptions": [
-                {
-                    "configId": "mode",
-                    "name": "Modo",
-                    "category": "mode",
-                    "type": "select",
-                    "currentValue": "default",
-                    "options": [
-                        {"value": "default", "name": "Manual"},
-                        {"value": "plan", "name": "Plano", "description": "Só planeja"},
-                    ],
-                },
-                {
-                    "configId": "model",
-                    "name": "Modelo",
-                    "category": "model",
-                    "type": "select",
-                    "currentValue": "opus",
-                    "options": [
-                        {"groupId": "claude", "name": "Claude", "options": [{"value": "opus", "name": "Opus"}]},
-                    ],
-                },
-                {
-                    "configId": "fast",
-                    "name": "Rápido",
-                    "description": "Responde mais rápido",
-                    "category": "speed",
-                    "type": "boolean",
-                    "currentValue": true,
-                },
-                {"configId": "dial", "name": "Botão", "type": "dial"},
-            ],
-        }),
-        json!({
-            "sessionUpdate": "state_update",
-            "state": "running",
-            "background": [
-                {"type": "terminal", "terminalId": "term-1"},
-                {"type": "tool_call", "toolCallId": "call-1"},
-                {"type": "subagent", "sessionId": "child-1"},
-                {"type": "daemon", "pid": 3},
-            ],
-        }),
-    ])
-    .await;
+    let events = turn_with(session_updates()).await;
 
     let usage = ContextUsage {
         used: 1500,
-        size: 200000,
+        size: 200_000,
         cost: Some(Cost {
             amount: serde_json::Number::from_f64(0.25).unwrap(),
             currency: "USD".to_owned(),
@@ -478,57 +529,7 @@ async fn the_state_of_the_session_and_the_background_work_become_their_events() 
             input_hint: Some("o que planejar".to_owned()),
         },
     ];
-    let options = vec![
-        ConfigOption {
-            config_id: "mode".to_owned(),
-            name: "Modo".to_owned(),
-            description: None,
-            category: Some(ConfigCategory::Mode),
-            value: ConfigValue::Select {
-                current_value: "default".to_owned(),
-                choices: ConfigChoices::Ungrouped(vec![
-                    ConfigChoice {
-                        value: "default".to_owned(),
-                        name: "Manual".to_owned(),
-                        description: None,
-                    },
-                    ConfigChoice {
-                        value: "plan".to_owned(),
-                        name: "Plano".to_owned(),
-                        description: Some("Só planeja".to_owned()),
-                    },
-                ]),
-            },
-        },
-        ConfigOption {
-            config_id: "model".to_owned(),
-            name: "Modelo".to_owned(),
-            description: None,
-            category: Some(ConfigCategory::Model),
-            value: ConfigValue::Select {
-                current_value: "opus".to_owned(),
-                choices: ConfigChoices::Grouped(vec![ConfigGroup {
-                    group_id: "claude".to_owned(),
-                    name: "Claude".to_owned(),
-                    choices: vec![ConfigChoice {
-                        value: "opus".to_owned(),
-                        name: "Opus".to_owned(),
-                        description: None,
-                    }],
-                }]),
-            },
-        },
-        // Categoria desconhecida fica sem categoria; o tipo desconhecido (`dial`) fica de fora.
-        ConfigOption {
-            config_id: "fast".to_owned(),
-            name: "Rápido".to_owned(),
-            description: Some("Responde mais rápido".to_owned()),
-            category: None,
-            value: ConfigValue::Boolean {
-                current_value: true,
-            },
-        },
-    ];
+    let options = session_options();
     let background = vec![
         BackgroundWork::Terminal {
             terminal_id: "term-1".into(),
@@ -546,7 +547,7 @@ async fn the_state_of_the_session_and_the_background_work_become_their_events() 
             ExternalEvent::Title(Some("Corrigir o login".to_owned())),
             ExternalEvent::Usage {
                 used: 1200,
-                size: 200000,
+                size: 200_000,
                 cost: Patch::Set(Cost {
                     amount: serde_json::Number::from_f64(0.25).unwrap(),
                     currency: "USD".to_owned(),
@@ -554,7 +555,7 @@ async fn the_state_of_the_session_and_the_background_work_become_their_events() 
             },
             ExternalEvent::Usage {
                 used: 1500,
-                size: 200000,
+                size: 200_000,
                 cost: Patch::Unchanged,
             },
             ExternalEvent::Commands(commands.clone()),
@@ -699,6 +700,35 @@ async fn subagents_and_the_messages_between_sessions_become_their_events() {
             })),
         ]
     );
+}
+
+#[tokio::test]
+async fn a_subagent_reports_when_it_requires_action_or_its_state_is_unknown() {
+    for (wire, state) in [
+        ("requires_action", SessionState::RequiresAction),
+        ("unknown", SessionState::Unknown),
+    ] {
+        let events = turn_with(vec![json!({
+            "sessionUpdate": "subagent_update",
+            "sessionId": "waiting-child",
+            "state": {"state": wire},
+        })])
+        .await;
+        assert_eq!(
+            external(&events),
+            [ExternalEvent::Subagent(SubagentPatch {
+                state: Patch::Set(state),
+                ..SubagentPatch::new("waiting-child")
+            })]
+        );
+        assert_eq!(
+            content(&events),
+            [ContentBlock::External(ExternalBlock::Subagent(Subagent {
+                state: Some(state),
+                ..Subagent::new("waiting-child")
+            }))]
+        );
+    }
 }
 
 #[tokio::test]
@@ -858,4 +888,219 @@ async fn plano_markdown_vira_evento_conteudo_e_texto_para_o_provider() {
             text: "Plano:\n# Plano\n\n- Conferir o ACP".into()
         }]
     );
+}
+
+fn tool_card_updates() -> Vec<Value> {
+    vec![
+        json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "call-1",
+            "name": "Edit",
+            "title": "Editar main.rs",
+            "kind": "edit",
+            "status": "in_progress",
+            "locations": [{"path": "/repo/src/main.rs", "line": 3}],
+            "rawInput": {"file": "src/main.rs"},
+        }),
+        json!({
+            "sessionUpdate": "tool_call_content_chunk",
+            "toolCallId": "call-1",
+            "content": {"type": "content", "content": {"type": "text", "text": "editado"}},
+        }),
+        json!({
+            "sessionUpdate": "tool_call_content_chunk",
+            "toolCallId": "call-1",
+            "content": {
+                "type": "diff",
+                "changes": [
+                    {"operation": "modify", "path": "/repo/src/main.rs"},
+                    {"operation": "move", "oldPath": "/repo/a.rs", "path": "/repo/b.rs"},
+                ],
+                "patch": {"format": "git_patch", "text": "diff --git a/x b/x\n"},
+            },
+        }),
+        json!({
+            "sessionUpdate": "tool_call_content_chunk",
+            "toolCallId": "call-1",
+            "content": {"type": "terminal", "terminalId": "term-1"},
+        }),
+        json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "call-1",
+            "status": "completed",
+            "rawInput": null,
+            "rawOutput": {"ok": true},
+        }),
+    ]
+}
+
+fn activity_updates() -> Vec<Value> {
+    vec![
+        json!({
+            "sessionUpdate": "plan_update",
+            "plan": {
+                "type": "items",
+                "planId": "plan-1",
+                "entries": [
+                    {"content": "Ler o código", "priority": "high", "status": "completed"},
+                    {"content": "Escrever o teste", "priority": "medium", "status": "in_progress"},
+                ],
+            },
+        }),
+        json!({
+            "sessionUpdate": "plan_update",
+            "plan": {
+                "type": "items",
+                "planId": "plan-2",
+                "entries": [{"content": "Rascunho", "priority": "low", "status": "pending"}],
+            },
+        }),
+        json!({"sessionUpdate": "plan_removed", "planId": "plan-2"}),
+        json!({
+            "sessionUpdate": "notice",
+            "severity": "warning",
+            "title": "Limite perto",
+            "description": "Faltam 10% do uso",
+        }),
+        json!({"sessionUpdate": "notice", "severity": "shout", "title": "Oi"}),
+        json!({"sessionUpdate": "compaction_update", "compactionId": "comp-1", "status": "in_progress"}),
+        json!({
+            "sessionUpdate": "compaction_summary_chunk",
+            "compactionId": "comp-1",
+            "content": {"type": "text", "text": "Resumo"},
+        }),
+        json!({
+            "sessionUpdate": "compaction_update",
+            "compactionId": "comp-1",
+            "status": "failed",
+            "error": "sem espaço",
+        }),
+    ]
+}
+
+fn session_updates() -> Vec<Value> {
+    vec![
+        json!({"sessionUpdate": "session_info_update", "title": "Corrigir o login"}),
+        // Sem título: nada muda.
+        json!({"sessionUpdate": "session_info_update", "updatedAt": "2026-11-18T00:00:00Z"}),
+        json!({
+            "sessionUpdate": "usage_update",
+            "used": 1200,
+            "size": 200_000,
+            "cost": {"amount": 0.25, "currency": "USD"},
+        }),
+        json!({"sessionUpdate": "usage_update", "used": 1500, "size": 200_000}),
+        json!({
+            "sessionUpdate": "available_commands_update",
+            "availableCommands": [
+                {"type": "command", "name": "review", "description": "Revisa o diff"},
+                {
+                    "type": "command",
+                    "name": "plan",
+                    "description": "Planeja",
+                    "input": {"type": "text", "hint": "o que planejar"},
+                },
+                {"type": "macro", "name": "x"},
+            ],
+        }),
+        json!({
+            "sessionUpdate": "config_option_update",
+            "configOptions": [
+                {
+                    "configId": "mode",
+                    "name": "Modo",
+                    "category": "mode",
+                    "type": "select",
+                    "currentValue": "default",
+                    "options": [
+                        {"value": "default", "name": "Manual"},
+                        {"value": "plan", "name": "Plano", "description": "Só planeja"},
+                    ],
+                },
+                {
+                    "configId": "model",
+                    "name": "Modelo",
+                    "category": "model",
+                    "type": "select",
+                    "currentValue": "opus",
+                    "options": [
+                        {"groupId": "claude", "name": "Claude", "options": [{"value": "opus", "name": "Opus"}]},
+                    ],
+                },
+                {
+                    "configId": "fast",
+                    "name": "Rápido",
+                    "description": "Responde mais rápido",
+                    "category": "speed",
+                    "type": "boolean",
+                    "currentValue": true,
+                },
+                {"configId": "dial", "name": "Botão", "type": "dial"},
+            ],
+        }),
+        json!({
+            "sessionUpdate": "state_update",
+            "state": "running",
+            "background": [
+                {"type": "terminal", "terminalId": "term-1"},
+                {"type": "tool_call", "toolCallId": "call-1"},
+                {"type": "subagent", "sessionId": "child-1"},
+                {"type": "daemon", "pid": 3},
+            ],
+        }),
+    ]
+}
+
+fn session_options() -> Vec<ConfigOption> {
+    vec![
+        ConfigOption {
+            config_id: "mode".to_owned(),
+            name: "Modo".to_owned(),
+            description: None,
+            category: Some(ConfigCategory::Mode),
+            value: ConfigValue::Select {
+                current_value: "default".to_owned(),
+                choices: ConfigChoices::Ungrouped(vec![
+                    ConfigChoice {
+                        value: "default".to_owned(),
+                        name: "Manual".to_owned(),
+                        description: None,
+                    },
+                    ConfigChoice {
+                        value: "plan".to_owned(),
+                        name: "Plano".to_owned(),
+                        description: Some("Só planeja".to_owned()),
+                    },
+                ]),
+            },
+        },
+        ConfigOption {
+            config_id: "model".to_owned(),
+            name: "Modelo".to_owned(),
+            description: None,
+            category: Some(ConfigCategory::Model),
+            value: ConfigValue::Select {
+                current_value: "opus".to_owned(),
+                choices: ConfigChoices::Grouped(vec![ConfigGroup {
+                    group_id: "claude".to_owned(),
+                    name: "Claude".to_owned(),
+                    choices: vec![ConfigChoice {
+                        value: "opus".to_owned(),
+                        name: "Opus".to_owned(),
+                        description: None,
+                    }],
+                }]),
+            },
+        },
+        // Categoria desconhecida fica sem categoria; o tipo desconhecido (`dial`) fica de fora.
+        ConfigOption {
+            config_id: "fast".to_owned(),
+            name: "Rápido".to_owned(),
+            description: Some("Responde mais rápido".to_owned()),
+            category: None,
+            value: ConfigValue::Boolean {
+                current_value: true,
+            },
+        },
+    ]
 }

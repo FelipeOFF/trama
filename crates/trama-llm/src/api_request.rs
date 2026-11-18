@@ -6,7 +6,7 @@ use trama_core::{ContentBlock, Reasoning, Role, ThreadId};
 use crate::{Intent, Request, Thinking, ToolChoice, ToolDefinition};
 
 #[derive(Debug)]
-pub(crate) struct ApiRequest {
+pub struct ApiRequest {
     pub model: String,
     pub system: Option<String>,
     pub messages: Vec<ApiMessage>,
@@ -19,14 +19,14 @@ pub(crate) struct ApiRequest {
 }
 
 #[derive(Debug)]
-pub(crate) struct ApiMessage {
+pub struct ApiMessage {
     pub role: Role,
     pub content: Vec<ApiBlock>,
 }
 
 /// As APIs recebem texto no lugar do conteúdo de agentes externos.
 #[derive(Debug)]
-pub(crate) enum ApiBlock {
+pub enum ApiBlock {
     Text {
         text: String,
     },

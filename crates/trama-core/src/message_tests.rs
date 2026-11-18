@@ -145,138 +145,10 @@ fn content_stored_at_v2_reads_its_signed_thinking_as_anthropic_and_the_rest_with
 /// Um bloco externo de cada tipo, com cada tipo de conteúdo e de seção de tool call.
 fn every_external_block() -> Vec<ContentBlock> {
     use crate::external::*;
-    let content = vec![
-        ExternalContent::Text {
-            text: "Li o main.".to_owned(),
-        },
-        ExternalContent::Image {
-            mime_type: "image/png".to_owned(),
-            data: "iVBORw0KGgo=".to_owned(),
-            uri: Some("file:///repo/tela.png".to_owned()),
-        },
-        ExternalContent::Audio {
-            mime_type: "audio/wav".to_owned(),
-            data: "UklGRg==".to_owned(),
-        },
-        ExternalContent::ResourceLink {
-            uri: "file:///repo/src/main.rs".to_owned(),
-            name: "main.rs".to_owned(),
-            title: Some("O main".to_owned()),
-            description: None,
-            mime_type: Some("text/x-rust".to_owned()),
-            size: Some(12),
-        },
-        ExternalContent::TextResource {
-            uri: "file:///repo/src/lib.rs".to_owned(),
-            mime_type: None,
-            text: "pub mod a;".to_owned(),
-        },
-        ExternalContent::BlobResource {
-            uri: "file:///repo/logo.bin".to_owned(),
-            mime_type: Some("application/octet-stream".to_owned()),
-            blob: "AAEC".to_owned(),
-        },
-    ];
-    let card = ExternalToolCall {
-        name: Some("Edit".to_owned()),
-        title: Some("Editando o main".to_owned()),
-        kind: ToolKind::Edit,
-        status: ToolCallStatus::Completed,
-        locations: vec![ToolCallLocation {
-            path: "/repo/src/main.rs".to_owned(),
-            line: None,
-        }],
-        raw_input: Some(serde_json::json!({ "file_path": "/repo/src/main.rs" })),
-        raw_output: Some(serde_json::json!({ "ok": true })),
-        sections: vec![
-            ToolCallSection::Content(content[0].clone()),
-            ToolCallSection::Diff(Diff {
-                changes: vec![
-                    DiffChange::Add {
-                        path: "/repo/a.rs".to_owned(),
-                    },
-                    DiffChange::Delete {
-                        path: "/repo/b.rs".to_owned(),
-                    },
-                    DiffChange::Modify {
-                        path: "/repo/c.rs".to_owned(),
-                    },
-                    DiffChange::Move {
-                        old_path: "/repo/d.rs".to_owned(),
-                        path: "/repo/e.rs".to_owned(),
-                    },
-                    DiffChange::Copy {
-                        old_path: "/repo/f.rs".to_owned(),
-                        path: "/repo/g.rs".to_owned(),
-                    },
-                ],
-                patch: None,
-            }),
-            ToolCallSection::Terminal {
-                terminal_id: "term_1".into(),
-            },
-            ToolCallSection::Subagent {
-                session_id: "sess_child".into(),
-            },
-        ],
-        ..ExternalToolCall::new("toolu_1")
-    };
-    let session = ExternalSession {
-        title: Some("Ler o main".to_owned()),
-        usage: Some(ContextUsage {
-            used: 1_000,
-            size: 200_000,
-            cost: Some(Cost {
-                amount: serde_json::Number::from_f64(0.0125).unwrap(),
-                currency: "USD".to_owned(),
-            }),
-        }),
-        commands: vec![Command {
-            name: "review".to_owned(),
-            description: "Revisa".to_owned(),
-            input_hint: None,
-        }],
-        config_options: vec![
-            ConfigOption {
-                config_id: "model".to_owned(),
-                name: "Modelo".to_owned(),
-                description: None,
-                category: Some(ConfigCategory::Model),
-                value: ConfigValue::Select {
-                    current_value: "opus".to_owned(),
-                    choices: ConfigChoices::Grouped(vec![ConfigGroup {
-                        group_id: "claude".to_owned(),
-                        name: "Claude".to_owned(),
-                        choices: vec![ConfigChoice {
-                            value: "opus".to_owned(),
-                            name: "Opus".to_owned(),
-                            description: None,
-                        }],
-                    }]),
-                },
-            },
-            ConfigOption {
-                config_id: "fast".to_owned(),
-                name: "Rápido".to_owned(),
-                description: Some("Responde antes".to_owned()),
-                category: None,
-                value: ConfigValue::Boolean {
-                    current_value: true,
-                },
-            },
-        ],
-        background: vec![
-            BackgroundWork::Terminal {
-                terminal_id: "term_1".into(),
-            },
-            BackgroundWork::ToolCall {
-                tool_call_id: "toolu_1".into(),
-            },
-            BackgroundWork::Subagent {
-                session_id: "sess_child".into(),
-            },
-        ],
-    };
+    let content = external_content_fixture();
+    let card = external_card_fixture(&content);
+    let session = external_session_fixture();
+
     [
         ExternalBlock::Message(ExternalMessage {
             kind: MessageKind::Thought,
@@ -396,4 +268,150 @@ fn roles_have_their_stored_names_and_read_back_from_them() {
             value: "tool".to_owned()
         })
     );
+}
+
+fn external_content_fixture() -> Vec<crate::external::ExternalContent> {
+    use crate::external::ExternalContent;
+    vec![
+        ExternalContent::Text {
+            text: "Li o main.".to_owned(),
+        },
+        ExternalContent::Image {
+            mime_type: "image/png".to_owned(),
+            data: "iVBORw0KGgo=".to_owned(),
+            uri: Some("file:///repo/tela.png".to_owned()),
+        },
+        ExternalContent::Audio {
+            mime_type: "audio/wav".to_owned(),
+            data: "UklGRg==".to_owned(),
+        },
+        ExternalContent::ResourceLink {
+            uri: "file:///repo/src/main.rs".to_owned(),
+            name: "main.rs".to_owned(),
+            title: Some("O main".to_owned()),
+            description: None,
+            mime_type: Some("text/x-rust".to_owned()),
+            size: Some(12),
+        },
+        ExternalContent::TextResource {
+            uri: "file:///repo/src/lib.rs".to_owned(),
+            mime_type: None,
+            text: "pub mod a;".to_owned(),
+        },
+        ExternalContent::BlobResource {
+            uri: "file:///repo/logo.bin".to_owned(),
+            mime_type: Some("application/octet-stream".to_owned()),
+            blob: "AAEC".to_owned(),
+        },
+    ]
+}
+
+fn external_session_fixture() -> crate::external::ExternalSession {
+    use crate::external::*;
+    ExternalSession {
+        title: Some("Ler o main".to_owned()),
+        usage: Some(ContextUsage {
+            used: 1_000,
+            size: 200_000,
+            cost: Some(Cost {
+                amount: serde_json::Number::from_f64(0.0125).unwrap(),
+                currency: "USD".to_owned(),
+            }),
+        }),
+        commands: vec![Command {
+            name: "review".to_owned(),
+            description: "Revisa".to_owned(),
+            input_hint: None,
+        }],
+        config_options: vec![
+            ConfigOption {
+                config_id: "model".to_owned(),
+                name: "Modelo".to_owned(),
+                description: None,
+                category: Some(ConfigCategory::Model),
+                value: ConfigValue::Select {
+                    current_value: "opus".to_owned(),
+                    choices: ConfigChoices::Grouped(vec![ConfigGroup {
+                        group_id: "claude".to_owned(),
+                        name: "Claude".to_owned(),
+                        choices: vec![ConfigChoice {
+                            value: "opus".to_owned(),
+                            name: "Opus".to_owned(),
+                            description: None,
+                        }],
+                    }]),
+                },
+            },
+            ConfigOption {
+                config_id: "fast".to_owned(),
+                name: "Rápido".to_owned(),
+                description: Some("Responde antes".to_owned()),
+                category: None,
+                value: ConfigValue::Boolean {
+                    current_value: true,
+                },
+            },
+        ],
+        background: vec![
+            BackgroundWork::Terminal {
+                terminal_id: "term_1".into(),
+            },
+            BackgroundWork::ToolCall {
+                tool_call_id: "toolu_1".into(),
+            },
+            BackgroundWork::Subagent {
+                session_id: "sess_child".into(),
+            },
+        ],
+    }
+}
+
+fn external_card_fixture(
+    content: &[crate::external::ExternalContent],
+) -> crate::external::ExternalToolCall {
+    use crate::external::*;
+    ExternalToolCall {
+        name: Some("Edit".to_owned()),
+        title: Some("Editando o main".to_owned()),
+        kind: ToolKind::Edit,
+        status: ToolCallStatus::Completed,
+        locations: vec![ToolCallLocation {
+            path: "/repo/src/main.rs".to_owned(),
+            line: None,
+        }],
+        raw_input: Some(serde_json::json!({ "file_path": "/repo/src/main.rs" })),
+        raw_output: Some(serde_json::json!({ "ok": true })),
+        sections: vec![
+            ToolCallSection::Content(content[0].clone()),
+            ToolCallSection::Diff(Diff {
+                changes: vec![
+                    DiffChange::Add {
+                        path: "/repo/a.rs".to_owned(),
+                    },
+                    DiffChange::Delete {
+                        path: "/repo/b.rs".to_owned(),
+                    },
+                    DiffChange::Modify {
+                        path: "/repo/c.rs".to_owned(),
+                    },
+                    DiffChange::Move {
+                        old_path: "/repo/d.rs".to_owned(),
+                        path: "/repo/e.rs".to_owned(),
+                    },
+                    DiffChange::Copy {
+                        old_path: "/repo/f.rs".to_owned(),
+                        path: "/repo/g.rs".to_owned(),
+                    },
+                ],
+                patch: None,
+            }),
+            ToolCallSection::Terminal {
+                terminal_id: "term_1".into(),
+            },
+            ToolCallSection::Subagent {
+                session_id: "sess_child".into(),
+            },
+        ],
+        ..ExternalToolCall::new("toolu_1")
+    }
 }

@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Eventos da sessão entre turnos, observados pelo runtime (G03).
 mod common;
 
@@ -27,6 +29,52 @@ async fn updates_antes_e_depois_do_turno_chegam_no_canal_da_sessao() {
     assert!(
         matches!(within(events.next()).await, Some(SessionEvent::External(ExternalEvent::Title(Some(ref title)))) if title == "Depois")
     );
+}
+
+#[tokio::test]
+async fn dropping_a_child_session_returns_its_updates_to_the_parent_listener() {
+    let fake = FakeAgent::new(
+        Script::new()
+            .handshake()
+            .new_session("parent")
+            .expect("terminal/cancel")
+            .reply(json!({}))
+            .update(
+                "parent",
+                json!({"sessionUpdate": "subagent_update", "sessionId": "child"}),
+            )
+            .new_session("child")
+            .expect("terminal/cancel")
+            .reply(json!({}))
+            .update(
+                "child",
+                json!({"sessionUpdate": "session_info_update", "title": "Continuando"}),
+            ),
+    );
+    let (agent, parent) = common::session(&fake).await;
+    let mut events = parent.events().unwrap();
+    within(parent.cancel_terminal(&"announce".into()))
+        .await
+        .unwrap();
+    assert!(matches!(
+        within(events.next()).await,
+        Some(SessionEvent::External(ExternalEvent::Subagent(_)))
+    ));
+
+    let child = common::open_session(&agent).await;
+    assert_eq!(child.id().as_str(), "child");
+    drop(child);
+    within(parent.cancel_terminal(&"report".into()))
+        .await
+        .unwrap();
+    assert_eq!(
+        within(events.next()).await,
+        Some(SessionEvent::Child {
+            session_id: "child".into(),
+            event: ExternalEvent::Title(Some("Continuando".to_owned())),
+        })
+    );
+    assert!(fake.params("session/prompt").is_empty());
 }
 
 #[tokio::test]

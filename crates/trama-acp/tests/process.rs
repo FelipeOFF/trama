@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! O processo do agente (G06): ambiente, grupo de processos, stderr, morte e reinício, contra o
 //! agente falso.
 

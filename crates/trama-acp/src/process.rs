@@ -50,21 +50,21 @@ pub enum StartReason {
 
 impl StartReason {
     /// Por que o Trama parou o processo anterior para subir um com este motivo.
-    fn why(self) -> &'static str {
+    const fn why(self) -> &'static str {
         match self {
-            StartReason::FirstUse => "para subi-lo do zero",
-            StartReason::AfterFailure => "depois de uma falha",
-            StartReason::Update => "para usar a versão nova",
-            StartReason::UpdateFailed => "para voltar à versão anterior, porque a nova não subiu",
-            StartReason::CloseFailed => "para parar o trabalho de uma sessão que não fechou",
-            StartReason::SignIn => "para ele ler o login novo",
+            Self::FirstUse => "para subi-lo do zero",
+            Self::AfterFailure => "depois de uma falha",
+            Self::Update => "para usar a versão nova",
+            Self::UpdateFailed => "para voltar à versão anterior, porque a nova não subiu",
+            Self::CloseFailed => "para parar o trabalho de uma sessão que não fechou",
+            Self::SignIn => "para ele ler o login novo",
         }
     }
 }
 
 /// Como um processo do agente acabou.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Ending {
+pub enum Ending {
     /// O processo saiu.
     Exited(ExitStatus),
     /// O agente fechou o stdout e não saiu; o Trama matou o grupo.
@@ -77,15 +77,15 @@ impl Ending {
     /// A falha do turno que estava aberto quando o processo acabou: o parcial fica (G06).
     pub(crate) fn failure(self) -> Failure {
         let message = match self {
-            Ending::Exited(status) => format!(
+            Self::Exited(status) => format!(
                 "o processo do agente saiu {} antes de a resposta terminar. O parcial ficou, e \
                  nada foi reenviado.",
                 Exit(status)
             ),
-            Ending::ConnectionEnded => "a conexão com o agente acabou antes de a resposta \
+            Self::ConnectionEnded => "a conexão com o agente acabou antes de a resposta \
                                         terminar. O parcial ficou, e nada foi reenviado."
                 .to_owned(),
-            Ending::Restarted(reason) => format!(
+            Self::Restarted(reason) => format!(
                 "o Trama reiniciou o agente {}, o que encerrou esta resposta. O parcial ficou, e \
                  nada foi reenviado.",
                 reason.why()
@@ -95,16 +95,16 @@ impl Ending {
     }
 
     /// Por que o próximo processo sobe.
-    pub(crate) fn next_start(self) -> StartReason {
+    pub(crate) const fn next_start(self) -> StartReason {
         match self {
-            Ending::Restarted(reason) => reason,
-            Ending::Exited(_) | Ending::ConnectionEnded => StartReason::AfterFailure,
+            Self::Restarted(reason) => reason,
+            Self::Exited(_) | Self::ConnectionEnded => StartReason::AfterFailure,
         }
     }
 }
 
 /// Como um processo saiu, para a pessoa ler.
-pub(crate) struct Exit(pub(crate) ExitStatus);
+pub struct Exit(pub(crate) ExitStatus);
 
 impl fmt::Display for Exit {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -118,7 +118,7 @@ impl fmt::Display for Exit {
 
 /// O fim do stderr do agente.
 #[derive(Debug, Default)]
-pub(crate) struct StderrTail(Mutex<VecDeque<u8>>);
+pub struct StderrTail(Mutex<VecDeque<u8>>);
 
 impl StderrTail {
     /// O que está guardado, como texto.
@@ -156,7 +156,7 @@ impl Group {
             .id()
             .and_then(|id| i32::try_from(id).ok())
             .and_then(Pid::from_raw);
-        Group {
+        Self {
             leader,
             killed: Arc::new(AtomicBool::new(false)),
         }
@@ -179,7 +179,7 @@ impl Group {
 
 /// Um processo do agente rodando, com a conexão já negociada em ACP v2.
 #[derive(Debug)]
-pub(crate) struct Process {
+pub struct Process {
     pub(crate) connection: v2::ConnectionTo<acp::Agent>,
     pub(crate) routes: Routes,
     pub(crate) deadlines: Deadlines,
@@ -207,10 +207,10 @@ struct Starting {
 }
 
 impl Starting {
-    fn ready(mut self) -> JoinHandle<()> {
-        self.driver
-            .take()
-            .expect("o driver existe até a conexão ficar pronta")
+    fn ready(mut self) -> Result<JoinHandle<()>, Error> {
+        self.driver.take().ok_or(Error::Disconnected {
+            method: "initialize",
+        })
     }
 }
 
@@ -234,7 +234,7 @@ impl Process {
         stderr: Arc<StderrTail>,
         auth: AuthUpdates,
         installation: Option<crate::install::Installation>,
-    ) -> Result<Arc<Process>, Error> {
+    ) -> Result<Arc<Self>, Error> {
         let mut child = Command::new(&command.program)
             .args(&command.args)
             .env_clear()
@@ -250,12 +250,21 @@ impl Process {
                 source,
             })?;
         let group = Group::of(&child);
-        let stdin = child.stdin.take().expect("stdin usa pipe");
-        let stdout = child.stdout.take().expect("stdout usa pipe");
+        let stdin = child.stdin.take().ok_or_else(|| Error::Spawn {
+            program: command.program.clone(),
+            source: std::io::Error::other("o processo do agente não abriu o pipe de stdin"),
+        })?;
+        let stdout = child.stdout.take().ok_or_else(|| Error::Spawn {
+            program: command.program.clone(),
+            source: std::io::Error::other("o processo do agente não abriu o pipe de stdout"),
+        })?;
         let transport = acp::ByteStreams::new(stdin.compat_write(), stdout.compat());
         stderr.clear();
         let stderr = tokio::spawn(keep_tail(
-            child.stderr.take().expect("stderr usa pipe"),
+            child.stderr.take().ok_or_else(|| Error::Spawn {
+                program: command.program.clone(),
+                source: std::io::Error::other("o processo do agente não abriu o pipe de stderr"),
+            })?,
             stderr,
         ));
 
@@ -303,7 +312,7 @@ impl Process {
                 reported: init.info.version,
             });
         }
-        Ok(Arc::new(Process {
+        Ok(Arc::new(Self {
             connection,
             routes,
             deadlines,
@@ -311,7 +320,7 @@ impl Process {
             init,
             ending,
             group,
-            driver: starting.ready(),
+            driver: starting.ready()?,
             _installation: installation,
         }))
     }
@@ -368,7 +377,7 @@ impl Process {
     pub(crate) async fn ending(&self) -> Ending {
         let mut ending = self.ending.subscribe();
         match ending.wait_for(Option::is_some).await {
-            Ok(ending) => ending.expect("a espera terminou com o fim do processo"),
+            Ok(ending) => ending.unwrap_or(Ending::ConnectionEnded),
             // O `Process` guarda o sender: o canal não fecha enquanto há quem pergunte.
             Err(_) => Ending::ConnectionEnded,
         }

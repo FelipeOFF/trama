@@ -1,4 +1,4 @@
-//! O agente falso (`src/bin/fake_agent`) visto dos testes: o roteiro, o comando que o sobe e as
+//! O agente falso (`tests/support/fake_agent.rs`) visto dos testes: o roteiro, o comando que o sobe e as
 //! mensagens que ele recebeu.
 
 use std::collections::BTreeMap;
@@ -16,7 +16,7 @@ pub struct Script {
 
 impl Script {
     pub fn new() -> Self {
-        Script::default()
+        Self::default()
     }
 
     /// Espera a próxima mensagem com este método; um pedido vira o pedido corrente.
@@ -27,6 +27,14 @@ impl Script {
     /// Responde ao pedido corrente com este `result`.
     pub fn reply(self, result: Value) -> Self {
         self.step(json!({"reply": result}))
+    }
+
+    pub fn save_request(self, name: &str) -> Self {
+        self.step(json!({"save_request": name}))
+    }
+
+    pub fn reply_saved(self, name: &str, result: Value) -> Self {
+        self.step(json!({"reply_saved": {"name": name, "result": result}}))
     }
 
     /// Responde ao pedido corrente com um erro JSON-RPC.
@@ -150,7 +158,7 @@ pub struct Launch {
 impl FakeAgent {
     /// Um agente que sobe uma vez, com este roteiro.
     pub fn new(script: Script) -> Self {
-        FakeAgent::relaunching([script])
+        Self::relaunching([script])
     }
 
     /// Um agente que sobe uma vez por roteiro, com o mesmo comando: o primeiro processo segue o
@@ -160,7 +168,7 @@ impl FakeAgent {
         let launches: Vec<Vec<Value>> = scripts.into_iter().map(|script| script.steps).collect();
         let launches = serde_json::to_vec_pretty(&launches).unwrap();
         std::fs::write(dir.path().join("script.json"), launches).unwrap();
-        FakeAgent { dir }
+        Self { dir }
     }
 
     /// O comando que sobe o agente falso com estes roteiros.

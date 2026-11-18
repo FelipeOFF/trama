@@ -1,6 +1,6 @@
 //! A instalação e a atualização do Claude Agent (`claude-agent-acp`), como na referência (G05).
 //!
-//! O [`Installer`] tira a versão do registry público do ACP (com cache e ETag), prefere o binário
+//! O [`Installer`] tira a versão do registry público do ACP (com cache e `ETag`), prefere o binário
 //! de release da plataforma, conferido pelo SHA-256 do registry, e cai no npm com o Node.js do
 //! sistema quando não há binário. Cada versão fica num diretório próprio dentro da raiz, e um
 //! ponteiro diz qual é a atual:
@@ -57,16 +57,19 @@ const UPDATE_CHECK: &str = "update-check.json";
 const RECORD: &str = "installation.json";
 const PREFIX: &str = "agent-";
 
-pub(crate) fn minimum_version() -> semver::Version {
-    semver::Version::parse(MINIMUM_VERSION).expect("MINIMUM_VERSION é uma versão semver")
+pub(crate) const fn minimum_version() -> semver::Version {
+    semver::Version::new(0, 100, 0)
 }
 
 /// A chave da plataforma no registry do ACP, como `darwin-aarch64`, ou `None` onde o Claude
 /// Agent não publica binário.
 pub fn platform() -> Option<&'static str> {
     use std::env::consts::{ARCH, OS};
-    let musl = cfg!(target_env = "musl");
-    Some(match (OS, ARCH, musl) {
+    platform_for(OS, ARCH, cfg!(target_env = "musl"))
+}
+
+fn platform_for(os: &str, arch: &str, musl: bool) -> Option<&'static str> {
+    Some(match (os, arch, musl) {
         ("macos", "aarch64", _) => "darwin-aarch64",
         ("macos", "x86_64", _) => "darwin-x86_64",
         ("linux", "aarch64", false) => "linux-aarch64",
@@ -79,6 +82,10 @@ pub fn platform() -> Option<&'static str> {
     })
 }
 
+#[cfg(test)]
+#[path = "platform_tests.rs"]
+mod platform_tests;
+
 /// Instala e atualiza o Claude Agent numa raiz própria.
 #[derive(Debug, Clone)]
 pub struct Installer {
@@ -89,14 +96,14 @@ pub struct Installer {
     node: Option<PathBuf>,
     environment: Vec<(OsString, OsString)>,
     check_every: Duration,
-    http: reqwest::Client,
+    http: Result<reqwest::Client, Arc<reqwest::Error>>,
 }
 
 impl Installer {
     /// Um instalador em `root`, com o registry e as releases públicos, a plataforma desta
     /// máquina, o Node.js do PATH e a checagem a cada [`CHECK_EVERY`].
     pub fn new(root: impl Into<PathBuf>) -> Self {
-        Installer {
+        Self {
             root: root.into(),
             registry_url: REGISTRY_URL.to_owned(),
             releases_url: RELEASES_URL.to_owned(),
@@ -107,29 +114,33 @@ impl Installer {
             http: reqwest::Client::builder()
                 .connect_timeout(Duration::from_secs(10))
                 .build()
-                .expect("o cliente HTTP monta com a configuração fixa do Trama"),
+                .map_err(Arc::new),
         }
     }
 
     /// Outro endereço do registry.
+    #[must_use]
     pub fn registry_url(mut self, url: impl Into<String>) -> Self {
         self.registry_url = url.into();
         self
     }
 
     /// Outro prefixo das releases de onde o binário pode vir.
+    #[must_use]
     pub fn releases_url(mut self, prefix: impl Into<String>) -> Self {
         self.releases_url = prefix.into();
         self
     }
 
     /// Outra chave de plataforma do registry.
+    #[must_use]
     pub fn platform(mut self, platform: impl Into<String>) -> Self {
         self.platform = Some(platform.into());
         self
     }
 
     /// O Node.js configurado para o npm; sem ele, vale o primeiro `node` do PATH do ambiente.
+    #[must_use]
     pub fn node(mut self, node: impl Into<PathBuf>) -> Self {
         self.node = Some(node.into());
         self
@@ -137,6 +148,7 @@ impl Installer {
 
     /// O ambiente do login shell da pessoa, o único com que o Node.js, o npm e o agente das
     /// instalações deste instalador rodam (G06).
+    #[must_use]
     pub fn environment<K, V>(mut self, environment: impl IntoIterator<Item = (K, V)>) -> Self
     where
         K: Into<OsString>,
@@ -150,7 +162,8 @@ impl Installer {
     }
 
     /// Outro intervalo entre as checagens de [`Installer::update`].
-    pub fn check_every(mut self, interval: Duration) -> Self {
+    #[must_use]
+    pub const fn check_every(mut self, interval: Duration) -> Self {
         self.check_every = interval;
         self
     }
@@ -264,7 +277,7 @@ impl Installer {
             match guard.try_lock() {
                 Ok(()) => return Ok(guard),
                 Err(TryLockError::WouldBlock) => {
-                    tokio::time::sleep(Duration::from_millis(10)).await
+                    tokio::time::sleep(Duration::from_millis(10)).await;
                 }
                 Err(TryLockError::Error(error)) => {
                     return Err(InstallError::io(self.agent_root())(error));
@@ -273,10 +286,17 @@ impl Installer {
         }
     }
 
+    fn http(&self) -> Result<&reqwest::Client, InstallError> {
+        self.http.as_ref().map_err(|error| InstallError::Registry {
+            url: self.registry_url.clone(),
+            reason: error.to_string(),
+        })
+    }
+
     async fn release(&self) -> Result<Release, InstallError> {
         std::fs::create_dir_all(&self.root).map_err(InstallError::io(&self.root))?;
         let registry = registry::fetch(
-            &self.http,
+            self.http()?,
             &self.registry_url,
             &self.root.join("registry.json"),
         )
@@ -295,7 +315,7 @@ impl Installer {
         let version = release.version.to_string();
         let record = match &release.source {
             Source::Binary(binary) => {
-                let program = binary::install(&self.http, binary, dir.path()).await?;
+                let program = binary::install(self.http()?, binary, dir.path()).await?;
                 Record {
                     agent_id: AGENT_ID.to_owned(),
                     distribution: Distribution::Binary,
@@ -334,7 +354,11 @@ impl Installer {
         let name = installation
             .dir()
             .and_then(Path::file_name)
-            .expect("o agente instalado tem diretório próprio");
+            .ok_or_else(|| {
+                InstallError::io(self.agent_root())(std::io::Error::other(
+                    "a instalação não tem diretório próprio",
+                ))
+            })?;
         write_atomically(&self.agent_root().join(POINTER), name.as_encoded_bytes())
     }
 
@@ -357,8 +381,11 @@ impl Installer {
                 .duration_since(UNIX_EPOCH)
                 .map_or(0, |since| since.as_secs()),
         };
-        let bytes = serde_json::to_vec(&check).expect("a checagem pode ser serializada");
-        write_atomically(&self.agent_root().join(UPDATE_CHECK), &bytes)
+        let path = self.agent_root().join(UPDATE_CHECK);
+        let bytes = serde_json::to_vec(&check)
+            .map_err(std::io::Error::other)
+            .map_err(InstallError::io(&path))?;
+        write_atomically(&path, &bytes)
     }
 
     fn agent_root(&self) -> PathBuf {
@@ -425,8 +452,8 @@ impl Installation {
         AgentCommand::from_override(value).map(Self::from_command)
     }
 
-    fn from_command(command: AgentCommand) -> Self {
-        Installation {
+    const fn from_command(command: AgentCommand) -> Self {
+        Self {
             distribution: Distribution::Override,
             version: None,
             command,
@@ -438,7 +465,7 @@ impl Installation {
     fn installed(dir: PathBuf, record: Record) -> Result<Self, InstallError> {
         let lease = lease_file(&dir)?;
         lease.lock_shared().map_err(InstallError::io(&dir))?;
-        Ok(Installation {
+        Ok(Self {
             distribution: record.distribution,
             version: Some(record.version),
             command: {
@@ -464,7 +491,7 @@ impl Installation {
             .filter(|installation| installation.command.program.is_file())
     }
 
-    pub fn distribution(&self) -> Distribution {
+    pub const fn distribution(&self) -> Distribution {
         self.distribution
     }
 
@@ -475,12 +502,13 @@ impl Installation {
     }
 
     /// O comando que sobe o agente.
-    pub fn command(&self) -> &AgentCommand {
+    pub const fn command(&self) -> &AgentCommand {
         &self.command
     }
 
     /// O ambiente com que o agente sobe, em geral o do login shell da pessoa; a chave de API da
     /// Anthropic fica de fora (G06). As instalações do [`Installer`] já vêm com o dele.
+    #[must_use]
     pub fn environment<K, V>(mut self, environment: impl IntoIterator<Item = (K, V)>) -> Self
     where
         K: Into<OsString>,
@@ -522,12 +550,12 @@ pub struct Started {
 
 impl Update {
     /// A instalação que o ponteiro apontava antes.
-    pub fn previous(&self) -> &Installation {
+    pub const fn previous(&self) -> &Installation {
         &self.previous
     }
 
     /// A instalação nova.
-    pub fn current(&self) -> &Installation {
+    pub const fn current(&self) -> &Installation {
         &self.current
     }
 
@@ -560,7 +588,7 @@ impl Update {
     /// Uma atualização posterior mantém o ponteiro dela.
     pub async fn roll_back(self) -> Result<Installation, InstallError> {
         let _guard = self.installer.lock().await?;
-        let Update {
+        let Self {
             installer,
             previous,
             current,
@@ -587,9 +615,11 @@ fn lease_file(dir: &Path) -> Result<File, InstallError> {
 
 /// Grava `bytes` em `path` por um arquivo ao lado, trocado de uma vez.
 fn write_atomically(path: &Path, bytes: &[u8]) -> Result<(), InstallError> {
-    let parent = path
-        .parent()
-        .expect("o arquivo da instalação tem diretório pai");
+    let parent = path.parent().ok_or_else(|| {
+        InstallError::io(path)(std::io::Error::other(
+            "o arquivo da instalação não tem diretório pai",
+        ))
+    })?;
     let mut staging = tempfile::NamedTempFile::new_in(parent).map_err(InstallError::io(parent))?;
     staging.write_all(bytes).map_err(InstallError::io(path))?;
     staging

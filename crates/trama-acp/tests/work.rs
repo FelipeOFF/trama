@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Parar o trabalho do agente: um terminal, uma tool call ou um subagente (G04, G10).
 
 mod common;

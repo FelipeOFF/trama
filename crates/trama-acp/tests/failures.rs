@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Os erros do agente no turno e o prompt recusado (G08), contra o agente falso.
 
 mod common;

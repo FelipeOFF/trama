@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Um turno do agente: o prompt, os eventos externos aos pedaços e o fim no `idle`.
 
 mod common;
@@ -351,5 +353,49 @@ async fn an_agent_that_dies_before_accepting_the_prompt_ends_the_turn_with_how_i
             )),
             content: vec![],
         })]
+    );
+}
+
+#[tokio::test]
+async fn the_stream_trait_delivers_the_partial_and_the_end_then_closes() {
+    use futures_core::Stream as _;
+    use std::pin::Pin;
+
+    let fake = FakeAgent::new(
+        Script::new()
+            .handshake()
+            .new_session("sess-1")
+            .accept_prompt("user-1")
+            .update("sess-1", chunk("agent_message_chunk", "agent-1", "Olá"))
+            .idle("sess-1", Some("end_turn")),
+    );
+    let (_agent, session) = session(&fake).await;
+    let mut stream = session
+        .prompt(String::from("Oi"), CancellationToken::new())
+        .unwrap();
+    let events = common::within(async {
+        let mut events = Vec::new();
+        while let Some(event) = std::future::poll_fn(|cx| Pin::new(&mut stream).poll_next(cx)).await
+        {
+            events.push(event);
+        }
+        events
+    })
+    .await;
+    assert_eq!(
+        events,
+        [
+            common::agent_piece("agent-1", "Olá"),
+            TurnEvent::End(TurnEnd {
+                outcome: Outcome::Completed {
+                    stop: StopReason::EndTurn
+                },
+                content: vec![common::agent_message("agent-1", "Olá")],
+            }),
+        ]
+    );
+    assert_eq!(
+        fake.params("session/prompt"),
+        [json!({"sessionId":"sess-1", "prompt":[{"type":"text", "text":"Oi"}]})]
     );
 }

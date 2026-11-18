@@ -13,7 +13,7 @@ use trama_core::external::ConfigOption;
 
 /// O que chega ao turno aberto de uma sessão, na ordem do fio.
 #[derive(Debug)]
-pub(crate) enum Inbound {
+pub enum Inbound {
     /// Um `session/update` da sessão.
     Update(Box<schema::SessionUpdate>),
     /// Um `session/update` de um subagente da sessão, direto ou de um subagente dele.
@@ -43,13 +43,13 @@ impl Inbound {
     /// Um pedido que não tem quem responda é interrompido; o resto some.
     pub(crate) fn interrupt(self) {
         match self {
-            Inbound::Permission(_, responder) => ResponseChannel::Permission {
+            Self::Permission(_, responder) => ResponseChannel::Permission {
                 options: Vec::new(),
                 responder,
             }
             .interrupt(),
-            Inbound::Elicitation(_, responder) => {
-                ResponseChannel::Elicitation(responder).interrupt()
+            Self::Elicitation(_, responder) => {
+                ResponseChannel::Elicitation(responder).interrupt();
             }
             _ => {}
         }
@@ -58,14 +58,14 @@ impl Inbound {
 
 /// A rota aberta de uma sessão, para quem a abriu tirá-la sem tirar a de um turno mais novo.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct RouteId(u64);
+pub struct RouteId(u64);
 
 /// As rotas das sessões do agente.
 ///
 /// O handler da conexão entrega os updates na ordem do fio. Quando a conexão acaba, a tabela vira
 /// `None`: as rotas caem, os turnos abertos veem o canal fechar e um turno novo já nasce sem rota.
 #[derive(Debug, Clone)]
-pub(crate) struct Routes(Arc<Mutex<Option<RoutingTable>>>);
+pub struct Routes(Arc<Mutex<Option<RoutingTable>>>);
 
 #[derive(Debug, Default)]
 struct RoutingTable {
@@ -153,7 +153,7 @@ pub enum Refusal {
 
 impl Default for Routes {
     fn default() -> Self {
-        Routes(Arc::new(Mutex::new(Some(RoutingTable::default()))))
+        Self(Arc::new(Mutex::new(Some(RoutingTable::default()))))
     }
 }
 
@@ -163,8 +163,8 @@ impl Routes {
         session: schema::SessionId,
         sender: mpsc::UnboundedSender<Inbound>,
     ) -> Option<RouteId> {
-        let mut table = self.lock();
-        let table = table.as_mut()?;
+        let mut guard = self.lock();
+        let table = guard.as_mut()?;
         let id = RouteId(table.next);
         table.next += 1;
         table.background.insert(
@@ -175,6 +175,7 @@ impl Routes {
                 listening: false,
             },
         );
+        drop(guard);
         Some(id)
     }
 
@@ -221,14 +222,16 @@ impl Routes {
         id: &str,
         setting: &ConfigSetting,
     ) -> Result<u64, Error> {
-        let mut table = self.lock();
-        let table = table.as_mut().ok_or(Error::Disconnected {
+        let mut guard = self.lock();
+        let table = guard.as_mut().ok_or(Error::Disconnected {
             method: "session/set_config_option",
         })?;
         let config = table.configs.entry(session.clone()).or_default();
         config::validate(&config.options, id, setting)?;
         config.revision += 1;
-        Ok(config.revision)
+        let revision = config.revision;
+        drop(guard);
+        Ok(revision)
     }
 
     pub(crate) fn complete_config(
@@ -252,8 +255,8 @@ impl Routes {
         session: schema::SessionId,
         route: mpsc::UnboundedSender<Inbound>,
     ) -> Result<RouteId, Refusal> {
-        let mut table = self.lock();
-        let Some(table) = table.as_mut() else {
+        let mut guard = self.lock();
+        let Some(table) = guard.as_mut() else {
             return Err(Refusal::Ended);
         };
         if table.open.contains_key(&session) || table.busy.contains(&session) {
@@ -262,6 +265,7 @@ impl Routes {
         let id = RouteId(table.next);
         table.next += 1;
         table.open.insert(session, (id, route));
+        drop(guard);
         Ok(id)
     }
 
@@ -272,8 +276,8 @@ impl Routes {
         id: RouteId,
         inbound: &mut mpsc::UnboundedReceiver<Inbound>,
     ) {
-        let mut table = self.lock();
-        if let Some(table) = table.as_mut()
+        let mut guard = self.lock();
+        if let Some(table) = guard.as_mut()
             && table.open.get(session).is_some_and(|(open, _)| *open == id)
         {
             table.open.remove(session);
@@ -285,6 +289,7 @@ impl Routes {
         while let Ok(event) = inbound.try_recv() {
             event.interrupt();
         }
+        drop(guard);
     }
 
     /// Entrega uma notificação do agente ao turno da sessão dela. Update malformado é ignorado.
@@ -303,8 +308,8 @@ impl Routes {
                 return;
             }
         };
-        let mut table = self.lock();
-        let Some(table) = table.as_mut() else {
+        let mut guard = self.lock();
+        let Some(table) = guard.as_mut() else {
             return;
         };
         if let schema::SessionUpdate::ConfigOptionUpdate(update) = &notification.update {
@@ -344,6 +349,7 @@ impl Routes {
         } else {
             Inbound::Update(update)
         });
+        drop(guard);
     }
 
     /// Entrega o pedido ao turno ou ao consumidor da sessão. Sem nenhum, ele é interrompido.
@@ -369,8 +375,8 @@ impl Routes {
             return ResponseChannel::Elicitation(responder).interrupt();
         };
         let session = schema::SessionId::new(request.session_id.as_str());
-        let mut table = self.lock();
-        let Some(table) = table.as_mut() else {
+        let mut guard = self.lock();
+        let Some(table) = guard.as_mut() else {
             return ResponseChannel::Elicitation(responder).interrupt();
         };
         if let crate::ElicitationMode::Url { elicitation_id, .. } = &request.mode {
@@ -380,6 +386,7 @@ impl Routes {
             );
         }
         table.send(&session, Inbound::Elicitation(Box::new(request), responder));
+        drop(guard);
     }
 
     /// Avisa o turno que a elicitation em url terminou.
@@ -392,8 +399,8 @@ impl Routes {
                 return;
             }
         };
-        let mut table = self.lock();
-        let Some(table) = table.as_mut() else {
+        let mut guard = self.lock();
+        let Some(table) = guard.as_mut() else {
             return;
         };
         let Some(session) = table.urls.remove(&complete.elicitation_id) else {
@@ -405,6 +412,7 @@ impl Routes {
                 complete.elicitation_id.to_string(),
             ));
         }
+        drop(guard);
     }
 
     /// Manda o pedido sob a mesma trava que protege as rotas.
@@ -425,3 +433,7 @@ impl Routes {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
+
+#[cfg(test)]
+#[path = "routes_tests.rs"]
+mod tests;

@@ -42,12 +42,12 @@ pub struct Reply {
 impl Reply {
     /// Um 200 com o corpo JSON.
     pub fn json(body: &serde_json::Value) -> Self {
-        Reply::bytes(body.to_string().into_bytes()).header("content-type", "application/json")
+        Self::bytes(body.to_string().into_bytes()).header("content-type", "application/json")
     }
 
     /// Um 200 com estes bytes.
-    pub fn bytes(body: Vec<u8>) -> Self {
-        Reply {
+    pub const fn bytes(body: Vec<u8>) -> Self {
+        Self {
             status: 200,
             headers: Vec::new(),
             body,
@@ -55,8 +55,8 @@ impl Reply {
     }
 
     /// Uma resposta sem corpo com este status.
-    pub fn status(status: u16) -> Self {
-        Reply {
+    pub const fn status(status: u16) -> Self {
+        Self {
             status,
             headers: Vec::new(),
             body: Vec::new(),
@@ -90,7 +90,7 @@ impl TestServer {
         let addr = listener.local_addr().unwrap();
         let state = Arc::new(Mutex::new(State::default()));
         let accept = tokio::spawn(accept(listener, Arc::clone(&state)));
-        TestServer {
+        Self {
             addr,
             state,
             accept,
@@ -166,7 +166,8 @@ async fn serve(mut socket: TcpStream, state: Arc<Mutex<State>>) {
         reply.body.len()
     );
     for (name, value) in &reply.headers {
-        head.push_str(&format!("{name}: {value}\r\n"));
+        use std::fmt::Write as _;
+        write!(head, "{name}: {value}\r\n").unwrap();
     }
     head.push_str("\r\n");
     let _ = socket.write_all(head.as_bytes()).await;

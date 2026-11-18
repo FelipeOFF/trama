@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! A instalação e a atualização do Claude Agent (G05), contra o servidor local de teste no lugar
 //! do registry e das releases, e o Node.js e o npm falsos.
 
@@ -256,6 +258,52 @@ async fn the_registry_is_asked_again_with_its_etag_and_a_304_keeps_the_cached_co
 }
 
 #[tokio::test]
+async fn an_http_error_is_not_accepted_as_registry_json() {
+    let server = TestServer::start().await;
+    let mut failure = Reply::json(&json!({"agents": []}));
+    failure.status = 503;
+    server.route(REGISTRY, failure);
+    let root = tempfile::tempdir().unwrap();
+
+    let error = within(installer(&server, root.path()).install())
+        .await
+        .unwrap_err();
+    let trama_acp::install::InstallError::Registry { url, reason } = error else {
+        panic!("expected a registry error, got {error:?}");
+    };
+    assert_eq!(url, server.url(REGISTRY));
+    assert_eq!(reason, "HTTP 503");
+    assert_eq!(server.paths(), [REGISTRY]);
+    assert!(!root.path().join("registry.json").exists());
+    assert!(!root.path().join("claude-acp/cached-installation").exists());
+}
+
+#[tokio::test]
+async fn a_failed_refresh_keeps_the_last_successful_registry() {
+    let fake = FakeAgent::new(Script::new());
+    let server = TestServer::start().await;
+    let archive_path = serve_binary(&server, "0.107.0", agent_zip(&fake));
+    let root = tempfile::tempdir().unwrap();
+    let installer = installer(&server, root.path()).check_every(Duration::ZERO);
+    let installed = within(installer.install()).await.unwrap();
+    let cached = std::fs::read(root.path().join("registry.json")).unwrap();
+    let mut failure = Reply::json(&json!({"agents": []}));
+    failure.status = 503;
+    server.route(REGISTRY, failure);
+
+    assert!(within(installer.update()).await.unwrap().is_none());
+    assert_eq!(installer.current().unwrap().dir(), installed.dir());
+    assert_eq!(
+        std::fs::read(root.path().join("registry.json")).unwrap(),
+        cached
+    );
+    assert_eq!(
+        server.paths(),
+        [REGISTRY.to_owned(), archive_path, REGISTRY.to_owned()]
+    );
+}
+
+#[tokio::test]
 async fn an_archive_with_another_sha256_is_refused_and_nothing_is_installed() {
     let server = TestServer::start().await;
     let path = release("0.107.0", "claude-agent-acp-darwin-arm64.zip");
@@ -449,6 +497,41 @@ async fn without_a_binary_npm_installs_the_exact_package_with_the_login_shell_no
         !env.iter().any(|var| var.starts_with("CARGO")),
         "o ambiente do teste não vaza para o npm: {env:?}"
     );
+}
+
+#[tokio::test]
+async fn a_scoped_npm_package_without_a_version_uses_the_registry_version() {
+    let fake = FakeAgent::new(Script::new().handshake());
+    let tools = tempfile::tempdir().unwrap();
+    let bin = tools.path().join("bin");
+    node(&bin, "v22.11.0");
+    npm(&bin, &fake.launcher());
+    let server = TestServer::start().await;
+    server.route(
+        REGISTRY,
+        Reply::json(&registry(
+            "0.107.0",
+            json!({"npx": {"package": "@agentclientprotocol/claude-agent-acp"}}),
+        )),
+    );
+    let root = tempfile::tempdir().unwrap();
+    let path = format!("{}:/usr/bin:/bin", bin.display());
+    let installation = within(
+        installer(&server, root.path())
+            .environment([("PATH", path.as_str())])
+            .install(),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(installation.distribution(), Distribution::Npm);
+    assert_eq!(installation.version(), Some("0.107.0"));
+    assert_eq!(
+        lines(&bin.join("npm.args")).last().map(String::as_str),
+        Some("@agentclientprotocol/claude-agent-acp@0.107.0")
+    );
+    let _agent = within(installation.start()).await.unwrap();
+    assert_eq!(fake.params("initialize").len(), 1);
 }
 
 #[tokio::test]
@@ -656,4 +739,87 @@ async fn the_update_waits_for_the_check_interval_before_asking_the_registry_agai
     )
     .unwrap();
     assert_eq!(check["registry_version"], "0.107.0");
+}
+
+#[tokio::test]
+async fn the_default_update_interval_is_one_hour() {
+    let fake = FakeAgent::new(Script::new());
+    let server = TestServer::start().await;
+    let archive_path = serve_binary(&server, "0.107.0", agent_zip(&fake));
+    let root = tempfile::tempdir().unwrap();
+    let installer = installer(&server, root.path());
+    within(installer.install()).await.unwrap();
+
+    let check_path = root.path().join("claude-acp/update-check.json");
+    for elapsed in [1800, 3600] {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        std::fs::write(
+            &check_path,
+            serde_json::to_vec(&json!({
+                "registry_version": "0.107.0",
+                "checked_at": now - elapsed,
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(within(installer.update()).await.unwrap().is_none());
+        let mut expected = vec![REGISTRY.to_owned(), archive_path.clone()];
+        if elapsed == 3600 {
+            expected.push(REGISTRY.to_owned());
+        }
+        assert_eq!(server.paths(), expected, "elapsed={elapsed}");
+    }
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[tokio::test]
+async fn the_native_platform_selects_the_binary_without_an_override() {
+    let fake = FakeAgent::new(Script::new().handshake());
+    let server = TestServer::start().await;
+    let archive_path = serve_binary(&server, "0.107.0", agent_zip(&fake));
+    let root = tempfile::tempdir().unwrap();
+    let installer = Installer::new(root.path())
+        .registry_url(server.url(REGISTRY))
+        .releases_url(server.url(RELEASES));
+
+    let installation = within(installer.install()).await.unwrap();
+    assert_eq!(installation.distribution(), Distribution::Binary);
+    assert_eq!(server.paths(), [REGISTRY.to_owned(), archive_path]);
+    let _agent = within(installation.start()).await.unwrap();
+}
+
+#[tokio::test]
+async fn npm_failure_keeps_only_the_utf8_tail_and_does_not_publish_an_installation() {
+    let server = TestServer::start().await;
+    server.route(
+        REGISTRY,
+        Reply::json(&registry("0.107.0", json!({"npx": npx("0.107.0")}))),
+    );
+    let root = tempfile::tempdir().unwrap();
+    let tools = tempfile::tempdir().unwrap();
+    let node = node(tools.path(), "v22.0.0");
+    let stderr = format!("{}!", "é".repeat(1_001));
+    executable(
+        &tools.path().join("npm"),
+        &format!("#!/bin/sh\nprintf '%s' '{stderr}' >&2\nexit 17\n"),
+    );
+
+    let error = within(installer(&server, root.path()).node(&node).install())
+        .await
+        .unwrap_err();
+
+    let trama_acp::install::InstallError::Npm {
+        termination,
+        stderr,
+    } = error
+    else {
+        panic!("expected npm failure, got {error:?}");
+    };
+    assert_eq!(termination, "exit status: 17");
+    assert_eq!(stderr, format!("{}!", "é".repeat(999)));
+    assert_eq!(installations(root.path()), Vec::<String>::new());
+    assert!(!root.path().join("claude-acp/cached-installation").exists());
 }

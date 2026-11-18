@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! O executável do agente indicado por `TRAMA_CLAUDE_ACP_EXECUTABLE`.
 
 use std::ffi::OsStr;

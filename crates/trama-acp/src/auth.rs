@@ -21,13 +21,13 @@ pub struct AuthStatus {
 
 impl AuthStatus {
     /// O estado antes de o agente informar qualquer coisa.
-    pub const UNKNOWN: AuthStatus = AuthStatus {
+    pub const UNKNOWN: Self = Self {
         state: AuthState::Unknown,
         accounts: Vec::new(),
     };
 
     fn from_wire(state: schema::AuthState, accounts: Vec<schema::AuthAccount>) -> Self {
-        AuthStatus {
+        Self {
             state: state.into(),
             accounts: accounts.into_iter().map(Account::from).collect(),
         }
@@ -50,10 +50,10 @@ pub enum AuthState {
 impl From<schema::AuthState> for AuthState {
     fn from(state: schema::AuthState) -> Self {
         match state {
-            schema::AuthState::Authenticated => AuthState::Authenticated,
-            schema::AuthState::Unauthenticated => AuthState::Unauthenticated,
-            schema::AuthState::NotRequired => AuthState::NotRequired,
-            _ => AuthState::Unknown,
+            schema::AuthState::Authenticated => Self::Authenticated,
+            schema::AuthState::Unauthenticated => Self::Unauthenticated,
+            schema::AuthState::NotRequired => Self::NotRequired,
+            _ => Self::Unknown,
         }
     }
 }
@@ -72,7 +72,7 @@ pub struct Account {
 
 impl From<schema::AuthAccount> for Account {
     fn from(account: schema::AuthAccount) -> Self {
-        Account {
+        Self {
             label: account.label,
             description: account.description,
             active: account.active,
@@ -103,6 +103,7 @@ pub enum AuthMethodKind {
 }
 
 /// O comando do login por terminal, com o ambiente completo do agente e os extras do método.
+///
 /// Quem abre o terminal deve limpar o ambiente herdado antes de aplicar [`AgentCommand::env`].
 /// Sair com 0 quer dizer que o login deu certo.
 pub type LoginCommand = AgentCommand;
@@ -249,7 +250,7 @@ impl Agent {
 
 /// Ordena consultas e notificações para uma resposta atrasada não restaurar estado antigo.
 #[derive(Debug, Clone)]
-pub(crate) struct AuthUpdates {
+pub struct AuthUpdates {
     sender: watch::Sender<AuthStatus>,
     revision: Arc<Mutex<u64>>,
 }
@@ -282,7 +283,9 @@ impl AuthUpdates {
             *revision += 1;
             self.sender.send_replace(status);
         }
-        self.current()
+        let current = self.current();
+        drop(revision);
+        current
     }
 
     /// Notificação malformada não muda a sequência nem o estado do login.
@@ -293,8 +296,13 @@ impl AuthUpdates {
                 *revision += 1;
                 self.sender
                     .send_replace(AuthStatus::from_wire(update.state, update.accounts));
+                drop(revision);
             }
             Err(error) => tracing::warn!("ignored a malformed ACP auth status update: {error}"),
         }
     }
 }
+
+#[cfg(test)]
+#[path = "auth_tests.rs"]
+mod tests;

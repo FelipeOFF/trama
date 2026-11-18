@@ -16,7 +16,7 @@ use trama_core::external::{
 /// O evento externo de um update, ou `None` quando o update não muda o conteúdo do turno.
 ///
 /// Do `state_update` sai só o trabalho em background: quem decide o fim do turno é o turno.
-pub(crate) fn translate(update: schema::SessionUpdate) -> Option<ExternalEvent> {
+pub fn translate(update: schema::SessionUpdate) -> Option<ExternalEvent> {
     use schema::SessionUpdate as Update;
     match update {
         Update::UserMessageChunk(chunk) => message_chunk(MessageKind::User, chunk),
@@ -31,6 +31,13 @@ pub(crate) fn translate(update: schema::SessionUpdate) -> Option<ExternalEvent> 
         Update::AgentThought(message) => {
             whole_message(MessageKind::Thought, message.message_id, message.content)
         }
+        update => translate_tools(update),
+    }
+}
+
+fn translate_tools(update: schema::SessionUpdate) -> Option<ExternalEvent> {
+    use schema::SessionUpdate as Update;
+    match update {
         Update::ToolCallUpdate(update) => Some(ExternalEvent::ToolCall(tool_call(update))),
         Update::ToolCallContentChunk(chunk) => Some(ExternalEvent::ToolCallContent {
             tool_call_id: chunk.tool_call_id.to_string().into(),
@@ -45,6 +52,13 @@ pub(crate) fn translate(update: schema::SessionUpdate) -> Option<ExternalEvent> 
         Update::PlanRemoved(removed) => Some(ExternalEvent::PlanRemoved {
             plan_id: removed.plan_id.to_string(),
         }),
+        update => translate_activity(update),
+    }
+}
+
+fn translate_activity(update: schema::SessionUpdate) -> Option<ExternalEvent> {
+    use schema::SessionUpdate as Update;
+    match update {
         Update::Notice(notice) => Some(ExternalEvent::Notice(Notice {
             severity: match notice.severity {
                 schema::NoticeSeverity::Warning => NoticeSeverity::Warning,
@@ -69,6 +83,13 @@ pub(crate) fn translate(update: schema::SessionUpdate) -> Option<ExternalEvent> 
             compaction_id: chunk.compaction_id.to_string(),
             content: content(chunk.content)?,
         }),
+        update => translate_session(update),
+    }
+}
+
+fn translate_session(update: schema::SessionUpdate) -> Option<ExternalEvent> {
+    use schema::SessionUpdate as Update;
+    match update {
         Update::SessionInfoUpdate(info) => match info.title {
             MaybeUndefined::Undefined => None,
             MaybeUndefined::Null => Some(ExternalEvent::Title(None)),
@@ -133,7 +154,7 @@ fn patch_some<T, U>(value: MaybeUndefined<T>, map: impl FnOnce(T) -> Option<U>) 
 }
 
 /// O trabalho em background que um `state_update` informa, se ele informa.
-pub(crate) fn background_of(state: schema::StateUpdate) -> Option<Vec<schema::BackgroundWork>> {
+pub fn background_of(state: schema::StateUpdate) -> Option<Vec<schema::BackgroundWork>> {
     use schema::StateUpdate as State;
     match state {
         State::Running(running) => running.background,
@@ -145,7 +166,7 @@ pub(crate) fn background_of(state: schema::StateUpdate) -> Option<Vec<schema::Ba
 }
 
 /// O trabalho em background, no lugar do anterior; o de um tipo desconhecido fica de fora.
-pub(crate) fn background(work: Vec<schema::BackgroundWork>) -> ExternalEvent {
+pub fn background(work: Vec<schema::BackgroundWork>) -> ExternalEvent {
     use schema::BackgroundWork as Wire;
     let work = work
         .into_iter()
@@ -288,7 +309,7 @@ fn path(path: schema::AbsolutePath) -> String {
 
 /// O patch do card de uma tool call. Status desconhecido não muda o card; tipo desconhecido
 /// vira `other`.
-pub(crate) fn tool_call(update: schema::ToolCallUpdate) -> ToolCallPatch {
+pub fn tool_call(update: schema::ToolCallUpdate) -> ToolCallPatch {
     ToolCallPatch {
         name: patch(update.name, |name| name),
         title: patch(update.title, |title| title),
@@ -299,7 +320,7 @@ pub(crate) fn tool_call(update: schema::ToolCallUpdate) -> ToolCallPatch {
                 .into_iter()
                 .map(|location| ToolCallLocation {
                     path: path(location.path),
-                    line: location.line.map(|line| line.get()),
+                    line: location.line.map(std::num::NonZero::get),
                 })
                 .collect()
         }),
@@ -352,9 +373,10 @@ fn section(content: schema::ToolCallContent) -> Option<ToolCallSection> {
         Wire::Content(content) => ToolCallSection::Content(self::content(content.content)?),
         Wire::Diff(diff) => ToolCallSection::Diff(Diff {
             changes: diff.changes.into_iter().filter_map(change).collect(),
-            patch: diff.patch.and_then(|patch| match patch.format {
-                schema::DiffPatchFormat::GitPatch => Some(patch.text),
-                _ => {
+            patch: diff.patch.and_then(|patch| {
+                if patch.format == schema::DiffPatchFormat::GitPatch {
+                    Some(patch.text)
+                } else {
                     tracing::warn!("skipped a diff patch in a format the Trama does not read");
                     None
                 }
@@ -429,7 +451,7 @@ fn whole_message(
 }
 
 /// Um bloco de conteúdo do ACP no formato do Trama; o que o Trama não mostra fica de fora.
-pub(crate) fn content(block: schema::ContentBlock) -> Option<ExternalContent> {
+pub fn content(block: schema::ContentBlock) -> Option<ExternalContent> {
     use schema::ContentBlock as Block;
     use schema::EmbeddedResourceResource as Resource;
     let content = match block {

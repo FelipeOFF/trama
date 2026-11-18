@@ -18,7 +18,7 @@ impl ConfigSetting {
     /// Se a opção aceita este valor: uma das escolhas da lista, ou ligado e desligado.
     pub(crate) fn fits(&self, option: &ConfigOption) -> bool {
         match (&option.value, self) {
-            (ConfigValue::Select { choices, .. }, ConfigSetting::Select(value)) => {
+            (ConfigValue::Select { choices, .. }, Self::Select(value)) => {
                 let listed = |choice: &ConfigChoice| choice.value == *value;
                 match choices {
                     ConfigChoices::Ungrouped(choices) => choices.iter().any(listed),
@@ -27,7 +27,7 @@ impl ConfigSetting {
                     }
                 }
             }
-            (ConfigValue::Boolean { .. }, ConfigSetting::Boolean(_)) => true,
+            (ConfigValue::Boolean { .. }, Self::Boolean(_)) => true,
             _ => false,
         }
     }
@@ -35,8 +35,8 @@ impl ConfigSetting {
     /// O valor como ele vai no fio.
     pub(crate) fn wire(&self) -> schema::SessionConfigOptionValue {
         match self {
-            ConfigSetting::Select(value) => schema::SessionConfigOptionValue::id(value.as_str()),
-            ConfigSetting::Boolean(value) => schema::SessionConfigOptionValue::boolean(*value),
+            Self::Select(value) => schema::SessionConfigOptionValue::id(value.as_str()),
+            Self::Boolean(value) => schema::SessionConfigOptionValue::boolean(*value),
         }
     }
 }
@@ -44,14 +44,14 @@ impl ConfigSetting {
 impl std::fmt::Display for ConfigSetting {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            ConfigSetting::Select(value) => f.write_str(value),
-            ConfigSetting::Boolean(value) => write!(f, "{value}"),
+            Self::Select(value) => f.write_str(value),
+            Self::Boolean(value) => write!(f, "{value}"),
         }
     }
 }
 
 /// As opções que o agente anunciou; uma de tipo que o Trama não conhece fica de fora.
-pub(crate) fn options(options: Vec<schema::SessionConfigOption>) -> Vec<ConfigOption> {
+pub fn options(options: Vec<schema::SessionConfigOption>) -> Vec<ConfigOption> {
     options.into_iter().filter_map(option).collect()
 }
 
@@ -129,7 +129,7 @@ fn skipped(config_id: &schema::SessionConfigId) -> Option<ConfigOption> {
 }
 
 /// Confere a escolha contra as opções anunciadas antes de enviá-la.
-pub(crate) fn validate(
+pub fn validate(
     options: &[ConfigOption],
     config_id: &str,
     setting: &ConfigSetting,

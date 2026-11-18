@@ -81,15 +81,15 @@ impl Error {
     /// A falha de um pedido `method` que voltou com `error`.
     pub(crate) fn from_acp(method: &'static str, error: acp::Error) -> Self {
         if is_disconnection(&error) {
-            return Error::Disconnected { method };
+            return Self::Disconnected { method };
         }
         if error.code == acp::ErrorCode::AUTH_REQUIRED {
-            return Error::Authentication {
+            return Self::Authentication {
                 method,
                 message: error.message,
             };
         }
-        Error::Rejected {
+        Self::Rejected {
             method,
             code: error.code.value(),
             message: error.message,
@@ -98,12 +98,12 @@ impl Error {
 }
 
 /// Se o pedido falhou porque a conexão com o agente acabou.
-pub(crate) fn is_disconnection(error: &acp::Error) -> bool {
+pub fn is_disconnection(error: &acp::Error) -> bool {
     acp::is_connection_terminated(error) || acp::is_incoming_transport_closed(error)
 }
 
 /// Um erro que o agente informou no turno. O `-32000` é falta de login (G08).
-pub(crate) fn agent_error(code: i32, message: &str) -> Failure {
+pub fn agent_error(code: i32, message: &str) -> Failure {
     let category = if code == acp::ErrorCode::AUTH_REQUIRED.value() {
         FailureCategory::Authentication
     } else {
