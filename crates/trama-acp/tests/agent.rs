@@ -1,0 +1,62 @@
+//! O processo do agente e o `initialize` do ACP v2, contra o agente falso.
+
+mod common;
+
+use common::{FakeAgent, Script, start, within};
+use serde_json::json;
+use trama_acp::{Agent, Error};
+
+#[tokio::test]
+async fn initialize_presents_trama_asks_for_v2_and_announces_only_auth_and_elicitation() {
+    let fake = FakeAgent::new(Script::new().handshake());
+
+    let _agent = start(&fake).await;
+
+    assert_eq!(
+        fake.params("initialize"),
+        [json!({
+            "protocolVersion": 2,
+            "info": {"name": "trama", "title": "Trama", "version": env!("CARGO_PKG_VERSION")},
+            "capabilities": {
+                "auth": {"terminal": {}},
+                "elicitation": {"form": {}, "url": {}},
+            },
+        })]
+    );
+}
+
+#[tokio::test]
+async fn an_agent_that_selects_a_version_below_v2_is_refused_with_the_reason() {
+    let fake = FakeAgent::new(Script::new().expect("initialize").reply(json!({
+        "protocolVersion": 1,
+        "agentInfo": {"name": "old-agent", "version": "0.0.1"},
+        "agentCapabilities": {},
+    })));
+
+    let refused = within(Agent::start(fake.command())).await.unwrap_err();
+
+    assert!(
+        matches!(refused, Error::UnsupportedProtocol { selected: 1 }),
+        "{refused:?}"
+    );
+    assert_eq!(
+        refused.to_string(),
+        "o agente não fala o ACP v2, a versão que o Trama usa: ele escolheu a versão 1"
+    );
+}
+
+#[tokio::test]
+async fn an_agent_that_refuses_the_initialize_is_refused_with_its_reason() {
+    let fake = FakeAgent::new(
+        Script::new()
+            .expect("initialize")
+            .fail(-32022, "Unsupported protocol version"),
+    );
+
+    let refused = within(Agent::start(fake.command())).await.unwrap_err();
+
+    assert_eq!(
+        refused.to_string(),
+        "o agente recusou o `initialize`: ACP error -32022: Unsupported protocol version"
+    );
+}
