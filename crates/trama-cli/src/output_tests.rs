@@ -116,6 +116,33 @@ fn each_thinking_block_is_announced_once_on_stderr() {
 }
 
 #[test]
+fn each_tool_gets_a_short_line_on_stderr_and_the_reply_resumes_on_a_new_line() {
+    let mut output = output(false);
+    let tool = |name: &str, summary: &str| TurnEvent::ToolStarted {
+        id: format!("toolu_{name}"),
+        name: name.to_owned(),
+        summary: summary.to_owned(),
+    };
+
+    for event in [
+        text("Vou ler."),
+        tool("read_file", "src/main.rs"),
+        tool("apaga_tudo", ""),
+        text("Li."),
+    ] {
+        output.event(&event);
+    }
+
+    assert_eq!(
+        shown(&output),
+        (
+            "Vou ler.\nLi.".to_owned(),
+            "· read_file src/main.rs\n· apaga_tudo\n".to_owned()
+        )
+    );
+}
+
+#[test]
 fn a_reply_that_stopped_short_or_was_cancelled_says_why_on_stderr() {
     let cases = [
         (

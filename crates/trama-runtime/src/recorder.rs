@@ -1,0 +1,116 @@
+//! O que uma tentativa grava no turno enquanto anda: a resposta do assistente, criada no primeiro
+//! pedaço e atualizada no lugar depois (H20), e a mensagem com os resultados das tools que ela
+//! pediu, atualizada a cada tool que termina.
+
+use trama_core::{ContentBlock, MessageId, Role, ThreadId, Turn, TurnId};
+use trama_db::TurnReply;
+use trama_llm::StreamEvent;
+
+use crate::RuntimeError;
+use crate::bridge::Bridge;
+use crate::draft::Draft;
+
+#[derive(Debug)]
+pub struct Recorder {
+    db: Bridge,
+    thread: ThreadId,
+    turn: TurnId,
+    draft: Draft,
+    /// A mensagem da resposta, depois da primeira gravação.
+    reply: Option<MessageId>,
+    /// A mensagem dos resultados das tools, depois do primeiro resultado.
+    results: Option<MessageId>,
+    /// Se o último evento fechou um bloco.
+    pub closed_block: bool,
+}
+
+impl Recorder {
+    pub fn new(db: Bridge, turn: &Turn) -> Self {
+        Self {
+            db,
+            thread: turn.thread_id,
+            turn: turn.id,
+            draft: Draft::default(),
+            reply: None,
+            results: None,
+            closed_block: false,
+        }
+    }
+
+    /// Junta o evento do stream à resposta. Uma nova tentativa descarta o que a anterior mandou.
+    pub fn apply(&mut self, event: &StreamEvent) {
+        self.closed_block = self.draft.apply(event);
+        if matches!(event, StreamEvent::Retrying { .. }) {
+            self.draft.discard();
+        }
+    }
+
+    /// Grava a resposta, se ela mudou desde a última gravação.
+    pub async fn flush(&mut self) -> Result<(), RuntimeError> {
+        if let Some(content) = self.draft.take_changes() {
+            self.write_reply(content).await?;
+        }
+        Ok(())
+    }
+
+    /// Grava a resposta inteira do fim do stream no lugar do parcial.
+    pub async fn finish_reply(&mut self, content: Vec<ContentBlock>) -> Result<(), RuntimeError> {
+        self.write_reply(content).await
+    }
+
+    /// Deixa na resposta de uma tentativa que falhou só o que fica dela (H14): as tool calls com o
+    /// input completo e o raciocínio que as precede.
+    pub async fn keep_finished(&mut self) -> Result<(), RuntimeError> {
+        let kept = self.draft.finished_blocks();
+        self.write_reply(kept).await
+    }
+
+    /// Grava os resultados das tools que terminaram, na ordem dos `tool_use`.
+    pub async fn results(&mut self, results: Vec<ContentBlock>) -> Result<(), RuntimeError> {
+        self.results = self.write(self.results, Role::User, results).await?;
+        Ok(())
+    }
+
+    /// A resposta que fecha o turno: no lugar do parcial gravado, ou numa mensagem nova.
+    pub const fn closing(&self, content: Vec<ContentBlock>) -> TurnReply {
+        match self.reply {
+            Some(message) => TurnReply::Replace { message, content },
+            None => TurnReply::Append(content),
+        }
+    }
+
+    async fn write_reply(&mut self, content: Vec<ContentBlock>) -> Result<(), RuntimeError> {
+        self.reply = self.write(self.reply, Role::Assistant, content).await?;
+        Ok(())
+    }
+
+    /// Troca o conteúdo da mensagem gravada, ou grava uma nova quando há o que gravar.
+    async fn write(
+        &self,
+        saved: Option<MessageId>,
+        role: Role,
+        content: Vec<ContentBlock>,
+    ) -> Result<Option<MessageId>, RuntimeError> {
+        match saved {
+            Some(message) => {
+                self.db
+                    .write(self.thread, move |db, version| {
+                        db.update_message(message, content.clone(), version)
+                    })
+                    .await?;
+                Ok(Some(message))
+            }
+            None if content.is_empty() => Ok(None),
+            None => {
+                let turn = self.turn;
+                let message = self
+                    .db
+                    .write(self.thread, move |db, version| {
+                        db.append_message(turn, role, content.clone(), version)
+                    })
+                    .await?;
+                Ok(Some(message.id))
+            }
+        }
+    }
+}

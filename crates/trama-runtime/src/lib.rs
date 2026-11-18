@@ -7,6 +7,10 @@
 //! montado no início de cada turno, com as instruções pessoais e as do projeto relidas do disco
 //! (H16, H30).
 //!
+//! O turno de provider anda em rodadas (H04, H28): o modelo pede as tools nativas, que rodam
+//! assim que o input de cada uma fecha, e recebe os resultados no request seguinte, até parar
+//! sem pedir tool.
+//!
 //! Cada turno em execução tem um [`TurnHandle`]: os [`TurnEvent`]s chegam por ele enquanto o
 //! turno anda, e o [`TurnOutcome`] sai dele no fim. O CLI e a UI são clientes desta API.
 //!
@@ -33,11 +37,15 @@ mod instance;
 mod instructions;
 mod model;
 mod options;
+mod projection;
 mod provider_turn;
 mod providers;
+mod recorder;
+mod round;
 mod runtime;
 mod settings;
 mod system_prompt;
+mod tools;
 mod turn;
 
 pub use agent_requests::{ElicitationPrompt, PermissionPrompt};
