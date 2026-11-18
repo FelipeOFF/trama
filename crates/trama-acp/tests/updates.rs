@@ -85,6 +85,51 @@ async fn tool_cards_use_portuguese_labels_when_a_provider_reads_them() {
 }
 
 #[tokio::test]
+async fn tool_cards_preserve_the_protocol_kind_and_unknown_kinds_fall_back_to_other() {
+    let cases = [
+        ("read", ToolKind::Read),
+        ("edit", ToolKind::Edit),
+        ("delete", ToolKind::Delete),
+        ("move", ToolKind::Move),
+        ("search", ToolKind::Search),
+        ("execute", ToolKind::Execute),
+        ("think", ToolKind::Think),
+        ("fetch", ToolKind::Fetch),
+        ("switch_mode", ToolKind::SwitchMode),
+        ("future_kind", ToolKind::Other),
+    ];
+    let events = turn_with(
+        cases
+            .iter()
+            .map(|(wire, _)| {
+                json!({"sessionUpdate": "tool_call_update", "toolCallId": wire, "kind": wire})
+            })
+            .collect(),
+    )
+    .await;
+    let expected_events: Vec<_> = cases
+        .iter()
+        .map(|(wire, kind)| {
+            ExternalEvent::ToolCall(ToolCallPatch {
+                kind: Patch::Set(*kind),
+                ..ToolCallPatch::new(*wire)
+            })
+        })
+        .collect();
+    let expected_content: Vec<_> = cases
+        .iter()
+        .map(|(wire, kind)| {
+            ContentBlock::External(ExternalBlock::ToolCall(ExternalToolCall {
+                kind: *kind,
+                ..ExternalToolCall::new(*wire)
+            }))
+        })
+        .collect();
+    assert_eq!(external(&events), expected_events);
+    assert_eq!(content(&events), expected_content);
+}
+
+#[tokio::test]
 async fn a_tool_call_keeps_the_session_reference_to_its_subagent() {
     let events = turn_with(vec![json!({
         "sessionUpdate": "tool_call_content_chunk",
@@ -614,6 +659,35 @@ async fn subagents_and_the_messages_between_sessions_become_their_events() {
             })),
         ]
     );
+}
+
+#[tokio::test]
+async fn a_subagent_reports_when_it_requires_action_or_its_state_is_unknown() {
+    for (wire, state) in [
+        ("requires_action", SessionState::RequiresAction),
+        ("unknown", SessionState::Unknown),
+    ] {
+        let events = turn_with(vec![json!({
+            "sessionUpdate": "subagent_update",
+            "sessionId": "waiting-child",
+            "state": {"state": wire},
+        })])
+        .await;
+        assert_eq!(
+            external(&events),
+            [ExternalEvent::Subagent(SubagentPatch {
+                state: Patch::Set(state),
+                ..SubagentPatch::new("waiting-child")
+            })]
+        );
+        assert_eq!(
+            content(&events),
+            [ContentBlock::External(ExternalBlock::Subagent(Subagent {
+                state: Some(state),
+                ..Subagent::new("waiting-child")
+            }))]
+        );
+    }
 }
 
 #[tokio::test]
