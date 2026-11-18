@@ -124,7 +124,7 @@ fn reasoning_and_tools_are_shown_in_short_labelled_lines() {
         ],
     );
 
-    let text = transcript_text(&shown);
+    let text = transcript_text(&shown, None);
 
     let body = text.split_once("\n\n").unwrap().1;
     assert_eq!(
@@ -158,7 +158,7 @@ fn a_failed_turn_shows_the_category_and_the_message_in_the_heading() {
         Vec::new(),
     );
 
-    let text = transcript_text(&shown);
+    let text = transcript_text(&shown, None);
     let json = transcript_json(&shown);
 
     assert!(
@@ -202,7 +202,7 @@ fn external_content_is_shown_as_the_text_a_provider_would_read() {
         vec![(Role::Assistant, vec![agent, notice])],
     );
 
-    let text = transcript_text(&shown);
+    let text = transcript_text(&shown, None);
 
     assert!(
         text.ends_with("── turno 1 · cancelled · openai/gpt-6\n\nassistente:\nFeito.\n"),
@@ -215,7 +215,7 @@ fn the_transcript_shows_the_effort_selected_for_each_turn() {
     let mut shown = transcript(TurnState::Cancelled, Vec::new());
     shown.turns[0].turn.model.effort = Some(trama_core::Effort::Low);
 
-    assert!(transcript_text(&shown).contains("openai/gpt-6[effort=low]"));
+    assert!(transcript_text(&shown, None).contains("openai/gpt-6[effort=low]"));
     assert_eq!(
         transcript_json(&shown)["turns"][0]["model"]["effort"],
         "low"
