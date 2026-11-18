@@ -41,6 +41,7 @@ pub(super) fn body(request: &Request) -> Value {
     // esforço, quando há um, e o resumo, que é o que o stream mostra.
     match request.thinking {
         Thinking::Off => {}
+        Thinking::Disabled => body["reasoning"] = json!({ "effort": "none" }),
         Thinking::Budget { .. } | Thinking::Adaptive { effort: None } => {
             body["reasoning"] = json!({ "summary": "auto" });
         }

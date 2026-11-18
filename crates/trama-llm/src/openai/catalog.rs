@@ -224,6 +224,7 @@ impl Listed {
             },
             efforts,
             default_effort,
+            can_disable_thinking: levels.contains(&Reasoning::Off),
             ..Model::new(self.slug.clone())
         }
     }

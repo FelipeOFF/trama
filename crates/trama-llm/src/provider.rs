@@ -114,6 +114,9 @@ pub enum Thinking {
     /// Sem pedir raciocínio: o request não fala de thinking.
     #[default]
     Off,
+    /// Pede para o modelo não raciocinar, no modelo que aceita ([`crate::Model::thinking_off`]):
+    /// o esforço `none` da OpenAI. Nas APIs sem esse pedido, vale como [`Thinking::Off`].
+    Disabled,
     /// Raciocínio com um orçamento fixo de tokens.
     Budget { tokens: u32 },
     /// Raciocínio adaptativo, com o esforço quando há um; sem esforço, vale o padrão do modelo.
