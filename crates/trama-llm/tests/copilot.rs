@@ -197,7 +197,7 @@ async fn a_refresh_github_refuses_fails_as_authentication_and_asks_to_sign_in_ag
     assert_eq!(failure.category, FailureCategory::Authentication);
     assert_eq!(
         failure.message,
-        "o GitHub recusou renovar o login do GitHub Copilot; entre de novo: descrição de \
+        "o login do GitHub Copilot expirou ou foi revogado; entre de novo: descrição de \
          bad_refresh_token (bad_refresh_token)"
     );
     assert_eq!(server.requests().len(), 1);

@@ -377,6 +377,46 @@ async fn a_revoked_login_ends_the_turn_with_authentication_and_the_reason() {
 }
 
 #[tokio::test]
+async fn a_refused_renewal_asks_to_sign_in_again_unless_the_issuer_is_unavailable() {
+    let cases = [
+        (
+            oauth_error(400, "invalid_request", "Missing parameter"),
+            FailureCategory::Authentication,
+            "o emissor do ChatGPT recusou renovar o login; entre de novo: Missing parameter \
+             (invalid_request)",
+        ),
+        (
+            oauth_error(401, "invalid_client", "Unknown client"),
+            FailureCategory::Authentication,
+            "o ChatGPT recusou o cliente do Trama: Unknown client (invalid_client)",
+        ),
+        (
+            oauth_error(503, "temporarily_unavailable", "Try later"),
+            FailureCategory::Overloaded,
+            "o emissor do ChatGPT não renovou o login: Try later (temporarily_unavailable)",
+        ),
+    ];
+    for (reply, category, message) in cases {
+        let issuer = TestServer::start().await;
+        let backend = TestServer::start().await;
+        let status = reply.status;
+        issuer.reply(reply);
+        let (_dir, credentials) = credentials();
+        signed_in(&credentials, &ProviderId::ChatGpt, "at-velho", 0, None);
+
+        let events = collect(
+            provider(&issuer, &backend, &credentials).stream(alone(), CancellationToken::new()),
+        )
+        .await;
+
+        let (failure, _) = failed(&events);
+        assert_eq!(failure.category, category, "{message}");
+        assert_eq!(failure.status, Some(status), "{message}");
+        assert_eq!(failure.message, message);
+    }
+}
+
+#[tokio::test]
 async fn without_a_login_the_turn_fails_with_authentication() {
     let issuer = TestServer::start().await;
     let backend = TestServer::start().await;
