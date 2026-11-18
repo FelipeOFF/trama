@@ -30,6 +30,10 @@ pub use key::{CipherKey, KeyError, KeySource, Keychain};
 /// O nome do arquivo cifrado dentro da pasta de configuração.
 const FILE_NAME: &str = "credentials.enc";
 
+/// O arquivo ao lado do cifrado que os processos do Trama travam para gravar um por vez. O cifrado
+/// é trocado a cada gravação, então a trava não pode ficar nele.
+const LOCK_NAME: &str = "credentials.lock";
+
 /// A pasta de configuração do usuário do Trama, `~/.trama/` (D23), ou `None` sem home.
 pub fn user_dir() -> Option<PathBuf> {
     std::env::home_dir().map(|home| home.join(".trama"))
@@ -305,8 +309,9 @@ pub struct Credentials {
     keys: Box<dyn KeySource>,
     env: EnvLookup,
     opencode_auth: Vec<PathBuf>,
-    /// Uma gravação por vez: duas que lessem o mesmo documento perderiam uma à outra, e duas
-    /// chaves novas ao mesmo tempo deixariam um arquivo sem a chave dele.
+    /// Uma gravação por vez no processo; entre processos, a trava do [`LOCK_NAME`]. Duas que
+    /// lessem o mesmo documento perderiam uma à outra, e duas chaves novas ao mesmo tempo
+    /// deixariam um arquivo sem a chave dele.
     writes: Mutex<()>,
 }
 
@@ -417,12 +422,16 @@ impl Credentials {
     }
 
     /// Guarda a credencial do provider, no lugar da que houver.
+    ///
+    /// Ler, decidir e gravar acontece com o arquivo travado: outro processo do Trama que grave ao
+    /// mesmo tempo espera este terminar.
     pub fn set(
         &self,
         provider: &ProviderId,
         credential: Credential,
     ) -> Result<(), CredentialError> {
         let _writing = self.writes.lock().unwrap_or_else(PoisonError::into_inner);
+        let _locked = self.lock()?;
         let (mut document, key) = self.read()?;
         document
             .credentials
@@ -430,9 +439,14 @@ impl Credentials {
         self.write(&document, key)
     }
 
-    /// Apaga a credencial guardada do provider. Sem credencial, não faz nada.
+    /// Apaga a credencial guardada do provider, com o arquivo travado como em
+    /// [`Credentials::set`]. Sem credencial, não faz nada.
     pub fn remove(&self, provider: &ProviderId) -> Result<(), CredentialError> {
         let _writing = self.writes.lock().unwrap_or_else(PoisonError::into_inner);
+        if !self.dir().exists() {
+            return Ok(());
+        }
+        let _locked = self.lock()?;
         let (mut document, key) = self.read()?;
         if document
             .credentials
@@ -442,6 +456,31 @@ impl Credentials {
             return Ok(());
         }
         self.write(&document, key)
+    }
+
+    /// A pasta do arquivo cifrado.
+    fn dir(&self) -> &Path {
+        self.path
+            .parent()
+            .expect("o arquivo fica dentro de uma pasta")
+    }
+
+    /// Trava o [`LOCK_NAME`] para este processo, esperando o outro que o tenha travado. A trava sai
+    /// quando o arquivo devolvido fecha.
+    fn lock(&self) -> Result<fs::File, CredentialError> {
+        let dir = self.dir();
+        let path = dir.join(LOCK_NAME);
+        let locking = || {
+            create_private_dir(dir)?;
+            let mut options = fs::OpenOptions::new();
+            options.create(true).truncate(false).write(true);
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+            let file = options.open(&path)?;
+            file.lock()?;
+            Ok(file)
+        };
+        locking().map_err(|source| CredentialError::Io { path, source })
     }
 
     /// O documento guardado e a chave que o abriu; sem arquivo, o documento vazio e nenhuma chave
@@ -479,10 +518,7 @@ impl Credentials {
         let plaintext =
             Zeroizing::new(serde_json::to_vec(document).expect("o documento vira JSON"));
         let sealed = file::seal(&key, &plaintext);
-        let dir = self
-            .path
-            .parent()
-            .expect("o arquivo fica dentro de uma pasta");
+        let dir = self.dir();
         create_private_dir(dir).map_err(|source| self.io(source))?;
         // O temporário nasce só com permissão do dono (0600) e na mesma pasta, para o rename ser
         // atômico.

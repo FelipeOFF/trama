@@ -15,10 +15,10 @@ use serde::Deserialize;
 use tokio_util::sync::CancellationToken;
 use trama_core::FailureCategory;
 
-use crate::auth::Auth;
 use crate::chat::{ChatCompletions, Listing};
 use crate::credentials::{Credentials, ProviderId};
 use crate::openai::failure;
+use crate::request_credential::RequestCredential;
 use crate::{
     Anthropic, Api, EventStream, Failure, Gemini, Model, ModelsFuture, OpenAi, Provider, Request,
     RetryPolicy, stream,
@@ -37,7 +37,7 @@ pub const USAGE_URL: &str = "https://opencode.ai/zen/go/v1/usage";
 pub const CATALOG_URL: &str = "https://models.opencode.ai/api.json";
 
 /// O header que leva a thread do request, como na referência.
-const SESSION_HEADER: &str = "x-opencode-session";
+const THREAD_HEADER: &str = "x-opencode-session";
 
 /// O status do endpoint de uso para a chave recusada.
 const UNAUTHORIZED: u16 = 401;
@@ -45,40 +45,40 @@ const UNAUTHORIZED: u16 = 401;
 /// O status do endpoint de uso para a conta sem a assinatura Go.
 const FORBIDDEN: u16 = 403;
 
-/// Qual dos dois serviços do OpenCode.
+/// Qual dos dois planos do OpenCode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Subscription {
+pub enum Plan {
     /// O Zen, cobrado por uso.
     Zen,
     /// O Go, a assinatura.
     Go,
 }
 
-impl Subscription {
+impl Plan {
     fn provider_id(self) -> ProviderId {
         match self {
-            Subscription::Zen => ProviderId::OpenCodeZen,
-            Subscription::Go => ProviderId::OpenCodeGo,
+            Plan::Zen => ProviderId::OpenCodeZen,
+            Plan::Go => ProviderId::OpenCodeGo,
         }
     }
 
     const fn base_url(self) -> &'static str {
         match self {
-            Subscription::Zen => ZEN_BASE_URL,
-            Subscription::Go => GO_BASE_URL,
+            Plan::Zen => ZEN_BASE_URL,
+            Plan::Go => GO_BASE_URL,
         }
     }
 
     /// O provider do serviço no catálogo de metadados.
     const fn catalog_key(self) -> &'static str {
         match self {
-            Subscription::Zen => "opencode",
-            Subscription::Go => "opencode-go",
+            Plan::Zen => "opencode",
+            Plan::Go => "opencode-go",
         }
     }
 }
 
-impl fmt::Display for Subscription {
+impl fmt::Display for Plan {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.provider_id().fmt(f)
     }
@@ -87,8 +87,8 @@ impl fmt::Display for Subscription {
 /// O OpenCode Zen ou o Go, com uma chave de API.
 #[derive(Clone)]
 pub struct OpenCode {
-    subscription: Subscription,
-    auth: Auth,
+    plan: Plan,
+    credential: RequestCredential,
     base_url: String,
     usage_url: String,
     catalog_url: String,
@@ -119,28 +119,28 @@ struct State {
 impl OpenCode {
     /// O OpenCode Zen no endereço padrão, com `api_key`.
     pub fn zen(api_key: impl Into<String>) -> Self {
-        OpenCode::new(Subscription::Zen, Auth::Key(api_key.into()))
+        OpenCode::new(Plan::Zen, RequestCredential::Key(api_key.into()))
     }
 
     /// O OpenCode Go no endereço padrão, com `api_key`.
     pub fn go(api_key: impl Into<String>) -> Self {
-        OpenCode::new(Subscription::Go, Auth::Key(api_key.into()))
+        OpenCode::new(Plan::Go, RequestCredential::Key(api_key.into()))
     }
 
     /// O serviço no endereço padrão, com a chave resolvida nas credenciais a cada request: a
     /// variável de ambiente, a chave guardada e, por fim, a que o CLI do OpenCode guardou no
     /// `auth.json` dele.
-    pub fn from_credentials(subscription: Subscription, credentials: Arc<Credentials>) -> Self {
-        let auth = Auth::Credentials(credentials, subscription.provider_id());
-        OpenCode::new(subscription, auth)
+    pub fn from_credentials(plan: Plan, credentials: Arc<Credentials>) -> Self {
+        let credential = RequestCredential::Credentials(credentials, plan.provider_id());
+        OpenCode::new(plan, credential)
     }
 
-    fn new(subscription: Subscription, auth: Auth) -> Self {
-        let base_url = subscription.base_url().to_owned();
+    fn new(plan: Plan, credential: RequestCredential) -> Self {
+        let base_url = plan.base_url().to_owned();
         OpenCode {
-            subscription,
-            adapters: Adapters::new(subscription, &base_url, &auth),
-            auth,
+            plan,
+            adapters: Adapters::new(plan, &base_url, &credential),
+            credential,
             base_url,
             usage_url: USAGE_URL.to_owned(),
             catalog_url: CATALOG_URL.to_owned(),
@@ -189,7 +189,7 @@ impl OpenCode {
     /// indisponível, com o motivo, até a chave mudar. A conferência que falha no caminho (rede,
     /// erro do servidor) é feita de novo na próxima vez.
     pub async fn check_key(&self) -> Result<(), Failure> {
-        let api_key = self.auth.key().await?.unwrap_or_default();
+        let api_key = self.credential.key().await?.unwrap_or_default();
         if let Some(result) = self.checked(&api_key) {
             return result;
         }
@@ -227,14 +227,14 @@ impl OpenCode {
             .await
             .map_err(|error| stream::network(&error))?;
         let status = response.status().as_u16();
-        match (status, self.subscription) {
-            (200..=299, _) | (FORBIDDEN, Subscription::Zen) => Ok(()),
+        match (status, self.plan) {
+            (200..=299, _) | (FORBIDDEN, Plan::Zen) => Ok(()),
             (UNAUTHORIZED, _) => Err(Failure::new(
                 FailureCategory::Authentication,
                 Some(status),
-                format!("o OpenCode recusou a chave de API do {}", self.subscription),
+                format!("o OpenCode recusou a chave de API do {}", self.plan),
             )),
-            (FORBIDDEN, Subscription::Go) => Err(Failure::new(
+            (FORBIDDEN, Plan::Go) => Err(Failure::new(
                 FailureCategory::PermissionDenied,
                 Some(status),
                 "a conta do OpenCode não tem a assinatura Go",
@@ -249,7 +249,7 @@ impl OpenCode {
         let listing: Listing<Available> = self.adapters.chat.get("/models").await?;
         let ids: Vec<String> = listing.data.into_iter().map(|model| model.id).collect();
         let body = self.catalog().await?;
-        let models = catalog::models(&body, self.subscription, &ids)?;
+        let models = catalog::models(&body, self.plan, &ids)?;
         self.state().apis = models
             .iter()
             .filter_map(|model| Some((model.id.clone(), model.api?)))
@@ -287,10 +287,7 @@ impl OpenCode {
             Failure::new(
                 FailureCategory::NotFound,
                 None,
-                format!(
-                    "o modelo `{model}` não está no catálogo do {}",
-                    self.subscription
-                ),
+                format!("o modelo `{model}` não está no catálogo do {}", self.plan),
             )
         })
     }
@@ -307,31 +304,31 @@ struct Available {
 }
 
 impl Adapters {
-    fn new(subscription: Subscription, base_url: &str, auth: &Auth) -> Self {
+    fn new(plan: Plan, base_url: &str, credential: &RequestCredential) -> Self {
         let versioned = format!("{}/v1", base_url.trim_end_matches('/'));
         let mut adapters = Adapters {
-            chat: ChatCompletions::new(subscription.to_string(), versioned.clone(), auth.clone()),
-            responses: OpenAi::compatible(versioned, auth.clone()),
-            messages: Anthropic::with_auth(auth.clone())
+            chat: ChatCompletions::new(plan.to_string(), versioned.clone(), credential.clone()),
+            responses: OpenAi::compatible(versioned, credential.clone()),
+            messages: Anthropic::with_credential(credential.clone())
                 .with_base_url(base_url)
                 .with_bearer(),
-            gemini: Gemini::compatible(base_url.to_owned(), "/v1", auth.clone()),
+            gemini: Gemini::compatible(base_url.to_owned(), "/v1", credential.clone()),
         };
-        adapters.add_session_header();
+        adapters.add_thread_header();
         adapters
     }
 
-    fn add_session_header(&mut self) {
+    fn add_thread_header(&mut self) {
         let thread = crate::headers::THREAD_ID;
-        let valid = "o header da sessão é válido";
-        self.chat.add_header(SESSION_HEADER, thread).expect(valid);
+        let valid = "o header da thread é válido";
+        self.chat.add_header(THREAD_HEADER, thread).expect(valid);
         self.responses
-            .add_header(SESSION_HEADER, thread)
+            .add_header(THREAD_HEADER, thread)
             .expect(valid);
         self.messages
-            .add_header(SESSION_HEADER, thread)
+            .add_header(THREAD_HEADER, thread)
             .expect(valid);
-        self.gemini.add_header(SESSION_HEADER, thread).expect(valid);
+        self.gemini.add_header(THREAD_HEADER, thread).expect(valid);
     }
 
     fn set_base_url(&mut self, base_url: &str) {
@@ -370,7 +367,7 @@ impl fmt::Debug for OpenCode {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         // A chave fica fora do Debug para não vazar em log.
         f.debug_struct("OpenCode")
-            .field("subscription", &self.subscription)
+            .field("plan", &self.plan)
             .field("base_url", &self.base_url)
             .finish_non_exhaustive()
     }

@@ -19,7 +19,7 @@ use common::{Ending, MemoryKey, Recorded, Reply, TestServer, collect, message};
 use serde_json::{Value, json};
 use trama_core::{FailureCategory, Role, StopReason, ThreadId};
 use trama_llm::credentials::Credentials;
-use trama_llm::opencode::{self, OpenCode, Subscription};
+use trama_llm::opencode::{self, OpenCode, Plan};
 use trama_llm::{
     Api, CancellationToken, Effort, Model, Outcome, Provider, Request, StreamEnd, StreamEvent,
     ThinkingMode,
@@ -559,7 +559,7 @@ async fn the_thread_goes_in_the_opencode_session_header() {
     let provider = zen(&server);
     let thread = ThreadId::new();
     let mut in_thread = Request::new("qwen3-coder", vec![message(Role::User, "Olá")], 64);
-    in_thread.session = Some(thread);
+    in_thread.thread = Some(thread);
 
     collect(provider.stream(in_thread, CancellationToken::new())).await;
     collect(ask(&provider, "qwen3-coder", "Sem thread")).await;
@@ -632,10 +632,7 @@ async fn the_key_the_cli_saved_is_used_without_pasting_it_again() {
     let auth_file = dir.path().join("auth.json");
     write_cli_auth(&auth_file, "opencode-go", "sk-go-do-cli");
     let credentials = cli_credentials(dir.path(), &auth_file);
-    let provider = on_server(
-        OpenCode::from_credentials(Subscription::Go, credentials),
-        &server,
-    );
+    let provider = on_server(OpenCode::from_credentials(Plan::Go, credentials), &server);
 
     let events = collect(ask(&provider, "kimi-k3", "Olá")).await;
 
@@ -665,10 +662,7 @@ async fn a_new_key_is_checked_again_after_a_refusal() {
     let auth_file = dir.path().join("auth.json");
     write_cli_auth(&auth_file, "opencode", "sk-zen-velha");
     let credentials = cli_credentials(dir.path(), &auth_file);
-    let provider = on_server(
-        OpenCode::from_credentials(Subscription::Zen, credentials),
-        &server,
-    );
+    let provider = on_server(OpenCode::from_credentials(Plan::Zen, credentials), &server);
 
     provider.check_key().await.unwrap_err();
     write_cli_auth(&auth_file, "opencode", "sk-zen-nova");

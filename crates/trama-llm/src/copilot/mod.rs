@@ -9,16 +9,17 @@ use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use tokio_util::sync::CancellationToken;
-use trama_core::ContentBlock;
+use trama_core::{ContentBlock, Role};
 
-use crate::auth::Auth;
 use crate::chat::{ChatCompletions, Listing};
 use crate::credentials::Credentials;
 use crate::headers::InvalidHeader;
+use crate::openai::Dialect;
+use crate::request_credential::RequestCredential;
 use crate::stream;
 use crate::{
     Anthropic, Api, EventStream, Failure, Intent, Model, ModelsFuture, OpenAi, Provider, Request,
-    RetryPolicy,
+    RetryPolicy, Thinking,
 };
 use login::Session;
 
@@ -27,8 +28,8 @@ pub use login::{CLIENT_ID, Login};
 /// O endpoint da API do Copilot quando o GitHub não informa outro.
 pub const DEFAULT_API_URL: &str = "https://api.githubcopilot.com";
 
-/// O beta que o Copilot pede na Messages, como na referência.
-const INTERLEAVED_THINKING: &str = "interleaved-thinking-2025-05-14";
+/// O beta que o Copilot pede na Messages com raciocínio por orçamento, como na referência.
+const INTERLEAVED_THINKING: &[&str] = &["interleaved-thinking-2025-05-14"];
 
 /// Com que o Trama se identifica ao GitHub e ao Copilot, no `user-agent` e no `Editor-Version`
 /// (F20).
@@ -117,10 +118,12 @@ pub struct Copilot {
 impl Copilot {
     /// O provider com o login, que dá o token e o endpoint de cada request.
     pub fn new(login: Login) -> Self {
-        let mut chat = ChatCompletions::new("GitHub Copilot", DEFAULT_API_URL, Auth::None);
-        let mut responses = OpenAi::compatible(DEFAULT_API_URL.to_owned(), Auth::None);
-        let mut messages = Anthropic::with_auth(Auth::None).with_only_bearer();
-        messages.set_betas(&[INTERLEAVED_THINKING]);
+        let mut chat =
+            ChatCompletions::new("GitHub Copilot", DEFAULT_API_URL, RequestCredential::None);
+        chat.send_thinking_budget();
+        let mut responses = OpenAi::compatible(DEFAULT_API_URL.to_owned(), RequestCredential::None);
+        responses.set_dialect(Dialect::Copilot);
+        let mut messages = Anthropic::with_credential(RequestCredential::None).with_only_bearer();
         for (name, value) in IDENTITY {
             add_fixed(chat.add_header(name, value));
             add_fixed(responses.add_header(name, value));
@@ -152,7 +155,7 @@ impl Copilot {
     fn chat(&self, session: &Session) -> ChatCompletions {
         let mut chat = self.chat.clone();
         chat.set_base_url(session.api_url.clone());
-        chat.set_auth(Auth::Key(session.token.clone()));
+        chat.set_credential(RequestCredential::Key(session.token.clone()));
         chat
     }
 
@@ -208,12 +211,12 @@ impl Provider for Copilot {
         let provider = self.clone();
         stream::forward(cancel.clone(), async move {
             let session = provider.login.session().await?;
-            let auth = Auth::Key(session.token.clone());
+            let credential = RequestCredential::Key(session.token.clone());
             let headers = intent_headers(&request);
             let stream = match provider.api_of(&request.model, &session).await? {
                 Some(Api::Responses) => {
                     let mut responses = provider.responses.clone().with_base_url(&session.api_url);
-                    responses.set_auth(auth);
+                    responses.set_credential(credential);
                     for (name, value) in headers {
                         add_fixed(responses.add_header(name, value));
                     }
@@ -221,7 +224,10 @@ impl Provider for Copilot {
                 }
                 Some(Api::Messages) => {
                     let mut messages = provider.messages.clone().with_base_url(&session.api_url);
-                    messages.set_auth(auth);
+                    messages.set_credential(credential);
+                    // O beta só vai com o raciocínio por orçamento; o adaptativo não pede beta.
+                    let budget = matches!(request.thinking, Thinking::Budget { .. });
+                    messages.set_betas(if budget { INTERLEAVED_THINKING } else { &[] });
                     for (name, value) in headers {
                         add_fixed(messages.add_header(name, value));
                     }
@@ -241,26 +247,36 @@ impl Provider for Copilot {
 }
 
 /// Os headers que dizem ao Copilot quem iniciou o request de modelo e para quê, como na
-/// referência. O turno que só devolve resultados de tools sai como `agent`; o que a pessoa
-/// começa, como `user`.
+/// referência. Só o request que responde a um prompt que a pessoa acabou de mandar numa conversa
+/// sai como `user`; a continuação depois de um tool result ou do assistant, o resumo e a mensagem
+/// de commit saem como `agent` (F33).
 fn intent_headers(request: &Request) -> [(&'static str, &'static str); 3] {
-    let answers_tools = request.messages.last().is_some_and(|message| {
-        message
-            .content
-            .iter()
-            .any(|block| matches!(block, ContentBlock::ToolResult { .. }))
-    });
-    let (initiator, intent) = match request.intent {
-        Intent::Conversation if answers_tools => ("agent", "conversation-agent"),
-        Intent::Conversation => ("user", "conversation-agent"),
-        Intent::Summary => ("agent", "conversation-panel"),
-        Intent::CommitMessage => ("user", "conversation-other"),
+    let intent = match request.intent {
+        Intent::Conversation => "conversation-agent",
+        Intent::Summary => "conversation-panel",
+        Intent::CommitMessage => "conversation-other",
+    };
+    let initiator = if request.intent == Intent::Conversation && answers_a_prompt(request) {
+        "user"
+    } else {
+        "agent"
     };
     [
         ("x-initiator", initiator),
         ("x-interaction-type", intent),
         ("openai-intent", intent),
     ]
+}
+
+/// Se a última mensagem é um prompt da pessoa, e não a volta de um tool result.
+fn answers_a_prompt(request: &Request) -> bool {
+    request.messages.last().is_some_and(|message| {
+        message.role == Role::User
+            && !message
+                .content
+                .iter()
+                .any(|block| matches!(block, ContentBlock::ToolResult { .. }))
+    })
 }
 
 /// Os headers do Copilot são fixos e sempre válidos.

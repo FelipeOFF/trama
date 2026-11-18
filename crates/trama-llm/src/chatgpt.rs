@@ -8,8 +8,7 @@ use std::time::Duration;
 use reqwest::header::{HeaderMap, HeaderValue, USER_AGENT};
 use tokio_util::sync::CancellationToken;
 
-use crate::auth::Auth;
-use crate::credentials::{CredentialError, Credentials, OAuthTokens, ProviderId};
+use crate::credentials::{Credentials, OAuthTokens, ProviderId};
 use crate::headers::THREAD_ID;
 use crate::login::callback::{CALLBACK_PATH, Callback, Returned};
 use crate::login::oauth::{self, Answer, OAuthError, TokenResponse};
@@ -17,6 +16,7 @@ use crate::login::pkce::{self, Pkce};
 use crate::login::session::Subscription;
 use crate::login::{self, Availability, Gate, LoginError, ORIGINATOR, SignIn};
 use crate::openai::Dialect;
+use crate::request_credential::RequestCredential;
 use crate::{EventStream, ModelsFuture, OpenAi, Provider, Request, RetryPolicy};
 
 /// O emissor OAuth da OpenAI.
@@ -49,7 +49,8 @@ const PROVIDER: ProviderId = ProviderId::ChatGpt;
 /// autorização no navegador, e o code que volta é trocado pelos tokens no emissor. O refresh
 /// token, a conta e o access token ficam nas credenciais cifradas.
 ///
-/// Os clones dividem a disponibilidade: um emissor que recusa o cliente desliga o login em todos.
+/// Os clones dividem a disponibilidade, porque um emissor que recusa o cliente desliga o login em
+/// todos, e a renovação do access token, que os providers do login fazem uma por vez.
 #[derive(Clone)]
 pub struct ChatGptLogin {
     credentials: Arc<Credentials>,
@@ -58,6 +59,7 @@ pub struct ChatGptLogin {
     callback_ports: Vec<u16>,
     client: reqwest::Client,
     gate: Gate,
+    subscription: Arc<Subscription>,
 }
 
 impl fmt::Debug for ChatGptLogin {
@@ -75,10 +77,13 @@ impl ChatGptLogin {
     /// O login no emissor da OpenAI, com o client id padrão, guardando os tokens em
     /// `credentials`.
     pub fn new(credentials: Arc<Credentials>) -> Self {
+        let issuer = DEFAULT_ISSUER.to_owned();
+        let client_id = DEFAULT_CLIENT_ID.to_owned();
         ChatGptLogin {
+            subscription: subscription(&credentials, &issuer, &client_id),
             credentials,
-            issuer: DEFAULT_ISSUER.to_owned(),
-            client_id: DEFAULT_CLIENT_ID.to_owned(),
+            issuer,
+            client_id,
             callback_ports: CALLBACK_PORTS.to_vec(),
             client: crate::http::client(crate::http::CONNECT_TIMEOUT),
             gate: Gate::default(),
@@ -88,6 +93,7 @@ impl ChatGptLogin {
     /// Troca o emissor (`https://auth.openai.com`), para o servidor local dos testes.
     pub fn with_issuer(mut self, issuer: impl Into<String>) -> Self {
         self.issuer = issuer.into().trim_end_matches('/').to_owned();
+        self.subscription = subscription(&self.credentials, &self.issuer, &self.client_id);
         self
     }
 
@@ -95,6 +101,7 @@ impl ChatGptLogin {
     pub fn with_client_id(mut self, client_id: impl Into<String>) -> Self {
         self.client_id = client_id.into();
         self.gate = Gate::default();
+        self.subscription = subscription(&self.credentials, &self.issuer, &self.client_id);
         self
     }
 
@@ -136,7 +143,7 @@ impl ChatGptLogin {
                     PROVIDER,
                     &self.gate,
                     OAuthError {
-                        status: 0,
+                        status: None,
                         error,
                         error_description: description,
                     },
@@ -168,26 +175,16 @@ impl ChatGptLogin {
         Ok(SignIn::SignedIn { account_id })
     }
 
-    /// Sai da conta: apaga os tokens guardados.
-    pub fn sign_out(&self) -> Result<(), CredentialError> {
-        self.credentials.remove(&PROVIDER)
+    /// Sai da conta: apaga os tokens guardados. Sem login, não faz nada.
+    pub async fn sign_out(&self) -> Result<(), LoginError> {
+        login::forget(&self.credentials, PROVIDER).await
     }
 
     /// O provider que responde com a assinatura deste login, renovando o access token neste
-    /// emissor, com este client id.
+    /// emissor, com este client id. Os providers do mesmo login renovam um de cada vez: o segundo
+    /// usa o token que o primeiro renovou.
     pub fn provider(&self) -> ChatGpt {
-        let subscription = Subscription::new(
-            PROVIDER,
-            self.credentials.clone(),
-            format!("{}/oauth/token", self.issuer),
-            self.client_id.clone(),
-            identity(),
-        )
-        .with_account("chatgpt-account-id", |tokens| {
-            account_id(&tokens.access_token)
-                .or_else(|| tokens.id_token.as_deref().and_then(account_id))
-        });
-        ChatGpt::new(subscription)
+        ChatGpt::new(self.subscription.clone())
     }
 
     /// A página de autorização, com o PKCE e o `state`.
@@ -232,11 +229,11 @@ impl fmt::Debug for ChatGpt {
 }
 
 impl ChatGpt {
-    fn new(subscription: Subscription) -> Self {
-        let subscription = Arc::new(subscription);
-        let mut responses = OpenAi::with_auth(Auth::Subscription(subscription.clone()))
-            .with_base_url(DEFAULT_BASE_URL)
-            .with_websocket_url(DEFAULT_WEBSOCKET_URL);
+    fn new(subscription: Arc<Subscription>) -> Self {
+        let mut responses =
+            OpenAi::with_credential(RequestCredential::Subscription(subscription.clone()))
+                .with_base_url(DEFAULT_BASE_URL)
+                .with_websocket_url(DEFAULT_WEBSOCKET_URL);
         responses.set_dialect(Dialect::Codex);
         for (name, value) in [
             ("originator", ORIGINATOR),
@@ -311,6 +308,25 @@ impl Provider for ChatGpt {
     fn stream(&self, request: Request, cancel: CancellationToken) -> EventStream {
         self.responses.stream(request, cancel)
     }
+}
+
+/// O login guardado, renovado em `issuer` com `client_id`, com a conta do JWT em header.
+fn subscription(
+    credentials: &Arc<Credentials>,
+    issuer: &str,
+    client_id: &str,
+) -> Arc<Subscription> {
+    let subscription = Subscription::new(
+        PROVIDER,
+        credentials.clone(),
+        format!("{issuer}/oauth/token"),
+        client_id.to_owned(),
+        identity(),
+    )
+    .with_account("chatgpt-account-id", |tokens| {
+        account_id(&tokens.access_token).or_else(|| tokens.id_token.as_deref().and_then(account_id))
+    });
+    Arc::new(subscription)
 }
 
 /// Os headers com a identidade do Trama nos pedidos ao emissor (F20).

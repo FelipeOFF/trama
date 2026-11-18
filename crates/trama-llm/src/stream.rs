@@ -166,8 +166,8 @@ where
             Next::End(failure) => return Outcome::Failed(failure),
         };
         retries += 1;
-        // A resposta da próxima tentativa substitui o parcial desta (F21).
-        *partial = Partial::default();
+        // A resposta da próxima tentativa substitui o parcial desta (F21); o uso fica (F32).
+        partial.discard();
         let notice = StreamEvent::Retrying {
             attempt: retries,
             wait,
@@ -187,10 +187,7 @@ async fn attempt<A: Attempt>(
     let mut attempt = open.await?;
     loop {
         match attempt.next().await {
-            Step::Event(event) => {
-                partial.apply(&event);
-                deliver(sender, event).await;
-            }
+            Step::Event(event) => deliver(sender, partial.apply(event)).await,
             Step::Completed(stop) => return Ok(stop),
             Step::Failed(failure) => return Err(failure),
         }

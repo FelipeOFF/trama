@@ -4,6 +4,7 @@
 mod common;
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use common::anthropic::failed;
 use common::login::{
@@ -13,7 +14,7 @@ use common::openai::{
     MODEL, api_error, catalog, catalog_model, completed, created, in_thread, message_item,
     message_json, usage_json,
 };
-use common::{Reply, TestServer, WsReply, collect, message};
+use common::{Piece, Reply, TestServer, WsReply, collect, message};
 use serde_json::json;
 use trama_core::{FailureCategory, Role, ThreadId};
 use trama_llm::chatgpt::{ChatGpt, DEFAULT_CLIENT_ID};
@@ -318,6 +319,41 @@ async fn turns_at_the_same_time_renew_the_token_once() {
 }
 
 #[tokio::test]
+async fn two_providers_of_the_same_login_renew_the_token_once() {
+    let issuer = TestServer::start().await;
+    let backend = TestServer::start().await;
+    // A renovação demora, para os dois turnos pedirem o token enquanto ela não terminou.
+    issuer.reply(
+        tokens("at-1", Some("rt-1"), Some(3600)).then(Piece::Pause(Duration::from_millis(200))),
+    );
+    for _ in 0..2 {
+        backend.reply(Reply::sse(short_answer()));
+    }
+    let (_dir, credentials) = credentials();
+    signed_in(&credentials, &ProviderId::ChatGpt, "at-velho", 0, None);
+    let login = chatgpt_login(&issuer, &credentials);
+    let providers = [login.provider(), login.provider()].map(|provider| {
+        provider
+            .with_base_url(backend.base_url())
+            .without_websocket()
+            .with_retry(RetryPolicy::never())
+    });
+
+    let turns = providers
+        .iter()
+        .map(|provider| collect(provider.stream(alone(), CancellationToken::new())));
+    futures_util::future::join_all(turns).await;
+
+    assert_eq!(issuer.requests().len(), 1);
+    assert!(
+        backend
+            .requests()
+            .iter()
+            .all(|turn| turn.header("authorization") == Some("Bearer at-1"))
+    );
+}
+
+#[tokio::test]
 async fn a_revoked_login_ends_the_turn_with_authentication_and_the_reason() {
     let issuer = TestServer::start().await;
     let backend = TestServer::start().await;
@@ -341,13 +377,53 @@ async fn a_revoked_login_ends_the_turn_with_authentication_and_the_reason() {
 }
 
 #[tokio::test]
+async fn a_refused_renewal_asks_to_sign_in_again_unless_the_issuer_is_unavailable() {
+    let cases = [
+        (
+            oauth_error(400, "invalid_request", "Missing parameter"),
+            FailureCategory::Authentication,
+            "o emissor do ChatGPT recusou renovar o login; entre de novo: Missing parameter \
+             (invalid_request)",
+        ),
+        (
+            oauth_error(401, "invalid_client", "Unknown client"),
+            FailureCategory::Authentication,
+            "o ChatGPT recusou o cliente do Trama: Unknown client (invalid_client)",
+        ),
+        (
+            oauth_error(503, "temporarily_unavailable", "Try later"),
+            FailureCategory::Overloaded,
+            "o emissor do ChatGPT não renovou o login: Try later (temporarily_unavailable)",
+        ),
+    ];
+    for (reply, category, message) in cases {
+        let issuer = TestServer::start().await;
+        let backend = TestServer::start().await;
+        let status = reply.status;
+        issuer.reply(reply);
+        let (_dir, credentials) = credentials();
+        signed_in(&credentials, &ProviderId::ChatGpt, "at-velho", 0, None);
+
+        let events = collect(
+            provider(&issuer, &backend, &credentials).stream(alone(), CancellationToken::new()),
+        )
+        .await;
+
+        let (failure, _) = failed(&events);
+        assert_eq!(failure.category, category, "{message}");
+        assert_eq!(failure.status, Some(status), "{message}");
+        assert_eq!(failure.message, message);
+    }
+}
+
+#[tokio::test]
 async fn without_a_login_the_turn_fails_with_authentication() {
     let issuer = TestServer::start().await;
     let backend = TestServer::start().await;
     let (_dir, credentials) = credentials();
     signed_in(&credentials, &ProviderId::ChatGpt, "at-valido", 3600, None);
     let login = chatgpt_login(&issuer, &credentials);
-    login.sign_out().unwrap();
+    login.sign_out().await.unwrap();
 
     let events = collect(
         provider(&issuer, &backend, &credentials).stream(alone(), CancellationToken::new()),

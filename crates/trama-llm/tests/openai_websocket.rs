@@ -146,7 +146,7 @@ async fn the_websocket_gives_the_same_events_as_the_sse_for_the_same_script() {
     server.websocket(WsReply::events(&script));
     let provider = websocket_provider(&server);
     let without_thread = Request {
-        session: None,
+        thread: None,
         ..in_thread(ThreadId::new(), "Leia o README")
     };
 
@@ -323,6 +323,52 @@ async fn the_same_thread_reuses_the_connection_and_another_thread_opens_its_own(
 
     assert_eq!(transports(&server), (2, 0));
     assert_eq!(connections_of_messages(&server), [0, 0, 1, 0]);
+}
+
+#[tokio::test]
+async fn a_reused_connection_that_fails_before_the_first_event_is_replaced_by_a_new_websocket() {
+    let rejected = event(json!({
+        "type": "error",
+        "error": {
+            "type": "invalid_request_error",
+            "code": "previous_response_not_found",
+            "message": "Previous response not found"
+        }
+    }));
+    let cases: Vec<(&str, Script, Vec<usize>)> = vec![
+        (
+            "evento de erro na conexão reaproveitada",
+            Box::new(move |server| {
+                server.websocket(WsReply::events(&short_answer("resp_1", "Oi!")));
+                server.websocket(WsReply::events(&rejected));
+                server.websocket(WsReply::events(&short_answer("resp_2", "De novo!")));
+            }),
+            vec![0, 0, 1],
+        ),
+        (
+            "conexão reaproveitada que o servidor fechou",
+            Box::new(|server| {
+                server.websocket(
+                    WsReply::events(&short_answer("resp_1", "Oi!")).ending(WsEnding::Close),
+                );
+                server.websocket(WsReply::events(&short_answer("resp_2", "De novo!")));
+            }),
+            vec![0, 1],
+        ),
+    ];
+    for (case, script, connections) in cases {
+        let server = TestServer::start().await;
+        script(&server);
+        let provider = websocket_provider(&server);
+        let thread = ThreadId::new();
+        collect(ask_in(&provider, thread, "Oi")).await;
+
+        let events = collect(ask_in(&provider, thread, "De novo")).await;
+
+        assert_eq!(events, short_events("resp_2", "De novo!"), "{case}");
+        assert_eq!(transports(&server), (2, 0), "{case}");
+        assert_eq!(connections_of_messages(&server), connections, "{case}");
+    }
 }
 
 #[tokio::test]

@@ -7,9 +7,9 @@ use std::time::Duration;
 
 use tokio_util::sync::CancellationToken;
 
-use crate::auth::Auth;
 use crate::chat::ChatCompletions;
 use crate::credentials::{Credentials, ProviderId};
+use crate::request_credential::RequestCredential;
 use crate::{Anthropic, EventStream, ModelsFuture, OpenAi, Provider, Request, RetryPolicy};
 
 pub use crate::headers::InvalidHeader;
@@ -87,11 +87,6 @@ impl Preset {
         self.variables()[0]
     }
 
-    /// A API que o serviço fala.
-    pub const fn api(self) -> CustomApi {
-        CustomApi::ChatCompletions
-    }
-
     /// O preset de um endereço conhecido, como na referência: pelo host dos serviços na nuvem e,
     /// em `localhost`, pela porta padrão dos servidores locais.
     pub fn from_url(url: &str) -> Option<Preset> {
@@ -161,13 +156,17 @@ impl CustomProvider {
         let base_url = base_url.into();
         let preset = Preset::from_url(&base_url);
         let api = match api {
-            CustomApi::ChatCompletions => {
-                Api::Chat(ChatCompletions::new(id.clone(), base_url, Auth::None))
+            CustomApi::ChatCompletions => Api::Chat(ChatCompletions::new(
+                id.clone(),
+                base_url,
+                RequestCredential::None,
+            )),
+            CustomApi::Responses => {
+                Api::Responses(OpenAi::compatible(base_url, RequestCredential::None))
             }
-            CustomApi::Responses => Api::Responses(OpenAi::compatible(base_url, Auth::None)),
-            CustomApi::Messages => {
-                Api::Messages(Anthropic::with_auth(Auth::None).with_base_url(base_url))
-            }
+            CustomApi::Messages => Api::Messages(
+                Anthropic::with_credential(RequestCredential::None).with_base_url(base_url),
+            ),
         };
         CustomProvider { id, preset, api }
     }
@@ -176,7 +175,8 @@ impl CustomProvider {
     pub fn from_preset(id: impl Into<String>, preset: Preset) -> Self {
         CustomProvider {
             preset: Some(preset),
-            ..CustomProvider::new(id, preset.base_url(), preset.api())
+            // Todos os serviços dos presets falam a Chat Completions.
+            ..CustomProvider::new(id, preset.base_url(), CustomApi::ChatCompletions)
         }
     }
 
@@ -184,12 +184,12 @@ impl CustomProvider {
     /// chave guardada para o provider (`ProviderId::Custom` com o id dele). Sem nenhuma, o
     /// request vai sem chave.
     pub fn with_credentials(mut self, credentials: Arc<Credentials>) -> Self {
-        let auth = Auth::Optional {
+        let credential = RequestCredential::Optional {
             credentials,
             provider: ProviderId::Custom(self.id.clone()),
             variables: self.preset.map_or(&[], Preset::variables),
         };
-        self.set_auth(auth);
+        self.set_credential(credential);
         self
     }
 
@@ -209,7 +209,7 @@ impl CustomProvider {
 
     /// Manda `api_key` em cada request.
     pub fn with_api_key(mut self, api_key: impl Into<String>) -> Self {
-        self.set_auth(Auth::Key(api_key.into()));
+        self.set_credential(RequestCredential::Key(api_key.into()));
         self
     }
 
@@ -254,11 +254,11 @@ impl CustomProvider {
 }
 
 impl CustomProvider {
-    fn set_auth(&mut self, auth: Auth) {
+    fn set_credential(&mut self, credential: RequestCredential) {
         match &mut self.api {
-            Api::Chat(chat) => chat.set_auth(auth),
-            Api::Responses(openai) => openai.set_auth(auth),
-            Api::Messages(anthropic) => anthropic.set_auth(auth),
+            Api::Chat(chat) => chat.set_credential(credential),
+            Api::Responses(openai) => openai.set_credential(credential),
+            Api::Messages(anthropic) => anthropic.set_credential(credential),
         }
     }
 }

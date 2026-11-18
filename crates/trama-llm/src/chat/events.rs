@@ -222,14 +222,12 @@ impl Chat {
         }
     }
 
+    /// O `finish_reason`: as chamadas abertas fecham juntas, na ordem dos blocos, com o input final
+    /// lido como JSON, qualquer que seja o motivo (F14).
     fn finish(&mut self, reason: &str, steps: &mut VecDeque<Step>) {
-        let stop = stop_reason(reason);
-        if stop == StopReason::ToolUse {
-            // As chamadas fecham juntas, na ordem dos blocos.
-            steps.extend(self.tool_uses.finish_all());
-            self.calls.clear();
-        }
-        self.stop = Some(stop);
+        steps.extend(self.tool_uses.finish_all());
+        self.calls.clear();
+        self.stop = Some(stop_reason(reason));
     }
 
     fn chunk(&mut self, data: &str, steps: &mut VecDeque<Step>) {

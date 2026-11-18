@@ -409,7 +409,7 @@ async fn signing_out_erases_the_stored_tokens() {
     let login = chatgpt_login(&issuer, &credentials);
     complete(PendingLogin::start(&login).await).await.unwrap();
 
-    login.sign_out().unwrap();
+    login.sign_out().await.unwrap();
 
     assert!(credentials.get(&ProviderId::ChatGpt).unwrap().is_none());
 }

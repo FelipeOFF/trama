@@ -217,6 +217,76 @@ async fn a_tool_call_piece_without_index_with_two_open_calls_fails() {
 }
 
 #[tokio::test]
+async fn a_tool_call_left_open_by_a_stop_ends_with_its_final_input() {
+    let server = TestServer::start().await;
+    server.reply(Reply::sse(
+        role()
+            + &call_start(0, "call_a", "read")
+            + &call_arguments(0, "{\"path\":")
+            + &call_arguments(0, "\"README.md\"}")
+            + &finish("stop")
+            + &done(),
+    ));
+
+    let events = collect(ask(&server, "Leia")).await;
+
+    let readme = json!({ "path": "README.md" });
+    assert_eq!(
+        events[events.len() - 2..],
+        [
+            StreamEvent::ToolUseDone {
+                index: 0,
+                id: "call_a".to_owned(),
+                name: "read".to_owned(),
+                input: readme.clone()
+            },
+            StreamEvent::End(StreamEnd {
+                outcome: Outcome::Completed {
+                    stop: StopReason::EndTurn
+                },
+                content: vec![ContentBlock::ToolUse {
+                    id: "call_a".to_owned(),
+                    name: "read".to_owned(),
+                    input: readme
+                }],
+                usage: None,
+            }),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_tool_call_cut_by_the_length_limit_fails_as_internal() {
+    let server = TestServer::start().await;
+    server.reply(Reply::sse(
+        role()
+            + &call_start(0, "call_a", "write")
+            + &call_arguments(0, "{\"path\":\"a.md\",\"text\":\"come")
+            + &finish("length")
+            + &done(),
+    ));
+
+    let events = collect(ask(&server, "Escreva")).await;
+
+    let (failure, end) = failed(&events);
+    assert_eq!(failure.category, FailureCategory::Internal);
+    assert!(
+        failure.message.contains("write") && failure.message.contains("call_a"),
+        "{}",
+        failure.message
+    );
+    // A chamada fica no parcial com o último input reparado.
+    assert_eq!(
+        end.content,
+        [ContentBlock::ToolUse {
+            id: "call_a".to_owned(),
+            name: "write".to_owned(),
+            input: json!({ "path": "a.md", "text": "come" })
+        }]
+    );
+}
+
+#[tokio::test]
 async fn the_finish_reason_becomes_the_stop_reason_of_the_reference() {
     let table = [
         ("tool_calls", StopReason::ToolUse),

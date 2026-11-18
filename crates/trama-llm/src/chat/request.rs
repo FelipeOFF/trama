@@ -3,13 +3,15 @@
 use serde_json::{Value, json};
 use trama_core::{ContentBlock, Role};
 
-use crate::Request;
+use crate::{Request, Thinking};
 
 /// O corpo do request, em stream e pedindo o uso no fim (`include_usage`).
 ///
 /// O system prompt e as mensagens de sistema do transcript vão numa mensagem `system` no começo,
 /// nessa ordem. O raciocínio não volta: os serviços compatíveis não têm um formato comum para ele.
-pub(super) fn body(request: &Request) -> Value {
+/// Com `thinking_budget`, o orçamento de raciocínio do request vai em `thinking_budget`, como no
+/// Copilot.
+pub(super) fn body(request: &Request, thinking_budget: bool) -> Value {
     let mut system: Vec<&str> = request.system.iter().map(String::as_str).collect();
     let mut messages = Vec::new();
     for message in &request.messages {
@@ -32,6 +34,9 @@ pub(super) fn body(request: &Request) -> Value {
         "stream": true,
         "stream_options": { "include_usage": true },
     });
+    if thinking_budget && let Thinking::Budget { tokens } = request.thinking {
+        body["thinking_budget"] = json!(tokens);
+    }
     // Como nas outras APIs, o `tool_choice` só vai com as tools.
     if !request.tools.is_empty() {
         let tools: Vec<Value> = request

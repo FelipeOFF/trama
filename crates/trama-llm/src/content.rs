@@ -7,20 +7,45 @@ use trama_core::{ContentBlock, Reasoning, TokenUsage};
 
 use crate::{Outcome, StreamEnd, StreamEvent};
 
-/// O que já chegou de uma resposta: os blocos por índice e o último uso.
+/// O que já chegou de uma resposta: os blocos por índice e o uso do turno.
 ///
 /// Os pedaços de raciocínio montam um [`Reasoning::Plain`], que o [`StreamEvent::ThinkingDone`]
 /// troca pelo raciocínio com o dado do provider. Uma tool use aberta fica com o último input
 /// parcial, para o fim cancelado listar a chamada.
+///
+/// O uso soma o das tentativas descartadas ao último que a tentativa em curso informou (F32).
 #[derive(Debug, Default)]
 pub(crate) struct Partial {
     blocks: BTreeMap<usize, ContentBlock>,
     usage: Option<TokenUsage>,
+    /// O uso das tentativas descartadas.
+    discarded: Option<TokenUsage>,
 }
 
 impl Partial {
-    /// Junta um evento ao que já chegou.
-    pub(crate) fn apply(&mut self, event: &StreamEvent) {
+    /// Junta um evento ao que já chegou e devolve o evento para quem consome: o uso sai somado ao
+    /// das tentativas descartadas.
+    pub(crate) fn apply(&mut self, event: StreamEvent) -> StreamEvent {
+        if let StreamEvent::Usage(usage) = event {
+            let total = match self.discarded {
+                Some(discarded) => added(discarded, usage),
+                None => usage,
+            };
+            self.usage = Some(total);
+            return StreamEvent::Usage(total);
+        }
+        self.add(&event);
+        event
+    }
+
+    /// Descarta a tentativa que falhou: os blocos dela saem, e o uso dela continua no do turno
+    /// (F21, F32).
+    pub(crate) fn discard(&mut self) {
+        self.blocks.clear();
+        self.discarded = self.usage;
+    }
+
+    fn add(&mut self, event: &StreamEvent) {
         match event {
             StreamEvent::Text { index, text } => {
                 let block = self
@@ -74,8 +99,8 @@ impl Partial {
                 };
                 self.blocks.insert(*index, block);
             }
-            StreamEvent::Usage(usage) => self.usage = Some(*usage),
             StreamEvent::MessageStart { .. }
+            | StreamEvent::Usage(_)
             | StreamEvent::Retrying { .. }
             | StreamEvent::End(_) => {}
         }
@@ -88,5 +113,15 @@ impl Partial {
             content: self.blocks.into_values().collect(),
             usage: self.usage,
         }
+    }
+}
+
+/// A soma de dois usos, campo a campo.
+fn added(a: TokenUsage, b: TokenUsage) -> TokenUsage {
+    TokenUsage {
+        input: a.input.saturating_add(b.input),
+        output: a.output.saturating_add(b.output),
+        cache_read: a.cache_read.saturating_add(b.cache_read),
+        cache_write: a.cache_write.saturating_add(b.cache_write),
     }
 }

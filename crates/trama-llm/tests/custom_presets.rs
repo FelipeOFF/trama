@@ -16,52 +16,27 @@ use trama_llm::{CancellationToken, Provider, Request, RetryPolicy};
 fn each_preset_has_its_address_and_the_environment_variable_of_its_key() {
     let presets: Vec<_> = Preset::ALL
         .iter()
-        .map(|preset| {
-            (
-                preset.name(),
-                preset.base_url(),
-                preset.env_var(),
-                preset.api(),
-            )
-        })
+        .map(|preset| (preset.name(), preset.base_url(), preset.env_var()))
         .collect();
 
-    let chat = CustomApi::ChatCompletions;
     assert_eq!(
         presets,
         [
-            (
-                "Ollama",
-                "http://localhost:11434/v1",
-                "OLLAMA_API_KEY",
-                chat
-            ),
-            (
-                "LM Studio",
-                "http://localhost:1234/v1",
-                "LM_API_TOKEN",
-                chat
-            ),
-            ("LiteLLM", "http://localhost:4000", "LITELLM_API_KEY", chat),
+            ("Ollama", "http://localhost:11434/v1", "OLLAMA_API_KEY",),
+            ("LM Studio", "http://localhost:1234/v1", "LM_API_TOKEN",),
+            ("LiteLLM", "http://localhost:4000", "LITELLM_API_KEY"),
             (
                 "DeepSeek",
                 "https://api.deepseek.com/v1",
                 "DEEPSEEK_API_KEY",
-                chat
             ),
-            (
-                "Mistral",
-                "https://api.mistral.ai/v1",
-                "MISTRAL_API_KEY",
-                chat
-            ),
-            ("z.ai", "https://api.z.ai/api/paas/v4", "ZAI_API_KEY", chat),
-            ("xAI", "https://api.x.ai/v1", "XAI_API_KEY", chat),
+            ("Mistral", "https://api.mistral.ai/v1", "MISTRAL_API_KEY",),
+            ("z.ai", "https://api.z.ai/api/paas/v4", "ZAI_API_KEY"),
+            ("xAI", "https://api.x.ai/v1", "XAI_API_KEY"),
             (
                 "Baseten",
                 "https://inference.baseten.co/v1",
                 "BASETEN_API_KEY",
-                chat
             ),
         ]
     );

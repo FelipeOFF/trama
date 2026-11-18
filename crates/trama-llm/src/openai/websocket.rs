@@ -32,7 +32,7 @@ use crate::stream::{self, Attempt, Step};
 type Socket = WebSocketStream<reqwest::Upgraded>;
 
 /// Quanto uma conexão guardada vale sem uso, como na referência.
-const SESSION_TTL: Duration = Duration::from_secs(900);
+const IDLE_TTL: Duration = Duration::from_secs(900);
 
 /// Quanto a leitura espera sem tráfego antes de mandar um heartbeat.
 const QUIET_BEFORE_HEARTBEAT: Duration = Duration::from_secs(180);
@@ -47,7 +47,7 @@ pub(crate) struct WebSocket {
     url: String,
     /// Só HTTP/1.1: o pedido de conexão é um upgrade.
     client: reqwest::Client,
-    sessions: Sessions,
+    connections: ThreadConnections,
 }
 
 impl fmt::Debug for WebSocket {
@@ -64,7 +64,7 @@ impl WebSocket {
         WebSocket {
             url: url.into(),
             client: client(connect_timeout),
-            sessions: Sessions::default(),
+            connections: ThreadConnections::default(),
         }
     }
 
@@ -77,8 +77,10 @@ impl WebSocket {
     /// Manda o request (`message`, de [`response_create`]) da `thread` e lê até o primeiro
     /// evento, na conexão guardada da thread ou numa nova.
     ///
-    /// `headers` vão no pedido de conexão, além da chave como bearer. A falha aqui é o que o
-    /// provider decide se cai para o SSE.
+    /// A conexão guardada que falha antes do primeiro evento, porque fechou ou recusou o request,
+    /// dá lugar a uma conexão nova com o mesmo request, como na referência. `headers` vão no
+    /// pedido de conexão, além da chave como bearer. A falha aqui é o que o provider decide se cai
+    /// para o SSE.
     pub(crate) async fn open(
         &self,
         thread: ThreadId,
@@ -86,10 +88,23 @@ impl WebSocket {
         headers: HeaderMap,
         message: &str,
     ) -> Result<WsAttempt, Failure> {
-        let mut socket = match self.sessions.take(thread) {
-            Some(socket) => socket,
-            None => self.connect(api_key, headers).await?,
-        };
+        if let Some(socket) = self.connections.take(thread)
+            && let Ok(attempt) = self.send(socket, thread, message).await
+        {
+            return Ok(attempt);
+        }
+        let socket = self.connect(api_key, headers).await?;
+        self.send(socket, thread, message).await
+    }
+
+    /// Manda o request na conexão e lê até o primeiro evento, que decide: uma falha nele ainda
+    /// pode ir para outra conexão ou para o SSE.
+    async fn send(
+        &self,
+        mut socket: Socket,
+        thread: ThreadId,
+        message: &str,
+    ) -> Result<WsAttempt, Failure> {
         socket
             .send(Message::text(message))
             .await
@@ -98,15 +113,12 @@ impl WebSocket {
             socket: Some(socket),
             mapper: Responses::default(),
             steps: VecDeque::new(),
-            sessions: self.sessions.clone(),
+            connections: self.connections.clone(),
             thread,
         };
-        // O primeiro evento decide: uma falha nele ainda pode ir para o SSE.
         while attempt.steps.is_empty() {
-            match attempt.receive().await {
-                Ok(text) => attempt.mapper.event(&text, &mut attempt.steps),
-                Err(failure) => return Err(failure),
-            }
+            let text = attempt.receive().await?;
+            attempt.mapper.event(&text, &mut attempt.steps);
         }
         if let Some(Step::Failed(_)) = attempt.steps.front()
             && let Some(Step::Failed(failure)) = attempt.steps.pop_front()
@@ -162,7 +174,7 @@ pub(crate) fn response_create(body: &Value) -> String {
 
 /// As conexões paradas, por thread, à espera do próximo request.
 #[derive(Clone, Default)]
-struct Sessions(Arc<Mutex<HashMap<ThreadId, Idle>>>);
+struct ThreadConnections(Arc<Mutex<HashMap<ThreadId, Idle>>>);
 
 /// Uma conexão parada, desde quando.
 struct Idle {
@@ -172,11 +184,11 @@ struct Idle {
 
 impl Idle {
     fn expired(&self) -> bool {
-        self.since.elapsed() >= SESSION_TTL
+        self.since.elapsed() >= IDLE_TTL
     }
 }
 
-impl Sessions {
+impl ThreadConnections {
     /// A conexão guardada da thread, que sai da guarda. A vencida fecha.
     fn take(&self, thread: ThreadId) -> Option<Socket> {
         let idle = self.lock().remove(&thread)?;
@@ -187,9 +199,9 @@ impl Sessions {
     /// não voltaram.
     fn keep(&self, thread: ThreadId, socket: Socket) {
         let since = Instant::now();
-        let mut sessions = self.lock();
-        sessions.retain(|_, idle| !idle.expired());
-        sessions.insert(thread, Idle { socket, since });
+        let mut connections = self.lock();
+        connections.retain(|_, idle| !idle.expired());
+        connections.insert(thread, Idle { socket, since });
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<ThreadId, Idle>> {
@@ -206,7 +218,7 @@ pub(crate) struct WsAttempt {
     socket: Option<Socket>,
     mapper: Responses,
     steps: VecDeque<Step>,
-    sessions: Sessions,
+    connections: ThreadConnections,
     thread: ThreadId,
 }
 
@@ -278,7 +290,7 @@ impl Attempt for WsAttempt {
                 if let Step::Completed(_) = step
                     && let Some(socket) = self.socket.take()
                 {
-                    self.sessions.keep(self.thread, socket);
+                    self.connections.keep(self.thread, socket);
                 }
                 return step;
             }

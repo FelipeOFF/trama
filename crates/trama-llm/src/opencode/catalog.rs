@@ -7,7 +7,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use trama_core::FailureCategory;
 
-use super::Subscription;
+use super::Plan;
 use crate::{Api, Effort, Failure, Model, ThinkingMode};
 
 /// Os modelos listados que o catálogo descreve e que o Trama consegue usar, na ordem da listagem.
@@ -16,14 +16,10 @@ use crate::{Api, Effort, Failure, Model, ThinkingMode};
 /// não escreve texto, que não informa a janela de contexto ou cujo pacote não é de uma API
 /// conhecida; no Zen, também o modelo gratuito. Uma listagem com modelos que deviam servir e
 /// nenhum que sirva é falha.
-pub(super) fn models(
-    body: &str,
-    subscription: Subscription,
-    listed: &[String],
-) -> Result<Vec<Model>, Failure> {
+pub(super) fn models(body: &str, plan: Plan, listed: &[String]) -> Result<Vec<Model>, Failure> {
     let mut document: HashMap<String, Value> =
         serde_json::from_str(body).map_err(|error| unreadable(&error.to_string()))?;
-    let key = subscription.catalog_key();
+    let key = plan.catalog_key();
     let provider = document
         .remove(key)
         .ok_or_else(|| unreadable(&format!("o provider `{key}` não está no catálogo")))?;
@@ -38,7 +34,7 @@ pub(super) fn models(
         let Ok(entry) = Entry::deserialize(entry) else {
             continue;
         };
-        if entry.is_deprecated() || (subscription == Subscription::Zen && entry.is_free()) {
+        if entry.is_deprecated() || (plan == Plan::Zen && entry.is_free()) {
             expected -= 1;
             continue;
         }
@@ -50,7 +46,7 @@ pub(super) fn models(
         return Err(Failure::new(
             FailureCategory::Internal,
             None,
-            format!("o catálogo do {subscription} não tem nenhum modelo que o Trama consiga usar"),
+            format!("o catálogo do {plan} não tem nenhum modelo que o Trama consiga usar"),
         ));
     }
     Ok(models)

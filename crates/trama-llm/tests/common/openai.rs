@@ -62,7 +62,7 @@ pub fn websocket_provider(server: &TestServer) -> OpenAi {
 /// Um request de uma mensagem da pessoa na thread.
 pub fn in_thread(thread: ThreadId, text: &str) -> Request {
     let mut request = Request::new(MODEL, vec![message(Role::User, text)], 1024);
-    request.session = Some(thread);
+    request.thread = Some(thread);
     request
 }
 

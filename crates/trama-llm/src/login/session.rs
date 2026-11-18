@@ -9,11 +9,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
-use trama_core::{Clock, FailureCategory, SystemClock};
+use trama_core::{Clock, FailureCategory, SystemClock, Timestamp};
 
 use super::oauth::{self, Answer, OAuthError, TokenResponse};
-use crate::auth::Bearer;
 use crate::credentials::{Credential, Credentials, OAuthTokens, ProviderId};
+use crate::request_credential::Bearer;
 use crate::{Failure, failure, stream};
 
 /// Até quanto antes de expirar o access token guardado vale.
@@ -85,14 +85,16 @@ impl Subscription {
                 )));
             }
         };
-        let tokens = match fresh(&tokens) {
-            Some(_) => tokens,
-            None => self.renew(tokens).await?,
+        let renewal = Renewal {
+            provider,
+            credentials: &self.credentials,
+            client: &self.client,
+            token_url: &self.token_url,
+            client_id: &self.client_id,
+            identity: &self.identity,
+            account_of: self.account_of,
         };
-        let key = tokens
-            .access_token
-            .clone()
-            .expect("o token fresco ou renovado tem access token");
+        let (key, tokens) = renewal.current(tokens).await?;
         let mut headers = HeaderMap::new();
         if let (Some(header), Some(account)) = (&self.account_header, &tokens.account_id)
             && let Ok(value) = HeaderValue::from_str(account)
@@ -117,16 +119,49 @@ impl Subscription {
             Err(error) => std::panic::resume_unwind(error.into_panic()),
         }
     }
+}
 
-    /// Renova o access token no emissor e guarda os tokens novos.
+/// Onde um login guardado é renovado: o endpoint de token do emissor, com o client id e os
+/// headers de identidade. Serve a todo login por assinatura; quem chama faz uma renovação por vez.
+pub(crate) struct Renewal<'a> {
+    pub(crate) provider: &'a ProviderId,
+    pub(crate) credentials: &'a Arc<Credentials>,
+    pub(crate) client: &'a reqwest::Client,
+    pub(crate) token_url: &'a str,
+    pub(crate) client_id: &'a str,
+    pub(crate) identity: &'a HeaderMap,
+    /// A conta que a resposta traz; sem ela, fica a conta anterior.
+    pub(crate) account_of: AccountOf,
+}
+
+impl Renewal<'_> {
+    /// O access token que vale por mais de 300 s, com os tokens de onde ele veio: o guardado, ou
+    /// um renovado no emissor e guardado de volta.
+    pub(crate) async fn current(
+        &self,
+        tokens: OAuthTokens,
+    ) -> Result<(String, OAuthTokens), Failure> {
+        let tokens = match &tokens.access_token {
+            Some(_) if fresh(tokens.expires_at) => tokens,
+            _ => self.renew(tokens).await?,
+        };
+        let key = tokens
+            .access_token
+            .clone()
+            .expect("o token fresco ou renovado tem access token");
+        Ok((key, tokens))
+    }
+
+    /// Renova o access token no emissor e guarda os tokens novos. O refresh token e a conta
+    /// anteriores ficam quando o emissor não manda outros.
     async fn renew(&self, previous: OAuthTokens) -> Result<OAuthTokens, Failure> {
-        let provider = &self.provider;
+        let provider = self.provider;
         let fields = [
             ("grant_type", "refresh_token"),
             ("refresh_token", previous.refresh_token.as_str()),
-            ("client_id", self.client_id.as_str()),
+            ("client_id", self.client_id),
         ];
-        let answer = oauth::post_form(&self.client, &self.token_url, &self.identity, &fields)
+        let answer = oauth::post_form(self.client, self.token_url, self.identity, &fields)
             .await
             .map_err(|error| stream::network(&error))?;
         let tokens: TokenResponse = match answer {
@@ -149,50 +184,62 @@ impl Subscription {
         let account = (self.account_of)(&tokens);
         let renewed = super::kept(provider.clone(), &tokens, Some(&previous), account)
             .expect("com os tokens anteriores, sempre há refresh token");
-        super::keep(&self.credentials, provider.clone(), renewed.clone())
+        super::keep(self.credentials, provider.clone(), renewed.clone())
             .await
             .map_err(|error| {
-                Failure::new(
-                    FailureCategory::Internal,
-                    None,
-                    format!("não foi possível guardar o login renovado do {provider}: {error}"),
-                )
+                authentication(format!(
+                    "não foi possível guardar o login renovado do {provider}: {error}"
+                ))
             })?;
         Ok(renewed)
     }
 
-    /// A falha de um erro OAuth na renovação: o login vencido ou o cliente recusado são
-    /// `Authentication`; o resto segue o status.
+    /// A falha de um erro OAuth na renovação. O login vencido, o cliente recusado e o pedido
+    /// recusado são `Authentication`, para a pessoa entrar de novo; o emissor fora do ar segue o
+    /// status. O GitHub manda o erro com status 200.
     fn refused(&self, error: &OAuthError) -> Failure {
-        let provider = &self.provider;
+        let provider = self.provider;
         let reason = error.reason();
-        let (category, message) = if error.error == "invalid_grant" {
-            (
-                FailureCategory::Authentication,
-                format!("o login do {provider} expirou ou foi revogado; entre de novo: {reason}"),
-            )
-        } else if error.refuses_client() {
-            (
-                FailureCategory::Authentication,
-                format!("o {provider} recusou o cliente do Trama: {reason}"),
-            )
-        } else {
-            (
-                failure::from_http_status(error.status, ""),
-                format!("o emissor do {provider} não renovou o login: {reason}"),
-            )
-        };
-        Failure::new(category, Some(error.status), message)
+        let unavailable = error
+            .status
+            .filter(|&status| status == 429 || status >= 500);
+        let (category, message) =
+            if matches!(error.error.as_str(), "invalid_grant" | "bad_refresh_token") {
+                (
+                    FailureCategory::Authentication,
+                    format!(
+                        "o login do {provider} expirou ou foi revogado; entre de novo: {reason}"
+                    ),
+                )
+            } else if error.refuses_client() {
+                (
+                    FailureCategory::Authentication,
+                    format!("o {provider} recusou o cliente do Trama: {reason}"),
+                )
+            } else if let Some(status) = unavailable {
+                (
+                    failure::from_http_status(status, ""),
+                    format!("o emissor do {provider} não renovou o login: {reason}"),
+                )
+            } else {
+                (
+                    FailureCategory::Authentication,
+                    format!(
+                        "o emissor do {provider} recusou renovar o login; entre de novo: {reason}"
+                    ),
+                )
+            };
+        Failure::new(category, error.status, message)
     }
 }
 
-/// O access token guardado, se ele vale por mais de 300 s.
-fn fresh(tokens: &OAuthTokens) -> Option<&str> {
-    let expires_at = tokens.expires_at?.as_millis();
+/// Se o access token que expira em `expires_at` vale por mais de 300 s. Um token sem expiração
+/// conhecida não vale: é renovado.
+pub(crate) fn fresh(expires_at: Option<Timestamp>) -> bool {
     let margin = i64::try_from(EXPIRY_MARGIN.as_millis()).expect("300 s cabem em i64");
-    (expires_at > SystemClock.now().as_millis().saturating_add(margin))
-        .then_some(tokens.access_token.as_deref())
-        .flatten()
+    expires_at.is_some_and(|expires_at| {
+        expires_at.as_millis() > SystemClock.now().as_millis().saturating_add(margin)
+    })
 }
 
 fn authentication(message: String) -> Failure {

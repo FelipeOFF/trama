@@ -20,8 +20,9 @@ pub(crate) enum Answer {
 /// Um erro OAuth: o código e a descrição.
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct OAuthError {
+    /// O status da resposta do emissor; `None` no erro que volta pelo navegador.
     #[serde(skip)]
-    pub(crate) status: u16,
+    pub(crate) status: Option<u16>,
     pub(crate) error: String,
     #[serde(default)]
     pub(crate) error_description: Option<String>,
@@ -107,7 +108,7 @@ pub(crate) async fn post_form(
     }
     Ok(match error {
         Ok(mut error) => {
-            error.status = status;
+            error.status = Some(status);
             Answer::Error(error)
         }
         Err(_) => Answer::Other { status, body },

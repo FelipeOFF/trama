@@ -197,7 +197,7 @@ async fn a_refresh_github_refuses_fails_as_authentication_and_asks_to_sign_in_ag
     assert_eq!(failure.category, FailureCategory::Authentication);
     assert_eq!(
         failure.message,
-        "o GitHub recusou renovar o login do GitHub Copilot; entre de novo: descrição de \
+        "o login do GitHub Copilot expirou ou foi revogado; entre de novo: descrição de \
          bad_refresh_token (bad_refresh_token)"
     );
     assert_eq!(server.requests().len(), 1);
@@ -374,7 +374,7 @@ async fn a_responses_model_answers_on_the_copilot_responses_endpoint() {
 }
 
 #[tokio::test]
-async fn a_messages_model_answers_on_the_copilot_messages_endpoint_with_interleaved_thinking() {
+async fn a_messages_model_answers_on_the_copilot_messages_endpoint_with_the_token_as_bearer() {
     let server = TestServer::start().await;
     server.reply(models(vec![listed("claude-opus-5.5", &["/v1/messages"])]));
     server.reply(Reply::sse(
@@ -397,10 +397,8 @@ async fn a_messages_model_answers_on_the_copilot_messages_endpoint_with_interlea
     assert_eq!(messages.path, "/v1/messages");
     assert_eq!(messages.header("authorization"), Some("Bearer ghu_acesso"));
     assert_eq!(messages.header("x-api-key"), None);
-    assert_eq!(
-        messages.header("anthropic-beta"),
-        Some("interleaved-thinking-2025-05-14")
-    );
+    // Sem raciocínio por orçamento, sem o beta de thinking intercalado.
+    assert_eq!(messages.header("anthropic-beta"), None);
     assert_eq!(messages.json()["model"], "claude-opus-5.5");
 }
 
@@ -552,7 +550,24 @@ async fn a_turn_the_person_starts_goes_as_user_and_one_that_answers_tools_goes_a
 }
 
 #[tokio::test]
-async fn a_summary_goes_as_agent_on_the_panel_and_a_commit_message_as_user_on_other() {
+async fn a_turn_that_continues_after_the_assistant_goes_as_agent() {
+    let continuing = Request::new(
+        "gpt-6-mini",
+        vec![
+            message(Role::User, "explica o lib.rs"),
+            message(Role::Assistant, "O lib.rs"),
+        ],
+        1024,
+    );
+
+    assert_eq!(
+        intent_headers(continuing).await,
+        headers("agent", "conversation-agent")
+    );
+}
+
+#[tokio::test]
+async fn a_summary_goes_as_agent_on_the_panel_and_a_commit_message_as_agent_on_other() {
     let mut summary = Request::new("gpt-6-mini", vec![message(Role::User, "resuma")], 1024);
     summary.intent = Intent::Summary;
     let mut commit = Request::new("gpt-6-mini", vec![message(Role::User, "o diff")], 1024);
@@ -562,9 +577,10 @@ async fn a_summary_goes_as_agent_on_the_panel_and_a_commit_message_as_user_on_ot
         intent_headers(summary).await,
         headers("agent", "conversation-panel")
     );
+    // Só o prompt que a pessoa acabou de mandar numa conversa vai como `user` (F33).
     assert_eq!(
         intent_headers(commit).await,
-        headers("user", "conversation-other")
+        headers("agent", "conversation-other")
     );
 }
 

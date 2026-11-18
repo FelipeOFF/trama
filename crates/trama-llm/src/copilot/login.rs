@@ -13,14 +13,14 @@ use serde_json::json;
 use tokio::sync::Mutex;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
-use trama_core::{Clock, FailureCategory, SystemClock, Timestamp};
+use trama_core::{FailureCategory, Timestamp};
 
 use super::{DEFAULT_API_URL, GitHub, USER_AGENT};
-use crate::credentials::{Credential, Credentials, OAuthTokens, ProviderId, Resolved};
+use crate::credentials::{Credential, Credentials, ProviderId, Resolved};
 use crate::login::device::{Issuer, Step};
-use crate::login::oauth::{self, Answer, TokenResponse};
+use crate::login::session::{Renewal, fresh};
 use crate::login::{self, Availability, DeviceCode, DevicePolling, Gate, LoginError, SignIn};
-use crate::{Failure, failure, stream};
+use crate::{Failure, stream};
 
 /// O app do GitHub com que o Trama entra, o mesmo da referência.
 pub const CLIENT_ID: &str = "6e3a0413e62d19d75ff1";
@@ -30,9 +30,6 @@ const SCOPE: &str = "read:user offline_access";
 
 /// Onde o GitHub entrega e renova os tokens.
 const TOKEN_PATH: &str = "/login/oauth/access_token";
-
-/// Quanto antes de expirar o access token é renovado (F18).
-const RENEW_BEFORE: Duration = Duration::from_secs(300);
 
 /// O maior prazo do código de dispositivo, mesmo que o GitHub dê mais.
 const MAX_CODE_LIFETIME: Duration = Duration::from_secs(900);
@@ -177,7 +174,9 @@ impl Login {
     /// `GITHUB_COPILOT_TOKEN`, com o endpoint da conta dele, senão o do login guardado.
     pub(super) async fn session(&self) -> Result<Session, Failure> {
         let mut cached = self.session.lock().await;
-        if let Some(session) = cached.as_ref().filter(|session| fresh(session.expires_at)) {
+        // A sessão do token do ambiente, que não expira, vale até o processo acabar.
+        let valid = |session: &&Session| session.expires_at.is_none() || fresh(session.expires_at);
+        if let Some(session) = cached.as_ref().filter(valid) {
             return Ok(session.clone());
         }
         let session = self.resolve().await?;
@@ -191,7 +190,7 @@ impl Login {
         let resolved =
             tokio::task::spawn_blocking(move || credentials.resolve(&ProviderId::Copilot))
                 .await
-                .map_err(|error| stopped(&error))?;
+                .map_err(|error| reading_stopped(&error))?;
         match resolved {
             Ok(Some(Resolved {
                 credential: Credential::ApiKey { key },
@@ -208,12 +207,23 @@ impl Login {
                 credential: Credential::OAuth(tokens),
                 ..
             })) => {
-                let tokens = match tokens.access_token.as_deref() {
-                    Some(_) if fresh(tokens.expires_at) => tokens,
-                    _ => self.renew(tokens).await?,
+                // O login renova no GitHub onde a pessoa entrou, que pode ser um GHE.
+                let issuer = tokens
+                    .issuer_url
+                    .clone()
+                    .unwrap_or_else(|| self.github.web_url().to_owned());
+                let renewal = Renewal {
+                    provider: &PROVIDER,
+                    credentials: &self.credentials,
+                    client: &self.client,
+                    token_url: &format!("{issuer}{TOKEN_PATH}"),
+                    client_id: CLIENT_ID,
+                    identity: &identity(),
+                    account_of: |_| None,
                 };
+                let (token, tokens) = renewal.current(tokens).await?;
                 Ok(Session {
-                    token: tokens.access_token.unwrap_or_default(),
+                    token,
                     api_url: tokens.api_url.unwrap_or_else(|| DEFAULT_API_URL.to_owned()),
                     expires_at: tokens.expires_at,
                 })
@@ -228,75 +238,10 @@ impl Login {
         }
     }
 
-    /// Renova o access token com o refresh token, direto no GitHub onde a pessoa entrou, e
-    /// guarda os tokens novos.
-    async fn renew(&self, previous: OAuthTokens) -> Result<OAuthTokens, Failure> {
-        let issuer = previous
-            .issuer_url
-            .clone()
-            .unwrap_or_else(|| self.github.web_url().to_owned());
-        let fields = [
-            ("client_id", CLIENT_ID),
-            ("grant_type", "refresh_token"),
-            ("refresh_token", previous.refresh_token.as_str()),
-        ];
-        let answer = oauth::post_form(
-            &self.client,
-            &format!("{issuer}{TOKEN_PATH}"),
-            &identity(),
-            &fields,
-        )
-        .await
-        .map_err(|error| stream::network(&error))?;
-        let tokens: TokenResponse = match answer {
-            Answer::Success(body) => serde_json::from_str(&body).map_err(|error| {
-                Failure::new(
-                    FailureCategory::Internal,
-                    None,
-                    format!("resposta ilegível do GitHub na renovação: {error}"),
-                )
-            })?,
-            Answer::Error(error) => {
-                return Err(Failure::new(
-                    FailureCategory::Authentication,
-                    Some(error.status),
-                    format!(
-                        "o GitHub recusou renovar o login do GitHub Copilot; entre de novo: {}",
-                        error.reason()
-                    ),
-                ));
-            }
-            Answer::Other { status, body } => {
-                return Err(Failure::new(
-                    failure::from_http_status(status, &body),
-                    Some(status),
-                    format!("o GitHub não renovou o login do GitHub Copilot: {body}"),
-                ));
-            }
-        };
-        let renewed = login::kept(PROVIDER, &tokens, Some(&previous), None)
-            .expect("com os tokens anteriores, sempre há refresh token");
-        login::keep(&self.credentials, PROVIDER, renewed.clone())
-            .await
-            .map_err(|error| {
-                Failure::new(
-                    FailureCategory::Authentication,
-                    None,
-                    format!("não foi possível guardar o token renovado do GitHub Copilot: {error}"),
-                )
-            })?;
-        Ok(renewed)
-    }
-
     /// Sai: apaga o login guardado. Sem login, não faz nada.
     pub async fn sign_out(&self) -> Result<(), LoginError> {
         let mut cached = self.session.lock().await;
-        let credentials = self.credentials.clone();
-        let removing = tokio::task::spawn_blocking(move || credentials.remove(&PROVIDER));
-        match removing.await {
-            Ok(removed) => removed?,
-            Err(error) => std::panic::resume_unwind(error.into_panic()),
-        }
+        login::forget(&self.credentials, PROVIDER).await?;
         *cached = None;
         Ok(())
     }
@@ -338,20 +283,11 @@ fn identity() -> HeaderMap {
     headers
 }
 
-/// Se um access token que expira em `expires_at` ainda vale por mais de 300 s.
-fn fresh(expires_at: Option<Timestamp>) -> bool {
-    let Some(expires_at) = expires_at else {
-        return true;
-    };
-    let margin = i64::try_from(RENEW_BEFORE.as_millis()).unwrap_or(i64::MAX);
-    expires_at.as_millis() > SystemClock.now().as_millis().saturating_add(margin)
-}
-
-fn stopped(error: &tokio::task::JoinError) -> Failure {
+fn reading_stopped(error: &tokio::task::JoinError) -> Failure {
     Failure::new(
         FailureCategory::Internal,
         None,
-        format!("a gravação das credenciais parou: {error}"),
+        format!("a leitura das credenciais parou: {error}"),
     )
 }
 
