@@ -77,8 +77,10 @@ impl WebSocket {
     /// Manda o request (`message`, de [`response_create`]) da `thread` e lê até o primeiro
     /// evento, na conexão guardada da thread ou numa nova.
     ///
-    /// `headers` vão no pedido de conexão, além da chave como bearer. A falha aqui é o que o
-    /// provider decide se cai para o SSE.
+    /// A conexão guardada que falha antes do primeiro evento, porque fechou ou recusou o request,
+    /// dá lugar a uma conexão nova com o mesmo request, como na referência. `headers` vão no
+    /// pedido de conexão, além da chave como bearer. A falha aqui é o que o provider decide se cai
+    /// para o SSE.
     pub(crate) async fn open(
         &self,
         thread: ThreadId,
@@ -86,10 +88,23 @@ impl WebSocket {
         headers: HeaderMap,
         message: &str,
     ) -> Result<WsAttempt, Failure> {
-        let mut socket = match self.sessions.take(thread) {
-            Some(socket) => socket,
-            None => self.connect(api_key, headers).await?,
-        };
+        if let Some(socket) = self.sessions.take(thread)
+            && let Ok(attempt) = self.send(socket, thread, message).await
+        {
+            return Ok(attempt);
+        }
+        let socket = self.connect(api_key, headers).await?;
+        self.send(socket, thread, message).await
+    }
+
+    /// Manda o request na conexão e lê até o primeiro evento, que decide: uma falha nele ainda
+    /// pode ir para outra conexão ou para o SSE.
+    async fn send(
+        &self,
+        mut socket: Socket,
+        thread: ThreadId,
+        message: &str,
+    ) -> Result<WsAttempt, Failure> {
         socket
             .send(Message::text(message))
             .await
@@ -101,12 +116,9 @@ impl WebSocket {
             sessions: self.sessions.clone(),
             thread,
         };
-        // O primeiro evento decide: uma falha nele ainda pode ir para o SSE.
         while attempt.steps.is_empty() {
-            match attempt.receive().await {
-                Ok(text) => attempt.mapper.event(&text, &mut attempt.steps),
-                Err(failure) => return Err(failure),
-            }
+            let text = attempt.receive().await?;
+            attempt.mapper.event(&text, &mut attempt.steps);
         }
         if let Some(Step::Failed(_)) = attempt.steps.front()
             && let Some(Step::Failed(failure)) = attempt.steps.pop_front()
