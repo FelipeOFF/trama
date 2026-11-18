@@ -190,3 +190,14 @@ fn pending_streaming_and_waiting_are_the_open_states() {
         .collect();
     assert_eq!(open, ["pending", "streaming", "waiting"]);
 }
+
+#[test]
+fn failure_category_names_are_available_in_constant_context() {
+    const NAMES: [&str; 4] = [
+        FailureCategory::PromptTooLong { tokens: Some(12) }.as_str(),
+        FailureCategory::Network.as_str(),
+        FailureCategory::Internal.as_str(),
+        FailureCategory::Unknown.as_str(),
+    ];
+    assert_eq!(NAMES, ["prompt_too_long", "network", "internal", "unknown"]);
+}

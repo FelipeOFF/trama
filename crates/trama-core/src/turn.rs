@@ -119,28 +119,31 @@ impl FailureCategory {
 
     /// O nome da categoria, como ela fica gravada. Os tokens de `PromptTooLong` não entram no
     /// nome: lido de volta, o nome dá a categoria sem eles.
-    pub fn as_str(self) -> &'static str {
-        let names: [(Self, &str); 15] = [
-            (Self::InvalidEncryptedContent, "invalid_encrypted_content"),
-            (Self::Authentication, "authentication"),
-            (Self::PermissionDenied, "permission_denied"),
-            (Self::ContentPolicy, "content_policy"),
-            (Self::NotFound, "not_found"),
-            (Self::BillingOrQuota, "billing_or_quota"),
-            (Self::RateLimited, "rate_limited"),
-            (Self::Overloaded, "overloaded"),
-            (Self::InvalidRequest, "invalid_request"),
-            (Self::Conflict, "conflict"),
-            (Self::Timeout, "timeout"),
-            (Self::ServerError, "server_error"),
-            (Self::Unknown, "unknown"),
-            (Self::Network, "network"),
-            (Self::Internal, "internal"),
-        ];
-        names
-            .iter()
-            .find_map(|(category, name)| (*category == self).then_some(*name))
-            .unwrap_or("prompt_too_long")
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::PromptTooLong { .. } => "prompt_too_long",
+            Self::InvalidEncryptedContent => "invalid_encrypted_content",
+            Self::Authentication => "authentication",
+            Self::PermissionDenied => "permission_denied",
+            Self::ContentPolicy => "content_policy",
+            Self::NotFound => "not_found",
+            Self::BillingOrQuota => "billing_or_quota",
+            Self::RateLimited => "rate_limited",
+            Self::Overloaded => "overloaded",
+            Self::InvalidRequest => "invalid_request",
+            Self::Conflict => "conflict",
+            Self::Timeout => "timeout",
+            Self::ServerError => "server_error",
+            Self::Unknown | Self::Network | Self::Internal => self.unclassified_name(),
+        }
+    }
+
+    const fn unclassified_name(self) -> &'static str {
+        match self {
+            Self::Network => "network",
+            Self::Internal => "internal",
+            _ => "unknown",
+        }
     }
 }
 
