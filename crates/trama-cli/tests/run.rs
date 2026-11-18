@@ -13,7 +13,7 @@ use common::anthropic::{
 };
 use common::{
     Cli, Ending, KEY, PATIENCE, Piece, Reply, TestServer, marker, output, output_with_stdin,
-    stderr, stdout,
+    stderr, stdout, tool_use_block,
 };
 use serde_json::{Value, json};
 use tokio::io::AsyncReadExt;
@@ -321,5 +321,69 @@ async fn thinking_and_new_attempts_go_to_stderr_in_short_lines() {
     assert!(
         notes[1].starts_with("· nova tentativa (1) em 0,2 s: "),
         "{notes:?}"
+    );
+}
+
+/// O pedido de uma tool seguido do fim da resposta com `tool_use`.
+fn calls(tool: &str, input: &Value) -> Reply {
+    Reply::sse(
+        message_start("msg_1", 12)
+            + &text_block(0, &["Vou ler."])
+            + &tool_use_block(1, "toolu_1", tool, input)
+            + &message_end("tool_use", 7),
+    )
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn each_tool_gets_a_short_line_on_stderr_while_the_reply_goes_to_stdout() {
+    let server = TestServer::start().await;
+    server.reply(calls("read_file", &json!({ "path": "notas.txt" })));
+    server.reply(hello());
+    let cli = Cli::new();
+    std::fs::write(cli.project().join("notas.txt"), "oi\n").unwrap();
+
+    let run = output(cli.trama(&server).args(["run", "Leia as notas"])).await;
+
+    assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
+    assert_eq!(stdout(&run), "Vou ler.\nOlá, mundo\n");
+    let notes: Vec<_> = stderr(&run)
+        .lines()
+        .filter(|line| !line.contains("workspace novo"))
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(notes, ["· read_file notas.txt"]);
+    assert_eq!(
+        server.requests()[1].json()["messages"][2]["content"][0]["content"],
+        "     1\toi\n"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_process_exits_when_the_turn_ends_even_with_a_cancelled_tool_still_reading() {
+    let server = TestServer::start().await;
+    server.reply(
+        Reply::sse(
+            message_start("msg_1", 12)
+                + &tool_use_block(0, "toolu_1", "read_file", &json!({ "path": "fila" })),
+        )
+        .then(Piece::Pause(Duration::from_millis(300)))
+        .ending(Ending::Cut),
+    );
+    server.reply(hello());
+    let cli = Cli::new();
+    let fifo = cli.project().join("fila");
+    let made = std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .unwrap();
+    assert!(made.success(), "mkfifo falhou");
+
+    let run = output(cli.trama(&server).args(["run", "Leia a fila"])).await;
+
+    assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
+    assert_eq!(stdout(&run), "Olá, mundo\n");
+    assert_eq!(
+        server.requests()[1].json()["messages"][2]["content"][0]["content"],
+        "Tool call did not complete."
     );
 }
