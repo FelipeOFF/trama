@@ -65,7 +65,7 @@ pub struct Request {
     pub thinking: Thinking,
     /// A thread do request. Reaproveita a conexão do provider e vai nos headers que pedem thread.
     #[serde(skip)]
-    pub session: Option<ThreadId>,
+    pub thread: Option<ThreadId>,
     /// Para que serve o request.
     #[serde(skip)]
     pub intent: Intent,
@@ -82,7 +82,7 @@ impl Request {
             tool_choice: ToolChoice::default(),
             max_output_tokens,
             thinking: Thinking::Unrequested,
-            session: None,
+            thread: None,
             intent: Intent::default(),
         }
     }

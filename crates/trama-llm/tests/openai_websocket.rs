@@ -146,7 +146,7 @@ async fn the_websocket_gives_the_same_events_as_the_sse_for_the_same_script() {
     server.websocket(WsReply::events(&script));
     let provider = websocket_provider(&server);
     let without_thread = Request {
-        session: None,
+        thread: None,
         ..in_thread(ThreadId::new(), "Leia o README")
     };
 

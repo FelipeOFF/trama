@@ -27,20 +27,20 @@ impl Headers {
         Ok(())
     }
 
-    /// Põe os headers no request da thread `session`.
+    /// Põe os headers no request da thread `thread`.
     pub(crate) fn apply(
         &self,
         http: reqwest::RequestBuilder,
-        session: Option<ThreadId>,
+        thread: Option<ThreadId>,
     ) -> reqwest::RequestBuilder {
-        http.headers(self.map(session))
+        http.headers(self.map(thread))
     }
 
-    /// Os headers de um request da thread `session`.
-    pub(crate) fn map(&self, session: Option<ThreadId>) -> HeaderMap {
+    /// Os headers de um request da thread `thread`.
+    pub(crate) fn map(&self, thread: Option<ThreadId>) -> HeaderMap {
         let mut headers = HeaderMap::new();
         for (name, value) in &self.0 {
-            let value = match session {
+            let value = match thread {
                 _ if !value.contains(THREAD_ID) => value.clone(),
                 Some(thread) => value.replace(THREAD_ID, &thread.to_string()),
                 None => continue,

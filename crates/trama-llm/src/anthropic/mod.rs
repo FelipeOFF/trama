@@ -164,7 +164,7 @@ impl Anthropic {
             .model_request(
                 "/v1/messages/count_tokens",
                 &request.model,
-                request.session,
+                request.thread,
                 api_key.as_deref(),
             )
             .body(body.to_string());
@@ -188,18 +188,18 @@ impl Anthropic {
         format!("{}{path}", self.base_url.trim_end_matches('/'))
     }
 
-    /// Um request à API com a versão, os headers extras da thread `session` e a chave, quando há
+    /// Um request à API com a versão, os headers extras da thread `thread` e a chave, quando há
     /// uma.
     fn request(
         &self,
         method: reqwest::Method,
         url: impl reqwest::IntoUrl,
-        session: Option<ThreadId>,
+        thread: Option<ThreadId>,
         api_key: Option<&str>,
     ) -> reqwest::RequestBuilder {
         let http = self
             .headers
-            .apply(self.client.request(method, url), session)
+            .apply(self.client.request(method, url), thread)
             .header("anthropic-version", API_VERSION);
         let Some(api_key) = api_key.map(str::trim) else {
             return http;
@@ -216,10 +216,10 @@ impl Anthropic {
         &self,
         method: reqwest::Method,
         url: impl reqwest::IntoUrl,
-        session: Option<ThreadId>,
+        thread: Option<ThreadId>,
         api_key: Option<&str>,
     ) -> reqwest::RequestBuilder {
-        let http = self.request(method, url, session, api_key);
+        let http = self.request(method, url, thread, api_key);
         match &self.workspace {
             Some(workspace) => http.header("anthropic-workspace-id", workspace),
             None => http,
@@ -231,11 +231,11 @@ impl Anthropic {
         &self,
         path: &str,
         model: &str,
-        session: Option<ThreadId>,
+        thread: Option<ThreadId>,
         api_key: Option<&str>,
     ) -> reqwest::RequestBuilder {
         let http = self
-            .scoped(reqwest::Method::POST, self.url(path), session, api_key)
+            .scoped(reqwest::Method::POST, self.url(path), thread, api_key)
             .header("content-type", "application/json");
         let betas = self.betas.unwrap_or_else(|| models::betas(model));
         if betas.is_empty() {
@@ -344,7 +344,7 @@ impl Provider for Anthropic {
         let provider = self.clone();
         let body = body(&request).to_string();
         let model = request.model;
-        let session = request.session;
+        let thread = request.thread;
         stream::spawn(cancel, self.retry, move || {
             // Cada tentativa resolve a chave de novo e monta o request do zero.
             let provider = provider.clone();
@@ -354,7 +354,7 @@ impl Provider for Anthropic {
                 let api_key = provider.auth.key().await?;
                 open(
                     provider
-                        .model_request("/v1/messages", &model, session, api_key.as_deref())
+                        .model_request("/v1/messages", &model, thread, api_key.as_deref())
                         .body(body),
                 )
                 .await

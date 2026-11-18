@@ -74,18 +74,16 @@ impl ChatCompletions {
     }
 
     /// Um request a um caminho da API, como `/chat/completions`, com os headers extras da thread
-    /// `session` e a chave quando há uma.
+    /// `thread` e a chave quando há uma.
     fn request(
         &self,
         method: reqwest::Method,
         path: &str,
-        session: Option<ThreadId>,
+        thread: Option<ThreadId>,
         api_key: Option<&str>,
     ) -> reqwest::RequestBuilder {
         let url = format!("{}{path}", self.base_url.trim_end_matches('/'));
-        let http = self
-            .headers
-            .apply(self.client.request(method, url), session);
+        let http = self.headers.apply(self.client.request(method, url), thread);
         match api_key {
             Some(api_key) => http.bearer_auth(api_key.trim()),
             None => http,
@@ -128,7 +126,7 @@ impl ChatCompletions {
     pub(crate) fn stream(&self, request: Request, cancel: CancellationToken) -> EventStream {
         let provider = self.clone();
         let body = request::body(&request, self.thinking_budget).to_string();
-        let session = request.session;
+        let thread = request.thread;
         stream::spawn(cancel, self.retry, move || {
             // Cada tentativa resolve a chave de novo e monta o request do zero.
             let provider = provider.clone();
@@ -139,7 +137,7 @@ impl ChatCompletions {
                     .request(
                         reqwest::Method::POST,
                         "/chat/completions",
-                        session,
+                        thread,
                         api_key.as_deref(),
                     )
                     .header("content-type", "application/json")

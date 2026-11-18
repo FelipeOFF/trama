@@ -104,17 +104,15 @@ impl Gemini {
         )
     }
 
-    /// Um request à API com os headers extras da thread `session` e a chave, quando há uma.
+    /// Um request à API com os headers extras da thread `thread` e a chave, quando há uma.
     fn request(
         &self,
         method: reqwest::Method,
         url: impl reqwest::IntoUrl,
-        session: Option<ThreadId>,
+        thread: Option<ThreadId>,
         api_key: Option<&str>,
     ) -> reqwest::RequestBuilder {
-        let http = self
-            .headers
-            .apply(self.client.request(method, url), session);
+        let http = self.headers.apply(self.client.request(method, url), thread);
         match api_key {
             Some(api_key) if self.bearer => http
                 .header("x-goog-api-key", api_key.trim())
@@ -128,11 +126,11 @@ impl Gemini {
     fn stream_request(
         &self,
         model: &str,
-        session: Option<ThreadId>,
+        thread: Option<ThreadId>,
         api_key: Option<&str>,
     ) -> reqwest::RequestBuilder {
         let url = self.url(&format!("/models/{model}:streamGenerateContent?alt=sse"));
-        self.request(reqwest::Method::POST, url, session, api_key)
+        self.request(reqwest::Method::POST, url, thread, api_key)
             .header("content-type", "application/json")
     }
 }
@@ -211,7 +209,7 @@ impl Provider for Gemini {
         let provider = self.clone();
         let body = request::body(&request).to_string();
         let model = request.model;
-        let session = request.session;
+        let thread = request.thread;
         stream::spawn(cancel, self.retry, move || {
             // Cada tentativa resolve a chave de novo e monta o request do zero.
             let provider = provider.clone();
@@ -219,7 +217,7 @@ impl Provider for Gemini {
             let body = body.clone();
             async move {
                 let api_key = provider.auth.key().await?;
-                let http = provider.stream_request(&model, session, api_key.as_deref());
+                let http = provider.stream_request(&model, thread, api_key.as_deref());
                 open(http.body(body)).await
             }
         })

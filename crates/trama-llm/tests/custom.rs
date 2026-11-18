@@ -21,11 +21,11 @@ fn short_answer() -> Reply {
 async fn sent(
     server: &TestServer,
     provider: &CustomProvider,
-    session: Option<ThreadId>,
+    thread: Option<ThreadId>,
 ) -> Recorded {
     server.reply(short_answer());
     let mut request = Request::new(MODEL, vec![message(Role::User, "oi")], 64);
-    request.session = session;
+    request.thread = thread;
     collect(provider.stream(request, CancellationToken::new())).await;
     server.requests().pop().expect("o request não chegou")
 }
@@ -36,9 +36,9 @@ fn custom(server: &TestServer, api: CustomApi) -> CustomProvider {
 }
 
 /// O fim do stream de um request de uma mensagem.
-async fn end_of(provider: &CustomProvider, session: Option<ThreadId>) -> trama_llm::StreamEnd {
+async fn end_of(provider: &CustomProvider, thread: Option<ThreadId>) -> trama_llm::StreamEnd {
     let mut request = Request::new(MODEL, vec![message(Role::User, "oi")], 64);
-    request.session = session;
+    request.thread = thread;
     let events = collect(provider.stream(request, CancellationToken::new())).await;
     match events.last() {
         Some(StreamEvent::End(end)) => end.clone(),

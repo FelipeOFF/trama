@@ -181,7 +181,7 @@ impl OpenAi {
 
     /// O WebSocket e a thread do request, quando ele vai por WebSocket.
     fn websocket_for(&self, request: &Request) -> Option<(WebSocket, ThreadId)> {
-        let thread = request.session?;
+        let thread = request.thread?;
         let skipped_intent = matches!(request.intent, Intent::Summary | Intent::CommitMessage);
         if skipped_intent || (self.env)(DISABLE_WEBSOCKET_VARIABLE).is_some() {
             return None;
@@ -190,18 +190,16 @@ impl OpenAi {
     }
 
     /// Um request a um caminho da API, como `/responses`, com os headers extras da thread
-    /// `session` e a chave, quando há uma.
+    /// `thread` e a chave, quando há uma.
     fn request(
         &self,
         method: reqwest::Method,
         path: &str,
-        session: Option<ThreadId>,
+        thread: Option<ThreadId>,
         api_key: Option<&str>,
     ) -> reqwest::RequestBuilder {
         let url = format!("{}{path}", self.base_url.trim_end_matches('/'));
-        let http = self
-            .headers
-            .apply(self.client.request(method, url), session);
+        let http = self.headers.apply(self.client.request(method, url), thread);
         match api_key {
             Some(api_key) => http.bearer_auth(api_key.trim()),
             None => http,
@@ -326,7 +324,7 @@ impl Provider for OpenAi {
     fn stream(&self, request: Request, cancel: CancellationToken) -> EventStream {
         let provider = self.clone();
         let body = request::body(&request, self.dialect);
-        let session = request.session;
+        let thread = request.thread;
         let websocket = self
             .websocket_for(&request)
             .map(|(websocket, thread)| (websocket, thread, websocket::response_create(&body)));
@@ -355,7 +353,7 @@ impl Provider for OpenAi {
                     .request(
                         reqwest::Method::POST,
                         "/responses",
-                        session,
+                        thread,
                         bearer.as_ref().map(|bearer| bearer.key.as_str()),
                     )
                     .header("content-type", "application/json")

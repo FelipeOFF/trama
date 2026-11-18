@@ -651,9 +651,9 @@ fn the_opencode_cli_files_are_looked_up_where_the_cli_keeps_them() {
     );
 }
 
-/// Grava um provider por sessão do Trama, as duas ao mesmo tempo na mesma pasta, como dois
-/// processos, e devolve o que uma terceira sessão lê depois.
-fn two_sessions_write_at_once(keys: &MemoryKey) -> Vec<Result<Option<Credential>, String>> {
+/// Grava um provider por processo do Trama, os dois ao mesmo tempo na mesma pasta, e devolve o
+/// que um terceiro lê depois.
+fn two_processes_write_at_once(keys: &MemoryKey) -> Vec<Result<Option<Credential>, String>> {
     let dir = tempfile::tempdir().unwrap();
     let start = std::sync::Barrier::new(2);
     std::thread::scope(|scope| {
@@ -661,12 +661,12 @@ fn two_sessions_write_at_once(keys: &MemoryKey) -> Vec<Result<Option<Credential>
             (ProviderId::Anthropic, "sk-ant-a"),
             (ProviderId::OpenAi, "sk-openai-b"),
         ] {
-            // Cada sessão tem o próprio `Credentials`, sem o lock em memória da outra.
-            let session = Credentials::new(dir.path(), keys.clone());
+            // Cada processo tem o próprio `Credentials`, sem o lock em memória do outro.
+            let process = Credentials::new(dir.path(), keys.clone());
             let start = &start;
             scope.spawn(move || {
                 start.wait();
-                session.set(&provider, Credential::api_key(key)).unwrap();
+                process.set(&provider, Credential::api_key(key)).unwrap();
             });
         }
     });
@@ -678,11 +678,11 @@ fn two_sessions_write_at_once(keys: &MemoryKey) -> Vec<Result<Option<Credential>
 }
 
 #[test]
-fn two_sessions_writing_at_once_keep_both_credentials() {
+fn two_processes_writing_at_once_keep_both_credentials() {
     for round in 0..40 {
         let keys = MemoryKey::empty();
 
-        let read = two_sessions_write_at_once(&keys);
+        let read = two_processes_write_at_once(&keys);
 
         assert_eq!(
             read,
@@ -692,7 +692,7 @@ fn two_sessions_writing_at_once_keep_both_credentials() {
             ],
             "rodada {round}"
         );
-        // A primeira gravação cria a chave; a outra sessão usa a mesma.
+        // A primeira gravação cria a chave; o outro processo usa a mesma.
         assert_eq!(keys.stores(), 1, "rodada {round}");
     }
 }

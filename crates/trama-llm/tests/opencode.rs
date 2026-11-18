@@ -559,7 +559,7 @@ async fn the_thread_goes_in_the_opencode_session_header() {
     let provider = zen(&server);
     let thread = ThreadId::new();
     let mut in_thread = Request::new("qwen3-coder", vec![message(Role::User, "Olá")], 64);
-    in_thread.session = Some(thread);
+    in_thread.thread = Some(thread);
 
     collect(provider.stream(in_thread, CancellationToken::new())).await;
     collect(ask(&provider, "qwen3-coder", "Sem thread")).await;

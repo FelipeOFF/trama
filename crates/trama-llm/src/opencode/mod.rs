@@ -37,7 +37,7 @@ pub const USAGE_URL: &str = "https://opencode.ai/zen/go/v1/usage";
 pub const CATALOG_URL: &str = "https://models.opencode.ai/api.json";
 
 /// O header que leva a thread do request, como na referência.
-const SESSION_HEADER: &str = "x-opencode-session";
+const THREAD_HEADER: &str = "x-opencode-session";
 
 /// O status do endpoint de uso para a chave recusada.
 const UNAUTHORIZED: u16 = 401;
@@ -314,21 +314,21 @@ impl Adapters {
                 .with_bearer(),
             gemini: Gemini::compatible(base_url.to_owned(), "/v1", auth.clone()),
         };
-        adapters.add_session_header();
+        adapters.add_thread_header();
         adapters
     }
 
-    fn add_session_header(&mut self) {
+    fn add_thread_header(&mut self) {
         let thread = crate::headers::THREAD_ID;
-        let valid = "o header da sessão é válido";
-        self.chat.add_header(SESSION_HEADER, thread).expect(valid);
+        let valid = "o header da thread é válido";
+        self.chat.add_header(THREAD_HEADER, thread).expect(valid);
         self.responses
-            .add_header(SESSION_HEADER, thread)
+            .add_header(THREAD_HEADER, thread)
             .expect(valid);
         self.messages
-            .add_header(SESSION_HEADER, thread)
+            .add_header(THREAD_HEADER, thread)
             .expect(valid);
-        self.gemini.add_header(SESSION_HEADER, thread).expect(valid);
+        self.gemini.add_header(THREAD_HEADER, thread).expect(valid);
     }
 
     fn set_base_url(&mut self, base_url: &str) {

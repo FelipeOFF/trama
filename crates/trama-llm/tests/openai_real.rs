@@ -188,7 +188,7 @@ async fn the_real_api_answers_two_turns_of_a_thread_over_the_websocket() {
         "Responda só com a palavra trama, em minúsculas.",
     );
     let mut first = Request::new(model(), vec![ask.clone()], 2048);
-    first.session = Some(thread);
+    first.thread = Some(thread);
 
     let (events, end) = end_of(&provider, first.clone()).await;
 

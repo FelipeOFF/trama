@@ -30,7 +30,7 @@ pub use key::{CipherKey, KeyError, KeySource, Keychain};
 /// O nome do arquivo cifrado dentro da pasta de configuração.
 const FILE_NAME: &str = "credentials.enc";
 
-/// O arquivo ao lado do cifrado que as sessões do Trama travam para gravar uma por vez. O cifrado
+/// O arquivo ao lado do cifrado que os processos do Trama travam para gravar um por vez. O cifrado
 /// é trocado a cada gravação, então a trava não pode ficar nele.
 const LOCK_NAME: &str = "credentials.lock";
 
@@ -423,8 +423,8 @@ impl Credentials {
 
     /// Guarda a credencial do provider, no lugar da que houver.
     ///
-    /// Ler, decidir e gravar acontece com o arquivo travado: outra sessão do Trama que grave ao
-    /// mesmo tempo espera esta terminar.
+    /// Ler, decidir e gravar acontece com o arquivo travado: outro processo do Trama que grave ao
+    /// mesmo tempo espera este terminar.
     pub fn set(
         &self,
         provider: &ProviderId,
@@ -465,7 +465,7 @@ impl Credentials {
             .expect("o arquivo fica dentro de uma pasta")
     }
 
-    /// Trava o [`LOCK_NAME`] para esta sessão, esperando a outra que o tenha travado. A trava sai
+    /// Trava o [`LOCK_NAME`] para este processo, esperando o outro que o tenha travado. A trava sai
     /// quando o arquivo devolvido fecha.
     fn lock(&self) -> Result<fs::File, CredentialError> {
         let dir = self.dir();
