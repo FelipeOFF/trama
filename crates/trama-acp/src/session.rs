@@ -32,6 +32,7 @@ pub struct Session {
     cwd: PathBuf,
     process: Arc<Process>,
     state: Arc<Mutex<State>>,
+    pub(crate) config_rejections: Arc<Vec<Error>>,
 }
 
 /// O que muda na sessão enquanto ela vive, compartilhado entre os clones dela.
@@ -56,6 +57,7 @@ impl Session {
             cwd,
             process,
             state: Arc::new(Mutex::new(State { cursor, config })),
+            config_rejections: Arc::new(Vec::new()),
         }
     }
 
@@ -75,7 +77,7 @@ impl Session {
 
     /// As escolhas recusadas ao abrir a sessão, com o motivo de cada recusa.
     pub fn config_rejections(&self) -> &[Error] {
-        &[]
+        &self.config_rejections
     }
 
     /// Muda uma config option da sessão com `session/set_config_option` (G10).
@@ -83,25 +85,7 @@ impl Session {
     /// Um valor fora da lista da opção é recusado antes de ir para o agente. Quando o agente
     /// aceita, a sessão fica com as opções que ele devolve; quando ele recusa, com as que tinha.
     pub async fn set_config(&self, config_id: &str, setting: ConfigSetting) -> Result<(), Error> {
-        let fits = {
-            let state = self.state();
-            let Some(option) = state
-                .config
-                .iter()
-                .find(|option| option.config_id == config_id)
-            else {
-                return Err(Error::UnknownConfigOption {
-                    config_id: config_id.to_owned(),
-                });
-            };
-            setting.fits(option)
-        };
-        if !fits {
-            return Err(Error::UnlistedConfigValue {
-                config_id: config_id.to_owned(),
-                value: setting.to_string(),
-            });
-        }
+        config::validate(&self.state().config, config_id, &setting)?;
         let request =
             schema::SetSessionConfigOptionRequest::new(self.id.clone(), config_id, setting.wire());
         let response = self

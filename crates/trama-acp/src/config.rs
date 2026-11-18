@@ -127,3 +127,24 @@ fn skipped(config_id: &schema::SessionConfigId) -> Option<ConfigOption> {
     tracing::warn!("skipped the config option {config_id}, of a type the Trama does not know");
     None
 }
+
+/// Confere a escolha contra as opções anunciadas antes de enviá-la.
+pub(crate) fn validate(
+    options: &[ConfigOption],
+    config_id: &str,
+    setting: &ConfigSetting,
+) -> Result<(), crate::Error> {
+    let option = options
+        .iter()
+        .find(|option| option.config_id == config_id)
+        .ok_or_else(|| crate::Error::UnknownConfigOption {
+            config_id: config_id.to_owned(),
+        })?;
+    if !setting.fits(option) {
+        return Err(crate::Error::UnlistedConfigValue {
+            config_id: config_id.to_owned(),
+            value: setting.to_string(),
+        });
+    }
+    Ok(())
+}

@@ -108,10 +108,9 @@ impl Agent {
     /// Abre uma sessão como a thread pede, com a config que ela quer (G10), subindo o agente de
     /// novo se o processo acabou.
     ///
-    /// A config vai no `session/new` quando o agente aceita config inicial, e o agente ignora o
-    /// valor que não cabe. Senão, cada opção vai por `session/set_config_option` depois de a
-    /// sessão abrir, e a que a sessão não aceita fica como estava, com log. Nos dois casos,
-    /// [`Session::config_options`] diz com que valores a sessão ficou.
+    /// Valida as escolhas contra as opções anunciadas e envia as válidas no `session/new`
+    /// ou por `session/set_config_option`, conforme a capability do agente. As recusadas ficam
+    /// em [`Session::config_rejections`], e [`Session::config_options`] mantém a config atual.
     pub async fn open_session(&self, setup: &SessionSetup) -> Result<Session, Error> {
         let setup = setup.canonicalized();
         let process = self.process().await?;
@@ -119,19 +118,35 @@ impl Agent {
         let checkout = &setup.checkout;
         let mut request =
             schema::NewSessionRequest::new(checkout.clone()).meta(meta::session(&setup));
-        if initial_config {
-            request = request.config_options(
-                setup
-                    .config
-                    .iter()
-                    .map(|(config_id, setting)| {
-                        schema::InitialSessionConfigOption::new(config_id.as_str(), setting.wire())
-                    })
-                    .collect(),
-            );
+        let mut rejections = Vec::new();
+        if initial_config && !setup.config.is_empty() {
+            let response = process
+                .request(
+                    "session/options",
+                    schema::SessionOptionsRequest::new(checkout.clone()),
+                )
+                .await?;
+            let options = config::options(response.config_options);
+            let desired = setup
+                .config
+                .iter()
+                .filter_map(|(config_id, setting)| {
+                    match config::validate(&options, config_id, setting) {
+                        Ok(()) => Some(schema::InitialSessionConfigOption::new(
+                            config_id.as_str(),
+                            setting.wire(),
+                        )),
+                        Err(error) => {
+                            rejections.push(error);
+                            None
+                        }
+                    }
+                })
+                .collect();
+            request = request.config_options(desired);
         }
         let response = process.request("session/new", request).await?;
-        let session = Session::new(
+        let mut session = Session::new(
             response.session_id,
             checkout.clone(),
             process,
@@ -141,10 +156,11 @@ impl Agent {
         if !initial_config {
             for (config_id, setting) in &setup.config {
                 if let Err(error) = session.set_config(config_id, setting.clone()).await {
-                    tracing::warn!("kept the current {config_id} of the new ACP session: {error}");
+                    rejections.push(error);
                 }
             }
         }
+        session.config_rejections = Arc::new(rejections);
         Ok(session)
     }
 
@@ -208,7 +224,7 @@ impl Agent {
         let response = process
             .request(
                 "session/options",
-                schema::SessionOptionsRequest::new(checkout.to_path_buf()),
+                schema::SessionOptionsRequest::new(meta::canonical(checkout)),
             )
             .await?;
         Ok(Some(config::options(response.config_options)))

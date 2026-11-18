@@ -273,6 +273,8 @@ async fn the_desired_config_goes_in_the_session_new_when_the_agent_accepts_initi
     let fake = FakeAgent::new(
         Script::new()
             .handshake_with(json!({"session": {"options": {}}}))
+            .expect("session/options")
+            .reply(json!({"configOptions": [model("sonnet"), thinking(true)]}))
             .expect("session/new")
             .reply(
                 json!({"sessionId": "sess-1", "configOptions": [model("opus"), thinking(false)]}),
@@ -411,8 +413,43 @@ async fn abertura_informa_configs_recusadas_e_preserva_os_valores_atuais() {
     let setup = SessionSetup::new(ThreadId::new(), CHECKOUT)
         .config("model", ConfigSetting::Select("inexistente".into()));
     let session = within(agent.open_session(&setup)).await.unwrap();
-    assert_eq!(session.config_options(), [model_option("sonnet"), thinking_option(true)]);
+    assert_eq!(
+        session.config_options(),
+        [model_option("sonnet"), thinking_option(true)]
+    );
     assert_eq!(session.config_rejections().len(), 1);
-    assert!(matches!(&session.config_rejections()[0], trama_acp::Error::UnlistedConfigValue { config_id, .. } if config_id == "model"));
+    assert!(
+        matches!(&session.config_rejections()[0], trama_acp::Error::UnlistedConfigValue { config_id, .. } if config_id == "model")
+    );
+    assert!(fake.params("session/set_config_option").is_empty());
+}
+
+#[tokio::test]
+async fn config_inicial_e_conferida_antes_de_ser_enviada() {
+    let fake = FakeAgent::new(with_options(
+        Script::new()
+            .handshake_with(json!({"session": {"options": {}}}))
+            .expect("session/options")
+            .reply(json!({"configOptions": [model("sonnet"), thinking(true)]})),
+    ));
+    let agent = start(&fake).await;
+    let setup = SessionSetup::new(ThreadId::new(), CHECKOUT)
+        .config("model", ConfigSetting::Select("inexistente".into()))
+        .config("ausente", ConfigSetting::Boolean(true));
+    let session = within(agent.open_session(&setup)).await.unwrap();
+    assert_eq!(
+        session.config_options(),
+        [model_option("sonnet"), thinking_option(true)]
+    );
+    assert_eq!(session.config_rejections().len(), 2);
+    assert!(matches!(
+        &session.config_rejections()[0],
+        trama_acp::Error::UnlistedConfigValue { .. }
+    ));
+    assert!(matches!(
+        &session.config_rejections()[1],
+        trama_acp::Error::UnknownConfigOption { .. }
+    ));
+    assert_eq!(fake.params("session/new")[0]["configOptions"], json!([]));
     assert!(fake.params("session/set_config_option").is_empty());
 }
