@@ -1,4 +1,6 @@
-//! `read_file`: as linhas de um arquivo do checkout, numeradas, inteiras ou num intervalo.
+//! `read_file`: as linhas de um arquivo do checkout, numeradas, inteiras ou num intervalo. Um
+//! arquivo maior que uma página, lido sem intervalo, vem como outline: os símbolos e as linhas
+//! de cada um (H12). Sem símbolos, ele vem inteiro, em páginas.
 
 use std::fmt::Write;
 use std::fs;
@@ -7,6 +9,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use trama_llm::ToolDefinition;
 
+use super::pages::PAGE_SIZE;
+use super::symbols::{self, Symbol};
 use super::{Tool, ToolContext, ToolFuture, blocking, parse, path};
 
 pub struct ReadFile;
@@ -24,7 +28,12 @@ impl Tool for ReadFile {
         ToolDefinition {
             name: "read_file".to_owned(),
             description: "Reads a text file from the checkout. Each line comes prefixed with its \
-                          number, so later calls can ask for a line range."
+                          number, so later calls can ask for a line range.\n\nFor large files, \
+                          this tool returns a file outline with symbol names and line numbers \
+                          instead of the full content. This outline IS a successful response: \
+                          use the line numbers to read specific sections with start_line and \
+                          end_line. Do NOT retry reading the same file without line numbers if \
+                          you receive an outline."
                 .to_owned(),
             input_schema: json!({
                 "type": "object",
@@ -77,6 +86,12 @@ fn read(input: Value, context: &ToolContext) -> Result<String, String> {
     if lines.is_empty() {
         return Ok(format!("`{}` is empty.", input.path));
     }
+    if input.start_line.is_none() && input.end_line.is_none() && bytes.len() > PAGE_SIZE {
+        let symbols = symbols::symbols(&file.real, &text);
+        if !symbols.is_empty() {
+            return Ok(outline(&input.path, &symbols));
+        }
+    }
     let (start, end) = range(&input, lines.len())?;
     Ok(numbered(&lines, start, end))
 }
@@ -99,6 +114,28 @@ fn range(input: &Input, total: usize) -> Result<(usize, usize), String> {
         ));
     }
     Ok((start, input.end_line.unwrap_or(total).min(total)))
+}
+
+/// O outline do arquivo: cada símbolo com as linhas dele, recuado pelo aninhamento.
+fn outline(path: &str, symbols: &[Symbol]) -> String {
+    let mut shown = format!(
+        "`{path}` is too large to read at once, so this is its outline, with the lines of each \
+         symbol. Read the lines you need with start_line and end_line.\n\n"
+    );
+    for symbol in symbols {
+        let indent = "  ".repeat(symbol.depth);
+        let label = &symbol.label;
+        let _ = if symbol.start == symbol.end {
+            writeln!(shown, "{indent}{label} (line {})", symbol.start)
+        } else {
+            writeln!(
+                shown,
+                "{indent}{label} (lines {}-{})",
+                symbol.start, symbol.end
+            )
+        };
+    }
+    shown
 }
 
 /// As linhas como no `cat -n`: o número alinhado à direita em 6 colunas, um tab e a linha.

@@ -215,8 +215,13 @@ async fn grep_lists_each_matching_line_with_its_path_and_number() {
     assert_eq!(
         found,
         Answer::ok(
-            "docs/notas.md:1:A função soma(a, b) devolve a + b.\n\
-             src/conta.rs:2:fn soma(a: i32, b: i32) -> i32 {\n"
+            "## docs/notas.md:1\n\
+             1:A função soma(a, b) devolve a + b.\n\
+             \n\
+             ## src/conta.rs:2 › fn soma\n\
+             2:fn soma(a: i32, b: i32) -> i32 {\n\
+             3-    a + b\n\
+             4-}\n"
         )
     );
     assert_eq!(nothing, Answer::ok("No matches for `subtrai`."));
@@ -243,20 +248,26 @@ async fn grep_narrows_the_search_by_path_and_globs() {
         )
         .await;
 
+    let in_main = "## src/main.rs:2 › fn main\n\
+                   1-fn main() {\n\
+                   2:    let total = soma(1, 2);\n\
+                   3-}\n";
     assert_eq!(
         in_src,
         Answer::ok(
-            "src/conta.rs:2:fn soma(a: i32, b: i32) -> i32 {\n\
-             src/main.rs:2:    let total = soma(1, 2);\n"
+            &("## src/conta.rs:2 › fn soma\n\
+               2:fn soma(a: i32, b: i32) -> i32 {\n\
+               3-    a + b\n\
+               4-}\n\
+               \n"
+            .to_owned()
+                + in_main)
         )
     );
-    assert_eq!(
-        one_file,
-        Answer::ok("src/main.rs:2:    let total = soma(1, 2);\n")
-    );
+    assert_eq!(one_file, Answer::ok(in_main));
     assert_eq!(
         markdown,
-        Answer::ok("docs/notas.md:1:A função soma(a, b) devolve a + b.\n")
+        Answer::ok("## docs/notas.md:1\n1:A função soma(a, b) devolve a + b.\n")
     );
     assert_eq!(not_markdown, Answer::ok("src/conta.rs\nsrc/main.rs\n"));
 }
@@ -286,8 +297,13 @@ async fn grep_matches_case_and_literal_text_as_asked() {
     assert_eq!(
         literal,
         Answer::ok(
-            "docs/notas.md:1:A função soma(a, b) devolve a + b.\n\
-             src/conta.rs:3:    a + b\n"
+            "## docs/notas.md:1\n\
+             1:A função soma(a, b) devolve a + b.\n\
+             \n\
+             ## src/conta.rs:3 › fn soma\n\
+             2-fn soma(a: i32, b: i32) -> i32 {\n\
+             3:    a + b\n\
+             4-}\n"
         )
     );
 }
@@ -332,6 +348,119 @@ async fn grep_stops_at_50_matches_by_default_and_never_shows_more_than_200() {
         shown(200)
             + "\nShowing the first 200 matches; there are more. Narrow the search, or \
                       raise max_matches (up to 200).\n"
+    );
+}
+
+/// Um arquivo Rust maior que uma página: uma struct, um impl com dois métodos, o segundo com 500
+/// linhas de comentário, e uma função de uma linha só.
+fn large_rust() -> String {
+    let mut text =
+        "//! Contas grandes.\n\npub struct Conta {\n    saldo: i64,\n}\n\nimpl Conta {\n    \
+                    pub fn nova() -> Self {\n        Self { saldo: 0 }\n    }\n\n    \
+                    pub fn soma(&mut self, valor: i64) {\n"
+            .to_owned();
+    for line in 1..=500 {
+        let _ = writeln!(text, "        // linha de preenchimento {line}");
+    }
+    text + "        self.saldo += valor;\n    }\n}\n\nfn main() {}\n"
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn read_file_returns_the_outline_of_a_large_file_with_symbols() {
+    let project = Project::new().await;
+    project.file("src/grande.rs", &large_rust());
+
+    let outline = project
+        .call("read_file", json!({ "path": "src/grande.rs" }))
+        .await;
+    let range = project
+        .call(
+            "read_file",
+            json!({ "path": "src/grande.rs", "start_line": 512, "end_line": 515 }),
+        )
+        .await;
+
+    assert_eq!(
+        outline,
+        Answer::ok(
+            "`src/grande.rs` is too large to read at once, so this is its outline, with the \
+             lines of each symbol. Read the lines you need with start_line and end_line.\n\n\
+             struct Conta (lines 3-5)\n\
+             impl Conta (lines 7-515)\n\
+             \x20 fn nova (lines 8-10)\n\
+             \x20 fn soma (lines 12-514)\n\
+             fn main (line 517)\n"
+        )
+    );
+    assert_eq!(
+        range,
+        Answer::ok(
+            "   512\t        // linha de preenchimento 500\n\
+             \x20  513\t        self.saldo += valor;\n\
+             \x20  514\t    }\n\
+             \x20  515\t}\n"
+        )
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn grep_expands_a_match_deep_in_a_symbol_to_its_head_and_neighbours() {
+    let project = Project::new().await;
+    project.file("src/grande.rs", &large_rust());
+
+    let found = project
+        .call("grep", json!({ "pattern": r"saldo \+= valor" }))
+        .await;
+
+    assert_eq!(
+        found,
+        Answer::ok(
+            "## src/grande.rs:513 › impl Conta › fn soma\n\
+             12-    pub fn soma(&mut self, valor: i64) {\n\
+             13-        // linha de preenchimento 1\n\
+             14-        // linha de preenchimento 2\n\
+             …\n\
+             511-        // linha de preenchimento 499\n\
+             512-        // linha de preenchimento 500\n\
+             513:        self.saldo += valor;\n\
+             514-    }\n\
+             (496 more lines in `fn soma`; read the file to see the rest)\n"
+        )
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn grep_expands_up_to_5_matches_and_lists_more_as_lines() {
+    let project = Project::new().await;
+    project.file("lista.txt", "a1\na2\na3\na4\na5\na6\n");
+
+    let five = project.call("grep", json!({ "pattern": "a[1-5]" })).await;
+    let six = project.call("grep", json!({ "pattern": "a[1-6]" })).await;
+    let narrowed = project
+        .call("grep", json!({ "pattern": "a[1-5]", "max_matches": 4 }))
+        .await;
+
+    assert!(
+        five.content
+            .starts_with("## lista.txt:1\n1:a1\n2-a2\n3-a3\n\n## lista.txt:2\n"),
+        "{five:?}"
+    );
+    assert_eq!(five.content.matches("## lista.txt:").count(), 5);
+    assert!(
+        five.content
+            .ends_with("## lista.txt:5\n3-a3\n4-a4\n5:a5\n6-a6\n"),
+        "{five:?}"
+    );
+    assert_eq!(
+        six,
+        Answer::ok(
+            "lista.txt:1:a1\nlista.txt:2:a2\nlista.txt:3:a3\nlista.txt:4:a4\nlista.txt:5:a5\n\
+             lista.txt:6:a6\n"
+        )
+    );
+    assert!(
+        narrowed.content.starts_with("lista.txt:1:a1\n"),
+        "{narrowed:?}"
     );
 }
 

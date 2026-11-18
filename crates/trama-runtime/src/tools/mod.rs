@@ -5,7 +5,9 @@
 //! executor ([`Calls`]) não mudam. O que a tool devolve vai ao modelo, então as descrições, os
 //! resultados e os erros das tools ficam em inglês, como os textos da referência que o modelo lê.
 
+mod braces;
 mod calls;
+mod expanded;
 mod fetch;
 mod grep;
 mod html;
@@ -15,6 +17,7 @@ mod pages;
 mod path;
 mod read_file;
 mod read_tool_output;
+mod symbols;
 
 use std::future::Future;
 use std::path::PathBuf;

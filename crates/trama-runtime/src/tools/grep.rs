@@ -1,5 +1,6 @@
 //! `grep`: busca uma regex nos arquivos do checkout, com globs, um caminho, um limite de
-//! resultados (50 por padrão, até 200) e a saída por linhas ou por arquivos (H12).
+//! resultados (50 por padrão, até 200) e a saída por linhas ou por arquivos (H12). Uma busca com
+//! até 5 resultados mostra o símbolo que envolve cada um ([`super::expanded`]).
 
 use std::fmt::Write;
 use std::fs;
@@ -12,6 +13,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use trama_llm::ToolDefinition;
 
+use super::expanded::{EXPANDED_MATCHES, Hit, expanded};
 use super::path::Resolved;
 use super::{Tool, ToolContext, ToolFuture, blocking, parse, path};
 
@@ -68,7 +70,11 @@ impl Tool for Grep {
             name: "grep".to_owned(),
             description: "Searches the files of the checkout for a regular expression (Rust regex \
                           syntax), skipping what .gitignore ignores. Each match comes as \
-                          `path:line:text`, or only the paths with output_mode `files`."
+                          `path:line:text`, or only the paths with output_mode `files`. When a \
+                          search finds 5 or fewer matches, each match is shown under a heading \
+                          naming its enclosing symbols (e.g. `impl Foo › fn bar`) and expanded \
+                          to the first lines of its enclosing symbol, with `12:` on the matching \
+                          line and `13-` on the others."
                 .to_owned(),
             input_schema: json!({
                 "type": "object",
@@ -206,7 +212,7 @@ fn overrides(root: &Path, globs: &[String]) -> Result<Override, String> {
 struct Found {
     mode: OutputMode,
     limit: usize,
-    shown: Vec<String>,
+    hits: Vec<Hit>,
 }
 
 impl Found {
@@ -214,12 +220,12 @@ impl Found {
         Self {
             mode,
             limit,
-            shown: Vec::new(),
+            hits: Vec::new(),
         }
     }
 
     const fn is_full(&self) -> bool {
-        self.shown.len() > self.limit
+        self.hits.len() > self.limit
     }
 
     /// Busca no arquivo. Um arquivo que não dá para ler ou que é binário fica de fora.
@@ -236,26 +242,38 @@ impl Found {
                 return;
             }
             if regex.is_match(line) {
+                self.hits.push(Hit {
+                    shown: shown.to_owned(),
+                    file: file.to_path_buf(),
+                    line: index + 1,
+                    text: line.to_owned(),
+                });
                 if self.mode == OutputMode::Files {
-                    self.shown.push(shown.to_owned());
                     return;
                 }
-                self.shown.push(format!("{shown}:{}:{line}", index + 1));
             }
         }
     }
 
     fn shown(self, pattern: &str) -> String {
-        if self.shown.is_empty() {
+        if self.hits.is_empty() {
             return format!("No matches for `{pattern}`.");
         }
         let more = self.is_full();
+        if self.mode == OutputMode::Lines && !more && self.hits.len() <= EXPANDED_MATCHES {
+            return expanded(&self.hits);
+        }
         let mut listed =
-            self.shown
+            self.hits
                 .iter()
                 .take(self.limit)
-                .fold(String::new(), |mut listed, result| {
-                    let _ = writeln!(listed, "{result}");
+                .fold(String::new(), |mut listed, hit| {
+                    let _ = match self.mode {
+                        OutputMode::Lines => {
+                            writeln!(listed, "{}:{}:{}", hit.shown, hit.line, hit.text)
+                        }
+                        OutputMode::Files => writeln!(listed, "{}", hit.shown),
+                    };
                     listed
                 });
         if more {
