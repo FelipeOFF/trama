@@ -4,16 +4,20 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use trama_core::{Availability, CheckoutId, ModelRef, ThreadId, WorkspaceId};
+use trama_acp::Agent;
+use trama_core::{Availability, CheckoutId, ModelRef, ThreadId, Turn, WorkspaceId};
 use trama_db::{Db, DbError, Opened, WorkspaceAvailability};
+use trama_llm::Failure;
 
 use crate::bridge::Bridge;
-use crate::model;
+use crate::claude_agent::{self, ClaudeAgent};
+use crate::model::{self, TurnModel};
 use crate::providers::Providers;
 use crate::settings;
+use crate::tools::ToolSet;
 use crate::{
     ChosenModel, Instance, ModelSpec, Options, Prompt, RuntimeError, Settings, TurnHandle,
-    provider_turn,
+    acp_turn, provider_turn,
 };
 
 /// O motor de uma instância do Trama. Os clones dividem o mesmo banco.
@@ -31,9 +35,11 @@ pub struct Inner {
     pub instance: Instance,
     pub db: Bridge,
     pub providers: Providers,
+    pub claude_agent: ClaudeAgent,
     /// A pasta home das instruções pessoais e das chaves do CLI do `OpenCode`, se há uma.
     pub home: Option<PathBuf>,
     pub flush_interval: Duration,
+    pub tools: Arc<ToolSet>,
 }
 
 /// O workspace aberto num diretório.
@@ -81,7 +87,8 @@ impl Runtime {
     /// nele, migrado até a versão deste binário.
     pub async fn open_with(instance: Instance, options: Options) -> Result<Self, RuntimeError> {
         instance.prepare()?;
-        let db = Bridge::open(instance.database(), options.clock).await?;
+        let db = Bridge::open(instance.database(), options.clock.clone()).await?;
+        let claude_agent = ClaudeAgent::new(&instance, &options);
         let providers = Providers::new(
             &instance,
             options.env,
@@ -93,8 +100,10 @@ impl Runtime {
                 instance,
                 db,
                 providers,
+                claude_agent,
                 home: options.home,
                 flush_interval: options.flush_interval,
+                tools: Arc::new(ToolSet::native()),
             }),
         })
     }
@@ -153,7 +162,8 @@ impl Runtime {
     /// pedido no prompt ou no das settings do workspace.
     ///
     /// Um provider ou um modelo que não existe é recusado antes de a thread nascer. Sem o
-    /// catálogo do provider, como sem credencial, o turno termina `failed` com a falha.
+    /// catálogo do provider, como sem credencial, ou sem o Claude Agent, o turno termina `failed`
+    /// com a falha.
     pub async fn start_thread(
         &self,
         checkout: CheckoutId,
@@ -161,18 +171,16 @@ impl Runtime {
     ) -> Result<TurnHandle, RuntimeError> {
         let requested = prompt.model().cloned();
         let content = prompt.into_content();
-        let root = self
+        let place = self
             .inner
             .db
             .run(move |db| {
                 let checkout = db.checkout(checkout)?;
-                db.workspace_root(checkout.workspace_id)
+                let root = db.workspace_root(checkout.workspace_id)?;
+                Ok((checkout.root, root))
             })
             .await?;
-        let settings = self.inner.settings(root.as_deref())?;
-        let chosen = model::choose(&self.inner.providers, &settings, None, requested).await?;
-        let prepared = model::prepare(&self.inner.providers, &settings, &chosen.spec).await?;
-        let model = chosen.spec.model_ref();
+        let (model, prepared) = self.prepare(place, None, requested).await?;
         let turn = self
             .inner
             .db
@@ -186,15 +194,47 @@ impl Runtime {
             // Uma thread que acabou de nascer não tem turno aberto para o prompt entrar na fila.
             .ok_or(RuntimeError::Stopped)?
             .0;
-        Ok(provider_turn::spawn(
-            Arc::clone(&self.inner),
-            turn,
-            prepared,
-        ))
+        Ok(self.spawn(turn, prepared))
+    }
+
+    /// Escolhe o modelo do turno e o prepara: o provider com o modelo do catálogo, ou o Claude
+    /// Agent de pé com o modelo entre os que ele oferece.
+    async fn prepare(
+        &self,
+        (checkout_root, workspace_root): (PathBuf, Option<PathBuf>),
+        thread_model: Option<ModelRef>,
+        requested: Option<ModelSpec>,
+    ) -> Result<(ModelRef, Prepared), RuntimeError> {
+        let settings = self.inner.settings(workspace_root.as_deref())?;
+        let chosen =
+            model::choose(&self.inner.providers, &settings, thread_model, requested).await?;
+        let prepared = if chosen.spec.provider == claude_agent::PROVIDER {
+            Prepared::Agent(
+                self.inner
+                    .claude_agent
+                    .prepare(&chosen.spec, &checkout_root)
+                    .await?,
+            )
+        } else {
+            Prepared::Provider(
+                model::prepare(&self.inner.providers, &settings, &chosen.spec).await?,
+            )
+        };
+        Ok((chosen.spec.model_ref(), prepared))
+    }
+
+    /// Executa o turno no provider ou no Claude Agent.
+    fn spawn(&self, turn: Turn, prepared: Prepared) -> TurnHandle {
+        let inner = Arc::clone(&self.inner);
+        match prepared {
+            Prepared::Provider(model) => provider_turn::spawn(inner, turn, model),
+            Prepared::Agent(agent) => acp_turn::spawn(inner, turn, agent),
+        }
     }
 
     /// Começa um turno com o prompt numa thread que já existe (H03), no modelo pedido no prompt,
-    /// no do último turno da thread ou no das settings do workspace (H17).
+    /// no do último turno da thread ou no das settings do workspace (H17). Na thread do Claude
+    /// Agent, o turno vai à sessão dela, retomada se o runtime não a tem aberta (G07).
     ///
     /// Uma thread arquivada, com o checkout indisponível ou com turno aberto recusa o prompt antes
     /// de o modelo ser preparado; o turno aberto ([`RuntimeError::TurnOpen`]) não põe nada na
@@ -206,23 +246,21 @@ impl Runtime {
     ) -> Result<TurnHandle, RuntimeError> {
         let requested = prompt.model().cloned();
         let content = prompt.into_content();
-        let (refused, root) = self
+        let (refused, place) = self
             .inner
             .db
             .run(move |db| {
-                let workspace = db.thread(thread)?.workspace_id;
-                Ok((refusal(db, thread)?, db.workspace_root(workspace)?))
+                let record = db.thread(thread)?;
+                let checkout = db.checkout(record.checkout_id)?;
+                let root = db.workspace_root(record.workspace_id)?;
+                Ok((refusal(db, thread)?, (checkout.root, root)))
             })
             .await?;
         if let Some(refused) = refused {
             return Err(refused);
         }
-        let settings = self.inner.settings(root.as_deref())?;
         let thread_model = self.inner.thread_model(thread).await?;
-        let chosen =
-            model::choose(&self.inner.providers, &settings, thread_model, requested).await?;
-        let prepared = model::prepare(&self.inner.providers, &settings, &chosen.spec).await?;
-        let model = chosen.spec.model_ref();
+        let (model, prepared) = self.prepare(place, thread_model, requested).await?;
         // A recusa é lida de novo depois da `mutation_version`: um turno aberto por outro
         // processo entre as duas leituras muda a versão, e a escrita é refeita com a recusa nova.
         let submitted = self
@@ -237,11 +275,7 @@ impl Runtime {
             })
             .await??;
         let turn = submitted.turn().ok_or(RuntimeError::Stopped)?.0;
-        Ok(provider_turn::spawn(
-            Arc::clone(&self.inner),
-            turn,
-            prepared,
-        ))
+        Ok(self.spawn(turn, prepared))
     }
 }
 
@@ -260,4 +294,10 @@ fn refusal(db: &Db, id: ThreadId) -> Result<Option<RuntimeError>, DbError> {
         thread: id,
         turn: turn.id,
     }))
+}
+
+/// O que o turno precisa para começar, ou a falha com que ele termina.
+enum Prepared {
+    Provider(Result<TurnModel, Failure>),
+    Agent(Result<Agent, trama_acp::Failure>),
 }

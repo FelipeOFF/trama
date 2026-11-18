@@ -8,6 +8,7 @@ pub mod external;
 pub mod hooks;
 pub mod ids;
 pub mod message;
+pub mod model;
 pub mod names;
 pub mod queue;
 pub mod runner;
@@ -24,6 +25,7 @@ pub use ids::{
     TimelineId, TreeId, TurnId, WorkspaceId,
 };
 pub use message::{ContentBlock, Message, MessageContent, Reasoning, Role};
+pub use model::Effort;
 pub use names::UnknownName;
 pub use queue::QueuedMessage;
 pub use runner::{Runner, RunnerKind};

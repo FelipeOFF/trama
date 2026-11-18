@@ -72,6 +72,13 @@ impl Session {
         self.mailbox.listen(self.process.clone())
     }
 
+    /// O título mais recente na ordem do fio, inclusive antes, durante e depois dos turnos.
+    /// `Unchanged` indica que o agente ainda não mandou título; `Cleared`, que o removeu.
+    /// O último valor continua disponível depois de o processo encerrar.
+    pub fn titles(&self) -> tokio::sync::watch::Receiver<external::Patch<String>> {
+        self.mailbox.title.clone()
+    }
+
     /// O id que o agente deu à sessão.
     pub fn id(&self) -> crate::SessionId {
         self.id.to_string().into()

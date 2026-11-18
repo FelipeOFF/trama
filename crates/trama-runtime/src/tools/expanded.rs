@@ -7,10 +7,10 @@
 
 use std::collections::HashMap;
 use std::fmt::Write;
-use std::fs;
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 
+use super::path::Resolved;
 use super::symbols::{self, Symbol};
 
 /// Até quantos resultados uma busca vem expandida.
@@ -36,13 +36,13 @@ pub struct Hit {
 }
 
 /// Os resultados expandidos, um bloco por resultado, separados por uma linha vazia.
-pub fn expanded(hits: &[Hit]) -> String {
+pub fn expanded(target: &Resolved, hits: &[Hit]) -> String {
     let mut files: HashMap<&Path, Source> = HashMap::new();
     hits.iter()
         .map(|hit| {
             let source = files
                 .entry(hit.file.as_path())
-                .or_insert_with(|| Source::read(&hit.file));
+                .or_insert_with(|| Source::read(target, &hit.file));
             block(hit, source)
         })
         .collect::<Vec<_>>()
@@ -56,8 +56,9 @@ struct Source {
 }
 
 impl Source {
-    fn read(file: &Path) -> Self {
-        let text = fs::read(file)
+    fn read(target: &Resolved, file: &Path) -> Self {
+        let text = target
+            .read(file)
             .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
             .unwrap_or_default();
         Self {

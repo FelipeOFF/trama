@@ -219,7 +219,7 @@ impl Providers {
             });
         }
         let section: Section = settings
-            .get(&key)
+            .get_at(&[SECTION, id])
             .map_err(RuntimeError::from)?
             .unwrap_or_default();
         Ok(match builtin {

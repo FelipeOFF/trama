@@ -8,6 +8,8 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::regular_file;
+
 /// Na raiz do checkout e na de cada repositório, vale o primeiro não vazio, nesta ordem, como na
 /// referência.
 const PROJECT_FILES: [&str; 9] = [
@@ -91,7 +93,7 @@ impl Seen {
 
 /// O arquivo em `path`, se ele existe, pode ser lido e tem algo além de espaços.
 fn nonempty(path: &Path) -> Option<Instruction> {
-    let bytes = fs::read(path).ok()?;
+    let bytes = regular_file::read(path).ok()?;
     let text = String::from_utf8_lossy(&bytes).trim().to_owned();
     (!text.is_empty()).then(|| Instruction {
         path: path.to_path_buf(),

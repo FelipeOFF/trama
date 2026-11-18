@@ -92,11 +92,12 @@ impl ChatCompletions {
     }
 
     pub(crate) fn stream(&self, request: Request, cancel: CancellationToken) -> EventStream {
+        let retries = request.retry_attempts;
         let request = crate::api_request::ApiRequest::from(request);
         let provider = self.clone();
         let body = request::body(&request, self.thinking_budget).to_string();
         let thread = request.thread;
-        stream::spawn(cancel, self.service.retry, move || {
+        stream::spawn(cancel, self.service.retry, retries, move || {
             // Cada tentativa resolve a chave de novo e monta o request do zero.
             let provider = provider.clone();
             let body = body.clone();

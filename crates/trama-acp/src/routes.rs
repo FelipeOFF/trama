@@ -5,11 +5,11 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use agent_client_protocol as acp;
 use agent_client_protocol::v2::{self, schema};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 
 use crate::requests::{self, ResponseChannel};
 use crate::{ConfigSetting, Error, config};
-use trama_core::external::ConfigOption;
+use trama_core::external::{ConfigOption, Patch};
 
 /// O que chega ao turno aberto de uma sessão, na ordem do fio.
 #[derive(Debug)]
@@ -72,6 +72,7 @@ struct RoutingTable {
     next: u64,
     configs: HashMap<schema::SessionId, ConfigState>,
     background: HashMap<schema::SessionId, BackgroundRoute>,
+    titles: HashMap<schema::SessionId, (RouteId, watch::Sender<Patch<String>>)>,
     open: HashMap<schema::SessionId, (RouteId, mpsc::UnboundedSender<Inbound>)>,
     /// As sessões que trabalham ou esperam a pessoa, pelo último `state_update` de cada uma. Uma
     /// sessão nova começa ociosa.
@@ -162,11 +163,13 @@ impl Routes {
         &self,
         session: schema::SessionId,
         sender: mpsc::UnboundedSender<Inbound>,
+        title: watch::Sender<Patch<String>>,
     ) -> Option<RouteId> {
         let mut guard = self.lock();
         let table = guard.as_mut()?;
         let id = RouteId(table.next);
         table.next += 1;
+        table.titles.insert(session.clone(), (id, title));
         table.background.insert(
             session,
             BackgroundRoute {
@@ -196,6 +199,18 @@ impl Routes {
                 .is_some_and(|route| route.id == id)
         {
             table.background.remove(session);
+        }
+    }
+
+    pub(crate) fn remove_session(&self, session: &schema::SessionId, id: RouteId) {
+        self.remove_background(session, id);
+        if let Some(table) = self.lock().as_mut()
+            && table
+                .titles
+                .get(session)
+                .is_some_and(|(title, _)| *title == id)
+        {
+            table.titles.remove(session);
         }
     }
 
@@ -312,6 +327,20 @@ impl Routes {
         let Some(table) = guard.as_mut() else {
             return;
         };
+        if let schema::SessionUpdate::SessionInfoUpdate(info) = &notification.update
+            && let Some((_, title)) = table.titles.get(&notification.session_id)
+        {
+            use acp::schema::MaybeUndefined;
+            match &info.title {
+                MaybeUndefined::Undefined => {}
+                MaybeUndefined::Null => {
+                    title.send_replace(Patch::Cleared);
+                }
+                MaybeUndefined::Value(value) => {
+                    title.send_replace(Patch::Set(value.clone()));
+                }
+            }
+        }
         if let schema::SessionUpdate::ConfigOptionUpdate(update) = &notification.update {
             let config = table
                 .configs

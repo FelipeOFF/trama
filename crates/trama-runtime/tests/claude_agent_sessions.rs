@@ -1,0 +1,347 @@
+//! A sessão de cada thread no Claude Agent (G07): aberta no primeiro turno, reaproveitada nos
+//! seguintes, retomada sem replay por outro runtime e trocada, com o handoff do transcript que o
+//! agente ainda não viu, quando ele a perdeu.
+
+// Asserções e preparação de fixtures devem falhar imediatamente no teste.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stderr)]
+
+mod common;
+
+use common::agent::{FakeAgent, Script, model_option};
+use common::anthropic::{message_end, message_start, text_block};
+use common::{Env, Reply, TestServer, finish};
+use serde_json::json;
+use trama_core::external::{SessionBinding, SessionId};
+use trama_core::{Effort, ThreadId, TurnState};
+use trama_runtime::{ModelSpec, Prompt, Runtime, RuntimeError, TurnHandle};
+
+fn claude(text: &str) -> Prompt {
+    Prompt::text(text).with_model(ModelSpec::new("claude-agent", "default"))
+}
+
+async fn start(env: &Env, prompt: Prompt) -> TurnHandle {
+    let opened = env.runtime.open_workspace(env.project()).await.unwrap();
+    env.runtime
+        .start_thread(opened.opened.checkout.id, prompt)
+        .await
+        .unwrap()
+}
+
+async fn prompt(runtime: &Runtime, thread: ThreadId, text: &str) -> TurnHandle {
+    runtime
+        .prompt_thread(thread, Prompt::text(text))
+        .await
+        .unwrap()
+}
+
+/// O primeiro turno da thread: a sessão `sess-1`, que responde "Olá, mundo".
+fn first_turn() -> Script {
+    Script::handshake()
+        .new_session("sess-1", &[model_option("default")])
+        .accept_prompt()
+        .chunk("sess-1", "msg-1", "Olá, mundo")
+        .idle("sess-1", "end_turn")
+}
+
+/// O texto de cada bloco dos prompts que o agente recebeu, prompt a prompt.
+fn prompts(fake: &FakeAgent) -> Vec<Vec<String>> {
+    fake.params("session/prompt")
+        .iter()
+        .map(|params| {
+            params["prompt"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|block| block["text"].as_str().unwrap().to_owned())
+                .collect()
+        })
+        .collect()
+}
+
+const fn completed(state: &TurnState) -> bool {
+    matches!(state, TurnState::Completed { .. })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_next_turn_of_the_thread_goes_to_its_open_session() {
+    let server = TestServer::start().await;
+    let fake = FakeAgent::new([first_turn().accept_prompt().idle("sess-1", "end_turn")]);
+    let env = Env::with_agent(&server, &fake).await;
+    let (_, first) = finish(start(&env, claude("Oi")).await).await;
+
+    let (_, second) = finish(prompt(&env.runtime, first.turn.thread_id, "Tchau").await).await;
+
+    assert!(completed(&second.turn.state), "{:?}", second.turn.state);
+    assert_eq!(second.turn.model.provider_id, "claude-agent");
+    assert_eq!(fake.params("session/new").len(), 1);
+    assert!(fake.params("session/resume").is_empty());
+    assert_eq!(prompts(&fake), [["Oi"], ["Tchau"]]);
+    assert_eq!(
+        env.other_connection()
+            .session_binding(first.turn.thread_id)
+            .unwrap()
+            .map(|binding| binding.cursor),
+        Some(Some(second.turn.id))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn another_runtime_resumes_the_session_of_the_thread_without_replay() {
+    let server = TestServer::start().await;
+    let fake = FakeAgent::new([
+        first_turn(),
+        Script::handshake()
+            .expect("session/resume")
+            .reply(json!({"configOptions": [model_option("default")]}))
+            .accept_prompt()
+            .idle("sess-1", "end_turn"),
+    ]);
+    let env = Env::with_agent(&server, &fake).await;
+    let (_, first) = finish(start(&env, claude("Oi")).await).await;
+    let other = env.reopen_with_agent(&server, &fake).await;
+
+    let (_, second) = finish(prompt(&other, first.turn.thread_id, "Tchau").await).await;
+
+    assert!(completed(&second.turn.state), "{:?}", second.turn.state);
+    let resumed = fake.params("session/resume");
+    assert_eq!(resumed.len(), 1);
+    assert_eq!(resumed[0]["sessionId"], "sess-1");
+    let project = env.project().canonicalize().unwrap();
+    assert_eq!(resumed[0]["cwd"], json!(project));
+    assert_eq!(fake.params("session/new").len(), 1);
+    assert_eq!(prompts(&fake), [["Oi"], ["Tchau"]]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_persisted_agent_model_keeps_its_effort_ahead_of_invalid_settings() {
+    let server = TestServer::start().await;
+    let fake = FakeAgent::new([
+        first_turn(),
+        Script::handshake()
+            .expect("session/resume")
+            .reply(json!({"configOptions": [model_option("default")]}))
+            .accept_prompt()
+            .idle("sess-1", "end_turn"),
+    ]);
+    let env = Env::with_agent(&server, &fake).await;
+    std::fs::write(env.runtime.instance().settings(), r#"{"model": 5}"#).unwrap();
+    let chosen: ModelSpec = "claude-agent/default[effort=high]".parse().unwrap();
+    let (_, first) = finish(start(&env, Prompt::text("Oi").with_model(chosen.clone())).await).await;
+    let other = env.reopen_with_agent(&server, &fake).await;
+
+    let (_, second) = finish(prompt(&other, first.turn.thread_id, "Tchau").await).await;
+
+    assert!(completed(&first.turn.state), "{:?}", first.turn.state);
+    assert!(completed(&second.turn.state), "{:?}", second.turn.state);
+    assert_eq!(second.turn.model.effort, Some(Effort::High));
+    let transcript = env
+        .other_connection()
+        .load_transcript(first.turn.thread_id)
+        .unwrap();
+    assert_eq!(transcript.turns.len(), 2);
+    for record in transcript.turns {
+        assert_eq!(record.turn.model, chosen.model_ref());
+    }
+    assert_eq!(fake.params("session/resume").len(), 1);
+    assert_eq!(prompts(&fake), [["Oi"], ["Tchau"]]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_the_agent_lost_is_replaced_and_gets_what_it_has_not_seen() {
+    let server = TestServer::start().await;
+    let fake = FakeAgent::new([
+        first_turn(),
+        Script::handshake()
+            .expect("session/resume")
+            .fail(-32002, "Session not found")
+            .new_session("sess-2", &[model_option("default")])
+            .accept_prompt()
+            .idle("sess-2", "end_turn"),
+    ]);
+    let env = Env::with_agent(&server, &fake).await;
+    let (_, first) = finish(start(&env, claude("Oi")).await).await;
+    let thread = first.turn.thread_id;
+    let other = env.reopen_with_agent(&server, &fake).await;
+
+    let (_, second) = finish(prompt(&other, thread, "Tchau").await).await;
+
+    assert!(completed(&second.turn.state), "{:?}", second.turn.state);
+    let sent = prompts(&fake);
+    assert_eq!(sent.len(), 2);
+    let [history, text] = sent[1].as_slice() else {
+        panic!("esperava o handoff e o prompt: {sent:?}");
+    };
+    assert!(history.starts_with("<trama-thread-history>"), "{history}");
+    assert!(
+        history.contains("[user]\nOi\n\n[assistant]\nOlá, mundo"),
+        "{history}"
+    );
+    assert_eq!(text, "Tchau");
+    let project = env.project().canonicalize().unwrap();
+    assert_eq!(
+        env.other_connection().session_binding(thread).unwrap(),
+        Some(SessionBinding {
+            session_id: SessionId::new("sess-2"),
+            cwd: project,
+            cursor: Some(second.turn.id),
+        })
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_whose_agent_process_ended_is_resumed_in_the_next_process() {
+    let server = TestServer::start().await;
+    let fake = FakeAgent::new([
+        first_turn().exit(0),
+        Script::handshake()
+            .expect("session/resume")
+            .reply(json!({"configOptions": [model_option("default")]}))
+            .accept_prompt()
+            .idle("sess-1", "end_turn"),
+    ]);
+    let env = Env::with_agent(&server, &fake).await;
+    let (_, first) = finish(start(&env, claude("Oi")).await).await;
+    fake.gone(0).await;
+
+    let (_, second) = finish(prompt(&env.runtime, first.turn.thread_id, "Tchau").await).await;
+
+    assert!(completed(&second.turn.state), "{:?}", second.turn.state);
+    assert_eq!(fake.launched(), 2);
+    let resumed = fake.params("session/resume");
+    assert_eq!(resumed.len(), 1);
+    assert_eq!(resumed[0]["sessionId"], "sess-1");
+    assert_eq!(prompts(&fake), [["Oi"], ["Tchau"]]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_resumed_session_uses_the_requested_model_after_the_process_ends() {
+    let server = TestServer::start().await;
+    let fake = FakeAgent::new([
+        first_turn().exit(0),
+        Script::handshake()
+            .expect("session/resume")
+            .reply(json!({"configOptions": [model_option("default")]}))
+            .expect("session/set_config_option")
+            .reply(json!({"configOptions": [model_option("opus")]}))
+            .accept_prompt()
+            .idle("sess-1", "end_turn"),
+    ]);
+    let env = Env::with_agent(&server, &fake).await;
+    let (_, first) = finish(start(&env, claude("Oi")).await).await;
+    fake.gone(0).await;
+
+    let handle = env
+        .runtime
+        .prompt_thread(
+            first.turn.thread_id,
+            Prompt::text("Continua").with_model(ModelSpec::new("claude-agent", "opus")),
+        )
+        .await
+        .unwrap();
+    let (_, second) = finish(handle).await;
+
+    assert!(completed(&second.turn.state), "{:?}", second.turn.state);
+    assert_eq!(second.turn.model.model_id, "opus");
+    assert_eq!(
+        fake.params("session/set_config_option"),
+        [json!({"sessionId": "sess-1", "configId": "model", "type": "id", "value": "opus"})]
+    );
+    assert_eq!(prompts(&fake), [["Oi"], ["Continua"]]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn moving_the_checkout_replaces_the_cached_session_and_hands_off_the_transcript() {
+    let server = TestServer::start().await;
+    let fake = FakeAgent::new([first_turn()
+        .new_session("sess-2", &[model_option("default")])
+        .accept_prompt()
+        .idle("sess-2", "end_turn")]);
+    let env = Env::with_agent(&server, &fake).await;
+    let (_, first) = finish(start(&env, claude("Oi")).await).await;
+    let moved = env.dir.path().join("movido");
+    std::fs::rename(env.project(), &moved).unwrap();
+    let opened = env.runtime.open_workspace(&moved).await.unwrap();
+
+    let (_, second) = finish(prompt(&env.runtime, first.turn.thread_id, "Continua").await).await;
+
+    assert!(completed(&second.turn.state), "{:?}", second.turn.state);
+    assert_eq!(fake.params("session/new").len(), 2);
+    assert_eq!(
+        fake.params("session/new")[1]["cwd"],
+        json!(opened.opened.checkout.root)
+    );
+    assert_eq!(fake.params("session/prompt")[1]["sessionId"], "sess-2");
+    let sent = prompts(&fake);
+    assert!(sent[1][0].contains("[user]\nOi\n\n[assistant]\nOlá, mundo"));
+    assert_eq!(sent[1][1], "Continua");
+    assert_eq!(
+        env.other_connection()
+            .session_binding(first.turn.thread_id)
+            .unwrap(),
+        Some(SessionBinding {
+            session_id: SessionId::new("sess-2"),
+            cwd: moved.canonicalize().unwrap(),
+            cursor: Some(second.turn.id),
+        })
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_thread_that_talked_to_a_provider_hands_its_transcript_to_the_claude_agent() {
+    let server = TestServer::start().await;
+    server.reply(Reply::sse(
+        message_start("msg_1", 12)
+            + &text_block(0, &["Olá do provider"])
+            + &message_end("end_turn", 7),
+    ));
+    let fake = FakeAgent::new([Script::handshake()
+        .new_session("sess-1", &[model_option("default")])
+        .accept_prompt()
+        .idle("sess-1", "end_turn")]);
+    let env = Env::with_agent(&server, &fake).await;
+    let (_, first) = finish(start(&env, Prompt::text("Oi")).await).await;
+
+    let (_, second) = finish(
+        env.runtime
+            .prompt_thread(first.turn.thread_id, claude("Continua"))
+            .await
+            .unwrap(),
+    )
+    .await;
+
+    assert!(completed(&second.turn.state), "{:?}", second.turn.state);
+    let sent = prompts(&fake);
+    assert_eq!(sent.len(), 1);
+    assert!(
+        sent[0][0].contains("[user]\nOi\n\n[assistant]\nOlá do provider"),
+        "{sent:?}"
+    );
+    assert_eq!(sent[0][1], "Continua");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_thread_with_an_open_turn_refuses_the_prompt() {
+    let server = TestServer::start().await;
+    let fake = FakeAgent::new([Script::handshake()
+        .new_session("sess-1", &[model_option("default")])
+        .accept_prompt()
+        .sleep_ms(500)
+        .idle("sess-1", "end_turn")]);
+    let env = Env::with_agent(&server, &fake).await;
+    let handle = start(&env, claude("Oi")).await;
+    let (thread, turn) = (handle.thread(), handle.turn());
+
+    let refused = env
+        .runtime
+        .prompt_thread(thread, Prompt::text("Tchau"))
+        .await
+        .unwrap_err();
+    finish(handle).await;
+
+    assert!(
+        matches!(refused, RuntimeError::TurnOpen { thread: t, turn: open } if t == thread && open == turn),
+        "{refused:?}"
+    );
+    let transcript = env.other_connection().load_transcript(thread).unwrap();
+    assert_eq!(transcript.turns.len(), 1);
+}

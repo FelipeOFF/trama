@@ -8,6 +8,7 @@
 // Cada arquivo de teste usa só uma parte deste módulo.
 #![allow(dead_code, unused_imports)]
 
+pub mod agent;
 #[path = "../../../trama-llm/tests/common/anthropic.rs"]
 pub mod anthropic;
 #[path = "../../../trama-llm/tests/common/chat.rs"]
@@ -28,6 +29,8 @@ pub mod opencode;
 pub mod server;
 #[path = "../../../trama-llm/tests/common/websocket.rs"]
 pub mod websocket;
+
+pub mod fifo;
 
 use std::fs;
 use std::path::{Path, PathBuf};

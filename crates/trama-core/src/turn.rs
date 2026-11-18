@@ -5,6 +5,7 @@
 
 use std::str::FromStr;
 
+pub use crate::model::ModelRef;
 use crate::names::{self, UnknownName};
 use crate::{RunnerId, ThreadId, Timestamp, TurnId};
 
@@ -264,15 +265,6 @@ impl TurnState {
             })
         }
     }
-}
-
-/// O modelo que executa um turno.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct ModelRef {
-    /// Id do provider, como `anthropic`.
-    pub provider_id: String,
-    /// Id do modelo no provider.
-    pub model_id: String,
 }
 
 /// O uso de tokens de um turno.

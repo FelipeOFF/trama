@@ -1,7 +1,9 @@
 //! `list_directory`: os filhos imediatos de uma pasta do checkout, sem descer nas subpastas.
 
 use std::fmt::Write;
-use std::fs;
+use std::io;
+
+use rustix::fs::FileType;
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -56,18 +58,17 @@ impl Tool for ListDirectory {
 fn list(input: Value, context: &ToolContext) -> Result<String, String> {
     let input: Input = parse(input)?;
     let folder = path::resolve(&context.root, &input.path)?;
-    if !folder.real.is_dir() {
-        return Err(format!(
-            "`{}` is a file; use read_file to read it.",
-            input.path
-        ));
-    }
-    let unreadable = |error| format!("`{}` cannot be listed: {error}", input.path);
+    let children = folder.entries(&folder.real).map_err(|error| {
+        if error.kind() == io::ErrorKind::NotADirectory {
+            format!("`{}` is a file; use read_file to read it.", input.path)
+        } else {
+            format!("`{}` cannot be listed: {error}", input.path)
+        }
+    })?;
     let mut entries = Vec::new();
-    for entry in fs::read_dir(&folder.real).map_err(unreadable)? {
-        let entry = entry.map_err(unreadable)?;
-        let mut shown = folder.shown(&folder.real.join(entry.file_name()));
-        if entry.file_type().map_err(unreadable)?.is_dir() {
+    for entry in children {
+        let mut shown = folder.shown(&entry.path);
+        if entry.kind == FileType::Directory {
             shown.push('/');
         }
         entries.push(shown);

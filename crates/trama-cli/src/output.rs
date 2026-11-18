@@ -6,8 +6,11 @@ use std::io::Write;
 use std::time::Duration;
 
 use serde_json::{Value, json};
+use trama_core::external::ExternalEvent;
 use trama_core::{StopReason, Timestamp, TokenUsage, Turn, TurnState};
-use trama_runtime::{OpenWarning, TurnEvent, WorkspaceOpened};
+use trama_runtime::{OpenWarning, SyncWarning, TurnEvent, WorkspaceOpened};
+
+use crate::external::{External, Shown};
 
 /// O código de saída de um turno `completed`.
 pub const COMPLETED: u8 = 0;
@@ -42,6 +45,8 @@ pub struct Output<O, E> {
     thinking: Option<usize>,
     /// Se a tentativa em curso já mostrou texto, que a próxima vai repetir.
     shown: bool,
+    /// O que já apareceu do conteúdo externo de um turno do agente.
+    external: External,
 }
 
 // Uma escrita que falha, como num pipe fechado, não muda o desfecho do turno.
@@ -54,6 +59,7 @@ impl<O: Write, E: Write> Output<O, E> {
             open_line: false,
             thinking: None,
             shown: false,
+            external: External::new(),
         }
     }
 
@@ -89,6 +95,25 @@ impl<O: Write, E: Write> Output<O, E> {
                 message,
                 ..
             } => self.retrying(*attempt, *wait, message),
+            TurnEvent::External(event) => self.external(event),
+            // Sem um terminal para responder, o pedido vai ao agente como `cancelled` quando o
+            // evento sai de cena.
+            TurnEvent::Permission(prompt) => self.unanswered(format_args!(
+                "o agente pediu permissão: {}",
+                prompt.request().title
+            )),
+            TurnEvent::Elicitation(prompt) => self.unanswered(format_args!(
+                "o agente perguntou: {}",
+                prompt.request().message
+            )),
+            TurnEvent::Synced { warnings } => {
+                for warning in warnings {
+                    self.note(sync_warning(warning));
+                }
+            }
+            TurnEvent::SyncFailed { message } => self.note(format_args!(
+                "o checkout não foi sincronizado com a árvore: {message}"
+            )),
             _ => {}
         }
     }
@@ -119,6 +144,33 @@ impl<O: Write, E: Write> Output<O, E> {
     /// Mostra um erro no stderr.
     pub fn error(&mut self, error: impl Display) {
         let _ = writeln!(self.err, "erro: {error}");
+    }
+
+    /// Mostra o conteúdo externo: o texto do agente no stdout, com cada mensagem nova num
+    /// parágrafo próprio, e o resto em linhas curtas.
+    fn external(&mut self, event: &ExternalEvent) {
+        match self.external.show(event) {
+            Some(Shown::Text { text, separate }) => {
+                if separate && !self.json {
+                    self.close_line();
+                    let _ = writeln!(self.out);
+                }
+                self.text(&text);
+            }
+            Some(Shown::Note(line)) => {
+                self.close_line();
+                self.note(line);
+            }
+            None => {}
+        }
+    }
+
+    /// Um pedido do agente que o `trama run` não responde.
+    fn unanswered(&mut self, request: impl Display) {
+        self.close_line();
+        self.note(format_args!(
+            "{request}; sem terminal para responder, o pedido foi cancelado"
+        ));
     }
 
     /// Uma linha curta por tool, com a resposta retomada numa linha nova depois.
@@ -166,6 +218,22 @@ impl<O: Write, E: Write> Output<O, E> {
     /// Uma linha curta no stderr.
     fn note(&mut self, line: impl Display) {
         let _ = writeln!(self.err, "· {line}");
+    }
+}
+
+/// O aviso do sync do checkout depois do turno do agente.
+fn sync_warning(warning: &SyncWarning) -> String {
+    match warning {
+        SyncWarning::NotWritable { reason } => format!("o checkout não aceita escrita: {reason}"),
+        SyncWarning::RepositoryNotWritable { reason, .. } => {
+            format!("um repositório do checkout não aceita escrita: {reason}")
+        }
+        SyncWarning::Postponed { path, reason, .. } => {
+            format!("{} ficou para o próximo sync: {reason}", path.display())
+        }
+        SyncWarning::RepositorySkipped { reason, .. } => {
+            format!("um repositório do checkout ficou fora do sync: {reason}")
+        }
     }
 }
 

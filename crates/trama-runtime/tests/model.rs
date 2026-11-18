@@ -108,6 +108,7 @@ async fn an_adaptive_model_thinks_with_the_requested_effort_and_the_turn_records
         ModelRef {
             provider_id: "anthropic".to_owned(),
             model_id: "claude-opus-5-5".to_owned(),
+            effort: Some(Effort::High),
         }
     );
     let body = server.requests()[0].json();
@@ -268,10 +269,7 @@ async fn the_requested_model_comes_first_then_the_thread_then_the_settings_then_
             ("openai/pedido[effort=low]".to_owned(), ModelSource::Prompt),
             ("anthropic/da-thread".to_owned(), ModelSource::Thread),
             ("anthropic/claude-opus-5-5".to_owned(), ModelSource::Default),
-            (
-                "anthropic/da-thread[effort=max]".to_owned(),
-                ModelSource::Thread
-            ),
+            ("anthropic/da-thread".to_owned(), ModelSource::Thread),
             (
                 "anthropic/da-thread[effort=max]".to_owned(),
                 ModelSource::Settings
@@ -296,6 +294,34 @@ async fn a_model_in_the_settings_that_is_not_a_model_is_refused_with_the_key() {
     assert!(error.is_usage(), "{error:?}");
     assert!(error.to_string().contains("`model`"), "{error}");
     assert!(error.to_string().contains("provider/model-id"), "{error}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_invalid_default_does_not_override_a_requested_or_persisted_model() {
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    let workspace = workspace(&env).await;
+    write_settings(&env.runtime.instance().settings(), &json!({ "model": 5 }));
+    server.reply(hello());
+
+    let handle = start_with(&env, "anthropic/claude-opus-5-5").await.unwrap();
+    let thread = handle.thread();
+    finish(handle).await;
+
+    let chosen = env
+        .runtime
+        .choose_model(workspace, Some(thread), None)
+        .await
+        .unwrap();
+    assert_eq!(chosen.source, ModelSource::Thread);
+    assert_eq!(chosen.spec.to_string(), "anthropic/claude-opus-5-5");
+    assert!(
+        env.runtime
+            .choose_model(workspace, None, None)
+            .await
+            .unwrap_err()
+            .is_usage()
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

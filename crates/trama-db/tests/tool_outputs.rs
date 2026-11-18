@@ -7,11 +7,78 @@
 mod common;
 
 use common::env;
+use trama_core::external::{SessionBinding, SessionId};
 use trama_core::{TurnId, TurnState};
 use trama_db::{Db, DbError, RetainedOutput};
 
 fn pages(texts: &[&str]) -> Vec<String> {
     texts.iter().map(|text| (*text).to_owned()).collect()
+}
+
+#[test]
+fn upgrading_from_version_ten_to_eleven_keeps_data_and_adds_readable_output_pages() {
+    let mut env = env();
+    let (thread, turn) = env.streaming();
+    let binding = SessionBinding {
+        session_id: SessionId::new("fixture-session"),
+        cwd: env.dir.path().join("projeto"),
+        cursor: Some(turn.id),
+    };
+    env.db
+        .bind_session(thread.id, &binding, env.version(&thread))
+        .unwrap();
+    let before = env.db.load_transcript(thread.id).unwrap();
+    let conn = rusqlite::Connection::open(env.db_path()).unwrap();
+    conn.execute_batch(
+        "DROP TABLE tool_output_pages;
+         DROP TABLE tool_outputs;
+         DELETE FROM schema_migrations WHERE version = 11;
+         PRAGMA user_version = 10;",
+    )
+    .unwrap();
+    assert_eq!(env.db.info().unwrap().schema_version, 10);
+    let previous = migration_history(&conn);
+
+    env.reopen();
+
+    assert_eq!(env.db.info().unwrap().schema_version, 11);
+    assert_eq!(env.db.load_transcript(thread.id).unwrap(), before);
+    assert_eq!(env.db.session_binding(thread.id).unwrap(), Some(binding));
+    let migrated = migration_history(&conn);
+    assert_eq!(&migrated[..10], previous);
+    assert_eq!(migrated.len(), 11);
+    assert_eq!(migrated[8].1, "model_effort");
+    assert_eq!(migrated[9].1, "acp_sessions");
+    assert_eq!(
+        (migrated[10].0, migrated[10].1.as_str()),
+        (11, "tool_outputs")
+    );
+    let retained = env
+        .db
+        .retain_tool_output(
+            turn.id,
+            "toolu_1",
+            &pages(&["um", "dois"]),
+            env.version(&thread),
+        )
+        .unwrap();
+    env.reopen();
+    assert_eq!(migration_history(&conn), migrated);
+    assert_eq!(
+        env.db
+            .tool_output_page(thread.id, &retained.handle, 2)
+            .unwrap(),
+        Some("dois".to_owned())
+    );
+}
+
+fn migration_history(conn: &rusqlite::Connection) -> Vec<(u32, String, i64)> {
+    conn.prepare("SELECT version, name, applied_at FROM schema_migrations ORDER BY version")
+        .unwrap()
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
 }
 
 #[test]

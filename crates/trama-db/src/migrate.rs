@@ -63,8 +63,18 @@ pub const MIGRATIONS: &[Migration] = &[
     },
     Migration {
         version: 9,
+        name: "model_effort",
+        sql: include_str!("../migrations/0009_model_effort.sql"),
+    },
+    Migration {
+        version: 10,
+        name: "acp_sessions",
+        sql: include_str!("../migrations/0010_acp_sessions.sql"),
+    },
+    Migration {
+        version: 11,
         name: "tool_outputs",
-        sql: include_str!("../migrations/0009_tool_outputs.sql"),
+        sql: include_str!("../migrations/0011_tool_outputs.sql"),
     },
 ];
 
