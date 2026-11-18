@@ -20,7 +20,7 @@ use common::openai::{
 use common::{Piece, Reply, TestServer, WsReply, collect, message};
 use serde_json::json;
 use trama_core::{FailureCategory, Role, ThreadId};
-use trama_llm::chatgpt::{ChatGpt, DEFAULT_CLIENT_ID};
+use trama_llm::chatgpt::{ChatGpt, ChatGptLogin, DEFAULT_CLIENT_ID};
 use trama_llm::credentials::{Credentials, ProviderId};
 use trama_llm::{
     CancellationToken, Effort, Failure, Model, Outcome, Provider, Request, RetryPolicy,
@@ -58,6 +58,30 @@ async fn outcome(provider: &ChatGpt, request: Request) -> Outcome {
     match events.last() {
         Some(StreamEvent::End(end)) => end.outcome.clone(),
         other => panic!("o stream não terminou com o fim: {other:?}"),
+    }
+}
+
+#[test]
+fn debug_identifies_the_backend_without_exposing_the_account_or_tokens() {
+    let (_dir, credentials) = credentials();
+    signed_in(
+        &credentials,
+        &ProviderId::ChatGpt,
+        "access-token-secret",
+        3600,
+        Some("private-account"),
+    );
+    let provider = ChatGptLogin::new(credentials)
+        .provider()
+        .with_base_url("http://localhost:1234/codex")
+        .without_websocket();
+
+    let debug = format!("{provider:?}");
+
+    assert!(debug.starts_with("ChatGpt {"), "{debug}");
+    assert!(debug.contains("http://localhost:1234/codex"), "{debug}");
+    for secret in ["access-token-secret", "rt-guardado", "private-account"] {
+        assert!(!debug.contains(secret), "o diagnóstico expôs {secret}");
     }
 }
 
