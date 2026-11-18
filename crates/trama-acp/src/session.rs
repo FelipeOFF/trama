@@ -14,7 +14,7 @@ use trama_core::{ContentBlock, FailureCategory, StopReason, TurnId};
 
 use crate::error::{agent_error, is_disconnection};
 use crate::process::{Ending, Process, StartReason};
-use crate::requests::{Open, Pending};
+use crate::requests::{Pending, ResponseChannel};
 use crate::routes::{Inbound, Refusal, RouteId};
 use crate::{
     ConfigSetting, Error, Failure, Outcome, Prompt, Replies, RequestId, SessionBinding, TurnEnd,
@@ -309,7 +309,7 @@ impl Turn {
                         && cancellation.is_cancelled()
                         && self.pending.interrupt(&id)
                     {
-                        deliver(sender, TurnEvent::Withdrawn(id)).await;
+                        send_turn_event(sender, TurnEvent::Withdrawn(id)).await;
                     }
                     continue;
                 }
@@ -345,25 +345,25 @@ impl Turn {
                         .iter()
                         .map(|option| option.option_id.clone())
                         .collect();
-                    let open = Open::Permission { options, responder };
+                    let open = ResponseChannel::Permission { options, responder };
                     if self.open(id, open, cancelling) {
-                        deliver(sender, TurnEvent::Permission(request)).await;
+                        send_turn_event(sender, TurnEvent::Permission(request)).await;
                     }
                 }
                 Some(Inbound::Elicitation(request, responder)) => {
                     let request = *request;
                     let id = request.id.clone();
-                    if self.open(id, Open::Elicitation(responder), cancelling) {
-                        deliver(sender, TurnEvent::Elicitation(request)).await;
+                    if self.open(id, ResponseChannel::Elicitation(responder), cancelling) {
+                        send_turn_event(sender, TurnEvent::Elicitation(request)).await;
                     }
                 }
                 Some(Inbound::ElicitationComplete(elicitation_id)) => {
-                    deliver(sender, TurnEvent::ElicitationComplete { elicitation_id }).await;
+                    send_turn_event(sender, TurnEvent::ElicitationComplete { elicitation_id }).await;
                 }
                 Some(Inbound::Child { session, update }) => {
                     if let Some(event) = updates::translate(*update) {
                         let session_id = session.to_string().into();
-                        deliver(sender, TurnEvent::Child { session_id, event }).await;
+                        send_turn_event(sender, TurnEvent::Child { session_id, event }).await;
                     }
                 }
                 Some(Inbound::Update(update)) => match *update {
@@ -374,7 +374,7 @@ impl Turn {
                         if let Some(work) = idle.background {
                             let event = updates::background(work);
                             external::apply(content, event.clone());
-                            deliver(sender, TurnEvent::External(event)).await;
+                            send_turn_event(sender, TurnEvent::External(event)).await;
                         }
                         return outcome(idle.stop_reason);
                     }
@@ -383,7 +383,7 @@ impl Turn {
                     update => {
                         if let Some(event) = updates::translate(update) {
                             external::apply(content, event.clone());
-                            deliver(sender, TurnEvent::External(event)).await;
+                            send_turn_event(sender, TurnEvent::External(event)).await;
                         }
                     }
                 },
@@ -393,7 +393,7 @@ impl Turn {
 
     /// Abre o pedido para quem chama responder. Durante o cancelamento, não há o que responder,
     /// e o pedido é interrompido na hora.
-    fn open(&mut self, id: RequestId, open: Open, cancelling: bool) -> bool {
+    fn open(&mut self, id: RequestId, open: ResponseChannel, cancelling: bool) -> bool {
         if cancelling {
             open.interrupt();
             return false;
@@ -470,7 +470,7 @@ fn outcome(stop: Option<schema::StopReason>) -> Outcome {
 }
 
 /// Entrega um evento a quem consome.
-async fn deliver(sender: &mpsc::Sender<TurnEvent>, event: TurnEvent) {
+async fn send_turn_event(sender: &mpsc::Sender<TurnEvent>, event: TurnEvent) {
     if sender.send(event).await.is_err() {
         // O `closed` do `select!` de `run` encerra a task.
         std::future::pending::<()>().await;

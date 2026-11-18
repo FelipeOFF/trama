@@ -11,9 +11,6 @@ use tokio::sync::watch;
 use crate::process::Process;
 use crate::{API_KEY_ENV, Agent, AgentCommand, Error, StartReason};
 
-/// O método da notificação com que o agente avisa que o estado do login mudou.
-pub(crate) const STATUS_UPDATE: &str = "auth/status_update";
-
 /// O estado do login no agente e as contas dele.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuthStatus {

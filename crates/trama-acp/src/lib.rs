@@ -31,6 +31,7 @@ mod config;
 mod error;
 pub mod install;
 mod meta;
+mod notifications;
 mod process;
 mod prompt;
 mod requests;

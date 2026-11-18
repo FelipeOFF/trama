@@ -7,7 +7,7 @@ use agent_client_protocol as acp;
 use agent_client_protocol::v2::{self, schema};
 use tokio::sync::mpsc;
 
-use crate::requests::{self, Open};
+use crate::requests::{self, ResponseChannel};
 use crate::{ConfigSetting, Error, config};
 use trama_core::external::ConfigOption;
 
@@ -43,12 +43,14 @@ impl Inbound {
     /// Um pedido que não tem quem responda é interrompido; o resto some.
     pub(crate) fn interrupt(self) {
         match self {
-            Inbound::Permission(_, responder) => Open::Permission {
+            Inbound::Permission(_, responder) => ResponseChannel::Permission {
                 options: Vec::new(),
                 responder,
             }
             .interrupt(),
-            Inbound::Elicitation(_, responder) => Open::Elicitation(responder).interrupt(),
+            Inbound::Elicitation(_, responder) => {
+                ResponseChannel::Elicitation(responder).interrupt()
+            }
             _ => {}
         }
     }
@@ -63,10 +65,10 @@ pub(crate) struct RouteId(u64);
 /// O handler da conexão entrega os updates na ordem do fio. Quando a conexão acaba, a tabela vira
 /// `None`: as rotas caem, os turnos abertos veem o canal fechar e um turno novo já nasce sem rota.
 #[derive(Debug, Clone)]
-pub(crate) struct Routes(Arc<Mutex<Option<Table>>>);
+pub(crate) struct Routes(Arc<Mutex<Option<RoutingTable>>>);
 
 #[derive(Debug, Default)]
-struct Table {
+struct RoutingTable {
     next: u64,
     configs: HashMap<schema::SessionId, ConfigState>,
     background: HashMap<schema::SessionId, BackgroundRoute>,
@@ -94,7 +96,7 @@ struct ConfigState {
     options: Vec<ConfigOption>,
 }
 
-impl Table {
+impl RoutingTable {
     /// A rota que recebe o que chega a `session`: a dela ou a da sessão mais próxima acima dela
     /// com turno aberto. O booleano diz se `session` é um subagente dessa sessão.
     fn route(
@@ -151,7 +153,7 @@ pub enum Refusal {
 
 impl Default for Routes {
     fn default() -> Self {
-        Routes(Arc::new(Mutex::new(Some(Table::default()))))
+        Routes(Arc::new(Mutex::new(Some(RoutingTable::default()))))
     }
 }
 
@@ -286,12 +288,12 @@ impl Routes {
     }
 
     /// Entrega uma notificação do agente ao turno da sessão dela. Update malformado é ignorado.
-    pub(crate) fn deliver(&self, notification: acp::UntypedMessage) {
+    pub(crate) fn handle_notification(&self, notification: acp::UntypedMessage) {
         let (method, params) = notification.into_parts();
-        if method == "elicitation/complete" {
+        if method == crate::notifications::ELICITATION_COMPLETE {
             return self.complete(params);
         }
-        if method != "session/update" {
+        if method != crate::notifications::SESSION_UPDATE {
             return;
         }
         let notification: schema::UpdateSessionNotification = match serde_json::from_value(params) {
@@ -344,8 +346,7 @@ impl Routes {
         });
     }
 
-    /// Entrega um pedido de permissão ao turno da sessão que pede. Sem turno aberto, não há quem
-    /// responda, e o pedido é interrompido.
+    /// Entrega o pedido ao turno ou ao consumidor da sessão. Sem nenhum, ele é interrompido.
     pub(crate) fn permission(
         &self,
         request: schema::RequestPermissionRequest,
@@ -365,12 +366,12 @@ impl Routes {
     ) {
         let Some(request) = requests::elicitation(crate::RequestId::from(responder.id()), request)
         else {
-            return Open::Elicitation(responder).interrupt();
+            return ResponseChannel::Elicitation(responder).interrupt();
         };
         let session = schema::SessionId::new(request.session_id.as_str());
         let mut table = self.lock();
         let Some(table) = table.as_mut() else {
-            return Open::Elicitation(responder).interrupt();
+            return ResponseChannel::Elicitation(responder).interrupt();
         };
         if let crate::ElicitationMode::Url { elicitation_id, .. } = &request.mode {
             table.urls.insert(
@@ -420,7 +421,7 @@ impl Routes {
         self.lock().take();
     }
 
-    fn lock(&self) -> MutexGuard<'_, Option<Table>> {
+    fn lock(&self) -> MutexGuard<'_, Option<RoutingTable>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }

@@ -1,6 +1,6 @@
 //! O canal que entrega ao runtime o trabalho da sessão fora de um turno.
 use crate::process::Process;
-use crate::requests::{Open, Pending};
+use crate::requests::{Pending, ResponseChannel};
 use crate::routes::{Inbound, RouteId, Routes};
 use crate::{ElicitationRequest, PermissionRequest, Replies, RequestId};
 use crate::{Error, updates};
@@ -121,7 +121,7 @@ impl Mailbox {
                         pending
                             .track(
                                 request.id.clone(),
-                                Open::Permission { options, responder },
+                                ResponseChannel::Permission { options, responder },
                                 &mut withdrawals,
                             )
                             .then_some(SessionEvent::Permission(request))
@@ -131,7 +131,7 @@ impl Mailbox {
                         pending
                             .track(
                                 request.id.clone(),
-                                Open::Elicitation(responder),
+                                ResponseChannel::Elicitation(responder),
                                 &mut withdrawals,
                             )
                             .then_some(SessionEvent::Elicitation(request))

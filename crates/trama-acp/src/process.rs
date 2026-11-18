@@ -20,7 +20,7 @@ use tokio::time;
 use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
 use trama_core::FailureCategory;
 
-use crate::auth::{self, AuthUpdates};
+use crate::auth::AuthUpdates;
 use crate::routes::Routes;
 use crate::{API_KEY_ENV, AgentCommand, Deadlines, Error, Failure};
 
@@ -467,10 +467,10 @@ async fn drive(driver: Driver<impl acp::ConnectTo<acp::Client> + 'static>) {
         )
         .on_receive_notification(
             async move |notification: acp::UntypedMessage, _: v2::ConnectionTo<acp::Agent>| {
-                if notification.method() == auth::STATUS_UPDATE {
+                if notification.method() == crate::notifications::AUTH_STATUS_UPDATE {
                     auth.notify(notification.params);
                 } else {
-                    notifications.deliver(notification);
+                    notifications.handle_notification(notification);
                 }
                 Ok(())
             },
