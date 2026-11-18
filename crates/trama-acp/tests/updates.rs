@@ -130,6 +130,47 @@ async fn tool_cards_preserve_the_protocol_kind_and_unknown_kinds_fall_back_to_ot
 }
 
 #[tokio::test]
+async fn tool_cards_preserve_every_known_status() {
+    let cases = [
+        ("pending", ToolCallStatus::Pending),
+        ("in_progress", ToolCallStatus::InProgress),
+        ("paused", ToolCallStatus::Paused),
+        ("completed", ToolCallStatus::Completed),
+        ("failed", ToolCallStatus::Failed),
+        ("cancelled", ToolCallStatus::Cancelled),
+    ];
+    let events = turn_with(
+        cases
+            .iter()
+            .map(|(wire, _)| {
+                json!({"sessionUpdate": "tool_call_update", "toolCallId": wire, "status": wire})
+            })
+            .collect(),
+    )
+    .await;
+    let expected_events: Vec<_> = cases
+        .iter()
+        .map(|(wire, status)| {
+            ExternalEvent::ToolCall(ToolCallPatch {
+                status: Patch::Set(*status),
+                ..ToolCallPatch::new(*wire)
+            })
+        })
+        .collect();
+    let expected_content: Vec<_> = cases
+        .iter()
+        .map(|(wire, status)| {
+            ContentBlock::External(ExternalBlock::ToolCall(ExternalToolCall {
+                status: *status,
+                ..ExternalToolCall::new(*wire)
+            }))
+        })
+        .collect();
+    assert_eq!(external(&events), expected_events);
+    assert_eq!(content(&events), expected_content);
+}
+
+#[tokio::test]
 async fn a_tool_call_keeps_the_session_reference_to_its_subagent() {
     let events = turn_with(vec![json!({
         "sessionUpdate": "tool_call_content_chunk",

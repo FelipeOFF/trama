@@ -500,6 +500,41 @@ async fn without_a_binary_npm_installs_the_exact_package_with_the_login_shell_no
 }
 
 #[tokio::test]
+async fn a_scoped_npm_package_without_a_version_uses_the_registry_version() {
+    let fake = FakeAgent::new(Script::new().handshake());
+    let tools = tempfile::tempdir().unwrap();
+    let bin = tools.path().join("bin");
+    node(&bin, "v22.11.0");
+    npm(&bin, &fake.launcher());
+    let server = TestServer::start().await;
+    server.route(
+        REGISTRY,
+        Reply::json(&registry(
+            "0.107.0",
+            json!({"npx": {"package": "@agentclientprotocol/claude-agent-acp"}}),
+        )),
+    );
+    let root = tempfile::tempdir().unwrap();
+    let path = format!("{}:/usr/bin:/bin", bin.display());
+    let installation = within(
+        installer(&server, root.path())
+            .environment([("PATH", path.as_str())])
+            .install(),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(installation.distribution(), Distribution::Npm);
+    assert_eq!(installation.version(), Some("0.107.0"));
+    assert_eq!(
+        lines(&bin.join("npm.args")).last().map(String::as_str),
+        Some("@agentclientprotocol/claude-agent-acp@0.107.0")
+    );
+    let _agent = within(installation.start()).await.unwrap();
+    assert_eq!(fake.params("initialize").len(), 1);
+}
+
+#[tokio::test]
 async fn a_node_older_than_22_is_refused_before_npm_runs() {
     let tools = tempfile::tempdir().unwrap();
     let bin = tools.path().join("bin");

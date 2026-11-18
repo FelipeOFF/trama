@@ -126,6 +126,46 @@ async fn an_error_while_closing_restarts_the_agent_and_preserves_the_partial() {
 }
 
 #[tokio::test]
+async fn closing_a_missing_session_keeps_the_agent_running_and_preserves_the_partial() {
+    let fake = FakeAgent::new(
+        Script::new()
+            .handshake()
+            .new_session("sess-1")
+            .accept_prompt("user-1")
+            .running("sess-1")
+            .update("sess-1", agent_chunk("agent-1", "Parcial"))
+            .expect("session/cancel")
+            .expect("session/close")
+            .fail(
+                i64::from(agent_client_protocol::ErrorCode::RESOURCE_NOT_FOUND.value()),
+                "session not found",
+            )
+            .new_session("next"),
+    );
+    let (agent, session) = session_with_short_deadlines(&fake).await;
+    let cancel = CancellationToken::new();
+    let mut stream = session.prompt("Oi", cancel.clone()).unwrap();
+    assert_eq!(
+        next(&mut stream).await,
+        Some(agent_piece("agent-1", "Parcial"))
+    );
+
+    cancel.cancel();
+    assert_eq!(
+        collect(stream).await,
+        [TurnEvent::End(TurnEnd {
+            outcome: Outcome::Cancelled,
+            content: vec![agent_message("agent-1", "Parcial")],
+        })]
+    );
+    let next_session = open_session(&agent).await;
+    assert_eq!(next_session.id().as_str(), "next");
+    assert_eq!(agent.start_reason(), StartReason::FirstUse);
+    assert_eq!(fake.params("initialize").len(), 1);
+    assert_eq!(fake.params("session/prompt").len(), 1);
+}
+
+#[tokio::test]
 async fn a_session_that_does_not_close_restarts_the_agent_and_ends_the_other_sessions_with_why() {
     let fake = FakeAgent::relaunching([
         Script::new()
