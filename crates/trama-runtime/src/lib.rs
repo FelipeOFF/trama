@@ -28,6 +28,9 @@
 //! atende as threads, cada uma com a sua sessão, retomada nos turnos seguintes. O conteúdo externo
 //! chega em [`TurnEvent::External`], e os pedidos do agente, em [`TurnEvent::Permission`] e
 //! [`TurnEvent::Elicitation`], com o jeito de respondê-los; sem resposta, vão como `cancelled`.
+//! Cada subagente do agente trabalha numa thread filha, ligada à thread mãe (H11): o trabalho dele
+//! chega em [`TurnEvent::Child`] e fica gravado no transcript da filha, e
+//! [`Runtime::thread_tree`] mostra a árvore de threads mãe e filhas.
 //!
 //! O crate é assíncrono, sobre tokio: o runtime precisa ser aberto e usado dentro de um runtime
 //! tokio.
@@ -37,6 +40,7 @@ mod agent_requests;
 mod agent_title;
 pub mod auth;
 mod bridge;
+mod children;
 mod claude_agent;
 mod credentials;
 mod draft;
@@ -50,6 +54,7 @@ mod provider_turn;
 mod providers;
 mod recorder;
 mod regular_file;
+mod reply;
 mod round;
 mod runtime;
 mod settings;
@@ -76,7 +81,7 @@ pub use model::{
 pub use options::Options;
 pub use runtime::{Runtime, WorkspaceOpened};
 pub use settings::{Settings, SettingsError};
-pub use threads::ThreadSummary;
+pub use threads::{ThreadSummary, ThreadTree};
 pub use trama_acp::{
     ElicitationAnswer, ElicitationMode, ElicitationRequest, PermissionAnswer, PermissionKind,
     PermissionOption, PermissionRequest, PermissionSubject, ReplyError, RequestId,

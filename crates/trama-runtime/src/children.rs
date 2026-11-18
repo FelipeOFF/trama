@@ -1,0 +1,211 @@
+//! As threads filhas dos subagentes do agente externo (H11).
+//!
+//! Cada subagente que um turno anuncia ganha uma thread filha, ligada à thread que o anunciou: a
+//! do turno ou a de outro subagente. O que acontece na sessão dele vai para um turno da filha,
+//! aberto quando ele começa a trabalhar e fechado quando ele fica ocioso, ou junto com o turno da
+//! mãe, com o mesmo desfecho dela.
+
+use std::collections::HashMap;
+
+use tokio::sync::mpsc;
+use trama_core::external::{ExternalEvent, Patch, SessionId, SessionState, SubagentPatch};
+use trama_core::{ModelRef, StopReason, ThreadId, Turn, TurnState};
+
+use crate::bridge::Bridge;
+use crate::reply::Reply;
+use crate::{RuntimeError, TurnEvent};
+
+/// As threads filhas dos subagentes de um turno.
+pub struct Children {
+    db: Bridge,
+    /// A thread do turno.
+    root: ThreadId,
+    /// O modelo dos turnos das filhas: o do turno da mãe.
+    model: ModelRef,
+    events: mpsc::UnboundedSender<TurnEvent>,
+    known: HashMap<SessionId, Child>,
+}
+
+/// A thread filha de um subagente e o turno aberto nela, se há um.
+struct Child {
+    thread: ThreadId,
+    parent: ThreadId,
+    title: Option<String>,
+    turn: Option<Reply>,
+}
+
+impl Children {
+    pub fn new(db: Bridge, turn: &Turn, events: mpsc::UnboundedSender<TurnEvent>) -> Self {
+        Self {
+            db,
+            root: turn.thread_id,
+            model: turn.model.clone(),
+            events,
+            known: HashMap::new(),
+        }
+    }
+
+    /// Um evento do turno: um subagente que ele anuncia ganha a thread filha.
+    pub async fn parent_event(&mut self, event: &ExternalEvent) -> Result<(), RuntimeError> {
+        match event {
+            ExternalEvent::Subagent(patch) => self.announce(self.root, patch).await,
+            _ => Ok(()),
+        }
+    }
+
+    /// Um evento da sessão de um subagente: entra no turno da thread filha dele, aberto agora se
+    /// ela não tem um. Um subagente que ele anuncia ganha a filha dele, abaixo da dele.
+    pub async fn child_event(
+        &mut self,
+        session: SessionId,
+        event: ExternalEvent,
+    ) -> Result<(), RuntimeError> {
+        let thread = self.child(self.root, &session).await?;
+        self.open(&session).await?;
+        if let ExternalEvent::Subagent(patch) = &event {
+            self.announce(thread, patch).await?;
+        }
+        if let Some(turn) = self.turn(&session) {
+            turn.apply(event.clone());
+        }
+        let _ = self.events.send(TurnEvent::Child { thread, event });
+        Ok(())
+    }
+
+    /// Grava o que chegou aos turnos abertos das filhas desde a última gravação.
+    pub async fn flush(&mut self) -> Result<(), RuntimeError> {
+        for turn in self
+            .known
+            .values_mut()
+            .filter_map(|child| child.turn.as_mut())
+        {
+            turn.flush().await?;
+        }
+        Ok(())
+    }
+
+    /// Fecha os turnos abertos das filhas com o estado final do turno da mãe.
+    pub async fn close(&mut self, state: &TurnState) -> Result<(), RuntimeError> {
+        for turn in self
+            .known
+            .values_mut()
+            .filter_map(|child| child.turn.take())
+        {
+            turn.close(turn.content().to_vec(), state.clone()).await?;
+        }
+        Ok(())
+    }
+
+    /// Aplica o patch do subagente à filha dele, criada abaixo de `parent` se ainda não existe: o
+    /// título vira o da thread, e o estado abre ou fecha o turno dela.
+    async fn announce(
+        &mut self,
+        parent: ThreadId,
+        patch: &SubagentPatch,
+    ) -> Result<(), RuntimeError> {
+        let session = &patch.session_id;
+        self.child(parent, session).await?;
+        if let Patch::Set(title) = &patch.title {
+            self.rename(session, title).await?;
+        }
+        match patch.state {
+            Patch::Set(SessionState::Running | SessionState::RequiresAction) => {
+                self.open(session).await
+            }
+            Patch::Set(SessionState::Idle) => self.finish(session).await,
+            _ => Ok(()),
+        }
+    }
+
+    /// A thread filha do subagente: a que o turno já conhece, senão a guardada abaixo de `parent`,
+    /// senão uma nova.
+    async fn child(
+        &mut self,
+        parent: ThreadId,
+        session: &SessionId,
+    ) -> Result<ThreadId, RuntimeError> {
+        if let Some(child) = self.known.get(session) {
+            return Ok(child.thread);
+        }
+        let key = session.clone();
+        let thread = self
+            .db
+            .write(parent, move |db, version| {
+                db.child_thread(parent, &key, version)
+            })
+            .await?;
+        self.known.insert(
+            session.clone(),
+            Child {
+                thread: thread.id,
+                parent,
+                title: thread.title,
+                turn: None,
+            },
+        );
+        Ok(thread.id)
+    }
+
+    /// Abre o turno da filha, se ela não tem um aberto, e avisa quem lê o turno da mãe.
+    async fn open(&mut self, session: &SessionId) -> Result<(), RuntimeError> {
+        let Some(child) = self.known.get_mut(session) else {
+            return Ok(());
+        };
+        if child.turn.is_some() {
+            return Ok(());
+        }
+        let (thread, model) = (child.thread, self.model.clone());
+        let turn = self
+            .db
+            .write(thread, move |db, version| {
+                db.start_child_turn(thread, &model, version)
+            })
+            .await?;
+        child.turn = Some(Reply::new(self.db.clone(), &turn));
+        let _ = self.events.send(TurnEvent::ChildStarted {
+            thread,
+            parent: child.parent,
+            title: child.title.clone(),
+        });
+        Ok(())
+    }
+
+    /// Fecha o turno da filha de um subagente que ficou ocioso: ele terminou o que fazia.
+    async fn finish(&mut self, session: &SessionId) -> Result<(), RuntimeError> {
+        let Some(turn) = self
+            .known
+            .get_mut(session)
+            .and_then(|child| child.turn.take())
+        else {
+            return Ok(());
+        };
+        let state = TurnState::Completed {
+            stop: StopReason::EndTurn,
+        };
+        turn.close(turn.content().to_vec(), state).await?;
+        Ok(())
+    }
+
+    /// Dá à filha o título do subagente, se ele mudou.
+    async fn rename(&mut self, session: &SessionId, title: &str) -> Result<(), RuntimeError> {
+        let Some(child) = self.known.get_mut(session) else {
+            return Ok(());
+        };
+        if child.title.as_deref() == Some(title) {
+            return Ok(());
+        }
+        let (thread, name) = (child.thread, title.to_owned());
+        let renamed = self
+            .db
+            .write(thread, move |db, version| {
+                db.rename_thread(thread, Some(&name), version)
+            })
+            .await?;
+        child.title = renamed.title;
+        Ok(())
+    }
+
+    fn turn(&mut self, session: &SessionId) -> Option<&mut Reply> {
+        self.known.get_mut(session)?.turn.as_mut()
+    }
+}

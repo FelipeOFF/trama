@@ -1,0 +1,341 @@
+//! Os subagentes do Claude Agent pela API do runtime (H11): cada um trabalha numa thread filha
+//! ligada à thread mãe, com o transcript dele, e o que ele faz chega em eventos da filha.
+
+// Asserções e preparação de fixtures devem falhar imediatamente no teste.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stderr)]
+
+mod common;
+
+use common::agent::{FakeAgent, Script, model_option};
+use common::{Env, TestServer, finish};
+use serde_json::{Value, json};
+use trama_core::external::{
+    ExternalBlock, ExternalContent, ExternalEvent, ExternalMessage, ExternalToolCall, MessageKind,
+    ToolCallStatus,
+};
+use trama_core::{ContentBlock, ModelRef, Role, StopReason, ThreadId, TurnState};
+use trama_runtime::{ModelSpec, Prompt, TurnEvent, TurnHandle};
+
+async fn start(env: &Env) -> TurnHandle {
+    let opened = env.runtime.open_workspace(env.project()).await.unwrap();
+    env.runtime
+        .start_thread(
+            opened.opened.checkout.id,
+            Prompt::text("Revise o diff").with_model(ModelSpec::new("claude-agent", "default")),
+        )
+        .await
+        .unwrap()
+}
+
+fn turn() -> Script {
+    Script::handshake()
+        .new_session("sess-1", &[model_option("default")])
+        .accept_prompt()
+}
+
+/// Um `subagent_update` da sessão `session` sobre o subagente `child`, com estes campos.
+fn subagent(script: Script, session: &str, child: &str, fields: Value) -> Script {
+    let mut update = json!({"sessionUpdate": "subagent_update", "sessionId": child});
+    update
+        .as_object_mut()
+        .unwrap()
+        .extend(fields.as_object().unwrap().clone());
+    script.update(session, update)
+}
+
+fn idle() -> Value {
+    json!({"state": {"state": "idle", "stopReason": "end_turn"}})
+}
+
+fn agent_message(message: &str, text: &str) -> ContentBlock {
+    ContentBlock::External(ExternalBlock::Message(ExternalMessage {
+        kind: MessageKind::Agent,
+        message_id: message.to_owned(),
+        content: vec![ExternalContent::Text {
+            text: text.to_owned(),
+        }],
+    }))
+}
+
+/// As threads filhas que os eventos anunciaram, em ordem, com a mãe e o título de cada uma.
+fn started(events: &[TurnEvent]) -> Vec<(ThreadId, ThreadId, Option<String>)> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            TurnEvent::ChildStarted {
+                thread,
+                parent,
+                title,
+            } => Some((*thread, *parent, title.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Os eventos que chegaram para a thread filha `child`, em ordem.
+fn child_events(events: &[TurnEvent], child: ThreadId) -> Vec<ExternalEvent> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            TurnEvent::Child { thread, event } if *thread == child => Some(event.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+const fn completed() -> TurnState {
+    TurnState::Completed {
+        stop: StopReason::EndTurn,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_subagent_works_in_a_child_thread_linked_to_the_parent_with_its_transcript() {
+    let server = TestServer::start().await;
+    let script = subagent(
+        turn(),
+        "sess-1",
+        "child-1",
+        json!({"title": "Revisor", "state": {"state": "running"}}),
+    )
+    .chunk("child-1", "agent-9", "Revisando")
+    .update(
+        "child-1",
+        json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "call-1",
+            "title": "Ler main.rs",
+            "status": "completed",
+        }),
+    );
+    let fake = FakeAgent::new([subagent(script, "sess-1", "child-1", idle())
+        .chunk("sess-1", "msg-1", "Pronto")
+        .idle("sess-1", "end_turn")]);
+    let env = Env::with_agent(&server, &fake).await;
+
+    let (events, outcome) = finish(start(&env).await).await;
+
+    let parent = outcome.turn.thread_id;
+    let [(child, mother, title)] = started(&events).try_into().unwrap();
+    assert_eq!(mother, parent);
+    assert_eq!(title.as_deref(), Some("Revisor"));
+    assert_eq!(
+        child_events(&events, child),
+        [
+            ExternalEvent::MessageChunk {
+                kind: MessageKind::Agent,
+                message_id: "agent-9".to_owned(),
+                content: ExternalContent::Text {
+                    text: "Revisando".to_owned()
+                },
+            },
+            ExternalEvent::ToolCall(trama_core::external::ToolCallPatch {
+                title: trama_core::external::Patch::Set("Ler main.rs".to_owned()),
+                status: trama_core::external::Patch::Set(ToolCallStatus::Completed),
+                ..trama_core::external::ToolCallPatch::new("call-1")
+            }),
+        ]
+    );
+    assert_eq!(outcome.turn.state, completed());
+
+    let tree = env.runtime.thread_tree(child).await.unwrap();
+    assert_eq!(tree.summary.thread.id, parent);
+    assert_eq!(tree.summary.parent, None);
+    let [branch] = tree.children.as_slice() else {
+        panic!("esperava uma filha: {tree:?}");
+    };
+    assert_eq!(branch.summary.thread.id, child);
+    assert_eq!(branch.summary.parent, Some(parent));
+    assert_eq!(branch.summary.thread.title.as_deref(), Some("Revisor"));
+    assert!(branch.children.is_empty());
+
+    let db = env.other_connection();
+    let transcript = db.load_transcript(child).unwrap();
+    assert_eq!(
+        transcript.thread.checkout_id,
+        db.thread(parent).unwrap().checkout_id
+    );
+    let [record] = transcript.turns.as_slice() else {
+        panic!("esperava um turno na filha: {transcript:?}");
+    };
+    assert_eq!(record.turn.state, completed());
+    assert_eq!(record.turn.model, ModelRef::new("claude-agent", "default"));
+    let [message] = record.messages.as_slice() else {
+        panic!("esperava uma mensagem na filha: {record:?}");
+    };
+    assert_eq!(message.role, Role::Assistant);
+    assert_eq!(
+        message.content,
+        [
+            agent_message("agent-9", "Revisando"),
+            ContentBlock::External(ExternalBlock::ToolCall(ExternalToolCall {
+                title: Some("Ler main.rs".to_owned()),
+                status: ToolCallStatus::Completed,
+                ..ExternalToolCall::new("call-1")
+            })),
+        ]
+    );
+    let parent_reply = db.load_transcript(parent).unwrap().turns[0].messages[1]
+        .content
+        .clone();
+    assert_eq!(parent_reply[1], agent_message("msg-1", "Pronto"));
+}
+
+/// Os turnos gravados na thread: o estado e as mensagens do assistente de cada um.
+fn turns(env: &Env, thread: ThreadId) -> Vec<(TurnState, Vec<ContentBlock>)> {
+    env.other_connection()
+        .load_transcript(thread)
+        .unwrap()
+        .turns
+        .into_iter()
+        .map(|record| {
+            let content = record
+                .messages
+                .into_iter()
+                .filter(|message| message.role == Role::Assistant)
+                .flat_map(|message| message.content)
+                .collect();
+            (record.turn.state, content)
+        })
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_subagent_of_a_subagent_gets_its_own_child_and_open_turns_end_with_the_parent() {
+    let server = TestServer::start().await;
+    let script = subagent(
+        turn(),
+        "sess-1",
+        "child-1",
+        json!({"title": "Revisor", "state": {"state": "running"}}),
+    );
+    let script = subagent(
+        script,
+        "child-1",
+        "child-2",
+        json!({"title": "Neto", "state": {"state": "running"}}),
+    )
+    .chunk("child-2", "neto-1", "Olhei");
+    // O subagente para, e a mãe o põe para trabalhar de novo no mesmo turno.
+    let script =
+        subagent(script, "sess-1", "child-1", idle()).chunk("child-1", "agent-2", "De novo");
+    let fake = FakeAgent::new([script.idle("sess-1", "max_turn_requests")]);
+    let env = Env::with_agent(&server, &fake).await;
+
+    let (events, outcome) = finish(start(&env).await).await;
+
+    let root = outcome.turn.thread_id;
+    let [
+        (child, first_parent, _),
+        (grandchild, second_parent, title),
+        (again, third_parent, _),
+    ] = started(&events).try_into().unwrap();
+    assert_eq!((first_parent, second_parent), (root, child));
+    assert_eq!(title.as_deref(), Some("Neto"));
+    assert_eq!((again, third_parent), (child, root));
+    let tree = env.runtime.thread_tree(grandchild).await.unwrap();
+    assert_eq!(tree.summary.thread.id, root);
+    assert_eq!(tree.children[0].summary.thread.id, child);
+    assert_eq!(tree.children[0].children[0].summary.thread.id, grandchild);
+    assert_eq!(tree.children[0].children[0].summary.parent, Some(child));
+
+    let limit = TurnState::Completed {
+        stop: StopReason::MaxTokens,
+    };
+    assert_eq!(outcome.turn.state, limit);
+    let [(first_state, first), (second_state, second)] = turns(&env, child).try_into().unwrap();
+    assert_eq!(first_state, completed());
+    assert!(
+        matches!(
+            first.as_slice(),
+            [ContentBlock::External(ExternalBlock::Subagent(subagent))]
+                if subagent.session_id.as_str() == "child-2"
+                    && subagent.title.as_deref() == Some("Neto")
+        ),
+        "{first:?}"
+    );
+    assert_eq!(second_state, limit);
+    assert_eq!(second, [agent_message("agent-2", "De novo")]);
+    assert_eq!(
+        turns(&env, grandchild),
+        [(limit, vec![agent_message("neto-1", "Olhei")])]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_subagent_that_works_again_in_a_later_turn_writes_to_the_same_child_thread() {
+    let server = TestServer::start().await;
+    let script = subagent(
+        turn(),
+        "sess-1",
+        "child-1",
+        json!({"title": "Revisor", "state": {"state": "running"}}),
+    )
+    .chunk("child-1", "agent-1", "Primeira")
+    .idle("sess-1", "end_turn")
+    .accept_prompt()
+    .chunk("child-1", "agent-2", "Segunda")
+    .idle("sess-1", "end_turn");
+    let fake = FakeAgent::new([script]);
+    let env = Env::with_agent(&server, &fake).await;
+    let (first, outcome) = finish(start(&env).await).await;
+    let thread = outcome.turn.thread_id;
+
+    let again = env
+        .runtime
+        .prompt_thread(thread, Prompt::text("Mais uma vez"))
+        .await
+        .unwrap();
+    let (second, _) = finish(again).await;
+
+    let [(child, _, _)] = started(&first).try_into().unwrap();
+    let [(same, parent, title)] = started(&second).try_into().unwrap();
+    assert_eq!((same, parent), (child, thread));
+    assert_eq!(title.as_deref(), Some("Revisor"));
+    assert_eq!(
+        turns(&env, child),
+        [
+            (completed(), vec![agent_message("agent-1", "Primeira")]),
+            (completed(), vec![agent_message("agent-2", "Segunda")]),
+        ]
+    );
+    assert_eq!(
+        env.runtime
+            .thread_tree(thread)
+            .await
+            .unwrap()
+            .children
+            .len(),
+        1
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn another_connection_sees_the_partial_work_of_a_subagent_before_the_turn_ends() {
+    let server = TestServer::start().await;
+    let script = subagent(turn(), "sess-1", "child-1", json!({"title": "Revisor"}))
+        .chunk("child-1", "agent-1", "Revisando")
+        .sleep_ms(700)
+        .idle("sess-1", "end_turn");
+    let fake = FakeAgent::new([script]);
+    let env = Env::with_agent(&server, &fake).await;
+    let other = env.other_connection();
+
+    let mut handle = start(&env).await;
+    let child = loop {
+        if let Some(TurnEvent::ChildStarted { thread, .. }) = common::next(&mut handle).await {
+            break thread;
+        }
+    };
+    let partial = common::eventually(&other, child, |transcript| {
+        common::reply(transcript) == Some([agent_message("agent-1", "Revisando")].as_slice())
+    });
+    let (_, outcome) = finish(handle).await;
+
+    assert_eq!(partial.turns[0].turn.state, TurnState::Streaming);
+    assert_eq!(outcome.turn.state, completed());
+    assert_eq!(
+        turns(&env, child),
+        [(completed(), vec![agent_message("agent-1", "Revisando")])]
+    );
+}

@@ -6,6 +6,7 @@
 mod adoption;
 mod availability;
 mod batch;
+mod children;
 mod compaction;
 mod content;
 mod db;

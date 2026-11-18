@@ -96,6 +96,23 @@ pub enum TurnEvent {
     ElicitationComplete { elicitation_id: String },
     /// O agente desistiu de um pedido antes da resposta; ele não espera mais a resposta.
     Withdrawn(RequestId),
+    /// Um subagente do agente externo começou a trabalhar: a thread filha dele, ligada à thread
+    /// mãe, abriu um turno (H11).
+    ChildStarted {
+        /// A thread filha.
+        thread: ThreadId,
+        /// A thread mãe: a do turno ou a de outro subagente.
+        parent: ThreadId,
+        /// O título que o subagente deu a ela, se deu.
+        title: Option<String>,
+    },
+    /// Uma atualização na sessão de um subagente, como um pedaço da resposta ou o card de uma tool
+    /// call. Ela já está aplicada ao turno da thread filha dele, e não ao turno da mãe (H11).
+    Child {
+        /// A thread filha.
+        thread: ThreadId,
+        event: ExternalEvent,
+    },
     /// O checkout foi sincronizado com a árvore depois do turno do agente externo (G04), com os
     /// avisos do sync.
     Synced { warnings: Vec<SyncWarning> },
