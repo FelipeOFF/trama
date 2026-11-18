@@ -5,6 +5,7 @@ members = [
     "crates/trama-core",
     "crates/trama-db",
     "crates/trama-llm",
+    "crates/trama-runtime",
     "crates/trama-sync",
 ]
 
@@ -18,6 +19,9 @@ publish = false
 
 [workspace.dependencies]
 trama-core = { path = "crates/trama-core" }
+trama-db = { path = "crates/trama-db" }
+trama-llm = { path = "crates/trama-llm" }
+trama-runtime = { path = "crates/trama-runtime" }
 trama-sync = { path = "crates/trama-sync" }
 # O ACP v2 fica atrás de um feature instável, que pode mudar numa versão minor, como o status
 # de login, o `plan_removed`, o `session/options` e a config inicial da sessão (G10).

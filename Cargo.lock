@@ -2455,6 +2455,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "trama-runtime"
+version = "0.1.0"
+dependencies = [
+ "futures-util",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tokio-tungstenite",
+ "trama-core",
+ "trama-db",
+ "trama-llm",
+ "url",
+]
+
+[[package]]
 name = "trama-sync"
 version = "0.1.0"
 dependencies = [

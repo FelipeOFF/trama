@@ -1,0 +1,88 @@
+//! A ponte com o banco: o `Db` não é `Sync`, então uma thread própria é a dona única da conexão
+//! e roda, em ordem, as operações que o código async manda a ela.
+
+use std::path::PathBuf;
+use std::sync::{Arc, mpsc};
+
+use tokio::sync::oneshot;
+use trama_core::{Clock, MutationVersion, ThreadId};
+use trama_db::{Db, DbError};
+
+use crate::RuntimeError;
+
+/// Uma operação que a thread do banco roda com a conexão.
+type Job = Box<dyn FnOnce(&mut Db) + Send>;
+
+/// Quantas vezes uma escrita é refeita quando outro processo grava na thread entre a leitura da
+/// `mutation_version` e a escrita.
+const CONFLICT_RETRIES: usize = 3;
+
+/// O canal para a thread dona do banco. Quando o último clone sai, a thread fecha a conexão e
+/// termina.
+#[derive(Debug, Clone)]
+pub struct Bridge {
+    jobs: mpsc::Sender<Job>,
+}
+
+impl Bridge {
+    /// Abre o banco em `path` numa thread própria e volta quando ele está aberto e migrado.
+    pub async fn open(path: PathBuf, clock: Arc<dyn Clock>) -> Result<Self, RuntimeError> {
+        let (jobs, queue) = mpsc::channel::<Job>();
+        let (opened, open_result) = oneshot::channel();
+        std::thread::Builder::new()
+            .name("trama-db".to_owned())
+            .spawn(move || {
+                let mut db = match Db::open(&path, clock) {
+                    Ok(db) => {
+                        let _ = opened.send(Ok(()));
+                        db
+                    }
+                    Err(error) => {
+                        let _ = opened.send(Err(error));
+                        return;
+                    }
+                };
+                for job in queue {
+                    job(&mut db);
+                }
+            })
+            .map_err(RuntimeError::DbThread)?;
+        open_result.await.map_err(|_| RuntimeError::Stopped)??;
+        Ok(Self { jobs })
+    }
+
+    /// Roda `operation` na thread do banco e devolve o resultado.
+    pub async fn run<T: Send + 'static>(
+        &self,
+        operation: impl FnOnce(&mut Db) -> Result<T, DbError> + Send + 'static,
+    ) -> Result<T, RuntimeError> {
+        let (reply, answer) = oneshot::channel();
+        self.jobs
+            .send(Box::new(move |db| {
+                let _ = reply.send(operation(db));
+            }))
+            .map_err(|_| RuntimeError::Stopped)?;
+        Ok(answer.await.map_err(|_| RuntimeError::Stopped)??)
+    }
+
+    /// Roda uma escrita na thread com a `mutation_version` atual dela. Se outro processo gravar
+    /// na thread entre a leitura da versão e a escrita, a escrita é recusada sem gravar nada e
+    /// refeita com a versão nova.
+    pub async fn write<T: Send + 'static>(
+        &self,
+        thread: ThreadId,
+        mut write: impl FnMut(&mut Db, MutationVersion) -> Result<T, DbError> + Send + 'static,
+    ) -> Result<T, RuntimeError> {
+        self.run(move |db| {
+            let mut conflicts = 0;
+            loop {
+                let version = db.thread(thread)?.mutation_version;
+                match write(db, version) {
+                    Err(DbError::Conflict { .. }) if conflicts < CONFLICT_RETRIES => conflicts += 1,
+                    result => return result,
+                }
+            }
+        })
+        .await
+    }
+}
