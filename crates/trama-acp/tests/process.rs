@@ -227,3 +227,25 @@ async fn a_restart_ends_the_open_turns_with_the_reason_and_the_next_use_starts_w
     assert_eq!(replacement.id(), "sess-2");
     assert_eq!(agent.start_reason(), StartReason::SignIn);
 }
+
+#[tokio::test]
+async fn after_a_restart_the_agent_follows_the_capabilities_of_the_new_process() {
+    let fake = FakeAgent::relaunching([
+        Script::new().handshake(),
+        Script::new()
+            .handshake_with(json!({"session": {"delete": {}}}))
+            .expect("session/delete")
+            .reply(json!({})),
+    ]);
+    let agent = start(&fake).await;
+    within(agent.delete_session("sess-1")).await.unwrap();
+
+    agent.restart(StartReason::Update);
+    within(agent.delete_session("sess-1")).await.unwrap();
+
+    assert_eq!(
+        fake.params("session/delete"),
+        [json!({"sessionId": "sess-1"})],
+        "só o processo novo anuncia session.delete"
+    );
+}
