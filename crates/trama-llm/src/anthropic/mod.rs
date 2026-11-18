@@ -14,10 +14,10 @@ use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 use trama_core::{ContentBlock, FailureCategory, Reasoning, Role, ThreadId};
 
-use crate::auth::Auth;
 use crate::credentials::{Credentials, ProviderId};
 use crate::headers::InvalidHeader;
 use crate::http::{self, Service};
+use crate::request_credential::RequestCredential;
 use crate::stream::{self, SseAttempt};
 use crate::{
     EventStream, Failure, Model, ModelsFuture, Provider, Request, RetryPolicy, Thinking, failure,
@@ -62,26 +62,29 @@ enum KeyHeader {
 impl Anthropic {
     /// O provider no endereço padrão, com `api_key`.
     pub fn new(api_key: impl Into<String>) -> Self {
-        Anthropic::with_auth(Auth::Key(api_key.into()))
+        Anthropic::with_credential(RequestCredential::Key(api_key.into()))
     }
 
     /// O provider no endereço padrão, com a chave resolvida nas credenciais a cada request:
     /// `ANTHROPIC_API_KEY`, senão a chave guardada.
     pub fn from_credentials(credentials: Arc<Credentials>) -> Self {
-        Anthropic::with_auth(Auth::Credentials(credentials, ProviderId::Anthropic))
+        Anthropic::with_credential(RequestCredential::Credentials(
+            credentials,
+            ProviderId::Anthropic,
+        ))
     }
 
-    pub(crate) fn with_auth(auth: Auth) -> Self {
+    pub(crate) fn with_credential(credential: RequestCredential) -> Self {
         Anthropic {
-            service: Service::new(DEFAULT_BASE_URL, auth),
+            service: Service::new(DEFAULT_BASE_URL, credential),
             betas: None,
             workspace: None,
             key_header: KeyHeader::ApiKey,
         }
     }
 
-    pub(crate) fn set_auth(&mut self, auth: Auth) {
-        self.service.auth = auth;
+    pub(crate) fn set_credential(&mut self, credential: RequestCredential) {
+        self.service.credential = credential;
     }
 
     pub(crate) fn add_header(&mut self, name: &str, value: &str) -> Result<(), InvalidHeader> {
@@ -134,7 +137,7 @@ impl Anthropic {
 
     /// Os workspaces que a chave alcança, para a chave que exige um (ver [`needs_workspace`]).
     pub async fn workspaces(&self) -> Result<Vec<Workspace>, Failure> {
-        let api_key = self.service.auth.key().await?;
+        let api_key = self.service.credential.key().await?;
         self.list("/v1/organizations/workspaces", 100, |url| {
             self.request(reqwest::Method::GET, url, None, api_key.as_deref())
         })
@@ -151,7 +154,7 @@ impl Anthropic {
                 fields.remove(field);
             }
         }
-        let api_key = self.service.auth.key().await?;
+        let api_key = self.service.credential.key().await?;
         let http = self
             .model_request(
                 "/v1/messages/count_tokens",
@@ -270,7 +273,7 @@ impl Anthropic {
 
     /// Todos os modelos da listagem.
     async fn list_models(&self) -> Result<Vec<Model>, Failure> {
-        let api_key = self.service.auth.key().await?;
+        let api_key = self.service.credential.key().await?;
         let listed: Vec<models::Listed> = self
             .list("/v1/models", 1000, |url| {
                 self.scoped(reqwest::Method::GET, url, None, api_key.as_deref())
@@ -322,7 +325,7 @@ impl Provider for Anthropic {
             let model = model.clone();
             let body = body.clone();
             async move {
-                let api_key = provider.service.auth.key().await?;
+                let api_key = provider.service.credential.key().await?;
                 open(
                     provider
                         .model_request("/v1/messages", &model, thread, api_key.as_deref())

@@ -12,13 +12,13 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use trama_core::FailureCategory;
 
-use crate::auth::Auth;
 use crate::credentials::{Credentials, ProviderId};
 use crate::login::device::{DeviceAuthorization, Issuer, Step};
 use crate::login::session::Subscription;
 use crate::login::{
     self, Availability, CLIENT_VERSION, DeviceCode, DevicePolling, Gate, LoginError, SignIn,
 };
+use crate::request_credential::RequestCredential;
 use crate::{EventStream, Failure, Model, ModelsFuture, OpenAi, Provider, Request, RetryPolicy};
 
 /// O emissor OAuth da xAI.
@@ -192,7 +192,7 @@ impl Grok {
     fn new(subscription: Arc<Subscription>) -> Self {
         let mut responses = OpenAi::compatible(
             DEFAULT_BASE_URL.to_owned(),
-            Auth::Subscription(subscription),
+            RequestCredential::Subscription(subscription),
         );
         // `x-xai-token-auth` diz de que cliente é o token, o do client id público; o resto é a
         // identidade do Trama.

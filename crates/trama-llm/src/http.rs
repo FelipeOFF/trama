@@ -7,8 +7,8 @@ use std::time::Duration;
 use serde::de::DeserializeOwned;
 use trama_core::{FailureCategory, ThreadId};
 
-use crate::auth::Auth;
 use crate::headers::{Headers, InvalidHeader};
+use crate::request_credential::RequestCredential;
 use crate::stream::{self, SseAttempt, SseMapper};
 use crate::{Failure, RetryPolicy};
 
@@ -29,7 +29,7 @@ pub(crate) fn client(connect_timeout: Duration) -> reqwest::Client {
 /// todo request, o cliente e a política de retry do stream.
 #[derive(Clone)]
 pub(crate) struct Service {
-    pub(crate) auth: Auth,
+    pub(crate) credential: RequestCredential,
     /// O endereço base; nas APIs que têm a versão no endereço, já com ela (`…/v1`).
     pub(crate) base_url: String,
     pub(crate) headers: Headers,
@@ -39,9 +39,9 @@ pub(crate) struct Service {
 
 impl Service {
     /// O serviço em `base_url`, sem headers extras, com o timeout de conexão e o retry padrão.
-    pub(crate) fn new(base_url: impl Into<String>, auth: Auth) -> Self {
+    pub(crate) fn new(base_url: impl Into<String>, credential: RequestCredential) -> Self {
         Service {
-            auth,
+            credential,
             base_url: base_url.into(),
             headers: Headers::default(),
             client: client(CONNECT_TIMEOUT),

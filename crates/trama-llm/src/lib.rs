@@ -11,7 +11,6 @@
 //! runtime tokio, porque a resposta é lida numa task própria.
 
 pub mod anthropic;
-mod auth;
 mod catalog;
 mod chat;
 pub mod chatgpt;
@@ -30,6 +29,7 @@ pub mod openai;
 pub mod opencode;
 pub mod openrouter;
 mod provider;
+mod request_credential;
 mod retry;
 mod sse;
 mod stream;

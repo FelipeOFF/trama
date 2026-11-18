@@ -54,7 +54,7 @@ impl Headers {
 
 impl fmt::Debug for Headers {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // Um header extra pode levar um segredo: o Debug mostra só os nomes.
+        // Um header extra pode levar uma credencial: o Debug mostra só os nomes.
         f.debug_list()
             .entries(self.0.iter().map(|(name, _)| name))
             .finish()

@@ -21,10 +21,10 @@ use serde::de::DeserializeOwned;
 use tokio_util::sync::CancellationToken;
 use trama_core::{FailureCategory, ThreadId};
 
-use crate::auth::{Auth, Bearer};
 use crate::credentials::{Credentials, ProviderId};
 use crate::headers::InvalidHeader;
 use crate::http::{self, Service};
+use crate::request_credential::{Bearer, RequestCredential};
 use crate::retry::{self, Transient};
 use crate::stream::{self, Attempt, SseAttempt, Step};
 use crate::{EventStream, Failure, Intent, Model, ModelsFuture, Provider, Request, RetryPolicy};
@@ -68,18 +68,21 @@ pub struct OpenAi {
 impl OpenAi {
     /// O provider no endereço padrão, com `api_key`.
     pub fn new(api_key: impl Into<String>) -> Self {
-        OpenAi::with_auth(Auth::Key(api_key.into()))
+        OpenAi::with_credential(RequestCredential::Key(api_key.into()))
     }
 
     /// O provider no endereço padrão, com a chave resolvida nas credenciais a cada request:
     /// `OPENAI_API_KEY`, senão a chave guardada.
     pub fn from_credentials(credentials: Arc<Credentials>) -> Self {
-        OpenAi::with_auth(Auth::Credentials(credentials, ProviderId::OpenAi))
+        OpenAi::with_credential(RequestCredential::Credentials(
+            credentials,
+            ProviderId::OpenAi,
+        ))
     }
 
-    pub(crate) fn with_auth(auth: Auth) -> Self {
+    pub(crate) fn with_credential(credential: RequestCredential) -> Self {
         OpenAi {
-            service: Service::new(DEFAULT_BASE_URL, auth),
+            service: Service::new(DEFAULT_BASE_URL, credential),
             connect_timeout: http::CONNECT_TIMEOUT,
             transient: not_found,
             dialect: Dialect::Api,
@@ -93,18 +96,18 @@ impl OpenAi {
 
     /// Um serviço que fala a Responses fora da OpenAI, como um provider custom: só por SSE e sem o
     /// 404 entre as falhas que repetem.
-    pub(crate) fn compatible(base_url: String, auth: Auth) -> Self {
+    pub(crate) fn compatible(base_url: String, credential: RequestCredential) -> Self {
         OpenAi {
             transient: retry::no_more,
             // O WebSocket é só da OpenAI e do ChatGPT (F23).
             websocket: None,
             catalog_url: None,
-            ..OpenAi::with_auth(auth).with_base_url(base_url)
+            ..OpenAi::with_credential(credential).with_base_url(base_url)
         }
     }
 
-    pub(crate) fn set_auth(&mut self, auth: Auth) {
-        self.service.auth = auth;
+    pub(crate) fn set_credential(&mut self, credential: RequestCredential) {
+        self.service.credential = credential;
     }
 
     pub(crate) fn add_header(&mut self, name: &str, value: &str) -> Result<(), InvalidHeader> {
@@ -185,7 +188,7 @@ impl OpenAi {
         path: &str,
         name: &str,
     ) -> Result<T, Failure> {
-        let bearer = self.service.auth.bearer().await?;
+        let bearer = self.service.credential.bearer().await?;
         let key = bearer.as_ref().map(|bearer| bearer.key.as_str());
         let mut http = self
             .service
@@ -200,7 +203,7 @@ impl OpenAi {
     /// Os modelos da listagem `/models`, com as capacidades da tabela fixa e do catálogo do
     /// ChatGPT, porque a listagem só traz o id. Um modelo fora dos dois fica sem raciocínio.
     async fn list_models(&self) -> Result<Vec<Model>, Failure> {
-        let api_key = self.service.auth.key().await?;
+        let api_key = self.service.credential.key().await?;
         let http =
             self.service
                 .bearer_request(reqwest::Method::GET, "/models", None, api_key.as_deref());
@@ -286,7 +289,7 @@ impl Provider for OpenAi {
             let body = body.clone();
             let websocket = websocket.clone();
             async move {
-                let bearer = provider.service.auth.bearer().await?;
+                let bearer = provider.service.credential.bearer().await?;
                 // O WebSocket só existe na OpenAI e no ChatGPT, que sempre têm chave.
                 if let (Some((websocket, thread, message)), Some(bearer)) = (websocket, &bearer) {
                     let mut headers = provider.service.headers.map(Some(thread));

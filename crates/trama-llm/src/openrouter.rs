@@ -7,9 +7,9 @@ use std::time::Duration;
 use serde::Deserialize;
 use tokio_util::sync::CancellationToken;
 
-use crate::auth::Auth;
 use crate::chat::{ChatCompletions, Listing};
 use crate::credentials::{Credentials, ProviderId};
+use crate::request_credential::RequestCredential;
 use crate::{EventStream, Failure, Model, ModelsFuture, Provider, Request, RetryPolicy};
 
 /// O endereço base da API do OpenRouter, com a versão.
@@ -31,17 +31,20 @@ pub struct OpenRouter {
 impl OpenRouter {
     /// O provider no endereço padrão, com `api_key`.
     pub fn new(api_key: impl Into<String>) -> Self {
-        OpenRouter::with_auth(Auth::Key(api_key.into()))
+        OpenRouter::with_credential(RequestCredential::Key(api_key.into()))
     }
 
     /// O provider no endereço padrão, com a chave resolvida nas credenciais a cada request:
     /// `OPENROUTER_API_KEY`, senão a chave guardada.
     pub fn from_credentials(credentials: Arc<Credentials>) -> Self {
-        OpenRouter::with_auth(Auth::Credentials(credentials, ProviderId::OpenRouter))
+        OpenRouter::with_credential(RequestCredential::Credentials(
+            credentials,
+            ProviderId::OpenRouter,
+        ))
     }
 
-    fn with_auth(auth: Auth) -> Self {
-        let mut chat = ChatCompletions::new("OpenRouter", DEFAULT_BASE_URL, auth);
+    fn with_credential(credential: RequestCredential) -> Self {
+        let mut chat = ChatCompletions::new("OpenRouter", DEFAULT_BASE_URL, credential);
         for (name, value) in IDENTIFICATION {
             chat.add_header(name, value)
                 .expect("os headers de identificação são válidos");

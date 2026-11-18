@@ -12,10 +12,10 @@ use serde::de::DeserializeOwned;
 use tokio_util::sync::CancellationToken;
 use trama_core::{FailureCategory, ThreadId};
 
-use crate::auth::Auth;
 use crate::credentials::{Credentials, ProviderId};
 use crate::headers::InvalidHeader;
 use crate::http::{self, Service};
+use crate::request_credential::RequestCredential;
 use crate::stream::{self, SseAttempt};
 use crate::{EventStream, Failure, Model, ModelsFuture, Provider, Request, RetryPolicy, failure};
 
@@ -38,18 +38,21 @@ pub struct Gemini {
 impl Gemini {
     /// O provider no endereço padrão, com `api_key`.
     pub fn new(api_key: impl Into<String>) -> Self {
-        Gemini::with_auth(Auth::Key(api_key.into()))
+        Gemini::with_credential(RequestCredential::Key(api_key.into()))
     }
 
     /// O provider no endereço padrão, com a chave resolvida nas credenciais a cada request:
     /// `GEMINI_API_KEY`, senão a chave guardada.
     pub fn from_credentials(credentials: Arc<Credentials>) -> Self {
-        Gemini::with_auth(Auth::Credentials(credentials, ProviderId::Google))
+        Gemini::with_credential(RequestCredential::Credentials(
+            credentials,
+            ProviderId::Google,
+        ))
     }
 
-    fn with_auth(auth: Auth) -> Self {
+    fn with_credential(credential: RequestCredential) -> Self {
         Gemini {
-            service: Service::new(DEFAULT_BASE_URL, auth),
+            service: Service::new(DEFAULT_BASE_URL, credential),
             version: DEFAULT_VERSION,
             bearer: false,
         }
@@ -57,11 +60,15 @@ impl Gemini {
 
     /// Um serviço que fala o Gemini fora do Google, como o OpenCode: a versão `version` no
     /// caminho e a chave também em `Authorization: Bearer`.
-    pub(crate) fn compatible(base_url: String, version: &'static str, auth: Auth) -> Self {
+    pub(crate) fn compatible(
+        base_url: String,
+        version: &'static str,
+        credential: RequestCredential,
+    ) -> Self {
         Gemini {
             version,
             bearer: true,
-            ..Gemini::with_auth(auth).with_base_url(base_url)
+            ..Gemini::with_credential(credential).with_base_url(base_url)
         }
     }
 
@@ -126,7 +133,7 @@ impl Gemini {
 impl Gemini {
     /// Todos os modelos da listagem, página por página.
     async fn list_models(&self) -> Result<Vec<Model>, Failure> {
-        let api_key = self.service.auth.key().await?;
+        let api_key = self.service.credential.key().await?;
         let mut models = Vec::new();
         let mut token: Option<String> = None;
         loop {
@@ -188,7 +195,7 @@ impl Provider for Gemini {
             let model = model.clone();
             let body = body.clone();
             async move {
-                let api_key = provider.service.auth.key().await?;
+                let api_key = provider.service.credential.key().await?;
                 let http = provider.stream_request(&model, thread, api_key.as_deref());
                 open(http.body(body)).await
             }

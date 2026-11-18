@@ -8,7 +8,6 @@ use std::time::Duration;
 use reqwest::header::{HeaderMap, HeaderValue, USER_AGENT};
 use tokio_util::sync::CancellationToken;
 
-use crate::auth::Auth;
 use crate::credentials::{Credentials, OAuthTokens, ProviderId};
 use crate::headers::THREAD_ID;
 use crate::login::callback::{CALLBACK_PATH, Callback, Returned};
@@ -17,6 +16,7 @@ use crate::login::pkce::{self, Pkce};
 use crate::login::session::Subscription;
 use crate::login::{self, Availability, Gate, LoginError, ORIGINATOR, SignIn};
 use crate::openai::Dialect;
+use crate::request_credential::RequestCredential;
 use crate::{EventStream, ModelsFuture, OpenAi, Provider, Request, RetryPolicy};
 
 /// O emissor OAuth da OpenAI.
@@ -230,9 +230,10 @@ impl fmt::Debug for ChatGpt {
 
 impl ChatGpt {
     fn new(subscription: Arc<Subscription>) -> Self {
-        let mut responses = OpenAi::with_auth(Auth::Subscription(subscription.clone()))
-            .with_base_url(DEFAULT_BASE_URL)
-            .with_websocket_url(DEFAULT_WEBSOCKET_URL);
+        let mut responses =
+            OpenAi::with_credential(RequestCredential::Subscription(subscription.clone()))
+                .with_base_url(DEFAULT_BASE_URL)
+                .with_websocket_url(DEFAULT_WEBSOCKET_URL);
         responses.set_dialect(Dialect::Codex);
         for (name, value) in [
             ("originator", ORIGINATOR),

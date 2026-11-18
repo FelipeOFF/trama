@@ -12,8 +12,8 @@ use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use trama_core::{Clock, FailureCategory, SystemClock, Timestamp};
 
 use super::oauth::{self, Answer, OAuthError, TokenResponse};
-use crate::auth::Bearer;
 use crate::credentials::{Credential, Credentials, OAuthTokens, ProviderId};
+use crate::request_credential::Bearer;
 use crate::{Failure, failure, stream};
 
 /// Até quanto antes de expirar o access token guardado vale.

@@ -1,4 +1,5 @@
-//! A chave de API de cada request.
+//! A credencial de cada request: a chave de API ou o access token de um login, e de onde ela
+//! vem.
 
 use std::sync::Arc;
 
@@ -8,9 +9,9 @@ use crate::Failure;
 use crate::credentials::{self, Credentials, ProviderId};
 use crate::login::session::Subscription;
 
-/// De onde vem a chave de cada request.
+/// De onde vem a credencial de cada request.
 #[derive(Clone)]
-pub(crate) enum Auth {
+pub(crate) enum RequestCredential {
     /// A chave que quem chamou passou.
     Key(String),
     /// A chave resolvida nas credenciais a cada request: a variável de ambiente do provider,
@@ -35,7 +36,7 @@ pub(crate) struct Bearer {
     pub(crate) headers: HeaderMap,
 }
 
-impl Auth {
+impl RequestCredential {
     /// A chave do request, ou `None` quando ele vai sem.
     pub(crate) async fn key(&self) -> Result<Option<String>, Failure> {
         Ok(self.bearer().await?.map(|bearer| bearer.key))
@@ -44,11 +45,11 @@ impl Auth {
     /// A chave do request com os headers dela, ou `None` quando ele vai sem.
     pub(crate) async fn bearer(&self) -> Result<Option<Bearer>, Failure> {
         let key = match self {
-            Auth::Key(key) => Some(key.clone()),
-            Auth::Credentials(credentials, provider) => {
+            RequestCredential::Key(key) => Some(key.clone()),
+            RequestCredential::Credentials(credentials, provider) => {
                 Some(credentials::api_key(credentials.clone(), provider.clone()).await?)
             }
-            Auth::Optional {
+            RequestCredential::Optional {
                 credentials,
                 provider,
                 variables,
@@ -56,8 +57,10 @@ impl Auth {
                 credentials::optional_api_key(credentials.clone(), provider.clone(), variables)
                     .await?
             }
-            Auth::Subscription(subscription) => return subscription.bearer().await.map(Some),
-            Auth::None => None,
+            RequestCredential::Subscription(subscription) => {
+                return subscription.bearer().await.map(Some);
+            }
+            RequestCredential::None => None,
         };
         Ok(key.map(|key| Bearer {
             key,

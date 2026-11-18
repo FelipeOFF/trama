@@ -15,10 +15,10 @@ use serde::Deserialize;
 use tokio_util::sync::CancellationToken;
 use trama_core::FailureCategory;
 
-use crate::auth::Auth;
 use crate::chat::{ChatCompletions, Listing};
 use crate::credentials::{Credentials, ProviderId};
 use crate::openai::failure;
+use crate::request_credential::RequestCredential;
 use crate::{
     Anthropic, Api, EventStream, Failure, Gemini, Model, ModelsFuture, OpenAi, Provider, Request,
     RetryPolicy, stream,
@@ -88,7 +88,7 @@ impl fmt::Display for Plan {
 #[derive(Clone)]
 pub struct OpenCode {
     plan: Plan,
-    auth: Auth,
+    credential: RequestCredential,
     base_url: String,
     usage_url: String,
     catalog_url: String,
@@ -119,28 +119,28 @@ struct State {
 impl OpenCode {
     /// O OpenCode Zen no endereço padrão, com `api_key`.
     pub fn zen(api_key: impl Into<String>) -> Self {
-        OpenCode::new(Plan::Zen, Auth::Key(api_key.into()))
+        OpenCode::new(Plan::Zen, RequestCredential::Key(api_key.into()))
     }
 
     /// O OpenCode Go no endereço padrão, com `api_key`.
     pub fn go(api_key: impl Into<String>) -> Self {
-        OpenCode::new(Plan::Go, Auth::Key(api_key.into()))
+        OpenCode::new(Plan::Go, RequestCredential::Key(api_key.into()))
     }
 
     /// O serviço no endereço padrão, com a chave resolvida nas credenciais a cada request: a
     /// variável de ambiente, a chave guardada e, por fim, a que o CLI do OpenCode guardou no
     /// `auth.json` dele.
     pub fn from_credentials(plan: Plan, credentials: Arc<Credentials>) -> Self {
-        let auth = Auth::Credentials(credentials, plan.provider_id());
-        OpenCode::new(plan, auth)
+        let credential = RequestCredential::Credentials(credentials, plan.provider_id());
+        OpenCode::new(plan, credential)
     }
 
-    fn new(plan: Plan, auth: Auth) -> Self {
+    fn new(plan: Plan, credential: RequestCredential) -> Self {
         let base_url = plan.base_url().to_owned();
         OpenCode {
             plan,
-            adapters: Adapters::new(plan, &base_url, &auth),
-            auth,
+            adapters: Adapters::new(plan, &base_url, &credential),
+            credential,
             base_url,
             usage_url: USAGE_URL.to_owned(),
             catalog_url: CATALOG_URL.to_owned(),
@@ -189,7 +189,7 @@ impl OpenCode {
     /// indisponível, com o motivo, até a chave mudar. A conferência que falha no caminho (rede,
     /// erro do servidor) é feita de novo na próxima vez.
     pub async fn check_key(&self) -> Result<(), Failure> {
-        let api_key = self.auth.key().await?.unwrap_or_default();
+        let api_key = self.credential.key().await?.unwrap_or_default();
         if let Some(result) = self.checked(&api_key) {
             return result;
         }
@@ -304,15 +304,15 @@ struct Available {
 }
 
 impl Adapters {
-    fn new(plan: Plan, base_url: &str, auth: &Auth) -> Self {
+    fn new(plan: Plan, base_url: &str, credential: &RequestCredential) -> Self {
         let versioned = format!("{}/v1", base_url.trim_end_matches('/'));
         let mut adapters = Adapters {
-            chat: ChatCompletions::new(plan.to_string(), versioned.clone(), auth.clone()),
-            responses: OpenAi::compatible(versioned, auth.clone()),
-            messages: Anthropic::with_auth(auth.clone())
+            chat: ChatCompletions::new(plan.to_string(), versioned.clone(), credential.clone()),
+            responses: OpenAi::compatible(versioned, credential.clone()),
+            messages: Anthropic::with_credential(credential.clone())
                 .with_base_url(base_url)
                 .with_bearer(),
-            gemini: Gemini::compatible(base_url.to_owned(), "/v1", auth.clone()),
+            gemini: Gemini::compatible(base_url.to_owned(), "/v1", credential.clone()),
         };
         adapters.add_thread_header();
         adapters

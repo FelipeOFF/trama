@@ -11,11 +11,11 @@ use std::sync::{Arc, Mutex, PoisonError};
 use tokio_util::sync::CancellationToken;
 use trama_core::{ContentBlock, Role};
 
-use crate::auth::Auth;
 use crate::chat::{ChatCompletions, Listing};
 use crate::credentials::Credentials;
 use crate::headers::InvalidHeader;
 use crate::openai::Dialect;
+use crate::request_credential::RequestCredential;
 use crate::stream;
 use crate::{
     Anthropic, Api, EventStream, Failure, Intent, Model, ModelsFuture, OpenAi, Provider, Request,
@@ -118,11 +118,12 @@ pub struct Copilot {
 impl Copilot {
     /// O provider com o login, que dá o token e o endpoint de cada request.
     pub fn new(login: Login) -> Self {
-        let mut chat = ChatCompletions::new("GitHub Copilot", DEFAULT_API_URL, Auth::None);
+        let mut chat =
+            ChatCompletions::new("GitHub Copilot", DEFAULT_API_URL, RequestCredential::None);
         chat.send_thinking_budget();
-        let mut responses = OpenAi::compatible(DEFAULT_API_URL.to_owned(), Auth::None);
+        let mut responses = OpenAi::compatible(DEFAULT_API_URL.to_owned(), RequestCredential::None);
         responses.set_dialect(Dialect::Copilot);
-        let mut messages = Anthropic::with_auth(Auth::None).with_only_bearer();
+        let mut messages = Anthropic::with_credential(RequestCredential::None).with_only_bearer();
         for (name, value) in IDENTITY {
             add_fixed(chat.add_header(name, value));
             add_fixed(responses.add_header(name, value));
@@ -154,7 +155,7 @@ impl Copilot {
     fn chat(&self, session: &Session) -> ChatCompletions {
         let mut chat = self.chat.clone();
         chat.set_base_url(session.api_url.clone());
-        chat.set_auth(Auth::Key(session.token.clone()));
+        chat.set_credential(RequestCredential::Key(session.token.clone()));
         chat
     }
 
@@ -210,12 +211,12 @@ impl Provider for Copilot {
         let provider = self.clone();
         stream::forward(cancel.clone(), async move {
             let session = provider.login.session().await?;
-            let auth = Auth::Key(session.token.clone());
+            let credential = RequestCredential::Key(session.token.clone());
             let headers = intent_headers(&request);
             let stream = match provider.api_of(&request.model, &session).await? {
                 Some(Api::Responses) => {
                     let mut responses = provider.responses.clone().with_base_url(&session.api_url);
-                    responses.set_auth(auth);
+                    responses.set_credential(credential);
                     for (name, value) in headers {
                         add_fixed(responses.add_header(name, value));
                     }
@@ -223,7 +224,7 @@ impl Provider for Copilot {
                 }
                 Some(Api::Messages) => {
                     let mut messages = provider.messages.clone().with_base_url(&session.api_url);
-                    messages.set_auth(auth);
+                    messages.set_credential(credential);
                     // O beta só vai com o raciocínio por orçamento; o adaptativo não pede beta.
                     let budget = matches!(request.thinking, Thinking::Budget { .. });
                     messages.set_betas(if budget { INTERLEAVED_THINKING } else { &[] });

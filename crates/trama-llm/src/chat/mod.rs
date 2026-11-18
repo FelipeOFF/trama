@@ -13,10 +13,10 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use tokio_util::sync::CancellationToken;
 
-use crate::auth::Auth;
 use crate::headers::InvalidHeader;
 use crate::http::{self, Service};
 use crate::openai::failure;
+use crate::request_credential::RequestCredential;
 use crate::stream;
 use crate::{EventStream, Failure, Model, Request, RetryPolicy};
 
@@ -31,10 +31,14 @@ pub(crate) struct ChatCompletions {
 }
 
 impl ChatCompletions {
-    pub(crate) fn new(name: impl Into<String>, base_url: impl Into<String>, auth: Auth) -> Self {
+    pub(crate) fn new(
+        name: impl Into<String>,
+        base_url: impl Into<String>,
+        credential: RequestCredential,
+    ) -> Self {
         ChatCompletions {
             name: name.into(),
-            service: Service::new(base_url, auth),
+            service: Service::new(base_url, credential),
             thinking_budget: false,
         }
     }
@@ -44,8 +48,8 @@ impl ChatCompletions {
         self.thinking_budget = true;
     }
 
-    pub(crate) fn set_auth(&mut self, auth: Auth) {
-        self.service.auth = auth;
+    pub(crate) fn set_credential(&mut self, credential: RequestCredential) {
+        self.service.credential = credential;
     }
 
     pub(crate) fn add_header(&mut self, name: &str, value: &str) -> Result<(), InvalidHeader> {
@@ -76,7 +80,7 @@ impl ChatCompletions {
 
     /// Lê a resposta JSON de um GET, com a classificação de falhas da OpenAI.
     pub(crate) async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T, Failure> {
-        let api_key = self.service.auth.key().await?;
+        let api_key = self.service.credential.key().await?;
         let http =
             self.service
                 .bearer_request(reqwest::Method::GET, path, None, api_key.as_deref());
@@ -92,7 +96,7 @@ impl ChatCompletions {
             let provider = provider.clone();
             let body = body.clone();
             async move {
-                let api_key = provider.service.auth.key().await?;
+                let api_key = provider.service.credential.key().await?;
                 let http = provider
                     .service
                     .bearer_request(
