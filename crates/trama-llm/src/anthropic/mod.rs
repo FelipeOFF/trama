@@ -3,13 +3,14 @@
 mod events;
 
 use std::fmt;
+use std::time::Duration;
 
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 use trama_core::{ContentBlock, FailureCategory, Reasoning, Role};
 
 use crate::stream::{self, SseAttempt};
-use crate::{EventStream, Failure, Provider, Request};
+use crate::{EventStream, Failure, Provider, Request, RetryPolicy, failure};
 
 /// O endereço base da API da Anthropic.
 pub const DEFAULT_BASE_URL: &str = "https://api.anthropic.com";
@@ -17,12 +18,16 @@ pub const DEFAULT_BASE_URL: &str = "https://api.anthropic.com";
 /// A versão da API que vai em `anthropic-version` (F13).
 const API_VERSION: &str = "2023-06-01";
 
+/// O status da API sobrecarregada, que vira `Overloaded` sem ler o corpo, como na referência.
+const OVERLOADED: u16 = 529;
+
 /// A Anthropic, com uma chave de API e um endereço base.
 #[derive(Clone)]
 pub struct Anthropic {
     api_key: String,
     base_url: String,
     client: reqwest::Client,
+    retry: RetryPolicy,
 }
 
 impl Anthropic {
@@ -31,13 +36,26 @@ impl Anthropic {
         Anthropic {
             api_key: api_key.into(),
             base_url: DEFAULT_BASE_URL.to_owned(),
-            client: reqwest::Client::new(),
+            client: crate::http::client(crate::http::CONNECT_TIMEOUT),
+            retry: RetryPolicy::default(),
         }
     }
 
     /// Troca o endereço base, para um proxy ou o servidor local dos testes.
     pub fn with_base_url(mut self, base_url: impl Into<String>) -> Self {
         self.base_url = base_url.into();
+        self
+    }
+
+    /// Troca quanto o provider espera a conexão abrir; o padrão é 10 s.
+    pub fn with_connect_timeout(mut self, connect_timeout: Duration) -> Self {
+        self.client = crate::http::client(connect_timeout);
+        self
+    }
+
+    /// Troca a política de retry.
+    pub fn with_retry(mut self, retry: RetryPolicy) -> Self {
+        self.retry = retry;
         self
     }
 }
@@ -61,16 +79,42 @@ impl Provider for Anthropic {
             .header("anthropic-version", API_VERSION)
             .header("content-type", "application/json")
             .body(body(&request).to_string());
-        stream::spawn(cancel, async move {
-            let response = http.send().await.map_err(|error| stream::network(&error))?;
-            let status = response.status();
-            if !status.is_success() {
-                let message = response.text().await.unwrap_or_default();
-                return Err(unclassified(Some(status.as_u16()), message));
-            }
-            Ok(SseAttempt::new(response, events::Messages::default()))
+        stream::spawn(cancel, self.retry, move || {
+            // O corpo é texto em memória: a cópia não falha.
+            let http = http.try_clone().expect("o corpo do request é clonável");
+            open(http)
         })
     }
+}
+
+/// Manda o request e abre a leitura da resposta, ou devolve a falha da resposta de erro.
+async fn open(http: reqwest::RequestBuilder) -> Result<SseAttempt<events::Messages>, Failure> {
+    let response = http.send().await.map_err(|error| stream::network(&error))?;
+    if response.status().is_success() {
+        return Ok(SseAttempt::new(response, events::Messages::default()));
+    }
+    let status = response.status().as_u16();
+    let retry_after = failure::retry_after(response.headers());
+    let mut failure = if status == OVERLOADED {
+        Failure::new(
+            FailureCategory::Overloaded,
+            Some(status),
+            "a API da Anthropic está sobrecarregada",
+        )
+    } else {
+        let body = response
+            .text()
+            .await
+            .map_err(|error| stream::network(&error))?;
+        let mut failure = error_response(status, body);
+        // Qualquer erro com `retry-after` é limite de uso, como na referência.
+        if retry_after.is_some() {
+            failure.category = FailureCategory::RateLimited;
+        }
+        failure
+    };
+    failure.retry_after = retry_after;
+    Err(failure)
 }
 
 /// O corpo do request na Messages API.
@@ -138,12 +182,45 @@ fn block(block: &ContentBlock) -> Option<Value> {
     Some(value)
 }
 
-/// Uma falha do provider ainda sem classificação.
-// TODO(#35): classificar pelo status, pelo `error.type` e pela mensagem.
-fn unclassified(status: Option<u16>, message: String) -> Failure {
-    Failure {
-        category: FailureCategory::Unknown,
-        status,
-        message,
+/// A falha de uma resposta com status de erro: pelo `error.type` do corpo, quando ele tem a forma
+/// de erro da API, senão pelo status.
+fn error_response(status: u16, body: String) -> Failure {
+    match events::api_error(&body) {
+        Some(error) => api_failure(Some(status), error),
+        None => Failure::new(failure::from_http_status(status, &body), Some(status), body),
+    }
+}
+
+/// A falha de um erro da API, do corpo de uma resposta ou do evento `error` no meio do stream.
+fn api_failure(status: Option<u16>, error: events::ApiError) -> Failure {
+    Failure::new(category(&error), status, error.message)
+}
+
+/// O começo da mensagem de saldo esgotado, que a API manda como `invalid_request_error`.
+const LOW_CREDIT: &str = "Your credit balance is too low to access the Anthropic API.";
+
+/// A categoria de um erro da API pelo `error.type` e, no pedido inválido, pela mensagem.
+fn category(error: &events::ApiError) -> FailureCategory {
+    match error.kind.as_str() {
+        "invalid_request_error" => match failure::prompt_too_long(&error.message) {
+            Some(tokens) => FailureCategory::PromptTooLong {
+                tokens: Some(tokens),
+            },
+            None if error.message.starts_with(LOW_CREDIT) => FailureCategory::BillingOrQuota,
+            None => FailureCategory::InvalidRequest,
+        },
+        "authentication_error" => FailureCategory::Authentication,
+        "billing_error" => FailureCategory::BillingOrQuota,
+        "permission_error" => FailureCategory::PermissionDenied,
+        "not_found_error" => FailureCategory::NotFound,
+        "conflict_error" => FailureCategory::Conflict,
+        "request_too_large" => FailureCategory::PromptTooLong {
+            tokens: failure::prompt_too_long(&error.message),
+        },
+        "rate_limit_error" => FailureCategory::RateLimited,
+        "timeout_error" => FailureCategory::Timeout,
+        "api_error" => FailureCategory::ServerError,
+        "overloaded_error" => FailureCategory::Overloaded,
+        _ => FailureCategory::Unknown,
     }
 }

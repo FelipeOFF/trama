@@ -41,11 +41,23 @@ enum Event {
     Other,
 }
 
-/// O erro que a API manda no evento `error`.
+/// O erro que a API manda no evento `error` e no corpo de uma resposta de erro.
 #[derive(Debug, Deserialize)]
-struct ApiError {
+pub(super) struct ApiError {
+    /// O `error.type`, como `overloaded_error`.
+    #[serde(rename = "type")]
+    pub(super) kind: String,
     #[serde(default)]
-    message: String,
+    pub(super) message: String,
+}
+
+/// O erro da API no corpo de uma resposta de erro, quando o corpo tem a forma do evento `error`:
+/// `{"type": "error", "error": {"type": …, "message": …}}`.
+pub(super) fn api_error(body: &str) -> Option<ApiError> {
+    match serde_json::from_str(body) {
+        Ok(Event::Error { error }) => Some(error),
+        _ => None,
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -142,11 +154,11 @@ impl SseMapper for Messages {
         let event: Event = match serde_json::from_str(&event.data) {
             Ok(event) => event,
             Err(error) => {
-                steps.push_back(Step::Failed(Failure {
-                    category: FailureCategory::Internal,
-                    status: None,
-                    message: format!("resposta ilegível da Anthropic: {error}"),
-                }));
+                steps.push_back(Step::Failed(Failure::new(
+                    FailureCategory::Internal,
+                    None,
+                    format!("resposta ilegível da Anthropic: {error}"),
+                )));
                 return;
             }
         };
@@ -211,18 +223,18 @@ impl SseMapper for Messages {
                 steps.push_back(Step::Completed(self.stop.unwrap_or(StopReason::EndTurn)));
             }
             Event::Error { error } => {
-                steps.push_back(Step::Failed(super::unclassified(None, error.message)));
+                steps.push_back(Step::Failed(super::api_failure(None, error)));
             }
             Event::Ping | Event::Other => {}
         }
     }
 
     fn end_of_body(&mut self) -> Step {
-        Step::Failed(Failure {
-            category: FailureCategory::Network,
-            status: None,
-            message: "a resposta da Anthropic terminou antes do fim da mensagem".to_owned(),
-        })
+        Step::Failed(Failure::new(
+            FailureCategory::Network,
+            None,
+            "a resposta da Anthropic terminou antes do fim da mensagem",
+        ))
     }
 }
 

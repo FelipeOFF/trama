@@ -10,7 +10,9 @@ pub trait Provider: Send + Sync {
     /// Manda o request ao provider e devolve a resposta aos pedaços.
     ///
     /// Nada falha aqui: erros de rede, de status ou de leitura chegam no fim do stream, como
-    /// falha. Quando `cancel` dispara, o stream descarta a conexão e termina como cancelado.
+    /// falha, depois das repetições que a política de retry fizer. Quando `cancel` dispara,
+    /// inclusive durante a espera de uma repetição, o stream descarta a conexão e termina como
+    /// cancelado.
     ///
     /// Precisa ser chamado dentro de um runtime tokio.
     fn stream(&self, request: Request, cancel: CancellationToken) -> EventStream;

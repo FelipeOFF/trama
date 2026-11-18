@@ -4,13 +4,14 @@
 // Cada arquivo de teste usa só uma parte deste módulo.
 #![allow(dead_code, unused_imports)]
 
+pub mod anthropic;
 pub mod server;
 
 use std::time::Duration;
 
 use serde_json::Value;
 use trama_core::{ContentBlock, Message, MessageId, Role, ThreadId, Timestamp, TurnId};
-use trama_llm::{EventStream, StreamEvent};
+use trama_llm::{EventStream, Failure, Outcome, StreamEnd, StreamEvent};
 
 pub use server::{Ending, Piece, Recorded, Reply, TestServer};
 
@@ -60,4 +61,53 @@ pub async fn next(stream: &mut EventStream) -> Option<StreamEvent> {
     tokio::time::timeout(PATIENCE, stream.next())
         .await
         .expect("o stream não mandou evento a tempo")
+}
+
+/// O fim com falha de um stream, ou pânico se ele terminou de outro jeito.
+pub fn failed(events: &[StreamEvent]) -> (&Failure, &StreamEnd) {
+    match events.last() {
+        Some(StreamEvent::End(end)) => match &end.outcome {
+            Outcome::Failed(failure) => (failure, end),
+            outcome => panic!("o stream terminou sem falha: {outcome:?}"),
+        },
+        _ => panic!("o stream não terminou com o fim: {events:?}"),
+    }
+}
+
+/// Um endereço local que aceita o pedido de conexão mas nunca a abre: a fila do listener está
+/// cheia, então o sistema ignora os pedidos novos. Fica assim enquanto o valor vive.
+#[derive(Debug)]
+pub struct Unopened {
+    pub addr: std::net::SocketAddr,
+    _listener: tokio::net::TcpListener,
+    _queued: Vec<tokio::net::TcpStream>,
+}
+
+impl Unopened {
+    pub async fn start() -> Self {
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let listener = socket.listen(1).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mut queued = Vec::new();
+        // Enche a fila; o tamanho dela depende do sistema.
+        for _ in 0..64 {
+            let connect = tokio::net::TcpStream::connect(addr);
+            match tokio::time::timeout(Duration::from_millis(200), connect).await {
+                Ok(stream) => queued.push(stream.unwrap()),
+                Err(_) => {
+                    return Unopened {
+                        addr,
+                        _listener: listener,
+                        _queued: queued,
+                    };
+                }
+            }
+        }
+        panic!("a fila do listener não encheu");
+    }
+
+    pub fn base_url(&self) -> String {
+        format!("http://{}", self.addr)
+    }
 }

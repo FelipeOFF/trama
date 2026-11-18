@@ -6,14 +6,17 @@ use common::{Ending, Reply, TestServer, collect, message, next, sse};
 use serde_json::json;
 use trama_core::{ContentBlock, FailureCategory, Reasoning, Role, StopReason, TokenUsage};
 use trama_llm::{
-    Anthropic, CancellationToken, EventStream, Failure, Outcome, Provider, Request, StreamEnd,
-    StreamEvent,
+    Anthropic, CancellationToken, EventStream, Failure, Outcome, Provider, Request, RetryPolicy,
+    StreamEnd, StreamEvent,
 };
 
 const MODEL: &str = "claude-opus-5-5";
 
+/// O provider sem retry: o retry tem os testes dele em `anthropic_retry.rs`.
 fn provider(server: &TestServer) -> Anthropic {
-    Anthropic::new("chave-de-teste").with_base_url(server.base_url())
+    Anthropic::new("chave-de-teste")
+        .with_base_url(server.base_url())
+        .with_retry(RetryPolicy::never())
 }
 
 fn ask(server: &TestServer, text: &str) -> EventStream {

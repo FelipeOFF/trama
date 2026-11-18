@@ -94,6 +94,16 @@ impl Reply {
         }
     }
 
+    /// Uma resposta com `status` e um corpo de texto puro.
+    pub fn text(status: u16, body: &str) -> Self {
+        Reply {
+            status,
+            headers: vec![("content-type".to_owned(), "text/plain".to_owned())],
+            body: vec![Piece::Bytes(body.as_bytes().to_vec())],
+            ending: Ending::Finish,
+        }
+    }
+
     /// Acrescenta um header.
     pub fn header(mut self, name: &str, value: &str) -> Self {
         self.headers.push((name.to_owned(), value.to_owned()));
