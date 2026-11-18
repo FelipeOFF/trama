@@ -1,16 +1,18 @@
-//! O provider OpenAI pela Responses API em SSE.
+//! O provider OpenAI pela Responses API, por WebSocket numa thread e por SSE no resto (F23).
 //!
 //! O corpo do request ([`request`]) e a tradução dos eventos ([`events`]) não dependem do
-//! transporte: o WebSocket manda o mesmo corpo e passa os eventos pelo mesmo mapper (F23).
+//! transporte: o WebSocket manda o mesmo corpo e passa os eventos pelo mesmo mapper.
 
 mod events;
 pub(crate) mod failure;
 mod request;
+mod websocket;
 
 use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
+use reqwest::header::HeaderMap;
 use serde::Deserialize;
 use tokio_util::sync::CancellationToken;
 use trama_core::{FailureCategory, ThreadId};
@@ -19,13 +21,27 @@ use crate::auth::Auth;
 use crate::credentials::{Credentials, ProviderId};
 use crate::headers::{Headers, InvalidHeader};
 use crate::retry::{self, Transient};
-use crate::stream::{self, SseAttempt};
-use crate::{EventStream, Failure, Model, ModelsFuture, Provider, Request, RetryPolicy};
+use crate::stream::{self, Attempt, SseAttempt, Step};
+use crate::{EventStream, Failure, Intent, Model, ModelsFuture, Provider, Request, RetryPolicy};
+use websocket::{WebSocket, WsAttempt};
 
 /// O endereço base da API da OpenAI, com a versão.
 pub const DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";
 
+/// O endereço do WebSocket da Responses. Não segue o endereço base, como na referência.
+pub const DEFAULT_WEBSOCKET_URL: &str = "wss://api.openai.com/v1/responses";
+
+/// A variável de ambiente que desliga o WebSocket quando está definida, com qualquer valor.
+pub const DISABLE_WEBSOCKET_VARIABLE: &str = "TRAMA_DISABLE_OPENAI_WEBSOCKET";
+
+/// Lê uma variável de ambiente.
+type EnvLookup = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
+
 /// A OpenAI, com uma chave de API e um endereço base.
+///
+/// Numa thread, o request vai por WebSocket; se ele falhar antes do primeiro evento, o mesmo
+/// request vai por SSE. O resumo, a mensagem de commit e o request sem thread vão por SSE, e
+/// todos vão com [`DISABLE_WEBSOCKET_VARIABLE`] definida.
 #[derive(Clone)]
 pub struct OpenAi {
     auth: Auth,
@@ -33,9 +49,12 @@ pub struct OpenAi {
     /// Os headers extras de um provider custom na Responses.
     headers: Headers,
     client: reqwest::Client,
+    connect_timeout: Duration,
     retry: RetryPolicy,
     /// As falhas que repetem além das da regra comum: o 404, só na OpenAI (F03).
     transient: Transient,
+    websocket: Option<WebSocket>,
+    env: EnvLookup,
 }
 
 impl OpenAi {
@@ -56,16 +75,26 @@ impl OpenAi {
             base_url: DEFAULT_BASE_URL.to_owned(),
             headers: Headers::default(),
             client: crate::http::client(crate::http::CONNECT_TIMEOUT),
+            connect_timeout: crate::http::CONNECT_TIMEOUT,
             retry: RetryPolicy::default(),
             transient: not_found,
+            websocket: Some(WebSocket::new(
+                DEFAULT_WEBSOCKET_URL,
+                crate::http::CONNECT_TIMEOUT,
+            )),
+            env: Arc::new(|name| {
+                std::env::var_os(name).map(|value| value.to_string_lossy().into_owned())
+            }),
         }
     }
 
-    /// Um serviço que fala a Responses fora da OpenAI, como um provider custom: sem o 404 entre
-    /// as falhas que repetem.
+    /// Um serviço que fala a Responses fora da OpenAI, como um provider custom: só por SSE e sem o
+    /// 404 entre as falhas que repetem.
     pub(crate) fn compatible(base_url: String, auth: Auth) -> Self {
         OpenAi {
             transient: retry::no_more,
+            // O WebSocket é só da OpenAI e do ChatGPT (F23).
+            websocket: None,
             ..OpenAi::with_auth(auth).with_base_url(base_url)
         }
     }
@@ -85,9 +114,36 @@ impl OpenAi {
         self
     }
 
+    /// Troca o endereço do WebSocket (`wss://…/responses`), para um proxy ou o servidor local dos
+    /// testes. Liga o WebSocket, se estava desligado.
+    pub fn with_websocket_url(mut self, url: impl Into<String>) -> Self {
+        self.websocket = Some(WebSocket::new(url, self.connect_timeout));
+        self
+    }
+
+    /// Desliga o WebSocket: todo request vai por SSE, como num backend que só fala HTTP.
+    pub fn without_websocket(mut self) -> Self {
+        self.websocket = None;
+        self
+    }
+
+    /// Lê as variáveis de ambiente com `lookup`, no lugar das do processo. A
+    /// [`DISABLE_WEBSOCKET_VARIABLE`] é lida a cada request.
+    pub fn with_env(
+        mut self,
+        lookup: impl Fn(&str) -> Option<String> + Send + Sync + 'static,
+    ) -> Self {
+        self.env = Arc::new(lookup);
+        self
+    }
+
     /// Troca quanto o provider espera a conexão abrir; o padrão é 10 s.
     pub fn with_connect_timeout(mut self, connect_timeout: Duration) -> Self {
         self.client = crate::http::client(connect_timeout);
+        self.connect_timeout = connect_timeout;
+        self.websocket = self
+            .websocket
+            .map(|websocket| websocket.with_connect_timeout(connect_timeout));
         self
     }
 
@@ -95,6 +151,16 @@ impl OpenAi {
     pub fn with_retry(mut self, retry: RetryPolicy) -> Self {
         self.retry = retry;
         self
+    }
+
+    /// O WebSocket e a thread do request, quando ele vai por WebSocket.
+    fn websocket_for(&self, request: &Request) -> Option<(WebSocket, ThreadId)> {
+        let thread = request.session?;
+        let skipped_intent = matches!(request.intent, Intent::Summary | Intent::CommitMessage);
+        if skipped_intent || (self.env)(DISABLE_WEBSOCKET_VARIABLE).is_some() {
+            return None;
+        }
+        Some((self.websocket.clone()?, thread))
     }
 
     /// Um request a um caminho da API, como `/responses`, com os headers extras da thread
@@ -161,6 +227,7 @@ impl fmt::Debug for OpenAi {
         // A chave fica fora do Debug para não vazar em log.
         f.debug_struct("OpenAi")
             .field("base_url", &self.base_url)
+            .field("websocket", &self.websocket)
             .finish_non_exhaustive()
     }
 }
@@ -172,14 +239,35 @@ impl Provider for OpenAi {
 
     fn stream(&self, request: Request, cancel: CancellationToken) -> EventStream {
         let provider = self.clone();
-        let body = request::body(&request).to_string();
+        let body = request::body(&request);
         let session = request.session;
+        let websocket = self
+            .websocket_for(&request)
+            .map(|(websocket, thread)| (websocket, thread, websocket::response_create(&body)));
+        let body = body.to_string();
         stream::spawn_with(cancel, self.retry, self.transient, move || {
             // Cada tentativa resolve a chave de novo e monta o request do zero.
             let provider = provider.clone();
             let body = body.clone();
+            let websocket = websocket.clone();
             async move {
                 let api_key = provider.auth.key().await?;
+                // O WebSocket só existe na OpenAI e no ChatGPT, que sempre têm chave.
+                if let (Some((websocket, thread, message)), Some(key)) =
+                    (websocket, api_key.as_deref())
+                {
+                    match websocket
+                        .open(thread, key, HeaderMap::new(), &message)
+                        .await
+                    {
+                        Ok(attempt) => return Ok(Transport::WebSocket(attempt)),
+                        // A credencial recusada no WebSocket seria recusada no SSE também.
+                        Err(failure) if failure.category == FailureCategory::Authentication => {
+                            return Err(failure);
+                        }
+                        Err(_) => {}
+                    }
+                }
                 let http = provider
                     .request(
                         reqwest::Method::POST,
@@ -189,9 +277,24 @@ impl Provider for OpenAi {
                     )
                     .header("content-type", "application/json")
                     .body(body);
-                open(http).await
+                open(http).await.map(Transport::Sse)
             }
         })
+    }
+}
+
+/// O transporte de uma tentativa.
+enum Transport {
+    WebSocket(WsAttempt),
+    Sse(SseAttempt<events::Responses>),
+}
+
+impl Attempt for Transport {
+    async fn next(&mut self) -> Step {
+        match self {
+            Transport::WebSocket(attempt) => attempt.next().await,
+            Transport::Sse(attempt) => attempt.next().await,
+        }
     }
 }
 
