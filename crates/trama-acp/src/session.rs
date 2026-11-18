@@ -7,13 +7,14 @@ use agent_client_protocol as acp;
 use agent_client_protocol::v2::schema;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
-use trama_core::external;
+use trama_core::external::{self, ConfigOption};
 use trama_core::{ContentBlock, FailureCategory, StopReason, TurnId};
 
 use crate::agent::Shared;
 use crate::routes::{Inbound, RouteId};
 use crate::{
-    Failure, Outcome, Prompt, SessionBinding, TurnEnd, TurnEvent, TurnStream, prompt, updates,
+    ConfigSetting, Error, Failure, Outcome, Prompt, SessionBinding, TurnEnd, TurnEvent, TurnStream,
+    config, prompt, updates,
 };
 
 /// Quantos eventos esperam na fila quando quem consome lê mais devagar que o agente manda.
@@ -34,6 +35,8 @@ pub struct Session {
 struct State {
     /// O último turno da thread que a sessão viu.
     cursor: Option<TurnId>,
+    /// As config options da sessão, com o valor atual de cada uma.
+    config: Vec<ConfigOption>,
 }
 
 impl Session {
@@ -42,12 +45,13 @@ impl Session {
         cwd: PathBuf,
         shared: Arc<Shared>,
         cursor: Option<TurnId>,
+        config: Vec<ConfigOption>,
     ) -> Self {
         Session {
             id,
             cwd,
             shared,
-            state: Arc::new(Mutex::new(State { cursor })),
+            state: Arc::new(Mutex::new(State { cursor, config })),
         }
     }
 
@@ -58,6 +62,48 @@ impl Session {
     /// O id que o agente deu à sessão.
     pub fn id(&self) -> &str {
         &self.id.0
+    }
+
+    /// As config options da sessão, como modo e modelo, com o valor atual de cada uma (G10).
+    pub fn config_options(&self) -> Vec<ConfigOption> {
+        self.state().config.clone()
+    }
+
+    /// Muda uma config option da sessão com `session/set_config_option` (G10).
+    ///
+    /// Um valor fora da lista da opção é recusado antes de ir para o agente. Quando o agente
+    /// aceita, a sessão fica com as opções que ele devolve; quando ele recusa, com as que tinha.
+    pub async fn set_config(&self, config_id: &str, setting: ConfigSetting) -> Result<(), Error> {
+        let fits = {
+            let state = self.state();
+            let Some(option) = state
+                .config
+                .iter()
+                .find(|option| option.config_id == config_id)
+            else {
+                return Err(Error::UnknownConfigOption {
+                    config_id: config_id.to_owned(),
+                });
+            };
+            setting.fits(option)
+        };
+        if !fits {
+            return Err(Error::UnlistedConfigValue {
+                config_id: config_id.to_owned(),
+                value: setting.to_string(),
+            });
+        }
+        let request =
+            schema::SetSessionConfigOptionRequest::new(self.id.clone(), config_id, setting.wire());
+        let response = self
+            .shared
+            .connection
+            .send_request(request)
+            .block_task()
+            .await
+            .map_err(|error| Error::from_acp("session/set_config_option", error))?;
+        self.state().config = config::options(response.config_options);
+        Ok(())
     }
 
     /// O que o runtime guarda para continuar a sessão: o id, o checkout e o último turno da

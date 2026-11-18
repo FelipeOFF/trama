@@ -15,7 +15,7 @@ use trama_core::ThreadId;
 
 use crate::routes::Routes;
 use crate::session::Session;
-use crate::{AgentCommand, Error, SessionBinding, SessionSetup, meta};
+use crate::{AgentCommand, Error, SessionBinding, SessionSetup, config, meta};
 
 /// Um agente ACP rodando: o processo e a conexão já negociada em ACP v2.
 ///
@@ -111,6 +111,7 @@ impl Agent {
             checkout.to_path_buf(),
             self.shared.clone(),
             None,
+            config::options(response.config_options),
         ))
     }
 
@@ -141,11 +142,12 @@ impl Agent {
             .block_task()
             .await;
         match resumed {
-            Ok(_) => Ok(Session::new(
+            Ok(response) => Ok(Session::new(
                 schema::SessionId::new(binding.session_id.as_str()),
                 setup.checkout.clone(),
                 self.shared.clone(),
                 binding.cursor,
+                config::options(response.config_options),
             )),
             Err(error) if error.code.value() == SESSION_NOT_FOUND => {
                 tracing::info!(

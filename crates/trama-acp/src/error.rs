@@ -26,6 +26,12 @@ pub enum Error {
         code: i32,
         message: String,
     },
+    /// A sessão não tem a config option pedida (G10).
+    #[error("a sessão não tem a opção `{config_id}`; ela ficou com a config atual")]
+    UnknownConfigOption { config_id: String },
+    /// O valor não está entre os que a config option aceita (G10).
+    #[error("a opção `{config_id}` não tem o valor `{value}`; a sessão ficou com a config atual")]
+    UnlistedConfigValue { config_id: String, value: String },
     /// A conexão com o agente acabou antes da resposta.
     #[error("a conexão com o agente caiu antes de ele responder ao `{method}`")]
     Disconnected { method: &'static str },

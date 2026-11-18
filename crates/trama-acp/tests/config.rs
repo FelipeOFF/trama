@@ -1,0 +1,268 @@
+//! Modos e modelos do agente como config options da sessão (G10).
+
+mod common;
+
+use common::{FakeAgent, Script, session, within};
+use serde_json::{Value, json};
+use trama_acp::ConfigSetting;
+use trama_core::external::{
+    ConfigCategory, ConfigChoice, ConfigChoices, ConfigGroup, ConfigOption, ConfigValue,
+};
+
+fn choice(value: &str, name: &str) -> ConfigChoice {
+    ConfigChoice {
+        value: value.to_owned(),
+        name: name.to_owned(),
+        description: None,
+    }
+}
+
+/// A opção de modelo da sessão, com `current` escolhido entre Sonnet e Opus.
+fn model(current: &str) -> Value {
+    json!({
+        "configId": "model", "name": "Modelo", "category": "model",
+        "type": "select", "currentValue": current,
+        "options": [
+            {"value": "sonnet", "name": "Sonnet"},
+            {"value": "opus", "name": "Opus"},
+        ],
+    })
+}
+
+fn thinking(current: bool) -> Value {
+    json!({
+        "configId": "thinking", "name": "Pensamento", "category": "thought_level",
+        "type": "boolean", "currentValue": current,
+    })
+}
+
+/// O `session/new` que abre a `sess-1` com o modelo Sonnet e o pensamento ligado.
+fn with_options(script: Script) -> Script {
+    script
+        .expect("session/new")
+        .reply(json!({"sessionId": "sess-1", "configOptions": [model("sonnet"), thinking(true)]}))
+}
+
+fn model_option(current: &str) -> ConfigOption {
+    ConfigOption {
+        config_id: "model".to_owned(),
+        name: "Modelo".to_owned(),
+        description: None,
+        category: Some(ConfigCategory::Model),
+        value: ConfigValue::Select {
+            current_value: current.to_owned(),
+            choices: ConfigChoices::Ungrouped(vec![
+                choice("sonnet", "Sonnet"),
+                choice("opus", "Opus"),
+            ]),
+        },
+    }
+}
+
+fn thinking_option(current: bool) -> ConfigOption {
+    ConfigOption {
+        config_id: "thinking".to_owned(),
+        name: "Pensamento".to_owned(),
+        description: None,
+        category: Some(ConfigCategory::ThoughtLevel),
+        value: ConfigValue::Boolean {
+            current_value: current,
+        },
+    }
+}
+
+#[tokio::test]
+async fn the_modes_and_models_of_the_session_arrive_as_config_options() {
+    let fake = FakeAgent::new(Script::new().handshake().expect("session/new").reply(
+        json!({"sessionId": "sess-1", "configOptions": [
+            {
+                "configId": "mode", "name": "Modo", "category": "mode",
+                "type": "select", "currentValue": "default",
+                "options": [
+                    {"value": "default", "name": "Padrão"},
+                    {"value": "plan", "name": "Plano", "description": "Só planeja"},
+                ],
+            },
+            {
+                "configId": "model", "name": "Modelo", "category": "model",
+                "type": "select", "currentValue": "sonnet",
+                "options": [{"groupId": "claude", "name": "Claude", "options": [
+                    {"value": "sonnet", "name": "Sonnet"},
+                    {"value": "opus", "name": "Opus"},
+                ]}],
+            },
+            {
+                "configId": "context", "name": "Contexto", "category": "model_config",
+                "type": "select", "currentValue": "200k",
+                "options": [{"value": "200k", "name": "200 mil"}],
+            },
+            {
+                "configId": "thinking", "name": "Pensamento",
+                "description": "Pensa antes de responder", "category": "thought_level",
+                "type": "boolean", "currentValue": true,
+            },
+            {
+                "configId": "fast", "name": "Rápido", "category": "_speed",
+                "type": "boolean", "currentValue": false,
+            },
+            {"configId": "zoom", "name": "Zoom", "type": "slider", "min": 0},
+        ]}),
+    ));
+
+    let (_agent, session) = session(&fake).await;
+
+    assert_eq!(
+        session.config_options(),
+        [
+            ConfigOption {
+                config_id: "mode".to_owned(),
+                name: "Modo".to_owned(),
+                description: None,
+                category: Some(ConfigCategory::Mode),
+                value: ConfigValue::Select {
+                    current_value: "default".to_owned(),
+                    choices: ConfigChoices::Ungrouped(vec![
+                        choice("default", "Padrão"),
+                        ConfigChoice {
+                            description: Some("Só planeja".to_owned()),
+                            ..choice("plan", "Plano")
+                        },
+                    ]),
+                },
+            },
+            ConfigOption {
+                config_id: "model".to_owned(),
+                name: "Modelo".to_owned(),
+                description: None,
+                category: Some(ConfigCategory::Model),
+                value: ConfigValue::Select {
+                    current_value: "sonnet".to_owned(),
+                    choices: ConfigChoices::Grouped(vec![ConfigGroup {
+                        group_id: "claude".to_owned(),
+                        name: "Claude".to_owned(),
+                        choices: vec![choice("sonnet", "Sonnet"), choice("opus", "Opus")],
+                    }]),
+                },
+            },
+            ConfigOption {
+                config_id: "context".to_owned(),
+                name: "Contexto".to_owned(),
+                description: None,
+                category: Some(ConfigCategory::ModelConfig),
+                value: ConfigValue::Select {
+                    current_value: "200k".to_owned(),
+                    choices: ConfigChoices::Ungrouped(vec![choice("200k", "200 mil")]),
+                },
+            },
+            ConfigOption {
+                config_id: "thinking".to_owned(),
+                name: "Pensamento".to_owned(),
+                description: Some("Pensa antes de responder".to_owned()),
+                category: Some(ConfigCategory::ThoughtLevel),
+                value: ConfigValue::Boolean {
+                    current_value: true,
+                },
+            },
+            // Categoria que o Trama não conhece fica sem categoria; tipo que ele não conhece fica
+            // de fora.
+            ConfigOption {
+                config_id: "fast".to_owned(),
+                name: "Rápido".to_owned(),
+                description: None,
+                category: None,
+                value: ConfigValue::Boolean {
+                    current_value: false,
+                },
+            },
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_listed_value_goes_to_the_agent_and_the_session_takes_the_options_it_answers_with() {
+    let fake = FakeAgent::new(
+        with_options(Script::new().handshake())
+            .expect("session/set_config_option")
+            .reply(json!({"configOptions": [model("opus"), thinking(false)]})),
+    );
+    let (_agent, session) = session(&fake).await;
+
+    within(session.set_config("model", ConfigSetting::Select("opus".to_owned())))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        fake.params("session/set_config_option"),
+        [json!({"sessionId": "sess-1", "configId": "model", "type": "id", "value": "opus"})]
+    );
+    assert_eq!(
+        session.config_options(),
+        [model_option("opus"), thinking_option(false)]
+    );
+}
+
+#[tokio::test]
+async fn a_value_outside_the_list_is_refused_with_the_reason_and_the_session_keeps_its_config() {
+    let fake = FakeAgent::new(
+        with_options(Script::new().handshake())
+            .expect("session/set_config_option")
+            .reply(json!({"configOptions": [model("sonnet"), thinking(false)]})),
+    );
+    let (_agent, session) = session(&fake).await;
+
+    let unlisted = within(session.set_config("model", ConfigSetting::Select("gpt-5".to_owned())))
+        .await
+        .unwrap_err();
+    let of_another_type = within(session.set_config("model", ConfigSetting::Boolean(true)))
+        .await
+        .unwrap_err();
+    let unknown = within(session.set_config("speed", ConfigSetting::Boolean(true)))
+        .await
+        .unwrap_err();
+    let kept = session.config_options();
+    // O que o Trama mandasse antes deste pedido estaria no registro antes dele.
+    within(session.set_config("thinking", ConfigSetting::Boolean(false)))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        unlisted.to_string(),
+        "a opção `model` não tem o valor `gpt-5`; a sessão ficou com a config atual"
+    );
+    assert_eq!(
+        of_another_type.to_string(),
+        "a opção `model` não tem o valor `true`; a sessão ficou com a config atual"
+    );
+    assert_eq!(
+        unknown.to_string(),
+        "a sessão não tem a opção `speed`; ela ficou com a config atual"
+    );
+    assert_eq!(kept, [model_option("sonnet"), thinking_option(true)]);
+    assert_eq!(
+        fake.params("session/set_config_option"),
+        [json!({"sessionId": "sess-1", "configId": "thinking", "type": "boolean", "value": false})]
+    );
+}
+
+#[tokio::test]
+async fn a_value_the_agent_refuses_leaves_the_session_with_its_config() {
+    let fake = FakeAgent::new(
+        with_options(Script::new().handshake())
+            .expect("session/set_config_option")
+            .fail(-32602, "Invalid params"),
+    );
+    let (_agent, session) = session(&fake).await;
+
+    let refused = within(session.set_config("model", ConfigSetting::Select("opus".to_owned())))
+        .await
+        .unwrap_err();
+
+    assert_eq!(
+        refused.to_string(),
+        "o agente recusou o `session/set_config_option`: ACP error -32602: Invalid params"
+    );
+    assert_eq!(
+        session.config_options(),
+        [model_option("sonnet"), thinking_option(true)]
+    );
+}

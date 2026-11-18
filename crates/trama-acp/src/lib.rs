@@ -12,6 +12,7 @@
 
 mod agent;
 mod command;
+mod config;
 mod error;
 mod meta;
 mod prompt;
@@ -23,6 +24,7 @@ mod updates;
 
 pub use agent::Agent;
 pub use command::{AgentCommand, EXECUTABLE_ENV, RelativeExecutable};
+pub use config::ConfigSetting;
 pub use error::Error;
 pub use prompt::Prompt;
 pub use session::Session;
