@@ -173,6 +173,7 @@ impl Session {
             route_id,
             inbound,
             cancel,
+            state: self.state.clone(),
         };
         tokio::spawn(turn.run(sender));
         TurnStream { events }
@@ -190,6 +191,7 @@ struct Turn {
     route_id: RouteId,
     inbound: mpsc::UnboundedReceiver<Inbound>,
     cancel: CancellationToken,
+    state: Arc<Mutex<State>>,
 }
 
 impl Turn {
@@ -240,6 +242,10 @@ impl Turn {
                     // Um `idle` antes da resposta ao prompt é o estado anterior da sessão, como o
                     // que o agente manda depois do `session/new`.
                     update => {
+                        if let schema::SessionUpdate::ConfigOptionUpdate(update) = &update {
+                            lock(&self.state).config =
+                                config::options(update.config_options.clone());
+                        }
                         if let Some(event) = updates::translate(update) {
                             external::apply(content, event.clone());
                             deliver(sender, TurnEvent::External(event)).await;

@@ -2,9 +2,9 @@
 
 mod common;
 
-use common::{CHECKOUT, FakeAgent, Script, claude_meta, session, start, within};
+use common::{CHECKOUT, FakeAgent, Script, claude_meta, collect, session, start, within};
 use serde_json::{Value, json};
-use trama_acp::{ConfigSetting, SessionSetup};
+use trama_acp::{CancellationToken, ConfigSetting, SessionSetup};
 use trama_core::ThreadId;
 use trama_core::external::{
     ConfigCategory, ConfigChoice, ConfigChoices, ConfigGroup, ConfigOption, ConfigValue,
@@ -372,4 +372,29 @@ async fn an_agent_that_does_not_list_options_before_a_session_gets_nothing() {
         .map(|message| message["method"].clone())
         .collect();
     assert_eq!(methods, ["initialize", "session/new"]);
+}
+
+#[tokio::test]
+async fn the_options_the_agent_updates_during_a_turn_become_those_of_the_session() {
+    let fake = FakeAgent::new(
+        with_options(Script::new().handshake())
+            .accept_prompt("user-1")
+            .update(
+                "sess-1",
+                json!({"sessionUpdate": "config_option_update", "configOptions": [model("opus")]}),
+            )
+            .idle("sess-1", Some("end_turn")),
+    );
+    let (_agent, session) = session(&fake).await;
+
+    collect(session.prompt("Troca para o Opus", CancellationToken::new())).await;
+    let refused = within(session.set_config("thinking", ConfigSetting::Boolean(false)))
+        .await
+        .unwrap_err();
+
+    assert_eq!(session.config_options(), [model_option("opus")]);
+    assert_eq!(
+        refused.to_string(),
+        "a sessão não tem a opção `thinking`; ela ficou com a config atual"
+    );
 }
