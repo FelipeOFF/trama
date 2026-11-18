@@ -12,6 +12,7 @@
 pub(crate) mod callback;
 pub(crate) mod oauth;
 pub(crate) mod pkce;
+pub(crate) mod session;
 
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;

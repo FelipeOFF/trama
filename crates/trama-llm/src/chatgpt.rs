@@ -3,15 +3,22 @@
 
 use std::fmt;
 use std::sync::Arc;
+use std::time::Duration;
 
 use reqwest::header::{HeaderMap, HeaderValue, USER_AGENT};
 use tokio_util::sync::CancellationToken;
+use trama_core::FailureCategory;
 
+use crate::auth::Auth;
 use crate::credentials::{CredentialError, Credentials, OAuthTokens, ProviderId};
+use crate::headers::THREAD_ID;
 use crate::login::callback::{CALLBACK_PATH, Callback, Returned};
 use crate::login::oauth::{self, Answer, OAuthError, TokenResponse};
 use crate::login::pkce::{self, Pkce};
+use crate::login::session::Subscription;
 use crate::login::{self, Availability, Gate, LoginError, ORIGINATOR, SignIn};
+use crate::openai::Dialect;
+use crate::{EventStream, Failure, ModelsFuture, OpenAi, Provider, Request, RetryPolicy};
 
 /// O emissor OAuth da OpenAI.
 pub const DEFAULT_ISSUER: &str = "https://auth.openai.com";
@@ -22,6 +29,12 @@ pub const DEFAULT_CLIENT_ID: &str = "app_EMoamEEZ73f0CkXaXp7hrann";
 
 /// As portas do retorno do navegador, em ordem: a 1457 é a reserva da 1455.
 pub const CALLBACK_PORTS: [u16; 2] = [1455, 1457];
+
+/// O backend do Codex, onde os turnos do ChatGPT vão pela Responses.
+pub const DEFAULT_BASE_URL: &str = "https://chatgpt.com/backend-api/codex";
+
+/// O WebSocket da Responses no backend do Codex.
+pub const DEFAULT_WEBSOCKET_URL: &str = "wss://chatgpt.com/backend-api/codex/responses";
 
 /// O que o login pede à conta.
 const SCOPE: &str = "openid profile email offline_access";
@@ -161,6 +174,23 @@ impl ChatGptLogin {
         self.credentials.remove(&PROVIDER)
     }
 
+    /// O provider que responde com a assinatura deste login, renovando o access token neste
+    /// emissor, com este client id.
+    pub fn provider(&self) -> ChatGpt {
+        let subscription = Subscription::new(
+            PROVIDER,
+            self.credentials.clone(),
+            format!("{}/oauth/token", self.issuer),
+            self.client_id.clone(),
+            identity(),
+        )
+        .with_account("chatgpt-account-id", |tokens| {
+            account_id(&tokens.access_token)
+                .or_else(|| tokens.id_token.as_deref().and_then(account_id))
+        });
+        ChatGpt::new(subscription)
+    }
+
     /// A página de autorização, com o PKCE e o `state`.
     fn authorize_url(&self, redirect_uri: &str, challenge: &str, state: &str) -> url::Url {
         url::Url::parse_with_params(
@@ -179,6 +209,103 @@ impl ChatGptLogin {
             ],
         )
         .expect("o emissor é um endereço")
+    }
+}
+
+/// O ChatGPT por assinatura: a Responses no backend do Codex, por WebSocket numa thread e por SSE
+/// no resto, como o provider [`OpenAi`] (F23).
+///
+/// Cada request leva o access token do login, renovado no emissor quando faltam menos de 300 s
+/// para ele expirar, a conta (`chatgpt-account-id`) e, numa thread, `session-id` e `thread-id`.
+#[derive(Clone)]
+pub struct ChatGpt {
+    responses: OpenAi,
+}
+
+impl fmt::Debug for ChatGpt {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ChatGpt")
+            .field("responses", &self.responses)
+            .finish()
+    }
+}
+
+impl ChatGpt {
+    fn new(subscription: Subscription) -> Self {
+        let mut responses = OpenAi::with_auth(Auth::Subscription(Arc::new(subscription)))
+            .with_base_url(DEFAULT_BASE_URL)
+            .with_websocket_url(DEFAULT_WEBSOCKET_URL);
+        responses.set_dialect(Dialect::Codex);
+        for (name, value) in [
+            ("originator", ORIGINATOR),
+            ("openai-beta", "responses=experimental"),
+            ("session-id", THREAD_ID),
+            ("thread-id", THREAD_ID),
+            ("user-agent", login::USER_AGENT),
+        ] {
+            responses
+                .add_header(name, value)
+                .expect("os headers fixos do ChatGPT são válidos");
+        }
+        ChatGpt { responses }
+    }
+
+    /// Troca o endereço do backend (`…/backend-api/codex`), para o servidor local dos testes.
+    pub fn with_base_url(mut self, base_url: impl Into<String>) -> Self {
+        self.responses = self.responses.with_base_url(base_url);
+        self
+    }
+
+    /// Troca o endereço do WebSocket (`wss://…/codex/responses`). Liga o WebSocket, se estava
+    /// desligado.
+    pub fn with_websocket_url(mut self, url: impl Into<String>) -> Self {
+        self.responses = self.responses.with_websocket_url(url);
+        self
+    }
+
+    /// Desliga o WebSocket: todo request vai por SSE.
+    pub fn without_websocket(mut self) -> Self {
+        self.responses = self.responses.without_websocket();
+        self
+    }
+
+    /// Lê as variáveis de ambiente com `lookup`; a [`crate::openai::DISABLE_WEBSOCKET_VARIABLE`] desliga
+    /// o WebSocket aqui também.
+    pub fn with_env(
+        mut self,
+        lookup: impl Fn(&str) -> Option<String> + Send + Sync + 'static,
+    ) -> Self {
+        self.responses = self.responses.with_env(lookup);
+        self
+    }
+
+    /// Troca quanto o provider espera a conexão abrir; o padrão é 10 s.
+    pub fn with_connect_timeout(mut self, connect_timeout: Duration) -> Self {
+        self.responses = self.responses.with_connect_timeout(connect_timeout);
+        self
+    }
+
+    /// Troca a política de retry.
+    pub fn with_retry(mut self, retry: RetryPolicy) -> Self {
+        self.responses = self.responses.with_retry(retry);
+        self
+    }
+}
+
+impl Provider for ChatGpt {
+    /// O catálogo do backend do ChatGPT ainda não está no Trama: a listagem falha com o motivo.
+    fn models(&self) -> ModelsFuture<'_> {
+        Box::pin(async {
+            Err(Failure::new(
+                FailureCategory::Unknown,
+                None,
+                "o catálogo de modelos do ChatGPT ainda não está disponível no Trama",
+            ))
+        })
+    }
+
+    fn stream(&self, request: Request, cancel: CancellationToken) -> EventStream {
+        self.responses.stream(request, cancel)
     }
 }
 

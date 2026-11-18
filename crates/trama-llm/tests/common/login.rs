@@ -126,6 +126,24 @@ pub fn stored(credentials: &Credentials, provider: &ProviderId) -> OAuthTokens {
     }
 }
 
+/// Guarda um login do provider com o access token que expira daqui a `expires_in` segundos.
+pub fn signed_in(
+    credentials: &Credentials,
+    provider: &ProviderId,
+    access: &str,
+    expires_in: i64,
+    account: Option<&str>,
+) {
+    let tokens = OAuthTokens::new("rt-guardado").with_access(access, Some(in_seconds(expires_in)));
+    let tokens = match account {
+        Some(account) => tokens.with_account(account),
+        None => tokens,
+    };
+    credentials
+        .set(provider, Credential::OAuth(tokens))
+        .unwrap();
+}
+
 /// O instante daqui a `seconds` segundos, pelo relógio do sistema.
 pub fn in_seconds(seconds: i64) -> Timestamp {
     let now = std::time::SystemTime::now()

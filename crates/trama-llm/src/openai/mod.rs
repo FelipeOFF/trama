@@ -8,11 +8,12 @@ pub(crate) mod failure;
 mod request;
 mod websocket;
 
+pub(crate) use request::Dialect;
+
 use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
-use reqwest::header::HeaderMap;
 use serde::Deserialize;
 use tokio_util::sync::CancellationToken;
 use trama_core::{FailureCategory, ThreadId};
@@ -53,6 +54,8 @@ pub struct OpenAi {
     retry: RetryPolicy,
     /// As falhas que repetem além das da regra comum: o 404, só na OpenAI (F03).
     transient: Transient,
+    /// O backend que recebe o corpo.
+    dialect: Dialect,
     websocket: Option<WebSocket>,
     env: EnvLookup,
 }
@@ -69,7 +72,7 @@ impl OpenAi {
         OpenAi::with_auth(Auth::Credentials(credentials, ProviderId::OpenAi))
     }
 
-    fn with_auth(auth: Auth) -> Self {
+    pub(crate) fn with_auth(auth: Auth) -> Self {
         OpenAi {
             auth,
             base_url: DEFAULT_BASE_URL.to_owned(),
@@ -78,6 +81,7 @@ impl OpenAi {
             connect_timeout: crate::http::CONNECT_TIMEOUT,
             retry: RetryPolicy::default(),
             transient: not_found,
+            dialect: Dialect::Api,
             websocket: Some(WebSocket::new(
                 DEFAULT_WEBSOCKET_URL,
                 crate::http::CONNECT_TIMEOUT,
@@ -105,6 +109,10 @@ impl OpenAi {
 
     pub(crate) fn add_header(&mut self, name: &str, value: &str) -> Result<(), InvalidHeader> {
         self.headers.push(name, value)
+    }
+
+    pub(crate) fn set_dialect(&mut self, dialect: Dialect) {
+        self.dialect = dialect;
     }
 
     /// Troca o endereço base, que já leva a versão (`…/v1`), para um proxy ou o servidor local
@@ -239,7 +247,7 @@ impl Provider for OpenAi {
 
     fn stream(&self, request: Request, cancel: CancellationToken) -> EventStream {
         let provider = self.clone();
-        let body = request::body(&request);
+        let body = request::body(&request, self.dialect);
         let session = request.session;
         let websocket = self
             .websocket_for(&request)
@@ -251,15 +259,12 @@ impl Provider for OpenAi {
             let body = body.clone();
             let websocket = websocket.clone();
             async move {
-                let api_key = provider.auth.key().await?;
+                let bearer = provider.auth.bearer().await?;
                 // O WebSocket só existe na OpenAI e no ChatGPT, que sempre têm chave.
-                if let (Some((websocket, thread, message)), Some(key)) =
-                    (websocket, api_key.as_deref())
-                {
-                    match websocket
-                        .open(thread, key, HeaderMap::new(), &message)
-                        .await
-                    {
+                if let (Some((websocket, thread, message)), Some(bearer)) = (websocket, &bearer) {
+                    let mut headers = provider.headers.map(Some(thread));
+                    headers.extend(bearer.headers.clone());
+                    match websocket.open(thread, &bearer.key, headers, &message).await {
                         Ok(attempt) => return Ok(Transport::WebSocket(attempt)),
                         // A credencial recusada no WebSocket seria recusada no SSE também.
                         Err(failure) if failure.category == FailureCategory::Authentication => {
@@ -268,15 +273,18 @@ impl Provider for OpenAi {
                         Err(_) => {}
                     }
                 }
-                let http = provider
+                let mut http = provider
                     .request(
                         reqwest::Method::POST,
                         "/responses",
                         session,
-                        api_key.as_deref(),
+                        bearer.as_ref().map(|bearer| bearer.key.as_str()),
                     )
                     .header("content-type", "application/json")
                     .body(body);
+                if let Some(bearer) = bearer {
+                    http = http.headers(bearer.headers);
+                }
                 open(http).await.map(Transport::Sse)
             }
         })

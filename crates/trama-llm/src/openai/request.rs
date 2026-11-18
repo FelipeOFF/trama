@@ -5,11 +5,22 @@ use trama_core::{ContentBlock, Reasoning, Role};
 
 use crate::{Request, Thinking};
 
+/// Qual backend da Responses recebe o corpo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum Dialect {
+    /// A API da OpenAI e os serviços compatíveis.
+    #[default]
+    Api,
+    /// O backend do Codex, do ChatGPT por assinatura: exige `instructions` e recusa
+    /// `max_output_tokens`, como o Codex CLI e a referência mandam.
+    Codex,
+}
+
 /// O corpo do request: sem guardar a resposta na OpenAI (`store: false`) e pedindo o raciocínio
 /// cifrado, que volta no request seguinte.
 ///
 /// O system prompt e as mensagens de sistema do transcript vão nas `instructions`, nessa ordem.
-pub(super) fn body(request: &Request) -> Value {
+pub(super) fn body(request: &Request, dialect: Dialect) -> Value {
     let mut instructions: Vec<&str> = request.system.iter().map(String::as_str).collect();
     let mut input = Vec::new();
     for message in &request.messages {
@@ -34,8 +45,13 @@ pub(super) fn body(request: &Request) -> Value {
         "store": false,
         "include": ["reasoning.encrypted_content"],
     });
-    if !instructions.is_empty() {
+    if !instructions.is_empty() || dialect == Dialect::Codex {
         body["instructions"] = Value::String(instructions.join("\n\n"));
+    }
+    if dialect == Dialect::Codex
+        && let Value::Object(fields) = &mut body
+    {
+        fields.remove("max_output_tokens");
     }
     // A Responses não tem orçamento de tokens de raciocínio: o pedido de raciocínio leva só o
     // esforço, quando há um, e o resumo, que é o que o stream mostra.

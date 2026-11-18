@@ -9,12 +9,16 @@ use reqwest::header::{HeaderMap, HeaderValue, USER_AGENT};
 use serde::Deserialize;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
+use trama_core::FailureCategory;
 
+use crate::auth::Auth;
 use crate::credentials::{CredentialError, Credentials, ProviderId};
 use crate::login::oauth::{self, Answer};
+use crate::login::session::Subscription;
 use crate::login::{
     self, Availability, CLIENT_VERSION, DeviceCode, DevicePolling, Gate, LoginError, SignIn,
 };
+use crate::{EventStream, Failure, ModelsFuture, OpenAi, Provider, Request, RetryPolicy};
 
 /// O emissor OAuth da xAI.
 pub const DEFAULT_ISSUER: &str = "https://auth.x.ai";
@@ -22,6 +26,9 @@ pub const DEFAULT_ISSUER: &str = "https://auth.x.ai";
 /// O client id público que a referência usa no login do Grok. O Trama não tem app registrado na
 /// xAI; o emissor pode recusá-lo (F20).
 pub const DEFAULT_CLIENT_ID: &str = "b1a00492-073a-47ea-816f-4c329264a828";
+
+/// O proxy do Grok, onde os turnos vão pela Responses.
+pub const DEFAULT_BASE_URL: &str = "https://cli-chat-proxy.grok.com/v1";
 
 /// O que o login pede à conta.
 const SCOPE: &str = "openid profile email offline_access grok-cli:access api:access";
@@ -187,6 +194,93 @@ impl GrokLogin {
     /// Sai da conta: apaga os tokens guardados.
     pub fn sign_out(&self) -> Result<(), CredentialError> {
         self.credentials.remove(&PROVIDER)
+    }
+
+    /// O provider que responde com a assinatura deste login, renovando o access token neste
+    /// emissor, com este client id.
+    pub fn provider(&self) -> Grok {
+        Grok::new(Subscription::new(
+            PROVIDER,
+            self.credentials.clone(),
+            format!("{}/oauth2/token", self.issuer),
+            self.client_id.clone(),
+            identity(),
+        ))
+    }
+}
+
+/// O Grok por assinatura: a Responses no proxy do Grok, só por SSE.
+///
+/// Cada request leva o access token do login, renovado no emissor quando faltam menos de 300 s
+/// para ele expirar, e os headers do proxy com a identidade do Trama (F20).
+#[derive(Clone)]
+pub struct Grok {
+    responses: OpenAi,
+}
+
+impl fmt::Debug for Grok {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Grok")
+            .field("responses", &self.responses)
+            .finish()
+    }
+}
+
+impl Grok {
+    fn new(subscription: Subscription) -> Self {
+        let mut responses = OpenAi::compatible(
+            DEFAULT_BASE_URL.to_owned(),
+            Auth::Subscription(Arc::new(subscription)),
+        );
+        // `x-xai-token-auth` diz de que cliente é o token, o do client id público; o resto é a
+        // identidade do Trama.
+        for (name, value) in [
+            ("x-xai-token-auth", "xai-grok-cli"),
+            ("x-grok-client-mode", "ui"),
+            ("x-grok-client-version", CLIENT_VERSION),
+            ("x-grok-client-identifier", "trama"),
+            ("user-agent", login::USER_AGENT),
+        ] {
+            responses
+                .add_header(name, value)
+                .expect("os headers fixos do Grok são válidos");
+        }
+        Grok { responses }
+    }
+
+    /// Troca o endereço do proxy (`…/v1`), para o servidor local dos testes.
+    pub fn with_base_url(mut self, base_url: impl Into<String>) -> Self {
+        self.responses = self.responses.with_base_url(base_url);
+        self
+    }
+
+    /// Troca quanto o provider espera a conexão abrir; o padrão é 10 s.
+    pub fn with_connect_timeout(mut self, connect_timeout: Duration) -> Self {
+        self.responses = self.responses.with_connect_timeout(connect_timeout);
+        self
+    }
+
+    /// Troca a política de retry.
+    pub fn with_retry(mut self, retry: RetryPolicy) -> Self {
+        self.responses = self.responses.with_retry(retry);
+        self
+    }
+}
+
+impl Provider for Grok {
+    /// O catálogo da conta do Grok ainda não está no Trama: a listagem falha com o motivo.
+    fn models(&self) -> ModelsFuture<'_> {
+        Box::pin(async {
+            Err(Failure::new(
+                FailureCategory::Unknown,
+                None,
+                "o catálogo de modelos do Grok ainda não está disponível no Trama",
+            ))
+        })
+    }
+
+    fn stream(&self, request: Request, cancel: CancellationToken) -> EventStream {
+        self.responses.stream(request, cancel)
     }
 }
 
