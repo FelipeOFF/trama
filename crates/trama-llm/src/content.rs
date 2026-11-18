@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use serde_json::{Map, Value};
 use trama_core::{ContentBlock, Reasoning, TokenUsage};
 
 use crate::{Outcome, StreamEnd, StreamEvent};
@@ -9,7 +10,8 @@ use crate::{Outcome, StreamEnd, StreamEvent};
 /// O que já chegou de uma resposta: os blocos por índice e o último uso.
 ///
 /// Os pedaços de raciocínio montam um [`Reasoning::Plain`], que o [`StreamEvent::ThinkingDone`]
-/// troca pelo raciocínio com o dado do provider.
+/// troca pelo raciocínio com o dado do provider. Uma tool use aberta fica com o último input
+/// parcial, para o fim cancelado listar a chamada.
 #[derive(Debug, Default)]
 pub(crate) struct Partial {
     blocks: BTreeMap<usize, ContentBlock>,
@@ -44,6 +46,33 @@ impl Partial {
             StreamEvent::ThinkingDone { index, reasoning } => {
                 self.blocks
                     .insert(*index, ContentBlock::Thinking(reasoning.clone()));
+            }
+            StreamEvent::ToolUseStart { index, id, name } => {
+                let block = ContentBlock::ToolUse {
+                    id: id.clone(),
+                    name: name.clone(),
+                    input: Value::Object(Map::new()),
+                };
+                self.blocks.insert(*index, block);
+            }
+            StreamEvent::ToolUseInput { index, input } => {
+                if let Some(ContentBlock::ToolUse { input: whole, .. }) = self.blocks.get_mut(index)
+                {
+                    whole.clone_from(input);
+                }
+            }
+            StreamEvent::ToolUseDone {
+                index,
+                id,
+                name,
+                input,
+            } => {
+                let block = ContentBlock::ToolUse {
+                    id: id.clone(),
+                    name: name.clone(),
+                    input: input.clone(),
+                };
+                self.blocks.insert(*index, block);
             }
             StreamEvent::Usage(usage) => self.usage = Some(*usage),
             StreamEvent::MessageStart { .. }

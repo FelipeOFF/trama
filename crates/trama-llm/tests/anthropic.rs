@@ -2,115 +2,14 @@
 
 mod common;
 
+use common::anthropic::{
+    MODEL, ask, block_start, block_stop, delta, failed, message_end, message_start, provider, text,
+    text_block, usage,
+};
 use common::{Ending, Reply, TestServer, collect, message, next, sse};
 use serde_json::json;
 use trama_core::{ContentBlock, FailureCategory, Reasoning, Role, StopReason, TokenUsage};
-use trama_llm::{
-    Anthropic, CancellationToken, EventStream, Failure, Outcome, Provider, Request, RetryPolicy,
-    StreamEnd, StreamEvent,
-};
-
-const MODEL: &str = "claude-opus-5-5";
-
-/// O provider sem retry: o retry tem os testes dele em `anthropic_retry.rs`.
-fn provider(server: &TestServer) -> Anthropic {
-    Anthropic::new("chave-de-teste")
-        .with_base_url(server.base_url())
-        .with_retry(RetryPolicy::never())
-}
-
-fn ask(server: &TestServer, text: &str) -> EventStream {
-    let request = Request::new(MODEL, vec![message(Role::User, text)], 1024);
-    provider(server).stream(request, CancellationToken::new())
-}
-
-fn message_start(id: &str, input_tokens: u64) -> String {
-    sse(
-        "message_start",
-        json!({
-            "type": "message_start",
-            "message": {
-                "id": id, "type": "message", "role": "assistant", "content": [], "model": MODEL,
-                "stop_reason": null, "stop_sequence": null,
-                "usage": { "input_tokens": input_tokens, "output_tokens": 1 }
-            }
-        }),
-    )
-}
-
-fn text_block(index: usize, pieces: &[&str]) -> String {
-    let mut body = sse(
-        "content_block_start",
-        json!({ "type": "content_block_start", "index": index, "content_block": { "type": "text", "text": "" } }),
-    );
-    for piece in pieces {
-        body += &sse(
-            "content_block_delta",
-            json!({ "type": "content_block_delta", "index": index, "delta": { "type": "text_delta", "text": piece } }),
-        );
-    }
-    body + &sse(
-        "content_block_stop",
-        json!({ "type": "content_block_stop", "index": index }),
-    )
-}
-
-fn block_start(index: usize, block: serde_json::Value) -> String {
-    sse(
-        "content_block_start",
-        json!({ "type": "content_block_start", "index": index, "content_block": block }),
-    )
-}
-
-fn delta(index: usize, delta: serde_json::Value) -> String {
-    sse(
-        "content_block_delta",
-        json!({ "type": "content_block_delta", "index": index, "delta": delta }),
-    )
-}
-
-fn block_stop(index: usize) -> String {
-    sse(
-        "content_block_stop",
-        json!({ "type": "content_block_stop", "index": index }),
-    )
-}
-
-fn message_end(stop_reason: &str, output_tokens: u64) -> String {
-    sse(
-        "message_delta",
-        json!({
-            "type": "message_delta",
-            "delta": { "stop_reason": stop_reason, "stop_sequence": null },
-            "usage": { "output_tokens": output_tokens }
-        }),
-    ) + &sse("message_stop", json!({ "type": "message_stop" }))
-}
-
-fn usage(input: u64, output: u64) -> TokenUsage {
-    TokenUsage {
-        input,
-        output,
-        ..TokenUsage::default()
-    }
-}
-
-/// O fim com falha de um stream, ou pânico se ele terminou de outro jeito.
-fn failed(events: &[StreamEvent]) -> (&Failure, &StreamEnd) {
-    match events.last() {
-        Some(StreamEvent::End(end)) => match &end.outcome {
-            Outcome::Failed(failure) => (failure, end),
-            outcome => panic!("o stream terminou sem falha: {outcome:?}"),
-        },
-        _ => panic!("o stream não terminou com o fim: {events:?}"),
-    }
-}
-
-fn text(text: &str) -> ContentBlock {
-    ContentBlock::Text {
-        text: text.to_owned(),
-    }
-}
+use trama_llm::{CancellationToken, Outcome, Provider, Request, StreamEnd, StreamEvent};
 
 #[tokio::test]
 async fn a_text_reply_arrives_in_pieces_and_completes_with_the_stop_reason_and_usage() {

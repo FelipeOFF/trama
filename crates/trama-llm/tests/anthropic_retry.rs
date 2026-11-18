@@ -6,11 +6,12 @@ mod common;
 use std::time::Duration;
 
 use common::anthropic::{
-    MODEL, block_start, delta, error_event, message_end, message_start, text_block, usage,
+    MODEL, api_error, block_start, delta, error_event, failed, message_end, message_start, text,
+    text_block, usage,
 };
-use common::{Ending, Reply, TestServer, collect, failed, message, next};
+use common::{Ending, Reply, TestServer, collect, message, next};
 use serde_json::json;
-use trama_core::{Clock, ContentBlock, FailureCategory, Role, StopReason, SystemClock, Timestamp};
+use trama_core::{Clock, FailureCategory, Role, StopReason, SystemClock, Timestamp};
 use trama_llm::{
     Anthropic, CancellationToken, EventStream, Failure, Outcome, Provider, Request, RetryPolicy,
     StreamEnd, StreamEvent,
@@ -43,20 +44,6 @@ async fn ask(server: &TestServer, retry: RetryPolicy) -> Vec<StreamEvent> {
 
 fn failure(category: FailureCategory, status: Option<u16>, message: &str) -> Failure {
     Failure::new(category, status, message)
-}
-
-/// O corpo de erro da Messages API.
-fn api_error(status: u16, error_type: &str, message: &str) -> Reply {
-    Reply::json(
-        status,
-        json!({ "type": "error", "error": { "type": error_type, "message": message } }),
-    )
-}
-
-fn text(text: &str) -> ContentBlock {
-    ContentBlock::Text {
-        text: text.to_owned(),
-    }
 }
 
 #[tokio::test]

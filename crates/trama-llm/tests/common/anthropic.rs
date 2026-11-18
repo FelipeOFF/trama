@@ -1,13 +1,30 @@
-//! Roteiros SSE da Messages API para os testes do adapter da Anthropic.
+//! Roteiros da Messages API da Anthropic para o servidor local de teste.
 
 use serde_json::{Value, json};
-use trama_core::TokenUsage;
+use trama_core::{ContentBlock, Role, TokenUsage};
+use trama_llm::{
+    Anthropic, CancellationToken, EventStream, Failure, Outcome, Provider, Request, RetryPolicy,
+    StreamEnd, StreamEvent,
+};
 
-use super::sse;
+use super::{Reply, TestServer, message, sse};
 
 pub const MODEL: &str = "claude-opus-5-5";
 
-/// O `message_start` com o id e os tokens de entrada; a saída começa em 1.
+/// O provider sem retry: cada falha termina o stream. O retry tem os testes dele em
+/// `anthropic_retry.rs`.
+pub fn provider(server: &TestServer) -> Anthropic {
+    Anthropic::new("chave-de-teste")
+        .with_base_url(server.base_url())
+        .with_retry(RetryPolicy::never())
+}
+
+/// Um request de uma mensagem da pessoa, sem cancelamento.
+pub fn ask(server: &TestServer, text: &str) -> EventStream {
+    let request = Request::new(MODEL, vec![message(Role::User, text)], 1024);
+    provider(server).stream(request, CancellationToken::new())
+}
+
 pub fn message_start(id: &str, input_tokens: u64) -> String {
     sse(
         "message_start",
@@ -22,7 +39,6 @@ pub fn message_start(id: &str, input_tokens: u64) -> String {
     )
 }
 
-/// Um bloco de texto inteiro: o início, um delta por pedaço e o fim.
 pub fn text_block(index: usize, pieces: &[&str]) -> String {
     let mut body = block_start(index, json!({ "type": "text", "text": "" }));
     for piece in pieces {
@@ -52,7 +68,6 @@ pub fn block_stop(index: usize) -> String {
     )
 }
 
-/// O `message_delta` com o motivo de parada e os tokens de saída, e o `message_stop`.
 pub fn message_end(stop_reason: &str, output_tokens: u64) -> String {
     sse(
         "message_delta",
@@ -72,10 +87,35 @@ pub fn error_event(error_type: &str, message: &str) -> String {
     )
 }
 
+/// O corpo de uma resposta de erro da Messages API.
+pub fn api_error(status: u16, error_type: &str, message: &str) -> Reply {
+    Reply::json(
+        status,
+        json!({ "type": "error", "error": { "type": error_type, "message": message } }),
+    )
+}
+
 pub fn usage(input: u64, output: u64) -> TokenUsage {
     TokenUsage {
         input,
         output,
         ..TokenUsage::default()
+    }
+}
+
+/// O fim com falha de um stream, ou pânico se ele terminou de outro jeito.
+pub fn failed(events: &[StreamEvent]) -> (&Failure, &StreamEnd) {
+    match events.last() {
+        Some(StreamEvent::End(end)) => match &end.outcome {
+            Outcome::Failed(failure) => (failure, end),
+            outcome => panic!("o stream terminou sem falha: {outcome:?}"),
+        },
+        _ => panic!("o stream não terminou com o fim: {events:?}"),
+    }
+}
+
+pub fn text(text: &str) -> ContentBlock {
+    ContentBlock::Text {
+        text: text.to_owned(),
     }
 }

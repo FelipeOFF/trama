@@ -5,29 +5,14 @@ mod common;
 
 use std::time::Duration;
 
-use common::{Ending, Reply, TestServer, Unopened, collect, collect_within, failed, message, sse};
+use common::anthropic::{MODEL, api_error, error_event, failed, message_start, provider};
+use common::{Ending, Reply, TestServer, Unopened, collect, collect_within, message};
 use serde_json::json;
 use trama_core::{FailureCategory, Role};
-use trama_llm::{
-    Anthropic, CancellationToken, EventStream, Provider, Request, RetryPolicy, StreamEvent,
-};
-
-const MODEL: &str = "claude-opus-5-5";
-
-/// O provider sem retry: cada falha termina o stream.
-fn provider(server: &TestServer) -> Anthropic {
-    Anthropic::new("chave-de-teste")
-        .with_base_url(server.base_url())
-        .with_retry(RetryPolicy::never())
-}
-
-fn ask_stream(server: &TestServer) -> EventStream {
-    let request = Request::new(MODEL, vec![message(Role::User, "Oi")], 1024);
-    provider(server).stream(request, CancellationToken::new())
-}
+use trama_llm::{Anthropic, CancellationToken, Provider, Request, RetryPolicy, StreamEvent};
 
 async fn ask(server: &TestServer) -> Vec<StreamEvent> {
-    collect(ask_stream(server)).await
+    collect(common::anthropic::ask(server, "Oi")).await
 }
 
 /// A categoria da falha que `reply` produz.
@@ -70,14 +55,6 @@ async fn a_body_without_the_api_error_shape_is_classified_by_the_status() {
             "{status}"
         );
     }
-}
-
-/// O corpo de erro da Messages API.
-fn api_error(status: u16, error_type: &str, message: &str) -> Reply {
-    Reply::json(
-        status,
-        json!({ "type": "error", "error": { "type": error_type, "message": message } }),
-    )
 }
 
 #[tokio::test]
@@ -189,7 +166,11 @@ async fn a_529_is_overloaded_without_reading_the_body() {
     // O corpo nunca termina: se o adapter o lesse, o stream não acabaria.
     server.reply(api_error(529, "authentication_error", "chave inválida").ending(Ending::Hang));
 
-    let events = collect_within(ask_stream(&server), Duration::from_secs(2)).await;
+    let events = collect_within(
+        common::anthropic::ask(&server, "Oi"),
+        Duration::from_secs(2),
+    )
+    .await;
 
     let (failure, _) = failed(&events);
     assert_eq!(failure.category, FailureCategory::Overloaded);
@@ -215,13 +196,7 @@ async fn the_failure_brings_the_category_the_status_the_provider_message_and_the
 async fn an_error_event_mid_stream_is_classified_by_its_type_without_status() {
     let server = TestServer::start().await;
     server.reply(Reply::sse(
-        sse(
-            "message_start",
-            json!({ "type": "message_start", "message": { "id": "msg_1" } }),
-        ) + &sse(
-            "error",
-            json!({ "type": "error", "error": { "type": "overloaded_error", "message": "Overloaded" } }),
-        ),
+        message_start("msg_1", 9) + &error_event("overloaded_error", "Overloaded"),
     ));
 
     let events = ask(&server).await;
