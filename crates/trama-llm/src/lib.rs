@@ -23,6 +23,7 @@ pub mod gemini;
 mod headers;
 mod http;
 pub mod openai;
+pub mod opencode;
 pub mod openrouter;
 mod provider;
 mod retry;
@@ -35,6 +36,7 @@ pub use catalog::{Api, Effort, Model, ModelsFuture, ThinkingMode};
 pub use event::{Failure, Outcome, StreamEnd, StreamEvent};
 pub use gemini::Gemini;
 pub use openai::OpenAi;
+pub use opencode::OpenCode;
 pub use openrouter::OpenRouter;
 pub use provider::{
     Intent, Provider, Request, Thinking, ToolChoice, ToolDefinition, UnsupportedToolChoice,

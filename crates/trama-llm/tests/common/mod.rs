@@ -9,6 +9,7 @@ pub mod chat;
 pub mod gemini;
 pub mod keys;
 pub mod openai;
+pub mod opencode;
 pub mod server;
 pub mod websocket;
 

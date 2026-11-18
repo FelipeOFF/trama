@@ -44,6 +44,8 @@ pub struct Anthropic {
     workspace: Option<String>,
     /// Os headers extras de um provider custom na Messages.
     headers: Headers,
+    /// Se a chave vai também em `Authorization: Bearer`, como pede o OpenCode.
+    bearer: bool,
     client: reqwest::Client,
     retry: RetryPolicy,
 }
@@ -66,6 +68,7 @@ impl Anthropic {
             base_url: DEFAULT_BASE_URL.to_owned(),
             workspace: None,
             headers: Headers::default(),
+            bearer: false,
             client: crate::http::client(crate::http::CONNECT_TIMEOUT),
             retry: RetryPolicy::default(),
         }
@@ -77,6 +80,12 @@ impl Anthropic {
 
     pub(crate) fn add_header(&mut self, name: &str, value: &str) -> Result<(), InvalidHeader> {
         self.headers.push(name, value)
+    }
+
+    /// Manda a chave também em `Authorization: Bearer`, além de `x-api-key`.
+    pub(crate) fn with_bearer(mut self) -> Self {
+        self.bearer = true;
+        self
     }
 
     /// Troca o endereço base, para um proxy ou o servidor local dos testes.
@@ -166,6 +175,9 @@ impl Anthropic {
             .apply(self.client.request(method, url), session)
             .header("anthropic-version", API_VERSION);
         match api_key {
+            Some(api_key) if self.bearer => http
+                .header("x-api-key", api_key.trim())
+                .bearer_auth(api_key.trim()),
             Some(api_key) => http.header("x-api-key", api_key.trim()),
             None => http,
         }
