@@ -256,10 +256,12 @@ impl Chat {
         }
         for choice in chunk.choices.unwrap_or_default() {
             if let Some(delta) = choice.delta {
-                for thinking in [delta.reasoning_content, delta.reasoning]
-                    .into_iter()
-                    .flatten()
-                {
+                // Há servidores que mandam o mesmo pedaço nos dois campos: vale um só.
+                let thinking = delta
+                    .reasoning_content
+                    .filter(|thinking| !thinking.is_empty())
+                    .or(delta.reasoning);
+                if let Some(thinking) = thinking {
                     self.piece(Piece::Thinking, thinking, steps);
                 }
                 if let Some(text) = delta.content {

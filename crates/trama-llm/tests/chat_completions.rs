@@ -422,3 +422,29 @@ async fn the_request_carries_the_transcript_the_tool_calls_their_results_and_the
         })
     );
 }
+
+#[tokio::test]
+async fn a_piece_with_the_reasoning_in_both_fields_counts_once() {
+    let server = TestServer::start().await;
+    server.reply(Reply::sse(
+        role()
+            + &chunk(
+                json!({ "reasoning_content": "Penso", "reasoning": "Penso" }),
+                None,
+            )
+            + &finish("stop")
+            + &done(),
+    ));
+
+    let events = collect(ask(&server, "Oi")).await;
+
+    let Some(StreamEvent::End(end)) = events.last() else {
+        panic!("o stream não terminou com o fim: {events:?}");
+    };
+    assert_eq!(
+        end.content,
+        [ContentBlock::Thinking(Reasoning::Plain {
+            thinking: "Penso".to_owned()
+        })]
+    );
+}
