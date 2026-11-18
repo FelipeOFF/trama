@@ -68,12 +68,17 @@ impl Script {
         self.step(json!({"exit": code}))
     }
 
-    /// Responde o `initialize` com o ACP v2.
+    /// Responde o `initialize` com o ACP v2 e só as sessões básicas.
     pub fn handshake(self) -> Self {
+        self.handshake_with(json!({"session": {}}))
+    }
+
+    /// Responde o `initialize` com o ACP v2 e estas `capabilities`.
+    pub fn handshake_with(self, capabilities: Value) -> Self {
         self.expect("initialize").reply(json!({
             "protocolVersion": 2,
             "info": {"name": "fake-agent", "version": "0.0.0"},
-            "capabilities": {"session": {}},
+            "capabilities": capabilities,
         }))
     }
 

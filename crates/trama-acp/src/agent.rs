@@ -24,6 +24,8 @@ use crate::{AgentCommand, Error, SessionBinding, SessionSetup, meta};
 #[derive(Debug, Clone)]
 pub struct Agent {
     shared: Arc<Shared>,
+    /// O que o agente anunciou no `initialize`.
+    capabilities: Arc<schema::AgentCapabilities>,
 }
 
 /// O que o agente e as sessões dele compartilham.
@@ -81,7 +83,10 @@ impl Agent {
             .await
             .map_err(|error| Error::from_acp("initialize", error))?;
         match outcome {
-            InitializeOutcome::Initialized(_) => Ok(Agent { shared }),
+            InitializeOutcome::Initialized(response) => Ok(Agent {
+                shared,
+                capabilities: Arc::new(response.capabilities),
+            }),
             InitializeOutcome::LowerVersion(mismatch) => Err(Error::UnsupportedProtocol {
                 selected: mismatch.selected().as_u16(),
             }),
@@ -151,6 +156,26 @@ impl Agent {
             }
             Err(error) => Err(Error::from_acp("session/resume", error)),
         }
+    }
+
+    /// Apaga a sessão de uma thread que foi apagada, quando o agente anuncia `session.delete`;
+    /// senão, não manda nada (G07).
+    pub async fn delete_session(&self, session_id: &str) -> Result<(), Error> {
+        let supported = self
+            .capabilities
+            .session
+            .as_ref()
+            .is_some_and(|session| session.delete.is_some());
+        if !supported {
+            return Ok(());
+        }
+        self.shared
+            .connection
+            .send_request(schema::DeleteSessionRequest::new(session_id))
+            .block_task()
+            .await
+            .map_err(|error| Error::from_acp("session/delete", error))?;
+        Ok(())
     }
 }
 
