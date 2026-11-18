@@ -8,7 +8,6 @@ mod common;
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::Arc;
 
 use common::git;
@@ -84,9 +83,8 @@ fn the_marker_stays_out_of_git_while_the_rest_of_dot_trama_can_be_versioned() {
 
     env.db.open_workspace(&repo).unwrap();
 
-    let ignored = Command::new("git")
+    let ignored = common::git_command(&repo)
         .args(["check-ignore", "-q", ".trama/checkout.local.json"])
-        .current_dir(&repo)
         .status()
         .unwrap();
     assert!(ignored.success(), "o marcador fica fora do git");

@@ -1,6 +1,8 @@
 """Regressões do portão: diff, denominador e identificação de falhas."""
 
 import json
+import os
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -11,6 +13,78 @@ import quality
 
 
 class QualityTests(unittest.TestCase):
+    def test_a_lista_de_variaveis_locais_vem_do_git(self):
+        inherited = {"GIT_FUTURE_LOCAL": "remove", "GIT_TERMINAL_PROMPT": "0"}
+        with patch.object(quality.subprocess, "check_output",
+                          return_value="GIT_FUTURE_LOCAL\n") as query:
+            self.assertEqual(quality.command_env(["cargo"], inherited),
+                             {"GIT_TERMINAL_PROMPT": "0"})
+        query.assert_called_once_with(
+            ["git", "rev-parse", "--local-env-vars"], cwd=quality.ROOT, text=True)
+        self.assertEqual(inherited["GIT_FUTURE_LOCAL"], "remove")
+
+    def test_comandos_externos_nao_herdam_variaveis_locais_do_git(self):
+        local = subprocess.check_output(
+            ["git", "rev-parse", "--local-env-vars"], text=True).splitlines()
+        inherited = os.environ | {
+            "GIT_INDEX_FILE": ".git/index",
+            "GIT_DIR": "/repository-from-hook",
+            "GIT_WORK_TREE": "/worktree-from-hook",
+            "GIT_TERMINAL_PROMPT": "0",
+            "CARGO_BUILD_JOBS": "2",
+        }
+        command = [sys.executable, "-c",
+                   "import json, os; print(json.dumps(dict(os.environ)))"]
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(quality, "ROOT", Path(directory)), \
+                patch.dict(os.environ, inherited, clear=True):
+            explicit = inherited | {"TMPDIR": directory}
+            for mode in ("capture", "run", "run_with_env"):
+                with self.subTest(mode=mode):
+                    if mode == "capture":
+                        child = json.loads(quality.capture(*command))
+                    else:
+                        log = Path(directory) / "child.log"
+                        env = explicit if mode == "run_with_env" else None
+                        self.assertEqual(quality.run(command, log, env=env), 0)
+                        child = json.loads(log.read_text())
+                    self.assertFalse(set(local) & child.keys())
+                    self.assertEqual(child["GIT_TERMINAL_PROMPT"], "0")
+                    self.assertEqual(child["CARGO_BUILD_JOBS"], "2")
+                    if mode == "run_with_env":
+                        self.assertEqual(child["TMPDIR"], directory)
+            self.assertEqual(dict(os.environ), inherited)
+            self.assertEqual(explicit, inherited | {"TMPDIR": directory})
+
+    def test_git_preserva_o_indice_temporario_do_hook(self):
+        local = subprocess.check_output(
+            ["git", "rev-parse", "--local-env-vars"], text=True).splitlines()
+        clean = {key: value for key, value in os.environ.items() if key not in local}
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+
+            def git(*args, env=clean):
+                return subprocess.check_output(["git", *args], cwd=root, env=env, text=True).strip()
+
+            git("init", "-q")
+            (root / "normal.txt").write_text("normal\n")
+            (root / "partial.txt").write_text("partial\n")
+            git("add", "normal.txt")
+            normal_tree = git("write-tree")
+            hook = clean | {"GIT_INDEX_FILE": str(root / "temporary-index")}
+            git("add", "partial.txt", env=hook)
+            hook_tree = git("write-tree", env=hook)
+            self.assertNotEqual(normal_tree, hook_tree)
+
+            with patch.object(quality, "ROOT", root), patch.dict(os.environ, hook, clear=True):
+                self.assertEqual(quality.capture("git", "write-tree"), hook_tree)
+                self.assertEqual(quality.capture("git", "diff", "--cached", "--name-only"),
+                                 "partial.txt")
+                log = root / "git.log"
+                self.assertEqual(quality.run(["git", "ls-files"], log), 0)
+                self.assertEqual(log.read_text().strip(), "partial.txt")
+            self.assertEqual(git("write-tree"), normal_tree)
+
     def test_diff_conta_so_linhas_do_lado_novo_inclusive_arquivo_adicionado(self):
         diff = """diff --git a/a b/a
 +++ b/crates/trama-core/src/a.rs

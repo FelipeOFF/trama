@@ -30,8 +30,18 @@ def say(message):
     print(message, flush=True)
 
 
+def command_env(command, env=None):
+    # Git must retain the hook's temporary index for partial commits and commit -a.
+    if command[0] == "git":
+        return env
+    local = subprocess.check_output(
+        ["git", "rev-parse", "--local-env-vars"], cwd=ROOT, text=True).splitlines()
+    inherited = os.environ if env is None else env
+    return {key: value for key, value in inherited.items() if key not in local}
+
+
 def capture(*args):
-    return subprocess.check_output(args, cwd=ROOT, text=True).strip()
+    return subprocess.check_output(args, cwd=ROOT, text=True, env=command_env(args)).strip()
 
 
 def workspace_crates():
@@ -53,7 +63,8 @@ def workspace_crates():
 
 
 def disk_check():
-    subprocess.run(["df", "-h", str(Path.home())], check=True)
+    command = ["df", "-h", str(Path.home())]
+    subprocess.run(command, check=True, env=command_env(command))
     for path in (ROOT, Path.home(), Path(tempfile.gettempdir())):
         if shutil.disk_usage(path).free < MIN_FREE:
             raise GateError(f"Disco em {path}: libere espaço até ter 20 GiB livres.")
@@ -66,7 +77,8 @@ def run(command, log, *, timeout=None, env=None, heavy=False):
     started = time.monotonic()
     with log.open("w") as output:
         process = subprocess.Popen(command, cwd=ROOT, stdout=output,
-                                   stderr=subprocess.STDOUT, env=env, start_new_session=True)
+                                   stderr=subprocess.STDOUT, env=command_env(command, env),
+                                   start_new_session=True)
         try:
             while process.poll() is None:
                 if heavy and shutil.disk_usage(ROOT).free < MIN_FREE:
