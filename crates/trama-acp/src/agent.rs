@@ -12,6 +12,7 @@ use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
 use trama_core::ThreadId;
+use trama_core::external::ConfigOption;
 
 use crate::routes::Routes;
 use crate::session::Session;
@@ -189,6 +190,26 @@ impl Agent {
             }
             Err(error) => Err(Error::from_acp("session/resume", error)),
         }
+    }
+
+    /// As config options, como os modelos, que uma sessão nova no checkout teria, antes de
+    /// haver sessão (G10). `None` quando o agente não anuncia `session.options`: as opções só
+    /// aparecem com a sessão.
+    pub async fn session_options(
+        &self,
+        checkout: &Path,
+    ) -> Result<Option<Vec<ConfigOption>>, Error> {
+        if !self.accepts_initial_config() {
+            return Ok(None);
+        }
+        let response = self
+            .shared
+            .connection
+            .send_request(schema::SessionOptionsRequest::new(checkout.to_path_buf()))
+            .block_task()
+            .await
+            .map_err(|error| Error::from_acp("session/options", error))?;
+        Ok(Some(config::options(response.config_options)))
     }
 
     /// Apaga a sessão de uma thread que foi apagada, quando o agente anuncia `session.delete`;

@@ -330,3 +330,46 @@ async fn without_initial_config_the_desired_config_goes_by_set_config_option_onc
         [model_option("opus"), thinking_option(true)]
     );
 }
+
+#[tokio::test]
+async fn session_options_lists_the_models_before_there_is_a_session() {
+    let fake = FakeAgent::new(
+        Script::new()
+            .handshake_with(json!({"session": {"options": {}}}))
+            .expect("session/options")
+            .reply(json!({"configOptions": [model("sonnet")]})),
+    );
+    let agent = start(&fake).await;
+
+    let options = within(agent.session_options(CHECKOUT.as_ref()))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        fake.params("session/options"),
+        [json!({"cwd": "/trama-test/workspace/repo"})]
+    );
+    assert_eq!(options, Some(vec![model_option("sonnet")]));
+}
+
+#[tokio::test]
+async fn an_agent_that_does_not_list_options_before_a_session_gets_nothing() {
+    let fake = FakeAgent::new(Script::new().handshake().new_session("sess-1"));
+    let agent = start(&fake).await;
+
+    let options = within(agent.session_options(CHECKOUT.as_ref()))
+        .await
+        .unwrap();
+    // O que o Trama mandasse antes do `session/new` estaria no registro antes dele.
+    within(agent.new_session(ThreadId::new(), CHECKOUT.as_ref()))
+        .await
+        .unwrap();
+
+    assert_eq!(options, None);
+    let methods: Vec<_> = fake
+        .received()
+        .into_iter()
+        .map(|message| message["method"].clone())
+        .collect();
+    assert_eq!(methods, ["initialize", "session/new"]);
+}
