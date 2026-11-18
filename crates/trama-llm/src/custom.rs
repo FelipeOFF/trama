@@ -87,11 +87,6 @@ impl Preset {
         self.variables()[0]
     }
 
-    /// A API que o serviço fala.
-    pub const fn api(self) -> CustomApi {
-        CustomApi::ChatCompletions
-    }
-
     /// O preset de um endereço conhecido, como na referência: pelo host dos serviços na nuvem e,
     /// em `localhost`, pela porta padrão dos servidores locais.
     pub fn from_url(url: &str) -> Option<Preset> {
@@ -176,7 +171,8 @@ impl CustomProvider {
     pub fn from_preset(id: impl Into<String>, preset: Preset) -> Self {
         CustomProvider {
             preset: Some(preset),
-            ..CustomProvider::new(id, preset.base_url(), preset.api())
+            // Todos os serviços dos presets falam a Chat Completions.
+            ..CustomProvider::new(id, preset.base_url(), CustomApi::ChatCompletions)
         }
     }
 
