@@ -31,6 +31,8 @@ pub struct Inner {
     pub instance: Instance,
     pub db: Bridge,
     pub providers: Providers,
+    /// A pasta home das instruções pessoais e das chaves do CLI do `OpenCode`, se há uma.
+    pub home: Option<PathBuf>,
     pub flush_interval: Duration,
 }
 
@@ -80,12 +82,18 @@ impl Runtime {
     pub async fn open_with(instance: Instance, options: Options) -> Result<Self, RuntimeError> {
         instance.prepare()?;
         let db = Bridge::open(instance.database(), options.clock).await?;
-        let providers = Providers::new(&instance, options.env, options.keys);
+        let providers = Providers::new(
+            &instance,
+            options.env,
+            options.keys,
+            options.home.as_deref(),
+        );
         Ok(Self {
             inner: Arc::new(Inner {
                 instance,
                 db,
                 providers,
+                home: options.home,
                 flush_interval: options.flush_interval,
             }),
         })

@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::path::PathBuf;
+use std::path::Path;
 use std::sync::Arc;
 
 use serde::Deserialize;
@@ -185,13 +185,11 @@ impl fmt::Debug for Providers {
 impl Providers {
     /// Os providers com as credenciais guardadas no diretório da instância, cifradas com a chave
     /// de `keys`, as variáveis de `env` na frente delas e as chaves que o CLI do `OpenCode` guarda
-    /// na pasta home de `env`.
-    pub fn new(instance: &Instance, env: EnvLookup, keys: SharedKeys) -> Self {
+    /// em `home`.
+    pub fn new(instance: &Instance, env: EnvLookup, keys: SharedKeys, home: Option<&Path>) -> Self {
         let lookup = Arc::clone(&env);
-        let opencode = env("HOME")
-            .map(PathBuf::from)
-            .filter(|home| home.is_absolute())
-            .map(|home| credentials::opencode_cli_auth_files_in(&home))
+        let opencode = home
+            .map(credentials::opencode_cli_auth_files_in)
             .unwrap_or_default();
         let credentials = Credentials::new(instance.dir(), keys)
             .with_env(move |name| lookup(name))

@@ -370,17 +370,15 @@ async fn opencode_go_answers_with_the_key_of_the_environment() {
 #[tokio::test(flavor = "multi_thread")]
 async fn opencode_zen_answers_with_the_key_the_opencode_cli_keeps_in_the_home() {
     let (anthropic, server) = (TestServer::start().await, TestServer::start().await);
-    let home = tempfile::tempdir().unwrap();
-    let auth = home.path().join(".local/share/opencode/auth.json");
+    let settings = opencode_settings(&server, "opencode");
+    let env = env_with(&anthropic, &[], &settings).await;
+    let auth = env.home().join(".local/share/opencode/auth.json");
     fs::create_dir_all(auth.parent().unwrap()).unwrap();
     fs::write(
         &auth,
         json!({ "opencode": { "type": "api", "key": "sk-zen-do-cli" } }).to_string(),
     )
     .unwrap();
-    let settings = opencode_settings(&server, "opencode");
-    let home_dir = home.path().to_str().unwrap();
-    let env = env_with(&anthropic, &[("HOME", home_dir)], &settings).await;
     opencode_script(&server, "opencode", "qwen3-coder");
 
     let (text, outcome) = turn(&env, "opencode/qwen3-coder").await;

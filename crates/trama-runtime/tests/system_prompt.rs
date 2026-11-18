@@ -1,0 +1,343 @@
+//! O prompt de sistema do turno de provider (H16, H30), conferido no `system` que o servidor local
+//! recebe: as seções em ordem, as instruções pessoais e as do projeto.
+
+// Asserções e preparação de fixtures devem falhar imediatamente no teste.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod common;
+
+use std::fs;
+use std::path::Path;
+
+use common::anthropic::{message_end, message_start, text_block};
+use common::{Env, Reply, TestServer, finish};
+use trama_runtime::Prompt;
+
+fn answer() -> Reply {
+    Reply::sse(message_start("msg_1", 12) + &text_block(0, &["Ok"]) + &message_end("end_turn", 2))
+}
+
+/// O `system` do request de número `index` que o servidor recebeu.
+fn system(server: &TestServer, index: usize) -> String {
+    let body = server.requests()[index].json();
+    body["system"]
+        .as_str()
+        .expect("o request não levou o system")
+        .to_owned()
+}
+
+fn canonical(path: &Path) -> String {
+    fs::canonicalize(path).unwrap().display().to_string()
+}
+
+/// O que vem depois da base, a partir da seção do modelo.
+fn after_base(system: &str) -> &str {
+    let start = system
+        .find("## Model\n")
+        .expect("o system não tem a seção do modelo");
+    &system[start..]
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_system_prompt_has_the_base_the_model_the_checkout_and_the_environment_in_order() {
+    let server = TestServer::start().await;
+    server.reply(answer());
+    let env = Env::new(&server).await;
+
+    finish(env.start("Oi").await).await;
+
+    let system = system(&server, 0);
+    assert!(
+        system.starts_with("You are Trama, a coding agent"),
+        "{system}"
+    );
+    let root = canonical(&env.project());
+    assert_eq!(
+        after_base(&system),
+        format!(
+            "## Model\n\n\
+             This turn runs on the model `claude-opus-5-5` from the provider `anthropic`.\n\n\
+             ## Checkout\n\n\
+             You work in the checkout at `{root}`. Relative paths are relative to it.\n\n\
+             There is no git repository in the checkout.\n\n\
+             ## Environment\n\n\
+             This session runs locally, on the person's computer. Commands and file edits take \
+             effect there directly."
+        )
+    );
+}
+
+/// A seção das regras, do título até a seção do ambiente, ou `None` quando o prompt não a tem.
+fn rules(system: &str) -> Option<&str> {
+    let start = system.find("## Rules\n")?;
+    let end = system.find("\n\n## Environment\n").unwrap();
+    Some(&system[start..end])
+}
+
+const RULES_INTRO: &str = "## Rules\n\n\
+    Follow these instruction files. The person's own files come first and the project's after \
+    them; where they disagree, the project's file wins.";
+
+fn write(path: &Path, text: &str) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, text).unwrap();
+}
+
+fn personal(path: &Path, text: &str) -> String {
+    format!(
+        "<instructions scope=\"personal\" path=\"{}\">\n{text}\n</instructions>",
+        path.display()
+    )
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn personal_rules_come_from_the_instance_the_home_and_its_claude_folder_in_this_order() {
+    let server = TestServer::start().await;
+    server.reply(answer());
+    let env = Env::new(&server).await;
+    let (instance, home) = (env.instance(), env.home());
+    write(&instance.join("AGENT.md"), "Regra da instância.\n");
+    write(
+        &instance.join("AGENTS.md"),
+        "Fica de fora: o AGENT.md vem antes.",
+    );
+    write(&home.join("AGENT.md"), "Home, AGENT.md.");
+    write(&home.join("CLAUDE.md"), "Home, CLAUDE.md.");
+    write(&home.join("AGENTS.md"), "Home, AGENTS.md.");
+    write(&home.join(".claude/CLAUDE.md"), "Claude, CLAUDE.md.");
+    write(&home.join(".claude/AGENTS.md"), "  \n\n");
+
+    finish(env.start("Oi").await).await;
+
+    let system = system(&server, 0);
+    let expected = [
+        RULES_INTRO.to_owned(),
+        personal(&instance.join("AGENT.md"), "Regra da instância."),
+        personal(&home.join("CLAUDE.md"), "Home, CLAUDE.md."),
+        personal(&home.join("AGENTS.md"), "Home, AGENTS.md."),
+        personal(&home.join("AGENT.md"), "Home, AGENT.md."),
+        personal(&home.join(".claude/CLAUDE.md"), "Claude, CLAUDE.md."),
+    ]
+    .join("\n\n");
+    assert_eq!(rules(&system), Some(expected.as_str()));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_empty_agent_file_in_the_instance_gives_way_to_agents() {
+    let server = TestServer::start().await;
+    server.reply(answer());
+    let env = Env::new(&server).await;
+    let instance = env.instance();
+    write(&instance.join("AGENT.md"), "\n");
+    write(&instance.join("AGENTS.md"), "Regra do AGENTS.md.");
+
+    finish(env.start("Oi").await).await;
+
+    let system = system(&server, 0);
+    let expected = [
+        RULES_INTRO.to_owned(),
+        personal(&instance.join("AGENTS.md"), "Regra do AGENTS.md."),
+    ]
+    .join("\n\n");
+    assert_eq!(rules(&system), Some(expected.as_str()));
+}
+
+fn project(path: &str, text: &str) -> String {
+    format!("<instructions scope=\"project\" path=\"{path}\">\n{text}\n</instructions>")
+}
+
+/// Uma pasta com `.git` direto nela, que o Trama reconhece como repositório.
+fn repository(dir: &Path) {
+    fs::create_dir_all(dir.join(".git")).unwrap();
+}
+
+/// A seção do checkout, do título até a seção seguinte.
+fn checkout(system: &str) -> &str {
+    let start = system.find("## Checkout\n").unwrap();
+    let end = start + system[start..].find("\n\n## ").unwrap();
+    &system[start..end]
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn project_rules_are_the_first_nonempty_file_of_each_repository_after_the_personal_ones() {
+    let server = TestServer::start().await;
+    server.reply(answer());
+    let env = Env::new(&server).await;
+    let (dir, home) = (env.project(), env.home());
+    write(&home.join("CLAUDE.md"), "Pessoal.");
+    write(&dir.join("AGENTS.md"), "Raiz do checkout.");
+    repository(&dir.join("api"));
+    write(&dir.join("api/.cursorrules"), " \n");
+    write(
+        &dir.join("api/.github/copilot-instructions.md"),
+        "Copilot da api.",
+    );
+    write(
+        &dir.join("api/CLAUDE.md"),
+        "Fica de fora: o do Copilot vem antes.",
+    );
+    repository(&dir.join("web"));
+    write(&dir.join("web/.rules"), "Regras da web.");
+    write(
+        &dir.join("web/GEMINI.md"),
+        "Fica de fora: o .rules vem antes.",
+    );
+
+    finish(env.start("Oi").await).await;
+
+    let system = system(&server, 0);
+    let root = canonical(&dir);
+    assert_eq!(
+        checkout(&system),
+        format!(
+            "## Checkout\n\n\
+             You work in the checkout at `{root}`. Relative paths are relative to it.\n\n\
+             The git repositories in the checkout are:\n\
+             - `api`\n\
+             - `web`"
+        )
+    );
+    let expected = [
+        RULES_INTRO.to_owned(),
+        personal(&home.join("CLAUDE.md"), "Pessoal."),
+        project("AGENTS.md", "Raiz do checkout."),
+        project("api/.github/copilot-instructions.md", "Copilot da api."),
+        project("web/.rules", "Regras da web."),
+    ]
+    .join("\n\n");
+    assert_eq!(rules(&system), Some(expected.as_str()));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_thread_in_a_repository_checkout_reads_the_rules_of_that_repository_only() {
+    let server = TestServer::start().await;
+    server.reply(answer());
+    let env = Env::new(&server).await;
+    let dir = env.project();
+    write(&dir.join("AGENTS.md"), "Raiz do workspace.");
+    repository(&dir.join("api"));
+    write(&dir.join("api/AGENT.md"), "Regras da api.");
+    repository(&dir.join("web"));
+    write(&dir.join("web/.rules"), "Regras da web.");
+    env.runtime.open_workspace(&dir).await.unwrap();
+    let opened = env.runtime.open_workspace(dir.join("api")).await.unwrap();
+
+    let handle = env
+        .runtime
+        .start_thread(opened.opened.checkout.id, Prompt::text("Oi"))
+        .await
+        .unwrap();
+    finish(handle).await;
+
+    let system = system(&server, 0);
+    let root = canonical(&dir.join("api"));
+    assert_eq!(
+        checkout(&system),
+        format!(
+            "## Checkout\n\n\
+             You work in the checkout at `{root}`. Relative paths are relative to it.\n\n\
+             The git repositories in the checkout are:\n\
+             - `.`"
+        )
+    );
+    let expected = [
+        RULES_INTRO.to_owned(),
+        project("AGENT.md", "Regras da api."),
+    ]
+    .join("\n\n");
+    assert_eq!(rules(&system), Some(expected.as_str()));
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_reached_by_two_paths_enters_only_the_first_time() {
+    use std::os::unix::fs::symlink;
+
+    let server = TestServer::start().await;
+    server.reply(answer());
+    let env = Env::new(&server).await;
+    let (dir, home) = (env.project(), env.home());
+    write(&home.join("CLAUDE.md"), "Regras pessoais.");
+    write(&home.join("compartilhado/AGENTS.md"), "Compartilhado.");
+    symlink(home.join("compartilhado"), home.join(".claude")).unwrap();
+    symlink(home.join(".claude/AGENTS.md"), home.join("AGENT.md")).unwrap();
+    symlink(home.join("CLAUDE.md"), dir.join("AGENTS.md")).unwrap();
+    write(
+        &dir.join("CLAUDE.md"),
+        "Fica de fora: o AGENTS.md vem antes.",
+    );
+
+    finish(env.start("Oi").await).await;
+
+    let system = system(&server, 0);
+    let expected = [
+        RULES_INTRO.to_owned(),
+        personal(&home.join("CLAUDE.md"), "Regras pessoais."),
+        personal(&home.join("AGENT.md"), "Compartilhado."),
+    ]
+    .join("\n\n");
+    assert_eq!(rules(&system), Some(expected.as_str()));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_files_are_read_again_at_the_start_of_each_turn() {
+    let server = TestServer::start().await;
+    server.reply(answer());
+    server.reply(answer());
+    let env = Env::new(&server).await;
+    let (dir, home) = (env.project(), env.home());
+    write(&home.join("CLAUDE.md"), "Primeira versão.");
+    finish(env.start("Oi").await).await;
+
+    write(&home.join("CLAUDE.md"), "Segunda versão.");
+    write(&dir.join("AGENTS.md"), "Arquivo novo.");
+    finish(env.start("De novo").await).await;
+
+    let first = [
+        RULES_INTRO.to_owned(),
+        personal(&home.join("CLAUDE.md"), "Primeira versão."),
+    ]
+    .join("\n\n");
+    let second = [
+        RULES_INTRO.to_owned(),
+        personal(&home.join("CLAUDE.md"), "Segunda versão."),
+        project("AGENTS.md", "Arquivo novo."),
+    ]
+    .join("\n\n");
+    assert_eq!(rules(&system(&server, 0)), Some(first.as_str()));
+    assert_eq!(rules(&system(&server, 1)), Some(second.as_str()));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_repository_whose_folder_is_gone_is_left_out() {
+    let server = TestServer::start().await;
+    server.reply(answer());
+    let env = Env::new(&server).await;
+    let dir = env.project();
+    repository(&dir.join("api"));
+    repository(&dir.join("web"));
+    write(&dir.join("web/AGENTS.md"), "Regras da web.");
+    let opened = env.runtime.open_workspace(&dir).await.unwrap();
+    assert_eq!(opened.opened.repositories.len(), 2);
+    fs::remove_dir_all(dir.join("web")).unwrap();
+
+    let handle = env
+        .runtime
+        .start_thread(opened.opened.checkout.id, Prompt::text("Oi"))
+        .await
+        .unwrap();
+    finish(handle).await;
+
+    let system = system(&server, 0);
+    let root = canonical(&dir);
+    assert_eq!(
+        checkout(&system),
+        format!(
+            "## Checkout\n\n\
+             You work in the checkout at `{root}`. Relative paths are relative to it.\n\n\
+             The git repositories in the checkout are:\n\
+             - `api`"
+        )
+    );
+    assert_eq!(rules(&system), None);
+}

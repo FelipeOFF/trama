@@ -15,6 +15,7 @@ use crate::bridge::Bridge;
 use crate::draft::Draft;
 use crate::model::TurnModel;
 use crate::runtime::Inner;
+use crate::system_prompt;
 use crate::{RuntimeError, TurnEvent, TurnHandle, TurnOutcome};
 
 /// Começa a executar o turno numa task própria. Sem o modelo pronto, como quando o catálogo do
@@ -50,16 +51,17 @@ async fn run(
             db.load_transcript(thread)
         })
         .await?;
+    let system = system_prompt::for_turn(&inner, &turn).await?;
     let stream = model
         .provider
-        .stream(request(&turn, &model, transcript), cancel);
+        .stream(request(&turn, &model, transcript, system), cancel);
     let end = follow(stream, &mut recorder, &events, &inner).await?;
     let closed = recorder.close(end).await?;
     Ok(TurnOutcome { turn: closed })
 }
 
-/// O request da rodada, montado do transcript gravado.
-fn request(turn: &Turn, model: &TurnModel, transcript: Transcript) -> Request {
+/// O request da rodada, montado do transcript gravado, com o prompt de sistema do turno.
+fn request(turn: &Turn, model: &TurnModel, transcript: Transcript, system: String) -> Request {
     let messages = transcript
         .turns
         .into_iter()
@@ -67,6 +69,7 @@ fn request(turn: &Turn, model: &TurnModel, transcript: Transcript) -> Request {
         .collect();
     let mut request = Request::new(&turn.model.model_id, messages, model.max_output_tokens());
     request.thinking = model.thinking();
+    request.system = Some(system);
     request.thread = Some(turn.thread_id);
     request
 }
