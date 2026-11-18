@@ -3,7 +3,9 @@
 //! Um [`Runtime`] abre o banco de uma [`Instance`] e é o dono único dele: a conexão fica numa
 //! thread própria, e o código async fala com ela por mensagens. O runtime resolve o workspace de
 //! um diretório, abre threads e executa os turnos delas contra o provider, gravando o parcial da
-//! resposta enquanto ela chega (H20) e o fim do turno numa transação só.
+//! resposta enquanto ela chega (H20) e o fim do turno numa transação só. O prompt de sistema é
+//! montado no início de cada turno, com as instruções pessoais e as do projeto relidas do disco
+//! (H16, H30).
 //!
 //! Cada turno em execução tem um [`TurnHandle`]: os [`TurnEvent`]s chegam por ele enquanto o
 //! turno anda, e o [`TurnOutcome`] sai dele no fim. O CLI e a UI são clientes desta API.
@@ -15,10 +17,12 @@ mod bridge;
 mod draft;
 mod error;
 mod instance;
+mod instructions;
 mod model;
 mod options;
 mod provider_turn;
 mod runtime;
+mod system_prompt;
 mod turn;
 
 pub use error::RuntimeError;
