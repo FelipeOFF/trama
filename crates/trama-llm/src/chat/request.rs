@@ -1,6 +1,7 @@
 //! O corpo do request na Chat Completions.
 
 use serde_json::{Value, json};
+use trama_core::external;
 use trama_core::{ContentBlock, Role};
 
 use crate::{Request, Thinking};
@@ -17,8 +18,8 @@ pub(super) fn body(request: &Request, thinking_budget: bool) -> Value {
     for message in &request.messages {
         match message.role {
             Role::System => system.extend(texts(&message.content)),
-            Role::User => user(&message.content, &mut messages),
-            Role::Assistant => messages.extend(assistant(&message.content)),
+            Role::User => user(&external::as_text(&message.content), &mut messages),
+            Role::Assistant => messages.extend(assistant(&external::as_text(&message.content))),
         }
     }
     if !system.is_empty() {

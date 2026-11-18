@@ -9,6 +9,7 @@ use common::chat::{
     MODEL, ask, call_arguments, call_start, chunk, content, done, finish, provider, role, usage,
     usage_chunk,
 };
+use common::external::{AGENT_TURN_TEXT, agent_turn};
 use common::{Reply, TestServer, blocks, collect, message};
 use serde_json::json;
 use trama_core::{ContentBlock, FailureCategory, Reasoning, Role, StopReason};
@@ -516,5 +517,31 @@ async fn a_piece_with_the_reasoning_in_both_fields_counts_once() {
         [ContentBlock::Thinking(Reasoning::Plain {
             thinking: "Penso".to_owned()
         })]
+    );
+}
+
+#[tokio::test]
+async fn the_turn_of_an_external_agent_goes_to_the_api_as_text() {
+    let server = TestServer::start().await;
+    server.reply(Reply::sse(role() + &finish("stop") + &done()));
+    let request = Request::new(
+        MODEL,
+        vec![
+            message(Role::User, "Leia o main"),
+            agent_turn(),
+            message(Role::User, "E agora?"),
+        ],
+        1024,
+    );
+
+    collect(provider(&server).stream(request, CancellationToken::new())).await;
+
+    assert_eq!(
+        server.requests()[0].json()["messages"],
+        json!([
+            { "role": "user", "content": "Leia o main" },
+            { "role": "assistant", "content": AGENT_TURN_TEXT },
+            { "role": "user", "content": "E agora?" },
+        ])
     );
 }

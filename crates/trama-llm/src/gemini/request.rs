@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 
 use serde_json::{Value, json};
+use trama_core::external;
 use trama_core::{ContentBlock, Reasoning, Role};
 
 use crate::{Request, Thinking, ToolChoice};
@@ -31,7 +32,7 @@ pub(super) fn body(request: &Request) -> Value {
                 Role::Assistant => "model",
                 Role::User | Role::System => "user",
             };
-            let parts = parts(&message.content, &names);
+            let parts = parts(&external::as_text(&message.content), &names);
             (!parts.is_empty()).then(|| json!({ "role": role, "parts": parts }))
         })
         .collect();
@@ -117,7 +118,9 @@ fn parts(blocks: &[ContentBlock], names: &HashMap<&str, &str>) -> Vec<Value> {
                 json!({ "text": thinking, "thought": true, "thoughtSignature": signature }),
                 false,
             ),
-            ContentBlock::Thinking(_) | ContentBlock::External(_) => continue,
+            ContentBlock::Thinking(_) => continue,
+            // O conteúdo externo já virou texto em `external::as_text`.
+            ContentBlock::External(_) => continue,
             ContentBlock::Text { text } => (json!({ "text": text }), true),
             ContentBlock::ToolUse { id, name, input } => (
                 json!({ "functionCall": { "id": id, "name": name, "args": input } }),

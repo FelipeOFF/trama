@@ -1,6 +1,7 @@
 //! O corpo do request na Responses API, o mesmo no SSE e no WebSocket (F23).
 
 use serde_json::{Value, json};
+use trama_core::external;
 use trama_core::{ContentBlock, Reasoning, Role};
 
 use crate::{Effort, Request, Thinking};
@@ -38,7 +39,11 @@ pub(super) fn body(request: &Request, dialect: Dialect) -> Value {
                 continue;
             }
         };
-        input.extend(message.content.iter().filter_map(|block| item(role, block)));
+        input.extend(
+            external::as_text(&message.content)
+                .iter()
+                .filter_map(|block| item(role, block)),
+        );
     }
     let mut body = json!({
         "model": request.model,
@@ -140,6 +145,7 @@ fn item(role: &str, block: &ContentBlock) -> Option<Value> {
             content,
             ..
         } => json!({ "type": "function_call_output", "call_id": tool_use_id, "output": content }),
+        // O conteúdo externo já virou texto em `external::as_text`.
         ContentBlock::External(_) => return None,
     };
     Some(item)

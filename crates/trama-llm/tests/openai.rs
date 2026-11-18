@@ -3,6 +3,7 @@
 
 mod common;
 
+use common::external::{AGENT_TURN_TEXT, agent_turn};
 use common::openai::{
     MODEL, ask, completed, created, message_item, message_json, provider, reasoning_item,
     reasoning_json, usage, usage_json,
@@ -304,4 +305,32 @@ async fn the_request_carries_the_tools_the_tool_choice_and_the_reasoning_with_it
     assert_eq!(bodies[1].get("tools"), None);
     assert_eq!(bodies[1].get("tool_choice"), None);
     assert_eq!(bodies[2]["reasoning"], json!({ "summary": "auto" }));
+}
+
+#[tokio::test]
+async fn the_turn_of_an_external_agent_goes_to_the_api_as_text() {
+    let server = TestServer::start().await;
+    server.reply(Reply::sse(
+        created("resp_1") + &completed("resp_1", json!([]), usage_json(1, 0, 1)),
+    ));
+    let request = Request::new(
+        MODEL,
+        vec![
+            message(Role::User, "Leia o main"),
+            agent_turn(),
+            message(Role::User, "E agora?"),
+        ],
+        1024,
+    );
+
+    collect(provider(&server).stream(request, CancellationToken::new())).await;
+
+    assert_eq!(
+        server.requests()[0].json()["input"],
+        json!([
+            { "type": "message", "role": "user", "content": "Leia o main" },
+            { "type": "message", "role": "assistant", "content": AGENT_TURN_TEXT },
+            { "type": "message", "role": "user", "content": "E agora?" },
+        ])
+    );
 }
