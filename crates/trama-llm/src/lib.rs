@@ -1,0 +1,22 @@
+//! Providers de modelo do Trama.
+//!
+//! Um [`Provider`] recebe um [`Request`] com o transcript e devolve a resposta aos pedaços num
+//! [`EventStream`]. O stream termina sempre com um [`StreamEvent::End`]: concluído, cancelado ou
+//! com falha, com os blocos que chegaram e o uso.
+//!
+//! O crate é assíncrono, sobre tokio: [`Provider::stream`] precisa ser chamado dentro de um
+//! runtime tokio, porque a resposta é lida numa task própria.
+
+pub mod anthropic;
+mod content;
+mod event;
+mod provider;
+mod sse;
+mod stream;
+
+pub use anthropic::Anthropic;
+pub use event::{Failure, Outcome, StreamEnd, StreamEvent};
+pub use provider::{Intent, Provider, Request};
+pub use stream::EventStream;
+/// O sinal de cancelamento que [`Provider::stream`] recebe.
+pub use tokio_util::sync::CancellationToken;

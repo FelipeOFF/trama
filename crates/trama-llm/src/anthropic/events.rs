@@ -1,0 +1,253 @@
+//! Os eventos SSE da Messages API e a tradução deles em passos do stream.
+
+use std::collections::{HashMap, VecDeque};
+
+use serde::Deserialize;
+use trama_core::{FailureCategory, Reasoning, StopReason, TokenUsage};
+
+use crate::sse::SseEvent;
+use crate::stream::{SseMapper, Step};
+use crate::{Failure, StreamEvent};
+
+/// Um evento da Messages API, pelo `type` do JSON. Um tipo novo cai em `Other` e é ignorado.
+#[derive(Debug, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum Event {
+    MessageStart {
+        message: MessageStart,
+    },
+    ContentBlockStart {
+        index: usize,
+        content_block: Block,
+    },
+    ContentBlockDelta {
+        index: usize,
+        delta: Delta,
+    },
+    ContentBlockStop {
+        index: usize,
+    },
+    MessageDelta {
+        delta: MessageDelta,
+        #[serde(default)]
+        usage: Option<Usage>,
+    },
+    MessageStop,
+    Ping,
+    Error {
+        error: ApiError,
+    },
+    #[serde(other)]
+    Other,
+}
+
+/// O erro que a API manda no evento `error`.
+#[derive(Debug, Deserialize)]
+struct ApiError {
+    #[serde(default)]
+    message: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct MessageStart {
+    id: String,
+    #[serde(default)]
+    usage: Option<Usage>,
+}
+
+/// O bloco como ele abre em `content_block_start`.
+#[derive(Debug, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum Block {
+    Text {
+        #[serde(default)]
+        text: String,
+    },
+    Thinking {
+        #[serde(default)]
+        thinking: String,
+        #[serde(default)]
+        signature: String,
+    },
+    #[serde(other)]
+    Other,
+}
+
+/// O pedaço de um bloco em `content_block_delta`.
+#[derive(Debug, Deserialize)]
+#[serde(tag = "type")]
+enum Delta {
+    #[serde(rename = "text_delta")]
+    Text { text: String },
+    #[serde(rename = "thinking_delta")]
+    Thinking { thinking: String },
+    #[serde(rename = "signature_delta")]
+    Signature { signature: String },
+    #[serde(other)]
+    Other,
+}
+
+#[derive(Debug, Deserialize)]
+struct MessageDelta {
+    #[serde(default)]
+    stop_reason: Option<String>,
+}
+
+/// O uso como a API manda: cada campo pode faltar ou vir `null`.
+#[derive(Debug, Deserialize)]
+struct Usage {
+    #[serde(default)]
+    input_tokens: Option<u64>,
+    #[serde(default)]
+    output_tokens: Option<u64>,
+    #[serde(default)]
+    cache_creation_input_tokens: Option<u64>,
+    #[serde(default)]
+    cache_read_input_tokens: Option<u64>,
+}
+
+/// O estado da tradução de uma resposta.
+#[derive(Debug, Default)]
+pub(super) struct Messages {
+    usage: TokenUsage,
+    stop: Option<StopReason>,
+    /// Os blocos de raciocínio abertos, por índice: o texto e a assinatura até aqui.
+    thinking: HashMap<usize, (String, String)>,
+}
+
+impl Messages {
+    /// Junta o uso que chegou ao anterior. Os valores da API são cumulativos: cada campo que vem
+    /// substitui o anterior, e o que falta ou vem `null` fica como estava (F12).
+    fn usage(&mut self, usage: Usage, steps: &mut VecDeque<Step>) {
+        let fields = [
+            (usage.input_tokens, &mut self.usage.input),
+            (usage.output_tokens, &mut self.usage.output),
+            (usage.cache_read_input_tokens, &mut self.usage.cache_read),
+            (
+                usage.cache_creation_input_tokens,
+                &mut self.usage.cache_write,
+            ),
+        ];
+        for (new, field) in fields {
+            if let Some(new) = new {
+                *field = new;
+            }
+        }
+        steps.push_back(Step::Event(StreamEvent::Usage(self.usage)));
+    }
+}
+
+impl SseMapper for Messages {
+    fn map(&mut self, event: SseEvent, steps: &mut VecDeque<Step>) {
+        let event: Event = match serde_json::from_str(&event.data) {
+            Ok(event) => event,
+            Err(error) => {
+                steps.push_back(Step::Failed(Failure {
+                    category: FailureCategory::Internal,
+                    status: None,
+                    message: format!("resposta ilegível da Anthropic: {error}"),
+                }));
+                return;
+            }
+        };
+        match event {
+            Event::MessageStart { message } => {
+                steps.push_back(Step::Event(StreamEvent::MessageStart { id: message.id }));
+                if let Some(usage) = message.usage {
+                    self.usage(usage, steps);
+                }
+            }
+            Event::ContentBlockStart {
+                index,
+                content_block,
+            } => match content_block {
+                Block::Text { text } => text_piece(index, text, steps),
+                Block::Thinking {
+                    thinking,
+                    signature,
+                } => {
+                    self.thinking.insert(index, (thinking.clone(), signature));
+                    thinking_piece(index, thinking, steps);
+                }
+                Block::Other => {}
+            },
+            Event::ContentBlockDelta { index, delta } => match delta {
+                Delta::Text { text } => text_piece(index, text, steps),
+                Delta::Thinking { thinking } => {
+                    if let Some((whole, _)) = self.thinking.get_mut(&index) {
+                        whole.push_str(&thinking);
+                    }
+                    thinking_piece(index, thinking, steps);
+                }
+                Delta::Signature { signature } => {
+                    if let Some((_, whole)) = self.thinking.get_mut(&index) {
+                        *whole = signature;
+                    }
+                }
+                Delta::Other => {}
+            },
+            Event::ContentBlockStop { index } => {
+                if let Some((thinking, signature)) = self.thinking.remove(&index) {
+                    // Sem assinatura, o raciocínio fica como os pedaços o montaram.
+                    if !signature.is_empty() {
+                        let reasoning = Reasoning::Anthropic {
+                            thinking,
+                            signature,
+                        };
+                        steps
+                            .push_back(Step::Event(StreamEvent::ThinkingDone { index, reasoning }));
+                    }
+                }
+            }
+            Event::MessageDelta { delta, usage } => {
+                if let Some(reason) = delta.stop_reason {
+                    self.stop = Some(stop_reason(&reason));
+                }
+                if let Some(usage) = usage {
+                    self.usage(usage, steps);
+                }
+            }
+            Event::MessageStop => {
+                steps.push_back(Step::Completed(self.stop.unwrap_or(StopReason::EndTurn)));
+            }
+            Event::Error { error } => {
+                steps.push_back(Step::Failed(super::unclassified(None, error.message)));
+            }
+            Event::Ping | Event::Other => {}
+        }
+    }
+
+    fn end_of_body(&mut self) -> Step {
+        Step::Failed(Failure {
+            category: FailureCategory::Network,
+            status: None,
+            message: "a resposta da Anthropic terminou antes do fim da mensagem".to_owned(),
+        })
+    }
+}
+
+fn text_piece(index: usize, text: String, steps: &mut VecDeque<Step>) {
+    if !text.is_empty() {
+        steps.push_back(Step::Event(StreamEvent::Text { index, text }));
+    }
+}
+
+fn thinking_piece(index: usize, text: String, steps: &mut VecDeque<Step>) {
+    if !text.is_empty() {
+        steps.push_back(Step::Event(StreamEvent::Thinking { index, text }));
+    }
+}
+
+/// O motivo de parada da Messages API entre os cinco da D14 (F11).
+///
+/// `model_context_window_exceeded` é um limite de saída; `pause_turn` e motivos que a API venha a
+/// criar contam como fim natural, como na referência.
+fn stop_reason(reason: &str) -> StopReason {
+    match reason {
+        "max_tokens" | "model_context_window_exceeded" => StopReason::MaxTokens,
+        "tool_use" => StopReason::ToolUse,
+        "stop_sequence" => StopReason::StopSequence,
+        "refusal" => StopReason::Refusal,
+        _ => StopReason::EndTurn,
+    }
+}
