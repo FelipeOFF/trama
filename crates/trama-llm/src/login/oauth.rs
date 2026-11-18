@@ -44,9 +44,15 @@ impl OAuthError {
     }
 }
 
-/// Se o código OAuth diz que o emissor recusou o cliente.
+/// Se o código OAuth diz que o emissor recusou o cliente; os dois últimos são do GitHub.
 pub(crate) fn refuses_client(error: &str) -> bool {
-    matches!(error, "invalid_client" | "unauthorized_client")
+    matches!(
+        error,
+        "invalid_client"
+            | "unauthorized_client"
+            | "incorrect_client_credentials"
+            | "device_flow_disabled"
+    )
 }
 
 /// Os tokens que um emissor devolve.
@@ -94,10 +100,12 @@ pub(crate) async fn post_form(
         .await?;
     let status = response.status().as_u16();
     let body = response.text().await?;
-    if (200..300).contains(&status) {
+    let error = serde_json::from_str::<OAuthError>(&body);
+    // O GitHub manda os erros OAuth com status 200: um corpo de sucesso com `error` é erro.
+    if (200..300).contains(&status) && error.is_err() {
         return Ok(Answer::Success(body));
     }
-    Ok(match serde_json::from_str::<OAuthError>(&body) {
+    Ok(match error {
         Ok(mut error) => {
             error.status = status;
             Answer::Error(error)

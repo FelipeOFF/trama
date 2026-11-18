@@ -182,6 +182,13 @@ pub struct OAuthTokens {
     /// A conta no emissor, como o `account_id` do ChatGPT.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account_id: Option<String>,
+    /// O endereço do emissor onde a pessoa entrou e onde o token é renovado, como o de um GitHub
+    /// Enterprise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issuer_url: Option<String>,
+    /// O endereço da API que o login descobriu, como o endpoint do Copilot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_url: Option<String>,
 }
 
 impl OAuthTokens {
@@ -192,6 +199,8 @@ impl OAuthTokens {
             access_token: None,
             expires_at: None,
             account_id: None,
+            issuer_url: None,
+            api_url: None,
         }
     }
 
@@ -207,6 +216,18 @@ impl OAuthTokens {
         self.account_id = Some(account_id.into());
         self
     }
+
+    /// Com o endereço do emissor onde a pessoa entrou.
+    pub fn with_issuer(mut self, issuer_url: impl Into<String>) -> Self {
+        self.issuer_url = Some(issuer_url.into());
+        self
+    }
+
+    /// Com o endereço da API que o login descobriu.
+    pub fn with_api(mut self, api_url: impl Into<String>) -> Self {
+        self.api_url = Some(api_url.into());
+        self
+    }
 }
 
 impl fmt::Debug for OAuthTokens {
@@ -215,6 +236,8 @@ impl fmt::Debug for OAuthTokens {
         f.debug_struct("OAuthTokens")
             .field("expires_at", &self.expires_at)
             .field("account_id", &self.account_id)
+            .field("issuer_url", &self.issuer_url)
+            .field("api_url", &self.api_url)
             .finish_non_exhaustive()
     }
 }
