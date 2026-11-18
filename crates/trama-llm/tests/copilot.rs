@@ -552,7 +552,24 @@ async fn a_turn_the_person_starts_goes_as_user_and_one_that_answers_tools_goes_a
 }
 
 #[tokio::test]
-async fn a_summary_goes_as_agent_on_the_panel_and_a_commit_message_as_user_on_other() {
+async fn a_turn_that_continues_after_the_assistant_goes_as_agent() {
+    let continuing = Request::new(
+        "gpt-6-mini",
+        vec![
+            message(Role::User, "explica o lib.rs"),
+            message(Role::Assistant, "O lib.rs"),
+        ],
+        1024,
+    );
+
+    assert_eq!(
+        intent_headers(continuing).await,
+        headers("agent", "conversation-agent")
+    );
+}
+
+#[tokio::test]
+async fn a_summary_goes_as_agent_on_the_panel_and_a_commit_message_as_agent_on_other() {
     let mut summary = Request::new("gpt-6-mini", vec![message(Role::User, "resuma")], 1024);
     summary.intent = Intent::Summary;
     let mut commit = Request::new("gpt-6-mini", vec![message(Role::User, "o diff")], 1024);
@@ -562,9 +579,10 @@ async fn a_summary_goes_as_agent_on_the_panel_and_a_commit_message_as_user_on_ot
         intent_headers(summary).await,
         headers("agent", "conversation-panel")
     );
+    // Só o prompt que a pessoa acabou de mandar numa conversa vai como `user` (F33).
     assert_eq!(
         intent_headers(commit).await,
-        headers("user", "conversation-other")
+        headers("agent", "conversation-other")
     );
 }
 

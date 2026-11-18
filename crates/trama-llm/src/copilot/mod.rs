@@ -9,7 +9,7 @@ use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use tokio_util::sync::CancellationToken;
-use trama_core::ContentBlock;
+use trama_core::{ContentBlock, Role};
 
 use crate::auth::Auth;
 use crate::chat::{ChatCompletions, Listing};
@@ -241,26 +241,36 @@ impl Provider for Copilot {
 }
 
 /// Os headers que dizem ao Copilot quem iniciou o request de modelo e para quê, como na
-/// referência. O turno que só devolve resultados de tools sai como `agent`; o que a pessoa
-/// começa, como `user`.
+/// referência. Só o request que responde a um prompt que a pessoa acabou de mandar numa conversa
+/// sai como `user`; a continuação depois de um tool result ou do assistant, o resumo e a mensagem
+/// de commit saem como `agent` (F33).
 fn intent_headers(request: &Request) -> [(&'static str, &'static str); 3] {
-    let answers_tools = request.messages.last().is_some_and(|message| {
-        message
-            .content
-            .iter()
-            .any(|block| matches!(block, ContentBlock::ToolResult { .. }))
-    });
-    let (initiator, intent) = match request.intent {
-        Intent::Conversation if answers_tools => ("agent", "conversation-agent"),
-        Intent::Conversation => ("user", "conversation-agent"),
-        Intent::Summary => ("agent", "conversation-panel"),
-        Intent::CommitMessage => ("user", "conversation-other"),
+    let intent = match request.intent {
+        Intent::Conversation => "conversation-agent",
+        Intent::Summary => "conversation-panel",
+        Intent::CommitMessage => "conversation-other",
+    };
+    let initiator = if request.intent == Intent::Conversation && answers_a_prompt(request) {
+        "user"
+    } else {
+        "agent"
     };
     [
         ("x-initiator", initiator),
         ("x-interaction-type", intent),
         ("openai-intent", intent),
     ]
+}
+
+/// Se a última mensagem é um prompt da pessoa, e não a volta de um tool result.
+fn answers_a_prompt(request: &Request) -> bool {
+    request.messages.last().is_some_and(|message| {
+        message.role == Role::User
+            && !message
+                .content
+                .iter()
+                .any(|block| matches!(block, ContentBlock::ToolResult { .. }))
+    })
 }
 
 /// Os headers do Copilot são fixos e sempre válidos.
