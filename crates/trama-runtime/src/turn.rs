@@ -4,10 +4,13 @@ use std::time::Duration;
 
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
+use trama_acp::RequestId;
+use trama_core::external::ExternalEvent;
 use trama_core::{ContentBlock, FailureCategory, ThreadId, Turn, TurnId};
+use trama_db::SyncWarning;
 use trama_llm::CancellationToken;
 
-use crate::{ModelSpec, RuntimeError};
+use crate::{ElicitationPrompt, ModelSpec, PermissionPrompt, RuntimeError};
 
 /// O que a pessoa manda a uma thread: os blocos e, quando ela escolhe, o modelo do turno.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -82,6 +85,23 @@ pub enum TurnEvent {
         /// A mensagem da falha da tentativa descartada.
         message: String,
     },
+    /// Uma atualização do agente externo, como um pedaço da resposta, o card de uma tool call ou
+    /// o plano (G03). Ela já está aplicada ao conteúdo externo do turno.
+    External(ExternalEvent),
+    /// Um pedido de permissão do agente externo, que espera a escolha (G12).
+    Permission(PermissionPrompt),
+    /// Uma pergunta do agente externo, que espera a resposta (G13).
+    Elicitation(ElicitationPrompt),
+    /// O agente avisou que a página de uma elicitation em url terminou.
+    ElicitationComplete { elicitation_id: String },
+    /// O agente desistiu de um pedido antes da resposta; ele não espera mais a resposta.
+    Withdrawn(RequestId),
+    /// O checkout foi sincronizado com a árvore depois do turno do agente externo (G04), com os
+    /// avisos do sync.
+    Synced { warnings: Vec<SyncWarning> },
+    /// O sync do checkout depois do turno do agente externo falhou; as mudanças dele entram no
+    /// próximo sync.
+    SyncFailed { message: String },
 }
 
 /// Como um turno terminou.
@@ -143,6 +163,7 @@ impl TurnHandle {
     /// Espera o turno terminar e devolve o desfecho. Os eventos que ainda não foram lidos são
     /// descartados.
     pub async fn outcome(self) -> Result<TurnOutcome, RuntimeError> {
+        drop(self.events);
         self.task.await.map_err(|_| RuntimeError::Stopped)?
     }
 }
