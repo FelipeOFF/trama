@@ -85,6 +85,10 @@ A volta de um turno em `waiting` a `streaming` no horário em que o limite de us
 O serviço de modelo que responde a um turno, como Anthropic, OpenAI ou um serviço compatível com a API da OpenAI.
 _Avoid_: Backend, LLM
 
+**Credencial**:
+A chave de API ou os tokens de um login por assinatura com que o Trama fala com um provider em nome da pessoa. Fica guardada cifrada no computador dela; a variável de ambiente do provider passa na frente.
+_Avoid_: Segredo, auth
+
 **Categoria de falha**:
 O motivo, entre os que o provider sabe distinguir, pelo qual um turno terminou em `failed`, como limite de uso, sobrecarga ou credencial recusada.
 

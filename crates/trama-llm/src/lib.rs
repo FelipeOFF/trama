@@ -9,6 +9,7 @@
 
 pub mod anthropic;
 mod content;
+pub mod credentials;
 mod event;
 mod provider;
 mod sse;

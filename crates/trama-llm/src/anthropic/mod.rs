@@ -3,11 +3,13 @@
 mod events;
 
 use std::fmt;
+use std::sync::Arc;
 
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 use trama_core::{ContentBlock, FailureCategory, Reasoning, Role};
 
+use crate::credentials::{self, Credentials, ProviderId};
 use crate::stream::{self, SseAttempt};
 use crate::{EventStream, Failure, Provider, Request};
 
@@ -20,16 +22,35 @@ const API_VERSION: &str = "2023-06-01";
 /// A Anthropic, com uma chave de API e um endereço base.
 #[derive(Clone)]
 pub struct Anthropic {
-    api_key: String,
+    auth: Auth,
     base_url: String,
     client: reqwest::Client,
+}
+
+/// De onde vem a chave de cada request.
+#[derive(Clone)]
+enum Auth {
+    /// A chave que quem chamou passou.
+    Key(String),
+    /// A chave resolvida a cada request: a variável de ambiente, senão a guardada.
+    Credentials(Arc<Credentials>),
 }
 
 impl Anthropic {
     /// O provider no endereço padrão, com `api_key`.
     pub fn new(api_key: impl Into<String>) -> Self {
+        Anthropic::with_auth(Auth::Key(api_key.into()))
+    }
+
+    /// O provider no endereço padrão, com a chave resolvida nas credenciais a cada request:
+    /// `ANTHROPIC_API_KEY`, senão a chave guardada.
+    pub fn from_credentials(credentials: Arc<Credentials>) -> Self {
+        Anthropic::with_auth(Auth::Credentials(credentials))
+    }
+
+    fn with_auth(auth: Auth) -> Self {
         Anthropic {
-            api_key: api_key.into(),
+            auth,
             base_url: DEFAULT_BASE_URL.to_owned(),
             client: reqwest::Client::new(),
         }
@@ -57,12 +78,22 @@ impl Provider for Anthropic {
         let http = self
             .client
             .post(url)
-            .header("x-api-key", self.api_key.trim())
             .header("anthropic-version", API_VERSION)
             .header("content-type", "application/json")
             .body(body(&request).to_string());
+        let auth = self.auth.clone();
         stream::spawn(cancel, async move {
-            let response = http.send().await.map_err(|error| stream::network(&error))?;
+            let api_key = match auth {
+                Auth::Key(key) => key,
+                Auth::Credentials(credentials) => {
+                    credentials::api_key(credentials, ProviderId::Anthropic).await?
+                }
+            };
+            let response = http
+                .header("x-api-key", api_key.trim())
+                .send()
+                .await
+                .map_err(|error| stream::network(&error))?;
             let status = response.status();
             if !status.is_success() {
                 let message = response.text().await.unwrap_or_default();

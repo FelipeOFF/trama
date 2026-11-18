@@ -4,6 +4,7 @@
 // Cada arquivo de teste usa só uma parte deste módulo.
 #![allow(dead_code, unused_imports)]
 
+pub mod keys;
 pub mod server;
 
 use std::time::Duration;
@@ -12,6 +13,7 @@ use serde_json::Value;
 use trama_core::{ContentBlock, Message, MessageId, Role, ThreadId, Timestamp, TurnId};
 use trama_llm::{EventStream, StreamEvent};
 
+pub use keys::MemoryKey;
 pub use server::{Ending, Piece, Recorded, Reply, TestServer};
 
 /// Quanto um teste espera pelo stream antes de desistir, para um defeito não travar a suíte.
