@@ -40,14 +40,15 @@ pub enum StreamEvent {
         name: String,
         input: Value,
     },
-    /// O uso de tokens até aqui; substitui o anterior.
+    /// O uso de tokens do turno até aqui, com o das tentativas descartadas; substitui o anterior.
     Usage(TokenUsage),
     /// A tentativa falhou com um erro temporário e o request vai ser refeito do zero depois da
     /// espera (F05, F21).
     ///
-    /// Descarte os blocos e o uso que chegaram desde o início do stream ou desde o aviso
-    /// anterior: a resposta da próxima tentativa os substitui. Mostre o aviso só quando a espera
-    /// for de 3 s ou mais (F03).
+    /// Descarte os blocos que chegaram desde o início do stream ou desde o aviso anterior: a
+    /// resposta da próxima tentativa os substitui. O uso da tentativa descartada continua no uso
+    /// do turno, que os próximos [`StreamEvent::Usage`] e o fim já trazem somado (F32). Mostre o
+    /// aviso só quando a espera for de 3 s ou mais (F03).
     Retrying {
         /// Quantas vezes o request já foi refeito, contando esta: 1 na primeira.
         attempt: u32,
@@ -68,7 +69,8 @@ pub struct StreamEnd {
     /// parcial no cancelado e na falha. Depois de um [`StreamEvent::Retrying`], só os da
     /// tentativa nova.
     pub content: Vec<ContentBlock>,
-    /// O último uso que o provider informou na tentativa, se informou algum.
+    /// O uso do turno: o das tentativas descartadas mais o último que o provider informou na
+    /// tentativa em curso, se algum foi informado.
     pub usage: Option<TokenUsage>,
 }
 

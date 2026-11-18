@@ -70,3 +70,26 @@ Pesquisa na referência: `docs/research/m3b-reference-acp.md`.
 | G13 `acp-elicitation` | Como na referência: o pedido de elicitation (form ou url) é entregue a quem chama, que responde, recusa ou cancela. |
 | G14 `acp-test-seams` | Um agente falso, binário de teste que fala ACP v2 por stdio com roteiro (updates, permissões, elicitation, erros, login, sessão perdida, processo que morre), e um teste real com o `claude-agent-acp` instalado, desligado por padrão. |
 | G15 `acp-stop-reasons` | Os motivos de parada do agente viram os da D14: `end_turn`, `max_tokens` e `refusal` passam direto, `max_turn_requests` vira `max_tokens`, e `cancelled` termina o turno como cancelado. (Proposta do Claude; o Felipe pode reabrir.) |
+
+## Rodada 4 (achados da implementação da M3a)
+
+| Id | Decisão |
+|---|---|
+| F29 `openai-401` | Como na referência: a ordem `code`, depois `type`, depois status vale também para a chave inválida da OpenAI. O 401 com `type: invalid_request_error` e `code: invalid_api_key` vira `InvalidRequest`, o hook recebe `invalid_request`, e o WebSocket cai para SSE antes de falhar. |
+| F30 `openai-reasoning` | Como na referência: as capacidades dos modelos da OpenAI vêm de uma tabela fixa (gpt-5.6-sol, terra e luna com esforço de `low` a `max` e contexto de 372 mil; gpt-5.5, 5.4 e 5.4-mini de `low` a `xhigh`, com 272 mil) e do catálogo de modelos do backend do ChatGPT (`context_window`, `supported_reasoning_levels`, `default_reasoning_level`). O request leva `reasoning: {effort, summary: "auto"}`; com thinking desligado, `effort: "none"` quando o modelo aceita, senão sem `reasoning`. |
+
+## Rodada 5 (achados da implementação)
+
+| Id | Decisão |
+|---|---|
+| F31 `openrouter-referer` | O request do OpenRouter não leva `http-referer`, só `x-openrouter-title: Trama`, para nenhum dado da conta nem do repositório do Felipe sair do computador. |
+| G16 `acp-instruction-excludes` | Substitui a parte de exclusões da G10. Os arquivos de instrução considerados são `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`, `AGENT.md` e `.claude/CLAUDE.md`. O agente continua lendo os que estão dentro do workspace, no home (`~`) e em `~/.claude`; os das outras pastas acima do checkout entram nas exclusões do `_meta`. |
+
+## Rodada 6 (revisão de código da M3a)
+
+| Id | Decisão |
+|---|---|
+| F32 `retry-usage` | No retry, o conteúdo parcial da tentativa que falhou continua descartado (F21), mas o uso dela é somado ao uso do turno, para o custo refletir o que o provider cobrou. |
+| F33 `copilot-initiator` | O `x-initiator` do Copilot é `user` só quando o request responde a um prompt que a pessoa acabou de mandar numa conversa. Continuação depois de tool result, resumo e mensagem de commit vão como `agent`. |
+| F34 `opencode-zen-key` | Como na referência: a chave do OpenCode Zen também é conferida no endpoint de uso. Um 401 recusa a chave; o 403 só recusa a chave do Go. |
+| F35 `renewal-store-failure` | Quando o Trama renova o token de uma assinatura e não consegue gravá-lo nas credenciais cifradas, a falha é `Internal`, com a mensagem de que não deu para guardar o login renovado. |

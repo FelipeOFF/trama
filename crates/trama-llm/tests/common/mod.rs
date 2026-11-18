@@ -5,8 +5,16 @@
 #![allow(dead_code, unused_imports)]
 
 pub mod anthropic;
+pub mod chat;
+pub mod copilot;
+pub mod external;
+pub mod gemini;
 pub mod keys;
+pub mod login;
+pub mod openai;
+pub mod opencode;
 pub mod server;
+pub mod websocket;
 
 use std::time::Duration;
 
@@ -16,6 +24,7 @@ use trama_llm::{EventStream, StreamEvent};
 
 pub use keys::MemoryKey;
 pub use server::{Ending, Piece, Recorded, Reply, TestServer};
+pub use websocket::{Heard, WsEnding, WsFrame, WsReply};
 
 /// Quanto um teste espera pelo stream antes de desistir, para um defeito não travar a suíte.
 pub const PATIENCE: Duration = Duration::from_secs(10);
