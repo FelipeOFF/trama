@@ -88,15 +88,6 @@ pub enum Effort {
 }
 
 impl Effort {
-    /// Todos os níveis, do menor ao maior.
-    pub const ALL: [Effort; 5] = [
-        Effort::Low,
-        Effort::Medium,
-        Effort::High,
-        Effort::XHigh,
-        Effort::Max,
-    ];
-
     /// O nome do nível, como ele vai no request.
     pub const fn as_str(self) -> &'static str {
         match self {
