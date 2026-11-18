@@ -404,6 +404,71 @@ async fn read_file_returns_the_outline_of_a_large_file_with_symbols() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn outlines_and_grep_keep_real_symbols_after_multiline_strings() {
+    let project = Project::new().await;
+    let source = "fn before() {\n    let text = \"a\\\nb\";\n    let sample = r#\"\nfn phantom() {}\n\"#;\n}\nfn after() {\n    target();\n}\n";
+    project.file(
+        "src/strings.rs",
+        &(source.to_owned() + &"// padding to make the source larger than one page\n".repeat(500)),
+    );
+
+    let outline = project
+        .call("read_file", json!({ "path": "src/strings.rs" }))
+        .await;
+    assert!(!outline.is_error);
+    assert!(
+        outline
+            .content
+            .ends_with("fn before (lines 1-7)\nfn after (lines 8-10)\n"),
+        "{outline:?}"
+    );
+    assert!(!outline.content.contains("phantom"));
+    let found = project
+        .call(
+            "grep",
+            json!({ "pattern": "target", "path": "src/strings.rs" }),
+        )
+        .await;
+    assert_eq!(
+        found,
+        Answer::ok("## src/strings.rs:9 › fn after\n8-fn after() {\n9:    target();\n10-}\n")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn outlines_and_grep_keep_typescript_bodies_with_return_types_and_regexes() {
+    let project = Project::new().await;
+    let source = "function make(): { value: number } {\n  return { value: 1 };\n}\nexport const load = (\n id: number,\n) => {\n  const pattern = /}/;\n  return make();\n};\n";
+    project.file(
+        "src/typed.ts",
+        &(source.to_owned() + &"// padding to make the source larger than one page\n".repeat(500)),
+    );
+
+    let outline = project
+        .call("read_file", json!({ "path": "src/typed.ts" }))
+        .await;
+    assert!(!outline.is_error);
+    assert!(
+        outline
+            .content
+            .ends_with("function make (lines 1-3)\nconst load (lines 4-9)\n"),
+        "{outline:?}"
+    );
+    let found = project
+        .call(
+            "grep",
+            json!({ "pattern": "return make", "path": "src/typed.ts" }),
+        )
+        .await;
+    assert_eq!(
+        found,
+        Answer::ok(
+            "## src/typed.ts:8 › const load\n4-export const load = (\n5- id: number,\n6-) => {\n7-  const pattern = /}/;\n8:  return make();\n9-};\n"
+        )
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn grep_expands_a_match_deep_in_a_symbol_to_its_head_and_neighbours() {
     let project = Project::new().await;
     project.file("src/grande.rs", &large_rust());

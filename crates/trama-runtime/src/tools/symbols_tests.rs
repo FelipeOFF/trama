@@ -223,3 +223,96 @@ fn an_unclosed_block_ends_with_the_file() {
         [entry(0, "class A", 1, 3), entry(1, "def b", 2, 3)]
     );
 }
+
+#[test]
+fn escaped_newlines_keep_symbol_positions_aligned_with_source_lines() {
+    let text = "fn first() {\n    let text = \"a\\\nb\";\n    marker();\n}\nfn second() {\n    marker();\n}\n";
+    assert_eq!(
+        outline("a.rs", text),
+        [entry(0, "fn first", 1, 5), entry(0, "fn second", 6, 8)]
+    );
+    assert_eq!(
+        outline("a.rs", "fn unfinished() {\n let x = \"ends with escape\\"),
+        [entry(0, "fn unfinished", 1, 2)]
+    );
+}
+
+#[test]
+fn declarations_in_comments_and_strings_are_not_symbols() {
+    let text = r###"/* outer
+/* nested */
+fn commented() {}
+*/
+fn real() {
+    let sample = r##"
+fn fake() {}
+"##;
+    marker();
+}
+"###;
+    assert_eq!(outline("a.rs", text), [entry(0, "fn real", 5, 10)]);
+    assert_eq!(
+        outline(
+            "a.rs",
+            "fn raw() {\n let text = r\"\\\";\n}\nfn next() {}\n"
+        ),
+        [entry(0, "fn raw", 1, 3), entry(0, "fn next", 4, 4)]
+    );
+    assert_eq!(
+        outline(
+            "a.rs",
+            "fn bytes() {\n let text = br#\"\"}\nfn fake() {}\n\"#;\n}\nfn next() {}\n"
+        ),
+        [entry(0, "fn bytes", 1, 5), entry(0, "fn next", 6, 6)]
+    );
+}
+
+#[test]
+fn javascript_regex_literals_do_not_close_the_enclosing_symbol() {
+    let text = "function test(value) {\n  const pattern = /[}/]/;\n  const escaped = /\\/}/g;\n  const ratio = 8 / 2;\n  return /}/.test(value);\n}\n";
+    assert_eq!(outline("a.js", text), [entry(0, "function test", 1, 6)]);
+}
+
+#[test]
+fn division_and_jsx_do_not_start_regex_literals() {
+    for body in [
+        "return obj.return / y;",
+        "return x++ / y;",
+        "return x-- / y;",
+        "return <div>Hello</div>;",
+    ] {
+        let source =
+            format!("function first(obj, x, y) {{ {body} }}\nfunction next() {{ return 1; }}\n");
+        assert_eq!(
+            outline("a.jsx", &source),
+            [
+                entry(0, "function first", 1, 1),
+                entry(0, "function next", 2, 2)
+            ],
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn typescript_object_return_types_and_multiline_arrows_keep_their_bodies() {
+    let text = "function make(): { value: number } {\n  return { value: 1 };\n}\nexport const load = (\n id: number,\n): { value: number } => {\n  return make();\n};\n";
+    assert_eq!(
+        outline("a.ts", text),
+        [
+            entry(0, "function make", 1, 3),
+            entry(0, "const load", 4, 8)
+        ]
+    );
+    assert_eq!(
+        outline(
+            "a.ts",
+            "function choice(): { a: number } | { b: number } {\n return { a: 1 };\n}\n"
+        ),
+        [entry(0, "function choice", 1, 3)]
+    );
+    assert_eq!(
+        outline("a.ts", "declare function incomplete(): { value: number }\n"),
+        [entry(0, "function incomplete", 1, 1)]
+    );
+}

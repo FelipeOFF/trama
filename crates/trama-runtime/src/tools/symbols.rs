@@ -105,7 +105,7 @@ const LANGUAGES: [Language; 7] = [
     },
     Language {
         extensions: &["js", "jsx", "mjs", "cjs", "ts", "tsx", "mts", "cts"],
-        blocks: Blocks::Braces(Syntax::CLike),
+        blocks: Blocks::Braces(Syntax::JavaScript),
         declarations: &[
             declaration(
                 r"^\s*(?:export\s+(?:default\s+)?)?(?:declare\s+)?(?:abstract\s+)?(?:async\s+)?(?P<label>(?:function\*?|class|interface|enum|namespace)\s+[A-Za-z_$][\w$]*)",
@@ -152,7 +152,11 @@ pub fn symbols(path: &Path, text: &str) -> Vec<Symbol> {
     };
     let lines: Vec<&str> = text.lines().collect();
     let found = match language.blocks {
-        Blocks::Braces(syntax) => in_braces(language, &lines, &braces::scan(text, syntax)),
+        Blocks::Braces(syntax) => {
+            let braces = braces::scan(text, syntax);
+            let code: String = braces.code.iter().collect();
+            in_braces(language, &code.lines().collect::<Vec<_>>(), &braces)
+        }
         Blocks::Indent => by_indent(language, &lines),
         Blocks::Headings => by_headings(language, &lines),
     };
@@ -188,8 +192,10 @@ fn declarations(language: &Language, lines: &[&str]) -> Vec<(usize, String, bool
         .collect();
     let mut found = Vec::new();
     for (index, line) in lines.iter().enumerate() {
+        let signature = continued_signature(language, lines, index);
+        let candidate = signature.as_deref().unwrap_or(line);
         let matched = patterns.iter().find_map(|(regex, needs_body)| {
-            let label = regex.captures(line)?.name("label")?.as_str().trim();
+            let label = regex.captures(candidate)?.name("label")?.as_str().trim();
             let statement = STATEMENTS.contains(&label)
                 || (*needs_body && STATEMENTS.contains(&first_word(line)));
             (!statement).then(|| (label.to_owned(), *needs_body))
@@ -199,6 +205,21 @@ fn declarations(language: &Language, lines: &[&str]) -> Vec<(usize, String, bool
         }
     }
     found
+}
+
+fn continued_signature(language: &Language, lines: &[&str], line: usize) -> Option<String> {
+    if !matches!(language.blocks, Blocks::Braces(Syntax::JavaScript)) {
+        return None;
+    }
+    let start = lines[line].trim_start();
+    let start = start.strip_prefix("export ").unwrap_or(start);
+    if !["const ", "let ", "var "]
+        .iter()
+        .any(|prefix| start.starts_with(prefix))
+    {
+        return None;
+    }
+    Some(lines[line..lines.len().min(line + SIGNATURE_LINES + 1)].join("\n"))
 }
 
 fn first_word(text: &str) -> &str {
@@ -219,14 +240,51 @@ fn in_braces(language: &Language, lines: &[&str], braces: &Braces) -> Vec<Symbol
                 .get(index + 1)
                 .map_or(usize::MAX, |(next, _, _)| *next);
             let until = (line + SIGNATURE_LINES).min(next - 1);
-            let end = match braces.first_stop(*line, until).map(|stop| stop.closes_at) {
-                Some(Some(close)) => close.min(last_line),
-                _ if *needs_body => return None,
-                Some(None) | None => *line,
-            };
+            let end =
+                match declaration_stop(language, braces, *line, until).map(|stop| stop.closes_at) {
+                    Some(Some(close)) => close.min(last_line),
+                    _ if *needs_body => return None,
+                    Some(None) | None => *line,
+                };
             Some(symbol(label.clone(), *line, end))
         })
         .collect()
+}
+
+fn declaration_stop(
+    language: &Language,
+    braces: &Braces,
+    line: usize,
+    until: usize,
+) -> Option<braces::Stop> {
+    let first = braces.first_stop(line, until)?;
+    if !matches!(language.blocks, Blocks::Braces(Syntax::JavaScript)) || first.closes_at.is_none() {
+        return Some(first);
+    }
+    let prefix: String = braces.code[braces.line_starts[line]..first.offset]
+        .iter()
+        .collect();
+    let typed = prefix.rsplit_once(')').is_some_and(|(_, tail)| {
+        let tail = tail.trim();
+        tail.starts_with(':') && tail.ends_with([':', '<', '|', '&', ',', '('])
+    });
+    if !typed {
+        return Some(first);
+    }
+    let mut after = first.after;
+    for stop in braces.stops.iter().filter(|stop| {
+        stop.offset >= first.after
+            && stop.line <= until
+            && stop.scope == first.scope
+            && stop.depth == first.depth
+    }) {
+        let between: String = braces.code[after..stop.offset].iter().collect();
+        after = stop.after;
+        if !between.trim_end().ends_with(['|', '&', '<', ',']) {
+            return Some(*stop);
+        }
+    }
+    None
 }
 
 /// Os símbolos de uma linguagem por indentação: cada declaração vai até a última linha antes da
