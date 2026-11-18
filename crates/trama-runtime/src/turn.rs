@@ -163,6 +163,7 @@ impl TurnHandle {
     /// Espera o turno terminar e devolve o desfecho. Os eventos que ainda não foram lidos são
     /// descartados.
     pub async fn outcome(self) -> Result<TurnOutcome, RuntimeError> {
+        drop(self.events);
         self.task.await.map_err(|_| RuntimeError::Stopped)?
     }
 }

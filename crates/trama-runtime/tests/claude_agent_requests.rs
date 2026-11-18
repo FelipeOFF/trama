@@ -101,6 +101,38 @@ async fn requests_nobody_answers_go_to_the_agent_as_cancelled_and_the_turn_goes_
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn waiting_only_for_the_outcome_dismisses_unread_requests() {
+    let server = TestServer::start().await;
+    let script = ask_permission(turn(), json!(7)).response(json!(7));
+    let fake = FakeAgent::new([ask_form(script, json!("el-1"))
+        .response(json!("el-1"))
+        .idle("sess-1", "end_turn")]);
+    let env = Env::with_agent(&server, &fake).await;
+
+    let handle = start(&env).await;
+    let thread = handle.thread();
+    let outcome = tokio::time::timeout(PATIENCE, handle.outcome())
+        .await
+        .expect("os pedidos não lidos impediram o turno de terminar")
+        .unwrap();
+
+    assert_eq!(outcome.turn.state, completed());
+    assert_eq!(
+        fake.answers(&json!(7)),
+        [json!({"outcome": {"outcome": "cancelled"}})]
+    );
+    assert_eq!(fake.answers(&json!("el-1")), [json!({"action": "cancel"})]);
+    assert_eq!(
+        env.other_connection()
+            .load_transcript(thread)
+            .unwrap()
+            .turns[0]
+            .turn,
+        outcome.turn
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_permission_request_shows_the_options_and_takes_the_chosen_one() {
     let server = TestServer::start().await;
     let fake = FakeAgent::new([ask_permission(turn(), json!(7))
