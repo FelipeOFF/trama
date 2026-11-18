@@ -13,10 +13,10 @@ use std::time::Duration;
 
 use common::{blocks, collect_within, message};
 use serde_json::json;
-use trama_core::{ContentBlock, Reasoning, Role, StopReason};
+use trama_core::{ContentBlock, Reasoning, Role, StopReason, ThreadId};
 use trama_llm::{
-    CancellationToken, Effort, OpenAi, Outcome, Provider, Request, StreamEnd, StreamEvent,
-    Thinking, ToolDefinition,
+    CancellationToken, Effort, OpenAi, Outcome, Provider, Request, RetryPolicy, StreamEnd,
+    StreamEvent, Thinking, ToolDefinition,
 };
 
 const DEFAULT_MODEL: &str = "gpt-5.6";
@@ -170,5 +170,47 @@ async fn the_real_api_lists_the_models() {
         models.iter().any(|listed| listed.id == model()),
         "{} não está na listagem: {models:?}",
         model()
+    );
+}
+
+#[tokio::test]
+#[ignore = "fala com a API real da OpenAI; rode com OPENAI_API_KEY e --ignored"]
+async fn the_real_api_answers_two_turns_of_a_thread_over_the_websocket() {
+    let Some(key) = key() else { return };
+    // O SSE aponta para um endereço sem servidor: se o WebSocket falhar, o fallback falha também.
+    let provider = OpenAi::new(key)
+        .with_base_url("http://127.0.0.1:9/v1")
+        .with_retry(RetryPolicy::never())
+        .with_env(|_| None);
+    let thread = ThreadId::new();
+    let ask = message(
+        Role::User,
+        "Responda só com a palavra trama, em minúsculas.",
+    );
+    let mut first = Request::new(model(), vec![ask.clone()], 2048);
+    first.session = Some(thread);
+
+    let (events, end) = end_of(&provider, first.clone()).await;
+
+    assert_eq!(
+        end.outcome,
+        Outcome::Completed {
+            stop: StopReason::EndTurn
+        },
+        "{events:?}"
+    );
+    let mut second = first;
+    second.messages = vec![
+        ask,
+        blocks(Role::Assistant, end.content),
+        message(Role::User, "Agora responda só com a palavra fio."),
+    ];
+    let (events, end) = end_of(&provider, second).await;
+    assert_eq!(
+        end.outcome,
+        Outcome::Completed {
+            stop: StopReason::EndTurn
+        },
+        "{events:?}"
     );
 }

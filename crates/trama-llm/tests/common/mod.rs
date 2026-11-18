@@ -9,6 +9,7 @@ pub mod gemini;
 pub mod keys;
 pub mod openai;
 pub mod server;
+pub mod websocket;
 
 use std::time::Duration;
 
@@ -18,6 +19,7 @@ use trama_llm::{EventStream, StreamEvent};
 
 pub use keys::MemoryKey;
 pub use server::{Ending, Piece, Recorded, Reply, TestServer};
+pub use websocket::{Heard, WsEnding, WsFrame, WsReply};
 
 /// Quanto um teste espera pelo stream antes de desistir, para um defeito não travar a suíte.
 pub const PATIENCE: Duration = Duration::from_secs(10);
