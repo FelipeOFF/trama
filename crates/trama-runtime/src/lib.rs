@@ -4,7 +4,9 @@
 //! thread própria, e o código async fala com ela por mensagens. O runtime resolve o workspace de
 //! um diretório, abre threads ou manda o prompt a uma que já existe e executa os turnos delas
 //! contra o provider, gravando o parcial da resposta enquanto ela chega (H20) e o fim do turno
-//! numa transação só. Também lista as threads de um workspace e lê o transcript delas.
+//! numa transação só. O prompt de sistema é montado no início de cada turno, com as instruções
+//! pessoais e as do projeto relidas do disco (H16, H30). O runtime também lista as threads de um
+//! workspace e lê o transcript delas.
 //!
 //! Cada turno em execução tem um [`TurnHandle`]: os [`TurnEvent`]s chegam por ele enquanto o
 //! turno anda, e o [`TurnOutcome`] sai dele no fim. O CLI e a UI são clientes desta API.
@@ -16,10 +18,12 @@ mod bridge;
 mod draft;
 mod error;
 mod instance;
+mod instructions;
 mod model;
 mod options;
 mod provider_turn;
 mod runtime;
+mod system_prompt;
 mod threads;
 mod turn;
 
