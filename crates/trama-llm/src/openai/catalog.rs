@@ -11,7 +11,7 @@ use serde::Deserialize;
 use trama_core::FailureCategory;
 
 use super::failure;
-use crate::{Effort, Failure, Model, ThinkingMode, stream};
+use crate::{Effort, Failure, Model, ThinkingMode, http};
 
 /// A versão de cliente que o pedido do catálogo informa, como na referência.
 const CLIENT_VERSION: &str = "0.999.0";
@@ -69,22 +69,8 @@ pub(crate) async fn fetch(
 
 /// Manda o pedido e lê a listagem, ou devolve a falha da resposta de erro.
 async fn read(http: reqwest::RequestBuilder) -> Result<Vec<Listed>, Failure> {
-    let response = http.send().await.map_err(|error| stream::network(&error))?;
-    let status = response.status();
-    if !status.is_success() {
-        return Err(failure::error_response(response).await);
-    }
-    let body = response
-        .text()
-        .await
-        .map_err(|error| stream::network(&error))?;
-    let listing: Listing = serde_json::from_str(&body).map_err(|error| {
-        Failure::new(
-            FailureCategory::Internal,
-            Some(status.as_u16()),
-            format!("catálogo ilegível do ChatGPT: {error}"),
-        )
-    })?;
+    let listing: Listing =
+        http::json(http, "do catálogo do ChatGPT", failure::error_response).await?;
     Ok(listing.models)
 }
 

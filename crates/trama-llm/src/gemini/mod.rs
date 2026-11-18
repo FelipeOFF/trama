@@ -14,7 +14,8 @@ use trama_core::{FailureCategory, ThreadId};
 
 use crate::auth::Auth;
 use crate::credentials::{Credentials, ProviderId};
-use crate::headers::{Headers, InvalidHeader};
+use crate::headers::InvalidHeader;
+use crate::http::{self, Service};
 use crate::stream::{self, SseAttempt};
 use crate::{EventStream, Failure, Model, ModelsFuture, Provider, Request, RetryPolicy, failure};
 
@@ -27,16 +28,11 @@ const DEFAULT_VERSION: &str = "/v1beta";
 /// O Gemini, com uma chave de API e um endereço base.
 #[derive(Clone)]
 pub struct Gemini {
-    auth: Auth,
-    base_url: String,
+    service: Service,
     /// A versão no caminho: `/v1beta` no Google, `/v1` no OpenCode.
     version: &'static str,
-    /// Os headers extras de quem fala o Gemini fora do Google.
-    headers: Headers,
     /// Se a chave vai também em `Authorization: Bearer`, como pede o OpenCode.
     bearer: bool,
-    client: reqwest::Client,
-    retry: RetryPolicy,
 }
 
 impl Gemini {
@@ -53,13 +49,9 @@ impl Gemini {
 
     fn with_auth(auth: Auth) -> Self {
         Gemini {
-            auth,
-            base_url: DEFAULT_BASE_URL.to_owned(),
+            service: Service::new(DEFAULT_BASE_URL, auth),
             version: DEFAULT_VERSION,
-            headers: Headers::default(),
             bearer: false,
-            client: crate::http::client(crate::http::CONNECT_TIMEOUT),
-            retry: RetryPolicy::default(),
         }
     }
 
@@ -74,34 +66,30 @@ impl Gemini {
     }
 
     pub(crate) fn add_header(&mut self, name: &str, value: &str) -> Result<(), InvalidHeader> {
-        self.headers.push(name, value)
+        self.service.add_header(name, value)
     }
 
     /// Troca o endereço base, para um proxy ou o servidor local dos testes.
     pub fn with_base_url(mut self, base_url: impl Into<String>) -> Self {
-        self.base_url = base_url.into();
+        self.service.base_url = base_url.into();
         self
     }
 
     /// Troca quanto o provider espera a conexão abrir; o padrão é 10 s.
     pub fn with_connect_timeout(mut self, connect_timeout: Duration) -> Self {
-        self.client = crate::http::client(connect_timeout);
+        self.service.set_connect_timeout(connect_timeout);
         self
     }
 
     /// Troca a política de retry.
     pub fn with_retry(mut self, retry: RetryPolicy) -> Self {
-        self.retry = retry;
+        self.service.retry = retry;
         self
     }
 
     /// O endereço de um caminho da API depois da versão, como `/models`.
     fn url(&self, path: &str) -> String {
-        format!(
-            "{}{}{path}",
-            self.base_url.trim_end_matches('/'),
-            self.version
-        )
+        self.service.url(&format!("{}{path}", self.version))
     }
 
     /// Um request à API com os headers extras da thread `thread` e a chave, quando há uma.
@@ -112,7 +100,7 @@ impl Gemini {
         thread: Option<ThreadId>,
         api_key: Option<&str>,
     ) -> reqwest::RequestBuilder {
-        let http = self.headers.apply(self.client.request(method, url), thread);
+        let http = self.service.request(method, url, thread);
         match api_key {
             Some(api_key) if self.bearer => http
                 .header("x-goog-api-key", api_key.trim())
@@ -138,7 +126,7 @@ impl Gemini {
 impl Gemini {
     /// Todos os modelos da listagem, página por página.
     async fn list_models(&self) -> Result<Vec<Model>, Failure> {
-        let api_key = self.auth.key().await?;
+        let api_key = self.service.auth.key().await?;
         let mut models = Vec::new();
         let mut token: Option<String> = None;
         loop {
@@ -170,32 +158,16 @@ impl Gemini {
     }
 }
 
-/// Lê a resposta JSON de um request: status fora de 2xx vira a falha classificada, e corpo
-/// ilegível, falha `Internal`.
+/// Lê a resposta JSON de um request, com a classificação de falhas do Gemini.
 async fn json<T: DeserializeOwned>(http: reqwest::RequestBuilder) -> Result<T, Failure> {
-    let response = http.send().await.map_err(|error| stream::network(&error))?;
-    let status = response.status();
-    if !status.is_success() {
-        return Err(error_response(response).await);
-    }
-    let body = response
-        .text()
-        .await
-        .map_err(|error| stream::network(&error))?;
-    serde_json::from_str(&body).map_err(|error| {
-        Failure::new(
-            FailureCategory::Internal,
-            Some(status.as_u16()),
-            format!("resposta ilegível do Gemini: {error}"),
-        )
-    })
+    http::json(http, "do Gemini", error_response).await
 }
 
 impl fmt::Debug for Gemini {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         // A chave fica fora do Debug para não vazar em log.
         f.debug_struct("Gemini")
-            .field("base_url", &self.base_url)
+            .field("base_url", &self.service.base_url)
             .finish_non_exhaustive()
     }
 }
@@ -210,13 +182,13 @@ impl Provider for Gemini {
         let body = request::body(&request).to_string();
         let model = request.model;
         let thread = request.thread;
-        stream::spawn(cancel, self.retry, move || {
+        stream::spawn(cancel, self.service.retry, move || {
             // Cada tentativa resolve a chave de novo e monta o request do zero.
             let provider = provider.clone();
             let model = model.clone();
             let body = body.clone();
             async move {
-                let api_key = provider.auth.key().await?;
+                let api_key = provider.service.auth.key().await?;
                 let http = provider.stream_request(&model, thread, api_key.as_deref());
                 open(http.body(body)).await
             }
@@ -228,15 +200,7 @@ impl Provider for Gemini {
 async fn open(
     http: reqwest::RequestBuilder,
 ) -> Result<SseAttempt<events::GenerateContent>, Failure> {
-    let response = http.send().await.map_err(|error| stream::network(&error))?;
-    if response.status().is_success() {
-        Ok(SseAttempt::new(
-            response,
-            events::GenerateContent::default(),
-        ))
-    } else {
-        Err(error_response(response).await)
-    }
+    http::open(http, events::GenerateContent::default(), error_response).await
 }
 
 /// A falha de uma resposta com status de erro, com o `retry-after` dela. O corpo cortado é erro

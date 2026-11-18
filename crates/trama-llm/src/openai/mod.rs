@@ -23,7 +23,8 @@ use trama_core::{FailureCategory, ThreadId};
 
 use crate::auth::{Auth, Bearer};
 use crate::credentials::{Credentials, ProviderId};
-use crate::headers::{Headers, InvalidHeader};
+use crate::headers::InvalidHeader;
+use crate::http::{self, Service};
 use crate::retry::{self, Transient};
 use crate::stream::{self, Attempt, SseAttempt, Step};
 use crate::{EventStream, Failure, Intent, Model, ModelsFuture, Provider, Request, RetryPolicy};
@@ -52,13 +53,8 @@ type EnvLookup = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 /// todos vão com [`DISABLE_WEBSOCKET_VARIABLE`] definida.
 #[derive(Clone)]
 pub struct OpenAi {
-    auth: Auth,
-    base_url: String,
-    /// Os headers extras de um provider custom na Responses.
-    headers: Headers,
-    client: reqwest::Client,
+    service: Service,
     connect_timeout: Duration,
-    retry: RetryPolicy,
     /// As falhas que repetem além das da regra comum: o 404, só na OpenAI (F03).
     transient: Transient,
     /// O backend que recebe o corpo.
@@ -83,18 +79,11 @@ impl OpenAi {
 
     pub(crate) fn with_auth(auth: Auth) -> Self {
         OpenAi {
-            auth,
-            base_url: DEFAULT_BASE_URL.to_owned(),
-            headers: Headers::default(),
-            client: crate::http::client(crate::http::CONNECT_TIMEOUT),
-            connect_timeout: crate::http::CONNECT_TIMEOUT,
-            retry: RetryPolicy::default(),
+            service: Service::new(DEFAULT_BASE_URL, auth),
+            connect_timeout: http::CONNECT_TIMEOUT,
             transient: not_found,
             dialect: Dialect::Api,
-            websocket: Some(WebSocket::new(
-                DEFAULT_WEBSOCKET_URL,
-                crate::http::CONNECT_TIMEOUT,
-            )),
+            websocket: Some(WebSocket::new(DEFAULT_WEBSOCKET_URL, http::CONNECT_TIMEOUT)),
             catalog_url: Some(CHATGPT_BASE_URL.to_owned()),
             env: Arc::new(|name| {
                 std::env::var_os(name).map(|value| value.to_string_lossy().into_owned())
@@ -115,11 +104,11 @@ impl OpenAi {
     }
 
     pub(crate) fn set_auth(&mut self, auth: Auth) {
-        self.auth = auth;
+        self.service.auth = auth;
     }
 
     pub(crate) fn add_header(&mut self, name: &str, value: &str) -> Result<(), InvalidHeader> {
-        self.headers.push(name, value)
+        self.service.add_header(name, value)
     }
 
     pub(crate) fn set_dialect(&mut self, dialect: Dialect) {
@@ -129,7 +118,7 @@ impl OpenAi {
     /// Troca o endereço base, que já leva a versão (`…/v1`), para um proxy ou o servidor local
     /// dos testes.
     pub fn with_base_url(mut self, base_url: impl Into<String>) -> Self {
-        self.base_url = base_url.into();
+        self.service.base_url = base_url.into();
         self
     }
 
@@ -165,7 +154,7 @@ impl OpenAi {
 
     /// Troca quanto o provider espera a conexão abrir; o padrão é 10 s.
     pub fn with_connect_timeout(mut self, connect_timeout: Duration) -> Self {
-        self.client = crate::http::client(connect_timeout);
+        self.service.set_connect_timeout(connect_timeout);
         self.connect_timeout = connect_timeout;
         self.websocket = self
             .websocket
@@ -175,7 +164,7 @@ impl OpenAi {
 
     /// Troca a política de retry.
     pub fn with_retry(mut self, retry: RetryPolicy) -> Self {
-        self.retry = retry;
+        self.service.retry = retry;
         self
     }
 
@@ -189,78 +178,33 @@ impl OpenAi {
         Some((self.websocket.clone()?, thread))
     }
 
-    /// Um request a um caminho da API, como `/responses`, com os headers extras da thread
-    /// `thread` e a chave, quando há uma.
-    fn request(
-        &self,
-        method: reqwest::Method,
-        path: &str,
-        thread: Option<ThreadId>,
-        api_key: Option<&str>,
-    ) -> reqwest::RequestBuilder {
-        let url = format!("{}{path}", self.base_url.trim_end_matches('/'));
-        let http = self.headers.apply(self.client.request(method, url), thread);
-        match api_key {
-            Some(api_key) => http.bearer_auth(api_key.trim()),
-            None => http,
-        }
-    }
-
-    /// Lê a resposta JSON de um GET a um caminho da API, com a chave e os headers do provider:
-    /// status fora de 2xx vira a falha classificada, e corpo ilegível, falha `Internal`. `name` é
-    /// o nome do provider nas mensagens.
+    /// Lê a resposta JSON de um GET a um caminho da API, com a chave e os headers do provider,
+    /// com a classificação de falhas da OpenAI. `name` é o nome do provider nas mensagens.
     pub(crate) async fn get<T: DeserializeOwned>(
         &self,
         path: &str,
         name: &str,
     ) -> Result<T, Failure> {
-        let bearer = self.auth.bearer().await?;
+        let bearer = self.service.auth.bearer().await?;
         let key = bearer.as_ref().map(|bearer| bearer.key.as_str());
         let mut http = self
-            .request(reqwest::Method::GET, path, None, key)
+            .service
+            .bearer_request(reqwest::Method::GET, path, None, key)
             .header(ACCEPT, "application/json");
         if let Some(bearer) = &bearer {
             http = http.headers(bearer.headers.clone());
         }
-        let response = http.send().await.map_err(|error| stream::network(&error))?;
-        let status = response.status();
-        if !status.is_success() {
-            return Err(failure::error_response(response).await);
-        }
-        let body = response
-            .text()
-            .await
-            .map_err(|error| stream::network(&error))?;
-        serde_json::from_str(&body).map_err(|error| {
-            Failure::new(
-                FailureCategory::Internal,
-                Some(status.as_u16()),
-                format!("resposta ilegível de {name}: {error}"),
-            )
-        })
+        http::json(http, &format!("de {name}"), failure::error_response).await
     }
 
     /// Os modelos da listagem `/models`, com as capacidades da tabela fixa e do catálogo do
     /// ChatGPT, porque a listagem só traz o id. Um modelo fora dos dois fica sem raciocínio.
     async fn list_models(&self) -> Result<Vec<Model>, Failure> {
-        let api_key = self.auth.key().await?;
-        let http = self.request(reqwest::Method::GET, "/models", None, api_key.as_deref());
-        let response = http.send().await.map_err(|error| stream::network(&error))?;
-        let status = response.status();
-        if !status.is_success() {
-            return Err(failure::error_response(response).await);
-        }
-        let body = response
-            .text()
-            .await
-            .map_err(|error| stream::network(&error))?;
-        let listing: Listing = serde_json::from_str(&body).map_err(|error| {
-            Failure::new(
-                FailureCategory::Internal,
-                Some(status.as_u16()),
-                format!("resposta ilegível da OpenAI: {error}"),
-            )
-        })?;
+        let api_key = self.service.auth.key().await?;
+        let http =
+            self.service
+                .bearer_request(reqwest::Method::GET, "/models", None, api_key.as_deref());
+        let listing: Listing = http::json(http, "da OpenAI", failure::error_response).await?;
         let catalog = self.catalog(api_key.as_deref()).await;
         Ok(listing
             .data
@@ -275,7 +219,7 @@ impl OpenAi {
         let (Some(url), Some(api_key)) = (&self.catalog_url, api_key) else {
             return Vec::new();
         };
-        catalog::fetch(&self.client, url, api_key, HeaderMap::new(), true)
+        catalog::fetch(&self.service.client, url, api_key, HeaderMap::new(), true)
             .await
             .unwrap_or_default()
     }
@@ -284,10 +228,17 @@ impl OpenAi {
     /// assinatura: pedido com o token e a conta do login e os headers do provider, sem tirar o
     /// que o catálogo marca como fora da API. A falha do catálogo é a da listagem.
     pub(crate) async fn backend_models(&self, bearer: Bearer) -> Result<Vec<Model>, Failure> {
-        let mut headers = self.headers.map(None);
+        let mut headers = self.service.headers.map(None);
         headers.extend(bearer.headers);
-        let listed =
-            catalog::fetch(&self.client, &self.base_url, &bearer.key, headers, false).await?;
+        let service = &self.service;
+        let listed = catalog::fetch(
+            &service.client,
+            &service.base_url,
+            &bearer.key,
+            headers,
+            false,
+        )
+        .await?;
         Ok(listed
             .iter()
             .map(|model| catalog::fixed(&model.slug).unwrap_or_else(|| model.model()))
@@ -310,7 +261,7 @@ impl fmt::Debug for OpenAi {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         // A chave fica fora do Debug para não vazar em log.
         f.debug_struct("OpenAi")
-            .field("base_url", &self.base_url)
+            .field("base_url", &self.service.base_url)
             .field("websocket", &self.websocket)
             .finish_non_exhaustive()
     }
@@ -329,16 +280,16 @@ impl Provider for OpenAi {
             .websocket_for(&request)
             .map(|(websocket, thread)| (websocket, thread, websocket::response_create(&body)));
         let body = body.to_string();
-        stream::spawn_with(cancel, self.retry, self.transient, move || {
+        stream::spawn_with(cancel, self.service.retry, self.transient, move || {
             // Cada tentativa resolve a chave de novo e monta o request do zero.
             let provider = provider.clone();
             let body = body.clone();
             let websocket = websocket.clone();
             async move {
-                let bearer = provider.auth.bearer().await?;
+                let bearer = provider.service.auth.bearer().await?;
                 // O WebSocket só existe na OpenAI e no ChatGPT, que sempre têm chave.
                 if let (Some((websocket, thread, message)), Some(bearer)) = (websocket, &bearer) {
-                    let mut headers = provider.headers.map(Some(thread));
+                    let mut headers = provider.service.headers.map(Some(thread));
                     headers.extend(bearer.headers.clone());
                     match websocket.open(thread, &bearer.key, headers, &message).await {
                         Ok(attempt) => return Ok(Transport::WebSocket(attempt)),
@@ -350,7 +301,8 @@ impl Provider for OpenAi {
                     }
                 }
                 let mut http = provider
-                    .request(
+                    .service
+                    .bearer_request(
                         reqwest::Method::POST,
                         "/responses",
                         thread,
@@ -361,7 +313,9 @@ impl Provider for OpenAi {
                 if let Some(bearer) = bearer {
                     http = http.headers(bearer.headers);
                 }
-                open(http).await.map(Transport::Sse)
+                http::open(http, events::Responses::default(), failure::error_response)
+                    .await
+                    .map(Transport::Sse)
             }
         })
     }
@@ -385,14 +339,4 @@ impl Attempt for Transport {
 /// O 404 da OpenAI conta como temporário, como na referência (F03).
 fn not_found(failure: &Failure) -> bool {
     failure.status == Some(404)
-}
-
-/// Manda o request e abre a leitura da resposta, ou devolve a falha da resposta de erro.
-async fn open(http: reqwest::RequestBuilder) -> Result<SseAttempt<events::Responses>, Failure> {
-    let response = http.send().await.map_err(|error| stream::network(&error))?;
-    if response.status().is_success() {
-        Ok(SseAttempt::new(response, events::Responses::default()))
-    } else {
-        Err(failure::error_response(response).await)
-    }
 }
