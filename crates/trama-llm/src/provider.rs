@@ -3,10 +3,13 @@
 use tokio_util::sync::CancellationToken;
 use trama_core::{Message, ThreadId};
 
-use crate::EventStream;
+use crate::{Effort, EventStream, ModelsFuture};
 
 /// Um serviço de modelo que responde a um turno.
 pub trait Provider: Send + Sync {
+    /// Os modelos que o provider oferece, pela listagem dele, com o que cada um suporta.
+    fn models(&self) -> ModelsFuture<'_>;
+
     /// Manda o request ao provider e devolve a resposta aos pedaços.
     ///
     /// Nada falha aqui: erros de rede, de status ou de leitura chegam no fim do stream, como
@@ -42,6 +45,8 @@ pub struct Request {
     pub messages: Vec<Message>,
     /// O limite de tokens da resposta.
     pub max_output_tokens: u32,
+    /// O raciocínio que o request pede; o do modelo sai de [`crate::Model::thinking_with`].
+    pub thinking: Thinking,
     /// A thread do request. Reaproveita a conexão do provider e vai nos headers que pedem thread.
     pub session: Option<ThreadId>,
     /// Para que serve o request.
@@ -49,15 +54,28 @@ pub struct Request {
 }
 
 impl Request {
-    /// Um request de conversa, sem system prompt e sem thread.
+    /// Um request de conversa, sem system prompt, sem thinking e sem thread.
     pub fn new(model: impl Into<String>, messages: Vec<Message>, max_output_tokens: u32) -> Self {
         Request {
             model: model.into(),
             system: None,
             messages,
             max_output_tokens,
+            thinking: Thinking::Off,
             session: None,
             intent: Intent::default(),
         }
     }
+}
+
+/// O raciocínio que um request pede ao modelo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Thinking {
+    /// Sem pedir raciocínio: o request não fala de thinking.
+    #[default]
+    Off,
+    /// Raciocínio com um orçamento fixo de tokens.
+    Budget { tokens: u32 },
+    /// Raciocínio adaptativo, com o esforço quando há um; sem esforço, vale o padrão do modelo.
+    Adaptive { effort: Option<Effort> },
 }

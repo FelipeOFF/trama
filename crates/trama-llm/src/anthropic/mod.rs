@@ -1,15 +1,17 @@
 //! O provider Anthropic pela Messages API em SSE.
 
 mod events;
+mod models;
 
 use std::fmt;
 
+use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 use trama_core::{ContentBlock, FailureCategory, Reasoning, Role};
 
 use crate::stream::{self, SseAttempt};
-use crate::{EventStream, Failure, Provider, Request};
+use crate::{EventStream, Failure, Model, ModelsFuture, Provider, Request, Thinking};
 
 /// O endereço base da API da Anthropic.
 pub const DEFAULT_BASE_URL: &str = "https://api.anthropic.com";
@@ -40,6 +42,65 @@ impl Anthropic {
         self.base_url = base_url.into();
         self
     }
+
+    /// O endereço de um caminho da API, como `/v1/models`.
+    fn url(&self, path: &str) -> String {
+        format!("{}{path}", self.base_url.trim_end_matches('/'))
+    }
+
+    /// Um request à API com a chave e a versão.
+    fn request(
+        &self,
+        method: reqwest::Method,
+        url: impl reqwest::IntoUrl,
+    ) -> reqwest::RequestBuilder {
+        self.client
+            .request(method, url)
+            .header("x-api-key", self.api_key.trim())
+            .header("anthropic-version", API_VERSION)
+    }
+
+    /// Lê a resposta JSON de um request: status fora de 2xx e corpo ilegível viram falha.
+    async fn json<T: DeserializeOwned>(http: reqwest::RequestBuilder) -> Result<T, Failure> {
+        let response = http.send().await.map_err(|error| stream::network(&error))?;
+        let status = response.status();
+        let body = response
+            .text()
+            .await
+            .map_err(|error| stream::network(&error))?;
+        if !status.is_success() {
+            return Err(unclassified(Some(status.as_u16()), body));
+        }
+        serde_json::from_str(&body).map_err(|error| Failure {
+            category: FailureCategory::Internal,
+            status: Some(status.as_u16()),
+            message: format!("resposta ilegível da Anthropic: {error}"),
+        })
+    }
+
+    /// Todos os modelos da listagem, página por página.
+    async fn list_models(&self) -> Result<Vec<Model>, Failure> {
+        let mut models = Vec::new();
+        let mut after: Option<String> = None;
+        loop {
+            let mut url =
+                reqwest::Url::parse(&self.url("/v1/models")).map_err(|error| Failure {
+                    category: FailureCategory::Internal,
+                    status: None,
+                    message: format!("endereço inválido da Anthropic: {error}"),
+                })?;
+            url.query_pairs_mut().append_pair("limit", "1000");
+            if let Some(after) = &after {
+                url.query_pairs_mut().append_pair("after_id", after);
+            }
+            let page: models::Page = Self::json(self.request(reqwest::Method::GET, url)).await?;
+            models.extend(page.data.into_iter().map(models::Listed::into_model));
+            match page.last_id {
+                Some(last) if page.has_more => after = Some(last),
+                _ => return Ok(models),
+            }
+        }
+    }
 }
 
 impl fmt::Debug for Anthropic {
@@ -52,15 +113,19 @@ impl fmt::Debug for Anthropic {
 }
 
 impl Provider for Anthropic {
+    fn models(&self) -> ModelsFuture<'_> {
+        Box::pin(self.list_models())
+    }
+
     fn stream(&self, request: Request, cancel: CancellationToken) -> EventStream {
-        let url = format!("{}/v1/messages", self.base_url.trim_end_matches('/'));
-        let http = self
-            .client
-            .post(url)
-            .header("x-api-key", self.api_key.trim())
-            .header("anthropic-version", API_VERSION)
-            .header("content-type", "application/json")
-            .body(body(&request).to_string());
+        let mut http = self
+            .request(reqwest::Method::POST, self.url("/v1/messages"))
+            .header("content-type", "application/json");
+        let betas = models::betas(&request.model);
+        if !betas.is_empty() {
+            http = http.header("anthropic-beta", betas.join(","));
+        }
+        let http = http.body(body(&request).to_string());
         stream::spawn(cancel, async move {
             let response = http.send().await.map_err(|error| stream::network(&error))?;
             let status = response.status();
@@ -103,6 +168,18 @@ fn body(request: &Request) -> Value {
     });
     if !system.is_empty() {
         body["system"] = Value::String(system.join("\n\n"));
+    }
+    match request.thinking {
+        Thinking::Off => {}
+        Thinking::Budget { tokens } => {
+            body["thinking"] = json!({ "type": "enabled", "budget_tokens": tokens });
+        }
+        Thinking::Adaptive { effort } => {
+            body["thinking"] = json!({ "type": "adaptive" });
+            if let Some(effort) = effort {
+                body["output_config"] = json!({ "effort": effort.as_str() });
+            }
+        }
     }
     body
 }
