@@ -3,12 +3,14 @@
 use agent_client_protocol::schema::MaybeUndefined;
 use agent_client_protocol::v2::schema;
 use base64::prelude::{BASE64_STANDARD, Engine as _};
+
+use crate::config;
 use trama_core::external::{
-    BackgroundWork, Command, CompactionPatch, CompactionStatus, ConfigCategory, ConfigChoice,
-    ConfigChoices, ConfigGroup, ConfigOption, ConfigValue, Cost, Diff, DiffChange, ExternalContent,
-    ExternalEvent, MessageKind, Notice, NoticeSeverity, Patch, Plan, PlanEntry, PlanPriority,
-    PlanStatus, SessionMessagePatch, SessionState, SubagentPatch, TerminalExit, TerminalPatch,
-    TerminalSize, ToolCallLocation, ToolCallPatch, ToolCallSection, ToolCallStatus, ToolKind,
+    BackgroundWork, Command, CompactionPatch, CompactionStatus, Cost, Diff, DiffChange,
+    ExternalContent, ExternalEvent, MessageKind, Notice, NoticeSeverity, Patch, Plan, PlanEntry,
+    PlanPriority, PlanStatus, SessionMessagePatch, SessionState, SubagentPatch, TerminalExit,
+    TerminalPatch, TerminalSize, ToolCallLocation, ToolCallPatch, ToolCallSection, ToolCallStatus,
+    ToolKind,
 };
 
 /// O evento externo de um update, ou `None` quando o update não muda o conteúdo do turno.
@@ -84,13 +86,9 @@ pub(crate) fn translate(update: schema::SessionUpdate) -> Option<ExternalEvent> 
                 .filter_map(command)
                 .collect(),
         )),
-        Update::ConfigOptionUpdate(update) => Some(ExternalEvent::ConfigOptions(
-            update
-                .config_options
-                .into_iter()
-                .filter_map(config_option)
-                .collect(),
-        )),
+        Update::ConfigOptionUpdate(update) => Some(ExternalEvent::ConfigOptions(config::options(
+            update.config_options,
+        ))),
         Update::StateUpdate(state) => background_of(state).map(background),
         Update::SubagentUpdate(update) => Some(ExternalEvent::Subagent(SubagentPatch {
             title: patch(update.title, |title| title),
@@ -205,64 +203,6 @@ fn command(command: schema::AvailableCommand) -> Option<Command> {
             _ => None,
         },
     })
-}
-
-/// Uma opção de configuração. Categoria desconhecida fica sem categoria; tipo desconhecido
-/// fica de fora.
-pub(crate) fn config_option(option: schema::SessionConfigOption) -> Option<ConfigOption> {
-    use schema::SessionConfigOptionCategory as Category;
-    let value = match option.kind {
-        schema::SessionConfigKind::Select(select) => ConfigValue::Select {
-            current_value: select.current_value.to_string(),
-            choices: match select.options {
-                schema::SessionConfigSelectOptions::Ungrouped(choices) => {
-                    ConfigChoices::Ungrouped(choices.into_iter().map(choice).collect())
-                }
-                schema::SessionConfigSelectOptions::Grouped(groups) => ConfigChoices::Grouped(
-                    groups
-                        .into_iter()
-                        .map(|group| ConfigGroup {
-                            group_id: group.group_id.to_string(),
-                            name: group.name,
-                            choices: group.options.into_iter().map(choice).collect(),
-                        })
-                        .collect(),
-                ),
-                _ => {
-                    tracing::warn!("skipped a config option with choices the Trama does not read");
-                    return None;
-                }
-            },
-        },
-        schema::SessionConfigKind::Boolean(boolean) => ConfigValue::Boolean {
-            current_value: boolean.current_value,
-        },
-        _ => {
-            tracing::warn!("skipped a config option of a type the Trama does not show");
-            return None;
-        }
-    };
-    Some(ConfigOption {
-        config_id: option.config_id.to_string(),
-        name: option.name,
-        description: option.description,
-        category: match option.category {
-            Some(Category::Mode) => Some(ConfigCategory::Mode),
-            Some(Category::Model) => Some(ConfigCategory::Model),
-            Some(Category::ModelConfig) => Some(ConfigCategory::ModelConfig),
-            Some(Category::ThoughtLevel) => Some(ConfigCategory::ThoughtLevel),
-            _ => None,
-        },
-        value,
-    })
-}
-
-fn choice(choice: schema::SessionConfigSelectOption) -> ConfigChoice {
-    ConfigChoice {
-        value: choice.value.to_string(),
-        name: choice.name,
-        description: choice.description,
-    }
 }
 
 /// Os blocos de conteúdo do ACP no formato do Trama, sem os que o Trama não mostra.

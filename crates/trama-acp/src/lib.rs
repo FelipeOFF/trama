@@ -22,24 +22,30 @@
 mod agent;
 mod auth;
 mod command;
+mod config;
 mod error;
 pub mod install;
 mod meta;
+mod prompt;
 mod requests;
 mod routes;
 mod session;
+mod setup;
 mod turn;
 mod updates;
 
 pub use agent::Agent;
 pub use auth::{Account, AuthMethod, AuthMethodKind, AuthState, AuthStatus, LoginCommand};
 pub use command::{AgentCommand, EXECUTABLE_ENV, RelativeExecutable};
+pub use config::ConfigSetting;
 pub use error::Error;
+pub use prompt::Prompt;
 pub use requests::{
     ElicitationAnswer, ElicitationMode, ElicitationRequest, PermissionAnswer, PermissionKind,
     PermissionOption, PermissionRequest, PermissionSubject, Replies, ReplyError, RequestId,
 };
 pub use session::Session;
+pub use setup::{SessionBinding, SessionSetup};
 /// O sinal de cancelamento que [`Session::prompt`] recebe.
 pub use tokio_util::sync::CancellationToken;
 pub use turn::{Failure, Outcome, TurnEnd, TurnEvent, TurnStream};
