@@ -102,6 +102,47 @@ where
     EventStream { events }
 }
 
+/// Repassa o stream que `open` abrir, como o de um adapter escolhido depois de uma consulta.
+///
+/// Quando `open` falha, o stream termina com a falha, sem blocos; cancelar antes de ele abrir
+/// termina como cancelado. Depois de aberto, o fim é o do stream repassado.
+pub(crate) fn forward<F>(cancel: CancellationToken, open: F) -> EventStream
+where
+    F: Future<Output = Result<EventStream, Failure>> + Send + 'static,
+{
+    let (sender, events) = mpsc::channel(BUFFER);
+    tokio::spawn(async move {
+        let opened = tokio::select! {
+            biased;
+            () = cancel.cancelled() => Err(Outcome::Cancelled),
+            () = sender.closed() => return,
+            opened = open => opened.map_err(Outcome::Failed),
+        };
+        let mut inner = match opened {
+            Ok(inner) => inner,
+            Err(outcome) => {
+                let end = Partial::default().finish(outcome);
+                let _ = sender.send(StreamEvent::End(end)).await;
+                return;
+            }
+        };
+        loop {
+            let event = tokio::select! {
+                // Descartar o stream de dentro fecha a conexão dele.
+                () = sender.closed() => return,
+                event = inner.next() => event,
+            };
+            let Some(event) = event else {
+                return;
+            };
+            if sender.send(event).await.is_err() {
+                return;
+            }
+        }
+    });
+    EventStream { events }
+}
+
 /// As tentativas até o fim: concluída, ou com a falha que a política não repete.
 async fn run<A, F>(
     policy: RetryPolicy,
