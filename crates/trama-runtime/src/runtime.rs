@@ -23,6 +23,8 @@ pub struct Inner {
     pub instance: Instance,
     pub db: Bridge,
     pub providers: Providers,
+    /// A pasta home das instruções pessoais, se há uma.
+    pub home: Option<PathBuf>,
     pub flush_interval: Duration,
 }
 
@@ -54,6 +56,7 @@ impl Runtime {
                 instance,
                 db,
                 providers,
+                home: options.home,
                 flush_interval: options.flush_interval,
             }),
         })
