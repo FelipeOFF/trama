@@ -41,7 +41,7 @@ _Avoid_: Mount
 Trazer as edições do disco para a linha do tempo montada e escrever no disco o que mudou nela.
 
 **Epoch**:
-O corte da árvore depois de uma compactação; o histórico anterior a ele é descartado.
+O corte da árvore depois de uma compactação da árvore; o histórico anterior a ele é descartado.
 
 **Instância**:
 Uma instalação do Trama com o seu próprio banco.
@@ -57,12 +57,20 @@ _Avoid_: Pack, patch
 Uma conversa persistente com o agente, dentro de um workspace e presa a um checkout.
 _Avoid_: Conversa, sessão, chat
 
+**Thread filha**:
+A thread em que um subagente trabalha, aberta por um turno de outra thread, a thread mãe, e mostrada abaixo dela.
+_Avoid_: Subthread, thread de subagente
+
 **Status da thread**:
 O estado visível de uma thread, derivado dos seus turnos: `idle`, `running` ou `failed`.
 
 **Turno**:
-Uma rodada da thread que começa com um prompt da pessoa e termina concluída, cancelada ou com falha.
-_Avoid_: Geração, rodada
+O trecho da thread que começa com um prompt da pessoa e termina concluído, cancelado ou com falha.
+_Avoid_: Geração
+
+**Rodada**:
+Um request ao modelo e as tools que ele pediu, dentro de um turno. Um turno de provider tem uma rodada por vez que o modelo responde, até ele parar sem pedir tool.
+_Avoid_: Passo, iteração
 
 **Estado do turno**:
 A fase em que um turno está: `pending`, `streaming`, `waiting`, `completed`, `cancelled` ou `failed`. Os três últimos são finais.
@@ -110,6 +118,10 @@ O que um agente externo faz num turno, guardado no formato dele: mensagens chave
 
 **Evento externo**:
 Uma atualização de um agente externo que muda o conteúdo externo do turno, como juntar um pedaço de mensagem ou aplicar um patch a um card de tool call.
+
+**Compactação da thread**:
+Trocar o começo de uma thread, no que o provider recebe, por uma versão menor quando ela chega perto do limite de contexto do modelo: um resumo, ou as mesmas mensagens sem as tool calls que não importam mais. O transcript guardado não muda.
+_Avoid_: Compactação (sozinha, que também nomeia a da árvore), resumo
 
 **Transcript**:
 A sequência de turnos e mensagens de uma thread.
