@@ -77,6 +77,33 @@ fn found(status: &[CredentialStatus], provider: &ProviderId) -> Result<Option<Fo
 }
 
 #[tokio::test]
+async fn status_includes_stored_custom_providers_without_confusing_them_with_builtins() {
+    let setup = Setup::new();
+    let auth = setup.auth();
+    for id in ["zeta", "anthropic"] {
+        auth.store_key(&ProviderId::Custom(id.to_owned()), "chave-custom")
+            .await
+            .unwrap();
+    }
+
+    let status = setup.auth().status().await;
+    let custom: Vec<_> = status
+        .iter()
+        .filter(|entry| matches!(entry.provider, ProviderId::Custom(_)))
+        .map(|entry| (provider_name(&entry.provider), entry.found.clone()))
+        .collect();
+
+    assert_eq!(
+        custom,
+        [
+            ("custom:anthropic".to_owned(), Ok(Some(Found::StoredKey))),
+            ("custom:zeta".to_owned(), Ok(Some(Found::StoredKey))),
+        ]
+    );
+    assert_eq!(found(&status, &ProviderId::Anthropic), Ok(None));
+}
+
+#[tokio::test]
 async fn a_stored_key_lives_in_the_instance_with_the_cipher_key_in_the_key_file() {
     let setup = Setup::new();
 

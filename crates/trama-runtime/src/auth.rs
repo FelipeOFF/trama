@@ -169,11 +169,15 @@ impl Auth {
         }
     }
 
-    /// De onde vem a credencial de cada provider de [`PROVIDERS`], em ordem.
+    /// De onde vem a credencial de cada provider de [`PROVIDERS`], seguido dos custom guardados
+    /// em ordem de id.
     pub async fn status(&self) -> Vec<CredentialStatus> {
         let status = self.blocking(|credentials| {
+            // Se o arquivo não pode ser lido, os providers abaixo mostram o motivo.
+            let custom = credentials.custom_providers().unwrap_or_default();
             Ok(PROVIDERS
                 .into_iter()
+                .chain(custom)
                 .map(|provider| {
                     let found = credentials
                         .resolve(&provider)

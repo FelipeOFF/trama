@@ -33,6 +33,31 @@ fn answer(text: &str) -> Reply {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_custom_login_appears_in_status_until_it_is_removed() {
+    let cli = Cli::new();
+    let login = output_with_stdin(
+        cli.auth().args(["auth", "login", "custom:local"]),
+        "segredo-custom\n",
+    )
+    .await;
+    assert_eq!(login.status.code(), Some(0), "{}", stderr(&login));
+
+    let status = output(cli.auth().args(["auth", "status"])).await;
+    assert_eq!(status.status.code(), Some(0), "{}", stderr(&status));
+    assert!(
+        stdout(&status).contains("custom:local  chave guardada\n"),
+        "{}",
+        stdout(&status)
+    );
+    assert!(!stdout(&status).contains("segredo-custom"));
+
+    let logout = output(cli.auth().args(["auth", "logout", "custom:local"])).await;
+    assert_eq!(logout.status.code(), Some(0), "{}", stderr(&logout));
+    let status = output(cli.auth().args(["auth", "status"])).await;
+    assert!(!stdout(&status).contains("custom:local"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_key_typed_into_login_is_stored_and_used_by_the_next_run() {
     let server = TestServer::start().await;
     server.always("GET", "/v1/models", default_catalog());
