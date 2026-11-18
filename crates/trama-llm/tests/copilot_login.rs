@@ -13,8 +13,9 @@ use common::copilot::{
 use common::{Reply, TestServer};
 use serde_json::json;
 use trama_llm::CancellationToken;
-use trama_llm::copilot::{DeviceCode, GitHub, LoginError};
+use trama_llm::copilot::GitHub;
 use trama_llm::credentials::{Credential, OAuthTokens, ProviderId};
+use trama_llm::login::{Availability, DeviceCode, DevicePolling, LoginError, SignIn};
 
 #[tokio::test]
 async fn signing_in_shows_the_code_and_keeps_the_tokens_and_the_endpoint() {
@@ -28,7 +29,7 @@ async fn signing_in_shows_the_code_and_keeps_the_tokens_and_the_endpoint() {
     let before = from_now(Duration::from_secs(28_800));
 
     let seen = shown.clone();
-    login(&server, &credentials)
+    let signed_in = login(&server, &credentials)
         .sign_in(
             move |code: &DeviceCode| seen.lock().unwrap().push(code.clone()),
             CancellationToken::new(),
@@ -37,11 +38,14 @@ async fn signing_in_shows_the_code_and_keeps_the_tokens_and_the_endpoint() {
         .unwrap();
 
     let after = from_now(Duration::from_secs(28_800));
+    assert_eq!(signed_in, SignIn::SignedIn { account_id: None });
+    let page = format!("{}/login/device", server.base_url());
     assert_eq!(
         *shown.lock().unwrap(),
         vec![DeviceCode {
             user_code: "WDJB-MJHT".to_owned(),
-            verification_uri: format!("{}/login/device", server.base_url()),
+            verification_uri: page.clone(),
+            verification_uri_complete: page,
             expires_in: Duration::from_secs(900),
         }]
     );
@@ -127,14 +131,14 @@ async fn refused_with(error: &str) -> LoginError {
 async fn the_person_refusing_on_github_ends_the_login_as_denied() {
     let refused = refused_with("access_denied").await;
 
-    assert!(matches!(refused, LoginError::Denied), "{refused:?}");
+    assert!(matches!(refused, LoginError::Denied { .. }), "{refused:?}");
 }
 
 #[tokio::test]
 async fn a_code_that_expires_before_the_authorization_ends_the_login_as_expired() {
     let refused = refused_with("expired_token").await;
 
-    assert!(matches!(refused, LoginError::Expired), "{refused:?}");
+    assert!(matches!(refused, LoginError::Expired { .. }), "{refused:?}");
 }
 
 #[tokio::test]
@@ -147,6 +151,7 @@ async fn polling_waits_at_least_a_second_even_when_github_asks_for_less() {
     let started = Instant::now();
 
     login(&server, &credentials)
+        .with_polling(DevicePolling::default())
         .sign_in(|_: &DeviceCode| {}, CancellationToken::new())
         .await
         .unwrap();
@@ -173,7 +178,7 @@ async fn a_code_whose_deadline_passes_while_waiting_ends_the_login_as_expired_wi
         .await
         .unwrap_err();
 
-    assert!(matches!(refused, LoginError::Expired), "{refused:?}");
+    assert!(matches!(refused, LoginError::Expired { .. }), "{refused:?}");
     assert_eq!(server.requests().len(), 1);
 }
 
@@ -199,12 +204,12 @@ async fn a_verification_page_outside_github_leaves_the_login_unavailable_without
         .unwrap_err();
 
     match refused {
-        LoginError::Unavailable(reason) => assert_eq!(
-            reason,
+        LoginError::Issuer { message, .. } => assert_eq!(
+            message,
             "o GitHub mandou uma página de verificação inesperada: \
              https://github.example.com/login/device"
         ),
-        other => panic!("o login não ficou indisponível: {other:?}"),
+        other => panic!("o login não falhou pelo emissor: {other:?}"),
     }
     assert_eq!(*shown.lock().unwrap(), 0);
 }
@@ -251,7 +256,10 @@ async fn a_login_without_a_refresh_token_is_not_kept() {
         .await
         .unwrap_err();
 
-    assert!(matches!(refused, LoginError::NoRefreshToken), "{refused:?}");
+    assert!(
+        matches!(refused, LoginError::NoRefreshToken { .. }),
+        "{refused:?}"
+    );
     assert_eq!(credentials.get(&ProviderId::Copilot).unwrap(), None);
     assert_eq!(server.requests().len(), 2);
 }
@@ -268,42 +276,56 @@ async fn github_refusing_the_client_leaves_the_login_unavailable_with_the_reason
     ));
     let (_dir, credentials) = credentials();
     let shown = Arc::new(Mutex::new(0));
+    let login = login(&server, &credentials);
 
     let seen = shown.clone();
-    let refused = login(&server, &credentials)
+    let signed_in = login
         .sign_in(
             move |_: &DeviceCode| *seen.lock().unwrap() += 1,
             CancellationToken::new(),
         )
         .await
-        .unwrap_err();
+        .unwrap();
 
-    match refused {
-        LoginError::Unavailable(reason) => {
-            assert_eq!(
-                reason,
-                "Device Flow must be explicitly enabled for this App"
-            );
+    let reason = "o GitHub Copilot recusou o cliente do Trama: Device Flow must be explicitly \
+                  enabled for this App (device_flow_disabled)"
+        .to_owned();
+    assert_eq!(
+        signed_in,
+        SignIn::Unavailable {
+            reason: reason.clone()
         }
-        other => panic!("o login não ficou indisponível: {other:?}"),
-    }
+    );
+    assert_eq!(login.availability(), Availability::Unavailable { reason });
     assert_eq!(*shown.lock().unwrap(), 0);
+    assert_eq!(server.requests().len(), 1);
 }
 
 #[tokio::test]
 async fn a_poll_refusing_the_client_leaves_the_login_unavailable_with_the_reason() {
-    let refused = refused_with("incorrect_client_credentials").await;
+    let server = TestServer::start().await;
+    server.reply(device_code(&server, 1));
+    server.reply(poll_error("incorrect_client_credentials"));
+    let (_dir, credentials) = credentials();
 
-    match refused {
-        LoginError::Unavailable(reason) => {
-            assert_eq!(reason, "descrição de incorrect_client_credentials");
+    let signed_in = login(&server, &credentials)
+        .sign_in(|_: &DeviceCode| {}, CancellationToken::new())
+        .await
+        .unwrap();
+
+    assert_eq!(
+        signed_in,
+        SignIn::Unavailable {
+            reason: "o GitHub Copilot recusou o cliente do Trama: descrição de \
+                     incorrect_client_credentials (incorrect_client_credentials)"
+                .to_owned()
         }
-        other => panic!("o login não ficou indisponível: {other:?}"),
-    }
+    );
+    assert_eq!(credentials.get(&ProviderId::Copilot).unwrap(), None);
 }
 
 #[tokio::test]
-async fn a_device_code_refused_with_an_error_status_leaves_the_login_unavailable() {
+async fn a_device_code_refused_with_an_error_status_fails_with_the_status_and_the_body() {
     let server = TestServer::start().await;
     server.reply(Reply::text(404, "Not Found"));
     let (_dir, credentials) = credentials();
@@ -314,8 +336,13 @@ async fn a_device_code_refused_with_an_error_status_leaves_the_login_unavailable
         .unwrap_err();
 
     match refused {
-        LoginError::Unavailable(reason) => assert_eq!(reason, "o GitHub respondeu 404: Not Found"),
-        other => panic!("o login não ficou indisponível: {other:?}"),
+        LoginError::Issuer {
+            status, message, ..
+        } => {
+            assert_eq!(status, Some(404));
+            assert_eq!(message, "Not Found");
+        }
+        other => panic!("o login não falhou pelo emissor: {other:?}"),
     }
 }
 

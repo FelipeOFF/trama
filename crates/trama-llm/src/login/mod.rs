@@ -1,5 +1,5 @@
-//! Os logins por assinatura (F18): o do ChatGPT pelo navegador ([`crate::chatgpt`]) e o do Grok
-//! com um código de dispositivo ([`crate::grok`]).
+//! Os logins por assinatura (F18): o do ChatGPT pelo navegador ([`crate::chatgpt`]) e os do Grok
+//! e do GitHub Copilot com um código de dispositivo ([`crate::grok`], [`crate::copilot`]).
 //!
 //! Os dois guardam o refresh token nas credenciais cifradas, e o provider renova o access token
 //! direto no emissor, com `grant_type=refresh_token`, quando faltam menos de 300 s para ele
@@ -10,6 +10,7 @@
 //! o cliente deixa o login indisponível, com o motivo, em vez de um erro.
 
 pub(crate) mod callback;
+pub(crate) mod device;
 pub(crate) mod oauth;
 pub(crate) mod pkce;
 pub(crate) mod session;
@@ -103,7 +104,8 @@ pub struct DeviceCode {
     pub user_code: String,
     /// A página onde a pessoa digita o código.
     pub verification_uri: String,
-    /// A página com o código já preenchido.
+    /// A página com o código já preenchido; sem uma do emissor, como no GitHub, a própria
+    /// página de verificação.
     pub verification_uri_complete: String,
     /// Quanto o código vale.
     pub expires_in: Duration,
@@ -209,7 +211,7 @@ pub(crate) fn tokens(provider: ProviderId, body: &str) -> Result<TokenResponse, 
 }
 
 /// Os tokens para guardar: o refresh token novo (ou o anterior, quando o emissor não troca), o
-/// access token com a expiração e a conta (ou a anterior).
+/// access token com a expiração, a conta (ou a anterior) e o emissor e a API do login anterior.
 pub(crate) fn kept(
     provider: ProviderId,
     tokens: &TokenResponse,
@@ -223,11 +225,13 @@ pub(crate) fn kept(
         .or_else(|| previous.map(|previous| previous.refresh_token.clone()))
         .ok_or(LoginError::NoRefreshToken { provider })?;
     let account = account.or_else(|| previous.and_then(|previous| previous.account_id.clone()));
-    let kept = OAuthTokens::new(refresh).with_access(&tokens.access_token, tokens.expires_at());
-    Ok(match account {
-        Some(account) => kept.with_account(account),
-        None => kept,
-    })
+    let mut kept = OAuthTokens::new(refresh).with_access(&tokens.access_token, tokens.expires_at());
+    kept.account_id = account;
+    if let Some(previous) = previous {
+        kept.issuer_url.clone_from(&previous.issuer_url);
+        kept.api_url.clone_from(&previous.api_url);
+    }
+    Ok(kept)
 }
 
 /// Guarda os tokens do login, fora do runtime: o keychain pode esperar a pessoa.

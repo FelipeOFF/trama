@@ -6,14 +6,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use reqwest::header::{HeaderMap, HeaderValue, USER_AGENT};
-use serde::Deserialize;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use trama_core::FailureCategory;
 
 use crate::auth::Auth;
 use crate::credentials::{CredentialError, Credentials, ProviderId};
-use crate::login::oauth::{self, Answer};
+use crate::login::device::{DeviceAuthorization, Issuer, Step};
 use crate::login::session::Subscription;
 use crate::login::{
     self, Availability, CLIENT_VERSION, DeviceCode, DevicePolling, Gate, LoginError, SignIn,
@@ -32,9 +31,6 @@ pub const DEFAULT_BASE_URL: &str = "https://cli-chat-proxy.grok.com/v1";
 
 /// O que o login pede à conta.
 const SCOPE: &str = "openid profile email offline_access grok-cli:access api:access";
-
-/// O `grant_type` do polling (RFC 8628, 3.4).
-const DEVICE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
 
 const PROVIDER: ProviderId = ProviderId::Grok;
 
@@ -64,19 +60,6 @@ impl fmt::Debug for GrokLogin {
             .field("availability", &self.gate.availability())
             .finish_non_exhaustive()
     }
-}
-
-/// A autorização de dispositivo que o emissor devolve.
-#[derive(Deserialize)]
-struct DeviceAuthorization {
-    device_code: String,
-    user_code: String,
-    verification_uri: String,
-    #[serde(default)]
-    verification_uri_complete: Option<String>,
-    expires_in: u64,
-    #[serde(default)]
-    interval: Option<u64>,
 }
 
 impl GrokLogin {
@@ -129,62 +112,34 @@ impl GrokLogin {
             return Ok(SignIn::Unavailable { reason });
         }
         let headers = identity();
-        let device_url = format!("{}/oauth2/device/code", self.issuer);
-        let fields = [("client_id", self.client_id.as_str()), ("scope", SCOPE)];
-        let asking = oauth::post_form(&self.client, &device_url, &headers, &fields);
-        let answer = tokio::select! {
-            () = cancel.cancelled() => return Err(LoginError::Cancelled),
-            answer = asking => answer.map_err(|error| login::network(PROVIDER, &error))?,
+        let issuer = Issuer {
+            provider: PROVIDER,
+            client_id: &self.client_id,
+            gate: &self.gate,
+            client: &self.client,
+            headers: &headers,
         };
-        let authorization = match answer {
-            Answer::Success(body) => device_authorization(&body)?,
-            Answer::Error(error) => return login::rejection(PROVIDER, &self.gate, error),
-            Answer::Other { status, body } => return Err(login::issuer(PROVIDER, status, body)),
+        let device_url = format!("{}/oauth2/device/code", self.issuer);
+        let authorization = match issuer.authorize(&device_url, SCOPE, &cancel).await? {
+            Step::Done(authorization) => authorization,
+            Step::Refused(refused) => return Ok(refused),
         };
         let code = DeviceCode {
             verification_uri_complete: complete_uri(&authorization)?,
-            user_code: authorization.user_code,
-            verification_uri: authorization.verification_uri,
+            user_code: authorization.user_code.clone(),
+            verification_uri: authorization.verification_uri.clone(),
             expires_in: Duration::from_secs(authorization.expires_in),
         };
         let deadline = Instant::now() + code.expires_in;
         show_code(&code);
 
         let token_url = format!("{}/oauth2/token", self.issuer);
-        let fields = [
-            ("grant_type", DEVICE_GRANT),
-            ("device_code", authorization.device_code.as_str()),
-            ("client_id", self.client_id.as_str()),
-        ];
-        let mut interval = authorization
-            .interval
-            .map_or(self.polling.default_interval, Duration::from_secs)
-            .max(self.polling.minimum_interval);
-        let tokens = loop {
-            tokio::select! {
-                () = cancel.cancelled() => return Err(LoginError::Cancelled),
-                () = tokio::time::sleep(interval) => {}
-            }
-            if Instant::now() >= deadline {
-                return Err(LoginError::Expired { provider: PROVIDER });
-            }
-            let polling = oauth::post_form(&self.client, &token_url, &headers, &fields);
-            let answer = tokio::select! {
-                () = cancel.cancelled() => return Err(LoginError::Cancelled),
-                answer = polling => answer.map_err(|error| login::network(PROVIDER, &error))?,
-            };
-            match answer {
-                Answer::Success(body) => break login::tokens(PROVIDER, &body)?,
-                Answer::Error(error) => match error.error.as_str() {
-                    "authorization_pending" => {}
-                    "slow_down" => interval += self.polling.slow_down_step,
-                    "expired_token" => return Err(LoginError::Expired { provider: PROVIDER }),
-                    _ => return login::rejection(PROVIDER, &self.gate, error),
-                },
-                Answer::Other { status, body } => {
-                    return Err(login::issuer(PROVIDER, status, body));
-                }
-            }
+        let tokens = match issuer
+            .poll(&token_url, &authorization, self.polling, deadline, &cancel)
+            .await?
+        {
+            Step::Done(tokens) => tokens,
+            Step::Refused(refused) => return Ok(refused),
         };
         let kept = login::kept(PROVIDER, &tokens, None, None)?;
         login::keep(&self.credentials, PROVIDER, kept).await?;
@@ -294,24 +249,6 @@ fn identity() -> HeaderMap {
     );
     headers.insert("x-grok-client-surface", HeaderValue::from_static("ui"));
     headers
-}
-
-/// A autorização de dispositivo de uma resposta de sucesso, com os campos que o login precisa.
-fn device_authorization(body: &str) -> Result<DeviceAuthorization, LoginError> {
-    let invalid = |message: String| LoginError::Issuer {
-        provider: PROVIDER,
-        status: None,
-        message,
-    };
-    let authorization: DeviceAuthorization = serde_json::from_str(body)
-        .map_err(|error| invalid(format!("autorização de dispositivo ilegível: {error}")))?;
-    if authorization.device_code.is_empty()
-        || authorization.user_code.is_empty()
-        || authorization.verification_uri.is_empty()
-    {
-        return Err(invalid("autorização de dispositivo incompleta".to_owned()));
-    }
-    Ok(authorization)
 }
 
 /// A página com o código preenchido: a do emissor, senão a de verificação com o `user_code`.

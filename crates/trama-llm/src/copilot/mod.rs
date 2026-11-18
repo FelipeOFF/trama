@@ -1,5 +1,5 @@
-//! O GitHub Copilot: o login pelo device flow do GitHub e os modelos do Copilot, cada um pela API
-//! que ele aceita (F17, F18).
+//! O GitHub Copilot: o login pelo device flow do GitHub, com os tipos de [`crate::login`], e os
+//! modelos do Copilot, cada um pela API que ele aceita (F17, F18).
 
 mod login;
 mod models;
@@ -22,7 +22,7 @@ use crate::{
 };
 use login::Session;
 
-pub use login::{CLIENT_ID, DeviceCode, Login, LoginError};
+pub use login::{CLIENT_ID, Login};
 
 /// O endpoint da API do Copilot quando o GitHub não informa outro.
 pub const DEFAULT_API_URL: &str = "https://api.githubcopilot.com";

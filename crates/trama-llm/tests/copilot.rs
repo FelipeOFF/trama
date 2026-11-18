@@ -8,14 +8,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use common::copilot::{
-    credentials, device_code, endpoint, form, from_now, listed, login, models, poll_error,
-    provider, signed_in, stored, tokens,
+    credentials, device_code, endpoint, from_now, listed, login, models, poll_error, provider,
+    signed_in, stored, tokens,
 };
 use common::{MemoryKey, Reply, TestServer, anthropic, blocks, chat, collect, message, openai};
 use serde_json::json;
 use trama_core::{ContentBlock, FailureCategory, Role, StopReason};
-use trama_llm::copilot::{Copilot, DeviceCode};
+use trama_llm::copilot::Copilot;
 use trama_llm::credentials::Credentials;
+use trama_llm::login::DeviceCode;
 use trama_llm::{
     Api, CancellationToken, Intent, Model, Outcome, Provider, Request, RetryPolicy, StreamEnd,
     StreamEvent,
@@ -146,7 +147,7 @@ async fn a_token_less_than_300_s_from_expiring_is_renewed_directly_on_github() {
     assert_eq!(refresh.path, "/login/oauth/access_token");
     assert_eq!(refresh.header("accept"), Some("application/json"));
     assert_eq!(
-        form(refresh),
+        refresh.form().into_iter().collect::<Vec<_>>(),
         [
             ("client_id".to_owned(), "6e3a0413e62d19d75ff1".to_owned()),
             ("grant_type".to_owned(), "refresh_token".to_owned()),
@@ -196,8 +197,8 @@ async fn a_refresh_github_refuses_fails_as_authentication_and_asks_to_sign_in_ag
     assert_eq!(failure.category, FailureCategory::Authentication);
     assert_eq!(
         failure.message,
-        "o GitHub recusou renovar o login do GitHub Copilot (descrição de bad_refresh_token): \
-         entre de novo"
+        "o GitHub recusou renovar o login do GitHub Copilot; entre de novo: descrição de \
+         bad_refresh_token (bad_refresh_token)"
     );
     assert_eq!(server.requests().len(), 1);
     assert_eq!(

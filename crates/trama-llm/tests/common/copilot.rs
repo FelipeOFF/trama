@@ -141,41 +141,9 @@ pub fn endpoint(api: &str) -> Reply {
     )
 }
 
-/// Os campos de um corpo `application/x-www-form-urlencoded`, na ordem.
-pub fn form(request: &Recorded) -> Vec<(String, String)> {
-    let body = String::from_utf8(request.body.clone()).unwrap();
-    body.split('&')
-        .filter(|pair| !pair.is_empty())
-        .map(|pair| {
-            let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
-            (decode(name), decode(value))
-        })
-        .collect()
-}
-
-fn decode(text: &str) -> String {
-    let bytes = text.replace('+', " ").into_bytes();
-    let mut decoded = Vec::new();
-    let mut index = 0;
-    while index < bytes.len() {
-        if bytes[index] == b'%' {
-            let hex = std::str::from_utf8(&bytes[index + 1..index + 3]).unwrap();
-            decoded.push(u8::from_str_radix(hex, 16).unwrap());
-            index += 3;
-        } else {
-            decoded.push(bytes[index]);
-            index += 1;
-        }
-    }
-    String::from_utf8(decoded).unwrap()
-}
-
 /// O campo `name` de um corpo de formulário.
 pub fn field(request: &Recorded, name: &str) -> Option<String> {
-    form(request)
-        .into_iter()
-        .find(|(key, _)| key == name)
-        .map(|(_, value)| value)
+    request.form().remove(name)
 }
 
 /// O instante de agora, mais `offset`.
