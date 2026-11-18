@@ -7,13 +7,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::sync::mpsc;
-use trama_core::{Timestamp, TokenUsage, Turn, TurnState};
+use trama_core::{ContentBlock, Role, StopReason, Timestamp, TokenUsage, Turn, TurnState};
 use trama_db::{Transcript, TurnReply};
 use trama_llm::{CancellationToken, Failure, Outcome, Request};
 
 use crate::lease;
 use crate::model::TurnModel;
 use crate::projection;
+use crate::repeat_guard::{self, RepeatGuard, Verdict};
 use crate::round::{self, Round, RoundEnd, TurnContext};
 use crate::runtime::Inner;
 use crate::system_prompt;
@@ -90,6 +91,62 @@ async fn rounds(
             return close(&inner, &turn, None, state, None).await;
         }
     };
+    let thread = turn.thread_id;
+    let (context, system) = start(inner, turn, &model, settings, cancel, events).await?;
+    let mut usage = None;
+    let mut retry_attempts = 0;
+    let mut guard = RepeatGuard::default();
+    loop {
+        let transcript = context
+            .inner
+            .db
+            .run(move |db| db.load_transcript(thread))
+            .await?;
+        let mut request = request(&context, &model, transcript, &system);
+        request.retry_attempts = retry_attempts;
+        let mut round = Round::new(&context);
+        let end = round
+            .run(model.provider.stream(request, context.cancel.clone()))
+            .await;
+        usage = added(usage, round.usage());
+        let (reply, state) = match end? {
+            RoundEnd::Tools => {
+                retry_attempts = 0;
+                if let Some(state) = brake(&context, &mut guard).await? {
+                    (None, state)
+                } else {
+                    continue;
+                }
+            }
+            RoundEnd::Retry { attempt, wait } => {
+                retry_attempts = attempt;
+                tokio::select! {
+                    () = tokio::time::sleep(wait) => continue,
+                    () = context.cancel.cancelled() => (None, TurnState::Cancelled),
+                }
+            }
+            RoundEnd::Wait { resume_at, reply } => {
+                if wait_for_limit(&context, reply, resume_at, usage).await? {
+                    continue;
+                }
+                (None, TurnState::Cancelled)
+            }
+            RoundEnd::Close { state, reply } => (reply, state),
+        };
+        return close(&context.inner, &context.turn, reply, state, usage).await;
+    }
+}
+
+/// Leva o turno a `streaming` e monta o que as rodadas dividem: as tools do modelo, o prompt de
+/// sistema e as instruções aninhadas do turno.
+async fn start(
+    inner: Arc<Inner>,
+    turn: Turn,
+    model: &TurnModel,
+    settings: TurnSettings,
+    cancel: CancellationToken,
+    events: mpsc::UnboundedSender<TurnEvent>,
+) -> Result<(TurnContext, String), RuntimeError> {
     let (thread, id) = (turn.thread_id, turn.id);
     let root = inner
         .db
@@ -109,43 +166,49 @@ async fn rounds(
         instructions,
         auto_resume: settings.auto_resume,
     };
-    let mut usage = None;
-    let mut retry_attempts = 0;
-    loop {
-        let transcript = context
-            .inner
-            .db
-            .run(move |db| db.load_transcript(thread))
-            .await?;
-        let mut request = request(&context, &model, transcript, &system);
-        request.retry_attempts = retry_attempts;
-        let mut round = Round::new(&context);
-        let end = round
-            .run(model.provider.stream(request, context.cancel.clone()))
-            .await;
-        usage = added(usage, round.usage());
-        let (reply, state) = match end? {
-            RoundEnd::Tools => {
-                retry_attempts = 0;
-                continue;
-            }
-            RoundEnd::Retry { attempt, wait } => {
-                retry_attempts = attempt;
-                tokio::select! {
-                    () = tokio::time::sleep(wait) => continue,
-                    () = context.cancel.cancelled() => (None, TurnState::Cancelled),
-                }
-            }
-            RoundEnd::Wait { resume_at, reply } => {
-                if wait_for_limit(&context, reply, resume_at, usage).await? {
-                    continue;
-                }
-                (None, TurnState::Cancelled)
-            }
-            RoundEnd::Close { state, reply } => (reply, state),
-        };
-        return close(&context.inner, &context.turn, reply, state, usage).await;
-    }
+    Ok((context, system))
+}
+
+/// Conta a rodada que terminou no freio de repetição (H15): grava no transcript o aviso, que o
+/// modelo lê na rodada seguinte, ou, depois dele, o aviso de parada. Devolve o estado final quando
+/// o turno para.
+async fn brake(
+    context: &TurnContext,
+    guard: &mut RepeatGuard,
+) -> Result<Option<TurnState>, RuntimeError> {
+    let (thread, id) = (context.turn.thread_id, context.turn.id);
+    let transcript = context
+        .inner
+        .db
+        .run(move |db| db.load_transcript(thread))
+        .await?;
+    let calls = repeat_guard::last_round(&transcript, &context.tools);
+    let (notice, event, end) = match guard.observe(&calls) {
+        Verdict::Continue => return Ok(None),
+        Verdict::Warn { name } => (
+            repeat_guard::warning(&name),
+            TurnEvent::RepeatedToolCall { name },
+            None,
+        ),
+        // O último pedido do modelo foi de tools; o turno para sem mandar os resultados a ele.
+        Verdict::Stop { name } => (
+            repeat_guard::stopped(&name),
+            TurnEvent::ToolLoopStopped { name },
+            Some(TurnState::Completed {
+                stop: StopReason::ToolUse,
+            }),
+        ),
+    };
+    let content = vec![ContentBlock::Text { text: notice }];
+    context
+        .inner
+        .db
+        .write(thread, move |db, version| {
+            db.append_message(id, Role::User, content.clone(), version)
+        })
+        .await?;
+    context.notify(event);
+    Ok(end)
 }
 
 /// Espera o limite de uso voltar (H07, D17): grava o turno em `waiting` com a resposta e o uso até

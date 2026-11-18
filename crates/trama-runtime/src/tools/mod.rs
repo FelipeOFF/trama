@@ -59,6 +59,12 @@ pub trait Tool: Send + Sync {
     fn records_cancellation(&self) -> bool {
         false
     }
+
+    /// Se a chamada que dá certo muda arquivos do checkout, como as tools de edição: o freio de
+    /// repetição conta a rodada com ela como mudança no disco (H15).
+    fn edits_files(&self) -> bool {
+        false
+    }
 }
 
 /// O que uma chamada enxerga do turno.

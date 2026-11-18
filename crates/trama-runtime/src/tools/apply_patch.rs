@@ -73,6 +73,10 @@ impl Tool for ApplyPatch {
             .join(", ")
     }
 
+    fn edits_files(&self) -> bool {
+        true
+    }
+
     fn run(&self, input: Value, context: ToolContext) -> ToolFuture {
         blocking(move || apply(input, &context))
     }

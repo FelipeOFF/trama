@@ -89,6 +89,10 @@ impl Tool for EditFile {
         input["path"].as_str().unwrap_or_default().to_owned()
     }
 
+    fn edits_files(&self) -> bool {
+        true
+    }
+
     fn run(&self, input: Value, context: ToolContext) -> ToolFuture {
         blocking(move || edit(input, &context).map_err(|reason| format!("{reason} {NO_EDITS}")))
     }

@@ -126,8 +126,24 @@ impl<O: Write, E: Write> Output<O, E> {
             TurnEvent::SyncFailed { message } => self.note(format_args!(
                 "o checkout não foi sincronizado com a árvore: {message}"
             )),
-            _ => {}
+            other => self.repeated(other),
         }
+    }
+
+    /// Os avisos do freio de repetição (H15), numa linha própria.
+    fn repeated(&mut self, event: &TurnEvent) {
+        let line = match event {
+            TurnEvent::RepeatedToolCall { name } => format!(
+                "aviso: `{name}` rodou com a mesma entrada em 3 rodadas seguidas, sem mudança no \
+                 disco"
+            ),
+            TurnEvent::ToolLoopStopped { name } => format!(
+                "o turno parou: depois do aviso sobre `{name}`, 2 rodadas passaram sem edição"
+            ),
+            _ => return,
+        };
+        self.close_line();
+        self.note(line);
     }
 
     /// Mostra o fim do turno: o resultado em JSON, ou a quebra de linha que faltou e, num turno

@@ -91,6 +91,13 @@ pub enum TurnEvent {
     /// O horário de volta chegou: o turno voltou a `streaming`, e o request é refeito do
     /// transcript.
     Resumed,
+    /// A tool `name` rodou com a mesma entrada em 3 rodadas seguidas, sem mudança no disco: o
+    /// modelo recebe um aviso no transcript, e mais 2 rodadas sem edição bem-sucedida encerram o
+    /// turno (H15).
+    RepeatedToolCall { name: String },
+    /// Depois do aviso sobre a tool `name`, 2 rodadas passaram sem edição bem-sucedida: o turno
+    /// termina `completed`, com o aviso de parada no transcript (H15).
+    ToolLoopStopped { name: String },
     /// Uma atualização do agente externo, como um pedaço da resposta, o card de uma tool call ou
     /// o plano (G03). Ela já está aplicada ao conteúdo externo do turno.
     External(ExternalEvent),
