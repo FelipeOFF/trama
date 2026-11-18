@@ -414,9 +414,9 @@ fn the_content_of_an_external_agent_turn_comes_back_the_same_after_reopening() {
             ..ToolCallPatch::new("toolu_1")
         }),
         ExternalEvent::ToolCallContent {
-            tool_call_id: "toolu_1".to_owned(),
+            tool_call_id: "toolu_1".into(),
             section: ToolCallSection::Terminal {
-                terminal_id: "term_1".to_owned(),
+                terminal_id: "term_1".into(),
             },
         },
         ExternalEvent::Terminal(TerminalPatch {
@@ -424,7 +424,7 @@ fn the_content_of_an_external_agent_turn_comes_back_the_same_after_reopening() {
             ..TerminalPatch::new("term_1")
         }),
         ExternalEvent::TerminalOutput {
-            terminal_id: "term_1".to_owned(),
+            terminal_id: "term_1".into(),
             data: b"\x1b[32mok\x1b[0m \xff\n".to_vec(),
         },
         ExternalEvent::ToolCall(ToolCallPatch {
