@@ -4,7 +4,7 @@ mod common;
 
 use std::sync::Arc;
 
-use common::openai::{MODEL, completed, created, usage_json};
+use common::openai::{MODEL, catalog, completed, created, usage_json};
 use common::{MemoryKey, Reply, TestServer, collect, message};
 use serde_json::json;
 use trama_core::{FailureCategory, Role};
@@ -24,15 +24,20 @@ async fn ask(server: &TestServer, provider: &OpenAi) -> Outcome {
     }
 }
 
+/// O provider com a credencial resolvida, com a API e o catálogo do ChatGPT em `server`.
 fn from(server: &TestServer, credentials: Credentials) -> OpenAi {
-    OpenAi::from_credentials(Arc::new(credentials)).with_base_url(server.base_url())
+    OpenAi::from_credentials(Arc::new(credentials))
+        .with_base_url(server.base_url())
+        .with_catalog_url(server.base_url())
 }
 
 #[tokio::test]
-async fn the_environment_variable_goes_ahead_of_the_stored_key_in_the_stream_and_the_listing() {
+async fn the_environment_variable_goes_ahead_of_the_stored_key_in_the_stream_the_listing_and_the_catalog()
+ {
     let server = TestServer::start().await;
     server.reply(short_answer());
     server.reply(Reply::json(200, json!({ "object": "list", "data": [] })));
+    server.reply(catalog(vec![]));
     let dir = tempfile::tempdir().unwrap();
     let credentials = Credentials::new(dir.path(), MemoryKey::empty())
         .with_env(|name| (name == "OPENAI_API_KEY").then(|| "sk-do-ambiente".to_owned()));
@@ -52,6 +57,7 @@ async fn the_environment_variable_goes_ahead_of_the_stored_key_in_the_stream_and
     assert_eq!(
         keys,
         [
+            Some("Bearer sk-do-ambiente".to_owned()),
             Some("Bearer sk-do-ambiente".to_owned()),
             Some("Bearer sk-do-ambiente".to_owned())
         ]
