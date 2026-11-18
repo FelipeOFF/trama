@@ -52,5 +52,8 @@ fn main() -> ExitCode {
             Command::Auth(args) => auth::run(args).await,
         }
     });
+    // Uma tool cancelada pode continuar presa numa leitura do disco, que nada interrompe; o
+    // turno já terminou, então o processo sai sem esperá-la.
+    runtime.shutdown_background();
     ExitCode::from(status)
 }

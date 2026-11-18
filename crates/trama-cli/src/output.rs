@@ -82,6 +82,7 @@ impl<O: Write, E: Write> Output<O, E> {
                     self.note("pensando…");
                 }
             }
+            TurnEvent::ToolStarted { name, summary, .. } => self.tool(name, summary),
             TurnEvent::Retrying {
                 attempt,
                 wait,
@@ -120,13 +121,20 @@ impl<O: Write, E: Write> Output<O, E> {
         let _ = writeln!(self.err, "erro: {error}");
     }
 
+    /// Uma linha curta por tool, com a resposta retomada numa linha nova depois.
+    fn tool(&mut self, name: &str, summary: &str) {
+        self.close_line();
+        if summary.is_empty() {
+            self.note(name);
+        } else {
+            self.note(format_args!("{name} {summary}"));
+        }
+    }
+
     /// Avisa a nova tentativa quando ela vai repetir o texto mostrado ou espera 3 s ou mais, e
     /// começa a resposta nova numa linha própria.
     fn retrying(&mut self, attempt: u32, wait: Duration, message: &str) {
-        if self.open_line {
-            let _ = writeln!(self.out);
-            self.open_line = false;
-        }
+        self.close_line();
         if self.shown || wait >= VISIBLE_WAIT {
             let seconds = format!("{:.1}", wait.as_secs_f64()).replace('.', ",");
             self.note(format_args!(
@@ -135,6 +143,14 @@ impl<O: Write, E: Write> Output<O, E> {
         }
         self.shown = false;
         self.thinking = None;
+    }
+
+    /// Termina a linha da resposta que ficou aberta no stdout.
+    fn close_line(&mut self) {
+        if self.open_line {
+            let _ = writeln!(self.out);
+            self.open_line = false;
+        }
     }
 
     fn text(&mut self, text: &str) {
