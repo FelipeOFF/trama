@@ -19,8 +19,9 @@ publish = false
 [workspace.dependencies]
 trama-core = { path = "crates/trama-core" }
 trama-sync = { path = "crates/trama-sync" }
-# O ACP v2 fica atrás de um feature instável, que pode mudar numa versão minor.
-agent-client-protocol = { version = "=5.3.0", features = ["unstable_auth_status", "unstable_protocol_v2"] }
+# O ACP v2 fica atrás de um feature instável, que pode mudar numa versão minor, como o
+# `session/options` e a config inicial da sessão (G10).
+agent-client-protocol = { version = "=5.3.0", features = ["unstable_auth_status", "unstable_protocol_v2", "unstable_session_options"] }
 automerge = "0.12"
 base64 = "0.23"
 chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc", "getrandom", "zeroize"] }

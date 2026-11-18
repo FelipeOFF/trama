@@ -26,6 +26,31 @@ pub const PATIENCE: Duration = Duration::from_secs(10);
 /// O checkout dos testes que não olham o disco: o agente falso não abre o diretório.
 pub const CHECKOUT: &str = "/trama-test/workspace/repo";
 
+/// O `_meta` das sessões da thread no [`CHECKOUT`].
+pub fn claude_meta(thread: ThreadId) -> serde_json::Value {
+    serde_json::json!({"claudeCode": {"options": {
+        "env": {
+            "TRAMA_CURRENT_THREAD_ID": thread.to_string(),
+            "TRAMA_CLI_INTEGRATION": "acp_agent",
+        },
+        "extraArgs": {"thinking-display": "summarized"},
+        "settings": {"claudeMdExcludes": [
+            "/trama-test/workspace/CLAUDE.md",
+            "/trama-test/workspace/CLAUDE.local.md",
+            "/trama-test/workspace/AGENTS.md",
+            "/trama-test/workspace/.claude/CLAUDE.md",
+            "/trama-test/CLAUDE.md",
+            "/trama-test/CLAUDE.local.md",
+            "/trama-test/AGENTS.md",
+            "/trama-test/.claude/CLAUDE.md",
+            "/CLAUDE.md",
+            "/CLAUDE.local.md",
+            "/AGENTS.md",
+            "/.claude/CLAUDE.md",
+        ]},
+    }}})
+}
+
 /// Sobe o agente falso e negocia o ACP.
 pub async fn start(fake: &FakeAgent) -> Agent {
     within(Agent::start(fake.command()))
