@@ -175,7 +175,7 @@ fn a_reply_that_stopped_short_or_was_cancelled_says_why_on_stderr() {
 
 #[test]
 fn json_holds_only_the_result_with_the_failure_and_its_resume_time() {
-    let mut output = output(true);
+    let mut output = in_utc(true);
     let failed = turn(
         TurnState::Failed {
             category: FailureCategory::RateLimited,
@@ -211,7 +211,77 @@ fn json_holds_only_the_result_with_the_failure_and_its_resume_time() {
         })
     );
     assert_eq!(out.lines().count(), 1);
-    assert_eq!(err, "erro: rate_limited: API Error: 429 devagar\n");
+    assert_eq!(
+        err,
+        "erro: rate_limited: API Error: 429 devagar\n\
+         · o limite de uso volta em 2025-11-16 18:00:00 +00:00\n"
+    );
+}
+
+#[test]
+fn leaving_on_the_second_ctrl_c_closes_the_reply_line_and_says_so() {
+    let mut output = output(false);
+    output.event(&text("Olá"));
+
+    output.abandoned();
+
+    assert_eq!(
+        shown(&output),
+        (
+            "Olá\n".to_owned(),
+            "· saindo sem esperar o turno terminar\n".to_owned()
+        )
+    );
+}
+
+/// 2026-11-18 15:04:05 UTC.
+const RESUME_AT: Timestamp = Timestamp::from_millis(1_795_014_245_000);
+
+fn in_utc(json: bool) -> Output<Vec<u8>, Vec<u8>> {
+    let mut output = output(json);
+    output.zone = jiff::tz::TimeZone::UTC;
+    output
+}
+
+#[test]
+fn a_waiting_turn_shows_when_it_continues_and_says_when_it_resumed() {
+    let mut output = in_utc(false);
+    output.event(&text("Olá"));
+
+    output.event(&TurnEvent::Waiting {
+        resume_at: RESUME_AT,
+    });
+    output.event(&TurnEvent::Resumed);
+
+    assert_eq!(
+        shown(&output),
+        (
+            "Olá\n".to_owned(),
+            "· limite de uso: o turno continua em 2026-11-18 15:04:05 +00:00 (Ctrl-C cancela)\n\
+             · o limite de uso voltou: o turno continua\n"
+                .to_owned()
+        )
+    );
+}
+
+#[test]
+fn a_usage_limit_without_auto_resume_shows_when_the_limit_returns() {
+    let mut output = in_utc(false);
+
+    output.outcome(&turn(
+        TurnState::Failed {
+            category: FailureCategory::RateLimited,
+            message: "API Error: 429 limite".to_owned(),
+            resume_at: Some(RESUME_AT),
+        },
+        None,
+    ));
+
+    assert_eq!(
+        shown(&output).1,
+        "erro: rate_limited: API Error: 429 limite\n\
+         · o limite de uso volta em 2026-11-18 15:04:05 +00:00\n"
+    );
 }
 
 fn agent(message: &str, piece: &str) -> TurnEvent {

@@ -2,11 +2,12 @@
 
 use std::path::PathBuf;
 
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{OptionalExtension, Transaction, params};
 use trama_core::external::{SessionBinding, SessionId};
-use trama_core::{MutationVersion, ThreadId, TurnId};
+use trama_core::{MutationVersion, ThreadId, Timestamp, TurnId};
 
 use crate::threads::{claim_version, load_thread};
+use crate::turns::load_open_turn;
 use crate::workspaces::path_text;
 use crate::{Db, DbError};
 
@@ -43,25 +44,46 @@ impl Db {
         binding: &SessionBinding,
         expected: MutationVersion,
     ) -> Result<SessionBinding, DbError> {
-        let cwd = path_text(&binding.cwd)?;
+        self.write(|tx, clock| bind_in(tx, thread, binding, expected, clock.now()))
+    }
+
+    /// Guarda a sessão de um turno ainda aberto. A conferência e a gravação são atômicas: um
+    /// executor encerrado por outro processo não substitui a sessão do turno seguinte.
+    pub fn bind_turn_session(
+        &mut self,
+        turn: TurnId,
+        binding: &SessionBinding,
+        expected: MutationVersion,
+    ) -> Result<SessionBinding, DbError> {
         self.write(|tx, clock| {
-            let now = clock.now();
-            claim_version(tx, thread, expected, now)?;
-            tx.execute(
-                "INSERT INTO acp_sessions (thread_id, session_id, cwd, cursor, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5)
-                 ON CONFLICT (thread_id) DO UPDATE SET session_id = excluded.session_id,
-                     cwd = excluded.cwd, cursor = excluded.cursor,
-                     updated_at = excluded.updated_at",
-                params![
-                    thread.as_bytes(),
-                    binding.session_id.as_str(),
-                    cwd,
-                    binding.cursor.as_ref().map(TurnId::as_bytes),
-                    now.as_millis(),
-                ],
-            )?;
-            Ok(binding.clone())
+            let turn = load_open_turn(tx, turn)?;
+            bind_in(tx, turn.thread_id, binding, expected, clock.now())
         })
     }
+}
+
+fn bind_in(
+    tx: &Transaction<'_>,
+    thread: ThreadId,
+    binding: &SessionBinding,
+    expected: MutationVersion,
+    now: Timestamp,
+) -> Result<SessionBinding, DbError> {
+    let cwd = path_text(&binding.cwd)?;
+    claim_version(tx, thread, expected, now)?;
+    tx.execute(
+        "INSERT INTO acp_sessions (thread_id, session_id, cwd, cursor, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT (thread_id) DO UPDATE SET session_id = excluded.session_id,
+             cwd = excluded.cwd, cursor = excluded.cursor,
+             updated_at = excluded.updated_at",
+        params![
+            thread.as_bytes(),
+            binding.session_id.as_str(),
+            cwd,
+            binding.cursor.as_ref().map(TurnId::as_bytes),
+            now.as_millis(),
+        ],
+    )?;
+    Ok(binding.clone())
 }

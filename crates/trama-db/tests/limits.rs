@@ -7,8 +7,10 @@
 mod common;
 
 use common::{Env, START, env, model, text};
-use trama_core::{FailureCategory, Thread, ThreadStatus, Timestamp, Turn, TurnState};
-use trama_db::DbError;
+use trama_core::{
+    FailureCategory, Role, Thread, ThreadStatus, Timestamp, TokenUsage, Turn, TurnState,
+};
+use trama_db::{DbError, TurnReply};
 
 const HOUR: i64 = 3_600_000;
 
@@ -154,4 +156,72 @@ fn only_a_waiting_turn_can_be_resumed() {
         env.db.resume_turn(turn.id, version),
         Err(DbError::NotWaiting { .. })
     ));
+}
+
+#[test]
+fn pausing_puts_the_turn_in_waiting_with_the_reply_and_the_usage_in_one_write() {
+    let mut env = env();
+    let (thread, turn) = env.streaming();
+    let version = env.version(&thread);
+    let partial = env
+        .db
+        .append_message(turn.id, Role::Assistant, text("Olá"), version)
+        .unwrap();
+    let usage = TokenUsage {
+        input: 12,
+        output: 3,
+        ..TokenUsage::default()
+    };
+
+    let version = env.version(&thread);
+    let waiting = env
+        .db
+        .pause_turn(
+            turn.id,
+            Some(TurnReply::Replace {
+                message: partial.id,
+                content: Vec::new(),
+            }),
+            at(HOUR),
+            Some(usage),
+            version,
+        )
+        .unwrap();
+
+    assert_eq!(
+        waiting.state,
+        TurnState::Waiting {
+            resume_at: at(HOUR)
+        }
+    );
+    assert_eq!(waiting.usage, Some(usage));
+    assert_eq!(waiting.finished_at, None);
+    assert!(env.version(&thread) > version);
+    let transcript = env.db.load_transcript(thread.id).unwrap();
+    assert_eq!(transcript.turns[0].messages.len(), 1);
+    assert_eq!(transcript.turns[0].turn, waiting);
+}
+
+#[test]
+fn pausing_a_finished_turn_is_refused_and_writes_nothing() {
+    let mut env = env();
+    let (thread, turn) = env.streaming();
+    let version = env.version(&thread);
+    env.db
+        .advance_turn(turn.id, TurnState::Cancelled, None, version)
+        .unwrap();
+
+    let version = env.version(&thread);
+    let refused = env.db.pause_turn(
+        turn.id,
+        Some(TurnReply::Append(text("tarde"))),
+        at(HOUR),
+        None,
+        version,
+    );
+
+    assert!(matches!(refused, Err(DbError::TurnClosed { .. })));
+    assert_eq!(env.version(&thread), version);
+    let transcript = env.db.load_transcript(thread.id).unwrap();
+    assert_eq!(transcript.turns[0].messages.len(), 1);
 }

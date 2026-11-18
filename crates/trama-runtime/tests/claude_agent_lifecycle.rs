@@ -186,7 +186,7 @@ async fn authentication_required_to_change_the_model_is_an_authentication_failur
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn losing_the_open_turn_stops_the_agent_before_returning_the_database_error() {
+async fn losing_the_open_turn_stops_the_agent_before_returning_the_saved_outcome() {
     let server = TestServer::start().await;
     let fake = FakeAgent::new([Script::handshake()
         .new_session("sess-1", &[model_option("default")])
@@ -227,7 +227,7 @@ async fn losing_the_open_turn_stops_the_agent_before_returning_the_database_erro
         .await
         .unwrap();
 
-    assert!(result.is_err(), "{result:?}");
+    assert_eq!(result.unwrap().turn.state, TurnState::Cancelled);
     assert_eq!(
         fake.params("session/cancel"),
         [json!({"sessionId": "sess-1"})]
