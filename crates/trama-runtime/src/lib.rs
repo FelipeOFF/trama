@@ -39,6 +39,7 @@ mod projection;
 mod provider_turn;
 mod providers;
 mod recorder;
+mod regular_file;
 mod round;
 mod runtime;
 mod settings;
@@ -46,6 +47,12 @@ mod system_prompt;
 mod threads;
 mod tools;
 mod turn;
+
+#[cfg(test)]
+extern crate self as trama_runtime;
+
+#[cfg(test)]
+mod round_tests;
 
 pub use credentials::{KEY_FILE_VAR, KeyFile};
 pub use error::RuntimeError;

@@ -162,3 +162,45 @@ async fn a_settings_file_that_is_not_a_json_object_is_refused_with_its_path() {
         "{unreadable:?}"
     );
 }
+
+#[test]
+fn a_settings_fifo_is_refused_without_waiting_for_a_writer() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    let fifo = common::fifo::Fifo::new(path.clone());
+    let (sent, received) = std::sync::mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        sent.send(Settings::load([path])).unwrap();
+    });
+
+    let result = received.recv_timeout(std::time::Duration::from_secs(1));
+    drop(fifo);
+    reader.join().unwrap();
+
+    let error = result
+        .expect("as settings ficaram esperando um escritor")
+        .unwrap_err();
+    assert!(matches!(error, SettingsError::Read { source, .. }
+        if source.kind() == std::io::ErrorKind::InvalidInput));
+}
+
+#[test]
+fn linked_settings_still_load_and_invalid_utf8_is_still_a_read_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    let link = dir.path().join("linked.json");
+    fs::write(&path, r#"{"model":"anthropic/model"}"#).unwrap();
+    std::os::unix::fs::symlink(&path, &link).unwrap();
+
+    let settings = Settings::load([&link]).unwrap();
+    assert_eq!(
+        settings.get::<String>("model").unwrap().as_deref(),
+        Some("anthropic/model")
+    );
+
+    fs::write(&path, [0xff]).unwrap();
+    assert!(
+        matches!(Settings::load([&link]), Err(SettingsError::Read { source, .. })
+        if source.kind() == std::io::ErrorKind::InvalidData)
+    );
+}

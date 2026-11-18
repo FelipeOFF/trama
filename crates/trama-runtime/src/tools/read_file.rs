@@ -1,7 +1,7 @@
 //! `read_file`: as linhas de um arquivo do checkout, numeradas, inteiras ou num intervalo.
 
 use std::fmt::Write;
-use std::fs;
+use std::io;
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -64,14 +64,13 @@ impl Tool for ReadFile {
 fn read(input: Value, context: &ToolContext) -> Result<String, String> {
     let input: Input = parse(input)?;
     let file = path::resolve(&context.root, &input.path)?;
-    if file.real.is_dir() {
-        return Err(format!(
+    let bytes = file.read(&file.real).map_err(|error| match error.kind() {
+        io::ErrorKind::IsADirectory => format!(
             "`{}` is a directory; use list_directory to see what it holds.",
             input.path
-        ));
-    }
-    let bytes = fs::read(&file.real)
-        .map_err(|error| format!("`{}` cannot be read: {error}", input.path))?;
+        ),
+        _ => format!("`{}` cannot be read: {error}", input.path),
+    })?;
     let text = String::from_utf8_lossy(&bytes);
     let lines: Vec<&str> = text.lines().collect();
     if lines.is_empty() {

@@ -11,6 +11,7 @@ use crate::bridge::Bridge;
 use crate::model;
 use crate::providers::Providers;
 use crate::settings;
+use crate::tools::ToolSet;
 use crate::{
     ChosenModel, Instance, ModelSpec, Options, Prompt, RuntimeError, Settings, TurnHandle,
     provider_turn,
@@ -34,6 +35,7 @@ pub struct Inner {
     /// A pasta home das instruções pessoais e das chaves do CLI do `OpenCode`, se há uma.
     pub home: Option<PathBuf>,
     pub flush_interval: Duration,
+    pub tools: Arc<ToolSet>,
 }
 
 /// O workspace aberto num diretório.
@@ -95,6 +97,7 @@ impl Runtime {
                 providers,
                 home: options.home,
                 flush_interval: options.flush_interval,
+                tools: Arc::new(ToolSet::native()),
             }),
         })
     }

@@ -14,7 +14,6 @@ use crate::projection;
 use crate::round::{self, Round, RoundEnd, TurnContext};
 use crate::runtime::Inner;
 use crate::system_prompt;
-use crate::tools::ToolSet;
 use crate::{RuntimeError, TurnEvent, TurnHandle, TurnOutcome};
 
 /// Começa a executar o turno numa task própria. Sem o modelo pronto, como quando o catálogo do
@@ -51,11 +50,11 @@ async fn run(
         .await?;
     let system = system_prompt::for_turn(&inner, &turn).await?;
     let context = TurnContext {
+        tools: Arc::clone(&inner.tools),
         inner,
         turn,
         cancel,
         events,
-        tools: Arc::new(ToolSet::native()),
         root,
     };
     let mut usage = None;

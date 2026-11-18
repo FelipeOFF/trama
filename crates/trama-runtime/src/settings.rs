@@ -7,11 +7,13 @@
 //!
 //! Uma chave é o caminho até o valor, com os nomes separados por ponto, como `sandbox.enabled`.
 
+use std::io;
 use std::path::{Path, PathBuf};
-use std::{fs, io};
 
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
+
+use crate::regular_file;
 
 /// O nome do arquivo de settings, no diretório da instância e no `.trama` do workspace.
 pub const FILE_NAME: &str = "settings.json";
@@ -147,7 +149,7 @@ impl Settings {
 
 /// A camada de um arquivo: vazia quando ele não existe.
 fn read(path: PathBuf) -> Result<Layer, SettingsError> {
-    let text = match fs::read_to_string(&path) {
+    let text = match regular_file::read_to_string(&path) {
         Ok(text) => text,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             return Ok(Layer {
