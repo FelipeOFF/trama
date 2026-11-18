@@ -179,7 +179,7 @@ pub(crate) fn rejection(
     }
     Err(LoginError::Issuer {
         provider,
-        status: (error.status != 0).then_some(error.status),
+        status: error.status,
         message: error.reason(),
     })
 }

@@ -259,7 +259,7 @@ impl Login {
             Answer::Error(error) => {
                 return Err(Failure::new(
                     FailureCategory::Authentication,
-                    Some(error.status),
+                    error.status,
                     format!(
                         "o GitHub recusou renovar o login do GitHub Copilot; entre de novo: {}",
                         error.reason()

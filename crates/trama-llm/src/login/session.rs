@@ -178,11 +178,13 @@ impl Subscription {
             )
         } else {
             (
-                failure::from_http_status(error.status, ""),
+                error.status.map_or(FailureCategory::Unknown, |status| {
+                    failure::from_http_status(status, "")
+                }),
                 format!("o emissor do {provider} não renovou o login: {reason}"),
             )
         };
-        Failure::new(category, Some(error.status), message)
+        Failure::new(category, error.status, message)
     }
 }
 

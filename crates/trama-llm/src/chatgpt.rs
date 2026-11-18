@@ -143,7 +143,7 @@ impl ChatGptLogin {
                     PROVIDER,
                     &self.gate,
                     OAuthError {
-                        status: 0,
+                        status: None,
                         error,
                         error_description: description,
                     },
