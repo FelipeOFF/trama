@@ -1,6 +1,7 @@
 //! O turno de provider em rodadas (H04, H28): cada rodada manda um request montado do transcript
 //! gravado e roda as tools que o modelo pede; o turno termina quando o modelo para sem pedir
-//! tool, e o fim do último stream fecha o turno.
+//! tool, e o fim do último stream fecha o turno. O turno fica reservado para o runtime enquanto
+//! anda (H10).
 
 use std::sync::Arc;
 
@@ -9,6 +10,7 @@ use trama_core::{TokenUsage, Turn, TurnState};
 use trama_db::{Transcript, TurnReply};
 use trama_llm::{CancellationToken, Failure, Outcome, Request};
 
+use crate::lease::Lease;
 use crate::model::TurnModel;
 use crate::projection;
 use crate::round::{self, Round, RoundEnd, TurnContext};
@@ -27,7 +29,26 @@ pub fn spawn(inner: Arc<Inner>, turn: Turn, model: Result<TurnModel, Failure>) -
     TurnHandle::new(thread, id, receiver, cancel, task)
 }
 
+/// Reserva o turno e o executa. Se outro processo o encerrou porque a reserva venceu, vale o que
+/// ele gravou.
 async fn run(
+    inner: Arc<Inner>,
+    turn: Turn,
+    model: Result<TurnModel, Failure>,
+    cancel: CancellationToken,
+    events: mpsc::UnboundedSender<TurnEvent>,
+) -> Result<TurnOutcome, RuntimeError> {
+    let id = turn.id;
+    let lease = Lease::hold(&inner, id, cancel.clone()).await?;
+    let result = rounds(Arc::clone(&inner), turn, model, cancel, events).await;
+    if lease.is_lost() {
+        let turn = inner.db.run(move |db| db.turn(id)).await?;
+        return Ok(TurnOutcome { turn });
+    }
+    result
+}
+
+async fn rounds(
     inner: Arc<Inner>,
     turn: Turn,
     model: Result<TurnModel, Failure>,

@@ -1,5 +1,5 @@
 //! O que muda de um runtime para outro: o relógio, o ambiente, a pasta home, a chave das
-//! credenciais e o ritmo das gravações.
+//! credenciais, o ritmo das gravações e o da reserva dos turnos.
 
 use std::fmt;
 use std::path::PathBuf;
@@ -15,10 +15,24 @@ pub type EnvLookup = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 /// Quanto o parcial da resposta espera entre uma gravação e outra (H20).
 const FLUSH_INTERVAL: Duration = Duration::from_millis(250);
 
+/// O prazo da reserva de um turno e de quanto em quanto tempo o dono a renova (H10).
+const LEASE: LeaseTiming = LeaseTiming {
+    ttl: Duration::from_secs(30),
+    renew_every: Duration::from_secs(10),
+};
+
+/// O prazo da reserva de um turno e de quanto em quanto tempo o runtime a renova.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LeaseTiming {
+    pub ttl: Duration,
+    pub renew_every: Duration,
+}
+
 /// As opções de um [`crate::Runtime`].
 ///
 /// O padrão usa o relógio do sistema, as variáveis de ambiente e a pasta home do processo, a chave
-/// das credenciais no keychain e grava o parcial a cada 250 ms.
+/// das credenciais no keychain, grava o parcial a cada 250 ms e reserva cada turno por 30 s,
+/// renovando a reserva a cada 10 s.
 #[derive(Clone)]
 pub struct Options {
     pub(crate) clock: Arc<dyn Clock>,
@@ -26,6 +40,7 @@ pub struct Options {
     pub(crate) home: Option<PathBuf>,
     pub(crate) keys: SharedKeys,
     pub(crate) flush_interval: Duration,
+    pub(crate) lease: LeaseTiming,
 }
 
 impl Default for Options {
@@ -36,6 +51,7 @@ impl Default for Options {
             home: std::env::home_dir(),
             keys: SharedKeys(Arc::new(Keychain::default())),
             flush_interval: FLUSH_INTERVAL,
+            lease: LEASE,
         }
     }
 }
@@ -47,6 +63,7 @@ impl fmt::Debug for Options {
             .field("home", &self.home)
             .field("keys", &self.keys)
             .field("flush_interval", &self.flush_interval)
+            .field("lease", &self.lease)
             .finish_non_exhaustive()
     }
 }
@@ -91,6 +108,14 @@ impl Options {
     #[must_use]
     pub const fn with_flush_interval(mut self, interval: Duration) -> Self {
         self.flush_interval = interval;
+        self
+    }
+
+    /// Troca o prazo da reserva de cada turno e de quanto em quanto tempo o runtime a renova
+    /// enquanto o turno anda (H10).
+    #[must_use]
+    pub const fn with_turn_lease(mut self, ttl: Duration, renew_every: Duration) -> Self {
+        self.lease = LeaseTiming { ttl, renew_every };
         self
     }
 }

@@ -11,6 +11,10 @@
 //! assim que o input de cada uma fecha, e recebe os resultados no request seguinte, até parar
 //! sem pedir tool.
 //!
+//! O runtime reserva no banco cada turno que executa e renova a reserva enquanto ele anda (H10);
+//! um turno aberto com a reserva vencida, como o de um processo que morreu, é encerrado por quem o
+//! encontra ([`Runtime::close_expired_turn`]).
+//!
 //! Cada turno em execução tem um [`TurnHandle`]: os [`TurnEvent`]s chegam por ele enquanto o
 //! turno anda, e o [`TurnOutcome`] sai dele no fim. O CLI e a UI são clientes desta API.
 //!
@@ -26,6 +30,7 @@ mod draft;
 mod error;
 mod instance;
 mod instructions;
+mod lease;
 mod model;
 mod options;
 mod projection;

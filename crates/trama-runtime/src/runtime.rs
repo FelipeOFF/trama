@@ -4,11 +4,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use trama_core::{CheckoutId, ModelRef, ThreadId, WorkspaceId};
+use trama_core::{CheckoutId, LeaseOwnerId, ModelRef, ThreadId, Turn, WorkspaceId};
 use trama_db::{Opened, WorkspaceAvailability};
 
 use crate::bridge::Bridge;
 use crate::model;
+use crate::options::LeaseTiming;
 use crate::providers::Providers;
 use crate::settings;
 use crate::{
@@ -34,6 +35,9 @@ pub struct Inner {
     /// A pasta home das instruções pessoais e das chaves do CLI do `OpenCode`, se há uma.
     pub home: Option<PathBuf>,
     pub flush_interval: Duration,
+    /// O dono das reservas dos turnos que este runtime executa (H10).
+    pub owner: LeaseOwnerId,
+    pub lease: LeaseTiming,
 }
 
 /// O workspace aberto num diretório.
@@ -95,6 +99,8 @@ impl Runtime {
                 providers,
                 home: options.home,
                 flush_interval: options.flush_interval,
+                owner: LeaseOwnerId::new(),
+                lease: options.lease,
             }),
         })
     }
@@ -102,6 +108,25 @@ impl Runtime {
     /// A instância do runtime.
     pub fn instance(&self) -> &Instance {
         &self.inner.instance
+    }
+
+    /// O dono com que este runtime reserva os turnos que executa (H10); cada runtime aberto tem o
+    /// seu.
+    pub fn lease_owner(&self) -> LeaseOwnerId {
+        self.inner.owner
+    }
+
+    /// Encerra o turno aberto da thread se a reserva dele venceu, como o de um processo que
+    /// morreu (H10): o turno termina `failed` (`internal`, "interrompido") com o parcial que já
+    /// estava gravado, e a fila da thread abre o turno seguinte. Devolve o turno encerrado.
+    ///
+    /// Quem vai mandar um prompt a uma thread existente chama isto antes, para a thread não ficar
+    /// presa num turno sem dono.
+    pub async fn close_expired_turn(&self, thread: ThreadId) -> Result<Option<Turn>, RuntimeError> {
+        self.inner
+            .db
+            .run(move |db| db.close_expired_turn(thread))
+            .await
     }
 
     /// O workspace do diretório (H29): o do marcador do diretório ou o que o contém. Sem nenhum,
