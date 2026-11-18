@@ -190,6 +190,7 @@ pub(crate) struct Process {
     ending: watch::Sender<Option<Ending>>,
     group: Group,
     driver: JoinHandle<()>,
+    _installation: Option<crate::install::Installation>,
 }
 
 impl Drop for Process {
@@ -230,6 +231,7 @@ impl Process {
         reason: StartReason,
         stderr: Arc<StderrTail>,
         auth: AuthUpdates,
+        installation: Option<crate::install::Installation>,
     ) -> Result<Arc<Process>, Error> {
         let mut child = Command::new(&command.program)
             .args(&command.args)
@@ -308,6 +310,7 @@ impl Process {
             ending,
             group,
             driver: starting.ready(),
+            _installation: installation,
         }))
     }
 

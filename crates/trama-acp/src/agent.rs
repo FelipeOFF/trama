@@ -57,7 +57,7 @@ pub(crate) struct Inner {
     stderr: Arc<StderrTail>,
     /// O último estado do login que o agente informou (G11), de um processo ao outro.
     pub(crate) auth: AuthUpdates,
-    _installation: Option<crate::install::Installation>,
+    installation: Option<crate::install::Installation>,
 }
 
 impl Agent {
@@ -95,8 +95,15 @@ impl Agent {
     ) -> Result<Agent, Error> {
         let stderr = Arc::new(StderrTail::default());
         let auth = AuthUpdates::new();
-        let process =
-            Process::start(&command, deadlines, reason, stderr.clone(), auth.clone()).await?;
+        let process = Process::start(
+            &command,
+            deadlines,
+            reason,
+            stderr.clone(),
+            auth.clone(),
+            installation.clone(),
+        )
+        .await?;
         Ok(Agent {
             inner: Arc::new(Inner {
                 command,
@@ -105,7 +112,7 @@ impl Agent {
                 current: Mutex::new(process),
                 stderr,
                 auth,
-                _installation: installation,
+                installation,
             }),
         })
     }
@@ -311,6 +318,7 @@ impl Agent {
             reason,
             self.inner.stderr.clone(),
             self.inner.auth.clone(),
+            self.inner.installation.clone(),
         )
         .await?;
         *self

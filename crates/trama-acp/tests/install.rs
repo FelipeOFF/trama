@@ -25,20 +25,20 @@ fn prune_installations_in_child() {
 }
 
 async fn prune_in_another_process(root: &Path) {
-    let status = within(
+    let output = within(
         tokio::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "prune_installations_in_child"])
             .env("TRAMA_TEST_PRUNE_ROOT", root)
-            .status(),
+            .output(),
     )
     .await
     .unwrap();
-    assert!(status.success());
+    assert!(output.status.success(), "{output:?}");
 }
 
 #[tokio::test]
 async fn a_live_agent_keeps_its_installation_even_when_another_process_prunes() {
-    let old_fake = FakeAgent::new(Script::new().handshake());
+    let old_fake = FakeAgent::new(Script::new().handshake().new_session("held"));
     let new_fake = FakeAgent::new(Script::new().handshake());
     let server = TestServer::start().await;
     serve_binary(&server, "0.107.0", agent_zip(&old_fake));
@@ -47,6 +47,9 @@ async fn a_live_agent_keeps_its_installation_even_when_another_process_prunes() 
     let old = within(installer.install()).await.unwrap();
     let old_dir = old.dir().unwrap().to_owned();
     let agent = within(old.start()).await.unwrap();
+    let session = within(agent.new_session(trama_core::ThreadId::new(), root.path()))
+        .await
+        .unwrap();
     drop(old);
     serve_binary(&server, "0.108.0", agent_zip(&new_fake));
     let update = within(installer.update()).await.unwrap().unwrap();
@@ -55,6 +58,9 @@ async fn a_live_agent_keeps_its_installation_even_when_another_process_prunes() 
     prune_in_another_process(root.path()).await;
     assert!(old_dir.exists(), "o processo vivo segura sua instalação");
     drop(agent);
+    prune_in_another_process(root.path()).await;
+    assert!(old_dir.exists(), "a sessão também mantém o processo vivo");
+    drop(session);
     prune_in_another_process(root.path()).await;
     assert!(!old_dir.exists(), "sem agente nem handle, o lease acabou");
 }
