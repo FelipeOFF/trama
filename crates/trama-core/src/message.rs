@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::evolution::{Evolving, Step};
+use crate::external::ExternalBlock;
 use crate::names::{self, UnknownName};
 use crate::{MessageId, ThreadId, Timestamp, TurnId};
 
@@ -68,6 +69,8 @@ pub enum ContentBlock {
         #[serde(default)]
         is_error: bool,
     },
+    /// Conteúdo de um agente externo, no formato do agente.
+    External(ExternalBlock),
 }
 
 /// O raciocínio de um bloco, na forma da API que o produziu, com o dado que essa API exige receber
@@ -100,7 +103,7 @@ pub enum Reasoning {
 /// campos sem mudar de forma.
 ///
 /// Versões: a v1 era a lista de blocos solta; a v2 põe a lista em `blocks`; a v3 diz em `format`
-/// de que API veio cada raciocínio.
+/// de que API veio cada raciocínio; a v4 aceita os blocos `external` de um agente externo.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MessageContent {
     /// Os blocos, em ordem.
@@ -109,7 +112,7 @@ pub struct MessageContent {
 
 impl Evolving for MessageContent {
     const KIND: &'static str = "message_content";
-    const CURRENT: u32 = 3;
+    const CURRENT: u32 = 4;
     const STEPS: &'static [Step] = &[
         Step {
             from: 1,
@@ -118,6 +121,10 @@ impl Evolving for MessageContent {
         Step {
             from: 2,
             evolve: tag_reasoning_format,
+        },
+        Step {
+            from: 3,
+            evolve: admit_external_blocks,
         },
     ];
 }
@@ -149,6 +156,15 @@ fn tag_reasoning_format(mut value: Value) -> Result<Value, String> {
         }
         let format = if signed { "anthropic" } else { "plain" };
         block.insert("format".to_owned(), format.into());
+    }
+    Ok(value)
+}
+
+/// v3 → v4: nada muda nos blocos da v3. A versão sobe para um binário que não conhece os blocos
+/// externos recusar o conteúdo como mais novo, em vez de lê-lo como inválido.
+fn admit_external_blocks(value: Value) -> Result<Value, String> {
+    if !value.get("blocks").is_some_and(Value::is_array) {
+        return Err("a v3 do conteúdo é um objeto com a lista de blocos em blocks".to_owned());
     }
     Ok(value)
 }

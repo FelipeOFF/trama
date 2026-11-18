@@ -7,6 +7,7 @@
 pub mod anthropic;
 pub mod chat;
 pub mod copilot;
+pub mod external;
 pub mod gemini;
 pub mod keys;
 pub mod login;

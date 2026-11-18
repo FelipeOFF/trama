@@ -9,6 +9,7 @@ use common::anthropic::{
     MODEL, ask, block_start, block_stop, delta, failed, message_end, message_start, provider, text,
     text_block, usage,
 };
+use common::external::{AGENT_TURN_TEXT, agent_turn};
 use common::{Ending, Reply, TestServer, collect, message, next, sse};
 use serde_json::json;
 use trama_core::{ContentBlock, FailureCategory, Reasoning, Role, StopReason, TokenUsage};
@@ -92,6 +93,33 @@ async fn the_request_goes_to_the_base_url_with_the_key_the_version_and_a_streami
                 { "role": "assistant", "content": [{ "type": "text", "text": "Olá!" }] },
                 { "role": "user", "content": [{ "type": "text", "text": "Tudo bem?" }] },
             ]
+        })
+    );
+}
+
+#[tokio::test]
+async fn the_turn_of_an_external_agent_goes_to_the_api_as_text() {
+    let server = TestServer::start().await;
+    server.reply(Reply::sse(
+        message_start("msg_1", 12) + &message_end("end_turn", 1),
+    ));
+    let request = Request::new(
+        MODEL,
+        vec![
+            message(Role::User, "Leia o main"),
+            agent_turn(),
+            message(Role::User, "E agora?"),
+        ],
+        1024,
+    );
+
+    collect(provider(&server).stream(request, CancellationToken::new())).await;
+
+    assert_eq!(
+        server.requests()[0].json()["messages"][1],
+        json!({
+            "role": "assistant",
+            "content": [{ "type": "text", "text": AGENT_TURN_TEXT }]
         })
     );
 }

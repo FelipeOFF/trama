@@ -1,9 +1,10 @@
 //! O corpo do request na Responses API, o mesmo no SSE e no WebSocket (F23).
 
+use crate::api_request::{ApiBlock as ContentBlock, ApiRequest};
 use serde_json::{Value, json};
-use trama_core::{ContentBlock, Reasoning, Role};
+use trama_core::{Reasoning, Role};
 
-use crate::{Effort, Request, Thinking};
+use crate::{Effort, Thinking};
 
 /// Qual backend da Responses recebe o corpo.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -23,7 +24,7 @@ pub enum Dialect {
 /// cifrado, que volta no request seguinte.
 ///
 /// O system prompt e as mensagens de sistema do transcript vão nas `instructions`, nessa ordem.
-pub(super) fn body(request: &Request, dialect: Dialect) -> Value {
+pub(super) fn body(request: &ApiRequest, dialect: Dialect) -> Value {
     let mut instructions: Vec<&str> = request.system.iter().map(String::as_str).collect();
     let mut input = Vec::new();
     for message in &request.messages {

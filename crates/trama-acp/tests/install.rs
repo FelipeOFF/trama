@@ -1,0 +1,825 @@
+#![cfg(test)]
+
+//! A instalação e a atualização do Claude Agent (G05), contra o servidor local de teste no lugar
+//! do registry e das releases, e o Node.js e o npm falsos.
+
+mod common;
+
+use std::path::Path;
+use std::time::Duration;
+
+use common::install::{
+    REGISTRY, RELEASES, binary, executable, lines, node, npm, npx, registry, sha256, tar_gz, zip,
+};
+use common::server::{Reply, TestServer};
+use common::{FakeAgent, Script, within};
+use serde_json::{Value, json};
+use trama_acp::install::{Distribution, Installation, Installer};
+use trama_acp::{AgentCommand, StartReason};
+
+const PLATFORM: &str = "darwin-aarch64";
+
+#[test]
+fn prune_installations_in_child() {
+    if let Some(root) = std::env::var_os("TRAMA_TEST_PRUNE_ROOT") {
+        Installer::new(root).prune();
+    }
+}
+
+async fn prune_in_another_process(root: &Path) {
+    let output = within(
+        tokio::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "prune_installations_in_child"])
+            .env("TRAMA_TEST_PRUNE_ROOT", root)
+            .output(),
+    )
+    .await
+    .unwrap();
+    assert!(output.status.success(), "{output:?}");
+}
+
+#[tokio::test]
+async fn a_live_agent_keeps_its_installation_even_when_another_process_prunes() {
+    let old_fake = FakeAgent::new(Script::new().handshake().new_session("held"));
+    let new_fake = FakeAgent::new(Script::new().handshake());
+    let server = TestServer::start().await;
+    serve_binary(&server, "0.107.0", agent_zip(&old_fake));
+    let root = tempfile::tempdir().unwrap();
+    let installer = installer(&server, root.path()).check_every(Duration::ZERO);
+    let old = within(installer.install()).await.unwrap();
+    let old_dir = old.dir().unwrap().to_owned();
+    let agent = within(old.start()).await.unwrap();
+    let session = within(agent.new_session(trama_core::ThreadId::new(), root.path()))
+        .await
+        .unwrap();
+    drop(old);
+    serve_binary(&server, "0.108.0", agent_zip(&new_fake));
+    let update = within(installer.update()).await.unwrap().unwrap();
+    let _started = within(update.start()).await.unwrap();
+
+    prune_in_another_process(root.path()).await;
+    assert!(old_dir.exists(), "o processo vivo segura sua instalação");
+    drop(agent);
+    prune_in_another_process(root.path()).await;
+    assert!(old_dir.exists(), "a sessão também mantém o processo vivo");
+    drop(session);
+    prune_in_another_process(root.path()).await;
+    assert!(!old_dir.exists(), "sem agente nem handle, o lease acabou");
+}
+
+fn installer(server: &TestServer, root: &Path) -> Installer {
+    Installer::new(root)
+        .registry_url(server.url(REGISTRY))
+        .releases_url(server.url(RELEASES))
+        .platform(PLATFORM)
+}
+
+#[tokio::test]
+async fn concurrent_installers_share_one_installation() {
+    let fake = FakeAgent::new(Script::new().handshake());
+    let server = TestServer::start().await;
+    let archive_path = serve_binary(&server, "0.107.0", agent_zip(&fake));
+    let root = tempfile::tempdir().unwrap();
+    let first = installer(&server, root.path());
+    let second = installer(&server, root.path());
+
+    let (a, b) = within(async { tokio::join!(first.install(), second.install()) }).await;
+    let (a, b) = (a.unwrap(), b.unwrap());
+    assert_eq!(a.dir(), b.dir());
+    assert_eq!(installations(root.path()).len(), 1);
+    assert_eq!(server.paths(), [REGISTRY.to_owned(), archive_path]);
+    let _agent = within(a.start()).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_late_rollback_preserves_a_newer_installation() {
+    let fake = FakeAgent::new(Script::new().handshake());
+    let server = TestServer::start().await;
+    serve_binary(&server, "0.107.0", agent_zip(&fake));
+    let root = tempfile::tempdir().unwrap();
+    let installer = installer(&server, root.path()).check_every(Duration::ZERO);
+    let _original = within(installer.install()).await.unwrap();
+    serve_binary(&server, "0.108.0", agent_zip(&fake));
+    let older = within(installer.update()).await.unwrap().unwrap();
+    serve_binary(&server, "0.109.0", agent_zip(&fake));
+    let newer = within(installer.update()).await.unwrap().unwrap();
+
+    within(older.roll_back()).await.unwrap();
+    assert_eq!(installer.current().unwrap().dir(), newer.current().dir());
+}
+
+/// O caminho de um arquivo de release no servidor de teste.
+fn release(version: &str, file: &str) -> String {
+    format!("{RELEASES}v{version}/{file}")
+}
+
+/// Serve no servidor o registry com o binário `archive` da versão e o arquivo dele.
+fn serve_binary(server: &TestServer, version: &str, archive: Vec<u8>) -> String {
+    let path = release(version, "claude-agent-acp-darwin-arm64.zip");
+    let distribution = json!({
+        "binary": binary(PLATFORM, &server.url(&path), "./claude-agent-acp", &sha256(&archive)),
+        "npx": npx(version),
+    });
+    server.route(REGISTRY, Reply::json(&registry(version, distribution)));
+    server.route(&path, Reply::bytes(archive));
+    path
+}
+
+/// Um arquivo de release cujo `claude-agent-acp` sobe o agente falso.
+fn agent_zip(fake: &FakeAgent) -> Vec<u8> {
+    zip(&[
+        ("claude-agent-acp", fake.launcher().as_bytes(), 0o755),
+        ("claude", b"#!/bin/sh\n", 0o755),
+    ])
+}
+
+fn installations(root: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(root.join("claude-acp"))
+        .map(|entries| {
+            entries
+                .flatten()
+                .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                .filter(|name| name.starts_with("agent-"))
+                .collect()
+        })
+        .unwrap_or_default();
+    names.sort();
+    names
+}
+
+fn name(dir: &Path) -> String {
+    dir.file_name().unwrap().to_string_lossy().into_owned()
+}
+
+fn pointer(root: &Path) -> String {
+    std::fs::read_to_string(root.join("claude-acp/cached-installation")).unwrap()
+}
+
+#[tokio::test]
+async fn the_release_binary_for_the_platform_is_installed_checked_by_sha256_and_starts() {
+    let fake = FakeAgent::new(Script::new().handshake());
+    let archive = agent_zip(&fake);
+    let integrity = sha256(&archive);
+    let server = TestServer::start().await;
+    let archive_path = serve_binary(&server, "0.107.0", archive);
+    let root = tempfile::tempdir().unwrap();
+
+    let installation = within(installer(&server, root.path()).install())
+        .await
+        .unwrap();
+    let _agent = within(installation.start()).await.unwrap();
+
+    let dir = installation.dir().unwrap().to_owned();
+    assert_eq!(installation.distribution(), Distribution::Binary);
+    assert_eq!(installation.version(), Some("0.107.0"));
+    assert_eq!(dir.parent().unwrap(), root.path().join("claude-acp"));
+    assert_eq!(
+        installation.command(),
+        &AgentCommand::new(dir.join("claude-agent-acp"))
+    );
+    assert_eq!(fake.params("initialize").len(), 1);
+    assert_eq!(server.paths(), [REGISTRY.to_owned(), archive_path.clone()]);
+    assert_eq!(pointer(root.path()), name(&dir));
+    assert!(
+        dir.join("claude").is_file(),
+        "o resto do arquivo também fica"
+    );
+    assert!(!dir.join(".download").exists());
+    let record: Value =
+        serde_json::from_slice(&std::fs::read(dir.join("installation.json")).unwrap()).unwrap();
+    assert_eq!(
+        record,
+        json!({
+            "agent_id": "claude-acp",
+            "distribution": "binary",
+            "package": server.url(&archive_path),
+            "version": "0.107.0",
+            "integrity": format!("sha256-{integrity}"),
+            "program": dir.join("claude-agent-acp"),
+            "args": [],
+        })
+    );
+}
+
+#[tokio::test]
+async fn a_tar_gz_release_is_installed_once_and_then_remembered_without_the_network() {
+    let fake = FakeAgent::new(Script::new().handshake());
+    let archive = tar_gz(&[("claude-agent-acp", fake.launcher().as_bytes(), 0o755)]);
+    let server = TestServer::start().await;
+    let path = release("0.107.0", "claude-agent-acp-linux-x64.tar.gz");
+    let distribution = json!({"binary": binary("linux-x86_64", &server.url(&path), "claude-agent-acp", &sha256(&archive))});
+    server.route(REGISTRY, Reply::json(&registry("0.107.0", distribution)));
+    server.route(&path, Reply::bytes(archive));
+    let root = tempfile::tempdir().unwrap();
+    let installer = installer(&server, root.path()).platform("linux-x86_64");
+
+    let first = within(installer.install()).await.unwrap();
+    let again = within(installer.install()).await.unwrap();
+    let _agent = within(again.start()).await.unwrap();
+
+    assert_eq!(again.dir(), first.dir());
+    assert_eq!(server.paths(), [REGISTRY.to_owned(), path]);
+    assert_eq!(fake.params("initialize").len(), 1);
+}
+
+#[tokio::test]
+async fn the_registry_is_asked_again_with_its_etag_and_a_304_keeps_the_cached_copy() {
+    let fake = FakeAgent::new(Script::new());
+    let archive = agent_zip(&fake);
+    let server = TestServer::start().await;
+    let path = release("0.107.0", "claude-agent-acp-darwin-arm64.zip");
+    let distribution = json!({
+        "binary": binary(PLATFORM, &server.url(&path), "./claude-agent-acp", &sha256(&archive)),
+    });
+    server.route(
+        REGISTRY,
+        Reply::json(&registry("0.107.0", distribution)).header("etag", "W/\"v1\""),
+    );
+    server.route(REGISTRY, Reply::status(304));
+    server.route(&path, Reply::bytes(archive));
+    let root = tempfile::tempdir().unwrap();
+    let installer = installer(&server, root.path()).check_every(Duration::ZERO);
+
+    within(installer.install()).await.unwrap();
+    let update = within(installer.update()).await.unwrap();
+
+    assert!(update.is_none(), "o registry guardado tem a mesma versão");
+    let asked: Vec<Option<String>> = server
+        .requests()
+        .into_iter()
+        .filter(|request| request.path == REGISTRY)
+        .map(|request| request.header("if-none-match").map(str::to_owned))
+        .collect();
+    assert_eq!(asked, [None, Some("W/\"v1\"".to_owned())]);
+    let cached: Value =
+        serde_json::from_slice(&std::fs::read(root.path().join("registry.json")).unwrap()).unwrap();
+    assert_eq!(cached["etag"], "W/\"v1\"");
+    assert_eq!(cached["registry"]["agents"][1]["version"], "0.107.0");
+}
+
+#[tokio::test]
+async fn an_http_error_is_not_accepted_as_registry_json() {
+    let server = TestServer::start().await;
+    let mut failure = Reply::json(&json!({"agents": []}));
+    failure.status = 503;
+    server.route(REGISTRY, failure);
+    let root = tempfile::tempdir().unwrap();
+
+    let error = within(installer(&server, root.path()).install())
+        .await
+        .unwrap_err();
+    let trama_acp::install::InstallError::Registry { url, reason } = error else {
+        panic!("expected a registry error, got {error:?}");
+    };
+    assert_eq!(url, server.url(REGISTRY));
+    assert_eq!(reason, "HTTP 503");
+    assert_eq!(server.paths(), [REGISTRY]);
+    assert!(!root.path().join("registry.json").exists());
+    assert!(!root.path().join("claude-acp/cached-installation").exists());
+}
+
+#[tokio::test]
+async fn a_failed_refresh_keeps_the_last_successful_registry() {
+    let fake = FakeAgent::new(Script::new());
+    let server = TestServer::start().await;
+    let archive_path = serve_binary(&server, "0.107.0", agent_zip(&fake));
+    let root = tempfile::tempdir().unwrap();
+    let installer = installer(&server, root.path()).check_every(Duration::ZERO);
+    let installed = within(installer.install()).await.unwrap();
+    let cached = std::fs::read(root.path().join("registry.json")).unwrap();
+    let mut failure = Reply::json(&json!({"agents": []}));
+    failure.status = 503;
+    server.route(REGISTRY, failure);
+
+    assert!(within(installer.update()).await.unwrap().is_none());
+    assert_eq!(installer.current().unwrap().dir(), installed.dir());
+    assert_eq!(
+        std::fs::read(root.path().join("registry.json")).unwrap(),
+        cached
+    );
+    assert_eq!(
+        server.paths(),
+        [REGISTRY.to_owned(), archive_path, REGISTRY.to_owned()]
+    );
+}
+
+#[tokio::test]
+async fn an_archive_with_another_sha256_is_refused_and_nothing_is_installed() {
+    let server = TestServer::start().await;
+    let path = release("0.107.0", "claude-agent-acp-darwin-arm64.zip");
+    let expected = sha256(b"o arquivo que o registry conhece");
+    let archive = zip(&[("claude-agent-acp", b"#!/bin/sh\n", 0o755)]);
+    let got = sha256(&archive);
+    let distribution = json!({
+        "binary": binary(PLATFORM, &server.url(&path), "./claude-agent-acp", &expected),
+    });
+    server.route(REGISTRY, Reply::json(&registry("0.107.0", distribution)));
+    server.route(&path, Reply::bytes(archive));
+    let root = tempfile::tempdir().unwrap();
+
+    let refused = within(installer(&server, root.path()).install())
+        .await
+        .unwrap_err();
+
+    assert_eq!(
+        refused.to_string(),
+        format!(
+            "o SHA-256 do Claude Agent baixado não confere. Esperado: {expected}, recebido: {got}"
+        )
+    );
+    assert_eq!(installations(root.path()), Vec::<String>::new());
+    assert!(!root.path().join("claude-acp/cached-installation").exists());
+}
+
+/// Uma entrada do registry fora da política e a recusa que ela recebe, montadas com o endereço do
+/// servidor.
+type Case = fn(&TestServer) -> (Value, String);
+
+fn hash() -> String {
+    sha256(b"x")
+}
+
+fn zip_url(server: &TestServer) -> String {
+    server.url(&release("0.107.0", "agent.zip"))
+}
+
+#[tokio::test]
+async fn a_registry_entry_outside_the_policy_is_refused_with_the_reason_before_any_download() {
+    let cases: [Case; 9] = [
+        |_| {
+            (
+                json!({"version": "1.0.0", "agents": [{"id": "other-acp", "version": "1.0.0"}]}),
+                "o registry do ACP não lista o agente `claude-acp`".to_owned(),
+            )
+        },
+        |_| {
+            (
+                registry("0.99.9", json!({"npx": npx("0.99.9")})),
+                "o registry lista o Claude Agent 0.99.9, mas o Trama precisa do 0.100.0 ou mais"
+                    .to_owned(),
+            )
+        },
+        |_| {
+            (
+            registry("0.107.0", json!({"npx": {"package": "@someone/claude-agent-acp@0.107.0"}})),
+            "o Claude Agent precisa usar o pacote npm `@agentclientprotocol/claude-agent-acp`, e não `@someone/claude-agent-acp`".to_owned(),
+        )
+        },
+        |server| {
+            (
+            registry("0.107.0", json!({"binary": binary("linux-x86_64", &zip_url(server), "a", &hash())})),
+            "o Claude Agent 0.107.0 não tem binário para esta plataforma (darwin-aarch64) nem distribuição npm".to_owned(),
+        )
+        },
+        |server| {
+            (
+                registry(
+                    "0.107.0",
+                    json!({"binary": binary(PLATFORM, "https://example.com/releases/agent.zip", "a", &hash())}),
+                ),
+                format!(
+                    "o binário do Claude Agent precisa vir das releases em {}, e não de https://example.com/releases/agent.zip",
+                    server.url(RELEASES)
+                ),
+            )
+        },
+        |server| {
+            let url = server.url(&release("0.107.0", "agent.exe"));
+            (
+                registry(
+                    "0.107.0",
+                    json!({"binary": binary(PLATFORM, &url, "a", &hash())}),
+                ),
+                format!(
+                    "o binário do Claude Agent precisa vir num .tar.gz ou .zip, e não em {url}"
+                ),
+            )
+        },
+        |server| {
+            (
+            registry("0.107.0", json!({"binary": binary(PLATFORM, &zip_url(server), "/usr/bin/claude-agent-acp", &hash())})),
+            "o comando do Claude Agent precisa ser um caminho relativo dentro do arquivo, e não `/usr/bin/claude-agent-acp`".to_owned(),
+        )
+        },
+        |server| {
+            (
+            registry("0.107.0", json!({"binary": binary(PLATFORM, &zip_url(server), "../claude-agent-acp", &hash())})),
+            "o comando do Claude Agent precisa ser um caminho relativo dentro do arquivo, e não `../claude-agent-acp`".to_owned(),
+        )
+        },
+        |server| {
+            (
+                registry(
+                    "0.107.0",
+                    json!({"binary": binary(PLATFORM, &zip_url(server), "a", "ABC123")}),
+                ),
+                "o SHA-256 que o registry dá para o Claude Agent não é válido: `ABC123`".to_owned(),
+            )
+        },
+    ];
+
+    for (index, case) in cases.into_iter().enumerate() {
+        let server = TestServer::start().await;
+        let (entry, message) = case(&server);
+        server.route(REGISTRY, Reply::json(&entry));
+        let root = tempfile::tempdir().unwrap();
+
+        let refused = within(installer(&server, root.path()).install())
+            .await
+            .unwrap_err();
+
+        assert_eq!(refused.to_string(), message, "caso {index}");
+        assert_eq!(server.paths(), [REGISTRY], "caso {index}: nada é baixado");
+        assert_eq!(installations(root.path()), Vec::<String>::new());
+    }
+}
+
+#[tokio::test]
+async fn without_a_binary_npm_installs_the_exact_package_with_the_login_shell_node_and_its_own_cache()
+ {
+    let fake = FakeAgent::new(Script::new().handshake());
+    let tools = tempfile::tempdir().unwrap();
+    let bin = tools.path().join("bin");
+    let node = node(&bin, "v22.11.0");
+    npm(&bin, &fake.launcher());
+    let server = TestServer::start().await;
+    server.route(
+        REGISTRY,
+        Reply::json(&registry("0.107.0", json!({"npx": npx("0.107.0")}))),
+    );
+    let root = tempfile::tempdir().unwrap();
+    let path = format!("{}:/usr/bin:/bin", bin.display());
+
+    let installation = within(
+        installer(&server, root.path())
+            .environment([("PATH", path.as_str()), ("HOME", "/Users/pessoa")])
+            .install(),
+    )
+    .await
+    .unwrap();
+    let _agent = within(installation.start()).await.unwrap();
+
+    let dir = installation.dir().unwrap().to_owned();
+    let script = dir.join("node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js");
+    assert_eq!(installation.distribution(), Distribution::Npm);
+    assert_eq!(installation.version(), Some("0.107.0"));
+    assert_eq!(
+        installation.command(),
+        &AgentCommand::new(&node)
+            .arg(&script)
+            .env("PATH", &path)
+            .env("HOME", "/Users/pessoa"),
+        "o agente sobe com o ambiente do instalador"
+    );
+    assert_eq!(fake.params("initialize").len(), 1);
+    assert_eq!(
+        lines(&bin.join("npm.args")),
+        [
+            "install".to_owned(),
+            "--prefix".to_owned(),
+            dir.display().to_string(),
+            "--cache".to_owned(),
+            root.path().join("npm-cache").display().to_string(),
+            "--no-audit".to_owned(),
+            "--no-fund".to_owned(),
+            "--no-update-notifier".to_owned(),
+            "@agentclientprotocol/claude-agent-acp@0.107.0".to_owned(),
+        ]
+    );
+    let env = lines(&bin.join("npm.env"));
+    assert!(env.contains(&"HOME=/Users/pessoa".to_owned()), "{env:?}");
+    assert!(
+        env.contains(&format!("PATH={}:{path}", bin.display())),
+        "o Node.js escolhido vem à frente no PATH: {env:?}"
+    );
+    assert!(std::env::var_os("CARGO_PKG_NAME").is_some());
+    assert!(
+        !env.iter().any(|var| var.starts_with("CARGO")),
+        "o ambiente do teste não vaza para o npm: {env:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_scoped_npm_package_without_a_version_uses_the_registry_version() {
+    let fake = FakeAgent::new(Script::new().handshake());
+    let tools = tempfile::tempdir().unwrap();
+    let bin = tools.path().join("bin");
+    node(&bin, "v22.11.0");
+    npm(&bin, &fake.launcher());
+    let server = TestServer::start().await;
+    server.route(
+        REGISTRY,
+        Reply::json(&registry(
+            "0.107.0",
+            json!({"npx": {"package": "@agentclientprotocol/claude-agent-acp"}}),
+        )),
+    );
+    let root = tempfile::tempdir().unwrap();
+    let path = format!("{}:/usr/bin:/bin", bin.display());
+    let installation = within(
+        installer(&server, root.path())
+            .environment([("PATH", path.as_str())])
+            .install(),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(installation.distribution(), Distribution::Npm);
+    assert_eq!(installation.version(), Some("0.107.0"));
+    assert_eq!(
+        lines(&bin.join("npm.args")).last().map(String::as_str),
+        Some("@agentclientprotocol/claude-agent-acp@0.107.0")
+    );
+    let _agent = within(installation.start()).await.unwrap();
+    assert_eq!(fake.params("initialize").len(), 1);
+}
+
+#[tokio::test]
+async fn a_node_older_than_22_is_refused_before_npm_runs() {
+    let tools = tempfile::tempdir().unwrap();
+    let bin = tools.path().join("bin");
+    let node = node(&bin, "v20.11.1");
+    npm(&bin, "");
+    let server = TestServer::start().await;
+    server.route(
+        REGISTRY,
+        Reply::json(&registry("0.107.0", json!({"npx": npx("0.107.0")}))),
+    );
+    let root = tempfile::tempdir().unwrap();
+
+    let refused = within(installer(&server, root.path()).node(&node).install())
+        .await
+        .unwrap_err();
+
+    assert_eq!(
+        refused.to_string(),
+        format!(
+            "o Node.js em `{}` é antigo demais: ele é o v20.11.1, e o Claude Agent precisa do 22 ou mais",
+            node.display()
+        )
+    );
+    assert!(!bin.join("npm.args").exists(), "o npm não rodou");
+    assert_eq!(installations(root.path()), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_node_that_does_not_run_or_is_missing_is_refused_with_the_reason() {
+    let server = TestServer::start().await;
+    server.route(
+        REGISTRY,
+        Reply::json(&registry("0.107.0", json!({"npx": npx("0.107.0")}))),
+    );
+    let root = tempfile::tempdir().unwrap();
+    let empty = tempfile::tempdir().unwrap();
+
+    let not_running = within(
+        installer(&server, root.path())
+            .node("/trama-test/missing/node")
+            .install(),
+    )
+    .await
+    .unwrap_err()
+    .to_string();
+    let missing = within(
+        installer(&server, root.path())
+            .environment([("PATH", empty.path())])
+            .install(),
+    )
+    .await
+    .unwrap_err()
+    .to_string();
+
+    assert!(
+        not_running.starts_with("não deu para rodar o Node.js em `/trama-test/missing/node`: "),
+        "{not_running}"
+    );
+    assert_eq!(
+        missing,
+        "não há Node.js no PATH do login shell, e o Claude Agent pelo npm precisa do Node.js 22 ou mais"
+    );
+}
+
+#[tokio::test]
+async fn an_override_must_report_at_least_the_minimum_version_when_it_starts() {
+    let initialize = |version: &str| {
+        Script::new().expect("initialize").reply(json!({
+            "protocolVersion": 2,
+            "info": {"name": "@agentclientprotocol/claude-agent-acp", "version": version},
+            "capabilities": {"session": {}},
+        }))
+    };
+    let old = FakeAgent::new(initialize("0.99.0"));
+    let recent = FakeAgent::new(initialize("0.100.0"));
+    let tools = tempfile::tempdir().unwrap();
+    let old_path = tools.path().join("old/claude-agent-acp");
+    let recent_path = tools.path().join("recent/claude-agent-acp");
+    executable(&old_path, &old.launcher());
+    executable(&recent_path, &recent.launcher());
+
+    let refused = within(
+        Installation::from_override(old_path.as_os_str())
+            .unwrap()
+            .start(),
+    )
+    .await
+    .unwrap_err();
+    let installation = Installation::from_override(recent_path.as_os_str()).unwrap();
+    let agent = within(installation.start()).await.unwrap();
+
+    assert_eq!(
+        refused.to_string(),
+        "o adaptador ACP informa a versão 0.99.0, e o Trama precisa da 0.100.0 ou mais: instale o claude-agent-acp 0.100.0 ou mais pelo seu gerenciador de pacotes"
+    );
+    assert_eq!(installation.distribution(), Distribution::Override);
+    assert_eq!(installation.version(), None);
+    assert_eq!(installation.dir(), None);
+    assert_eq!(installation.command().program, recent_path);
+    assert_eq!(agent.version(), "0.100.0");
+}
+
+#[tokio::test]
+async fn an_update_goes_to_a_new_directory_and_keeps_the_previous_one_while_it_is_held() {
+    let old_agent = FakeAgent::new(Script::new());
+    let new_agent = FakeAgent::new(Script::new().handshake());
+    let server = TestServer::start().await;
+    serve_binary(&server, "0.107.0", agent_zip(&old_agent));
+    let root = tempfile::tempdir().unwrap();
+    let installer = installer(&server, root.path()).check_every(Duration::ZERO);
+    let old = within(installer.install()).await.unwrap();
+    let new_path = release("0.108.0", "claude-agent-acp-darwin-arm64.zip");
+    let new_archive = agent_zip(&new_agent);
+    let distribution = json!({
+        "binary": binary(PLATFORM, &server.url(&new_path), "./claude-agent-acp", &sha256(&new_archive)),
+    });
+    server.route(REGISTRY, Reply::json(&registry("0.108.0", distribution)));
+    server.route(&new_path, Reply::bytes(new_archive));
+
+    let update = within(installer.update())
+        .await
+        .unwrap()
+        .expect("há versão nova");
+    let old_dir = old.dir().unwrap().to_owned();
+    let new_dir = update.current().dir().unwrap().to_owned();
+    assert_eq!(update.previous().dir(), Some(old_dir.as_path()));
+    assert_eq!(update.current().version(), Some("0.108.0"));
+    assert_ne!(new_dir, old_dir);
+    assert_eq!(pointer(root.path()), name(&new_dir));
+    assert!(old_dir.exists(), "a anterior fica enquanto alguém a segura");
+
+    let started = within(update.start()).await.unwrap();
+    assert!(started.failed_update.is_none());
+    assert_eq!(started.agent.start_reason(), StartReason::Update);
+    assert_eq!(started.installation.version(), Some("0.108.0"));
+    assert_eq!(new_agent.params("initialize").len(), 1);
+
+    drop(old);
+    installer.prune();
+    assert_eq!(installations(root.path()), [name(&new_dir)]);
+}
+
+#[tokio::test]
+async fn an_update_that_does_not_start_goes_back_to_the_previous_installation() {
+    let old_agent = FakeAgent::new(Script::new().handshake());
+    let server = TestServer::start().await;
+    serve_binary(&server, "0.107.0", agent_zip(&old_agent));
+    let root = tempfile::tempdir().unwrap();
+    let installer = installer(&server, root.path()).check_every(Duration::ZERO);
+    let old_dir = within(installer.install())
+        .await
+        .unwrap()
+        .dir()
+        .unwrap()
+        .to_owned();
+    let broken = zip(&[("claude-agent-acp", b"#!/bin/sh\nexit 1\n", 0o755)]);
+    let new_path = release("0.108.0", "claude-agent-acp-darwin-arm64.zip");
+    let distribution = json!({
+        "binary": binary(PLATFORM, &server.url(&new_path), "./claude-agent-acp", &sha256(&broken)),
+    });
+    server.route(REGISTRY, Reply::json(&registry("0.108.0", distribution)));
+    server.route(&new_path, Reply::bytes(broken));
+
+    let update = within(installer.update())
+        .await
+        .unwrap()
+        .expect("há versão nova");
+    let started = within(update.start()).await.unwrap();
+
+    assert_eq!(
+        started.failed_update.map(|error| error.to_string()),
+        Some("a conexão com o agente caiu antes de ele responder ao `initialize`".to_owned())
+    );
+    assert_eq!(started.installation.version(), Some("0.107.0"));
+    assert_eq!(started.agent.start_reason(), StartReason::UpdateFailed);
+    assert_eq!(started.installation.dir(), Some(old_dir.as_path()));
+    assert_eq!(old_agent.params("initialize").len(), 1);
+    assert_eq!(pointer(root.path()), name(&old_dir));
+    assert_eq!(installations(root.path()), [name(&old_dir)]);
+}
+
+#[tokio::test]
+async fn the_update_waits_for_the_check_interval_before_asking_the_registry_again() {
+    let fake = FakeAgent::new(Script::new());
+    let server = TestServer::start().await;
+    let archive_path = serve_binary(&server, "0.107.0", agent_zip(&fake));
+    let root = tempfile::tempdir().unwrap();
+    let installer = installer(&server, root.path()).check_every(Duration::from_secs(3600));
+
+    let before_install = within(installer.update()).await.unwrap();
+    within(installer.install()).await.unwrap();
+    let right_after = within(installer.update()).await.unwrap();
+
+    assert!(
+        before_install.is_none(),
+        "sem instalação, não há o que atualizar"
+    );
+    assert!(right_after.is_none());
+    assert_eq!(server.paths(), [REGISTRY.to_owned(), archive_path]);
+    let check: Value = serde_json::from_slice(
+        &std::fs::read(root.path().join("claude-acp/update-check.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(check["registry_version"], "0.107.0");
+}
+
+#[tokio::test]
+async fn the_default_update_interval_is_one_hour() {
+    let fake = FakeAgent::new(Script::new());
+    let server = TestServer::start().await;
+    let archive_path = serve_binary(&server, "0.107.0", agent_zip(&fake));
+    let root = tempfile::tempdir().unwrap();
+    let installer = installer(&server, root.path());
+    within(installer.install()).await.unwrap();
+
+    let check_path = root.path().join("claude-acp/update-check.json");
+    for elapsed in [1800, 3600] {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        std::fs::write(
+            &check_path,
+            serde_json::to_vec(&json!({
+                "registry_version": "0.107.0",
+                "checked_at": now - elapsed,
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(within(installer.update()).await.unwrap().is_none());
+        let mut expected = vec![REGISTRY.to_owned(), archive_path.clone()];
+        if elapsed == 3600 {
+            expected.push(REGISTRY.to_owned());
+        }
+        assert_eq!(server.paths(), expected, "elapsed={elapsed}");
+    }
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[tokio::test]
+async fn the_native_platform_selects_the_binary_without_an_override() {
+    let fake = FakeAgent::new(Script::new().handshake());
+    let server = TestServer::start().await;
+    let archive_path = serve_binary(&server, "0.107.0", agent_zip(&fake));
+    let root = tempfile::tempdir().unwrap();
+    let installer = Installer::new(root.path())
+        .registry_url(server.url(REGISTRY))
+        .releases_url(server.url(RELEASES));
+
+    let installation = within(installer.install()).await.unwrap();
+    assert_eq!(installation.distribution(), Distribution::Binary);
+    assert_eq!(server.paths(), [REGISTRY.to_owned(), archive_path]);
+    let _agent = within(installation.start()).await.unwrap();
+}
+
+#[tokio::test]
+async fn npm_failure_keeps_only_the_utf8_tail_and_does_not_publish_an_installation() {
+    let server = TestServer::start().await;
+    server.route(
+        REGISTRY,
+        Reply::json(&registry("0.107.0", json!({"npx": npx("0.107.0")}))),
+    );
+    let root = tempfile::tempdir().unwrap();
+    let tools = tempfile::tempdir().unwrap();
+    let node = node(tools.path(), "v22.0.0");
+    let stderr = format!("{}!", "é".repeat(1_001));
+    executable(
+        &tools.path().join("npm"),
+        &format!("#!/bin/sh\nprintf '%s' '{stderr}' >&2\nexit 17\n"),
+    );
+
+    let error = within(installer(&server, root.path()).node(&node).install())
+        .await
+        .unwrap_err();
+
+    let trama_acp::install::InstallError::Npm {
+        termination,
+        stderr,
+    } = error
+    else {
+        panic!("expected npm failure, got {error:?}");
+    };
+    assert_eq!(termination, "exit status: 17");
+    assert_eq!(stderr, format!("{}!", "é".repeat(999)));
+    assert_eq!(installations(root.path()), Vec::<String>::new());
+    assert!(!root.path().join("claude-acp/cached-installation").exists());
+}

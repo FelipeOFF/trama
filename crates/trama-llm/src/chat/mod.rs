@@ -92,6 +92,7 @@ impl ChatCompletions {
     }
 
     pub(crate) fn stream(&self, request: Request, cancel: CancellationToken) -> EventStream {
+        let request = crate::api_request::ApiRequest::from(request);
         let provider = self.clone();
         let body = request::body(&request, self.thinking_budget).to_string();
         let thread = request.thread;

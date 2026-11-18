@@ -1,0 +1,44 @@
+[package]
+name = "trama-acp"
+description = "Agentes externos do Trama pelo ACP v2: sobe o processo, fala o protocolo e entrega o turno em eventos."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# O agente ACP falso dos testes (G14). Os testes de integração o acham por
+# `CARGO_BIN_EXE_trama-acp-fake-agent`.
+[[bin]]
+name = "trama-acp-fake-agent"
+path = "tests/support/fake_agent.rs"
+test = false
+doc = false
+
+[dependencies]
+agent-client-protocol.workspace = true
+base64.workspace = true
+flate2.workspace = true
+# O contrato Stream dos eventos de turno e sessão, sem executor nem combinadores.
+futures-core.workspace = true
+reqwest.workspace = true
+rustix.workspace = true
+semver.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tar.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["fs", "io-util", "macros", "process", "rt", "sync", "time"] }
+tokio-util = { workspace = true, features = ["compat"] }
+tracing.workspace = true
+trama-core.workspace = true
+zip.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "process", "rt", "rt-multi-thread", "sync", "time"] }
+
+[lints]
+workspace = true

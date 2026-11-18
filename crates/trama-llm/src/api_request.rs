@@ -1,0 +1,91 @@
+//! A projeção do transcript para APIs de modelo, antes da serialização de cada adapter.
+
+use serde_json::Value;
+use trama_core::{ContentBlock, Reasoning, Role, ThreadId};
+
+use crate::{Intent, Request, Thinking, ToolChoice, ToolDefinition};
+
+#[derive(Debug)]
+pub struct ApiRequest {
+    pub model: String,
+    pub system: Option<String>,
+    pub messages: Vec<ApiMessage>,
+    pub tools: Vec<ToolDefinition>,
+    pub tool_choice: ToolChoice,
+    pub max_output_tokens: u32,
+    pub thinking: Thinking,
+    pub thread: Option<ThreadId>,
+    pub intent: Intent,
+}
+
+#[derive(Debug)]
+pub struct ApiMessage {
+    pub role: Role,
+    pub content: Vec<ApiBlock>,
+}
+
+/// As APIs recebem texto no lugar do conteúdo de agentes externos.
+#[derive(Debug)]
+pub enum ApiBlock {
+    Text {
+        text: String,
+    },
+    Thinking(Reasoning),
+    ToolUse {
+        id: String,
+        name: String,
+        input: Value,
+    },
+    ToolResult {
+        tool_use_id: String,
+        content: String,
+        is_error: bool,
+    },
+}
+
+impl From<Request> for ApiRequest {
+    fn from(request: Request) -> Self {
+        Self {
+            model: request.model,
+            system: request.system,
+            messages: request
+                .messages
+                .into_iter()
+                .map(|message| ApiMessage {
+                    role: message.role,
+                    content: trama_core::external::as_text(&message.content)
+                        .into_owned()
+                        .into_iter()
+                        .map(ApiBlock::from)
+                        .collect(),
+                })
+                .collect(),
+            tools: request.tools,
+            tool_choice: request.tool_choice,
+            max_output_tokens: request.max_output_tokens,
+            thinking: request.thinking,
+            thread: request.thread,
+            intent: request.intent,
+        }
+    }
+}
+
+impl From<ContentBlock> for ApiBlock {
+    fn from(block: ContentBlock) -> Self {
+        match block {
+            ContentBlock::Text { text } => Self::Text { text },
+            ContentBlock::External(_) => unreachable!("a projeção já converteu o conteúdo externo"),
+            ContentBlock::Thinking(thinking) => Self::Thinking(thinking),
+            ContentBlock::ToolUse { id, name, input } => Self::ToolUse { id, name, input },
+            ContentBlock::ToolResult {
+                tool_use_id,
+                content,
+                is_error,
+            } => Self::ToolResult {
+                tool_use_id,
+                content,
+                is_error,
+            },
+        }
+    }
+}

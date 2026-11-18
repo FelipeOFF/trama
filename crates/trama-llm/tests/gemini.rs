@@ -5,6 +5,7 @@
 
 mod common;
 
+use common::external::{AGENT_TURN_TEXT, agent_turn};
 use common::gemini::{MODEL, ask, chunk, last, parts, provider, usage, usage_metadata};
 use common::{Ending, Reply, TestServer, blocks, collect, message, next};
 use serde_json::json;
@@ -840,6 +841,37 @@ async fn a_message_left_without_parts_does_not_go() {
         json!([
             { "role": "user", "parts": [{ "text": "Oi" }] },
             { "role": "user", "parts": [{ "text": "Tudo bem?" }] },
+        ])
+    );
+}
+
+#[tokio::test]
+async fn the_turn_of_an_external_agent_goes_to_the_api_as_text() {
+    let server = TestServer::start().await;
+    server.reply(Reply::sse(last(
+        "resp_1",
+        json!([{ "text": "ok" }]),
+        "STOP",
+        usage_metadata(9, 1),
+    )));
+    let request = Request::new(
+        MODEL,
+        vec![
+            message(Role::User, "Leia o main"),
+            agent_turn(),
+            message(Role::User, "E agora?"),
+        ],
+        1024,
+    );
+
+    collect(provider(&server).stream(request, CancellationToken::new())).await;
+
+    assert_eq!(
+        server.requests()[0].json()["contents"],
+        json!([
+            { "role": "user", "parts": [{ "text": "Leia o main" }] },
+            { "role": "model", "parts": [{ "text": AGENT_TURN_TEXT }] },
+            { "role": "user", "parts": [{ "text": "E agora?" }] },
         ])
     );
 }

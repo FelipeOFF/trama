@@ -2,17 +2,18 @@
 
 use std::collections::HashMap;
 
+use crate::api_request::{ApiBlock as ContentBlock, ApiRequest};
 use serde_json::{Value, json};
-use trama_core::{ContentBlock, Reasoning, Role};
+use trama_core::{Reasoning, Role};
 
-use crate::{Request, Thinking, ToolChoice};
+use crate::{Thinking, ToolChoice};
 
 /// O corpo do request.
 ///
 /// Como na referência, a mensagem de sistema do transcript vai como da pessoa, no lugar dela; só
 /// o system prompt vai no `systemInstruction`. Mensagem que fica sem partes não vai: a API recusa
 /// conteúdo vazio.
-pub(super) fn body(request: &Request) -> Value {
+pub(super) fn body(request: &ApiRequest) -> Value {
     // O `functionResponse` leva o nome da função, que o tool result não guarda.
     let names: HashMap<&str, &str> = request
         .messages

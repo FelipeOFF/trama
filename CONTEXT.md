@@ -103,7 +103,13 @@ _Avoid_: Harness, backend
 Um item do transcript dentro de um turno, com papel `system`, `user` ou `assistant`.
 
 **Bloco de conteúdo**:
-Uma parte tipada de uma mensagem: texto, thinking, tool use ou tool result.
+Uma parte tipada de uma mensagem: texto, thinking, tool use, tool result ou conteúdo externo.
+
+**Conteúdo externo**:
+O que um agente externo faz num turno, guardado no formato dele: mensagens chaveadas pelo id do agente, cards de tool call, terminais, plano, avisos e o estado da sessão. Vira texto quando um provider precisa ler a thread.
+
+**Evento externo**:
+Uma atualização de um agente externo que muda o conteúdo externo do turno, como juntar um pedaço de mensagem ou aplicar um patch a um card de tool call.
 
 **Transcript**:
 A sequência de turnos e mensagens de uma thread.

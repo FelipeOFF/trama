@@ -1,3 +1,5 @@
 /target
 .DS_Store
 __pycache__/
+# Perfis LLVM de subprocessos que limpam o ambiente de cobertura.
+*.profraw
