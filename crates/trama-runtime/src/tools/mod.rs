@@ -6,8 +6,11 @@
 //! resultados e os erros das tools ficam em inglês, como os textos da referência que o modelo lê.
 
 mod calls;
+mod fetch;
 mod grep;
+mod html;
 mod list_directory;
+mod markdown;
 mod pages;
 mod path;
 mod read_file;
@@ -102,6 +105,7 @@ impl ToolSet {
             Arc::new(list_directory::ListDirectory),
             Arc::new(grep::Grep),
             Arc::new(read_tool_output::ReadToolOutput),
+            Arc::new(fetch::Fetch),
         ])
     }
 
