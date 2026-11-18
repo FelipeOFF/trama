@@ -91,6 +91,10 @@ O motivo, entre os que o provider sabe distinguir, pelo qual um turno terminou e
 **Motivo de parada**:
 Por que o modelo encerrou a resposta de um turno concluído: fim natural, limite de saída, pedido de tool, sequência de parada ou recusa.
 
+**Agente externo**:
+Um agente que roda o turno inteiro fora do Trama, com modelo, tools e permissões próprias, e conversa com o Trama por um protocolo, como o Claude Agent pelo ACP.
+_Avoid_: Harness, backend
+
 **Mensagem**:
 Um item do transcript dentro de um turno, com papel `system`, `user` ou `assistant`.
 
