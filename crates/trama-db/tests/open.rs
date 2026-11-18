@@ -1,5 +1,8 @@
 //! Abertura do banco local: criação, migrations, recusa de schema mais novo e pragmas.
 
+// Asserções e preparação de fixtures devem falhar imediatamente no teste.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stderr)]
+
 use std::path::{Path, PathBuf};
 
 use rusqlite::Connection;
@@ -105,7 +108,7 @@ fn a_migration_that_would_leave_a_broken_reference_is_refused_and_the_schema_sta
         for migration in &MIGRATIONS[..before] {
             conn.execute_batch(migration.sql).unwrap();
         }
-        conn.pragma_update(None, "user_version", before as u32)
+        conn.pragma_update(None, "user_version", u32::try_from(before).unwrap())
             .unwrap();
         conn.execute(
             "INSERT INTO checkouts (id, workspace_id, root_path, vcs, identity, created_at,

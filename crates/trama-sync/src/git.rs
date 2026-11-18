@@ -96,7 +96,7 @@ enum Mode {
 /// execução, como o git lê os modos antigos (`100664`).
 fn mode(octal: &str) -> Option<Mode> {
     let mode = u32::from_str_radix(octal, 8).ok()?;
-    Some(if mode == 0o120000 {
+    Some(if mode == 0o120_000 {
         Mode::Link
     } else {
         Mode::File {

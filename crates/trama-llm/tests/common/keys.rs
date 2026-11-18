@@ -21,12 +21,12 @@ struct State {
 impl MemoryKey {
     /// Um keychain sem a chave do Trama.
     pub fn empty() -> Self {
-        MemoryKey::default()
+        Self::default()
     }
 
     /// Um keychain que já tem a chave dada.
     pub fn with(bytes: [u8; 32]) -> Self {
-        let keys = MemoryKey::default();
+        let keys = Self::default();
         keys.state.lock().unwrap().key = Some(bytes);
         keys
     }
@@ -68,6 +68,7 @@ impl KeySource for MemoryKey {
         }
         state.key = Some(*key.as_bytes());
         state.stores += 1;
+        drop(state);
         Ok(())
     }
 }

@@ -4,7 +4,7 @@
 //! cifrado com uma chave que fica fora dele, no keychain ([`KeySource`]). Nada sincroniza.
 //!
 //! Na hora de usar, [`Credentials::resolve`] procura nesta ordem: a variável de ambiente do
-//! provider, a credencial guardada e, no OpenCode, a chave que o CLI dele guardou no `auth.json`.
+//! provider, a credencial guardada e, no `OpenCode`, a chave que o CLI dele guardou no `auth.json`.
 
 mod file;
 mod key;
@@ -39,7 +39,7 @@ pub fn user_dir() -> Option<PathBuf> {
     std::env::home_dir().map(|home| home.join(".trama"))
 }
 
-/// Onde o CLI do OpenCode guarda o `auth.json` dele, na ordem em que a chave é procurada. Vazio
+/// Onde o CLI do `OpenCode` guarda o `auth.json` dele, na ordem em que a chave é procurada. Vazio
 /// sem home.
 pub fn opencode_cli_auth_files() -> Vec<PathBuf> {
     std::env::home_dir()
@@ -55,11 +55,11 @@ pub enum ProviderId {
     /// O Google Gemini.
     Google,
     OpenRouter,
-    /// O OpenCode Zen.
+    /// O `OpenCode` Zen.
     OpenCodeZen,
-    /// O OpenCode Go, a assinatura do OpenCode.
+    /// O `OpenCode` Go, a assinatura do `OpenCode`.
     OpenCodeGo,
-    /// O login por assinatura do ChatGPT.
+    /// O login por assinatura do `ChatGPT`.
     ChatGpt,
     /// O login por assinatura do Grok.
     Grok,
@@ -74,35 +74,32 @@ impl ProviderId {
     /// nome de um provider conhecido pegue a credencial dele.
     fn slot(&self) -> Cow<'_, str> {
         let name = match self {
-            ProviderId::Anthropic => "anthropic",
-            ProviderId::OpenAi => "openai",
-            ProviderId::Google => "google",
-            ProviderId::OpenRouter => "openrouter",
-            ProviderId::OpenCodeZen => "opencode",
-            ProviderId::OpenCodeGo => "opencode-go",
-            ProviderId::ChatGpt => "chatgpt",
-            ProviderId::Grok => "grok",
-            ProviderId::Copilot => "copilot",
-            ProviderId::Custom(id) => return Cow::Owned(format!("custom:{id}")),
+            Self::Anthropic => "anthropic",
+            Self::OpenAi => "openai",
+            Self::Google => "google",
+            Self::OpenRouter => "openrouter",
+            Self::OpenCodeZen => "opencode",
+            Self::OpenCodeGo => "opencode-go",
+            Self::ChatGpt => "chatgpt",
+            Self::Grok => "grok",
+            Self::Copilot => "copilot",
+            Self::Custom(id) => return Cow::Owned(format!("custom:{id}")),
         };
         Cow::Borrowed(name)
     }
 
     /// As variáveis de ambiente que passam na frente da credencial guardada, na ordem em que são
     /// lidas.
-    pub fn env_vars(&self) -> &'static [&'static str] {
+    pub const fn env_vars(&self) -> &'static [&'static str] {
         match self {
-            ProviderId::Anthropic => &["ANTHROPIC_API_KEY"],
-            ProviderId::OpenAi => &["OPENAI_API_KEY"],
-            ProviderId::Google => &["GEMINI_API_KEY"],
-            ProviderId::OpenRouter => &["OPENROUTER_API_KEY"],
-            ProviderId::OpenCodeGo => &["OPENCODE_GO_API_KEY"],
-            ProviderId::Copilot => &["GH_COPILOT_TOKEN", "GITHUB_COPILOT_TOKEN"],
+            Self::Anthropic => &["ANTHROPIC_API_KEY"],
+            Self::OpenAi => &["OPENAI_API_KEY"],
+            Self::Google => &["GEMINI_API_KEY"],
+            Self::OpenRouter => &["OPENROUTER_API_KEY"],
+            Self::OpenCodeGo => &["OPENCODE_GO_API_KEY"],
+            Self::Copilot => &["GH_COPILOT_TOKEN", "GITHUB_COPILOT_TOKEN"],
             // A variável de um custom vem do preset dele, não do id.
-            ProviderId::OpenCodeZen
-            | ProviderId::ChatGpt
-            | ProviderId::Grok
-            | ProviderId::Custom(_) => &[],
+            Self::OpenCodeZen | Self::ChatGpt | Self::Grok | Self::Custom(_) => &[],
         }
     }
 }
@@ -110,16 +107,16 @@ impl ProviderId {
 impl fmt::Display for ProviderId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let name = match self {
-            ProviderId::Anthropic => "Anthropic",
-            ProviderId::OpenAi => "OpenAI",
-            ProviderId::Google => "Google Gemini",
-            ProviderId::OpenRouter => "OpenRouter",
-            ProviderId::OpenCodeZen => "OpenCode Zen",
-            ProviderId::OpenCodeGo => "OpenCode Go",
-            ProviderId::ChatGpt => "ChatGPT",
-            ProviderId::Grok => "Grok",
-            ProviderId::Copilot => "GitHub Copilot",
-            ProviderId::Custom(id) => id,
+            Self::Anthropic => "Anthropic",
+            Self::OpenAi => "OpenAI",
+            Self::Google => "Google Gemini",
+            Self::OpenRouter => "OpenRouter",
+            Self::OpenCodeZen => "OpenCode Zen",
+            Self::OpenCodeGo => "OpenCode Go",
+            Self::ChatGpt => "ChatGPT",
+            Self::Grok => "Grok",
+            Self::Copilot => "GitHub Copilot",
+            Self::Custom(id) => id,
         };
         f.write_str(name)
     }
@@ -139,7 +136,7 @@ pub enum Source {
     Environment(&'static str),
     /// Do arquivo cifrado.
     Stored,
-    /// Do `auth.json` do CLI do OpenCode, neste caminho.
+    /// Do `auth.json` do CLI do `OpenCode`, neste caminho.
     OpenCodeCli(PathBuf),
 }
 
@@ -157,20 +154,20 @@ pub enum Credential {
 impl Credential {
     /// Uma chave de API.
     pub fn api_key(key: impl Into<String>) -> Self {
-        Credential::ApiKey { key: key.into() }
+        Self::ApiKey { key: key.into() }
     }
 }
 
 impl fmt::Debug for Credential {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Credential::ApiKey { .. } => f.write_str("ApiKey(..)"),
-            Credential::OAuth(tokens) => f.debug_tuple("OAuth").field(tokens).finish(),
+            Self::ApiKey { .. } => f.write_str("ApiKey(..)"),
+            Self::OAuth(tokens) => f.debug_tuple("OAuth").field(tokens).finish(),
         }
     }
 }
 
-/// Os tokens de um login por assinatura (ChatGPT, Grok, Copilot).
+/// Os tokens de um login por assinatura (`ChatGPT`, Grok, Copilot).
 ///
 /// O refresh token é obrigatório (F18); o access token fica com a expiração que o emissor deu,
 /// para quem renova saber quando trocar.
@@ -183,7 +180,7 @@ pub struct OAuthTokens {
     /// Quando o access token expira.
     #[serde(default, skip_serializing_if = "Option::is_none", with = "millis")]
     pub expires_at: Option<Timestamp>,
-    /// A conta no emissor, como o `account_id` do ChatGPT.
+    /// A conta no emissor, como o `account_id` do `ChatGPT`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account_id: Option<String>,
     /// O endereço do emissor onde a pessoa entrou e onde o token é renovado, como o de um GitHub
@@ -198,7 +195,7 @@ pub struct OAuthTokens {
 impl OAuthTokens {
     /// Os tokens só com o refresh token.
     pub fn new(refresh_token: impl Into<String>) -> Self {
-        OAuthTokens {
+        Self {
             refresh_token: refresh_token.into(),
             access_token: None,
             expires_at: None,
@@ -209,6 +206,7 @@ impl OAuthTokens {
     }
 
     /// Com o access token e quando ele expira.
+    #[must_use]
     pub fn with_access(mut self, token: impl Into<String>, expires_at: Option<Timestamp>) -> Self {
         self.access_token = Some(token.into());
         self.expires_at = expires_at;
@@ -216,18 +214,21 @@ impl OAuthTokens {
     }
 
     /// Com a conta no emissor.
+    #[must_use]
     pub fn with_account(mut self, account_id: impl Into<String>) -> Self {
         self.account_id = Some(account_id.into());
         self
     }
 
     /// Com o endereço do emissor onde a pessoa entrou.
+    #[must_use]
     pub fn with_issuer(mut self, issuer_url: impl Into<String>) -> Self {
         self.issuer_url = Some(issuer_url.into());
         self
     }
 
     /// Com o endereço da API que o login descobriu.
+    #[must_use]
     pub fn with_api(mut self, api_url: impl Into<String>) -> Self {
         self.api_url = Some(api_url.into());
         self
@@ -251,6 +252,10 @@ mod millis {
     use serde::{Deserialize, Deserializer, Serializer};
     use trama_core::Timestamp;
 
+    #[allow(
+        clippy::ref_option,
+        reason = "Assinatura exigida por serde(with) para o campo Option."
+    )]
     pub(super) fn serialize<S: Serializer>(
         instant: &Option<Timestamp>,
         serializer: S,
@@ -327,9 +332,9 @@ impl fmt::Debug for Credentials {
 
 impl Credentials {
     /// As credenciais guardadas em `dir`, cifradas com a chave de `keys`, sem variáveis de
-    /// ambiente nem `auth.json` do OpenCode.
+    /// ambiente nem `auth.json` do `OpenCode`.
     pub fn new(dir: impl AsRef<Path>, keys: impl KeySource + 'static) -> Self {
-        Credentials {
+        Self {
             path: dir.as_ref().join(FILE_NAME),
             keys: Box::new(keys),
             env: Box::new(|_| None),
@@ -339,17 +344,18 @@ impl Credentials {
     }
 
     /// As credenciais da pessoa: o arquivo em [`user_dir`], a chave no [`Keychain`] do Trama, as
-    /// variáveis de ambiente do processo e o `auth.json` do CLI do OpenCode.
+    /// variáveis de ambiente do processo e o `auth.json` do CLI do `OpenCode`.
     ///
     /// Nada é lido aqui: o arquivo e o keychain só são abertos quando uma credencial é pedida.
     pub fn for_user() -> Result<Self, CredentialError> {
         let dir = user_dir().ok_or(CredentialError::NoHome)?;
-        Ok(Credentials::new(dir, Keychain::default())
+        Ok(Self::new(dir, Keychain::default())
             .with_env(|name| std::env::var(name).ok())
             .with_opencode_auth_files(opencode_cli_auth_files()))
     }
 
     /// Lê as variáveis de ambiente com `lookup`, no lugar de nenhuma.
+    #[must_use]
     pub fn with_env(
         mut self,
         lookup: impl Fn(&str) -> Option<String> + Send + Sync + 'static,
@@ -358,14 +364,15 @@ impl Credentials {
         self
     }
 
-    /// Procura as chaves do OpenCode nestes `auth.json` do CLI dele, na ordem dada.
+    /// Procura as chaves do `OpenCode` nestes `auth.json` do CLI dele, na ordem dada.
+    #[must_use]
     pub fn with_opencode_auth_files(mut self, files: impl IntoIterator<Item = PathBuf>) -> Self {
         self.opencode_auth = files.into_iter().collect();
         self
     }
 
     /// A credencial que o provider deve usar: a da primeira variável de ambiente definida, senão a
-    /// guardada e, no OpenCode, a do `auth.json` do CLI.
+    /// guardada e, no `OpenCode`, a do `auth.json` do CLI.
     ///
     /// Uma variável vazia não conta. As variáveis valem mesmo quando o arquivo não decifra; sem
     /// variável, o erro do arquivo volta.
@@ -460,9 +467,7 @@ impl Credentials {
 
     /// A pasta do arquivo cifrado.
     fn dir(&self) -> &Path {
-        self.path
-            .parent()
-            .expect("o arquivo fica dentro de uma pasta")
+        self.path.parent().unwrap_or_else(|| Path::new("."))
     }
 
     /// Trava o [`LOCK_NAME`] para este processo, esperando o outro que o tenha travado. A trava sai
@@ -515,9 +520,10 @@ impl Credentials {
             Some(key) => key,
             None => self.key_for_a_new_file()?,
         };
-        let plaintext =
-            Zeroizing::new(serde_json::to_vec(document).expect("o documento vira JSON"));
-        let sealed = file::seal(&key, &plaintext);
+        let plaintext = Zeroizing::new(
+            serde_json::to_vec(document).map_err(|error| self.io(io::Error::other(error)))?,
+        );
+        let sealed = file::seal(&key, &plaintext)?;
         let dir = self.dir();
         create_private_dir(dir).map_err(|source| self.io(source))?;
         // O temporário nasce só com permissão do dono (0600) e na mesma pasta, para o rename ser
@@ -539,7 +545,7 @@ impl Credentials {
         if let Some(key) = self.keys.load()? {
             return Ok(key);
         }
-        let key = CipherKey::generate();
+        let key = CipherKey::generate()?;
         self.keys.store(&key)?;
         Ok(key)
     }

@@ -1,5 +1,8 @@
 //! Tools na Anthropic (F14): as definições no request e as chamadas que o modelo pede no stream.
 
+// Asserções e preparação de fixtures devem falhar imediatamente no teste.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stderr)]
+
 mod common;
 
 use common::anthropic::{
@@ -196,6 +199,10 @@ fn partial_inputs(events: &[StreamEvent]) -> Vec<Value> {
 }
 
 #[tokio::test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "A matriz de eventos e resultados fica junto da asserção que descreve o protocolo."
+)]
 async fn an_input_cut_anywhere_is_shown_closed_as_valid_json() {
     let cases: Vec<(&[&str], Vec<Value>)> = vec![
         // A chave pela metade, sem `:` ou sem valor, aparece com `null`.

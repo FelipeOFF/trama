@@ -61,7 +61,7 @@ fn read_repository(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawRepository> {
 }
 
 /// A raiz atual do workspace: o caminho registrado do checkout da raiz.
-pub(crate) fn workspace_root(
+pub fn workspace_root(
     conn: &Connection,
     workspace: WorkspaceId,
 ) -> Result<Option<PathBuf>, DbError> {
@@ -76,7 +76,7 @@ pub(crate) fn workspace_root(
 }
 
 /// Um checkout a ligar ao repositório do workspace.
-pub(crate) struct Linking<'a> {
+pub struct Linking<'a> {
     pub(crate) checkout: CheckoutId,
     /// O repositório a que o checkout já pertence.
     pub(crate) current: Option<RepositoryId>,
@@ -106,7 +106,7 @@ struct Known {
 /// repositórios que os anteriores criaram.
 ///
 /// Lê os repositórios do workspace uma vez e grava em lote.
-pub(crate) fn link(
+pub fn link(
     tx: &Transaction<'_>,
     workspace: WorkspaceId,
     checkouts: &[Linking<'_>],
@@ -140,14 +140,14 @@ pub(crate) fn link(
                 linked.push(None);
                 continue;
             }
-            (None, Some(path)) => match known.iter_mut().find(|repository| repository.path == path)
-            {
-                Some(repository) => {
-                    repository.common = common.to_owned();
+            (None, Some(path)) => {
+                if let Some(repository) =
+                    known.iter_mut().find(|repository| repository.path == path)
+                {
+                    common.clone_into(&mut repository.common);
                     moved.push((repository.id, common));
                     repository.id
-                }
-                None => {
+                } else {
                     let id = RepositoryId::new();
                     created.push((id, path.to_string_lossy().into_owned(), common));
                     known.push(Known {
@@ -157,7 +157,7 @@ pub(crate) fn link(
                     });
                     id
                 }
-            },
+            }
         };
         joined.push((linking.checkout, repository));
         linked.push(Some(repository));
@@ -233,7 +233,7 @@ fn known(tx: &Transaction<'_>, workspace: WorkspaceId) -> Result<Vec<Known>, DbE
 /// workspace. Um repositório cujo caminho registrado não está entre as pastas dele, como um
 /// repositório movido, passa para a primeira delas, se nenhum outro repositório está nesse
 /// caminho. O checkout da raiz conta como a pasta de caminho vazio.
-pub(crate) fn follow(
+pub fn follow(
     tx: &Transaction<'_>,
     workspace: WorkspaceId,
     found: &[(RepositoryId, PathBuf)],
@@ -277,10 +277,7 @@ pub(crate) fn follow(
 }
 
 /// Os repositórios de um workspace, pelo caminho, cada um com a disponibilidade da pasta.
-pub(crate) fn listed(
-    conn: &Connection,
-    workspace: WorkspaceId,
-) -> Result<Vec<ListedRepository>, DbError> {
+pub fn listed(conn: &Connection, workspace: WorkspaceId) -> Result<Vec<ListedRepository>, DbError> {
     let root = workspace_root(conn, workspace)?;
     let mut statement = conn.prepare(&format!(
         "SELECT {COLUMNS} FROM repositories WHERE workspace_id = ?1

@@ -187,7 +187,7 @@ fn load_workspace(conn: &rusqlite::Connection, id: WorkspaceId) -> Result<Worksp
 }
 
 /// Se o caminho registrado do checkout ainda existe.
-pub(crate) fn availability_of(
+pub fn availability_of(
     conn: &rusqlite::Connection,
     id: CheckoutId,
 ) -> Result<Availability, DbError> {
@@ -223,7 +223,7 @@ fn read_checkout(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawCheckout> {
     })
 }
 
-pub(crate) fn path_text(path: &Path) -> Result<&str, DbError> {
+pub fn path_text(path: &Path) -> Result<&str, DbError> {
     path.to_str().ok_or_else(|| DbError::InvalidDirectory {
         path: path.to_path_buf(),
         reason: "o caminho não é UTF-8".to_owned(),
@@ -234,7 +234,7 @@ pub(crate) fn path_text(path: &Path) -> Result<&str, DbError> {
 ///
 /// O ancestral mais próximo que existe é canonicalizado, e os trechos que ainda não existem são
 /// acrescentados como vieram.
-pub(crate) fn target_path(dir: &Path) -> Result<(PathBuf, bool), DbError> {
+pub fn target_path(dir: &Path) -> Result<(PathBuf, bool), DbError> {
     let invalid = |reason: String| DbError::InvalidDirectory {
         path: dir.to_path_buf(),
         reason,
@@ -281,7 +281,7 @@ struct Seen {
 
 impl Seen {
     /// Lê o marcador e o git de `root`; um diretório que não existe não tem nenhum dos dois.
-    fn of(root: PathBuf) -> Result<Seen, DbError> {
+    fn of(root: PathBuf) -> Result<Self, DbError> {
         let root_text = path_text(&root)?.to_owned();
         let git_common_dir = git::common_dir(&root)
             .as_deref()
@@ -289,7 +289,7 @@ impl Seen {
             .transpose()?
             .map(str::to_owned);
         let marker = marker::read(&root);
-        Ok(Seen {
+        Ok(Self {
             root,
             root_text,
             marker,
@@ -311,7 +311,7 @@ fn default_name(root: &Path) -> String {
 }
 
 /// O checkout pelo id.
-pub(crate) fn checkout(conn: &rusqlite::Connection, id: CheckoutId) -> Result<Checkout, DbError> {
+pub fn checkout(conn: &rusqlite::Connection, id: CheckoutId) -> Result<Checkout, DbError> {
     conn.query_row(
         &format!("SELECT {CHECKOUT_COLUMNS} FROM checkouts WHERE id = ?1"),
         [id.as_bytes()],
@@ -357,10 +357,10 @@ enum Identified {
 
 impl Identified {
     /// O workspace a que o diretório pertence, se pertence a um.
-    fn owner(&self) -> Option<WorkspaceId> {
+    const fn owner(&self) -> Option<WorkspaceId> {
         match self {
-            Identified::Known(known) => Some(known.checkout.workspace_id),
-            Identified::New { workspace } => *workspace,
+            Self::Known(known) => Some(known.checkout.workspace_id),
+            Self::New { workspace } => *workspace,
         }
     }
 }
@@ -470,14 +470,14 @@ struct Probe {
 }
 
 impl Probe {
-    fn of(dir: &Path) -> Result<Probe, DbError> {
+    fn of(dir: &Path) -> Result<Self, DbError> {
         let (target, exists) = target_path(dir)?;
         let ancestors = target
             .ancestors()
             .skip(1)
             .map(|ancestor| Seen::of(ancestor.to_path_buf()))
             .collect::<Result<_, _>>()?;
-        Ok(Probe {
+        Ok(Self {
             target: Seen::of(target)?,
             exists,
             ancestors,
@@ -551,7 +551,7 @@ fn decide<'p>(
     Ok((availability, &probe.target))
 }
 
-fn vcs_of(common: Option<&str>) -> Vcs {
+const fn vcs_of(common: Option<&str>) -> Vcs {
     if common.is_some() {
         Vcs::Git
     } else {
@@ -560,7 +560,7 @@ fn vcs_of(common: Option<&str>) -> Vcs {
 }
 
 /// Um checkout a registrar, reconhecido pelo marcador.
-pub(crate) struct NewCheckout<'a> {
+pub struct NewCheckout<'a> {
     pub(crate) id: CheckoutId,
     pub(crate) workspace: WorkspaceId,
     /// A raiz, em UTF-8.
@@ -572,7 +572,7 @@ pub(crate) struct NewCheckout<'a> {
 }
 
 /// Registra os checkouts, muitos por `INSERT`.
-pub(crate) fn insert_checkouts(
+pub fn insert_checkouts(
     tx: &Transaction<'_>,
     checkouts: &[NewCheckout<'_>],
     now: Timestamp,
@@ -711,7 +711,7 @@ fn mark(tx: &Transaction<'_>, checkouts: &[Marking<'_>]) -> Result<Vec<OpenWarni
     Ok(warnings)
 }
 
-fn kind_of(workspace_root: bool) -> Kind {
+const fn kind_of(workspace_root: bool) -> Kind {
     if workspace_root {
         Kind::Workspace
     } else {

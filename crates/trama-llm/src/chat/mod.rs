@@ -1,4 +1,4 @@
-//! A Chat Completions, a API dos serviços compatíveis com a OpenAI: o OpenRouter e os providers
+//! A Chat Completions, a API dos serviços compatíveis com a `OpenAI`: o `OpenRouter` e os providers
 //! custom (F17).
 //!
 //! Não é um provider sozinho: quem fala Chat Completions monta um [`ChatCompletions`] com o
@@ -22,7 +22,7 @@ use crate::{EventStream, Failure, Model, Request, RetryPolicy};
 
 /// Um serviço que fala Chat Completions.
 #[derive(Clone)]
-pub(crate) struct ChatCompletions {
+pub struct ChatCompletions {
     /// O nome do provider, para as mensagens de falha.
     name: String,
     service: Service,
@@ -36,7 +36,7 @@ impl ChatCompletions {
         base_url: impl Into<String>,
         credential: RequestCredential,
     ) -> Self {
-        ChatCompletions {
+        Self {
             name: name.into(),
             service: Service::new(base_url, credential),
             thinking_budget: false,
@@ -44,12 +44,16 @@ impl ChatCompletions {
     }
 
     /// Manda o orçamento de raciocínio do request em `thinking_budget`.
-    pub(crate) fn send_thinking_budget(&mut self) {
+    pub(crate) const fn send_thinking_budget(&mut self) {
         self.thinking_budget = true;
     }
 
     pub(crate) fn set_credential(&mut self, credential: RequestCredential) {
         self.service.credential = credential;
+    }
+
+    pub(crate) fn add_static_header(&mut self, name: &'static str, value: &'static str) {
+        self.service.headers.push_static(name, value);
     }
 
     pub(crate) fn add_header(&mut self, name: &str, value: &str) -> Result<(), InvalidHeader> {
@@ -64,11 +68,11 @@ impl ChatCompletions {
         self.service.set_connect_timeout(connect_timeout);
     }
 
-    pub(crate) fn set_retry(&mut self, retry: RetryPolicy) {
+    pub(crate) const fn set_retry(&mut self, retry: RetryPolicy) {
         self.service.retry = retry;
     }
 
-    /// Os modelos da listagem `/models`, no formato da OpenAI: só o id.
+    /// Os modelos da listagem `/models`, no formato da `OpenAI`: só o id.
     pub(crate) async fn models(&self) -> Result<Vec<Model>, Failure> {
         let listing: Listing<Listed> = self.get("/models").await?;
         Ok(listing
@@ -78,13 +82,13 @@ impl ChatCompletions {
             .collect())
     }
 
-    /// Lê a resposta JSON de um GET, com a classificação de falhas da OpenAI.
+    /// Lê a resposta JSON de um GET, com a classificação de falhas da `OpenAI`.
     pub(crate) async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T, Failure> {
         let api_key = self.service.credential.key().await?;
         let http =
             self.service
                 .bearer_request(reqwest::Method::GET, path, None, api_key.as_deref());
-        http::json(http, &format!("de {}", self.name), failure::error_response).await
+        http::json(http?, &format!("de {}", self.name), failure::error_response).await
     }
 
     pub(crate) fn stream(&self, request: Request, cancel: CancellationToken) -> EventStream {
@@ -104,7 +108,7 @@ impl ChatCompletions {
                         "/chat/completions",
                         thread,
                         api_key.as_deref(),
-                    )
+                    )?
                     .header("content-type", "application/json")
                     .body(body);
                 let mapper = events::Chat::new(provider.name);
@@ -114,9 +118,9 @@ impl ChatCompletions {
     }
 }
 
-/// Uma listagem no formato da OpenAI.
+/// Uma listagem no formato da `OpenAI`.
 #[derive(Debug, Deserialize)]
-pub(crate) struct Listing<T> {
+pub struct Listing<T> {
     pub(crate) data: Vec<T>,
 }
 

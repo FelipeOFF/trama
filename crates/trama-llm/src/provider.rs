@@ -74,7 +74,7 @@ pub struct Request {
 impl Request {
     /// Um request de conversa, sem system prompt, sem tools, sem thinking e sem thread.
     pub fn new(model: impl Into<String>, messages: Vec<Message>, max_output_tokens: u32) -> Self {
-        Request {
+        Self {
             model: model.into(),
             system: None,
             messages,
@@ -112,12 +112,12 @@ fn transcript<S: Serializer>(messages: &[Message], serializer: S) -> Result<S::O
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Thinking {
-    /// O request não fala de raciocínio: vale o padrão da API, que pode raciocinar, como a OpenAI,
+    /// O request não fala de raciocínio: vale o padrão da API, que pode raciocinar, como a `OpenAI`,
     /// ou não, como a Anthropic.
     #[default]
     Unrequested,
     /// Pede para o modelo não raciocinar, no modelo que aceita ([`crate::Model::thinking_off`]):
-    /// o esforço `none` da OpenAI. Nas APIs sem esse pedido, vale como
+    /// o esforço `none` da `OpenAI`. Nas APIs sem esse pedido, vale como
     /// [`Thinking::Unrequested`].
     Disabled,
     /// Raciocínio com um orçamento fixo de tokens.
@@ -150,10 +150,10 @@ pub enum ToolChoice {
 
 impl ToolChoice {
     /// O nome do valor, como nas APIs.
-    pub fn as_str(self) -> &'static str {
+    pub const fn as_str(self) -> &'static str {
         match self {
-            ToolChoice::Auto => "auto",
-            ToolChoice::None => "none",
+            Self::Auto => "auto",
+            Self::None => "none",
         }
     }
 }
@@ -170,8 +170,8 @@ impl FromStr for ToolChoice {
     /// Lê `auto` ou `none`. Os outros valores das APIs (`any`, `tool`, `required`) são recusados.
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         match value {
-            "auto" => Ok(ToolChoice::Auto),
-            "none" => Ok(ToolChoice::None),
+            "auto" => Ok(Self::Auto),
+            "none" => Ok(Self::None),
             other => Err(UnsupportedToolChoice(other.to_owned())),
         }
     }

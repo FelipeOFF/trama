@@ -211,24 +211,9 @@ impl Responses {
                 output_index,
                 delta,
             } => self.arguments(output_index, &delta, steps),
-            Event::OutputItemDone { output_index, item } => match item {
-                Item::Reasoning {
-                    id,
-                    summary,
-                    encrypted_content,
-                } => reasoning_done(output_index, id, summary, encrypted_content, steps),
-                Item::FunctionCall { arguments, .. } => {
-                    // Sem pedaços no caminho, os argumentos vêm só no item final.
-                    if !self.with_arguments.remove(&output_index) {
-                        steps.extend(self.tool_uses.push(output_index, &arguments));
-                    }
-                    if let Some(step) = self.tool_uses.finish(output_index) {
-                        steps.push_back(step);
-                        self.stop = Some(StopReason::ToolUse);
-                    }
-                }
-                Item::Message { .. } | Item::Other => {}
-            },
+            Event::OutputItemDone { output_index, item } => {
+                self.item_done(output_index, item, steps);
+            }
             Event::OutputTextDelta {
                 output_index,
                 delta,
@@ -257,46 +242,7 @@ impl Responses {
                 output_index,
                 delta,
             } => thinking_piece(output_index, delta, steps),
-            Event::RefusalDelta | Event::RefusalDone => self.stop = Some(StopReason::Refusal),
-            Event::Completed { response } => {
-                if response.refused() {
-                    self.stop = Some(StopReason::Refusal);
-                } else if self.stop.is_none() {
-                    self.calls_from_output(&response.output, steps);
-                }
-                let stop = self.stop.unwrap_or(StopReason::EndTurn);
-                end(response.usage, stop, steps);
-            }
-            Event::Incomplete { response } => {
-                let reason = response
-                    .incomplete_details
-                    .as_ref()
-                    .and_then(|details| details.reason.as_deref());
-                // Só o limite de tokens vira `max_tokens`, e a recusa vence todo o resto (F22).
-                let stop = match reason {
-                    Some("max_output_tokens" | "max_tokens") => StopReason::MaxTokens,
-                    Some("content_filter") => StopReason::Refusal,
-                    _ if response.refused() => StopReason::Refusal,
-                    _ => self.stop.unwrap_or(StopReason::EndTurn),
-                };
-                end(response.usage, stop, steps);
-            }
-            Event::Failed { response } => {
-                usage(response.usage, steps);
-                let failure = match response.error {
-                    Some(error) => error.into_failure(),
-                    None => Failure::new(
-                        FailureCategory::Unknown,
-                        None,
-                        "a resposta da OpenAI falhou sem dizer por quê",
-                    ),
-                };
-                steps.push_back(Step::Failed(failure));
-            }
-            Event::Error { fields, error } => {
-                steps.push_back(Step::Failed(error.unwrap_or(fields).into_failure()));
-            }
-            Event::Other => {}
+            event => self.response_event(event, steps),
         }
     }
 
@@ -385,4 +331,80 @@ impl SseMapper for Responses {
             "a resposta da OpenAI terminou antes do fim da resposta",
         ))
     }
+}
+
+impl Responses {
+    fn item_done(&mut self, output_index: usize, item: Item, steps: &mut VecDeque<Step>) {
+        match item {
+            Item::Reasoning {
+                id,
+                summary,
+                encrypted_content,
+            } => reasoning_done(output_index, id, summary, encrypted_content, steps),
+            Item::FunctionCall { arguments, .. } => {
+                // Sem pedaços no caminho, os argumentos vêm só no item final.
+                if !self.with_arguments.remove(&output_index) {
+                    steps.extend(self.tool_uses.push(output_index, &arguments));
+                }
+                if let Some(step) = self.tool_uses.finish(output_index) {
+                    steps.push_back(step);
+                    self.stop = Some(StopReason::ToolUse);
+                }
+            }
+            Item::Message { .. } | Item::Other => {}
+        }
+    }
+}
+
+impl Responses {
+    fn response_event(&mut self, event: Event, steps: &mut VecDeque<Step>) {
+        match event {
+            Event::RefusalDelta | Event::RefusalDone => self.stop = Some(StopReason::Refusal),
+            Event::Completed { response } => {
+                if response.refused() {
+                    self.stop = Some(StopReason::Refusal);
+                } else if self.stop.is_none() {
+                    self.calls_from_output(&response.output, steps);
+                }
+                let stop = self.stop.unwrap_or(StopReason::EndTurn);
+                end(response.usage, stop, steps);
+            }
+            Event::Incomplete { response } => self.incomplete(response, steps),
+            Event::Failed { response } => failed(response, steps),
+            Event::Error { fields, error } => {
+                steps.push_back(Step::Failed(error.unwrap_or(fields).into_failure()));
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Responses {
+    fn incomplete(&self, response: Response, steps: &mut VecDeque<Step>) {
+        let reason = response
+            .incomplete_details
+            .as_ref()
+            .and_then(|details| details.reason.as_deref());
+        // Só o limite de tokens vira `max_tokens`, e a recusa vence todo o resto (F22).
+        let stop = match reason {
+            Some("max_output_tokens" | "max_tokens") => StopReason::MaxTokens,
+            Some("content_filter") => StopReason::Refusal,
+            _ if response.refused() => StopReason::Refusal,
+            _ => self.stop.unwrap_or(StopReason::EndTurn),
+        };
+        end(response.usage, stop, steps);
+    }
+}
+
+fn failed(response: Response, steps: &mut VecDeque<Step>) {
+    usage(response.usage, steps);
+    let failure = match response.error {
+        Some(error) => error.into_failure(),
+        None => Failure::new(
+            FailureCategory::Unknown,
+            None,
+            "a resposta da OpenAI falhou sem dizer por quê",
+        ),
+    };
+    steps.push_back(Step::Failed(failure));
 }

@@ -1,6 +1,9 @@
 //! As falhas da Anthropic: a classificação pelo status, pelo `error.type` e pela mensagem, e o
 //! que a falha traz para o hook `StopFailure` (F08, F09).
 
+// Asserções e preparação de fixtures devem falhar imediatamente no teste.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stderr)]
+
 mod common;
 
 use std::time::Duration;

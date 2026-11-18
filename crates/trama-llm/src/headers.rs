@@ -6,16 +6,22 @@ use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use trama_core::ThreadId;
 
 /// A variável que um header usa para levar a thread do request.
-pub(crate) const THREAD_ID: &str = "{thread_id}";
+pub const THREAD_ID: &str = "{thread_id}";
 
 /// Os headers extras de um provider, já validados.
 ///
 /// Um valor com [`THREAD_ID`] leva a thread do request no lugar da variável e não vai num request
 /// sem thread.
 #[derive(Clone, Default)]
-pub(crate) struct Headers(Vec<(HeaderName, String)>);
+pub struct Headers(Vec<(HeaderName, String)>);
 
 impl Headers {
+    pub(crate) fn push_static(&mut self, name: &'static str, value: &'static str) {
+        let name = HeaderName::from_static(name);
+        let _validated = HeaderValue::from_static(value);
+        self.0.push((name, value.to_owned()));
+    }
+
     /// Acrescenta um header, ou recusa o nome ou o valor que um header não aceita.
     pub(crate) fn push(&mut self, name: &str, value: &str) -> Result<(), InvalidHeader> {
         let header = HeaderName::from_bytes(name.as_bytes())
@@ -32,12 +38,12 @@ impl Headers {
         &self,
         http: reqwest::RequestBuilder,
         thread: Option<ThreadId>,
-    ) -> reqwest::RequestBuilder {
-        http.headers(self.map(thread))
+    ) -> Result<reqwest::RequestBuilder, InvalidHeader> {
+        Ok(http.headers(self.map(thread)?))
     }
 
     /// Os headers de um request da thread `thread`.
-    pub(crate) fn map(&self, thread: Option<ThreadId>) -> HeaderMap {
+    pub(crate) fn map(&self, thread: Option<ThreadId>) -> Result<HeaderMap, InvalidHeader> {
         let mut headers = HeaderMap::new();
         for (name, value) in &self.0 {
             let value = match thread {
@@ -45,10 +51,11 @@ impl Headers {
                 Some(thread) => value.replace(THREAD_ID, &thread.to_string()),
                 None => continue,
             };
-            let value = HeaderValue::from_str(&value).expect("o valor foi validado no push");
+            let value = HeaderValue::from_str(&value)
+                .map_err(|_| InvalidHeader::Value(name.to_string()))?;
             headers.append(name.clone(), value);
         }
-        headers
+        Ok(headers)
     }
 }
 
@@ -73,8 +80,8 @@ pub enum InvalidHeader {
 impl fmt::Display for InvalidHeader {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let (name, part) = match self {
-            InvalidHeader::Name(name) => (name, "nome"),
-            InvalidHeader::Value(name) => (name, "valor"),
+            Self::Name(name) => (name, "nome"),
+            Self::Value(name) => (name, "valor"),
         };
         write!(
             f,
@@ -84,3 +91,13 @@ impl fmt::Display for InvalidHeader {
 }
 
 impl std::error::Error for InvalidHeader {}
+
+impl From<InvalidHeader> for crate::Failure {
+    fn from(error: InvalidHeader) -> Self {
+        Self::new(
+            trama_core::FailureCategory::InvalidRequest,
+            None,
+            error.to_string(),
+        )
+    }
+}

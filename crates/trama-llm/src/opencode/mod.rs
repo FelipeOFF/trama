@@ -1,4 +1,4 @@
-//! O OpenCode Zen e o Go (F17): cada modelo vai pela API que o catálogo de metadados diz, com a
+//! O `OpenCode` Zen e o Go (F17): cada modelo vai pela API que o catálogo de metadados diz, com a
 //! chave em `Authorization: Bearer`.
 //!
 //! A chave vale para o provider depois de conferida no endpoint de uso, como na referência. Uma
@@ -24,10 +24,10 @@ use crate::{
     RetryPolicy, stream,
 };
 
-/// O endereço base do OpenCode Zen, sem a versão.
+/// O endereço base do `OpenCode` Zen, sem a versão.
 pub const ZEN_BASE_URL: &str = "https://opencode.ai/zen";
 
-/// O endereço base do OpenCode Go, sem a versão.
+/// O endereço base do `OpenCode` Go, sem a versão.
 pub const GO_BASE_URL: &str = "https://opencode.ai/zen/go";
 
 /// O endpoint de uso da assinatura Go, onde a chave é conferida.
@@ -45,7 +45,7 @@ const UNAUTHORIZED: u16 = 401;
 /// O status do endpoint de uso para a conta sem a assinatura Go.
 const FORBIDDEN: u16 = 403;
 
-/// Qual dos dois planos do OpenCode.
+/// Qual dos dois planos do `OpenCode`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Plan {
     /// O Zen, cobrado por uso.
@@ -55,25 +55,25 @@ pub enum Plan {
 }
 
 impl Plan {
-    fn provider_id(self) -> ProviderId {
+    const fn provider_id(self) -> ProviderId {
         match self {
-            Plan::Zen => ProviderId::OpenCodeZen,
-            Plan::Go => ProviderId::OpenCodeGo,
+            Self::Zen => ProviderId::OpenCodeZen,
+            Self::Go => ProviderId::OpenCodeGo,
         }
     }
 
     const fn base_url(self) -> &'static str {
         match self {
-            Plan::Zen => ZEN_BASE_URL,
-            Plan::Go => GO_BASE_URL,
+            Self::Zen => ZEN_BASE_URL,
+            Self::Go => GO_BASE_URL,
         }
     }
 
     /// O provider do serviço no catálogo de metadados.
     const fn catalog_key(self) -> &'static str {
         match self {
-            Plan::Zen => "opencode",
-            Plan::Go => "opencode-go",
+            Self::Zen => "opencode",
+            Self::Go => "opencode-go",
         }
     }
 }
@@ -84,7 +84,7 @@ impl fmt::Display for Plan {
     }
 }
 
-/// O OpenCode Zen ou o Go, com uma chave de API.
+/// O `OpenCode` Zen ou o Go, com uma chave de API.
 #[derive(Clone)]
 pub struct OpenCode {
     plan: Plan,
@@ -92,7 +92,7 @@ pub struct OpenCode {
     base_url: String,
     usage_url: String,
     catalog_url: String,
-    client: reqwest::Client,
+    client: crate::http::Client,
     adapters: Adapters,
     state: Arc<Mutex<State>>,
 }
@@ -117,27 +117,27 @@ struct State {
 }
 
 impl OpenCode {
-    /// O OpenCode Zen no endereço padrão, com `api_key`.
+    /// O `OpenCode` Zen no endereço padrão, com `api_key`.
     pub fn zen(api_key: impl Into<String>) -> Self {
-        OpenCode::new(Plan::Zen, RequestCredential::Key(api_key.into()))
+        Self::new(Plan::Zen, RequestCredential::Key(api_key.into()))
     }
 
-    /// O OpenCode Go no endereço padrão, com `api_key`.
+    /// O `OpenCode` Go no endereço padrão, com `api_key`.
     pub fn go(api_key: impl Into<String>) -> Self {
-        OpenCode::new(Plan::Go, RequestCredential::Key(api_key.into()))
+        Self::new(Plan::Go, RequestCredential::Key(api_key.into()))
     }
 
     /// O serviço no endereço padrão, com a chave resolvida nas credenciais a cada request: a
-    /// variável de ambiente, a chave guardada e, por fim, a que o CLI do OpenCode guardou no
+    /// variável de ambiente, a chave guardada e, por fim, a que o CLI do `OpenCode` guardou no
     /// `auth.json` dele.
     pub fn from_credentials(plan: Plan, credentials: Arc<Credentials>) -> Self {
         let credential = RequestCredential::Credentials(credentials, plan.provider_id());
-        OpenCode::new(plan, credential)
+        Self::new(plan, credential)
     }
 
     fn new(plan: Plan, credential: RequestCredential) -> Self {
         let base_url = plan.base_url().to_owned();
-        OpenCode {
+        Self {
             plan,
             adapters: Adapters::new(plan, &base_url, &credential),
             credential,
@@ -151,6 +151,7 @@ impl OpenCode {
 
     /// Troca o endereço base, sem a versão (`…/zen`), para um proxy ou o servidor local dos
     /// testes.
+    #[must_use]
     pub fn with_base_url(mut self, base_url: impl Into<String>) -> Self {
         self.base_url = base_url.into();
         self.adapters.set_base_url(&self.base_url);
@@ -158,18 +159,21 @@ impl OpenCode {
     }
 
     /// Troca o endpoint de uso onde a chave é conferida.
+    #[must_use]
     pub fn with_usage_url(mut self, url: impl Into<String>) -> Self {
         self.usage_url = url.into();
         self
     }
 
     /// Troca o endereço do catálogo de metadados.
+    #[must_use]
     pub fn with_catalog_url(mut self, url: impl Into<String>) -> Self {
         self.catalog_url = url.into();
         self
     }
 
     /// Troca quanto o provider espera a conexão abrir; o padrão é 10 s.
+    #[must_use]
     pub fn with_connect_timeout(mut self, connect_timeout: Duration) -> Self {
         self.client = crate::http::client(connect_timeout);
         self.adapters.set_connect_timeout(connect_timeout);
@@ -177,6 +181,7 @@ impl OpenCode {
     }
 
     /// Troca a política de retry dos requests de modelo.
+    #[must_use]
     pub fn with_retry(mut self, retry: RetryPolicy) -> Self {
         self.adapters.set_retry(retry);
         self
@@ -220,7 +225,7 @@ impl OpenCode {
     async fn ask_usage(&self, api_key: &str) -> Result<(), Failure> {
         let response = self
             .client
-            .get(&self.usage_url)
+            .get(&self.usage_url)?
             .header("accept", "application/json")
             .bearer_auth(api_key.trim())
             .send()
@@ -261,7 +266,7 @@ impl OpenCode {
     async fn catalog(&self) -> Result<String, Failure> {
         let response = self
             .client
-            .get(&self.catalog_url)
+            .get(&self.catalog_url)?
             .header("accept", "application/json")
             .send()
             .await
@@ -306,7 +311,7 @@ struct Available {
 impl Adapters {
     fn new(plan: Plan, base_url: &str, credential: &RequestCredential) -> Self {
         let versioned = format!("{}/v1", base_url.trim_end_matches('/'));
-        let mut adapters = Adapters {
+        let mut adapters = Self {
             chat: ChatCompletions::new(plan.to_string(), versioned.clone(), credential.clone()),
             responses: OpenAi::compatible(versioned, credential.clone()),
             messages: Anthropic::with_credential(credential.clone())
@@ -320,15 +325,10 @@ impl Adapters {
 
     fn add_thread_header(&mut self) {
         let thread = crate::headers::THREAD_ID;
-        let valid = "o header da thread é válido";
-        self.chat.add_header(THREAD_HEADER, thread).expect(valid);
-        self.responses
-            .add_header(THREAD_HEADER, thread)
-            .expect(valid);
-        self.messages
-            .add_header(THREAD_HEADER, thread)
-            .expect(valid);
-        self.gemini.add_header(THREAD_HEADER, thread).expect(valid);
+        self.chat.add_static_header(THREAD_HEADER, thread);
+        self.responses.add_static_header(THREAD_HEADER, thread);
+        self.messages.add_static_header(THREAD_HEADER, thread);
+        self.gemini.add_static_header(THREAD_HEADER, thread);
     }
 
     fn set_base_url(&mut self, base_url: &str) {

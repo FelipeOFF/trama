@@ -1,6 +1,9 @@
 //! A Chat Completions num provider custom: o request, o texto, o raciocínio, as tool calls
 //! montadas pelo índice, o uso e os motivos de parada (F17, F22).
 
+// Asserções e preparação de fixtures devem falhar imediatamente no teste.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stderr)]
+
 mod common;
 
 use common::anthropic::failed;

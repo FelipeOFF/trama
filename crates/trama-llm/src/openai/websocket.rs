@@ -42,11 +42,11 @@ const HEARTBEAT_DEADLINE: Duration = Duration::from_secs(15);
 
 /// O transporte WebSocket de um backend da Responses. Os clones dividem as conexões guardadas.
 #[derive(Clone)]
-pub(crate) struct WebSocket {
+pub struct WebSocket {
     /// O endereço `ws://` ou `wss://`.
     url: String,
     /// Só HTTP/1.1: o pedido de conexão é um upgrade.
-    client: reqwest::Client,
+    client: crate::http::Client,
     connections: ThreadConnections,
 }
 
@@ -61,7 +61,7 @@ impl fmt::Debug for WebSocket {
 impl WebSocket {
     /// O transporte em `url`, desistindo da conexão que não abre em `connect_timeout`.
     pub(crate) fn new(url: impl Into<String>, connect_timeout: Duration) -> Self {
-        WebSocket {
+        Self {
             url: url.into(),
             client: client(connect_timeout),
             connections: ThreadConnections::default(),
@@ -133,7 +133,7 @@ impl WebSocket {
         let key = generate_key();
         let response = self
             .client
-            .get(http_url(&self.url))
+            .get(http_url(&self.url))?
             .headers(headers)
             .bearer_auth(api_key.trim())
             .header(header::CONNECTION, "Upgrade")
@@ -163,7 +163,7 @@ impl WebSocket {
 }
 
 /// O frame do request: o corpo do HTTP sem `stream`, com o tipo da mensagem.
-pub(crate) fn response_create(body: &Value) -> String {
+pub fn response_create(body: &Value) -> String {
     let mut message = body.clone();
     if let Value::Object(fields) = &mut message {
         fields.remove("stream");
@@ -213,7 +213,7 @@ impl ThreadConnections {
 }
 
 /// Uma resposta lida pelo WebSocket.
-pub(crate) struct WsAttempt {
+pub struct WsAttempt {
     /// A conexão, até a resposta terminar.
     socket: Option<Socket>,
     mapper: Responses,
@@ -247,7 +247,7 @@ impl WsAttempt {
                 }
                 Err(_) => {
                     socket
-                        .send(Message::Ping(Default::default()))
+                        .send(Message::Ping(Vec::new().into()))
                         .await
                         .map_err(|error| network(&error))?;
                     pinged = true;
@@ -303,12 +303,12 @@ impl Attempt for WsAttempt {
 }
 
 /// O cliente do pedido de conexão: só HTTP/1.1, que é onde o upgrade existe.
-fn client(connect_timeout: Duration) -> reqwest::Client {
-    reqwest::Client::builder()
-        .connect_timeout(connect_timeout)
-        .http1_only()
-        .build()
-        .expect("o cliente HTTP monta com a configuração fixa do Trama")
+fn client(connect_timeout: Duration) -> crate::http::Client {
+    crate::http::Client::new(
+        reqwest::Client::builder()
+            .connect_timeout(connect_timeout)
+            .http1_only(),
+    )
 }
 
 /// O endereço HTTP do pedido de conexão: `wss://` vira `https://` e `ws://` vira `http://`.

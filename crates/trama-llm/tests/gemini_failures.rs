@@ -1,6 +1,9 @@
 //! As falhas do Gemini: a classificação das respostas de erro, o erro no meio do stream e o
 //! retry, contra o servidor local de teste.
 
+// Asserções e preparação de fixtures devem falhar imediatamente no teste.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stderr)]
+
 mod common;
 
 use std::time::Duration;
@@ -14,7 +17,7 @@ use trama_llm::{
     StreamEvent,
 };
 
-fn fast() -> RetryPolicy {
+const fn fast() -> RetryPolicy {
     RetryPolicy {
         provider_delay: Duration::from_millis(5),
         provider_max_delay: Duration::from_millis(20),

@@ -2,6 +2,9 @@
 //! vivas, e a compactação corta o histórico num epoch novo quando todas as vivas estão no mesmo
 //! estado.
 
+// Asserções e preparação de fixtures devem falhar imediatamente no teste.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stderr)]
+
 mod common;
 
 use std::collections::BTreeMap;
@@ -83,7 +86,7 @@ fn archiving_a_timeline_that_is_not_mounted_takes_it_out_of_the_live_timelines()
         archived,
         Timeline {
             archived: true,
-            ..fork.clone()
+            ..fork
         }
     );
     assert_eq!(env.db.timelines(main.tree_id).unwrap(), [main, archived]);
@@ -231,13 +234,7 @@ fn compacting_starts_an_epoch_with_the_current_state_and_drops_the_archived_time
 
     let compacted = env.db.compact_tree(main.tree_id).unwrap();
 
-    assert_eq!(
-        compacted,
-        trama_core::Tree {
-            epoch: 1,
-            ..before.clone()
-        }
-    );
+    assert_eq!(compacted, trama_core::Tree { epoch: 1, ..before });
     assert_eq!(env.db.tree(main.tree_id).unwrap(), compacted);
     assert_eq!(
         env.db.timelines(main.tree_id).unwrap(),

@@ -61,7 +61,7 @@ pub enum SyncWarning {
 }
 
 /// A raiz registrada do checkout.
-pub(crate) fn checkout_root(conn: &Connection, checkout: CheckoutId) -> Result<PathBuf, DbError> {
+pub fn checkout_root(conn: &Connection, checkout: CheckoutId) -> Result<PathBuf, DbError> {
     let root: Option<String> = conn
         .query_row(
             "SELECT root_path FROM checkouts WHERE id = ?1",
@@ -172,10 +172,7 @@ fn excluded(tx: &Transaction<'_>, checkout: CheckoutId, root: &Path) -> Result<E
     })
 }
 
-pub(crate) fn read_index(
-    tx: &Transaction<'_>,
-    checkout: CheckoutId,
-) -> Result<Vec<IndexEntry>, DbError> {
+pub fn read_index(tx: &Transaction<'_>, checkout: CheckoutId) -> Result<Vec<IndexEntry>, DbError> {
     let mut statement = tx.prepare(
         "SELECT path, file_id, kind, executable, size, mtime_ns, hash FROM mount_files
          WHERE checkout_id = ?1",
@@ -206,7 +203,7 @@ pub(crate) fn read_index(
     .collect()
 }
 
-pub(crate) fn write_index(
+pub fn write_index(
     tx: &Transaction<'_>,
     checkout: CheckoutId,
     upserted: &[IndexEntry],
@@ -264,7 +261,7 @@ pub(crate) fn write_index(
 
 /// Um diretório sumido não pode virar a exclusão de todos os arquivos da árvore: o checkout
 /// indisponível é um erro.
-pub(crate) fn ensure_available(conn: &Connection, checkout: CheckoutId) -> Result<(), DbError> {
+pub fn ensure_available(conn: &Connection, checkout: CheckoutId) -> Result<(), DbError> {
     match availability_of(conn, checkout)? {
         Availability::Available => Ok(()),
         Availability::Unavailable => Err(DbError::CheckoutUnavailable {
@@ -276,7 +273,7 @@ pub(crate) fn ensure_available(conn: &Connection, checkout: CheckoutId) -> Resul
 /// Traz para a linha do tempo montada no checkout o que mudou no disco desde o último sync, e
 /// guarda o índice. As pastas dos outros checkouts que ficam dentro do checkout, de qualquer
 /// workspace, ficam de fora; devolve os do mesmo workspace, que o sync dele roda junto.
-pub(crate) fn import(
+pub fn import(
     tx: &Transaction<'_>,
     tree: &mut Document,
     checkout: CheckoutId,
@@ -299,30 +296,9 @@ pub(crate) fn import(
         .iter()
         .filter_map(|entry| Some((entry.file, behind.get(&entry.path)?.clone())))
         .collect();
-    let mut groups: Vec<(Heads, Vec<Edit>)> = Vec::new();
-    for edit in import.edits {
-        let at = base.get(&edit.file()).unwrap_or(&disk);
-        match groups.iter_mut().find(|(heads, _)| heads == at) {
-            Some((_, edits)) => edits.push(edit),
-            None => groups.push((at.clone(), vec![edit])),
-        }
-    }
     let mut heads = trees::heads(tx, timeline.id)?;
-    let mut disk_after = disk.clone();
-    let mut changes = Vec::new();
-    for (at, edits) in groups {
-        let Some(commit) = tree.apply(&at, &edits, info)? else {
-            continue;
-        };
-        heads = tree.union(&heads, &commit.heads)?;
-        if at == disk {
-            disk_after = commit.heads.clone();
-        }
-        for edit in &edits {
-            base.insert(edit.file(), commit.heads.clone());
-        }
-        changes.push(commit.change);
-    }
+    let (disk_after, changes) =
+        apply_import(tree, import.edits, &disk, &mut base, &mut heads, info)?;
     if !changes.is_empty() {
         trees::insert_changes(tx, timeline.tree_id, &changes)?;
         trees::set_heads(tx, timeline.id, &heads)?;
@@ -399,7 +375,7 @@ fn rewrite_index(
 }
 
 /// Um aviso da escrita no disco de um checkout, no sync ou no merge.
-pub(crate) trait DiskWarning: Sized {
+pub trait DiskWarning: Sized {
     /// O checkout não aceita escrita, pelo motivo dado.
     fn not_writable(checkout: CheckoutId, reason: String) -> Self;
     /// A escrita deixou o caminho para o próximo sync.
@@ -408,11 +384,11 @@ pub(crate) trait DiskWarning: Sized {
 
 impl DiskWarning for SyncWarning {
     fn not_writable(_checkout: CheckoutId, reason: String) -> Self {
-        SyncWarning::NotWritable { reason }
+        Self::NotWritable { reason }
     }
 
     fn postponed(checkout: CheckoutId, postponed: Postponed) -> Self {
-        SyncWarning::Postponed {
+        Self::Postponed {
             checkout,
             path: PathBuf::from(postponed.path),
             reason: postponed.reason,
@@ -423,7 +399,7 @@ impl DiskWarning for SyncWarning {
 /// Escreve no disco do checkout os `files` da linha do tempo, nos heads `heads`, se ele aceita
 /// escrita, e devolve os avisos: o checkout sem escrita, ou cada caminho que ficou para o próximo
 /// sync. Sem `files`, não há o que escrever, e só a falta de escrita vira aviso.
-pub(crate) fn write_disk<W: DiskWarning>(
+pub fn write_disk<W: DiskWarning>(
     tx: &Transaction<'_>,
     checkout: CheckoutId,
     tree: TreeId,
@@ -465,7 +441,7 @@ fn updated(
 
 /// Os heads que o disco de cada arquivo reflete, por caminho, quando a escrita o pulou e ele ficou
 /// atrás dos heads da montagem.
-pub(crate) fn read_behind(
+pub fn read_behind(
     conn: &Connection,
     checkout: CheckoutId,
 ) -> Result<HashMap<String, Heads>, DbError> {
@@ -585,4 +561,38 @@ impl Db {
             Ok((synced, inner))
         })
     }
+}
+
+fn apply_import(
+    tree: &mut Document,
+    edits: Vec<Edit>,
+    disk: &Heads,
+    base: &mut HashMap<FileId, Heads>,
+    heads: &mut Heads,
+    info: CommitInfo<'_>,
+) -> Result<(Heads, Vec<trama_sync::Change>), DbError> {
+    let mut groups: Vec<(Heads, Vec<Edit>)> = Vec::new();
+    for edit in edits {
+        let at = base.get(&edit.file()).unwrap_or(disk);
+        match groups.iter_mut().find(|(heads, _)| heads == at) {
+            Some((_, edits)) => edits.push(edit),
+            None => groups.push((at.clone(), vec![edit])),
+        }
+    }
+    let mut disk_after = disk.clone();
+    let mut changes = Vec::new();
+    for (at, edits) in groups {
+        let Some(commit) = tree.apply(&at, &edits, info)? else {
+            continue;
+        };
+        *heads = tree.union(heads, &commit.heads)?;
+        if at == *disk {
+            disk_after = commit.heads.clone();
+        }
+        for edit in &edits {
+            base.insert(edit.file(), commit.heads.clone());
+        }
+        changes.push(commit.change);
+    }
+    Ok((disk_after, changes))
 }

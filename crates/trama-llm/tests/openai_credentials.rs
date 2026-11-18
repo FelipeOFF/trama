@@ -1,4 +1,7 @@
-//! O provider OpenAI com a credencial resolvida, quando quem chama não passa chave.
+//! O provider `OpenAI` com a credencial resolvida, quando quem chama não passa chave.
+
+// Asserções e preparação de fixtures devem falhar imediatamente no teste.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stderr)]
 
 mod common;
 
@@ -24,7 +27,7 @@ async fn ask(server: &TestServer, provider: &OpenAi) -> Outcome {
     }
 }
 
-/// O provider com a credencial resolvida, com a API e o catálogo do ChatGPT em `server`.
+/// O provider com a credencial resolvida, com a API e o catálogo do `ChatGPT` em `server`.
 fn from(server: &TestServer, credentials: Credentials) -> OpenAi {
     OpenAi::from_credentials(Arc::new(credentials))
         .with_base_url(server.base_url())

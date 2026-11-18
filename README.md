@@ -12,11 +12,59 @@ Harness desktop local-first de agentes de codificação, em Rust. Threads persis
 
 ## Desenvolvimento
 
+O portão local usa Rust estável, Python 3.9+ (somente biblioteca padrão) e estas ferramentas de desenvolvimento:
+
+```sh
+rustup component add clippy rustfmt llvm-tools-preview
+cargo install --locked cargo-llvm-cov --version 0.9.1
+cargo install --locked cargo-mutants --version 27.1.0
+cargo install --locked rust-code-analysis-cli --version 0.0.25
+```
+
+Prepare os arquivos no staged antes de validar o commit. O modo `commit` recusa mudanças fora do staged e arquivos não rastreados: assim os testes verificam o conteúdo que será commitado, sem esconder alterações com stash. Os relatórios ficam em `target/quality/<data-hora>/`.
+
+```sh
+python3 scripts/quality.py commit
+python3 scripts/quality.py full         # mutantes nas linhas do staged
+python3 scripts/quality.py full --all   # mutantes de todo o workspace
+```
+
+O hook está versionado, mas sua ativação é manual. **Só ative depois que todas as frentes estiverem prontas:** esta configuração é compartilhada pelas worktrees do repositório.
+
+```sh
+git config core.hooksPath .githooks
+```
+
+O modo `commit` verifica formatação, clippy em todos os targets, complexidade e testes instrumentados pelo `cargo llvm-cov`. A suíte roda uma vez. Tanto as linhas executáveis de produção do workspace quanto as linhas adicionadas/alteradas no diff do staged precisam de **90%**, sem arredondamento para aprovar. Linhas removidas, comentários e linhas sem instrumentação não entram no denominador do diff; diff sem linhas executáveis é informado como tal. A medição vale para a plataforma e as features compiladas nesta execução.
+
+Testes ignorados nunca são habilitados. O código de teste fica em `tests/` ou em arquivos `*_tests.rs`, excluídos da cobertura. Preserve essa organização ao criar testes unitários; o corpo de um teste ignorado também fica fora da conta. Código de produção usado apenas por testes ignorados continua no denominador.
+
+| Check | Limite e motivo |
+|---|---|
+| Clippy | `all`, `pedantic`, `nursery` e restrições em `[workspace.lints]`; `-D warnings` reprova avisos. Exceções têm justificativa junto à configuração. |
+| Ciclomática | Máximo 15 por função/closure, medido pelo parser Rust do `rust-code-analysis-cli`, contando caminhos de decisão; funções acima disso precisam separar responsabilidades. Não usa a complexidade cognitiva como substituto. |
+| Cognitiva | 20: limita o custo de acompanhar decisões aninhadas. |
+| Tamanho | 100 linhas: permite um fluxo completo, mas exige separar suas fases maiores. |
+| Argumentos | 7: acima disso, um tipo deve dar nome aos dados da operação. |
+| Cobertura | Pelo menos 90% no workspace e no staged; exige exercício dos caminhos, mas não prova a qualidade das asserções. |
+| Mutação | Zero sobreviventes no código alterado. Timeouts e execução incompleta também reprovam. Mutantes equivalentes exigem justificativa específica, nunca exclusão genérica do módulo. |
+
+Os mesmos lints e limites do clippy valem no comando manual:
+
 ```sh
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
 ```
+
+O `full` acrescenta `cargo-mutants --in-diff` e Miri quando um nightly já está instalado. A primeira varredura revelou 2.090 mutantes possíveis; por isso a mutação fica fora de cada commit. Em `--all`, a ordem é `trama-core`, `trama-sync`, `trama-db`, `trama-llm`. Os membros são descobertos pelo Cargo; novos crates entram em seguida, na estrutura `crates/<nome>`. Cada mutante roda os testes do workspace inteiro: as integrações do banco também exercitam o sync. Cada crate tem orçamento padrão de duas horas (`--mutation-budget <segundos>`); atingir o limite não vira aprovação. A suíte sem mutação não é repetida: `--baseline skip` só é usado depois dos testes instrumentados aprovarem. As execuções de cada mutante são necessárias para medir se os testes o detectam.
+
+Para inventariar todos os lints mesmo quando um crate dependente falha, o `full` coleta diagnósticos com `--cap-lints warn` e reprova qualquer warning/error. O `commit` mantém `-D warnings` sem esse ajuste. Ambos retornam código diferente de zero quando algum portão falha.
+
+`unsafe_code` é proibido; os lints verificam guards de lock/RefCell atravessando `await`, escopos de drops e sincronização inadequada. Miri roda os testes de `trama-core`, sem SQLite, rede nem keychain; nightly é ferramenta opcional, não muda o compilador do projeto. Para habilitá-lo, instale separadamente `rustup toolchain install nightly --component miri`. Sem nightly, o relatório registra a etapa não executada. Rust seguro impede data races; nenhum destes checks prova ausência de race lógica como check-then-act, deadlocks ou erros em caminhos não executados. O restante do workspace ainda requer uma campanha com TSan em ambiente compatível.
+
+Antes de compilações e mutações, o script mostra `df -h` e exige 20 GiB livres. A mutação usa cópias temporárias próprias, apagadas também em interrupções; logs e resultados permanecem no diretório do relatório. Nunca use `--ignored` nesta rotina: os testes reais consomem contas e assinaturas.
+
+As regressões do próprio portão podem ser executadas com `python3 -m unittest discover -s scripts -p 'test_*.py'`.
 
 O desenho do M1 está em `docs/plan-m1.md`, o vocabulário em `CONTEXT.md` e as decisões difíceis de reverter em `docs/adr/`.
 

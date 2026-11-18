@@ -1,5 +1,8 @@
-//! O OpenCode Zen e o Go (F17): a chave do CLI, o catálogo que diz a API de cada modelo e o
+//! O `OpenCode` Zen e o Go (F17): a chave do CLI, o catálogo que diz a API de cada modelo e o
 //! request pelo adapter dessa API.
+
+// Asserções e preparação de fixtures devem falhar imediatamente no teste.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stderr)]
 
 mod common;
 
@@ -389,7 +392,7 @@ async fn a_model_on_the_gemini_api_goes_by_the_gemini_adapter_on_v1() {
     assert_eq!(request.header("x-goog-api-key"), Some(ZEN_KEY));
 }
 
-/// A recusa do endpoint de uso, como o OpenCode responde.
+/// A recusa do endpoint de uso, como o `OpenCode` responde.
 fn refused(status: u16) -> Reply {
     Reply::json(status, json!({ "error": "Unauthorized" }))
 }
@@ -603,7 +606,7 @@ fn the_default_addresses_are_the_ones_of_the_reference() {
     assert_eq!(opencode::CATALOG_URL, "https://models.opencode.ai/api.json");
 }
 
-/// Grava o `auth.json` do CLI do OpenCode com a chave de `id`.
+/// Grava o `auth.json` do CLI do `OpenCode` com a chave de `id`.
 fn write_cli_auth(file: &Path, id: &str, key: &str) {
     let auth = json!({ id: { "type": "api", "key": key } });
     std::fs::write(file, auth.to_string()).unwrap();

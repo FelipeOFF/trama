@@ -1,5 +1,8 @@
 //! A árvore em memória: exclusão gravada como valor, para a edição concorrente vencer na leitura.
 
+// Asserções e preparação de fixtures devem falhar imediatamente no teste.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stderr)]
+
 use trama_core::{FileId, Timestamp};
 use trama_sync::{CommitInfo, Content, Edit, File, Heads, Tree};
 

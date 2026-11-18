@@ -1,6 +1,9 @@
 //! Turno em waiting por limite de uso: a espera, a falha, a retomada automática e os turnos
 //! prontos para retomar depois de reabrir o banco.
 
+// Asserções e preparação de fixtures devem falhar imediatamente no teste.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stderr)]
+
 mod common;
 
 use common::{Env, START, env, model, text};
@@ -35,7 +38,7 @@ impl Env {
     }
 }
 
-fn at(offset: i64) -> Timestamp {
+const fn at(offset: i64) -> Timestamp {
     Timestamp::from_millis(START.as_millis() + offset)
 }
 

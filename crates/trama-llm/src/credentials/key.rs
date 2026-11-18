@@ -11,14 +11,14 @@ pub struct CipherKey(Zeroizing<[u8; 32]>);
 impl CipherKey {
     /// A chave com estes bytes.
     pub fn from_bytes(bytes: [u8; 32]) -> Self {
-        CipherKey(Zeroizing::new(bytes))
+        Self(Zeroizing::new(bytes))
     }
 
     /// Uma chave nova, sorteada.
-    pub(crate) fn generate() -> Self {
-        let key =
-            chacha20poly1305::Key::try_generate().expect("o sistema sorteia bytes aleatórios");
-        CipherKey::from_bytes(key.into())
+    pub(crate) fn generate() -> Result<Self, KeyError> {
+        let key = chacha20poly1305::Key::try_generate()
+            .map_err(|error| KeyError::new(format!("não foi possível sortear a chave: {error}")))?;
+        Ok(Self::from_bytes(key.into()))
     }
 
     /// Os bytes da chave, para a fonte guardá-los.
@@ -41,7 +41,7 @@ pub struct KeyError(String);
 impl KeyError {
     /// O erro com a mensagem dada, para a pessoa.
     pub fn new(message: impl Into<String>) -> Self {
-        KeyError(message.into())
+        Self(message.into())
     }
 }
 
@@ -72,7 +72,7 @@ impl Keychain {
 
     /// O item com este serviço e esta conta.
     pub fn new(service: impl Into<String>, account: impl Into<String>) -> Self {
-        Keychain {
+        Self {
             service: service.into(),
             account: account.into(),
         }
@@ -87,7 +87,7 @@ impl Keychain {
 impl Default for Keychain {
     /// O item do Trama.
     fn default() -> Self {
-        Keychain::new(Keychain::SERVICE, Keychain::ACCOUNT)
+        Self::new(Self::SERVICE, Self::ACCOUNT)
     }
 }
 
@@ -125,22 +125,22 @@ mod platform {
         match passwords::get_generic_password(service, account) {
             Ok(bytes) => Ok(Some(bytes)),
             Err(error) if error.code() == ITEM_NOT_FOUND => Ok(None),
-            Err(error) => Err(refused(&error)),
+            Err(error) => Err(refused(error)),
         }
     }
 
     pub(super) fn store(service: &str, account: &str, bytes: &[u8]) -> Result<(), KeyError> {
-        passwords::set_generic_password(service, account, bytes).map_err(|error| refused(&error))
+        passwords::set_generic_password(service, account, bytes).map_err(refused)
     }
 
     pub(super) fn delete(service: &str, account: &str) -> Result<(), KeyError> {
         match passwords::delete_generic_password(service, account) {
-            Err(error) if error.code() != ITEM_NOT_FOUND => Err(refused(&error)),
+            Err(error) if error.code() != ITEM_NOT_FOUND => Err(refused(error)),
             _ => Ok(()),
         }
     }
 
-    fn refused(error: &Error) -> KeyError {
+    fn refused(error: Error) -> KeyError {
         KeyError::new(format!("{error} (código {})", error.code()))
     }
 }

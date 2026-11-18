@@ -107,7 +107,7 @@ pub struct Failure {
 impl Failure {
     /// Uma falha sem `retry-after` nem instante de volta.
     pub fn new(category: FailureCategory, status: Option<u16>, message: impl Into<String>) -> Self {
-        Failure {
+        Self {
             category,
             status,
             message: message.into(),

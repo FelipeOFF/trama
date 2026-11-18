@@ -31,11 +31,11 @@ pub struct Model {
     /// O esforço que o request leva quando quem chama não escolhe um. `None` deixa a escolha com
     /// o provider.
     pub default_effort: Option<Effort>,
-    /// Se o request pode pedir para o modelo não raciocinar, como o esforço `none` da OpenAI.
+    /// Se o request pode pedir para o modelo não raciocinar, como o esforço `none` da `OpenAI`.
     pub can_disable_thinking: bool,
     /// Os betas que vão no request do modelo, como os `anthropic-beta` da Anthropic.
     pub betas: Vec<String>,
-    /// A API do modelo, nos providers que escolhem a API por modelo (Copilot, OpenCode). `None`
+    /// A API do modelo, nos providers que escolhem a API por modelo (Copilot, `OpenCode`). `None`
     /// é a API do próprio provider.
     pub api: Option<Api>,
 }
@@ -45,7 +45,7 @@ impl Model {
     /// betas, na API do provider.
     pub fn new(id: impl Into<String>) -> Self {
         let id = id.into();
-        Model {
+        Self {
             display_name: id.clone(),
             id,
             context_window: None,
@@ -61,7 +61,7 @@ impl Model {
 
     /// O thinking do request com o raciocínio desligado: o pedido para não raciocinar, no modelo
     /// que aceita; senão, o request não fala de thinking.
-    pub fn thinking_off(&self) -> Thinking {
+    pub const fn thinking_off(&self) -> Thinking {
         if self.can_disable_thinking {
             Thinking::Disabled
         } else {
@@ -113,12 +113,12 @@ impl Effort {
     /// O nome do nível, como ele vai no request.
     pub const fn as_str(self) -> &'static str {
         match self {
-            Effort::Minimal => "minimal",
-            Effort::Low => "low",
-            Effort::Medium => "medium",
-            Effort::High => "high",
-            Effort::XHigh => "xhigh",
-            Effort::Max => "max",
+            Self::Minimal => "minimal",
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+            Self::XHigh => "xhigh",
+            Self::Max => "max",
         }
     }
 }
@@ -128,9 +128,9 @@ impl Effort {
 pub enum Api {
     /// A Messages da Anthropic.
     Messages,
-    /// A Responses da OpenAI.
+    /// A Responses da `OpenAI`.
     Responses,
-    /// A Chat Completions da OpenAI e dos compatíveis.
+    /// A Chat Completions da `OpenAI` e dos compatíveis.
     ChatCompletions,
     /// O `generateContent` do Gemini.
     Gemini,

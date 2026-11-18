@@ -49,17 +49,17 @@ fn model(item: &Value) -> Option<Model> {
         });
     let mut efforts = listed
         .filter(|levels| !levels.is_empty())
-        .unwrap_or(EFFORTS.to_vec());
+        .unwrap_or_else(|| EFFORTS.to_vec());
     let default = match text(item, &["reasoningEffort", "reasoning_effort"]) {
         // Um padrão que não é nível vira o primeiro nível da listagem.
-        Some(level) => effort(level).or(efforts.first().copied()),
+        Some(level) => effort(level).or_else(|| efforts.first().copied()),
         None => None,
     };
     efforts.sort_unstable();
     efforts.dedup();
     let mut model = Model::new(id);
     if let Some(name) = text(item, &["name"]) {
-        model.display_name = name.to_owned();
+        name.clone_into(&mut model.display_name);
     }
     model.context_window = Some(context);
     model.thinking = ThinkingMode::Adaptive;

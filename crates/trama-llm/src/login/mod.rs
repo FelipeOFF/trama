@@ -1,4 +1,4 @@
-//! Os logins por assinatura (F18): o do ChatGPT pelo navegador ([`crate::chatgpt`]) e os do Grok
+//! Os logins por assinatura (F18): o do `ChatGPT` pelo navegador ([`crate::chatgpt`]) e os do Grok
 //! e do GitHub Copilot com um código de dispositivo ([`crate::grok`], [`crate::copilot`]).
 //!
 //! Os dois guardam o refresh token nas credenciais cifradas, e o provider renova o access token
@@ -27,7 +27,7 @@ pub(crate) const USER_AGENT: &str = concat!("Trama/", env!("CARGO_PKG_VERSION"))
 /// A versão de cliente que os emissores e backends pedem em header.
 pub(crate) const CLIENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// O `originator` do Trama, no login do ChatGPT e nos requests ao backend do Codex.
+/// O `originator` do Trama, no login do `ChatGPT` e nos requests ao backend do Codex.
 pub(crate) const ORIGINATOR: &str = "trama";
 
 /// Como um login terminou sem erro.
@@ -59,6 +59,9 @@ pub enum Availability {
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum LoginError {
+    /// O sistema não forneceu entropia para proteger o login.
+    #[error("não foi possível sortear os dados de segurança do login: {0}")]
+    Random(#[from] getrandom::Error),
     /// Quem chamou cancelou, ou outro login pediu a porta do callback.
     #[error("o login foi cancelado")]
     Cancelled,
@@ -124,7 +127,7 @@ pub struct DevicePolling {
 
 impl Default for DevicePolling {
     fn default() -> Self {
-        DevicePolling {
+        Self {
             default_interval: Duration::from_secs(5),
             minimum_interval: Duration::from_secs(1),
             slow_down_step: Duration::from_secs(5),
@@ -138,7 +141,8 @@ pub(crate) struct Gate(Arc<Mutex<Option<String>>>);
 
 impl Gate {
     pub(crate) fn availability(&self) -> Availability {
-        match self.lock().clone() {
+        let reason = self.lock().clone();
+        match reason {
             None => Availability::Available,
             Some(reason) => Availability::Unavailable { reason },
         }
@@ -185,7 +189,7 @@ pub(crate) fn rejection(
 }
 
 /// O erro de um emissor que respondeu fora do formato OAuth.
-pub(crate) fn issuer(provider: ProviderId, status: u16, body: String) -> LoginError {
+pub(crate) const fn issuer(provider: ProviderId, status: u16, body: String) -> LoginError {
     LoginError::Issuer {
         provider,
         status: Some(status),

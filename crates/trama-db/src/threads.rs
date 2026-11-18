@@ -61,7 +61,7 @@ fn clean_title(title: Option<&str>) -> Option<String> {
         .map(str::to_owned)
 }
 
-pub(crate) fn load_thread(conn: &rusqlite::Connection, id: ThreadId) -> Result<Thread, DbError> {
+pub fn load_thread(conn: &rusqlite::Connection, id: ThreadId) -> Result<Thread, DbError> {
     conn.query_row(
         &format!("SELECT {THREAD_COLUMNS} FROM threads WHERE id = ?1"),
         [id.as_bytes()],
@@ -80,7 +80,7 @@ pub(crate) fn load_thread(conn: &rusqlite::Connection, id: ThreadId) -> Result<T
 /// O `UPDATE … WHERE mutation_version = ?` decide e grava no mesmo statement, dentro da
 /// transação `BEGIN IMMEDIATE` da mutação. Sem linha alterada, a escrita é recusada com
 /// [`DbError::Conflict`] e a transação inteira volta atrás.
-pub(crate) fn claim_version(
+pub fn claim_version(
     tx: &Transaction<'_>,
     thread: ThreadId,
     expected: MutationVersion,

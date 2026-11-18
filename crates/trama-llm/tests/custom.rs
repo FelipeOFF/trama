@@ -1,5 +1,8 @@
 //! Os providers custom: endereço próprio, chave opcional e headers extras com a thread (F17).
 
+// Asserções e preparação de fixtures devem falhar imediatamente no teste.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stderr)]
+
 mod common;
 
 use std::time::Duration;

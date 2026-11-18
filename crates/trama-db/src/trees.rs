@@ -102,7 +102,7 @@ fn read_timeline(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawTimeline> {
 }
 
 /// A linha do tempo pelo id.
-pub(crate) fn timeline(conn: &Connection, id: TimelineId) -> Result<Timeline, DbError> {
+pub fn timeline(conn: &Connection, id: TimelineId) -> Result<Timeline, DbError> {
     conn.query_row(
         &format!("SELECT {TIMELINE_COLUMNS} FROM timelines WHERE id = ?1"),
         [id.as_bytes()],
@@ -117,7 +117,7 @@ pub(crate) fn timeline(conn: &Connection, id: TimelineId) -> Result<Timeline, Db
 }
 
 /// A árvore pelo id.
-pub(crate) fn tree(conn: &Connection, id: TreeId) -> Result<Tree, DbError> {
+pub fn tree(conn: &Connection, id: TreeId) -> Result<Tree, DbError> {
     conn.query_row(
         &format!("SELECT {TREE_COLUMNS} FROM trees WHERE id = ?1"),
         [id.as_bytes()],
@@ -132,7 +132,7 @@ pub(crate) fn tree(conn: &Connection, id: TreeId) -> Result<Tree, DbError> {
 }
 
 /// As linhas do tempo da árvore, arquivadas inclusive, da mais antiga para a mais nova.
-pub(crate) fn timelines_of(conn: &Connection, tree: TreeId) -> Result<Vec<Timeline>, DbError> {
+pub fn timelines_of(conn: &Connection, tree: TreeId) -> Result<Vec<Timeline>, DbError> {
     let mut statement = conn.prepare(&format!(
         "SELECT {TIMELINE_COLUMNS} FROM timelines WHERE tree_id = ?1 ORDER BY created_at, rowid"
     ))?;
@@ -142,7 +142,7 @@ pub(crate) fn timelines_of(conn: &Connection, tree: TreeId) -> Result<Vec<Timeli
 
 /// As linhas do tempo da árvore, arquivadas inclusive, da mais antiga para a mais nova, cada uma
 /// com os heads gravados.
-pub(crate) fn timelines_with_heads(
+pub fn timelines_with_heads(
     conn: &Connection,
     tree: TreeId,
 ) -> Result<Vec<(Timeline, Heads)>, DbError> {
@@ -161,7 +161,7 @@ pub(crate) fn timelines_with_heads(
 }
 
 /// Um checkout que monta uma linha do tempo, com a raiz registrada.
-pub(crate) struct Mounting {
+pub struct Mounting {
     pub(crate) checkout: CheckoutId,
     pub(crate) timeline: TimelineId,
     pub(crate) root: PathBuf,
@@ -169,10 +169,7 @@ pub(crate) struct Mounting {
 
 /// Os checkouts que montam alguma das linhas do tempo, do mais antigo para o mais novo, numa
 /// leitura só.
-pub(crate) fn mounting(
-    conn: &Connection,
-    timelines: &[TimelineId],
-) -> Result<Vec<Mounting>, DbError> {
+pub fn mounting(conn: &Connection, timelines: &[TimelineId]) -> Result<Vec<Mounting>, DbError> {
     let ids: Vec<&dyn ToSql> = timelines
         .iter()
         .map(|id| id.as_bytes() as &dyn ToSql)
@@ -205,10 +202,7 @@ pub(crate) fn mounting(
 }
 
 /// A linha do tempo montada no checkout, se ele já monta uma.
-pub(crate) fn mounted(
-    conn: &Connection,
-    checkout: CheckoutId,
-) -> Result<Option<Timeline>, DbError> {
+pub fn mounted(conn: &Connection, checkout: CheckoutId) -> Result<Option<Timeline>, DbError> {
     conn.query_row(
         &format!(
             "SELECT {TIMELINE_COLUMNS} FROM timelines
@@ -223,7 +217,7 @@ pub(crate) fn mounted(
 }
 
 /// Monta a linha do tempo no checkout, cujo disco reflete os heads `disk`.
-pub(crate) fn insert_mount(
+pub fn insert_mount(
     tx: &Transaction<'_>,
     checkout: CheckoutId,
     timeline: TimelineId,
@@ -244,7 +238,7 @@ pub(crate) fn insert_mount(
 }
 
 /// Os heads que o disco do checkout reflete: a importação parte deles.
-pub(crate) fn disk_heads(conn: &Connection, checkout: CheckoutId) -> Result<Heads, DbError> {
+pub fn disk_heads(conn: &Connection, checkout: CheckoutId) -> Result<Heads, DbError> {
     let bytes: Vec<u8> = conn.query_row(
         "SELECT disk_heads FROM mounts WHERE checkout_id = ?1",
         [checkout.as_bytes()],
@@ -253,7 +247,7 @@ pub(crate) fn disk_heads(conn: &Connection, checkout: CheckoutId) -> Result<Head
     Ok(Heads::from_bytes(&bytes)?)
 }
 
-pub(crate) fn set_disk_heads(
+pub fn set_disk_heads(
     tx: &Transaction<'_>,
     checkout: CheckoutId,
     heads: &Heads,
@@ -267,7 +261,7 @@ pub(crate) fn set_disk_heads(
 
 /// Se a última escrita deixou de fora do disco do checkout um arquivo da linha do tempo que o
 /// índice não tem, como um arquivo novo num caminho ocupado.
-pub(crate) fn unwritten(conn: &Connection, checkout: CheckoutId) -> Result<bool, DbError> {
+pub fn unwritten(conn: &Connection, checkout: CheckoutId) -> Result<bool, DbError> {
     Ok(conn.query_row(
         "SELECT unwritten FROM mounts WHERE checkout_id = ?1",
         [checkout.as_bytes()],
@@ -277,7 +271,7 @@ pub(crate) fn unwritten(conn: &Connection, checkout: CheckoutId) -> Result<bool,
 
 /// O disco do checkout passa a refletir `heads`, menos os arquivos que a escrita deixou de fora
 /// quando `unwritten`.
-pub(crate) fn set_written(
+pub fn set_written(
     tx: &Transaction<'_>,
     checkout: CheckoutId,
     heads: &Heads,
@@ -291,7 +285,7 @@ pub(crate) fn set_written(
 }
 
 /// Os heads gravados da linha do tempo.
-pub(crate) fn heads(conn: &Connection, timeline: TimelineId) -> Result<Heads, DbError> {
+pub fn heads(conn: &Connection, timeline: TimelineId) -> Result<Heads, DbError> {
     let bytes: Vec<u8> = conn.query_row(
         "SELECT heads FROM timelines WHERE id = ?1",
         [timeline.as_bytes()],
@@ -300,11 +294,7 @@ pub(crate) fn heads(conn: &Connection, timeline: TimelineId) -> Result<Heads, Db
     Ok(Heads::from_bytes(&bytes)?)
 }
 
-pub(crate) fn set_heads(
-    tx: &Transaction<'_>,
-    timeline: TimelineId,
-    heads: &Heads,
-) -> Result<(), DbError> {
+pub fn set_heads(tx: &Transaction<'_>, timeline: TimelineId, heads: &Heads) -> Result<(), DbError> {
     tx.execute(
         "UPDATE timelines SET heads = ?2 WHERE id = ?1",
         params![timeline.as_bytes(), heads.to_bytes()],
@@ -313,7 +303,7 @@ pub(crate) fn set_heads(
 }
 
 /// O actor desta instância nas árvores: o id do banco.
-pub(crate) fn actor(conn: &Connection) -> Result<[u8; 16], DbError> {
+pub fn actor(conn: &Connection) -> Result<[u8; 16], DbError> {
     let id: Vec<u8> = conn.query_row("SELECT id FROM database WHERE singleton = 1", [], |row| {
         row.get(0)
     })?;
@@ -321,7 +311,7 @@ pub(crate) fn actor(conn: &Connection) -> Result<[u8; 16], DbError> {
 }
 
 /// A árvore com todas as mudanças gravadas.
-pub(crate) fn load(conn: &Connection, tree: TreeId, actor: [u8; 16]) -> Result<Document, DbError> {
+pub fn load(conn: &Connection, tree: TreeId, actor: [u8; 16]) -> Result<Document, DbError> {
     let mut statement = conn.prepare("SELECT bytes FROM tree_changes WHERE tree_id = ?1")?;
     let changes = statement
         .query_map([tree.as_bytes()], |row| row.get::<_, Vec<u8>>(0))?
@@ -331,13 +321,13 @@ pub(crate) fn load(conn: &Connection, tree: TreeId, actor: [u8; 16]) -> Result<D
 
 /// A árvore que nasce no checkout: do disco dele, ou de `base_revision`, um commit do git dele.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct Origin<'a> {
+pub struct Origin<'a> {
     pub(crate) checkout: CheckoutId,
     pub(crate) base_revision: Option<&'a str>,
 }
 
 /// Grava uma árvore nova com a primeira mudança e a linha do tempo principal, nela.
-pub(crate) fn insert_tree(
+pub fn insert_tree(
     tx: &Transaction<'_>,
     origin: Origin<'_>,
     change: &Change,
@@ -368,7 +358,7 @@ pub(crate) fn insert_tree(
     self::timeline(tx, timeline)
 }
 
-pub(crate) fn insert_changes(
+pub fn insert_changes(
     tx: &Transaction<'_>,
     tree: TreeId,
     changes: &[Change],
@@ -389,11 +379,7 @@ pub(crate) fn insert_changes(
     )
 }
 
-pub(crate) fn insert_blobs(
-    tx: &Transaction<'_>,
-    tree: TreeId,
-    blobs: &[Blob],
-) -> Result<(), DbError> {
+pub fn insert_blobs(tx: &Transaction<'_>, tree: TreeId, blobs: &[Blob]) -> Result<(), DbError> {
     let tree = tree.as_bytes();
     let rows: Vec<[&dyn ToSql; 3]> = blobs
         .iter()
@@ -409,7 +395,7 @@ pub(crate) fn insert_blobs(
 }
 
 /// Os hashes de todos os blobs guardados da árvore.
-pub(crate) fn blob_hashes(conn: &Connection, tree: TreeId) -> Result<Vec<ContentHash>, DbError> {
+pub fn blob_hashes(conn: &Connection, tree: TreeId) -> Result<Vec<ContentHash>, DbError> {
     let mut statement = conn.prepare("SELECT hash FROM blobs WHERE tree_id = ?1")?;
     let rows = statement.query_map([tree.as_bytes()], |row| row.get::<_, Vec<u8>>(0))?;
     rows.map(|hash| Ok(ContentHash::from_bytes(&hash?)?))
@@ -417,7 +403,7 @@ pub(crate) fn blob_hashes(conn: &Connection, tree: TreeId) -> Result<Vec<Content
 }
 
 /// Os blobs dos binários entre os arquivos, pelo hash.
-pub(crate) fn blobs_of<'a>(
+pub fn blobs_of<'a>(
     conn: &Connection,
     tree: TreeId,
     files: impl IntoIterator<Item = &'a File>,
@@ -430,7 +416,7 @@ pub(crate) fn blobs_of<'a>(
 }
 
 /// Os blobs pedidos, pelo hash; um só statement por bloco de hashes.
-pub(crate) fn blobs(
+pub fn blobs(
     conn: &Connection,
     tree: TreeId,
     hashes: &[ContentHash],

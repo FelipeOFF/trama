@@ -1,6 +1,9 @@
 //! O provider Grok no proxy do Grok pela Responses (F17, F18): os headers com a identidade do
 //! Trama, só SSE, e a renovação do access token no emissor da xAI.
 
+// Asserções e preparação de fixtures devem falhar imediatamente no teste.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stderr)]
+
 mod common;
 
 use std::sync::Arc;

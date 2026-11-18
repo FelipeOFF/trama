@@ -17,14 +17,14 @@ const DEVICE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
 
 /// Um passo do device flow: o que foi pedido, ou o login indisponível porque o emissor recusou o
 /// cliente (F20).
-pub(crate) enum Step<T> {
+pub enum Step<T> {
     Done(T),
     Refused(SignIn),
 }
 
 /// A autorização de dispositivo que o emissor devolve.
 #[derive(Deserialize)]
-pub(crate) struct DeviceAuthorization {
+pub struct DeviceAuthorization {
     pub(crate) device_code: String,
     pub(crate) user_code: String,
     pub(crate) verification_uri: String,
@@ -36,11 +36,11 @@ pub(crate) struct DeviceAuthorization {
 }
 
 /// O emissor de um login com código de dispositivo.
-pub(crate) struct Issuer<'a> {
+pub struct Issuer<'a> {
     pub(crate) provider: ProviderId,
     pub(crate) client_id: &'a str,
     pub(crate) gate: &'a Gate,
-    pub(crate) client: &'a reqwest::Client,
+    pub(crate) client: &'a crate::http::Client,
     /// Os headers de identidade em todo pedido ao emissor.
     pub(crate) headers: &'a HeaderMap,
 }

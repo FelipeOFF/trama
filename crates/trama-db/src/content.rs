@@ -8,7 +8,7 @@ use trama_core::{ContentBlock, MessageContent};
 use crate::{Db, DbError};
 
 /// Um conteúdo que evoluiu na leitura e vai ser regravado na versão atual.
-pub(crate) struct Evolved {
+pub struct Evolved {
     pub(crate) id: [u8; 16],
     /// A versão em que a linha estava.
     pub(crate) from: u32,
@@ -18,12 +18,16 @@ pub(crate) struct Evolved {
 
 impl Evolved {
     /// O conteúdo da linha `id` para regravar, se ele evoluiu na leitura.
+    #[allow(
+        clippy::single_option_map,
+        reason = "A fábrica centraliza a cópia do conteúdo somente quando ele evoluiu."
+    )]
     pub(crate) fn of(
         id: &[u8; 16],
         evolved_from: Option<u32>,
         blocks: &[ContentBlock],
     ) -> Option<Self> {
-        evolved_from.map(|from| Evolved {
+        evolved_from.map(|from| Self {
             id: *id,
             from,
             blocks: blocks.to_vec(),
@@ -32,14 +36,14 @@ impl Evolved {
 }
 
 /// Os blocos em JSON na versão atual do formato, com essa versão.
-pub(crate) fn encode(blocks: &[ContentBlock]) -> Result<(u32, String), DbError> {
+pub fn encode(blocks: &[ContentBlock]) -> Result<(u32, String), DbError> {
     Ok(evolution::encode(&MessageContent {
         blocks: blocks.to_vec(),
     })?)
 }
 
 /// Os blocos gravados na versão `version`, evoluídos até a versão atual.
-pub(crate) fn decode(version: u32, json: &str) -> Result<Decoded<Vec<ContentBlock>>, DbError> {
+pub fn decode(version: u32, json: &str) -> Result<Decoded<Vec<ContentBlock>>, DbError> {
     let decoded = evolution::decode::<MessageContent>(version, json)?;
     Ok(Decoded {
         value: decoded.value.blocks,
@@ -48,7 +52,7 @@ pub(crate) fn decode(version: u32, json: &str) -> Result<Decoded<Vec<ContentBloc
 }
 
 /// Quantas linhas cabem num `UPDATE` da regravação: com 4 parâmetros por linha, o lote fica longe
-/// do limite de parâmetros da SQLite.
+/// do limite de parâmetros da `SQLite`.
 const REWRITE_BATCH: usize = 1_000;
 
 /// Regrava na versão atual, numa transação própria, os conteúdos de `table` que evoluíram na
@@ -58,7 +62,7 @@ const REWRITE_BATCH: usize = 1_000;
 /// regravou. Pela D29, a `mutation_version` da thread não sobe e não é conferida: o conteúdo
 /// lógico continua o mesmo, e subir a versão numa leitura faria escritas concorrentes caírem em
 /// conflito à toa.
-pub(crate) fn rewrite(db: &Db, table: &'static str, evolved: &[Evolved]) -> Result<(), DbError> {
+pub fn rewrite(db: &Db, table: &'static str, evolved: &[Evolved]) -> Result<(), DbError> {
     if evolved.is_empty() {
         return Ok(());
     }

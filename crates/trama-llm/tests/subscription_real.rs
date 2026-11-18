@@ -1,4 +1,4 @@
-//! Os logins e os turnos reais do ChatGPT e do Grok, desligados por padrão (F16).
+//! Os logins e os turnos reais do `ChatGPT` e do Grok, desligados por padrão (F16).
 //!
 //! Os de login abrem o fluxo de verdade e gravam o login nas credenciais da pessoa (`~/.trama/`):
 //!
@@ -8,6 +8,9 @@
 //! ```
 //!
 //! Os de turno usam o login já guardado; `CHATGPT_MODEL` e `GROK_MODEL` trocam o modelo.
+
+// Asserções e preparação de fixtures devem falhar imediatamente no teste.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stderr)]
 
 mod common;
 

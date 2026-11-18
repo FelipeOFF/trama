@@ -68,22 +68,22 @@ pub enum FailureCategory {
 
 impl StopReason {
     /// Todos os motivos de parada.
-    pub const ALL: [StopReason; 5] = [
-        StopReason::EndTurn,
-        StopReason::MaxTokens,
-        StopReason::ToolUse,
-        StopReason::StopSequence,
-        StopReason::Refusal,
+    pub const ALL: [Self; 5] = [
+        Self::EndTurn,
+        Self::MaxTokens,
+        Self::ToolUse,
+        Self::StopSequence,
+        Self::Refusal,
     ];
 
     /// O nome do motivo, como ele fica gravado.
     pub const fn as_str(self) -> &'static str {
         match self {
-            StopReason::EndTurn => "end_turn",
-            StopReason::MaxTokens => "max_tokens",
-            StopReason::ToolUse => "tool_use",
-            StopReason::StopSequence => "stop_sequence",
-            StopReason::Refusal => "refusal",
+            Self::EndTurn => "end_turn",
+            Self::MaxTokens => "max_tokens",
+            Self::ToolUse => "tool_use",
+            Self::StopSequence => "stop_sequence",
+            Self::Refusal => "refusal",
         }
     }
 }
@@ -98,45 +98,51 @@ impl FromStr for StopReason {
 
 impl FailureCategory {
     /// Todas as categorias de falha; `PromptTooLong` aparece sem os tokens.
-    pub const ALL: [FailureCategory; 16] = [
-        FailureCategory::PromptTooLong { tokens: None },
-        FailureCategory::InvalidEncryptedContent,
-        FailureCategory::Authentication,
-        FailureCategory::PermissionDenied,
-        FailureCategory::ContentPolicy,
-        FailureCategory::NotFound,
-        FailureCategory::BillingOrQuota,
-        FailureCategory::RateLimited,
-        FailureCategory::Overloaded,
-        FailureCategory::InvalidRequest,
-        FailureCategory::Conflict,
-        FailureCategory::Timeout,
-        FailureCategory::ServerError,
-        FailureCategory::Unknown,
-        FailureCategory::Network,
-        FailureCategory::Internal,
+    pub const ALL: [Self; 16] = [
+        Self::PromptTooLong { tokens: None },
+        Self::InvalidEncryptedContent,
+        Self::Authentication,
+        Self::PermissionDenied,
+        Self::ContentPolicy,
+        Self::NotFound,
+        Self::BillingOrQuota,
+        Self::RateLimited,
+        Self::Overloaded,
+        Self::InvalidRequest,
+        Self::Conflict,
+        Self::Timeout,
+        Self::ServerError,
+        Self::Unknown,
+        Self::Network,
+        Self::Internal,
     ];
 
     /// O nome da categoria, como ela fica gravada. Os tokens de `PromptTooLong` não entram no
     /// nome: lido de volta, o nome dá a categoria sem eles.
     pub const fn as_str(self) -> &'static str {
         match self {
-            FailureCategory::PromptTooLong { .. } => "prompt_too_long",
-            FailureCategory::InvalidEncryptedContent => "invalid_encrypted_content",
-            FailureCategory::Authentication => "authentication",
-            FailureCategory::PermissionDenied => "permission_denied",
-            FailureCategory::ContentPolicy => "content_policy",
-            FailureCategory::NotFound => "not_found",
-            FailureCategory::BillingOrQuota => "billing_or_quota",
-            FailureCategory::RateLimited => "rate_limited",
-            FailureCategory::Overloaded => "overloaded",
-            FailureCategory::InvalidRequest => "invalid_request",
-            FailureCategory::Conflict => "conflict",
-            FailureCategory::Timeout => "timeout",
-            FailureCategory::ServerError => "server_error",
-            FailureCategory::Unknown => "unknown",
-            FailureCategory::Network => "network",
-            FailureCategory::Internal => "internal",
+            Self::PromptTooLong { .. } => "prompt_too_long",
+            Self::InvalidEncryptedContent => "invalid_encrypted_content",
+            Self::Authentication => "authentication",
+            Self::PermissionDenied => "permission_denied",
+            Self::ContentPolicy => "content_policy",
+            Self::NotFound => "not_found",
+            Self::BillingOrQuota => "billing_or_quota",
+            Self::RateLimited => "rate_limited",
+            Self::Overloaded => "overloaded",
+            Self::InvalidRequest => "invalid_request",
+            Self::Conflict => "conflict",
+            Self::Timeout => "timeout",
+            Self::ServerError => "server_error",
+            Self::Unknown | Self::Network | Self::Internal => self.unclassified_name(),
+        }
+    }
+
+    const fn unclassified_name(self) -> &'static str {
+        match self {
+            Self::Network => "network",
+            Self::Internal => "internal",
+            _ => "unknown",
         }
     }
 }
@@ -193,21 +199,18 @@ impl TurnState {
     /// Não há `FromStr`: os dados de `waiting`, `completed` e `failed` vêm de outras colunas.
     pub const fn as_str(&self) -> &'static str {
         match self {
-            TurnState::Pending => "pending",
-            TurnState::Streaming => "streaming",
-            TurnState::Waiting { .. } => "waiting",
-            TurnState::Completed { .. } => "completed",
-            TurnState::Cancelled => "cancelled",
-            TurnState::Failed { .. } => "failed",
+            Self::Pending => "pending",
+            Self::Streaming => "streaming",
+            Self::Waiting { .. } => "waiting",
+            Self::Completed { .. } => "completed",
+            Self::Cancelled => "cancelled",
+            Self::Failed { .. } => "failed",
         }
     }
 
     /// Se o turno ainda está aberto: `pending`, `streaming` ou `waiting`.
     pub const fn is_open(&self) -> bool {
-        matches!(
-            self,
-            TurnState::Pending | TurnState::Streaming | TurnState::Waiting { .. }
-        )
+        matches!(self, Self::Pending | Self::Streaming | Self::Waiting { .. })
     }
 
     /// Se o estado é final: `completed`, `cancelled` ou `failed`.
@@ -224,10 +227,10 @@ impl TurnState {
         resume_at: Option<Timestamp>,
         auto_resume: bool,
         message: String,
-    ) -> TurnState {
+    ) -> Self {
         match resume_at {
-            Some(resume_at) if auto_resume => TurnState::Waiting { resume_at },
-            resume_at => TurnState::Failed {
+            Some(resume_at) if auto_resume => Self::Waiting { resume_at },
+            resume_at => Self::Failed {
                 category: FailureCategory::RateLimited,
                 message,
                 resume_at,
@@ -240,7 +243,7 @@ impl TurnState {
     /// De `pending`: `streaming`, `waiting`, `cancelled` ou `failed`. De `streaming`: `waiting`,
     /// `completed`, `cancelled` ou `failed`. De `waiting`: `streaming`, `cancelled` ou `failed`.
     /// Um estado final não muda.
-    pub fn check_transition(&self, next: &TurnState) -> Result<(), InvalidTransition> {
+    pub const fn check_transition(&self, next: &Self) -> Result<(), InvalidTransition> {
         use TurnState::{Cancelled, Completed, Failed, Pending, Streaming, Waiting};
         let allowed = matches!(
             (self, next),
@@ -304,194 +307,5 @@ pub struct Turn {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn all() -> [TurnState; 6] {
-        [
-            TurnState::Pending,
-            TurnState::Streaming,
-            TurnState::Waiting {
-                resume_at: Timestamp::from_millis(5),
-            },
-            TurnState::Completed {
-                stop: StopReason::EndTurn,
-            },
-            TurnState::Cancelled,
-            TurnState::Failed {
-                category: FailureCategory::Network,
-                message: "falhou".to_owned(),
-                resume_at: None,
-            },
-        ]
-    }
-
-    #[test]
-    fn the_transitions_are_exactly_the_decided_ones() {
-        let allowed = [
-            ("pending", "streaming"),
-            ("pending", "waiting"),
-            ("pending", "cancelled"),
-            ("pending", "failed"),
-            ("streaming", "waiting"),
-            ("streaming", "completed"),
-            ("streaming", "cancelled"),
-            ("streaming", "failed"),
-            ("waiting", "streaming"),
-            ("waiting", "cancelled"),
-            ("waiting", "failed"),
-        ];
-        for from in all() {
-            for to in all() {
-                let expected = allowed.contains(&(from.as_str(), to.as_str()));
-                assert_eq!(
-                    from.check_transition(&to).is_ok(),
-                    expected,
-                    "{} -> {}",
-                    from.as_str(),
-                    to.as_str()
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn a_final_state_never_changes() {
-        for from in all().into_iter().filter(TurnState::is_final) {
-            for to in all() {
-                assert_eq!(
-                    from.check_transition(&to),
-                    Err(InvalidTransition {
-                        from: from.as_str(),
-                        to: to.as_str()
-                    })
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn a_usage_limit_with_a_return_time_waits_until_it_when_auto_resume_is_on() {
-        let resume_at = Timestamp::from_millis(9_000);
-        assert_eq!(
-            TurnState::after_usage_limit(Some(resume_at), true, "limite".to_owned()),
-            TurnState::Waiting { resume_at }
-        );
-    }
-
-    #[test]
-    fn a_usage_limit_without_a_return_time_fails_as_rate_limited() {
-        for auto_resume in [true, false] {
-            assert_eq!(
-                TurnState::after_usage_limit(None, auto_resume, "limite".to_owned()),
-                TurnState::Failed {
-                    category: FailureCategory::RateLimited,
-                    message: "limite".to_owned(),
-                    resume_at: None,
-                }
-            );
-        }
-    }
-
-    #[test]
-    fn with_auto_resume_off_a_usage_limit_fails_and_keeps_the_return_time() {
-        let resume_at = Timestamp::from_millis(9_000);
-        assert_eq!(
-            TurnState::after_usage_limit(Some(resume_at), false, "limite".to_owned()),
-            TurnState::Failed {
-                category: FailureCategory::RateLimited,
-                message: "limite".to_owned(),
-                resume_at: Some(resume_at),
-            }
-        );
-    }
-
-    #[test]
-    fn waiting_resumes_to_streaming_and_can_be_cancelled_or_fail() {
-        let waiting = TurnState::Waiting {
-            resume_at: Timestamp::from_millis(1),
-        };
-        assert!(waiting.check_transition(&TurnState::Streaming).is_ok());
-        assert!(waiting.check_transition(&TurnState::Cancelled).is_ok());
-        assert!(waiting.is_open());
-    }
-
-    #[test]
-    fn stop_reasons_and_failure_categories_read_back_from_their_stored_names() {
-        let stops: Vec<_> = StopReason::ALL
-            .into_iter()
-            .map(StopReason::as_str)
-            .collect();
-        assert_eq!(
-            stops,
-            [
-                "end_turn",
-                "max_tokens",
-                "tool_use",
-                "stop_sequence",
-                "refusal"
-            ]
-        );
-        let categories: Vec<_> = FailureCategory::ALL
-            .into_iter()
-            .map(FailureCategory::as_str)
-            .collect();
-        assert_eq!(
-            categories,
-            [
-                "prompt_too_long",
-                "invalid_encrypted_content",
-                "authentication",
-                "permission_denied",
-                "content_policy",
-                "not_found",
-                "billing_or_quota",
-                "rate_limited",
-                "overloaded",
-                "invalid_request",
-                "conflict",
-                "timeout",
-                "server_error",
-                "unknown",
-                "network",
-                "internal"
-            ]
-        );
-        for stop in StopReason::ALL {
-            assert_eq!(stop.as_str().parse::<StopReason>(), Ok(stop));
-        }
-        for category in FailureCategory::ALL {
-            assert_eq!(category.as_str().parse::<FailureCategory>(), Ok(category));
-        }
-        assert!("timeout".parse::<StopReason>().is_err());
-        assert_eq!(
-            "cosmic_ray".parse::<FailureCategory>(),
-            Err(UnknownName {
-                kind: "FailureCategory",
-                value: "cosmic_ray".to_owned()
-            })
-        );
-    }
-
-    #[test]
-    fn a_prompt_too_long_carries_the_prompt_tokens_when_known_but_its_name_does_not() {
-        let known = FailureCategory::PromptTooLong {
-            tokens: Some(250_000),
-        };
-        let unknown = FailureCategory::PromptTooLong { tokens: None };
-
-        assert_ne!(known, unknown);
-        assert_eq!(known.as_str(), "prompt_too_long");
-        assert_eq!("prompt_too_long".parse::<FailureCategory>(), Ok(unknown));
-    }
-
-    #[test]
-    fn pending_streaming_and_waiting_are_the_open_states() {
-        let open: Vec<_> = all()
-            .iter()
-            .filter(|state| state.is_open())
-            .map(TurnState::as_str)
-            .collect();
-        assert_eq!(open, ["pending", "streaming", "waiting"]);
-    }
-}
+#[path = "turn_tests.rs"]
+mod tests;

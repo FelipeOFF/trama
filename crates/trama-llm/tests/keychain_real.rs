@@ -5,6 +5,8 @@
 //! cargo test -p trama-llm --test keychain_real -- --ignored
 //! ```
 
+// Asserções e preparação de fixtures devem falhar imediatamente no teste.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stderr)]
 #![cfg(target_os = "macos")]
 
 use std::time::{SystemTime, UNIX_EPOCH};

@@ -1,6 +1,9 @@
 //! Duas instâncias do Trama, cada uma com o seu banco e o seu diretório, editam a mesma árvore ao
 //! mesmo tempo, trocam pacotes de mudanças nos dois sentidos e convergem para o mesmo disco.
 
+// Asserções e preparação de fixtures devem falhar imediatamente no teste.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stderr)]
+
 mod common;
 
 use std::collections::{BTreeMap, BTreeSet};

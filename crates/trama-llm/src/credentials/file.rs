@@ -8,7 +8,7 @@ use chacha20poly1305::aead::{Aead, Generate, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use zeroize::Zeroizing;
 
-use super::CipherKey;
+use super::{CipherKey, KeyError};
 
 /// A versão do formato que esta build grava.
 const VERSION: u8 = 1;
@@ -25,8 +25,9 @@ pub(super) enum OpenError {
 }
 
 /// Cifra o documento com uma chave e um nonce novo.
-pub(super) fn seal(key: &CipherKey, plaintext: &[u8]) -> Vec<u8> {
-    let nonce = XNonce::try_generate().expect("o sistema sorteia bytes aleatórios");
+pub(super) fn seal(key: &CipherKey, plaintext: &[u8]) -> Result<Vec<u8>, KeyError> {
+    let nonce = XNonce::try_generate()
+        .map_err(|error| KeyError::new(format!("não foi possível sortear o nonce: {error}")))?;
     let ciphertext = cipher(key)
         .encrypt(
             &nonce,
@@ -35,12 +36,14 @@ pub(super) fn seal(key: &CipherKey, plaintext: &[u8]) -> Vec<u8> {
                 aad: ASSOCIATED_DATA,
             },
         )
-        .expect("o documento cabe no limite do XChaCha20-Poly1305");
+        .map_err(|error| {
+            KeyError::new(format!("não foi possível cifrar as credenciais: {error}"))
+        })?;
     let mut sealed = Vec::with_capacity(1 + NONCE_LEN + ciphertext.len());
     sealed.push(VERSION);
     sealed.extend_from_slice(&nonce);
     sealed.extend_from_slice(&ciphertext);
-    sealed
+    Ok(sealed)
 }
 
 /// Um arquivo lido do disco, com a versão já conferida.

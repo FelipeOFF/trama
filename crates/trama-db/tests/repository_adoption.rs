@@ -1,6 +1,9 @@
 //! A adoção: abrir um workspace que contém um repositório de outro workspace traz o repositório,
 //! com os checkouts e as threads; e abrir direto um repositório leva ao workspace dele.
 
+// Asserções e preparação de fixtures devem falhar imediatamente no teste.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stderr)]
+
 mod common;
 
 use std::collections::BTreeSet;

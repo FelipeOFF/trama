@@ -1,6 +1,9 @@
 //! O login do Grok com código de dispositivo (F18): o device flow no `auth.x.ai`, o polling e o
 //! que fica guardado.
 
+// Asserções e preparação de fixtures devem falhar imediatamente no teste.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stderr)]
+
 mod common;
 
 use std::sync::{Arc, Mutex};

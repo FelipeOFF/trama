@@ -1,6 +1,9 @@
 //! O provider GitHub Copilot: o token do login ou do ambiente, o endpoint da conta, a listagem
 //! de modelos e a API de cada modelo (F17), com o GitHub e o Copilot simulados no servidor local.
 
+// Asserções e preparação de fixtures devem falhar imediatamente no teste.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stderr)]
+
 mod common;
 
 use std::collections::HashMap;

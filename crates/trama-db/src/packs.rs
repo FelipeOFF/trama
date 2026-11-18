@@ -142,7 +142,7 @@ impl Db {
                 changes,
                 blobs,
             };
-            Ok(pack.to_bytes())
+            Ok(pack.to_bytes()?)
         })
     }
 
@@ -166,24 +166,7 @@ impl Db {
         let pack = Pack::from_bytes(pack)?;
         self.write(|tx, clock| {
             let now = clock.now();
-            let actor = trees::actor(tx)?;
-            let existing = epoch_of(tx, pack.tree)?;
-            // Antes de aplicar qualquer coisa: as mudanças de outro epoch dependem de um histórico
-            // que esta instância não tem.
-            let mut document = match existing {
-                Some(local) if local != pack.epoch => {
-                    return Err(DbError::OtherEpoch {
-                        tree: pack.tree,
-                        pack: pack.epoch,
-                        local,
-                    });
-                }
-                Some(_) => trees::load(tx, pack.tree, actor)?,
-                None => {
-                    sync::checkout_root(tx, checkout)?;
-                    Document::load::<Vec<u8>>(&[], actor)?
-                }
-            };
+            let (mut document, exists) = document_for_pack(tx, &pack, checkout)?;
             let stored: HashSet<ContentHash> =
                 trees::blob_hashes(tx, pack.tree)?.into_iter().collect();
             document.receive(&pack, &marker::local_paths(), &stored)?;
@@ -194,7 +177,7 @@ impl Db {
                 }
                 .into());
             }
-            if existing.is_none() {
+            if !exists {
                 insert_tree(tx, &pack, checkout, now)?;
             }
             trees::insert_changes(tx, pack.tree, &pack.changes)?;
@@ -204,4 +187,30 @@ impl Db {
             Ok(timeline)
         })
     }
+}
+
+fn document_for_pack(
+    tx: &Transaction<'_>,
+    pack: &Pack,
+    checkout: CheckoutId,
+) -> Result<(Document, bool), DbError> {
+    let actor = trees::actor(tx)?;
+    let existing = epoch_of(tx, pack.tree)?;
+    // Antes de aplicar qualquer coisa: as mudanças de outro epoch dependem de um histórico
+    // que esta instância não tem.
+    let document = match existing {
+        Some(local) if local != pack.epoch => {
+            return Err(DbError::OtherEpoch {
+                tree: pack.tree,
+                pack: pack.epoch,
+                local,
+            });
+        }
+        Some(_) => trees::load(tx, pack.tree, actor)?,
+        None => {
+            sync::checkout_root(tx, checkout)?;
+            Document::load::<Vec<u8>>(&[], actor)?
+        }
+    };
+    Ok((document, existing.is_some()))
 }
