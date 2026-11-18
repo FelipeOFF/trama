@@ -399,8 +399,8 @@ pub enum TurnReply {
     },
 }
 
-/// Grava a mensagem que fecha o turno.
-fn write_reply(
+/// Grava a mensagem que fecha a resposta do turno.
+pub fn write_reply(
     tx: &Transaction<'_>,
     turn: &Turn,
     reply: TurnReply,

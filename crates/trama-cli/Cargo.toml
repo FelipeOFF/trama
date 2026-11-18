@@ -14,6 +14,8 @@ path = "src/main.rs"
 
 [dependencies]
 clap.workspace = true
+# Mostra no fuso local o horário em que um turno em waiting volta.
+jiff.workspace = true
 rustix = { workspace = true, features = ["termios"] }
 serde_json.workspace = true
 thiserror.workspace = true
@@ -27,6 +29,8 @@ trama-runtime.workspace = true
 base64.workspace = true
 futures-util.workspace = true
 reqwest.workspace = true
+# Prende a escrita do banco nos testes do segundo Ctrl-C.
+rusqlite.workspace = true
 rustix = { workspace = true, features = ["pty"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "rt", "rt-multi-thread", "sync", "time"] }

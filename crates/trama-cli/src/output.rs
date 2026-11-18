@@ -5,6 +5,7 @@ use std::fmt::Display;
 use std::io::Write;
 use std::time::Duration;
 
+use jiff::tz::TimeZone;
 use serde_json::{Value, json};
 use trama_core::external::ExternalEvent;
 use trama_core::{CompactionMethod, StopReason, Timestamp, TokenUsage, Turn, TurnState};
@@ -45,13 +46,15 @@ pub struct Output<O, E> {
     thinking: Option<usize>,
     /// Se a tentativa em curso já mostrou texto, que a próxima vai repetir.
     shown: bool,
+    /// O fuso em que os horários aparecem: o do sistema.
+    zone: TimeZone,
     /// O que já apareceu do conteúdo externo de um turno do agente.
     external: External,
 }
 
 // Uma escrita que falha, como num pipe fechado, não muda o desfecho do turno.
 impl<O: Write, E: Write> Output<O, E> {
-    pub const fn new(out: O, err: E, json: bool) -> Self {
+    pub fn new(out: O, err: E, json: bool) -> Self {
         Self {
             out,
             err,
@@ -59,6 +62,7 @@ impl<O: Write, E: Write> Output<O, E> {
             open_line: false,
             thinking: None,
             shown: false,
+            zone: TimeZone::system(),
             external: External::new(),
         }
     }
@@ -106,6 +110,20 @@ impl<O: Write, E: Write> Output<O, E> {
                 "o agente perguntou: {}",
                 prompt.request().message
             )),
+            _ => self.notice(event),
+        }
+    }
+
+    fn notice(&mut self, event: &TurnEvent) {
+        match event {
+            TurnEvent::Waiting { resume_at } => {
+                self.close_line();
+                let at = self.local_time(*resume_at);
+                self.note(format_args!(
+                    "limite de uso: o turno continua em {at} (Ctrl-C cancela)"
+                ));
+            }
+            TurnEvent::Resumed => self.note("o limite de uso voltou: o turno continua"),
             TurnEvent::Synced { warnings } => {
                 for warning in warnings {
                     self.note(sync_warning(warning));
@@ -145,11 +163,31 @@ impl<O: Write, E: Write> Output<O, E> {
                 stop: StopReason::Refusal,
             } => self.note("o modelo recusou responder"),
             TurnState::Failed {
-                category, message, ..
-            } => self.error(format_args!("{}: {message}", category.as_str())),
+                category,
+                message,
+                resume_at,
+            } => {
+                self.error(format_args!("{}: {message}", category.as_str()));
+                if let Some(resume_at) = resume_at {
+                    let at = self.local_time(*resume_at);
+                    self.note(format_args!("o limite de uso volta em {at}"));
+                }
+            }
             TurnState::Cancelled => self.note("turno cancelado"),
             _ => {}
         }
+    }
+
+    /// Confirma o primeiro Ctrl-C enquanto o cancelamento ainda está em andamento.
+    pub fn cancelling(&mut self) {
+        self.close_line();
+        self.note("cancelando o turno (outro Ctrl-C sai agora)");
+    }
+
+    /// Avisa que o processo sai no segundo Ctrl-C, sem esperar o turno cancelado terminar.
+    pub fn abandoned(&mut self) {
+        self.close_line();
+        self.note("saindo sem esperar o turno terminar");
     }
 
     /// Mostra um erro no stderr.
@@ -206,6 +244,18 @@ impl<O: Write, E: Write> Output<O, E> {
         }
         self.shown = false;
         self.thinking = None;
+    }
+
+    /// O instante no fuso de quem roda o `trama`, como `2026-11-18 15:04:05 -03:00`.
+    fn local_time(&self, at: Timestamp) -> String {
+        jiff::Timestamp::from_millisecond(at.as_millis()).map_or_else(
+            |_| at.as_millis().to_string(),
+            |at| {
+                at.to_zoned(self.zone.clone())
+                    .strftime("%Y-%m-%d %H:%M:%S %:z")
+                    .to_string()
+            },
+        )
     }
 
     /// Termina a linha da resposta que ficou aberta no stdout.
