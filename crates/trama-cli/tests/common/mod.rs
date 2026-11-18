@@ -8,6 +8,7 @@
 // Cada arquivo de teste usa só uma parte deste módulo.
 #![allow(dead_code, unused_imports)]
 
+pub mod agent;
 #[path = "../../../trama-llm/tests/common/anthropic.rs"]
 pub mod anthropic;
 #[path = "../../../trama-llm/tests/common/server.rs"]

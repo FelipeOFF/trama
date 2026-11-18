@@ -5,6 +5,7 @@
 //! 130 em `cancelled` e 2 num erro de uso (H22).
 
 mod args;
+mod external;
 mod output;
 mod run;
 
