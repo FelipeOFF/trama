@@ -6,6 +6,11 @@
 //! chega como [`TurnEvent::External`], e o último evento é sempre um [`TurnEvent::End`],
 //! concluído, cancelado ou com falha, com os blocos do turno.
 //!
+//! No meio do turno, o agente pede permissão ([`TurnEvent::Permission`]) e faz perguntas
+//! ([`TurnEvent::Elicitation`]); quem chama responde pelo [`Replies`] de
+//! [`TurnStream::replies`]. O que acontece num subagente chega como [`TurnEvent::Child`], e a
+//! [`Session`] para um terminal, uma tool call ou um subagente do agente.
+//!
 //! O crate é assíncrono, sobre tokio, e é biblioteca: gravar a sessão e os eventos na thread fica
 //! com o runtime (M4). Os testes falam com o agente falso deste crate, o binário
 //! `trama-acp-fake-agent`, que segue um roteiro (G14).
@@ -14,6 +19,7 @@ mod agent;
 mod command;
 mod error;
 mod meta;
+mod requests;
 mod routes;
 mod session;
 mod turn;
@@ -22,6 +28,10 @@ mod updates;
 pub use agent::Agent;
 pub use command::{AgentCommand, EXECUTABLE_ENV, RelativeExecutable};
 pub use error::Error;
+pub use requests::{
+    ElicitationAnswer, ElicitationMode, ElicitationRequest, PermissionAnswer, PermissionKind,
+    PermissionOption, PermissionRequest, PermissionSubject, Replies, ReplyError, RequestId,
+};
 pub use session::Session;
 /// O sinal de cancelamento que [`Session::prompt`] recebe.
 pub use tokio_util::sync::CancellationToken;

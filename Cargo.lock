@@ -2317,6 +2317,7 @@ name = "trama-acp"
 version = "0.1.0"
 dependencies = [
  "agent-client-protocol",
+ "base64",
  "futures-core",
  "serde",
  "serde_json",
