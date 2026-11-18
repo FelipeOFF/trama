@@ -69,6 +69,19 @@ pub struct TurnStream {
 }
 
 impl TurnStream {
+    /// Um turno que termina antes de começar, sem nada enviado ao agente.
+    pub(crate) fn refused(failure: Failure) -> Self {
+        let (sender, events) = mpsc::channel(1);
+        let end = TurnEvent::End(TurnEnd {
+            outcome: Outcome::Failed(failure),
+            content: Vec::new(),
+        });
+        sender
+            .try_send(end)
+            .expect("the channel has room for the end");
+        TurnStream { events }
+    }
+
     /// O próximo evento, ou `None` depois do fim.
     pub async fn next(&mut self) -> Option<TurnEvent> {
         self.events.recv().await

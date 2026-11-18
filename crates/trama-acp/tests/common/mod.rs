@@ -8,10 +8,15 @@ pub mod fake;
 
 use std::time::Duration;
 
-use trama_acp::{Agent, Session, TurnEvent, TurnStream};
+use serde_json::{Value, json};
+use trama_acp::{Agent, Deadlines, Session, TurnEvent, TurnStream};
+use trama_core::ContentBlock;
 use trama_core::ThreadId;
+use trama_core::external::{
+    ExternalBlock, ExternalContent, ExternalEvent, ExternalMessage, MessageKind,
+};
 
-pub use fake::{FakeAgent, Script};
+pub use fake::{FakeAgent, Launch, Script};
 
 /// Quanto um teste espera antes de desistir, para um defeito não travar a suíte.
 pub const PATIENCE: Duration = Duration::from_secs(10);
@@ -24,6 +29,45 @@ pub async fn start(fake: &FakeAgent) -> Agent {
     within(Agent::start(fake.command()))
         .await
         .expect("o agente falso não subiu")
+}
+
+/// Prazos curtos, para os testes de cancelamento não esperarem os prazos de verdade.
+pub const SHORT: Deadlines = Deadlines {
+    cancel: Duration::from_millis(200),
+    close: Duration::from_millis(200),
+};
+
+/// Sobe o agente falso com os prazos [`SHORT`].
+pub async fn start_with_short_deadlines(fake: &FakeAgent) -> Agent {
+    within(Agent::start_with(fake.command(), SHORT))
+        .await
+        .expect("o agente falso não subiu")
+}
+
+/// Sobe o agente falso com os prazos [`SHORT`] e abre uma sessão no [`CHECKOUT`].
+pub async fn session_with_short_deadlines(fake: &FakeAgent) -> (Agent, Session) {
+    let agent = start_with_short_deadlines(fake).await;
+    let session = open_session(&agent).await;
+    (agent, session)
+}
+
+/// Abre mais uma sessão no [`CHECKOUT`], para uma thread nova.
+pub async fn open_session(agent: &Agent) -> Session {
+    within(agent.new_session(ThreadId::new(), CHECKOUT.as_ref()))
+        .await
+        .expect("o agente falso não abriu a sessão")
+}
+
+/// Espera o processo `pid` não existir mais.
+pub async fn gone(pid: u32) {
+    let pid = rustix::process::Pid::from_raw(pid.try_into().unwrap()).unwrap();
+    tokio::time::timeout(PATIENCE, async {
+        while rustix::process::test_kill_process(pid).is_ok() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("o processo continuou vivo");
 }
 
 /// Sobe o agente falso e abre uma sessão no [`CHECKOUT`].
@@ -63,4 +107,35 @@ pub async fn within<F: Future>(future: F) -> F::Output {
     tokio::time::timeout(PATIENCE, future)
         .await
         .expect("o agente não respondeu a tempo")
+}
+
+/// Um `agent_message_chunk` com um pedaço de texto.
+pub fn agent_chunk(message_id: &str, text: &str) -> Value {
+    json!({
+        "sessionUpdate": "agent_message_chunk",
+        "messageId": message_id,
+        "content": {"type": "text", "text": text},
+    })
+}
+
+/// O evento de um pedaço de texto do agente.
+pub fn agent_piece(message_id: &str, text: &str) -> TurnEvent {
+    TurnEvent::External(ExternalEvent::MessageChunk {
+        kind: MessageKind::Agent,
+        message_id: message_id.to_owned(),
+        content: ExternalContent::Text {
+            text: text.to_owned(),
+        },
+    })
+}
+
+/// O bloco de uma mensagem de texto do agente.
+pub fn agent_message(message_id: &str, text: &str) -> ContentBlock {
+    ContentBlock::External(ExternalBlock::Message(ExternalMessage {
+        kind: MessageKind::Agent,
+        message_id: message_id.to_owned(),
+        content: vec![ExternalContent::Text {
+            text: text.to_owned(),
+        }],
+    }))
 }

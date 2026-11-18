@@ -2318,6 +2318,7 @@ version = "0.1.0"
 dependencies = [
  "agent-client-protocol",
  "futures-core",
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",

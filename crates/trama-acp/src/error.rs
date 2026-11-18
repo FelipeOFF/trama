@@ -29,6 +29,13 @@ pub enum Error {
     /// A conexão com o agente acabou antes da resposta.
     #[error("a conexão com o agente caiu antes de ele responder ao `{method}`")]
     Disconnected { method: &'static str },
+    /// O login shell da pessoa não montou o ambiente do agente (G06).
+    #[error(
+        "não deu para ler o ambiente do login shell `{}`: {reason}. Conserte a inicialização do \
+         shell e abra o Trama de novo.",
+        .shell.display()
+    )]
+    LoginShell { shell: PathBuf, reason: String },
 }
 
 impl Error {
