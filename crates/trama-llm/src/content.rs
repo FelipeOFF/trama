@@ -75,7 +75,9 @@ impl Partial {
                 self.blocks.insert(*index, block);
             }
             StreamEvent::Usage(usage) => self.usage = Some(*usage),
-            StreamEvent::MessageStart { .. } | StreamEvent::End(_) => {}
+            StreamEvent::MessageStart { .. }
+            | StreamEvent::Retrying { .. }
+            | StreamEvent::End(_) => {}
         }
     }
 

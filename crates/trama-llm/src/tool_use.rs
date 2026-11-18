@@ -70,11 +70,11 @@ impl ToolUses {
                 name,
                 input,
             }),
-            Err(error) => Step::Failed(Failure {
-                category: FailureCategory::Internal,
-                status: None,
-                message: format!("o input da tool `{name}` ({id}) não é JSON válido: {error}"),
-            }),
+            Err(error) => Step::Failed(Failure::new(
+                FailureCategory::Internal,
+                None,
+                format!("o input da tool `{name}` ({id}) não é JSON válido: {error}"),
+            )),
         })
     }
 }

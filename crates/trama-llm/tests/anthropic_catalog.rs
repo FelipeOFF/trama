@@ -569,8 +569,11 @@ async fn the_remote_count_gives_up_after_20_seconds_as_a_timeout() {
     server.reply(Reply::json(200, json!({ "input_tokens": 1 })).ending(Ending::Hang));
     let request = Request::new("claude-opus-5-5", vec![message(Role::User, "Oi")], 8192);
     let started = tokio::time::Instant::now();
+    // Com o relógio parado, o tempo pula para o próximo timer enquanto a conexão abre: o timeout
+    // de conexão, de 10 s, dispararia antes do da contagem.
+    let provider = provider(&server).with_connect_timeout(Duration::from_secs(60));
 
-    let failure = provider(&server).count_tokens(&request).await.unwrap_err();
+    let failure = provider.count_tokens(&request).await.unwrap_err();
 
     assert_eq!(failure.category, FailureCategory::Timeout);
     assert_eq!(failure.status, None);

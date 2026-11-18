@@ -4,6 +4,9 @@
 //! [`EventStream`]. O stream termina sempre com um [`StreamEvent::End`]: concluído, cancelado ou
 //! com falha, com os blocos que chegaram e o uso.
 //!
+//! As falhas temporárias são repetidas dentro do stream, conforme a [`RetryPolicy`]: cada nova
+//! tentativa vem depois de um [`StreamEvent::Retrying`], que manda descartar o parcial.
+//!
 //! O crate é assíncrono, sobre tokio: [`Provider::stream`] precisa ser chamado dentro de um
 //! runtime tokio, porque a resposta é lida numa task própria.
 
@@ -11,7 +14,10 @@ pub mod anthropic;
 mod catalog;
 mod content;
 mod event;
+mod failure;
+mod http;
 mod provider;
+mod retry;
 mod sse;
 mod stream;
 mod tool_use;
@@ -22,6 +28,7 @@ pub use event::{Failure, Outcome, StreamEnd, StreamEvent};
 pub use provider::{
     Intent, Provider, Request, Thinking, ToolChoice, ToolDefinition, UnsupportedToolChoice,
 };
+pub use retry::RetryPolicy;
 pub use stream::EventStream;
 /// O sinal de cancelamento que [`Provider::stream`] recebe.
 pub use tokio_util::sync::CancellationToken;

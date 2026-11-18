@@ -3,16 +3,20 @@
 use serde_json::{Value, json};
 use trama_core::{ContentBlock, Role, TokenUsage};
 use trama_llm::{
-    Anthropic, CancellationToken, EventStream, Failure, Outcome, Provider, Request, StreamEnd,
-    StreamEvent,
+    Anthropic, CancellationToken, EventStream, Failure, Outcome, Provider, Request, RetryPolicy,
+    StreamEnd, StreamEvent,
 };
 
-use super::{TestServer, message, sse};
+use super::{Reply, TestServer, message, sse};
 
 pub const MODEL: &str = "claude-opus-5-5";
 
+/// O provider sem retry: cada falha termina o stream. O retry tem os testes dele em
+/// `anthropic_retry.rs`.
 pub fn provider(server: &TestServer) -> Anthropic {
-    Anthropic::new("chave-de-teste").with_base_url(server.base_url())
+    Anthropic::new("chave-de-teste")
+        .with_base_url(server.base_url())
+        .with_retry(RetryPolicy::never())
 }
 
 /// Um request de uma mensagem da pessoa, sem cancelamento.
@@ -73,6 +77,22 @@ pub fn message_end(stop_reason: &str, output_tokens: u64) -> String {
             "usage": { "output_tokens": output_tokens }
         }),
     ) + &sse("message_stop", json!({ "type": "message_stop" }))
+}
+
+/// O evento `error` no meio do stream.
+pub fn error_event(error_type: &str, message: &str) -> String {
+    sse(
+        "error",
+        json!({ "type": "error", "error": { "type": error_type, "message": message } }),
+    )
+}
+
+/// O corpo de uma resposta de erro da Messages API.
+pub fn api_error(status: u16, error_type: &str, message: &str) -> Reply {
+    Reply::json(
+        status,
+        json!({ "type": "error", "error": { "type": error_type, "message": message } }),
+    )
 }
 
 pub fn usage(input: u64, output: u64) -> TokenUsage {

@@ -70,3 +70,41 @@ pub async fn next(stream: &mut EventStream) -> Option<StreamEvent> {
         .await
         .expect("o stream não mandou evento a tempo")
 }
+
+/// Um endereço local que aceita o pedido de conexão mas nunca a abre: a fila do listener está
+/// cheia, então o sistema ignora os pedidos novos. Fica assim enquanto o valor vive.
+#[derive(Debug)]
+pub struct Unopened {
+    pub addr: std::net::SocketAddr,
+    _listener: tokio::net::TcpListener,
+    _queued: Vec<tokio::net::TcpStream>,
+}
+
+impl Unopened {
+    pub async fn start() -> Self {
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let listener = socket.listen(1).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mut queued = Vec::new();
+        // Enche a fila; o tamanho dela depende do sistema.
+        for _ in 0..64 {
+            let connect = tokio::net::TcpStream::connect(addr);
+            match tokio::time::timeout(Duration::from_millis(200), connect).await {
+                Ok(stream) => queued.push(stream.unwrap()),
+                Err(_) => {
+                    return Unopened {
+                        addr,
+                        _listener: listener,
+                        _queued: queued,
+                    };
+                }
+            }
+        }
+        panic!("a fila do listener não encheu");
+    }
+
+    pub fn base_url(&self) -> String {
+        format!("http://{}", self.addr)
+    }
+}

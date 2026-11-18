@@ -14,7 +14,9 @@ use tokio_util::sync::CancellationToken;
 use trama_core::{ContentBlock, FailureCategory, Reasoning, Role};
 
 use crate::stream::{self, SseAttempt};
-use crate::{EventStream, Failure, Model, ModelsFuture, Provider, Request, Thinking};
+use crate::{
+    EventStream, Failure, Model, ModelsFuture, Provider, Request, RetryPolicy, Thinking, failure,
+};
 
 pub use workspace::{Workspace, needs_workspace};
 
@@ -23,6 +25,9 @@ pub const DEFAULT_BASE_URL: &str = "https://api.anthropic.com";
 
 /// A versão da API que vai em `anthropic-version` (F13).
 const API_VERSION: &str = "2023-06-01";
+
+/// O status da API sobrecarregada, que vira `Overloaded` sem ler o corpo, como na referência.
+const OVERLOADED: u16 = 529;
 
 /// Quanto a contagem remota de tokens espera antes de desistir (F12).
 const COUNT_TIMEOUT: Duration = Duration::from_secs(20);
@@ -34,6 +39,7 @@ pub struct Anthropic {
     base_url: String,
     workspace: Option<String>,
     client: reqwest::Client,
+    retry: RetryPolicy,
 }
 
 impl Anthropic {
@@ -43,13 +49,26 @@ impl Anthropic {
             api_key: api_key.into(),
             base_url: DEFAULT_BASE_URL.to_owned(),
             workspace: None,
-            client: reqwest::Client::new(),
+            client: crate::http::client(crate::http::CONNECT_TIMEOUT),
+            retry: RetryPolicy::default(),
         }
     }
 
     /// Troca o endereço base, para um proxy ou o servidor local dos testes.
     pub fn with_base_url(mut self, base_url: impl Into<String>) -> Self {
         self.base_url = base_url.into();
+        self
+    }
+
+    /// Troca quanto o provider espera a conexão abrir; o padrão é 10 s.
+    pub fn with_connect_timeout(mut self, connect_timeout: Duration) -> Self {
+        self.client = crate::http::client(connect_timeout);
+        self
+    }
+
+    /// Troca a política de retry.
+    pub fn with_retry(mut self, retry: RetryPolicy) -> Self {
+        self.retry = retry;
         self
     }
 
@@ -83,13 +102,15 @@ impl Anthropic {
             .body(body.to_string());
         let count = tokio::time::timeout(COUNT_TIMEOUT, Self::json::<Count>(http))
             .await
-            .map_err(|_| Failure {
-                category: FailureCategory::Timeout,
-                status: None,
-                message: format!(
-                    "a contagem de tokens da Anthropic passou de {} s",
-                    COUNT_TIMEOUT.as_secs()
-                ),
+            .map_err(|_| {
+                Failure::new(
+                    FailureCategory::Timeout,
+                    None,
+                    format!(
+                        "a contagem de tokens da Anthropic passou de {} s",
+                        COUNT_TIMEOUT.as_secs()
+                    ),
+                )
             })??;
         Ok(count.input_tokens)
     }
@@ -137,21 +158,24 @@ impl Anthropic {
         }
     }
 
-    /// Lê a resposta JSON de um request: status fora de 2xx e corpo ilegível viram falha.
+    /// Lê a resposta JSON de um request: status fora de 2xx vira a falha classificada, e corpo
+    /// ilegível, falha `Internal`.
     async fn json<T: DeserializeOwned>(http: reqwest::RequestBuilder) -> Result<T, Failure> {
         let response = http.send().await.map_err(|error| stream::network(&error))?;
         let status = response.status();
+        if !status.is_success() {
+            return Err(error_response(response).await);
+        }
         let body = response
             .text()
             .await
             .map_err(|error| stream::network(&error))?;
-        if !status.is_success() {
-            return Err(unclassified(Some(status.as_u16()), body));
-        }
-        serde_json::from_str(&body).map_err(|error| Failure {
-            category: FailureCategory::Internal,
-            status: Some(status.as_u16()),
-            message: format!("resposta ilegível da Anthropic: {error}"),
+        serde_json::from_str(&body).map_err(|error| {
+            Failure::new(
+                FailureCategory::Internal,
+                Some(status.as_u16()),
+                format!("resposta ilegível da Anthropic: {error}"),
+            )
         })
     }
 
@@ -165,10 +189,12 @@ impl Anthropic {
         let mut items = Vec::new();
         let mut after: Option<String> = None;
         loop {
-            let mut url = reqwest::Url::parse(&self.url(path)).map_err(|error| Failure {
-                category: FailureCategory::Internal,
-                status: None,
-                message: format!("endereço inválido da Anthropic: {error}"),
+            let mut url = reqwest::Url::parse(&self.url(path)).map_err(|error| {
+                Failure::new(
+                    FailureCategory::Internal,
+                    None,
+                    format!("endereço inválido da Anthropic: {error}"),
+                )
             })?;
             url.query_pairs_mut()
                 .append_pair("limit", &limit.to_string());
@@ -230,16 +256,49 @@ impl Provider for Anthropic {
         let http = self
             .model_request("/v1/messages", &request.model)
             .body(body(&request).to_string());
-        stream::spawn(cancel, async move {
-            let response = http.send().await.map_err(|error| stream::network(&error))?;
-            let status = response.status();
-            if !status.is_success() {
-                let message = response.text().await.unwrap_or_default();
-                return Err(unclassified(Some(status.as_u16()), message));
-            }
-            Ok(SseAttempt::new(response, events::Messages::default()))
+        stream::spawn(cancel, self.retry, move || {
+            // O corpo é texto em memória: a cópia não falha.
+            let http = http.try_clone().expect("o corpo do request é clonável");
+            open(http)
         })
     }
+}
+
+/// Manda o request e abre a leitura da resposta, ou devolve a falha da resposta de erro.
+async fn open(http: reqwest::RequestBuilder) -> Result<SseAttempt<events::Messages>, Failure> {
+    let response = http.send().await.map_err(|error| stream::network(&error))?;
+    if response.status().is_success() {
+        Ok(SseAttempt::new(response, events::Messages::default()))
+    } else {
+        Err(error_response(response).await)
+    }
+}
+
+/// A falha de uma resposta com status de erro (F08): o 529 sem ler o corpo, qualquer outro com
+/// `retry-after` como limite de uso, e o resto pelo corpo. O corpo cortado é erro de rede.
+async fn error_response(response: reqwest::Response) -> Failure {
+    let status = response.status().as_u16();
+    let retry_after = failure::retry_after(response.headers());
+    let mut failure = if status == OVERLOADED {
+        Failure::new(
+            FailureCategory::Overloaded,
+            Some(status),
+            "a API da Anthropic está sobrecarregada",
+        )
+    } else {
+        let body = match response.text().await {
+            Ok(body) => body,
+            Err(error) => return stream::network(&error),
+        };
+        let mut failure = error_body(status, body);
+        // Qualquer erro com `retry-after` é limite de uso, como na referência.
+        if retry_after.is_some() {
+            failure.category = FailureCategory::RateLimited;
+        }
+        failure
+    };
+    failure.retry_after = retry_after;
+    failure
 }
 
 /// O corpo do request na Messages API.
@@ -335,12 +394,45 @@ fn block(block: &ContentBlock) -> Option<Value> {
     Some(value)
 }
 
-/// Uma falha do provider ainda sem classificação.
-// TODO(#35): classificar pelo status, pelo `error.type` e pela mensagem.
-fn unclassified(status: Option<u16>, message: String) -> Failure {
-    Failure {
-        category: FailureCategory::Unknown,
-        status,
-        message,
+/// A falha pelo corpo de uma resposta de erro: pelo `error.type`, quando o corpo tem a forma de
+/// erro da API, senão pelo status.
+fn error_body(status: u16, body: String) -> Failure {
+    match events::api_error(&body) {
+        Some(error) => api_failure(Some(status), error),
+        None => Failure::new(failure::from_http_status(status, &body), Some(status), body),
+    }
+}
+
+/// A falha de um erro da API, do corpo de uma resposta ou do evento `error` no meio do stream.
+fn api_failure(status: Option<u16>, error: events::ApiError) -> Failure {
+    Failure::new(category(&error), status, error.message)
+}
+
+/// O começo da mensagem de saldo esgotado, que a API manda como `invalid_request_error`.
+const LOW_CREDIT: &str = "Your credit balance is too low to access the Anthropic API.";
+
+/// A categoria de um erro da API pelo `error.type` e, no pedido inválido, pela mensagem.
+fn category(error: &events::ApiError) -> FailureCategory {
+    match error.kind.as_str() {
+        "invalid_request_error" => match failure::prompt_too_long(&error.message) {
+            Some(tokens) => FailureCategory::PromptTooLong {
+                tokens: Some(tokens),
+            },
+            None if error.message.starts_with(LOW_CREDIT) => FailureCategory::BillingOrQuota,
+            None => FailureCategory::InvalidRequest,
+        },
+        "authentication_error" => FailureCategory::Authentication,
+        "billing_error" => FailureCategory::BillingOrQuota,
+        "permission_error" => FailureCategory::PermissionDenied,
+        "not_found_error" => FailureCategory::NotFound,
+        "conflict_error" => FailureCategory::Conflict,
+        "request_too_large" => FailureCategory::PromptTooLong {
+            tokens: failure::prompt_too_long(&error.message),
+        },
+        "rate_limit_error" => FailureCategory::RateLimited,
+        "timeout_error" => FailureCategory::Timeout,
+        "api_error" => FailureCategory::ServerError,
+        "overloaded_error" => FailureCategory::Overloaded,
+        _ => FailureCategory::Unknown,
     }
 }

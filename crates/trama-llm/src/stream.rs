@@ -14,8 +14,9 @@ use tokio_util::sync::CancellationToken;
 use trama_core::{FailureCategory, StopReason};
 
 use crate::content::Partial;
+use crate::retry::Next;
 use crate::sse::{SseEvent, SseParser};
-use crate::{Failure, Outcome, StreamEvent};
+use crate::{Failure, Outcome, RetryPolicy, StreamEvent};
 
 /// Quantos eventos esperam na fila quando quem consome lê mais devagar que a rede.
 const BUFFER: usize = 64;
@@ -60,11 +61,15 @@ pub(crate) trait Attempt: Send {
     fn next(&mut self) -> impl Future<Output = Step> + Send;
 }
 
-/// Lê a tentativa que `open` abrir numa task própria e devolve o stream dos eventos.
-pub(crate) fn spawn<A, F>(cancel: CancellationToken, open: F) -> EventStream
+/// Lê numa task própria as tentativas que `open` abrir e devolve o stream dos eventos.
+///
+/// Uma tentativa que falha com um erro temporário é descartada e `open` abre outra depois da
+/// espera da política, com um [`StreamEvent::Retrying`] antes da espera.
+pub(crate) fn spawn<A, F, O>(cancel: CancellationToken, policy: RetryPolicy, open: O) -> EventStream
 where
     A: Attempt + 'static,
     F: Future<Output = Result<A, Failure>> + Send + 'static,
+    O: FnMut() -> F + Send + 'static,
 {
     let (sender, events) = mpsc::channel(BUFFER);
     tokio::spawn(async move {
@@ -75,34 +80,71 @@ where
             () = cancel.cancelled() => Outcome::Cancelled,
             // Quem consumia descartou o stream: não há a quem entregar o fim.
             () = sender.closed() => return,
-            outcome = run(open, &mut partial, &sender) => outcome,
+            outcome = run(policy, open, &mut partial, &sender) => outcome,
         };
         let _ = sender.send(StreamEvent::End(partial.finish(outcome))).await;
     });
     EventStream { events }
 }
 
-async fn run<A: Attempt>(
+/// As tentativas até o fim: concluída, ou com a falha que a política não repete.
+async fn run<A, F>(
+    policy: RetryPolicy,
+    mut open: impl FnMut() -> F,
+    partial: &mut Partial,
+    sender: &mpsc::Sender<StreamEvent>,
+) -> Outcome
+where
+    A: Attempt,
+    F: Future<Output = Result<A, Failure>>,
+{
+    let mut retries = 0;
+    loop {
+        let failure = match attempt(open(), partial, sender).await {
+            Ok(stop) => return Outcome::Completed { stop },
+            Err(failure) => failure,
+        };
+        let (wait, failure) = match policy.next(failure, retries) {
+            Next::Retry { wait, failure } => (wait, failure),
+            Next::End(failure) => return Outcome::Failed(failure),
+        };
+        retries += 1;
+        // A resposta da próxima tentativa substitui o parcial desta (F21).
+        *partial = Partial::default();
+        let notice = StreamEvent::Retrying {
+            attempt: retries,
+            wait,
+            failure,
+        };
+        deliver(sender, notice).await;
+        tokio::time::sleep(wait).await;
+    }
+}
+
+/// Uma tentativa até o passo final.
+async fn attempt<A: Attempt>(
     open: impl Future<Output = Result<A, Failure>>,
     partial: &mut Partial,
     sender: &mpsc::Sender<StreamEvent>,
-) -> Outcome {
-    let mut attempt = match open.await {
-        Ok(attempt) => attempt,
-        Err(failure) => return Outcome::Failed(failure),
-    };
+) -> Result<StopReason, Failure> {
+    let mut attempt = open.await?;
     loop {
         match attempt.next().await {
             Step::Event(event) => {
                 partial.apply(&event);
-                if sender.send(event).await.is_err() {
-                    // O `closed` do `select!` encerra a task.
-                    std::future::pending::<()>().await;
-                }
+                deliver(sender, event).await;
             }
-            Step::Completed(stop) => return Outcome::Completed { stop },
-            Step::Failed(failure) => return Outcome::Failed(failure),
+            Step::Completed(stop) => return Ok(stop),
+            Step::Failed(failure) => return Err(failure),
         }
+    }
+}
+
+/// Entrega um evento a quem consome.
+async fn deliver(sender: &mpsc::Sender<StreamEvent>, event: StreamEvent) {
+    if sender.send(event).await.is_err() {
+        // O `closed` do `select!` encerra a task.
+        std::future::pending::<()>().await;
     }
 }
 
@@ -154,9 +196,9 @@ impl<M: SseMapper> Attempt for SseAttempt<M> {
 
 /// A falha de um erro de rede ou de stream.
 pub(crate) fn network(error: &reqwest::Error) -> Failure {
-    Failure {
-        category: FailureCategory::Network,
-        status: None,
-        message: format!("falha de rede: {error}"),
-    }
+    Failure::new(
+        FailureCategory::Network,
+        None,
+        format!("falha de rede: {error}"),
+    )
 }
