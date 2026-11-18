@@ -20,8 +20,8 @@ pub mod workspace;
 pub use evolution::{Decoded, EvolutionError, Evolving, Step};
 pub use hooks::{HookEvent, StopFailureError, TurnEndHook, UnknownHookEvent};
 pub use ids::{
-    CheckoutId, DatabaseId, FileId, IdError, MessageId, QueuedId, RepositoryId, RunnerId, ThreadId,
-    TimelineId, TreeId, TurnId, WorkspaceId,
+    CheckoutId, DatabaseId, FileId, IdError, LeaseOwnerId, MessageId, QueuedId, RepositoryId,
+    RunnerId, ThreadId, TimelineId, TreeId, TurnId, WorkspaceId,
 };
 pub use message::{ContentBlock, Message, MessageContent, Reasoning, Role};
 pub use names::UnknownName;
@@ -33,6 +33,7 @@ pub use time::FixedClock;
 pub use time::{Clock, SystemClock, Timestamp};
 pub use tree::{FileKind, Timeline, Tree};
 pub use turn::{
-    FailureCategory, InvalidTransition, ModelRef, StopReason, TokenUsage, Turn, TurnState,
+    FailureCategory, InvalidTransition, ModelRef, StopReason, TokenUsage, Turn, TurnLease,
+    TurnState,
 };
 pub use workspace::{Availability, Checkout, Identity, NotInCheckout, Repository, Vcs, Workspace};
