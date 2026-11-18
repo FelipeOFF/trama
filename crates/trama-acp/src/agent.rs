@@ -12,11 +12,12 @@ use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
 use trama_core::ThreadId;
+use trama_core::external::ConfigOption;
 
 use crate::auth::{self, AuthStatus};
 use crate::routes::Routes;
 use crate::session::Session;
-use crate::{AgentCommand, Error, meta};
+use crate::{AgentCommand, Error, SessionBinding, SessionSetup, config, meta};
 
 /// Um agente ACP rodando: o processo e a conexão já negociada em ACP v2.
 ///
@@ -110,8 +111,31 @@ impl Agent {
 
     /// Abre uma sessão para a thread no checkout montado dela (G04, G10).
     pub async fn new_session(&self, thread: ThreadId, checkout: &Path) -> Result<Session, Error> {
-        let request = schema::NewSessionRequest::new(checkout.to_path_buf())
-            .meta(meta::session(thread, checkout));
+        self.open_session(&SessionSetup::new(thread, checkout))
+            .await
+    }
+
+    /// Abre uma sessão como a thread pede, com a config que ela quer (G10).
+    ///
+    /// A config vai no `session/new` quando o agente aceita config inicial, e o agente ignora o
+    /// valor que não cabe. Senão, cada opção vai por `session/set_config_option` depois de a
+    /// sessão abrir, e a que a sessão não aceita fica como estava, com log. Nos dois casos,
+    /// [`Session::config_options`] diz com que valores a sessão ficou.
+    pub async fn open_session(&self, setup: &SessionSetup) -> Result<Session, Error> {
+        let checkout = &setup.checkout;
+        let mut request = schema::NewSessionRequest::new(checkout.clone())
+            .meta(meta::session(setup.thread, checkout));
+        if self.accepts_initial_config() {
+            request = request.config_options(
+                setup
+                    .config
+                    .iter()
+                    .map(|(config_id, setting)| {
+                        schema::InitialSessionConfigOption::new(config_id.as_str(), setting.wire())
+                    })
+                    .collect(),
+            );
+        }
         let response = self
             .shared
             .connection
@@ -119,9 +143,122 @@ impl Agent {
             .block_task()
             .await
             .map_err(|error| Error::from_acp("session/new", error))?;
-        Ok(Session::new(response.session_id, self.shared.clone()))
+        let session = Session::new(
+            response.session_id,
+            checkout.clone(),
+            self.shared.clone(),
+            None,
+            config::options(response.config_options),
+        );
+        if !self.accepts_initial_config() {
+            for (config_id, setting) in &setup.config {
+                if let Err(error) = session.set_config(config_id, setting.clone()).await {
+                    tracing::warn!("kept the current {config_id} of the new ACP session: {error}");
+                }
+            }
+        }
+        Ok(session)
+    }
+
+    /// Continua a sessão guardada da thread com `session/resume`, sem replay do histórico (G07).
+    ///
+    /// Se o agente não tem mais a sessão, ou se ela trabalhava num checkout que não é mais o da
+    /// thread, abre outra no checkout, que ainda não viu nada: o próximo prompt da thread leva o
+    /// transcript inteiro.
+    pub async fn resume_session(
+        &self,
+        setup: &SessionSetup,
+        binding: &SessionBinding,
+    ) -> Result<Session, Error> {
+        if binding.cwd != setup.checkout {
+            tracing::info!(
+                "replacing ACP session {} whose working directory is no longer attached",
+                binding.session_id
+            );
+            return self.open_session(setup).await;
+        }
+        let request =
+            schema::ResumeSessionRequest::new(binding.session_id.clone(), setup.checkout.clone())
+                .meta(meta::session(setup.thread, &setup.checkout));
+        let resumed = self
+            .shared
+            .connection
+            .send_request(request)
+            .block_task()
+            .await;
+        match resumed {
+            Ok(response) => Ok(Session::new(
+                schema::SessionId::new(binding.session_id.as_str()),
+                setup.checkout.clone(),
+                self.shared.clone(),
+                binding.cursor,
+                config::options(response.config_options),
+            )),
+            Err(error) if error.code.value() == SESSION_NOT_FOUND => {
+                tracing::info!(
+                    "replacing ACP session {} that the agent no longer has",
+                    binding.session_id
+                );
+                self.open_session(setup).await
+            }
+            Err(error) => Err(Error::from_acp("session/resume", error)),
+        }
+    }
+
+    /// As config options, como os modelos, que uma sessão nova no checkout teria, antes de
+    /// haver sessão (G10). `None` quando o agente não anuncia `session.options`: as opções só
+    /// aparecem com a sessão.
+    pub async fn session_options(
+        &self,
+        checkout: &Path,
+    ) -> Result<Option<Vec<ConfigOption>>, Error> {
+        if !self.accepts_initial_config() {
+            return Ok(None);
+        }
+        let response = self
+            .shared
+            .connection
+            .send_request(schema::SessionOptionsRequest::new(checkout.to_path_buf()))
+            .block_task()
+            .await
+            .map_err(|error| Error::from_acp("session/options", error))?;
+        Ok(Some(config::options(response.config_options)))
+    }
+
+    /// Apaga a sessão de uma thread que foi apagada, quando o agente anuncia `session.delete`;
+    /// senão, não manda nada (G07).
+    pub async fn delete_session(&self, session_id: &str) -> Result<(), Error> {
+        if self
+            .session_capabilities()
+            .is_none_or(|session| session.delete.is_none())
+        {
+            return Ok(());
+        }
+        self.shared
+            .connection
+            .send_request(schema::DeleteSessionRequest::new(session_id))
+            .block_task()
+            .await
+            .map_err(|error| Error::from_acp("session/delete", error))?;
+        Ok(())
     }
 }
+
+impl Agent {
+    fn session_capabilities(&self) -> Option<&schema::SessionCapabilities> {
+        self.init.capabilities.session.as_ref()
+    }
+
+    /// Se o agente anuncia `session.options`, que traz o `session/options` e a config inicial
+    /// das sessões.
+    fn accepts_initial_config(&self) -> bool {
+        self.session_capabilities()
+            .is_some_and(|session| session.options.is_some())
+    }
+}
+
+/// O erro do ACP v2 para uma sessão que o agente não conhece.
+const SESSION_NOT_FOUND: i32 = -32002;
 
 /// O `initialize` do Trama: ACP v2, só login por terminal e elicitation em form e url (G01).
 fn initialize_request() -> schema::InitializeRequest {
