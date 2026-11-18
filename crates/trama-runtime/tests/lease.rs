@@ -1,6 +1,7 @@
 //! A reserva do turno pela API do runtime (H10): o turno em execução fica reservado para o
 //! runtime, que renova a reserva enquanto ele anda; o turno que um processo morto deixou aberto é
-//! encerrado por quem o encontra, e o turno que outro processo encerrou para de andar.
+//! encerrado por quem o encontra, inclusive por quem manda um prompt à thread, e o turno que outro
+//! processo encerrou para de andar.
 
 // Asserções e preparação de fixtures devem falhar imediatamente no teste.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stderr)]
@@ -10,14 +11,15 @@ mod common;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use common::anthropic::{block_start, delta, message_start};
+use common::anthropic::{block_start, delta, message_end, message_start, text_block};
 use common::{Ending, Env, PATIENCE, Reply, START, TestServer, finish, next, text_blocks};
 use serde_json::json;
 use trama_core::{
-    FailureCategory, FixedClock, LeaseOwnerId, Role, Timestamp, TurnId, TurnLease, TurnState,
+    ContentBlock, FailureCategory, FixedClock, LeaseOwnerId, Role, StopReason, ThreadId, Timestamp,
+    TurnId, TurnLease, TurnState,
 };
-use trama_db::{Db, INTERRUPTED};
-use trama_runtime::TurnEvent;
+use trama_db::{Db, INTERRUPTED, TurnRecord};
+use trama_runtime::{Prompt, RuntimeError, TurnEvent};
 
 const TTL: Duration = Duration::from_secs(30);
 
@@ -136,10 +138,9 @@ async fn a_turn_another_process_closed_for_an_expired_reservation_stops_as_it_wa
     assert_eq!(server.requests().len(), 1);
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn an_open_turn_a_dead_process_left_behind_is_closed_as_interrupted_with_its_partial() {
-    let server = TestServer::start().await;
-    let env = Env::new(&server).await;
+/// Uma thread com um turno que um processo morto deixou aberto: reservado por outro dono até
+/// 30 s depois de [`START`], com "Olá" já gravado na resposta.
+async fn orphan(env: &Env) -> (Db, ThreadId, TurnId) {
     let opened = env.runtime.open_workspace(env.project()).await.unwrap();
     let mut db = Db::open(&env.runtime.instance().database(), Arc::clone(&env.clock)).unwrap();
     let thread = db.create_thread(opened.opened.checkout.id, None).unwrap();
@@ -156,29 +157,84 @@ async fn an_open_turn_a_dead_process_left_behind_is_closed_as_interrupted_with_i
     let version = db.thread(thread.id).unwrap().mutation_version;
     db.append_message(turn.id, Role::Assistant, text_blocks("Olá"), version)
         .unwrap();
+    (db, thread.id, turn.id)
+}
 
-    assert_eq!(
-        env.runtime.close_expired_turn(thread.id).await.unwrap(),
-        None
-    );
-    env.clock.advance(30_001);
-    let closed = env.runtime.close_expired_turn(thread.id).await.unwrap();
-
-    let closed = closed.unwrap();
-    assert_eq!(closed.id, turn.id);
-    assert_eq!(closed.state, interrupted());
-    let transcript = db.load_transcript(thread.id).unwrap();
-    let messages: Vec<_> = transcript.turns[0]
+fn messages(record: &TurnRecord) -> Vec<(Role, Vec<ContentBlock>)> {
+    record
         .messages
         .iter()
         .map(|message| (message.role, message.content.clone()))
-        .collect();
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_open_turn_a_dead_process_left_behind_is_closed_as_interrupted_with_its_partial() {
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    let (db, thread, turn) = orphan(&env).await;
+
+    assert_eq!(env.runtime.close_expired_turn(thread).await.unwrap(), None);
+    env.clock.advance(30_001);
+    let closed = env.runtime.close_expired_turn(thread).await.unwrap();
+
+    let closed = closed.unwrap();
+    assert_eq!(closed.id, turn);
+    assert_eq!(closed.state, interrupted());
+    let transcript = db.load_transcript(thread).unwrap();
     assert_eq!(
-        messages,
+        messages(&transcript.turns[0]),
         [
             (Role::User, text_blocks("Oi")),
             (Role::Assistant, text_blocks("Olá"))
         ]
     );
     assert_eq!(server.requests().len(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_prompt_to_a_thread_a_dead_process_left_running_closes_that_turn_and_starts_a_new_one() {
+    let server = TestServer::start().await;
+    server.reply(Reply::sse(
+        message_start("msg_1", 12) + &text_block(0, &["De volta"]) + &message_end("end_turn", 2),
+    ));
+    let env = Env::new(&server).await;
+    let (db, thread, turn) = orphan(&env).await;
+
+    let refused = env
+        .runtime
+        .prompt_thread(thread, Prompt::text("Ainda aí?"))
+        .await
+        .unwrap_err();
+    env.clock.advance(30_001);
+    let handle = env
+        .runtime
+        .prompt_thread(thread, Prompt::text("Ainda aí?"))
+        .await
+        .unwrap();
+    let (_, outcome) = finish(handle).await;
+
+    assert!(
+        matches!(refused, RuntimeError::TurnOpen { turn: open, .. } if open == turn),
+        "{refused:?}"
+    );
+    assert_eq!(
+        outcome.turn.state,
+        TurnState::Completed {
+            stop: StopReason::EndTurn
+        }
+    );
+    let transcript = db.load_transcript(thread).unwrap();
+    assert_eq!(transcript.turns[0].turn.state, interrupted());
+    assert_eq!(
+        messages(&transcript.turns[1]),
+        [
+            (Role::User, text_blocks("Ainda aí?")),
+            (Role::Assistant, text_blocks("De volta"))
+        ]
+    );
+    assert_eq!(
+        server.requests()[0].json()["messages"][1]["content"][0]["text"],
+        "Olá"
+    );
 }

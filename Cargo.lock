@@ -2530,10 +2530,13 @@ dependencies = [
 name = "trama-cli"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "clap",
  "futures-util",
  "jiff",
+ "reqwest",
  "rusqlite",
+ "rustix",
  "serde_json",
  "tempfile",
  "thiserror",
@@ -2612,15 +2615,18 @@ dependencies = [
 name = "trama-runtime"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "futures-util",
  "ignore",
  "regex",
+ "reqwest",
  "serde",
  "serde_json",
  "tempfile",
  "thiserror",
  "tokio",
  "tokio-tungstenite",
+ "trama-acp",
  "trama-core",
  "trama-db",
  "trama-llm",

@@ -433,6 +433,17 @@ impl Credentials {
         Ok(document.credentials.remove(provider.slot().as_ref()))
     }
 
+    /// Os providers custom com credencial guardada, em ordem de id, sem expor as chaves.
+    pub fn custom_providers(&self) -> Result<Vec<ProviderId>, CredentialError> {
+        let (document, _) = self.read()?;
+        Ok(document
+            .credentials
+            .keys()
+            .filter_map(|slot| slot.strip_prefix("custom:"))
+            .map(|id| ProviderId::Custom(id.to_owned()))
+            .collect())
+    }
+
     /// Guarda a credencial do provider, no lugar da que houver.
     ///
     /// Ler, decidir e gravar acontece com o arquivo travado: outro processo do Trama que grave ao

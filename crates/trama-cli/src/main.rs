@@ -3,11 +3,16 @@
 //! O texto da resposta sai no stdout conforme chega; o resto vai para o stderr em linhas curtas
 //! (H06). O processo sai com 0 num turno `completed`, 1 em `failed` ou num erro antes do turno,
 //! 130 em `cancelled` ou no segundo Ctrl-C e 2 num erro de uso (H22).
+//!
+//! Os comandos são `run`, `thread list|show` e `auth login|logout|status` (H09).
 
 mod args;
+mod auth;
 mod interrupts;
 mod output;
 mod run;
+mod secret;
+mod thread;
 
 use std::io::{self, Write};
 use std::process::ExitCode;
@@ -44,6 +49,8 @@ fn main() -> ExitCode {
     let status = runtime.block_on(async {
         match cli.command {
             Command::Run(args) => run::run(args).await,
+            Command::Thread(args) => thread::run(args).await,
+            Command::Auth(args) => auth::run(args).await,
         }
     });
     // Uma tool cancelada pode continuar presa numa leitura do disco, que nada interrompe; o

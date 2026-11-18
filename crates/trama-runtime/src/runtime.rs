@@ -4,8 +4,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use trama_core::{CheckoutId, Clock, LeaseOwnerId, ModelRef, ThreadId, Turn, WorkspaceId};
-use trama_db::{Opened, WorkspaceAvailability};
+use trama_core::{
+    Availability, CheckoutId, Clock, LeaseOwnerId, ModelRef, ThreadId, Turn, WorkspaceId,
+};
+use trama_db::{Db, DbError, Opened, WorkspaceAvailability};
 
 use crate::bridge::Bridge;
 use crate::model;
@@ -21,7 +23,7 @@ use crate::{
 /// O motor de uma instância do Trama. Os clones dividem o mesmo banco.
 #[derive(Debug, Clone)]
 pub struct Runtime {
-    inner: Arc<Inner>,
+    pub(crate) inner: Arc<Inner>,
 }
 
 /// A pasta do Trama na raiz do workspace, onde ficam as settings dele.
@@ -126,8 +128,8 @@ impl Runtime {
     /// morreu (H10): o turno termina `failed` (`internal`, "interrompido") com o parcial que já
     /// estava gravado, e a fila da thread abre o turno seguinte. Devolve o turno encerrado.
     ///
-    /// Quem vai mandar um prompt a uma thread existente chama isto antes, para a thread não ficar
-    /// presa num turno sem dono.
+    /// [`Runtime::prompt_thread`] faz isto antes de mandar o prompt, para a thread não ficar presa
+    /// num turno sem dono.
     pub async fn close_expired_turn(&self, thread: ThreadId) -> Result<Option<Turn>, RuntimeError> {
         self.inner
             .db
@@ -225,4 +227,76 @@ impl Runtime {
             turn_settings,
         ))
     }
+
+    /// Começa um turno com o prompt numa thread que já existe (H03), no modelo pedido no prompt,
+    /// no do último turno da thread ou no das settings do workspace (H17).
+    ///
+    /// Uma thread arquivada, com o checkout indisponível ou com turno aberto recusa o prompt antes
+    /// de o modelo ser preparado; o turno aberto ([`RuntimeError::TurnOpen`]) não põe nada na
+    /// fila. Um turno aberto com a reserva vencida, como o de um processo que morreu, é encerrado
+    /// antes (H10), e o prompt segue como numa thread sem turno aberto.
+    pub async fn prompt_thread(
+        &self,
+        thread: ThreadId,
+        prompt: Prompt,
+    ) -> Result<TurnHandle, RuntimeError> {
+        let requested = prompt.model().cloned();
+        let content = prompt.into_content();
+        let (refused, root) = self
+            .inner
+            .db
+            .run(move |db| {
+                let workspace = db.thread(thread)?.workspace_id;
+                db.close_expired_turn(thread)?;
+                Ok((refusal(db, thread)?, db.workspace_root(workspace)?))
+            })
+            .await?;
+        if let Some(refused) = refused {
+            return Err(refused);
+        }
+        let settings = self.inner.settings(root.as_deref())?;
+        let turn_settings = TurnSettings::read(&settings)?;
+        let thread_model = self.inner.thread_model(thread).await?;
+        let chosen =
+            model::choose(&self.inner.providers, &settings, thread_model, requested).await?;
+        let prepared = model::prepare(&self.inner.providers, &settings, &chosen.spec).await?;
+        let model = chosen.spec.model_ref();
+        // A recusa é lida de novo depois da `mutation_version`: um turno aberto por outro
+        // processo entre as duas leituras muda a versão, e a escrita é refeita com a recusa nova.
+        let submitted = self
+            .inner
+            .db
+            .write(thread, move |db, version| {
+                if let Some(refusal) = refusal(db, thread)? {
+                    return Ok(Err(refusal));
+                }
+                db.submit_prompt(thread, content.clone(), model.clone(), version)
+                    .map(Ok)
+            })
+            .await??;
+        let turn = submitted.turn().ok_or(RuntimeError::Stopped)?.0;
+        Ok(provider_turn::spawn(
+            Arc::clone(&self.inner),
+            turn,
+            prepared,
+            turn_settings,
+        ))
+    }
+}
+
+/// Por que a thread recusa o prompt agora, se recusa: arquivada, com o checkout indisponível ou
+/// com um turno aberto, nesta ordem.
+fn refusal(db: &Db, id: ThreadId) -> Result<Option<RuntimeError>, DbError> {
+    let thread = db.thread(id)?;
+    if thread.archived {
+        return Ok(Some(RuntimeError::ThreadArchived { thread: id }));
+    }
+    if db.checkout_availability(thread.checkout_id)? == Availability::Unavailable {
+        let root = db.checkout(thread.checkout_id)?.root;
+        return Ok(Some(RuntimeError::CheckoutUnavailable { thread: id, root }));
+    }
+    Ok(db.open_turn(id)?.map(|turn| RuntimeError::TurnOpen {
+        thread: id,
+        turn: turn.id,
+    }))
 }

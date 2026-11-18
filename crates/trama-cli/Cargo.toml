@@ -16,18 +16,22 @@ path = "src/main.rs"
 clap.workspace = true
 # Mostra no fuso local o horário em que um turno em waiting volta.
 jiff.workspace = true
+rustix = { workspace = true, features = ["termios"] }
 serde_json.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["macros", "rt-multi-thread", "signal"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "signal", "sync"] }
 trama-core.workspace = true
 trama-runtime.workspace = true
 
 [dev-dependencies]
-# O servidor local roteirizado vem dos testes do trama-llm, incluído pelo caminho, com as
-# dependências dele.
+# O servidor local roteirizado e os emissores dos logins vêm dos testes do trama-llm, incluídos
+# pelo caminho, com as dependências deles.
+base64.workspace = true
 futures-util.workspace = true
+reqwest.workspace = true
 # Prende a escrita do banco nos testes do segundo Ctrl-C.
 rusqlite.workspace = true
+rustix = { workspace = true, features = ["pty"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "rt", "rt-multi-thread", "sync", "time"] }
 tokio-tungstenite.workspace = true

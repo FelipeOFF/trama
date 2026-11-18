@@ -1,11 +1,14 @@
-//! O `trama run`: um turno numa thread nova do workspace do diretório atual (H03).
+//! O `trama run`: um turno numa thread nova do workspace do diretório atual, ou numa thread que
+//! já existe (H03).
 //!
 //! O primeiro Ctrl-C cancela o turno, que termina `cancelled` com o parcial gravado; o segundo
 //! sai na hora, sem esperar o cancelamento, e a reserva vencida encerra o turno depois (H22, H10).
 
 use std::io;
+use std::path::PathBuf;
 
-use trama_runtime::{Instance, ModelSpec, Prompt, Runtime, RuntimeError, TurnHandle, TurnOutcome};
+use trama_core::ThreadId;
+use trama_runtime::{Instance, Prompt, Runtime, RuntimeError, TurnHandle, TurnOutcome};
 
 use crate::args::RunArgs;
 use crate::interrupts::Interrupts;
@@ -20,6 +23,11 @@ enum RunError {
     Stdin(io::Error),
     #[error("não foi possível ler o diretório atual: {0}")]
     CurrentDir(io::Error),
+    #[error(
+        "nenhuma thread para continuar em {}: rode o trama run sem --continue para abrir uma",
+        .0.display()
+    )]
+    NothingToContinue(PathBuf),
     #[error("não foi possível ouvir o Ctrl-C: {0}")]
     Interrupts(io::Error),
     /// O segundo Ctrl-C: o processo sai sem esperar o turno terminar.
@@ -37,9 +45,11 @@ impl RunError {
             Self::EmptyPrompt => output::USAGE,
             Self::Runtime(error) if error.is_usage() => output::USAGE,
             Self::Abandoned => output::CANCELLED,
-            Self::Stdin(_) | Self::CurrentDir(_) | Self::Interrupts(_) | Self::Runtime(_) => {
-                output::FAILED
-            }
+            Self::Stdin(_)
+            | Self::CurrentDir(_)
+            | Self::NothingToContinue(_)
+            | Self::Interrupts(_)
+            | Self::Runtime(_) => output::FAILED,
         }
     }
 }
@@ -47,7 +57,7 @@ impl RunError {
 /// Roda o turno e devolve o código de saída do processo.
 pub async fn run(args: RunArgs) -> u8 {
     let mut output = Output::new(io::stdout(), io::stderr(), args.json);
-    match execute(args.prompt, args.model, &mut output).await {
+    match execute(args, &mut output).await {
         Ok(outcome) => {
             output.outcome(&outcome.turn);
             output::status(&outcome.turn.state)
@@ -64,24 +74,51 @@ pub async fn run(args: RunArgs) -> u8 {
 }
 
 async fn execute(
-    prompt: Option<String>,
-    model: Option<ModelSpec>,
+    args: RunArgs,
     output: &mut Output<io::Stdout, io::Stderr>,
 ) -> Result<TurnOutcome, RunError> {
-    let mut prompt = Prompt::text(read_prompt(prompt)?);
-    if let Some(model) = model {
+    let mut prompt = Prompt::text(read_prompt(args.prompt)?);
+    if let Some(model) = args.model {
         prompt = prompt.with_model(model);
     }
     let runtime = Runtime::open(Instance::from_env()?).await?;
-    let dir = std::env::current_dir().map_err(RunError::CurrentDir)?;
-    let opened = runtime.open_workspace(dir).await?;
-    output.workspace(&opened);
     let mut interrupts = Interrupts::listen().map_err(RunError::Interrupts)?;
-    let mut turn = runtime
-        .start_thread(opened.opened.checkout.id, prompt)
-        .await?;
+    let mut turn = start(&runtime, args.thread, args.resume, prompt, output).await?;
     follow(&mut turn, &mut interrupts, output).await?;
     Ok(turn.outcome().await?)
+}
+
+async fn start(
+    runtime: &Runtime,
+    thread: Option<ThreadId>,
+    resume: bool,
+    prompt: Prompt,
+    output: &mut Output<io::Stdout, io::Stderr>,
+) -> Result<TurnHandle, RunError> {
+    Ok(match (thread, resume) {
+        (Some(thread), _) => runtime.prompt_thread(thread, prompt).await?,
+        (None, true) => continue_last(runtime, prompt).await?,
+        (None, false) => {
+            let dir = std::env::current_dir().map_err(RunError::CurrentDir)?;
+            let opened = runtime.open_workspace(dir).await?;
+            output.workspace(&opened);
+            runtime
+                .start_thread(opened.opened.checkout.id, prompt)
+                .await?
+        }
+    })
+}
+
+/// Manda o prompt para a última thread do checkout do diretório atual, sem abrir workspace.
+async fn continue_last(runtime: &Runtime, prompt: Prompt) -> Result<TurnHandle, RunError> {
+    let dir = std::env::current_dir().map_err(RunError::CurrentDir)?;
+    let Some(opened) = runtime.existing_workspace(&dir).await? else {
+        return Err(RunError::NothingToContinue(dir));
+    };
+    let Some(thread) = runtime.last_thread(&opened.checkout).await? else {
+        return Err(RunError::NothingToContinue(dir));
+    };
+    Ok(runtime.prompt_thread(thread.id, prompt).await?)
 }
 
 /// Mostra os eventos do turno até ele terminar. O primeiro Ctrl-C cancela o turno; o segundo

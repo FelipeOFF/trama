@@ -13,7 +13,7 @@ use std::sync::Arc;
 use serde::Deserialize;
 use trama_llm::chatgpt::ChatGptLogin;
 use trama_llm::copilot::{GitHub, Login};
-use trama_llm::credentials::{self, Credentials, ProviderId};
+use trama_llm::credentials::{Credentials, ProviderId};
 use trama_llm::custom::{CustomApi, CustomProvider, Preset};
 use trama_llm::grok::GrokLogin;
 use trama_llm::opencode::Plan;
@@ -21,7 +21,7 @@ use trama_llm::{Anthropic, Copilot, Gemini, OpenAi, OpenCode, OpenRouter, Provid
 
 use crate::model::{DEFAULT_MODEL, DEFAULT_PROVIDER, ModelSpec};
 use crate::options::{EnvLookup, SharedKeys};
-use crate::{Instance, RuntimeError, Settings, SettingsError};
+use crate::{Instance, RuntimeError, Settings, SettingsError, credentials};
 
 /// A variável que troca o endereço da API da Anthropic, como nos SDKs dela: um proxy, um gateway
 /// ou o servidor local dos testes. Passa na frente das settings.
@@ -187,15 +187,8 @@ impl Providers {
     /// de `keys`, as variáveis de `env` na frente delas e as chaves que o CLI do `OpenCode` guarda
     /// em `home`.
     pub fn new(instance: &Instance, env: EnvLookup, keys: SharedKeys, home: Option<&Path>) -> Self {
-        let lookup = Arc::clone(&env);
-        let opencode = home
-            .map(credentials::opencode_cli_auth_files_in)
-            .unwrap_or_default();
-        let credentials = Credentials::new(instance.dir(), keys)
-            .with_env(move |name| lookup(name))
-            .with_opencode_auth_files(opencode);
         Self {
-            credentials: Arc::new(credentials),
+            credentials: Arc::new(credentials::for_instance(instance, &env, keys, home)),
             env,
         }
     }
