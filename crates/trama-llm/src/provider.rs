@@ -60,11 +60,12 @@ pub struct Request {
     pub tool_choice: ToolChoice,
     /// O limite de tokens da resposta.
     pub max_output_tokens: u32,
-    /// O raciocínio que o request pede; o do modelo sai de [`crate::Model::thinking_with`].
+    /// O raciocínio que o request pede; o do modelo sai de [`crate::Model::thinking_with`] e, com
+    /// o raciocínio desligado, de [`crate::Model::thinking_off`].
     pub thinking: Thinking,
     /// A thread do request. Reaproveita a conexão do provider e vai nos headers que pedem thread.
     #[serde(skip)]
-    pub session: Option<ThreadId>,
+    pub thread: Option<ThreadId>,
     /// Para que serve o request.
     #[serde(skip)]
     pub intent: Intent,
@@ -80,8 +81,8 @@ impl Request {
             tools: Vec::new(),
             tool_choice: ToolChoice::default(),
             max_output_tokens,
-            thinking: Thinking::Off,
-            session: None,
+            thinking: Thinking::Unrequested,
+            thread: None,
             intent: Intent::default(),
         }
     }
@@ -111,9 +112,14 @@ fn transcript<S: Serializer>(messages: &[Message], serializer: S) -> Result<S::O
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Thinking {
-    /// Sem pedir raciocínio: o request não fala de thinking.
+    /// O request não fala de raciocínio: vale o padrão da API, que pode raciocinar, como a OpenAI,
+    /// ou não, como a Anthropic.
     #[default]
-    Off,
+    Unrequested,
+    /// Pede para o modelo não raciocinar, no modelo que aceita ([`crate::Model::thinking_off`]):
+    /// o esforço `none` da OpenAI. Nas APIs sem esse pedido, vale como
+    /// [`Thinking::Unrequested`].
+    Disabled,
     /// Raciocínio com um orçamento fixo de tokens.
     Budget { tokens: u32 },
     /// Raciocínio adaptativo, com o esforço quando há um; sem esforço, vale o padrão do modelo.

@@ -47,7 +47,7 @@ fn failure(category: FailureCategory, status: Option<u16>, message: &str) -> Fai
 }
 
 #[tokio::test]
-async fn a_failure_mid_stream_redoes_the_request_after_a_notice_that_discards_the_partial() {
+async fn a_failure_mid_stream_redoes_the_request_and_the_turn_usage_adds_the_discarded_attempt() {
     let server = TestServer::start().await;
     server.reply(Reply::sse(
         message_start("msg_1", 9)
@@ -80,18 +80,19 @@ async fn a_failure_mid_stream_redoes_the_request_after_a_notice_that_discards_th
             StreamEvent::MessageStart {
                 id: "msg_2".to_owned()
             },
-            StreamEvent::Usage(usage(9, 1)),
+            // O uso da tentativa descartada continua no uso do turno (F32).
+            StreamEvent::Usage(usage(18, 2)),
             StreamEvent::Text {
                 index: 0,
                 text: "Inteiro".to_owned()
             },
-            StreamEvent::Usage(usage(9, 4)),
+            StreamEvent::Usage(usage(18, 5)),
             StreamEvent::End(StreamEnd {
                 outcome: Outcome::Completed {
                     stop: StopReason::EndTurn
                 },
                 content: vec![text("Inteiro")],
-                usage: Some(usage(9, 4)),
+                usage: Some(usage(18, 5)),
             }),
         ]
     );
@@ -358,7 +359,7 @@ async fn a_rate_limit_without_retry_after_follows_the_curve_and_ends_without_a_t
 }
 
 #[tokio::test]
-async fn cancelling_while_waiting_for_a_retry_ends_at_once_without_the_discarded_partial() {
+async fn cancelling_while_waiting_for_a_retry_ends_at_once_with_the_usage_but_not_the_partial() {
     let server = TestServer::start().await;
     server.reply(Reply::sse(
         message_start("msg_1", 9)
@@ -384,7 +385,7 @@ async fn cancelling_while_waiting_for_a_retry_ends_at_once_without_the_discarded
         Some(StreamEvent::End(StreamEnd {
             outcome: Outcome::Cancelled,
             content: vec![],
-            usage: None,
+            usage: Some(usage(9, 1)),
         }))
     );
     assert_eq!(next(&mut stream).await, None);

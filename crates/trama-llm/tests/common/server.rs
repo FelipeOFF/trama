@@ -5,17 +5,21 @@
 //! `transfer-encoding: chunked`, um chunk por pedaço, então o cliente recebe cada pedaço sozinho.
 //! A conexão fecha depois de cada resposta.
 //!
-//! Para estender (WebSocket, rotas por caminho), o ponto de entrada é [`serve`]: ele lê o request
-//! e decide o que responder.
+//! Um request com `upgrade: websocket` vira uma conexão WebSocket ([`super::websocket`]).
+//!
+//! Para estender (rotas por caminho), o ponto de entrada é [`serve`]: ele lê o request e decide o
+//! que responder.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinHandle;
+
+use super::websocket::{self, Heard, WsReply, WsState};
 
 /// Um request que chegou ao servidor.
 #[derive(Debug, Clone)]
@@ -26,6 +30,8 @@ pub struct Recorded {
     /// Os headers na ordem em que chegaram, com o nome em minúsculas.
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
+    /// Quando o request terminou de chegar.
+    pub received_at: Instant,
 }
 
 impl Recorded {
@@ -41,6 +47,13 @@ impl Recorded {
     /// O corpo lido como JSON.
     pub fn json(&self) -> serde_json::Value {
         serde_json::from_slice(&self.body).expect("o corpo do request não é JSON")
+    }
+
+    /// O corpo lido como formulário (`application/x-www-form-urlencoded`).
+    pub fn form(&self) -> BTreeMap<String, String> {
+        url::form_urlencoded::parse(&self.body)
+            .into_owned()
+            .collect()
     }
 }
 
@@ -146,9 +159,10 @@ impl Reply {
 }
 
 #[derive(Debug, Default)]
-struct State {
+pub(super) struct State {
     replies: VecDeque<Reply>,
     requests: Vec<Recorded>,
+    pub(super) websocket: WsState,
 }
 
 /// O servidor, ouvindo numa porta livre de `127.0.0.1` até ser descartado.
@@ -183,9 +197,31 @@ impl TestServer {
         self.state.lock().unwrap().replies.push_back(reply);
     }
 
-    /// Os requests recebidos até aqui, na ordem de chegada.
+    /// Os requests recebidos até aqui, na ordem de chegada. Os pedidos de WebSocket entram
+    /// também, como `GET` com `upgrade: websocket`.
     pub fn requests(&self) -> Vec<Recorded> {
         self.state.lock().unwrap().requests.clone()
+    }
+
+    /// O endereço WebSocket de `path`, como `ws://127.0.0.1:1234/responses`.
+    pub fn ws_url(&self, path: &str) -> String {
+        format!("ws://{}{path}", self.addr)
+    }
+
+    /// Põe uma resposta WebSocket no fim da fila; cada mensagem de texto, em qualquer conexão,
+    /// leva a primeira da fila.
+    pub fn websocket(&self, reply: WsReply) {
+        self.state.lock().unwrap().websocket.reply(reply);
+    }
+
+    /// Recusa o próximo pedido de WebSocket com esta resposta HTTP.
+    pub fn refuse_websocket(&self, reply: Reply) {
+        self.state.lock().unwrap().websocket.refuse(reply);
+    }
+
+    /// O que os clientes mandaram pelo WebSocket, com o número da conexão (0 na primeira).
+    pub fn heard(&self) -> Vec<(usize, Heard)> {
+        self.state.lock().unwrap().websocket.heard()
     }
 }
 
@@ -206,6 +242,11 @@ async fn serve(mut socket: TcpStream, state: Arc<Mutex<State>>) {
     let Some(request) = read_request(&mut socket).await else {
         return;
     };
+    if websocket::is_upgrade(&request) {
+        state.lock().unwrap().requests.push(request.clone());
+        websocket::serve(socket, &request, state).await;
+        return;
+    }
     let reply = {
         let mut state = state.lock().unwrap();
         state.requests.push(request);
@@ -261,10 +302,11 @@ async fn read_request(socket: &mut TcpStream) -> Option<Recorded> {
         path,
         headers,
         body,
+        received_at: Instant::now(),
     })
 }
 
-async fn write_reply(mut socket: TcpStream, reply: Reply) {
+pub(super) async fn write_reply(mut socket: TcpStream, reply: Reply) {
     let mut head = format!("HTTP/1.1 {} Scripted\r\n", reply.status);
     for (name, value) in &reply.headers {
         head.push_str(&format!("{name}: {value}\r\n"));

@@ -14,7 +14,7 @@ use tokio_util::sync::CancellationToken;
 use trama_core::{FailureCategory, StopReason};
 
 use crate::content::Partial;
-use crate::retry::Next;
+use crate::retry::{self, Next, Transient};
 use crate::sse::{SseEvent, SseParser};
 use crate::{Failure, Outcome, RetryPolicy, StreamEvent};
 
@@ -71,6 +71,21 @@ where
     F: Future<Output = Result<A, Failure>> + Send + 'static,
     O: FnMut() -> F + Send + 'static,
 {
+    spawn_with(cancel, policy, retry::no_more, open)
+}
+
+/// Como [`spawn`], repetindo também as falhas que `transient` aceita.
+pub(crate) fn spawn_with<A, F, O>(
+    cancel: CancellationToken,
+    policy: RetryPolicy,
+    transient: Transient,
+    open: O,
+) -> EventStream
+where
+    A: Attempt + 'static,
+    F: Future<Output = Result<A, Failure>> + Send + 'static,
+    O: FnMut() -> F + Send + 'static,
+{
     let (sender, events) = mpsc::channel(BUFFER);
     tokio::spawn(async move {
         let mut partial = Partial::default();
@@ -80,9 +95,50 @@ where
             () = cancel.cancelled() => Outcome::Cancelled,
             // Quem consumia descartou o stream: não há a quem entregar o fim.
             () = sender.closed() => return,
-            outcome = run(policy, open, &mut partial, &sender) => outcome,
+            outcome = run(policy, transient, open, &mut partial, &sender) => outcome,
         };
         let _ = sender.send(StreamEvent::End(partial.finish(outcome))).await;
+    });
+    EventStream { events }
+}
+
+/// Repassa o stream que `open` abrir, como o de um adapter escolhido depois de uma consulta.
+///
+/// Quando `open` falha, o stream termina com a falha, sem blocos; cancelar antes de ele abrir
+/// termina como cancelado. Depois de aberto, o fim é o do stream repassado.
+pub(crate) fn forward<F>(cancel: CancellationToken, open: F) -> EventStream
+where
+    F: Future<Output = Result<EventStream, Failure>> + Send + 'static,
+{
+    let (sender, events) = mpsc::channel(BUFFER);
+    tokio::spawn(async move {
+        let opened = tokio::select! {
+            biased;
+            () = cancel.cancelled() => Err(Outcome::Cancelled),
+            () = sender.closed() => return,
+            opened = open => opened.map_err(Outcome::Failed),
+        };
+        let mut inner = match opened {
+            Ok(inner) => inner,
+            Err(outcome) => {
+                let end = Partial::default().finish(outcome);
+                let _ = sender.send(StreamEvent::End(end)).await;
+                return;
+            }
+        };
+        loop {
+            let event = tokio::select! {
+                // Descartar o stream de dentro fecha a conexão dele.
+                () = sender.closed() => return,
+                event = inner.next() => event,
+            };
+            let Some(event) = event else {
+                return;
+            };
+            if sender.send(event).await.is_err() {
+                return;
+            }
+        }
     });
     EventStream { events }
 }
@@ -90,6 +146,7 @@ where
 /// As tentativas até o fim: concluída, ou com a falha que a política não repete.
 async fn run<A, F>(
     policy: RetryPolicy,
+    transient: Transient,
     mut open: impl FnMut() -> F,
     partial: &mut Partial,
     sender: &mpsc::Sender<StreamEvent>,
@@ -104,13 +161,13 @@ where
             Ok(stop) => return Outcome::Completed { stop },
             Err(failure) => failure,
         };
-        let (wait, failure) = match policy.next(failure, retries) {
+        let (wait, failure) = match policy.next(failure, retries, transient) {
             Next::Retry { wait, failure } => (wait, failure),
             Next::End(failure) => return Outcome::Failed(failure),
         };
         retries += 1;
-        // A resposta da próxima tentativa substitui o parcial desta (F21).
-        *partial = Partial::default();
+        // A resposta da próxima tentativa substitui o parcial desta (F21); o uso fica (F32).
+        partial.discard();
         let notice = StreamEvent::Retrying {
             attempt: retries,
             wait,
@@ -130,10 +187,7 @@ async fn attempt<A: Attempt>(
     let mut attempt = open.await?;
     loop {
         match attempt.next().await {
-            Step::Event(event) => {
-                partial.apply(&event);
-                deliver(sender, event).await;
-            }
+            Step::Event(event) => deliver(sender, partial.apply(event)).await,
             Step::Completed(stop) => return Ok(stop),
             Step::Failed(failure) => return Err(failure),
         }

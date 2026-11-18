@@ -77,6 +77,16 @@ impl ToolUses {
             )),
         })
     }
+
+    /// Fecha todas as chamadas abertas, na ordem dos blocos, como [`ToolUses::finish`].
+    pub(crate) fn finish_all(&mut self) -> Vec<Step> {
+        let mut indices: Vec<usize> = self.open.keys().copied().collect();
+        indices.sort_unstable();
+        indices
+            .into_iter()
+            .filter_map(|index| self.finish(index))
+            .collect()
+    }
 }
 
 /// Lê um JSON cortado no meio, fechando o que ficou aberto. `None` quando nem assim ele é JSON.

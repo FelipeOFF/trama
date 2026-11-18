@@ -28,6 +28,11 @@ pub struct Model {
     pub thinking: ThinkingMode,
     /// Os níveis de esforço que o modelo aceita, do menor ao maior.
     pub efforts: Vec<Effort>,
+    /// O esforço que o request leva quando quem chama não escolhe um. `None` deixa a escolha com
+    /// o provider.
+    pub default_effort: Option<Effort>,
+    /// Se o request pode pedir para o modelo não raciocinar, como o esforço `none` da OpenAI.
+    pub can_disable_thinking: bool,
     /// Os betas que vão no request do modelo, como os `anthropic-beta` da Anthropic.
     pub betas: Vec<String>,
     /// A API do modelo, nos providers que escolhem a API por modelo (Copilot, OpenCode). `None`
@@ -47,19 +52,34 @@ impl Model {
             max_output_tokens: None,
             thinking: ThinkingMode::None,
             efforts: Vec::new(),
+            default_effort: None,
+            can_disable_thinking: false,
             betas: Vec::new(),
             api: None,
         }
     }
 
+    /// O thinking do request com o raciocínio desligado: o pedido para não raciocinar, no modelo
+    /// que aceita; senão, o request não fala de thinking.
+    pub fn thinking_off(&self) -> Thinking {
+        if self.can_disable_thinking {
+            Thinking::Disabled
+        } else {
+            Thinking::Unrequested
+        }
+    }
+
     /// O thinking do request para este modelo, no modo que ele anuncia. O esforço só vale num
-    /// modelo adaptativo e só quando o modelo aceita o nível; senão fica o padrão do modelo.
+    /// modelo adaptativo e só quando o modelo aceita o nível; senão vai o
+    /// [`Model::default_effort`], e, sem ele, o provider escolhe.
     pub fn thinking_with(&self, effort: Option<Effort>) -> Thinking {
         match self.thinking {
-            ThinkingMode::None => Thinking::Off,
+            ThinkingMode::None => Thinking::Unrequested,
             ThinkingMode::Budget { tokens } => Thinking::Budget { tokens },
             ThinkingMode::Adaptive => Thinking::Adaptive {
-                effort: effort.filter(|effort| self.efforts.contains(effort)),
+                effort: effort
+                    .filter(|effort| self.efforts.contains(effort))
+                    .or(self.default_effort),
             },
         }
     }
@@ -80,6 +100,8 @@ pub enum ThinkingMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Effort {
+    /// O menor, abaixo de `Low`: o `MINIMAL` do Gemini.
+    Minimal,
     Low,
     Medium,
     High,
@@ -91,6 +113,7 @@ impl Effort {
     /// O nome do nível, como ele vai no request.
     pub const fn as_str(self) -> &'static str {
         match self {
+            Effort::Minimal => "minimal",
             Effort::Low => "low",
             Effort::Medium => "medium",
             Effort::High => "high",

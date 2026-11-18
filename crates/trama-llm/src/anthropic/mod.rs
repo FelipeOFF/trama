@@ -13,9 +13,12 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 use trama_core::external;
-use trama_core::{ContentBlock, FailureCategory, Reasoning, Role};
+use trama_core::{ContentBlock, FailureCategory, Reasoning, Role, ThreadId};
 
-use crate::credentials::{self, Credentials, ProviderId};
+use crate::credentials::{Credentials, ProviderId};
+use crate::headers::InvalidHeader;
+use crate::http::{self, Service};
+use crate::request_credential::RequestCredential;
 use crate::stream::{self, SseAttempt};
 use crate::{
     EventStream, Failure, Model, ModelsFuture, Provider, Request, RetryPolicy, Thinking, failure,
@@ -38,59 +41,91 @@ const COUNT_TIMEOUT: Duration = Duration::from_secs(20);
 /// A Anthropic, com uma chave de API, um endereço base e, para a chave que exige, um workspace.
 #[derive(Clone)]
 pub struct Anthropic {
-    auth: Auth,
-    base_url: String,
+    service: Service,
+    /// Os betas de todo request de modelo, no lugar dos betas de cada modelo da Anthropic.
+    betas: Option<&'static [&'static str]>,
     workspace: Option<String>,
-    client: reqwest::Client,
-    retry: RetryPolicy,
+    /// Em que header a chave vai.
+    key_header: KeyHeader,
 }
 
-/// De onde vem a chave de cada request.
-#[derive(Clone)]
-enum Auth {
-    /// A chave que quem chamou passou.
-    Key(String),
-    /// A chave resolvida a cada request: a variável de ambiente, senão a guardada.
-    Credentials(Arc<Credentials>),
+/// Em que header a chave vai.
+#[derive(Debug, Clone, Copy)]
+enum KeyHeader {
+    /// Em `x-api-key`, como na Anthropic.
+    ApiKey,
+    /// Em `x-api-key` e em `Authorization: Bearer`.
+    Both,
+    /// Só em `Authorization: Bearer`.
+    Bearer,
 }
 
 impl Anthropic {
     /// O provider no endereço padrão, com `api_key`.
     pub fn new(api_key: impl Into<String>) -> Self {
-        Anthropic::with_auth(Auth::Key(api_key.into()))
+        Anthropic::with_credential(RequestCredential::Key(api_key.into()))
     }
 
     /// O provider no endereço padrão, com a chave resolvida nas credenciais a cada request:
     /// `ANTHROPIC_API_KEY`, senão a chave guardada.
     pub fn from_credentials(credentials: Arc<Credentials>) -> Self {
-        Anthropic::with_auth(Auth::Credentials(credentials))
+        Anthropic::with_credential(RequestCredential::Credentials(
+            credentials,
+            ProviderId::Anthropic,
+        ))
     }
 
-    fn with_auth(auth: Auth) -> Self {
+    pub(crate) fn with_credential(credential: RequestCredential) -> Self {
         Anthropic {
-            auth,
-            base_url: DEFAULT_BASE_URL.to_owned(),
+            service: Service::new(DEFAULT_BASE_URL, credential),
+            betas: None,
             workspace: None,
-            client: crate::http::client(crate::http::CONNECT_TIMEOUT),
-            retry: RetryPolicy::default(),
+            key_header: KeyHeader::ApiKey,
         }
+    }
+
+    pub(crate) fn set_credential(&mut self, credential: RequestCredential) {
+        self.service.credential = credential;
+    }
+
+    pub(crate) fn add_header(&mut self, name: &str, value: &str) -> Result<(), InvalidHeader> {
+        self.service.add_header(name, value)
+    }
+
+    /// Manda a chave também em `Authorization: Bearer`, além de `x-api-key`, como pede o
+    /// OpenCode.
+    pub(crate) fn with_bearer(mut self) -> Self {
+        self.key_header = KeyHeader::Both;
+        self
+    }
+
+    /// Manda a chave só em `Authorization: Bearer`, sem `x-api-key`, como os serviços que falam
+    /// a Messages com um token, como o Copilot.
+    pub(crate) fn with_only_bearer(mut self) -> Self {
+        self.key_header = KeyHeader::Bearer;
+        self
+    }
+
+    /// Manda estes betas em todo request de modelo, no lugar dos da tabela da Anthropic.
+    pub(crate) fn set_betas(&mut self, betas: &'static [&'static str]) {
+        self.betas = Some(betas);
     }
 
     /// Troca o endereço base, para um proxy ou o servidor local dos testes.
     pub fn with_base_url(mut self, base_url: impl Into<String>) -> Self {
-        self.base_url = base_url.into();
+        self.service.base_url = base_url.into();
         self
     }
 
     /// Troca quanto o provider espera a conexão abrir; o padrão é 10 s.
     pub fn with_connect_timeout(mut self, connect_timeout: Duration) -> Self {
-        self.client = crate::http::client(connect_timeout);
+        self.service.set_connect_timeout(connect_timeout);
         self
     }
 
     /// Troca a política de retry.
     pub fn with_retry(mut self, retry: RetryPolicy) -> Self {
-        self.retry = retry;
+        self.service.retry = retry;
         self
     }
 
@@ -103,9 +138,9 @@ impl Anthropic {
 
     /// Os workspaces que a chave alcança, para a chave que exige um (ver [`needs_workspace`]).
     pub async fn workspaces(&self) -> Result<Vec<Workspace>, Failure> {
-        let api_key = self.api_key().await?;
+        let api_key = self.service.credential.key().await?;
         self.list("/v1/organizations/workspaces", 100, |url| {
-            self.request(reqwest::Method::GET, url, &api_key)
+            self.request(reqwest::Method::GET, url, None, api_key.as_deref())
         })
         .await
     }
@@ -120,11 +155,16 @@ impl Anthropic {
                 fields.remove(field);
             }
         }
-        let api_key = self.api_key().await?;
+        let api_key = self.service.credential.key().await?;
         let http = self
-            .model_request("/v1/messages/count_tokens", &request.model, &api_key)
+            .model_request(
+                "/v1/messages/count_tokens",
+                &request.model,
+                request.thread,
+                api_key.as_deref(),
+            )
             .body(body.to_string());
-        let count = tokio::time::timeout(COUNT_TIMEOUT, Self::json::<Count>(http))
+        let count = tokio::time::timeout(COUNT_TIMEOUT, json::<Count>(http))
             .await
             .map_err(|_| {
                 Failure::new(
@@ -139,42 +179,38 @@ impl Anthropic {
         Ok(count.input_tokens)
     }
 
-    /// O endereço de um caminho da API, como `/v1/models`.
-    fn url(&self, path: &str) -> String {
-        format!("{}{path}", self.base_url.trim_end_matches('/'))
-    }
-
-    /// A chave do request: a que quem chamou passou, ou a resolvida nas credenciais.
-    async fn api_key(&self) -> Result<String, Failure> {
-        match &self.auth {
-            Auth::Key(key) => Ok(key.clone()),
-            Auth::Credentials(credentials) => {
-                credentials::api_key(credentials.clone(), ProviderId::Anthropic).await
-            }
-        }
-    }
-
-    /// Um request à API com a chave e a versão.
+    /// Um request à API com a versão, os headers extras da thread `thread` e a chave, quando há
+    /// uma.
     fn request(
         &self,
         method: reqwest::Method,
         url: impl reqwest::IntoUrl,
-        api_key: &str,
+        thread: Option<ThreadId>,
+        api_key: Option<&str>,
     ) -> reqwest::RequestBuilder {
-        self.client
-            .request(method, url)
-            .header("x-api-key", api_key.trim())
-            .header("anthropic-version", API_VERSION)
+        let http = self
+            .service
+            .request(method, url, thread)
+            .header("anthropic-version", API_VERSION);
+        let Some(api_key) = api_key.map(str::trim) else {
+            return http;
+        };
+        match self.key_header {
+            KeyHeader::ApiKey => http.header("x-api-key", api_key),
+            KeyHeader::Both => http.header("x-api-key", api_key).bearer_auth(api_key),
+            KeyHeader::Bearer => http.bearer_auth(api_key),
+        }
     }
 
-    /// Um request de modelo: com a chave, a versão e o workspace escolhido.
+    /// Um request de modelo: como [`Anthropic::request`], com o workspace escolhido.
     fn scoped(
         &self,
         method: reqwest::Method,
         url: impl reqwest::IntoUrl,
-        api_key: &str,
+        thread: Option<ThreadId>,
+        api_key: Option<&str>,
     ) -> reqwest::RequestBuilder {
-        let http = self.request(method, url, api_key);
+        let http = self.request(method, url, thread, api_key);
         match &self.workspace {
             Some(workspace) => http.header("anthropic-workspace-id", workspace),
             None => http,
@@ -182,37 +218,27 @@ impl Anthropic {
     }
 
     /// Um POST de modelo com corpo JSON e os betas do modelo em `anthropic-beta`.
-    fn model_request(&self, path: &str, model: &str, api_key: &str) -> reqwest::RequestBuilder {
+    fn model_request(
+        &self,
+        path: &str,
+        model: &str,
+        thread: Option<ThreadId>,
+        api_key: Option<&str>,
+    ) -> reqwest::RequestBuilder {
         let http = self
-            .scoped(reqwest::Method::POST, self.url(path), api_key)
+            .scoped(
+                reqwest::Method::POST,
+                self.service.url(path),
+                thread,
+                api_key,
+            )
             .header("content-type", "application/json");
-        let betas = models::betas(model);
+        let betas = self.betas.unwrap_or_else(|| models::betas(model));
         if betas.is_empty() {
             http
         } else {
             http.header("anthropic-beta", betas.join(","))
         }
-    }
-
-    /// Lê a resposta JSON de um request: status fora de 2xx vira a falha classificada, e corpo
-    /// ilegível, falha `Internal`.
-    async fn json<T: DeserializeOwned>(http: reqwest::RequestBuilder) -> Result<T, Failure> {
-        let response = http.send().await.map_err(|error| stream::network(&error))?;
-        let status = response.status();
-        if !status.is_success() {
-            return Err(error_response(response).await);
-        }
-        let body = response
-            .text()
-            .await
-            .map_err(|error| stream::network(&error))?;
-        serde_json::from_str(&body).map_err(|error| {
-            Failure::new(
-                FailureCategory::Internal,
-                Some(status.as_u16()),
-                format!("resposta ilegível da Anthropic: {error}"),
-            )
-        })
     }
 
     /// Todos os itens de uma listagem da API, página por página, com `limit` itens por página.
@@ -225,7 +251,7 @@ impl Anthropic {
         let mut items = Vec::new();
         let mut after: Option<String> = None;
         loop {
-            let mut url = reqwest::Url::parse(&self.url(path)).map_err(|error| {
+            let mut url = reqwest::Url::parse(&self.service.url(path)).map_err(|error| {
                 Failure::new(
                     FailureCategory::Internal,
                     None,
@@ -237,7 +263,7 @@ impl Anthropic {
             if let Some(after) = &after {
                 url.query_pairs_mut().append_pair("after_id", after);
             }
-            let page: Page<T> = Self::json(request(url)).await?;
+            let page: Page<T> = json(request(url)).await?;
             items.extend(page.data);
             match page.last_id {
                 Some(last) if page.has_more => after = Some(last),
@@ -248,10 +274,10 @@ impl Anthropic {
 
     /// Todos os modelos da listagem.
     async fn list_models(&self) -> Result<Vec<Model>, Failure> {
-        let api_key = self.api_key().await?;
+        let api_key = self.service.credential.key().await?;
         let listed: Vec<models::Listed> = self
             .list("/v1/models", 1000, |url| {
-                self.scoped(reqwest::Method::GET, url, &api_key)
+                self.scoped(reqwest::Method::GET, url, None, api_key.as_deref())
             })
             .await?;
         Ok(listed.into_iter().map(models::Listed::into_model).collect())
@@ -278,7 +304,7 @@ impl fmt::Debug for Anthropic {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         // A chave fica fora do Debug para não vazar em log.
         f.debug_struct("Anthropic")
-            .field("base_url", &self.base_url)
+            .field("base_url", &self.service.base_url)
             .field("workspace", &self.workspace)
             .finish_non_exhaustive()
     }
@@ -293,16 +319,17 @@ impl Provider for Anthropic {
         let provider = self.clone();
         let body = body(&request).to_string();
         let model = request.model;
-        stream::spawn(cancel, self.retry, move || {
+        let thread = request.thread;
+        stream::spawn(cancel, self.service.retry, move || {
             // Cada tentativa resolve a chave de novo e monta o request do zero.
             let provider = provider.clone();
             let model = model.clone();
             let body = body.clone();
             async move {
-                let api_key = provider.api_key().await?;
+                let api_key = provider.service.credential.key().await?;
                 open(
                     provider
-                        .model_request("/v1/messages", &model, &api_key)
+                        .model_request("/v1/messages", &model, thread, api_key.as_deref())
                         .body(body),
                 )
                 .await
@@ -313,12 +340,12 @@ impl Provider for Anthropic {
 
 /// Manda o request e abre a leitura da resposta, ou devolve a falha da resposta de erro.
 async fn open(http: reqwest::RequestBuilder) -> Result<SseAttempt<events::Messages>, Failure> {
-    let response = http.send().await.map_err(|error| stream::network(&error))?;
-    if response.status().is_success() {
-        Ok(SseAttempt::new(response, events::Messages::default()))
-    } else {
-        Err(error_response(response).await)
-    }
+    http::open(http, events::Messages::default(), error_response).await
+}
+
+/// Lê a resposta JSON de um request, com a classificação de falhas da Anthropic.
+async fn json<T: DeserializeOwned>(http: reqwest::RequestBuilder) -> Result<T, Failure> {
+    http::json(http, "da Anthropic", error_response).await
 }
 
 /// A falha de uma resposta com status de erro (F08): o 529 sem ler o corpo, qualquer outro com
@@ -382,13 +409,15 @@ fn body(request: &Request) -> Value {
     if !system.is_empty() {
         body["system"] = Value::String(system.join("\n\n"));
     }
+    // O thinking pede o resumo: nos Claude 5, sem `display`, o raciocínio chega vazio (F27).
     match request.thinking {
-        Thinking::Off => {}
+        Thinking::Unrequested | Thinking::Disabled => {}
         Thinking::Budget { tokens } => {
-            body["thinking"] = json!({ "type": "enabled", "budget_tokens": tokens });
+            body["thinking"] =
+                json!({ "type": "enabled", "budget_tokens": tokens, "display": "summarized" });
         }
         Thinking::Adaptive { effort } => {
-            body["thinking"] = json!({ "type": "adaptive" });
+            body["thinking"] = json!({ "type": "adaptive", "display": "summarized" });
             if let Some(effort) = effort {
                 body["output_config"] = json!({ "effort": effort.as_str() });
             }
