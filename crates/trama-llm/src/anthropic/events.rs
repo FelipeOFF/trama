@@ -69,6 +69,8 @@ enum Block {
         #[serde(default)]
         signature: String,
     },
+    /// Raciocínio cifrado: chega inteiro na abertura, sem pedaços.
+    RedactedThinking { data: String },
     #[serde(other)]
     Other,
 }
@@ -168,6 +170,10 @@ impl SseMapper for Messages {
                 } => {
                     self.thinking.insert(index, (thinking.clone(), signature));
                     thinking_piece(index, thinking, steps);
+                }
+                Block::RedactedThinking { data } => {
+                    let reasoning = Reasoning::AnthropicRedacted { data };
+                    steps.push_back(Step::Event(StreamEvent::ThinkingDone { index, reasoning }));
                 }
                 Block::Other => {}
             },
