@@ -80,6 +80,8 @@ pub enum ThinkingMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Effort {
+    /// O menor, abaixo de `Low`: o `MINIMAL` do Gemini.
+    Minimal,
     Low,
     Medium,
     High,
@@ -91,6 +93,7 @@ impl Effort {
     /// O nome do nível, como ele vai no request.
     pub const fn as_str(self) -> &'static str {
         match self {
+            Effort::Minimal => "minimal",
             Effort::Low => "low",
             Effort::Medium => "medium",
             Effort::High => "high",
