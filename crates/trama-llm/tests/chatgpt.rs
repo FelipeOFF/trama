@@ -353,6 +353,43 @@ async fn two_providers_of_the_same_login_renew_the_token_once() {
     );
 }
 
+/// Tira a permissão de gravar na pasta das credenciais, que ainda dá para ler.
+#[cfg(unix)]
+fn read_only(dir: &std::path::Path, read_only: bool) {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = if read_only { 0o500 } else { 0o700 };
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_renewed_login_that_cannot_be_kept_fails_as_internal() {
+    let issuer = TestServer::start().await;
+    let backend = TestServer::start().await;
+    issuer.reply(tokens("at-1", Some("rt-1"), Some(3600)));
+    let (dir, credentials) = credentials();
+    signed_in(&credentials, &ProviderId::ChatGpt, "at-velho", 0, None);
+    read_only(dir.path(), true);
+
+    let events = collect(
+        provider(&issuer, &backend, &credentials).stream(alone(), CancellationToken::new()),
+    )
+    .await;
+
+    read_only(dir.path(), false);
+    let (failure, _) = failed(&events);
+    assert_eq!(failure.category, FailureCategory::Internal);
+    assert_eq!(failure.status, None);
+    assert!(
+        failure
+            .message
+            .starts_with("não foi possível guardar o login renovado do ChatGPT: "),
+        "{}",
+        failure.message
+    );
+    assert!(backend.requests().is_empty());
+}
+
 #[tokio::test]
 async fn a_revoked_login_ends_the_turn_with_authentication_and_the_reason() {
     let issuer = TestServer::start().await;

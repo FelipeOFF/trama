@@ -184,12 +184,15 @@ impl Renewal<'_> {
         let account = (self.account_of)(&tokens);
         let renewed = super::kept(provider.clone(), &tokens, Some(&previous), account)
             .expect("com os tokens anteriores, sempre há refresh token");
+        // O login renovado vale, mas sem gravá-lo o próximo request não o acha (F35).
         super::keep(self.credentials, provider.clone(), renewed.clone())
             .await
             .map_err(|error| {
-                authentication(format!(
-                    "não foi possível guardar o login renovado do {provider}: {error}"
-                ))
+                Failure::new(
+                    FailureCategory::Internal,
+                    None,
+                    format!("não foi possível guardar o login renovado do {provider}: {error}"),
+                )
             })?;
         Ok(renewed)
     }
