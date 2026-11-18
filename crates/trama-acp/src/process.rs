@@ -391,9 +391,31 @@ async fn drive(driver: Driver<impl acp::ConnectTo<acp::Client> + 'static>) {
         ending,
     } = driver;
     let notifications = routes.clone();
+    let permissions = routes.clone();
+    let elicitations = routes.clone();
+    // Os handlers rodam dentro do loop da conexão: eles só repassam o pedido ao turno, que
+    // responde quando quem chama decide.
     let connection = acp::Client
         .v2()
         .name("trama")
+        .on_receive_request(
+            async move |request: schema::RequestPermissionRequest,
+                        responder: v2::Responder<schema::RequestPermissionResponse>,
+                        _: v2::ConnectionTo<acp::Agent>| {
+                permissions.permission(request, responder);
+                Ok(())
+            },
+            acp::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |request: schema::CreateElicitationRequest,
+                        responder: v2::Responder<schema::CreateElicitationResponse>,
+                        _: v2::ConnectionTo<acp::Agent>| {
+                elicitations.elicitation(request, responder);
+                Ok(())
+            },
+            acp::on_receive_request!(),
+        )
         .on_receive_notification(
             async move |notification: acp::UntypedMessage, _: v2::ConnectionTo<acp::Agent>| {
                 if notification.method() == auth::STATUS_UPDATE {

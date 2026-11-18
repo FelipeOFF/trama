@@ -50,6 +50,15 @@ enum Step {
     Spawn(Vec<String>),
     /// Espera tantos milissegundos.
     SleepMs(u64),
+    /// Manda um pedido ao cliente, como `session/request_permission`, sem esperar a resposta.
+    Request {
+        id: Value,
+        method: String,
+        params: Value,
+    },
+    /// Espera a resposta do cliente ao pedido com este id. As mensagens que chegam antes são
+    /// gravadas e puladas.
+    Response(Value),
     /// Sai na hora com este código, sem responder nada, como um processo que morre.
     Exit(u8),
 }
@@ -212,6 +221,21 @@ impl FakeAgent {
                 std::thread::sleep(Duration::from_millis(millis));
                 None
             }
+            Step::Request { id, method, params } => {
+                self.write(
+                    &json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}),
+                );
+                None
+            }
+            Step::Response(id) => loop {
+                let Some(message) = self.read() else {
+                    eprintln!("fake agent: stdin closed while expecting the response to {id}");
+                    return Some(ExitCode::FAILURE);
+                };
+                if message.get("method").is_none() && message["id"] == id {
+                    break None;
+                }
+            },
             Step::Exit(code) => Some(ExitCode::from(code)),
         }
     }

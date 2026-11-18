@@ -11,6 +11,11 @@
 //! chega como [`TurnEvent::External`], e o último evento é sempre um [`TurnEvent::End`],
 //! concluído, cancelado ou com falha, com os blocos do turno (G08).
 //!
+//! No meio do turno, o agente pede permissão ([`TurnEvent::Permission`]) e faz perguntas
+//! ([`TurnEvent::Elicitation`]); quem chama responde pelo [`Replies`] de
+//! [`TurnStream::replies`]. O que acontece num subagente chega como [`TurnEvent::Child`], e a
+//! [`Session`] para um terminal, uma tool call ou um subagente do agente.
+//!
 //! O [`install::Installer`] instala e atualiza o Claude Agent, e a [`install::Installation`] dele
 //! sobe o agente (G05). O login da conta é do próprio agente: [`Agent::auth_status`] dá o estado,
 //! e [`Agent::terminal_login`] entrega o comando que quem chama roda num terminal (G11).
@@ -28,6 +33,7 @@ pub mod install;
 mod meta;
 mod process;
 mod prompt;
+mod requests;
 mod routes;
 mod session;
 mod setup;
@@ -42,6 +48,10 @@ pub use config::ConfigSetting;
 pub use error::Error;
 pub use process::StartReason;
 pub use prompt::Prompt;
+pub use requests::{
+    ElicitationAnswer, ElicitationMode, ElicitationRequest, PermissionAnswer, PermissionKind,
+    PermissionOption, PermissionRequest, PermissionSubject, Replies, ReplyError, RequestId,
+};
 pub use session::Session;
 pub use setup::{SessionBinding, SessionSetup};
 pub use shell::{login_shell_environment, user_shell};

@@ -7,16 +7,33 @@ use tokio::sync::mpsc;
 use trama_core::external::ExternalEvent;
 use trama_core::{ContentBlock, FailureCategory, StopReason};
 
+use crate::requests::Pending;
+use crate::{ElicitationRequest, PermissionRequest, Replies, RequestId};
+
 /// Um evento de um turno do agente.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "o evento externo é o variante frequente; caixa nele seria uma alocação por evento"
-)]
 pub enum TurnEvent {
     /// Uma atualização do agente, no formato do Trama (G03).
     External(ExternalEvent),
-    /// O fim do turno. É sempre o último evento.
+    /// Uma atualização na sessão de um subagente, para a thread filha dele (G10). O subagente
+    /// foi anunciado antes por um [`ExternalEvent::Subagent`], no turno ou num subagente dele, e
+    /// os eventos dele não entram nos blocos do turno.
+    Child {
+        /// A sessão do subagente.
+        session_id: String,
+        event: ExternalEvent,
+    },
+    /// Um pedido de permissão do agente, que espera a resposta por [`TurnStream::replies`] (G12).
+    Permission(PermissionRequest),
+    /// Uma pergunta estruturada do agente, que espera a resposta por [`TurnStream::replies`]
+    /// (G13).
+    Elicitation(ElicitationRequest),
+    /// O agente avisou que a página de uma elicitation em url terminou.
+    ElicitationComplete { elicitation_id: String },
+    /// O agente desistiu de um pedido antes da resposta. Quem chama não responde mais a ele.
+    Withdrawn(RequestId),
+    /// O fim do turno. É sempre o último evento. Os pedidos que ainda esperavam resposta foram
+    /// interrompidos.
     End(TurnEnd),
 }
 
@@ -66,10 +83,11 @@ impl Failure {
 #[derive(Debug)]
 pub struct TurnStream {
     pub(crate) events: mpsc::Receiver<TurnEvent>,
+    pub(crate) replies: Replies,
 }
 
 impl TurnStream {
-    /// Um turno que termina antes de começar, sem nada enviado ao agente.
+    /// Um turno que termina antes de começar, sem nada enviado ao agente nem pedido dele.
     pub(crate) fn refused(failure: Failure) -> Self {
         let (sender, events) = mpsc::channel(1);
         let end = TurnEvent::End(TurnEnd {
@@ -79,7 +97,17 @@ impl TurnStream {
         sender
             .try_send(end)
             .expect("the channel has room for the end");
-        TurnStream { events }
+        TurnStream {
+            events,
+            replies: Replies {
+                pending: Pending::default(),
+            },
+        }
+    }
+
+    /// Quem responde aos pedidos do agente neste turno.
+    pub fn replies(&self) -> Replies {
+        self.replies.clone()
     }
 
     /// O próximo evento, ou `None` depois do fim.

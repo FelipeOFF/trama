@@ -2358,6 +2358,7 @@ name = "trama-acp"
 version = "0.1.0"
 dependencies = [
  "agent-client-protocol",
+ "base64",
  "flate2",
  "futures-core",
  "reqwest",

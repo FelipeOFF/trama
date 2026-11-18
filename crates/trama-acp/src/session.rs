@@ -6,16 +6,18 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use agent_client_protocol as acp;
 use agent_client_protocol::v2::schema;
 use tokio::sync::mpsc;
+use tokio::task::JoinSet;
 use tokio::time::{self, Instant};
 use tokio_util::sync::CancellationToken;
-use trama_core::external::{self, ConfigOption};
+use trama_core::external::{self, ConfigOption, ExternalEvent};
 use trama_core::{ContentBlock, FailureCategory, StopReason, TurnId};
 
 use crate::process::{Ending, Process, StartReason};
+use crate::requests::{self, Open, Pending};
 use crate::routes::{Inbound, Refusal, RouteId};
 use crate::{
-    ConfigSetting, Error, Failure, Outcome, Prompt, SessionBinding, TurnEnd, TurnEvent, TurnStream,
-    config, prompt, updates,
+    ConfigSetting, Error, Failure, Outcome, Prompt, Replies, RequestId, SessionBinding, TurnEnd,
+    TurnEvent, TurnStream, config, prompt, updates,
 };
 
 /// Quantos eventos esperam na fila quando quem consome lê mais devagar que o agente manda.
@@ -117,6 +119,40 @@ impl Session {
         }
     }
 
+    /// Para um terminal do agente nesta sessão (G04). O fim dele chega como update do terminal.
+    pub async fn cancel_terminal(&self, terminal_id: &str) -> Result<(), Error> {
+        let request = schema::CancelTerminalRequest::new(self.id.clone(), terminal_id.to_owned());
+        self.process
+            .connection
+            .send_request(request)
+            .block_task()
+            .await
+            .map_err(|error| Error::from_acp("terminal/cancel", error))?;
+        Ok(())
+    }
+
+    /// Para uma tool call do agente nesta sessão. O fim dela chega como update do card.
+    pub async fn cancel_tool_call(&self, tool_call_id: &str) -> Result<(), Error> {
+        let request = schema::CancelToolCallRequest::new(self.id.clone(), tool_call_id.to_owned());
+        self.process
+            .connection
+            .send_request(request)
+            .block_task()
+            .await
+            .map_err(|error| Error::from_acp("tool_call/cancel", error))?;
+        Ok(())
+    }
+
+    /// Para o trabalho de um subagente desta sessão, pela sessão dele (G10). A sessão do
+    /// subagente continua, e a mãe pode mandar mensagem a ela de novo.
+    pub fn cancel_subagent(&self, session_id: &str) -> Result<(), Error> {
+        let cancel = schema::CancelSessionNotification::new(schema::SessionId::new(session_id));
+        self.process
+            .connection
+            .send_notification(cancel)
+            .map_err(|error| Error::from_acp("session/cancel", error))
+    }
+
     /// Manda o prompt e devolve o turno aos pedaços, até o `idle` do agente.
     ///
     /// Num turno da thread ([`Prompt::in_turn`]), o transcript que a sessão ainda não viu vai
@@ -158,7 +194,7 @@ impl Session {
         blocks.push(schema::ContentBlock::from(prompt.text));
         let request = schema::PromptRequest::new(self.id.clone(), blocks);
         let request = self.process.connection.prepare_request(request);
-        let pending = request.cancellation_handle();
+        let prompt_request = request.cancellation_handle();
         // A resposta entra na fila do turno na ordem do fio, junto dos updates: o que vem antes
         // dela é do estado anterior da sessão.
         let accepted = route.clone();
@@ -177,6 +213,7 @@ impl Session {
             let _ = route.send(Inbound::Accepted(Err(error)));
         }
 
+        let pending = Pending::default();
         let turn = Turn {
             session: self.id.clone(),
             process: self.process.clone(),
@@ -185,11 +222,16 @@ impl Session {
             route: route.downgrade(),
             inbound,
             cancel,
-            pending,
+            prompt_request,
+            pending: pending.clone(),
+            withdrawals: JoinSet::new(),
             state: self.state.clone(),
         };
         tokio::spawn(turn.run(sender));
-        TurnStream { events }
+        TurnStream {
+            events,
+            replies: Replies { pending },
+        }
     }
 }
 
@@ -206,7 +248,11 @@ struct Turn {
     inbound: mpsc::UnboundedReceiver<Inbound>,
     cancel: CancellationToken,
     /// O `session/prompt`, para o `$/cancel_request` enquanto ele não tem resposta.
-    pending: acp::RequestCancellationHandle,
+    prompt_request: acp::RequestCancellationHandle,
+    /// Os pedidos do agente que esperam a resposta de quem chama.
+    pending: Pending,
+    /// A espera pela desistência do agente, uma por pedido aberto.
+    withdrawals: JoinSet<(RequestId, acp::RequestCancellation)>,
     state: Arc<Mutex<State>>,
 }
 
@@ -230,7 +276,13 @@ impl Turn {
             () = sender.closed() => None,
             outcome = self.read(&mut content, &sender) => Some(outcome),
         };
+        // Nada responde mais aos pedidos deste turno, nem aos que ainda estão na fila.
+        self.pending.interrupt_all(true);
         self.process.routes.close(&self.session, self.route_id);
+        self.inbound.close();
+        while let Ok(inbound) = self.inbound.try_recv() {
+            inbound.interrupt();
+        }
         if let Some(outcome) = outcome {
             let _ = sender
                 .send(TurnEvent::End(TurnEnd { outcome, content }))
@@ -255,6 +307,7 @@ impl Turn {
                 biased;
                 () = self.cancel.cancelled(), if stopping == Stopping::No => {
                     self.send_cancel();
+                    self.pending.interrupt_all(false);
                     stopping = Stopping::Cancelling(Instant::now() + self.process.deadlines.cancel);
                     continue;
                 }
@@ -267,15 +320,24 @@ impl Turn {
                     stopping = Stopping::Closing(Instant::now() + self.process.deadlines.close);
                     continue;
                 }
+                Some(withdrawn) = self.withdrawals.join_next(), if !self.withdrawals.is_empty() => {
+                    if let Ok((id, cancellation)) = withdrawn
+                        && cancellation.is_cancelled()
+                        && self.pending.interrupt(&id)
+                    {
+                        deliver(sender, TurnEvent::Withdrawn(id)).await;
+                    }
+                    continue;
+                }
                 inbound = self.inbound.recv() => inbound,
             };
-            let cancelled = stopping != Stopping::No;
+            let cancelling = stopping != Stopping::No;
             match inbound {
-                None if cancelled => return Outcome::Cancelled,
+                None if cancelling => return Outcome::Cancelled,
                 None => return Outcome::Failed(self.process.ending().await.failure()),
                 Some(Inbound::Accepted(Ok(_))) => accepted = true,
                 // A mensagem não entrou na sessão: nada foi enviado.
-                Some(Inbound::Accepted(Err(_))) if cancelled => return Outcome::Cancelled,
+                Some(Inbound::Accepted(Err(_))) if cancelling => return Outcome::Cancelled,
                 Some(Inbound::Accepted(Err(error))) if is_disconnection(&error) => {
                     return Outcome::Failed(self.process.ending().await.failure());
                 }
@@ -291,20 +353,60 @@ impl Turn {
                     return self.restart_agent();
                 }
                 Some(Inbound::Closed(_)) => return Outcome::Cancelled,
+                Some(Inbound::Permission(request, responder)) => {
+                    let id = RequestId::from(responder.id());
+                    let request = requests::permission(id.clone(), *request);
+                    let options = request
+                        .options
+                        .iter()
+                        .map(|option| option.option_id.clone())
+                        .collect();
+                    let open = Open::Permission { options, responder };
+                    if self.open(id, open, cancelling) {
+                        deliver(sender, TurnEvent::Permission(request)).await;
+                    }
+                }
+                Some(Inbound::Elicitation(request, responder)) => {
+                    let id = RequestId::from(responder.id());
+                    let open = Open::Elicitation(responder);
+                    match requests::elicitation(id.clone(), *request) {
+                        Some(request) => {
+                            if self.open(id, open, cancelling) {
+                                deliver(sender, TurnEvent::Elicitation(request)).await;
+                            }
+                        }
+                        None => open.interrupt(),
+                    }
+                }
+                Some(Inbound::ElicitationComplete(elicitation_id)) => {
+                    deliver(sender, TurnEvent::ElicitationComplete { elicitation_id }).await;
+                }
+                Some(Inbound::Child { session, update }) => {
+                    if let Some(event) = updates::translate(*update) {
+                        let session_id = session.to_string();
+                        deliver(sender, TurnEvent::Child { session_id, event }).await;
+                    }
+                }
                 Some(Inbound::Update(update)) => match *update {
                     schema::SessionUpdate::StateUpdate(schema::StateUpdate::Idle(idle))
                         if accepted =>
                     {
+                        // O trabalho que segue depois do turno entra antes do fim.
+                        if let Some(work) = idle.background {
+                            let event = updates::background(work);
+                            external::apply(content, event.clone());
+                            deliver(sender, TurnEvent::External(event)).await;
+                        }
                         return outcome(idle.stop_reason);
                     }
                     // Um `idle` antes da resposta ao prompt é o estado anterior da sessão, como o
                     // que o agente manda depois do `session/new`.
                     update => {
-                        if let schema::SessionUpdate::ConfigOptionUpdate(update) = &update {
-                            lock(&self.state).config =
-                                config::options(update.config_options.clone());
-                        }
                         if let Some(event) = updates::translate(update) {
+                            // As opções que o agente atualiza viram a config da sessão.
+                            if let ExternalEvent::ConfigOptions(options) = &event {
+                                lock(&self.state).config = options.clone();
+                            }
                             external::apply(content, event.clone());
                             deliver(sender, TurnEvent::External(event)).await;
                         }
@@ -312,6 +414,22 @@ impl Turn {
                 },
             }
         }
+    }
+
+    /// Abre o pedido para quem chama responder. Durante o cancelamento, não há o que responder,
+    /// e o pedido é interrompido na hora.
+    fn open(&mut self, id: RequestId, open: Open, cancelling: bool) -> bool {
+        if cancelling {
+            open.interrupt();
+            return false;
+        }
+        let cancellation = open.cancellation();
+        let watched = id.clone();
+        let watcher = self.withdrawals.spawn(async move {
+            cancellation.cancelled().await;
+            (watched, cancellation)
+        });
+        self.pending.open(id, open, watcher)
     }
 
     /// A sessão cancelada não fechou: o Trama reinicia o agente, o que encerra as outras sessões
@@ -328,7 +446,7 @@ impl Turn {
         if let Err(error) = self.process.connection.send_notification(cancel) {
             tracing::debug!("could not send session/cancel: {error}");
         }
-        if let Err(error) = self.pending.cancel() {
+        if let Err(error) = self.prompt_request.cancel() {
             tracing::debug!("could not send $/cancel_request: {error}");
         }
     }
