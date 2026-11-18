@@ -599,11 +599,13 @@ fn the_first_save_creates_the_missing_folder() {
         .unwrap();
 
     assert!(credentials.path().is_file());
-    assert_eq!(
-        std::fs::read_dir(&folder).unwrap().count(),
-        1,
-        "sobrou arquivo temporário na pasta"
-    );
+    let mut files: Vec<String> = std::fs::read_dir(&folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    files.sort();
+    // Só o arquivo cifrado e a trava das gravações: nenhum temporário sobra.
+    assert_eq!(files, ["credentials.enc", "credentials.lock"]);
 }
 
 #[cfg(unix)]
@@ -647,6 +649,52 @@ fn the_opencode_cli_files_are_looked_up_where_the_cli_keeps_them() {
             home.join(".config/opencode/auth.json"),
         ]
     );
+}
+
+/// Grava um provider por sessão do Trama, as duas ao mesmo tempo na mesma pasta, como dois
+/// processos, e devolve o que uma terceira sessão lê depois.
+fn two_sessions_write_at_once(keys: &MemoryKey) -> Vec<Result<Option<Credential>, String>> {
+    let dir = tempfile::tempdir().unwrap();
+    let start = std::sync::Barrier::new(2);
+    std::thread::scope(|scope| {
+        for (provider, key) in [
+            (ProviderId::Anthropic, "sk-ant-a"),
+            (ProviderId::OpenAi, "sk-openai-b"),
+        ] {
+            // Cada sessão tem o próprio `Credentials`, sem o lock em memória da outra.
+            let session = Credentials::new(dir.path(), keys.clone());
+            let start = &start;
+            scope.spawn(move || {
+                start.wait();
+                session.set(&provider, Credential::api_key(key)).unwrap();
+            });
+        }
+    });
+    let later = Credentials::new(dir.path(), keys.clone());
+    [ProviderId::Anthropic, ProviderId::OpenAi]
+        .iter()
+        .map(|provider| later.get(provider).map_err(|error| error.to_string()))
+        .collect()
+}
+
+#[test]
+fn two_sessions_writing_at_once_keep_both_credentials() {
+    for round in 0..40 {
+        let keys = MemoryKey::empty();
+
+        let read = two_sessions_write_at_once(&keys);
+
+        assert_eq!(
+            read,
+            [
+                Ok(Some(Credential::api_key("sk-ant-a"))),
+                Ok(Some(Credential::api_key("sk-openai-b"))),
+            ],
+            "rodada {round}"
+        );
+        // A primeira gravação cria a chave; a outra sessão usa a mesma.
+        assert_eq!(keys.stores(), 1, "rodada {round}");
+    }
 }
 
 /// Um ambiente com só estas variáveis.
