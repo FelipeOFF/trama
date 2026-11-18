@@ -2,8 +2,9 @@
 //!
 //! Um [`Runtime`] abre o banco de uma [`Instance`] e é o dono único dele: a conexão fica numa
 //! thread própria, e o código async fala com ela por mensagens. O runtime resolve o workspace de
-//! um diretório, abre threads e executa os turnos delas contra o provider, gravando o parcial da
-//! resposta enquanto ela chega (H20) e o fim do turno numa transação só.
+//! um diretório, abre threads ou manda o prompt a uma que já existe e executa os turnos delas
+//! contra o provider, gravando o parcial da resposta enquanto ela chega (H20) e o fim do turno
+//! numa transação só. Também lista as threads de um workspace e lê o transcript delas.
 //!
 //! Cada turno em execução tem um [`TurnHandle`]: os [`TurnEvent`]s chegam por ele enquanto o
 //! turno anda, e o [`TurnOutcome`] sai dele no fim. O CLI e a UI são clientes desta API.
@@ -19,6 +20,7 @@ mod model;
 mod options;
 mod provider_turn;
 mod runtime;
+mod threads;
 mod turn;
 
 pub use error::RuntimeError;
@@ -26,6 +28,7 @@ pub use instance::Instance;
 pub use model::{DEFAULT_MODEL, DEFAULT_PROVIDER};
 pub use options::Options;
 pub use runtime::{Runtime, WorkspaceOpened};
-pub use trama_db::{OpenWarning, Opened};
+pub use threads::ThreadSummary;
+pub use trama_db::{OpenWarning, Opened, Transcript, TurnRecord};
 pub use trama_llm::CancellationToken;
 pub use turn::{Prompt, TurnEvent, TurnHandle, TurnOutcome};

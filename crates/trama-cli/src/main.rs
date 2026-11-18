@@ -7,6 +7,7 @@
 mod args;
 mod output;
 mod run;
+mod thread;
 
 use std::io::{self, Write};
 use std::process::ExitCode;
@@ -43,6 +44,7 @@ fn main() -> ExitCode {
     let status = runtime.block_on(async {
         match cli.command {
             Command::Run(args) => run::run(args).await,
+            Command::Thread(args) => thread::run(args).await,
         }
     });
     ExitCode::from(status)

@@ -1,6 +1,7 @@
 use std::io;
 use std::path::PathBuf;
 
+use trama_core::{ThreadId, TurnId};
 use trama_db::DbError;
 
 /// Erros do runtime.
@@ -18,6 +19,19 @@ pub enum RuntimeError {
     /// O banco recusou a operação.
     #[error(transparent)]
     Db(#[from] DbError),
+    /// A thread está arquivada e não aceita prompt até ser desarquivada (D10).
+    #[error("a thread {thread} está arquivada e não aceita prompt até ser desarquivada")]
+    ThreadArchived { thread: ThreadId },
+    /// O caminho registrado do checkout da thread não existe mais (D05).
+    #[error(
+        "a thread {thread} não aceita prompt: o checkout dela não existe mais em {}; abra o \
+         checkout no caminho novo",
+        root.display()
+    )]
+    CheckoutUnavailable { thread: ThreadId, root: PathBuf },
+    /// A thread já tem um turno aberto. Até a fila (H08), o prompt é recusado.
+    #[error("a thread {thread} já tem um turno aberto ({turn}); espere ele terminar")]
+    TurnOpen { thread: ThreadId, turn: TurnId },
     /// O runtime parou antes de terminar a operação, como a thread do banco que caiu.
     #[error("o runtime parou antes de terminar a operação")]
     Stopped,
