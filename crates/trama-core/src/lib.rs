@@ -17,12 +17,12 @@ pub mod turn;
 pub mod workspace;
 
 pub use evolution::{Decoded, EvolutionError, Evolving, Step};
-pub use hooks::{HookEvent, UnknownHookEvent};
+pub use hooks::{HookEvent, StopFailureError, TurnEndHook, UnknownHookEvent};
 pub use ids::{
     CheckoutId, DatabaseId, FileId, IdError, MessageId, QueuedId, RepositoryId, RunnerId, ThreadId,
     TimelineId, TreeId, TurnId, WorkspaceId,
 };
-pub use message::{ContentBlock, Message, MessageContent, Role};
+pub use message::{ContentBlock, Message, MessageContent, Reasoning, Role};
 pub use names::UnknownName;
 pub use queue::QueuedMessage;
 pub use runner::{Runner, RunnerKind};

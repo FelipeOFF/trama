@@ -18,6 +18,17 @@ pub enum DbError {
         /// A última versão de schema que este binário conhece.
         supported: u32,
     },
+    /// Depois da migration, uma linha de `table` apontaria para uma linha que não existe; a
+    /// migration não foi gravada.
+    #[error(
+        "a migration {version} deixaria uma linha de {table} apontando para uma linha que não existe"
+    )]
+    BrokenReference {
+        /// A versão da migration recusada.
+        version: u32,
+        /// A tabela com a referência quebrada.
+        table: String,
+    },
     /// Um pragma da conexão não ficou com o valor exigido.
     #[error("a conexão não aceitou {pragma} = {expected}; ficou {actual}")]
     Pragma {

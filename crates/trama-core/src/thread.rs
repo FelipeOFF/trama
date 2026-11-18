@@ -87,7 +87,7 @@ mod tests {
             assert_eq!(ThreadStatus::derive(Some(&open)), ThreadStatus::Running);
         }
         let failed = TurnState::Failed {
-            category: FailureCategory::Auth,
+            category: FailureCategory::Authentication,
             message: "chave inválida".to_owned(),
             resume_at: None,
         };
