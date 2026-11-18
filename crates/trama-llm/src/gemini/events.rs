@@ -4,6 +4,7 @@
 //! Não há evento final: a resposta acaba quando o corpo fecha, depois do `finishReason`.
 
 use std::collections::VecDeque;
+use std::hash::{BuildHasher, RandomState};
 
 use serde::Deserialize;
 use serde_json::{Map, Value};
@@ -12,23 +13,63 @@ use trama_core::{FailureCategory, Reasoning, StopReason, TokenUsage};
 use crate::sse::SseEvent;
 use crate::stream::{SseMapper, Step};
 use crate::tool_use::ToolUses;
-use crate::{Failure, StreamEvent};
+use crate::{Failure, StreamEvent, failure};
 
 /// O erro da API, no formato `google.rpc.Status`, no corpo de uma resposta de erro. O código gRPC
 /// (`status`) não muda a categoria, como na referência.
 #[derive(Debug, Deserialize)]
 pub(super) struct ApiError {
+    /// O status HTTP do erro, que no meio do stream não vem na resposta.
     #[serde(default)]
-    pub(super) message: String,
+    code: Option<u16>,
     #[serde(default)]
-    pub(super) details: Vec<ErrorDetail>,
+    message: String,
+    #[serde(default)]
+    details: Vec<ErrorDetail>,
 }
 
 /// Um item de `error.details`; só o `reason` do `ErrorInfo` interessa.
 #[derive(Debug, Deserialize)]
-pub(super) struct ErrorDetail {
+struct ErrorDetail {
     #[serde(default)]
-    pub(super) reason: Option<String>,
+    reason: Option<String>,
+}
+
+/// O `reason` do `ErrorInfo` de uma chave recusada.
+const API_KEY_INVALID: &str = "API_KEY_INVALID";
+
+/// O começo da mensagem de uma chave recusada.
+const KEY_NOT_VALID: &str = "API key not valid.";
+
+/// A falha de um erro da API, como na referência (F08): a chave inválida num 400 é
+/// `Authentication`, e o resto segue o status HTTP, com a mensagem do erro. O código gRPC não
+/// muda a categoria.
+///
+/// `status` é o da resposta; no meio do stream não há, e vale o `code` do erro.
+pub(super) fn api_failure(status: Option<u16>, error: ApiError) -> Failure {
+    let rejected = error
+        .details
+        .iter()
+        .any(|detail| detail.reason.as_deref() == Some(API_KEY_INVALID));
+    let code = status.or(error.code).unwrap_or(0);
+    Failure::new(
+        category(code, &error.message, rejected),
+        status,
+        error.message,
+    )
+}
+
+/// A falha de um corpo de erro que não é JSON, pelo status e pelo texto cru.
+pub(super) fn unreadable_failure(status: u16, body: String) -> Failure {
+    Failure::new(category(status, &body, false), Some(status), body)
+}
+
+fn category(status: u16, message: &str, key_rejected: bool) -> FailureCategory {
+    if status == 400 && (key_rejected || message.starts_with(KEY_NOT_VALID)) {
+        FailureCategory::Authentication
+    } else {
+        failure::from_http_status(status, message)
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -56,6 +97,9 @@ struct Response {
     usage_metadata: Option<UsageMetadata>,
     #[serde(default)]
     response_id: Option<String>,
+    /// O erro que a API manda no lugar da resposta, no meio do stream.
+    #[serde(default)]
+    error: Option<ApiError>,
 }
 
 /// Por que o prompt foi barrado, quando foi.
@@ -165,6 +209,8 @@ impl UsageMetadata {
 #[derive(Debug, Default)]
 pub(super) struct GenerateContent {
     started: bool,
+    /// O `responseId` da API.
+    response_id: Option<String>,
     /// Os contadores até aqui e o último uso emitido.
     counters: UsageMetadata,
     usage: Option<TokenUsage>,
@@ -258,11 +304,23 @@ impl GenerateContent {
     /// Os passos de uma chamada, que chega com o input inteiro.
     fn function_call(&mut self, call: FunctionCall, steps: &mut VecDeque<Step>) {
         let index = self.new_block();
-        let id = call.id.unwrap_or_else(|| format!("call_{index}"));
+        let id = call
+            .id
+            .filter(|id| !id.is_empty())
+            .unwrap_or_else(|| format!("{}-{index}", self.response_id()));
         let args = call.args.unwrap_or_else(|| Value::Object(Map::new()));
         steps.push_back(self.tool_uses.start(index, id, call.name));
         steps.extend(self.tool_uses.push(index, &args.to_string()));
         steps.extend(self.tool_uses.finish(index));
+    }
+
+    /// O id da resposta, que dá o começo do id de uma chamada que veio sem um. Sem o
+    /// `responseId` da API, é sorteado, para não repetir o de outra resposta da thread.
+    fn response_id(&mut self) -> &str {
+        self.response_id.get_or_insert_with(|| {
+            let bits = RandomState::new().hash_one(self.next);
+            format!("{bits:016x}")
+        })
     }
 
     /// O bloco da assinatura de uma parte que não é pensamento.
@@ -289,9 +347,16 @@ impl SseMapper for GenerateContent {
                 return;
             }
         };
+        if let Some(error) = response.error {
+            steps.push_back(Step::Failed(api_failure(None, error)));
+            return;
+        }
         if !self.started {
             self.started = true;
             let id = response.response_id.unwrap_or_default();
+            if !id.is_empty() {
+                self.response_id = Some(id.clone());
+            }
             steps.push_back(Step::Event(StreamEvent::MessageStart { id }));
         }
         let blocked = response

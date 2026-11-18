@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use serde_json::{Value, json};
 use trama_core::{ContentBlock, Reasoning, Role};
 
-use crate::{Request, ToolChoice};
+use crate::{Request, Thinking, ToolChoice};
 
 /// O corpo do request.
 ///
@@ -44,6 +44,23 @@ pub(super) fn body(request: &Request) -> Value {
     });
     if !system.is_empty() {
         body["systemInstruction"] = json!({ "parts": [{ "text": system.join("\n\n") }] });
+    }
+    // Com thinking, o request pede os resumos do pensamento, que o stream mostra.
+    let thinking = match request.thinking {
+        Thinking::Off => None,
+        Thinking::Budget { tokens } => {
+            Some(json!({ "includeThoughts": true, "thinkingBudget": tokens }))
+        }
+        Thinking::Adaptive { effort: None } => Some(json!({ "includeThoughts": true })),
+        Thinking::Adaptive {
+            effort: Some(effort),
+        } => Some(json!({
+            "includeThoughts": true,
+            "thinkingLevel": effort.as_str().to_ascii_uppercase(),
+        })),
+    };
+    if let Some(thinking) = thinking {
+        body["generationConfig"]["thinkingConfig"] = thinking;
     }
     if !request.tools.is_empty() {
         let declarations: Vec<Value> = request

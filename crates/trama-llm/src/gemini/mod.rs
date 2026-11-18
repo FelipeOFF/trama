@@ -19,12 +19,6 @@ use crate::{EventStream, Failure, Model, ModelsFuture, Provider, Request, RetryP
 /// O endereço base da API do Gemini.
 pub const DEFAULT_BASE_URL: &str = "https://generativelanguage.googleapis.com";
 
-/// O `reason` do `ErrorInfo` de uma chave recusada.
-const API_KEY_INVALID: &str = "API_KEY_INVALID";
-
-/// O começo da mensagem de uma chave recusada.
-const KEY_NOT_VALID: &str = "API key not valid.";
-
 /// O Gemini, com uma chave de API e um endereço base.
 #[derive(Clone)]
 pub struct Gemini {
@@ -213,9 +207,8 @@ async fn open(
     }
 }
 
-/// A falha de uma resposta com status de erro (F08), como na referência: a chave inválida é
-/// `Authentication`, e o resto segue o status HTTP, com a mensagem do corpo. O corpo cortado é
-/// erro de rede.
+/// A falha de uma resposta com status de erro, com o `retry-after` dela. O corpo cortado é erro
+/// de rede.
 async fn error_response(response: reqwest::Response) -> Failure {
     let status = response.status().as_u16();
     let retry_after = failure::retry_after(response.headers());
@@ -223,22 +216,10 @@ async fn error_response(response: reqwest::Response) -> Failure {
         Ok(body) => body,
         Err(error) => return stream::network(&error),
     };
-    let (message, key_rejected) = match events::api_error(&body) {
-        Some(error) => {
-            let rejected = error
-                .details
-                .iter()
-                .any(|detail| detail.reason.as_deref() == Some(API_KEY_INVALID));
-            (error.message, rejected)
-        }
-        None => (body, false),
+    let mut failure = match events::api_error(&body) {
+        Some(error) => events::api_failure(Some(status), error),
+        None => events::unreadable_failure(status, body),
     };
-    let category = if status == 400 && (key_rejected || message.starts_with(KEY_NOT_VALID)) {
-        FailureCategory::Authentication
-    } else {
-        failure::from_http_status(status, &message)
-    };
-    let mut failure = Failure::new(category, Some(status), message);
     failure.retry_after = retry_after;
     failure
 }

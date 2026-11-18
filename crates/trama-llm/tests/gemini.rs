@@ -7,8 +7,8 @@ use common::{Ending, Reply, TestServer, blocks, collect, message, next};
 use serde_json::json;
 use trama_core::{ContentBlock, FailureCategory, Reasoning, Role, StopReason, TokenUsage};
 use trama_llm::{
-    CancellationToken, Failure, Outcome, Provider, Request, StreamEnd, StreamEvent, ToolChoice,
-    ToolDefinition,
+    CancellationToken, Effort, Failure, Outcome, Provider, Request, StreamEnd, StreamEvent,
+    Thinking, ToolChoice, ToolDefinition,
 };
 
 fn text(text: &str) -> ContentBlock {
@@ -698,4 +698,97 @@ async fn the_usage_splits_the_cached_prompt_and_counts_the_thoughts_as_output() 
         cache_write: 0,
     };
     assert_eq!(usages, [cached(0), cached(15)]);
+}
+
+#[tokio::test]
+async fn the_thinking_of_the_request_goes_in_the_thinking_config_with_the_summaries() {
+    let server = TestServer::start().await;
+    let cases = [
+        (Thinking::Off, None),
+        (
+            Thinking::Budget { tokens: 8192 },
+            Some(json!({ "includeThoughts": true, "thinkingBudget": 8192 })),
+        ),
+        (
+            Thinking::Adaptive { effort: None },
+            Some(json!({ "includeThoughts": true })),
+        ),
+        (
+            Thinking::Adaptive {
+                effort: Some(Effort::Minimal),
+            },
+            Some(json!({ "includeThoughts": true, "thinkingLevel": "MINIMAL" })),
+        ),
+        (
+            Thinking::Adaptive {
+                effort: Some(Effort::High),
+            },
+            Some(json!({ "includeThoughts": true, "thinkingLevel": "HIGH" })),
+        ),
+    ];
+    for (thinking, _) in &cases {
+        server.reply(Reply::sse(last(
+            "resp_1",
+            json!([{ "text": "ok" }]),
+            "STOP",
+            usage_metadata(9, 1),
+        )));
+        let mut request = Request::new(MODEL, vec![message(Role::User, "Pense")], 1024);
+        request.thinking = *thinking;
+        collect(provider(&server).stream(request, CancellationToken::new())).await;
+    }
+
+    let sent = server.requests();
+    for ((thinking, expected), sent) in cases.iter().zip(&sent) {
+        let config = &sent.json()["generationConfig"];
+        assert_eq!(config["maxOutputTokens"], 1024, "{thinking:?}");
+        assert_eq!(
+            config.get("thinkingConfig"),
+            expected.as_ref(),
+            "{thinking:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_call_without_an_id_gets_one_that_does_not_repeat_across_replies() {
+    let call = json!({ "functionCall": { "name": "ler", "args": {} } });
+    let server = TestServer::start().await;
+    for response_id in ["resp_a", "resp_b"] {
+        server.reply(Reply::sse(last(
+            response_id,
+            json!([call, call]),
+            "STOP",
+            usage_metadata(9, 1),
+        )));
+    }
+    let mut no_response_id = chunk(json!({
+        "candidates": [{
+            "content": { "role": "model", "parts": [call] },
+            "finishReason": "STOP"
+        }],
+    }));
+    no_response_id.push_str(&no_response_id.clone());
+    server.reply(Reply::sse(no_response_id));
+
+    let mut ids = Vec::new();
+    for _ in 0..3 {
+        let events = collect(ask(&server, "Leia")).await;
+        let Some(StreamEvent::End(end)) = events.last() else {
+            panic!("o stream não terminou com o fim: {events:?}");
+        };
+        ids.extend(end.content.iter().filter_map(|block| match block {
+            ContentBlock::ToolUse { id, .. } => Some(id.clone()),
+            _ => None,
+        }));
+    }
+
+    assert_eq!(ids[..4], ["resp_a-0", "resp_a-1", "resp_b-0", "resp_b-1"]);
+    assert_eq!(ids.len(), 6);
+    assert_ne!(ids[4], ids[5]);
+    assert!(
+        ids[4..]
+            .iter()
+            .all(|id| !id.is_empty() && !ids[..4].contains(id))
+    );
 }

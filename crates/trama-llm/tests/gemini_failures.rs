@@ -5,7 +5,7 @@ mod common;
 
 use std::time::Duration;
 
-use common::gemini::{MODEL, api_error, last, usage_metadata};
+use common::gemini::{MODEL, api_error, chunk, last, parts, usage_metadata};
 use common::{Reply, TestServer, collect, message};
 use serde_json::json;
 use trama_core::{FailureCategory, Role, StopReason};
@@ -184,4 +184,35 @@ async fn the_retry_after_header_is_kept_in_the_failure() {
 
     assert_eq!(failure.category, FailureCategory::RateLimited);
     assert_eq!(failure.retry_after, Some(Duration::from_secs(7)));
+}
+
+#[tokio::test]
+async fn an_error_in_the_middle_of_the_stream_fails_with_its_category_and_the_partial_reply() {
+    let server = TestServer::start().await;
+    server.reply(Reply::sse(
+        parts("resp_1", json!([{ "text": "Começo" }]))
+            + &chunk(json!({
+                "error": { "code": 503, "message": "The model is overloaded.", "status": "UNAVAILABLE" }
+            })),
+    ));
+
+    let events = collect(ask_with(&server, RetryPolicy::never())).await;
+
+    let Some(StreamEvent::End(end)) = events.last() else {
+        panic!("o stream não terminou com o fim: {events:?}");
+    };
+    assert_eq!(
+        end.outcome,
+        Outcome::Failed(Failure::new(
+            FailureCategory::Overloaded,
+            None,
+            "The model is overloaded.",
+        ))
+    );
+    assert_eq!(
+        end.content,
+        [trama_core::ContentBlock::Text {
+            text: "Começo".to_owned()
+        }]
+    );
 }
