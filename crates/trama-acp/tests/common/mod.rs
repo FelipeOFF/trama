@@ -85,6 +85,20 @@ pub async fn next(stream: &mut TurnStream) -> Option<TurnEvent> {
     within(stream.next()).await
 }
 
+/// Espera até `read` achar o que procura, por no máximo [`PATIENCE`]. Serve para o que o agente
+/// falso grava depois de o teste já ter visto o turno.
+pub async fn eventually<T>(mut read: impl FnMut() -> Option<T>) -> T {
+    within(async {
+        loop {
+            if let Some(found) = read() {
+                return found;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+}
+
 /// Espera `future` por no máximo [`PATIENCE`].
 pub async fn within<F: Future>(future: F) -> F::Output {
     tokio::time::timeout(PATIENCE, future)

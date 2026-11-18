@@ -4,16 +4,50 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use agent_client_protocol as acp;
-use agent_client_protocol::v2::schema;
+use agent_client_protocol::v2::{self, schema};
 use tokio::sync::mpsc;
+
+use crate::requests::{self, Open};
 
 /// O que chega ao turno aberto de uma sessão, na ordem do fio.
 #[derive(Debug)]
 pub(crate) enum Inbound {
     /// Um `session/update` da sessão.
     Update(Box<schema::SessionUpdate>),
+    /// Um `session/update` de um subagente da sessão, direto ou de um subagente dele.
+    Child {
+        session: schema::SessionId,
+        update: Box<schema::SessionUpdate>,
+    },
+    /// Um pedido de permissão da sessão ou de um subagente dela.
+    Permission(
+        Box<schema::RequestPermissionRequest>,
+        v2::Responder<schema::RequestPermissionResponse>,
+    ),
+    /// Um pedido de elicitation da sessão ou de um subagente dela.
+    Elicitation(
+        Box<schema::CreateElicitationRequest>,
+        v2::Responder<schema::CreateElicitationResponse>,
+    ),
+    /// O agente avisou que a elicitation em url terminou.
+    ElicitationComplete(String),
     /// A resposta do `session/prompt` do turno.
     Accepted(Result<schema::PromptResponse, acp::Error>),
+}
+
+impl Inbound {
+    /// Um pedido que não tem quem responda é interrompido; o resto some.
+    pub(crate) fn interrupt(self) {
+        match self {
+            Inbound::Permission(_, responder) => Open::Permission {
+                options: Vec::new(),
+                responder,
+            }
+            .interrupt(),
+            Inbound::Elicitation(_, responder) => Open::Elicitation(responder).interrupt(),
+            _ => {}
+        }
+    }
 }
 
 /// A rota aberta de uma sessão, para quem a abriu tirá-la sem tirar a de um turno mais novo.
@@ -31,6 +65,30 @@ pub(crate) struct Routes(Arc<Mutex<Option<Table>>>);
 struct Table {
     next: u64,
     open: HashMap<schema::SessionId, (RouteId, mpsc::UnboundedSender<Inbound>)>,
+    /// A sessão mãe de cada subagente anunciado. O vínculo não acaba com o trabalho do subagente:
+    /// a mãe pode mandar mensagem a ele de novo.
+    parents: HashMap<schema::SessionId, schema::SessionId>,
+    /// A sessão de cada elicitation em url, para o aviso de que ela terminou.
+    urls: HashMap<schema::ElicitationId, schema::SessionId>,
+}
+
+impl Table {
+    /// A rota que recebe o que chega a `session`: a dela ou a da sessão mais próxima acima dela
+    /// com turno aberto. O booleano diz se `session` é um subagente dessa sessão.
+    fn route(
+        &self,
+        session: &schema::SessionId,
+    ) -> Option<(&mpsc::UnboundedSender<Inbound>, bool)> {
+        let mut current = session;
+        // Uma volta a mais que os vínculos: um ciclo, que o agente não deveria mandar, para aqui.
+        for _ in 0..=self.parents.len() {
+            if let Some((_, route)) = self.open.get(current) {
+                return Some((route, current != session));
+            }
+            current = self.parents.get(current)?;
+        }
+        None
+    }
 }
 
 impl Default for Routes {
@@ -69,6 +127,9 @@ impl Routes {
     /// Entrega uma notificação do agente ao turno da sessão dela. Update malformado é ignorado.
     pub(crate) fn deliver(&self, notification: acp::UntypedMessage) {
         let (method, params) = notification.into_parts();
+        if method == "elicitation/complete" {
+            return self.complete(params);
+        }
         if method != "session/update" {
             return;
         }
@@ -79,10 +140,100 @@ impl Routes {
                 return;
             }
         };
-        if let Some(table) = self.lock().as_ref()
-            && let Some((_, route)) = table.open.get(&notification.session_id)
+        let mut table = self.lock();
+        let Some(table) = table.as_mut() else {
+            return;
+        };
+        if let schema::SessionUpdate::SubagentUpdate(subagent) = &notification.update {
+            table
+                .parents
+                .entry(subagent.session_id.clone())
+                .or_insert_with(|| notification.session_id.clone());
+        }
+        let Some((route, child)) = table.route(&notification.session_id) else {
+            tracing::debug!(
+                "dropped an update for ACP session {} with no open turn",
+                notification.session_id
+            );
+            return;
+        };
+        let update = Box::new(notification.update);
+        let _ = route.send(if child {
+            Inbound::Child {
+                session: notification.session_id,
+                update,
+            }
+        } else {
+            Inbound::Update(update)
+        });
+    }
+
+    /// Entrega um pedido de permissão ao turno da sessão que pede. Sem turno aberto, não há quem
+    /// responda, e o pedido é interrompido.
+    pub(crate) fn permission(
+        &self,
+        request: schema::RequestPermissionRequest,
+        responder: v2::Responder<schema::RequestPermissionResponse>,
+    ) {
+        let session = request.session_id.clone();
+        self.send(&session, Inbound::Permission(Box::new(request), responder));
+    }
+
+    /// Entrega uma elicitation ao turno da sessão que pergunta. A que não é de uma sessão, ou
+    /// num modo que o Trama não mostra, não tem quem responda e é cancelada.
+    pub(crate) fn elicitation(
+        &self,
+        request: schema::CreateElicitationRequest,
+        responder: v2::Responder<schema::CreateElicitationResponse>,
+    ) {
+        let Some(session) = requests::elicitation_session(&request).cloned() else {
+            tracing::warn!("cancelled an ACP elicitation that nobody in a turn may answer");
+            return Open::Elicitation(responder).interrupt();
+        };
+        if let schema::ElicitationMode::Url(url) = &request.mode
+            && let Some(table) = self.lock().as_mut()
         {
-            let _ = route.send(Inbound::Update(Box::new(notification.update)));
+            table
+                .urls
+                .insert(url.elicitation_id.clone(), session.clone());
+        }
+        self.send(&session, Inbound::Elicitation(Box::new(request), responder));
+    }
+
+    /// Avisa o turno que a elicitation em url terminou.
+    fn complete(&self, params: serde_json::Value) {
+        let complete: schema::CompleteElicitationNotification = match serde_json::from_value(params)
+        {
+            Ok(complete) => complete,
+            Err(error) => {
+                tracing::warn!("ignored a malformed ACP elicitation completion: {error}");
+                return;
+            }
+        };
+        let mut table = self.lock();
+        let Some(table) = table.as_mut() else {
+            return;
+        };
+        let Some(session) = table.urls.remove(&complete.elicitation_id) else {
+            tracing::debug!("ignored the completion of an unknown ACP elicitation");
+            return;
+        };
+        if let Some((route, _)) = table.route(&session) {
+            let _ = route.send(Inbound::ElicitationComplete(
+                complete.elicitation_id.to_string(),
+            ));
+        }
+    }
+
+    /// Manda `inbound` à rota que atende `session`, ou o interrompe quando não há nenhuma.
+    fn send(&self, session: &schema::SessionId, inbound: Inbound) {
+        let unrouted = match self.lock().as_ref().and_then(|table| table.route(session)) {
+            Some((route, _)) => route.send(inbound).err().map(|unsent| unsent.0),
+            None => Some(inbound),
+        };
+        if let Some(inbound) = unrouted {
+            tracing::debug!("interrupted an ACP request for session {session} with no open turn");
+            inbound.interrupt();
         }
     }
 

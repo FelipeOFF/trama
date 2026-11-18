@@ -63,6 +63,16 @@ impl Script {
         self.update(session, update)
     }
 
+    /// Manda um pedido ao cliente, sem esperar a resposta.
+    pub fn request(self, id: Value, method: &str, params: Value) -> Self {
+        self.step(json!({"request": {"id": id, "method": method, "params": params}}))
+    }
+
+    /// Espera a resposta do cliente ao pedido `id`.
+    pub fn response(self, id: Value) -> Self {
+        self.step(json!({"response": id}))
+    }
+
     /// O processo morre com este código.
     pub fn exit(self, code: u8) -> Self {
         self.step(json!({"exit": code}))
@@ -148,7 +158,9 @@ impl FakeAgent {
         let Ok(text) = std::fs::read_to_string(self.record()) else {
             return Vec::new();
         };
-        text.lines()
+        // Uma linha sem o fim ainda está sendo escrita pelo agente.
+        text.split_inclusive('\n')
+            .filter(|line| line.ends_with('\n'))
             .map(|line| serde_json::from_str(line).unwrap())
             .collect()
     }
@@ -159,6 +171,18 @@ impl FakeAgent {
             .into_iter()
             .filter(|message| message["method"] == method)
             .map(|message| message["params"].clone())
+            .collect()
+    }
+
+    /// As respostas que o cliente deu ao pedido `id`, em ordem: o `result`, ou `{"error": …}`.
+    pub fn answers(&self, id: &Value) -> Vec<Value> {
+        self.received()
+            .into_iter()
+            .filter(|message| message.get("method").is_none() && message["id"] == *id)
+            .map(|message| match message.get("result") {
+                Some(result) => result.clone(),
+                None => json!({"error": message["error"]}),
+            })
             .collect()
     }
 
