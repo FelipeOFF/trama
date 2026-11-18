@@ -1,0 +1,298 @@
+//! Servidor local de teste (F16): HTTP/1.1 escrito à mão sobre tokio.
+//!
+//! Cada conexão recebe um request, que fica registrado com headers e corpo, e responde com a
+//! próxima [`Reply`] da fila, na ordem em que foram roteirizadas. O corpo sai em
+//! `transfer-encoding: chunked`, um chunk por pedaço, então o cliente recebe cada pedaço sozinho.
+//! A conexão fecha depois de cada resposta.
+//!
+//! Para estender (WebSocket, rotas por caminho), o ponto de entrada é [`serve`]: ele lê o request
+//! e decide o que responder.
+
+use std::collections::VecDeque;
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::task::JoinHandle;
+
+/// Um request que chegou ao servidor.
+#[derive(Debug, Clone)]
+pub struct Recorded {
+    pub method: String,
+    /// O caminho, com a query.
+    pub path: String,
+    /// Os headers na ordem em que chegaram, com o nome em minúsculas.
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
+impl Recorded {
+    /// O valor do header `name`, se veio.
+    pub fn header(&self, name: &str) -> Option<&str> {
+        let name = name.to_ascii_lowercase();
+        self.headers
+            .iter()
+            .find(|(key, _)| *key == name)
+            .map(|(_, value)| value.as_str())
+    }
+
+    /// O corpo lido como JSON.
+    pub fn json(&self) -> serde_json::Value {
+        serde_json::from_slice(&self.body).expect("o corpo do request não é JSON")
+    }
+}
+
+/// Um pedaço do corpo da resposta.
+#[derive(Debug, Clone)]
+pub enum Piece {
+    /// Bytes que vão num chunk só.
+    Bytes(Vec<u8>),
+    /// Uma pausa antes do próximo pedaço.
+    Pause(Duration),
+}
+
+/// Como a resposta termina depois do último pedaço.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ending {
+    /// Fecha o corpo direito e a conexão.
+    Finish,
+    /// Fecha a conexão sem fechar o corpo, como uma queda de rede no meio do stream.
+    Cut,
+    /// Deixa a conexão aberta e parada até o cliente desistir.
+    Hang,
+}
+
+/// Uma resposta roteirizada.
+#[derive(Debug, Clone)]
+pub struct Reply {
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<Piece>,
+    pub ending: Ending,
+}
+
+impl Reply {
+    /// Um 200 com `text/event-stream` e o corpo num pedaço só.
+    pub fn sse(body: impl Into<String>) -> Self {
+        Reply {
+            status: 200,
+            headers: vec![("content-type".to_owned(), "text/event-stream".to_owned())],
+            body: vec![Piece::Bytes(body.into().into_bytes())],
+            ending: Ending::Finish,
+        }
+    }
+
+    /// Uma resposta com `status` e um corpo JSON.
+    pub fn json(status: u16, body: serde_json::Value) -> Self {
+        Reply {
+            status,
+            headers: vec![("content-type".to_owned(), "application/json".to_owned())],
+            body: vec![Piece::Bytes(body.to_string().into_bytes())],
+            ending: Ending::Finish,
+        }
+    }
+
+    /// Acrescenta um header.
+    pub fn header(mut self, name: &str, value: &str) -> Self {
+        self.headers.push((name.to_owned(), value.to_owned()));
+        self
+    }
+
+    /// Reparte o corpo em pedaços de no máximo `size` bytes, sem respeitar linhas nem caracteres.
+    pub fn in_pieces(mut self, size: usize) -> Self {
+        let bytes = self.body_bytes();
+        self.body = bytes
+            .chunks(size)
+            .map(|piece| Piece::Bytes(piece.to_vec()))
+            .collect();
+        self
+    }
+
+    /// Acrescenta um pedaço ao corpo.
+    pub fn then(mut self, piece: Piece) -> Self {
+        self.body.push(piece);
+        self
+    }
+
+    /// Troca o fim da resposta.
+    pub fn ending(mut self, ending: Ending) -> Self {
+        self.ending = ending;
+        self
+    }
+
+    fn body_bytes(&self) -> Vec<u8> {
+        self.body
+            .iter()
+            .filter_map(|piece| match piece {
+                Piece::Bytes(bytes) => Some(bytes.as_slice()),
+                Piece::Pause(_) => None,
+            })
+            .flatten()
+            .copied()
+            .collect()
+    }
+}
+
+#[derive(Debug, Default)]
+struct State {
+    replies: VecDeque<Reply>,
+    requests: Vec<Recorded>,
+}
+
+/// O servidor, ouvindo numa porta livre de `127.0.0.1` até ser descartado.
+#[derive(Debug)]
+pub struct TestServer {
+    addr: SocketAddr,
+    state: Arc<Mutex<State>>,
+    accept: JoinHandle<()>,
+}
+
+impl TestServer {
+    /// Sobe o servidor sem nenhuma resposta roteirizada.
+    pub async fn start() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let state = Arc::new(Mutex::new(State::default()));
+        let accept = tokio::spawn(accept(listener, Arc::clone(&state)));
+        TestServer {
+            addr,
+            state,
+            accept,
+        }
+    }
+
+    /// O endereço base, como `http://127.0.0.1:1234`.
+    pub fn base_url(&self) -> String {
+        format!("http://{}", self.addr)
+    }
+
+    /// Põe uma resposta no fim da fila; cada request leva a primeira da fila.
+    pub fn reply(&self, reply: Reply) {
+        self.state.lock().unwrap().replies.push_back(reply);
+    }
+
+    /// Os requests recebidos até aqui, na ordem de chegada.
+    pub fn requests(&self) -> Vec<Recorded> {
+        self.state.lock().unwrap().requests.clone()
+    }
+}
+
+impl Drop for TestServer {
+    fn drop(&mut self) {
+        self.accept.abort();
+    }
+}
+
+async fn accept(listener: TcpListener, state: Arc<Mutex<State>>) {
+    while let Ok((socket, _)) = listener.accept().await {
+        tokio::spawn(serve(socket, Arc::clone(&state)));
+    }
+}
+
+/// Atende uma conexão: registra o request e responde com a próxima resposta da fila.
+async fn serve(mut socket: TcpStream, state: Arc<Mutex<State>>) {
+    let Some(request) = read_request(&mut socket).await else {
+        return;
+    };
+    let reply = {
+        let mut state = state.lock().unwrap();
+        state.requests.push(request);
+        state.replies.pop_front()
+    };
+    let reply = reply.unwrap_or_else(|| {
+        Reply::json(
+            599,
+            serde_json::json!({ "error": "o teste não roteirizou resposta para este request" }),
+        )
+    });
+    write_reply(socket, reply).await;
+}
+
+async fn read_request(socket: &mut TcpStream) -> Option<Recorded> {
+    let mut buffer = Vec::new();
+    let head_end = loop {
+        if let Some(end) = find(&buffer, b"\r\n\r\n") {
+            break end;
+        }
+        let mut chunk = [0; 4096];
+        let read = socket.read(&mut chunk).await.ok()?;
+        if read == 0 {
+            return None;
+        }
+        buffer.extend_from_slice(&chunk[..read]);
+    };
+    let head = String::from_utf8_lossy(&buffer[..head_end]).into_owned();
+    let mut lines = head.split("\r\n");
+    let mut start = lines.next()?.split(' ');
+    let method = start.next()?.to_owned();
+    let path = start.next()?.to_owned();
+    let headers: Vec<(String, String)> = lines
+        .filter_map(|line| line.split_once(':'))
+        .map(|(name, value)| (name.trim().to_ascii_lowercase(), value.trim().to_owned()))
+        .collect();
+    let length = headers
+        .iter()
+        .find(|(name, _)| name == "content-length")
+        .and_then(|(_, value)| value.parse::<usize>().ok())
+        .unwrap_or(0);
+    let mut body = buffer[head_end + 4..].to_vec();
+    while body.len() < length {
+        let mut chunk = [0; 4096];
+        let read = socket.read(&mut chunk).await.ok()?;
+        if read == 0 {
+            return None;
+        }
+        body.extend_from_slice(&chunk[..read]);
+    }
+    Some(Recorded {
+        method,
+        path,
+        headers,
+        body,
+    })
+}
+
+async fn write_reply(mut socket: TcpStream, reply: Reply) {
+    let mut head = format!("HTTP/1.1 {} Scripted\r\n", reply.status);
+    for (name, value) in &reply.headers {
+        head.push_str(&format!("{name}: {value}\r\n"));
+    }
+    head.push_str("transfer-encoding: chunked\r\nconnection: close\r\n\r\n");
+    if socket.write_all(head.as_bytes()).await.is_err() {
+        return;
+    }
+    for piece in reply.body {
+        match piece {
+            Piece::Bytes(bytes) if bytes.is_empty() => {}
+            Piece::Bytes(bytes) => {
+                let mut chunk = format!("{:x}\r\n", bytes.len()).into_bytes();
+                chunk.extend_from_slice(&bytes);
+                chunk.extend_from_slice(b"\r\n");
+                if socket.write_all(&chunk).await.is_err() || socket.flush().await.is_err() {
+                    return;
+                }
+            }
+            Piece::Pause(pause) => tokio::time::sleep(pause).await,
+        }
+    }
+    match reply.ending {
+        Ending::Finish => {
+            let _ = socket.write_all(b"0\r\n\r\n").await;
+            let _ = socket.shutdown().await;
+        }
+        Ending::Cut => drop(socket),
+        Ending::Hang => {
+            // Segura o socket aberto até o cliente fechar a conexão.
+            let mut sink = [0; 64];
+            while matches!(socket.read(&mut sink).await, Ok(read) if read > 0) {}
+        }
+    }
+}
+
+fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack
+        .windows(needle.len())
+        .position(|window| window == needle)
+}

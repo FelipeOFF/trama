@@ -8,6 +8,7 @@ Harness desktop local-first de agentes de codificação, em Rust. Threads persis
 |---|---|
 | `trama-core` | Tipos e regras, sem I/O: ids UUID v4, instantes em milissegundos UTC, workspaces, threads, a máquina de estados do turno, mensagens em blocos tipados e os 33 eventos de hook do Claude Code. |
 | `trama-db` | Banco local em SQLite (`rusqlite` com a SQLite embarcada, API síncrona): migrations versionadas, WAL, foreign keys e mutações em `BEGIN IMMEDIATE`; abre qualquer diretório como workspace, com ou sem git, e guarda threads, turnos e o transcript. |
+| `trama-llm` | Providers de modelo, assíncrono sobre tokio: o request com o transcript vai ao provider e a resposta volta aos pedaços num stream que termina concluído, cancelado ou com falha. |
 
 ## Desenvolvimento
 
