@@ -5,7 +5,7 @@ mod common;
 use common::gemini::{MODEL, ask, chunk, last, parts, provider, usage, usage_metadata};
 use common::{Ending, Reply, TestServer, blocks, collect, message, next};
 use serde_json::json;
-use trama_core::{ContentBlock, FailureCategory, Reasoning, Role, StopReason};
+use trama_core::{ContentBlock, FailureCategory, Reasoning, Role, StopReason, TokenUsage};
 use trama_llm::{
     CancellationToken, Failure, Outcome, Provider, Request, StreamEnd, StreamEvent, ToolChoice,
     ToolDefinition,
@@ -658,4 +658,44 @@ async fn a_blocked_prompt_is_a_refusal_and_its_candidates_are_ignored() {
         }
     );
     assert_eq!(end.content, []);
+}
+
+#[tokio::test]
+async fn the_usage_splits_the_cached_prompt_and_counts_the_thoughts_as_output() {
+    let server = TestServer::start().await;
+    server.reply(Reply::sse(
+        chunk(json!({
+            "candidates": [{ "content": { "role": "model", "parts": [{ "text": "Oi" }] } }],
+            "usageMetadata": { "promptTokenCount": 100, "cachedContentTokenCount": 40 },
+            "responseId": "resp_1",
+        })) + &last(
+            "resp_1",
+            json!([{ "text": "!" }]),
+            "STOP",
+            json!({
+                "promptTokenCount": 100,
+                "cachedContentTokenCount": 40,
+                "candidatesTokenCount": 10,
+                "thoughtsTokenCount": 5,
+                "totalTokenCount": 115,
+            }),
+        ),
+    ));
+
+    let events = collect(ask(&server, "Oi")).await;
+
+    let usages: Vec<TokenUsage> = events
+        .iter()
+        .filter_map(|event| match event {
+            StreamEvent::Usage(usage) => Some(*usage),
+            _ => None,
+        })
+        .collect();
+    let cached = |output| TokenUsage {
+        input: 60,
+        output,
+        cache_read: 40,
+        cache_write: 0,
+    };
+    assert_eq!(usages, [cached(0), cached(15)]);
 }

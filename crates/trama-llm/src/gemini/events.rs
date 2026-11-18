@@ -107,13 +107,54 @@ struct FunctionCall {
     args: Option<Value>,
 }
 
-#[derive(Debug, Deserialize)]
+/// O uso como a API manda: cada contador pode faltar.
+#[derive(Debug, Default, Clone, Copy, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct UsageMetadata {
+    /// O prompt inteiro, com a parte que veio do cache.
     #[serde(default)]
-    prompt_token_count: u64,
+    prompt_token_count: Option<u64>,
     #[serde(default)]
-    candidates_token_count: u64,
+    cached_content_token_count: Option<u64>,
+    #[serde(default)]
+    candidates_token_count: Option<u64>,
+    #[serde(default)]
+    thoughts_token_count: Option<u64>,
+}
+
+impl UsageMetadata {
+    /// Junta o uso que chegou ao anterior: cada contador que vem substitui o anterior, e o que
+    /// falta fica como estava (F12).
+    fn update(&mut self, new: UsageMetadata) {
+        let fields = [
+            (new.prompt_token_count, &mut self.prompt_token_count),
+            (
+                new.cached_content_token_count,
+                &mut self.cached_content_token_count,
+            ),
+            (new.candidates_token_count, &mut self.candidates_token_count),
+            (new.thoughts_token_count, &mut self.thoughts_token_count),
+        ];
+        for (new, field) in fields {
+            if new.is_some() {
+                *field = new;
+            }
+        }
+    }
+
+    /// O uso nos quatro campos da D27: a entrada sem o que veio do cache, e a saída com o
+    /// pensamento, que a API cobra como saída. O Gemini não informa gravação no cache.
+    fn usage(self) -> TokenUsage {
+        let prompt = self.prompt_token_count.unwrap_or(0);
+        let cached = self.cached_content_token_count.unwrap_or(0);
+        TokenUsage {
+            input: prompt.saturating_sub(cached),
+            output: self.candidates_token_count.unwrap_or(0)
+                + self.thoughts_token_count.unwrap_or(0),
+            cache_read: cached,
+            cache_write: 0,
+        }
+    }
 }
 
 /// O estado da tradução de uma resposta.
@@ -124,6 +165,8 @@ struct UsageMetadata {
 #[derive(Debug, Default)]
 pub(super) struct GenerateContent {
     started: bool,
+    /// Os contadores até aqui e o último uso emitido.
+    counters: UsageMetadata,
     usage: Option<TokenUsage>,
     stop: Option<StopReason>,
     /// O próximo índice livre.
@@ -279,12 +322,9 @@ impl SseMapper for GenerateContent {
                 self.stop.get_or_insert(stop);
             }
         }
-        if let Some(usage) = response.usage_metadata {
-            let usage = TokenUsage {
-                input: usage.prompt_token_count,
-                output: usage.candidates_token_count,
-                ..TokenUsage::default()
-            };
+        if let Some(counters) = response.usage_metadata {
+            self.counters.update(counters);
+            let usage = self.counters.usage();
             if self.usage != Some(usage) {
                 self.usage = Some(usage);
                 steps.push_back(Step::Event(StreamEvent::Usage(usage)));
