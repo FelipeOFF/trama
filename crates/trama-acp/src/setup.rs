@@ -4,11 +4,15 @@ use std::path::PathBuf;
 
 use trama_core::{ThreadId, TurnId};
 
-/// A sessão que uma thread pede ao agente: de quem é e em que checkout ela trabalha.
+use crate::ConfigSetting;
+
+/// A sessão que uma thread pede ao agente: de quem é, em que checkout ela trabalha e a config que
+/// a thread quer nela.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionSetup {
     pub(crate) thread: ThreadId,
     pub(crate) checkout: PathBuf,
+    pub(crate) config: Vec<(String, ConfigSetting)>,
 }
 
 impl SessionSetup {
@@ -17,7 +21,14 @@ impl SessionSetup {
         SessionSetup {
             thread,
             checkout: checkout.into(),
+            config: Vec::new(),
         }
+    }
+
+    /// Mais uma config option que a thread quer na sessão nova, aplicada na ordem (G10).
+    pub fn config(mut self, config_id: impl Into<String>, setting: ConfigSetting) -> Self {
+        self.config.push((config_id.into(), setting));
+        self
     }
 }
 

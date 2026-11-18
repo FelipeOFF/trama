@@ -2,9 +2,10 @@
 
 mod common;
 
-use common::{FakeAgent, Script, session, within};
+use common::{CHECKOUT, FakeAgent, Script, claude_meta, session, start, within};
 use serde_json::{Value, json};
-use trama_acp::ConfigSetting;
+use trama_acp::{ConfigSetting, SessionSetup};
+use trama_core::ThreadId;
 use trama_core::external::{
     ConfigCategory, ConfigChoice, ConfigChoices, ConfigGroup, ConfigOption, ConfigValue,
 };
@@ -264,5 +265,68 @@ async fn a_value_the_agent_refuses_leaves_the_session_with_its_config() {
     assert_eq!(
         session.config_options(),
         [model_option("sonnet"), thinking_option(true)]
+    );
+}
+
+#[tokio::test]
+async fn the_desired_config_goes_in_the_session_new_when_the_agent_accepts_initial_config() {
+    let fake = FakeAgent::new(
+        Script::new()
+            .handshake_with(json!({"session": {"options": {}}}))
+            .expect("session/new")
+            .reply(
+                json!({"sessionId": "sess-1", "configOptions": [model("opus"), thinking(false)]}),
+            ),
+    );
+    let agent = start(&fake).await;
+    let thread = ThreadId::new();
+    let setup = SessionSetup::new(thread, CHECKOUT)
+        .config("model", ConfigSetting::Select("opus".to_owned()))
+        .config("thinking", ConfigSetting::Boolean(false));
+
+    let session = within(agent.open_session(&setup)).await.unwrap();
+
+    assert_eq!(
+        fake.params("session/new"),
+        [json!({
+            "cwd": "/trama-test/workspace/repo",
+            "configOptions": [
+                {"configId": "model", "type": "id", "value": "opus"},
+                {"configId": "thinking", "type": "boolean", "value": false},
+            ],
+            "_meta": claude_meta(thread),
+        })]
+    );
+    assert_eq!(
+        session.config_options(),
+        [model_option("opus"), thinking_option(false)]
+    );
+}
+
+#[tokio::test]
+async fn without_initial_config_the_desired_config_goes_by_set_config_option_once_the_session_opens()
+ {
+    let fake = FakeAgent::new(
+        with_options(Script::new().handshake())
+            .expect("session/set_config_option")
+            .reply(json!({"configOptions": [model("opus"), thinking(true)]})),
+    );
+    let agent = start(&fake).await;
+    let setup = SessionSetup::new(ThreadId::new(), CHECKOUT)
+        .config("effort", ConfigSetting::Select("max".to_owned()))
+        .config("thinking", ConfigSetting::Select("always".to_owned()))
+        .config("model", ConfigSetting::Select("opus".to_owned()));
+
+    let session = within(agent.open_session(&setup)).await.unwrap();
+
+    assert_eq!(fake.params("session/new")[0].get("configOptions"), None);
+    // A opção que a sessão não tem e o valor fora da lista não vão para o agente.
+    assert_eq!(
+        fake.params("session/set_config_option"),
+        [json!({"sessionId": "sess-1", "configId": "model", "type": "id", "value": "opus"})]
+    );
+    assert_eq!(
+        session.config_options(),
+        [model_option("opus"), thinking_option(true)]
     );
 }

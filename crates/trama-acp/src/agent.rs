@@ -97,8 +97,31 @@ impl Agent {
 
     /// Abre uma sessão para a thread no checkout montado dela (G04, G10).
     pub async fn new_session(&self, thread: ThreadId, checkout: &Path) -> Result<Session, Error> {
-        let request = schema::NewSessionRequest::new(checkout.to_path_buf())
-            .meta(meta::session(thread, checkout));
+        self.open_session(&SessionSetup::new(thread, checkout))
+            .await
+    }
+
+    /// Abre uma sessão como a thread pede, com a config que ela quer (G10).
+    ///
+    /// A config vai no `session/new` quando o agente aceita config inicial, e o agente ignora o
+    /// valor que não cabe. Senão, cada opção vai por `session/set_config_option` depois de a
+    /// sessão abrir, e a que a sessão não aceita fica como estava, com log. Nos dois casos,
+    /// [`Session::config_options`] diz com que valores a sessão ficou.
+    pub async fn open_session(&self, setup: &SessionSetup) -> Result<Session, Error> {
+        let checkout = &setup.checkout;
+        let mut request = schema::NewSessionRequest::new(checkout.clone())
+            .meta(meta::session(setup.thread, checkout));
+        if self.accepts_initial_config() {
+            request = request.config_options(
+                setup
+                    .config
+                    .iter()
+                    .map(|(config_id, setting)| {
+                        schema::InitialSessionConfigOption::new(config_id.as_str(), setting.wire())
+                    })
+                    .collect(),
+            );
+        }
         let response = self
             .shared
             .connection
@@ -106,13 +129,21 @@ impl Agent {
             .block_task()
             .await
             .map_err(|error| Error::from_acp("session/new", error))?;
-        Ok(Session::new(
+        let session = Session::new(
             response.session_id,
-            checkout.to_path_buf(),
+            checkout.clone(),
             self.shared.clone(),
             None,
             config::options(response.config_options),
-        ))
+        );
+        if !self.accepts_initial_config() {
+            for (config_id, setting) in &setup.config {
+                if let Err(error) = session.set_config(config_id, setting.clone()).await {
+                    tracing::warn!("kept the current {config_id} of the new ACP session: {error}");
+                }
+            }
+        }
+        Ok(session)
     }
 
     /// Continua a sessão guardada da thread com `session/resume`, sem replay do histórico (G07).
@@ -130,7 +161,7 @@ impl Agent {
                 "replacing ACP session {} whose working directory is no longer attached",
                 binding.session_id
             );
-            return self.new_session(setup.thread, &setup.checkout).await;
+            return self.open_session(setup).await;
         }
         let request =
             schema::ResumeSessionRequest::new(binding.session_id.clone(), setup.checkout.clone())
@@ -154,7 +185,7 @@ impl Agent {
                     "replacing ACP session {} that the agent no longer has",
                     binding.session_id
                 );
-                self.new_session(setup.thread, &setup.checkout).await
+                self.open_session(setup).await
             }
             Err(error) => Err(Error::from_acp("session/resume", error)),
         }
@@ -163,12 +194,10 @@ impl Agent {
     /// Apaga a sessão de uma thread que foi apagada, quando o agente anuncia `session.delete`;
     /// senão, não manda nada (G07).
     pub async fn delete_session(&self, session_id: &str) -> Result<(), Error> {
-        let supported = self
-            .capabilities
-            .session
-            .as_ref()
-            .is_some_and(|session| session.delete.is_some());
-        if !supported {
+        if !self
+            .session_capabilities()
+            .is_some_and(|session| session.delete.is_some())
+        {
             return Ok(());
         }
         self.shared
@@ -178,6 +207,19 @@ impl Agent {
             .await
             .map_err(|error| Error::from_acp("session/delete", error))?;
         Ok(())
+    }
+}
+
+impl Agent {
+    fn session_capabilities(&self) -> Option<&schema::SessionCapabilities> {
+        self.capabilities.session.as_ref()
+    }
+
+    /// Se o agente anuncia `session.options`, que traz o `session/options` e a config inicial
+    /// das sessões.
+    fn accepts_initial_config(&self) -> bool {
+        self.session_capabilities()
+            .is_some_and(|session| session.options.is_some())
     }
 }
 
