@@ -93,13 +93,26 @@ pub(crate) struct Release {
 /// De onde vem a versão: o binário de release da plataforma ou o pacote npm.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Source {
-    Binary {
-        archive: String,
-        cmd: String,
-        sha256: String,
-    },
+    Binary(BinaryRelease),
     /// O pacote com a versão, como `@agentclientprotocol/claude-agent-acp@0.107.0`.
-    Npm { package: String },
+    Npm {
+        package: String,
+    },
+}
+
+/// Um binário já validado contra a política do registry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct BinaryRelease {
+    pub(crate) archive: String,
+    pub(crate) cmd: String,
+    pub(crate) sha256: String,
+    pub(crate) format: ArchiveFormat,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ArchiveFormat {
+    Zip,
+    TarGz,
 }
 
 #[derive(Debug, Deserialize)]
@@ -134,7 +147,7 @@ struct Npx {
 /// em hex e comando relativo. O binário da plataforma vem antes do npm.
 pub(crate) fn release(
     registry: &Value,
-    platform: &str,
+    platform: Option<&str>,
     releases: &str,
 ) -> Result<Release, InstallError> {
     let entry = registry["agents"]
@@ -163,7 +176,7 @@ pub(crate) fn release(
         }
     }
     let source = match (
-        entry.distribution.binary.get(platform),
+        platform.and_then(|key| entry.distribution.binary.get(key)),
         entry.distribution.npx,
     ) {
         (Some(binary), _) => check_binary(binary, releases)?,
@@ -173,7 +186,7 @@ pub(crate) fn release(
         (None, None) => {
             return Err(InstallError::NoDistribution {
                 version: entry.version,
-                platform: platform.to_owned(),
+                platform: platform.map(str::to_owned),
             });
         }
     };
@@ -187,11 +200,15 @@ fn check_binary(binary: &Binary, releases: &str) -> Result<Source, InstallError>
             releases: releases.to_owned(),
         });
     }
-    if !(binary.archive.ends_with(".tar.gz") || binary.archive.ends_with(".zip")) {
+    let format = if binary.archive.ends_with(".tar.gz") {
+        ArchiveFormat::TarGz
+    } else if binary.archive.ends_with(".zip") {
+        ArchiveFormat::Zip
+    } else {
         return Err(InstallError::UnsupportedArchive {
             url: binary.archive.clone(),
         });
-    }
+    };
     let is_hex = |c: char| c.is_ascii_digit() || ('a'..='f').contains(&c);
     if binary.sha256.len() != 64 || !binary.sha256.chars().all(is_hex) {
         return Err(InstallError::InvalidHash {
@@ -207,11 +224,12 @@ fn check_binary(binary: &Binary, releases: &str) -> Result<Source, InstallError>
             cmd: binary.cmd.clone(),
         });
     }
-    Ok(Source::Binary {
+    Ok(Source::Binary(BinaryRelease {
         archive: binary.archive.clone(),
         cmd: binary.cmd.clone(),
         sha256: binary.sha256.clone(),
-    })
+        format,
+    }))
 }
 
 /// O nome e a versão de `nome@versão`; o `@` do escopo não separa nada.

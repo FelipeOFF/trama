@@ -26,9 +26,12 @@ pub enum InstallError {
     WrongPackage { package: String },
     /// Não há binário para a plataforma nem distribuição npm.
     #[error(
-        "o Claude Agent {version} não tem binário para esta plataforma ({platform}) nem distribuição npm"
+        "o Claude Agent {version} não tem binário para esta plataforma ({}) nem distribuição npm", .platform.as_deref().unwrap_or("não reconhecida")
     )]
-    NoDistribution { version: String, platform: String },
+    NoDistribution {
+        version: String,
+        platform: Option<String>,
+    },
     /// O binário não vem das releases do `claude-agent-acp`.
     #[error("o binário do Claude Agent precisa vir das releases em {releases}, e não de {url}")]
     ForeignArchive { url: String, releases: String },

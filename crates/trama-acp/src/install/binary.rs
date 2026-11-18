@@ -8,6 +8,7 @@ use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
 
 use super::InstallError;
+use super::registry::{ArchiveFormat, BinaryRelease};
 
 /// O nome do arquivo baixado dentro do diretório da instalação, apagado depois de aberto.
 const DOWNLOAD: &str = ".download";
@@ -15,36 +16,34 @@ const DOWNLOAD: &str = ".download";
 /// Instala o binário em `dir` e devolve o caminho do comando.
 pub(crate) async fn install(
     http: &reqwest::Client,
-    archive: &str,
-    sha256: &str,
-    cmd: &str,
+    release: &BinaryRelease,
     dir: &Path,
 ) -> Result<PathBuf, InstallError> {
     let download = dir.join(DOWNLOAD);
-    let got = fetch(http, archive, &download).await?;
-    if got != sha256 {
+    let got = fetch(http, &release.archive, &download).await?;
+    if got != release.sha256 {
         let _ = std::fs::remove_file(&download);
         return Err(InstallError::HashMismatch {
-            expected: sha256.to_owned(),
+            expected: release.sha256.clone(),
             got,
         });
     }
-    let zip = archive.ends_with(".zip");
+    let format = release.format;
     let target = dir.to_path_buf();
-    tokio::task::spawn_blocking(move || unpack(&download, &target, zip))
+    tokio::task::spawn_blocking(move || unpack(&download, &target, format))
         .await
         .map_err(|error| InstallError::Archive {
             reason: error.to_string(),
         })??;
     let program = dir.join(
-        Path::new(cmd)
+        Path::new(&release.cmd)
             .components()
             .filter(|part| *part != Component::CurDir)
             .collect::<PathBuf>(),
     );
     if !program.is_file() {
         return Err(InstallError::MissingCommand {
-            cmd: cmd.to_owned(),
+            cmd: release.cmd.clone(),
         });
     }
     Ok(program)
@@ -87,18 +86,19 @@ async fn fetch(http: &reqwest::Client, url: &str, path: &Path) -> Result<String,
 }
 
 /// Abre o `.zip` ou o `.tar.gz` em `dir`, com as permissões de cada arquivo, e apaga o baixado.
-fn unpack(download: &Path, dir: &Path, zip: bool) -> Result<(), InstallError> {
+fn unpack(download: &Path, dir: &Path, format: ArchiveFormat) -> Result<(), InstallError> {
     let archive = |reason: String| InstallError::Archive { reason };
     let file = File::open(download).map_err(InstallError::io(download))?;
-    if zip {
-        zip::ZipArchive::new(file)
+    match format {
+        ArchiveFormat::Zip => zip::ZipArchive::new(file)
             .and_then(|mut zip| zip.extract(dir))
-            .map_err(|error| archive(error.to_string()))?;
-    } else {
-        let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(file));
-        tar.set_preserve_permissions(true);
-        tar.unpack(dir)
-            .map_err(|error| archive(error.to_string()))?;
+            .map_err(|error| archive(error.to_string()))?,
+        ArchiveFormat::TarGz => {
+            let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(file));
+            tar.set_preserve_permissions(true);
+            tar.unpack(dir)
+                .map_err(|error| archive(error.to_string()))?;
+        }
     }
     std::fs::remove_file(download).map_err(InstallError::io(download))
 }

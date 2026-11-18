@@ -85,7 +85,7 @@ pub struct Installer {
     root: PathBuf,
     registry_url: String,
     releases_url: String,
-    platform: String,
+    platform: Option<String>,
     node: Option<PathBuf>,
     environment: Vec<(OsString, OsString)>,
     check_every: Duration,
@@ -100,7 +100,7 @@ impl Installer {
             root: root.into(),
             registry_url: REGISTRY_URL.to_owned(),
             releases_url: RELEASES_URL.to_owned(),
-            platform: platform().unwrap_or("unsupported").to_owned(),
+            platform: platform().map(str::to_owned),
             node: None,
             environment: Vec::new(),
             check_every: CHECK_EVERY,
@@ -125,7 +125,7 @@ impl Installer {
 
     /// Outra chave de plataforma do registry.
     pub fn platform(mut self, platform: impl Into<String>) -> Self {
-        self.platform = platform.into();
+        self.platform = Some(platform.into());
         self
     }
 
@@ -281,7 +281,7 @@ impl Installer {
             &self.root.join("registry.json"),
         )
         .await?;
-        registry::release(&registry, &self.platform, &self.releases_url)
+        registry::release(&registry, self.platform.as_deref(), &self.releases_url)
     }
 
     async fn install_release(&self, release: &Release) -> Result<Installation, InstallError> {
@@ -294,18 +294,14 @@ impl Installer {
             .map_err(InstallError::io(&agent_root))?;
         let version = release.version.to_string();
         let record = match &release.source {
-            Source::Binary {
-                archive,
-                cmd,
-                sha256,
-            } => {
-                let program = binary::install(&self.http, archive, sha256, cmd, dir.path()).await?;
+            Source::Binary(binary) => {
+                let program = binary::install(&self.http, binary, dir.path()).await?;
                 Record {
                     agent_id: AGENT_ID.to_owned(),
                     distribution: Distribution::Binary,
-                    package: archive.clone(),
+                    package: binary.archive.clone(),
                     version,
-                    integrity: Some(format!("sha256-{sha256}")),
+                    integrity: Some(format!("sha256-{}", binary.sha256)),
                     program,
                     args: Vec::new(),
                 }
