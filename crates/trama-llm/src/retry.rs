@@ -61,6 +61,14 @@ impl Default for RetryPolicy {
     }
 }
 
+/// O que um adapter acrescenta às falhas temporárias da regra comum (F03), como o 404 da OpenAI.
+pub(crate) type Transient = fn(&Failure) -> bool;
+
+/// A regra comum sozinha: nenhum adapter acrescenta nada.
+pub(crate) fn no_more(_: &Failure) -> bool {
+    false
+}
+
 /// O que o stream faz depois de uma tentativa que falhou.
 #[derive(Debug)]
 pub(crate) enum Next {
@@ -72,9 +80,10 @@ pub(crate) enum Next {
 
 impl RetryPolicy {
     /// O que fazer com a tentativa que falhou com `failure`, depois de `retries` repetições.
+    /// `transient` diz as falhas que o adapter repete além das da regra comum.
     ///
     /// Um limite de uso que volta depois do corte termina com o instante de volta (F04).
-    pub(crate) fn next(&self, mut failure: Failure, retries: u32) -> Next {
+    pub(crate) fn next(&self, mut failure: Failure, retries: u32, transient: Transient) -> Next {
         if failure.category == FailureCategory::RateLimited
             && let Some(retry_after) = failure.retry_after
             && retry_after > self.rate_limit_cutoff
@@ -82,7 +91,7 @@ impl RetryPolicy {
             failure.resume_at = Some(later(SystemClock.now(), retry_after));
             return Next::End(failure);
         }
-        match self.wait(&failure, retries) {
+        match self.wait(&failure, retries, transient) {
             Some(wait) => Next::Retry {
                 wait: with_jitter(wait, self.jitter),
                 failure,
@@ -93,7 +102,7 @@ impl RetryPolicy {
 
     /// Quanto esperar antes de refazer o request que falhou com `failure`, depois de `retries`
     /// repetições; `None` quando a falha termina o stream.
-    fn wait(&self, failure: &Failure, retries: u32) -> Option<Duration> {
+    fn wait(&self, failure: &Failure, retries: u32, transient: Transient) -> Option<Duration> {
         match failure.category {
             FailureCategory::BillingOrQuota => return None,
             FailureCategory::Network => {
@@ -102,7 +111,7 @@ impl RetryPolicy {
             }
             _ => {}
         }
-        if !is_transient(failure) || retries >= self.provider_retries {
+        if !(is_transient(failure) || transient(failure)) || retries >= self.provider_retries {
             return None;
         }
         let curve = || doubled(self.provider_delay, retries).min(self.provider_max_delay);

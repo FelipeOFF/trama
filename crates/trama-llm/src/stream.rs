@@ -14,7 +14,7 @@ use tokio_util::sync::CancellationToken;
 use trama_core::{FailureCategory, StopReason};
 
 use crate::content::Partial;
-use crate::retry::Next;
+use crate::retry::{self, Next, Transient};
 use crate::sse::{SseEvent, SseParser};
 use crate::{Failure, Outcome, RetryPolicy, StreamEvent};
 
@@ -71,6 +71,21 @@ where
     F: Future<Output = Result<A, Failure>> + Send + 'static,
     O: FnMut() -> F + Send + 'static,
 {
+    spawn_with(cancel, policy, retry::no_more, open)
+}
+
+/// Como [`spawn`], repetindo também as falhas que `transient` aceita.
+pub(crate) fn spawn_with<A, F, O>(
+    cancel: CancellationToken,
+    policy: RetryPolicy,
+    transient: Transient,
+    open: O,
+) -> EventStream
+where
+    A: Attempt + 'static,
+    F: Future<Output = Result<A, Failure>> + Send + 'static,
+    O: FnMut() -> F + Send + 'static,
+{
     let (sender, events) = mpsc::channel(BUFFER);
     tokio::spawn(async move {
         let mut partial = Partial::default();
@@ -80,7 +95,7 @@ where
             () = cancel.cancelled() => Outcome::Cancelled,
             // Quem consumia descartou o stream: não há a quem entregar o fim.
             () = sender.closed() => return,
-            outcome = run(policy, open, &mut partial, &sender) => outcome,
+            outcome = run(policy, transient, open, &mut partial, &sender) => outcome,
         };
         let _ = sender.send(StreamEvent::End(partial.finish(outcome))).await;
     });
@@ -90,6 +105,7 @@ where
 /// As tentativas até o fim: concluída, ou com a falha que a política não repete.
 async fn run<A, F>(
     policy: RetryPolicy,
+    transient: Transient,
     mut open: impl FnMut() -> F,
     partial: &mut Partial,
     sender: &mpsc::Sender<StreamEvent>,
@@ -104,7 +120,7 @@ where
             Ok(stop) => return Outcome::Completed { stop },
             Err(failure) => failure,
         };
-        let (wait, failure) = match policy.next(failure, retries) {
+        let (wait, failure) = match policy.next(failure, retries, transient) {
             Next::Retry { wait, failure } => (wait, failure),
             Next::End(failure) => return Outcome::Failed(failure),
         };

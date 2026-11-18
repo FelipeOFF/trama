@@ -18,6 +18,7 @@ mod event;
 mod failure;
 pub mod gemini;
 mod http;
+pub mod openai;
 mod provider;
 mod retry;
 mod sse;
@@ -28,6 +29,7 @@ pub use anthropic::Anthropic;
 pub use catalog::{Api, Effort, Model, ModelsFuture, ThinkingMode};
 pub use event::{Failure, Outcome, StreamEnd, StreamEvent};
 pub use gemini::Gemini;
+pub use openai::OpenAi;
 pub use provider::{
     Intent, Provider, Request, Thinking, ToolChoice, ToolDefinition, UnsupportedToolChoice,
 };
