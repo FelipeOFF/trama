@@ -162,8 +162,6 @@ struct UsageMetadata {
     cached_content_token_count: Option<u64>,
     #[serde(default)]
     candidates_token_count: Option<u64>,
-    #[serde(default)]
-    thoughts_token_count: Option<u64>,
 }
 
 impl UsageMetadata {
@@ -177,7 +175,6 @@ impl UsageMetadata {
                 &mut self.cached_content_token_count,
             ),
             (new.candidates_token_count, &mut self.candidates_token_count),
-            (new.thoughts_token_count, &mut self.thoughts_token_count),
         ];
         for (new, field) in fields {
             if new.is_some() {
@@ -186,18 +183,18 @@ impl UsageMetadata {
         }
     }
 
-    /// O uso nos quatro campos da D27: a entrada sem o que veio do cache, e a saída com o
-    /// pensamento, que a API cobra como saída. O Gemini não informa gravação no cache.
-    fn usage(self) -> TokenUsage {
-        let prompt = self.prompt_token_count.unwrap_or(0);
+    /// O uso nos quatro campos da D27, como na referência (F12): a entrada sem o que veio do
+    /// cache, e a saída só com as respostas, sem o pensamento. O Gemini não informa gravação no
+    /// cache. Sem o tamanho do prompt, ainda não há uso.
+    fn usage(self) -> Option<TokenUsage> {
+        let prompt = self.prompt_token_count?;
         let cached = self.cached_content_token_count.unwrap_or(0);
-        TokenUsage {
+        Some(TokenUsage {
             input: prompt.saturating_sub(cached),
-            output: self.candidates_token_count.unwrap_or(0)
-                + self.thoughts_token_count.unwrap_or(0),
+            output: self.candidates_token_count.unwrap_or(0),
             cache_read: cached,
             cache_write: 0,
-        }
+        })
     }
 }
 
@@ -389,8 +386,9 @@ impl SseMapper for GenerateContent {
         }
         if let Some(counters) = response.usage_metadata {
             self.counters.update(counters);
-            let usage = self.counters.usage();
-            if self.usage != Some(usage) {
+            if let Some(usage) = self.counters.usage()
+                && self.usage != Some(usage)
+            {
                 self.usage = Some(usage);
                 steps.push_back(Step::Event(StreamEvent::Usage(usage)));
             }

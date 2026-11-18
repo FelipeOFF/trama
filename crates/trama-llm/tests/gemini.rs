@@ -94,15 +94,15 @@ async fn the_request_goes_to_the_model_stream_with_the_key_header_and_the_transc
     assert_eq!(
         sent.json(),
         json!({
-            "systemInstruction": {
-                "parts": [{ "text": "Você é o Trama.\n\nResponda em uma linha." }]
-            },
+            "systemInstruction": { "parts": [{ "text": "Você é o Trama." }] },
             "contents": [
                 { "role": "user", "parts": [{ "text": "Oi" }] },
                 { "role": "model", "parts": [{ "text": "Olá!" }] },
+                // Como na referência, a mensagem de sistema do transcript vai como da pessoa.
+                { "role": "user", "parts": [{ "text": "Responda em uma linha." }] },
                 { "role": "user", "parts": [{ "text": "Tudo bem?" }] },
             ],
-            "generationConfig": { "maxOutputTokens": 2048 },
+            "generationConfig": { "maxOutputTokens": 2048, "candidateCount": 1 },
         })
     );
 }
@@ -661,12 +661,17 @@ async fn a_blocked_prompt_is_a_refusal_and_its_candidates_are_ignored() {
 }
 
 #[tokio::test]
-async fn the_usage_splits_the_cached_prompt_and_counts_the_thoughts_as_output() {
+async fn the_usage_splits_the_cached_prompt_and_leaves_the_thoughts_out_like_the_reference() {
     let server = TestServer::start().await;
     server.reply(Reply::sse(
         chunk(json!({
             "candidates": [{ "content": { "role": "model", "parts": [{ "text": "Oi" }] } }],
             "usageMetadata": { "promptTokenCount": 100, "cachedContentTokenCount": 40 },
+            "responseId": "resp_1",
+        })) + &chunk(json!({
+            // Sem o prompt, a referência não informa o uso.
+            "candidates": [{ "content": { "role": "model", "parts": [{ "text": "," }] } }],
+            "usageMetadata": { "candidatesTokenCount": 3 },
             "responseId": "resp_1",
         })) + &last(
             "resp_1",
@@ -697,7 +702,7 @@ async fn the_usage_splits_the_cached_prompt_and_counts_the_thoughts_as_output() 
         cache_read: 40,
         cache_write: 0,
     };
-    assert_eq!(usages, [cached(0), cached(15)]);
+    assert_eq!(usages, [cached(0), cached(3), cached(10)]);
 }
 
 #[tokio::test]
@@ -717,13 +722,13 @@ async fn the_thinking_of_the_request_goes_in_the_thinking_config_with_the_summar
             Thinking::Adaptive {
                 effort: Some(Effort::Minimal),
             },
-            Some(json!({ "includeThoughts": true, "thinkingLevel": "MINIMAL" })),
+            Some(json!({ "includeThoughts": true, "thinkingLevel": "minimal" })),
         ),
         (
             Thinking::Adaptive {
                 effort: Some(Effort::High),
             },
-            Some(json!({ "includeThoughts": true, "thinkingLevel": "HIGH" })),
+            Some(json!({ "includeThoughts": true, "thinkingLevel": "high" })),
         ),
     ];
     for (thinking, _) in &cases {
@@ -790,5 +795,42 @@ async fn a_call_without_an_id_gets_one_that_does_not_repeat_across_replies() {
         ids[4..]
             .iter()
             .all(|id| !id.is_empty() && !ids[..4].contains(id))
+    );
+}
+
+#[tokio::test]
+async fn a_message_left_without_parts_does_not_go() {
+    let server = TestServer::start().await;
+    server.reply(Reply::sse(last(
+        "resp_1",
+        json!([{ "text": "ok" }]),
+        "STOP",
+        usage_metadata(9, 1),
+    )));
+    let other_api = ContentBlock::Thinking(Reasoning::Anthropic {
+        thinking: "Penso".to_owned(),
+        signature: "assinatura-anthropic".to_owned(),
+    });
+    let unsigned = ContentBlock::Thinking(Reasoning::Plain {
+        thinking: "Penso".to_owned(),
+    });
+    let request = Request::new(
+        MODEL,
+        vec![
+            message(Role::User, "Oi"),
+            blocks(Role::Assistant, vec![other_api, unsigned]),
+            message(Role::User, "Tudo bem?"),
+        ],
+        1024,
+    );
+
+    collect(provider(&server).stream(request, CancellationToken::new())).await;
+
+    assert_eq!(
+        server.requests()[0].json()["contents"],
+        json!([
+            { "role": "user", "parts": [{ "text": "Oi" }] },
+            { "role": "user", "parts": [{ "text": "Tudo bem?" }] },
+        ])
     );
 }

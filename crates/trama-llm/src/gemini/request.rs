@@ -9,8 +9,9 @@ use crate::{Request, Thinking, ToolChoice};
 
 /// O corpo do request.
 ///
-/// As mensagens de sistema do transcript entram no `systemInstruction`, depois do system prompt
-/// e na ordem em que aparecem, como na Anthropic.
+/// Como na referência, a mensagem de sistema do transcript vai como da pessoa, no lugar dela; só
+/// o system prompt vai no `systemInstruction`. Mensagem que fica sem partes não vai: a API recusa
+/// conteúdo vazio.
 pub(super) fn body(request: &Request) -> Value {
     // O `functionResponse` leva o nome da função, que o tool result não guarda.
     let names: HashMap<&str, &str> = request
@@ -22,28 +23,27 @@ pub(super) fn body(request: &Request) -> Value {
             _ => None,
         })
         .collect();
-    let mut system: Vec<&str> = request.system.iter().map(String::as_str).collect();
-    let mut contents = Vec::new();
-    for message in &request.messages {
-        let role = match message.role {
-            Role::User => "user",
-            Role::Assistant => "model",
-            Role::System => {
-                system.extend(message.content.iter().filter_map(|block| match block {
-                    ContentBlock::Text { text } => Some(text.as_str()),
-                    _ => None,
-                }));
-                continue;
-            }
-        };
-        contents.push(json!({ "role": role, "parts": parts(&message.content, &names) }));
-    }
+    let contents: Vec<Value> = request
+        .messages
+        .iter()
+        .filter_map(|message| {
+            let role = match message.role {
+                Role::Assistant => "model",
+                Role::User | Role::System => "user",
+            };
+            let parts = parts(&message.content, &names);
+            (!parts.is_empty()).then(|| json!({ "role": role, "parts": parts }))
+        })
+        .collect();
     let mut body = json!({
         "contents": contents,
-        "generationConfig": { "maxOutputTokens": request.max_output_tokens },
+        "generationConfig": {
+            "maxOutputTokens": request.max_output_tokens,
+            "candidateCount": 1,
+        },
     });
-    if !system.is_empty() {
-        body["systemInstruction"] = json!({ "parts": [{ "text": system.join("\n\n") }] });
+    if let Some(system) = &request.system {
+        body["systemInstruction"] = json!({ "parts": [{ "text": system }] });
     }
     // Com thinking, o request pede os resumos do pensamento, que o stream mostra.
     let thinking = match request.thinking {
@@ -56,7 +56,7 @@ pub(super) fn body(request: &Request) -> Value {
             effort: Some(effort),
         } => Some(json!({
             "includeThoughts": true,
-            "thinkingLevel": effort.as_str().to_ascii_uppercase(),
+            "thinkingLevel": effort.as_str(),
         })),
     };
     if let Some(thinking) = thinking {
