@@ -262,12 +262,7 @@ pub fn apply(blocks: &mut Vec<ContentBlock>, event: ExternalEvent) {
                     _ => None,
                 },
                 |stored| stored.plan_id == plan_id,
-                || {
-                    ExternalBlock::Plan(Plan {
-                        plan_id: plan_id.clone(),
-                        entries: Vec::new(),
-                    })
-                },
+                || ExternalBlock::Plan(plan.clone()),
             );
             *stored = plan;
         }
@@ -784,7 +779,7 @@ mod tests {
     fn plan(plan_id: &str, entries: Vec<PlanEntry>) -> Plan {
         Plan {
             plan_id: plan_id.to_owned(),
-            entries,
+            content: crate::external::PlanContent::Items { entries },
         }
     }
 

@@ -210,11 +210,23 @@ fn contents(blocks: Vec<schema::ContentBlock>) -> Vec<ExternalContent> {
     blocks.into_iter().filter_map(content).collect()
 }
 
-/// Um plano em itens. O plano em markdown fica de fora: o Trama ainda não tem onde guardá-lo.
+/// O plano do agente, em itens ou markdown.
 fn plan(plan: schema::PlanUpdateContent) -> Option<ExternalEvent> {
-    let schema::PlanUpdateContent::Items(items) = plan else {
-        tracing::warn!("skipped a plan in a format the Trama does not show");
-        return None;
+    let items = match plan {
+        schema::PlanUpdateContent::Items(items) => items,
+        schema::PlanUpdateContent::Markdown(markdown) => {
+            return Some(ExternalEvent::Plan(Plan {
+                plan_id: markdown.plan_id.to_string(),
+                content: trama_core::external::PlanContent::Markdown {
+                    markdown: markdown.content,
+                    path: markdown.path.map(|path| path.0),
+                },
+            }));
+        }
+        _ => {
+            tracing::warn!("skipped an unknown ACP plan format");
+            return None;
+        }
     };
     let entries = items
         .entries
@@ -236,7 +248,7 @@ fn plan(plan: schema::PlanUpdateContent) -> Option<ExternalEvent> {
         .collect();
     Some(ExternalEvent::Plan(Plan {
         plan_id: items.plan_id.to_string(),
-        entries,
+        content: trama_core::external::PlanContent::Items { entries },
     }))
 }
 

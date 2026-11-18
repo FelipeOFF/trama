@@ -284,18 +284,20 @@ async fn plans_notices_and_compactions_become_their_events() {
 
     let plan = Plan {
         plan_id: "plan-1".to_owned(),
-        entries: vec![
-            PlanEntry {
-                content: "Ler o código".to_owned(),
-                priority: PlanPriority::High,
-                status: PlanStatus::Completed,
-            },
-            PlanEntry {
-                content: "Escrever o teste".to_owned(),
-                priority: PlanPriority::Medium,
-                status: PlanStatus::InProgress,
-            },
-        ],
+        content: trama_core::external::PlanContent::Items {
+            entries: vec![
+                PlanEntry {
+                    content: "Ler o código".to_owned(),
+                    priority: PlanPriority::High,
+                    status: PlanStatus::Completed,
+                },
+                PlanEntry {
+                    content: "Escrever o teste".to_owned(),
+                    priority: PlanPriority::Medium,
+                    status: PlanStatus::InProgress,
+                },
+            ],
+        },
     };
     let warning = Notice {
         severity: NoticeSeverity::Warning,
@@ -314,11 +316,13 @@ async fn plans_notices_and_compactions_become_their_events() {
             ExternalEvent::Plan(plan.clone()),
             ExternalEvent::Plan(Plan {
                 plan_id: "plan-2".to_owned(),
-                entries: vec![PlanEntry {
-                    content: "Rascunho".to_owned(),
-                    priority: PlanPriority::Low,
-                    status: PlanStatus::Pending,
-                }],
+                content: trama_core::external::PlanContent::Items {
+                    entries: vec![PlanEntry {
+                        content: "Rascunho".to_owned(),
+                        priority: PlanPriority::Low,
+                        status: PlanStatus::Pending,
+                    }]
+                },
             }),
             ExternalEvent::PlanRemoved {
                 plan_id: "plan-2".to_owned(),
@@ -809,5 +813,28 @@ async fn a_malformed_update_is_ignored_and_the_turn_goes_on() {
             }))
         ),
         "{events:?}"
+    );
+}
+
+#[tokio::test]
+async fn plano_markdown_vira_evento_conteudo_e_texto_para_o_provider() {
+    let events = turn_with(vec![json!({
+        "sessionUpdate": "plan_update",
+        "plan": {"type": "markdown", "planId": "plan-md", "content": "# Plano\n\n- Conferir o ACP", "path": "/repo/PLAN.md"},
+    })]).await;
+    assert!(matches!(
+        external(&events).as_slice(),
+        [ExternalEvent::Plan(_)]
+    ));
+    let blocks = content(&events);
+    assert_eq!(
+        serde_json::to_value(&blocks[0]).unwrap()["markdown"],
+        json!("# Plano\n\n- Conferir o ACP")
+    );
+    assert_eq!(
+        trama_core::external::as_text(&blocks).as_ref(),
+        [ContentBlock::Text {
+            text: "Plano:\n# Plano\n\n- Conferir o ACP".into()
+        }]
     );
 }

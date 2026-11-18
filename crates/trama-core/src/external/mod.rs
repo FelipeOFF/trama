@@ -261,8 +261,31 @@ pub struct TerminalSize {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Plan {
     pub plan_id: String,
-    /// Os passos, em ordem.
-    pub entries: Vec<PlanEntry>,
+    #[serde(flatten)]
+    pub content: PlanContent,
+}
+
+/// As duas formas de plano, preservando o payload dos planos em itens já gravados.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum PlanContent {
+    Markdown {
+        markdown: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        path: Option<std::path::PathBuf>,
+    },
+    Items {
+        entries: Vec<PlanEntry>,
+    },
+}
+
+impl PlanContent {
+    pub(crate) fn is_empty(&self) -> bool {
+        match self {
+            Self::Markdown { markdown, .. } => markdown.is_empty(),
+            Self::Items { entries } => entries.is_empty(),
+        }
+    }
 }
 
 /// Um passo do plano.

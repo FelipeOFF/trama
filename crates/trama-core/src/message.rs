@@ -484,11 +484,13 @@ mod tests {
             }),
             ExternalBlock::Plan(Plan {
                 plan_id: "p1".to_owned(),
-                entries: vec![PlanEntry {
-                    content: "Ler o main".to_owned(),
-                    priority: PlanPriority::High,
-                    status: PlanStatus::Completed,
-                }],
+                content: crate::external::PlanContent::Items {
+                    entries: vec![PlanEntry {
+                        content: "Ler o main".to_owned(),
+                        priority: PlanPriority::High,
+                        status: PlanStatus::Completed,
+                    }],
+                },
             }),
             ExternalBlock::Notice(Notice {
                 severity: NoticeSeverity::Info,

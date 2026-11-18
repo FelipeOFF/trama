@@ -63,7 +63,7 @@ fn render(block: &ExternalBlock, terminals: &[&ExternalTerminal]) -> Option<Stri
             MessageKind::Agent | MessageKind::User | MessageKind::Thought => None,
         },
         ExternalBlock::ToolCall(card) => Some(tool_call(card, terminals)),
-        ExternalBlock::Plan(plan) if !plan.entries.is_empty() => Some(plan_text(plan)),
+        ExternalBlock::Plan(plan) if !plan.content.is_empty() => Some(plan_text(plan)),
         ExternalBlock::Plan(_)
         | ExternalBlock::Terminal(_)
         | ExternalBlock::Notice(_)
@@ -252,7 +252,11 @@ fn without_escapes(text: &str) -> String {
 
 fn plan_text(plan: &Plan) -> String {
     let mut lines = vec!["Plano:".to_owned()];
-    for entry in &plan.entries {
+    let entries = match &plan.content {
+        super::PlanContent::Markdown { markdown, .. } => return format!("Plano:\n{markdown}"),
+        super::PlanContent::Items { entries } => entries,
+    };
+    for entry in entries {
         let (mark, note) = match entry.status {
             PlanStatus::Completed => ("x", ""),
             PlanStatus::Pending => (" ", ""),
@@ -549,12 +553,14 @@ subagente sess_child
         };
         let blocks = [external(ExternalBlock::Plan(Plan {
             plan_id: "p1".to_owned(),
-            entries: vec![
-                entry("Ler o main", PlanStatus::Completed),
-                entry("Editar o main", PlanStatus::InProgress),
-                entry("Rodar os testes", PlanStatus::Pending),
-                entry("Publicar", PlanStatus::Cancelled),
-            ],
+            content: crate::external::PlanContent::Items {
+                entries: vec![
+                    entry("Ler o main", PlanStatus::Completed),
+                    entry("Editar o main", PlanStatus::InProgress),
+                    entry("Rodar os testes", PlanStatus::Pending),
+                    entry("Publicar", PlanStatus::Cancelled),
+                ],
+            },
         }))];
 
         assert_eq!(
