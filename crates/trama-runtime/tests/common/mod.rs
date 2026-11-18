@@ -72,8 +72,11 @@ pub fn text_blocks(text: &str) -> Vec<ContentBlock> {
     }]
 }
 
-/// Uma instância num diretório temporário, com o relógio parado em [`START`] e a Anthropic no
-/// servidor local, e um diretório `projeto` ainda sem workspace.
+/// Uma instância num diretório temporário, com o relógio parado em [`START`], a Anthropic no
+/// servidor local e uma pasta home vazia, e um diretório `projeto` ainda sem workspace.
+///
+/// A pasta home é temporária para os turnos nunca lerem as instruções pessoais de quem roda os
+/// testes.
 pub struct Env {
     pub dir: TempDir,
     pub clock: Arc<FixedClock>,
@@ -89,16 +92,17 @@ impl Env {
     pub async fn with(server: &TestServer, adjust: impl FnOnce(Options) -> Options) -> Self {
         let dir = tempfile::tempdir().unwrap();
         fs::create_dir(dir.path().join("projeto")).unwrap();
+        fs::create_dir(dir.path().join("home")).unwrap();
         let clock = Arc::new(FixedClock::at(START));
         let base_url = server.base_url();
-        let options =
-            Options::default()
-                .with_clock(clock.clone())
-                .with_env(move |name| match name {
-                    "ANTHROPIC_API_KEY" => Some(KEY.to_owned()),
-                    "ANTHROPIC_BASE_URL" => Some(base_url.clone()),
-                    _ => None,
-                });
+        let options = Options::default()
+            .with_clock(clock.clone())
+            .with_home(dir.path().join("home"))
+            .with_env(move |name| match name {
+                "ANTHROPIC_API_KEY" => Some(KEY.to_owned()),
+                "ANTHROPIC_BASE_URL" => Some(base_url.clone()),
+                _ => None,
+            });
         let instance = Instance::at(dir.path().join("instancia"));
         let runtime = Runtime::open_with(instance, adjust(options)).await.unwrap();
         Self {
@@ -110,6 +114,16 @@ impl Env {
 
     pub fn project(&self) -> PathBuf {
         self.dir.path().join("projeto")
+    }
+
+    /// A pasta home que o runtime enxerga.
+    pub fn home(&self) -> PathBuf {
+        self.dir.path().join("home")
+    }
+
+    /// O diretório da instância.
+    pub fn instance(&self) -> PathBuf {
+        self.runtime.instance().dir().to_path_buf()
     }
 
     /// Abre o projeto como workspace e começa nele uma thread com o prompt.

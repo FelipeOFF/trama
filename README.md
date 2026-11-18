@@ -10,6 +10,7 @@ Harness desktop local-first de agentes de codificação, em Rust. Threads persis
 | `trama-db` | Banco local em SQLite (`rusqlite` com a SQLite embarcada, API síncrona): migrations versionadas, WAL, foreign keys e mutações em `BEGIN IMMEDIATE`; abre qualquer diretório como workspace, com ou sem git, e guarda threads, turnos e o transcript. |
 | `trama-llm` | Providers de modelo, assíncrono sobre tokio: o request com o transcript vai ao provider e a resposta volta aos pedaços num stream que termina concluído, cancelado ou com falha. Guarda as credenciais cifradas em `~/.trama/`, com a chave de cifra no keychain. |
 | `trama-acp` | Agentes externos pelo ACP v2, assíncrono sobre tokio: sobe o processo do agente, abre uma sessão por thread no checkout montado e entrega o turno aos pedaços, em eventos externos do `trama-core`, até o fim concluído, cancelado ou com falha. |
+| `trama-jev` | Porte do [fast-jev-compaction](https://github.com/tamaratran/fast-jev-compaction): o Jev, da TypeSafe, decide quais tool calls antigas e quais resultados saem da thread ou ficam truncados, e o resto fica literal. Fala com o System One por um transporte injetável e não conhece o runtime. |
 
 ## Desenvolvimento
 
@@ -71,4 +72,4 @@ O desenho do M1 está em `docs/plan-m1.md`, o vocabulário em `CONTEXT.md` e as 
 
 ## Licença
 
-Código original sob `MIT OR Apache-2.0`, à sua escolha: veja `LICENSE-MIT` e `LICENSE-APACHE`.
+Código original sob `MIT OR Apache-2.0`, à sua escolha: veja `LICENSE-MIT` e `LICENSE-APACHE`. O `trama-jev` deriva do fast-jev-compaction e fica sob MIT, com a licença original em `crates/trama-jev/LICENSE-fast-jev-compaction`.

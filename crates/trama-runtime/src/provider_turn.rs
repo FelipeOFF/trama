@@ -13,6 +13,7 @@ use crate::model::MAX_OUTPUT_TOKENS;
 use crate::projection;
 use crate::round::{Round, RoundEnd, TurnContext};
 use crate::runtime::Inner;
+use crate::system_prompt;
 use crate::tools::ToolSet;
 use crate::{RuntimeError, TurnEvent, TurnHandle, TurnOutcome};
 
@@ -39,6 +40,7 @@ async fn run(
             Ok(db.thread_scope(thread)?.root)
         })
         .await?;
+    let system = system_prompt::for_turn(&inner, &turn).await?;
     let context = TurnContext {
         inner,
         turn,
@@ -55,7 +57,7 @@ async fn run(
             .db
             .run(move |db| db.load_transcript(thread))
             .await?;
-        let request = request(&context.turn, transcript, &context.tools);
+        let request = request(&context.turn, transcript, &system, &context.tools);
         let mut round = Round::new(&context);
         let end = round
             .run(provider.stream(request, context.cancel.clone()))
@@ -78,10 +80,11 @@ async fn run(
     }
 }
 
-/// O request da rodada, montado do transcript gravado.
-fn request(turn: &Turn, transcript: Transcript, tools: &ToolSet) -> Request {
+/// O request da rodada, montado do transcript gravado, com o prompt de sistema do turno.
+fn request(turn: &Turn, transcript: Transcript, system: &str, tools: &ToolSet) -> Request {
     let messages = projection::messages(transcript);
     let mut request = Request::new(&turn.model.model_id, messages, MAX_OUTPUT_TOKENS);
+    request.system = Some(system.to_owned());
     request.thread = Some(turn.thread_id);
     request.tools = tools.definitions();
     request

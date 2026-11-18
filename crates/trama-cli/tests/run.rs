@@ -387,3 +387,30 @@ async fn the_process_exits_when_the_turn_ends_even_with_a_cancelled_tool_still_r
         "Tool call did not complete."
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_system_prompt_takes_the_personal_rules_from_trama_home_and_home_before_the_project() {
+    let server = TestServer::start().await;
+    server.reply(Reply::sse(
+        message_start("msg_1", 12) + &text_block(0, &["Oi"]) + &message_end("end_turn", 1),
+    ));
+    let cli = Cli::new();
+    std::fs::create_dir(cli.instance()).unwrap();
+    std::fs::write(cli.instance().join("AGENTS.md"), "Regra da instância.").unwrap();
+    std::fs::create_dir(cli.home().join(".claude")).unwrap();
+    std::fs::write(cli.home().join(".claude/CLAUDE.md"), "Regra do Claude.").unwrap();
+    std::fs::write(cli.project().join("AGENTS.md"), "Regra do projeto.").unwrap();
+
+    let run = output(cli.trama(&server).args(["run", "Oi"])).await;
+
+    assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
+    let body = server.requests()[0].json();
+    let system = body["system"].as_str().unwrap();
+    let position = |text: &str| {
+        system
+            .find(text)
+            .unwrap_or_else(|| panic!("{text}: {system}"))
+    };
+    assert!(position("Regra da instância.") < position("Regra do Claude."));
+    assert!(position("Regra do Claude.") < position("Regra do projeto."));
+}

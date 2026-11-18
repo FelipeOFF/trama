@@ -3,7 +3,9 @@
 //! Um [`Runtime`] abre o banco de uma [`Instance`] e é o dono único dele: a conexão fica numa
 //! thread própria, e o código async fala com ela por mensagens. O runtime resolve o workspace de
 //! um diretório, abre threads e executa os turnos delas contra o provider, gravando o parcial da
-//! resposta enquanto ela chega (H20) e o fim do turno numa transação só.
+//! resposta enquanto ela chega (H20) e o fim do turno numa transação só. O prompt de sistema é
+//! montado no início de cada turno, com as instruções pessoais e as do projeto relidas do disco
+//! (H16, H30).
 //!
 //! O turno de provider anda em rodadas (H04, H28): o modelo pede as tools nativas, que rodam
 //! assim que o input de cada uma fecha, e recebe os resultados no request seguinte, até parar
@@ -19,6 +21,7 @@ mod bridge;
 mod draft;
 mod error;
 mod instance;
+mod instructions;
 mod model;
 mod options;
 mod projection;
@@ -26,6 +29,7 @@ mod provider_turn;
 mod recorder;
 mod round;
 mod runtime;
+mod system_prompt;
 mod tools;
 mod turn;
 
