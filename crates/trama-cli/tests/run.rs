@@ -360,16 +360,9 @@ async fn each_tool_gets_a_short_line_on_stderr_while_the_reply_goes_to_stdout() 
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_process_exits_when_the_turn_ends_even_with_a_cancelled_tool_still_reading() {
+async fn the_process_exits_after_refusing_a_fifo_without_waiting_for_a_writer() {
     let server = TestServer::start().await;
-    server.reply(
-        Reply::sse(
-            message_start("msg_1", 12)
-                + &tool_use_block(0, "toolu_1", "read_file", &json!({ "path": "fila" })),
-        )
-        .then(Piece::Pause(Duration::from_millis(300)))
-        .ending(Ending::Cut),
-    );
+    server.reply(calls("read_file", &json!({ "path": "fila" })));
     server.reply(hello());
     let cli = Cli::new();
     let fifo = cli.project().join("fila");
@@ -382,10 +375,14 @@ async fn the_process_exits_when_the_turn_ends_even_with_a_cancelled_tool_still_r
     let run = output(cli.trama(&server).args(["run", "Leia a fila"])).await;
 
     assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
-    assert_eq!(stdout(&run), "Olá, mundo\n");
+    assert_eq!(stdout(&run), "Vou ler.\nOlá, mundo\n");
     assert_eq!(
         server.requests()[1].json()["messages"][2]["content"][0]["content"],
-        "Tool call did not complete."
+        "`fila` cannot be read: only regular files can be read"
+    );
+    assert_eq!(
+        server.requests()[1].json()["messages"][2]["content"][0]["is_error"],
+        true
     );
 }
 

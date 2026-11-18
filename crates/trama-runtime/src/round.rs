@@ -46,7 +46,7 @@ pub enum RoundEnd {
     /// A tentativa falhou depois de pedir tools, e o provider ia refazer o request depois da
     /// espera. As tools que terminaram ficam no transcript, as que rodavam foram canceladas, e a
     /// tentativa nova parte do transcript depois da espera (H14).
-    Retry { wait: Duration },
+    Retry { attempt: u32, wait: Duration },
     /// O provider avisou um limite de uso com horário de volta, e a retomada automática está
     /// ligada (D17): o turno espera até `resume_at` com esta resposta, que guarda da tentativa só
     /// as tool calls, como num retry (H14), e a rodada seguinte parte do transcript.
@@ -66,7 +66,7 @@ enum Followed {
     /// O stream terminou.
     End(StreamEnd),
     /// A tentativa falhou depois de pedir tools e vai ser refeita depois da espera.
-    Retry { wait: Duration },
+    Retry { attempt: u32, wait: Duration },
 }
 
 /// Uma rodada em andamento.
@@ -97,10 +97,10 @@ impl<'a> Round<'a> {
     pub async fn run(&mut self, stream: EventStream) -> Result<RoundEnd, RuntimeError> {
         let end = match self.follow(stream).await? {
             Followed::End(end) => end,
-            Followed::Retry { wait } => {
+            Followed::Retry { attempt, wait } => {
                 self.stop_tools().await?;
                 self.recorder.keep_finished().await?;
-                return Ok(RoundEnd::Retry { wait });
+                return Ok(RoundEnd::Retry { attempt, wait });
             }
         };
         self.usage = end.usage;
@@ -147,7 +147,7 @@ impl<'a> Round<'a> {
                         if !self.calls.is_empty() =>
                     {
                         self.context.notify(retrying(attempt, wait, failure));
-                        return Ok(Followed::Retry { wait });
+                        return Ok(Followed::Retry { attempt, wait });
                     }
                     Some(event) => self.apply(event).await?,
                     None => return Ok(Followed::End(lost_end())),

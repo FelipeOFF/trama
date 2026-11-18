@@ -15,6 +15,7 @@ use crate::options::LeaseTiming;
 use crate::provider_turn::TurnSettings;
 use crate::providers::Providers;
 use crate::settings;
+use crate::tools::ToolSet;
 use crate::{
     ChosenModel, Instance, ModelSpec, Options, Prompt, RuntimeError, Settings, TurnHandle,
     provider_turn,
@@ -44,6 +45,7 @@ pub struct Inner {
     /// O relógio do banco, que diz quando um turno em `waiting` volta.
     pub clock: Arc<dyn Clock>,
     pub resume_check: Duration,
+    pub tools: Arc<ToolSet>,
 }
 
 /// O workspace aberto num diretório.
@@ -109,6 +111,7 @@ impl Runtime {
                 lease: options.lease,
                 clock: options.clock,
                 resume_check: options.resume_check,
+                tools: Arc::new(ToolSet::native()),
             }),
         })
     }

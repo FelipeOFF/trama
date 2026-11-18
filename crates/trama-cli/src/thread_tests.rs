@@ -36,6 +36,7 @@ fn turn(thread: &Thread, state: TurnState) -> Turn {
         model: ModelRef {
             provider_id: "openai".to_owned(),
             model_id: "gpt-6".to_owned(),
+            effort: None,
         },
         state,
         usage: None,
@@ -206,5 +207,17 @@ fn external_content_is_shown_as_the_text_a_provider_would_read() {
     assert!(
         text.ends_with("── turno 1 · cancelled · openai/gpt-6\n\nassistente:\nFeito.\n"),
         "{text}"
+    );
+}
+
+#[test]
+fn the_transcript_shows_the_effort_selected_for_each_turn() {
+    let mut shown = transcript(TurnState::Cancelled, Vec::new());
+    shown.turns[0].turn.model.effort = Some(trama_core::Effort::Low);
+
+    assert!(transcript_text(&shown).contains("openai/gpt-6[effort=low]"));
+    assert_eq!(
+        transcript_json(&shown)["turns"][0]["model"]["effort"],
+        "low"
     );
 }

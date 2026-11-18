@@ -169,6 +169,7 @@ async fn orphan(env: &Env) -> (Db, ThreadId, TurnId) {
     let model = trama_core::ModelRef {
         provider_id: "anthropic".to_owned(),
         model_id: "claude-opus-5-5".to_owned(),
+        effort: None,
     };
     let (turn, _) = db
         .submit_prompt(thread.id, text_blocks("Oi"), model, thread.mutation_version)

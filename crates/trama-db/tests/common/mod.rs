@@ -132,10 +132,7 @@ pub fn git(dir: &Path, args: &[&str]) -> String {
 }
 
 pub fn model() -> ModelRef {
-    ModelRef {
-        provider_id: "anthropic".to_owned(),
-        model_id: "claude-opus-5-5".to_owned(),
-    }
+    ModelRef::new("anthropic", "claude-opus-5-5")
 }
 
 pub fn text(value: &str) -> Vec<ContentBlock> {

@@ -17,7 +17,6 @@ use crate::projection;
 use crate::round::{self, Round, RoundEnd, TurnContext};
 use crate::runtime::Inner;
 use crate::system_prompt;
-use crate::tools::ToolSet;
 use crate::{RuntimeError, Settings, SettingsError, TurnEvent, TurnHandle, TurnOutcome};
 
 /// A setting da retomada automática (D17), ligada por padrão.
@@ -102,30 +101,36 @@ async fn rounds(
         .await?;
     let system = system_prompt::for_turn(&inner, &turn).await?;
     let context = TurnContext {
+        tools: Arc::clone(&inner.tools),
         inner,
         turn,
         cancel,
         events,
-        tools: Arc::new(ToolSet::native()),
         root,
         auto_resume: settings.auto_resume,
     };
     let mut usage = None;
+    let mut retry_attempts = 0;
     loop {
         let transcript = context
             .inner
             .db
             .run(move |db| db.load_transcript(thread))
             .await?;
-        let request = request(&context, &model, transcript, &system);
+        let mut request = request(&context, &model, transcript, &system);
+        request.retry_attempts = retry_attempts;
         let mut round = Round::new(&context);
         let end = round
             .run(model.provider.stream(request, context.cancel.clone()))
             .await;
         usage = added(usage, round.usage());
         let (reply, state) = match end? {
-            RoundEnd::Tools => continue,
-            RoundEnd::Retry { wait } => {
+            RoundEnd::Tools => {
+                retry_attempts = 0;
+                continue;
+            }
+            RoundEnd::Retry { attempt, wait } => {
+                retry_attempts = attempt;
                 tokio::select! {
                     () = tokio::time::sleep(wait) => continue,
                     () = context.cancel.cancelled() => (None, TurnState::Cancelled),

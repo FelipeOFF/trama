@@ -19,7 +19,7 @@ use crate::{Db, DbError};
 pub const TURN_COLUMNS: &str = "id, thread_id, turn_index, runner_id, provider_id, model_id, state, \
                             stop_reason, failure_category, failure_message, resume_at, \
                             input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, \
-                            started_at, finished_at";
+                            started_at, finished_at, model_effort";
 const MESSAGE_COLUMNS: &str =
     "id, thread_id, turn_id, seq, role, content_json, content_version, created_at";
 
@@ -78,8 +78,7 @@ pub struct RawTurn {
     thread_id: Vec<u8>,
     index: u32,
     runner_id: Vec<u8>,
-    provider_id: String,
-    model_id: String,
+    model: RawModel,
     state: String,
     stop: Option<String>,
     category: Option<String>,
@@ -88,6 +87,34 @@ pub struct RawTurn {
     usage: Option<RawUsage>,
     started_at: i64,
     finished_at: Option<i64>,
+}
+
+struct RawModel {
+    provider_id: String,
+    model_id: String,
+    effort: Option<String>,
+}
+
+impl RawModel {
+    fn read(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            provider_id: row.get(4)?,
+            model_id: row.get(5)?,
+            effort: row.get(17)?,
+        })
+    }
+
+    fn into_model(self) -> Result<ModelRef, DbError> {
+        Ok(ModelRef {
+            provider_id: self.provider_id,
+            model_id: self.model_id,
+            effort: self
+                .effort
+                .as_deref()
+                .map(|effort| parse("turns.model_effort", effort))
+                .transpose()?,
+        })
+    }
 }
 
 /// O uso de tokens como está gravado.
@@ -115,8 +142,7 @@ pub fn read_turn(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawTurn> {
         thread_id: row.get(1)?,
         index: row.get(2)?,
         runner_id: row.get(3)?,
-        provider_id: row.get(4)?,
-        model_id: row.get(5)?,
+        model: RawModel::read(row)?,
         state: row.get(6)?,
         stop: row.get(7)?,
         category: row.get(8)?,
@@ -142,9 +168,9 @@ fn read_usage(row: &rusqlite::Row<'_>) -> rusqlite::Result<Option<RawUsage>> {
 }
 
 impl RawTurn {
-    pub(crate) fn into_turn(self) -> Result<Turn, DbError> {
+    fn state(&self) -> Result<TurnState, DbError> {
         let resume_at = self.resume_at.map(Timestamp::from_millis);
-        let state = match self.state.as_str() {
+        Ok(match self.state.as_str() {
             "pending" => TurnState::Pending,
             "streaming" => TurnState::Streaming,
             "waiting" => TurnState::Waiting {
@@ -162,20 +188,21 @@ impl RawTurn {
                     "turns.failure_category",
                     self.category.as_deref().unwrap_or_default(),
                 )?,
-                message: self.message.unwrap_or_default(),
+                message: self.message.clone().unwrap_or_default(),
                 resume_at,
             },
             other => return Err(unknown("turns.state", other)),
-        };
+        })
+    }
+
+    pub(crate) fn into_turn(self) -> Result<Turn, DbError> {
+        let state = self.state()?;
         Ok(Turn {
             id: TurnId::from_bytes(&self.id)?,
             thread_id: ThreadId::from_bytes(&self.thread_id)?,
             index: self.index,
             runner_id: RunnerId::from_bytes(&self.runner_id)?,
-            model: ModelRef {
-                provider_id: self.provider_id,
-                model_id: self.model_id,
-            },
+            model: self.model.into_model()?,
             state,
             usage: self.usage.map(RawUsage::into_usage).transpose()?,
             started_at: Timestamp::from_millis(self.started_at),
@@ -492,7 +519,7 @@ pub fn open_turn_with(
     let id = TurnId::new();
     tx.execute(
         "INSERT INTO turns (id, thread_id, turn_index, runner_id, provider_id, model_id,
-         state, started_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'pending', ?7)",
+         state, started_at, model_effort) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'pending', ?7, ?8)",
         params![
             id.as_bytes(),
             thread.as_bytes(),
@@ -500,7 +527,8 @@ pub fn open_turn_with(
             runner.id.as_bytes(),
             model.provider_id,
             model.model_id,
-            now.as_millis()
+            now.as_millis(),
+            model.effort.map(trama_core::Effort::as_str)
         ],
     )?;
     tx.execute(

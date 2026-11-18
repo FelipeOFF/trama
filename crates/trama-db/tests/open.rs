@@ -252,16 +252,23 @@ fn instants_are_integer_milliseconds_since_the_unix_epoch_in_utc() {
 
 #[test]
 fn a_database_at_an_earlier_version_migrates_forward_and_keeps_what_it_had() {
+    assert_upgrade_from(1);
+    assert_upgrade_from(MIGRATIONS.len() - 1);
+}
+
+fn assert_upgrade_from(before: usize) {
     let (_dir, path) = temp_db();
-    let first = &MIGRATIONS[0];
+    let previous = &MIGRATIONS[before - 1];
     {
         let conn = raw(&path);
-        conn.execute_batch(first.sql).unwrap();
-        conn.execute(
-            "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?1, ?2, 1)",
-            rusqlite::params![first.version, first.name],
-        )
-        .unwrap();
+        for migration in &MIGRATIONS[..before] {
+            conn.execute_batch(migration.sql).unwrap();
+            conn.execute(
+                "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?1, ?2, 1)",
+                rusqlite::params![migration.version, migration.name],
+            )
+            .unwrap();
+        }
         conn.execute(
             "INSERT INTO database (singleton, id, created_at) VALUES (1, ?1, ?2)",
             rusqlite::params![
@@ -270,7 +277,7 @@ fn a_database_at_an_earlier_version_migrates_forward_and_keeps_what_it_had() {
             ],
         )
         .unwrap();
-        conn.pragma_update(None, "user_version", first.version)
+        conn.pragma_update(None, "user_version", previous.version)
             .unwrap();
     }
     let stored_id: Vec<u8> = raw(&path)
@@ -279,7 +286,7 @@ fn a_database_at_an_earlier_version_migrates_forward_and_keeps_what_it_had() {
 
     let info = Db::open(&path, SystemClock).unwrap().info().unwrap();
 
-    assert!(SCHEMA_VERSION > first.version);
+    assert!(SCHEMA_VERSION > previous.version);
     assert_eq!(info.schema_version, SCHEMA_VERSION);
     assert_eq!(info.id.as_bytes().to_vec(), stored_id);
     assert_eq!(info.created_at, CREATED_AT);

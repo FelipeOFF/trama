@@ -4,13 +4,15 @@
 // Asserções e preparação de fixtures devem falhar imediatamente no teste.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stderr)]
 
+#[path = "../tests/common/mod.rs"]
 mod common;
 
 use std::fs;
-use std::io::Write;
-use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
+use crate::TurnEvent;
+use crate::tools::{Tool, ToolContext, ToolFuture, ToolOutput, ToolSet};
 use common::anthropic::{
     block_start, block_stop, delta, message_end, message_start, text_block, usage,
 };
@@ -20,7 +22,6 @@ use common::{
 use serde_json::{Value, json};
 use trama_core::{ContentBlock, FailureCategory, Reasoning, Role, StopReason, TurnState};
 use trama_db::Transcript;
-use trama_runtime::TurnEvent;
 
 fn tool_started(id: &str, name: &str, summary: &str) -> TurnEvent {
     TurnEvent::ToolStarted {
@@ -174,37 +175,43 @@ fn results(transcript: &Transcript) -> Option<&[ContentBlock]> {
         })
 }
 
-/// Um FIFO: a tool que o lê espera até alguém escrever nele, como uma tool demorada.
-///
-/// Ao sair, o FIFO solta quem ainda o lê: o runtime de teste espera as threads de bloqueio antes
-/// de terminar.
-struct Fifo(PathBuf);
+/// Uma leitura controlada pelo teste: mantém a chamada pendente sem prender uma thread de I/O.
+struct SlowRead {
+    release: Arc<tokio::sync::Notify>,
+    native: Arc<dyn Tool>,
+}
 
-impl Fifo {
-    fn new(path: PathBuf) -> Self {
-        let made = std::process::Command::new("mkfifo")
-            .arg(&path)
-            .status()
-            .unwrap();
-        assert!(made.success(), "mkfifo falhou");
-        Self(path)
-    }
-
-    /// Escreve no FIFO e o fecha, o que solta quem o lê. Aberto para leitura e escrita, o FIFO
-    /// não espera um leitor.
-    fn release(&self, text: &str) {
-        let mut writer = fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(&self.0)
-            .unwrap();
-        writer.write_all(text.as_bytes()).unwrap();
+impl SlowRead {
+    fn install(env: &mut Env) -> Arc<tokio::sync::Notify> {
+        let release = Arc::new(tokio::sync::Notify::new());
+        let tool = Self {
+            release: Arc::clone(&release),
+            native: Arc::clone(ToolSet::native().get("read_file").unwrap()),
+        };
+        Arc::get_mut(&mut env.runtime.inner).unwrap().tools =
+            Arc::new(ToolSet::new(vec![Arc::new(tool)]));
+        release
     }
 }
 
-impl Drop for Fifo {
-    fn drop(&mut self) {
-        self.release("");
+impl Tool for SlowRead {
+    fn definition(&self) -> trama_llm::ToolDefinition {
+        self.native.definition()
+    }
+
+    fn summary(&self, input: &Value) -> String {
+        self.native.summary(input)
+    }
+
+    fn run(&self, input: Value, context: ToolContext) -> ToolFuture {
+        if input["path"] != "fila" {
+            return self.native.run(input, context);
+        }
+        let release = Arc::clone(&self.release);
+        Box::pin(async move {
+            release.notified().await;
+            ToolOutput::ok("     1\tda fila\n")
+        })
     }
 }
 
@@ -225,8 +232,8 @@ async fn tools_start_during_the_stream_in_parallel_and_answer_in_tool_use_order(
     server.reply(Reply::sse(
         message_start("msg_2", 40) + &text_block(0, &["Li."]) + &message_end("end_turn", 2),
     ));
-    let env = Env::new(&server).await;
-    let queue = Fifo::new(env.project().join("fila"));
+    let mut env = Env::new(&server).await;
+    let queue = SlowRead::install(&mut env);
     fs::write(env.project().join("a.txt"), "a\n").unwrap();
     let other = env.other_connection();
     let from_queue = tool_result("toolu_1", "     1\tda fila\n", false);
@@ -238,7 +245,7 @@ async fn tools_start_during_the_stream_in_parallel_and_answer_in_tool_use_order(
     let handle = env.start("Leia os dois").await;
     let thread = handle.thread();
     let first = eventually(&other, thread, |transcript| results(transcript).is_some());
-    queue.release("da fila\n");
+    queue.notify_one();
     let both = eventually(&other, thread, |transcript| {
         results(transcript).is_some_and(|results| results.len() == 2)
     });
@@ -248,7 +255,7 @@ async fn tools_start_during_the_stream_in_parallel_and_answer_in_tool_use_order(
     assert_eq!(results(&first), Some([from_file.clone()].as_slice()));
     assert!(
         streaming(&both),
-        "a tool do FIFO só terminou no fim do stream"
+        "a tool controlada só terminou no fim do stream"
     );
     assert_eq!(
         results(&both),
@@ -291,8 +298,8 @@ async fn a_retry_cancels_running_tools_keeps_finished_ones_and_restarts_from_the
             + &text_block(0, &["Uma não terminou."])
             + &message_end("end_turn", 2),
     ));
-    let env = Env::new(&server).await;
-    let _queue = Fifo::new(env.project().join("fila"));
+    let mut env = Env::new(&server).await;
+    let _queue = SlowRead::install(&mut env);
     fs::write(env.project().join("a.txt"), "a\n").unwrap();
     let kept = vec![
         ContentBlock::Thinking(Reasoning::Anthropic {
@@ -373,8 +380,8 @@ async fn cancelling_while_a_tool_runs_records_the_interrupted_output_and_ends_ca
             + &tool_use_block(0, "toolu_1", "read_file", &json!({ "path": "fila" }))
             + &message_end("tool_use", 9),
     ));
-    let env = Env::new(&server).await;
-    let _queue = Fifo::new(env.project().join("fila"));
+    let mut env = Env::new(&server).await;
+    let _queue = SlowRead::install(&mut env);
 
     let mut handle = env.start("Leia a fila").await;
     let thread = handle.thread();
@@ -418,8 +425,8 @@ async fn cancelling_the_stream_while_a_tool_runs_records_the_interrupted_output(
         )
         .ending(Ending::Hang),
     );
-    let env = Env::new(&server).await;
-    let _queue = Fifo::new(env.project().join("fila"));
+    let mut env = Env::new(&server).await;
+    let _queue = SlowRead::install(&mut env);
 
     let mut handle = env.start("Leia a fila").await;
     let thread = handle.thread();

@@ -341,3 +341,23 @@ async fn a_repository_whose_folder_is_gone_is_left_out() {
     );
     assert_eq!(rules(&system), None);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_instruction_fifo_does_not_block_the_turn_or_hide_the_next_rules_file() {
+    let server = TestServer::start().await;
+    server.reply(answer());
+    let env = Env::new(&server).await;
+    let fifo = common::fifo::Fifo::new(env.project().join(".rules"));
+    write(&env.project().join(".cursorrules"), "Regra válida.");
+
+    finish(env.start("Oi").await).await;
+    drop(fifo);
+
+    let system = system(&server, 0);
+    let expected = [
+        RULES_INTRO.to_owned(),
+        project(".cursorrules", "Regra válida."),
+    ]
+    .join("\n\n");
+    assert_eq!(rules(&system), Some(expected.as_str()));
+}

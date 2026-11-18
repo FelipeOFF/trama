@@ -284,7 +284,7 @@ async fn thread_show_prints_the_transcript_and_its_json() {
     assert_eq!(turns[1]["stop_reason"], "end_turn");
     assert_eq!(
         turns[1]["model"],
-        json!({ "provider": "anthropic", "model": "claude-opus-5-5" })
+        json!({ "provider": "anthropic", "model": "claude-opus-5-5", "effort": null })
     );
     let messages: Vec<_> = turns[1]["messages"]
         .as_array()

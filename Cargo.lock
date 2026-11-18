@@ -2620,6 +2620,7 @@ dependencies = [
  "ignore",
  "regex",
  "reqwest",
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",

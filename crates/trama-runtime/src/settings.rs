@@ -7,11 +7,13 @@
 //!
 //! Uma chave é o caminho até o valor, com os nomes separados por ponto, como `sandbox.enabled`.
 
+use std::io;
 use std::path::{Path, PathBuf};
-use std::{fs, io};
 
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
+
+use crate::regular_file;
 
 /// O nome do arquivo de settings, no diretório da instância e no `.trama` do workspace.
 pub const FILE_NAME: &str = "settings.json";
@@ -94,12 +96,20 @@ impl Settings {
 
     /// O valor da chave, lido como `T`, ou `None` quando nenhuma camada a define.
     pub fn get<T: DeserializeOwned>(&self, key: &str) -> Result<Option<T>, SettingsError> {
-        let Some((value, file)) = self.value(&path(key)) else {
+        self.get_at(&path(key))
+    }
+
+    /// Lê nomes separados, preservando pontos que fazem parte de um id de provider.
+    pub(crate) fn get_at<T: DeserializeOwned>(
+        &self,
+        path: &[&str],
+    ) -> Result<Option<T>, SettingsError> {
+        let Some((value, file)) = self.value(path) else {
             return Ok(None);
         };
         serde_json::from_value(value)
             .map(Some)
-            .map_err(|error| SettingsError::invalid(key, file, error.to_string()))
+            .map_err(|error| SettingsError::invalid(&path.join("."), file, error.to_string()))
     }
 
     /// As chaves de primeiro nível dentro de `key` que têm valor, em ordem alfabética.
@@ -139,7 +149,7 @@ impl Settings {
 
 /// A camada de um arquivo: vazia quando ele não existe.
 fn read(path: PathBuf) -> Result<Layer, SettingsError> {
-    let text = match fs::read_to_string(&path) {
+    let text = match regular_file::read_to_string(&path) {
         Ok(text) => text,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             return Ok(Layer {

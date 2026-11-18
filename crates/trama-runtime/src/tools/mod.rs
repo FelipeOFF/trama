@@ -14,7 +14,9 @@ mod grep;
 mod list_directory;
 mod path;
 mod read_file;
+mod walk;
 
+use std::fmt;
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
@@ -99,6 +101,15 @@ pub struct ToolSet {
     tools: Vec<(ToolDefinition, Arc<dyn Tool>)>,
 }
 
+impl fmt::Debug for ToolSet {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_list()
+            .entries(self.tools.iter().map(|(definition, _)| &definition.name))
+            .finish()
+    }
+}
+
 impl ToolSet {
     /// As tools nativas do Trama.
     pub fn native() -> Self {
@@ -109,7 +120,7 @@ impl ToolSet {
         ])
     }
 
-    fn new(tools: Vec<Arc<dyn Tool>>) -> Self {
+    pub(crate) fn new(tools: Vec<Arc<dyn Tool>>) -> Self {
         Self {
             tools: tools
                 .into_iter()
