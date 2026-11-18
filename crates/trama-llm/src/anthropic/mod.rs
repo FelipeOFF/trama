@@ -1,16 +1,24 @@
 //! O provider Anthropic pela Messages API em SSE.
 
 mod events;
+mod models;
+mod workspace;
 
 use std::fmt;
 use std::time::Duration;
 
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 use trama_core::{ContentBlock, FailureCategory, Reasoning, Role};
 
 use crate::stream::{self, SseAttempt};
-use crate::{EventStream, Failure, Provider, Request, RetryPolicy, failure};
+use crate::{
+    EventStream, Failure, Model, ModelsFuture, Provider, Request, RetryPolicy, Thinking, failure,
+};
+
+pub use workspace::{Workspace, needs_workspace};
 
 /// O endereço base da API da Anthropic.
 pub const DEFAULT_BASE_URL: &str = "https://api.anthropic.com";
@@ -21,11 +29,15 @@ const API_VERSION: &str = "2023-06-01";
 /// O status da API sobrecarregada, que vira `Overloaded` sem ler o corpo, como na referência.
 const OVERLOADED: u16 = 529;
 
-/// A Anthropic, com uma chave de API e um endereço base.
+/// Quanto a contagem remota de tokens espera antes de desistir (F12).
+const COUNT_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// A Anthropic, com uma chave de API, um endereço base e, para a chave que exige, um workspace.
 #[derive(Clone)]
 pub struct Anthropic {
     api_key: String,
     base_url: String,
+    workspace: Option<String>,
     client: reqwest::Client,
     retry: RetryPolicy,
 }
@@ -36,6 +48,7 @@ impl Anthropic {
         Anthropic {
             api_key: api_key.into(),
             base_url: DEFAULT_BASE_URL.to_owned(),
+            workspace: None,
             client: crate::http::client(crate::http::CONNECT_TIMEOUT),
             retry: RetryPolicy::default(),
         }
@@ -58,6 +71,170 @@ impl Anthropic {
         self.retry = retry;
         self
     }
+
+    /// Escolhe o workspace da organização na Anthropic, que vai em `anthropic-workspace-id` nos
+    /// requests de modelo. A lista sai de [`Anthropic::workspaces`].
+    pub fn with_workspace(mut self, workspace: impl Into<String>) -> Self {
+        self.workspace = Some(workspace.into());
+        self
+    }
+
+    /// Os workspaces que a chave alcança, para a chave que exige um (ver [`needs_workspace`]).
+    pub async fn workspaces(&self) -> Result<Vec<Workspace>, Failure> {
+        self.list("/v1/organizations/workspaces", 100, |url| {
+            self.request(reqwest::Method::GET, url)
+        })
+        .await
+    }
+
+    /// Conta os tokens de entrada do request no `count_tokens` da API, com os mesmos headers do
+    /// stream. Desiste em 20 s, com falha `Timeout`.
+    pub async fn count_tokens(&self, request: &Request) -> Result<u64, Failure> {
+        let mut body = body(request);
+        if let Some(fields) = body.as_object_mut() {
+            // O count_tokens só lê a entrada: o que controla a saída não vai.
+            for field in ["stream", "max_tokens", "output_config"] {
+                fields.remove(field);
+            }
+        }
+        let http = self
+            .model_request("/v1/messages/count_tokens", &request.model)
+            .body(body.to_string());
+        let count = tokio::time::timeout(COUNT_TIMEOUT, Self::json::<Count>(http))
+            .await
+            .map_err(|_| {
+                Failure::new(
+                    FailureCategory::Timeout,
+                    None,
+                    format!(
+                        "a contagem de tokens da Anthropic passou de {} s",
+                        COUNT_TIMEOUT.as_secs()
+                    ),
+                )
+            })??;
+        Ok(count.input_tokens)
+    }
+
+    /// O endereço de um caminho da API, como `/v1/models`.
+    fn url(&self, path: &str) -> String {
+        format!("{}{path}", self.base_url.trim_end_matches('/'))
+    }
+
+    /// Um request à API com a chave e a versão.
+    fn request(
+        &self,
+        method: reqwest::Method,
+        url: impl reqwest::IntoUrl,
+    ) -> reqwest::RequestBuilder {
+        self.client
+            .request(method, url)
+            .header("x-api-key", self.api_key.trim())
+            .header("anthropic-version", API_VERSION)
+    }
+
+    /// Um request de modelo: com a chave, a versão e o workspace escolhido.
+    fn scoped(
+        &self,
+        method: reqwest::Method,
+        url: impl reqwest::IntoUrl,
+    ) -> reqwest::RequestBuilder {
+        let http = self.request(method, url);
+        match &self.workspace {
+            Some(workspace) => http.header("anthropic-workspace-id", workspace),
+            None => http,
+        }
+    }
+
+    /// Um POST de modelo com corpo JSON e os betas do modelo em `anthropic-beta`.
+    fn model_request(&self, path: &str, model: &str) -> reqwest::RequestBuilder {
+        let http = self
+            .scoped(reqwest::Method::POST, self.url(path))
+            .header("content-type", "application/json");
+        let betas = models::betas(model);
+        if betas.is_empty() {
+            http
+        } else {
+            http.header("anthropic-beta", betas.join(","))
+        }
+    }
+
+    /// Lê a resposta JSON de um request: status fora de 2xx vira a falha classificada, e corpo
+    /// ilegível, falha `Internal`.
+    async fn json<T: DeserializeOwned>(http: reqwest::RequestBuilder) -> Result<T, Failure> {
+        let response = http.send().await.map_err(|error| stream::network(&error))?;
+        let status = response.status();
+        if !status.is_success() {
+            return Err(error_response(response).await);
+        }
+        let body = response
+            .text()
+            .await
+            .map_err(|error| stream::network(&error))?;
+        serde_json::from_str(&body).map_err(|error| {
+            Failure::new(
+                FailureCategory::Internal,
+                Some(status.as_u16()),
+                format!("resposta ilegível da Anthropic: {error}"),
+            )
+        })
+    }
+
+    /// Todos os itens de uma listagem da API, página por página, com `limit` itens por página.
+    async fn list<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        limit: u32,
+        request: impl Fn(reqwest::Url) -> reqwest::RequestBuilder,
+    ) -> Result<Vec<T>, Failure> {
+        let mut items = Vec::new();
+        let mut after: Option<String> = None;
+        loop {
+            let mut url = reqwest::Url::parse(&self.url(path)).map_err(|error| {
+                Failure::new(
+                    FailureCategory::Internal,
+                    None,
+                    format!("endereço inválido da Anthropic: {error}"),
+                )
+            })?;
+            url.query_pairs_mut()
+                .append_pair("limit", &limit.to_string());
+            if let Some(after) = &after {
+                url.query_pairs_mut().append_pair("after_id", after);
+            }
+            let page: Page<T> = Self::json(request(url)).await?;
+            items.extend(page.data);
+            match page.last_id {
+                Some(last) if page.has_more => after = Some(last),
+                _ => return Ok(items),
+            }
+        }
+    }
+
+    /// Todos os modelos da listagem.
+    async fn list_models(&self) -> Result<Vec<Model>, Failure> {
+        let listed: Vec<models::Listed> = self
+            .list("/v1/models", 1000, |url| {
+                self.scoped(reqwest::Method::GET, url)
+            })
+            .await?;
+        Ok(listed.into_iter().map(models::Listed::into_model).collect())
+    }
+}
+
+/// A resposta do `count_tokens`.
+#[derive(Debug, Deserialize)]
+struct Count {
+    input_tokens: u64,
+}
+
+/// Uma página de uma listagem da API.
+#[derive(Debug, Deserialize)]
+struct Page<T> {
+    data: Vec<T>,
+    #[serde(default)]
+    has_more: bool,
+    #[serde(default)]
+    last_id: Option<String>,
 }
 
 impl fmt::Debug for Anthropic {
@@ -65,19 +242,19 @@ impl fmt::Debug for Anthropic {
         // A chave fica fora do Debug para não vazar em log.
         f.debug_struct("Anthropic")
             .field("base_url", &self.base_url)
+            .field("workspace", &self.workspace)
             .finish_non_exhaustive()
     }
 }
 
 impl Provider for Anthropic {
+    fn models(&self) -> ModelsFuture<'_> {
+        Box::pin(self.list_models())
+    }
+
     fn stream(&self, request: Request, cancel: CancellationToken) -> EventStream {
-        let url = format!("{}/v1/messages", self.base_url.trim_end_matches('/'));
         let http = self
-            .client
-            .post(url)
-            .header("x-api-key", self.api_key.trim())
-            .header("anthropic-version", API_VERSION)
-            .header("content-type", "application/json")
+            .model_request("/v1/messages", &request.model)
             .body(body(&request).to_string());
         stream::spawn(cancel, self.retry, move || {
             // O corpo é texto em memória: a cópia não falha.
@@ -91,8 +268,15 @@ impl Provider for Anthropic {
 async fn open(http: reqwest::RequestBuilder) -> Result<SseAttempt<events::Messages>, Failure> {
     let response = http.send().await.map_err(|error| stream::network(&error))?;
     if response.status().is_success() {
-        return Ok(SseAttempt::new(response, events::Messages::default()));
+        Ok(SseAttempt::new(response, events::Messages::default()))
+    } else {
+        Err(error_response(response).await)
     }
+}
+
+/// A falha de uma resposta com status de erro (F08): o 529 sem ler o corpo, qualquer outro com
+/// `retry-after` como limite de uso, e o resto pelo corpo. O corpo cortado é erro de rede.
+async fn error_response(response: reqwest::Response) -> Failure {
     let status = response.status().as_u16();
     let retry_after = failure::retry_after(response.headers());
     let mut failure = if status == OVERLOADED {
@@ -102,11 +286,11 @@ async fn open(http: reqwest::RequestBuilder) -> Result<SseAttempt<events::Messag
             "a API da Anthropic está sobrecarregada",
         )
     } else {
-        let body = response
-            .text()
-            .await
-            .map_err(|error| stream::network(&error))?;
-        let mut failure = error_response(status, body);
+        let body = match response.text().await {
+            Ok(body) => body,
+            Err(error) => return stream::network(&error),
+        };
+        let mut failure = error_body(status, body);
         // Qualquer erro com `retry-after` é limite de uso, como na referência.
         if retry_after.is_some() {
             failure.category = FailureCategory::RateLimited;
@@ -114,7 +298,7 @@ async fn open(http: reqwest::RequestBuilder) -> Result<SseAttempt<events::Messag
         failure
     };
     failure.retry_after = retry_after;
-    Err(failure)
+    failure
 }
 
 /// O corpo do request na Messages API.
@@ -147,6 +331,18 @@ fn body(request: &Request) -> Value {
     });
     if !system.is_empty() {
         body["system"] = Value::String(system.join("\n\n"));
+    }
+    match request.thinking {
+        Thinking::Off => {}
+        Thinking::Budget { tokens } => {
+            body["thinking"] = json!({ "type": "enabled", "budget_tokens": tokens });
+        }
+        Thinking::Adaptive { effort } => {
+            body["thinking"] = json!({ "type": "adaptive" });
+            if let Some(effort) = effort {
+                body["output_config"] = json!({ "effort": effort.as_str() });
+            }
+        }
     }
     body
 }
@@ -182,9 +378,9 @@ fn block(block: &ContentBlock) -> Option<Value> {
     Some(value)
 }
 
-/// A falha de uma resposta com status de erro: pelo `error.type` do corpo, quando ele tem a forma
-/// de erro da API, senão pelo status.
-fn error_response(status: u16, body: String) -> Failure {
+/// A falha pelo corpo de uma resposta de erro: pelo `error.type`, quando o corpo tem a forma de
+/// erro da API, senão pelo status.
+fn error_body(status: u16, body: String) -> Failure {
     match events::api_error(&body) {
         Some(error) => api_failure(Some(status), error),
         None => Failure::new(failure::from_http_status(status, &body), Some(status), body),

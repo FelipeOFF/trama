@@ -253,3 +253,20 @@ async fn a_connection_that_does_not_open_in_time_is_a_network_error() {
     assert_eq!(failure.category, FailureCategory::Network);
     assert!(started.elapsed() >= Duration::from_millis(300));
 }
+
+#[tokio::test]
+async fn the_catalog_and_the_token_count_classify_their_failures_the_same_way() {
+    let server = TestServer::start().await;
+    server.reply(api_error(401, "authentication_error", "invalid x-api-key"));
+    server.reply(api_error(529, "authentication_error", "chave inválida").ending(Ending::Hang));
+    let provider = provider(&server);
+    let request = Request::new(MODEL, vec![message(Role::User, "Oi")], 1024);
+
+    let listing = provider.models().await.unwrap_err();
+    let count = provider.count_tokens(&request).await.unwrap_err();
+
+    assert_eq!(listing.category, FailureCategory::Authentication);
+    assert_eq!(listing.message, "invalid x-api-key");
+    assert_eq!(count.category, FailureCategory::Overloaded);
+    assert_eq!(count.status, Some(529));
+}
