@@ -41,3 +41,32 @@ Decisões do Felipe para o M3. As do M1 estão em `m1-grill-with-docs.md` e as d
 | F26 `acp-in-m3` | O ACP entra no M3, na spec M3b, como backend de agente externo que roda o turno inteiro. Como na referência, só o Claude Agent (`claude-agent-acp`), e o login da conta Claude fica com o próprio agente. A M3b tem grill próprio. |
 
 Decisão anterior alterada: a D14 mantém os motivos de parada, mas a lista de categorias de falha passa a ser a da F08.
+
+## Rodada 3 (achados da implementação da M3a)
+
+| Id | Decisão |
+|---|---|
+| F27 `thinking-display` | Todo request da Anthropic com thinking pede `display: "summarized"`, para a pessoa ver o resumo do raciocínio nos modelos Claude 5. Diverge da referência, que não pede e deixa o raciocínio com texto vazio. |
+| F28 `thinking-budget` | O `budget_tokens` de 4096 fica fixo, como na referência. Com limite de saída de até 4096, a API recusa e o turno falha com `InvalidRequest`. |
+
+## M3b (ACP)
+
+Pesquisa na referência: `docs/research/m3b-reference-acp.md`.
+
+| Id | Decisão |
+|---|---|
+| G01 `acp-v2` | Como na referência: ACP v2 (ainda draft), com o crate oficial `agent-client-protocol` na versão atual, e recusa de agente que não negocie v2. O cliente anuncia só `auth` (login por terminal) e `elicitation` (form e url); não atende `fs` nem `terminal`. |
+| G02 `acp-scope` | A M3b é biblioteca, num crate próprio: instala o agente, sobe o processo, fala o protocolo e expõe eventos, pedidos de permissão, elicitation e login. Gravar sessão, eventos e permissões na thread fica com o runtime (M4), como na M3a. |
+| G03 `acp-transcript` | Como na referência: cada `session/update` vira um evento externo do turno. Mensagens de pessoa, agente e pensamento chegam em pedaços ou inteiras, chaveadas por `messageId`; tool call é um card atualizado por `toolCallId`; também entram plano, aviso, compactação, título, uso, comandos, config options, terminais, subagentes e trabalho em background. O core ganha os tipos de conteúdo externo, e esse conteúdo vira texto quando um provider precisa ler a thread. |
+| G04 `acp-files` | Como na referência: o cwd da sessão é o checkout montado da thread, o agente grava direto nele, e o sync do checkout (E06) leva as mudanças à árvore. Os terminais são do agente; o Trama mostra a saída e pode cancelar. |
+| G05 `acp-install` | Como na referência: a versão vem do registry público do ACP, com mínimo 0.100.0 e o nome exato do pacote npm. O binário de release do GitHub é preferido, com o SHA-256 do registry conferido; sem binário, npm com cache próprio e Node do sistema (22 ou mais). `TRAMA_CLAUDE_ACP_EXECUTABLE` aponta um executável próprio (caminho absoluto, versão mínima conferida). A atualização instala em diretório novo e, se a versão nova não sobe, volta à anterior. |
+| G06 `acp-process` | Como na referência: um processo por agente, compartilhado entre as threads, com uma sessão por thread e grupo de processos próprio. O ambiente é limpo e refeito a partir do login shell, sem `ANTHROPIC_API_KEY`, para o turno ACP usar a assinatura Claude. A morte do processo termina o turno aberto mantendo o parcial, e o próximo uso sobe o agente de novo. |
+| G07 `acp-sessions` | Como na referência: reabrir a thread chama `session/resume` sem replay. Se o agente não tem mais a sessão, ou o cwd não está mais anexado, o Trama abre sessão nova e manda no prompt seguinte o transcript que o agente ainda não viu. A biblioteca expõe o id da sessão e esse cursor para o M4 guardar. |
+| G08 `acp-failures` | Como na referência: cancelar manda `session/cancel` e espera o `idle` com `cancelled`; se a sessão não para, `session/close`; se não fecha no prazo, o agente reinicia. O parcial fica e nada é reenviado. Erro do agente vira `failed` com `Unknown` e a mensagem dele; o erro `-32000` vira `Authentication`. Limite de uso não põe o turno em `waiting`. |
+| G09 `acp-hooks` | Como na referência: o Trama não dispara hooks em turnos ACP. O agente roda os hooks do Claude Code (settings de usuário, projeto e local). Os hooks de `.trama` só valem para turnos de provider. |
+| G10 `acp-config` | Modos e modelos do agente são config options da sessão, aplicadas no `session/new` ou por `session/set_config_option`, e `session/options` lista os modelos antes de haver sessão. Subagentes viram threads filhas. O `_meta.claudeCode` leva o ambiente da thread, `thinking-display: summarized` e as exclusões de CLAUDE.md dos ancestrais do checkout. Sem proxy MCP e sem plugin próprio. |
+| G11 `acp-login` | Como na referência: `auth/status` e as notificações dão o estado do login e as contas. A biblioteca entrega o comando de login para quem chama rodar num terminal, reinicia o agente depois do login e faz logout quando o agente permite. |
+| G12 `acp-permissions` | Como na referência: as opções vêm do agente, e a biblioteca entrega o pedido e devolve o id escolhido; dispensar responde `cancelled`. Não há política automática; o "sempre" fica com o agente. Pedidos pendentes são interrompidos quando o turno termina ou é cancelado. |
+| G13 `acp-elicitation` | Como na referência: o pedido de elicitation (form ou url) é entregue a quem chama, que responde, recusa ou cancela. |
+| G14 `acp-test-seams` | Um agente falso, binário de teste que fala ACP v2 por stdio com roteiro (updates, permissões, elicitation, erros, login, sessão perdida, processo que morre), e um teste real com o `claude-agent-acp` instalado, desligado por padrão. |
+| G15 `acp-stop-reasons` | Os motivos de parada do agente viram os da D14: `end_turn`, `max_tokens` e `refusal` passam direto, `max_turn_requests` vira `max_tokens`, e `cancelled` termina o turno como cancelado. (Proposta do Claude; o Felipe pode reabrir.) |
