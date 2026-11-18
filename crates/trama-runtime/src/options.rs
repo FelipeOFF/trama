@@ -15,6 +15,9 @@ pub type EnvLookup = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 /// Quanto o parcial da resposta espera entre uma gravação e outra (H20).
 const FLUSH_INTERVAL: Duration = Duration::from_millis(250);
 
+/// De quanto em quanto tempo o turno em `waiting` confere o relógio (D17).
+const RESUME_CHECK: Duration = Duration::from_secs(1);
+
 /// O prazo da reserva de um turno e de quanto em quanto tempo o dono a renova (H10).
 const LEASE: LeaseTiming = LeaseTiming {
     ttl: Duration::from_secs(30),
@@ -32,7 +35,8 @@ pub struct LeaseTiming {
 ///
 /// O padrão usa o relógio do sistema, as variáveis de ambiente e a pasta home do processo, a chave
 /// das credenciais no keychain, grava o parcial a cada 250 ms e reserva cada turno por 30 s,
-/// renovando a reserva a cada 10 s.
+/// renovando a reserva a cada 10 s, e confere o horário de volta de um turno em `waiting` a cada
+/// segundo.
 #[derive(Clone)]
 pub struct Options {
     pub(crate) clock: Arc<dyn Clock>,
@@ -41,6 +45,7 @@ pub struct Options {
     pub(crate) keys: SharedKeys,
     pub(crate) flush_interval: Duration,
     pub(crate) lease: LeaseTiming,
+    pub(crate) resume_check: Duration,
 }
 
 impl Default for Options {
@@ -52,6 +57,7 @@ impl Default for Options {
             keys: SharedKeys(Arc::new(Keychain::default())),
             flush_interval: FLUSH_INTERVAL,
             lease: LEASE,
+            resume_check: RESUME_CHECK,
         }
     }
 }
@@ -64,6 +70,7 @@ impl fmt::Debug for Options {
             .field("keys", &self.keys)
             .field("flush_interval", &self.flush_interval)
             .field("lease", &self.lease)
+            .field("resume_check", &self.resume_check)
             .finish_non_exhaustive()
     }
 }
@@ -116,6 +123,14 @@ impl Options {
     #[must_use]
     pub const fn with_turn_lease(mut self, ttl: Duration, renew_every: Duration) -> Self {
         self.lease = LeaseTiming { ttl, renew_every };
+        self
+    }
+
+    /// Troca de quanto em quanto tempo um turno em `waiting` confere o relógio para ver se o
+    /// horário de volta chegou.
+    #[must_use]
+    pub const fn with_resume_check(mut self, every: Duration) -> Self {
+        self.resume_check = every;
         self
     }
 }

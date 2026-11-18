@@ -11,7 +11,8 @@ use trama_llm::ToolDefinition;
 use super::Calls;
 use crate::tools::{INTERRUPTED, Tool, ToolContext, ToolFuture, ToolOutput, ToolSet};
 
-/// Uma tool que só termina quando o turno a cancela.
+/// Uma tool que nunca termina sozinha: a que grava a própria saída de cancelamento termina com ela
+/// quando o turno a cancela; a outra fica presa, como numa leitura do disco.
 struct Endless {
     name: &'static str,
     /// Se a chamada grava a própria saída de cancelamento.
@@ -36,7 +37,11 @@ impl Tool for Endless {
     }
 
     fn run(&self, _: Value, context: ToolContext) -> ToolFuture {
+        let own_output = self.own_output;
         Box::pin(async move {
+            if !own_output {
+                std::future::pending::<()>().await;
+            }
             context.cancel.cancelled().await;
             ToolOutput::error("shown so far\nCommand was interrupted by the user")
         })

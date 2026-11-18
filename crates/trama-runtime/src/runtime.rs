@@ -4,12 +4,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use trama_core::{CheckoutId, LeaseOwnerId, ModelRef, ThreadId, Turn, WorkspaceId};
+use trama_core::{CheckoutId, Clock, LeaseOwnerId, ModelRef, ThreadId, Turn, WorkspaceId};
 use trama_db::{Opened, WorkspaceAvailability};
 
 use crate::bridge::Bridge;
 use crate::model;
 use crate::options::LeaseTiming;
+use crate::provider_turn::TurnSettings;
 use crate::providers::Providers;
 use crate::settings;
 use crate::{
@@ -38,6 +39,9 @@ pub struct Inner {
     /// O dono das reservas dos turnos que este runtime executa (H10).
     pub owner: LeaseOwnerId,
     pub lease: LeaseTiming,
+    /// O relógio do banco, que diz quando um turno em `waiting` volta.
+    pub clock: Arc<dyn Clock>,
+    pub resume_check: Duration,
 }
 
 /// O workspace aberto num diretório.
@@ -85,7 +89,7 @@ impl Runtime {
     /// nele, migrado até a versão deste binário.
     pub async fn open_with(instance: Instance, options: Options) -> Result<Self, RuntimeError> {
         instance.prepare()?;
-        let db = Bridge::open(instance.database(), options.clock).await?;
+        let db = Bridge::open(instance.database(), Arc::clone(&options.clock)).await?;
         let providers = Providers::new(
             &instance,
             options.env,
@@ -101,6 +105,8 @@ impl Runtime {
                 flush_interval: options.flush_interval,
                 owner: LeaseOwnerId::new(),
                 lease: options.lease,
+                clock: options.clock,
+                resume_check: options.resume_check,
             }),
         })
     }
@@ -195,6 +201,7 @@ impl Runtime {
             })
             .await?;
         let settings = self.inner.settings(root.as_deref())?;
+        let turn_settings = TurnSettings::read(&settings)?;
         let chosen = model::choose(&self.inner.providers, &settings, None, requested).await?;
         let prepared = model::prepare(&self.inner.providers, &settings, &chosen.spec).await?;
         let model = chosen.spec.model_ref();
@@ -215,6 +222,7 @@ impl Runtime {
             Arc::clone(&self.inner),
             turn,
             prepared,
+            turn_settings,
         ))
     }
 }

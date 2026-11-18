@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
-use trama_core::{ContentBlock, FailureCategory, ThreadId, Turn, TurnId};
+use trama_core::{ContentBlock, FailureCategory, ThreadId, Timestamp, Turn, TurnId};
 use trama_llm::CancellationToken;
 
 use crate::{ModelSpec, RuntimeError};
@@ -82,6 +82,12 @@ pub enum TurnEvent {
         /// A mensagem da falha da tentativa descartada.
         message: String,
     },
+    /// O provider avisou um limite de uso com horário de volta: o turno espera em `waiting` até
+    /// `resume_at` e volta sozinho nele (H07, D17). Cancelar o turno durante a espera o encerra.
+    Waiting { resume_at: Timestamp },
+    /// O horário de volta chegou: o turno voltou a `streaming`, e o request é refeito do
+    /// transcript.
+    Resumed,
 }
 
 /// Como um turno terminou.
@@ -134,8 +140,8 @@ impl TurnHandle {
         self.events.recv().await
     }
 
-    /// Cancela o turno: a resposta para de chegar, o parcial fica gravado e o turno termina
-    /// `cancelled`.
+    /// Cancela o turno: a resposta ou a espera do limite de uso para, cada tool que roda recebe a
+    /// saída de cancelamento, o parcial fica gravado e o turno termina `cancelled` (H22).
     pub fn cancel(&self) {
         self.cancel.cancel();
     }
