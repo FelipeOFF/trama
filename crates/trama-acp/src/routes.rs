@@ -8,6 +8,8 @@ use agent_client_protocol::v2::{self, schema};
 use tokio::sync::mpsc;
 
 use crate::requests::{self, Open};
+use crate::{ConfigSetting, Error, config};
+use trama_core::external::ConfigOption;
 
 /// O que chega ao turno aberto de uma sessão, na ordem do fio.
 #[derive(Debug)]
@@ -66,6 +68,7 @@ pub(crate) struct Routes(Arc<Mutex<Option<Table>>>);
 #[derive(Debug, Default)]
 struct Table {
     next: u64,
+    configs: HashMap<schema::SessionId, ConfigState>,
     open: HashMap<schema::SessionId, (RouteId, mpsc::UnboundedSender<Inbound>)>,
     /// As sessões que trabalham ou esperam a pessoa, pelo último `state_update` de cada uma. Uma
     /// sessão nova começa ociosa.
@@ -75,6 +78,12 @@ struct Table {
     parents: HashMap<schema::SessionId, schema::SessionId>,
     /// A sessão de cada elicitation em url, para o aviso de que ela terminou.
     urls: HashMap<schema::ElicitationId, schema::SessionId>,
+}
+
+#[derive(Debug, Default)]
+struct ConfigState {
+    revision: u64,
+    options: Vec<ConfigOption>,
 }
 
 impl Table {
@@ -118,6 +127,54 @@ impl Default for Routes {
 }
 
 impl Routes {
+    pub(crate) fn initial_config(&self, session: &schema::SessionId, options: Vec<ConfigOption>) {
+        if let Some(table) = self.lock().as_mut() {
+            table.configs.entry(session.clone()).or_insert(ConfigState {
+                revision: 0,
+                options,
+            });
+        }
+    }
+
+    pub(crate) fn config_options(&self, session: &schema::SessionId) -> Vec<ConfigOption> {
+        self.lock()
+            .as_ref()
+            .and_then(|table| table.configs.get(session))
+            .map(|config| config.options.clone())
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn begin_config(
+        &self,
+        session: &schema::SessionId,
+        id: &str,
+        setting: &ConfigSetting,
+    ) -> Result<u64, Error> {
+        let mut table = self.lock();
+        let table = table.as_mut().ok_or(Error::Disconnected {
+            method: "session/set_config_option",
+        })?;
+        let config = table.configs.entry(session.clone()).or_default();
+        config::validate(&config.options, id, setting)?;
+        config.revision += 1;
+        Ok(config.revision)
+    }
+
+    pub(crate) fn complete_config(
+        &self,
+        session: &schema::SessionId,
+        revision: u64,
+        options: Vec<ConfigOption>,
+    ) {
+        if let Some(table) = self.lock().as_mut()
+            && let Some(config) = table.configs.get_mut(session)
+            && config.revision == revision
+        {
+            config.revision += 1;
+            config.options = options;
+        }
+    }
+
     /// Manda o que chega à sessão para `route`, se ela está ociosa e a conexão segue de pé.
     pub(crate) fn open(
         &self,
@@ -166,6 +223,14 @@ impl Routes {
         let Some(table) = table.as_mut() else {
             return;
         };
+        if let schema::SessionUpdate::ConfigOptionUpdate(update) = &notification.update {
+            let config = table
+                .configs
+                .entry(notification.session_id.clone())
+                .or_default();
+            config.revision += 1;
+            config.options = config::options(update.config_options.clone());
+        }
         if let schema::SessionUpdate::StateUpdate(state) = &notification.update {
             if matches!(state, schema::StateUpdate::Idle(_)) {
                 table.busy.remove(&notification.session_id);

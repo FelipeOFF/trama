@@ -2,6 +2,7 @@
 //! terminal, o `auth/login` e o `auth/logout`.
 
 use std::ffi::OsString;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use agent_client_protocol::v2::schema;
 use serde_json::Value;
@@ -148,14 +149,14 @@ impl Agent {
             .as_ref()
             .is_some_and(|auth| auth.status.is_some());
         if !reports {
-            return Ok(self.inner.auth.borrow().clone());
+            return Ok(self.inner.auth.current());
         }
+        let revision = self.inner.auth.begin();
         let response = process
             .request("auth/status", schema::AuthStatusRequest::new())
             .await?;
         let status = AuthStatus::from_wire(response.state, response.accounts);
-        self.inner.auth.send_replace(status.clone());
-        Ok(status)
+        Ok(self.inner.auth.complete(revision, status))
     }
 
     /// O estado do login a cada mudança: a resposta de cada [`Agent::auth_status`] e cada
@@ -244,12 +245,54 @@ impl Agent {
     }
 }
 
-/// Guarda o estado de um `auth/status_update`. Notificação malformada é ignorada.
-pub(crate) fn deliver(auth: &watch::Sender<AuthStatus>, params: Value) {
-    match serde_json::from_value::<schema::AuthStatusUpdateNotification>(params) {
-        Ok(update) => {
-            auth.send_replace(AuthStatus::from_wire(update.state, update.accounts));
+/// Ordena consultas e notificações para uma resposta atrasada não restaurar estado antigo.
+#[derive(Debug, Clone)]
+pub(crate) struct AuthUpdates {
+    sender: watch::Sender<AuthStatus>,
+    revision: Arc<Mutex<u64>>,
+}
+
+impl AuthUpdates {
+    pub(crate) fn new() -> Self {
+        Self {
+            sender: watch::Sender::new(AuthStatus::UNKNOWN),
+            revision: Arc::new(Mutex::new(0)),
         }
-        Err(error) => tracing::warn!("ignored a malformed ACP auth status update: {error}"),
+    }
+
+    fn begin(&self) -> u64 {
+        let mut revision = self.revision.lock().unwrap_or_else(PoisonError::into_inner);
+        *revision += 1;
+        *revision
+    }
+
+    fn current(&self) -> AuthStatus {
+        self.sender.borrow().clone()
+    }
+
+    fn subscribe(&self) -> watch::Receiver<AuthStatus> {
+        self.sender.subscribe()
+    }
+
+    fn complete(&self, expected: u64, status: AuthStatus) -> AuthStatus {
+        let mut revision = self.revision.lock().unwrap_or_else(PoisonError::into_inner);
+        if *revision == expected {
+            *revision += 1;
+            self.sender.send_replace(status);
+        }
+        self.current()
+    }
+
+    /// Notificação malformada não muda a sequência nem o estado do login.
+    pub(crate) fn notify(&self, params: Value) {
+        match serde_json::from_value::<schema::AuthStatusUpdateNotification>(params) {
+            Ok(update) => {
+                let mut revision = self.revision.lock().unwrap_or_else(PoisonError::into_inner);
+                *revision += 1;
+                self.sender
+                    .send_replace(AuthStatus::from_wire(update.state, update.accounts));
+            }
+            Err(error) => tracing::warn!("ignored a malformed ACP auth status update: {error}"),
+        }
     }
 }

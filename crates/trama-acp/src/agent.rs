@@ -5,11 +5,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use agent_client_protocol::v2::schema;
-use tokio::sync::watch;
 use trama_core::ThreadId;
 use trama_core::external::ConfigOption;
 
-use crate::auth::AuthStatus;
+use crate::auth::AuthUpdates;
 use crate::process::{Ending, Process, StartReason, StderrTail};
 use crate::session::Session;
 use crate::{AgentCommand, Error, SessionBinding, SessionSetup, config, meta};
@@ -57,7 +56,7 @@ pub(crate) struct Inner {
     /// O fim do stderr do último processo, mesmo de um que não chegou a negociar o ACP.
     stderr: Arc<StderrTail>,
     /// O último estado do login que o agente informou (G11), de um processo ao outro.
-    pub(crate) auth: watch::Sender<AuthStatus>,
+    pub(crate) auth: AuthUpdates,
 }
 
 impl Agent {
@@ -72,7 +71,7 @@ impl Agent {
     /// Como [`Agent::start`], com outros prazos de cancelamento.
     pub async fn start_with(command: AgentCommand, deadlines: Deadlines) -> Result<Agent, Error> {
         let stderr = Arc::new(StderrTail::default());
-        let auth = watch::Sender::new(AuthStatus::UNKNOWN);
+        let auth = AuthUpdates::new();
         let process = Process::start(
             &command,
             deadlines,

@@ -20,7 +20,7 @@ use tokio::time;
 use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
 use trama_core::FailureCategory;
 
-use crate::auth::{self, AuthStatus};
+use crate::auth::{self, AuthUpdates};
 use crate::routes::Routes;
 use crate::{API_KEY_ENV, AgentCommand, Deadlines, Error, Failure};
 
@@ -229,7 +229,7 @@ impl Process {
         deadlines: Deadlines,
         reason: StartReason,
         stderr: Arc<StderrTail>,
-        auth: watch::Sender<AuthStatus>,
+        auth: AuthUpdates,
     ) -> Result<Arc<Process>, Error> {
         let mut child = Command::new(&command.program)
             .args(&command.args)
@@ -390,7 +390,7 @@ async fn keep_tail(mut stderr: ChildStderr, tail: Arc<StderrTail>) {
 struct Driver<T> {
     transport: T,
     routes: Routes,
-    auth: watch::Sender<AuthStatus>,
+    auth: AuthUpdates,
     ready: oneshot::Sender<v2::ConnectionTo<acp::Agent>>,
     child: Child,
     stderr: JoinHandle<()>,
@@ -440,7 +440,7 @@ async fn drive(driver: Driver<impl acp::ConnectTo<acp::Client> + 'static>) {
         .on_receive_notification(
             async move |notification: acp::UntypedMessage, _: v2::ConnectionTo<acp::Agent>| {
                 if notification.method() == auth::STATUS_UPDATE {
-                    auth::deliver(&auth, notification.params);
+                    auth.notify(notification.params);
                 } else {
                     notifications.deliver(notification);
                 }

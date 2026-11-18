@@ -464,6 +464,11 @@ async fn resposta_de_config_nao_sobrescreve_notificacao_mais_nova() {
         .update("sess-1", json!({"sessionUpdate": "config_option_update", "configOptions": [model("sonnet"), thinking(false)]}))
         .reply(json!({"configOptions": [model("opus"), thinking(true)]})));
     let (_agent, session) = session(&fake).await;
-    within(session.set_config("model", ConfigSetting::Select("opus".into()))).await.unwrap();
-    assert_eq!(session.config_options(), [model_option("sonnet"), thinking_option(false)]);
+    within(session.set_config("model", ConfigSetting::Select("opus".into())))
+        .await
+        .unwrap();
+    assert_eq!(
+        session.config_options(),
+        [model_option("sonnet"), thinking_option(false)]
+    );
 }

@@ -340,3 +340,39 @@ async fn login_recebe_o_ambiente_inteiro_do_agente_sem_chave_de_api() {
     );
     drop(login_agent);
 }
+
+#[tokio::test]
+async fn resposta_de_status_nao_sobrescreve_notificacao_mais_nova() {
+    let fake = FakeAgent::new(
+        handshake_with_login(Script::new())
+            .expect("auth/status")
+            .notify(
+                "auth/status_update",
+                json!({"state": "authenticated", "accounts": [{"label": "Conta nova"}]}),
+            )
+            .reply(json!({"state": "unauthenticated"})),
+    );
+    let agent = start(&fake).await;
+    let status = within(agent.auth_status()).await.unwrap();
+    assert_eq!(status.state, AuthState::Authenticated);
+    assert_eq!(status.accounts[0].label, "Conta nova");
+    assert_eq!(*agent.auth_updates().borrow(), status);
+}
+
+#[tokio::test]
+async fn login_valida_o_metodo_no_mesmo_processo_que_receberia_o_pedido() {
+    let fake = FakeAgent::relaunching([
+        handshake_with_login(Script::new()).new_session("sess-1").accept_prompt("user-1").exit(3),
+        Script::new().expect("initialize").reply(json!({
+            "protocolVersion": 2,
+            "info": {"name": "agente-falso", "version": "0.107.0"},
+            "capabilities": {"session": {}},
+            "authMethods": [{"type": "terminal", "methodId": "gateway", "name": "Login", "args": []}],
+        })).expect("auth/login").reply(json!({})),
+    ]);
+    let (agent, session) = common::session(&fake).await;
+    common::collect(session.prompt("Oi", trama_acp::CancellationToken::new()).unwrap()).await;
+    let result = within(agent.login("gateway")).await;
+    assert!(matches!(result, Err(Error::TerminalLogin { .. })), "{result:?}");
+    assert!(fake.params("auth/login").is_empty());
+}

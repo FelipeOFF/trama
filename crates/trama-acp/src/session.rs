@@ -9,7 +9,7 @@ use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 use tokio::time::{self, Instant};
 use tokio_util::sync::CancellationToken;
-use trama_core::external::{self, ConfigOption, ExternalEvent};
+use trama_core::external::{self, ConfigOption};
 use trama_core::{ContentBlock, FailureCategory, StopReason, TurnId};
 
 use crate::error::{agent_error, is_disconnection};
@@ -40,8 +40,6 @@ pub struct Session {
 struct State {
     /// O último turno da thread que a sessão viu.
     cursor: Option<TurnId>,
-    /// As config options da sessão, com o valor atual de cada uma.
-    config: Vec<ConfigOption>,
 }
 
 impl Session {
@@ -52,11 +50,12 @@ impl Session {
         cursor: Option<TurnId>,
         config: Vec<ConfigOption>,
     ) -> Self {
+        process.routes.initial_config(&id, config);
         Session {
             id,
             cwd,
             process,
-            state: Arc::new(Mutex::new(State { cursor, config })),
+            state: Arc::new(Mutex::new(State { cursor })),
             config_rejections: Arc::new(Vec::new()),
         }
     }
@@ -72,7 +71,7 @@ impl Session {
 
     /// As config options da sessão, como modo e modelo, com o valor atual de cada uma (G10).
     pub fn config_options(&self) -> Vec<ConfigOption> {
-        self.state().config.clone()
+        self.process.routes.config_options(&self.id)
     }
 
     /// As escolhas recusadas ao abrir a sessão, com o motivo de cada recusa.
@@ -85,14 +84,21 @@ impl Session {
     /// Um valor fora da lista da opção é recusado antes de ir para o agente. Quando o agente
     /// aceita, a sessão fica com as opções que ele devolve; quando ele recusa, com as que tinha.
     pub async fn set_config(&self, config_id: &str, setting: ConfigSetting) -> Result<(), Error> {
-        config::validate(&self.state().config, config_id, &setting)?;
+        let revision = self
+            .process
+            .routes
+            .begin_config(&self.id, config_id, &setting)?;
         let request =
             schema::SetSessionConfigOptionRequest::new(self.id.clone(), config_id, setting.wire());
         let response = self
             .process
             .request("session/set_config_option", request)
             .await?;
-        self.state().config = config::options(response.config_options);
+        self.process.routes.complete_config(
+            &self.id,
+            revision,
+            config::options(response.config_options),
+        );
         Ok(())
     }
 
@@ -198,7 +204,6 @@ impl Session {
             prompt_request,
             pending: pending.clone(),
             withdrawals: JoinSet::new(),
-            state: self.state.clone(),
         };
         tokio::spawn(turn.run(sender));
         Ok(TurnStream {
@@ -226,7 +231,6 @@ struct Turn {
     pending: Pending,
     /// A espera pela desistência do agente, uma por pedido aberto.
     withdrawals: JoinSet<(RequestId, acp::RequestCancellation)>,
-    state: Arc<Mutex<State>>,
 }
 
 /// Até onde foi o cancelamento do turno (G08).
@@ -376,10 +380,6 @@ impl Turn {
                     // que o agente manda depois do `session/new`.
                     update => {
                         if let Some(event) = updates::translate(update) {
-                            // As opções que o agente atualiza viram a config da sessão.
-                            if let ExternalEvent::ConfigOptions(options) = &event {
-                                lock(&self.state).config = options.clone();
-                            }
                             external::apply(content, event.clone());
                             deliver(sender, TurnEvent::External(event)).await;
                         }
