@@ -1,0 +1,114 @@
+//! O corpo do request na Responses API, o mesmo no SSE e no WebSocket (F23).
+
+use serde_json::{Value, json};
+use trama_core::{ContentBlock, Reasoning, Role};
+
+use crate::{Request, Thinking};
+
+/// O corpo do request: sem guardar a resposta na OpenAI (`store: false`) e pedindo o raciocínio
+/// cifrado, que volta no request seguinte.
+///
+/// O system prompt e as mensagens de sistema do transcript vão nas `instructions`, nessa ordem.
+pub(super) fn body(request: &Request) -> Value {
+    let mut instructions: Vec<&str> = request.system.iter().map(String::as_str).collect();
+    let mut input = Vec::new();
+    for message in &request.messages {
+        let role = match message.role {
+            Role::User => "user",
+            Role::Assistant => "assistant",
+            Role::System => {
+                instructions.extend(message.content.iter().filter_map(|block| match block {
+                    ContentBlock::Text { text } => Some(text.as_str()),
+                    _ => None,
+                }));
+                continue;
+            }
+        };
+        input.extend(message.content.iter().filter_map(|block| item(role, block)));
+    }
+    let mut body = json!({
+        "model": request.model,
+        "input": input,
+        "max_output_tokens": request.max_output_tokens,
+        "stream": true,
+        "store": false,
+        "include": ["reasoning.encrypted_content"],
+    });
+    if !instructions.is_empty() {
+        body["instructions"] = Value::String(instructions.join("\n\n"));
+    }
+    // A Responses não tem orçamento de tokens de raciocínio: o pedido de raciocínio leva só o
+    // esforço, quando há um, e o resumo, que é o que o stream mostra.
+    match request.thinking {
+        Thinking::Off => {}
+        Thinking::Budget { .. } | Thinking::Adaptive { effort: None } => {
+            body["reasoning"] = json!({ "summary": "auto" });
+        }
+        Thinking::Adaptive {
+            effort: Some(effort),
+        } => body["reasoning"] = json!({ "effort": effort.as_str(), "summary": "auto" }),
+    }
+    // Como na Messages, o `tool_choice` só vai com as tools.
+    if !request.tools.is_empty() {
+        let tools: Vec<Value> = request
+            .tools
+            .iter()
+            .map(|tool| {
+                json!({
+                    "type": "function",
+                    "name": tool.name,
+                    "description": tool.description,
+                    "parameters": tool.input_schema,
+                    "strict": false,
+                })
+            })
+            .collect();
+        body["tools"] = Value::Array(tools);
+        body["tool_choice"] = Value::String(request.tool_choice.as_str().to_owned());
+    }
+    body
+}
+
+/// Um bloco do transcript como item do `input`.
+///
+/// Raciocínio sem o dado cifrado da Responses (de outra API, ou sem `encrypted_content`) não
+/// volta: a API não tem o que fazer com ele.
+fn item(role: &str, block: &ContentBlock) -> Option<Value> {
+    let item = match block {
+        ContentBlock::Text { text } => json!({ "type": "message", "role": role, "content": text }),
+        ContentBlock::Thinking(Reasoning::Responses {
+            id,
+            encrypted_content,
+            summary,
+        }) => {
+            let summary: Vec<Value> = summary
+                .iter()
+                .map(|text| json!({ "type": "summary_text", "text": text }))
+                .collect();
+            json!({
+                "type": "reasoning",
+                "id": id,
+                "encrypted_content": encrypted_content,
+                "summary": summary,
+            })
+        }
+        ContentBlock::Thinking(
+            Reasoning::Plain { .. }
+            | Reasoning::Anthropic { .. }
+            | Reasoning::AnthropicRedacted { .. }
+            | Reasoning::Gemini { .. },
+        ) => return None,
+        ContentBlock::ToolUse { id, name, input } => json!({
+            "type": "function_call",
+            "call_id": id,
+            "name": name,
+            "arguments": input.to_string(),
+        }),
+        ContentBlock::ToolResult {
+            tool_use_id,
+            content,
+            ..
+        } => json!({ "type": "function_call_output", "call_id": tool_use_id, "output": content }),
+    };
+    Some(item)
+}
