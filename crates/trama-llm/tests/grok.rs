@@ -4,13 +4,14 @@
 mod common;
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use common::anthropic::failed;
 use common::login::{credentials, grok_login, signed_in, stored, tokens};
 use common::openai::{
     MODEL, completed, created, in_thread, message_item, message_json, usage_json,
 };
-use common::{Reply, TestServer, collect, message};
+use common::{Piece, Reply, TestServer, collect, message};
 use serde_json::json;
 use trama_core::{FailureCategory, Role, ThreadId};
 use trama_llm::credentials::{Credentials, ProviderId};
@@ -120,6 +121,43 @@ async fn an_access_token_close_to_expiring_is_renewed_at_the_xai_issuer() {
     let kept = stored(&credentials, &ProviderId::Grok);
     assert_eq!(kept.refresh_token, "rt-novo");
     assert_eq!(kept.access_token.as_deref(), Some("at-novo"));
+}
+
+#[tokio::test]
+async fn two_providers_of_the_same_login_renew_the_token_once() {
+    let issuer = TestServer::start().await;
+    let proxy = TestServer::start().await;
+    // A renovação demora, para os dois turnos pedirem o token enquanto ela não terminou.
+    issuer.reply(
+        tokens("at-1", Some("rt-1"), Some(3600)).then(Piece::Pause(Duration::from_millis(200))),
+    );
+    for _ in 0..2 {
+        proxy.reply(Reply::sse(short_answer()));
+    }
+    let (_dir, credentials) = credentials();
+    signed_in(&credentials, &ProviderId::Grok, "at-velho", 0, None);
+    let login = grok_login(&issuer, &credentials);
+    let providers = [login.provider(), login.provider()].map(|provider| {
+        provider
+            .with_base_url(proxy.base_url())
+            .with_retry(RetryPolicy::never())
+    });
+
+    let turns = providers.iter().map(|provider| {
+        collect(provider.stream(
+            Request::new(MODEL, vec![message(Role::User, "oi")], 1024),
+            CancellationToken::new(),
+        ))
+    });
+    futures_util::future::join_all(turns).await;
+
+    assert_eq!(issuer.requests().len(), 1);
+    assert!(
+        proxy
+            .requests()
+            .iter()
+            .all(|turn| turn.header("authorization") == Some("Bearer at-1"))
+    );
 }
 
 #[tokio::test]

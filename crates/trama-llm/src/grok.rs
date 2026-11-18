@@ -40,7 +40,8 @@ const PROVIDER: ProviderId = ProviderId::Grok;
 /// autorizar, e o Trama consulta o emissor até a autorização sair. O refresh token e o access
 /// token ficam nas credenciais cifradas.
 ///
-/// Os clones dividem a disponibilidade: um emissor que recusa o cliente desliga o login em todos.
+/// Os clones dividem a disponibilidade, porque um emissor que recusa o cliente desliga o login em
+/// todos, e a renovação do access token, que os providers do login fazem uma por vez.
 #[derive(Clone)]
 pub struct GrokLogin {
     credentials: Arc<Credentials>,
@@ -49,6 +50,7 @@ pub struct GrokLogin {
     polling: DevicePolling,
     client: reqwest::Client,
     gate: Gate,
+    subscription: Arc<Subscription>,
 }
 
 impl fmt::Debug for GrokLogin {
@@ -65,10 +67,13 @@ impl fmt::Debug for GrokLogin {
 impl GrokLogin {
     /// O login no emissor da xAI, com o client id padrão, guardando os tokens em `credentials`.
     pub fn new(credentials: Arc<Credentials>) -> Self {
+        let issuer = DEFAULT_ISSUER.to_owned();
+        let client_id = DEFAULT_CLIENT_ID.to_owned();
         GrokLogin {
+            subscription: subscription(&credentials, &issuer, &client_id),
             credentials,
-            issuer: DEFAULT_ISSUER.to_owned(),
-            client_id: DEFAULT_CLIENT_ID.to_owned(),
+            issuer,
+            client_id,
             polling: DevicePolling::default(),
             client: crate::http::client(crate::http::CONNECT_TIMEOUT),
             gate: Gate::default(),
@@ -78,6 +83,7 @@ impl GrokLogin {
     /// Troca o emissor (`https://auth.x.ai`), para o servidor local dos testes.
     pub fn with_issuer(mut self, issuer: impl Into<String>) -> Self {
         self.issuer = issuer.into().trim_end_matches('/').to_owned();
+        self.subscription = subscription(&self.credentials, &self.issuer, &self.client_id);
         self
     }
 
@@ -85,6 +91,7 @@ impl GrokLogin {
     pub fn with_client_id(mut self, client_id: impl Into<String>) -> Self {
         self.client_id = client_id.into();
         self.gate = Gate::default();
+        self.subscription = subscription(&self.credentials, &self.issuer, &self.client_id);
         self
     }
 
@@ -152,15 +159,10 @@ impl GrokLogin {
     }
 
     /// O provider que responde com a assinatura deste login, renovando o access token neste
-    /// emissor, com este client id.
+    /// emissor, com este client id. Os providers do mesmo login renovam um de cada vez: o segundo
+    /// usa o token que o primeiro renovou.
     pub fn provider(&self) -> Grok {
-        Grok::new(Subscription::new(
-            PROVIDER,
-            self.credentials.clone(),
-            format!("{}/oauth2/token", self.issuer),
-            self.client_id.clone(),
-            identity(),
-        ))
+        Grok::new(self.subscription.clone())
     }
 }
 
@@ -182,10 +184,10 @@ impl fmt::Debug for Grok {
 }
 
 impl Grok {
-    fn new(subscription: Subscription) -> Self {
+    fn new(subscription: Arc<Subscription>) -> Self {
         let mut responses = OpenAi::compatible(
             DEFAULT_BASE_URL.to_owned(),
-            Auth::Subscription(Arc::new(subscription)),
+            Auth::Subscription(subscription),
         );
         // `x-xai-token-auth` diz de que cliente é o token, o do client id público; o resto é a
         // identidade do Trama.
@@ -237,6 +239,21 @@ impl Provider for Grok {
     fn stream(&self, request: Request, cancel: CancellationToken) -> EventStream {
         self.responses.stream(request, cancel)
     }
+}
+
+/// O login guardado, renovado em `issuer` com `client_id`.
+fn subscription(
+    credentials: &Arc<Credentials>,
+    issuer: &str,
+    client_id: &str,
+) -> Arc<Subscription> {
+    Arc::new(Subscription::new(
+        PROVIDER,
+        credentials.clone(),
+        format!("{issuer}/oauth2/token"),
+        client_id.to_owned(),
+        identity(),
+    ))
 }
 
 /// Os headers com a identidade do Trama nos pedidos ao emissor (F20).

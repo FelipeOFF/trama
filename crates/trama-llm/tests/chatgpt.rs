@@ -4,6 +4,7 @@
 mod common;
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use common::anthropic::failed;
 use common::login::{
@@ -13,7 +14,7 @@ use common::openai::{
     MODEL, api_error, catalog, catalog_model, completed, created, in_thread, message_item,
     message_json, usage_json,
 };
-use common::{Reply, TestServer, WsReply, collect, message};
+use common::{Piece, Reply, TestServer, WsReply, collect, message};
 use serde_json::json;
 use trama_core::{FailureCategory, Role, ThreadId};
 use trama_llm::chatgpt::{ChatGpt, DEFAULT_CLIENT_ID};
@@ -306,6 +307,41 @@ async fn turns_at_the_same_time_renew_the_token_once() {
     let turns: Vec<_> = (0..3)
         .map(|_| collect(provider.stream(alone(), CancellationToken::new())))
         .collect();
+    futures_util::future::join_all(turns).await;
+
+    assert_eq!(issuer.requests().len(), 1);
+    assert!(
+        backend
+            .requests()
+            .iter()
+            .all(|turn| turn.header("authorization") == Some("Bearer at-1"))
+    );
+}
+
+#[tokio::test]
+async fn two_providers_of_the_same_login_renew_the_token_once() {
+    let issuer = TestServer::start().await;
+    let backend = TestServer::start().await;
+    // A renovação demora, para os dois turnos pedirem o token enquanto ela não terminou.
+    issuer.reply(
+        tokens("at-1", Some("rt-1"), Some(3600)).then(Piece::Pause(Duration::from_millis(200))),
+    );
+    for _ in 0..2 {
+        backend.reply(Reply::sse(short_answer()));
+    }
+    let (_dir, credentials) = credentials();
+    signed_in(&credentials, &ProviderId::ChatGpt, "at-velho", 0, None);
+    let login = chatgpt_login(&issuer, &credentials);
+    let providers = [login.provider(), login.provider()].map(|provider| {
+        provider
+            .with_base_url(backend.base_url())
+            .without_websocket()
+            .with_retry(RetryPolicy::never())
+    });
+
+    let turns = providers
+        .iter()
+        .map(|provider| collect(provider.stream(alone(), CancellationToken::new())));
     futures_util::future::join_all(turns).await;
 
     assert_eq!(issuer.requests().len(), 1);
