@@ -96,5 +96,7 @@ Decisões tomadas pelo Felipe enquanto os tickets eram implementados e revisados
 | H52 `sandbox-queue-warning` | Um `--sandbox` numa chamada que só põe a mensagem na fila avisa no stderr que não vale para ela, e o `--help` explica. |
 | H53 `settings-hot-reload` | Uma mudança nos arquivos de settings vale na hora no processo que está rodando, a partir da próxima rodada. Um arquivo inválido mantém as últimas settings válidas, avisa uma vez no stderr e, quando a edição foi do agente, devolve os problemas no resultado da tool. |
 | H54 `kimi-quota` | Com o Kimi no limite de uso, o #74, a H51 com a H52 e o #75 entram na integração depois do portão e são revisados de uma vez quando ele voltar, antes do merge na `main`. |
+| H55 `settings-tool-redaction` | A `trama_settings` também redige os `args` dos agentes e a parte usuário:senha de qualquer URL; o `set` recusa o placeholder nesses campos. |
+| H56 `rejected-settings-scope` | Com dois turnos de provider no mesmo processo, o aviso de settings rejeitadas pode chegar ao turno errado. Fica para o M6, que escopa os avisos por workspace quando a interface trouxer turnos concorrentes. |
 
 O Codex revisou do #58 ao #69. A revisão do #63 foi feita por um revisor Claude, porque o filtro de segurança da OpenAI bloqueou os testes de contorno do sandbox. O Kimi revisou o #66, o #70, o #71, o #73 e a integração inteira.

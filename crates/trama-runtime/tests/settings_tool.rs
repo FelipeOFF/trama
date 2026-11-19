@@ -204,8 +204,8 @@ async fn get_with_a_scope_gives_the_value_of_that_file_alone() {
     );
     Project::write(&workspace, &json!({ "sandbox": null }));
 
-    let argument = project
-        .call(json!({ "op": "get", "path": "/agents/agy/args/0", "scope": "instance" }))
+    let command = project
+        .call(json!({ "op": "get", "path": "/agents/agy/command", "scope": "instance" }))
         .await;
     let nulled = project
         .call(json!({ "op": "get", "path": "/sandbox", "scope": "workspace" }))
@@ -224,13 +224,13 @@ async fn get_with_a_scope_gives_the_value_of_that_file_alone() {
         .await;
 
     assert_eq!(
-        argument.json(),
+        command.json(),
         json!({
-            "path": "/agents/agy/args/0",
+            "path": "/agents/agy/command",
             "scope": "instance",
             "file": instance,
             "set": true,
-            "value": "acp",
+            "value": "agy",
         })
     );
     assert_eq!(nulled.json()["set"], true);
@@ -438,6 +438,187 @@ async fn get_redacts_provider_headers_and_agent_environment_and_set_keeps_them_o
     assert_eq!(
         written["agents"]["agy"]["env"]["AGY_TOKEN"],
         "outro-segredo"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn get_redacts_each_agent_argument_and_keeps_how_many_there_are() {
+    let project = Project::new().await;
+    Project::write(
+        &project.instance_file(),
+        &json!({ "agents": { "agy": { "command": "agy", "args": ["acp", "--token=segredo"] } } }),
+    );
+
+    let list = project
+        .call(json!({ "op": "get", "path": "/agents/agy/args" }))
+        .await;
+    let item = project
+        .call(json!({ "op": "get", "path": "/agents/agy/args/1", "scope": "instance" }))
+        .await;
+
+    for answer in [&list, &item] {
+        assert!(!answer.content.contains("segredo"), "{answer:?}");
+    }
+    assert_eq!(list.json()["value"], json!(["[redacted]", "[redacted]"]));
+    assert_eq!(item.json()["value"], "[redacted]");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn get_of_an_ancestor_redacts_the_agent_arguments_inside_it() {
+    let project = Project::new().await;
+    let (instance, workspace) = (project.instance_file(), project.workspace_file());
+    Project::write(
+        &instance,
+        &json!({ "agents": { "agy": { "command": "agy", "args": ["--token=segredo"] } } }),
+    );
+    Project::write(
+        &workspace,
+        &json!({ "agents": { "outro": { "command": "outro", "args": ["acp", "--key=segredo"] } } }),
+    );
+
+    let agent = project
+        .call(json!({ "op": "get", "path": "/agents/agy" }))
+        .await;
+    let agents = project
+        .call(json!({ "op": "get", "path": "/agents", "scope": "workspace" }))
+        .await;
+    let everything = project.call(json!({ "op": "get" })).await;
+
+    for answer in [&agent, &agents, &everything] {
+        assert!(!answer.content.contains("segredo"), "{answer:?}");
+    }
+    assert_eq!(
+        agent.json()["value"],
+        json!({ "command": "agy", "args": ["[redacted]"] })
+    );
+    assert_eq!(
+        agents.json()["value"],
+        json!({ "outro": { "command": "outro", "args": ["[redacted]", "[redacted]"] } })
+    );
+    assert_eq!(
+        everything.json()["value"]["agents"],
+        json!({
+            "agy": { "command": "agy", "args": ["[redacted]"] },
+            "outro": { "command": "outro", "args": ["[redacted]", "[redacted]"] },
+        })
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn get_redacts_only_the_user_and_password_of_a_url_and_keeps_a_url_without_them() {
+    let project = Project::new().await;
+    let gateway = "https://ana:segredo@llm.example.com:8443/v1?x=1#y";
+    let local = "http://localhost:1/v1?owner=ana@example.com";
+    Project::write(
+        &project.instance_file(),
+        &json!({
+            "providers": {
+                "gateway": { "api": "chat_completions", "base_url": gateway },
+                "local": { "api": "chat_completions", "base_url": local },
+            },
+            "compaction": { "jev": { "url": "https://segredo@jev.example.com/@v1" } },
+        }),
+    );
+
+    let with_userinfo = project
+        .call(json!({ "op": "get", "path": "/providers/gateway/base_url" }))
+        .await;
+    let without_userinfo = project
+        .call(json!({ "op": "get", "path": "/providers/local/base_url" }))
+        .await;
+    let everything = project.call(json!({ "op": "get" })).await;
+
+    for answer in [&with_userinfo, &everything] {
+        assert!(!answer.content.contains("segredo"), "{answer:?}");
+    }
+    assert_eq!(
+        with_userinfo.json()["value"],
+        "https://[redacted]@llm.example.com:8443/v1?x=1#y"
+    );
+    assert_eq!(without_userinfo.json()["value"], local);
+    let value = &everything.json()["value"];
+    assert_eq!(
+        value["compaction"]["jev"]["url"],
+        "https://[redacted]@jev.example.com/@v1"
+    );
+    assert_eq!(value["providers"]["local"]["base_url"], local);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn set_refuses_the_placeholder_in_an_agent_argument_and_in_a_url_without_writing() {
+    let project = Project::new().await;
+    let instance = project.instance_file();
+    let before = json!({
+        "agents": { "agy": { "command": "agy", "args": ["--token=segredo"] } },
+        "providers": {
+            "gateway": { "api": "chat_completions", "base_url": "https://ana:segredo@llm.example.com/v1" },
+        },
+    });
+    Project::write(&instance, &before);
+    let agent = project
+        .call(json!({ "op": "get", "path": "/agents/agy" }))
+        .await;
+    let gateway = project
+        .call(json!({ "op": "get", "path": "/providers/gateway" }))
+        .await;
+
+    for (path, value, at) in [
+        (
+            "/agents/agy",
+            agent.json()["value"].clone(),
+            "/agents/agy/args/0",
+        ),
+        (
+            "/agents/agy/args",
+            json!(["acp", "[redacted]"]),
+            "/agents/agy/args/1",
+        ),
+        (
+            "/agents/agy/args/-",
+            json!("[redacted]"),
+            "/agents/agy/args/-",
+        ),
+        (
+            "/providers/gateway",
+            gateway.json()["value"].clone(),
+            "/providers/gateway/base_url",
+        ),
+        (
+            "/providers/gateway/base_url",
+            json!("https://[redacted]@outro.example.com/v1"),
+            "/providers/gateway/base_url",
+        ),
+    ] {
+        let answer = project
+            .call(json!({ "op": "set", "path": path, "value": value, "scope": "instance" }))
+            .await;
+
+        answer.assert_error_mentions(&format!("`{at}` holds the `[redacted]` placeholder"));
+        assert_eq!(Project::read(&instance), Some(before.clone()), "{path}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn set_writes_a_url_with_its_user_and_password_and_says_so_without_them() {
+    let project = Project::new().await;
+    let instance = project.instance_file();
+    Project::write(
+        &instance,
+        &json!({ "providers": { "gateway": { "api": "chat_completions", "base_url": "http://x" } } }),
+    );
+
+    let answer = project
+        .call(json!({
+            "op": "set", "path": "/providers/gateway/base_url",
+            "value": "https://ana:novo-segredo@llm.example.com/v1", "scope": "instance",
+        }))
+        .await;
+
+    answer.assert_ok_mentions("\"https://[redacted]@llm.example.com/v1\"");
+    assert!(!answer.content.contains("segredo"), "{answer:?}");
+    assert_eq!(
+        Project::read(&instance).unwrap()["providers"]["gateway"]["base_url"],
+        "https://ana:novo-segredo@llm.example.com/v1"
     );
 }
 

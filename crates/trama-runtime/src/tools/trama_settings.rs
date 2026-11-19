@@ -4,8 +4,9 @@
 //! `schema` devolve o schema e a documentação; `get`, o valor efetivo e de onde ele vem, ou o de um
 //! arquivo; `set` e `unset` mudam o arquivo de um escopo. Cada mudança é conferida antes de
 //! gravar, contra o schema e como um turno leria as settings, e a gravação é atômica e não perde
-//! a escrita de outro processo ([`super::settings_file`]). Os valores que podem trazer um token,
-//! os headers dos providers e o ambiente dos agentes, voltam redigidos.
+//! a escrita de outro processo ([`super::settings_file`]). Os valores que podem trazer um token
+//! voltam redigidos: os headers dos providers, o ambiente e os argumentos dos agentes e a parte
+//! `usuário:senha` de qualquer URL.
 //!
 //! A tool só existe no turno de provider: um agente externo edita os arquivos pelas próprias
 //! tools. A mudança vale na hora, a partir da próxima rodada do turno, porque cada rodada relê as
@@ -15,6 +16,7 @@
 //! `apply_patch` num arquivo de settings da thread, e os problemas voltam ao modelo no resultado
 //! dela.
 
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -60,10 +62,11 @@ Paths are RFC 6901 JSON Pointers. The instance file applies to every workspace; 
 file overrides it key by key and is versioned with the workspace, so nothing personal goes \
 there. Every change is checked before anything is written: an invalid value, a key the schema \
 does not have or a key only the instance file takes is refused. Secrets never go in the \
-settings: API keys and logins are stored with `trama auth login`. Provider header values and \
-agent environment variables come back redacted; set each one by its own path. A change takes \
-effect right away, from the next round of this turn. Do not read or edit the settings files with \
-other tools.";
+settings: API keys and logins are stored with `trama auth login`. Provider header values, agent \
+environment variables and each agent argument come back as `[redacted]`, and so does the \
+`user:password` part of any URL, with the rest of the URL shown; set each one by its own path, \
+with the real value. A change takes effect right away, from the next round of this turn. Do not \
+read or edit the settings files with other tools.";
 
 /// O que a tool enxerga das settings do turno: o runtime, com os arquivos da instância e as
 /// settings dadas na hora, e a raiz do workspace da thread.
@@ -384,7 +387,7 @@ async fn change(access: &SettingsAccess, input: Input) -> Result<String, String>
     {
         return Err(format!(
             "`{at}` holds the `{REDACTED}` placeholder that `get` shows instead of the value; \
-             set each header or variable by its own path, with the real value."
+             set each header, variable, argument or URL by its own path, with the real value."
         ));
     }
     let file = access.file(scope)?;
@@ -460,49 +463,91 @@ fn refused(problems: impl Iterator<Item = String>) -> String {
     )
 }
 
-/// Se o caminho é de um valor que pode trazer um token: o de um header de provider ou o de uma
-/// variável de ambiente de agente.
+/// Se o caminho é de um valor que pode trazer um token: o de um header de provider, o de uma
+/// variável de ambiente de agente ou o de um argumento de agente.
 fn sensitive(names: &[String]) -> bool {
     match names {
-        [section, _, field, _] => {
-            (section == "providers" && field == "headers")
-                || (section == "agents" && field == "env")
-        }
+        [section, _, field, _] => matches!(
+            (section.as_str(), field.as_str()),
+            ("providers", "headers") | ("agents", "env" | "args")
+        ),
         _ => false,
     }
 }
 
 /// O valor do caminho `at` com os valores que podem trazer um token trocados por [`REDACTED`].
 fn redacted(at: &[String], value: Value) -> Value {
+    let inner = |name: &str| [at, &[name.to_owned()]].concat();
     match value {
         Value::String(_) if sensitive(at) => Value::String(REDACTED.to_owned()),
+        Value::String(text) => Value::String(without_userinfo(text)),
         Value::Object(members) => Value::Object(
             members
                 .into_iter()
                 .map(|(name, value)| {
-                    let inner = [at, std::slice::from_ref(&name)].concat();
-                    (name, redacted(&inner, value))
+                    let value = redacted(&inner(&name), value);
+                    (name, value)
                 })
+                .collect(),
+        ),
+        Value::Array(items) => Value::Array(
+            items
+                .into_iter()
+                .enumerate()
+                .map(|(index, value)| redacted(&inner(&index.to_string()), value))
                 .collect(),
         ),
         other => other,
     }
 }
 
+/// Onde está o `usuário:senha` de uma URL no texto: entre o `://` do esquema e o último `@` antes
+/// do caminho, da query ou do fragmento. `None` quando o texto não é uma URL com esse trecho.
+fn userinfo(text: &str) -> Option<Range<usize>> {
+    let (scheme, rest) = text.split_once("://")?;
+    let mut chars = scheme.chars();
+    let is_scheme = chars
+        .next()
+        .is_some_and(|first| first.is_ascii_alphabetic())
+        && chars.all(|char| char.is_ascii_alphanumeric() || matches!(char, '+' | '-' | '.'));
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let end = authority.rfind('@').filter(|end| is_scheme && *end > 0)?;
+    let start = scheme.len() + "://".len();
+    Some(start..start + end)
+}
+
+/// O texto com o `usuário:senha` de uma URL trocado por [`REDACTED`], e o resto dela como está.
+fn without_userinfo(mut text: String) -> String {
+    if let Some(range) = userinfo(&text) {
+        text.replace_range(range, REDACTED);
+    }
+    text
+}
+
 /// O primeiro caminho, dentro de `value` posto no `pointer`, de um valor redigido que a leitura
 /// devolveu: gravá-lo trocaria o valor escondido pelo marcador.
 fn placeholder(pointer: &Pointer, value: &Value) -> Option<String> {
+    fn inside(at: &mut Vec<String>, name: String, value: &Value) -> Option<String> {
+        at.push(name);
+        let found = find(at, value);
+        at.pop();
+        found
+    }
     fn find(at: &mut Vec<String>, value: &Value) -> Option<String> {
         match value {
-            Value::String(text) if text == REDACTED && sensitive(at) => {
+            Value::String(text)
+                if (text == REDACTED && sensitive(at))
+                    || userinfo(text).is_some_and(|range| &text[range] == REDACTED) =>
+            {
                 Some(Pointer::from(at.clone()).to_string())
             }
-            Value::Object(members) => members.iter().find_map(|(name, value)| {
-                at.push(name.clone());
-                let found = find(at, value);
-                at.pop();
-                found
-            }),
+            Value::Object(members) => members
+                .iter()
+                .find_map(|(name, value)| inside(at, name.clone(), value)),
+            Value::Array(items) => items
+                .iter()
+                .enumerate()
+                .find_map(|(index, value)| inside(at, index.to_string(), value)),
             _ => None,
         }
     }
