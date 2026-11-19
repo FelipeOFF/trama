@@ -19,9 +19,11 @@ mod list_directory;
 mod markdown;
 mod pages;
 mod path;
+mod pty;
 mod read_file;
 mod read_tool_output;
 mod symbols;
+mod terminal;
 mod walk;
 
 use std::fmt;
@@ -36,6 +38,7 @@ use trama_llm::{CancellationToken, ToolDefinition};
 
 pub use calls::Calls;
 pub use pages::Pages;
+pub use terminal::{MAX_TERMINAL_TIMEOUT_SETTING, TerminalContext, TerminalSettings};
 
 /// A saída de uma chamada que o cancelamento do turno interrompeu, numa tool que não grava a
 /// própria saída de cancelamento.
@@ -59,6 +62,12 @@ pub trait Tool: Send + Sync {
         true
     }
 
+    /// Se, numa saída guardada em páginas, o modelo recebe a última no lugar da primeira: a mais
+    /// recente de uma saída que cresce com o tempo, como a do terminal.
+    fn latest_page_first(&self) -> bool {
+        false
+    }
+
     /// Executa a chamada com o input completo.
     fn run(&self, input: Value, context: ToolContext) -> ToolFuture;
 
@@ -79,6 +88,8 @@ pub struct ToolContext {
     pub pages: Pages,
     /// Cancelado quando o turno é cancelado com a chamada rodando.
     pub cancel: CancellationToken,
+    /// O que os comandos do terminal enxergam além do checkout.
+    pub terminal: TerminalContext,
 }
 
 /// O que a tool devolve ao modelo.
@@ -137,6 +148,7 @@ impl ToolSet {
             Arc::new(grep::Grep),
             Arc::new(read_tool_output::ReadToolOutput),
             Arc::new(fetch::Fetch),
+            Arc::new(terminal::Terminal),
         ])
     }
 

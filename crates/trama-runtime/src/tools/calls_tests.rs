@@ -9,7 +9,9 @@ use trama_llm::{CancellationToken, ToolDefinition};
 
 use super::Calls;
 use crate::bridge::Bridge;
-use crate::tools::{INTERRUPTED, Pages, Tool, ToolContext, ToolFuture, ToolOutput, ToolSet};
+use crate::tools::{
+    INTERRUPTED, Pages, TerminalContext, Tool, ToolContext, ToolFuture, ToolOutput, ToolSet,
+};
 
 /// Uma tool que nunca termina sozinha: a que grava a própria saída de cancelamento termina com ela
 /// quando o turno a cancela; a outra fica presa, como numa leitura do disco.
@@ -86,6 +88,7 @@ async fn calls() -> (tempfile::TempDir, Calls) {
         root,
         pages: Pages::new(db, turn.thread_id, turn.id),
         cancel: CancellationToken::new(),
+        terminal: TerminalContext::default(),
     };
     (dir, Calls::new(Arc::new(tools), context))
 }

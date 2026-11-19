@@ -40,6 +40,9 @@ getrandom = "0.4"
 ignore = "0.4"
 indexmap = { version = "2", features = ["serde"] }
 jiff = "0.2"
+# O terminal das tools roda cada comando num PTY novo, como líder de uma sessão com o PTY de terminal
+# de controle.
+pty-process = { version = "0.5", features = ["async"] }
 regex = "1"
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2", "system-proxy"] }
 rusqlite = { version = "0.43", features = ["bundled"] }

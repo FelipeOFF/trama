@@ -47,12 +47,30 @@ impl Pages {
     /// páginas, com a primeira e o handle. Se o banco recusa guardar, o modelo recebe a primeira
     /// página e o motivo.
     pub async fn shown(&self, tool_use_id: &str, output: ToolOutput) -> ToolOutput {
+        self.paged(tool_use_id, output, false).await
+    }
+
+    /// Como [`Pages::shown`], com a última página no lugar da primeira: a mais recente de uma
+    /// saída que cresce com o tempo, como a do terminal.
+    pub async fn latest(&self, tool_use_id: &str, output: ToolOutput) -> ToolOutput {
+        self.paged(tool_use_id, output, true).await
+    }
+
+    async fn paged(&self, tool_use_id: &str, output: ToolOutput, latest: bool) -> ToolOutput {
         if output.content.len() <= PAGE_SIZE {
             return output;
         }
         let pages = split(&output.content);
-        let first = pages[0].clone();
+        let shown = if latest { pages.last() } else { pages.first() }
+            .cloned()
+            .unwrap_or_default();
         let note = match self.retain(tool_use_id, pages).await {
+            Ok(retained) if latest => format!(
+                "This output is too long for one result, so it was retained as `{}` in {} \
+                 pages; this is page {}, the latest. Read the earlier pages with \
+                 read_tool_output.",
+                retained.handle, retained.pages, retained.pages
+            ),
             Ok(retained) => format!(
                 "This output is too long for one result, so it was retained as `{}` in {} \
                  pages; this is page 1. Read the others with read_tool_output.",
@@ -64,7 +82,7 @@ impl Pages {
             ),
         };
         ToolOutput {
-            content: noted(&first, &note),
+            content: noted(&shown, &note),
             is_error: output.is_error,
         }
     }

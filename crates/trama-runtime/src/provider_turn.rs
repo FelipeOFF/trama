@@ -17,6 +17,7 @@ use crate::projection;
 use crate::round::{self, Round, RoundEnd, TurnContext};
 use crate::runtime::Inner;
 use crate::system_prompt;
+use crate::tools::TerminalSettings;
 use crate::{RuntimeError, Settings, SettingsError, TurnEvent, TurnHandle, TurnOutcome};
 
 /// A setting da retomada automática (D17), ligada por padrão.
@@ -30,6 +31,8 @@ pub const AUTO_RESUME_SETTING: &str = "auto_resume";
 pub struct TurnSettings {
     /// A [`AUTO_RESUME_SETTING`].
     pub auto_resume: bool,
+    /// As do terminal.
+    pub terminal: TerminalSettings,
 }
 
 impl TurnSettings {
@@ -37,6 +40,7 @@ impl TurnSettings {
     pub fn read(settings: &Settings) -> Result<Self, SettingsError> {
         Ok(Self {
             auto_resume: settings.get(AUTO_RESUME_SETTING)?.unwrap_or(true),
+            terminal: TerminalSettings::read(settings)?,
         })
     }
 }
@@ -107,6 +111,7 @@ async fn rounds(
         events,
         root,
         auto_resume: settings.auto_resume,
+        terminal: settings.terminal,
     };
     let mut usage = None;
     let mut retry_attempts = 0;

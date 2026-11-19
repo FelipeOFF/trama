@@ -45,7 +45,7 @@ impl Calls {
 
     /// Começa a chamada do bloco `index`, com o input completo, e devolve o evento que a anuncia.
     pub fn start(&mut self, index: usize, id: &str, name: &str, input: Value) -> TurnEvent {
-        let (summary, run, paged): (String, ToolFuture, bool) =
+        let (summary, run, paging): (String, ToolFuture, Option<bool>) =
             if let Some(tool) = self.tools.get(name) {
                 let summary = tool.summary(&input);
                 let run = tool.run(input, self.context.clone());
@@ -54,19 +54,21 @@ impl Calls {
                 } else {
                     interruptible(run, self.context.cancel.clone())
                 };
-                (summary, run, tool.pages_long_output())
+                let paging = tool.pages_long_output().then(|| tool.latest_page_first());
+                (summary, run, paging)
             } else {
                 let missing = ToolOutput::error(format!("There is no tool named `{name}`."));
-                (String::new(), Box::pin(async move { missing }), false)
+                (String::new(), Box::pin(async move { missing }), None)
             };
         let (pages, call) = (self.context.pages.clone(), id.to_owned());
         self.running.spawn(async move {
             let output = run.await;
-            if paged {
-                (index, pages.shown(&call, output).await)
-            } else {
-                (index, output)
-            }
+            let output = match paging {
+                Some(false) => pages.shown(&call, output).await,
+                Some(true) => pages.latest(&call, output).await,
+                None => output,
+            };
+            (index, output)
         });
         let call = Call {
             id: id.to_owned(),
