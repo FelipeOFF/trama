@@ -285,6 +285,48 @@ pub fn api_error(status: u16, kind: Option<&str>, code: Option<&str>, message: &
     )
 }
 
+/// Um item `custom_tool_call` como sai no fim: o input é o texto livre da chamada.
+pub fn custom_tool_call_json(id: &str, call_id: &str, name: &str, input: &str) -> Value {
+    json!({
+        "id": id, "type": "custom_tool_call", "status": "completed", "call_id": call_id,
+        "name": name, "input": input
+    })
+}
+
+/// O item `custom_tool_call` inteiro no stream: aberto, o input aos pedaços e fechado.
+pub fn custom_tool_call_item(
+    output_index: usize,
+    call_id: &str,
+    name: &str,
+    pieces: &[&str],
+) -> String {
+    let id = format!("ctc_{call_id}");
+    let mut body = event(json!({
+        "type": "response.output_item.added",
+        "output_index": output_index,
+        "item": {
+            "id": id, "type": "custom_tool_call", "status": "in_progress", "call_id": call_id,
+            "name": name, "input": ""
+        }
+    }));
+    for piece in pieces {
+        body += &event(json!({
+            "type": "response.custom_tool_call_input.delta",
+            "item_id": id, "output_index": output_index, "delta": piece
+        }));
+    }
+    let whole: String = pieces.concat();
+    body += &event(json!({
+        "type": "response.custom_tool_call_input.done",
+        "item_id": id, "output_index": output_index, "input": whole
+    }));
+    body + &event(json!({
+        "type": "response.output_item.done",
+        "output_index": output_index,
+        "item": custom_tool_call_json(&id, call_id, name, &whole)
+    }))
+}
+
 /// Um item `compaction` como sai no fim: o resumo cifrado da compactação do servidor.
 pub fn compaction_json(id: &str, encrypted: &str) -> Value {
     json!({ "id": id, "type": "compaction", "encrypted_content": encrypted })

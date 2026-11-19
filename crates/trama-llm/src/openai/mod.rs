@@ -62,6 +62,9 @@ pub struct OpenAi {
     websocket: Option<WebSocket>,
     /// O backend do `ChatGPT`, com o catálogo de modelos. Só a `OpenAI` tem.
     catalog_url: Option<String>,
+    /// Se os modelos aceitam tool call livre: os da `OpenAI` e do `ChatGPT`, não os de um serviço
+    /// compatível.
+    freeform_tools: bool,
     env: EnvLookup,
 }
 
@@ -88,6 +91,7 @@ impl OpenAi {
             dialect: Dialect::Api,
             websocket: Some(WebSocket::new(DEFAULT_WEBSOCKET_URL, http::CONNECT_TIMEOUT)),
             catalog_url: Some(CHATGPT_BASE_URL.to_owned()),
+            freeform_tools: true,
             env: Arc::new(|name| {
                 std::env::var_os(name).map(|value| value.to_string_lossy().into_owned())
             }),
@@ -102,6 +106,7 @@ impl OpenAi {
             // O WebSocket é só da OpenAI e do ChatGPT (F23).
             websocket: None,
             catalog_url: None,
+            freeform_tools: false,
             ..Self::with_credential(credential).with_base_url(base_url)
         }
     }
@@ -226,8 +231,16 @@ impl OpenAi {
         Ok(listing
             .data
             .into_iter()
-            .map(|listed| catalog::model(listed.id, &catalog))
+            .map(|listed| self.offered(catalog::model(listed.id, &catalog)))
             .collect())
+    }
+
+    /// O modelo como o provider o oferece, com a tool call livre que ele aceita.
+    fn offered(&self, model: Model) -> Model {
+        Model {
+            freeform_tools: self.freeform_tools,
+            ..model
+        }
     }
 
     /// O catálogo do backend do `ChatGPT`, pedido com a chave de API, como na referência. Sem ele
@@ -258,7 +271,7 @@ impl OpenAi {
         .await?;
         Ok(listed
             .iter()
-            .map(|model| catalog::fixed(&model.slug).unwrap_or_else(|| model.model()))
+            .map(|model| self.offered(catalog::fixed(&model.slug).unwrap_or_else(|| model.model())))
             .collect())
     }
 }

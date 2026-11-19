@@ -9,20 +9,25 @@
 //! [`INTERRUPTED`]. O que a tool devolve vai ao modelo, então as descrições, os
 //! resultados e os erros das tools ficam em inglês, como os textos da referência que o modelo lê.
 
+mod apply_patch;
 mod braces;
 mod calls;
+mod edit_file;
 mod expanded;
 mod fetch;
 mod grep;
 mod html;
 mod list_directory;
 mod markdown;
+mod mutation;
 mod pages;
-mod path;
+mod patch;
+pub mod path;
 mod read_file;
 mod read_tool_output;
 mod symbols;
 mod walk;
+mod write_file;
 
 use std::fmt;
 use std::future::Future;
@@ -34,8 +39,12 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 use trama_llm::{CancellationToken, ToolDefinition};
 
+pub use crate::nested::NestedInstructions;
 pub use calls::Calls;
 pub use pages::Pages;
+
+/// O fim do erro de uma tool de edição que não gravou nada.
+pub const NO_EDITS: &str = "No edits were made.";
 
 /// A saída de uma chamada que o cancelamento do turno interrompeu, numa tool que não grava a
 /// própria saída de cancelamento.
@@ -68,13 +77,24 @@ pub trait Tool: Send + Sync {
     fn records_cancellation(&self) -> bool {
         false
     }
+
+    /// Se a chamada que dá certo muda arquivos do checkout, como as tools de edição: o freio de
+    /// repetição conta a rodada com ela como mudança no disco (H15).
+    fn edits_files(&self) -> bool {
+        false
+    }
 }
 
 /// O que uma chamada enxerga do turno.
 #[derive(Debug, Clone)]
 pub struct ToolContext {
+    /// Raiz comum de reserva das edições, inclusive entre a thread do workspace e as dos
+    /// repositórios internos. Não amplia o acesso a caminhos, limitado por `root`.
+    pub workspace_root: PathBuf,
     /// A raiz do checkout da thread, de onde saem os caminhos relativos.
     pub root: PathBuf,
+    /// Os arquivos de instrução aninhados que as tools anexam ao que leem ou editam (H16).
+    pub instructions: NestedInstructions,
     /// As saídas longas guardadas na thread.
     pub pages: Pages,
     /// Cancelado quando o turno é cancelado com a chamada rodando.
@@ -87,6 +107,8 @@ pub struct ToolOutput {
     pub content: String,
     /// Se a chamada falhou: o conteúdo diz por quê.
     pub is_error: bool,
+    /// Candidatos lidos no disco; só são marcados como entregues quando o resultado é aceito.
+    pub(crate) instructions: Vec<crate::nested::Found>,
 }
 
 impl ToolOutput {
@@ -94,6 +116,7 @@ impl ToolOutput {
         Self {
             content: content.into(),
             is_error: false,
+            instructions: Vec::new(),
         }
     }
 
@@ -101,7 +124,23 @@ impl ToolOutput {
         Self {
             content: content.into(),
             is_error: true,
+            instructions: Vec::new(),
         }
+    }
+
+    pub(crate) fn with_instructions(
+        mut self,
+        instructions: &NestedInstructions,
+        touched: &[PathBuf],
+    ) -> Self {
+        self.instructions = instructions.collect(touched);
+        self
+    }
+}
+
+impl From<Result<Self, String>> for ToolOutput {
+    fn from(result: Result<Self, String>) -> Self {
+        result.unwrap_or_else(Self::error)
     }
 }
 
@@ -129,7 +168,8 @@ impl fmt::Debug for ToolSet {
 }
 
 impl ToolSet {
-    /// As tools nativas do Trama.
+    /// As tools nativas do Trama, com as duas formas de edição; [`ToolSet::for_model`] deixa a
+    /// do modelo.
     pub fn native() -> Self {
         Self::new(vec![
             Arc::new(read_file::ReadFile),
@@ -137,7 +177,28 @@ impl ToolSet {
             Arc::new(grep::Grep),
             Arc::new(read_tool_output::ReadToolOutput),
             Arc::new(fetch::Fetch),
+            Arc::new(edit_file::EditFile),
+            Arc::new(apply_patch::ApplyPatch),
         ])
+    }
+
+    /// As tools que um modelo vê (H12): `apply_patch` para quem aceita tool call livre, e
+    /// `edit_file` para os outros.
+    #[must_use]
+    pub fn for_model(&self, freeform: bool) -> Self {
+        let left_out = if freeform {
+            edit_file::NAME
+        } else {
+            apply_patch::NAME
+        };
+        Self {
+            tools: self
+                .tools
+                .iter()
+                .filter(|(definition, _)| definition.name != left_out)
+                .cloned()
+                .collect(),
+        }
     }
 
     pub(crate) fn new(tools: Vec<Arc<dyn Tool>>) -> Self {
@@ -169,11 +230,13 @@ pub fn parse<T: DeserializeOwned>(input: Value) -> Result<T, String> {
 }
 
 /// Roda `work` numa thread de bloqueio: as tools de arquivo leem o disco de forma síncrona.
-pub fn blocking(work: impl FnOnce() -> Result<String, String> + Send + 'static) -> ToolFuture {
+pub fn blocking<O: Into<ToolOutput> + Send + 'static>(
+    work: impl FnOnce() -> O + Send + 'static,
+) -> ToolFuture {
     Box::pin(async move {
         tokio::task::spawn_blocking(work).await.map_or_else(
             |_| ToolOutput::error("The tool stopped before finishing."),
-            ToolOutput::from,
+            Into::into,
         )
     })
 }

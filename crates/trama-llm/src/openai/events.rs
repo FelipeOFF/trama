@@ -25,6 +25,8 @@ enum Event {
     OutputItemDone { output_index: usize, item: Item },
     #[serde(rename = "response.function_call_arguments.delta")]
     FunctionCallArgumentsDelta { output_index: usize, delta: String },
+    #[serde(rename = "response.custom_tool_call_input.delta")]
+    CustomToolCallInputDelta { output_index: usize, delta: String },
     #[serde(rename = "response.output_text.delta")]
     OutputTextDelta { output_index: usize, delta: String },
     #[serde(rename = "response.refusal.delta")]
@@ -78,6 +80,13 @@ enum Item {
         name: String,
         #[serde(default)]
         arguments: String,
+    },
+    /// A chamada de uma tool custom, de input livre: o input é texto, não JSON.
+    CustomToolCall {
+        call_id: String,
+        name: String,
+        #[serde(default)]
+        input: String,
     },
     /// O resumo cifrado da compactação do servidor, que só vem no item final.
     Compaction {
@@ -204,17 +213,13 @@ impl Responses {
                 steps.push_back(Step::Event(StreamEvent::MessageStart { id: response.id }));
             }
             Event::OutputItemAdded { output_index, item } => {
-                if let Item::FunctionCall {
-                    call_id,
-                    name,
-                    arguments,
-                } = item
-                {
-                    steps.push_back(self.tool_uses.start(output_index, call_id, name));
-                    self.arguments(output_index, &arguments, steps);
-                }
+                self.item_added(output_index, item, steps);
             }
             Event::FunctionCallArgumentsDelta {
+                output_index,
+                delta,
+            }
+            | Event::CustomToolCallInputDelta {
                 output_index,
                 delta,
             } => self.arguments(output_index, &delta, steps),
@@ -253,18 +258,38 @@ impl Responses {
         }
     }
 
-    /// As chamadas que vieram só na saída final, sem eventos no stream.
-    fn calls_from_output(&mut self, output: &[Item], steps: &mut VecDeque<Step>) {
-        for (index, item) in output.iter().enumerate() {
-            if let Item::FunctionCall {
+    /// Abre a chamada de um item que começa, com o input que ele já traz.
+    fn item_added(&mut self, output_index: usize, item: Item, steps: &mut VecDeque<Step>) {
+        let (start, input) = match item {
+            Item::FunctionCall {
                 call_id,
                 name,
                 arguments,
-            } = item
-            {
-                steps.push_back(self.tool_uses.start(index, call_id.clone(), name.clone()));
-                steps.extend(self.tool_uses.push(index, arguments));
+            } => (self.tool_uses.start(output_index, call_id, name), arguments),
+            Item::CustomToolCall {
+                call_id,
+                name,
+                input,
+            } => (
+                self.tool_uses.start_text(output_index, call_id, name),
+                input,
+            ),
+            _ => return,
+        };
+        steps.push_back(start);
+        self.arguments(output_index, &input, steps);
+    }
+
+    /// As chamadas que vieram só na saída final, sem eventos no stream.
+    fn calls_from_output(&mut self, output: Vec<Item>, steps: &mut VecDeque<Step>) {
+        for (index, item) in output.into_iter().enumerate() {
+            if matches!(
+                item,
+                Item::FunctionCall { .. } | Item::CustomToolCall { .. }
+            ) {
+                self.item_added(index, item, steps);
                 steps.extend(self.tool_uses.finish(index));
+                self.with_arguments.remove(&index);
                 self.stop = Some(StopReason::ToolUse);
             }
         }
@@ -348,10 +373,13 @@ impl Responses {
                 summary,
                 encrypted_content,
             } => reasoning_done(output_index, id, summary, encrypted_content, steps),
-            Item::FunctionCall { arguments, .. } => {
+            Item::FunctionCall {
+                arguments: input, ..
+            }
+            | Item::CustomToolCall { input, .. } => {
                 // Sem pedaços no caminho, os argumentos vêm só no item final.
                 if !self.with_arguments.remove(&output_index) {
-                    steps.extend(self.tool_uses.push(output_index, &arguments));
+                    steps.extend(self.tool_uses.push(output_index, &input));
                 }
                 if let Some(step) = self.tool_uses.finish(output_index) {
                     steps.push_back(step);
@@ -384,7 +412,7 @@ impl Responses {
                 if response.refused() {
                     self.stop = Some(StopReason::Refusal);
                 } else if self.stop.is_none() {
-                    self.calls_from_output(&response.output, steps);
+                    self.calls_from_output(response.output, steps);
                 }
                 let stop = self.stop.unwrap_or(StopReason::EndTurn);
                 end(response.usage, stop, steps);
