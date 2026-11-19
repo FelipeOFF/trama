@@ -26,6 +26,10 @@ pub enum Command {
 
 #[derive(Debug, Args)]
 #[command(group(ArgGroup::new("existing").args(["thread", "resume"])))]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "Cada bool é uma flag independente do CLI, lida pelo clap como está."
+)]
 pub struct RunArgs {
     /// O prompt. Sem ele, o prompt é lido do stdin.
     pub prompt: Option<String>,
@@ -51,6 +55,11 @@ pub struct RunArgs {
     /// mensagem na fila.
     #[arg(long)]
     pub json: bool,
+    /// Roda os comandos do terminal no sandbox do macOS, como a setting `sandbox.enabled`: eles
+    /// leem tudo e usam a rede, mas só escrevem no checkout, na pasta temporária e nos caches de
+    /// pacote. Onde não há sandbox, o terminal não roda.
+    #[arg(long)]
+    pub sandbox: bool,
 }
 
 #[derive(Debug, Args)]
