@@ -1,8 +1,10 @@
 //! Um comando num PTY novo: o processo é o líder de uma sessão própria, com o PTY como terminal de
 //! controle, e tudo o que ele escreve no terminal fica guardado na ordem em que chegou.
 //!
-//! Quando a chamada termina, por qualquer motivo, a sessão inteira sai: o grupo de processos do
-//! líder recebe `SIGKILL`, e nada que o comando deixou no fundo sobrevive à chamada.
+//! Quando a chamada termina, por qualquer motivo, o grupo de processos do líder recebe `SIGKILL`, e
+//! o que o comando deixou no fundo com `&` sai junto. Um processo que sai do grupo, num grupo
+//! próprio (`set -m`) ou numa sessão nova (`setsid`), sobrevive à chamada: achar os processos da
+//! sessão pediria código `unsafe`, que o workspace proíbe.
 
 use std::ffi::OsStr;
 use std::io;
