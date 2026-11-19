@@ -10,7 +10,8 @@ use std::path::PathBuf;
 
 use trama_core::ThreadId;
 use trama_runtime::{
-    Instance, Prompt, Runtime, RuntimeError, TurnHandle, TurnOutcome, WorkspaceOpened,
+    Instance, Options, Prompt, Runtime, RuntimeError, SANDBOX_SETTING, TurnHandle, TurnOutcome,
+    WorkspaceOpened,
 };
 
 use crate::args::RunArgs;
@@ -84,7 +85,11 @@ async fn execute(
     if let Some(model) = args.model {
         prompt = prompt.with_model(model);
     }
-    let runtime = Runtime::open(Instance::from_env()?).await?;
+    let mut options = Options::default();
+    if args.sandbox {
+        options = options.with_setting(SANDBOX_SETTING, true);
+    }
+    let runtime = Runtime::open_with(Instance::from_env()?, options).await?;
     let mut interrupts = Interrupts::listen().map_err(RunError::Interrupts)?;
     let starting = start(&runtime, args.thread, args.resume, prompt);
     let mut cancelled = false;

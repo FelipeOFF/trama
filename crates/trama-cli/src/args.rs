@@ -44,6 +44,11 @@ pub struct RunArgs {
     /// e uso.
     #[arg(long)]
     pub json: bool,
+    /// Roda os comandos do terminal no sandbox do macOS, como a setting `sandbox.enabled`: eles
+    /// leem tudo e usam a rede, mas só escrevem no checkout, na pasta temporária e nos caches de
+    /// pacote. Onde não há sandbox, o terminal não roda.
+    #[arg(long)]
+    pub sandbox: bool,
 }
 
 #[derive(Debug, Args)]
