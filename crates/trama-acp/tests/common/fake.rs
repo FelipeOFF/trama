@@ -121,6 +121,26 @@ impl Script {
         self.expect("initialize").initialized_with(capabilities)
     }
 
+    /// Responde ao `initialize` corrente com o ACP v1, como um agente que não fala o v2.
+    pub fn initialized_v1(self, capabilities: Value) -> Self {
+        self.reply(json!({
+            "protocolVersion": 1,
+            "agentInfo": {"name": "agy", "version": "1.5.0"},
+            "agentCapabilities": capabilities,
+            "authMethods": [],
+        }))
+    }
+
+    /// Responde o `initialize` com o ACP v1 e as capabilities padrão dele.
+    pub fn handshake_v1(self) -> Self {
+        self.expect("initialize").initialized_v1(json!({}))
+    }
+
+    /// Responde o `prompt` corrente do ACP v1 com o fim do turno.
+    pub fn stop(self, stop_reason: &str) -> Self {
+        self.reply(json!({"stopReason": stop_reason}))
+    }
+
     /// Abre a sessão `session` no `session/new`.
     pub fn new_session(self, session: &str) -> Self {
         self.expect("session/new")
@@ -161,6 +181,12 @@ impl FakeAgent {
         Self::relaunching([script])
     }
 
+    /// Um agente que só fala o ACP v1: o primeiro processo responde ao `initialize` do v2 com o
+    /// v1, e o Trama sobe outro, que segue o roteiro desde o `initialize` do v1.
+    pub fn v1(script: Script) -> Self {
+        Self::relaunching([Script::new().handshake_v1(), script])
+    }
+
     /// Um agente que sobe uma vez por roteiro, com o mesmo comando: o primeiro processo segue o
     /// primeiro, o que o substitui segue o segundo, e assim por diante.
     pub fn relaunching(scripts: impl IntoIterator<Item = Script>) -> Self {
@@ -171,8 +197,14 @@ impl FakeAgent {
         Self { dir }
     }
 
-    /// O comando que sobe o agente falso com estes roteiros.
+    /// O comando que sobe o agente falso com estes roteiros, no papel do Claude Agent.
     pub fn command(&self) -> AgentCommand {
+        self.declared_command().claude_agent()
+    }
+
+    /// O comando que sobe o agente falso como um agente declarado nas settings, que não é o
+    /// Claude Agent.
+    pub fn declared_command(&self) -> AgentCommand {
         AgentCommand::new(env!("CARGO_BIN_EXE_trama-acp-fake-agent")).arg(self.dir.path())
     }
 

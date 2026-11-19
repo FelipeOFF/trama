@@ -21,6 +21,8 @@ pub struct AgentCommand {
     /// [`API_KEY_ENV`] fica de fora mesmo quando está aqui.
     pub env: BTreeMap<OsString, OsString>,
     pub(crate) verify_version: bool,
+    /// Se o agente é o Claude Agent, cujas sessões levam o `_meta.claudeCode` (G10, G16).
+    pub(crate) claude_code: bool,
 }
 
 impl AgentCommand {
@@ -31,7 +33,17 @@ impl AgentCommand {
             args: Vec::new(),
             env: BTreeMap::new(),
             verify_version: false,
+            claude_code: false,
         }
+    }
+
+    /// Marca o comando como o do Claude Agent: as sessões dele levam o `_meta.claudeCode`, com o
+    /// ambiente da thread e as exclusões de instruções (G10, G16). Os outros agentes não recebem
+    /// nada fora do protocolo.
+    #[must_use]
+    pub const fn claude_agent(mut self) -> Self {
+        self.claude_code = true;
+        self
     }
 
     /// Mais um argumento no fim.
@@ -73,7 +85,7 @@ impl AgentCommand {
     pub fn from_override(value: &OsStr) -> Result<Self, RelativeExecutable> {
         let path = Path::new(value);
         if path.is_absolute() {
-            let mut command = Self::new(path);
+            let mut command = Self::new(path).claude_agent();
             command.verify_version = true;
             Ok(command)
         } else {

@@ -81,7 +81,7 @@ impl AcpTurn {
             &inner,
             self.turn.id,
             self.cancel.clone(),
-            self.execute(agent),
+            Box::pin(self.execute(agent)),
         )
         .await;
         if let Ok(outcome) = &outcome {

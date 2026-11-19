@@ -175,7 +175,7 @@ async fn the_release_binary_for_the_platform_is_installed_checked_by_sha256_and_
     assert_eq!(dir.parent().unwrap(), root.path().join("claude-acp"));
     assert_eq!(
         installation.command(),
-        &AgentCommand::new(dir.join("claude-agent-acp"))
+        &AgentCommand::new(dir.join("claude-agent-acp")).claude_agent()
     );
     assert_eq!(fake.params("initialize").len(), 1);
     assert_eq!(server.paths(), [REGISTRY.to_owned(), archive_path.clone()]);
@@ -468,7 +468,8 @@ async fn without_a_binary_npm_installs_the_exact_package_with_the_login_shell_no
         &AgentCommand::new(&node)
             .arg(&script)
             .env("PATH", &path)
-            .env("HOME", "/Users/pessoa"),
+            .env("HOME", "/Users/pessoa")
+            .claude_agent(),
         "o agente sobe com o ambiente do instalador"
     );
     assert_eq!(fake.params("initialize").len(), 1);

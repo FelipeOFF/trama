@@ -6,7 +6,39 @@ mod common;
 
 use common::{CHECKOUT, FakeAgent, Script, start, within};
 use serde_json::json;
+use trama_acp::{Agent, SessionBinding, SessionSetup};
 use trama_core::ThreadId;
+
+#[tokio::test]
+async fn a_declared_agent_gets_no_claude_code_meta_on_new_and_resumed_sessions() {
+    let fake = FakeAgent::new(
+        Script::new()
+            .handshake_with(json!({"session": {}}))
+            .new_session("sess-1")
+            .expect("session/resume")
+            .reply(json!({})),
+    );
+    let agent = within(Agent::start(fake.declared_command())).await.unwrap();
+    let setup = SessionSetup::new(ThreadId::new(), CHECKOUT);
+
+    within(agent.open_session(&setup)).await.unwrap();
+    let binding = SessionBinding {
+        session_id: "sess-1".into(),
+        cwd: CHECKOUT.into(),
+        cursor: None,
+    };
+    within(agent.resume_session(&setup, &binding))
+        .await
+        .unwrap();
+
+    assert_eq!(fake.params("session/new"), [json!({"cwd": CHECKOUT})]);
+    assert_eq!(
+        fake.params("session/resume")[0].get("_meta"),
+        None,
+        "{:?}",
+        fake.params("session/resume")
+    );
+}
 
 #[tokio::test]
 async fn a_new_session_works_in_the_checkout_and_carries_the_thread_env_and_the_claude_options() {

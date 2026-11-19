@@ -1,7 +1,9 @@
-//! Agentes externos do Trama pelo ACP v2 (G01, G02).
+//! Agentes externos do Trama pelo ACP v2 e pelo v1 (G01, G02, H35).
 //!
-//! [`Agent::start`] sobe o processo do agente com um [`AgentCommand`] e negocia o ACP v2 no
-//! `initialize`. O processo é um só por agente, compartilhado entre as threads, num grupo de
+//! [`Agent::start`] sobe o processo do agente com um [`AgentCommand`] e negocia o ACP no
+//! `initialize`: o Trama oferece o v2 e aceita o v1 quando o agente responde com ele, falando o v1
+//! com um processo novo ([`Protocol`]). O que só existe no v2 degrada sem erro no v1, como o
+//! módulo `v1` descreve. O processo é um só por agente, compartilhado entre as threads, num grupo de
 //! processos próprio e com o ambiente do comando, em geral o do login shell da pessoa
 //! ([`login_shell_environment`]), sem a chave de API da Anthropic. Quando ele acaba, o próximo
 //! uso sobe outro, com o motivo em [`StartReason`] (G06).
@@ -42,13 +44,14 @@ mod setup;
 mod shell;
 mod turn;
 mod updates;
+mod v1;
 
 pub use agent::{Agent, Deadlines};
 pub use auth::{Account, AuthMethod, AuthMethodKind, AuthState, AuthStatus, LoginCommand};
 pub use command::{API_KEY_ENV, AgentCommand, EXECUTABLE_ENV, RelativeExecutable};
 pub use config::ConfigSetting;
 pub use error::Error;
-pub use process::StartReason;
+pub use process::{Protocol, StartReason};
 pub use prompt::Prompt;
 pub use requests::{
     ElicitationAnswer, ElicitationMode, ElicitationRequest, PermissionAnswer, PermissionKind,

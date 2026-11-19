@@ -469,7 +469,7 @@ impl Installation {
             distribution: record.distribution,
             version: Some(record.version),
             command: {
-                let mut command = AgentCommand::new(record.program);
+                let mut command = AgentCommand::new(record.program).claude_agent();
                 command.args = record
                     .args
                     .into_iter()
