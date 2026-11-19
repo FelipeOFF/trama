@@ -529,10 +529,10 @@ async fn the_summary_keeps_the_conversation_when_input_and_output_share_the_wind
     let server = TestServer::start().await;
     let base_url = server.base_url();
     let env = Env::with(&server, move |options| {
-        options.with_env(move |name| match name {
+        options.with_env(common::without_agent(move |name| match name {
             "OPENROUTER_API_KEY" => Some("chave-openrouter".to_owned()),
             _ => None,
-        })
+        }))
     })
     .await;
     let settings = json!({ "providers": { "openrouter": { "base_url": base_url } } });
@@ -613,13 +613,13 @@ async fn the_summary_request_fits_after_json_escaping_the_conversation() {
 async fn with_openai(server: &TestServer) -> Env {
     let base_url = server.base_url();
     let env = Env::with(server, move |options| {
-        options.with_env(move |name| match name {
+        options.with_env(common::without_agent(move |name| match name {
             "ANTHROPIC_API_KEY" => Some(common::KEY.to_owned()),
             "ANTHROPIC_BASE_URL" => Some(base_url.clone()),
             "OPENAI_API_KEY" => Some("chave-openai".to_owned()),
             "TRAMA_DISABLE_OPENAI_WEBSOCKET" => Some("1".to_owned()),
             _ => None,
-        })
+        }))
     })
     .await;
     let settings = json!({ "providers": { "openai": {

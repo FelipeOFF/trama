@@ -312,10 +312,12 @@ async fn a_subagent_that_works_again_in_a_later_turn_writes_to_the_same_child_th
 
 #[tokio::test(flavor = "multi_thread")]
 async fn another_connection_sees_the_partial_work_of_a_subagent_before_the_turn_ends() {
+    let gate = tempfile::tempdir().unwrap();
+    let release = gate.path().join("finish");
     let server = TestServer::start().await;
     let script = subagent(turn(), "sess-1", "child-1", json!({"title": "Revisor"}))
         .chunk("child-1", "agent-1", "Revisando")
-        .sleep_ms(700)
+        .wait_for_file(&release)
         .idle("sess-1", "end_turn");
     let fake = FakeAgent::new([script]);
     let env = Env::with_agent(&server, &fake).await;
@@ -330,6 +332,7 @@ async fn another_connection_sees_the_partial_work_of_a_subagent_before_the_turn_
     let partial = common::eventually(&other, child, |transcript| {
         common::reply(transcript) == Some([agent_message("agent-1", "Revisando")].as_slice())
     });
+    std::fs::write(&release, "").unwrap();
     let (_, outcome) = finish(handle).await;
 
     assert_eq!(partial.turns[0].turn.state, TurnState::Streaming);
@@ -342,6 +345,8 @@ async fn another_connection_sees_the_partial_work_of_a_subagent_before_the_turn_
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_child_turn_that_another_process_closes_does_not_stop_the_turn_of_the_mother() {
+    let gate = tempfile::tempdir().unwrap();
+    let release = gate.path().join("continue");
     let server = TestServer::start().await;
     let script = subagent(
         turn(),
@@ -349,9 +354,8 @@ async fn a_child_turn_that_another_process_closes_does_not_stop_the_turn_of_the_
         "child-1",
         json!({"title": "Revisor", "state": {"state": "running"}}),
     )
-    .sleep_ms(500)
+    .wait_for_file(&release)
     .chunk("child-1", "agent-1", "Revisando")
-    .sleep_ms(500)
     .chunk("sess-1", "msg-1", "Pronto")
     .idle("sess-1", "end_turn");
     let fake = FakeAgent::new([script]);
@@ -370,6 +374,7 @@ async fn a_child_turn_that_another_process_closes_does_not_stop_the_turn_of_the_
     other
         .close_turn(open.id, None, TurnState::Cancelled, None, version)
         .unwrap();
+    std::fs::write(&release, "").unwrap();
     let (_, outcome) = finish(handle).await;
 
     assert_eq!(outcome.turn.state, completed());
@@ -385,7 +390,6 @@ async fn leased_env(server: &TestServer, fake: &FakeAgent, renew: std::time::Dur
             .with_env(move |name| {
                 (name == "TRAMA_CLAUDE_ACP_EXECUTABLE").then(|| executable.clone())
             })
-            .with_agent_environment([("PATH", "/usr/bin:/bin")])
             .with_turn_lease(std::time::Duration::from_secs(30), renew)
     })
     .await

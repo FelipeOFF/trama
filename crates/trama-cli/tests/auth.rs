@@ -41,7 +41,12 @@ async fn a_custom_login_appears_in_status_until_it_is_removed() {
     .await;
     assert_eq!(login.status.code(), Some(0), "{}", stderr(&login));
 
-    let status = output(cli.auth().args(["auth", "status"])).await;
+    let status = output(
+        cli.auth()
+            .env_remove("TRAMA_CLAUDE_ACP_EXECUTABLE")
+            .args(["auth", "status"]),
+    )
+    .await;
     assert_eq!(status.status.code(), Some(0), "{}", stderr(&status));
     assert!(
         stdout(&status).contains("custom:long-local chave guardada\n"),
@@ -52,7 +57,12 @@ async fn a_custom_login_appears_in_status_until_it_is_removed() {
 
     let logout = output(cli.auth().args(["auth", "logout", "custom:long-local"])).await;
     assert_eq!(logout.status.code(), Some(0), "{}", stderr(&logout));
-    let status = output(cli.auth().args(["auth", "status"])).await;
+    let status = output(
+        cli.auth()
+            .env_remove("TRAMA_CLAUDE_ACP_EXECUTABLE")
+            .args(["auth", "status"]),
+    )
+    .await;
     assert!(!stdout(&status).contains("custom:long-local"));
 }
 
@@ -105,6 +115,7 @@ async fn status_says_where_each_credential_comes_from() {
     let status = output(
         cli.auth()
             .env("ANTHROPIC_API_KEY", "do-ambiente")
+            .env_remove("TRAMA_CLAUDE_ACP_EXECUTABLE")
             .args(["auth", "status"]),
     )
     .await;
@@ -142,7 +153,12 @@ async fn logout_removes_the_stored_key_and_warns_about_the_variable_that_still_c
     ]))
     .await;
     let second = output(cli.auth().args(["auth", "logout", "anthropic"])).await;
-    let status = output(cli.auth().args(["auth", "status"])).await;
+    let status = output(
+        cli.auth()
+            .env_remove("TRAMA_CLAUDE_ACP_EXECUTABLE")
+            .args(["auth", "status"]),
+    )
+    .await;
 
     assert_eq!(first.status.code(), Some(0), "{}", stderr(&first));
     assert_eq!(stdout(&first), "Anthropic: credencial removida.\n");
@@ -398,7 +414,12 @@ async fn in_a_terminal_the_key_is_typed_without_echo() {
         .expect("o trama não terminou a tempo")
         .unwrap();
     let shown = pty.finish_capture(shown).await;
-    let status = output(cli.auth().args(["auth", "status"])).await;
+    let status = output(
+        cli.auth()
+            .env_remove("TRAMA_CLAUDE_ACP_EXECUTABLE")
+            .args(["auth", "status"]),
+    )
+    .await;
 
     assert_eq!(login.status.code(), Some(0));
     assert_eq!(stdout(&login), "Anthropic: chave de API guardada.\n");
@@ -461,7 +482,12 @@ async fn the_chatgpt_login_shows_the_page_and_keeps_the_login_when_the_browser_r
         .await
         .expect("o trama não terminou a tempo")
         .unwrap();
-    let status = output(cli.auth().args(["auth", "status"])).await;
+    let status = output(
+        cli.auth()
+            .env_remove("TRAMA_CLAUDE_ACP_EXECUTABLE")
+            .args(["auth", "status"]),
+    )
+    .await;
 
     assert_eq!(page.path(), "/oauth/authorize");
     assert_eq!(back.port().unwrap().to_string(), port);
