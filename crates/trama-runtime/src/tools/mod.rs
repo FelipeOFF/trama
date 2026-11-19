@@ -19,6 +19,7 @@ mod grep;
 mod html;
 mod list_directory;
 mod markdown;
+mod mutation;
 mod pages;
 mod patch;
 pub mod path;
@@ -26,6 +27,7 @@ mod read_file;
 mod read_tool_output;
 mod symbols;
 mod walk;
+mod write_file;
 
 use std::fmt;
 use std::future::Future;
@@ -102,6 +104,8 @@ pub struct ToolOutput {
     pub content: String,
     /// Se a chamada falhou: o conteúdo diz por quê.
     pub is_error: bool,
+    /// Candidatos lidos no disco; só são marcados como entregues quando o resultado é aceito.
+    pub(crate) instructions: Vec<crate::nested::Found>,
 }
 
 impl ToolOutput {
@@ -109,6 +113,7 @@ impl ToolOutput {
         Self {
             content: content.into(),
             is_error: false,
+            instructions: Vec::new(),
         }
     }
 
@@ -116,7 +121,23 @@ impl ToolOutput {
         Self {
             content: content.into(),
             is_error: true,
+            instructions: Vec::new(),
         }
+    }
+
+    pub(crate) fn with_instructions(
+        mut self,
+        instructions: &NestedInstructions,
+        touched: &[PathBuf],
+    ) -> Self {
+        self.instructions = instructions.collect(touched);
+        self
+    }
+}
+
+impl From<Result<Self, String>> for ToolOutput {
+    fn from(result: Result<Self, String>) -> Self {
+        result.unwrap_or_else(Self::error)
     }
 }
 
@@ -206,11 +227,13 @@ pub fn parse<T: DeserializeOwned>(input: Value) -> Result<T, String> {
 }
 
 /// Roda `work` numa thread de bloqueio: as tools de arquivo leem o disco de forma síncrona.
-pub fn blocking(work: impl FnOnce() -> Result<String, String> + Send + 'static) -> ToolFuture {
+pub fn blocking<O: Into<ToolOutput> + Send + 'static>(
+    work: impl FnOnce() -> O + Send + 'static,
+) -> ToolFuture {
     Box::pin(async move {
         tokio::task::spawn_blocking(work).await.map_or_else(
             |_| ToolOutput::error("The tool stopped before finishing."),
-            ToolOutput::from,
+            Into::into,
         )
     })
 }

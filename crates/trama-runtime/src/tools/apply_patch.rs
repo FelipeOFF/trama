@@ -15,7 +15,7 @@ use trama_llm::ToolDefinition;
 
 use super::patch::{self, Section};
 use super::path::{self, Resolved};
-use super::{NO_EDITS, Tool, ToolContext, ToolFuture, blocking};
+use super::{INTERRUPTED, NO_EDITS, Tool, ToolContext, ToolFuture, ToolOutput, mutation};
 
 /// O nome da tool.
 pub const NAME: &str = "apply_patch";
@@ -78,7 +78,7 @@ impl Tool for ApplyPatch {
     }
 
     fn run(&self, input: Value, context: ToolContext) -> ToolFuture {
-        blocking(move || apply(input, &context))
+        mutation::run(context, move |context| apply(input, context))
     }
 }
 
@@ -101,7 +101,7 @@ enum Change {
     },
 }
 
-fn apply(input: Value, context: &ToolContext) -> Result<String, String> {
+fn apply(input: Value, context: &ToolContext) -> Result<ToolOutput, String> {
     let Value::String(text) = input else {
         return Err(format!(
             "apply_patch takes the patch as plain text, not as JSON. {NO_EDITS}"
@@ -110,7 +110,12 @@ fn apply(input: Value, context: &ToolContext) -> Result<String, String> {
     let changes = plan(&text, context).map_err(|reason| format!("{reason} {NO_EDITS}"))?;
     let mut applied = String::new();
     for (done, change) in changes.iter().enumerate() {
-        if let Err(error) = write(change) {
+        let result = if context.cancel.is_cancelled() {
+            Err(io::Error::new(io::ErrorKind::Interrupted, INTERRUPTED))
+        } else {
+            write(change)
+        };
+        if let Err(error) = result {
             let rest: Vec<String> = changes[done + 1..].iter().map(line).collect();
             let message = format!(
                 "Partially applied patch: {} failed: {error}.\n\nApplied:\n{applied}\nNot \
@@ -118,15 +123,13 @@ fn apply(input: Value, context: &ToolContext) -> Result<String, String> {
                 line(change),
                 rest.join("\n")
             );
-            return Err(context
-                .instructions
-                .attach(message, &touched(&changes[..=done])));
+            return Ok(ToolOutput::error(message)
+                .with_instructions(&context.instructions, &touched(&changes[..=done])));
         }
         let _ = writeln!(applied, "{}", line(change));
     }
-    Ok(context
-        .instructions
-        .attach(format!("Applied the patch:\n{applied}"), &touched(&changes)))
+    Ok(ToolOutput::ok(format!("Applied the patch:\n{applied}"))
+        .with_instructions(&context.instructions, &touched(&changes)))
 }
 
 /// Os caminhos reais que o patch tocou: os arquivos e, num movimento, também o destino.

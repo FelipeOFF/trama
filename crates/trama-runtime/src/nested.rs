@@ -36,7 +36,8 @@ struct Shared {
 }
 
 /// Um arquivo anexado: o caminho relativo ao checkout e o texto.
-struct Found {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Found {
     real: PathBuf,
     shown: String,
     text: String,
@@ -65,13 +66,19 @@ impl NestedInstructions {
         })))
     }
 
-    /// `output` com os aninhados que valem para os arquivos em `touched`, pelo caminho real, e
-    /// que ainda não entraram no turno.
-    pub fn attach(&self, output: String, touched: &[PathBuf]) -> String {
+    /// Lê os candidatos sem marcá-los como entregues: uma tool cancelada pode perder a saída.
+    pub(crate) fn collect(&self, touched: &[PathBuf]) -> Vec<Found> {
+        self.0
+            .as_ref()
+            .map_or_else(Vec::new, |shared| shared.candidates(touched))
+    }
+
+    /// Anexa os candidatos quando o executor aceita o resultado da tool.
+    pub(crate) fn attach(&self, output: String, candidates: Vec<Found>) -> String {
         let Some(shared) = &self.0 else {
             return output;
         };
-        let found = shared.delivered(shared.candidates(touched));
+        let found = shared.delivered(candidates);
         if found.is_empty() {
             return output;
         }

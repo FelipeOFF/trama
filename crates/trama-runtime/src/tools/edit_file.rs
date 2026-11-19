@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use trama_llm::ToolDefinition;
 
 use super::path::{self, Resolved};
-use super::{NO_EDITS, Tool, ToolContext, ToolFuture, blocking};
+use super::{INTERRUPTED, NO_EDITS, Tool, ToolContext, ToolFuture, ToolOutput, mutation};
 
 /// O nome da tool.
 pub const NAME: &str = "edit_file";
@@ -94,11 +94,13 @@ impl Tool for EditFile {
     }
 
     fn run(&self, input: Value, context: ToolContext) -> ToolFuture {
-        blocking(move || edit(input, &context).map_err(|reason| format!("{reason} {NO_EDITS}")))
+        mutation::run(context, move |context| {
+            edit(input, context).map_err(|reason| format!("{reason} {NO_EDITS}"))
+        })
     }
 }
 
-fn edit(input: Value, context: &ToolContext) -> Result<String, String> {
+fn edit(input: Value, context: &ToolContext) -> Result<ToolOutput, String> {
     let input: Input = serde_json::from_value(input)
         .map_err(|error| format!("The edit_file input is incomplete or malformed: {error}."))?;
     let Some(first) = input.edits.first() else {
@@ -115,6 +117,9 @@ fn edit(input: Value, context: &ToolContext) -> Result<String, String> {
     if !creating && text == original {
         return Err("The edits leave the file unchanged.".to_owned());
     }
+    if context.cancel.is_cancelled() {
+        return Err(INTERRUPTED.to_owned());
+    }
     file.write(&file.real, text.as_bytes(), creating)
         .map_err(|error| format!("`{}` cannot be written: {error}", input.path))?;
     let shown = file.shown(&file.real);
@@ -123,7 +128,7 @@ fn edit(input: Value, context: &ToolContext) -> Result<String, String> {
     } else {
         format!("Edited `{shown}` with {} edits.", input.edits.len())
     };
-    Ok(context.instructions.attach(done, &[file.real]))
+    Ok(ToolOutput::ok(done).with_instructions(&context.instructions, &[file.real]))
 }
 
 /// O texto em que as edições começam: o do arquivo, ou o da primeira edição, que cria o arquivo

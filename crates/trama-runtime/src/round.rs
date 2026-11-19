@@ -108,6 +108,14 @@ impl<'a> Round<'a> {
 
     /// Segue o stream da rodada até o fim e espera as tools que ele pediu.
     pub async fn run(&mut self, stream: EventStream) -> Result<RoundEnd, RuntimeError> {
+        let result = self.run_inner(stream).await;
+        if result.is_err() {
+            self.calls.cancel().await;
+        }
+        result
+    }
+
+    async fn run_inner(&mut self, stream: EventStream) -> Result<RoundEnd, RuntimeError> {
         let end = match self.follow(stream).await? {
             Followed::End(end) => end,
             Followed::Retry { attempt, wait } => {
@@ -165,7 +173,8 @@ impl<'a> Round<'a> {
                     Some(event) => self.apply(event).await?,
                     None => return Ok(Followed::End(lost_end())),
                 },
-                () = self.calls.finish_next(), if self.calls.is_running() => {
+                finished = self.calls.next(), if self.calls.is_running() => {
+                    self.calls.keep(finished).await;
                     self.recorder.results(self.calls.results()).await?;
                 }
                 _ = batch.tick() => self.recorder.flush().await?,
@@ -209,7 +218,8 @@ impl<'a> Round<'a> {
     async fn wait_tools(&mut self) -> Result<RoundEnd, RuntimeError> {
         while self.calls.is_running() {
             tokio::select! {
-                () = self.calls.finish_next() => {
+                finished = self.calls.next() => {
+                    self.calls.keep(finished).await;
                     self.recorder.results(self.calls.results()).await?;
                 }
                 () = self.context.cancel.cancelled() => {
@@ -230,7 +240,7 @@ impl<'a> Round<'a> {
 
     /// Derruba as tools que ainda rodam, sem saída, e grava as que terminaram.
     async fn stop_tools(&mut self) -> Result<(), RuntimeError> {
-        self.calls.abort();
+        self.calls.abort().await;
         self.recorder.results(self.calls.results()).await
     }
 }

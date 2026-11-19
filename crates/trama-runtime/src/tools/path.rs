@@ -5,7 +5,7 @@
 
 use std::ffi::OsStr;
 use std::fs::File;
-use std::io::{self, Write};
+use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
 
@@ -29,6 +29,18 @@ pub struct Entry {
 }
 
 impl Resolved {
+    /// A reserva vale até este descritor fechar e também coordena outros processos do runtime.
+    pub fn try_lock(&self) -> io::Result<()> {
+        Ok(fs::flock(
+            &self.root_dir,
+            fs::FlockOperation::NonBlockingLockExclusive,
+        )?)
+    }
+
+    pub fn unlock(&self) -> io::Result<()> {
+        Ok(fs::flock(&self.root_dir, fs::FlockOperation::Unlock)?)
+    }
+
     pub fn shown(&self, path: &Path) -> String {
         match path.strip_prefix(&self.root) {
             Ok(relative) if relative.as_os_str().is_empty() => ".".to_owned(),
@@ -101,23 +113,7 @@ impl Resolved {
     /// existe fica com as permissões dele.
     pub fn write(&self, path: &Path, bytes: &[u8], new: bool) -> io::Result<()> {
         let (directory, name) = self.parent(path)?;
-        let flags = OFlags::WRONLY
-            | OFlags::NOFOLLOW
-            | OFlags::CLOEXEC
-            | if new {
-                OFlags::CREATE | OFlags::EXCL
-            } else {
-                OFlags::TRUNC
-            };
-        let file = fs::openat(&directory, name, flags, Mode::from_raw_mode(0o666))?;
-        let mut file = File::from(file);
-        if !file.metadata()?.is_file() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "only regular files can be written",
-            ));
-        }
-        file.write_all(bytes)
+        super::write_file::write(directory, name, bytes, new)
     }
 
     /// Apaga o arquivo em `path`.

@@ -12,7 +12,7 @@ use trama_llm::ToolDefinition;
 
 use super::pages::PAGE_SIZE;
 use super::symbols::{self, Symbol};
-use super::{Tool, ToolContext, ToolFuture, blocking, parse, path};
+use super::{Tool, ToolContext, ToolFuture, ToolOutput, blocking, parse, path};
 
 pub struct ReadFile;
 
@@ -73,7 +73,9 @@ impl Tool for ReadFile {
                 .and_then(|shown| path::resolve(&context.root, shown).ok());
             let shown = read(input, &context)?;
             let touched: Vec<_> = file.into_iter().map(|file| file.real).collect();
-            Ok(context.instructions.attach(shown, &touched))
+            Ok::<_, String>(
+                ToolOutput::ok(shown).with_instructions(&context.instructions, &touched),
+            )
         })
     }
 }
