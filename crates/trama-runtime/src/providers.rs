@@ -17,7 +17,9 @@ use trama_llm::credentials::{Credentials, ProviderId};
 use trama_llm::custom::{CustomApi, CustomProvider, Preset};
 use trama_llm::grok::GrokLogin;
 use trama_llm::opencode::Plan;
-use trama_llm::{Anthropic, Copilot, Gemini, OpenAi, OpenCode, OpenRouter, Provider, anthropic};
+use trama_llm::{
+    Anthropic, Copilot, Gemini, Model, OpenAi, OpenCode, OpenRouter, Provider, anthropic,
+};
 
 use crate::model::{DEFAULT_MODEL, DEFAULT_PROVIDER, ModelSpec};
 use crate::options::{EnvLookup, SharedKeys};
@@ -97,8 +99,9 @@ impl Builtin {
         }
     }
 
-    /// O modelo padrão do provider, na tabela local (H17).
-    const fn default_model(self) -> &'static str {
+    /// O modelo padrão do provider na tabela local, que só vale quando o catálogo falha ou vem
+    /// vazio (H51).
+    const fn fallback_model(self) -> &'static str {
         match self {
             Self::Anthropic | Self::OpenCodeZen => DEFAULT_MODEL,
             Self::OpenAi | Self::ChatGpt => "gpt-5.6-sol",
@@ -107,6 +110,104 @@ impl Builtin {
             Self::Copilot => "claude-opus-5.5",
             Self::OpenRouter => "anthropic/claude-opus-5.5",
             Self::OpenCodeGo => "kimi-k3",
+        }
+    }
+
+    /// A família principal do provider cuja listagem não vem numa ordem que aponte o padrão: a
+    /// linha do modelo da tabela local.
+    ///
+    /// As outras listagens têm ordem: a Anthropic lista do modelo mais novo ao mais antigo, o
+    /// catálogo do `ChatGPT` vem pela prioridade dele, o Copilot põe primeiro o padrão que marca e
+    /// o `OpenCode` lista na ordem que publica para o plano.
+    const fn unordered_family(self) -> Option<Family> {
+        match self {
+            Self::OpenAi => Some(Family::new("gpt-", None)),
+            Self::Google => Some(Family::new("gemini-", Some("pro"))),
+            Self::Grok => Some(Family::new("grok-", None)),
+            Self::OpenRouter => Some(Family::new("anthropic/claude-opus-", None)),
+            Self::Anthropic
+            | Self::ChatGpt
+            | Self::Copilot
+            | Self::OpenCodeGo
+            | Self::OpenCodeZen => None,
+        }
+    }
+
+    /// O padrão do catálogo (H51): o primeiro da listagem, que é o padrão quando o catálogo marca
+    /// um; numa listagem sem ordem, o mais novo da família principal e, sem nenhum dela, o
+    /// primeiro. Num catálogo vazio, nenhum.
+    fn pick(self, models: Vec<Model>) -> Option<Model> {
+        let index = self
+            .unordered_family()
+            .and_then(|family| family.newest(&models))
+            .unwrap_or(0);
+        models.into_iter().nth(index)
+    }
+}
+
+/// Uma família de modelos pelo id: o prefixo antes da versão e, numa família de um nível só, o
+/// nível logo depois da versão, como o `pro` de `gemini-3.1-pro-preview`.
+#[derive(Debug, Clone, Copy)]
+struct Family {
+    prefix: &'static str,
+    tier: Option<&'static str>,
+}
+
+impl Family {
+    const fn new(prefix: &'static str, tier: Option<&'static str>) -> Self {
+        Self { prefix, tier }
+    }
+
+    /// A posição do modelo mais novo da família: o de versão maior e, entre os da mesma versão,
+    /// o de id mais curto, que é o nome-base, antes das variantes como `-mini` e das datas. No
+    /// empate, vale a ordem da listagem.
+    fn newest(self, models: &[Model]) -> Option<usize> {
+        models
+            .iter()
+            .enumerate()
+            .filter_map(|(index, model)| Some((self.version(&model.id)?, model.id.len(), index)))
+            .min_by(|(version, length, _), (other, other_length, _)| {
+                other.cmp(version).then(length.cmp(other_length))
+            })
+            .map(|(_, _, index)| index)
+    }
+
+    /// A versão do modelo, se ele é da família: os números separados por ponto logo depois do
+    /// prefixo, como `5.6` em `gpt-5.6-sol`.
+    fn version(self, id: &str) -> Option<Vec<u32>> {
+        let rest = id.strip_prefix(self.prefix)?;
+        let end = rest
+            .find(|c: char| !c.is_ascii_digit() && c != '.')
+            .unwrap_or(rest.len());
+        let (number, after) = rest.split_at(end);
+        let version = number
+            .split('.')
+            .map(|part| part.parse().ok())
+            .collect::<Option<Vec<u32>>>()?;
+        let tier = after
+            .strip_prefix('-')
+            .and_then(|after| after.split('-').next());
+        self.tier
+            .is_none_or(|wanted| tier == Some(wanted))
+            .then_some(version)
+    }
+}
+
+/// O modelo padrão de um provider (H51), com o modelo como o catálogo o descreve quando o padrão
+/// saiu dele.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DefaultModel {
+    pub spec: ModelSpec,
+    /// O modelo no catálogo; `None` quando o padrão é o da tabela local.
+    pub listed: Option<Model>,
+}
+
+impl DefaultModel {
+    /// O padrão da tabela local, sem o catálogo.
+    fn fixed(provider: &str, model: &str) -> Self {
+        Self {
+            spec: ModelSpec::new(provider, model),
+            listed: None,
         }
     }
 }
@@ -205,21 +306,54 @@ impl Providers {
         }
     }
 
-    /// O modelo padrão do primeiro provider da M3a com credencial (H17); sem nenhum, o da
-    /// Anthropic, cujo turno termina pedindo a chave.
-    pub async fn default_model(&self) -> ModelSpec {
+    /// O modelo padrão do primeiro provider da M3a com credencial (H17), pelo catálogo dele
+    /// (H51); sem nenhum provider com credencial, o da Anthropic, cujo turno termina pedindo a
+    /// chave.
+    pub async fn default_model(&self, settings: &Settings) -> Result<DefaultModel, RuntimeError> {
         match self.first_with_credential(|_| true).await {
-            Some(builtin) => ModelSpec::new(builtin.id(), builtin.default_model()),
-            None => ModelSpec::new(DEFAULT_PROVIDER, DEFAULT_MODEL),
+            Some(builtin) => self.catalog_default(builtin, settings).await,
+            None => Ok(DefaultModel::fixed(DEFAULT_PROVIDER, DEFAULT_MODEL)),
         }
     }
 
     /// O modelo padrão do primeiro provider da M3a com credencial que aceita pedido auxiliar
-    /// (H19), se há um.
-    pub async fn auxiliary_default(&self) -> Option<ModelSpec> {
-        self.first_with_credential(Builtin::accepts_auxiliary)
-            .await
-            .map(|builtin| ModelSpec::new(builtin.id(), builtin.default_model()))
+    /// (H19), pelo catálogo dele (H51), se há um.
+    pub async fn auxiliary_default(
+        &self,
+        settings: &Settings,
+    ) -> Result<Option<DefaultModel>, RuntimeError> {
+        match self.first_with_credential(Builtin::accepts_auxiliary).await {
+            Some(builtin) => self.catalog_default(builtin, settings).await.map(Some),
+            None => Ok(None),
+        }
+    }
+
+    /// O padrão que o catálogo do provider dá (H51), ou o da tabela local quando o catálogo falha
+    /// ou vem vazio. Uma seção do provider nas settings que não monta o provider é recusada.
+    async fn catalog_default(
+        &self,
+        builtin: Builtin,
+        settings: &Settings,
+    ) -> Result<DefaultModel, RuntimeError> {
+        let provider = self.build(builtin.id(), settings)?;
+        let listed = match provider.models().await {
+            Ok(models) => builtin.pick(models),
+            Err(failure) => {
+                tracing::debug!(
+                    provider = builtin.id(),
+                    category = ?failure.category,
+                    "the catalog gave no default model"
+                );
+                None
+            }
+        };
+        Ok(match listed {
+            Some(model) => DefaultModel {
+                spec: ModelSpec::new(builtin.id(), &model.id),
+                listed: Some(model),
+            },
+            None => DefaultModel::fixed(builtin.id(), builtin.fallback_model()),
+        })
     }
 
     /// O primeiro provider da M3a, na ordem do modelo padrão, que `accepted` aceita e tem
