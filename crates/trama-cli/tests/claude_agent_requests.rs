@@ -136,7 +136,7 @@ async fn in_a_terminal_the_permission_shows_the_options_and_sends_the_choice() {
         answer(&agent, &json!(7)),
         json!({"outcome": {"outcome": "selected", "optionId": "reject"}})
     );
-    assert!(pty.is_canonical(), "o terminal não voltou ao modo de antes");
+    assert!(pty.is_restored(), "o terminal não voltou ao modo de antes");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -323,33 +323,45 @@ async fn ctrl_c_while_asking_gives_up_the_request_and_restores_the_terminal() {
         lines(&shown).contains(&"· cancelando o turno (outro Ctrl-C sai agora)"),
         "{shown}"
     );
-    assert!(output.status.code().is_some(), "{shown}");
+    assert_eq!(output.status.code(), Some(130), "{shown}");
+    let db = cli.db();
+    let workspace = db.list_workspaces().unwrap()[0].id;
+    let thread = db.list_threads(workspace, false).unwrap()[0].id;
+    assert_eq!(
+        db.load_transcript(thread).unwrap().turns[0].turn.state,
+        trama_core::TurnState::Cancelled
+    );
     assert_eq!(
         answer(&agent, &json!(7)),
         json!({"outcome": {"outcome": "cancelled"}})
     );
-    assert!(pty.is_canonical(), "o terminal não voltou ao modo de antes");
+    assert!(pty.is_restored(), "o terminal não voltou ao modo de antes");
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_request_the_agent_withdraws_stops_being_asked_and_the_turn_ends() {
     let cli = Cli::new();
+    let release = cli.dir.path().join("withdraw");
     let agent = ClaudeAgent::new(&script([
         json!({"request": {"id": "perm-1", "method": "session/request_permission", "params": {
             "sessionId": "sess-1",
             "title": "Rodar cargo test?",
             "options": [{"optionId": "allow-once", "name": "Permitir", "kind": "allow_once"}],
         }}}),
-        json!({"sleep_ms": 300}),
+        json!({"wait_for_file": release}),
         json!({"notify": {"method": "$/cancel_request", "params": {"requestId": "perm-1"}}}),
         json!({"response": "perm-1"}),
         chunk("msg-1", "Desisti."),
         idle("end_turn"),
     ]));
     let pty = Pty::open();
-    let (child, err) = start(&cli, &agent, &pty, &["Testa"]);
+    let (child, mut err) = start(&cli, &agent, &pty, &["Testa"]);
+    let mut shown = String::new();
+    until(&mut err, &mut shown, "Esc cancela): ").await;
+    assert!(!pty.is_restored());
+    std::fs::write(release, "").unwrap();
 
-    let (output, shown) = finish(child, err, String::new()).await;
+    let (output, shown) = finish(child, err, shown).await;
 
     assert_eq!(output.status.code(), Some(0), "{shown}");
     assert_eq!(String::from_utf8(output.stdout).unwrap(), "Desisti.\n");
@@ -357,5 +369,27 @@ async fn a_request_the_agent_withdraws_stops_being_asked_and_the_turn_ends() {
         answer(&agent, &json!("perm-1")),
         json!({"outcome": {"outcome": "cancelled"}})
     );
-    assert!(pty.is_canonical(), "o terminal não voltou ao modo de antes");
+    assert!(pty.is_restored(), "o terminal não voltou ao modo de antes");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_failure_while_asking_restores_the_terminal() {
+    let cli = Cli::new();
+    let release = cli.dir.path().join("exit");
+    let agent = ClaudeAgent::new(&script([
+        ask_permission(),
+        json!({"wait_for_file": release}),
+        json!({"exit": 3}),
+    ]));
+    let pty = Pty::open();
+    let (child, mut err) = start(&cli, &agent, &pty, &["Testa"]);
+    let mut shown = String::new();
+    until(&mut err, &mut shown, "Esc cancela): ").await;
+    assert!(!pty.is_restored());
+    std::fs::write(release, "").unwrap();
+
+    let (output, shown) = finish(child, err, shown).await;
+
+    assert_eq!(output.status.code(), Some(1), "{shown}");
+    assert!(pty.is_restored(), "o terminal não voltou ao modo de antes");
 }

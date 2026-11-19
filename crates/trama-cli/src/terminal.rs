@@ -55,7 +55,8 @@ impl<F: FnMut() -> bool> Terminal<F> {
         let stdin = io::stdin();
         let mut ready = [PollFd::new(&stdin, PollFlags::IN)];
         match poll(&mut ready, Some(&CHECK)) {
-            Ok(0) | Err(rustix::io::Errno::INTR) => return Vec::new(),
+            Ok(0) => return self.decoder.idle().into_iter().collect(),
+            Err(rustix::io::Errno::INTR) => return Vec::new(),
             Ok(_) => {}
             Err(_) => return vec![Key::End],
         }
@@ -86,9 +87,4 @@ impl<F> Drop for Terminal<F> {
     fn drop(&mut self) {
         let _ = termios::tcsetattr(io::stdin(), OptionalActions::Now, &self.original);
     }
-}
-
-/// Manda ao próprio processo o Ctrl-C que a pergunta recebeu, para ele ter o efeito de sempre.
-pub fn interrupt() {
-    let _ = rustix::process::kill_process(rustix::process::getpid(), rustix::process::Signal::INT);
 }

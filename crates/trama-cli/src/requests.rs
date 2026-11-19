@@ -12,16 +12,14 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 
-use trama_runtime::{
-    ElicitationAnswer, ElicitationPrompt, PermissionAnswer, PermissionPrompt, RequestId, TurnEvent,
-};
+use trama_runtime::{ElicitationPrompt, PermissionPrompt, RequestId, TurnEvent};
 
 use crate::output::Output;
 use crate::questions::{self, Reply};
 use crate::terminal::{self, Terminal};
 
 /// Um pedido à espera da pessoa.
-enum Request {
+pub enum Request {
     Permission(Box<PermissionPrompt>),
     Elicitation(Box<ElicitationPrompt>),
 }
@@ -46,6 +44,7 @@ struct Closed {
 /// Quem pergunta à pessoa no terminal.
 pub struct Asker {
     requests: Option<mpsc::Sender<Request>>,
+    interruptions: tokio::sync::mpsc::UnboundedReceiver<Request>,
     closed: Arc<Mutex<Closed>>,
     worker: Option<JoinHandle<()>>,
 }
@@ -62,20 +61,33 @@ impl Asker {
     /// Começa a perguntar no terminal do stdin.
     fn start() -> io::Result<Self> {
         let (requests, queue) = mpsc::channel();
+        let (interruptions, interrupted) = tokio::sync::mpsc::unbounded_channel();
         let closed = Arc::new(Mutex::new(Closed::default()));
         let shared = Arc::clone(&closed);
         let worker = std::thread::Builder::new()
             .name("trama-questions".to_owned())
             .spawn(move || {
                 for request in queue {
-                    answer(request, &shared);
+                    if answer(&request, &shared) {
+                        let _ = interruptions.send(request);
+                    }
                 }
             })?;
         Ok(Self {
             requests: Some(requests),
+            interruptions: interrupted,
             closed,
             worker: Some(worker),
         })
+    }
+
+    /// Um Ctrl-C mantém o pedido aberto até quem executa o turno cancelar. Descartar o pedido
+    /// depois disso responde `cancelled`, sem deixar o agente concluir antes do cancelamento.
+    pub async fn interrupted(&mut self) -> Request {
+        match self.interruptions.recv().await {
+            Some(request) => request,
+            None => std::future::pending().await,
+        }
     }
 
     /// Fica com os eventos que são pedidos ou desistências do agente; devolve os outros.
@@ -133,50 +145,43 @@ fn lock(closed: &Mutex<Closed>) -> std::sync::MutexGuard<'_, Closed> {
 }
 
 /// Pergunta o pedido à pessoa e manda a resposta ao agente.
-fn answer(request: Request, closed: &Mutex<Closed>) {
+fn answer(request: &Request, closed: &Mutex<Closed>) -> bool {
     let id = request.id();
     let valid = || {
         let closed = lock(closed);
         !closed.all && !closed.withdrawn.contains(&id)
     };
     if !valid() {
-        return;
+        return false;
     }
     let mut err = io::stderr();
     // Sem o terminal, o pedido sai de cena sem resposta e vai ao agente como `cancelled`.
     let Ok(mut keys) = Terminal::open(valid) else {
-        return;
+        return false;
     };
     let interrupted = match request {
         Request::Permission(prompt) => settle(
             questions::permission(prompt.request(), &mut keys, &mut err),
-            PermissionAnswer::Dismissed,
             |answer| prompt.answer(answer),
         ),
         Request::Elicitation(prompt) => settle(
             questions::elicitation(prompt.request(), &mut keys, &mut err),
-            ElicitationAnswer::Cancel,
             |answer| prompt.answer(answer),
         ),
     };
     drop(keys);
-    if interrupted {
-        terminal::interrupt();
-    }
+    interrupted
 }
 
-/// Manda ao agente a resposta da pessoa, ou `cancelled` num Ctrl-C, e diz se houve Ctrl-C. Uma
-/// resposta que não vai ao agente, porque o pedido não está mais aberto, não muda o turno.
-fn settle<T, E>(reply: Reply<T>, cancelled: T, send: impl Fn(T) -> Result<(), E>) -> bool {
+/// Manda a resposta da pessoa e diz se houve Ctrl-C. O pedido interrompido espera o cancelamento
+/// do turno antes de sair de cena.
+fn settle<T, E>(reply: Reply<T>, send: impl Fn(T) -> Result<(), E>) -> bool {
     match reply {
         Reply::Answer(answer) => {
             let _ = send(answer);
             false
         }
-        Reply::Interrupted => {
-            let _ = send(cancelled);
-            true
-        }
+        Reply::Interrupted => true,
         Reply::Stopped => false,
     }
 }

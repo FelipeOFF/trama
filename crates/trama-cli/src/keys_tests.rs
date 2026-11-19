@@ -25,10 +25,26 @@ fn control_bytes_become_their_keys_and_the_others_are_dropped() {
 fn escape_alone_is_the_key_and_the_sequences_it_opens_are_skipped() {
     let mut decoder = Decoder::default();
 
-    assert_eq!(decoder.keys(b"\x1b"), [Key::Escape]);
+    assert_eq!(decoder.keys(b"\x1b"), []);
+    assert_eq!(decoder.idle(), Some(Key::Escape));
+    assert_eq!(decoder.idle(), None);
     assert_eq!(decoder.keys(b"\x1b[1;5A1"), [Key::Char('1')]);
     assert_eq!(decoder.keys(b"\x1bOP2"), [Key::Char('2')]);
-    assert_eq!(decoder.keys(b"\x1bx3\x1b"), [Key::Char('3'), Key::Escape]);
+    assert_eq!(decoder.keys(b"\x1bx3\x1b"), [Key::Char('3')]);
+    assert_eq!(decoder.idle(), Some(Key::Escape));
+}
+
+#[test]
+fn an_escape_sequence_split_between_reads_neither_cancels_nor_types_its_suffix() {
+    for sequence in [b"\x1b[1;5A2\r".as_slice(), b"\x1bOP2\r"] {
+        for split in 1..sequence.len() {
+            let mut decoder = Decoder::default();
+            let mut keys = decoder.keys(&sequence[..split]);
+            keys.extend(decoder.keys(&sequence[split..]));
+            assert_eq!(keys, [Key::Char('2'), Key::Enter], "split {split}");
+            assert_eq!(decoder.idle(), None);
+        }
+    }
 }
 
 #[test]

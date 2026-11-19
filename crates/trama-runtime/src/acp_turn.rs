@@ -147,7 +147,11 @@ impl AcpTurn {
             self.inner
                 .claude_agent
                 .keep_session(self.turn.thread_id, session);
-            let state = final_state(end.outcome);
+            let state = if self.cancel.is_cancelled() {
+                TurnState::Cancelled
+            } else {
+                final_state(end.outcome)
+            };
             self.children.close(&state).await;
             self.reply.close(end.content, state).await
         }

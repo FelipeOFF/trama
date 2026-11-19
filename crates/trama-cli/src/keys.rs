@@ -22,31 +22,43 @@ pub enum Key {
 #[derive(Debug, Default)]
 pub struct Decoder {
     partial: Vec<u8>,
+    escape: Option<Sequence>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Sequence {
+    Start,
+    Csi,
+    Ss3,
 }
 
 impl Decoder {
-    /// As teclas de um pedaço lido de uma vez. O Esc no fim do pedaço é a tecla; seguido de mais
-    /// bytes, ele abre uma sequência, como a de uma seta, que não vira tecla.
+    /// As teclas de um pedaço lido de uma vez. Uma sequência de controle pode atravessar leituras;
+    /// o Esc sozinho só vira tecla quando a entrada fica ociosa.
     pub fn keys(&mut self, chunk: &[u8]) -> Vec<Key> {
         let mut keys = Vec::new();
-        let mut bytes = chunk.iter().copied();
-        while let Some(byte) = bytes.next() {
+        for &byte in chunk {
+            if let Some(sequence) = self.escape.take() {
+                self.escape = match (sequence, byte) {
+                    (Sequence::Start, b'[') => Some(Sequence::Csi),
+                    (Sequence::Start, b'O') => Some(Sequence::Ss3),
+                    (Sequence::Csi, byte) if !(0x40..=0x7e).contains(&byte) => Some(Sequence::Csi),
+                    _ => None,
+                };
+                continue;
+            }
             if byte == ESCAPE {
-                match bytes.next() {
-                    None => keys.push(Key::Escape),
-                    Some(b'[') => {
-                        let _ = bytes.find(|byte| (0x40..=0x7e).contains(byte));
-                    }
-                    Some(b'O') => {
-                        let _ = bytes.next();
-                    }
-                    Some(_) => {}
-                }
+                self.escape = Some(Sequence::Start);
                 continue;
             }
             keys.extend(self.key(byte));
         }
         keys
+    }
+
+    /// Sem outro byte no intervalo de leitura, o Esc pendente é a tecla sozinha.
+    pub fn idle(&mut self) -> Option<Key> {
+        (self.escape.take() == Some(Sequence::Start)).then_some(Key::Escape)
     }
 
     fn key(&mut self, byte: u8) -> Option<Key> {

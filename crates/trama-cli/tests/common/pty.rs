@@ -7,11 +7,12 @@ use std::path::PathBuf;
 use std::process::Stdio;
 
 use rustix::pty::{self, OpenptFlags};
-use rustix::termios::{self, LocalModes};
+use rustix::termios::{self, LocalModes, SpecialCodeIndex, Termios};
 
 pub struct Pty {
     master: File,
     terminal: File,
+    original: Termios,
 }
 
 impl Pty {
@@ -20,13 +21,16 @@ impl Pty {
         pty::grantpt(&master).unwrap();
         pty::unlockpt(&master).unwrap();
         let terminal = pty::ptsname(&master, Vec::new()).unwrap();
+        let terminal = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(PathBuf::from(terminal.into_string().unwrap()))
+            .unwrap();
+        let original = termios::tcgetattr(&terminal).unwrap();
         Self {
             master: File::from(master),
-            terminal: OpenOptions::new()
-                .read(true)
-                .write(true)
-                .open(PathBuf::from(terminal.into_string().unwrap()))
-                .unwrap(),
+            terminal,
+            original,
         }
     }
 
@@ -40,11 +44,15 @@ impl Pty {
         (&self.master).write_all(keys).unwrap();
     }
 
-    /// Se o terminal está no modo de sempre: canônico, com eco e com os sinais do teclado.
-    pub fn is_canonical(&self) -> bool {
-        termios::tcgetattr(&self.terminal)
-            .unwrap()
-            .local_modes
-            .contains(LocalModes::ICANON | LocalModes::ECHO | LocalModes::ISIG)
+    /// Se o modo e os parâmetros de leitura voltaram aos de antes da pergunta.
+    pub fn is_restored(&self) -> bool {
+        let current = termios::tcgetattr(&self.terminal).unwrap();
+        // O kernel do macOS marca PENDIN ao restaurar o modo canônico.
+        (current.local_modes & !LocalModes::PENDIN)
+            == (self.original.local_modes & !LocalModes::PENDIN)
+            && current.special_codes[SpecialCodeIndex::VMIN]
+                == self.original.special_codes[SpecialCodeIndex::VMIN]
+            && current.special_codes[SpecialCodeIndex::VTIME]
+                == self.original.special_codes[SpecialCodeIndex::VTIME]
     }
 }

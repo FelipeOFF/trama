@@ -97,10 +97,10 @@ async fn execute(
     if cancelled {
         turn.cancel();
     }
-    let asker = Asker::for_turn(args.json);
+    let mut asker = Asker::for_turn(args.json);
     follow(
         &mut turn,
-        asker.as_ref(),
+        asker.as_mut(),
         &mut interrupts,
         output,
         &mut cancelled,
@@ -169,21 +169,32 @@ async fn continue_last(runtime: &Runtime, prompt: Prompt) -> Result<TurnHandle, 
 /// o cancelamento.
 async fn follow(
     turn: &mut TurnHandle,
-    asker: Option<&Asker>,
+    mut asker: Option<&mut Asker>,
     interrupts: &mut Interrupts,
     output: &mut Output<io::Stdout, io::Stderr>,
     cancelled: &mut bool,
 ) -> Result<(), RunError> {
     loop {
         tokio::select! {
-            event = turn.next_event() => match event {
-                Some(event) => requests::show(asker, output, event),
-                None => return Ok(()),
+            biased;
+            request = async {
+                match asker.as_mut() {
+                    Some(asker) => asker.interrupted().await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                turn.cancel();
+                interrupted(cancelled, output)?;
+                drop(request);
             },
             () = interrupts.next() => {
                 interrupted(cancelled, output)?;
                 turn.cancel();
             }
+            event = turn.next_event() => match event {
+                Some(event) => requests::show(asker.as_deref(), output, event),
+                None => return Ok(()),
+            },
         }
     }
 }
