@@ -103,17 +103,23 @@ impl Session {
             .process
             .routes
             .begin_config(&self.id, config_id, &setting)?;
-        let request =
-            schema::SetSessionConfigOptionRequest::new(self.id.clone(), config_id, setting.wire());
-        let response = self
-            .process
-            .request("session/set_config_option", request)
-            .await?;
-        self.process.routes.complete_config(
-            &self.id,
-            revision,
-            config::options(response.config_options),
-        );
+        let method = "session/set_config_option";
+        let options = if self.process.v1().is_some() {
+            let request = crate::v1::set_config(&self.id, config_id, &setting);
+            let response = self.process.request(method, request).await?;
+            crate::v1::config_options(response.config_options)
+        } else {
+            let request = schema::SetSessionConfigOptionRequest::new(
+                self.id.clone(),
+                config_id,
+                setting.wire(),
+            );
+            let response = self.process.request(method, request).await?;
+            config::options(response.config_options)
+        };
+        self.process
+            .routes
+            .complete_config(&self.id, revision, options);
         Ok(())
     }
 
@@ -129,6 +135,7 @@ impl Session {
 
     /// Para um terminal do agente nesta sessão (G04). O fim dele chega como update do terminal.
     pub async fn cancel_terminal(&self, terminal_id: &crate::TerminalId) -> Result<(), Error> {
+        self.process.require_v2("terminal/cancel")?;
         let request = schema::CancelTerminalRequest::new(self.id.clone(), terminal_id.as_str());
         self.process.request("terminal/cancel", request).await?;
         Ok(())
@@ -136,6 +143,7 @@ impl Session {
 
     /// Para uma tool call do agente nesta sessão. O fim dela chega como update do card.
     pub async fn cancel_tool_call(&self, tool_call_id: &crate::ToolCallId) -> Result<(), Error> {
+        self.process.require_v2("tool_call/cancel")?;
         let request = schema::CancelToolCallRequest::new(self.id.clone(), tool_call_id.as_str());
         self.process.request("tool_call/cancel", request).await?;
         Ok(())
@@ -147,8 +155,7 @@ impl Session {
         let cancel =
             schema::CancelSessionNotification::new(schema::SessionId::new(session_id.as_str()));
         self.process
-            .connection
-            .send_notification(cancel)
+            .notify(cancel)
             .map_err(|error| Error::from_acp("session/cancel", error))
     }
 
@@ -180,33 +187,50 @@ impl Session {
         let route_id = self.process.routes.open(self.id.clone(), route.clone())?;
         let (sender, events) = mpsc::channel(BUFFER);
 
-        let mut blocks = Vec::new();
+        let mut texts = Vec::new();
         if let Some((_, transcript)) = prompt.turn
             && let Some(history) = prompt::handoff(transcript, self.state().cursor)
         {
-            blocks.push(schema::ContentBlock::from(history));
+            texts.push(history);
         }
-        blocks.push(schema::ContentBlock::from(prompt.text));
-        let request = schema::PromptRequest::new(self.id.clone(), blocks);
-        let request = self.process.connection.prepare_request(request);
-        let prompt_request = request.cancellation_handle();
+        texts.push(prompt.text);
         // A resposta entra na fila do turno na ordem do fio, junto dos updates: o que vem antes
         // dela é do estado anterior da sessão.
         let accepted = route.clone();
         let seen = prompt.turn.map(|(turn, _)| turn);
         let state = self.state.clone();
-        let published = request.on_receiving_result(move |response| {
+        let accept = move |response: Result<Option<Outcome>, acp::Error>| {
             if response.is_ok()
                 && let Some(turn) = seen
             {
                 lock(&state).cursor = Some(turn);
             }
             let _ = accepted.send(Inbound::Accepted(response));
-            std::future::ready(Ok(()))
-        });
-        if let Err(error) = published {
-            let _ = route.send(Inbound::Accepted(Err(error)));
-        }
+        };
+        let published = if let Some(translator) = self.process.translator() {
+            // No v1, a resposta é o fim do turno, e o pedido fica aberto até lá: cancelar é só o
+            // `session/cancel`.
+            translator.begin_prompt(&self.id);
+            let request = crate::v1::prompt(&self.id, texts);
+            self.process
+                .send_ordered(request, move |response| {
+                    accept(response.map(|response| Some(crate::v1::outcome(response.stop_reason))));
+                })
+                .map(|_| None)
+        } else {
+            let blocks = texts.into_iter().map(schema::ContentBlock::from).collect();
+            let request = schema::PromptRequest::new(self.id.clone(), blocks);
+            self.process
+                .send_ordered(request, move |response| accept(response.map(|_| None)))
+                .map(Some)
+        };
+        let prompt_request = match published {
+            Ok(handle) => handle,
+            Err(error) => {
+                let _ = route.send(Inbound::Accepted(Err(error)));
+                None
+            }
+        };
 
         let pending = Pending::default();
         let turn = Turn {
@@ -244,8 +268,9 @@ struct Turn {
     route: mpsc::WeakUnboundedSender<Inbound>,
     inbound: mpsc::UnboundedReceiver<Inbound>,
     cancel: CancellationToken,
-    /// O `session/prompt`, para o `$/cancel_request` enquanto ele não tem resposta.
-    prompt_request: acp::RequestCancellationHandle,
+    /// O `session/prompt`, para o `$/cancel_request` enquanto ele não tem resposta. No ACP v1,
+    /// não há.
+    prompt_request: Option<acp::RequestCancellationHandle>,
     /// Os pedidos do agente que esperam a resposta de quem chama.
     pending: Pending,
     /// A espera pela desistência do agente, uma por pedido aberto.
@@ -306,7 +331,8 @@ impl Turn {
                     continue;
                 }
                 () = time::sleep_until(deadline.unwrap_or_else(Instant::now)), if deadline.is_some() => {
-                    if let Stopping::Closing(_) = stopping {
+                    // O ACP v1 não fecha a sessão: o agente reinicia direto.
+                    if matches!(stopping, Stopping::Closing(_)) || self.process.v1().is_some() {
                         tracing::warn!(session = %self.session, "the ACP session did not close in time");
                         return self.restart_agent();
                     }
@@ -373,15 +399,16 @@ impl Turn {
 
     async fn acceptance(
         &self,
-        result: Result<schema::PromptResponse, acp::Error>,
+        result: Result<Option<Outcome>, acp::Error>,
         accepted: &mut bool,
         cancelling: bool,
     ) -> Option<Outcome> {
         match result {
-            Ok(_) => {
+            Ok(None) => {
                 *accepted = true;
                 None
             }
+            Ok(Some(outcome)) => Some(outcome),
             Err(_) if cancelling => Some(Outcome::Cancelled),
             Err(error) if is_disconnection(&error) => {
                 Some(Outcome::Failed(self.process.ending().await.failure()))
@@ -502,10 +529,12 @@ impl Turn {
     /// Pede ao agente que pare o turno, e cancela o prompt se ele ainda não tem resposta.
     fn send_cancel(&self) {
         let cancel = schema::CancelSessionNotification::new(self.session.clone());
-        if let Err(error) = self.process.connection.send_notification(cancel) {
+        if let Err(error) = self.process.notify(cancel) {
             tracing::debug!("could not send session/cancel: {error}");
         }
-        if let Err(error) = self.prompt_request.cancel() {
+        if let Some(prompt) = &self.prompt_request
+            && let Err(error) = prompt.cancel()
+        {
             tracing::debug!("could not send $/cancel_request: {error}");
         }
     }
@@ -516,14 +545,9 @@ impl Turn {
             return;
         };
         let close = schema::CloseSessionRequest::new(self.session.clone());
-        let published = self
-            .process
-            .connection
-            .prepare_request(close)
-            .on_receiving_result(move |response| {
-                let _ = route.send(Inbound::Closed(response));
-                std::future::ready(Ok(()))
-            });
+        let published = self.process.send_ordered(close, move |response| {
+            let _ = route.send(Inbound::Closed(response));
+        });
         if let Err(error) = published {
             tracing::debug!("could not send session/close: {error}");
         }
@@ -533,7 +557,7 @@ impl Turn {
 /// O fim do turno pelo motivo de parada do `idle` (G15): `end_turn`, `max_tokens` e `refusal`
 /// passam direto, `max_turn_requests` vira `max_tokens`. Um `idle` sem motivo encerra o turno
 /// como fim natural.
-fn outcome(stop: Option<schema::StopReason>) -> Outcome {
+pub fn outcome(stop: Option<schema::StopReason>) -> Outcome {
     use schema::StopReason as Wire;
     let stop = match stop {
         None | Some(Wire::EndTurn) => StopReason::EndTurn,

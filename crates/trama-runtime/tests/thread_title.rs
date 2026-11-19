@@ -6,6 +6,7 @@
 
 mod common;
 
+use std::ffi::OsString;
 use std::fs;
 use std::sync::Arc;
 use std::time::Duration;
@@ -19,7 +20,7 @@ use serde_json::{Value, json};
 use tokio::sync::Notify;
 use trama_core::{StopReason, ThreadMetadata, Timestamp, TurnState};
 use trama_llm::credentials::{Credential, Credentials, OAuthTokens, ProviderId};
-use trama_runtime::{ModelSpec, Prompt, TurnOutcome};
+use trama_runtime::{ModelSpec, Prompt, Sent, TurnOutcome};
 
 fn answer(text: &str) -> Reply {
     Reply::sse(message_start("msg_1", 12) + &text_block(0, &[text]) + &message_end("end_turn", 3))
@@ -638,6 +639,59 @@ async fn a_claude_agent_thread_keeps_the_title_of_the_agent_without_a_request() 
     finish(handle).await;
     env.runtime.wait_titles().await;
 
+    assert!(server.side_requests().is_empty());
+    assert!(server.requests().is_empty());
+    let title = env.other_connection().thread(thread).unwrap().title;
+    assert_eq!(title.as_deref(), Some("Corrigir o login"));
+    assert_eq!(env.runtime.thread_metadata(thread).await.unwrap(), None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_declared_agent_thread_keeps_the_title_of_the_agent_without_a_request() {
+    let gate = tempfile::tempdir().unwrap();
+    let release = gate.path().join("release");
+    let server = TestServer::start().await;
+    let fake = FakeAgent::new([Script::handshake()
+        .new_session("sess-1", &[])
+        .accept_prompt()
+        .wait_for_file(&release)
+        .update(
+            "sess-1",
+            json!({"sessionUpdate": "session_info_update", "title": "Corrigir o login"}),
+        )
+        .idle("sess-1", "end_turn")
+        .accept_prompt()
+        .idle("sess-1", "end_turn")]);
+    let command = fake.executable().display().to_string();
+    let env = Env::with(&server, move |options| {
+        options
+            .with_setting("agents.agy", json!({ "command": command }))
+            .with_agent_environment([("PATH", OsString::from("/usr/bin:/bin"))])
+    })
+    .await;
+    let opened = env.runtime.open_workspace(env.project()).await.unwrap();
+    let prompt = Prompt::text("Oi").with_model(ModelSpec::new("agy", "default"));
+
+    let handle = env
+        .runtime
+        .start_thread(opened.opened.checkout.id, prompt)
+        .await
+        .unwrap();
+    let thread = handle.thread();
+    fake.wait_for("session/prompt").await;
+    // A mensagem que só vai para a fila também é um envio, sem o modelo preparado.
+    let queued = env
+        .runtime
+        .prompt_thread(thread, Prompt::text("E o cadastro?"))
+        .await
+        .unwrap();
+    assert!(matches!(queued, Sent::Queued(_)), "{queued:?}");
+    fs::write(&release, "").unwrap();
+    let (_, outcome) = finish(handle).await;
+    env.runtime.wait_titles().await;
+
+    assert_completed(&outcome);
+    assert_eq!(fake.params("session/prompt").len(), 2);
     assert!(server.side_requests().is_empty());
     assert!(server.requests().is_empty());
     let title = env.other_connection().thread(thread).unwrap().title;

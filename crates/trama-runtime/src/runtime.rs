@@ -12,8 +12,9 @@ use trama_core::{
 };
 use trama_db::{Db, DbError, Opened, SendNowRequest, Submitted, WorkspaceAvailability};
 
+use crate::agents::Agents;
 use crate::bridge::Bridge;
-use crate::claude_agent::{self, ClaudeAgent};
+use crate::claude_agent;
 use crate::model;
 use crate::options::LeaseTiming;
 use crate::owner::{self, Prepared};
@@ -44,7 +45,8 @@ pub struct Inner {
     pub instance: Instance,
     pub db: Bridge,
     pub providers: Providers,
-    pub claude_agent: ClaudeAgent,
+    /// O Claude Agent e os agentes declarados nas settings, com as sessões das threads.
+    pub agents: Agents,
     /// A pasta home das instruções pessoais e das chaves do CLI do `OpenCode`, se há uma.
     pub home: Option<PathBuf>,
     pub flush_interval: Duration,
@@ -109,7 +111,7 @@ impl Runtime {
     pub async fn open_with(instance: Instance, options: Options) -> Result<Self, RuntimeError> {
         instance.prepare()?;
         let db = Bridge::open(instance.database(), Arc::clone(&options.clock)).await?;
-        let claude_agent = ClaudeAgent::new(&instance, &options);
+        let agents = Agents::new(&instance, &options);
         let providers = Providers::new(
             &instance,
             options.env,
@@ -122,7 +124,7 @@ impl Runtime {
                 instance,
                 db,
                 providers,
-                claude_agent,
+                agents,
                 home: options.home,
                 flush_interval: options.flush_interval,
                 owner: LeaseOwnerId::new(),
@@ -250,15 +252,18 @@ impl Runtime {
 
     /// Começa, em paralelo com o turno, o pedido que gera o título, o resumo, as keywords e os
     /// intents da thread que recebeu um envio no modelo `model` (H19). O pedido usa o modelo que
-    /// o turno preparou, quando há um. A thread do Claude Agent recebe o título do próprio agente.
+    /// o turno preparou, quando há um. A thread de um agente externo, o Claude Agent ou um
+    /// declarado nas settings, recebe o título do próprio agente.
     fn sent(&self, thread: ThreadId, model: ModelRef, prepared: Option<&Prepared>) {
         if model.provider_id == claude_agent::PROVIDER {
             return;
         }
         let known = match prepared {
+            Some(Prepared::Agent(_)) => return,
             Some(Prepared::Provider(Ok(ready), _)) => SentModel::Ready(ready.clone()),
             Some(Prepared::Provider(Err(_), _)) => SentModel::Unusable,
-            Some(Prepared::Agent(_)) | None => SentModel::Unprepared,
+            // Sem o modelo pronto, o pedido confere nas settings se a thread é de um agente.
+            None => SentModel::Unprepared,
         };
         self.titles
             .start(Arc::clone(&self.inner), thread, model, known);
@@ -271,8 +276,9 @@ impl Runtime {
         self.titles.wait().await;
     }
 
-    /// Escolhe o modelo do turno e o prepara: o provider com o modelo do catálogo, ou o Claude
-    /// Agent de pé com o modelo entre os que ele oferece.
+    /// Escolhe o modelo do turno e o prepara: o provider com o modelo do catálogo, ou o agente
+    /// externo, o Claude Agent ou um declarado nas settings, de pé com o modelo entre os que ele
+    /// oferece.
     async fn prepare(
         &self,
         (checkout_root, workspace_root): (PathBuf, Option<PathBuf>),
@@ -282,13 +288,13 @@ impl Runtime {
         let settings = self.inner.settings(workspace_root.as_deref())?;
         let chosen =
             model::choose(&self.inner.providers, &settings, thread_model, requested).await?;
-        let prepared = if chosen.spec.provider == claude_agent::PROVIDER {
-            Prepared::Agent(
-                self.inner
-                    .claude_agent
-                    .prepare(&chosen.spec, &checkout_root)
-                    .await?,
-            )
+        let agent = self
+            .inner
+            .agents
+            .prepare(&chosen.spec, &checkout_root, &settings)
+            .await?;
+        let prepared = if let Some(agent) = agent {
+            Prepared::Agent(agent)
         } else {
             let turn_settings = TurnSettings::read(&settings)?;
             Prepared::Provider(

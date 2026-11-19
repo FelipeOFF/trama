@@ -40,6 +40,22 @@ impl Script {
         Self::handshake_with(json!({"session": {}}))
     }
 
+    /// O `initialize` de um agente que só fala o ACP v1, como o Antigravity CLI. O processo que
+    /// recebe o `initialize` do v2 só responde a ele; o Trama sobe outro, que segue o próximo
+    /// roteiro desde o `initialize` do v1.
+    pub fn handshake_v1() -> Self {
+        Self::default().expect("initialize").reply(json!({
+            "protocolVersion": 1,
+            "agentInfo": {"name": "agy", "version": "1.5.0"},
+            "agentCapabilities": {},
+        }))
+    }
+
+    /// Responde ao `session/prompt` corrente do ACP v1 com o fim do turno.
+    pub fn stop(self, stop_reason: &str) -> Self {
+        self.reply(json!({"stopReason": stop_reason}))
+    }
+
     /// O `initialize` de um Claude Agent com estas capabilities.
     pub fn handshake_with(capabilities: Value) -> Self {
         Self::default().expect("initialize").reply(json!({
@@ -234,6 +250,11 @@ impl FakeAgent {
         })
         .await
         .expect("o processo do agente continuou vivo");
+    }
+
+    /// Como o processo `n` subiu: o pid, o grupo, os argumentos e o ambiente.
+    pub fn launch(&self, n: usize) -> Value {
+        self.environment_of(n)
     }
 
     fn environment_of(&self, n: usize) -> Value {

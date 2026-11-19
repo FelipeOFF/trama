@@ -3,7 +3,8 @@
 //!
 //! O pedido usa o modelo do envio; num provider sem pedido auxiliar, como a assinatura do
 //! `ChatGPT` e os providers custom, usa o modelo padrão. Uma falha do pedido só fica no log: o
-//! turno não depende dele.
+//! turno não depende dele. A thread de um agente externo, o Claude Agent ou um declarado nas
+//! settings, não pede: o título vem do agente.
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -19,6 +20,7 @@ use trama_core::{
 use trama_db::{Db, DbError, Transcript};
 use trama_llm::{Intent, Outcome, Request, StreamEvent};
 
+use crate::agents;
 use crate::compaction;
 use crate::model::{self, MODEL_SETTING, ModelSpec, TurnModel};
 use crate::providers;
@@ -105,6 +107,10 @@ async fn generate(
 ) -> Result<(), Failed> {
     let material = inner.db.run(move |db| gather(db, thread)).await?;
     let settings = inner.settings(material.workspace_root.as_deref())?;
+    if agents::external(&settings, &sent.provider_id).map_err(RuntimeError::from)? {
+        tracing::debug!(%thread, "the agent of the thread gives its title");
+        return Ok(());
+    }
     let Some(model) = choose(inner, &settings, &sent, known).await? else {
         tracing::debug!(%thread, "no model accepts the thread title request");
         return Ok(());

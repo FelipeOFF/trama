@@ -148,7 +148,8 @@ pub struct ChosenModel {
 /// settings, senão o padrão do primeiro provider com credencial.
 ///
 /// O esforço acompanha o modelo escolhido. Uma camada de menor prioridade só é lida quando
-/// nenhuma das anteriores escolheu o modelo. Um provider que não existe é recusado.
+/// nenhuma das anteriores escolheu o modelo. Um provider que não existe, nem como agente
+/// declarado nas settings, é recusado.
 pub async fn choose(
     providers: &Providers,
     settings: &Settings,
@@ -171,6 +172,7 @@ pub async fn choose(
     };
     if spec.provider != crate::claude_agent::PROVIDER
         && !providers::exists(&spec.provider, settings)
+        && crate::agents::declared(settings, &spec.provider)?.is_none()
     {
         return Err(RuntimeError::UnknownProvider {
             provider: spec.provider,

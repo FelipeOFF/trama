@@ -1,6 +1,6 @@
 [package]
 name = "trama-acp"
-description = "Agentes externos do Trama pelo ACP v2: sobe o processo, fala o protocolo e entrega o turno em eventos."
+description = "Agentes externos do Trama pelo ACP v2 e v1: sobe o processo, fala o protocolo e entrega o turno em eventos."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

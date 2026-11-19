@@ -1,5 +1,5 @@
-//! O turno do agente externo (H02): o agente roda o turno inteiro na sessão da thread, sem as
-//! rodadas do turno de provider.
+//! O turno do agente externo (H02, H35): o Claude Agent ou um agente declarado nas settings roda
+//! o turno inteiro na sessão da thread, sem as rodadas do turno de provider.
 //!
 //! O runtime abre ou retoma a sessão da thread (G07), aplica o modelo dela (G10), manda o prompt
 //! com o handoff do que a sessão ainda não viu e grava o conteúdo externo aos lotes enquanto ele
@@ -17,13 +17,15 @@ use trama_acp::{
 };
 use trama_core::external::{ConfigValue, SessionBinding};
 use trama_core::{
-    CheckoutId, ContentBlock, FailureCategory, Message, Role, ThreadId, Turn, TurnId, TurnState,
+    CheckoutId, ContentBlock, FailureCategory, Message, ModelRef, Role, ThreadId, Turn, TurnId,
+    TurnState,
 };
 use trama_db::{Db, DbError, Transcript};
 use trama_llm::CancellationToken;
 
+use crate::agents;
 use crate::children::Children;
-use crate::claude_agent::{self, model_option};
+use crate::claude_agent::model_option;
 use crate::lease;
 use crate::owner;
 use crate::reply::Reply;
@@ -81,7 +83,7 @@ impl AcpTurn {
             &inner,
             self.turn.id,
             self.cancel.clone(),
-            self.execute(agent),
+            Box::pin(self.execute(agent)),
         )
         .await;
         if let Ok(outcome) = &outcome {
@@ -115,13 +117,15 @@ impl AcpTurn {
         self.watch_title(&session);
         let configured = self
             .cancel
-            .run_until_cancelled(apply_model(&session, &self.turn.model.model_id))
+            .run_until_cancelled(apply_model(&session, &self.turn.model))
             .await;
         crate::agent_title::sync(&self.inner.db, thread, &session).await?;
         match configured {
             Some(Ok(())) => {}
             Some(Err(failure)) => {
-                self.inner.claude_agent.keep_session(thread, session);
+                self.inner
+                    .agents
+                    .keep_session(thread, self.provider(), session);
                 return self.finish(Outcome::Failed(failure)).await;
             }
             None => return self.finish(Outcome::Cancelled).await,
@@ -153,8 +157,8 @@ impl AcpTurn {
             self.bind(&session).await?;
             crate::agent_title::sync(&self.inner.db, self.turn.thread_id, &session).await?;
             self.inner
-                .claude_agent
-                .keep_session(self.turn.thread_id, session);
+                .agents
+                .keep_session(self.turn.thread_id, self.provider(), session);
             let state = if self.cancel.is_cancelled() {
                 TurnState::Cancelled
             } else {
@@ -191,7 +195,10 @@ impl AcpTurn {
     /// A sessão da thread: a que o runtime guarda aberta, senão a guardada no banco, retomada
     /// sem replay, senão uma nova (G07).
     async fn session(&self, agent: &Agent, place: &Place) -> Result<Session, Failure> {
-        if let Some(session) = self.inner.claude_agent.take_session(self.turn.thread_id)
+        if let Some(session) = self
+            .inner
+            .agents
+            .take_session(self.turn.thread_id, self.provider())
             && session.binding().cwd == place.checkout_root
             && place
                 .binding
@@ -204,7 +211,7 @@ impl AcpTurn {
             Some(binding) => agent.resume_session(&place.setup, binding).await,
             None => agent.open_session(&place.setup).await,
         };
-        opened.map_err(|error| claude_agent::failure(&error))
+        opened.map_err(|error| agents::failure(self.provider(), &error))
     }
 
     /// Guarda o vínculo enquanto este turno está aberto; um executor encerrado não pode
@@ -238,9 +245,9 @@ impl AcpTurn {
         }
         let resumed = match agent.resume_session(setup, &session.binding()).await {
             Ok(session) => session,
-            Err(error) => return (session, Err(claude_agent::failure(&error))),
+            Err(error) => return (session, Err(agents::failure(self.provider(), &error))),
         };
-        let stream = match apply_model(&resumed, &self.turn.model.model_id).await {
+        let stream = match apply_model(&resumed, &self.turn.model).await {
             Ok(()) => resumed
                 .prompt(prompt(), self.cancel.clone())
                 .map_err(refused),
@@ -317,9 +324,14 @@ impl AcpTurn {
         Ok(())
     }
 
+    /// O agente do turno: o provider do modelo dele.
+    fn provider(&self) -> &str {
+        &self.turn.model.provider_id
+    }
+
     fn watch_title(&self, session: &Session) {
         self.inner
-            .claude_agent
+            .agents
             .watch_title(self.inner.db.clone(), self.turn.thread_id, session);
     }
 
@@ -363,7 +375,8 @@ fn place(db: &Db, thread: ThreadId, home: Option<&Path>) -> Result<Place, DbErro
 
 /// Aplica o modelo da thread na config option de modelo da sessão, quando ele não é o atual
 /// (G10). Uma sessão sem opção de modelo fica no modelo do agente.
-async fn apply_model(session: &Session, model: &str) -> Result<(), Failure> {
+async fn apply_model(session: &Session, model: &ModelRef) -> Result<(), Failure> {
+    let (provider, model) = (model.provider_id.as_str(), model.model_id.as_str());
     let Some(option) = model_option(&session.config_options()).cloned() else {
         return Ok(());
     };
@@ -380,7 +393,7 @@ async fn apply_model(session: &Session, model: &str) -> Result<(), Failure> {
             | trama_acp::Error::UnlistedConfigValue { .. } => {
                 Failure::new(FailureCategory::NotFound, error.to_string())
             }
-            _ => claude_agent::failure(&error),
+            _ => agents::failure(provider, &error),
         })
 }
 

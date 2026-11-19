@@ -18,11 +18,14 @@ pub enum Error {
         #[source]
         source: std::io::Error,
     },
-    /// O agente negociou uma versão do ACP abaixo da v2 (G01).
+    /// O agente negociou uma versão do ACP que não é a v2 nem a v1 (H35).
     #[error(
-        "o agente não fala o ACP v2, a versão que o Trama usa: ele escolheu a versão {selected}"
+        "o agente não fala o ACP v2 nem o v1, as versões que o Trama usa: ele escolheu a versão {selected}"
     )]
     UnsupportedProtocol { selected: u16 },
+    /// O agente fala o ACP v1, que não tem este método do v2 (H35).
+    #[error("o agente fala o ACP v1, que não tem o `{method}`")]
+    NotInV1 { method: &'static str },
     /// O agente respondeu ao pedido com um erro JSON-RPC.
     #[error("o agente recusou o `{method}`: ACP error {code}: {message}")]
     Rejected {

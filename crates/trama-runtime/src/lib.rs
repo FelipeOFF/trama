@@ -39,16 +39,21 @@
 //! A cada envio, inclusive o que só entra na fila e o enviar agora, um pedido em paralelo com o
 //! turno gera o título da thread e o [`ThreadMetadata`] dela (H19), no modelo do envio ou, num
 //! provider sem pedido auxiliar, no modelo padrão. [`Runtime::wait_titles`] espera os pedidos em
-//! andamento; uma falha deles não muda o turno. A thread do Claude Agent fica com o título que o
-//! agente manda, e o turno de uma thread filha não é um envio.
+//! andamento; uma falha deles não muda o turno. A thread de um agente externo, o Claude Agent ou
+//! um declarado nas settings, fica com o título que o agente manda, e o turno de uma thread filha
+//! não é um envio.
 //!
 //! O turno roda em qualquer provider da M3a (H02), no modelo que o [`Prompt`] pede, no da thread,
 //! no das [`Settings`] do workspace ou no padrão do primeiro provider com credencial (H17), com o
 //! limite de saída e o thinking que o catálogo do provider dá ao modelo.
 //!
 //! O Claude Agent é um provider próprio, [`CLAUDE_AGENT`], cujo modelo é a config option de
-//! modelo da sessão: o agente externo roda o turno inteiro pelo ACP. Um processo dele por runtime
-//! atende as threads, cada uma com a sua sessão, retomada nos turnos seguintes. O conteúdo externo
+//! modelo da sessão: o agente externo roda o turno inteiro pelo ACP. As settings declaram outros
+//! agentes ACP em [`AGENTS_SETTING`] (`agents.<id>`), com o comando, os argumentos e o ambiente
+//! extra de cada um, e `<id>/<modelo>` roda o turno neles, no ACP v2 ou no v1 (H35); o Trama não
+//! os instala. Um processo de cada agente por runtime atende as threads, cada uma com a sua
+//! sessão, retomada nos turnos seguintes; no ACP v1, cada reabertura abre uma sessão nova com o
+//! transcript que ela não viu. O conteúdo externo
 //! chega em [`TurnEvent::External`], e os pedidos do agente, em [`TurnEvent::Permission`] e
 //! [`TurnEvent::Elicitation`], com o jeito de respondê-los; sem resposta, vão como `cancelled`.
 //! Cada subagente do agente trabalha numa thread filha, ligada à thread mãe (H11): o trabalho dele
@@ -61,6 +66,7 @@
 mod acp_turn;
 mod agent_requests;
 mod agent_title;
+mod agents;
 pub mod auth;
 mod bridge;
 mod children;
@@ -100,6 +106,7 @@ extern crate self as trama_runtime;
 mod round_tests;
 
 pub use agent_requests::{ElicitationPrompt, PermissionPrompt};
+pub use agents::SECTION as AGENTS_SETTING;
 pub use claude_agent::PROVIDER as CLAUDE_AGENT;
 pub use compaction::{JEV_SETTING, METHOD_SETTING as COMPACTION_METHOD_SETTING};
 pub use credentials::{KEY_FILE_VAR, KeyFile};
