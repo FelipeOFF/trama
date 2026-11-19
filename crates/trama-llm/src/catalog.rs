@@ -20,6 +20,8 @@ pub struct Model {
     pub id: String,
     /// O nome para mostrar.
     pub display_name: String,
+    /// A linha do modelo, quando a listagem informa, como `opus` na Anthropic.
+    pub line: Option<String>,
     /// A janela de contexto em tokens, quando a listagem informa.
     pub context_window: Option<u64>,
     /// O limite de tokens da resposta, quando a listagem informa.
@@ -48,13 +50,14 @@ pub struct Model {
 }
 
 impl Model {
-    /// Um modelo sem nada além do id: sem limites conhecidos, com a janela só da entrada, sem
+    /// Um modelo sem nada além do id: sem linha, sem limites conhecidos, com a janela só da entrada, sem
     /// thinking, sem esforço, sem betas e sem tool call livre, na API do provider.
     pub fn new(id: impl Into<String>) -> Self {
         let id = id.into();
         Self {
             display_name: id.clone(),
             id,
+            line: None,
             context_window: None,
             max_output_tokens: None,
             output_in_window: false,
