@@ -214,7 +214,8 @@ fn providers_are_named_as_the_person_types_them() {
             "opencode-go",
             "chatgpt",
             "grok",
-            "copilot"
+            "copilot",
+            "typesafe"
         ]
     );
     for provider in PROVIDERS {

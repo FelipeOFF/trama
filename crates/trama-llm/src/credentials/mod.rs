@@ -70,6 +70,8 @@ pub enum ProviderId {
     Grok,
     /// O GitHub Copilot.
     Copilot,
+    /// A `TypeSafe`, dona do Jev, que pode compactar a thread no lugar do método da referência.
+    TypeSafe,
     /// Um provider custom, pelo id que a pessoa deu a ele.
     Custom(String),
 }
@@ -88,6 +90,7 @@ impl ProviderId {
             Self::ChatGpt => "chatgpt",
             Self::Grok => "grok",
             Self::Copilot => "copilot",
+            Self::TypeSafe => "typesafe",
             Self::Custom(id) => return Cow::Owned(format!("custom:{id}")),
         };
         Cow::Borrowed(name)
@@ -103,6 +106,7 @@ impl ProviderId {
             Self::OpenRouter => &["OPENROUTER_API_KEY"],
             Self::OpenCodeGo => &["OPENCODE_GO_API_KEY"],
             Self::Copilot => &["GH_COPILOT_TOKEN", "GITHUB_COPILOT_TOKEN"],
+            Self::TypeSafe => &["TYPESAFE_API_KEY"],
             // A variável de um custom vem do preset dele, não do id.
             Self::OpenCodeZen | Self::ChatGpt | Self::Grok | Self::Custom(_) => &[],
         }
@@ -121,6 +125,7 @@ impl fmt::Display for ProviderId {
             Self::ChatGpt => "ChatGPT",
             Self::Grok => "Grok",
             Self::Copilot => "GitHub Copilot",
+            Self::TypeSafe => "TypeSafe",
             Self::Custom(id) => id,
         };
         f.write_str(name)

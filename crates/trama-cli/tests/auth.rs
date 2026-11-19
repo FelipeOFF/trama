@@ -90,6 +90,27 @@ async fn a_key_typed_into_login_is_stored_and_used_by_the_next_run() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_typesafe_key_of_the_jev_is_stored_by_login_and_shown_by_status() {
+    let cli = Cli::new();
+
+    let login = output_with_stdin(
+        cli.auth().args(["auth", "login", "typesafe"]),
+        "chave-da-typesafe\n",
+    )
+    .await;
+    let status = output(cli.auth().args(["auth", "status"])).await;
+
+    assert_eq!(login.status.code(), Some(0), "{}", stderr(&login));
+    assert_eq!(stdout(&login), "TypeSafe: chave de API guardada.\n");
+    assert!(
+        stdout(&status).contains("\ntypesafe      chave guardada\n"),
+        "{}",
+        stdout(&status)
+    );
+    assert!(!stdout(&status).contains("chave-da-typesafe"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn status_says_where_each_credential_comes_from() {
     let cli = Cli::new();
     let opencode = cli.home().join(".local/share/opencode/auth.json");
@@ -122,6 +143,7 @@ async fn status_says_where_each_credential_comes_from() {
              chatgpt       sem credencial\n\
              grok          sem credencial\n\
              copilot       sem credencial\n\
+             typesafe      sem credencial\n\
              claude-agent  não instalado\n",
             opencode.display()
         )
