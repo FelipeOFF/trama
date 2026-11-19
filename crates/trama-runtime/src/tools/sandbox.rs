@@ -4,6 +4,11 @@
 //! attributes do git ficam só leitura, inclusive os do git real de um checkout que é worktree, que
 //! fica gravável para o commit funcionar.
 //!
+//! O perfil é montado a cada comando e não confia no que um comando anterior gravou: o git real
+//! fora do checkout só fica gravável quando confirma que é dele, e os ponteiros que levam até ele
+//! (`.git` e `commondir`) ficam só leitura. Renomear um diretório no caminho de um arquivo
+//! protegido e escrever pelo symlink que leva a ele também são recusados.
+//!
 //! O sandbox só existe no macOS. Ligado em outra plataforma, ou sem o `sandbox-exec`, o comando
 //! não roda: a pessoa nunca acha que está protegida sem estar.
 
@@ -34,10 +39,28 @@ const CACHES: [&str; 13] = [
 ];
 
 /// Os arquivos de um diretório git que um comando no sandbox não altera, porque o git os segue
-/// depois fora do sandbox: a config, os hooks e os attributes, também os das worktrees e dos
-/// submódulos guardados nele.
-const GIT_PROTECTED: &str =
-    r"((modules/.+|worktrees/[^/]+)/)?(config|config\.worktree|info/attributes|hooks(/.*)?)";
+/// depois fora do sandbox: a config, os hooks, os attributes e o `commondir`, que leva à config
+/// comum das worktrees; também os das worktrees e dos submódulos guardados nele.
+const GIT_PROTECTED: &str = r"((modules/.+|worktrees/[^/]+)/)?(config|config\.worktree|commondir|info/attributes|hooks(/.*)?)";
+
+/// As entradas de diretório no caminho até os arquivos protegidos, a partir do diretório git, que
+/// também ficam só leitura: renomear uma delas trocaria o que fica embaixo sem escrever em nenhum
+/// caminho protegido.
+const GIT_ENTRIES: &str = r"(/(info|modules|worktrees(/[^/]+)?))?";
+
+/// Os arquivos protegidos de um diretório git que podem ser symlinks, com o que protege também o
+/// que fica embaixo deles.
+const GIT_FILES: [(&str, &str); 6] = [
+    ("config", ""),
+    ("config.worktree", ""),
+    ("commondir", ""),
+    ("info", ""),
+    ("info/attributes", ""),
+    ("hooks", "(/.*)?"),
+];
+
+/// A config global do git, relativa à pasta home, com o que protege também o que fica embaixo.
+const GLOBAL_GIT_CONFIG: [(&str, &str); 2] = [(".gitconfig", ""), (".config/git", "(/.*)?")];
 
 /// A base do perfil: nega tudo e libera o que um comando de desenvolvimento usa. As regras de
 /// escrita vêm depois, montadas para cada comando.
@@ -112,7 +135,7 @@ pub enum SandboxError {
 #[derive(Debug, Clone)]
 pub struct Policy {
     /// As pastas onde ele escreve: o checkout, a pasta temporária, os caches e o git real de um
-    /// checkout que é worktree.
+    /// checkout que é worktree ou submódulo.
     writable: Vec<PathBuf>,
     /// As expressões regulares dos caminhos que ficam só leitura dentro delas.
     protected: Vec<String>,
@@ -123,21 +146,49 @@ impl Policy {
     /// se há uma. Os caminhos ficam sem symlinks, como o sandbox os compara.
     pub fn new(root: &Path, temp: &Path, home: Option<&Path>) -> Self {
         let root = real(root);
-        let mut writable = vec![root.clone(), real(temp)];
-        let mut protected = vec![format!("^{}/(.*/)?\\.git/{GIT_PROTECTED}$", escaped(&root))];
+        let mut policy = Self {
+            writable: vec![root.clone(), real(temp)],
+            protected: git_patterns(&format!("{}/(.*/)?\\.git", escaped(&root))).into(),
+        };
+        let dot_git = root.join(".git");
+        if dot_git.is_dir() {
+            policy.protect_git_dir(&dot_git);
+        }
         for git_dir in linked_git_dirs(&root) {
-            protected.push(format!("^{}/{GIT_PROTECTED}$", escaped(&git_dir)));
-            writable.push(git_dir);
+            policy.protected.extend(git_patterns(&escaped(&git_dir)));
+            policy.protect_git_dir(&git_dir);
+            policy.writable.push(git_dir);
         }
         if let Some(home) = home {
-            let home = real(home);
-            writable.extend(CACHES.iter().map(|cache| home.join(cache)));
-            protected.push(format!("^{}$", escaped(&home.join(".gitconfig"))));
-            protected.push(format!("^{}(/.*)?$", escaped(&home.join(".config/git"))));
+            policy.allow_caches(&real(home));
         }
-        Self {
-            writable,
-            protected,
+        policy
+    }
+
+    /// Protege, num diretório git, o que as expressões por nome não alcançam: os diretórios dos
+    /// submódulos guardados nele, que uma renomeação trocaria, e o alvo dos arquivos protegidos
+    /// que são symlinks.
+    fn protect_git_dir(&mut self, git_dir: &Path) {
+        for module in modules(git_dir) {
+            self.protected.push(exactly(&module, "(/info)?"));
+        }
+        for (name, below) in GIT_FILES {
+            if let Some(target) = symlink_target(&git_dir.join(name)) {
+                self.protected.push(exactly(&target, below));
+            }
+        }
+    }
+
+    /// Libera os caches de pacote da pasta home e protege a config global do git.
+    fn allow_caches(&mut self, home: &Path) {
+        self.writable
+            .extend(CACHES.iter().map(|cache| home.join(cache)));
+        for (name, below) in GLOBAL_GIT_CONFIG {
+            let config = home.join(name);
+            self.protected.push(exactly(&config, below));
+            if let Some(target) = symlink_target(&config) {
+                self.protected.push(exactly(&target, below));
+            }
         }
     }
 
@@ -180,7 +231,10 @@ impl Policy {
         for index in 0..self.writable.len() {
             let _ = write!(profile, "\n  (subpath (param \"WRITABLE_{index}\"))");
         }
-        profile.push_str(")\n\n; A config, os hooks e os attributes do git ficam só leitura.\n");
+        profile.push_str(
+            ")\n\n; A config, os hooks e os attributes do git e os ponteiros até eles ficam só \
+             leitura.\n",
+        );
         profile.push_str("(deny file-write*");
         for index in 0..self.protected.len() {
             let _ = write!(profile, "\n  (regex (param \"PROTECTED_{index}\"))");
@@ -207,18 +261,89 @@ fn escaped(path: &Path) -> String {
     escaped
 }
 
-/// O git real de um checkout que é worktree: o diretório que o arquivo `.git` aponta e o comum
-/// a todas as worktrees do repositório, quando ficam fora do checkout.
+/// O caminho como expressão do perfil que casa só com ele, seguido de `below`.
+fn exactly(path: &Path, below: &str) -> String {
+    format!("^{}{below}$", escaped(path))
+}
+
+/// As expressões de um diretório git, dado como expressão: os arquivos protegidos e as entradas
+/// de diretório no caminho até eles, a começar pelo próprio diretório.
+fn git_patterns(git_dir: &str) -> [String; 2] {
+    [
+        format!("^{git_dir}/{GIT_PROTECTED}$"),
+        format!("^{git_dir}{GIT_ENTRIES}$"),
+    ]
+}
+
+/// Para onde o caminho leva quando um symlink nele aponta para outro lugar. O sandbox compara o
+/// caminho já resolvido, e a escrita pelo symlink cai no alvo.
+fn symlink_target(path: &Path) -> Option<PathBuf> {
+    fs::canonicalize(path).ok().filter(|target| target != path)
+}
+
+/// Os diretórios dos submódulos guardados em `git_dir/modules`: o de cada submódulo, os do
+/// caminho até ele quando o nome tem mais de um trecho, e os dos submódulos guardados nele.
+fn modules(git_dir: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut pending = vec![git_dir.join("modules")];
+    while let Some(dir) = pending.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                continue;
+            }
+            let path = entry.path();
+            pending.push(if path.join("HEAD").is_file() {
+                path.join("modules")
+            } else {
+                path.clone()
+            });
+            found.push(path);
+        }
+    }
+    found
+}
+
+/// O git real de um checkout cujo `.git` é um arquivo, quando fica fora do checkout e confirma
+/// que é dele: o de uma worktree aponta de volta para o `.git` do checkout e vem com o diretório
+/// comum a todas as worktrees do repositório; o de um submódulo tem o checkout como
+/// `core.worktree`. Um ponteiro sem essa confirmação não libera nada.
 fn linked_git_dirs(root: &Path) -> Vec<PathBuf> {
-    let Some(git_dir) = pointed(&root.join(".git"), "gitdir:", root) else {
+    let dot_git = root.join(".git");
+    let Some(git_dir) = pointed(&dot_git, "gitdir:", root) else {
         return Vec::new();
     };
-    let mut dirs = vec![git_dir.clone()];
-    if let Some(common) = pointed(&git_dir.join("commondir"), "", &git_dir) {
-        dirs.push(common);
+    let mut dirs = Vec::new();
+    if pointed(&git_dir.join("gitdir"), "", &git_dir) == Some(real(&dot_git)) {
+        let common = git_dir
+            .parent()
+            .filter(|parent| parent.ends_with("worktrees"))
+            .and_then(Path::parent);
+        dirs.extend(common.map(Path::to_path_buf));
+        dirs.push(git_dir);
+    } else if configured_worktree(&git_dir).as_deref() == Some(root) {
+        dirs.push(git_dir);
     }
     dirs.retain(|dir| !dir.starts_with(root));
     dirs
+}
+
+/// O `core.worktree` da config de um diretório git, que é como o git de um submódulo aponta o
+/// checkout dele.
+fn configured_worktree(git_dir: &Path) -> Option<PathBuf> {
+    let config = fs::read_to_string(git_dir.join("config")).ok()?;
+    let mut in_core = false;
+    config.lines().map(str::trim).find_map(|line| {
+        if line.starts_with('[') {
+            in_core = line.eq_ignore_ascii_case("[core]");
+            return None;
+        }
+        let (key, value) = line.split_once('=')?;
+        (in_core && key.trim().eq_ignore_ascii_case("worktree"))
+            .then(|| real(&git_dir.join(value.trim())))
+    })
 }
 
 /// O diretório que um arquivo de ponteiro do git aponta, relativo a `base`.

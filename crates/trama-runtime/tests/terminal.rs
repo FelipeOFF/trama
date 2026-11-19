@@ -480,15 +480,16 @@ async fn in_the_sandbox_git_commits_but_its_config_hooks_and_attributes_are_read
     );
 }
 
+/// Um runtime com o sandbox ligado, como o de [`sandboxed`], cujo checkout é uma worktree de
+/// `scratch/principal`, um repositório com um commit. Devolve também o caminho do principal, sem
+/// symlinks.
 #[cfg(target_os = "macos")]
-#[tokio::test(flavor = "multi_thread")]
-async fn in_a_checkout_that_is_a_worktree_the_sandbox_lets_git_commit_in_the_main_repository() {
-    let scratch = tempfile::tempdir().unwrap();
-    let main = scratch.path().join("principal");
+async fn sandboxed_worktree(scratch: &Path) -> (Session, std::path::PathBuf) {
+    let main = scratch.join("principal");
     fs::create_dir(&main).unwrap();
     git(&main, &["init", "-q"]);
     git(&main, &["commit", "-q", "--allow-empty", "-m", "início"]);
-    let mut session = sandboxed(scratch.path()).await;
+    let session = sandboxed(scratch).await;
     let checkout = session.env.project();
     git(
         &main,
@@ -501,7 +502,14 @@ async fn in_a_checkout_that_is_a_worktree_the_sandbox_lets_git_commit_in_the_mai
             checkout.to_str().unwrap(),
         ],
     );
-    let main = fs::canonicalize(main).unwrap();
+    (session, fs::canonicalize(main).unwrap())
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread")]
+async fn in_a_checkout_that_is_a_worktree_the_sandbox_lets_git_commit_in_the_main_repository() {
+    let scratch = tempfile::tempdir().unwrap();
+    let (mut session, main) = sandboxed_worktree(scratch.path()).await;
 
     let commit = session
         .terminal(json!({
@@ -598,4 +606,138 @@ async fn the_sandbox_setting_comes_from_the_settings_files_and_a_value_given_now
     assert!(!written);
     assert_eq!(overridden.content, "Process exited with code 0");
     assert!(written_anyway);
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_command_cannot_forge_the_git_pointer_to_write_in_another_directory() {
+    let scratch = tempfile::tempdir().unwrap();
+    let mut session = sandboxed(scratch.path()).await;
+    let outside = fs::canonicalize(scratch.path().join("fora")).unwrap();
+
+    let forged = session
+        .terminal(json!({
+            "command": format!("printf 'gitdir: %s\\n' '{}' > .git", shown(&outside)),
+        }))
+        .await;
+    let escaped = session
+        .terminal(json!({
+            "command": format!("echo escaped > '{}/escaped.txt'", shown(&outside)),
+        }))
+        .await;
+
+    assert!(forged.is_error, "{forged:?}");
+    assert!(escaped.is_error, "{escaped:?}");
+    assert!(!outside.join("escaped.txt").exists());
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread")]
+async fn in_a_worktree_a_command_cannot_point_the_common_git_directory_elsewhere() {
+    let scratch = tempfile::tempdir().unwrap();
+    let (mut session, _) = sandboxed_worktree(scratch.path()).await;
+    let outside = fs::canonicalize(scratch.path().join("fora")).unwrap();
+
+    let forged = session
+        .terminal(json!({
+            "command": format!(
+                "echo '{}' > \"$(git rev-parse --git-dir)/commondir\"",
+                shown(&outside)
+            ),
+        }))
+        .await;
+    let escaped = session
+        .terminal(json!({
+            "command": format!("echo escaped > '{}/escaped.txt'", shown(&outside)),
+        }))
+        .await;
+
+    assert!(forged.is_error, "{forged:?}");
+    assert!(escaped.is_error, "{escaped:?}");
+    assert!(!outside.join("escaped.txt").exists());
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_git_directory_outside_the_checkout_is_writable_only_once_it_names_the_checkout() {
+    let scratch = tempfile::tempdir().unwrap();
+    let mut session = sandboxed(scratch.path()).await;
+    let checkout = fs::canonicalize(session.env.project()).unwrap();
+    let modules = scratch.path().join("modulos");
+    fs::create_dir(&modules).unwrap();
+    git(
+        &checkout,
+        &[
+            "init",
+            "-q",
+            "--separate-git-dir",
+            modules.join("sub").to_str().unwrap(),
+        ],
+    );
+    let commit = json!({
+        "command": "echo a > a.txt && git add a.txt \
+                    && git -c user.name=T -c user.email=t@t commit -qm primeiro \
+                    && git log --format=%s",
+    });
+
+    let unconfirmed = session.terminal(commit.clone()).await;
+    git(
+        &checkout,
+        &["config", "core.worktree", checkout.to_str().unwrap()],
+    );
+    let confirmed = session.terminal(commit).await;
+
+    assert!(unconfirmed.is_error, "{unconfirmed:?}");
+    assert!(
+        unconfirmed.content.contains("Operation not permitted"),
+        "{unconfirmed:?}"
+    );
+    assert_eq!(confirmed.content, "primeiro\nProcess exited with code 0");
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread")]
+async fn the_git_protection_survives_renames_and_symlinks() {
+    let scratch = tempfile::tempdir().unwrap();
+    let mut session = sandboxed(scratch.path()).await;
+    let checkout = session.env.project();
+    git(&checkout, &["init", "-q"]);
+    fs::write(checkout.join(".git/info/attributes"), "original\n").unwrap();
+    fs::write(checkout.join("config-real"), "original\n").unwrap();
+    std::os::unix::fs::symlink("../config-real", checkout.join(".git/config.worktree")).unwrap();
+    let module = checkout.join(".git/modules/lib");
+    fs::create_dir_all(&module).unwrap();
+    fs::write(module.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+    fs::write(module.join("config"), "original\n").unwrap();
+
+    let renamed = session
+        .terminal(json!({
+            "command": "mv .git/info .git/other && echo changed > .git/other/attributes",
+        }))
+        .await;
+    let linked = session
+        .terminal(json!({ "command": "echo changed > .git/config.worktree" }))
+        .await;
+    let module_moved = session
+        .terminal(json!({ "command": "mv .git/modules/lib .git/modules/antigo" }))
+        .await;
+    let git_moved = session
+        .terminal(json!({ "command": "mv .git .git-antigo" }))
+        .await;
+
+    assert!(renamed.is_error, "{renamed:?}");
+    assert!(linked.is_error, "{linked:?}");
+    assert!(module_moved.is_error, "{module_moved:?}");
+    assert!(git_moved.is_error, "{git_moved:?}");
+    for kept in [
+        ".git/info/attributes",
+        "config-real",
+        ".git/modules/lib/config",
+    ] {
+        assert_eq!(
+            fs::read_to_string(checkout.join(kept)).unwrap(),
+            "original\n",
+            "{kept}"
+        );
+    }
 }
