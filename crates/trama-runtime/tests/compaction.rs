@@ -799,7 +799,8 @@ async fn cancelling_the_turn_during_the_summary_cancels_it_without_a_marker() {
     );
     let model = format!("anthropic/{WITHOUT_NATIVE}");
     server.reply(answer(&long_text(100_000)));
-    server.reply(Reply::sse(message_start("msg_1", 12)).ending(Ending::Hang));
+    server.reply(Reply::sse(message_start("msg_1", 12)).ending(Ending::Cut));
+    server.reply(Reply::sse("").ending(Ending::Hang));
     let (thread, _, _) = start(&env, "Escreva bastante", &model).await;
 
     let handle = env
@@ -807,13 +808,15 @@ async fn cancelling_the_turn_during_the_summary_cancels_it_without_a_marker() {
         .prompt_thread(thread, Prompt::text("Continue"))
         .await
         .unwrap();
-    received(&server, 2).await;
+    // O retry comprova que o uso da primeira tentativa já foi recebido.
+    received(&server, 3).await;
     handle.cancel();
     let (events, outcome) = finish(handle).await;
 
     assert_eq!(outcome.turn.state, TurnState::Cancelled);
+    assert_eq!(outcome.turn.usage, Some(usage(12, 1)));
     assert!(compactions(&events).is_empty());
-    assert_eq!(server.requests().len(), 2, "o request do turno não sai");
+    assert_eq!(server.requests().len(), 3, "o request do turno não sai");
     let transcript = env.other_connection().load_transcript(thread).unwrap();
     assert!(transcript.turns[1].compactions.is_empty());
 }

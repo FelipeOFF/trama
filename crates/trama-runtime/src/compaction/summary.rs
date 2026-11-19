@@ -87,7 +87,7 @@ async fn summarize(job: Job<'_>) -> Compacted {
                 usage: end.usage,
             },
         },
-        Outcome::Cancelled => Compacted::Cancelled,
+        Outcome::Cancelled => Compacted::Cancelled { usage: end.usage },
         Outcome::Failed(failure) => Compacted::Failed {
             message: failure.api_error(),
             usage: end.usage,

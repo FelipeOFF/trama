@@ -95,7 +95,7 @@ pub enum Compacted {
         usage: Option<TokenUsage>,
     },
     /// O turno foi cancelado durante a compactação.
-    Cancelled,
+    Cancelled { usage: Option<TokenUsage> },
 }
 
 /// A compactação de um turno de provider.
@@ -110,7 +110,7 @@ pub struct Compactor {
 
 /// O request da rodada, pronto.
 pub struct Prepared {
-    pub request: Request,
+    pub request: Option<Request>,
     /// A última mensagem que o request leva, que uma compactação nativa dele troca.
     pub through: Option<MessageId>,
     /// O uso da compactação feita antes do request.
@@ -134,14 +134,15 @@ impl Compactor {
     /// No provider com compactação nativa, o request pede a compactação no gatilho, que desce ao
     /// mínimo quando ele passa do limite de tamanho. Nos outros, e quando a thread não cabe na
     /// janela, o runtime compacta antes, se o request chegou ao gatilho, e monta o request de
-    /// novo do marcador novo. `None` quando o turno foi cancelado durante a compactação.
+    /// novo do marcador novo. Sem request quando o turno foi cancelado durante a compactação,
+    /// mas conservando o uso que ela informou.
     pub async fn prepare(
         &self,
         context: &TurnContext,
         model: &TurnModel,
         transcript: Transcript,
         build: impl Fn(View) -> Request,
-    ) -> Result<Option<Prepared>, RuntimeError> {
+    ) -> Result<Prepared, RuntimeError> {
         let (messages, mut compactions) = flatten(transcript);
         let through = messages.last().map(|message| message.id);
         let mut request = build(view::of(messages.clone(), &compactions, self.native));
@@ -159,17 +160,23 @@ impl Compactor {
                     size = Size::of(&request);
                 }
                 Step::Skipped { used } => usage = used,
-                Step::Cancelled => return Ok(None),
+                Step::Cancelled { used } => {
+                    return Ok(Prepared {
+                        request: None,
+                        through,
+                        usage: used,
+                    });
+                }
             }
         }
         if self.native.is_some() {
             request.compact_at = self.native_trigger(size);
         }
-        Ok(Some(Prepared {
-            request,
+        Ok(Prepared {
+            request: Some(request),
             through,
             usage,
-        }))
+        })
     }
 
     /// Se a thread é compactada antes do request: quando ela não cabe na janela útil e, no
@@ -229,7 +236,7 @@ impl Compactor {
                 context.notify(TurnEvent::CompactionFailed { message });
                 Ok(Step::Skipped { used: usage })
             }
-            Compacted::Cancelled => Ok(Step::Cancelled),
+            Compacted::Cancelled { usage } => Ok(Step::Cancelled { used: usage }),
         }
     }
 
@@ -269,7 +276,9 @@ enum Step {
     Skipped {
         used: Option<TokenUsage>,
     },
-    Cancelled,
+    Cancelled {
+        used: Option<TokenUsage>,
+    },
 }
 
 /// O tamanho estimado de um request.

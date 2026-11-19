@@ -119,10 +119,11 @@ async fn rounds(
             .run(move |db| db.load_transcript(thread))
             .await?;
         let build = |view| request(&context, &model, view, &system);
-        let Some(prepared) = compactor
+        let prepared = compactor
             .prepare(&context, &model, transcript, build)
-            .await?
-        else {
+            .await?;
+        usage = added(usage, prepared.usage);
+        let Some(mut request) = prepared.request else {
             return close(
                 &context.inner,
                 &context.turn,
@@ -132,8 +133,6 @@ async fn rounds(
             )
             .await;
         };
-        usage = added(usage, prepared.usage);
-        let mut request = prepared.request;
         request.retry_attempts = retry_attempts;
         let mut round = Round::new(&context);
         let end = round
