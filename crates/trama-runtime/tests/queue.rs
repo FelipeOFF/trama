@@ -19,7 +19,8 @@ use common::{
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 use trama_core::{
-    ContentBlock, LeaseOwnerId, Message, ModelRef, Role, StopReason, ThreadId, TurnId, TurnState,
+    Clock, ContentBlock, LeaseOwnerId, Message, ModelRef, Role, StopReason, ThreadId, TurnId,
+    TurnState,
 };
 use trama_db::{Db, INTERRUPTED};
 use trama_runtime::{Prompt, Sent, TurnEvent, TurnHandle};
@@ -666,5 +667,94 @@ async fn send_now_keeps_the_partial_that_has_not_reached_the_database_yet() {
             ("assistant", "Ainda no lote"),
             ("user", "Agora")
         ])
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_adopted_turn_stays_reserved_while_its_model_is_prepared() {
+    let server = TestServer::start().await;
+    server.reply(answer("De volta"));
+    let env = Env::new(&server).await;
+    let (mut db, thread, _dead) = orphan(&env).await;
+    // Uma mensagem na fila do turno órfão: encerrá-lo abre o sucessor, que quem encerra assume.
+    let version = db.thread(thread).unwrap().mutation_version;
+    let model = ModelRef {
+        provider_id: "anthropic".to_owned(),
+        model_id: "claude-opus-5-5".to_owned(),
+        effort: None,
+    };
+    db.submit_prompt(thread, text_blocks("Ainda aí?"), model, version)
+        .unwrap()
+        .queued()
+        .unwrap();
+    // O catálogo fica suspenso: preparar o modelo do sucessor leva mais que o prazo da reserva.
+    let release = Arc::new(Notify::new());
+    let mut catalog = common::default_catalog();
+    catalog.body.insert(0, Piece::Wait(Arc::clone(&release)));
+    server.always("GET", "/v1/models", catalog);
+    env.clock.advance(30_001);
+    let taker = env
+        .other_runtime(&server, |options| {
+            options.with_turn_lease(Duration::from_secs(30), Duration::from_millis(20))
+        })
+        .await;
+
+    let adopt = tokio::spawn({
+        let taker = taker.clone();
+        async move { taker.prompt_thread(thread, Prompt::text("Alô?")).await }
+    });
+    tokio::time::timeout(common::PATIENCE, async {
+        while server.fixed_requests().is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("o trama não pediu o catálogo");
+    env.clock.advance(30_001);
+    let successor = db.open_turn(thread).unwrap().unwrap();
+    // Sem a reserva segurada durante a preparação, ela vence aqui e outro processo encerra o
+    // turno; com ela, a renovação o mantém vivo até a preparação terminar.
+    let kept = tokio::time::timeout(common::PATIENCE, async {
+        loop {
+            let lease = db.turn_lease(successor.id).unwrap().unwrap();
+            if lease.expires_at > env.clock.now() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    assert!(
+        kept.is_ok(),
+        "a reserva do sucessor assumido venceu durante a preparação do modelo"
+    );
+    assert!(
+        env.runtime
+            .close_expired_turn(thread)
+            .await
+            .unwrap()
+            .is_none(),
+        "outro processo encerrou o sucessor assumido"
+    );
+
+    release.notify_one();
+    let sent = adopt.await.unwrap().unwrap();
+    let (_, outcome) = finish(sent.started().unwrap()).await;
+
+    assert_eq!(outcome.turn.id, successor.id);
+    assert_eq!(
+        outcome.turn.state,
+        TurnState::Completed {
+            stop: StopReason::EndTurn
+        }
+    );
+    let transcript = db.load_transcript(thread).unwrap();
+    assert_eq!(
+        shape(&transcript.turns[1].messages),
+        [
+            (Role::User, "Ainda aí?".to_owned()),
+            (Role::User, "Alô?".to_owned()),
+            (Role::Assistant, "De volta".to_owned())
+        ]
     );
 }

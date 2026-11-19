@@ -436,7 +436,11 @@ async fn pending(handle: &mut TurnHandle) -> (ThreadId, trama_runtime::Permissio
 #[tokio::test(flavor = "multi_thread")]
 async fn a_child_keeps_its_reservation_and_queues_a_direct_prompt_after_thirty_seconds() {
     let server = TestServer::start().await;
-    let fake = FakeAgent::new([pending_child()]);
+    let fake = FakeAgent::new([pending_child()
+        .new_session("sess-2", &[model_option("default")])
+        .accept_prompt()
+        .chunk("sess-2", "msg-2", "Depois")
+        .idle("sess-2", "end_turn")]);
     let env = leased_env(&server, &fake, std::time::Duration::from_millis(20)).await;
     let mut handle = start(&env).await;
     let (child, request) = pending(&mut handle).await;
@@ -494,6 +498,11 @@ async fn a_child_keeps_its_reservation_and_queues_a_direct_prompt_after_thirty_s
             completed(),
             vec![agent_message("agent-1", "Parcial da filha")]
         ))
+    );
+    // O prompt que estava na fila da filha abre um turno, que este runtime executa (D15).
+    assert_eq!(
+        turns(&env, child).last(),
+        Some(&(completed(), vec![agent_message("msg-2", "Depois")]))
     );
 }
 
@@ -733,4 +742,113 @@ async fn a_grandchild_resumes_in_its_original_thread_without_repeating_the_annou
             (completed(), vec![agent_message("msg-2", "Segunda")]),
         ]
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_prompt_queued_on_a_child_thread_opens_a_turn_the_runtime_executes() {
+    let server = TestServer::start().await;
+    let gate = tempfile::tempdir().unwrap();
+    let release = gate.path().join("release");
+    let script = subagent(
+        turn(),
+        "sess-1",
+        "child-1",
+        json!({"title": "Revisor", "state": {"state": "running"}}),
+    )
+    .chunk("child-1", "agent-9", "Revisando")
+    .wait_for_file(&release);
+    let fake = FakeAgent::new([subagent(script, "sess-1", "child-1", idle())
+        .chunk("sess-1", "msg-1", "Pronto")
+        .idle("sess-1", "end_turn")
+        .new_session("sess-2", &[model_option("default")])
+        .accept_prompt()
+        .chunk("sess-2", "msg-2", "Resposta direta")
+        .idle("sess-2", "end_turn")]);
+    let env = Env::with_agent(&server, &fake).await;
+    let mut handle = start(&env).await;
+    let child = loop {
+        match common::next(&mut handle).await {
+            Some(TurnEvent::ChildStarted { thread, .. }) => break thread,
+            Some(_) => {}
+            None => panic!("o turno terminou sem anunciar a filha"),
+        }
+    };
+    // Um prompt direto à filha, com o turno dela aberto, fica na fila (D15); outro processo o manda.
+    let other = env.other_runtime(&server, |options| options).await;
+    other
+        .prompt_thread(child, Prompt::text("Direta"))
+        .await
+        .unwrap()
+        .queued()
+        .expect("a filha com turno aberto recebe o prompt na fila");
+    std::fs::write(&release, "").unwrap();
+
+    let (_, outcome) = finish(handle).await;
+
+    assert_eq!(outcome.turn.state, completed());
+    assert_eq!(fake.launched(), 1);
+    let records = env.other_connection().load_transcript(child).unwrap().turns;
+    let [first, second] = records.as_slice() else {
+        panic!("esperava dois turnos na filha: {records:?}");
+    };
+    assert_eq!(first.turn.state, completed());
+    assert_eq!(second.turn.state, completed());
+    assert_eq!(
+        second.messages[0].content,
+        [ContentBlock::Text {
+            text: "Direta".to_owned()
+        }]
+    );
+    assert_eq!(
+        second.messages.last().unwrap().content,
+        [agent_message("msg-2", "Resposta direta")]
+    );
+    let prompts = fake.params("session/prompt");
+    assert_eq!(prompts.len(), 2, "{prompts:?}");
+    let second_prompt = serde_json::to_string(&prompts[1]).unwrap();
+    assert!(second_prompt.contains("Direta"), "{second_prompt}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_successor_that_cannot_be_prepared_stays_open_for_the_lease_to_expire() {
+    let server = TestServer::start().await;
+    let gate = tempfile::tempdir().unwrap();
+    let release = gate.path().join("release");
+    let script = subagent(
+        turn(),
+        "sess-1",
+        "child-1",
+        json!({"title": "Revisor", "state": {"state": "running"}}),
+    )
+    .wait_for_file(&release);
+    let fake = FakeAgent::new([script
+        .chunk("sess-1", "msg-1", "Pronto")
+        .idle("sess-1", "end_turn")]);
+    let env = Env::with_agent(&server, &fake).await;
+    let mut handle = start(&env).await;
+    let child = loop {
+        match common::next(&mut handle).await {
+            Some(TurnEvent::ChildStarted { thread, .. }) => break thread,
+            Some(_) => {}
+            None => panic!("o turno terminou sem anunciar a filha"),
+        }
+    };
+    env.runtime
+        .prompt_thread(child, Prompt::text("Direta"))
+        .await
+        .unwrap()
+        .queued()
+        .expect("a filha com turno aberto recebe o prompt na fila");
+    // As settings quebradas só valem daqui em diante: a preparação do turno da fila falha, e o
+    // turno fica aberto para a reserva vencer.
+    let settings = env.project().join(".trama").join("settings.json");
+    std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    std::fs::write(&settings, "{ não é json").unwrap();
+    std::fs::write(&release, "").unwrap();
+
+    let (_, outcome) = finish(handle).await;
+
+    assert_eq!(outcome.turn.state, completed());
+    let open = env.other_connection().open_turn(child).unwrap().unwrap();
+    assert_eq!(open.state, TurnState::Pending);
 }

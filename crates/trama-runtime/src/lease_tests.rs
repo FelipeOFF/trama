@@ -65,7 +65,7 @@ async fn a_recovered_pending_turn_returns_its_outcome_before_either_runner_can_c
         let cancel = CancellationToken::new();
         let outcome = if agent {
             acp_turn::run(
-                inner,
+                runtime.clone(),
                 turn,
                 Err(trama_acp::Failure::new(FailureCategory::Internal, "unused")),
                 cancel,

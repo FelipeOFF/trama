@@ -15,6 +15,7 @@ use trama_db::{Db, DbError, Opened, SendNowRequest, Submitted, WorkspaceAvailabi
 use crate::agents::Agents;
 use crate::bridge::Bridge;
 use crate::claude_agent;
+use crate::lease::Lease;
 use crate::model;
 use crate::options::LeaseTiming;
 use crate::owner::{self, Prepared};
@@ -25,7 +26,8 @@ use crate::thread_title::{SentModel, Titles};
 use crate::tools::ToolSet;
 use crate::turn::Cancel;
 use crate::{
-    ChosenModel, Instance, ModelSpec, Options, Prompt, RuntimeError, Sent, Settings, TurnHandle,
+    CancellationToken, ChosenModel, Instance, ModelSpec, Options, Prompt, RuntimeError, Sent,
+    Settings, TurnHandle,
 };
 
 /// O motor de uma instância do Trama. Os clones dividem o mesmo banco.
@@ -307,12 +309,12 @@ impl Runtime {
 
     /// Executa o turno no provider ou no Claude Agent numa task própria, com os turnos que a fila
     /// abrir depois dele.
-    fn spawn(&self, turn: Turn, prepared: Prepared) -> TurnHandle {
+    pub(crate) fn spawn(&self, turn: Turn, prepared: Prepared) -> TurnHandle {
         let (events, receiver) = mpsc::unbounded_channel();
         let cancel = Cancel::default();
         let (thread, id) = (turn.thread_id, turn.id);
         let task = tokio::spawn(owner::run(
-            Arc::clone(&self.inner),
+            self.clone(),
             turn,
             prepared,
             cancel.clone(),
@@ -368,7 +370,7 @@ impl Runtime {
         // o turno aberto terminou entre a leitura e o envio.
         let prepared = match prepared {
             Some(prepared) => prepared,
-            None => self.prepare_turn(&turn, found.place).await?,
+            None => self.prepare_adopted(&turn, found.place).await?,
         };
         self.sent(thread, turn.model.clone(), Some(&prepared));
         Ok(Sent::Started(self.spawn(turn, prepared)))
@@ -483,8 +485,22 @@ impl Runtime {
             .await?
     }
 
+    /// Prepara o modelo de um turno assumido com a reserva segurada: a preparação pode levar mais
+    /// que o prazo que o turno tem ao ser assumido ou aberto aqui, e sem a reserva renovada outro
+    /// processo o encerraria antes de ele começar (H10).
+    async fn prepare_adopted(
+        &self,
+        turn: &Turn,
+        place: (PathBuf, Option<PathBuf>),
+    ) -> Result<Prepared, RuntimeError> {
+        let hold = Lease::hold(&self.inner, turn.id, CancellationToken::new()).await?;
+        let prepared = self.prepare_turn(turn, place).await;
+        drop(hold);
+        prepared
+    }
+
     /// Prepara o modelo de um turno que já está aberto.
-    async fn prepare_turn(
+    pub(crate) async fn prepare_turn(
         &self,
         turn: &Turn,
         place: (PathBuf, Option<PathBuf>),
