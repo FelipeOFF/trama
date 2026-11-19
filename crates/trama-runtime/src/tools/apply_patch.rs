@@ -112,12 +112,15 @@ fn apply(input: Value, context: &ToolContext) -> Result<String, String> {
     for (done, change) in changes.iter().enumerate() {
         if let Err(error) = write(change) {
             let rest: Vec<String> = changes[done + 1..].iter().map(line).collect();
-            return Err(format!(
+            let message = format!(
                 "Partially applied patch: {} failed: {error}.\n\nApplied:\n{applied}\nNot \
                  applied:\n{}",
                 line(change),
                 rest.join("\n")
-            ));
+            );
+            return Err(context
+                .instructions
+                .attach(message, &touched(&changes[..=done])));
         }
         let _ = writeln!(applied, "{}", line(change));
     }
@@ -150,7 +153,8 @@ fn plan(text: &str, context: &ToolContext) -> Result<Vec<Change>, String> {
             section => vec![section.path().to_owned()],
         };
         for path in paths {
-            if !touched.insert(path.clone()) {
+            let file = path::writable(&context.root, &path)?;
+            if !touched.insert(file.real) {
                 return Err(format!(
                     "`{path}` appears in more than one section; put all its changes in one."
                 ));
@@ -180,6 +184,9 @@ fn change(section: Section, context: &ToolContext) -> Result<Change, String> {
             let file = path::writable(&context.root, &path)?;
             let current = read(&file, &path)?;
             let text = patch::apply(&path, &current, &chunks)?;
+            if to.is_none() && text == current {
+                return Err(format!("The patch leaves `{path}` unchanged."));
+            }
             match to {
                 Some(to) => Ok(Change::Move {
                     file,

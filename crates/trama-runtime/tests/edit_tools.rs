@@ -518,10 +518,11 @@ async fn a_patch_that_fails_while_writing_says_what_was_applied_and_what_was_not
     let project = Project::new().await;
     project.file("arquivo.txt", "não é pasta\n");
     project.file("velho.txt", "fica\n");
+    project.file("pkg/AGENTS.md", "Rules for the changed folder.");
 
     let partial = project
         .patch(
-            "*** Begin Patch\n*** Add File: ok.txt\n+ok\n*** Add File: arquivo.txt/dentro.txt\n\
+            "*** Begin Patch\n*** Add File: pkg/ok.txt\n+ok\n*** Add File: arquivo.txt/dentro.txt\n\
              +x\n*** Delete File: velho.txt\n*** End Patch\n",
         )
         .await;
@@ -532,15 +533,60 @@ async fn a_patch_that_fails_while_writing_says_what_was_applied_and_what_was_not
         "{partial:?}"
     );
     assert!(
-        partial.content.contains("Applied:\nA ok.txt\n"),
+        partial.content.contains("Applied:\nA pkg/ok.txt\n"),
         "{partial:?}"
     );
     assert!(
         partial.content.contains("Not applied:\nD velho.txt"),
         "{partial:?}"
     );
-    assert_eq!(project.read("ok.txt"), "ok\n");
+    assert!(
+        partial.content.contains("Rules for the changed folder."),
+        "{partial:?}"
+    );
+    assert_eq!(project.read("pkg/ok.txt"), "ok\n");
     assert_eq!(project.read("velho.txt"), "fica\n");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_patch_refuses_multiple_sections_for_the_same_real_file() {
+    let project = Project::new().await;
+    project.file("a.txt", "a\nb\n");
+    symlink(project.path("a.txt"), project.path("alias.txt")).unwrap();
+    for alias in ["./a.txt", "alias.txt"] {
+        let answer = project
+            .patch(&format!(
+                "*** Begin Patch\n*** Update File: a.txt\n@@\n-a\n+A\n\
+             *** Update File: {alias}\n@@\n-b\n+B\n*** End Patch\n"
+            ))
+            .await;
+
+        answer.assert_refused("more than one section");
+        assert_eq!(project.read("a.txt"), "a\nb\n");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn edits_that_leave_the_file_unchanged_are_not_successful() {
+    let project = Project::new().await;
+    project.file("a.txt", "a\n");
+    let reversed = project
+        .edit(json!({ "path": "a.txt", "edits": [
+        { "old_string": "a", "new_string": "b" },
+        { "old_string": "b", "new_string": "a" },
+    ] }))
+        .await;
+    let empty = project
+        .patch("*** Begin Patch\n*** Update File: a.txt\n@@\n*** End Patch\n")
+        .await;
+    let same = project
+        .patch("*** Begin Patch\n*** Update File: a.txt\n@@\n-a\n+a\n*** End Patch\n")
+        .await;
+
+    for answer in [reversed, empty, same] {
+        answer.assert_refused("unchanged");
+    }
+    assert_eq!(project.read("a.txt"), "a\n");
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -107,9 +107,13 @@ fn edit(input: Value, context: &ToolContext) -> Result<String, String> {
     let file = path::writable(&context.root, &input.path)?;
     let creating = first.old_string.is_empty();
     let mut text = starting_text(&file, &input.path, first)?;
+    let original = text.clone();
     let skipped = usize::from(creating);
     for (number, edit) in input.edits.iter().enumerate().skip(skipped) {
         text = replaced(&text, edit, number + 1)?;
+    }
+    if !creating && text == original {
+        return Err("The edits leave the file unchanged.".to_owned());
     }
     file.write(&file.real, text.as_bytes(), creating)
         .map_err(|error| format!("`{}` cannot be written: {error}", input.path))?;
