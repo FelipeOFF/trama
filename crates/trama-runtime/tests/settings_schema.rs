@@ -316,6 +316,44 @@ async fn a_jev_timeout_that_fits_no_duration_is_refused_as_usage_with_the_key_an
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_problems_of_the_merged_readers_point_to_the_file_that_defines_the_key() {
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    let workspace = workspace(&env).await;
+    let instance = env.runtime.instance().settings();
+    write(
+        &instance,
+        &json!({
+            "providers": { "sem-api": { "base_url": "http://localhost:1" } },
+            "agents": { "agy": { "args": ["acp"] } },
+        }),
+    );
+    write(
+        &workspace_file(&env),
+        &json!({ "agents": { "agy": { "command": " " } } }),
+    );
+
+    let check = env.runtime.check_settings(Some(workspace)).await.unwrap();
+
+    // O runtime guarda a raiz do workspace canonicalizada.
+    let workspace_file = fs::canonicalize(workspace_file(&env)).unwrap();
+    let files: Vec<Option<&Path>> = check
+        .problems
+        .iter()
+        .map(|problem| match problem {
+            RuntimeError::Settings(SettingsError::Invalid { file, .. }) => file.as_deref(),
+            other => panic!("não é um valor inválido: {other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        files,
+        [Some(instance.as_path()), Some(workspace_file.as_path())],
+        "{:?}",
+        check.problems
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn without_a_workspace_the_check_reads_only_the_instance_file_and_a_valid_one_has_no_problem()
 {
     let server = TestServer::start().await;

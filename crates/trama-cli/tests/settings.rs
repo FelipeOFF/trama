@@ -147,6 +147,22 @@ async fn settings_check_reads_the_merged_settings_as_a_turn_would() {
         problems.contains("o `command` precisa dizer o executável"),
         "{problems}"
     );
+    let sem_api = problems
+        .lines()
+        .find(|line| line.contains("`providers.sem-api`"))
+        .unwrap();
+    assert!(
+        sem_api.contains(&instance_file(&cli).display().to_string()),
+        "{sem_api}"
+    );
+    let agy = problems
+        .lines()
+        .find(|line| line.contains("`agents.agy`"))
+        .unwrap();
+    assert!(
+        agy.contains(&workspace_file(&cli).display().to_string()),
+        "{agy}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -8,7 +8,9 @@ use trama_core::WorkspaceId;
 
 use crate::provider_turn::TurnSettings;
 use crate::runtime::Inner;
-use crate::{MODEL_SETTING, Runtime, RuntimeError, Settings, agents, model, providers};
+use crate::{
+    MODEL_SETTING, Runtime, RuntimeError, Settings, SettingsError, agents, model, providers,
+};
 
 /// O que a conferência das settings achou.
 #[derive(Debug)]
@@ -61,25 +63,74 @@ async fn check(inner: &Inner, root: Option<&Path>) -> Result<SettingsCheck, Runt
     })
 }
 
-/// Os problemas das settings mescladas, lidas como um turno as leria.
+/// Os problemas das settings mescladas, lidas como um turno as leria. Os erros dos leitores,
+/// que apontam só a chave, ganham o arquivo da camada que a definiu.
 async fn read(inner: &Inner, settings: &Settings) -> Result<Vec<RuntimeError>, RuntimeError> {
     let mut found = Vec::new();
     keep(
         &mut found,
-        TurnSettings::read(settings).map(drop).map_err(Into::into),
+        TurnSettings::read(settings)
+            .map(drop)
+            .map_err(|error| with_origin(settings, RuntimeError::from(error))),
     )?;
     if settings.get::<Value>(MODEL_SETTING)?.is_some() {
         let chosen = model::choose(&inner.providers, settings, None, None).await;
-        keep(&mut found, chosen.map(drop))?;
+        keep(
+            &mut found,
+            chosen
+                .map(drop)
+                .map_err(|error| with_origin(settings, error)),
+        )?;
     }
     for id in settings.keys(providers::SECTION) {
-        keep(&mut found, inner.providers.build(&id, settings).map(drop))?;
+        keep(
+            &mut found,
+            inner
+                .providers
+                .build(&id, settings)
+                .map(drop)
+                .map_err(|error| with_origin_at(settings, &[providers::SECTION, &id], error)),
+        )?;
     }
     for id in settings.keys(agents::SECTION) {
         let declared = agents::declared(settings, &id);
-        keep(&mut found, declared.map(drop).map_err(Into::into))?;
+        keep(
+            &mut found,
+            declared.map(drop).map_err(|error| {
+                with_origin_at(settings, &[agents::SECTION, &id], RuntimeError::from(error))
+            }),
+        )?;
     }
     Ok(found)
+}
+
+/// O erro de uso com o arquivo da camada que definiu a chave, quando o leitor não o apontou.
+fn with_origin(settings: &Settings, error: RuntimeError) -> RuntimeError {
+    let owned = match &error {
+        RuntimeError::Settings(SettingsError::Invalid {
+            key, file: None, ..
+        }) => key.split('.').map(str::to_owned).collect::<Vec<String>>(),
+        _ => return error,
+    };
+    let path: Vec<&str> = owned.iter().map(String::as_str).collect();
+    with_origin_at(settings, &path, error)
+}
+
+/// O [`with_origin`] com o caminho da chave dado, para um id que pode ter ponto.
+fn with_origin_at(settings: &Settings, path: &[&str], error: RuntimeError) -> RuntimeError {
+    match error {
+        RuntimeError::Settings(SettingsError::Invalid {
+            key,
+            file: None,
+            message,
+        }) => SettingsError::Invalid {
+            key,
+            file: settings.origin(path).map(Path::to_path_buf),
+            message,
+        }
+        .into(),
+        other => other,
+    }
 }
 
 /// Guarda o erro de uso como um problema, uma vez só; outro erro para a conferência.
