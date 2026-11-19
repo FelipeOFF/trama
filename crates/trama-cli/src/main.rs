@@ -1,0 +1,70 @@
+//! O `trama`, o CLI do Trama: lê os argumentos, chama o runtime e mostra os eventos (H01).
+//!
+//! O texto da resposta sai no stdout conforme chega; o resto vai para o stderr em linhas curtas
+//! (H06). O processo sai com 0 num turno `completed`, 1 em `failed` ou num erro antes do turno,
+//! 130 em `cancelled` ou no segundo Ctrl-C e 2 num erro de uso (H22).
+//!
+//! Os comandos são `run`, `thread list|show`, `auth login|logout|status` (H09) e
+//! `settings check` (H44).
+
+mod args;
+mod auth;
+mod children;
+mod external;
+mod form;
+mod interrupts;
+mod keys;
+mod output;
+mod questions;
+mod requests;
+mod run;
+mod secret;
+mod settings;
+mod terminal;
+mod thread;
+
+use std::io::{self, Write};
+use std::process::ExitCode;
+
+use clap::Parser;
+
+use args::{Cli, Command};
+
+/// O código de saída de um erro de uso.
+const USAGE: u8 = 2;
+
+fn main() -> ExitCode {
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        Err(error) => {
+            // A ajuda e a versão também chegam aqui, com o código 0.
+            let _ = error.print();
+            return ExitCode::from(u8::try_from(error.exit_code()).unwrap_or(USAGE));
+        }
+    };
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            let _ = writeln!(
+                io::stderr(),
+                "erro: não foi possível iniciar o runtime: {error}"
+            );
+            return ExitCode::FAILURE;
+        }
+    };
+    let status = runtime.block_on(async {
+        match cli.command {
+            Command::Run(args) => run::run(args).await,
+            Command::Thread(args) => thread::run(args).await,
+            Command::Auth(args) => auth::run(args).await,
+            Command::Settings(args) => settings::run(args).await,
+        }
+    });
+    // Uma tool cancelada pode continuar presa numa leitura do disco, que nada interrompe; o
+    // turno já terminou, então o processo sai sem esperá-la.
+    runtime.shutdown_background();
+    ExitCode::from(status)
+}

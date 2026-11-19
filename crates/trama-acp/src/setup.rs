@@ -1,9 +1,9 @@
 //! O que a thread pede ao abrir a sessão dela e o que o runtime guarda para continuá-la (G07).
 
-use crate::SessionId;
 use std::path::PathBuf;
 
-use trama_core::{ThreadId, TurnId};
+use trama_core::ThreadId;
+pub use trama_core::external::SessionBinding;
 
 use crate::ConfigSetting;
 
@@ -59,15 +59,4 @@ impl SessionSetup {
         self.config.push((config_id.into(), setting));
         self
     }
-}
-
-/// O que o runtime guarda da sessão de uma thread para continuá-la depois (G07).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SessionBinding {
-    /// O id que o agente deu à sessão.
-    pub session_id: SessionId,
-    /// O checkout em que a sessão trabalha.
-    pub cwd: PathBuf,
-    /// O último turno da thread que a sessão já viu, ou `None` quando ela ainda não viu nenhum.
-    pub cursor: Option<TurnId>,
 }

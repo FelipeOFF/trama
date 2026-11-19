@@ -65,19 +65,25 @@ pub trait Attempt: Send {
 ///
 /// Uma tentativa que falha com um erro temporário é descartada e `open` abre outra depois da
 /// espera da política, com um [`StreamEvent::Retrying`] antes da espera.
-pub fn spawn<A, F, O>(cancel: CancellationToken, policy: RetryPolicy, open: O) -> EventStream
+pub fn spawn<A, F, O>(
+    cancel: CancellationToken,
+    policy: RetryPolicy,
+    retries: u32,
+    open: O,
+) -> EventStream
 where
     A: Attempt + 'static,
     F: Future<Output = Result<A, Failure>> + Send + 'static,
     O: FnMut() -> F + Send + 'static,
 {
-    spawn_with(cancel, policy, retry::no_more, open)
+    spawn_with(cancel, policy, retries, retry::no_more, open)
 }
 
 /// Como [`spawn`], repetindo também as falhas que `transient` aceita.
 pub fn spawn_with<A, F, O>(
     cancel: CancellationToken,
     policy: RetryPolicy,
+    retries: u32,
     transient: Transient,
     open: O,
 ) -> EventStream
@@ -95,7 +101,7 @@ where
             () = cancel.cancelled() => Outcome::Cancelled,
             // Quem consumia descartou o stream: não há a quem entregar o fim.
             () = sender.closed() => return,
-            outcome = run(policy, transient, open, &mut partial, &sender) => outcome,
+            outcome = run(policy, retries, transient, open, &mut partial, &sender) => outcome,
         };
         let _ = sender.send(StreamEvent::End(partial.finish(outcome))).await;
     });
@@ -146,6 +152,7 @@ where
 /// As tentativas até o fim: concluída, ou com a falha que a política não repete.
 async fn run<A, F>(
     policy: RetryPolicy,
+    mut retries: u32,
     transient: Transient,
     mut open: impl FnMut() -> F,
     partial: &mut Partial,
@@ -155,7 +162,6 @@ where
     A: Attempt,
     F: Future<Output = Result<A, Failure>>,
 {
-    let mut retries = 0;
     loop {
         let failure = match attempt(open(), partial, sender).await {
             Ok(stop) => return Outcome::Completed { stop },

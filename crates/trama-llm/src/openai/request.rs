@@ -1,8 +1,10 @@
 //! O corpo do request na Responses API, o mesmo no SSE e no WebSocket (F23).
 
+use std::collections::HashSet;
+
 use crate::api_request::{ApiBlock as ContentBlock, ApiRequest};
 use serde_json::{Value, json};
-use trama_core::{Reasoning, Role};
+use trama_core::{NativeCompaction, Reasoning, Role};
 
 use crate::{Effort, Thinking};
 
@@ -20,13 +22,21 @@ pub enum Dialect {
     Copilot,
 }
 
+/// O menor gatilho que a compactação do servidor aceita, em tokens.
+const MIN_COMPACTION_THRESHOLD: u64 = 1_000;
+
 /// O corpo do request: sem guardar a resposta na `OpenAI` (`store: false`) e pedindo o raciocínio
 /// cifrado, que volta no request seguinte.
 ///
 /// O system prompt e as mensagens de sistema do transcript vão nas `instructions`, nessa ordem.
+/// Uma tool de input livre vai como tool custom, e as chamadas dela, que têm texto como input,
+/// voltam como itens custom (H12).
 pub(super) fn body(request: &ApiRequest, dialect: Dialect) -> Value {
     let mut instructions: Vec<&str> = request.system.iter().map(String::as_str).collect();
-    let mut input = Vec::new();
+    let custom = custom_calls(request);
+    let mut input: Vec<Value> = compacted_start(request.compacted.as_ref())
+        .into_iter()
+        .collect();
     for message in &request.messages {
         let role = match message.role {
             Role::User => "user",
@@ -39,7 +49,12 @@ pub(super) fn body(request: &ApiRequest, dialect: Dialect) -> Value {
                 continue;
             }
         };
-        input.extend(message.content.iter().filter_map(|block| item(role, block)));
+        input.extend(
+            message
+                .content
+                .iter()
+                .filter_map(|block| item(role, block, &custom)),
+        );
     }
     let mut body = json!({
         "model": request.model,
@@ -68,6 +83,13 @@ pub(super) fn body(request: &ApiRequest, dialect: Dialect) -> Value {
             .tools
             .iter()
             .map(|tool| {
+                if tool.is_freeform() {
+                    return json!({
+                        "type": "custom",
+                        "name": tool.name,
+                        "description": tool.description,
+                    });
+                }
                 json!({
                     "type": "function",
                     "name": tool.name,
@@ -80,7 +102,30 @@ pub(super) fn body(request: &ApiRequest, dialect: Dialect) -> Value {
         body["tools"] = Value::Array(tools);
         body["tool_choice"] = Value::String(request.tool_choice.as_str().to_owned());
     }
+    if let Some(tokens) = request.compact_at {
+        body["context_management"] = json!([{
+            "type": "compaction",
+            "compact_threshold": tokens.max(MIN_COMPACTION_THRESHOLD),
+        }]);
+    }
     body
+}
+
+/// O item `compaction` que abre o `input`, quando o começo da conversa já foi compactado pela
+/// Responses. A API ignora o que vem antes dele.
+fn compacted_start(compacted: Option<&NativeCompaction>) -> Option<Value> {
+    let Some(NativeCompaction::Responses {
+        id,
+        encrypted_content,
+    }) = compacted
+    else {
+        return None;
+    };
+    let mut item = json!({ "type": "compaction", "encrypted_content": encrypted_content });
+    if let Some(id) = id {
+        item["id"] = Value::String(id.clone());
+    }
+    Some(item)
 }
 
 /// O pedido de raciocínio, ou `None` quando o request não fala de raciocínio.
@@ -101,11 +146,28 @@ fn reasoning(thinking: Thinking, dialect: Dialect) -> Option<Value> {
     })
 }
 
+/// Os ids das chamadas de input livre do transcript: as que têm texto como input.
+fn custom_calls(request: &ApiRequest) -> HashSet<&str> {
+    request
+        .messages
+        .iter()
+        .flat_map(|message| &message.content)
+        .filter_map(|block| match block {
+            ContentBlock::ToolUse {
+                id,
+                input: Value::String(_),
+                ..
+            } => Some(id.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
 /// Um bloco do transcript como item do `input`.
 ///
 /// Raciocínio sem o dado cifrado da Responses (de outra API, ou sem `encrypted_content`) não
 /// volta: a API não tem o que fazer com ele.
-fn item(role: &str, block: &ContentBlock) -> Option<Value> {
+fn item(role: &str, block: &ContentBlock, custom: &HashSet<&str>) -> Option<Value> {
     let item = match block {
         ContentBlock::Text { text } => json!({ "type": "message", "role": role, "content": text }),
         ContentBlock::Thinking(Reasoning::Responses {
@@ -130,6 +192,11 @@ fn item(role: &str, block: &ContentBlock) -> Option<Value> {
             | Reasoning::AnthropicRedacted { .. }
             | Reasoning::Gemini { .. },
         ) => return None,
+        ContentBlock::ToolUse {
+            id,
+            name,
+            input: Value::String(text),
+        } => json!({ "type": "custom_tool_call", "call_id": id, "name": name, "input": text }),
         ContentBlock::ToolUse { id, name, input } => json!({
             "type": "function_call",
             "call_id": id,
@@ -140,7 +207,14 @@ fn item(role: &str, block: &ContentBlock) -> Option<Value> {
             tool_use_id,
             content,
             ..
-        } => json!({ "type": "function_call_output", "call_id": tool_use_id, "output": content }),
+        } => {
+            let kind = if custom.contains(tool_use_id.as_str()) {
+                "custom_tool_call_output"
+            } else {
+                "function_call_output"
+            };
+            json!({ "type": kind, "call_id": tool_use_id, "output": content })
+        }
     };
     Some(item)
 }

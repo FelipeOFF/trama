@@ -3,11 +3,13 @@
 //! O `trama-core` não lê disco nem rede: quem persiste é o `trama-db`. O único contato com o
 //! ambiente é o relógio do sistema, isolado atrás de [`Clock`] para os testes poderem trocá-lo.
 
+pub mod compaction;
 pub mod evolution;
 pub mod external;
 pub mod hooks;
 pub mod ids;
 pub mod message;
+pub mod model;
 pub mod names;
 pub mod queue;
 pub mod runner;
@@ -17,22 +19,27 @@ pub mod tree;
 pub mod turn;
 pub mod workspace;
 
+pub use compaction::{
+    Compaction, CompactionContent, CompactionMethod, NativeCompaction, RemovedCall, TruncatedCall,
+};
 pub use evolution::{Decoded, EvolutionError, Evolving, Step};
 pub use hooks::{HookEvent, StopFailureError, TurnEndHook, UnknownHookEvent};
 pub use ids::{
-    CheckoutId, DatabaseId, FileId, IdError, MessageId, QueuedId, RepositoryId, RunnerId, ThreadId,
-    TimelineId, TreeId, TurnId, WorkspaceId,
+    CheckoutId, CompactionId, DatabaseId, FileId, IdError, LeaseOwnerId, MessageId, QueuedId,
+    RepositoryId, RunnerId, ThreadId, TimelineId, TreeId, TurnId, WorkspaceId,
 };
 pub use message::{ContentBlock, Message, MessageContent, Reasoning, Role};
+pub use model::Effort;
 pub use names::UnknownName;
 pub use queue::QueuedMessage;
 pub use runner::{Runner, RunnerKind};
-pub use thread::{MutationVersion, Thread, ThreadStatus};
+pub use thread::{ChildLink, MutationVersion, Thread, ThreadMetadata, ThreadStatus};
 #[cfg(any(test, feature = "test-support"))]
 pub use time::FixedClock;
 pub use time::{Clock, SystemClock, Timestamp};
 pub use tree::{FileKind, Timeline, Tree};
 pub use turn::{
-    FailureCategory, InvalidTransition, ModelRef, StopReason, TokenUsage, Turn, TurnState,
+    FailureCategory, InvalidTransition, ModelRef, StopReason, TokenUsage, Turn, TurnLease,
+    TurnState,
 };
 pub use workspace::{Availability, Checkout, Identity, NotInCheckout, Repository, Vcs, Workspace};

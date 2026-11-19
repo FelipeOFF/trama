@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 
 use super::websocket::{self, Heard, WsReply, WsState};
@@ -64,6 +65,8 @@ pub enum Piece {
     Bytes(Vec<u8>),
     /// Uma pausa antes do próximo pedaço.
     Pause(Duration),
+    /// Espera o teste liberar o próximo pedaço.
+    Wait(Arc<Notify>),
 }
 
 /// Como a resposta termina depois do último pedaço.
@@ -150,7 +153,7 @@ impl Reply {
             .iter()
             .filter_map(|piece| match piece {
                 Piece::Bytes(bytes) => Some(bytes.as_slice()),
-                Piece::Pause(_) => None,
+                Piece::Pause(_) | Piece::Wait(_) => None,
             })
             .flatten()
             .copied()
@@ -162,7 +165,64 @@ impl Reply {
 pub(super) struct State {
     replies: VecDeque<Reply>,
     requests: Vec<Recorded>,
+    /// As respostas fixas, por método e caminho sem a query.
+    fixed: Vec<(String, String, Reply)>,
+    /// Os requests atendidos por uma resposta fixa.
+    fixed_requests: Vec<Recorded>,
+    /// A fila à parte dos requests que um predicado escolhe.
+    side: Side,
     pub(super) websocket: WsState,
+}
+
+/// Quais requests vão para a fila à parte.
+type SideMatch = Box<dyn Fn(&Recorded) -> bool + Send>;
+
+/// Uma fila de respostas à parte, para os requests que `matches` aceita.
+#[derive(Default)]
+struct Side {
+    matches: Option<SideMatch>,
+    replies: VecDeque<Reply>,
+    fallback: Option<Reply>,
+    requests: Vec<Recorded>,
+}
+
+impl std::fmt::Debug for Side {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Side")
+            .field("replies", &self.replies)
+            .field("requests", &self.requests)
+            .finish_non_exhaustive()
+    }
+}
+
+impl State {
+    /// A resposta da fila à parte, se o request é dela; ele fica registrado nela.
+    fn side_reply(&mut self, request: &Recorded) -> Option<Reply> {
+        let side = &mut self.side;
+        if !side
+            .matches
+            .as_ref()
+            .is_some_and(|matches| matches(request))
+        {
+            return None;
+        }
+        side.requests.push(request.clone());
+        side.replies.pop_front().or_else(|| side.fallback.clone())
+    }
+
+    fn fixed_reply(&self, request: &Recorded) -> Option<Reply> {
+        let path = request.path.split('?').next().unwrap_or_default();
+        self.fixed
+            .iter()
+            .find(|(method, fixed, _)| *method == request.method && fixed == path)
+            .map(|(_, _, reply)| reply.clone())
+    }
+}
+
+/// Se o request é o pedido de título da thread que o runtime faz ao lado do turno (H19), pela marca
+/// que envolve a conversa nele.
+pub fn is_title_request(request: &Recorded) -> bool {
+    String::from_utf8_lossy(&request.body).contains("<thread_transcript")
 }
 
 /// O servidor, ouvindo numa porta livre de `127.0.0.1` até ser descartado.
@@ -174,11 +234,21 @@ pub struct TestServer {
 }
 
 impl TestServer {
-    /// Sobe o servidor sem nenhuma resposta roteirizada.
+    /// Sobe o servidor sem nenhuma resposta roteirizada, com os pedidos de título da thread do
+    /// runtime (H19) desviados para a fila à parte: cada um que o teste não roteiriza leva um 400,
+    /// que o provider não repete.
     pub async fn start() -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let state = Arc::new(Mutex::new(State::default()));
+        state.lock().unwrap().side = Side {
+            matches: Some(Box::new(is_title_request)),
+            fallback: Some(Reply::json(
+                400,
+                serde_json::json!({ "error": "o teste não roteirizou o pedido de título" }),
+            )),
+            ..Side::default()
+        };
         let accept = tokio::spawn(accept(listener, Arc::clone(&state)));
         Self {
             addr,
@@ -197,10 +267,50 @@ impl TestServer {
         self.state.lock().unwrap().replies.push_back(reply);
     }
 
-    /// Os requests recebidos até aqui, na ordem de chegada. Os pedidos de WebSocket entram
-    /// também, como `GET` com `upgrade: websocket`.
+    /// Os requests recebidos até aqui, na ordem de chegada, sem os que tiveram resposta fixa. Os
+    /// pedidos de WebSocket entram também, como `GET` com `upgrade: websocket`.
     pub fn requests(&self) -> Vec<Recorded> {
         self.state.lock().unwrap().requests.clone()
+    }
+
+    /// Responde todo request `method` em `path` (sem a query) com `reply`, sem tirar nada da fila,
+    /// como uma listagem de modelos que vale para o teste inteiro. Esses requests ficam fora de
+    /// [`TestServer::requests`] e entram em [`TestServer::fixed_requests`]. Uma resposta fixa
+    /// nova para o mesmo método e caminho troca a anterior.
+    pub fn always(&self, method: &str, path: &str, reply: Reply) {
+        let mut state = self.state.lock().unwrap();
+        state
+            .fixed
+            .retain(|(fixed_method, fixed, _)| !(fixed_method == method && fixed == path));
+        state
+            .fixed
+            .push((method.to_owned(), path.to_owned(), reply));
+    }
+
+    /// Os requests atendidos por uma resposta fixa, na ordem de chegada.
+    pub fn fixed_requests(&self) -> Vec<Recorded> {
+        self.state.lock().unwrap().fixed_requests.clone()
+    }
+
+    /// Desvia para uma fila à parte os requests que `matches` aceita, como os pedidos auxiliares
+    /// que correm ao lado de um turno: cada um leva a próxima resposta de
+    /// [`TestServer::side_reply`] ou, com essa fila vazia, `fallback`. Eles ficam fora de
+    /// [`TestServer::requests`] e entram em [`TestServer::side_requests`]. Chamar de novo troca o
+    /// predicado e a resposta de reserva, e as respostas já postas na fila ficam.
+    pub fn side(&self, matches: impl Fn(&Recorded) -> bool + Send + 'static, fallback: Reply) {
+        let mut state = self.state.lock().unwrap();
+        state.side.matches = Some(Box::new(matches));
+        state.side.fallback = Some(fallback);
+    }
+
+    /// Põe uma resposta no fim da fila à parte.
+    pub fn side_reply(&self, reply: Reply) {
+        self.state.lock().unwrap().side.replies.push_back(reply);
+    }
+
+    /// Os requests da fila à parte, na ordem de chegada.
+    pub fn side_requests(&self) -> Vec<Recorded> {
+        self.state.lock().unwrap().side.requests.clone()
     }
 
     /// O endereço WebSocket de `path`, como `ws://127.0.0.1:1234/responses`.
@@ -249,8 +359,15 @@ async fn serve(mut socket: TcpStream, state: Arc<Mutex<State>>) {
     }
     let reply = {
         let mut state = state.lock().unwrap();
-        state.requests.push(request);
-        state.replies.pop_front()
+        if let Some(reply) = state.side_reply(&request) {
+            Some(reply)
+        } else if let Some(reply) = state.fixed_reply(&request) {
+            state.fixed_requests.push(request);
+            Some(reply)
+        } else {
+            state.requests.push(request);
+            state.replies.pop_front()
+        }
     };
     let reply = reply.unwrap_or_else(|| {
         Reply::json(
@@ -328,6 +445,7 @@ pub(super) async fn write_reply(mut socket: TcpStream, reply: Reply) {
                 }
             }
             Piece::Pause(pause) => tokio::time::sleep(pause).await,
+            Piece::Wait(release) => release.notified().await,
         }
     }
     match reply.ending {

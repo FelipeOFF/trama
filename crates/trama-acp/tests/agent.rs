@@ -28,23 +28,43 @@ async fn initialize_presents_trama_asks_for_v2_and_announces_only_auth_and_elici
 }
 
 #[tokio::test]
-async fn an_agent_that_selects_a_version_below_v2_is_refused_with_the_reason() {
+async fn an_agent_that_selects_neither_v2_nor_v1_is_refused_with_the_reason() {
     let fake = FakeAgent::new(Script::new().expect("initialize").reply(json!({
-        "protocolVersion": 1,
-        "agentInfo": {"name": "old-agent", "version": "0.0.1"},
-        "agentCapabilities": {},
+        "protocolVersion": 3,
+        "info": {"name": "future-agent", "version": "9.0.0"},
+        "capabilities": {},
     })));
 
     let refused = within(Agent::start(fake.command())).await.unwrap_err();
 
     assert!(
-        matches!(refused, Error::UnsupportedProtocol { selected: 1 }),
+        matches!(refused, Error::UnsupportedProtocol { selected: 3 }),
         "{refused:?}"
     );
     assert_eq!(
         refused.to_string(),
-        "o agente não fala o ACP v2, a versão que o Trama usa: ele escolheu a versão 1"
+        "o agente não fala o ACP v2 nem o v1, as versões que o Trama usa: ele escolheu a versão 3"
     );
+    assert_eq!(fake.launched().len(), 1);
+}
+
+#[tokio::test]
+async fn an_agent_that_only_speaks_a_newer_version_is_refused_with_it() {
+    let fake = FakeAgent::new(Script::new().expect("initialize").fail_with_data(
+        -32600,
+        "unsupported version",
+        json!(
+            "unsupported ACP protocol version 2; this endpoint only supports ACP protocol version 3"
+        ),
+    ));
+
+    let refused = within(Agent::start(fake.command())).await.unwrap_err();
+
+    assert!(
+        matches!(refused, Error::UnsupportedProtocol { selected: 3 }),
+        "{refused:?}"
+    );
+    assert_eq!(fake.launched().len(), 1);
 }
 
 #[tokio::test]
@@ -94,4 +114,20 @@ async fn override_confere_a_versao_em_todo_inicio_inclusive_reinicio() {
             common::gone(launch.pid).await;
         }
     }
+}
+
+#[tokio::test]
+async fn a_program_that_does_not_exist_is_refused_with_the_program() {
+    let refused = within(Agent::start(trama_acp::AgentCommand::new(
+        "/trama-test/nao-existe/agy",
+    )))
+    .await
+    .unwrap_err();
+
+    assert!(
+        refused
+            .to_string()
+            .starts_with("não deu para subir o agente `/trama-test/nao-existe/agy`: "),
+        "{refused}"
+    );
 }

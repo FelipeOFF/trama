@@ -102,6 +102,7 @@ impl Agent {
             stderr.clone(),
             auth.clone(),
             installation.clone(),
+            None,
         )
         .await?;
         Ok(Self {
@@ -122,6 +123,11 @@ impl Agent {
         self.current().init.info.version.clone()
     }
 
+    /// A versão do ACP que o processo atual do agente negociou (H35).
+    pub fn protocol(&self) -> crate::Protocol {
+        self.current().protocol()
+    }
+
     /// Abre uma sessão para a thread no checkout montado dela (G04, G10), subindo o agente de
     /// novo se o processo acabou.
     pub async fn new_session(&self, thread: ThreadId, checkout: &Path) -> Result<Session, Error> {
@@ -138,10 +144,12 @@ impl Agent {
     pub async fn open_session(&self, setup: &SessionSetup) -> Result<Session, Error> {
         let setup = setup.canonicalized();
         let process = self.process().await?;
+        if process.v1().is_some() {
+            return self.open_v1_session(process, &setup).await;
+        }
         let initial_config = accepts_initial_config(&process);
         let checkout = &setup.checkout;
-        let mut request =
-            schema::NewSessionRequest::new(checkout.clone()).meta(meta::session(&setup));
+        let mut request = schema::NewSessionRequest::new(checkout.clone()).meta(self.meta(&setup));
         let mut rejections = Vec::new();
         if initial_config && !setup.config.is_empty() {
             let response = process
@@ -193,12 +201,44 @@ impl Agent {
         Ok(session)
     }
 
+    /// A sessão nova no ACP v1 (H35): o `session/new` do v1, sem config inicial, e as escolhas da
+    /// thread aplicadas depois, uma a uma.
+    async fn open_v1_session(
+        &self,
+        process: Arc<Process>,
+        setup: &SessionSetup,
+    ) -> Result<Session, Error> {
+        let request = crate::v1::new_session(setup.checkout.clone(), self.meta(setup));
+        let owner = process.clone();
+        let cwd = setup.checkout.clone();
+        let mut session = process
+            .request_map("session/new", request, move |response| {
+                let (id, options) = crate::v1::session_opened(response);
+                Session::new(id, cwd, owner, None, options)
+            })
+            .await?;
+        let mut rejections = Vec::new();
+        for (config_id, setting) in &setup.config {
+            if let Err(error) = session.set_config(config_id, setting.clone()).await {
+                rejections.push(error);
+            }
+        }
+        session.config_rejections = Arc::new(rejections);
+        Ok(session)
+    }
+
+    /// O `_meta` da sessão: o do Claude Agent, só para ele (G10, G16).
+    fn meta(&self, setup: &SessionSetup) -> Option<serde_json::Map<String, serde_json::Value>> {
+        self.inner.command.claude_code.then(|| meta::session(setup))
+    }
+
     /// Continua a sessão guardada da thread com `session/resume`, sem replay do transcript (G07),
     /// subindo o agente de novo se o processo acabou.
     ///
     /// Se o agente não tem mais a sessão, ou se ela trabalhava num checkout que não é mais o da
     /// thread, abre outra no checkout, que ainda não viu nada: o próximo prompt da thread leva o
-    /// transcript inteiro.
+    /// transcript inteiro. O agente do ACP v1 não retoma sessões: cada reabertura abre uma nova
+    /// (H35).
     pub async fn resume_session(
         &self,
         setup: &SessionSetup,
@@ -213,9 +253,12 @@ impl Agent {
             return self.open_session(&setup).await;
         }
         let process = self.process().await?;
+        if process.v1().is_some() {
+            return self.open_v1_session(process, &setup).await;
+        }
         let request =
             schema::ResumeSessionRequest::new(binding.session_id.as_str(), setup.checkout.clone())
-                .meta(meta::session(&setup));
+                .meta(self.meta(&setup));
         let owner = process.clone();
         let cwd = setup.checkout.clone();
         let session_id = schema::SessionId::new(binding.session_id.as_str());
@@ -312,6 +355,7 @@ impl Agent {
         };
         let reason = ending.next_start();
         tracing::info!(?reason, "restarting the ACP agent");
+        // O processo novo já sobe na versão que o anterior negociou.
         let process = Process::start(
             &self.inner.command,
             self.inner.deadlines,
@@ -319,6 +363,7 @@ impl Agent {
             self.inner.stderr.clone(),
             self.inner.auth.clone(),
             self.inner.installation.clone(),
+            Some(current.protocol()),
         )
         .await?;
         *self

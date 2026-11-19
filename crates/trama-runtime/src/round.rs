@@ -1,0 +1,325 @@
+//! Uma rodada do turno de provider (H28): o stream de um request, com cada tool que ele pede
+//! rodando desde que o input dela fecha (H14), e o que o turno faz depois.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use tokio::sync::mpsc;
+use tokio::time::MissedTickBehavior;
+use trama_core::{CompactionContent, FailureCategory, Timestamp, TokenUsage, Turn, TurnState};
+use trama_db::TurnReply;
+use trama_llm::{CancellationToken, EventStream, Failure, Outcome, StreamEnd, StreamEvent};
+
+use crate::recorder::Recorder;
+use crate::runtime::Inner;
+use crate::tools::{
+    Calls, NestedInstructions, Pages, SettingsAccess, TerminalContext, TerminalSettings,
+    ToolContext, ToolSet,
+};
+use crate::{RuntimeError, TurnEvent};
+
+/// O que as rodadas de um turno dividem.
+pub struct TurnContext {
+    pub inner: Arc<Inner>,
+    pub turn: Turn,
+    pub cancel: CancellationToken,
+    pub events: mpsc::UnboundedSender<TurnEvent>,
+    pub tools: Arc<ToolSet>,
+    /// A raiz do checkout da thread.
+    pub root: PathBuf,
+    pub workspace_root: PathBuf,
+    /// A raiz do workspace de onde vêm as settings da thread, se o banco a tem.
+    pub settings_root: Option<PathBuf>,
+    /// Os arquivos de instrução aninhados do turno (H16).
+    pub instructions: NestedInstructions,
+    /// Se um limite de uso com horário de volta espera em `waiting` (D17).
+    pub auto_resume: bool,
+    /// O que as settings do workspace decidem nos comandos do terminal.
+    pub terminal: TerminalSettings,
+}
+
+impl TurnContext {
+    /// O que as tools de uma rodada enxergam: a raiz do checkout, as saídas guardadas da thread,
+    /// as instruções aninhadas, as settings da thread e um cancelamento próprio da rodada.
+    fn tool_context(&self) -> ToolContext {
+        ToolContext {
+            workspace_root: self.workspace_root.clone(),
+            root: self.root.clone(),
+            pages: Pages::new(self.inner.db.clone(), self.turn.thread_id, self.turn.id),
+            instructions: self.instructions.clone(),
+            cancel: CancellationToken::new(),
+            terminal: TerminalContext {
+                home: self.inner.home.clone(),
+                temp: self.inner.temp_dir.clone(),
+                settings: self.terminal,
+            },
+            settings: Some(SettingsAccess::new(
+                Arc::clone(&self.inner),
+                self.settings_root.clone(),
+            )),
+        }
+    }
+
+    /// Manda o evento a quem acompanha o turno. Quem consome pode ter parado de ler; o turno
+    /// segue.
+    pub fn notify(&self, event: TurnEvent) {
+        let _ = self.events.send(event);
+    }
+}
+
+/// O que o turno faz depois da rodada.
+#[derive(Debug)]
+pub enum RoundEnd {
+    /// O modelo pediu tools e todas terminaram, com os resultados gravados: a próxima rodada
+    /// parte do transcript.
+    Tools,
+    /// A tentativa falhou depois de pedir tools, e o provider ia refazer o request depois da
+    /// espera. As tools que terminaram ficam no transcript, as que rodavam foram canceladas, e a
+    /// tentativa nova parte do transcript depois da espera (H14).
+    Retry { attempt: u32, wait: Duration },
+    /// O provider avisou um limite de uso com horário de volta, e a retomada automática está
+    /// ligada (D17): o turno espera até `resume_at` com esta resposta, que guarda da tentativa só
+    /// as tool calls, como num retry (H14), e a rodada seguinte parte do transcript.
+    Wait {
+        resume_at: Timestamp,
+        reply: TurnReply,
+    },
+    /// O turno termina com este estado e esta resposta.
+    Close {
+        state: TurnState,
+        reply: Option<TurnReply>,
+    },
+}
+
+/// Como o stream de uma tentativa parou.
+enum Followed {
+    /// O stream terminou.
+    End(StreamEnd),
+    /// A tentativa falhou depois de pedir tools e vai ser refeita depois da espera.
+    Retry { attempt: u32, wait: Duration },
+}
+
+/// Uma rodada em andamento.
+pub struct Round<'a> {
+    context: &'a TurnContext,
+    recorder: Recorder,
+    calls: Calls,
+    /// O uso do stream até aqui, com o das tentativas descartadas dentro dele.
+    usage: Option<TokenUsage>,
+    /// A compactação nativa que a tentativa em curso recebeu.
+    compacted: Option<CompactionContent>,
+}
+
+impl<'a> Round<'a> {
+    pub fn new(context: &'a TurnContext) -> Self {
+        Self {
+            context,
+            recorder: Recorder::new(context.inner.db.clone(), &context.turn),
+            calls: Calls::new(Arc::clone(&context.tools), context.tool_context()),
+            usage: None,
+            compacted: None,
+        }
+    }
+
+    /// A compactação nativa que a última tentativa da rodada recebeu.
+    pub const fn take_compacted(&mut self) -> Option<CompactionContent> {
+        self.compacted.take()
+    }
+
+    /// O uso de tokens da rodada.
+    pub const fn usage(&self) -> Option<TokenUsage> {
+        self.usage
+    }
+
+    /// Segue o stream da rodada até o fim e espera as tools que ele pediu.
+    pub async fn run(&mut self, stream: EventStream) -> Result<RoundEnd, RuntimeError> {
+        let result = self.run_inner(stream).await;
+        if result.is_err() {
+            self.calls.cancel().await;
+        }
+        result
+    }
+
+    async fn run_inner(&mut self, stream: EventStream) -> Result<RoundEnd, RuntimeError> {
+        let end = match self.follow(stream).await? {
+            Followed::End(end) => end,
+            Followed::Retry { attempt, wait } => {
+                self.stop_tools().await?;
+                self.recorder.keep_finished().await?;
+                return Ok(RoundEnd::Retry { attempt, wait });
+            }
+        };
+        self.usage = end.usage;
+        if matches!(end.outcome, Outcome::Completed { .. }) && !self.calls.is_empty() {
+            self.recorder.finish_reply(end.content).await?;
+            return self.wait_tools().await;
+        }
+        if matches!(end.outcome, Outcome::Cancelled) {
+            self.cancel_tools().await?;
+        } else {
+            self.stop_tools().await?;
+        }
+        let state = end_state(end.outcome, self.context.auto_resume);
+        if let TurnState::Waiting { resume_at } = state {
+            let kept = if self.calls.is_empty() {
+                Vec::new()
+            } else {
+                self.recorder.finished()
+            };
+            let reply = self.recorder.closing(kept);
+            return Ok(RoundEnd::Wait { resume_at, reply });
+        }
+        Ok(RoundEnd::Close {
+            state,
+            reply: Some(self.recorder.closing(end.content)),
+        })
+    }
+
+    /// Lê o stream até o fim: repassa cada pedaço em eventos, grava o parcial a cada intervalo e
+    /// no fim de cada bloco, e começa cada tool assim que o input dela fecha.
+    ///
+    /// Uma nova tentativa do provider depois de alguma tool começar não é seguida: o request dela
+    /// não traz as tools da tentativa que falhou. Sair daqui descarta o stream, e o provider
+    /// desiste dela.
+    async fn follow(&mut self, mut stream: EventStream) -> Result<Followed, RuntimeError> {
+        let mut batch = tokio::time::interval(self.context.inner.flush_interval);
+        batch.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        batch.reset();
+        loop {
+            tokio::select! {
+                event = stream.next() => match event {
+                    Some(StreamEvent::End(end)) => return Ok(Followed::End(end)),
+                    Some(StreamEvent::Retrying { attempt, wait, failure })
+                        if !self.calls.is_empty() =>
+                    {
+                        self.context.notify(retrying(attempt, wait, failure));
+                        return Ok(Followed::Retry { attempt, wait });
+                    }
+                    Some(event) => self.apply(event).await?,
+                    None => return Ok(Followed::End(lost_end())),
+                },
+                finished = self.calls.next(), if self.calls.is_running() => {
+                    self.calls.keep(finished).await;
+                    self.recorder.results(self.calls.results()).await?;
+                }
+                _ = batch.tick() => self.recorder.flush().await?,
+            }
+        }
+    }
+
+    async fn apply(&mut self, event: StreamEvent) -> Result<(), RuntimeError> {
+        self.recorder.apply(&event);
+        if self.recorder.closed_block {
+            self.recorder.flush().await?;
+        }
+        match event {
+            StreamEvent::Text { index, text } => {
+                self.context.notify(TurnEvent::Text { index, text });
+            }
+            StreamEvent::Thinking { index, text } => {
+                self.context.notify(TurnEvent::Thinking { index, text });
+            }
+            StreamEvent::ToolUseDone {
+                index,
+                id,
+                name,
+                input,
+            } => {
+                let started = self.calls.start(index, &id, &name, input);
+                self.context.notify(started);
+            }
+            StreamEvent::Retrying {
+                attempt,
+                wait,
+                failure,
+            } => {
+                self.compacted = None;
+                self.context.notify(retrying(attempt, wait, failure));
+            }
+            StreamEvent::Compacted { index, native } => {
+                self.compacted = Some(CompactionContent::Native {
+                    native,
+                    response_prefix: self.recorder.prefix_len(index),
+                });
+            }
+            StreamEvent::Usage(usage) => self.usage = Some(usage),
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// Espera as tools que ainda rodam, gravando o resultado de cada uma quando ela termina.
+    async fn wait_tools(&mut self) -> Result<RoundEnd, RuntimeError> {
+        while self.calls.is_running() {
+            tokio::select! {
+                finished = self.calls.next() => {
+                    self.calls.keep(finished).await;
+                    self.recorder.results(self.calls.results()).await?;
+                }
+                () = self.context.cancel.cancelled() => {
+                    self.cancel_tools().await?;
+                    return Ok(RoundEnd::Close { state: TurnState::Cancelled, reply: None });
+                }
+            }
+        }
+        Ok(RoundEnd::Tools)
+    }
+
+    /// Cancela as tools que ainda rodam com o turno e grava a saída de cada uma, com a de
+    /// cancelamento nas que não tinham terminado (H22).
+    async fn cancel_tools(&mut self) -> Result<(), RuntimeError> {
+        self.calls.cancel().await;
+        self.recorder.results(self.calls.results()).await
+    }
+
+    /// Derruba as tools que ainda rodam, sem saída, e grava as que terminaram.
+    async fn stop_tools(&mut self) -> Result<(), RuntimeError> {
+        self.calls.abort().await;
+        self.recorder.results(self.calls.results()).await
+    }
+}
+
+/// O aviso de que o request vai ser refeito: o que a tentativa mandou foi descartado (F21).
+fn retrying(attempt: u32, wait: Duration, failure: Failure) -> TurnEvent {
+    TurnEvent::Retrying {
+        attempt,
+        wait,
+        category: failure.category,
+        message: failure.message,
+    }
+}
+
+/// O fim de um stream que acabou sem o fim, como o de uma task do provider que caiu.
+fn lost_end() -> StreamEnd {
+    let failure = Failure::new(FailureCategory::Internal, None, "o stream parou sem o fim");
+    StreamEnd {
+        outcome: Outcome::Failed(failure),
+        content: Vec::new(),
+        usage: None,
+    }
+}
+
+/// O estado em que o turno fica com o fim do stream. Um limite de uso com horário de volta espera
+/// até ele quando a retomada automática está ligada, e falha com o horário quando não está (D17).
+fn end_state(outcome: Outcome, auto_resume: bool) -> TurnState {
+    match outcome {
+        Outcome::Failed(failure) if failure.category == FailureCategory::RateLimited => {
+            TurnState::after_usage_limit(failure.resume_at, auto_resume, failure.api_error())
+        }
+        outcome => final_state(outcome),
+    }
+}
+
+/// O estado final do turno para o fim do stream.
+pub fn final_state(outcome: Outcome) -> TurnState {
+    match outcome {
+        Outcome::Completed { stop } => TurnState::Completed { stop },
+        Outcome::Cancelled => TurnState::Cancelled,
+        Outcome::Failed(failure) => TurnState::Failed {
+            category: failure.category,
+            message: failure.api_error(),
+            resume_at: failure.resume_at,
+        },
+    }
+}

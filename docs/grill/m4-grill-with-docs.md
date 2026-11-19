@@ -67,3 +67,36 @@ Decisões do Felipe para o M4. As do M1 estão em `m1-grill-with-docs.md`, as do
 | H32 `one-spec` | O M4 tem uma spec só, que cobre runtime e CLI, tools, Claude Agent, threads filhas, compactação e Jev. O M4b continua sendo os hooks. |
 
 Fechamento confirmado pelo Felipe: o grill do M4 vai para o `/to-spec`.
+
+## Durante a implementação
+
+Decisões tomadas pelo Felipe enquanto os tickets eram implementados e revisados.
+
+| Id | Decisão |
+|---|---|
+| H33 `jev-replacement-char` | No porte do Jev, um corte que divide um par substituto do UTF-16 põe U+FFFD no lugar da metade solta. |
+| H34 `instruction-symlinks` | As instruções do projeto só entram quando o arquivo real fica dentro do repositório ou do checkout. As pessoais continuam seguindo symlink. |
+| H35 `declared-acp-agents` | Além do Claude Agent, qualquer agente ACP declarado nas settings (`agents.<id>`, com `command`, `args` e `env`) roda o turno, e o Trama negocia o ACP v1 com quem não fala o v2. O primeiro alvo é o Antigravity CLI (`agy acp`). O `_meta.claudeCode` e as exclusões da G16 continuam só no Claude Agent. Substitui a F26 e a recusa do v1 da G01. |
+| H36 `ctrl-c-queued` | Um Ctrl-C num `trama run` que só pôs a mensagem na fila mantém a mensagem, não cancela o turno do outro processo e sai com 130. |
+| H37 `queue-resets-brake` | Uma mensagem da fila que entra no turno zera a contagem do freio 3 + 2. |
+| H38 `codex-quota` | Com o Codex sem cota, os tickets entram na integração depois do portão. Substituída pela H42. |
+| H39 `sandbox-caches` | `~/Library/Caches` e `~/.cache` continuam inteiros graváveis no sandbox, como na referência. |
+| H40 `sandbox-hooks` | Hooks e configs do git que apontam para arquivos do próprio repositório (`core.hooksPath`, `include.path`) continuam graváveis no sandbox. |
+| H41 `sandbox-separate-git` | Um commit num repositório com `--separate-git-dir` é recusado no sandbox. Processos que saem do grupo (`set -m`, `setsid`) sobrevivem à chamada do terminal, como na referência. |
+| H42 `kimi-for-codex` | Enquanto o Codex está sem cota, o Kimi K3 local faz o papel dele: revisão por ticket antes do merge na integração e correção das reprovações do portão. |
+| H43 `m6-required` | O M6 deixa de ser opcional. A interface do Trama segue o comportamento e o layout da referência, lidos do decompilado, sem código, marca nem assets dela (ADR 0001). Os ambientes remotos (#72) entram junto. |
+| H44 `settings-json` | Toda setting do Trama, a de hoje e a futura, fica nos arquivos JSON da instância e do workspace, documentada com chave, tipo, padrão, escopo e efeito, para o agente poder configurar o Trama pela pessoa. O inventário da referência está em `docs/research/settings-reference.md`. |
+| H45 `settings-tool` | O agente nativo mexe nas settings pela tool `trama_settings` (`schema`, `get`, `set` e `unset` sobre JSON Pointer), como na referência. O arquivo continua editável à mão. |
+| H46 `instance-only-keys` | Uma chave só de instância no arquivo do workspace é recusada, apontando a chave e o arquivo. |
+| H47 `keep-keys` | `terminal.max_timeout_ms` e `sandbox.enabled` ficam onde estão; a árvore nova cresce por área em volta delas. |
+| H48 `settings-docs-m4` | O schema, o `docs/settings.md` e a conferência das settings do M4 entram num ticket do M4 (#73). Cada marco seguinte documenta as suas no mesmo commit. |
+| H49 `builtin-provider-fields` | Um provider embutido com `api`, `preset` ou `headers` é erro de uso. |
+| H50 `brake-terminal` | O freio continua contando só as edições das tools de edição; um comando do terminal não o zera, como diz a H15 e como na referência. |
+| H51 `default-model-catalog` | O modelo padrão de cada provider vem do catálogo dele: o que o catálogo marca como padrão, senão o primeiro de uma lista ordenada, senão o mais novo da família da tabela (na Anthropic, a linha Opus). A tabela fixa só vale quando o catálogo falha. |
+| H52 `sandbox-queue-warning` | Um `--sandbox` numa chamada que só põe a mensagem na fila avisa no stderr que não vale para ela, e o `--help` explica. |
+| H53 `settings-hot-reload` | Uma mudança nos arquivos de settings vale na hora no processo que está rodando, a partir da próxima rodada. Um arquivo inválido mantém as últimas settings válidas, avisa uma vez no stderr e, quando a edição foi do agente, devolve os problemas no resultado da tool. |
+| H54 `kimi-quota` | Com o Kimi no limite de uso, o #74, a H51 com a H52 e o #75 entram na integração depois do portão e são revisados de uma vez quando ele voltar, antes do merge na `main`. |
+| H55 `settings-tool-redaction` | A `trama_settings` também redige os `args` dos agentes e a parte usuário:senha de qualquer URL; o `set` recusa o placeholder nesses campos. |
+| H56 `rejected-settings-scope` | Com dois turnos de provider no mesmo processo, o aviso de settings rejeitadas pode chegar ao turno errado. Fica para o M6, que escopa os avisos por workspace quando a interface trouxer turnos concorrentes. |
+
+O Codex revisou do #58 ao #69. A revisão do #63 foi feita por um revisor Claude, porque o filtro de segurança da OpenAI bloqueou os testes de contorno do sandbox. O Kimi revisou o #66, o #70, o #71, o #73 e a integração inteira.

@@ -25,7 +25,10 @@ async fn the_models_come_from_the_listing_with_the_key() {
 
     assert_eq!(
         models,
-        Ok(vec![Model::new("gpt-6-astra"), Model::new("gpt-6-luna")])
+        Ok(vec![
+            openai_model("gpt-6-astra"),
+            openai_model("gpt-6-luna")
+        ])
     );
     let requests = server.requests();
     assert_eq!(requests.len(), 1);
@@ -94,9 +97,9 @@ async fn a_model_outside_the_fixed_table_takes_its_capabilities_from_the_chatgpt
                 thinking: ThinkingMode::Adaptive,
                 efforts: vec![Effort::Low, Effort::Medium, Effort::High, Effort::XHigh],
                 default_effort: Some(Effort::Medium),
-                ..Model::new("gpt-5.3-codex")
+                ..openai_model("gpt-5.3-codex")
             },
-            Model::new("gpt-4.1"),
+            openai_model("gpt-4.1"),
         ])
     );
     let requests = chatgpt.requests();
@@ -261,7 +264,7 @@ async fn without_a_readable_catalog_the_listing_comes_without_reasoning() {
 
         let models = with_catalog(&api, &chatgpt).models().await;
 
-        assert_eq!(models, Ok(vec![Model::new("gpt-5.3-codex")]));
+        assert_eq!(models, Ok(vec![openai_model("gpt-5.3-codex")]));
         assert_eq!(chatgpt.requests().len(), 1);
     }
 }
@@ -289,7 +292,7 @@ async fn a_catalog_that_takes_5_seconds_is_left_out() {
         .expect("a listagem não terminou depois de 5 s")
         .unwrap();
 
-    assert_eq!(models, Ok(vec![Model::new("gpt-5.3-codex")]));
+    assert_eq!(models, Ok(vec![openai_model("gpt-5.3-codex")]));
 }
 
 /// Passa `duration` no relógio do tokio de uma vez; o resto do teste corre em tempo real, com
@@ -307,7 +310,7 @@ fn fixed(id: &str, efforts: Vec<Effort>, default: Effort, context: u64) -> Model
         thinking: ThinkingMode::Adaptive,
         efforts,
         default_effort: Some(default),
-        ..Model::new(id)
+        ..openai_model(id)
     }
 }
 
@@ -351,5 +354,13 @@ async fn the_reference_models_take_their_capabilities_from_the_fixed_table_with_
         let models = with_catalog(&api, &chatgpt).models().await;
 
         assert_eq!(models.as_ref(), Ok(&expected));
+    }
+}
+
+/// Um modelo da `OpenAI` sem nada além do id: como todo modelo dela, aceita tool call livre.
+fn openai_model(id: &str) -> Model {
+    Model {
+        freeform_tools: true,
+        ..Model::new(id)
     }
 }

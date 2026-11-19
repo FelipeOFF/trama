@@ -6,11 +6,14 @@
 mod adoption;
 mod availability;
 mod batch;
+mod children;
 mod compaction;
+mod compactions;
 mod content;
 mod db;
 mod error;
 mod git;
+mod leases;
 mod limits;
 mod marker;
 mod merge;
@@ -21,9 +24,13 @@ mod queue;
 mod repositories;
 mod revision;
 mod search;
+mod send_now;
+mod sessions;
 mod stored;
 mod sync;
+mod thread_metadata;
 mod threads;
+mod tool_outputs;
 mod trees;
 mod turns;
 mod workspaces;
@@ -34,14 +41,17 @@ pub use compaction::{
 };
 pub use db::{ConnectionSettings, DatabaseInfo, Db};
 pub use error::DbError;
+pub use leases::{INTERRUPTED, UNCLAIMED_LEASE};
 pub use merge::{MergeAvailability, MergeUnavailable, MergeWarning, Merged};
 pub use migrate::{MIGRATIONS, Migration, SCHEMA_VERSION};
 pub use mounts::{MountAvailability, MountUnavailable};
 pub use repositories::{ListedRepository, ThreadScope};
+pub use send_now::SendNowRequest;
 pub use sync::{SyncWarning, Synced};
+pub use tool_outputs::RetainedOutput;
 pub use trama_sync::{Heads, PackError, PostponeReason};
 pub use trees::{FileContent, TimelineFile};
-pub use turns::{Submitted, Transcript, TurnRecord};
+pub use turns::{Submitted, Transcript, TurnRecord, TurnReply};
 pub use workspaces::{
     OpenWarning, Opened, RepositorySearch, WorkspaceAvailability, WorkspaceUnavailable,
 };

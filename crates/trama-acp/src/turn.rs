@@ -82,9 +82,11 @@ impl Failure {
 /// O último item é sempre um [`TurnEvent::End`]; depois dele o stream acaba.
 #[derive(Debug)]
 pub struct TurnStream {
-    pub(crate) events: mpsc::Receiver<TurnEvent>,
+    pub(crate) events: mpsc::Receiver<Delivery>,
     pub(crate) replies: Replies,
 }
+
+pub type Delivery = (TurnEvent, Option<Replies>);
 
 impl TurnStream {
     /// Quem responde aos pedidos do agente neste turno.
@@ -94,7 +96,14 @@ impl TurnStream {
 
     /// O próximo evento, ou `None` depois do fim.
     pub async fn next(&mut self) -> Option<TurnEvent> {
-        self.events.recv().await
+        self.events.recv().await.map(|(event, _)| event)
+    }
+
+    /// O próximo evento com um canal de resposta ligado à ocorrência do pedido. Uma resposta
+    /// atrasada por este canal não alcança outro pedido que reutilize o mesmo id.
+    pub async fn next_with_replies(&mut self) -> Option<(TurnEvent, Replies)> {
+        let (event, replies) = self.events.recv().await?;
+        Some((event, replies.unwrap_or_else(|| self.replies())))
     }
 }
 
@@ -102,6 +111,8 @@ impl futures_core::Stream for TurnStream {
     type Item = TurnEvent;
 
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<TurnEvent>> {
-        self.events.poll_recv(cx)
+        self.events
+            .poll_recv(cx)
+            .map(|event| event.map(|(event, _)| event))
     }
 }

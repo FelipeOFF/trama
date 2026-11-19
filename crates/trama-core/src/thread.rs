@@ -1,5 +1,6 @@
 //! Threads e a versão de mutação delas.
 
+use crate::external::SessionId;
 use crate::{CheckoutId, ThreadId, Timestamp, TurnState, WorkspaceId};
 
 /// Contador de mutações de uma thread.
@@ -47,6 +48,30 @@ pub struct Thread {
     pub updated_at: Timestamp,
     /// O último prompt enviado; nunca volta no tempo.
     pub last_prompted_at: Option<Timestamp>,
+}
+
+/// A ligação de uma thread filha à thread mãe (H11): o subagente do agente externo que trabalha
+/// na filha, pela sessão que o agente deu a ele.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ChildLink {
+    /// A thread filha.
+    pub thread_id: ThreadId,
+    /// A thread mãe: a do turno que abriu o subagente, ou a de outro subagente.
+    pub parent_id: ThreadId,
+    /// A sessão do subagente no agente externo.
+    pub session_id: SessionId,
+}
+
+/// O que o pedido em paralelo a cada envio gera para a pessoa achar a thread depois (H19), além
+/// do título, que fica na própria thread.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ThreadMetadata {
+    /// A thread em poucas frases.
+    pub summary: String,
+    /// As palavras que levam à thread numa busca.
+    pub keywords: Vec<String>,
+    /// O que a pessoa quer conseguir na thread.
+    pub intents: Vec<String>,
 }
 
 /// O status de uma thread, derivado dos seus turnos e nunca gravado.

@@ -1,0 +1,40 @@
+[package]
+name = "trama-runtime"
+description = "O motor do Trama: executa os turnos das threads e grava o transcript enquanto eles andam."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+ignore.workspace = true
+pty-process.workspace = true
+regex.workspace = true
+reqwest.workspace = true
+rustix = { workspace = true, features = ["fs", "process", "termios"] }
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "process", "rt", "sync", "time"] }
+tracing.workspace = true
+trama-acp.workspace = true
+trama-core.workspace = true
+trama-db.workspace = true
+trama-jev.workspace = true
+trama-llm.workspace = true
+
+[dev-dependencies]
+# O servidor local roteirizado e os emissores dos logins vêm dos testes do trama-llm, incluídos
+# pelo caminho, com as dependências deles.
+base64.workspace = true
+futures-util.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "rt-multi-thread", "sync", "time"] }
+tokio-tungstenite.workspace = true
+trama-core = { workspace = true, features = ["test-support"] }
+url.workspace = true
+
+[lints]
+workspace = true

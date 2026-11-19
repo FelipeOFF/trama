@@ -38,7 +38,7 @@ Decisões do Felipe para o M3. As do M1 estão em `m1-grill-with-docs.md` e as d
 | F23 `openai-websocket` | Como na referência: `response.create` com o mesmo corpo do HTTP, eventos pelo mesmo mapper do SSE, fallback para SSE por request em qualquer erro exceto credencial, nova tentativa de WebSocket na request seguinte, conexão reaproveitada por thread com TTL de 900 s, heartbeat após 180 s parado com prazo de 15 s, `store` sempre `false` e uma variável de ambiente que desliga o WebSocket. |
 | F24 `model-catalog` | O catálogo de modelos vem da listagem de cada provider, como na referência. Na Anthropic, cada modelo traz os betas por id e o modo de thinking: adaptativo com `effort` quando o modelo anuncia, senão `budget_tokens` de 4096, senão sem thinking. |
 | F25 `specs-split` | O M3 tem duas specs: M3a, providers e logins por assinatura no `trama-llm`; M3b, o ACP. O M3 fecha com as duas. |
-| F26 `acp-in-m3` | O ACP entra no M3, na spec M3b, como backend de agente externo que roda o turno inteiro. Como na referência, só o Claude Agent (`claude-agent-acp`), e o login da conta Claude fica com o próprio agente. A M3b tem grill próprio. |
+| F26 `acp-in-m3` | O ACP entra no M3, na spec M3b, como backend de agente externo que roda o turno inteiro. Como na referência, só o Claude Agent (`claude-agent-acp`), e o login da conta Claude fica com o próprio agente. A M3b tem grill próprio. Substituída pela H35 do M4: agentes ACP declarados nas settings, além do Claude Agent. |
 
 Decisão anterior alterada: a D14 mantém os motivos de parada, mas a lista de categorias de falha passa a ser a da F08.
 
@@ -55,7 +55,7 @@ Pesquisa na referência: `docs/research/m3b-reference-acp.md`.
 
 | Id | Decisão |
 |---|---|
-| G01 `acp-v2` | Como na referência: ACP v2 (ainda draft), com o crate oficial `agent-client-protocol` na versão atual, e recusa de agente que não negocie v2. O cliente anuncia só `auth` (login por terminal) e `elicitation` (form e url); não atende `fs` nem `terminal`. |
+| G01 `acp-v2` | Como na referência: ACP v2 (ainda draft), com o crate oficial `agent-client-protocol` na versão atual, e recusa de agente que não negocie v2 (a recusa foi substituída pela H35 do M4, que aceita o v1). O cliente anuncia só `auth` (login por terminal) e `elicitation` (form e url); não atende `fs` nem `terminal`. |
 | G02 `acp-scope` | A M3b é biblioteca, num crate próprio: instala o agente, sobe o processo, fala o protocolo e expõe eventos, pedidos de permissão, elicitation e login. Gravar sessão, eventos e permissões na thread fica com o runtime (M4), como na M3a. |
 | G03 `acp-transcript` | Como na referência: cada `session/update` vira um evento externo do turno. Mensagens de pessoa, agente e pensamento chegam em pedaços ou inteiras, chaveadas por `messageId`; tool call é um card atualizado por `toolCallId`; também entram plano, aviso, compactação, título, uso, comandos, config options, terminais, subagentes e trabalho em background. O core ganha os tipos de conteúdo externo, e esse conteúdo vira texto quando um provider precisa ler a thread. |
 | G04 `acp-files` | Como na referência: o cwd da sessão é o checkout montado da thread, o agente grava direto nele, e o sync do checkout (E06) leva as mudanças à árvore. Os terminais são do agente; o Trama mostra a saída e pode cancelar. |

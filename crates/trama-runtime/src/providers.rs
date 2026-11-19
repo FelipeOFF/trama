@@ -1,0 +1,640 @@
+//! O registro de providers (H02): o id do provider do modelo vira um provider pronto, com as
+//! credenciais da instância e os endereços das settings.
+//!
+//! Os providers da M3a têm ids fixos. A seção `providers.<id>` das settings troca os endereços
+//! deles, como o de um proxy, e recusa a `api`, o `preset` e os `headers` (H49); um id que não é
+//! de um provider da M3a declara um provider custom, com um `preset` ou com a `api` e o
+//! `base_url`.
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::path::Path;
+use std::sync::Arc;
+
+use serde::Deserialize;
+use serde_json::{Map, Value};
+use trama_llm::chatgpt::ChatGptLogin;
+use trama_llm::copilot::{GitHub, Login};
+use trama_llm::credentials::{Credentials, ProviderId};
+use trama_llm::custom::{CustomApi, CustomProvider, Preset};
+use trama_llm::grok::GrokLogin;
+use trama_llm::opencode::Plan;
+use trama_llm::{
+    Anthropic, Copilot, Gemini, Model, OpenAi, OpenCode, OpenRouter, Provider, anthropic,
+};
+
+use crate::model::{DEFAULT_MODEL, DEFAULT_PROVIDER, ModelSpec};
+use crate::options::{EnvLookup, SharedKeys};
+use crate::{Instance, RuntimeError, Settings, SettingsError, credentials};
+
+/// A variável que troca o endereço da API da Anthropic, como nos SDKs dela: um proxy, um gateway
+/// ou o servidor local dos testes. Passa na frente das settings.
+const ANTHROPIC_BASE_URL: &str = "ANTHROPIC_BASE_URL";
+
+/// A seção das settings com a configuração de cada provider.
+pub const SECTION: &str = "providers";
+
+/// Os providers da M3a, na ordem em que o modelo padrão os procura (H17).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Builtin {
+    Anthropic,
+    OpenAi,
+    ChatGpt,
+    Google,
+    Grok,
+    Copilot,
+    OpenRouter,
+    OpenCodeGo,
+    OpenCodeZen,
+}
+
+impl Builtin {
+    const ALL: [Self; 9] = [
+        Self::Anthropic,
+        Self::OpenAi,
+        Self::ChatGpt,
+        Self::Google,
+        Self::Grok,
+        Self::Copilot,
+        Self::OpenRouter,
+        Self::OpenCodeGo,
+        Self::OpenCodeZen,
+    ];
+
+    /// O id com que o provider aparece no modelo, `provider/model-id`.
+    const fn id(self) -> &'static str {
+        match self {
+            Self::Anthropic => "anthropic",
+            Self::OpenAi => "openai",
+            Self::ChatGpt => "chatgpt",
+            Self::Google => "google",
+            Self::Grok => "grok",
+            Self::Copilot => "copilot",
+            Self::OpenRouter => "openrouter",
+            Self::OpenCodeGo => "opencode-go",
+            Self::OpenCodeZen => "opencode",
+        }
+    }
+
+    fn from_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|builtin| builtin.id() == id)
+    }
+
+    /// Se o provider aceita um pedido auxiliar, como o do título da thread (H19): todos menos a
+    /// assinatura do `ChatGPT`.
+    const fn accepts_auxiliary(self) -> bool {
+        !matches!(self, Self::ChatGpt)
+    }
+
+    /// O dono da credencial do provider.
+    const fn credential(self) -> ProviderId {
+        match self {
+            Self::Anthropic => ProviderId::Anthropic,
+            Self::OpenAi => ProviderId::OpenAi,
+            Self::ChatGpt => ProviderId::ChatGpt,
+            Self::Google => ProviderId::Google,
+            Self::Grok => ProviderId::Grok,
+            Self::Copilot => ProviderId::Copilot,
+            Self::OpenRouter => ProviderId::OpenRouter,
+            Self::OpenCodeGo => ProviderId::OpenCodeGo,
+            Self::OpenCodeZen => ProviderId::OpenCodeZen,
+        }
+    }
+
+    /// O modelo padrão do provider na tabela local, que só vale quando o catálogo falha ou vem
+    /// vazio (H51).
+    const fn fallback_model(self) -> &'static str {
+        match self {
+            Self::Anthropic | Self::OpenCodeZen => DEFAULT_MODEL,
+            Self::OpenAi | Self::ChatGpt => "gpt-5.6-sol",
+            Self::Google => "gemini-3.1-pro-preview",
+            Self::Grok => "grok-4.6",
+            Self::Copilot => "claude-opus-5.5",
+            Self::OpenRouter => "anthropic/claude-opus-5.5",
+            Self::OpenCodeGo => "kimi-k3",
+        }
+    }
+
+    /// Como achar o padrão na listagem do provider (H51). A família principal é a linha do
+    /// modelo da tabela local.
+    ///
+    /// O catálogo do `ChatGPT` vem pela prioridade dele, o Copilot põe primeiro o padrão que marca
+    /// e o `OpenCode` lista na ordem que publica para o plano. A Anthropic lista do mais novo ao
+    /// mais antigo, mas o mais novo pode ser de uma linha menor, como o Haiku. As listagens da
+    /// `OpenAI`, do Gemini, do Grok e do `OpenRouter` não têm ordem que aponte um padrão.
+    const fn rule(self) -> Rule {
+        match self {
+            Self::Anthropic => Rule::FirstOf(Family::in_line("claude-opus-", "opus")),
+            Self::OpenAi => Rule::NewestOf(Family::new("gpt-", None)),
+            Self::Google => Rule::NewestOf(Family::new("gemini-", Some("pro"))),
+            Self::Grok => Rule::NewestOf(Family::new("grok-", None)),
+            Self::OpenRouter => Rule::NewestOf(Family::new("anthropic/claude-opus-", None)),
+            Self::ChatGpt | Self::Copilot | Self::OpenCodeGo | Self::OpenCodeZen => Rule::First,
+        }
+    }
+
+    /// O padrão do catálogo (H51) pela regra do provider, entre os modelos que conversam; sem
+    /// nenhum modelo da família, o primeiro da listagem. Num catálogo vazio ou sem modelo que
+    /// converse, nenhum.
+    fn pick(self, models: Vec<Model>) -> Option<Model> {
+        let chat: Vec<Model> = models
+            .into_iter()
+            .filter(|model| chats(&model.id))
+            .collect();
+        let index = match self.rule() {
+            Rule::First => None,
+            Rule::FirstOf(family) => chat.iter().position(|model| family.contains(model)),
+            Rule::NewestOf(family) => family.newest(&chat),
+        };
+        chat.into_iter().nth(index.unwrap_or(0))
+    }
+}
+
+/// Os trechos do id de um modelo que não conversa, de embedding, imagem, áudio ou moderação, que
+/// a listagem de um provider pode trazer junto com os de chat e que não servem de padrão (H51).
+const NOT_CHAT: [&str; 8] = [
+    "embedding",
+    "dall-e",
+    "tts",
+    "whisper",
+    "moderation",
+    "transcribe",
+    "-image",
+    "imagen",
+];
+
+/// Se o modelo conversa, pelo id dele.
+fn chats(id: &str) -> bool {
+    !NOT_CHAT.iter().any(|mark| id.contains(mark))
+}
+
+/// Como achar o padrão numa listagem (H51).
+#[derive(Debug, Clone, Copy)]
+enum Rule {
+    /// O primeiro da listagem, que vem numa ordem que aponta o padrão.
+    First,
+    /// O primeiro da família, numa listagem do mais novo ao mais antigo.
+    FirstOf(Family),
+    /// O de versão maior da família, numa listagem sem ordem.
+    NewestOf(Family),
+}
+
+/// Uma família de modelos: pelo id, o prefixo antes da versão e, numa família de um nível só, o
+/// nível logo depois da versão, como o `pro` de `gemini-3.1-pro-preview`; e a linha, quando a
+/// listagem a informa, como o `opus` da Anthropic.
+#[derive(Debug, Clone, Copy)]
+struct Family {
+    prefix: &'static str,
+    tier: Option<&'static str>,
+    line: Option<&'static str>,
+}
+
+impl Family {
+    const fn new(prefix: &'static str, tier: Option<&'static str>) -> Self {
+        Self {
+            prefix,
+            tier,
+            line: None,
+        }
+    }
+
+    const fn in_line(prefix: &'static str, line: &'static str) -> Self {
+        Self {
+            prefix,
+            tier: None,
+            line: Some(line),
+        }
+    }
+
+    /// Se o modelo é da família: pela linha, quando a família tem uma e a listagem a informa;
+    /// senão, pelo id.
+    fn contains(self, model: &Model) -> bool {
+        match (self.line, model.line.as_deref()) {
+            (Some(wanted), Some(line)) => line == wanted,
+            _ => self.version(&model.id).is_some(),
+        }
+    }
+
+    /// A posição do modelo mais novo da família: o de versão maior e, entre os da mesma versão,
+    /// o de id mais curto, que é o nome-base, antes das variantes como `-mini` e das datas. No
+    /// empate, vale a ordem da listagem.
+    fn newest(self, models: &[Model]) -> Option<usize> {
+        models
+            .iter()
+            .enumerate()
+            .filter_map(|(index, model)| Some((self.version(&model.id)?, model.id.len(), index)))
+            .min_by(|(version, length, _), (other, other_length, _)| {
+                other.cmp(version).then(length.cmp(other_length))
+            })
+            .map(|(_, _, index)| index)
+    }
+
+    /// A versão do modelo, se ele é da família: os números separados por ponto logo depois do
+    /// prefixo, como `5.6` em `gpt-5.6-sol`.
+    fn version(self, id: &str) -> Option<Vec<u32>> {
+        let rest = id.strip_prefix(self.prefix)?;
+        let end = rest
+            .find(|c: char| !c.is_ascii_digit() && c != '.')
+            .unwrap_or(rest.len());
+        let (number, after) = rest.split_at(end);
+        let version = number
+            .split('.')
+            .map(|part| part.parse().ok())
+            .collect::<Option<Vec<u32>>>()?;
+        let tier = after
+            .strip_prefix('-')
+            .and_then(|after| after.split('-').next());
+        self.tier
+            .is_none_or(|wanted| tier == Some(wanted))
+            .then_some(version)
+    }
+}
+
+/// O modelo padrão de um provider (H51), com o modelo como o catálogo o descreve quando o padrão
+/// saiu dele.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DefaultModel {
+    pub spec: ModelSpec,
+    /// O modelo como o turno o prepara, sem ler o catálogo de novo: o da listagem, ou o da
+    /// tabela local quando o catálogo respondeu sem um modelo que converse; `None` quando o
+    /// catálogo falhou.
+    pub listed: Option<Model>,
+}
+
+impl DefaultModel {
+    /// O padrão da tabela local, sem o catálogo.
+    fn fixed(provider: &str, model: &str) -> Self {
+        Self {
+            spec: ModelSpec::new(provider, model),
+            listed: None,
+        }
+    }
+}
+
+/// O que as settings dizem de um provider: os endereços de um provider da M3a, ou a API, o preset
+/// e os headers de um provider custom.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Section {
+    api: Option<ApiName>,
+    preset: Option<PresetName>,
+    base_url: Option<String>,
+    websocket_url: Option<String>,
+    catalog_url: Option<String>,
+    usage_url: Option<String>,
+    issuer: Option<String>,
+    github_url: Option<String>,
+    github_api_url: Option<String>,
+    #[serde(default)]
+    headers: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ApiName {
+    ChatCompletions,
+    Responses,
+    Messages,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum PresetName {
+    Ollama,
+    LmStudio,
+    #[serde(rename = "litellm")]
+    LiteLlm,
+    #[serde(rename = "deepseek")]
+    DeepSeek,
+    Mistral,
+    #[serde(rename = "zai")]
+    ZAi,
+    #[serde(rename = "xai")]
+    XAi,
+    Baseten,
+}
+
+impl PresetName {
+    const fn preset(self) -> Preset {
+        match self {
+            Self::Ollama => Preset::Ollama,
+            Self::LmStudio => Preset::LmStudio,
+            Self::LiteLlm => Preset::LiteLlm,
+            Self::DeepSeek => Preset::DeepSeek,
+            Self::Mistral => Preset::Mistral,
+            Self::ZAi => Preset::ZAi,
+            Self::XAi => Preset::XAi,
+            Self::Baseten => Preset::Baseten,
+        }
+    }
+}
+
+/// As chaves de `providers.<id>` que só valem num provider custom (H49).
+const CUSTOM_ONLY: [&str; 3] = ["api", "preset", "headers"];
+
+/// Os problemas de um arquivo de settings que dá a um provider da M3a uma chave que só vale num
+/// provider custom (H49), cada um com a chave e o arquivo. `null` só apaga a chave e vale.
+pub fn builtin_problems(values: &Map<String, Value>, file: &Path) -> Vec<SettingsError> {
+    let Some(Value::Object(section)) = values.get(SECTION) else {
+        return Vec::new();
+    };
+    section
+        .iter()
+        .filter(|(id, _)| Builtin::from_id(id).is_some())
+        .filter_map(|(id, provider)| provider.as_object().map(|provider| (id, provider)))
+        .flat_map(|(id, provider)| {
+            CUSTOM_ONLY
+                .into_iter()
+                .filter(|name| provider.get(*name).is_some_and(|value| !value.is_null()))
+                .map(move |name| {
+                    SettingsError::invalid(
+                        &format!("{SECTION}.{id}.{name}"),
+                        Some(file),
+                        format!(
+                            "o provider `{id}` é da M3a e só troca os endereços; `api`, `preset` \
+                             e `headers` só valem num provider custom"
+                        ),
+                    )
+                })
+        })
+        .collect()
+}
+
+/// Se `id` é um provider: um da M3a ou um custom das settings.
+pub fn exists(id: &str, settings: &Settings) -> bool {
+    Builtin::from_id(id).is_some() || settings.keys(SECTION).iter().any(|name| name == id)
+}
+
+/// Se o provider `id` aceita um pedido auxiliar, como o do título da thread (H19). A assinatura do
+/// `ChatGPT` e os providers custom não aceitam.
+pub fn accepts_auxiliary(id: &str) -> bool {
+    Builtin::from_id(id).is_some_and(Builtin::accepts_auxiliary)
+}
+
+/// Os providers da instância, com as credenciais dela.
+pub struct Providers {
+    credentials: Arc<Credentials>,
+    env: EnvLookup,
+}
+
+impl fmt::Debug for Providers {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Providers")
+            .field("credentials", &self.credentials)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Providers {
+    /// Os providers com as credenciais guardadas no diretório da instância, cifradas com a chave
+    /// de `keys`, as variáveis de `env` na frente delas e as chaves que o CLI do `OpenCode` guarda
+    /// em `home`.
+    pub fn new(instance: &Instance, env: EnvLookup, keys: SharedKeys, home: Option<&Path>) -> Self {
+        Self {
+            credentials: Arc::new(credentials::for_instance(instance, &env, keys, home)),
+            env,
+        }
+    }
+
+    /// O modelo padrão do primeiro provider da M3a com credencial (H17), pelo catálogo dele
+    /// (H51); sem nenhum provider com credencial, o da Anthropic, cujo turno termina pedindo a
+    /// chave.
+    pub async fn default_model(&self, settings: &Settings) -> Result<DefaultModel, RuntimeError> {
+        match self.first_with_credential(|_| true).await {
+            Some(builtin) => self.catalog_default(builtin, settings).await,
+            None => Ok(DefaultModel::fixed(DEFAULT_PROVIDER, DEFAULT_MODEL)),
+        }
+    }
+
+    /// O modelo padrão do primeiro provider da M3a com credencial que aceita pedido auxiliar
+    /// (H19), pelo catálogo dele (H51), se há um.
+    pub async fn auxiliary_default(
+        &self,
+        settings: &Settings,
+    ) -> Result<Option<DefaultModel>, RuntimeError> {
+        match self.first_with_credential(Builtin::accepts_auxiliary).await {
+            Some(builtin) => self.catalog_default(builtin, settings).await.map(Some),
+            None => Ok(None),
+        }
+    }
+
+    /// O padrão que o catálogo do provider dá (H51), ou o da tabela local quando o catálogo falha
+    /// ou não tem modelo que converse. Num catálogo vazio, o modelo da tabela já vem pronto para o
+    /// turno, que não lê o catálogo de novo para recusá-lo. Uma seção do provider nas settings que
+    /// não monta o provider é recusada.
+    async fn catalog_default(
+        &self,
+        builtin: Builtin,
+        settings: &Settings,
+    ) -> Result<DefaultModel, RuntimeError> {
+        let provider = self.build(builtin.id(), settings)?;
+        let models = match provider.models().await {
+            Ok(models) => Some(models),
+            Err(failure) => {
+                tracing::debug!(
+                    provider = builtin.id(),
+                    category = ?failure.category,
+                    "the catalog gave no default model"
+                );
+                None
+            }
+        };
+        Ok(match models {
+            Some(models) => {
+                let model = builtin
+                    .pick(models)
+                    .unwrap_or_else(|| Model::new(builtin.fallback_model()));
+                DefaultModel {
+                    spec: ModelSpec::new(builtin.id(), &model.id),
+                    listed: Some(model),
+                }
+            }
+            None => DefaultModel::fixed(builtin.id(), builtin.fallback_model()),
+        })
+    }
+
+    /// O primeiro provider da M3a, na ordem do modelo padrão, que `accepted` aceita e tem
+    /// credencial.
+    async fn first_with_credential(&self, accepted: fn(Builtin) -> bool) -> Option<Builtin> {
+        let credentials = Arc::clone(&self.credentials);
+        tokio::task::spawn_blocking(move || {
+            Builtin::ALL
+                .into_iter()
+                .filter(|builtin| accepted(*builtin))
+                .find(|builtin| matches!(credentials.resolve(&builtin.credential()), Ok(Some(_))))
+        })
+        .await
+        .ok()
+        .flatten()
+    }
+
+    /// O provider com este id, pronto para o turno.
+    pub fn build(&self, id: &str, settings: &Settings) -> Result<Arc<dyn Provider>, RuntimeError> {
+        let key = format!("{SECTION}.{id}");
+        let builtin = Builtin::from_id(id);
+        if !exists(id, settings) {
+            return Err(RuntimeError::UnknownProvider {
+                provider: id.to_owned(),
+            });
+        }
+        let section: Section = settings
+            .get_at(&[SECTION, id])
+            .map_err(RuntimeError::from)?
+            .unwrap_or_default();
+        Ok(match builtin {
+            Some(builtin) => self.builtin(builtin, section),
+            None => self.custom(id, &key, section)?,
+        })
+    }
+
+    fn builtin(&self, builtin: Builtin, section: Section) -> Arc<dyn Provider> {
+        match builtin {
+            Builtin::Anthropic => self.anthropic(section),
+            Builtin::OpenAi => self.openai(section),
+            Builtin::ChatGpt => self.chatgpt(section),
+            Builtin::Google => {
+                let gemini = Gemini::from_credentials(self.credentials());
+                Arc::new(with(gemini, section.base_url, Gemini::with_base_url))
+            }
+            Builtin::Grok => self.grok(section),
+            Builtin::Copilot => self.copilot(section),
+            Builtin::OpenRouter => {
+                let openrouter = OpenRouter::from_credentials(self.credentials());
+                Arc::new(with(
+                    openrouter,
+                    section.base_url,
+                    OpenRouter::with_base_url,
+                ))
+            }
+            Builtin::OpenCodeGo => self.opencode(Plan::Go, section),
+            Builtin::OpenCodeZen => self.opencode(Plan::Zen, section),
+        }
+    }
+
+    /// As credenciais da instância, com as variáveis de ambiente na frente.
+    pub fn credentials(&self) -> Arc<Credentials> {
+        Arc::clone(&self.credentials)
+    }
+
+    fn anthropic(&self, section: Section) -> Arc<dyn Provider> {
+        let base_url = (self.env)(ANTHROPIC_BASE_URL)
+            .filter(|url| !url.trim().is_empty())
+            .or(section.base_url);
+        Arc::new(
+            Anthropic::from_credentials(self.credentials())
+                .with_base_url(base_url.as_deref().unwrap_or(anthropic::DEFAULT_BASE_URL)),
+        )
+    }
+
+    fn openai(&self, section: Section) -> Arc<dyn Provider> {
+        let env = Arc::clone(&self.env);
+        let openai = OpenAi::from_credentials(self.credentials()).with_env(move |name| env(name));
+        let openai = with(openai, section.base_url, OpenAi::with_base_url);
+        let openai = with(openai, section.websocket_url, OpenAi::with_websocket_url);
+        Arc::new(with(openai, section.catalog_url, OpenAi::with_catalog_url))
+    }
+
+    fn chatgpt(&self, section: Section) -> Arc<dyn Provider> {
+        let login = with(
+            ChatGptLogin::new(self.credentials()),
+            section.issuer,
+            ChatGptLogin::with_issuer,
+        );
+        let env = Arc::clone(&self.env);
+        let chatgpt = login.provider().with_env(move |name| env(name));
+        let chatgpt = with(chatgpt, section.base_url, |chatgpt, url| {
+            chatgpt.with_base_url(url)
+        });
+        Arc::new(with(chatgpt, section.websocket_url, |chatgpt, url| {
+            chatgpt.with_websocket_url(url)
+        }))
+    }
+
+    fn grok(&self, section: Section) -> Arc<dyn Provider> {
+        let login = with(
+            GrokLogin::new(self.credentials()),
+            section.issuer,
+            GrokLogin::with_issuer,
+        );
+        Arc::new(with(login.provider(), section.base_url, |grok, url| {
+            grok.with_base_url(url)
+        }))
+    }
+
+    fn copilot(&self, section: Section) -> Arc<dyn Provider> {
+        let login = Login::new(self.credentials());
+        let login = if section.github_url.is_some() || section.github_api_url.is_some() {
+            let dotcom = GitHub::dotcom();
+            let web = section
+                .github_url
+                .unwrap_or_else(|| dotcom.web_url().to_owned());
+            let api = section
+                .github_api_url
+                .unwrap_or_else(|| dotcom.api_url().to_owned());
+            login.with_github(GitHub::at(web, api))
+        } else {
+            login
+        };
+        Arc::new(Copilot::new(login))
+    }
+
+    fn opencode(&self, plan: Plan, section: Section) -> Arc<dyn Provider> {
+        let opencode = OpenCode::from_credentials(plan, self.credentials());
+        let opencode = with(opencode, section.base_url, OpenCode::with_base_url);
+        let opencode = with(opencode, section.usage_url, OpenCode::with_usage_url);
+        Arc::new(with(
+            opencode,
+            section.catalog_url,
+            OpenCode::with_catalog_url,
+        ))
+    }
+
+    /// Um provider custom: o preset, com o endereço dele ou o das settings, ou a API no endereço
+    /// das settings, mais os headers.
+    fn custom(
+        &self,
+        id: &str,
+        key: &str,
+        section: Section,
+    ) -> Result<Arc<dyn Provider>, RuntimeError> {
+        let custom = match (section.preset, section.api, section.base_url) {
+            (Some(preset), _, base_url) => with(
+                CustomProvider::from_preset(id, preset.preset()),
+                base_url,
+                CustomProvider::with_base_url,
+            ),
+            (None, Some(api), Some(base_url)) => CustomProvider::new(id, base_url, custom_api(api)),
+            (None, ..) => {
+                return Err(SettingsError::invalid(
+                    key,
+                    None,
+                    "um provider custom precisa de `preset` ou de `api` com `base_url`",
+                )
+                .into());
+            }
+        };
+        let mut custom = custom.with_credentials(self.credentials());
+        for (name, value) in &section.headers {
+            custom = custom
+                .with_header(name, value)
+                .map_err(|error| SettingsError::invalid(key, None, error.to_string()))?;
+        }
+        Ok(Arc::new(custom))
+    }
+}
+
+const fn custom_api(api: ApiName) -> CustomApi {
+    match api {
+        ApiName::ChatCompletions => CustomApi::ChatCompletions,
+        ApiName::Responses => CustomApi::Responses,
+        ApiName::Messages => CustomApi::Messages,
+    }
+}
+
+/// `provider` com o valor aplicado por `apply`, quando há um.
+fn with<P>(provider: P, value: Option<String>, apply: impl FnOnce(P, String) -> P) -> P {
+    match value {
+        Some(value) => apply(provider, value),
+        None => provider,
+    }
+}

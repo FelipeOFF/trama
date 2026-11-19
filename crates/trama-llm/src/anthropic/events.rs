@@ -3,7 +3,7 @@
 use std::collections::{HashMap, VecDeque};
 
 use serde::Deserialize;
-use trama_core::{FailureCategory, Reasoning, StopReason, TokenUsage};
+use trama_core::{FailureCategory, NativeCompaction, Reasoning, StopReason, TokenUsage};
 
 use crate::sse::SseEvent;
 use crate::stream::{SseMapper, Step};
@@ -86,6 +86,11 @@ enum Block {
     RedactedThinking { data: String },
     /// O input vem depois, em `input_json_delta`; o `input` do início é sempre vazio.
     ToolUse { id: String, name: String },
+    /// O resumo da compactação nativa, que chega inteiro num `compaction_delta`.
+    Compaction {
+        #[serde(default)]
+        content: Option<String>,
+    },
     #[serde(other)]
     Other,
 }
@@ -102,6 +107,11 @@ enum Delta {
     Signature { signature: String },
     #[serde(rename = "input_json_delta")]
     InputJson { partial_json: String },
+    #[serde(rename = "compaction_delta")]
+    Compaction {
+        #[serde(default)]
+        content: Option<String>,
+    },
     #[serde(other)]
     Other,
 }
@@ -112,7 +122,8 @@ struct MessageDelta {
     stop_reason: Option<String>,
 }
 
-/// O uso como a API manda: cada campo pode faltar ou vir `null`.
+/// O uso como a API manda: cada campo pode faltar ou vir `null`. Numa resposta com iterações, como
+/// a da compactação nativa, o total é a soma de cada campo sobre elas.
 #[derive(Debug, Deserialize)]
 struct Usage {
     #[serde(default)]
@@ -123,6 +134,49 @@ struct Usage {
     cache_creation_input_tokens: Option<u64>,
     #[serde(default)]
     cache_read_input_tokens: Option<u64>,
+    #[serde(default)]
+    iterations: Vec<Iteration>,
+}
+
+/// O uso de uma iteração da resposta, como a etapa de compactação: os mesmos campos do uso, cada
+/// um opcional.
+#[derive(Debug, Deserialize)]
+struct Iteration {
+    #[serde(default)]
+    input_tokens: Option<u64>,
+    #[serde(default)]
+    output_tokens: Option<u64>,
+    #[serde(default)]
+    cache_creation_input_tokens: Option<u64>,
+    #[serde(default)]
+    cache_read_input_tokens: Option<u64>,
+}
+
+impl Usage {
+    /// Os quatro campos a aplicar: os diretos, ou a soma saturada de cada um sobre as iterações
+    /// quando elas vêm. Um campo ausente em todas fica ausente.
+    fn totals(&self) -> [Option<u64>; 4] {
+        if self.iterations.is_empty() {
+            return [
+                self.input_tokens,
+                self.output_tokens,
+                self.cache_read_input_tokens,
+                self.cache_creation_input_tokens,
+            ];
+        }
+        let sum = |field: fn(&Iteration) -> Option<u64>| {
+            self.iterations
+                .iter()
+                .filter_map(field)
+                .reduce(u64::saturating_add)
+        };
+        [
+            sum(|iteration| iteration.input_tokens),
+            sum(|iteration| iteration.output_tokens),
+            sum(|iteration| iteration.cache_read_input_tokens),
+            sum(|iteration| iteration.cache_creation_input_tokens),
+        ]
+    }
 }
 
 /// O estado da tradução de uma resposta.
@@ -132,6 +186,8 @@ pub(super) struct Messages {
     stop: Option<StopReason>,
     /// Os blocos de raciocínio abertos, por índice: o texto e a assinatura até aqui.
     thinking: HashMap<usize, (String, String)>,
+    /// Os blocos de compactação abertos, por índice, com o resumo quando ele já chegou.
+    compactions: HashMap<usize, Option<String>>,
     tool_uses: ToolUses,
 }
 
@@ -139,14 +195,12 @@ impl Messages {
     /// Junta o uso que chegou ao anterior. Os valores da API são cumulativos: cada campo que vem
     /// substitui o anterior, e o que falta ou vem `null` fica como estava (F12).
     fn usage(&mut self, usage: Usage, steps: &mut VecDeque<Step>) {
+        let [input, output, cache_read, cache_write] = usage.totals();
         let fields = [
-            (usage.input_tokens, &mut self.usage.input),
-            (usage.output_tokens, &mut self.usage.output),
-            (usage.cache_read_input_tokens, &mut self.usage.cache_read),
-            (
-                usage.cache_creation_input_tokens,
-                &mut self.usage.cache_write,
-            ),
+            (input, &mut self.usage.input),
+            (output, &mut self.usage.output),
+            (cache_read, &mut self.usage.cache_read),
+            (cache_write, &mut self.usage.cache_write),
         ];
         for (new, field) in fields {
             if let Some(new) = new {
@@ -249,6 +303,9 @@ impl Messages {
             Block::ToolUse { id, name } => {
                 steps.push_back(self.tool_uses.start(index, id, name));
             }
+            Block::Compaction { content } => {
+                self.compactions.insert(index, content);
+            }
             Block::Other => {}
         }
     }
@@ -272,6 +329,11 @@ impl Messages {
             Delta::InputJson { partial_json } => {
                 steps.extend(self.tool_uses.push(index, &partial_json));
             }
+            Delta::Compaction { content } => {
+                if let Some(summary) = self.compactions.get_mut(&index) {
+                    *summary = content;
+                }
+            }
             Delta::Other => {}
         }
     }
@@ -280,6 +342,11 @@ impl Messages {
 impl Messages {
     fn stop_block(&mut self, index: usize, steps: &mut VecDeque<Step>) {
         steps.extend(self.tool_uses.finish(index));
+        // Sem resumo, a API não compactou nada e ignora o bloco.
+        if let Some(Some(content)) = self.compactions.remove(&index) {
+            let native = NativeCompaction::Anthropic { content };
+            steps.push_back(Step::Event(StreamEvent::Compacted { index, native }));
+        }
         if let Some((thinking, signature)) = self.thinking.remove(&index) {
             // Sem assinatura, o raciocínio fica como os pedaços o montaram.
             if !signature.is_empty() {

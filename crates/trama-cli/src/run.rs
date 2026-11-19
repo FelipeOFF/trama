@@ -1,0 +1,318 @@
+//! O `trama run`: um turno numa thread nova do workspace do diretório atual, ou numa thread que
+//! já existe (H03).
+//!
+//! Numa thread com turno aberto, o prompt entra na fila e o processo sai dizendo isso (H08); com
+//! `--now`, o processo cancela o turno aberto e executa um turno novo com a fila e o prompt (D16).
+//! O processo dono do turno executa também os turnos que a fila abre, até a thread ficar sem turno
+//! aberto, e sai com o código do último (D15).
+//!
+//! O primeiro Ctrl-C cancela o turno, que termina `cancelled` com o parcial gravado; o segundo
+//! sai na hora, sem esperar o cancelamento, e a reserva vencida encerra o turno depois (H22, H10).
+//! Se o prompt só entrou na fila, o Ctrl-C sai com 130, mantendo a mensagem e o turno do outro
+//! processo (H36).
+//!
+//! Depois de mostrar o desfecho do turno, ou a mensagem que entrou na fila, o processo espera o
+//! pedido do título da thread, que roda em paralelo com o turno (H19). Um Ctrl-C durante essa
+//! espera sai na hora, com o código do turno ou da fila.
+
+use std::future::Future;
+use std::io;
+use std::path::PathBuf;
+
+use trama_core::{QueuedMessage, ThreadId};
+use trama_runtime::{
+    Instance, Options, Prompt, Runtime, RuntimeError, SANDBOX_SETTING, Sent, TurnEvent, TurnHandle,
+    TurnOutcome, WorkspaceOpened,
+};
+
+use crate::args::RunArgs;
+use crate::interrupts::Interrupts;
+use crate::output::{self, Output, QueuedFlags};
+use crate::requests::{self, Asker};
+
+/// Por que o `trama run` parou antes do fim do turno.
+#[derive(Debug, thiserror::Error)]
+enum RunError {
+    #[error("o prompt está vazio: passe o prompt como argumento ou pelo stdin")]
+    EmptyPrompt,
+    #[error("não foi possível ler o prompt do stdin: {0}")]
+    Stdin(io::Error),
+    #[error("não foi possível ler o diretório atual: {0}")]
+    CurrentDir(io::Error),
+    #[error(
+        "nenhuma thread para continuar em {}: rode o trama run sem --continue para abrir uma",
+        .0.display()
+    )]
+    NothingToContinue(PathBuf),
+    #[error("não foi possível ouvir o Ctrl-C: {0}")]
+    Interrupts(io::Error),
+    /// O segundo Ctrl-C: o processo sai sem esperar o turno terminar.
+    #[error("o processo saiu sem esperar o turno terminar")]
+    Abandoned,
+    #[error(transparent)]
+    Runtime(#[from] RuntimeError),
+}
+
+impl RunError {
+    /// O código de saída: o prompt vazio, um provider ou modelo que não existe e settings que não
+    /// valem são erros de uso.
+    const fn status(&self) -> u8 {
+        match self {
+            Self::EmptyPrompt => output::USAGE,
+            Self::Runtime(error) if error.is_usage() => output::USAGE,
+            Self::Abandoned => output::CANCELLED,
+            Self::Stdin(_)
+            | Self::CurrentDir(_)
+            | Self::NothingToContinue(_)
+            | Self::Interrupts(_)
+            | Self::Runtime(_) => output::FAILED,
+        }
+    }
+}
+
+/// O que o `trama run` fez com o prompt.
+enum Ran {
+    /// Executou o turno até o fim.
+    Turn(TurnOutcome),
+    /// O prompt entrou na fila do turno aberto da thread (H08).
+    Queued {
+        message: QueuedMessage,
+        interrupted: bool,
+    },
+}
+
+/// Roda o turno e devolve o código de saída do processo.
+pub async fn run(args: RunArgs) -> u8 {
+    let mut output = Output::new(io::stdout(), io::stderr(), args.json);
+    match execute(args, &mut output).await {
+        Ok(status) => status,
+        Err(RunError::Abandoned) => {
+            output.abandoned();
+            output::CANCELLED
+        }
+        Err(error) => {
+            output.error(&error);
+            error.status()
+        }
+    }
+}
+
+/// Manda o prompt, mostra o desfecho do turno ou a mensagem na fila e espera o título da thread;
+/// devolve o código de saída.
+async fn execute(
+    mut args: RunArgs,
+    output: &mut Output<io::Stdout, io::Stderr>,
+) -> Result<u8, RunError> {
+    let flags = QueuedFlags {
+        model: args.model.is_some(),
+        sandbox: args.sandbox,
+    };
+    let mut prompt = Prompt::text(read_prompt(args.prompt.take())?);
+    if let Some(model) = args.model.take() {
+        prompt = prompt.with_model(model);
+    }
+    let mut options = Options::default();
+    if args.sandbox {
+        options = options.with_setting(SANDBOX_SETTING, true);
+    }
+    let runtime = Runtime::open_with(Instance::from_env()?, options).await?;
+    let mut interrupts = Interrupts::listen().map_err(RunError::Interrupts)?;
+    let ran = drive(&runtime, &args, prompt, &mut interrupts, output).await?;
+    let status = shown(output, ran, flags);
+    wait_titles(&runtime, &mut interrupts).await;
+    Ok(status)
+}
+
+/// Mostra o que o `trama run` fez com o prompt e devolve o código de saída. `flags` diz o que a
+/// pessoa pediu que não vale para a mensagem na fila.
+fn shown(output: &mut Output<io::Stdout, io::Stderr>, ran: Ran, flags: QueuedFlags) -> u8 {
+    match ran {
+        Ran::Turn(outcome) => {
+            output.outcome(&outcome.turn);
+            output::status(&outcome.turn.state)
+        }
+        Ran::Queued {
+            message,
+            interrupted,
+        } => {
+            output.queued(&message, flags);
+            if interrupted {
+                output::CANCELLED
+            } else {
+                output::COMPLETED
+            }
+        }
+    }
+}
+
+/// Espera o pedido do título da thread, que corre em paralelo com o turno (H19). Um Ctrl-C para a
+/// espera, e o processo sai com o código que já tem.
+async fn wait_titles(runtime: &Runtime, interrupts: &mut Interrupts) {
+    tokio::select! {
+        () = runtime.wait_titles() => {}
+        () = interrupts.next() => {}
+    }
+}
+
+/// Manda o prompt e acompanha o turno até o fim, ou até o prompt entrar na fila.
+async fn drive(
+    runtime: &Runtime,
+    args: &RunArgs,
+    prompt: Prompt,
+    interrupts: &mut Interrupts,
+    output: &mut Output<io::Stdout, io::Stderr>,
+) -> Result<Ran, RunError> {
+    let starting = start(runtime, args, prompt);
+    let mut cancelled = false;
+    let (sent, opened) = wait_with_interrupts(starting, interrupts, output, &mut cancelled).await?;
+    if let Some(opened) = opened {
+        output.workspace(&opened);
+    }
+    let mut turn = match sent {
+        Sent::Started(turn) => turn,
+        Sent::Queued(message) => {
+            return Ok(Ran::Queued {
+                message,
+                interrupted: cancelled,
+            });
+        }
+    };
+    if cancelled {
+        turn.cancel();
+    }
+    let mut asker = Asker::for_turn(args.json);
+    follow(
+        &mut turn,
+        asker.as_mut(),
+        interrupts,
+        output,
+        &mut cancelled,
+    )
+    .await?;
+    drop(asker);
+    wait_with_interrupts(
+        async { Ok(Ran::Turn(turn.outcome().await?)) },
+        interrupts,
+        output,
+        &mut cancelled,
+    )
+    .await
+}
+
+async fn wait_with_interrupts<T>(
+    work: impl Future<Output = Result<T, RunError>>,
+    interrupts: &mut Interrupts,
+    output: &mut Output<io::Stdout, io::Stderr>,
+    cancelled: &mut bool,
+) -> Result<T, RunError> {
+    tokio::pin!(work);
+    loop {
+        tokio::select! {
+            biased;
+            () = interrupts.next() => interrupted(cancelled, output)?,
+            result = &mut work => return result,
+        }
+    }
+}
+
+async fn start(
+    runtime: &Runtime,
+    args: &RunArgs,
+    prompt: Prompt,
+) -> Result<(Sent, Option<WorkspaceOpened>), RunError> {
+    let thread = match (args.thread, args.resume) {
+        (Some(thread), _) => thread,
+        (None, true) => last_thread(runtime).await?,
+        (None, false) => {
+            let dir = std::env::current_dir().map_err(RunError::CurrentDir)?;
+            let opened = runtime.open_workspace(dir).await?;
+            let turn = runtime
+                .start_thread(opened.opened.checkout.id, prompt)
+                .await?;
+            return Ok((Sent::Started(turn), Some(opened)));
+        }
+    };
+    let sent = if args.now {
+        Sent::Started(runtime.send_now(thread, prompt).await?)
+    } else {
+        runtime.prompt_thread(thread, prompt).await?
+    };
+    Ok((sent, None))
+}
+
+/// A última thread do checkout do diretório atual, sem abrir workspace.
+async fn last_thread(runtime: &Runtime) -> Result<ThreadId, RunError> {
+    let dir = std::env::current_dir().map_err(RunError::CurrentDir)?;
+    let Some(opened) = runtime.existing_workspace(&dir).await? else {
+        return Err(RunError::NothingToContinue(dir));
+    };
+    let Some(thread) = runtime.last_thread(&opened.checkout).await? else {
+        return Err(RunError::NothingToContinue(dir));
+    };
+    Ok(thread.id)
+}
+
+/// Mostra os eventos do turno, e dos que a fila abrir depois dele, até o último terminar, com os
+/// pedidos do agente perguntados à pessoa quando há quem pergunte (H23). O primeiro Ctrl-C cancela
+/// o turno em curso; o segundo desiste de esperar o cancelamento.
+async fn follow(
+    turn: &mut TurnHandle,
+    mut asker: Option<&mut Asker>,
+    interrupts: &mut Interrupts,
+    output: &mut Output<io::Stdout, io::Stderr>,
+    cancelled: &mut bool,
+) -> Result<(), RunError> {
+    loop {
+        tokio::select! {
+            biased;
+            request = async {
+                match asker.as_mut() {
+                    Some(asker) => asker.interrupted().await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                turn.cancel();
+                interrupted(cancelled, output)?;
+                drop(request);
+            },
+            () = interrupts.next() => {
+                interrupted(cancelled, output)?;
+                turn.cancel();
+            }
+            event = turn.next_event() => match event {
+                Some(event) => {
+                    // O turno que a fila abriu tem o seu próprio primeiro Ctrl-C.
+                    if matches!(event, TurnEvent::NextTurn { .. }) {
+                        *cancelled = false;
+                    }
+                    requests::show(asker.as_deref(), output, event);
+                }
+                None => return Ok(()),
+            },
+        }
+    }
+}
+
+fn interrupted(
+    cancelled: &mut bool,
+    output: &mut Output<io::Stdout, io::Stderr>,
+) -> Result<(), RunError> {
+    if *cancelled {
+        return Err(RunError::Abandoned);
+    }
+    *cancelled = true;
+    output.cancelling();
+    Ok(())
+}
+
+/// O prompt do argumento ou, sem ele, do stdin; só espaços não é prompt.
+fn read_prompt(prompt: Option<String>) -> Result<String, RunError> {
+    let prompt = match prompt {
+        Some(prompt) => prompt,
+        None => io::read_to_string(io::stdin()).map_err(RunError::Stdin)?,
+    };
+    if prompt.trim().is_empty() {
+        return Err(RunError::EmptyPrompt);
+    }
+    Ok(prompt)
+}

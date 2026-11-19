@@ -1,0 +1,281 @@
+//! O ambiente comum dos testes do runtime: uma instância temporária, um diretório de trabalho e
+//! o servidor local roteirizado dos testes do `trama-llm`, no lugar da Anthropic.
+//!
+//! O servidor e os roteiros dos providers são os mesmos arquivos do `trama-llm`, incluídos pelo
+//! caminho: um só servidor falso de provider para os dois crates. A chave das credenciais fica na
+//! memória do teste, nunca no keychain.
+
+// Cada arquivo de teste usa só uma parte deste módulo.
+#![allow(dead_code, unused_imports)]
+
+pub mod agent;
+#[path = "../../../trama-llm/tests/common/anthropic.rs"]
+pub mod anthropic;
+#[path = "../../../trama-llm/tests/common/chat.rs"]
+pub mod chat;
+#[path = "../../../trama-llm/tests/common/copilot.rs"]
+pub mod copilot;
+#[path = "../../../trama-llm/tests/common/gemini.rs"]
+pub mod gemini;
+#[path = "../../../trama-llm/tests/common/keys.rs"]
+pub mod keys;
+#[path = "../../../trama-llm/tests/common/login.rs"]
+pub mod login;
+#[path = "../../../trama-llm/tests/common/openai.rs"]
+pub mod openai;
+#[path = "../../../trama-llm/tests/common/opencode.rs"]
+pub mod opencode;
+#[path = "../../../trama-llm/tests/common/server.rs"]
+pub mod server;
+#[path = "../../../trama-llm/tests/common/websocket.rs"]
+pub mod websocket;
+
+pub mod fifo;
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use serde_json::Value;
+use tempfile::TempDir;
+use trama_core::{
+    ContentBlock, FixedClock, Message, MessageId, Role, SystemClock, ThreadId, Timestamp, TurnId,
+};
+use trama_db::{Db, Transcript};
+use trama_runtime::{Instance, Options, Prompt, Runtime, TurnEvent, TurnHandle, TurnOutcome};
+
+pub use keys::MemoryKey;
+pub use server::{Ending, Piece, Recorded, Reply, TestServer};
+pub use websocket::{Heard, WsReply};
+
+/// Quanto um teste espera por um evento ou por uma gravação antes de desistir.
+pub const PATIENCE: Duration = Duration::from_secs(10);
+
+pub const START: Timestamp = Timestamp::from_millis(1_763_312_400_000);
+
+/// A chave que o ambiente da instância de teste dá à Anthropic.
+pub const KEY: &str = "chave-de-teste";
+
+/// Uma mensagem do transcript com um bloco de texto, para os roteiros da Messages API.
+pub fn message(role: Role, text: &str) -> Message {
+    Message {
+        id: MessageId::new(),
+        thread_id: ThreadId::new(),
+        turn_id: TurnId::new(),
+        seq: 0,
+        role,
+        content: text_blocks(text),
+        created_at: Timestamp::from_millis(0),
+    }
+}
+
+/// Uma linha de evento SSE: `event:` com o nome e `data:` com o JSON, terminada em linha vazia.
+pub fn sse(name: &str, data: Value) -> String {
+    format!("event: {name}\ndata: {data}\n\n")
+}
+
+/// Um bloco `tool_use` inteiro da Messages API: o início, o input num `input_json_delta` e o fim.
+pub fn tool_use_block(index: usize, id: &str, name: &str, input: &Value) -> String {
+    anthropic::block_start(
+        index,
+        serde_json::json!({ "type": "tool_use", "id": id, "name": name, "input": {} }),
+    ) + &anthropic::delta(
+        index,
+        serde_json::json!({ "type": "input_json_delta", "partial_json": input.to_string() }),
+    ) + &anthropic::block_stop(index)
+}
+
+pub fn text_blocks(text: &str) -> Vec<ContentBlock> {
+    vec![ContentBlock::Text {
+        text: text.to_owned(),
+    }]
+}
+
+/// O modelo padrão no catálogo que o servidor da Anthropic lista: 32 mil tokens de saída e sem
+/// thinking.
+pub fn default_catalog() -> Reply {
+    anthropic::listing(vec![anthropic::listed("claude-opus-5-5", 32_000)])
+}
+
+/// Uma instância num diretório temporário, com o relógio parado em [`START`], a Anthropic no
+/// servidor local, que lista o [`default_catalog`], e uma pasta home vazia, e um diretório
+/// `projeto` ainda sem workspace.
+///
+/// A pasta home é temporária para os turnos nunca lerem as instruções pessoais de quem roda os
+/// testes, e a chave das credenciais fica na memória do teste.
+pub struct Env {
+    pub dir: TempDir,
+    pub clock: Arc<FixedClock>,
+    pub keys: MemoryKey,
+    pub runtime: Runtime,
+}
+
+impl Env {
+    pub async fn new(server: &TestServer) -> Self {
+        Self::with(server, |options| options).await
+    }
+
+    /// Como [`Env::new`], com as opções ajustadas por `adjust`.
+    pub async fn with(server: &TestServer, adjust: impl FnOnce(Options) -> Options) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join("projeto")).unwrap();
+        server.always("GET", "/v1/models", default_catalog());
+        fs::create_dir(dir.path().join("home")).unwrap();
+        let clock = Arc::new(FixedClock::at(START));
+        let keys = MemoryKey::empty();
+        let options = options(server, dir.path(), &clock, &keys);
+        let instance = Instance::at(dir.path().join("instancia"));
+        let runtime = Runtime::open_with(instance, adjust(options)).await.unwrap();
+        Self {
+            dir,
+            clock,
+            keys,
+            runtime,
+        }
+    }
+
+    /// Outro runtime na mesma instância, como o de outro processo: o mesmo relógio, a mesma
+    /// pasta home e a mesma Anthropic, com o seu próprio dono de reserva e as opções ajustadas
+    /// por `adjust`.
+    pub async fn other_runtime(
+        &self,
+        server: &TestServer,
+        adjust: impl FnOnce(Options) -> Options,
+    ) -> Runtime {
+        let options = options(server, self.dir.path(), &self.clock, &self.keys);
+        let instance = Instance::at(self.instance());
+        Runtime::open_with(instance, adjust(options)).await.unwrap()
+    }
+
+    pub fn project(&self) -> PathBuf {
+        self.dir.path().join("projeto")
+    }
+
+    /// A pasta home que o runtime enxerga.
+    pub fn home(&self) -> PathBuf {
+        self.dir.path().join("home")
+    }
+
+    /// O diretório da instância.
+    pub fn instance(&self) -> PathBuf {
+        self.runtime.instance().dir().to_path_buf()
+    }
+
+    /// Abre o projeto como workspace e começa nele uma thread com o prompt.
+    pub async fn start(&self, prompt: &str) -> TurnHandle {
+        let opened = self.runtime.open_workspace(self.project()).await.unwrap();
+        self.runtime
+            .start_thread(opened.opened.checkout.id, Prompt::text(prompt))
+            .await
+            .unwrap()
+    }
+
+    /// Outra conexão ao banco da instância, como a de outro processo.
+    pub fn other_connection(&self) -> Db {
+        Db::open(&self.runtime.instance().database(), SystemClock).unwrap()
+    }
+}
+
+/// As opções dos runtimes de teste: o relógio, a pasta home e a chave do teste, e a Anthropic no
+/// servidor local.
+fn options(server: &TestServer, dir: &Path, clock: &Arc<FixedClock>, keys: &MemoryKey) -> Options {
+    let base_url = server.base_url();
+    Options::default()
+        .with_clock(Arc::clone(clock))
+        .with_home(dir.join("home"))
+        .with_key_source(keys.clone())
+        .with_agent_environment([
+            ("PATH", std::ffi::OsString::from("/usr/bin:/bin")),
+            ("HOME", dir.join("home").into_os_string()),
+        ])
+        .with_env(without_agent(move |name| match name {
+            "ANTHROPIC_API_KEY" => Some(KEY.to_owned()),
+            "ANTHROPIC_BASE_URL" => Some(base_url.clone()),
+            _ => None,
+        }))
+}
+
+/// O próximo evento do turno, sem esperar além da paciência.
+pub async fn next(handle: &mut TurnHandle) -> Option<TurnEvent> {
+    tokio::time::timeout(PATIENCE, handle.next_event())
+        .await
+        .expect("o turno não mandou evento a tempo")
+}
+
+/// Lê os eventos do turno até o fim e devolve os eventos e o desfecho.
+pub async fn finish(mut handle: TurnHandle) -> (Vec<TurnEvent>, TurnOutcome) {
+    tokio::time::timeout(PATIENCE, async move {
+        let mut events = Vec::new();
+        while let Some(event) = handle.next_event().await {
+            events.push(event);
+        }
+        (events, handle.outcome().await.unwrap())
+    })
+    .await
+    .expect("o turno não terminou a tempo")
+}
+
+/// Lê o transcript por `db` até `done` aceitá-lo, ou desiste depois da paciência. Bloqueia quem
+/// chama: o turno anda nas outras threads do runtime de teste.
+pub fn eventually(db: &Db, thread: ThreadId, done: impl Fn(&Transcript) -> bool) -> Transcript {
+    let started = Instant::now();
+    loop {
+        let transcript = db.load_transcript(thread).unwrap();
+        if done(&transcript) {
+            return transcript;
+        }
+        assert!(
+            started.elapsed() < PATIENCE,
+            "o banco não chegou ao estado esperado: {transcript:?}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Os blocos da resposta do assistente no último turno, se ela já foi gravada.
+pub fn reply(transcript: &Transcript) -> Option<&[ContentBlock]> {
+    let record = transcript.turns.last()?;
+    record
+        .messages
+        .iter()
+        .rev()
+        .find(|message| message.role == Role::Assistant)
+        .map(|message| message.content.as_slice())
+}
+
+/// Os pedaços de texto dos eventos, juntos.
+pub fn streamed_text(events: &[TurnEvent]) -> String {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            TurnEvent::Text { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// O caminho do marcador do checkout num diretório.
+pub fn marker(dir: &Path) -> PathBuf {
+    dir.join(".trama").join("checkout.local.json")
+}
+
+/// Um teste sem agente configurado falha localmente se tentar usá-lo; nunca instala pela rede.
+pub fn without_agent(
+    lookup: impl Fn(&str) -> Option<String> + Send + Sync + 'static,
+) -> impl Fn(&str) -> Option<String> + Send + Sync + 'static {
+    let dir = tempfile::tempdir().unwrap();
+    move |name| {
+        let value = lookup(name);
+        if name == "TRAMA_CLAUDE_ACP_EXECUTABLE" && value.as_ref().is_none_or(String::is_empty) {
+            Some(
+                dir.path()
+                    .join("agent-not-configured")
+                    .display()
+                    .to_string(),
+            )
+        } else {
+            value
+        }
+    }
+}

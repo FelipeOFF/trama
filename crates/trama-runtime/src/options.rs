@@ -1,0 +1,210 @@
+//! O que muda de um runtime para outro: o relógio, o ambiente, a pasta home, a chave das
+//! credenciais, o ritmo das gravações e da reserva dos turnos, o ambiente do Claude Agent, a pasta
+//! temporária do terminal e as settings dadas na hora.
+
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::fmt;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde_json::Value;
+use trama_core::{Clock, SystemClock};
+use trama_llm::credentials::{CipherKey, KeyError, KeySource};
+
+use crate::credentials;
+
+/// Lê uma variável de ambiente.
+pub type EnvLookup = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
+
+/// Quanto o parcial da resposta espera entre uma gravação e outra (H20).
+const FLUSH_INTERVAL: Duration = Duration::from_millis(250);
+
+/// De quanto em quanto tempo o turno em `waiting` confere o relógio (D17).
+const RESUME_CHECK: Duration = Duration::from_secs(1);
+
+/// O prazo da reserva de um turno e de quanto em quanto tempo o dono a renova (H10).
+const LEASE: LeaseTiming = LeaseTiming {
+    ttl: Duration::from_secs(30),
+    renew_every: Duration::from_secs(10),
+};
+
+/// O prazo da reserva de um turno e de quanto em quanto tempo o runtime a renova.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LeaseTiming {
+    pub ttl: Duration,
+    pub renew_every: Duration,
+}
+
+/// As opções de um [`crate::Runtime`].
+///
+/// O padrão usa o relógio do sistema, as variáveis de ambiente, a pasta home e a pasta temporária do
+/// processo, a chave
+/// das credenciais no keychain (ou no arquivo de [`crate::KEY_FILE_VAR`]), grava o parcial a cada
+/// 250 ms e reserva cada turno por 30 s, renovando a reserva a cada 10 s, e confere o horário de
+/// volta de um turno em `waiting` a cada segundo. O Claude Agent usa o ambiente do login shell.
+#[derive(Clone)]
+pub struct Options {
+    pub(crate) clock: Arc<dyn Clock>,
+    pub(crate) env: EnvLookup,
+    pub(crate) home: Option<PathBuf>,
+    pub(crate) keys: SharedKeys,
+    pub(crate) flush_interval: Duration,
+    pub(crate) lease: LeaseTiming,
+    pub(crate) resume_check: Duration,
+    /// O ambiente do Claude Agent no lugar do login shell.
+    pub(crate) agent_environment: Option<BTreeMap<OsString, OsString>>,
+    /// A pasta temporária dos comandos do terminal.
+    pub(crate) temp_dir: PathBuf,
+    /// As settings dadas na hora, como as flags do CLI, na ordem em que foram dadas.
+    pub(crate) settings: Vec<(String, Value)>,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            clock: Arc::new(SystemClock),
+            env: Arc::new(|name| std::env::var(name).ok()),
+            home: std::env::home_dir(),
+            keys: credentials::process_keys(),
+            flush_interval: FLUSH_INTERVAL,
+            lease: LEASE,
+            resume_check: RESUME_CHECK,
+            agent_environment: None,
+            temp_dir: std::env::temp_dir(),
+            settings: Vec::new(),
+        }
+    }
+}
+
+impl fmt::Debug for Options {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Options")
+            .field("clock", &self.clock)
+            .field("home", &self.home)
+            .field("keys", &self.keys)
+            .field("flush_interval", &self.flush_interval)
+            .field("lease", &self.lease)
+            .field("resume_check", &self.resume_check)
+            .field("temp_dir", &self.temp_dir)
+            .field("settings", &self.settings)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Options {
+    /// Troca o relógio do banco.
+    #[must_use]
+    pub fn with_clock(mut self, clock: impl Clock + 'static) -> Self {
+        self.clock = Arc::new(clock);
+        self
+    }
+
+    /// Lê as variáveis de ambiente com `lookup`, no lugar das do processo: as chaves dos
+    /// providers e o endereço da Anthropic (`ANTHROPIC_BASE_URL`).
+    #[must_use]
+    pub fn with_env(
+        mut self,
+        lookup: impl Fn(&str) -> Option<String> + Send + Sync + 'static,
+    ) -> Self {
+        self.env = Arc::new(lookup);
+        self
+    }
+
+    /// Troca a pasta home de onde vêm as instruções pessoais de `~` e de `~/.claude` (H16) e as
+    /// chaves que o CLI do `OpenCode` guarda nela. As do diretório da instância vêm da
+    /// [`crate::Instance`].
+    #[must_use]
+    pub fn with_home(mut self, home: impl Into<PathBuf>) -> Self {
+        self.home = Some(home.into());
+        self
+    }
+
+    /// Guarda a chave que cifra as credenciais da instância em `keys`, no lugar do keychain.
+    #[must_use]
+    pub fn with_key_source(mut self, keys: impl KeySource + 'static) -> Self {
+        self.keys = SharedKeys::new(keys);
+        self
+    }
+
+    /// Troca quanto o parcial da resposta espera entre uma gravação e outra; o fim de cada bloco
+    /// grava na hora.
+    #[must_use]
+    pub const fn with_flush_interval(mut self, interval: Duration) -> Self {
+        self.flush_interval = interval;
+        self
+    }
+
+    /// Troca o prazo da reserva de cada turno e de quanto em quanto tempo o runtime a renova
+    /// enquanto o turno anda (H10).
+    #[must_use]
+    pub const fn with_turn_lease(mut self, ttl: Duration, renew_every: Duration) -> Self {
+        self.lease = LeaseTiming { ttl, renew_every };
+        self
+    }
+
+    /// Troca de quanto em quanto tempo um turno em `waiting` confere o relógio para ver se o
+    /// horário de volta chegou.
+    #[must_use]
+    pub const fn with_resume_check(mut self, every: Duration) -> Self {
+        self.resume_check = every;
+        self
+    }
+
+    /// Troca a pasta temporária dos comandos do terminal: ela vira o `TMPDIR` deles e, com o
+    /// sandbox ligado, é a única fora do checkout e dos caches onde eles escrevem (H13).
+    #[must_use]
+    pub fn with_temp_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.temp_dir = dir.into();
+        self
+    }
+
+    /// Dá `value` à setting `key` em todos os workspaces, na frente dos arquivos de settings da
+    /// instância e do workspace, como uma flag do CLI (H31).
+    #[must_use]
+    pub fn with_setting(mut self, key: &str, value: impl Into<Value>) -> Self {
+        self.settings.push((key.to_owned(), value.into()));
+        self
+    }
+
+    /// Sobe o Claude Agent só com estas variáveis, no lugar do ambiente do login shell da pessoa
+    /// (G06). A chave de API da Anthropic continua de fora.
+    #[must_use]
+    pub fn with_agent_environment<K, V>(
+        mut self,
+        environment: impl IntoIterator<Item = (K, V)>,
+    ) -> Self
+    where
+        K: Into<OsString>,
+        V: Into<OsString>,
+    {
+        self.agent_environment = Some(
+            environment
+                .into_iter()
+                .map(|(key, value)| (key.into(), value.into()))
+                .collect(),
+        );
+        self
+    }
+}
+
+/// A fonte da chave das credenciais, dividida entre os clones das opções.
+#[derive(Debug, Clone)]
+pub struct SharedKeys(Arc<dyn KeySource>);
+
+impl SharedKeys {
+    pub fn new(keys: impl KeySource + 'static) -> Self {
+        Self(Arc::new(keys))
+    }
+}
+
+impl KeySource for SharedKeys {
+    fn load(&self) -> Result<Option<CipherKey>, KeyError> {
+        self.0.load()
+    }
+
+    fn store(&self, key: &CipherKey) -> Result<(), KeyError> {
+        self.0.store(key)
+    }
+}

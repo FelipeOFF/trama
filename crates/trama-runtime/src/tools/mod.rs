@@ -1,0 +1,270 @@
+//! As tools nativas do turno de provider (H12) e o que elas dividem: o contrato de uma tool, o
+//! conjunto que o modelo vê e o contexto de uma chamada.
+//!
+//! Uma tool nova implementa [`Tool`] e entra em [`ToolSet::native`]; o laço das rodadas e o
+//! executor ([`Calls`]) não mudam.
+//!
+//! Quando o turno é cancelado com uma chamada rodando, a chamada recebe a saída de cancelamento
+//! (H22): a própria, numa tool que a grava, como o terminal com o que já mostrou, ou
+//! [`INTERRUPTED`]. O que a tool devolve vai ao modelo, então as descrições, os
+//! resultados e os erros das tools ficam em inglês, como os textos da referência que o modelo lê.
+
+mod apply_patch;
+mod braces;
+mod calls;
+mod edit_file;
+mod expanded;
+mod fetch;
+mod grep;
+mod html;
+mod list_directory;
+mod markdown;
+mod mutation;
+mod pages;
+mod patch;
+pub mod path;
+mod pointer;
+mod pty;
+mod read_file;
+mod read_tool_output;
+mod sandbox;
+mod settings_file;
+mod symbols;
+mod terminal;
+mod trama_settings;
+mod walk;
+mod write_file;
+
+use std::fmt;
+use std::future::Future;
+use std::path::PathBuf;
+use std::pin::Pin;
+use std::sync::Arc;
+
+use serde::de::DeserializeOwned;
+use serde_json::Value;
+use trama_llm::{CancellationToken, ToolDefinition};
+
+pub use crate::nested::NestedInstructions;
+pub use calls::Calls;
+pub use pages::Pages;
+pub use terminal::{
+    MAX_TERMINAL_TIMEOUT_SETTING, SANDBOX_SETTING, TerminalContext, TerminalSettings,
+    describe_sandbox,
+};
+pub use trama_settings::SettingsAccess;
+
+/// O fim do erro de uma tool de edição que não gravou nada.
+pub const NO_EDITS: &str = "No edits were made.";
+
+/// A saída de uma chamada que o cancelamento do turno interrompeu, numa tool que não grava a
+/// própria saída de cancelamento.
+pub const INTERRUPTED: &str = "Tool call was interrupted by the user.";
+
+/// A execução de uma chamada, que termina com a saída da tool.
+pub type ToolFuture = Pin<Box<dyn Future<Output = ToolOutput> + Send>>;
+
+/// Uma tool que o modelo pode chamar.
+pub trait Tool: Send + Sync {
+    /// O nome, a descrição e o schema do input, como o modelo os vê.
+    fn definition(&self) -> ToolDefinition;
+
+    /// Uma descrição curta da chamada, para quem acompanha o turno, como o caminho lido.
+    fn summary(&self, input: &Value) -> String;
+
+    /// Se uma saída maior que uma página fica guardada em páginas pelo executor, que mostra a
+    /// primeira ao modelo. Uma tool que já devolve uma página só, ou que pagina a saída do seu
+    /// jeito, diz que não.
+    fn pages_long_output(&self) -> bool {
+        true
+    }
+
+    /// Se, numa saída guardada em páginas, o modelo recebe a última no lugar da primeira: a mais
+    /// recente de uma saída que cresce com o tempo, como a do terminal.
+    fn latest_page_first(&self) -> bool {
+        false
+    }
+
+    /// Executa a chamada com o input completo.
+    fn run(&self, input: Value, context: ToolContext) -> ToolFuture;
+
+    /// Se a chamada grava a própria saída de cancelamento: ela observa [`ToolContext::cancel`] e,
+    /// cancelada, termina logo com o que fez até ali. A chamada de uma tool que não grava termina
+    /// com [`INTERRUPTED`] assim que o turno é cancelado.
+    fn records_cancellation(&self) -> bool {
+        false
+    }
+
+    /// Se a chamada que dá certo muda arquivos do checkout, como as tools de edição: o freio de
+    /// repetição conta a rodada com ela como mudança no disco (H15).
+    fn edits_files(&self) -> bool {
+        false
+    }
+}
+
+/// O que uma chamada enxerga do turno.
+#[derive(Debug, Clone)]
+pub struct ToolContext {
+    /// Raiz comum de reserva das edições, inclusive entre a thread do workspace e as dos
+    /// repositórios internos. Não amplia o acesso a caminhos, limitado por `root`.
+    pub workspace_root: PathBuf,
+    /// A raiz do checkout da thread, de onde saem os caminhos relativos.
+    pub root: PathBuf,
+    /// Os arquivos de instrução aninhados que as tools anexam ao que leem ou editam (H16).
+    pub instructions: NestedInstructions,
+    /// As saídas longas guardadas na thread.
+    pub pages: Pages,
+    /// Cancelado quando o turno é cancelado com a chamada rodando.
+    pub cancel: CancellationToken,
+    /// O que os comandos do terminal enxergam além do checkout.
+    pub terminal: TerminalContext,
+    /// As settings da thread, que a tool `trama_settings` lê e muda; `None` fora de um turno.
+    pub settings: Option<SettingsAccess>,
+}
+
+/// O que a tool devolve ao modelo.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolOutput {
+    pub content: String,
+    /// Se a chamada falhou: o conteúdo diz por quê.
+    pub is_error: bool,
+    /// Candidatos lidos no disco; só são marcados como entregues quando o resultado é aceito.
+    pub(crate) instructions: Vec<crate::nested::Found>,
+    /// Os caminhos reais que a chamada leu ou gravou.
+    pub(crate) touched: Vec<PathBuf>,
+}
+
+impl ToolOutput {
+    pub fn ok(content: impl Into<String>) -> Self {
+        Self {
+            content: content.into(),
+            is_error: false,
+            instructions: Vec::new(),
+            touched: Vec::new(),
+        }
+    }
+
+    pub fn error(content: impl Into<String>) -> Self {
+        Self {
+            content: content.into(),
+            is_error: true,
+            instructions: Vec::new(),
+            touched: Vec::new(),
+        }
+    }
+
+    pub(crate) fn with_instructions(
+        mut self,
+        instructions: &NestedInstructions,
+        touched: &[PathBuf],
+    ) -> Self {
+        self.instructions = instructions.collect(touched);
+        self.touched = touched.to_vec();
+        self
+    }
+}
+
+impl From<Result<Self, String>> for ToolOutput {
+    fn from(result: Result<Self, String>) -> Self {
+        result.unwrap_or_else(Self::error)
+    }
+}
+
+impl From<Result<String, String>> for ToolOutput {
+    fn from(result: Result<String, String>) -> Self {
+        match result {
+            Ok(content) => Self::ok(content),
+            Err(content) => Self::error(content),
+        }
+    }
+}
+
+/// As tools de um turno, na ordem em que o request as oferece.
+pub struct ToolSet {
+    tools: Vec<(ToolDefinition, Arc<dyn Tool>)>,
+}
+
+impl fmt::Debug for ToolSet {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_list()
+            .entries(self.tools.iter().map(|(definition, _)| &definition.name))
+            .finish()
+    }
+}
+
+impl ToolSet {
+    /// As tools nativas do Trama, com as duas formas de edição; [`ToolSet::for_model`] deixa a
+    /// do modelo.
+    pub fn native() -> Self {
+        Self::new(vec![
+            Arc::new(read_file::ReadFile),
+            Arc::new(list_directory::ListDirectory),
+            Arc::new(grep::Grep),
+            Arc::new(read_tool_output::ReadToolOutput),
+            Arc::new(fetch::Fetch),
+            Arc::new(edit_file::EditFile),
+            Arc::new(apply_patch::ApplyPatch),
+            Arc::new(terminal::Terminal),
+            Arc::new(trama_settings::TramaSettings),
+        ])
+    }
+
+    /// As tools que um modelo vê (H12): `apply_patch` para quem aceita tool call livre, e
+    /// `edit_file` para os outros.
+    #[must_use]
+    pub fn for_model(&self, freeform: bool) -> Self {
+        let left_out = if freeform {
+            edit_file::NAME
+        } else {
+            apply_patch::NAME
+        };
+        Self {
+            tools: self
+                .tools
+                .iter()
+                .filter(|(definition, _)| definition.name != left_out)
+                .cloned()
+                .collect(),
+        }
+    }
+
+    pub(crate) fn new(tools: Vec<Arc<dyn Tool>>) -> Self {
+        Self {
+            tools: tools
+                .into_iter()
+                .map(|tool| (tool.definition(), tool))
+                .collect(),
+        }
+    }
+
+    /// O que o request oferece ao modelo.
+    pub fn definitions(&self) -> Vec<ToolDefinition> {
+        self.tools.iter().map(|(tool, _)| tool.clone()).collect()
+    }
+
+    /// A tool com este nome.
+    pub fn get(&self, name: &str) -> Option<&Arc<dyn Tool>> {
+        self.tools
+            .iter()
+            .find(|(tool, _)| tool.name == name)
+            .map(|(_, tool)| tool)
+    }
+}
+
+/// O input da chamada no formato da tool, ou o erro que explica ao modelo o que veio errado.
+pub fn parse<T: DeserializeOwned>(input: Value) -> Result<T, String> {
+    serde_json::from_value(input).map_err(|error| format!("Invalid input: {error}"))
+}
+
+/// Roda `work` numa thread de bloqueio: as tools de arquivo leem o disco de forma síncrona.
+pub fn blocking<O: Into<ToolOutput> + Send + 'static>(
+    work: impl FnOnce() -> O + Send + 'static,
+) -> ToolFuture {
+    Box::pin(async move {
+        tokio::task::spawn_blocking(work).await.map_or_else(
+            |_| ToolOutput::error("The tool stopped before finishing."),
+            Into::into,
+        )
+    })
+}

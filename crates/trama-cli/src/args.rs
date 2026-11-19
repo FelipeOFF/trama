@@ -1,0 +1,143 @@
+//! Os argumentos do `trama`.
+
+use clap::{ArgGroup, Args, Parser, Subcommand};
+use trama_core::ThreadId;
+use trama_runtime::ModelSpec;
+use trama_runtime::auth::{AuthTarget, CLAUDE_AGENT, PROVIDERS, provider_name};
+
+/// Harness local de agentes de codificação.
+#[derive(Debug, Parser)]
+#[command(name = "trama", version)]
+pub struct Cli {
+    #[command(subcommand)]
+    pub command: Command,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum Command {
+    /// Manda um prompt numa thread nova do workspace do diretório atual, ou numa thread que já
+    /// existe, e mostra a resposta conforme ela chega.
+    Run(RunArgs),
+    /// Mostra as threads do workspace atual e o transcript delas.
+    Thread(ThreadArgs),
+    /// Cuida das chaves de API, dos logins por assinatura e do login do Claude Agent.
+    Auth(AuthArgs),
+    /// Confere os arquivos de settings da instância e do workspace atual.
+    Settings(SettingsArgs),
+}
+
+#[derive(Debug, Args)]
+#[command(group(ArgGroup::new("existing").args(["thread", "resume"])))]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "Cada bool é uma flag independente do CLI, lida pelo clap como está."
+)]
+pub struct RunArgs {
+    /// O prompt. Sem ele, o prompt é lido do stdin.
+    pub prompt: Option<String>,
+    /// Manda o prompt para esta thread.
+    #[arg(long, value_name = "ID", conflicts_with = "resume")]
+    pub thread: Option<ThreadId>,
+    /// Manda o prompt para a última thread do checkout do diretório atual.
+    #[arg(long = "continue", id = "resume")]
+    pub resume: bool,
+    /// Envia agora: cancela o turno aberto da thread, mantendo o que ele já respondeu, e abre um
+    /// turno novo com a fila da thread e o prompt. Sem ele, o prompt para uma thread com turno
+    /// aberto fica na fila, e quem executa o turno o lê na próxima pausa.
+    #[arg(long, requires = "existing")]
+    pub now: bool,
+    /// O modelo do turno, `provider/model-id[effort=LEVEL]`, que fica sendo o da thread. Sem ele,
+    /// vale o do último turno da thread, depois o da setting `model` e, sem ela, o padrão do
+    /// catálogo do primeiro provider com credencial. No Claude Agent, `claude-agent/<modelo>` usa
+    /// um dos modelos que o agente oferece; num agente ACP declarado em `agents.<id>` nas
+    /// settings, `<id>/<modelo>`.
+    #[arg(long, value_name = "PROVIDER/MODEL")]
+    pub model: Option<ModelSpec>,
+    /// Imprime só o resultado no fim, em JSON: thread, turno, estado, motivo de parada ou falha
+    /// e uso, numa linha por turno executado; o prompt que fica na fila imprime a thread e a
+    /// mensagem na fila.
+    #[arg(long)]
+    pub json: bool,
+    /// Roda os comandos do terminal no sandbox do macOS, como a setting `sandbox.enabled`: eles
+    /// leem tudo e usam a rede, mas só escrevem no checkout, na pasta temporária e nos caches de
+    /// pacote. Onde não há sandbox, o terminal não roda. Numa thread com turno aberto, o prompt
+    /// só entra na fila, e o turno que o lê roda com as settings do processo que o executa: o
+    /// --sandbox não vale para ele.
+    #[arg(long)]
+    pub sandbox: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct ThreadArgs {
+    #[command(subcommand)]
+    pub command: ThreadCommand,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ThreadCommand {
+    /// As threads do workspace do diretório atual, da mais recente para a mais antiga.
+    List {
+        /// Imprime a lista em JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// O transcript de uma thread.
+    Show {
+        /// A thread.
+        #[arg(value_name = "ID")]
+        thread: ThreadId,
+        /// Imprime o transcript em JSON.
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Debug, Args)]
+pub struct SettingsArgs {
+    #[command(subcommand)]
+    pub command: SettingsCommand,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum SettingsCommand {
+    /// Confere, sem rodar turno, os arquivos de settings da instância e do workspace do diretório
+    /// atual contra o schema e, se eles valem, as settings mescladas como um turno as leria. Sai
+    /// com 0 quando elas valem e com 2 apontando cada problema.
+    Check,
+}
+
+#[derive(Debug, Args)]
+pub struct AuthArgs {
+    #[command(subcommand)]
+    pub command: AuthCommand,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum AuthCommand {
+    /// Guarda a chave de API do provider, entra na assinatura dele ou entra no Claude Agent.
+    Login {
+        /// O provider: anthropic, openai, google, openrouter, opencode, opencode-go, chatgpt,
+        /// grok, copilot, custom:<id> ou claude-agent.
+        #[arg(value_name = "PROVIDER", value_parser = target)]
+        target: AuthTarget,
+    },
+    /// Remove a credencial guardada do provider ou sai da conta do Claude Agent.
+    Logout {
+        /// O provider, como no login.
+        #[arg(value_name = "PROVIDER", value_parser = target)]
+        target: AuthTarget,
+    },
+    /// Mostra, por provider, se há credencial e de onde ela vem, e o login do Claude Agent.
+    Status,
+}
+
+/// O provider pelo nome, ou o motivo com os nomes conhecidos.
+fn target(name: &str) -> Result<AuthTarget, String> {
+    AuthTarget::parse(name).ok_or_else(|| {
+        let known: Vec<String> = PROVIDERS.iter().map(provider_name).collect();
+        format!(
+            "provider desconhecido; use {}, custom:<id> ou {CLAUDE_AGENT}",
+            known.join(", ")
+        )
+    })
+}

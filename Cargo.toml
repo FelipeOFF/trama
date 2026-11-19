@@ -2,9 +2,12 @@
 resolver = "3"
 members = [
     "crates/trama-acp",
+    "crates/trama-cli",
     "crates/trama-core",
     "crates/trama-db",
+    "crates/trama-jev",
     "crates/trama-llm",
+    "crates/trama-runtime",
     "crates/trama-sync",
 ]
 
@@ -17,19 +20,32 @@ repository = "https://github.com/FelipeOFF/trama"
 publish = false
 
 [workspace.dependencies]
+trama-acp = { path = "crates/trama-acp" }
 trama-core = { path = "crates/trama-core" }
+trama-db = { path = "crates/trama-db" }
+trama-jev = { path = "crates/trama-jev" }
+trama-llm = { path = "crates/trama-llm" }
+trama-runtime = { path = "crates/trama-runtime" }
 trama-sync = { path = "crates/trama-sync" }
 # O ACP v2 fica atrás de um feature instável, que pode mudar numa versão minor, como o status
-# de login, o `plan_removed`, o `session/options` e a config inicial da sessão (G10).
-agent-client-protocol = { version = "=5.3.0", features = ["unstable_auth_status", "unstable_plan_operations", "unstable_protocol_v2", "unstable_session_options"] }
+# de login, o `plan_removed`, o `session/options` e a config inicial da sessão (G10). Os
+# subagentes do ACP v1 também (H35).
+agent-client-protocol = { version = "=5.3.0", features = ["unstable_auth_status", "unstable_plan_operations", "unstable_protocol_v2", "unstable_session_options", "unstable_subagents"] }
 automerge = "0.12"
 base64 = "0.23"
 chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc", "getrandom", "zeroize"] }
+clap = { version = "4.5", features = ["derive"] }
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 futures-core = "0.3"
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 getrandom = "0.4"
 ignore = "0.4"
+indexmap = { version = "2", features = ["serde"] }
+jiff = "0.2"
+# O terminal das tools roda cada comando num PTY novo, como líder de uma sessão com o PTY de terminal
+# de controle.
+pty-process = { version = "0.5", features = ["async"] }
+regex = "1"
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2", "system-proxy"] }
 rusqlite = { version = "0.43", features = ["bundled"] }
 rustix = { version = "1", features = ["process"] }

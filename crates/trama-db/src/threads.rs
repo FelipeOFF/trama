@@ -54,7 +54,7 @@ fn read_thread(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawThread> {
     })
 }
 
-fn clean_title(title: Option<&str>) -> Option<String> {
+pub fn clean_title(title: Option<&str>) -> Option<String> {
     title
         .map(str::trim)
         .filter(|title| !title.is_empty())

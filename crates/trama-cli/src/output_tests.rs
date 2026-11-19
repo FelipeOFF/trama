@@ -1,0 +1,416 @@
+// Asserções e preparação de fixtures devem falhar imediatamente no teste.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stderr)]
+
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use std::path::PathBuf;
+use trama_core::{
+    CompactionMethod, FailureCategory, ModelRef, RunnerId, StopReason, ThreadId, Timestamp,
+    TokenUsage, Turn, TurnId, TurnState,
+};
+
+use trama_core::CheckoutId;
+use trama_core::external::{ExternalContent, ExternalEvent, MessageKind, Patch, ToolCallPatch};
+use trama_runtime::{SyncWarning, TurnEvent};
+
+use super::{CANCELLED, COMPLETED, FAILED, Output, status};
+
+fn output(json: bool) -> Output<Vec<u8>, Vec<u8>> {
+    Output::new(Vec::new(), Vec::new(), json)
+}
+
+fn shown(output: &Output<Vec<u8>, Vec<u8>>) -> (String, String) {
+    (
+        String::from_utf8(output.out.clone()).unwrap(),
+        String::from_utf8(output.err.clone()).unwrap(),
+    )
+}
+
+fn turn(state: TurnState, usage: Option<TokenUsage>) -> Turn {
+    Turn {
+        id: TurnId::new(),
+        thread_id: ThreadId::new(),
+        index: 0,
+        runner_id: RunnerId::new(),
+        model: ModelRef {
+            provider_id: "anthropic".to_owned(),
+            model_id: "claude-opus-5-5".to_owned(),
+            effort: None,
+        },
+        state,
+        usage,
+        started_at: Timestamp::from_millis(0),
+        finished_at: Some(Timestamp::from_millis(1)),
+    }
+}
+
+fn text(text: &str) -> TurnEvent {
+    TurnEvent::Text {
+        index: 0,
+        text: text.to_owned(),
+    }
+}
+
+fn retrying(wait: Duration) -> TurnEvent {
+    TurnEvent::Retrying {
+        attempt: 1,
+        wait,
+        category: FailureCategory::Overloaded,
+        message: "Overloaded".to_owned(),
+    }
+}
+
+#[test]
+fn the_exit_status_follows_the_final_state_of_the_turn() {
+    let failed = TurnState::Failed {
+        category: FailureCategory::Network,
+        message: "caiu".to_owned(),
+        resume_at: None,
+    };
+    let completed = TurnState::Completed {
+        stop: StopReason::MaxTokens,
+    };
+
+    assert_eq!(status(&completed), COMPLETED);
+    assert_eq!(status(&failed), FAILED);
+    assert_eq!(status(&TurnState::Cancelled), CANCELLED);
+    assert_eq!((COMPLETED, FAILED, CANCELLED), (0, 1, 130));
+}
+
+#[test]
+fn a_new_attempt_is_shown_when_it_repeats_shown_text_or_waits_three_seconds() {
+    let mut output = output(false);
+
+    output.event(&retrying(Duration::from_millis(200)));
+    let silent = shown(&output).1;
+    output.event(&retrying(Duration::from_secs(3)));
+    output.event(&text("Olá"));
+    output.event(&retrying(Duration::from_millis(200)));
+
+    assert_eq!(
+        silent, "",
+        "uma espera curta sem texto mostrado é silenciosa"
+    );
+    assert_eq!(
+        shown(&output),
+        (
+            "Olá\n".to_owned(),
+            "· nova tentativa (1) em 3,0 s: Overloaded\n· nova tentativa (1) em 0,2 s: Overloaded\n"
+                .to_owned()
+        )
+    );
+}
+
+#[test]
+fn each_thinking_block_is_announced_once_on_stderr() {
+    let mut output = output(false);
+    let thinking = |index| TurnEvent::Thinking {
+        index,
+        text: "hmm".to_owned(),
+    };
+
+    for event in [thinking(0), thinking(0), text("Oi"), thinking(1)] {
+        output.event(&event);
+    }
+
+    assert_eq!(
+        shown(&output),
+        ("Oi".to_owned(), "· pensando…\n· pensando…\n".to_owned())
+    );
+}
+
+#[test]
+fn each_tool_gets_a_short_line_on_stderr_and_the_reply_resumes_on_a_new_line() {
+    let mut output = output(false);
+    let tool = |name: &str, summary: &str| TurnEvent::ToolStarted {
+        id: format!("toolu_{name}"),
+        name: name.to_owned(),
+        summary: summary.to_owned(),
+    };
+
+    for event in [
+        text("Vou ler."),
+        tool("read_file", "src/main.rs"),
+        tool("apaga_tudo", ""),
+        text("Li."),
+    ] {
+        output.event(&event);
+    }
+
+    assert_eq!(
+        shown(&output),
+        (
+            "Vou ler.\nLi.".to_owned(),
+            "· read_file src/main.rs\n· apaga_tudo\n".to_owned()
+        )
+    );
+}
+
+#[test]
+fn a_reply_that_stopped_short_or_was_cancelled_says_why_on_stderr() {
+    let cases = [
+        (
+            StopReason::MaxTokens,
+            "· a resposta parou no limite de saída do modelo\n",
+        ),
+        (StopReason::Refusal, "· o modelo recusou responder\n"),
+        (StopReason::EndTurn, ""),
+    ];
+    for (stop, note) in cases {
+        let mut output = output(false);
+        output.event(&text("linha\n"));
+        output.outcome(&turn(TurnState::Completed { stop }, None));
+        assert_eq!(shown(&output), ("linha\n".to_owned(), note.to_owned()));
+    }
+
+    let mut output = output(false);
+    output.event(&text("Ol"));
+    output.outcome(&turn(TurnState::Cancelled, None));
+    assert_eq!(
+        shown(&output),
+        ("Ol\n".to_owned(), "· turno cancelado\n".to_owned())
+    );
+}
+
+#[test]
+fn json_holds_only_the_result_with_the_failure_and_its_resume_time() {
+    let mut output = in_utc(true);
+    let failed = turn(
+        TurnState::Failed {
+            category: FailureCategory::RateLimited,
+            message: "API Error: 429 devagar".to_owned(),
+            resume_at: Some(Timestamp::from_millis(1_763_316_000_000)),
+        },
+        Some(TokenUsage {
+            input: 3,
+            output: 0,
+            cache_read: 1,
+            cache_write: 2,
+        }),
+    );
+
+    output.event(&text("parcial"));
+    output.outcome(&failed);
+
+    let (out, err) = shown(&output);
+    let result: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(
+        result,
+        json!({
+            "thread": failed.thread_id.to_string(),
+            "turn": failed.id.to_string(),
+            "state": "failed",
+            "stop_reason": null,
+            "failure": {
+                "category": "rate_limited",
+                "message": "API Error: 429 devagar",
+                "resume_at": 1_763_316_000_000_i64,
+            },
+            "usage": { "input": 3, "output": 0, "cache_read": 1, "cache_write": 2 },
+        })
+    );
+    assert_eq!(out.lines().count(), 1);
+    assert_eq!(
+        err,
+        "erro: rate_limited: API Error: 429 devagar\n\
+         · o limite de uso volta em 2025-11-16 18:00:00 +00:00\n"
+    );
+}
+
+#[test]
+fn leaving_on_the_second_ctrl_c_closes_the_reply_line_and_says_so() {
+    let mut output = output(false);
+    output.event(&text("Olá"));
+
+    output.abandoned();
+
+    assert_eq!(
+        shown(&output),
+        (
+            "Olá\n".to_owned(),
+            "· saindo sem esperar o turno terminar\n".to_owned()
+        )
+    );
+}
+
+/// 2026-11-18 15:04:05 UTC.
+const RESUME_AT: Timestamp = Timestamp::from_millis(1_795_014_245_000);
+
+fn in_utc(json: bool) -> Output<Vec<u8>, Vec<u8>> {
+    let mut output = output(json);
+    output.zone = jiff::tz::TimeZone::UTC;
+    output
+}
+
+#[test]
+fn a_waiting_turn_shows_when_it_continues_and_says_when_it_resumed() {
+    let mut output = in_utc(false);
+    output.event(&text("Olá"));
+
+    output.event(&TurnEvent::Waiting {
+        resume_at: RESUME_AT,
+    });
+    output.event(&TurnEvent::Resumed);
+
+    assert_eq!(
+        shown(&output),
+        (
+            "Olá\n".to_owned(),
+            "· limite de uso: o turno continua em 2026-11-18 15:04:05 +00:00 (Ctrl-C cancela)\n\
+             · o limite de uso voltou: o turno continua\n"
+                .to_owned()
+        )
+    );
+}
+
+#[test]
+fn a_usage_limit_without_auto_resume_shows_when_the_limit_returns() {
+    let mut output = in_utc(false);
+
+    output.outcome(&turn(
+        TurnState::Failed {
+            category: FailureCategory::RateLimited,
+            message: "API Error: 429 limite".to_owned(),
+            resume_at: Some(RESUME_AT),
+        },
+        None,
+    ));
+
+    assert_eq!(
+        shown(&output).1,
+        "erro: rate_limited: API Error: 429 limite\n\
+         · o limite de uso volta em 2026-11-18 15:04:05 +00:00\n"
+    );
+}
+
+fn agent(message: &str, piece: &str) -> TurnEvent {
+    TurnEvent::External(ExternalEvent::MessageChunk {
+        kind: MessageKind::Agent,
+        message_id: message.to_owned(),
+        content: ExternalContent::Text {
+            text: piece.to_owned(),
+        },
+    })
+}
+
+#[test]
+fn the_messages_of_the_agent_go_to_stdout_in_paragraphs_and_tool_calls_to_stderr() {
+    let mut output = output(false);
+    let tool = TurnEvent::External(ExternalEvent::ToolCall(ToolCallPatch {
+        title: Patch::Set("Ler main.rs".to_owned()),
+        ..ToolCallPatch::new("call-1")
+    }));
+
+    for event in [
+        agent("msg-1", "Vou ler."),
+        tool,
+        agent("msg-2", "Pronto."),
+        agent("msg-3", "Mais\n"),
+    ] {
+        output.event(&event);
+    }
+
+    assert_eq!(
+        shown(&output),
+        (
+            "Vou ler.\n\nPronto.\n\nMais\n".to_owned(),
+            "· Ler main.rs\n".to_owned()
+        )
+    );
+}
+
+#[test]
+fn with_json_the_messages_of_the_agent_stay_out_of_stdout() {
+    let mut output = output(true);
+
+    output.event(&agent("msg-1", "Vou ler."));
+    output.event(&agent("msg-2", "Pronto."));
+
+    assert_eq!(shown(&output), (String::new(), String::new()));
+}
+
+#[test]
+fn the_jev_compaction_and_its_fallback_get_a_line_on_stderr() {
+    let mut output = output(false);
+
+    output.event(&text("Lendo"));
+    output.event(&TurnEvent::JevFallback {
+        message: "o Jev recusou o request (500): indisponível".to_owned(),
+    });
+    output.event(&TurnEvent::Compacted {
+        method: CompactionMethod::Jev,
+    });
+
+    assert_eq!(
+        shown(&output),
+        (
+            "Lendo\n".to_owned(),
+            "· o Jev não compactou a thread (o Jev recusou o request (500): indisponível); vale \
+             o método da referência\n\
+             · a thread foi compactada (Jev)\n"
+                .to_owned()
+        )
+    );
+}
+
+#[test]
+fn the_sync_after_the_turn_shows_its_warnings_and_its_failure() {
+    let mut output = output(false);
+    let checkout = CheckoutId::new();
+
+    output.event(&TurnEvent::Synced {
+        warnings: vec![
+            SyncWarning::NotWritable {
+                reason: "somente leitura".to_owned(),
+            },
+            SyncWarning::RepositoryNotWritable {
+                checkout,
+                reason: "sem permissão".to_owned(),
+            },
+            SyncWarning::Postponed {
+                checkout,
+                path: PathBuf::from("src/main.rs"),
+                reason: trama_db::PostponeReason::Changed,
+            },
+            SyncWarning::RepositorySkipped {
+                checkout,
+                reason: "a pasta sumiu".to_owned(),
+            },
+        ],
+    });
+    output.event(&TurnEvent::SyncFailed {
+        message: "o banco está ocupado".to_owned(),
+    });
+
+    assert_eq!(
+        shown(&output).1,
+        "· o checkout não aceita escrita: somente leitura\n\
+         · um repositório do checkout não aceita escrita: sem permissão\n\
+         · src/main.rs ficou para o próximo sync: o arquivo mudou no disco depois do último sync\n\
+         · um repositório do checkout ficou fora do sync: a pasta sumiu\n\
+         · o checkout não foi sincronizado com a árvore: o banco está ocupado\n"
+    );
+}
+
+#[test]
+fn the_repeat_guard_notices_go_to_stderr_after_the_open_line() {
+    let mut output = output(false);
+
+    output.event(&text("Lendo"));
+    output.event(&TurnEvent::RepeatedToolCall {
+        name: "read_file".to_owned(),
+    });
+    output.event(&TurnEvent::ToolLoopStopped {
+        name: "read_file".to_owned(),
+    });
+
+    let (out, err) = shown(&output);
+    assert_eq!(out, "Lendo\n");
+    assert_eq!(
+        err,
+        "· aviso: `read_file` rodou com a mesma entrada em 3 rodadas seguidas, sem mudança no \
+         disco\n\
+         · o turno parou: depois do aviso sobre `read_file`, 2 rodadas passaram sem edição\n"
+    );
+}

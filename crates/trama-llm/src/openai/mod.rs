@@ -62,6 +62,9 @@ pub struct OpenAi {
     websocket: Option<WebSocket>,
     /// O backend do `ChatGPT`, com o catálogo de modelos. Só a `OpenAI` tem.
     catalog_url: Option<String>,
+    /// Se os modelos aceitam tool call livre: os da `OpenAI` e do `ChatGPT`, não os de um serviço
+    /// compatível.
+    freeform_tools: bool,
     env: EnvLookup,
 }
 
@@ -88,6 +91,7 @@ impl OpenAi {
             dialect: Dialect::Api,
             websocket: Some(WebSocket::new(DEFAULT_WEBSOCKET_URL, http::CONNECT_TIMEOUT)),
             catalog_url: Some(CHATGPT_BASE_URL.to_owned()),
+            freeform_tools: true,
             env: Arc::new(|name| {
                 std::env::var_os(name).map(|value| value.to_string_lossy().into_owned())
             }),
@@ -102,6 +106,7 @@ impl OpenAi {
             // O WebSocket é só da OpenAI e do ChatGPT (F23).
             websocket: None,
             catalog_url: None,
+            freeform_tools: false,
             ..Self::with_credential(credential).with_base_url(base_url)
         }
     }
@@ -226,8 +231,16 @@ impl OpenAi {
         Ok(listing
             .data
             .into_iter()
-            .map(|listed| catalog::model(listed.id, &catalog))
+            .map(|listed| self.offered(catalog::model(listed.id, &catalog)))
             .collect())
+    }
+
+    /// O modelo como o provider o oferece, com a tool call livre que ele aceita.
+    fn offered(&self, model: Model) -> Model {
+        Model {
+            freeform_tools: self.freeform_tools,
+            ..model
+        }
     }
 
     /// O catálogo do backend do `ChatGPT`, pedido com a chave de API, como na referência. Sem ele
@@ -258,7 +271,7 @@ impl OpenAi {
         .await?;
         Ok(listed
             .iter()
-            .map(|model| catalog::fixed(&model.slug).unwrap_or_else(|| model.model()))
+            .map(|model| self.offered(catalog::fixed(&model.slug).unwrap_or_else(|| model.model())))
             .collect())
     }
 }
@@ -290,6 +303,7 @@ impl Provider for OpenAi {
     }
 
     fn stream(&self, request: Request, cancel: CancellationToken) -> EventStream {
+        let retries = request.retry_attempts;
         let request = crate::api_request::ApiRequest::from(request);
         let provider = self.clone();
         let body = request::body(&request, self.dialect);
@@ -298,44 +312,51 @@ impl Provider for OpenAi {
             .websocket_for(&request)
             .map(|(websocket, thread)| (websocket, thread, websocket::response_create(&body)));
         let body = body.to_string();
-        stream::spawn_with(cancel, self.service.retry, self.transient, move || {
-            // Cada tentativa resolve a chave de novo e monta o request do zero.
-            let provider = provider.clone();
-            let body = body.clone();
-            let websocket = websocket.clone();
-            async move {
-                let bearer = provider.service.credential.bearer().await?;
-                // O WebSocket só existe na OpenAI e no ChatGPT, que sempre têm chave.
-                if let (Some((websocket, thread, message)), Some(bearer)) = (websocket, &bearer) {
-                    let mut headers = provider.service.headers.map(Some(thread))?;
-                    headers.extend(bearer.headers.clone());
-                    match websocket.open(thread, &bearer.key, headers, &message).await {
-                        Ok(attempt) => return Ok(Transport::WebSocket(attempt)),
-                        // A credencial recusada no WebSocket seria recusada no SSE também.
-                        Err(failure) if failure.category == FailureCategory::Authentication => {
-                            return Err(failure);
+        stream::spawn_with(
+            cancel,
+            self.service.retry,
+            retries,
+            self.transient,
+            move || {
+                // Cada tentativa resolve a chave de novo e monta o request do zero.
+                let provider = provider.clone();
+                let body = body.clone();
+                let websocket = websocket.clone();
+                async move {
+                    let bearer = provider.service.credential.bearer().await?;
+                    // O WebSocket só existe na OpenAI e no ChatGPT, que sempre têm chave.
+                    if let (Some((websocket, thread, message)), Some(bearer)) = (websocket, &bearer)
+                    {
+                        let mut headers = provider.service.headers.map(Some(thread))?;
+                        headers.extend(bearer.headers.clone());
+                        match websocket.open(thread, &bearer.key, headers, &message).await {
+                            Ok(attempt) => return Ok(Transport::WebSocket(attempt)),
+                            // A credencial recusada no WebSocket seria recusada no SSE também.
+                            Err(failure) if failure.category == FailureCategory::Authentication => {
+                                return Err(failure);
+                            }
+                            Err(_) => {}
                         }
-                        Err(_) => {}
                     }
+                    let mut http = provider
+                        .service
+                        .bearer_request(
+                            reqwest::Method::POST,
+                            "/responses",
+                            thread,
+                            bearer.as_ref().map(|bearer| bearer.key.as_str()),
+                        )?
+                        .header("content-type", "application/json")
+                        .body(body);
+                    if let Some(bearer) = bearer {
+                        http = http.headers(bearer.headers);
+                    }
+                    http::open(http, events::Responses::default(), failure::error_response)
+                        .await
+                        .map(Transport::Sse)
                 }
-                let mut http = provider
-                    .service
-                    .bearer_request(
-                        reqwest::Method::POST,
-                        "/responses",
-                        thread,
-                        bearer.as_ref().map(|bearer| bearer.key.as_str()),
-                    )?
-                    .header("content-type", "application/json")
-                    .body(body);
-                if let Some(bearer) = bearer {
-                    http = http.headers(bearer.headers);
-                }
-                http::open(http, events::Responses::default(), failure::error_response)
-                    .await
-                    .map(Transport::Sse)
-            }
-        })
+            },
+        )
     }
 }
 

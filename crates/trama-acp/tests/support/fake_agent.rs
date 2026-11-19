@@ -58,8 +58,14 @@ enum Step {
     Stderr(String),
     /// Sobe este comando como filho, sem stdio, e anota o pid dele em `spawned`.
     Spawn(Vec<String>),
+    WriteFile {
+        path: PathBuf,
+        content: String,
+    },
     /// Espera tantos milissegundos.
     SleepMs(u64),
+    /// Espera o teste liberar esta etapa criando o arquivo.
+    WaitForFile(PathBuf),
     /// Manda um pedido ao cliente, como `session/request_permission`, sem esperar a resposta.
     Request {
         id: Value,
@@ -190,7 +196,9 @@ impl FakeAgent {
             }
             Step::Stderr(text) => std::io::stderr().write_all(text.as_bytes())?,
             Step::Spawn(command) => return self.spawn(&command).map(|()| None),
+            Step::WriteFile { path, content } => std::fs::write(path, content)?,
             Step::SleepMs(millis) => std::thread::sleep(Duration::from_millis(millis)),
+            Step::WaitForFile(path) => wait_for_file(&path)?,
             Step::Request { id, method, params } => {
                 self.write(
                     &json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}),
@@ -281,4 +289,16 @@ impl FakeAgent {
         writeln!(self.output, "{message}")?;
         self.output.flush()
     }
+}
+
+fn wait_for_file(path: &Path) -> std::io::Result<()> {
+    while !path.exists() {
+        if !path.parent().is_some_and(Path::is_dir) {
+            return Err(std::io::Error::other(
+                "fake agent: synchronization directory disappeared",
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    Ok(())
 }

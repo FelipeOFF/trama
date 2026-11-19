@@ -1,0 +1,415 @@
+//! O turno de provider em rodadas (H04, H28): cada rodada manda um request montado do transcript
+//! gravado e roda as tools que o modelo pede; o turno termina quando o modelo para sem pedir
+//! tool, e o fim do último stream fecha o turno. O turno fica reservado para o runtime enquanto
+//! anda (H10), e um limite de uso com horário de volta o deixa em `waiting` até lá (H07, D17).
+
+use std::ops::ControlFlow;
+use std::sync::Arc;
+use std::time::Duration;
+
+use tokio::sync::mpsc;
+use trama_core::{ContentBlock, Message, Role, StopReason, Timestamp, TokenUsage, Turn, TurnState};
+use trama_db::TurnReply;
+use trama_llm::{CancellationToken, Failure, Outcome, Request};
+
+use crate::compaction::{CompactionSettings, Compactor, View};
+use crate::model::TurnModel;
+use crate::owner;
+use crate::projection;
+use crate::reload::Reload;
+use crate::repeat_guard::{self, RepeatGuard, Verdict};
+use crate::round::{self, Round, RoundEnd, TurnContext};
+use crate::runtime::Inner;
+use crate::system_prompt;
+use crate::tools::{self, TerminalSettings};
+use crate::{RuntimeError, Settings, SettingsError, TurnEvent, TurnOutcome};
+use crate::{disk_state, lease};
+
+/// A setting da retomada automática (D17), ligada por padrão.
+///
+/// Ligada, um limite de uso com horário de volta espera em `waiting` e retoma o turno no horário;
+/// desligada, o turno termina `failed` com o horário gravado.
+pub const AUTO_RESUME_SETTING: &str = "auto_resume";
+
+/// O que as settings do workspace decidem num turno de provider.
+#[derive(Debug, Clone)]
+pub struct TurnSettings {
+    /// A [`AUTO_RESUME_SETTING`].
+    pub auto_resume: bool,
+    /// O método da compactação da thread e os parâmetros do Jev (H25, H26).
+    pub compaction: CompactionSettings,
+    /// As do terminal.
+    pub terminal: TerminalSettings,
+}
+
+impl TurnSettings {
+    /// As settings do turno; um valor do tipo errado é recusado com a chave dele.
+    pub fn read(settings: &Settings) -> Result<Self, SettingsError> {
+        Ok(Self {
+            auto_resume: settings.get(AUTO_RESUME_SETTING)?.unwrap_or(true),
+            compaction: CompactionSettings::read(settings)?,
+            terminal: TerminalSettings::read(settings)?,
+        })
+    }
+}
+
+/// Reserva o turno e o executa. Sem o modelo pronto, como quando o catálogo do provider falhou,
+/// o turno termina com a falha. Se outro processo o encerrou porque a reserva venceu, vale o que
+/// ele gravou.
+pub async fn run(
+    inner: Arc<Inner>,
+    turn: Turn,
+    model: Result<TurnModel, Failure>,
+    settings: TurnSettings,
+    cancel: CancellationToken,
+    events: mpsc::UnboundedSender<TurnEvent>,
+) -> Result<TurnOutcome, RuntimeError> {
+    lease::run(
+        &inner,
+        turn.id,
+        cancel.clone(),
+        rounds(Arc::clone(&inner), turn, model, settings, cancel, events),
+    )
+    .await
+}
+
+async fn rounds(
+    inner: Arc<Inner>,
+    turn: Turn,
+    model: Result<TurnModel, Failure>,
+    settings: TurnSettings,
+    cancel: CancellationToken,
+    events: mpsc::UnboundedSender<TurnEvent>,
+) -> Result<TurnOutcome, RuntimeError> {
+    let model = match model {
+        Ok(model) => model,
+        Err(failure) => {
+            let state = round::final_state(Outcome::Failed(failure));
+            return close(&inner, &turn, None, state, None).await;
+        }
+    };
+    let (context, system) = start(inner, turn, &model, &settings, cancel, events).await?;
+    Box::pin(follow_rounds(
+        context,
+        model,
+        Reload::new(settings),
+        &system,
+    ))
+    .await
+}
+
+/// As rodadas do turno até ele fechar. Cada rodada relê as settings (H53) e o transcript, com as
+/// mensagens que a fila entregou, e o passa pelo compactador das settings dela.
+async fn follow_rounds(
+    mut context: TurnContext,
+    mut model: TurnModel,
+    mut reload: Reload,
+    system: &str,
+) -> Result<TurnOutcome, RuntimeError> {
+    let thread = context.turn.thread_id;
+    let mut usage = None;
+    let mut retry_attempts = 0;
+    let mut guard = RepeatGuard::default();
+    let mut disk = None;
+    let mut warning = None;
+    loop {
+        reload.round(&mut context, &mut model)?;
+        let (context, model) = (&context, &model);
+        let jev = reload
+            .settings
+            .compaction
+            .jev(context.inner.providers.credentials());
+        let compactor = Compactor::for_turn(&context.turn, model, jev);
+        let transcript = context
+            .inner
+            .db
+            .run(move |db| db.load_transcript(thread))
+            .await?;
+        let build = |view| request(context, model, view, system, warning.as_ref());
+        let prepared = compactor.prepare(context, model, transcript, build).await?;
+        usage = added(usage, prepared.usage);
+        let Some(mut request) = prepared.request else {
+            return close(
+                &context.inner,
+                &context.turn,
+                None,
+                TurnState::Cancelled,
+                usage,
+            )
+            .await;
+        };
+        request.retry_attempts = retry_attempts;
+        let mut round = Round::new(context);
+        let end = round
+            .run(model.provider.stream(request, context.cancel.clone()))
+            .await;
+        usage = added(usage, round.usage());
+        let end = end?;
+        Compactor::finish_round(context, round.take_compacted(), prepared.through, &end).await?;
+        if let Some(state) = brake(context, &mut guard, &mut disk, &mut warning, &end).await? {
+            return close(&context.inner, &context.turn, None, state, usage).await;
+        }
+        let ControlFlow::Break((reply, state)) =
+            after_round(context, end, usage, &mut retry_attempts).await?
+        else {
+            continue;
+        };
+        return close(&context.inner, &context.turn, reply, state, usage).await;
+    }
+}
+
+/// Leva o turno a `streaming` e monta o que as rodadas dividem: as tools do modelo, o prompt de
+/// sistema e as instruções aninhadas do turno.
+async fn start(
+    inner: Arc<Inner>,
+    turn: Turn,
+    model: &TurnModel,
+    settings: &TurnSettings,
+    cancel: CancellationToken,
+    events: mpsc::UnboundedSender<TurnEvent>,
+) -> Result<(TurnContext, String), RuntimeError> {
+    let (thread, id) = (turn.thread_id, turn.id);
+    let (root, settings_root) = inner
+        .db
+        .write(thread, move |db, version| {
+            db.advance_turn(id, TurnState::Streaming, None, version)?;
+            let workspace = db.thread(thread)?.workspace_id;
+            let root = db.thread_scope(thread)?.root;
+            Ok((root, db.workspace_root(workspace)?))
+        })
+        .await?;
+    let workspace_root = settings_root.clone().unwrap_or_else(|| root.clone());
+    owner::read_queue(&inner, &turn, &events).await?;
+    let (system, instructions) = system_prompt::for_turn(&inner, &turn).await?;
+    let context = TurnContext {
+        tools: Arc::new(inner.tools.for_model(model.model.freeform_tools)),
+        inner,
+        turn,
+        cancel,
+        events,
+        root,
+        workspace_root,
+        settings_root,
+        instructions,
+        auto_resume: settings.auto_resume,
+        terminal: settings.terminal,
+    };
+    Ok((context, system))
+}
+
+/// Conta a rodada que terminou no freio de repetição (H15): grava no transcript o aviso, que o
+/// modelo lê na rodada seguinte, ou, depois dele, o aviso de parada. Devolve o estado final quando
+/// o turno para. Mensagens da fila reiniciam o freio, sem contar a rodada que as antecedeu.
+async fn brake(
+    context: &TurnContext,
+    guard: &mut RepeatGuard,
+    disk: &mut Option<u64>,
+    warning: &mut Option<Message>,
+    end: &RoundEnd,
+) -> Result<Option<TurnState>, RuntimeError> {
+    if matches!(end, RoundEnd::Close { .. }) {
+        return Ok(None);
+    }
+    if matches!(end, RoundEnd::Tools)
+        && owner::read_queue(&context.inner, &context.turn, &context.events).await?
+    {
+        *guard = RepeatGuard::default();
+        *disk = None;
+        *warning = None;
+        return Ok(None);
+    }
+    let (thread, id) = (context.turn.thread_id, context.turn.id);
+    let transcript = context
+        .inner
+        .db
+        .run(move |db| db.load_transcript(thread))
+        .await?;
+    let calls = repeat_guard::last_round(&transcript, &context.tools);
+    if calls.iter().any(|call| call.edited) {
+        *guard = RepeatGuard::default();
+        *disk = None;
+        *warning = None;
+        return Ok(None);
+    }
+    if !matches!(end, RoundEnd::Tools) {
+        return Ok(None);
+    }
+    let current = disk_state::snapshot(context.root.clone()).await;
+    if current.is_none() || disk.is_some_and(|previous| Some(previous) != current) {
+        guard.disk_changed();
+    }
+    *disk = current;
+    let verdict = guard.observe(&calls);
+    if current.is_none() {
+        guard.disk_changed();
+    }
+    let (notice, event, end) = match verdict {
+        Verdict::Continue => return Ok(None),
+        Verdict::Warn { name } => (
+            repeat_guard::warning(&name),
+            TurnEvent::RepeatedToolCall { name },
+            None,
+        ),
+        // O último pedido do modelo foi de tools; o turno para sem mandar os resultados a ele.
+        Verdict::Stop { name } => (
+            repeat_guard::stopped(&name),
+            TurnEvent::ToolLoopStopped { name },
+            Some(TurnState::Completed {
+                stop: StopReason::ToolUse,
+            }),
+        ),
+    };
+    let content = vec![ContentBlock::Text { text: notice }];
+    *warning = Some(
+        context
+            .inner
+            .db
+            .write(thread, move |db, version| {
+                db.append_message(id, Role::User, content.clone(), version)
+            })
+            .await?,
+    );
+    context.notify(event);
+    Ok(end)
+}
+
+async fn after_round(
+    context: &TurnContext,
+    end: RoundEnd,
+    usage: Option<TokenUsage>,
+    retry_attempts: &mut u32,
+) -> Result<ControlFlow<(Option<TurnReply>, TurnState)>, RuntimeError> {
+    let closing = match end {
+        RoundEnd::Tools => {
+            *retry_attempts = 0;
+            return Ok(ControlFlow::Continue(()));
+        }
+        RoundEnd::Retry { attempt, wait } => {
+            *retry_attempts = attempt;
+            tokio::select! {
+                () = tokio::time::sleep(wait) => return Ok(ControlFlow::Continue(())),
+                () = context.cancel.cancelled() => (None, TurnState::Cancelled),
+            }
+        }
+        RoundEnd::Wait { resume_at, reply } => {
+            if wait_for_limit(context, reply, resume_at, usage).await? {
+                return Ok(ControlFlow::Continue(()));
+            }
+            (None, TurnState::Cancelled)
+        }
+        RoundEnd::Close { state, reply } => (reply, state),
+    };
+    Ok(ControlFlow::Break(closing))
+}
+
+/// Espera o limite de uso voltar (H07, D17): grava o turno em `waiting` com a resposta e o uso até
+/// aqui, espera o horário de volta e leva o turno de volta a `streaming`. Devolve `false` se o
+/// turno foi cancelado durante a espera.
+async fn wait_for_limit(
+    context: &TurnContext,
+    reply: TurnReply,
+    resume_at: Timestamp,
+    usage: Option<TokenUsage>,
+) -> Result<bool, RuntimeError> {
+    let (thread, id) = (context.turn.thread_id, context.turn.id);
+    context
+        .inner
+        .db
+        .write(thread, move |db, version| {
+            db.pause_turn(id, Some(reply.clone()), resume_at, usage, version)
+        })
+        .await?;
+    context.notify(TurnEvent::Waiting { resume_at });
+    if !until(context, resume_at).await {
+        return Ok(false);
+    }
+    context
+        .inner
+        .db
+        .write(thread, move |db, version| db.resume_turn(id, version))
+        .await?;
+    context.notify(TurnEvent::Resumed);
+    Ok(true)
+}
+
+/// Espera o relógio chegar a `resume_at`, conferindo-o a cada intervalo: o relógio do sistema
+/// anda enquanto o computador dorme, e a espera do tokio não. Devolve `false` se o turno é
+/// cancelado antes.
+async fn until(context: &TurnContext, resume_at: Timestamp) -> bool {
+    loop {
+        let now = context.inner.clock.now();
+        let left = resume_at.as_millis().saturating_sub(now.as_millis());
+        let Ok(left @ 1..) = u64::try_from(left) else {
+            return true;
+        };
+        let nap = Duration::from_millis(left).min(context.inner.resume_check);
+        tokio::select! {
+            () = tokio::time::sleep(nap) => {}
+            () = context.cancel.cancelled() => return false,
+        }
+    }
+}
+
+/// O request da rodada, montado da thread como o último marcador a deixa, com o prompt de sistema
+/// e as tools do turno.
+fn request(
+    context: &TurnContext,
+    model: &TurnModel,
+    view: View,
+    system: &str,
+    warning: Option<&Message>,
+) -> Request {
+    let turn = &context.turn;
+    let mut messages = view.messages;
+    // Keep the persisted warning literal when a compaction replaces its message.
+    if let Some(warning) = warning
+        && !messages.iter().any(|message| message.id == warning.id)
+    {
+        messages.push(warning.clone());
+    }
+    if !model.model.freeform_tools {
+        projection::freeform_as_json(&mut messages);
+    }
+    let mut request = Request::new(&turn.model.model_id, messages, model.max_output_tokens());
+    request.compacted = view.native;
+    request.thinking = model.thinking();
+    request.system = Some(system.to_owned());
+    request.thread = Some(turn.thread_id);
+    request.tools = context.tools.definitions();
+    if context.terminal.sandbox {
+        tools::describe_sandbox(&mut request.tools);
+    }
+    request
+}
+
+/// Fecha o turno: a resposta final, o estado e o uso de todas as rodadas numa transação só.
+async fn close(
+    inner: &Inner,
+    turn: &Turn,
+    reply: Option<TurnReply>,
+    state: TurnState,
+    usage: Option<TokenUsage>,
+) -> Result<TurnOutcome, RuntimeError> {
+    let id = turn.id;
+    let closed = inner
+        .db
+        .write(turn.thread_id, move |db, version| {
+            db.close_turn(id, reply.clone(), state.clone(), usage, version)
+        })
+        .await?;
+    Ok(TurnOutcome { turn: closed })
+}
+
+/// A soma do uso de duas rodadas, campo a campo.
+pub const fn added(a: Option<TokenUsage>, b: Option<TokenUsage>) -> Option<TokenUsage> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(TokenUsage {
+            input: a.input.saturating_add(b.input),
+            output: a.output.saturating_add(b.output),
+            cache_read: a.cache_read.saturating_add(b.cache_read),
+            cache_write: a.cache_write.saturating_add(b.cache_write),
+        }),
+        (Some(usage), None) | (None, Some(usage)) => Some(usage),
+        (None, None) => None,
+    }
+}

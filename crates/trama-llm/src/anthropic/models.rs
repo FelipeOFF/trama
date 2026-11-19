@@ -39,6 +39,9 @@ pub(super) struct Listed {
     id: String,
     #[serde(default)]
     display_name: Option<String>,
+    /// A linha do modelo, como `opus`; `null` num modelo fora de linha.
+    #[serde(default)]
+    line: Option<String>,
     #[serde(default)]
     max_input_tokens: Option<u64>,
     #[serde(default)]
@@ -118,6 +121,7 @@ impl Listed {
             .collect();
         Model {
             display_name: self.display_name.unwrap_or_else(|| self.id.clone()),
+            line: self.line,
             context_window: self.max_input_tokens,
             max_output_tokens: self.max_tokens,
             thinking,

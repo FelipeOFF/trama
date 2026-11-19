@@ -1,0 +1,74 @@
+use std::io;
+use std::path::PathBuf;
+
+use trama_acp::RelativeExecutable;
+use trama_core::ThreadId;
+use trama_db::DbError;
+use trama_llm::credentials::CredentialError;
+
+use crate::SettingsError;
+
+/// Erros do runtime.
+#[derive(Debug, thiserror::Error)]
+pub enum RuntimeError {
+    /// Nem `TRAMA_HOME` nem a pasta home dizem onde fica a instância.
+    #[error("não foi possível achar o diretório da instância do Trama: defina TRAMA_HOME ou HOME")]
+    NoHome,
+    /// O diretório da instância não pôde ser criado.
+    #[error("não foi possível criar o diretório da instância {}: {source}", path.display())]
+    InstanceDir { path: PathBuf, source: io::Error },
+    /// A thread dona do banco não pôde ser iniciada.
+    #[error("não foi possível iniciar a thread do banco: {0}")]
+    DbThread(io::Error),
+    /// O banco recusou a operação.
+    #[error(transparent)]
+    Db(#[from] DbError),
+    /// A thread está arquivada e não aceita prompt até ser desarquivada (D10).
+    #[error("a thread {thread} está arquivada e não aceita prompt até ser desarquivada")]
+    ThreadArchived { thread: ThreadId },
+    /// O caminho registrado do checkout da thread não existe mais (D05).
+    #[error(
+        "a thread {thread} não aceita prompt: o checkout dela não existe mais em {}; abra o \
+         checkout no caminho novo",
+        root.display()
+    )]
+    CheckoutUnavailable { thread: ThreadId, root: PathBuf },
+    /// As credenciais guardadas não puderam ser lidas ou gravadas.
+    #[error(transparent)]
+    Credentials(#[from] CredentialError),
+    /// O agente externo não subiu, não instalou ou não atendeu o pedido.
+    #[error(transparent)]
+    Agent(#[from] trama_acp::Error),
+    /// `TRAMA_CLAUDE_ACP_EXECUTABLE` não aponta um caminho absoluto.
+    #[error(transparent)]
+    AgentExecutable(#[from] RelativeExecutable),
+    /// O runtime parou antes de terminar a operação, como a thread do banco que caiu.
+    #[error("o runtime parou antes de terminar a operação")]
+    Stopped,
+    /// As settings da instância ou do workspace não puderam ser lidas.
+    #[error(transparent)]
+    Settings(#[from] SettingsError),
+    /// O provider não é um da M3a, o Claude Agent, um custom das settings nem um agente
+    /// declarado nelas.
+    #[error(
+        "o provider `{provider}` não existe: use anthropic, openai, chatgpt, google, grok, \
+         copilot, openrouter, opencode, opencode-go, claude-agent, um provider custom das \
+         settings ou um agente declarado em `agents.<id>`"
+    )]
+    UnknownProvider { provider: String },
+    /// O modelo não está no catálogo do provider.
+    #[error("o modelo `{model}` não está no catálogo do provider `{provider}`")]
+    UnknownModel { provider: String, model: String },
+}
+
+impl RuntimeError {
+    /// Se o erro é de uso: um provider ou um modelo que não existe, ou settings que não valem.
+    pub const fn is_usage(&self) -> bool {
+        matches!(
+            self,
+            Self::UnknownProvider { .. }
+                | Self::UnknownModel { .. }
+                | Self::Settings(SettingsError::Malformed { .. } | SettingsError::Invalid { .. })
+        )
+    }
+}

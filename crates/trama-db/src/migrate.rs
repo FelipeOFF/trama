@@ -61,6 +61,51 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "failure_categories",
         sql: include_str!("../migrations/0008_failure_categories.sql"),
     },
+    Migration {
+        version: 9,
+        name: "model_effort",
+        sql: include_str!("../migrations/0009_model_effort.sql"),
+    },
+    Migration {
+        version: 10,
+        name: "acp_sessions",
+        sql: include_str!("../migrations/0010_acp_sessions.sql"),
+    },
+    Migration {
+        version: 11,
+        name: "turn_leases",
+        sql: include_str!("../migrations/0011_turn_leases.sql"),
+    },
+    Migration {
+        version: 12,
+        name: "tool_outputs",
+        sql: include_str!("../migrations/0012_tool_outputs.sql"),
+    },
+    Migration {
+        version: 13,
+        name: "thread_compactions",
+        sql: include_str!("../migrations/0013_thread_compactions.sql"),
+    },
+    Migration {
+        version: 14,
+        name: "queue_successors",
+        sql: include_str!("../migrations/0014_queue_successors.sql"),
+    },
+    Migration {
+        version: 15,
+        name: "send_now_requests",
+        sql: include_str!("../migrations/0015_send_now_requests.sql"),
+    },
+    Migration {
+        version: 16,
+        name: "thread_children",
+        sql: include_str!("../migrations/0016_thread_children.sql"),
+    },
+    Migration {
+        version: 17,
+        name: "thread_metadata",
+        sql: include_str!("../migrations/0017_thread_metadata.sql"),
+    },
 ];
 
 /// A versão de schema mais nova que este binário conhece.

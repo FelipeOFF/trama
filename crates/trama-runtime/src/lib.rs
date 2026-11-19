@@ -1,0 +1,150 @@
+//! O motor do Trama: executa os turnos das threads (H01).
+//!
+//! Um [`Runtime`] abre o banco de uma [`Instance`] e é o dono único dele: a conexão fica numa
+//! thread própria, e o código async fala com ela por mensagens. O runtime resolve o workspace de
+//! um diretório, abre threads ou manda o prompt a uma que já existe e executa os turnos delas
+//! contra o provider, gravando o parcial da resposta enquanto ela chega (H20) e o fim do turno
+//! numa transação só. O prompt de sistema é montado no início de cada turno, com as instruções
+//! pessoais e as do projeto relidas do disco (H16, H30). O runtime também lista as threads de um
+//! workspace e lê o transcript delas.
+//!
+//! O [`auth::Auth`] cuida das credenciais e dos logins da instância sem abrir o banco: as chaves
+//! de API, os logins por assinatura e o Claude Agent. A chave de cifra das credenciais fica no
+//! keychain, ou no [`KeyFile`] que [`KEY_FILE_VAR`] aponta.
+//!
+//! O turno de provider anda em rodadas (H04, H28): o modelo pede as tools nativas, que rodam
+//! assim que o input de cada uma fecha, e recebe os resultados no request seguinte, até parar
+//! sem pedir tool. Um limite de uso com horário de volta deixa o turno em `waiting` até o horário,
+//! e ele retoma sozinho nele, salvo com a retomada automática desligada nas settings (H07, D17).
+//! Cancelar o turno dá a cada tool que roda a saída de cancelamento (H22). Perto do limite de
+//! contexto do modelo, a thread é compactada (H18): pela compactação nativa na Anthropic e na
+//! `OpenAI`, por um resumo nos outros providers. Com `compaction.method` em `jev` nas settings, o
+//! Jev, o fast-jev-compaction portado no `trama-jev`, compacta em qualquer provider, tirando as
+//! tool calls antigas que não importam mais, e o método da referência só vale quando ele não
+//! compacta (H25). O marcador da compactação fica no turno, e o transcript guardado não muda (H27).
+//!
+//! O runtime reserva no banco cada turno que executa e renova a reserva enquanto ele anda (H10);
+//! um turno aberto com a reserva vencida, como o de um processo que morreu, é encerrado por quem o
+//! encontra ([`Runtime::close_expired_turn`]).
+//!
+//! O prompt mandado a uma thread com turno aberto entra na fila dela ([`Sent::Queued`]), e quem
+//! executa o turno a lê no começo dele e entre rodadas (H08, H21). O que sobra na fila no fim do
+//! turno abre o próximo, que o mesmo runtime executa até a thread ficar sem turno aberto (D15); o
+//! turno da fila de um processo que parou é assumido por quem encerra o turno vencido dele.
+//! [`Runtime::send_now`] cancela o turno aberto e abre um com a fila e o prompt (D16).
+//!
+//! Cada turno em execução tem um [`TurnHandle`]: os [`TurnEvent`]s chegam por ele enquanto o
+//! turno anda, e o [`TurnOutcome`] sai dele no fim. O CLI e a UI são clientes desta API.
+//!
+//! A cada envio, inclusive o que só entra na fila e o enviar agora, um pedido em paralelo com o
+//! turno gera o título da thread e o [`ThreadMetadata`] dela (H19), no modelo do envio ou, num
+//! provider sem pedido auxiliar, no modelo padrão. [`Runtime::wait_titles`] espera os pedidos em
+//! andamento; uma falha deles não muda o turno. A thread de um agente externo, o Claude Agent ou
+//! um declarado nas settings, fica com o título que o agente manda, e o turno de uma thread filha
+//! não é um envio.
+//!
+//! O turno roda em qualquer provider da M3a (H02), no modelo que o [`Prompt`] pede, no da thread,
+//! no das [`Settings`] do workspace ou no padrão do catálogo do primeiro provider com credencial
+//! (H17, H51), com o limite de saída e o thinking que o catálogo do provider dá ao modelo.
+//!
+//! Os arquivos de settings são conferidos ao ser lidos contra o [`SettingsSchema`], o mesmo
+//! `settings.schema.json` publicado para a pessoa e para o agente (H44), e
+//! [`Runtime::check_settings`] confere os arquivos e as settings mescladas sem rodar turno. No
+//! turno de provider, o modelo lê e muda as settings pela tool `trama_settings` (H45), que confere
+//! cada mudança do mesmo jeito antes de gravar o arquivo.
+//!
+//! Uma mudança nos arquivos de settings vale na hora no processo, venha ela da `trama_settings`,
+//! das tools de edição, do terminal ou da pessoa (H53): cada rodada do turno de provider relê as
+//! settings, e o turno de agente que a fila abre sobe de novo o agente declarado cuja declaração
+//! mudou. Um arquivo que muda para uma versão que não vale deixa o processo com a última versão
+//! válida dele, e o turno avisa em [`TurnEvent::SettingsRejected`]; uma edição do modelo que deixa
+//! as settings com problemas os recebe no resultado da tool.
+//!
+//! O Claude Agent é um provider próprio, [`CLAUDE_AGENT`], cujo modelo é a config option de
+//! modelo da sessão: o agente externo roda o turno inteiro pelo ACP. As settings declaram outros
+//! agentes ACP em [`AGENTS_SETTING`] (`agents.<id>`), com o comando, os argumentos e o ambiente
+//! extra de cada um, e `<id>/<modelo>` roda o turno neles, no ACP v2 ou no v1 (H35); o Trama não
+//! os instala. Um processo de cada agente por runtime atende as threads, cada uma com a sua
+//! sessão, retomada nos turnos seguintes; no ACP v1, cada reabertura abre uma sessão nova com o
+//! transcript que ela não viu. O conteúdo externo
+//! chega em [`TurnEvent::External`], e os pedidos do agente, em [`TurnEvent::Permission`] e
+//! [`TurnEvent::Elicitation`], com o jeito de respondê-los; sem resposta, vão como `cancelled`.
+//! Cada subagente do agente trabalha numa thread filha, ligada à thread mãe (H11): o trabalho dele
+//! chega em [`TurnEvent::Child`] e fica gravado no transcript da filha, e
+//! [`Runtime::thread_tree`] mostra a árvore de threads mãe e filhas.
+//!
+//! O crate é assíncrono, sobre tokio: o runtime precisa ser aberto e usado dentro de um runtime
+//! tokio.
+
+mod acp_turn;
+mod agent_requests;
+mod agent_title;
+mod agents;
+pub mod auth;
+mod bridge;
+mod children;
+mod claude_agent;
+mod compaction;
+mod credentials;
+mod disk_state;
+mod draft;
+mod error;
+mod instance;
+mod instructions;
+mod lease;
+mod model;
+mod nested;
+mod options;
+mod owner;
+mod projection;
+mod provider_turn;
+mod providers;
+mod recorder;
+mod regular_file;
+mod reload;
+mod repeat_guard;
+mod reply;
+mod round;
+mod runtime;
+mod settings;
+mod settings_check;
+mod system_prompt;
+mod thread_title;
+mod threads;
+mod tools;
+mod turn;
+
+#[cfg(test)]
+extern crate self as trama_runtime;
+
+#[cfg(test)]
+mod round_tests;
+
+pub use agent_requests::{ElicitationPrompt, PermissionPrompt};
+pub use agents::SECTION as AGENTS_SETTING;
+pub use claude_agent::PROVIDER as CLAUDE_AGENT;
+pub use compaction::{JEV_SETTING, METHOD_SETTING as COMPACTION_METHOD_SETTING};
+pub use credentials::{KEY_FILE_VAR, KeyFile};
+pub use error::RuntimeError;
+pub use instance::Instance;
+pub use model::{
+    ChosenModel, DEFAULT_MODEL, DEFAULT_PROVIDER, MODEL_SETTING, ModelSource, ModelSpec,
+    ModelSpecError,
+};
+pub use options::Options;
+pub use provider_turn::AUTO_RESUME_SETTING;
+pub use runtime::{Runtime, WorkspaceOpened};
+pub use settings::{
+    SCHEMA as SETTINGS_SCHEMA, Scope as SettingsScope, Settings, SettingsError, SettingsSchema,
+};
+pub use settings_check::SettingsCheck;
+pub use threads::{ThreadSummary, ThreadTree};
+pub use tools::{MAX_TERMINAL_TIMEOUT_SETTING, SANDBOX_SETTING};
+pub use trama_acp::{
+    ElicitationAnswer, ElicitationMode, ElicitationRequest, PermissionAnswer, PermissionKind,
+    PermissionOption, PermissionRequest, PermissionSubject, ReplyError, RequestId,
+};
+pub use trama_core::{CompactionMethod, ThreadMetadata};
+pub use trama_db::{OpenWarning, Opened, SyncWarning, Transcript, TurnRecord};
+pub use trama_llm::{CancellationToken, Effort};
+pub use turn::{Prompt, Sent, TurnEvent, TurnHandle, TurnOutcome};

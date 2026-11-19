@@ -16,6 +16,10 @@ _Avoid_: Projeto, repo
 Um diretório concreto de um workspace onde as threads trabalham; pode pertencer a um repositório do workspace. Cada diretório onde uma linha do tempo é montada é outro checkout.
 _Avoid_: Worktree (fora do sentido git), pasta
 
+**Ambiente**:
+Um lugar nomeado onde as tools de um turno rodam: a própria máquina (`#localmachine`) ou uma máquina, container ou VM que a pessoa cadastrou. O turno continua sendo executado na instância local.
+_Avoid_: Máquina, host, remoto, runner
+
 **Checkout indisponível**:
 Um checkout cujo caminho registrado não existe mais. Suas threads continuam visíveis, mas não aceitam prompt até a pessoa abrir o checkout no caminho novo.
 
@@ -112,6 +116,10 @@ Um item do transcript dentro de um turno, com papel `system`, `user` ou `assista
 
 **Bloco de conteúdo**:
 Uma parte tipada de uma mensagem: texto, thinking, tool use, tool result ou conteúdo externo.
+
+**Referência**:
+Um `#nome` no prompt que aponta um lugar: um ambiente (`#minha_vps`) ou um arquivo do checkout (`#x`, completado para o caminho inteiro). Um ambiente citado fica ao alcance das tools naquele turno.
+_Avoid_: Menção, tag, hashtag
 
 **Conteúdo externo**:
 O que um agente externo faz num turno, guardado no formato dele: mensagens chaveadas pelo id do agente, cards de tool call, terminais, plano, avisos e o estado da sessão. Vira texto quando um provider precisa ler a thread.

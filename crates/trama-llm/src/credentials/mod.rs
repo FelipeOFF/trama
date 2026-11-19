@@ -43,8 +43,13 @@ pub fn user_dir() -> Option<PathBuf> {
 /// sem home.
 pub fn opencode_cli_auth_files() -> Vec<PathBuf> {
     std::env::home_dir()
-        .map(|home| opencode::default_files(&home))
+        .map(|home| opencode_cli_auth_files_in(&home))
         .unwrap_or_default()
+}
+
+/// Como [`opencode_cli_auth_files`], a partir da pasta home dada.
+pub fn opencode_cli_auth_files_in(home: &Path) -> Vec<PathBuf> {
+    opencode::default_files(home)
 }
 
 /// O provider dono de uma credencial.
@@ -65,6 +70,8 @@ pub enum ProviderId {
     Grok,
     /// O GitHub Copilot.
     Copilot,
+    /// A `TypeSafe`, dona do Jev, que pode compactar a thread no lugar do método da referência.
+    TypeSafe,
     /// Um provider custom, pelo id que a pessoa deu a ele.
     Custom(String),
 }
@@ -83,6 +90,7 @@ impl ProviderId {
             Self::ChatGpt => "chatgpt",
             Self::Grok => "grok",
             Self::Copilot => "copilot",
+            Self::TypeSafe => "typesafe",
             Self::Custom(id) => return Cow::Owned(format!("custom:{id}")),
         };
         Cow::Borrowed(name)
@@ -98,10 +106,37 @@ impl ProviderId {
             Self::OpenRouter => &["OPENROUTER_API_KEY"],
             Self::OpenCodeGo => &["OPENCODE_GO_API_KEY"],
             Self::Copilot => &["GH_COPILOT_TOKEN", "GITHUB_COPILOT_TOKEN"],
+            Self::TypeSafe => &["TYPESAFE_API_KEY"],
             // A variável de um custom vem do preset dele, não do id.
             Self::OpenCodeZen | Self::ChatGpt | Self::Grok | Self::Custom(_) => &[],
         }
     }
+}
+
+/// As variáveis de ambiente que guardam credenciais de provider.
+///
+/// As de cada provider e a chave de cada preset de serviço compatível. Um processo que o Trama
+/// sobe para o modelo, como o terminal, não herda nenhuma delas.
+pub fn credential_env_vars() -> impl Iterator<Item = &'static str> {
+    [
+        ProviderId::Anthropic,
+        ProviderId::OpenAi,
+        ProviderId::Google,
+        ProviderId::OpenRouter,
+        ProviderId::OpenCodeZen,
+        ProviderId::OpenCodeGo,
+        ProviderId::ChatGpt,
+        ProviderId::Grok,
+        ProviderId::Copilot,
+        ProviderId::TypeSafe,
+    ]
+    .into_iter()
+    .flat_map(|provider| provider.env_vars().iter().copied())
+    .chain(
+        crate::custom::Preset::ALL
+            .iter()
+            .map(|preset| preset.env_var()),
+    )
 }
 
 impl fmt::Display for ProviderId {
@@ -116,6 +151,7 @@ impl fmt::Display for ProviderId {
             Self::ChatGpt => "ChatGPT",
             Self::Grok => "Grok",
             Self::Copilot => "GitHub Copilot",
+            Self::TypeSafe => "TypeSafe",
             Self::Custom(id) => id,
         };
         f.write_str(name)
@@ -426,6 +462,17 @@ impl Credentials {
     pub fn get(&self, provider: &ProviderId) -> Result<Option<Credential>, CredentialError> {
         let (mut document, _) = self.read()?;
         Ok(document.credentials.remove(provider.slot().as_ref()))
+    }
+
+    /// Os providers custom com credencial guardada, em ordem de id, sem expor as chaves.
+    pub fn custom_providers(&self) -> Result<Vec<ProviderId>, CredentialError> {
+        let (document, _) = self.read()?;
+        Ok(document
+            .credentials
+            .keys()
+            .filter_map(|slot| slot.strip_prefix("custom:"))
+            .map(|id| ProviderId::Custom(id.to_owned()))
+            .collect())
     }
 
     /// Guarda a credencial do provider, no lugar da que houver.

@@ -111,8 +111,18 @@ define_id!(
 );
 
 define_id!(
+    /// Identidade de um marcador de compactação da thread.
+    CompactionId
+);
+
+define_id!(
     /// Identidade de um runner, quem executa os turnos.
     RunnerId
+);
+
+define_id!(
+    /// Identidade de quem reserva um turno para executá-lo: cada runtime aberto tem a sua (H10).
+    LeaseOwnerId
 );
 
 define_id!(

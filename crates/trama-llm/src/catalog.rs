@@ -6,7 +6,7 @@
 use std::future::Future;
 use std::pin::Pin;
 
-use serde::Serialize;
+pub use trama_core::Effort;
 
 use crate::{Failure, Thinking};
 
@@ -20,10 +20,15 @@ pub struct Model {
     pub id: String,
     /// O nome para mostrar.
     pub display_name: String,
+    /// A linha do modelo, quando a listagem informa, como `opus` na Anthropic.
+    pub line: Option<String>,
     /// A janela de contexto em tokens, quando a listagem informa.
     pub context_window: Option<u64>,
     /// O limite de tokens da resposta, quando a listagem informa.
     pub max_output_tokens: Option<u32>,
+    /// Se a janela de contexto conta a resposta: a entrada cabe só na janela menos o limite de
+    /// saída.
+    pub output_in_window: bool,
     /// Como o modelo pensa.
     pub thinking: ThinkingMode,
     /// Os níveis de esforço que o modelo aceita, do menor ao maior.
@@ -38,24 +43,31 @@ pub struct Model {
     /// A API do modelo, nos providers que escolhem a API por modelo (Copilot, `OpenCode`). `None`
     /// é a API do próprio provider.
     pub api: Option<Api>,
+    /// Se o modelo aceita tool call livre: as tools custom da `OpenAI`, cujo input é texto e não
+    /// JSON, como o patch do `apply_patch` (H12). Como na referência, só os modelos da `OpenAI` e do
+    /// `ChatGPT` aceitam.
+    pub freeform_tools: bool,
 }
 
 impl Model {
-    /// Um modelo sem nada além do id: sem limites conhecidos, sem thinking, sem esforço e sem
-    /// betas, na API do provider.
+    /// Um modelo sem nada além do id: sem linha, sem limites conhecidos, com a janela só da entrada, sem
+    /// thinking, sem esforço, sem betas e sem tool call livre, na API do provider.
     pub fn new(id: impl Into<String>) -> Self {
         let id = id.into();
         Self {
             display_name: id.clone(),
             id,
+            line: None,
             context_window: None,
             max_output_tokens: None,
+            output_in_window: false,
             thinking: ThinkingMode::None,
             efforts: Vec::new(),
             default_effort: None,
             can_disable_thinking: false,
             betas: Vec::new(),
             api: None,
+            freeform_tools: false,
         }
     }
 
@@ -94,33 +106,6 @@ pub enum ThinkingMode {
     Budget { tokens: u32 },
     /// Thinking adaptativo: o modelo decide quanto pensar, guiado pelo esforço.
     Adaptive,
-}
-
-/// O nível de esforço de um modelo adaptativo.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Effort {
-    /// O menor, abaixo de `Low`: o `MINIMAL` do Gemini.
-    Minimal,
-    Low,
-    Medium,
-    High,
-    XHigh,
-    Max,
-}
-
-impl Effort {
-    /// O nome do nível, como ele vai no request.
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Minimal => "minimal",
-            Self::Low => "low",
-            Self::Medium => "medium",
-            Self::High => "high",
-            Self::XHigh => "xhigh",
-            Self::Max => "max",
-        }
-    }
 }
 
 /// As APIs de modelo que os adapters falam.
