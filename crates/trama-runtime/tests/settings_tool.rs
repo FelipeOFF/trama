@@ -545,6 +545,74 @@ async fn get_redacts_only_the_user_and_password_of_a_url_and_keeps_a_url_without
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn get_redacts_every_url_with_a_user_and_password_in_the_same_value() {
+    let project = Project::new().await;
+    let both =
+        "https://ana:segredo@um.example.com/v1 https://bia:outro-segredo@dois.example.com/v2";
+    let prefixed = "backup=https://cia:terceiro-segredo@tres.example.com/v3";
+    Project::write(
+        &project.instance_file(),
+        &json!({
+            "providers": {
+                "gateway": { "api": "chat_completions", "base_url": both },
+                "local": { "api": "chat_completions", "base_url": prefixed },
+            },
+        }),
+    );
+
+    let two = project
+        .call(json!({ "op": "get", "path": "/providers/gateway/base_url" }))
+        .await;
+    let inside = project
+        .call(json!({ "op": "get", "path": "/providers/local/base_url" }))
+        .await;
+
+    for answer in [&two, &inside] {
+        assert!(!answer.content.contains("segredo"), "{answer:?}");
+    }
+    assert_eq!(
+        two.json()["value"],
+        "https://[redacted]@um.example.com/v1 https://[redacted]@dois.example.com/v2"
+    );
+    assert_eq!(
+        inside.json()["value"],
+        "backup=https://[redacted]@tres.example.com/v3"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn set_refuses_the_placeholder_in_any_url_of_the_value_without_writing() {
+    let project = Project::new().await;
+    let instance = project.instance_file();
+    let before = json!({
+        "providers": {
+            "gateway": {
+                "api": "chat_completions",
+                "base_url": "https://ana:segredo@um.example.com/v1 https://bia:outro@dois.example.com/v2",
+            },
+        },
+    });
+    Project::write(&instance, &before);
+
+    for value in [
+        json!("https://[redacted]@um.example.com/v1 https://[redacted]@dois.example.com/v2"),
+        json!("https://ana:novo@um.example.com/v1 https://[redacted]@dois.example.com/v2"),
+    ] {
+        let answer = project
+            .call(json!({
+                "op": "set", "path": "/providers/gateway/base_url", "value": value,
+                "scope": "instance",
+            }))
+            .await;
+
+        answer.assert_error_mentions(
+            "`/providers/gateway/base_url` holds the `[redacted]` placeholder",
+        );
+        assert_eq!(Project::read(&instance), Some(before.clone()), "{value}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn set_refuses_the_placeholder_in_an_agent_argument_and_in_a_url_without_writing() {
     let project = Project::new().await;
     let instance = project.instance_file();
