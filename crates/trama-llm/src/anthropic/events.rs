@@ -122,7 +122,8 @@ struct MessageDelta {
     stop_reason: Option<String>,
 }
 
-/// O uso como a API manda: cada campo pode faltar ou vir `null`.
+/// O uso como a API manda: cada campo pode faltar ou vir `null`. Numa resposta com iterações, como
+/// a da compactação nativa, o total é a soma de cada campo sobre elas.
 #[derive(Debug, Deserialize)]
 struct Usage {
     #[serde(default)]
@@ -133,6 +134,49 @@ struct Usage {
     cache_creation_input_tokens: Option<u64>,
     #[serde(default)]
     cache_read_input_tokens: Option<u64>,
+    #[serde(default)]
+    iterations: Vec<Iteration>,
+}
+
+/// O uso de uma iteração da resposta, como a etapa de compactação: os mesmos campos do uso, cada
+/// um opcional.
+#[derive(Debug, Deserialize)]
+struct Iteration {
+    #[serde(default)]
+    input_tokens: Option<u64>,
+    #[serde(default)]
+    output_tokens: Option<u64>,
+    #[serde(default)]
+    cache_creation_input_tokens: Option<u64>,
+    #[serde(default)]
+    cache_read_input_tokens: Option<u64>,
+}
+
+impl Usage {
+    /// Os quatro campos a aplicar: os diretos, ou a soma saturada de cada um sobre as iterações
+    /// quando elas vêm. Um campo ausente em todas fica ausente.
+    fn totals(&self) -> [Option<u64>; 4] {
+        if self.iterations.is_empty() {
+            return [
+                self.input_tokens,
+                self.output_tokens,
+                self.cache_read_input_tokens,
+                self.cache_creation_input_tokens,
+            ];
+        }
+        let sum = |field: fn(&Iteration) -> Option<u64>| {
+            self.iterations
+                .iter()
+                .filter_map(field)
+                .reduce(u64::saturating_add)
+        };
+        [
+            sum(|iteration| iteration.input_tokens),
+            sum(|iteration| iteration.output_tokens),
+            sum(|iteration| iteration.cache_read_input_tokens),
+            sum(|iteration| iteration.cache_creation_input_tokens),
+        ]
+    }
 }
 
 /// O estado da tradução de uma resposta.
@@ -151,14 +195,12 @@ impl Messages {
     /// Junta o uso que chegou ao anterior. Os valores da API são cumulativos: cada campo que vem
     /// substitui o anterior, e o que falta ou vem `null` fica como estava (F12).
     fn usage(&mut self, usage: Usage, steps: &mut VecDeque<Step>) {
+        let [input, output, cache_read, cache_write] = usage.totals();
         let fields = [
-            (usage.input_tokens, &mut self.usage.input),
-            (usage.output_tokens, &mut self.usage.output),
-            (usage.cache_read_input_tokens, &mut self.usage.cache_read),
-            (
-                usage.cache_creation_input_tokens,
-                &mut self.usage.cache_write,
-            ),
+            (input, &mut self.usage.input),
+            (output, &mut self.usage.output),
+            (cache_read, &mut self.usage.cache_read),
+            (cache_write, &mut self.usage.cache_write),
         ];
         for (new, field) in fields {
             if let Some(new) = new {
