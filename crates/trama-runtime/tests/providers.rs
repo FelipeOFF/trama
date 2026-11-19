@@ -484,18 +484,29 @@ async fn a_custom_provider_with_an_api_and_the_anthropic_address_come_from_the_s
 #[tokio::test(flavor = "multi_thread")]
 async fn a_provider_section_that_does_not_make_a_provider_is_refused_as_usage() {
     let server = TestServer::start().await;
-    let settings = json!({ "providers": {
-        "sem-api": { "base_url": server.base_url() },
-        "com-erro": { "preset": "ollama", "base_url": server.base_url(), "chave": "x" },
-        "header-ruim": { "preset": "ollama", "headers": { "x invalido": "1" } },
-    } });
-    let env = env_with(&server, &[], &settings).await;
 
-    for (model, reason) in [
-        ("sem-api/modelo", "`preset`"),
-        ("com-erro/modelo", "chave"),
-        ("header-ruim/modelo", "x invalido"),
+    // Cada provider num arquivo próprio: o schema recusa o arquivo inteiro com a chave que não
+    // existe.
+    for (model, section, reason) in [
+        (
+            "sem-api/modelo",
+            json!({ "base_url": server.base_url() }),
+            "`preset`",
+        ),
+        (
+            "com-erro/modelo",
+            json!({ "preset": "ollama", "base_url": server.base_url(), "chave": "x" }),
+            "chave",
+        ),
+        (
+            "header-ruim/modelo",
+            json!({ "preset": "ollama", "headers": { "x invalido": "1" } }),
+            "x invalido",
+        ),
     ] {
+        let provider = model.split('/').next().unwrap();
+        let settings = json!({ "providers": { provider: section } });
+        let env = env_with(&server, &[], &settings).await;
         let opened = env.runtime.open_workspace(env.project()).await.unwrap();
         let prompt = Prompt::text("Oi").with_model(model.parse().unwrap());
         let refused = env
@@ -506,7 +517,6 @@ async fn a_provider_section_that_does_not_make_a_provider_is_refused_as_usage() 
         let Err(RuntimeError::Settings(error @ SettingsError::Invalid { .. })) = &refused else {
             panic!("{model} foi aceito: {refused:?}");
         };
-        let provider = model.split('/').next().unwrap();
         let key = format!("`providers.{provider}`");
         assert!(error.to_string().contains(&key), "{error}");
         assert!(error.to_string().contains(reason), "{model}: {error}");

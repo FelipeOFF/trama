@@ -119,7 +119,9 @@ pub use model::{
 pub use options::Options;
 pub use provider_turn::AUTO_RESUME_SETTING;
 pub use runtime::{Runtime, WorkspaceOpened};
-pub use settings::{Settings, SettingsError};
+pub use settings::{
+    SCHEMA as SETTINGS_SCHEMA, Scope as SettingsScope, Settings, SettingsError, SettingsSchema,
+};
 pub use threads::{ThreadSummary, ThreadTree};
 pub use tools::{MAX_TERMINAL_TIMEOUT_SETTING, SANDBOX_SETTING};
 pub use trama_acp::{

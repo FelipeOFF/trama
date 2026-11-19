@@ -1,0 +1,110 @@
+# Settings
+
+As settings do Trama ficam em dois arquivos JSON (H31, H44):
+
+- **instância**: `~/.trama/settings.json`, ou `$TRAMA_HOME/settings.json` quando `TRAMA_HOME` troca o diretório da instância. Vale para todos os workspaces.
+- **workspace**: `<workspace>/.trama/settings.json`, na raiz do workspace. Sobrescreve o arquivo da instância chave por chave e é versionado junto com o `.trama/`, então vai para o time: nada pessoal nem secreto entra nele.
+
+O arquivo do workspace sobrescreve o da instância assim: dois objetos se mesclam chave por chave, e qualquer outro valor substitui o de baixo. `null` apaga a chave, inclusive dentro de um objeto, e a setting volta ao padrão. As flags do CLI, como o `--model` e o `--sandbox` do `trama run`, passam na frente dos dois arquivos.
+
+Os segredos nunca entram nas settings. As chaves de API e os logins ficam nas credenciais cifradas da instância (`trama auth login <provider>`), e as variáveis de ambiente do provider passam na frente delas.
+
+## Schema e conferência
+
+O schema das settings é o [`settings.schema.json`](../settings.schema.json) da raiz do repositório, um JSON Schema 2020-12. O Trama embute esse mesmo arquivo no binário e confere cada arquivo de settings contra ele ao ler. Um arquivo pode declarar o schema para o editor conferir enquanto a pessoa escreve:
+
+```json
+{
+  "$schema": "https://raw.githubusercontent.com/FelipeOFF/trama/main/settings.schema.json"
+}
+```
+
+Ao ler as settings, o Trama recusa o arquivo inteiro quando acha:
+
+- uma chave que o schema não descreve, como um erro de digitação;
+- um valor fora do schema, como um texto onde a chave pede `true` ou `false`;
+- no arquivo do workspace, uma chave que só vale na instância (H46). Nenhuma chave de hoje é só da instância; as de aparência, atalhos e notificações, que vêm nos marcos seguintes, serão.
+
+O comando sai com 2 e diz a chave e o arquivo. Uma chave que não existe aparece no objeto que não a tem, como em:
+
+```text
+erro: a setting `sandbox` em /home/ana/.trama/settings.json não vale: a chave `enable` não existe; as que valem são `enabled`
+```
+
+O schema confere cada arquivo sozinho. O que depende dos dois arquivos mesclados fica com quem lê a chave, quando ela é usada: o `command` obrigatório de um agente declarado, o `preset` ou a `api` com `base_url` de um provider custom e o formato do `model`.
+
+## Chaves
+
+Escopo **instância** quer dizer que a chave só vale no arquivo da instância; **instância e workspace**, que vale nos dois, com o workspace na frente. Em `<id>` entra o id do provider ou do agente, e em `<nome>`, o nome do header ou da variável.
+
+<!-- A tabela abaixo é conferida contra o settings.schema.json pelos testes do trama-runtime
+     (tests/settings_schema.rs). Mude o schema e copie a tabela que o teste mostra. -->
+<!-- chaves:início -->
+| Chave | Tipo | Padrão | Escopo | Efeito |
+|---|---|---|---|---|
+| `$schema` | texto | nenhum | instância e workspace | O endereço deste schema, para o editor conferir o arquivo. O Trama não o usa. |
+| `agents` | objeto: `<id>` → objeto | — | instância e workspace | Os agentes ACP declarados, pelo id; `<id>/<modelo>` roda o turno no agente. O id não pode ser de um provider, do `claude-agent` nem de uma credencial do Trama, como `typesafe`. O Trama não instala o agente. |
+| `agents.<id>` | objeto | — | instância e workspace | Um agente ACP: o comando que o sobe, os argumentos e o ambiente extra. |
+| `agents.<id>.args` | lista de texto | `[]` | instância e workspace | Os argumentos do comando, sem o byte NUL. |
+| `agents.<id>.command` | texto | nenhum; obrigatório | instância e workspace | O executável do agente: um caminho com `/`, usado como está, ou um nome procurado no PATH com que o agente sobe, o de `env` quando ele o troca, senão o do login shell. |
+| `agents.<id>.env` | objeto: `<nome>` → texto | `{}` | instância e workspace | As variáveis que entram por cima do ambiente do login shell, que sobe sem a ANTHROPIC_API_KEY. O nome não tem `=` nem o byte NUL, e o valor não tem o byte NUL. |
+| `auto_resume` | bool | `true` | instância e workspace | Num limite de uso com horário de volta, o turno espera em `waiting` e retoma no horário. Desligada, o turno termina `failed` com o horário da volta. |
+| `compaction` | objeto | — | instância e workspace | A compactação da thread perto do limite de contexto do modelo. |
+| `compaction.jev` | objeto | — | instância e workspace | Os parâmetros do Jev. A seção é conferida mesmo com o método `reference`. |
+| `compaction.jev.keep_threshold` | número | `0.5` | instância e workspace | O limiar da resposta `noul` a partir do qual a tool call, ou o resultado dela, fica na thread. |
+| `compaction.jev.max_request_tokens` | número | `30000` | instância e workspace | O maior request, em tokens, mandado ao System One. |
+| `compaction.jev.max_state_tokens` | número | `25000` | instância e workspace | O maior estado, em tokens, mandado ao System One. |
+| `compaction.jev.model` | texto | `"jev-latest"` | instância e workspace | O modelo do System One. |
+| `compaction.jev.preserve_recent_messages` | número | `6` | instância e workspace | Quantas mensagens mais novas ficam fixas, fora da decisão do Jev. A primeira mensagem também fica. |
+| `compaction.jev.timeout_secs` | número | `120` | instância e workspace | O prazo da resposta do System One, em segundos; vencido, a compactação segue pelo método `reference`. 0 desliga o prazo. |
+| `compaction.jev.truncate_head_chars` | número | `300` | instância e workspace | Quantos caracteres do começo ficam num resultado truncado. |
+| `compaction.jev.url` | texto | `"https://api.typesafe.ai/v1/systemone"` | instância e workspace | O endereço do System One. |
+| `compaction.method` | `reference` \| `jev` | `"reference"` | instância e workspace | O método da compactação. `reference` usa a compactação nativa na Anthropic e na OpenAI e um resumo nos outros providers. `jev` usa o fast-jev-compaction em todos os providers e cai no `reference` quando o Jev falha, a chave da TypeSafe falta, o estado não cabe ou a redução fica abaixo de 25%. A chave vem de TYPESAFE_API_KEY ou de `trama auth login typesafe`. |
+| `model` | texto | o padrão do primeiro provider com credencial; sem nenhum, `anthropic/claude-opus-5-5` | instância e workspace | O modelo das threads novas, `provider/model-id` ou `provider/model-id[effort=LEVEL]`, com LEVEL entre minimal, low, medium, high, xhigh e max. O `--model` do `trama run` passa na frente, e o modelo de uma thread vale para os turnos seguintes dela. |
+| `providers` | objeto: `<id>` → objeto | — | instância e workspace | A configuração de cada provider, pelo id. Um id da M3a (anthropic, openai, chatgpt, google, grok, copilot, openrouter, opencode-go, opencode) só troca os endereços dele. Qualquer outro id declara um provider custom, que precisa de `preset`, ou de `api` com `base_url`, e é usado como `<id>/<modelo>`. |
+| `providers.<id>` | objeto | — | instância e workspace | Um provider: os endereços de um da M3a, ou a API, o preset, o endereço e os headers de um custom. |
+| `providers.<id>.api` | `chat_completions` \| `responses` \| `messages` | nenhuma | instância e workspace | A API de um provider custom sem `preset`, que também precisa de `base_url`. |
+| `providers.<id>.base_url` | texto | o do provider ou do preset | instância e workspace | O endereço da API do provider. Na Anthropic, a variável ANTHROPIC_BASE_URL passa na frente. |
+| `providers.<id>.catalog_url` | texto | o do provider | instância e workspace | O endereço do catálogo de modelos. Vale no openai, no opencode e no opencode-go. |
+| `providers.<id>.github_api_url` | texto | https://api.github.com | instância e workspace | O endereço da API do GitHub do login do copilot. |
+| `providers.<id>.github_url` | texto | https://github.com | instância e workspace | O endereço web do GitHub do login do copilot. |
+| `providers.<id>.headers` | objeto: `<nome>` → texto | `{}` | instância e workspace | Os headers de cada request de um provider custom, pelo nome. Um segredo vai nas credenciais (`trama auth login custom:<id>`), não aqui. |
+| `providers.<id>.issuer` | texto | o do provider | instância e workspace | O emissor do login por assinatura. Vale no chatgpt e no grok. |
+| `providers.<id>.preset` | `ollama` \| `lm_studio` \| `litellm` \| `deepseek` \| `mistral` \| `zai` \| `xai` \| `baseten` | nenhum | instância e workspace | O preset de um provider custom, com a API e o endereço do serviço. Passa na frente de `api`. |
+| `providers.<id>.usage_url` | texto | o do provider | instância e workspace | O endereço do uso do plano. Vale no opencode e no opencode-go. |
+| `providers.<id>.websocket_url` | texto | o do provider | instância e workspace | O endereço do WebSocket da Responses API. Vale no openai e no chatgpt. |
+| `sandbox` | objeto | — | instância e workspace | O sandbox da tool `terminal`. |
+| `sandbox.enabled` | bool | `false` | instância e workspace | Roda cada comando da tool `terminal` no sandbox do macOS: o comando lê tudo e usa a rede, mas só escreve no checkout, na pasta temporária e nos caches de pacote, e a config, os hooks e os attributes do git ficam só leitura. Onde não há sandbox, o terminal recusa rodar. O `--sandbox` do `trama run` liga o sandbox no processo. |
+| `terminal` | objeto | — | instância e workspace | A tool `terminal`. |
+| `terminal.max_timeout_ms` | inteiro ≥ 0 | `0` | instância e workspace | O maior tempo de cada comando da tool `terminal`, em milissegundos; o `timeout_ms` da chamada só encurta esse limite. 0 é sem limite. |
+<!-- chaves:fim -->
+
+## Exemplo
+
+Um arquivo da instância:
+
+```json
+{
+  "$schema": "https://raw.githubusercontent.com/FelipeOFF/trama/main/settings.schema.json",
+  "model": "anthropic/claude-opus-5-5[effort=high]",
+  "terminal": { "max_timeout_ms": 600000 },
+  "sandbox": { "enabled": true },
+  "compaction": { "method": "jev", "jev": { "preserve_recent_messages": 8 } },
+  "providers": {
+    "ollama-local": { "preset": "ollama" },
+    "gateway": { "api": "chat_completions", "base_url": "https://llm.example.com/v1" }
+  },
+  "agents": {
+    "antigravity": { "command": "agy", "args": ["acp"] }
+  }
+}
+```
+
+Um arquivo do workspace que fixa o modelo do projeto e desliga o sandbox que a instância liga:
+
+```json
+{
+  "model": "openai/gpt-5.6-sol",
+  "sandbox": { "enabled": null }
+}
+```

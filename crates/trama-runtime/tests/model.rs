@@ -301,7 +301,10 @@ async fn an_invalid_default_does_not_override_a_requested_or_persisted_model() {
     let server = TestServer::start().await;
     let env = Env::new(&server).await;
     let workspace = workspace(&env).await;
-    write_settings(&env.runtime.instance().settings(), &json!({ "model": 5 }));
+    write_settings(
+        &env.runtime.instance().settings(),
+        &json!({ "model": "sem-provider" }),
+    );
     server.reply(hello());
 
     let handle = start_with(&env, "anthropic/claude-opus-5-5").await.unwrap();

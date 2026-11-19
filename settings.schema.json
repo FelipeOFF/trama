@@ -1,0 +1,218 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/FelipeOFF/trama/main/settings.schema.json",
+  "title": "Settings do Trama",
+  "description": "As settings da instância (~/.trama/settings.json) e do workspace (<workspace>/.trama/settings.json). O arquivo do workspace sobrescreve o da instância chave por chave, e null apaga a chave. A documentação está em docs/settings.md.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {
+      "type": ["string", "null"],
+      "x-scope": "instance_and_workspace",
+      "x-default": "nenhum",
+      "description": "O endereço deste schema, para o editor conferir o arquivo. O Trama não o usa."
+    },
+    "model": {
+      "type": ["string", "null"],
+      "x-scope": "instance_and_workspace",
+      "x-default": "o padrão do primeiro provider com credencial; sem nenhum, `anthropic/claude-opus-5-5`",
+      "description": "O modelo das threads novas, `provider/model-id` ou `provider/model-id[effort=LEVEL]`, com LEVEL entre minimal, low, medium, high, xhigh e max. O `--model` do `trama run` passa na frente, e o modelo de uma thread vale para os turnos seguintes dela."
+    },
+    "auto_resume": {
+      "type": ["boolean", "null"],
+      "x-scope": "instance_and_workspace",
+      "default": true,
+      "description": "Num limite de uso com horário de volta, o turno espera em `waiting` e retoma no horário. Desligada, o turno termina `failed` com o horário da volta."
+    },
+    "sandbox": {
+      "type": ["object", "null"],
+      "x-scope": "instance_and_workspace",
+      "additionalProperties": false,
+      "description": "O sandbox da tool `terminal`.",
+      "properties": {
+        "enabled": {
+          "type": ["boolean", "null"],
+          "default": false,
+          "description": "Roda cada comando da tool `terminal` no sandbox do macOS: o comando lê tudo e usa a rede, mas só escreve no checkout, na pasta temporária e nos caches de pacote, e a config, os hooks e os attributes do git ficam só leitura. Onde não há sandbox, o terminal recusa rodar. O `--sandbox` do `trama run` liga o sandbox no processo."
+        }
+      }
+    },
+    "terminal": {
+      "type": ["object", "null"],
+      "x-scope": "instance_and_workspace",
+      "additionalProperties": false,
+      "description": "A tool `terminal`.",
+      "properties": {
+        "max_timeout_ms": {
+          "type": ["integer", "null"],
+          "minimum": 0,
+          "default": 0,
+          "description": "O maior tempo de cada comando da tool `terminal`, em milissegundos; o `timeout_ms` da chamada só encurta esse limite. 0 é sem limite."
+        }
+      }
+    },
+    "compaction": {
+      "type": ["object", "null"],
+      "x-scope": "instance_and_workspace",
+      "additionalProperties": false,
+      "description": "A compactação da thread perto do limite de contexto do modelo.",
+      "properties": {
+        "method": {
+          "enum": ["reference", "jev", null],
+          "default": "reference",
+          "description": "O método da compactação. `reference` usa a compactação nativa na Anthropic e na OpenAI e um resumo nos outros providers. `jev` usa o fast-jev-compaction em todos os providers e cai no `reference` quando o Jev falha, a chave da TypeSafe falta, o estado não cabe ou a redução fica abaixo de 25%. A chave vem de TYPESAFE_API_KEY ou de `trama auth login typesafe`."
+        },
+        "jev": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "description": "Os parâmetros do Jev. A seção é conferida mesmo com o método `reference`.",
+          "properties": {
+            "keep_threshold": {
+              "type": ["number", "null"],
+              "default": 0.5,
+              "description": "O limiar da resposta `noul` a partir do qual a tool call, ou o resultado dela, fica na thread."
+            },
+            "preserve_recent_messages": {
+              "type": ["number", "null"],
+              "default": 6,
+              "description": "Quantas mensagens mais novas ficam fixas, fora da decisão do Jev. A primeira mensagem também fica."
+            },
+            "max_state_tokens": {
+              "type": ["number", "null"],
+              "default": 25000,
+              "description": "O maior estado, em tokens, mandado ao System One."
+            },
+            "max_request_tokens": {
+              "type": ["number", "null"],
+              "default": 30000,
+              "description": "O maior request, em tokens, mandado ao System One."
+            },
+            "truncate_head_chars": {
+              "type": ["number", "null"],
+              "default": 300,
+              "description": "Quantos caracteres do começo ficam num resultado truncado."
+            },
+            "model": {
+              "type": ["string", "null"],
+              "default": "jev-latest",
+              "description": "O modelo do System One."
+            },
+            "url": {
+              "type": ["string", "null"],
+              "default": "https://api.typesafe.ai/v1/systemone",
+              "description": "O endereço do System One."
+            },
+            "timeout_secs": {
+              "type": ["number", "null"],
+              "default": 120,
+              "description": "O prazo da resposta do System One, em segundos; vencido, a compactação segue pelo método `reference`. 0 desliga o prazo."
+            }
+          }
+        }
+      }
+    },
+    "providers": {
+      "type": ["object", "null"],
+      "x-scope": "instance_and_workspace",
+      "x-key": "id",
+      "additionalProperties": { "$ref": "#/$defs/provider" },
+      "description": "A configuração de cada provider, pelo id. Um id da M3a (anthropic, openai, chatgpt, google, grok, copilot, openrouter, opencode-go, opencode) só troca os endereços dele. Qualquer outro id declara um provider custom, que precisa de `preset`, ou de `api` com `base_url`, e é usado como `<id>/<modelo>`."
+    },
+    "agents": {
+      "type": ["object", "null"],
+      "x-scope": "instance_and_workspace",
+      "x-key": "id",
+      "additionalProperties": { "$ref": "#/$defs/agent" },
+      "description": "Os agentes ACP declarados, pelo id; `<id>/<modelo>` roda o turno no agente. O id não pode ser de um provider, do `claude-agent` nem de uma credencial do Trama, como `typesafe`. O Trama não instala o agente."
+    }
+  },
+  "$defs": {
+    "url": {
+      "type": ["string", "null"]
+    },
+    "provider": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "description": "Um provider: os endereços de um da M3a, ou a API, o preset, o endereço e os headers de um custom.",
+      "properties": {
+        "api": {
+          "enum": ["chat_completions", "responses", "messages", null],
+          "x-default": "nenhuma",
+          "description": "A API de um provider custom sem `preset`, que também precisa de `base_url`."
+        },
+        "preset": {
+          "enum": ["ollama", "lm_studio", "litellm", "deepseek", "mistral", "zai", "xai", "baseten", null],
+          "x-default": "nenhum",
+          "description": "O preset de um provider custom, com a API e o endereço do serviço. Passa na frente de `api`."
+        },
+        "base_url": {
+          "$ref": "#/$defs/url",
+          "x-default": "o do provider ou do preset",
+          "description": "O endereço da API do provider. Na Anthropic, a variável ANTHROPIC_BASE_URL passa na frente."
+        },
+        "websocket_url": {
+          "$ref": "#/$defs/url",
+          "x-default": "o do provider",
+          "description": "O endereço do WebSocket da Responses API. Vale no openai e no chatgpt."
+        },
+        "catalog_url": {
+          "$ref": "#/$defs/url",
+          "x-default": "o do provider",
+          "description": "O endereço do catálogo de modelos. Vale no openai, no opencode e no opencode-go."
+        },
+        "usage_url": {
+          "$ref": "#/$defs/url",
+          "x-default": "o do provider",
+          "description": "O endereço do uso do plano. Vale no opencode e no opencode-go."
+        },
+        "issuer": {
+          "$ref": "#/$defs/url",
+          "x-default": "o do provider",
+          "description": "O emissor do login por assinatura. Vale no chatgpt e no grok."
+        },
+        "github_url": {
+          "$ref": "#/$defs/url",
+          "x-default": "https://github.com",
+          "description": "O endereço web do GitHub do login do copilot."
+        },
+        "github_api_url": {
+          "$ref": "#/$defs/url",
+          "x-default": "https://api.github.com",
+          "description": "O endereço da API do GitHub do login do copilot."
+        },
+        "headers": {
+          "type": ["object", "null"],
+          "x-key": "nome",
+          "additionalProperties": { "type": ["string", "null"] },
+          "default": {},
+          "description": "Os headers de cada request de um provider custom, pelo nome. Um segredo vai nas credenciais (`trama auth login custom:<id>`), não aqui."
+        }
+      }
+    },
+    "agent": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "description": "Um agente ACP: o comando que o sobe, os argumentos e o ambiente extra.",
+      "properties": {
+        "command": {
+          "type": ["string", "null"],
+          "x-default": "nenhum; obrigatório",
+          "description": "O executável do agente: um caminho com `/`, usado como está, ou um nome procurado no PATH com que o agente sobe, o de `env` quando ele o troca, senão o do login shell."
+        },
+        "args": {
+          "type": ["array", "null"],
+          "items": { "type": "string" },
+          "default": [],
+          "description": "Os argumentos do comando, sem o byte NUL."
+        },
+        "env": {
+          "type": ["object", "null"],
+          "x-key": "nome",
+          "additionalProperties": { "type": ["string", "null"] },
+          "default": {},
+          "description": "As variáveis que entram por cima do ambiente do login shell, que sobe sem a ANTHROPIC_API_KEY. O nome não tem `=` nem o byte NUL, e o valor não tem o byte NUL."
+        }
+      }
+    }
+  }
+}
