@@ -27,7 +27,7 @@ use trama_runtime::{
 
 use crate::args::RunArgs;
 use crate::interrupts::Interrupts;
-use crate::output::{self, Output};
+use crate::output::{self, Output, QueuedFlags};
 use crate::requests::{self, Asker};
 
 /// Por que o `trama run` parou antes do fim do turno.
@@ -103,7 +103,10 @@ async fn execute(
     mut args: RunArgs,
     output: &mut Output<io::Stdout, io::Stderr>,
 ) -> Result<u8, RunError> {
-    let model = args.model.is_some();
+    let flags = QueuedFlags {
+        model: args.model.is_some(),
+        sandbox: args.sandbox,
+    };
     let mut prompt = Prompt::text(read_prompt(args.prompt.take())?);
     if let Some(model) = args.model.take() {
         prompt = prompt.with_model(model);
@@ -115,14 +118,14 @@ async fn execute(
     let runtime = Runtime::open_with(Instance::from_env()?, options).await?;
     let mut interrupts = Interrupts::listen().map_err(RunError::Interrupts)?;
     let ran = drive(&runtime, &args, prompt, &mut interrupts, output).await?;
-    let status = shown(output, ran, model);
+    let status = shown(output, ran, flags);
     wait_titles(&runtime, &mut interrupts).await;
     Ok(status)
 }
 
-/// Mostra o que o `trama run` fez com o prompt e devolve o código de saída. `model` diz se a pessoa
-/// pediu um modelo, que não vale para a mensagem na fila.
-fn shown(output: &mut Output<io::Stdout, io::Stderr>, ran: Ran, model: bool) -> u8 {
+/// Mostra o que o `trama run` fez com o prompt e devolve o código de saída. `flags` diz o que a
+/// pessoa pediu que não vale para a mensagem na fila.
+fn shown(output: &mut Output<io::Stdout, io::Stderr>, ran: Ran, flags: QueuedFlags) -> u8 {
     match ran {
         Ran::Turn(outcome) => {
             output.outcome(&outcome.turn);
@@ -132,7 +135,7 @@ fn shown(output: &mut Output<io::Stdout, io::Stderr>, ran: Ran, model: bool) -> 
             message,
             interrupted,
         } => {
-            output.queued(&message, model);
+            output.queued(&message, flags);
             if interrupted {
                 output::CANCELLED
             } else {

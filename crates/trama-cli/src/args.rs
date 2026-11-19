@@ -48,9 +48,9 @@ pub struct RunArgs {
     pub now: bool,
     /// O modelo do turno, `provider/model-id[effort=LEVEL]`, que fica sendo o da thread. Sem ele,
     /// vale o do último turno da thread, depois o da setting `model` e, sem ela, o padrão do
-    /// primeiro provider com credencial. No Claude Agent, `claude-agent/<modelo>` usa um dos
-    /// modelos que o agente oferece; num agente ACP declarado em `agents.<id>` nas settings,
-    /// `<id>/<modelo>`.
+    /// catálogo do primeiro provider com credencial. No Claude Agent, `claude-agent/<modelo>` usa
+    /// um dos modelos que o agente oferece; num agente ACP declarado em `agents.<id>` nas
+    /// settings, `<id>/<modelo>`.
     #[arg(long, value_name = "PROVIDER/MODEL")]
     pub model: Option<ModelSpec>,
     /// Imprime só o resultado no fim, em JSON: thread, turno, estado, motivo de parada ou falha
@@ -60,7 +60,9 @@ pub struct RunArgs {
     pub json: bool,
     /// Roda os comandos do terminal no sandbox do macOS, como a setting `sandbox.enabled`: eles
     /// leem tudo e usam a rede, mas só escrevem no checkout, na pasta temporária e nos caches de
-    /// pacote. Onde não há sandbox, o terminal não roda.
+    /// pacote. Onde não há sandbox, o terminal não roda. Numa thread com turno aberto, o prompt
+    /// só entra na fila, e o turno que o lê roda com as settings do processo que o executa: o
+    /// --sandbox não vale para ele.
     #[arg(long)]
     pub sandbox: bool,
 }

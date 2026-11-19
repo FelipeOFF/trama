@@ -29,8 +29,8 @@ async fn the_request_asks_for_the_output_limit_of_the_model_in_the_catalog() {
         "GET",
         "/v1/models",
         listing(vec![
-            listed("outro-modelo", 8_000),
             listed("claude-opus-5-5", 128_000),
+            listed("outro-modelo", 8_000),
         ]),
     );
     server.reply(hello());
@@ -268,7 +268,7 @@ async fn the_requested_model_comes_first_then_the_thread_then_the_settings_then_
         [
             ("openai/pedido[effort=low]".to_owned(), ModelSource::Prompt),
             ("anthropic/da-thread".to_owned(), ModelSource::Thread),
-            ("anthropic/claude-opus-5-5".to_owned(), ModelSource::Default),
+            ("anthropic/da-thread".to_owned(), ModelSource::Default),
             ("anthropic/da-thread".to_owned(), ModelSource::Thread),
             (
                 "anthropic/da-thread[effort=max]".to_owned(),
@@ -324,54 +324,6 @@ async fn an_invalid_default_does_not_override_a_requested_or_persisted_model() {
             .await
             .unwrap_err()
             .is_usage()
-    );
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn without_a_model_the_default_is_the_one_of_the_first_provider_with_a_credential() {
-    let server = TestServer::start().await;
-    let default_with = |variables: &'static [(&'static str, &'static str)]| {
-        let server = &server;
-        async move {
-            let env = Env::with(server, move |options| {
-                options.with_env(common::without_agent(move |name| {
-                    variables
-                        .iter()
-                        .find(|(variable, _)| *variable == name)
-                        .map(|(_, value)| (*value).to_owned())
-                }))
-            })
-            .await;
-            let workspace = workspace(&env).await;
-            let chosen = env
-                .runtime
-                .choose_model(workspace, None, None)
-                .await
-                .unwrap();
-            assert_eq!(chosen.source, ModelSource::Default);
-            chosen.spec.to_string()
-        }
-    };
-
-    let defaults = [
-        default_with(&[]).await,
-        default_with(&[("OPENROUTER_API_KEY", "k"), ("GEMINI_API_KEY", "k")]).await,
-        default_with(&[("OPENROUTER_API_KEY", "k"), ("GH_COPILOT_TOKEN", "k")]).await,
-        default_with(&[("OPENCODE_GO_API_KEY", "k"), ("OPENAI_API_KEY", "k")]).await,
-        default_with(&[("OPENCODE_GO_API_KEY", "k")]).await,
-        default_with(&[("ANTHROPIC_API_KEY", "k"), ("OPENAI_API_KEY", "k")]).await,
-    ];
-
-    assert_eq!(
-        defaults,
-        [
-            "anthropic/claude-opus-5-5",
-            "google/gemini-3.1-pro-preview",
-            "copilot/claude-opus-5.5",
-            "openai/gpt-5.6-sol",
-            "opencode-go/kimi-k3",
-            "anthropic/claude-opus-5-5",
-        ]
     );
 }
 

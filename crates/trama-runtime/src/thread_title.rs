@@ -23,7 +23,7 @@ use trama_llm::{Intent, Outcome, Request, StreamEvent};
 use crate::agents;
 use crate::compaction;
 use crate::model::{self, MODEL_SETTING, ModelSpec, TurnModel};
-use crate::providers;
+use crate::providers::{self, DefaultModel};
 use crate::runtime::Inner;
 use crate::{RuntimeError, Settings};
 
@@ -246,36 +246,39 @@ async fn choose(
     sent: &ModelRef,
     known: SentModel,
 ) -> Result<Option<TurnModel>, Failed> {
-    let spec = if providers::accepts_auxiliary(&sent.provider_id) {
+    let chosen = if providers::accepts_auxiliary(&sent.provider_id) {
         match known {
             SentModel::Ready(model) => return Ok(Some(model)),
             SentModel::Unusable => return Ok(None),
-            SentModel::Unprepared => ModelSpec {
-                effort: sent.effort,
-                ..ModelSpec::new(&sent.provider_id, &sent.model_id)
+            SentModel::Unprepared => DefaultModel {
+                spec: ModelSpec {
+                    effort: sent.effort,
+                    ..ModelSpec::new(&sent.provider_id, &sent.model_id)
+                },
+                listed: None,
             },
         }
     } else {
         match default(inner, settings).await? {
-            Some(spec) => spec,
+            Some(chosen) => chosen,
             None => return Ok(None),
         }
     };
-    match model::prepare(&inner.providers, settings, &spec).await? {
+    match model::prepare(&inner.providers, settings, &chosen.spec, chosen.listed).await? {
         Ok(model) => Ok(Some(model)),
         Err(failure) => Err(Failed::Request(failure.api_error())),
     }
 }
 
-/// O modelo padrão que aceita pedido auxiliar: o das settings, senão o do primeiro provider com
-/// credencial que aceita.
-async fn default(inner: &Inner, settings: &Settings) -> Result<Option<ModelSpec>, RuntimeError> {
+/// O modelo padrão que aceita pedido auxiliar: o das settings, senão o do catálogo do primeiro
+/// provider com credencial que aceita.
+async fn default(inner: &Inner, settings: &Settings) -> Result<Option<DefaultModel>, RuntimeError> {
     if let Some(spec) = settings.get::<ModelSpec>(MODEL_SETTING)?
         && providers::accepts_auxiliary(&spec.provider)
     {
-        return Ok(Some(spec));
+        return Ok(Some(DefaultModel { spec, listed: None }));
     }
-    Ok(inner.providers.auxiliary_default().await)
+    inner.providers.auxiliary_default(settings).await
 }
 
 /// Pede ao modelo o título e o resto, e lê a resposta.

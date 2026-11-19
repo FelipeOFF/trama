@@ -132,7 +132,8 @@ pub enum ModelSource {
     Thread,
     /// A setting [`MODEL_SETTING`].
     Settings,
-    /// O padrão fixo do primeiro provider com credencial.
+    /// O padrão do catálogo do primeiro provider com credencial, ou o da tabela local quando o
+    /// catálogo falha ou vem vazio (H51).
     Default,
 }
 
@@ -142,10 +143,13 @@ pub enum ModelSource {
 pub struct ChosenModel {
     pub spec: ModelSpec,
     pub source: ModelSource,
+    /// O modelo como o catálogo o descreve, quando a escolha já leu o catálogo para achar o
+    /// padrão: o turno não o lê de novo.
+    pub(crate) listed: Option<Model>,
 }
 
 /// Escolhe o modelo do turno (H17): o pedido, senão o do último turno da thread, senão o das
-/// settings, senão o padrão do primeiro provider com credencial.
+/// settings, senão o padrão do catálogo do primeiro provider com credencial (H51).
 ///
 /// O esforço acompanha o modelo escolhido. Uma camada de menor prioridade só é lida quando
 /// nenhuma das anteriores escolheu o modelo. Um provider que não existe, nem como agente
@@ -156,19 +160,23 @@ pub async fn choose(
     thread: Option<ModelRef>,
     requested: Option<ModelSpec>,
 ) -> Result<ChosenModel, RuntimeError> {
-    let (spec, source) = match (requested, thread) {
-        (Some(spec), _) => (spec, ModelSource::Prompt),
+    let (spec, source, listed) = match (requested, thread) {
+        (Some(spec), _) => (spec, ModelSource::Prompt, None),
         (None, Some(model)) => {
             let spec = ModelSpec {
                 effort: model.effort,
                 ..ModelSpec::new(model.provider_id, model.model_id)
             };
-            (spec, ModelSource::Thread)
+            (spec, ModelSource::Thread, None)
         }
-        (None, None) => match settings.get(MODEL_SETTING)? {
-            Some(spec) => (spec, ModelSource::Settings),
-            None => (providers.default_model().await, ModelSource::Default),
-        },
+        (None, None) => {
+            if let Some(spec) = settings.get(MODEL_SETTING)? {
+                (spec, ModelSource::Settings, None)
+            } else {
+                let default = providers.default_model(settings).await?;
+                (default.spec, ModelSource::Default, default.listed)
+            }
+        }
     };
     if spec.provider != crate::claude_agent::PROVIDER
         && !providers::exists(&spec.provider, settings)
@@ -178,7 +186,11 @@ pub async fn choose(
             provider: spec.provider,
         });
     }
-    Ok(ChosenModel { spec, source })
+    Ok(ChosenModel {
+        spec,
+        source,
+        listed,
+    })
 }
 
 /// O modelo pronto para o turno: o provider que responde, o modelo como o catálogo o descreve e o
@@ -213,18 +225,23 @@ impl TurnModel {
     }
 }
 
-/// Prepara o modelo do turno: monta o provider e procura o modelo no catálogo dele.
+/// Prepara o modelo do turno: monta o provider e procura o modelo no catálogo dele, ou usa o
+/// `listed` que a escolha já achou no catálogo.
 ///
 /// Um catálogo que falha, como sem credencial, não impede o turno: ele termina com a falha.
 pub async fn prepare(
     providers: &Providers,
     settings: &Settings,
     spec: &ModelSpec,
+    listed: Option<Model>,
 ) -> Result<Result<TurnModel, Failure>, RuntimeError> {
     let provider = providers.build(&spec.provider, settings)?;
-    let models = match provider.models().await {
-        Ok(models) => models,
-        Err(failure) => return Ok(Err(failure)),
+    let models = match listed.filter(|model| model.id == spec.model) {
+        Some(model) => vec![model],
+        None => match provider.models().await {
+            Ok(models) => models,
+            Err(failure) => return Ok(Err(failure)),
+        },
     };
     let model = models
         .into_iter()

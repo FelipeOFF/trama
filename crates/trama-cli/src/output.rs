@@ -26,6 +26,16 @@ pub const CANCELLED: u8 = 130;
 /// O código de saída de um erro de uso.
 pub const USAGE: u8 = 2;
 
+/// As flags do `trama run` que não valem para o prompt que entra na fila (H08, H52): quem lê a
+/// mensagem é o turno do processo que o executa, no modelo e com as settings dele.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct QueuedFlags {
+    /// O `--model`.
+    pub model: bool,
+    /// O `--sandbox`.
+    pub sandbox: bool,
+}
+
 /// A espera a partir da qual uma nova tentativa é avisada mesmo sem texto mostrado (F03).
 const VISIBLE_WAIT: Duration = Duration::from_secs(3);
 
@@ -191,8 +201,8 @@ impl<O: Write, E: Write> Output<O, E> {
     }
 
     /// Avisa que o prompt entrou na fila do turno aberto da thread (H08): em JSON, a thread e a
-    /// mensagem na fila. Com `model`, avisa também que o modelo pedido não vale para ela.
-    pub fn queued(&mut self, queued: &QueuedMessage, model: bool) {
+    /// mensagem na fila. Avisa também cada uma das `flags` pedidas, que não valem para ela.
+    pub fn queued(&mut self, queued: &QueuedMessage, flags: QueuedFlags) {
         let thread = queued.thread_id;
         if self.json {
             let result = json!({ "thread": thread.to_string(), "queued": queued.id.to_string() });
@@ -202,9 +212,15 @@ impl<O: Write, E: Write> Output<O, E> {
             "a thread {thread} tem um turno aberto: a mensagem ficou na fila, e quem executa o \
              turno a lê na próxima pausa"
         ));
-        if model {
+        if flags.model {
             self.note(
                 "o --model não vale para a mensagem na fila: o turno que a lê usa o modelo dele",
+            );
+        }
+        if flags.sandbox {
+            self.note(
+                "o --sandbox não vale para a mensagem na fila: o turno que a lê roda com as \
+                 settings do processo que o executa",
             );
         }
     }

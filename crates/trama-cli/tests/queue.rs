@@ -157,6 +157,52 @@ async fn a_second_run_queues_the_message_and_exits_and_the_first_run_answers_it_
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_queued_message_warns_that_the_sandbox_flag_does_not_apply_to_it() {
+    let server = TestServer::start().await;
+    let release = Arc::new(Notify::new());
+    server.reply(
+        Reply::sse(message_start("msg_1", 12) + &text_block(0, &["Primeira"]))
+            .then(Piece::Wait(Arc::clone(&release)))
+            .then(Piece::Bytes(message_end("end_turn", 3).into_bytes())),
+    );
+    server.reply(answer("Segunda"));
+    let cli = Cli::new();
+    let mut first = cli.trama(&server).args(["run", "Oi"]).spawn().unwrap();
+    read_until(first.stdout.as_mut().unwrap(), "Primeira").await;
+    let thread = only_thread(&cli).to_string();
+
+    let queued =
+        output(
+            cli.trama(&server)
+                .args(["run", "--sandbox", "--thread", &thread, "Mais uma"]),
+        )
+        .await;
+    release.notify_one();
+    let (code, _, first_stderr) = rest(first).await;
+    let help = output(cli.trama(&server).args(["run", "--help"])).await;
+
+    assert_eq!(queued.status.code(), Some(0), "{}", stderr(&queued));
+    assert!(
+        stderr(&queued).contains(
+            "o --sandbox não vale para a mensagem na fila: o turno que a lê roda com as settings \
+             do processo que o executa"
+        ),
+        "{}",
+        stderr(&queued)
+    );
+    assert!(!stderr(&queued).contains("--model"), "{}", stderr(&queued));
+    assert_eq!(code, Some(0), "{first_stderr}");
+    let help = stdout(&help)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(
+        help.contains("Numa thread com turno aberto, o prompt só entra na fila"),
+        "{help}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn now_cancels_the_turn_of_the_other_run_keeping_its_partial_and_answers_in_a_new_turn() {
     let server = TestServer::start().await;
     let release = Arc::new(Notify::new());

@@ -209,8 +209,8 @@ impl Runtime {
     }
 
     /// O modelo que um turno no workspace usaria (H17): o pedido, senão o do último turno da
-    /// thread, senão o das settings do workspace, senão o padrão do primeiro provider com
-    /// credencial.
+    /// thread, senão o das settings do workspace, senão o padrão do catálogo do primeiro provider
+    /// com credencial (H51).
     pub async fn choose_model(
         &self,
         workspace: WorkspaceId,
@@ -313,7 +313,13 @@ impl Runtime {
         } else {
             let turn_settings = TurnSettings::read(&settings)?;
             Prepared::Provider(
-                model::prepare(&self.inner.providers, &settings, &chosen.spec).await?,
+                model::prepare(
+                    &self.inner.providers,
+                    &settings,
+                    &chosen.spec,
+                    chosen.listed.clone(),
+                )
+                .await?,
                 turn_settings,
             )
         };

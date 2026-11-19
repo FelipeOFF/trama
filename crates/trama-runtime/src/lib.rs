@@ -44,8 +44,8 @@
 //! não é um envio.
 //!
 //! O turno roda em qualquer provider da M3a (H02), no modelo que o [`Prompt`] pede, no da thread,
-//! no das [`Settings`] do workspace ou no padrão do primeiro provider com credencial (H17), com o
-//! limite de saída e o thinking que o catálogo do provider dá ao modelo.
+//! no das [`Settings`] do workspace ou no padrão do catálogo do primeiro provider com credencial
+//! (H17, H51), com o limite de saída e o thinking que o catálogo do provider dá ao modelo.
 //!
 //! Os arquivos de settings são conferidos ao ser lidos contra o [`SettingsSchema`], o mesmo
 //! `settings.schema.json` publicado para a pessoa e para o agente (H44), e
