@@ -26,6 +26,7 @@ mod search;
 mod sessions;
 mod stored;
 mod sync;
+mod thread_metadata;
 mod threads;
 mod tool_outputs;
 mod trees;

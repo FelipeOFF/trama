@@ -51,7 +51,8 @@ fn upgrading_from_version_eight_to_twelve_keeps_turns_and_adds_the_pending_migra
     let before = env.db.load_transcript(thread.id).unwrap();
     let conn = rusqlite::Connection::open(env.db_path()).unwrap();
     conn.execute_batch(
-        "DROP TABLE thread_compactions;
+        "DROP TABLE thread_metadata;
+         DROP TABLE thread_compactions;
          DROP INDEX messages_id_thread;
          DROP TABLE tool_output_pages;
          DROP TABLE tool_outputs;

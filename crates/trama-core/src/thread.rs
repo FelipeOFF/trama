@@ -49,6 +49,18 @@ pub struct Thread {
     pub last_prompted_at: Option<Timestamp>,
 }
 
+/// O que o pedido em paralelo a cada envio gera para a pessoa achar a thread depois (H19), além
+/// do título, que fica na própria thread.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ThreadMetadata {
+    /// A thread em poucas frases.
+    pub summary: String,
+    /// As palavras que levam à thread numa busca.
+    pub keywords: Vec<String>,
+    /// O que a pessoa quer conseguir na thread.
+    pub intents: Vec<String>,
+}
+
 /// O status de uma thread, derivado dos seus turnos e nunca gravado.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ThreadStatus {
