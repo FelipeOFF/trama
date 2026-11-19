@@ -12,7 +12,7 @@ use trama_core::{ContentBlock, Message, Role, StopReason, Timestamp, TokenUsage,
 use trama_db::TurnReply;
 use trama_llm::{CancellationToken, Failure, Outcome, Request};
 
-use crate::compaction::{Compactor, View};
+use crate::compaction::{CompactionSettings, Compactor, View};
 use crate::model::TurnModel;
 use crate::owner;
 use crate::projection;
@@ -31,10 +31,12 @@ use crate::{disk_state, lease};
 pub const AUTO_RESUME_SETTING: &str = "auto_resume";
 
 /// O que as settings do workspace decidem num turno de provider.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct TurnSettings {
     /// A [`AUTO_RESUME_SETTING`].
     pub auto_resume: bool,
+    /// O método da compactação da thread e os parâmetros do Jev (H25, H26).
+    pub compaction: CompactionSettings,
     /// As do terminal.
     pub terminal: TerminalSettings,
 }
@@ -44,6 +46,7 @@ impl TurnSettings {
     pub fn read(settings: &Settings) -> Result<Self, SettingsError> {
         Ok(Self {
             auto_resume: settings.get(AUTO_RESUME_SETTING)?.unwrap_or(true),
+            compaction: CompactionSettings::read(settings)?,
             terminal: TerminalSettings::read(settings)?,
         })
     }
@@ -84,17 +87,23 @@ async fn rounds(
             return close(&inner, &turn, None, state, None).await;
         }
     };
-    let (context, system) = start(inner, turn, &model, settings, cancel, events).await?;
-    follow_rounds(&context, &model, &system).await
+    let (context, system) = start(inner, turn, &model, &settings, cancel, events).await?;
+    let jev = settings
+        .compaction
+        .jev(context.inner.providers.credentials());
+    let compactor = Compactor::for_turn(&context.turn, &model, jev);
+    follow_rounds(&context, &model, &system, &compactor).await
 }
 
+/// As rodadas do turno até ele fechar. Cada rodada relê o transcript, com as mensagens que a fila
+/// entregou, e o passa pelo mesmo compactador.
 async fn follow_rounds(
     context: &TurnContext,
     model: &TurnModel,
     system: &str,
+    compactor: &Compactor,
 ) -> Result<TurnOutcome, RuntimeError> {
     let thread = context.turn.thread_id;
-    let compactor = Compactor::for_turn(&context.turn, model);
     let mut usage = None;
     let mut retry_attempts = 0;
     let mut guard = RepeatGuard::default();
@@ -145,7 +154,7 @@ async fn start(
     inner: Arc<Inner>,
     turn: Turn,
     model: &TurnModel,
-    settings: TurnSettings,
+    settings: &TurnSettings,
     cancel: CancellationToken,
     events: mpsc::UnboundedSender<TurnEvent>,
 ) -> Result<(TurnContext, String), RuntimeError> {
@@ -383,7 +392,7 @@ async fn close(
 }
 
 /// A soma do uso de duas rodadas, campo a campo.
-const fn added(a: Option<TokenUsage>, b: Option<TokenUsage>) -> Option<TokenUsage> {
+pub const fn added(a: Option<TokenUsage>, b: Option<TokenUsage>) -> Option<TokenUsage> {
     match (a, b) {
         (Some(a), Some(b)) => Some(TokenUsage {
             input: a.input.saturating_add(b.input),

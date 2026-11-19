@@ -22,8 +22,9 @@ pub use trama_llm::login::{DeviceCode, DevicePolling, LoginError, SignIn};
 use crate::options::EnvLookup;
 use crate::{Instance, Options, RuntimeError, credentials};
 
-/// Os providers com credencial, na ordem em que o status os mostra.
-pub const PROVIDERS: [ProviderId; 9] = [
+/// Os providers com credencial, na ordem em que o status os mostra. A `TypeSafe` não é provider de
+/// modelo: a chave dela é a do Jev, que compacta a thread (H25).
+pub const PROVIDERS: [ProviderId; 10] = [
     ProviderId::Anthropic,
     ProviderId::OpenAi,
     ProviderId::Google,
@@ -33,6 +34,7 @@ pub const PROVIDERS: [ProviderId; 9] = [
     ProviderId::ChatGpt,
     ProviderId::Grok,
     ProviderId::Copilot,
+    ProviderId::TypeSafe,
 ];
 
 /// O nome do Claude Agent nos comandos.
@@ -87,6 +89,7 @@ pub fn provider_name(provider: &ProviderId) -> String {
         ProviderId::ChatGpt => "chatgpt",
         ProviderId::Grok => "grok",
         ProviderId::Copilot => "copilot",
+        ProviderId::TypeSafe => "typesafe",
         ProviderId::Custom(id) => return format!("custom:{id}"),
     };
     name.to_owned()

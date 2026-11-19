@@ -48,7 +48,7 @@ pub async fn run(
                     Arc::clone(&inner),
                     turn,
                     model,
-                    *settings,
+                    settings.clone(),
                     stop,
                     events.clone(),
                 )

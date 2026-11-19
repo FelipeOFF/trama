@@ -19,7 +19,9 @@ pub mod tree;
 pub mod turn;
 pub mod workspace;
 
-pub use compaction::{Compaction, CompactionContent, CompactionMethod, NativeCompaction};
+pub use compaction::{
+    Compaction, CompactionContent, CompactionMethod, NativeCompaction, RemovedCall, TruncatedCall,
+};
 pub use evolution::{Decoded, EvolutionError, Evolving, Step};
 pub use hooks::{HookEvent, StopFailureError, TurnEndHook, UnknownHookEvent};
 pub use ids::{

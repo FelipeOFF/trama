@@ -7,8 +7,8 @@ use trama_core::external::{
 };
 use trama_core::{
     CheckoutId, Compaction, CompactionContent, CompactionId, ContentBlock, FailureCategory,
-    Message, MessageId, ModelRef, MutationVersion, NativeCompaction, Reasoning, Role, RunnerId,
-    Thread, ThreadId, Timestamp, Turn, TurnId, TurnState, WorkspaceId,
+    Message, MessageId, ModelRef, MutationVersion, NativeCompaction, Reasoning, RemovedCall, Role,
+    RunnerId, Thread, ThreadId, Timestamp, TruncatedCall, Turn, TurnId, TurnState, WorkspaceId,
 };
 use trama_runtime::{Transcript, TurnRecord};
 
@@ -239,6 +239,75 @@ fn marker(turn: &Turn, through: MessageId, content: CompactionContent) -> Compac
 }
 
 #[test]
+fn a_jev_marker_shows_the_calls_it_removed_and_truncated() {
+    let mut shown = transcript(
+        TurnState::Completed {
+            stop: trama_core::StopReason::EndTurn,
+        },
+        vec![(
+            Role::User,
+            vec![ContentBlock::Text {
+                text: "Oi".to_owned(),
+            }],
+        )],
+    );
+    let record = &mut shown.turns[0];
+    let prompt = record.messages[0].id;
+    let call = |id: &str, tool: &str| RemovedCall {
+        tool_use_id: id.to_owned(),
+        tool: tool.to_owned(),
+    };
+    let only_removed = CompactionContent::Jev {
+        removed: vec![call("toolu_2", "grep")],
+        truncated: Vec::new(),
+    };
+    let jev = CompactionContent::Jev {
+        removed: vec![call("toolu_1", "read_file"), call("toolu_2", "grep")],
+        truncated: vec![TruncatedCall {
+            tool_use_id: "toolu_3".to_owned(),
+            tool: "terminal".to_owned(),
+            content: "cabeça\n[fast-jev-compaction truncated 900 chars]".to_owned(),
+        }],
+    };
+    record.compactions = vec![
+        marker(&record.turn, prompt, only_removed),
+        marker(&record.turn, prompt, jev),
+    ];
+
+    let text = transcript_text(&shown, None);
+    let json = transcript_json(&shown);
+
+    assert!(
+        text.ends_with(
+            "pessoa:\nOi\n\
+             \n\
+             ── compactação · Jev · os requests seguintes partem daqui\n\
+             removidas: grep (toolu_2)\n\
+             \n\
+             ── compactação · Jev · os requests seguintes partem daqui\n\
+             removidas: read_file (toolu_1), grep (toolu_2)\n\
+             truncadas: terminal (toolu_3)\n"
+        ),
+        "{text}"
+    );
+    let marker = &json["turns"][0]["compactions"][1];
+    assert_eq!(marker["method"], "jev");
+    assert_eq!(marker["summary"], json!(null));
+    assert_eq!(
+        marker["removed"],
+        json!([
+            { "tool_use_id": "toolu_1", "tool": "read_file" },
+            { "tool_use_id": "toolu_2", "tool": "grep" },
+        ])
+    );
+    assert_eq!(marker["truncated"][0]["tool_use_id"], "toolu_3");
+    assert_eq!(
+        marker["truncated"][0]["content"],
+        "cabeça\n[fast-jev-compaction truncated 900 chars]"
+    );
+}
+
+#[test]
 fn a_marker_over_an_earlier_turn_opens_its_turn_and_a_cipher_is_not_shown() {
     let mut shown = transcript(
         TurnState::Completed {
@@ -301,5 +370,7 @@ fn a_marker_over_an_earlier_turn_opens_its_turn_and_a_cipher_is_not_shown() {
     assert_eq!(compactions[1]["method"], "responses");
     assert_eq!(compactions[1]["summary"], json!(null));
     assert_eq!(compactions[1]["response_prefix"], 0);
+    assert_eq!(compactions[1]["removed"], json!([]));
+    assert_eq!(compactions[1]["truncated"], json!([]));
     assert_eq!(json["turns"][0]["compactions"], json!([]));
 }

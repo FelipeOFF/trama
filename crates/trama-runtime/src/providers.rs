@@ -280,7 +280,8 @@ impl Providers {
         }
     }
 
-    fn credentials(&self) -> Arc<Credentials> {
+    /// As credenciais da instância, com as variáveis de ambiente na frente.
+    pub fn credentials(&self) -> Arc<Credentials> {
         Arc::clone(&self.credentials)
     }
 

@@ -7,8 +7,8 @@ use std::path::PathBuf;
 
 use serde_json::{Value, json};
 use trama_core::{
-    Compaction, ContentBlock, Message, Reasoning, Role, ThreadId, ThreadStatus, Timestamp, Turn,
-    TurnState,
+    Compaction, CompactionContent, ContentBlock, Message, Reasoning, Role, ThreadId, ThreadStatus,
+    Timestamp, Turn, TurnState,
 };
 use trama_runtime::{
     Instance, Runtime, RuntimeError, ThreadSummary, ThreadTree, Transcript, TurnRecord,
@@ -212,16 +212,42 @@ fn markers_after<'a>(
         .filter(move |compaction| compaction.through == message.id)
 }
 
-/// O marcador de uma compactação: como ela foi feita e o resumo, quando ele pode ser lido.
+/// O marcador de uma compactação: como ela foi feita e o resumo, quando ele pode ser lido, ou as
+/// calls que o Jev tirou e truncou.
 fn compaction_text(compaction: &Compaction) -> String {
-    let summary = compaction
-        .content
-        .readable_summary()
-        .map_or("(resumo cifrado pela OpenAI)", str::trim_end);
+    let detail = match &compaction.content {
+        CompactionContent::Jev { removed, truncated } => [
+            calls_line(
+                "removidas",
+                removed.iter().map(|call| (&call.tool, &call.tool_use_id)),
+            ),
+            calls_line(
+                "truncadas",
+                truncated.iter().map(|call| (&call.tool, &call.tool_use_id)),
+            ),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join("\n"),
+        content => content
+            .readable_summary()
+            .map_or("(resumo cifrado pela OpenAI)", str::trim_end)
+            .to_owned(),
+    };
     format!(
-        "\n── compactação · {} · os requests seguintes partem daqui\n{summary}\n",
+        "\n── compactação · {} · os requests seguintes partem daqui\n{detail}\n",
         output::compaction_label(compaction.content.method())
     )
+}
+
+/// Uma linha com as calls, cada uma pela tool e pelo id, ou nenhuma linha sem calls.
+fn calls_line<'a>(
+    label: &str,
+    calls: impl Iterator<Item = (&'a String, &'a String)>,
+) -> Option<String> {
+    let calls: Vec<String> = calls.map(|(tool, id)| format!("{tool} ({id})")).collect();
+    (!calls.is_empty()).then(|| format!("{label}: {}", calls.join(", ")))
 }
 
 fn transcript_json(transcript: &Transcript) -> Value {
@@ -281,12 +307,18 @@ fn message_json(message: &Message) -> Value {
 }
 
 fn compaction_json(compaction: &Compaction) -> Value {
+    let (removed, truncated) = match &compaction.content {
+        CompactionContent::Jev { removed, truncated } => (json!(removed), json!(truncated)),
+        _ => (json!([]), json!([])),
+    };
     json!({
         "id": compaction.id.to_string(),
         "method": compaction.content.method().as_str(),
         "through": compaction.through.to_string(),
         "response_prefix": compaction.content.response_prefix(),
         "summary": compaction.content.readable_summary(),
+        "removed": removed,
+        "truncated": truncated,
         "created_at": compaction.created_at.as_millis(),
     })
 }

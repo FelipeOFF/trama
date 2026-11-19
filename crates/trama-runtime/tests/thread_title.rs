@@ -310,7 +310,11 @@ async fn the_default_model_of_the_settings_answers_for_a_custom_provider() {
 #[tokio::test(flavor = "multi_thread")]
 async fn without_a_model_that_accepts_the_request_the_thread_keeps_no_title() {
     let server = TestServer::start().await;
-    let env = Env::with(&server, |options| options.with_env(|_| None)).await;
+    // A chave da TypeSafe é a do Jev, que compacta a thread: ela não dá um modelo para o pedido.
+    let env = Env::with(&server, |options| {
+        options.with_env(|name| (name == "TYPESAFE_API_KEY").then(|| "ts-chave".to_owned()))
+    })
+    .await;
     let settings = custom_settings(&server, &json!({ "model": "local/modelo-local" }));
     fs::write(env.runtime.instance().settings(), settings.to_string()).unwrap();
 
