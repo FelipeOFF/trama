@@ -2,7 +2,8 @@
 //!
 //! Serve a todo adapter cuja API manda o input de uma chamada em pedaços de texto JSON: cada
 //! pedaço é juntado ao da mesma chamada e o acumulado sai fechado como JSON válido; no fim da
-//! chamada, o texto inteiro é lido como JSON.
+//! chamada, o texto inteiro é lido como JSON. A chamada de uma tool de input livre junta o texto
+//! como chegou e sai com ele como input (H12).
 
 use std::collections::HashMap;
 
@@ -24,21 +25,34 @@ struct Open {
     name: String,
     /// O input até aqui, como chegou.
     raw: String,
+    /// Se o input é texto livre, e não JSON.
+    text: bool,
 }
 
 impl ToolUses {
     /// Abre a chamada do bloco `index`.
     pub(crate) fn start(&mut self, index: usize, id: String, name: String) -> Step {
+        self.open_call(index, id, name, false)
+    }
+
+    /// Abre a chamada de input livre do bloco `index`: o input é o texto, sem leitura de JSON.
+    pub(crate) fn start_text(&mut self, index: usize, id: String, name: String) -> Step {
+        self.open_call(index, id, name, true)
+    }
+
+    fn open_call(&mut self, index: usize, id: String, name: String, text: bool) -> Step {
         let open = Open {
             id: id.clone(),
             name: name.clone(),
             raw: String::new(),
+            text,
         };
         self.open.insert(index, open);
         Step::Event(StreamEvent::ToolUseStart { index, id, name })
     }
 
-    /// Junta um pedaço ao input da chamada e devolve o input acumulado, fechado como JSON.
+    /// Junta um pedaço ao input da chamada e devolve o input acumulado, fechado como JSON, ou o
+    /// texto até aqui, numa chamada de input livre.
     ///
     /// Nada sai para pedaço vazio, para índice sem chamada aberta ou quando nem fechado o
     /// acumulado é JSON.
@@ -48,14 +62,31 @@ impl ToolUses {
         }
         let open = self.open.get_mut(&index)?;
         open.raw.push_str(piece);
-        let input = repair(&open.raw)?;
+        let input = if open.text {
+            Value::String(open.raw.clone())
+        } else {
+            repair(&open.raw)?
+        };
         Some(Step::Event(StreamEvent::ToolUseInput { index, input }))
     }
 
     /// Fecha a chamada do bloco `index` com o input final, ou falha `Internal` se ele não for
     /// JSON. `None` quando o bloco não é uma chamada aberta.
     pub(crate) fn finish(&mut self, index: usize) -> Option<Step> {
-        let Open { id, name, raw } = self.open.remove(&index)?;
+        let Open {
+            id,
+            name,
+            raw,
+            text,
+        } = self.open.remove(&index)?;
+        if text {
+            return Some(Step::Event(StreamEvent::ToolUseDone {
+                index,
+                id,
+                name,
+                input: Value::String(raw),
+            }));
+        }
         let raw = raw.trim();
         // Uma tool sem parâmetros chega sem nenhum pedaço de input.
         let input = if raw.is_empty() {

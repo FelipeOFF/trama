@@ -547,14 +547,14 @@ async fn the_models_are_the_codex_catalog_asked_with_the_login_and_the_account()
                 thinking: ThinkingMode::Adaptive,
                 efforts: up_to_xhigh.clone(),
                 default_effort: Some(Effort::Medium),
-                ..Model::new("gpt-5.3-codex")
+                ..openai_model("gpt-5.3-codex")
             },
             Model {
                 context_window: Some(272_000),
                 thinking: ThinkingMode::Adaptive,
                 efforts: up_to_xhigh,
                 default_effort: Some(Effort::Medium),
-                ..Model::new("gpt-5.5")
+                ..openai_model("gpt-5.5")
             },
             Model {
                 context_window: Some(128_000),
@@ -562,7 +562,7 @@ async fn the_models_are_the_codex_catalog_asked_with_the_login_and_the_account()
                 efforts: vec![Effort::Low, Effort::High],
                 default_effort: Some(Effort::High),
                 can_disable_thinking: true,
-                ..Model::new("gpt-5.3-codex-spark")
+                ..openai_model("gpt-5.3-codex-spark")
             },
         ])
     );
@@ -635,4 +635,12 @@ async fn without_a_login_the_listing_fails_with_authentication() {
     );
     assert!(backend.requests().is_empty());
     assert!(issuer.requests().is_empty());
+}
+
+/// Um modelo da `OpenAI` sem nada além do id: como todo modelo dela, aceita tool call livre.
+fn openai_model(id: &str) -> Model {
+    Model {
+        freeform_tools: true,
+        ..Model::new(id)
+    }
 }

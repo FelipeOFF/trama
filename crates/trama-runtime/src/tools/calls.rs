@@ -9,11 +9,11 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use serde_json::Value;
-use tokio::task::{JoinError, JoinSet};
+use tokio::task::{AbortHandle, JoinError, JoinSet};
 use trama_core::ContentBlock;
 use trama_llm::CancellationToken;
 
-use super::{INTERRUPTED, ToolContext, ToolFuture, ToolOutput, ToolSet};
+use super::{INTERRUPTED, Tool, ToolContext, ToolFuture, ToolOutput, ToolSet};
 use crate::TurnEvent;
 
 /// As chamadas de uma tentativa, pelo índice do bloco `tool_use` na resposta.
@@ -30,6 +30,9 @@ pub struct Calls {
 struct Call {
     id: String,
     output: Option<ToolOutput>,
+    edits_files: bool,
+    paged: bool,
+    task: AbortHandle,
 }
 
 impl Calls {
@@ -45,32 +48,27 @@ impl Calls {
 
     /// Começa a chamada do bloco `index`, com o input completo, e devolve o evento que a anuncia.
     pub fn start(&mut self, index: usize, id: &str, name: &str, input: Value) -> TurnEvent {
-        let (summary, run, paged): (String, ToolFuture, bool) =
+        let (summary, run, paged, edits_files): (String, ToolFuture, bool, bool) =
             if let Some(tool) = self.tools.get(name) {
                 let summary = tool.summary(&input);
-                let run = tool.run(input, self.context.clone());
-                let run = if tool.records_cancellation() {
-                    run
-                } else {
-                    interruptible(run, self.context.cancel.clone())
-                };
-                (summary, run, tool.pages_long_output())
+                let run = execution(tool.as_ref(), input, self.context.clone());
+                (summary, run, tool.pages_long_output(), tool.edits_files())
             } else {
                 let missing = ToolOutput::error(format!("There is no tool named `{name}`."));
-                (String::new(), Box::pin(async move { missing }), false)
+                (
+                    String::new(),
+                    Box::pin(async move { missing }),
+                    false,
+                    false,
+                )
             };
-        let (pages, call) = (self.context.pages.clone(), id.to_owned());
-        self.running.spawn(async move {
-            let output = run.await;
-            if paged {
-                (index, pages.shown(&call, output).await)
-            } else {
-                (index, output)
-            }
-        });
+        let task = self.running.spawn(async move { (index, run.await) });
         let call = Call {
             id: id.to_owned(),
             output: None,
+            edits_files,
+            paged,
+            task,
         };
         self.calls.insert(index, call);
         TurnEvent::ToolStarted {
@@ -91,10 +89,8 @@ impl Calls {
     }
 
     /// Espera a próxima chamada terminar. Volta na hora quando nenhuma roda.
-    pub async fn finish_next(&mut self) {
-        if let Some(finished) = self.running.join_next().await {
-            self.keep(finished);
-        }
+    pub async fn next(&mut self) -> Option<Result<(usize, ToolOutput), JoinError>> {
+        self.running.join_next().await
     }
 
     /// Os resultados das chamadas que terminaram, na ordem dos `tool_use`.
@@ -117,25 +113,69 @@ impl Calls {
     pub async fn cancel(&mut self) {
         self.context.cancel.cancel();
         while self.is_running() {
-            self.finish_next().await;
+            let finished = self.next().await;
+            self.keep(finished).await;
         }
     }
 
-    /// Derruba as chamadas que ainda rodam: a task delas cai sem saída, e o modelo as lê como não
-    /// concluídas. As que já terminaram ficam com o resultado.
-    pub fn abort(&mut self) {
+    /// Espera as edições iniciadas e preserva seus resultados. As demais chamadas em execução
+    /// são derrubadas e o modelo as lê como não concluídas.
+    pub async fn abort(&mut self) {
         while let Some(finished) = self.running.try_join_next() {
-            self.keep(finished);
+            self.keep(Some(finished)).await;
         }
-        self.running.abort_all();
+        self.context.cancel.cancel();
+        for call in self.calls.values() {
+            if !call.edits_files {
+                call.task.abort();
+            }
+        }
+        while self.is_running() {
+            let finished = self.next().await;
+            self.keep(finished).await;
+        }
+        for call in self.calls.values_mut() {
+            if call
+                .output
+                .as_ref()
+                .is_some_and(|output| output.is_error && output.content == INTERRUPTED)
+            {
+                call.output = None;
+            }
+        }
     }
 
-    fn keep(&mut self, finished: Result<(usize, ToolOutput), JoinError>) {
-        if let Ok((index, output)) = finished
+    /// Chamado fora do select da rodada: depois de aceitar a saída, os anexos e as páginas
+    /// precisam terminar antes de processar o próximo evento de stream ou de cancelamento.
+    pub async fn keep(&mut self, finished: Option<Result<(usize, ToolOutput), JoinError>>) {
+        if let Some(Ok((index, mut output))) = finished
             && let Some(call) = self.calls.get_mut(&index)
         {
+            output.content = self
+                .context
+                .instructions
+                .attach(output.content, std::mem::take(&mut output.instructions));
+            if call.paged {
+                output = self.context.pages.shown(&call.id, output).await;
+            }
             call.output = Some(output);
         }
+    }
+}
+
+fn execution(tool: &dyn Tool, input: Value, context: ToolContext) -> ToolFuture {
+    let cancel = context.cancel.clone();
+    let run = tool.run(input, context);
+    if tool.records_cancellation() || tool.edits_files() {
+        run
+    } else {
+        interruptible(run, cancel)
+    }
+}
+
+impl Drop for Calls {
+    fn drop(&mut self) {
+        self.context.cancel.cancel();
     }
 }
 

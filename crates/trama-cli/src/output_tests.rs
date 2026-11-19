@@ -392,3 +392,25 @@ fn the_sync_after_the_turn_shows_its_warnings_and_its_failure() {
          · o checkout não foi sincronizado com a árvore: o banco está ocupado\n"
     );
 }
+
+#[test]
+fn the_repeat_guard_notices_go_to_stderr_after_the_open_line() {
+    let mut output = output(false);
+
+    output.event(&text("Lendo"));
+    output.event(&TurnEvent::RepeatedToolCall {
+        name: "read_file".to_owned(),
+    });
+    output.event(&TurnEvent::ToolLoopStopped {
+        name: "read_file".to_owned(),
+    });
+
+    let (out, err) = shown(&output);
+    assert_eq!(out, "Lendo\n");
+    assert_eq!(
+        err,
+        "· aviso: `read_file` rodou com a mesma entrada em 3 rodadas seguidas, sem mudança no \
+         disco\n\
+         · o turno parou: depois do aviso sobre `read_file`, 2 rodadas passaram sem edição\n"
+    );
+}

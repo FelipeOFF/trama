@@ -3,12 +3,17 @@
 //! Os pessoais vêm do diretório da instância, da pasta home e da `.claude` dentro dela; os do
 //! projeto, da raiz do checkout e de cada repositório. Um arquivo que aparece por dois caminhos,
 //! como por um symlink, entra só na primeira vez, pelo caminho canônico.
+//!
+//! Um arquivo do projeto só entra se o caminho real dele fica dentro da raiz onde foi achado
+//! (H34): um repositório de terceiros com um `AGENTS.md` apontando para fora mandaria ao provider
+//! o arquivo de fora. Os pessoais seguem symlinks para qualquer pasta.
 
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::regular_file;
+use crate::tools::path;
 
 /// Na raiz do checkout e na de cada repositório, vale o primeiro não vazio, nesta ordem, como na
 /// referência.
@@ -43,6 +48,8 @@ pub struct Instruction {
 pub struct Instructions {
     pub personal: Vec<Instruction>,
     pub project: Vec<Instruction>,
+    /// Os caminhos canônicos de todos os arquivos que entraram.
+    pub loaded: HashSet<PathBuf>,
 }
 
 impl Instructions {
@@ -63,9 +70,13 @@ impl Instructions {
         }
         let project = roots
             .iter()
-            .filter_map(|root| seen.first(root, &PROJECT_FILES))
+            .filter_map(|root| seen.first_inside(root, &PROJECT_FILES))
             .collect();
-        Self { personal, project }
+        Self {
+            personal,
+            project,
+            loaded: seen.0,
+        }
     }
 }
 
@@ -77,6 +88,12 @@ impl Seen {
     /// O primeiro arquivo não vazio de `names` em `dir`, se ele ainda não entrou.
     fn first(&mut self, dir: &Path, names: &[&str]) -> Option<Instruction> {
         let found = names.iter().find_map(|name| nonempty(&dir.join(name)))?;
+        self.admit(found)
+    }
+
+    /// Como [`Seen::first`], só com os arquivos cujo caminho real fica dentro de `root`.
+    fn first_inside(&mut self, root: &Path, names: &[&str]) -> Option<Instruction> {
+        let found = names.iter().find_map(|name| inside(root, name))?;
         self.admit(found)
     }
 
@@ -93,8 +110,19 @@ impl Seen {
 
 /// O arquivo em `path`, se ele existe, pode ser lido e tem algo além de espaços.
 fn nonempty(path: &Path) -> Option<Instruction> {
-    let bytes = regular_file::read(path).ok()?;
-    let text = String::from_utf8_lossy(&bytes).trim().to_owned();
+    instruction(path, &regular_file::read(path).ok()?)
+}
+
+/// O arquivo `name` de `root`, como em [`nonempty`], se o caminho real dele fica dentro de `root`.
+/// A leitura abre cada pasta a partir da raiz, sem seguir um symlink trocado no caminho.
+fn inside(root: &Path, name: &str) -> Option<Instruction> {
+    let file = path::resolve(root, name).ok()?;
+    instruction(&root.join(name), &file.read(&file.real).ok()?)
+}
+
+/// O arquivo com estes bytes, se eles têm algo além de espaços.
+fn instruction(path: &Path, bytes: &[u8]) -> Option<Instruction> {
+    let text = String::from_utf8_lossy(bytes).trim().to_owned();
     (!text.is_empty()).then(|| Instruction {
         path: path.to_path_buf(),
         text,

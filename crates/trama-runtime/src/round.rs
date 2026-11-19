@@ -13,7 +13,7 @@ use trama_llm::{CancellationToken, EventStream, Failure, Outcome, StreamEnd, Str
 
 use crate::recorder::Recorder;
 use crate::runtime::Inner;
-use crate::tools::{Calls, Pages, ToolContext, ToolSet};
+use crate::tools::{Calls, NestedInstructions, Pages, ToolContext, ToolSet};
 use crate::{RuntimeError, TurnEvent};
 
 /// O que as rodadas de um turno dividem.
@@ -25,16 +25,22 @@ pub struct TurnContext {
     pub tools: Arc<ToolSet>,
     /// A raiz do checkout da thread.
     pub root: PathBuf,
+    pub workspace_root: PathBuf,
+    /// Os arquivos de instrução aninhados do turno (H16).
+    pub instructions: NestedInstructions,
     /// Se um limite de uso com horário de volta espera em `waiting` (D17).
     pub auto_resume: bool,
 }
 
 impl TurnContext {
-    /// O que as tools do turno enxergam: a raiz do checkout e as saídas guardadas da thread.
+    /// O que as tools de uma rodada enxergam: a raiz do checkout, as saídas guardadas da thread,
+    /// as instruções aninhadas e um cancelamento próprio da rodada.
     fn tool_context(&self) -> ToolContext {
         ToolContext {
+            workspace_root: self.workspace_root.clone(),
             root: self.root.clone(),
             pages: Pages::new(self.inner.db.clone(), self.turn.thread_id, self.turn.id),
+            instructions: self.instructions.clone(),
             cancel: CancellationToken::new(),
         }
     }
@@ -112,6 +118,14 @@ impl<'a> Round<'a> {
 
     /// Segue o stream da rodada até o fim e espera as tools que ele pediu.
     pub async fn run(&mut self, stream: EventStream) -> Result<RoundEnd, RuntimeError> {
+        let result = self.run_inner(stream).await;
+        if result.is_err() {
+            self.calls.cancel().await;
+        }
+        result
+    }
+
+    async fn run_inner(&mut self, stream: EventStream) -> Result<RoundEnd, RuntimeError> {
         let end = match self.follow(stream).await? {
             Followed::End(end) => end,
             Followed::Retry { attempt, wait } => {
@@ -169,7 +183,8 @@ impl<'a> Round<'a> {
                     Some(event) => self.apply(event).await?,
                     None => return Ok(Followed::End(lost_end())),
                 },
-                () = self.calls.finish_next(), if self.calls.is_running() => {
+                finished = self.calls.next(), if self.calls.is_running() => {
+                    self.calls.keep(finished).await;
                     self.recorder.results(self.calls.results()).await?;
                 }
                 _ = batch.tick() => self.recorder.flush().await?,
@@ -222,7 +237,8 @@ impl<'a> Round<'a> {
     async fn wait_tools(&mut self) -> Result<RoundEnd, RuntimeError> {
         while self.calls.is_running() {
             tokio::select! {
-                () = self.calls.finish_next() => {
+                finished = self.calls.next() => {
+                    self.calls.keep(finished).await;
                     self.recorder.results(self.calls.results()).await?;
                 }
                 () = self.context.cancel.cancelled() => {
@@ -243,7 +259,7 @@ impl<'a> Round<'a> {
 
     /// Derruba as tools que ainda rodam, sem saída, e grava as que terminaram.
     async fn stop_tools(&mut self) -> Result<(), RuntimeError> {
-        self.calls.abort();
+        self.calls.abort().await;
         self.recorder.results(self.calls.results()).await
     }
 }

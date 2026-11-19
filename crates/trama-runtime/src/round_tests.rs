@@ -123,7 +123,8 @@ async fn a_tool_call_runs_and_the_next_round_sends_the_result_until_the_model_st
             "list_directory",
             "grep",
             "read_tool_output",
-            "fetch"
+            "fetch",
+            "edit_file"
         ]
     );
     assert_eq!(
