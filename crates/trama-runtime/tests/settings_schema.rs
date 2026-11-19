@@ -155,6 +155,11 @@ async fn a_value_outside_the_schema_refuses_the_file_with_the_key_and_what_it_ta
             "agents.agy.args",
             "uma lista",
         ),
+        (
+            json!({ "compaction": { "jev": { "timeout_secs": -1 } } }),
+            "compaction.jev.timeout_secs",
+            "no mínimo 0",
+        ),
     ] {
         write(&file, &settings);
 
@@ -280,6 +285,34 @@ async fn the_check_reads_the_merged_settings_as_a_turn_would_once_the_files_hold
         "{:?}",
         unknown.problems
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_jev_timeout_that_fits_no_duration_is_refused_as_usage_with_the_key_and_the_file() {
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    let workspace = workspace(&env).await;
+    let instance = env.runtime.instance().settings();
+    // O schema aceita o número; quem o lê recusa o que estouraria o `Duration::from_secs_f64`.
+    write(
+        &instance,
+        &json!({ "compaction": { "jev": { "timeout_secs": 1e30 } } }),
+    );
+
+    let check = env.runtime.check_settings(Some(workspace)).await.unwrap();
+
+    assert!(
+        matches!(
+            &check.problems[..],
+            [RuntimeError::Settings(SettingsError::Invalid { key, file, message })]
+            if key == "compaction.jev.timeout_secs"
+                && file.as_deref() == Some(instance.as_path())
+                && message.contains("segundos")
+        ),
+        "{:?}",
+        check.problems
+    );
+    assert!(check.problems.iter().all(RuntimeError::is_usage));
 }
 
 #[tokio::test(flavor = "multi_thread")]

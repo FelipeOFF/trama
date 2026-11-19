@@ -58,7 +58,7 @@ Escopo **instância** quer dizer que a chave só vale no arquivo da instância; 
 | `compaction.jev.max_state_tokens` | número | `25000` | instância e workspace | O maior estado, em tokens, mandado ao System One. |
 | `compaction.jev.model` | texto | `"jev-latest"` | instância e workspace | O modelo do System One. |
 | `compaction.jev.preserve_recent_messages` | número | `6` | instância e workspace | Quantas mensagens mais novas ficam fixas, fora da decisão do Jev. A primeira mensagem também fica. |
-| `compaction.jev.timeout_secs` | número | `120` | instância e workspace | O prazo da resposta do System One, em segundos; vencido, a compactação segue pelo método `reference`. 0 desliga o prazo. |
+| `compaction.jev.timeout_secs` | número ≥ 0 | `120` | instância e workspace | O prazo da resposta do System One, em segundos; vencido, a compactação segue pelo método `reference`. 0 desliga o prazo. |
 | `compaction.jev.truncate_head_chars` | número | `300` | instância e workspace | Quantos caracteres do começo ficam num resultado truncado. |
 | `compaction.jev.url` | texto | `"https://api.typesafe.ai/v1/systemone"` | instância e workspace | O endereço do System One. |
 | `compaction.method` | `reference` \| `jev` | `"reference"` | instância e workspace | O método da compactação. `reference` usa a compactação nativa na Anthropic e na OpenAI e um resumo nos outros providers. `jev` usa o fast-jev-compaction em todos os providers e cai no `reference` quando o Jev falha, a chave da TypeSafe falta, o estado não cabe ou a redução fica abaixo de 25%. A chave vem de TYPESAFE_API_KEY ou de `trama auth login typesafe`. |

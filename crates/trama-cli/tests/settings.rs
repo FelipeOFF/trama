@@ -150,6 +150,34 @@ async fn settings_check_reads_the_merged_settings_as_a_turn_would() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn settings_check_refuses_a_jev_timeout_that_fits_no_duration_with_the_key_and_the_file() {
+    let cli = Cli::new();
+    open_workspace(&cli);
+    write_settings(
+        &instance_file(&cli),
+        &json!({ "compaction": { "jev": { "timeout_secs": 1e30 } } }),
+    );
+
+    let checked = output(
+        cli.bare()
+            .env("TRAMA_HOME", cli.instance())
+            .args(["settings", "check"]),
+    )
+    .await;
+
+    assert_eq!(checked.status.code(), Some(2), "{}", stderr(&checked));
+    let problems = stderr(&checked);
+    assert!(
+        problems.contains("`compaction.jev.timeout_secs`"),
+        "{problems}"
+    );
+    assert!(
+        problems.contains(&instance_file(&cli).display().to_string()),
+        "{problems}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn outside_a_workspace_settings_check_checks_only_the_instance_file() {
     let cli = Cli::new();
     write_settings(&instance_file(&cli), &json!({ "auto_resume": false }));

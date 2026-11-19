@@ -151,6 +151,12 @@ impl Settings {
             .map_err(|error| SettingsError::invalid(&path.join("."), file, error.to_string()))
     }
 
+    /// O arquivo da camada mais forte que define o caminho; `None` num valor dado na hora ou
+    /// sem camada que o defina.
+    pub(crate) fn origin(&self, path: &[&str]) -> Option<&Path> {
+        self.value(path).and_then(|(_, file)| file)
+    }
+
     /// As chaves de primeiro nível dentro de `key` que têm valor, em ordem alfabética.
     pub fn keys(&self, key: &str) -> Vec<String> {
         #[cfg(debug_assertions)]

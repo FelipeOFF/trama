@@ -104,6 +104,7 @@
             },
             "timeout_secs": {
               "type": ["number", "null"],
+              "minimum": 0,
               "default": 120,
               "description": "O prazo da resposta do System One, em segundos; vencido, a compactação segue pelo método `reference`. 0 desliga o prazo."
             }
