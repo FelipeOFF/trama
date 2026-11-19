@@ -49,7 +49,10 @@
 //!
 //! Os arquivos de settings são conferidos ao ser lidos contra o [`SettingsSchema`], o mesmo
 //! `settings.schema.json` publicado para a pessoa e para o agente (H44), e
-//! [`Runtime::check_settings`] confere os arquivos e as settings mescladas sem rodar turno.
+//! [`Runtime::check_settings`] confere os arquivos e as settings mescladas sem rodar turno. No
+//! turno de provider, o modelo lê e muda as settings pela tool `trama_settings` (H45), que confere
+//! cada mudança do mesmo jeito antes de gravar o arquivo; a mudança vale do próximo turno em
+//! diante.
 //!
 //! O Claude Agent é um provider próprio, [`CLAUDE_AGENT`], cujo modelo é a config option de
 //! modelo da sessão: o agente externo roda o turno inteiro pelo ACP. As settings declaram outros

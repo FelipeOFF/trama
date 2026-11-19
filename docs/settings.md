@@ -36,6 +36,20 @@ O schema confere cada arquivo sozinho. O que depende dos dois arquivos mesclados
 
 `trama settings check` confere sem rodar turno os arquivos da instância e do workspace do diretório atual. Ele confere cada arquivo contra o schema e, se os dois passam, as settings mescladas como um turno as leria: o modelo, cada provider e cada agente declarado. Sai com 0 quando tudo vale e com 2 apontando cada problema no stderr. Fora de um workspace, confere só o arquivo da instância.
 
+## O agente e as settings
+
+Quando a pessoa pede, o agente nativo do Trama lê e muda as settings com a tool `trama_settings` (H45). Os caminhos são JSON Pointer, como `/sandbox/enabled`:
+
+- `schema` devolve este documento, o schema e onde ficam os dois arquivos;
+- `get` devolve o valor efetivo e de onde ele vem: o arquivo da instância, o do workspace, uma flag do CLI ou o padrão. Com um escopo, `instance` ou `workspace`, devolve o valor daquele arquivo;
+- `set` grava o valor no arquivo do escopo pedido, no lugar do que havia, e `unset` tira a chave dele.
+
+Antes de gravar, a tool confere o arquivo mudado como o `trama settings check`: contra o schema e como um turno leria as settings mescladas. Uma mudança que não vale é recusada sem gravar nada. A gravação é atômica, por um arquivo temporário e um `rename`, e não perde a escrita de outro processo: se o arquivo mudou entre a leitura e a gravação, a tool o relê e refaz a mudança. Ela reescreve o arquivo formatado, com as chaves em ordem alfabética, e um arquivo que é symlink continua symlink.
+
+Os valores que podem trazer um token voltam redigidos na leitura: os headers dos providers e as variáveis de `env` dos agentes. Cada um é mudado pelo próprio caminho, e um `set` que traz o valor redigido é recusado, para não trocar o valor escondido pelo marcador.
+
+A mudança vale do próximo turno em diante, porque cada turno lê as settings ao começar. A tool só existe no turno de provider: um agente externo, como o Claude Agent, edita os arquivos pelas próprias tools, sem a conferência. Os arquivos continuam editáveis à mão.
+
 ## Chaves
 
 Escopo **instância** quer dizer que a chave só vale no arquivo da instância; **instância e workspace**, que vale nos dois, com o workspace na frente. Em `<id>` entra o id do provider ou do agente, e em `<nome>`, o nome do header ou da variável.

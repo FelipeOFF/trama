@@ -39,9 +39,20 @@ pub struct Settings {
 
 #[derive(Debug, Clone)]
 struct Layer {
+    /// O escopo do arquivo de onde a camada veio; `None` nos valores dados na hora.
+    scope: Option<Scope>,
     /// O arquivo de onde a camada veio; `None` nos valores dados na hora.
     file: Option<PathBuf>,
     values: Map<String, Value>,
+}
+
+/// De onde vem o valor de uma chave.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Origin {
+    /// O arquivo de settings deste escopo.
+    File(Scope, PathBuf),
+    /// Os valores dados na hora, como as flags do CLI.
+    Given,
 }
 
 /// Por que as settings não puderam ser lidas.
@@ -94,7 +105,7 @@ impl Settings {
         let layers = files
             .into_iter()
             .map(|(scope, file)| {
-                let layer = read(file.into())?;
+                let layer = read(scope, file.into())?;
                 match checked(schema, &layer, scope).into_iter().next() {
                     Some(problem) => Err(problem),
                     None => Ok(layer),
@@ -109,11 +120,55 @@ impl Settings {
     /// Um arquivo que não é um objeto JSON é um problema; um que não pôde ser lido, um erro.
     pub fn check_file(path: &Path, scope: Scope) -> Result<Vec<SettingsError>, SettingsError> {
         let schema = SettingsSchema::trama()?;
-        match read(path.to_path_buf()) {
+        match read(scope, path.to_path_buf()) {
             Ok(layer) => Ok(checked(schema, &layer, scope)),
             Err(error @ SettingsError::Malformed { .. }) => Ok(vec![error]),
             Err(error) => Err(error),
         }
+    }
+
+    /// As settings destes arquivos já lidos, do que vale menos para o que vale mais, sem
+    /// conferência.
+    pub(crate) fn from_files(files: Vec<(Scope, PathBuf, Map<String, Value>)>) -> Self {
+        let layers = files
+            .into_iter()
+            .map(|(scope, file, values)| Layer {
+                scope: Some(scope),
+                file: Some(file),
+                values,
+            })
+            .collect();
+        Self { layers }
+    }
+
+    /// Todas as settings, com as camadas mescladas e sem os `null`.
+    pub(crate) fn merged(&self) -> Map<String, Value> {
+        let merged = self
+            .layers
+            .iter()
+            .fold(Value::Object(Map::new()), |below, layer| {
+                merge(below, Value::Object(layer.values.clone()))
+            });
+        match without_nulls(merged) {
+            Value::Object(values) => values,
+            _ => Map::new(),
+        }
+    }
+
+    /// De onde vem a camada mais forte cujos valores `defines` aceita.
+    pub(crate) fn origin_of(
+        &self,
+        defines: impl Fn(&Map<String, Value>) -> bool,
+    ) -> Option<Origin> {
+        let layer = self
+            .layers
+            .iter()
+            .rev()
+            .find(|layer| defines(&layer.values))?;
+        Some(match (layer.scope, &layer.file) {
+            (Some(scope), Some(file)) => Origin::File(scope, file.clone()),
+            _ => Origin::Given,
+        })
     }
 
     /// As settings com `value` na chave, na frente dos arquivos, como uma flag do CLI.
@@ -123,6 +178,7 @@ impl Settings {
         assert_described::<Value>(&path(key));
         if self.layers.last().is_none_or(|layer| layer.file.is_some()) {
             self.layers.push(Layer {
+                scope: None,
                 file: None,
                 values: Map::new(),
             });
@@ -262,28 +318,33 @@ fn without_nulls(value: Value) -> Value {
 }
 
 /// A camada de um arquivo: vazia quando ele não existe.
-fn read(path: PathBuf) -> Result<Layer, SettingsError> {
-    let text = match regular_file::read_to_string(&path) {
-        Ok(text) => text,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            return Ok(Layer {
-                file: Some(path),
-                values: Map::new(),
-            });
-        }
+fn read(scope: Scope, path: PathBuf) -> Result<Layer, SettingsError> {
+    let values = match regular_file::read(&path) {
+        Ok(bytes) => parse(&path, &bytes)?,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Map::new(),
         Err(source) => return Err(SettingsError::Read { path, source }),
     };
-    match serde_json::from_str::<Value>(&text) {
-        Ok(Value::Object(values)) => Ok(Layer {
-            file: Some(path),
-            values,
-        }),
+    Ok(Layer {
+        scope: Some(scope),
+        file: Some(path),
+        values,
+    })
+}
+
+/// As settings dos bytes lidos de um arquivo: um objeto JSON em UTF-8.
+pub fn parse(path: &Path, bytes: &[u8]) -> Result<Map<String, Value>, SettingsError> {
+    let text = std::str::from_utf8(bytes).map_err(|error| SettingsError::Read {
+        path: path.to_path_buf(),
+        source: io::Error::new(io::ErrorKind::InvalidData, error),
+    })?;
+    match serde_json::from_str::<Value>(text) {
+        Ok(Value::Object(values)) => Ok(values),
         Ok(_) => Err(SettingsError::Malformed {
-            path,
+            path: path.to_path_buf(),
             message: "o arquivo precisa ser um objeto".to_owned(),
         }),
         Err(error) => Err(SettingsError::Malformed {
-            path,
+            path: path.to_path_buf(),
             message: error.to_string(),
         }),
     }

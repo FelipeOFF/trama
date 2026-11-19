@@ -23,12 +23,15 @@ mod mutation;
 mod pages;
 mod patch;
 pub mod path;
+mod pointer;
 mod pty;
 mod read_file;
 mod read_tool_output;
 mod sandbox;
+mod settings_file;
 mod symbols;
 mod terminal;
+mod trama_settings;
 mod walk;
 mod write_file;
 
@@ -49,6 +52,7 @@ pub use terminal::{
     MAX_TERMINAL_TIMEOUT_SETTING, SANDBOX_SETTING, TerminalContext, TerminalSettings,
     describe_sandbox,
 };
+pub use trama_settings::SettingsAccess;
 
 /// O fim do erro de uma tool de edição que não gravou nada.
 pub const NO_EDITS: &str = "No edits were made.";
@@ -114,6 +118,8 @@ pub struct ToolContext {
     pub cancel: CancellationToken,
     /// O que os comandos do terminal enxergam além do checkout.
     pub terminal: TerminalContext,
+    /// As settings da thread, que a tool `trama_settings` lê e muda; `None` fora de um turno.
+    pub settings: Option<SettingsAccess>,
 }
 
 /// O que a tool devolve ao modelo.
@@ -195,6 +201,7 @@ impl ToolSet {
             Arc::new(edit_file::EditFile),
             Arc::new(apply_patch::ApplyPatch),
             Arc::new(terminal::Terminal),
+            Arc::new(trama_settings::TramaSettings),
         ])
     }
 

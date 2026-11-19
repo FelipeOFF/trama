@@ -16,11 +16,6 @@ pub fn read(path: &Path) -> io::Result<Vec<u8>> {
     read_opened(File::from(file))
 }
 
-pub fn read_to_string(path: &Path) -> io::Result<String> {
-    String::from_utf8(read(path)?)
-        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
-}
-
 pub fn read_opened(mut file: File) -> io::Result<Vec<u8>> {
     let metadata = file.metadata()?;
     if !metadata.is_file() {

@@ -124,11 +124,21 @@ impl SettingsSchema {
             .is_some_and(|node| mismatch(node, &Value::String(text.to_owned())).is_none())
     }
 
-    /// O schema da chave, com os `$ref` seguidos.
+    /// O padrão da chave: o `default` do schema, senão o texto do `x-default`.
+    pub(crate) fn default_at(&self, path: &[&str]) -> Option<&Value> {
+        let (name, parents) = path.split_last()?;
+        let child = child(self.node(parents)?, name)?;
+        let resolved = self.resolve(child);
+        ["default", "x-default"]
+            .into_iter()
+            .find_map(|keyword| child.get(keyword).or_else(|| resolved.get(keyword)))
+    }
+
+    /// O schema da chave, com os `$ref` seguidos. Numa lista, qualquer nome é um item dela.
     fn node(&self, path: &[&str]) -> Option<&Value> {
         path.iter()
             .try_fold(self.resolve(&self.root), |node, name| {
-                member(node, name).map(|child| self.resolve(child))
+                child(node, name).map(|child| self.resolve(child))
             })
     }
 
@@ -156,6 +166,11 @@ fn member<'a>(node: &'a Value, name: &str) -> Option<&'a Value> {
             node.get("additionalProperties")
                 .filter(|extra| extra.is_object())
         })
+}
+
+/// O schema do nome dentro do nó: o membro de um objeto ou o item de uma lista.
+fn child<'a>(node: &'a Value, name: &str) -> Option<&'a Value> {
+    member(node, name).or_else(|| node.get("items"))
 }
 
 /// Por que o valor não serve ao nó, se não serve. Os membros e os itens ficam com quem chama.

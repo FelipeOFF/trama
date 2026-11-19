@@ -98,6 +98,7 @@ async fn calls() -> (tempfile::TempDir, Calls) {
         instructions: NestedInstructions::default(),
         cancel: CancellationToken::new(),
         terminal: TerminalContext::default(),
+        settings: None,
     };
     (dir, Calls::new(Arc::new(tools), context))
 }
