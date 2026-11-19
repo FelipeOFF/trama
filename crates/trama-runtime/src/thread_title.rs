@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use serde::Deserialize;
 use tokio::task::JoinSet;
-use trama_core::external;
+use trama_core::external::{ExternalBlock, ExternalContent, MessageKind};
 use trama_core::{
     ContentBlock, Message, MessageId, ModelRef, QueuedMessage, Role, StopReason, ThreadId,
     ThreadMetadata, TurnId,
@@ -195,7 +195,7 @@ fn conversation(transcript: &Transcript, queued: &[QueuedMessage]) -> String {
 }
 
 fn said(text: &mut String, speaker: &str, content: &[ContentBlock]) {
-    for block in external::as_text(content).iter() {
+    for block in content {
         match block {
             ContentBlock::Text { text: said } => {
                 let _ = write!(text, "{speaker}: {said}\n\n");
@@ -203,10 +203,33 @@ fn said(text: &mut String, speaker: &str, content: &[ContentBlock]) {
             ContentBlock::ToolUse { name, .. } => {
                 let _ = write!(text, "{speaker}: [called the tool {name}]\n\n");
             }
-            ContentBlock::ToolResult { .. }
-            | ContentBlock::Thinking(_)
-            | ContentBlock::External(_) => {}
+            ContentBlock::External(external) => external_said(text, speaker, external),
+            ContentBlock::ToolResult { .. } | ContentBlock::Thinking(_) => {}
         }
+    }
+}
+
+/// O bloco de um agente externo (ACP) na conversa: o texto das mensagens do agente e o nome das
+/// tools que ele chamou, nunca a entrada, a saída ou o diff delas — o `as_text` as renderiza, e a
+/// saída de tool não entra no pedido.
+fn external_said(text: &mut String, speaker: &str, block: &ExternalBlock) {
+    match block {
+        ExternalBlock::Message(message) if message.kind == MessageKind::Agent => {
+            for part in &message.content {
+                if let ExternalContent::Text { text: said } = part {
+                    let _ = write!(text, "{speaker}: {said}\n\n");
+                }
+            }
+        }
+        ExternalBlock::ToolCall(card) => {
+            let label = card
+                .title
+                .as_deref()
+                .or(card.name.as_deref())
+                .unwrap_or(card.tool_call_id.as_str());
+            let _ = write!(text, "{speaker}: [called the tool {label}]\n\n");
+        }
+        _ => {}
     }
 }
 
@@ -385,3 +408,7 @@ fn cleaned(items: Vec<String>, limit: usize) -> Vec<String> {
     }
     kept
 }
+
+#[cfg(test)]
+#[path = "thread_title_tests.rs"]
+mod tests;
