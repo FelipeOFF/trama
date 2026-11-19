@@ -11,7 +11,10 @@ mod common;
 use std::sync::Arc;
 
 use common::anthropic::{block_start, delta, message_end, message_start, text_block};
-use common::{Cli, Ending, PATIENCE, Piece, Reply, TestServer, output, read_until, stderr, stdout};
+use common::{
+    Cli, Ending, PATIENCE, Piece, Reply, TestServer, default_catalog, interrupt, output,
+    read_until, stderr, stdout,
+};
 use serde_json::{Value, json};
 use tokio::io::AsyncReadExt;
 use tokio::process::Child;
@@ -225,4 +228,95 @@ async fn now_without_an_existing_thread_is_a_usage_error() {
     assert_eq!(run.status.code(), Some(2), "{}", stderr(&run));
     assert!(stderr(&run).contains("--thread"), "{}", stderr(&run));
     assert!(server.requests().is_empty());
+}
+
+/// Segura o catálogo depois que o processo passou a ouvir Ctrl-C e viu a thread sem turno.
+async fn preparing_prompt(
+    cli: &Cli,
+    server: &TestServer,
+    thread: ThreadId,
+) -> (Child, Arc<Notify>) {
+    let mut command = cli.trama(server);
+    let release = Arc::new(Notify::new());
+    let mut catalog = default_catalog();
+    catalog.body.insert(0, Piece::Wait(Arc::clone(&release)));
+    server.always("GET", "/v1/models", catalog);
+    let child = command
+        .args(["run", "--json", "--thread", &thread.to_string(), "Mais uma"])
+        .spawn()
+        .unwrap();
+    tokio::time::timeout(PATIENCE, async {
+        while server.fixed_requests().is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("o trama não pediu o catálogo");
+    (child, release)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ctrl_c_of_a_queued_prompt_exits_with_130_and_keeps_the_message_and_the_other_turn() {
+    let server = TestServer::start().await;
+    server.reply(answer("Inicial"));
+    let cli = Cli::new();
+    let initial = output(cli.trama(&server).args(["run", "Oi"])).await;
+    assert_eq!(initial.status.code(), Some(0), "{}", stderr(&initial));
+    let thread = only_thread(&cli);
+    let queued_server = TestServer::start().await;
+    let (mut queued, prepared) = preparing_prompt(&cli, &queued_server, thread).await;
+
+    // Outro processo abre o turno enquanto o primeiro prepara o modelo: o envio irá para a fila.
+    let release = Arc::new(Notify::new());
+    server.reply(
+        Reply::sse(message_start("msg_2", 12) + &text_block(0, &["Primeira"]))
+            .then(Piece::Wait(Arc::clone(&release)))
+            .then(Piece::Bytes(message_end("end_turn", 3).into_bytes())),
+    );
+    server.reply(answer("Fila respondida"));
+    let mut owner = cli
+        .trama(&server)
+        .args(["run", "--thread", &thread.to_string(), "Continue"])
+        .spawn()
+        .unwrap();
+    read_until(owner.stdout.as_mut().unwrap(), "Primeira").await;
+    let db = cli.db();
+    let owned = db.open_turn(thread).unwrap().unwrap();
+
+    interrupt(&queued);
+    read_until(queued.stderr.as_mut().unwrap(), "cancelando o turno").await;
+    prepared.notify_one();
+    let (code, queued_stdout, queued_stderr) = rest(queued).await;
+    let pending = db.queue(thread).unwrap();
+    let still_open = db.open_turn(thread).unwrap().unwrap();
+    let cancellation_requested = db.turn_cancel_requested(owned.id).unwrap();
+    release.notify_one();
+    let (owner_code, owner_stdout, owner_stderr) = rest(owner).await;
+
+    assert_eq!(pending.len(), 1);
+    assert_eq!(
+        pending[0].content,
+        [ContentBlock::Text {
+            text: "Mais uma".to_owned()
+        }]
+    );
+    let result: Value = serde_json::from_str(queued_stdout.trim()).unwrap();
+    assert_eq!(result["queued"], pending[0].id.to_string());
+    assert_eq!(result["thread"], thread.to_string());
+    assert_eq!(still_open.id, owned.id);
+    assert_eq!(still_open.state, TurnState::Streaming);
+    assert!(!cancellation_requested);
+    assert_eq!(owner_code, Some(0), "{owner_stderr}");
+    assert!(owner_stdout.contains("Fila respondida"), "{owner_stdout}");
+    assert!(queued_server.requests().is_empty());
+    assert!(db.queue(thread).unwrap().is_empty());
+    let transcript = db.load_transcript(thread).unwrap();
+    assert_eq!(transcript.turns.len(), 3);
+    assert!(
+        transcript
+            .turns
+            .iter()
+            .all(|record| matches!(record.turn.state, TurnState::Completed { .. }))
+    );
+    assert_eq!(code, Some(130), "{queued_stderr}");
 }

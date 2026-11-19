@@ -8,6 +8,8 @@
 //!
 //! O primeiro Ctrl-C cancela o turno, que termina `cancelled` com o parcial gravado; o segundo
 //! sai na hora, sem esperar o cancelamento, e a reserva vencida encerra o turno depois (H22, H10).
+//! Se o prompt só entrou na fila, o Ctrl-C sai com 130, mantendo a mensagem e o turno do outro
+//! processo (H36).
 
 use std::future::Future;
 use std::io;
@@ -68,7 +70,10 @@ enum Ran {
     /// Executou o turno até o fim.
     Turn(TurnOutcome),
     /// O prompt entrou na fila do turno aberto da thread (H08).
-    Queued(QueuedMessage),
+    Queued {
+        message: QueuedMessage,
+        interrupted: bool,
+    },
 }
 
 /// Roda o turno e devolve o código de saída do processo.
@@ -80,9 +85,16 @@ pub async fn run(args: RunArgs) -> u8 {
             output.outcome(&outcome.turn);
             output::status(&outcome.turn.state)
         }
-        Ok(Ran::Queued(queued)) => {
-            output.queued(&queued, model);
-            output::COMPLETED
+        Ok(Ran::Queued {
+            message,
+            interrupted,
+        }) => {
+            output.queued(&message, model);
+            if interrupted {
+                output::CANCELLED
+            } else {
+                output::COMPLETED
+            }
         }
         Err(RunError::Abandoned) => {
             output.abandoned();
@@ -114,7 +126,12 @@ async fn execute(
     }
     let mut turn = match sent {
         Sent::Started(turn) => turn,
-        Sent::Queued(queued) => return Ok(Ran::Queued(queued)),
+        Sent::Queued(message) => {
+            return Ok(Ran::Queued {
+                message,
+                interrupted: cancelled,
+            });
+        }
     };
     if cancelled {
         turn.cancel();
