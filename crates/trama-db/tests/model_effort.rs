@@ -6,7 +6,7 @@ mod common;
 
 use common::{env, model, text};
 use trama_core::{Effort, TurnState};
-use trama_db::Db;
+use trama_db::{Db, SCHEMA_VERSION};
 
 #[test]
 fn every_effort_survives_reopening_and_is_inherited_by_the_queued_turn() {
@@ -45,13 +45,17 @@ fn every_effort_survives_reopening_and_is_inherited_by_the_queued_turn() {
 }
 
 #[test]
-fn upgrading_from_version_eight_to_twelve_keeps_turns_and_adds_the_pending_migrations() {
+fn upgrading_from_version_eight_keeps_turns_and_adds_the_pending_migrations() {
     let mut env = env();
     let (thread, turn) = env.prompted();
     let before = env.db.load_transcript(thread.id).unwrap();
     let conn = rusqlite::Connection::open(env.db_path()).unwrap();
     conn.execute_batch(
-        "DROP TABLE tool_output_pages;
+        "DROP TABLE send_now_requests;
+         DROP TABLE queue_successors;
+         DROP TABLE thread_compactions;
+         DROP INDEX messages_id_thread;
+         DROP TABLE tool_output_pages;
          DROP TABLE tool_outputs;
          ALTER TABLE turns DROP COLUMN lease_expires_at;
          ALTER TABLE turns DROP COLUMN lease_owner;
@@ -70,7 +74,7 @@ fn upgrading_from_version_eight_to_twelve_keeps_turns_and_adds_the_pending_migra
 
     let upgraded = Db::open(&env.db_path(), env.clock.clone()).unwrap();
 
-    assert_eq!(upgraded.info().unwrap().schema_version, 12);
+    assert_eq!(upgraded.info().unwrap().schema_version, SCHEMA_VERSION);
     assert_eq!(upgraded.turn(turn.id).unwrap().model.effort, None);
     assert_eq!(upgraded.turn_lease(turn.id).unwrap(), None);
     assert_eq!(upgraded.load_transcript(thread.id).unwrap(), before);
@@ -88,7 +92,10 @@ fn upgrading_from_version_eight_to_twelve_keeps_turns_and_adds_the_pending_migra
             (9, "model_effort".to_owned()),
             (10, "acp_sessions".to_owned()),
             (11, "turn_leases".to_owned()),
-            (12, "tool_outputs".to_owned())
+            (12, "tool_outputs".to_owned()),
+            (13, "thread_compactions".to_owned()),
+            (14, "queue_successors".to_owned()),
+            (15, "send_now_requests".to_owned())
         ]
     );
 }

@@ -71,8 +71,8 @@ async fn a_prompt_in_a_new_thread_streams_the_reply_and_records_the_completed_tu
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].path, "/v1/messages");
     assert_eq!(requests[0].header("x-api-key"), Some(KEY));
-    // O conteúdo do system é conferido nos testes do prompt de sistema, e as tools oferecidas,
-    // em `rounds.rs`.
+    // O conteúdo do system é conferido nos testes do prompt de sistema, as tools oferecidas, em
+    // `rounds.rs`, e o pedido de compactação, em `compaction.rs`.
     let mut body = requests[0].json();
     let sent = body.as_object_mut().unwrap();
     assert!(
@@ -81,6 +81,7 @@ async fn a_prompt_in_a_new_thread_streams_the_reply_and_records_the_completed_tu
     );
     assert!(sent.remove("tools").is_some());
     assert_eq!(sent.remove("tool_choice"), Some(json!({ "type": "auto" })));
+    assert!(sent.remove("context_management").is_some());
     assert_eq!(
         body,
         json!({

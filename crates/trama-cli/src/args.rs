@@ -1,6 +1,6 @@
 //! Os argumentos do `trama`.
 
-use clap::{Args, Parser, Subcommand};
+use clap::{ArgGroup, Args, Parser, Subcommand};
 use trama_core::ThreadId;
 use trama_runtime::ModelSpec;
 use trama_runtime::auth::{AuthTarget, CLAUDE_AGENT, PROVIDERS, provider_name};
@@ -25,6 +25,11 @@ pub enum Command {
 }
 
 #[derive(Debug, Args)]
+#[command(group(ArgGroup::new("existing").args(["thread", "resume"])))]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "Cada bool é uma flag independente do CLI, lida pelo clap como está."
+)]
 pub struct RunArgs {
     /// O prompt. Sem ele, o prompt é lido do stdin.
     pub prompt: Option<String>,
@@ -34,6 +39,11 @@ pub struct RunArgs {
     /// Manda o prompt para a última thread do checkout do diretório atual.
     #[arg(long = "continue", id = "resume")]
     pub resume: bool,
+    /// Envia agora: cancela o turno aberto da thread, mantendo o que ele já respondeu, e abre um
+    /// turno novo com a fila da thread e o prompt. Sem ele, o prompt para uma thread com turno
+    /// aberto fica na fila, e quem executa o turno o lê na próxima pausa.
+    #[arg(long, requires = "existing")]
+    pub now: bool,
     /// O modelo do turno, `provider/model-id[effort=LEVEL]`, que fica sendo o da thread. Sem ele,
     /// vale o do último turno da thread, depois o da setting `model` e, sem ela, o padrão do
     /// primeiro provider com credencial. No Claude Agent, `claude-agent/<modelo>` usa um dos
@@ -41,7 +51,8 @@ pub struct RunArgs {
     #[arg(long, value_name = "PROVIDER/MODEL")]
     pub model: Option<ModelSpec>,
     /// Imprime só o resultado no fim, em JSON: thread, turno, estado, motivo de parada ou falha
-    /// e uso.
+    /// e uso, numa linha por turno executado; o prompt que fica na fila imprime a thread e a
+    /// mensagem na fila.
     #[arg(long)]
     pub json: bool,
     /// Roda os comandos do terminal no sandbox do macOS, como a setting `sandbox.enabled`: eles

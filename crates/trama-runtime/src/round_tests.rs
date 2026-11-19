@@ -124,6 +124,7 @@ async fn a_tool_call_runs_and_the_next_round_sends_the_result_until_the_model_st
             "grep",
             "read_tool_output",
             "fetch",
+            "edit_file",
             "terminal"
         ]
     );
@@ -546,5 +547,101 @@ async fn a_long_cancellation_output_is_paged_and_remains_readable_after_the_turn
         let saved_last = db.tool_output_page(thread, retained, 2).unwrap().unwrap();
         assert_eq!(saved_last, last);
         assert_eq!(saved_first + &saved_last, output);
+    }
+}
+
+struct SlowCancellation {
+    stopping: Arc<tokio::sync::Notify>,
+    release: Arc<tokio::sync::Notify>,
+}
+
+impl Tool for SlowCancellation {
+    fn definition(&self) -> trama_llm::ToolDefinition {
+        trama_llm::ToolDefinition {
+            name: "terminal".to_owned(),
+            description: "Waits for the test to acknowledge cancellation.".to_owned(),
+            input_schema: json!({ "type": "object" }),
+        }
+    }
+
+    fn summary(&self, _: &Value) -> String {
+        String::new()
+    }
+    fn records_cancellation(&self) -> bool {
+        true
+    }
+    fn run(&self, _: Value, context: ToolContext) -> ToolFuture {
+        let stopping = Arc::clone(&self.stopping);
+        let release = Arc::clone(&self.release);
+        Box::pin(async move {
+            context.cancel.cancelled().await;
+            stopping.notify_one();
+            release.notified().await;
+            ToolOutput::error("visible output\nCommand was interrupted by the user")
+        })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn send_now_waits_for_running_tools_and_gives_the_next_turn_their_cancellation_output() {
+    for during_stream in [false, true] {
+        let server = TestServer::start().await;
+        let response =
+            message_start("msg_1", 20) + &tool_use_block(0, "toolu_1", "terminal", &json!({}));
+        server.reply(if during_stream {
+            Reply::sse(response).ending(Ending::Hang)
+        } else {
+            Reply::sse(response + &message_end("tool_use", 9))
+        });
+        server.reply(Reply::sse(
+            message_start("msg_2", 20) + &text_block(0, &["Pronto"]) + &message_end("end_turn", 3),
+        ));
+        let mut env = Env::new(&server).await;
+        let stopping = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        Arc::get_mut(&mut env.runtime.inner).unwrap().tools =
+            Arc::new(ToolSet::new(vec![Arc::new(SlowCancellation {
+                stopping: Arc::clone(&stopping),
+                release: Arc::clone(&release),
+            })]));
+        let mut old = env.start("Execute").await;
+        let (thread, old_id) = (old.thread(), old.turn());
+        assert_eq!(
+            next(&mut old).await,
+            Some(tool_started("toolu_1", "terminal", ""))
+        );
+        let other = env.other_runtime(&server, |options| options).await;
+        let sending =
+            tokio::spawn(async move { other.send_now(thread, crate::Prompt::text("Agora")).await });
+        tokio::time::timeout(common::PATIENCE, stopping.notified())
+            .await
+            .unwrap();
+        let db = env.other_connection();
+        assert_eq!(db.open_turn(thread).unwrap().unwrap().id, old_id);
+        assert_eq!(db.turn(old_id).unwrap().state, TurnState::Streaming);
+        assert_eq!(server.requests().len(), 1);
+        release.notify_one();
+        let now = tokio::time::timeout(common::PATIENCE, sending)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        finish(now).await;
+        let (_, cancelled) = finish(old).await;
+        assert_eq!(cancelled.turn.state, TurnState::Cancelled);
+        let expected = tool_result(
+            "toolu_1",
+            "visible output\nCommand was interrupted by the user",
+            true,
+        );
+        let transcript = db.load_transcript(thread).unwrap();
+        assert_eq!(transcript.turns[0].messages[2].content, [expected]);
+        assert_eq!(server.requests().len(), 2);
+        let body = server.requests()[1].json();
+        assert_eq!(
+            body["messages"][2]["content"][0]["content"],
+            "visible output\nCommand was interrupted by the user"
+        );
+        assert_eq!(body["messages"][2]["content"][0]["is_error"], true);
     }
 }

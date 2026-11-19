@@ -147,6 +147,7 @@ impl Db {
     /// do turno, na ordem da fila, e sai da fila.
     ///
     /// Com a fila vazia nada é gravado e a `mutation_version` não sobe.
+    /// Um enviar agora pendente mantém a fila para o substituto, sem entregá-la ao turno cancelado.
     pub fn deliver_queue(
         &mut self,
         turn: TurnId,
@@ -155,6 +156,9 @@ impl Db {
         self.write(|tx, clock| {
             let now = clock.now();
             let current = load_open_turn(tx, turn)?;
+            if crate::send_now::requested(tx, turn)? {
+                return Ok(Vec::new());
+            }
             let contents = take_queue(tx, current.thread_id)?;
             if contents.is_empty() {
                 return Ok(Vec::new());
@@ -204,13 +208,25 @@ impl Db {
             let current = load_thread(tx, thread)?;
             ensure_accepts_prompt(tx, &current)?;
             claim_version(tx, thread, expected, now)?;
-            if let Some(open) = open_turn_id(tx, thread)? {
-                load_turn(tx, open)?
-                    .state
-                    .check_transition(&TurnState::Cancelled)?;
-                set_turn_state(tx, open, &TurnState::Cancelled, None, now)?;
-            }
+            cancel_open(tx, thread, now)?;
             open_turn_after_queue(tx, thread, &model, content, now)
         })
     }
+}
+
+/// O envio direto também preserva um pedido cooperativo aceito antes dele.
+fn cancel_open(tx: &Transaction<'_>, thread: ThreadId, now: Timestamp) -> Result<(), DbError> {
+    if let Some(open) = open_turn_id(tx, thread)? {
+        load_turn(tx, open)?
+            .state
+            .check_transition(&TurnState::Cancelled)?;
+        set_turn_state(tx, open, &TurnState::Cancelled, None, now)?;
+        if crate::send_now::requested(tx, open)? {
+            crate::send_now::finish(tx, &load_turn(tx, open)?, now)?;
+            if let Some(next) = open_turn_id(tx, thread)? {
+                set_turn_state(tx, next, &TurnState::Cancelled, None, now)?;
+            }
+        }
+    }
+    Ok(())
 }

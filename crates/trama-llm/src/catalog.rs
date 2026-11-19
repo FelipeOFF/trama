@@ -24,6 +24,9 @@ pub struct Model {
     pub context_window: Option<u64>,
     /// O limite de tokens da resposta, quando a listagem informa.
     pub max_output_tokens: Option<u32>,
+    /// Se a janela de contexto conta a resposta: a entrada cabe só na janela menos o limite de
+    /// saída.
+    pub output_in_window: bool,
     /// Como o modelo pensa.
     pub thinking: ThinkingMode,
     /// Os níveis de esforço que o modelo aceita, do menor ao maior.
@@ -38,11 +41,15 @@ pub struct Model {
     /// A API do modelo, nos providers que escolhem a API por modelo (Copilot, `OpenCode`). `None`
     /// é a API do próprio provider.
     pub api: Option<Api>,
+    /// Se o modelo aceita tool call livre: as tools custom da `OpenAI`, cujo input é texto e não
+    /// JSON, como o patch do `apply_patch` (H12). Como na referência, só os modelos da `OpenAI` e do
+    /// `ChatGPT` aceitam.
+    pub freeform_tools: bool,
 }
 
 impl Model {
-    /// Um modelo sem nada além do id: sem limites conhecidos, sem thinking, sem esforço e sem
-    /// betas, na API do provider.
+    /// Um modelo sem nada além do id: sem limites conhecidos, com a janela só da entrada, sem
+    /// thinking, sem esforço, sem betas e sem tool call livre, na API do provider.
     pub fn new(id: impl Into<String>) -> Self {
         let id = id.into();
         Self {
@@ -50,12 +57,14 @@ impl Model {
             id,
             context_window: None,
             max_output_tokens: None,
+            output_in_window: false,
             thinking: ThinkingMode::None,
             efforts: Vec::new(),
             default_effort: None,
             can_disable_thinking: false,
             betas: Vec::new(),
             api: None,
+            freeform_tools: false,
         }
     }
 

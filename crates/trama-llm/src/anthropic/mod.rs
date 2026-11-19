@@ -13,7 +13,7 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
-use trama_core::{FailureCategory, Reasoning, Role, ThreadId};
+use trama_core::{FailureCategory, NativeCompaction, Reasoning, Role, ThreadId};
 
 use crate::credentials::{Credentials, ProviderId};
 use crate::headers::InvalidHeader;
@@ -34,6 +34,9 @@ const API_VERSION: &str = "2023-06-01";
 
 /// O status da API sobrecarregada, que vira `Overloaded` sem ler o corpo, como na referência.
 const OVERLOADED: u16 = 529;
+
+/// O menor gatilho que a compactação nativa aceita, em tokens de entrada.
+const MIN_COMPACTION_TRIGGER: u64 = 50_000;
 
 /// Quanto a contagem remota de tokens espera antes de desistir (F12).
 const COUNT_TIMEOUT: Duration = Duration::from_secs(20);
@@ -407,6 +410,9 @@ fn body(request: &ApiRequest) -> Value {
         let content: Vec<Value> = message.content.iter().filter_map(block).collect();
         messages.push(json!({ "role": role, "content": content }));
     }
+    if let Some(NativeCompaction::Anthropic { content }) = &request.compacted {
+        open_with_compaction(&mut messages, content);
+    }
     let mut body = json!({
         "model": request.model,
         "max_tokens": request.max_output_tokens,
@@ -446,7 +452,35 @@ fn body(request: &ApiRequest) -> Value {
         body["tools"] = Value::Array(tools);
         body["tool_choice"] = json!({ "type": request.tool_choice.as_str() });
     }
+    if let Some(tokens) = request.compact_at {
+        body["context_management"] = context_management(tokens);
+    }
     body
+}
+
+/// Põe o bloco `compaction` no começo das mensagens: no começo da resposta que veio depois dele,
+/// ou numa mensagem do assistente só com ele quando as mensagens começam pela pessoa. A API
+/// ignora o que vem antes do bloco.
+fn open_with_compaction(messages: &mut Vec<Value>, summary: &str) {
+    let block = json!({ "type": "compaction", "content": summary });
+    match messages.first_mut() {
+        Some(first) if first["role"] == "assistant" => {
+            if let Some(content) = first["content"].as_array_mut() {
+                content.insert(0, block);
+            }
+        }
+        _ => messages.insert(0, json!({ "role": "assistant", "content": [block] })),
+    }
+}
+
+/// O pedido da compactação nativa quando a entrada chegar a `tokens`, com o pedido de resumo do
+/// Trama no lugar do padrão da API.
+fn context_management(tokens: u64) -> Value {
+    json!({ "edits": [{
+        "type": "compact_20260112",
+        "trigger": { "type": "input_tokens", "value": tokens.max(MIN_COMPACTION_TRIGGER) },
+        "instructions": crate::COMPACTION_PROMPT,
+    }] })
 }
 
 /// Um bloco de conteúdo do transcript no formato da Messages API.

@@ -9,6 +9,7 @@
 //! ou iniciar o turno, devolve o desfecho já gravado se o turno terminou.
 
 use std::future::Future;
+use std::time::Duration;
 
 use tokio::task::JoinHandle;
 use tokio::time::MissedTickBehavior;
@@ -57,10 +58,16 @@ impl Lease {
         stop: CancellationToken,
     ) -> Result<Self, RuntimeError> {
         let (owner, timing) = (inner.owner, inner.lease);
-        inner
+        let cancelled = inner
             .db
-            .run(move |db| db.claim_turn(turn, owner, timing.ttl))
+            .run(move |db| {
+                db.claim_turn(turn, owner, timing.ttl)?;
+                db.turn_cancel_requested(turn)
+            })
             .await?;
+        if cancelled {
+            stop.cancel();
+        }
         let renewal = tokio::spawn(renew(inner.db.clone(), (turn, owner), timing, stop));
         Ok(Self { renewal })
     }
@@ -74,6 +81,7 @@ impl Drop for Lease {
 
 /// Renova a reserva a cada intervalo até ela se perder. Uma renovação que falha por outro motivo,
 /// como o banco ocupado por outro processo, tenta de novo no intervalo seguinte.
+/// O enviar agora é consultado à parte, sem esperar nem antecipar o prazo de renovação.
 async fn renew(
     db: Bridge,
     (turn, owner): (TurnId, LeaseOwnerId),
@@ -83,18 +91,26 @@ async fn renew(
     let mut every = tokio::time::interval(timing.renew_every);
     every.set_missed_tick_behavior(MissedTickBehavior::Delay);
     every.reset();
+    let mut checks = tokio::time::interval(Duration::from_millis(100).min(timing.renew_every));
+    checks.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    checks.reset();
     loop {
-        every.tick().await;
-        match db
-            .run(move |db| db.renew_turn_lease(turn, owner, timing.ttl))
-            .await
-        {
-            Err(RuntimeError::Db(DbError::LeaseLost { .. })) => {
-                stop.cancel();
-                return;
+        tokio::select! {
+            _ = checks.tick(), if !stop.is_cancelled() => {
+                if matches!(db.run(move |db| db.turn_cancel_requested(turn)).await, Ok(true)) {
+                    stop.cancel();
+                }
             }
-            Err(RuntimeError::Stopped) => return,
-            _ => {}
+            _ = every.tick() => {
+                match db.run(move |db| db.renew_turn_lease(turn, owner, timing.ttl)).await {
+                    Err(RuntimeError::Db(DbError::LeaseLost { .. })) => {
+                        stop.cancel();
+                        return;
+                    }
+                    Err(RuntimeError::Stopped) => return,
+                    _ => {}
+                }
+            }
         }
     }
 }

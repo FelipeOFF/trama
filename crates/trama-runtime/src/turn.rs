@@ -1,13 +1,17 @@
 //! O que entra num turno e o que sai dele: o prompt, os eventos e o desfecho.
 
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use trama_acp::RequestId;
 use trama_core::external::ExternalEvent;
-use trama_core::{ContentBlock, FailureCategory, ThreadId, Timestamp, Turn, TurnId};
-use trama_db::SyncWarning;
+use trama_core::{
+    CompactionMethod, ContentBlock, FailureCategory, Message, QueuedMessage, ThreadId, Timestamp,
+    Turn, TurnId,
+};
+use trama_db::{SyncWarning, TurnRecord};
 use trama_llm::CancellationToken;
 
 use crate::{ElicitationPrompt, ModelSpec, PermissionPrompt, RuntimeError};
@@ -85,12 +89,27 @@ pub enum TurnEvent {
         /// A mensagem da falha da tentativa descartada.
         message: String,
     },
+    /// O turno leu a fila da thread (H21): cada mensagem dela virou uma mensagem `user` do turno,
+    /// nesta ordem, e o próximo request a leva ao modelo.
+    QueueRead { messages: Vec<Message> },
     /// O provider avisou um limite de uso com horário de volta: o turno espera em `waiting` até
     /// `resume_at` e volta sozinho nele (H07, D17). Cancelar o turno durante a espera o encerra.
     Waiting { resume_at: Timestamp },
     /// O horário de volta chegou: o turno voltou a `streaming`, e o request é refeito do
     /// transcript.
     Resumed,
+    /// A tool `name` rodou com a mesma entrada em 3 rodadas seguidas, sem mudança no disco: o
+    /// modelo recebe um aviso no transcript, e mais 2 rodadas sem edição bem-sucedida encerram o
+    /// turno (H15).
+    RepeatedToolCall { name: String },
+    /// Depois do aviso sobre a tool `name`, 2 rodadas passaram sem edição bem-sucedida: o turno
+    /// termina `completed`, com o aviso de parada no transcript (H15).
+    ToolLoopStopped { name: String },
+    /// A thread foi compactada (H18): o marcador está gravado no turno, e os requests seguintes
+    /// partem dele.
+    Compacted { method: CompactionMethod },
+    /// A compactação antes do request falhou, e o request segue sem ela.
+    CompactionFailed { message: String },
     /// Uma atualização do agente externo, como um pedaço da resposta, o card de uma tool call ou
     /// o plano (G03). Ela já está aplicada ao conteúdo externo do turno.
     External(ExternalEvent),
@@ -102,12 +121,78 @@ pub enum TurnEvent {
     ElicitationComplete { elicitation_id: String },
     /// O agente desistiu de um pedido antes da resposta; ele não espera mais a resposta.
     Withdrawn(RequestId),
+    /// O turno terminou, e a fila da thread abriu o próximo com as mensagens que sobraram nela
+    /// (D15). O mesmo handle executa o turno novo: os eventos seguintes são dele, e cancelar passa
+    /// a cancelar ele.
+    NextTurn {
+        /// O turno que terminou, como ficou gravado.
+        ended: Turn,
+        /// O turno que a fila abriu, com as mensagens dela.
+        next: TurnRecord,
+    },
     /// O checkout foi sincronizado com a árvore depois do turno do agente externo (G04), com os
     /// avisos do sync.
     Synced { warnings: Vec<SyncWarning> },
     /// O sync do checkout depois do turno do agente externo falhou; as mudanças dele entram no
     /// próximo sync.
     SyncFailed { message: String },
+}
+
+/// O que aconteceu com um prompt mandado a uma thread que já existe.
+#[derive(Debug)]
+#[must_use]
+pub enum Sent {
+    /// O prompt abriu um turno, que este runtime executa.
+    Started(TurnHandle),
+    /// A thread tinha um turno aberto, e o prompt entrou no fim da fila dela (D15). Quem executa
+    /// o turno aberto a lê.
+    Queued(QueuedMessage),
+}
+
+impl Sent {
+    /// O turno, se o prompt abriu um.
+    pub fn started(self) -> Option<TurnHandle> {
+        match self {
+            Self::Started(handle) => Some(handle),
+            Self::Queued(_) => None,
+        }
+    }
+
+    /// A mensagem na fila, se o prompt entrou nela.
+    pub fn queued(self) -> Option<QueuedMessage> {
+        match self {
+            Self::Queued(queued) => Some(queued),
+            Self::Started(_) => None,
+        }
+    }
+}
+
+/// O cancelamento do turno que um handle executa agora. Cada turno que a fila abre ganha o seu,
+/// e um pedido de cancelamento vale só para o turno em curso.
+#[derive(Debug, Clone, Default)]
+pub struct Cancel(Arc<Mutex<CancellationToken>>);
+
+impl Cancel {
+    /// Cancela o turno em curso.
+    fn cancel(&self) {
+        self.current().cancel();
+    }
+
+    /// O cancelamento do turno em curso.
+    pub fn current(&self) -> CancellationToken {
+        self.lock().clone()
+    }
+
+    /// Passa ao turno seguinte, com um cancelamento novo, e o devolve.
+    pub fn renew(&self) -> CancellationToken {
+        let token = CancellationToken::new();
+        *self.lock() = token.clone();
+        token
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, CancellationToken> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 /// Como um turno terminou.
@@ -119,12 +204,15 @@ pub struct TurnOutcome {
 }
 
 /// Um turno em execução: os eventos dele enquanto anda, o cancelamento e o desfecho.
+///
+/// Quando a fila da thread abre o próximo turno no fim deste ([`TurnEvent::NextTurn`]), o handle
+/// segue com ele, até a thread ficar sem turno aberto para este runtime executar.
 #[derive(Debug)]
 pub struct TurnHandle {
     thread: ThreadId,
     turn: TurnId,
     events: mpsc::UnboundedReceiver<TurnEvent>,
-    cancel: CancellationToken,
+    cancel: Cancel,
     task: JoinHandle<Result<TurnOutcome, RuntimeError>>,
 }
 
@@ -133,7 +221,7 @@ impl TurnHandle {
         thread: ThreadId,
         turn: TurnId,
         events: mpsc::UnboundedReceiver<TurnEvent>,
-        cancel: CancellationToken,
+        cancel: Cancel,
         task: JoinHandle<Result<TurnOutcome, RuntimeError>>,
     ) -> Self {
         Self {
@@ -150,7 +238,7 @@ impl TurnHandle {
         self.thread
     }
 
-    /// O turno.
+    /// O turno que o prompt abriu, o primeiro que o handle executa.
     pub const fn turn(&self) -> TurnId {
         self.turn
     }
@@ -160,14 +248,15 @@ impl TurnHandle {
         self.events.recv().await
     }
 
-    /// Cancela o turno: a resposta ou a espera do limite de uso para, cada tool que roda recebe a
-    /// saída de cancelamento, o parcial fica gravado e o turno termina `cancelled` (H22).
+    /// Cancela o turno em curso: a resposta ou a espera do limite de uso para, cada tool que roda
+    /// recebe a saída de cancelamento, o parcial fica gravado e o turno termina `cancelled` (H22).
+    /// O turno que a fila abre no fim dele é executado do mesmo jeito.
     pub fn cancel(&self) {
         self.cancel.cancel();
     }
 
-    /// Espera o turno terminar e devolve o desfecho. Os eventos que ainda não foram lidos são
-    /// descartados.
+    /// Espera o turno terminar, com os que a fila abriu depois dele, e devolve o desfecho do último.
+    /// Os eventos que ainda não foram lidos são descartados.
     pub async fn outcome(self) -> Result<TurnOutcome, RuntimeError> {
         drop(self.events);
         self.task.await.map_err(|_| RuntimeError::Stopped)?

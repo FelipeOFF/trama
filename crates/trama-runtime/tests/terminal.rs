@@ -71,6 +71,8 @@ impl Session {
                 .runtime
                 .prompt_thread(thread, Prompt::text("Rode um comando"))
                 .await
+                .unwrap()
+                .started()
                 .unwrap(),
         };
         self.thread = Some(handle.thread());

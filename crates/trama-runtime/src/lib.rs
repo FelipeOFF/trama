@@ -16,11 +16,20 @@
 //! assim que o input de cada uma fecha, e recebe os resultados no request seguinte, até parar
 //! sem pedir tool. Um limite de uso com horário de volta deixa o turno em `waiting` até o horário,
 //! e ele retoma sozinho nele, salvo com a retomada automática desligada nas settings (H07, D17).
-//! Cancelar o turno dá a cada tool que roda a saída de cancelamento (H22).
+//! Cancelar o turno dá a cada tool que roda a saída de cancelamento (H22). Perto do limite de
+//! contexto do modelo, a thread é compactada (H18): pela compactação nativa na Anthropic e na
+//! `OpenAI`, por um resumo nos outros providers. O marcador da compactação fica no turno, e o
+//! transcript guardado não muda (H27).
 //!
 //! O runtime reserva no banco cada turno que executa e renova a reserva enquanto ele anda (H10);
 //! um turno aberto com a reserva vencida, como o de um processo que morreu, é encerrado por quem o
 //! encontra ([`Runtime::close_expired_turn`]).
+//!
+//! O prompt mandado a uma thread com turno aberto entra na fila dela ([`Sent::Queued`]), e quem
+//! executa o turno a lê no começo dele e entre rodadas (H08, H21). O que sobra na fila no fim do
+//! turno abre o próximo, que o mesmo runtime executa até a thread ficar sem turno aberto (D15); o
+//! turno da fila de um processo que parou é assumido por quem encerra o turno vencido dele.
+//! [`Runtime::send_now`] cancela o turno aberto e abre um com a fila e o prompt (D16).
 //!
 //! Cada turno em execução tem um [`TurnHandle`]: os [`TurnEvent`]s chegam por ele enquanto o
 //! turno anda, e o [`TurnOutcome`] sai dele no fim. O CLI e a UI são clientes desta API.
@@ -44,19 +53,24 @@ mod agent_title;
 pub mod auth;
 mod bridge;
 mod claude_agent;
+mod compaction;
 mod credentials;
+mod disk_state;
 mod draft;
 mod error;
 mod instance;
 mod instructions;
 mod lease;
 mod model;
+mod nested;
 mod options;
+mod owner;
 mod projection;
 mod provider_turn;
 mod providers;
 mod recorder;
 mod regular_file;
+mod repeat_guard;
 mod round;
 mod runtime;
 mod settings;
@@ -90,6 +104,7 @@ pub use trama_acp::{
     ElicitationAnswer, ElicitationMode, ElicitationRequest, PermissionAnswer, PermissionKind,
     PermissionOption, PermissionRequest, PermissionSubject, ReplyError, RequestId,
 };
+pub use trama_core::CompactionMethod;
 pub use trama_db::{OpenWarning, Opened, SyncWarning, Transcript, TurnRecord};
 pub use trama_llm::{CancellationToken, Effort};
-pub use turn::{Prompt, TurnEvent, TurnHandle, TurnOutcome};
+pub use turn::{Prompt, Sent, TurnEvent, TurnHandle, TurnOutcome};

@@ -6,7 +6,7 @@ use std::str::FromStr;
 use serde::{Serialize, Serializer};
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
-use trama_core::{ContentBlock, Message, ThreadId};
+use trama_core::{ContentBlock, Message, NativeCompaction, ThreadId};
 
 use crate::{Effort, EventStream, ModelsFuture};
 
@@ -73,6 +73,13 @@ pub struct Request {
     /// de executar tools. Uma rodada nova começa em zero.
     #[serde(skip)]
     pub retry_attempts: u32,
+    /// O começo da conversa que uma compactação nativa já trocou, que vai antes das `messages`.
+    /// Só os providers da API que o produziu o mandam.
+    pub compacted: Option<NativeCompaction>,
+    /// Pede a compactação nativa quando a entrada chegar a este número de tokens (H18). Os
+    /// providers sem compactação nativa ignoram o pedido.
+    #[serde(skip)]
+    pub compact_at: Option<u64>,
 }
 
 impl Request {
@@ -89,6 +96,8 @@ impl Request {
             thread: None,
             intent: Intent::default(),
             retry_attempts: 0,
+            compacted: None,
+            compact_at: None,
         }
     }
 
@@ -140,6 +149,24 @@ pub struct ToolDefinition {
     pub description: String,
     /// O JSON Schema do input.
     pub input_schema: Value,
+}
+
+impl ToolDefinition {
+    /// Uma tool de input livre: o modelo manda texto, não um objeto JSON, como o patch do
+    /// `apply_patch` (H12). Só vai a um modelo que aceita tool call livre
+    /// ([`crate::Model::freeform_tools`]); a chamada chega com o texto como input.
+    pub fn freeform(name: impl Into<String>, description: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            description: description.into(),
+            input_schema: serde_json::json!({ "type": "string" }),
+        }
+    }
+
+    /// Se o input da tool é texto livre, e não um objeto JSON.
+    pub fn is_freeform(&self) -> bool {
+        self.input_schema.get("type").and_then(Value::as_str) == Some("string")
+    }
 }
 
 /// Se o modelo pode chamar as tools do request (F14).

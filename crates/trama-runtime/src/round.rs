@@ -7,13 +7,15 @@ use std::time::Duration;
 
 use tokio::sync::mpsc;
 use tokio::time::MissedTickBehavior;
-use trama_core::{FailureCategory, Timestamp, TokenUsage, Turn, TurnState};
+use trama_core::{CompactionContent, FailureCategory, Timestamp, TokenUsage, Turn, TurnState};
 use trama_db::TurnReply;
 use trama_llm::{CancellationToken, EventStream, Failure, Outcome, StreamEnd, StreamEvent};
 
 use crate::recorder::Recorder;
 use crate::runtime::Inner;
-use crate::tools::{Calls, Pages, TerminalContext, TerminalSettings, ToolContext, ToolSet};
+use crate::tools::{
+    Calls, NestedInstructions, Pages, TerminalContext, TerminalSettings, ToolContext, ToolSet,
+};
 use crate::{RuntimeError, TurnEvent};
 
 /// O que as rodadas de um turno dividem.
@@ -25,6 +27,9 @@ pub struct TurnContext {
     pub tools: Arc<ToolSet>,
     /// A raiz do checkout da thread.
     pub root: PathBuf,
+    pub workspace_root: PathBuf,
+    /// Os arquivos de instrução aninhados do turno (H16).
+    pub instructions: NestedInstructions,
     /// Se um limite de uso com horário de volta espera em `waiting` (D17).
     pub auto_resume: bool,
     /// O que as settings do workspace decidem nos comandos do terminal.
@@ -32,11 +37,14 @@ pub struct TurnContext {
 }
 
 impl TurnContext {
-    /// O que as tools do turno enxergam: a raiz do checkout e as saídas guardadas da thread.
+    /// O que as tools de uma rodada enxergam: a raiz do checkout, as saídas guardadas da thread,
+    /// as instruções aninhadas e um cancelamento próprio da rodada.
     fn tool_context(&self) -> ToolContext {
         ToolContext {
+            workspace_root: self.workspace_root.clone(),
             root: self.root.clone(),
             pages: Pages::new(self.inner.db.clone(), self.turn.thread_id, self.turn.id),
+            instructions: self.instructions.clone(),
             cancel: CancellationToken::new(),
             terminal: TerminalContext {
                 home: self.inner.home.clone(),
@@ -92,6 +100,8 @@ pub struct Round<'a> {
     calls: Calls,
     /// O uso do stream até aqui, com o das tentativas descartadas dentro dele.
     usage: Option<TokenUsage>,
+    /// A compactação nativa que a tentativa em curso recebeu.
+    compacted: Option<CompactionContent>,
 }
 
 impl<'a> Round<'a> {
@@ -101,7 +111,13 @@ impl<'a> Round<'a> {
             recorder: Recorder::new(context.inner.db.clone(), &context.turn),
             calls: Calls::new(Arc::clone(&context.tools), context.tool_context()),
             usage: None,
+            compacted: None,
         }
+    }
+
+    /// A compactação nativa que a última tentativa da rodada recebeu.
+    pub const fn take_compacted(&mut self) -> Option<CompactionContent> {
+        self.compacted.take()
     }
 
     /// O uso de tokens da rodada.
@@ -111,6 +127,14 @@ impl<'a> Round<'a> {
 
     /// Segue o stream da rodada até o fim e espera as tools que ele pediu.
     pub async fn run(&mut self, stream: EventStream) -> Result<RoundEnd, RuntimeError> {
+        let result = self.run_inner(stream).await;
+        if result.is_err() {
+            self.calls.cancel().await;
+        }
+        result
+    }
+
+    async fn run_inner(&mut self, stream: EventStream) -> Result<RoundEnd, RuntimeError> {
         let end = match self.follow(stream).await? {
             Followed::End(end) => end,
             Followed::Retry { attempt, wait } => {
@@ -168,7 +192,8 @@ impl<'a> Round<'a> {
                     Some(event) => self.apply(event).await?,
                     None => return Ok(Followed::End(lost_end())),
                 },
-                () = self.calls.finish_next(), if self.calls.is_running() => {
+                finished = self.calls.next(), if self.calls.is_running() => {
+                    self.calls.keep(finished).await;
                     self.recorder.results(self.calls.results()).await?;
                 }
                 _ = batch.tick() => self.recorder.flush().await?,
@@ -201,7 +226,16 @@ impl<'a> Round<'a> {
                 attempt,
                 wait,
                 failure,
-            } => self.context.notify(retrying(attempt, wait, failure)),
+            } => {
+                self.compacted = None;
+                self.context.notify(retrying(attempt, wait, failure));
+            }
+            StreamEvent::Compacted { index, native } => {
+                self.compacted = Some(CompactionContent::Native {
+                    native,
+                    response_prefix: self.recorder.prefix_len(index),
+                });
+            }
             StreamEvent::Usage(usage) => self.usage = Some(usage),
             _ => {}
         }
@@ -212,7 +246,8 @@ impl<'a> Round<'a> {
     async fn wait_tools(&mut self) -> Result<RoundEnd, RuntimeError> {
         while self.calls.is_running() {
             tokio::select! {
-                () = self.calls.finish_next() => {
+                finished = self.calls.next() => {
+                    self.calls.keep(finished).await;
                     self.recorder.results(self.calls.results()).await?;
                 }
                 () = self.context.cancel.cancelled() => {
@@ -233,7 +268,7 @@ impl<'a> Round<'a> {
 
     /// Derruba as tools que ainda rodam, sem saída, e grava as que terminaram.
     async fn stop_tools(&mut self) -> Result<(), RuntimeError> {
-        self.calls.abort();
+        self.calls.abort().await;
         self.recorder.results(self.calls.results()).await
     }
 }

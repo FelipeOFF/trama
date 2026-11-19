@@ -250,8 +250,8 @@ impl End {
     fn output(self, shown: &str) -> ToolOutput {
         match self {
             Self::Exited(Ok(status)) => ToolOutput {
-                content: ended(shown, &exit_line(status)),
                 is_error: !status.success(),
+                ..ToolOutput::ok(ended(shown, &exit_line(status)))
             },
             Self::Exited(Err(error)) => ToolOutput::error(ended(
                 shown,

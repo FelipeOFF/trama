@@ -253,6 +253,7 @@ fn instants_are_integer_milliseconds_since_the_unix_epoch_in_utc() {
 #[test]
 fn a_database_at_an_earlier_version_migrates_forward_and_keeps_what_it_had() {
     assert_upgrade_from(1);
+    assert_upgrade_from(13);
     assert_upgrade_from(MIGRATIONS.len() - 1);
 }
 
