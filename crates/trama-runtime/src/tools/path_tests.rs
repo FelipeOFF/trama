@@ -3,13 +3,13 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::fs;
-use std::io::Write;
-use std::os::unix::fs::symlink;
+use std::io::{Read, Write};
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::Duration;
 
-use super::resolve;
+use super::{resolve, writable};
 
 struct Checkout {
     _dir: tempfile::TempDir,
@@ -124,4 +124,82 @@ fn reading_a_fifo_returns_an_error_without_waiting_for_a_writer() {
         .expect("a leitura do FIFO ficou esperando um escritor")
         .unwrap_err();
     assert!(error.to_string().contains("regular files"), "{error}");
+}
+
+#[test]
+fn replacing_a_file_is_atomic_for_existing_readers_and_preserves_its_mode() {
+    let checkout = Checkout::new();
+    let path = checkout.root.join("script.sh");
+    fs::write(&path, "old content").unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut reading = fs::File::open(&path).unwrap();
+    let checked = writable(&checkout.root, "script.sh").unwrap();
+
+    checked.write(&checked.real, b"new content", false).unwrap();
+
+    let mut original = String::new();
+    reading.read_to_string(&mut original).unwrap();
+    assert_eq!(original, "old content");
+    assert_eq!(fs::read_to_string(&path).unwrap(), "new content");
+    assert_eq!(
+        fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o755
+    );
+    assert_eq!(fs::read_dir(&checkout.root).unwrap().count(), 1);
+}
+
+#[test]
+fn a_failed_new_file_commit_preserves_the_existing_file_and_removes_its_temporary() {
+    let checkout = Checkout::new();
+    let checked = writable(&checkout.root, "new.txt").unwrap();
+    fs::write(&checked.real, "created by another call").unwrap();
+
+    assert!(checked.write(&checked.real, b"replacement", true).is_err());
+
+    assert_eq!(
+        fs::read_to_string(&checked.real).unwrap(),
+        "created by another call"
+    );
+    assert_eq!(fs::read_dir(&checkout.root).unwrap().count(), 1);
+}
+
+#[test]
+fn a_file_replaced_with_a_symlink_is_not_written_or_truncated() {
+    let checkout = Checkout::new();
+    let path = checkout.root.join("data.txt");
+    fs::write(&path, "inside").unwrap();
+    let checked = writable(&checkout.root, "data.txt").unwrap();
+    fs::remove_file(&path).unwrap();
+    symlink(checkout.outside.join("data.txt"), &path).unwrap();
+
+    assert!(checked.write(&checked.real, b"changed", false).is_err());
+    assert_eq!(
+        fs::read_to_string(checkout.outside.join("data.txt")).unwrap(),
+        "outside secret"
+    );
+    assert!(fs::symlink_metadata(&path).unwrap().is_symlink());
+}
+
+#[test]
+fn writing_refuses_a_fifo_even_when_a_reader_is_connected() {
+    let checkout = Checkout::new();
+    let pipe = checkout.root.join("pipe");
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&pipe)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let _reader = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&pipe)
+        .unwrap();
+    let checked = writable(&checkout.root, "pipe").unwrap();
+
+    let error = checked.write(&checked.real, b"data", false).unwrap_err();
+
+    assert!(error.to_string().contains("regular files"), "{error}");
+    assert_eq!(fs::read_dir(&checkout.root).unwrap().count(), 1);
 }

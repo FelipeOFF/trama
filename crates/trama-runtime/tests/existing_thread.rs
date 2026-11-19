@@ -6,10 +6,8 @@
 
 mod common;
 
-use common::anthropic::{
-    block_start, delta, listed, listing, message_end, message_start, text_block,
-};
-use common::{Ending, Env, Reply, TestServer, finish, next, text_blocks};
+use common::anthropic::{listed, listing, message_end, message_start, text_block};
+use common::{Env, Reply, TestServer, finish, text_blocks};
 use serde_json::json;
 use trama_core::{Role, StopReason, ThreadId, TurnState};
 use trama_db::DbError;
@@ -33,6 +31,8 @@ async fn a_prompt_to_an_existing_thread_opens_the_next_turn_with_the_transcript_
         .runtime
         .prompt_thread(thread, Prompt::text("De novo"))
         .await
+        .unwrap()
+        .started()
         .unwrap();
     let turn = second.turn();
     assert_eq!(second.thread(), thread);
@@ -67,44 +67,6 @@ async fn a_prompt_to_an_existing_thread_opens_the_next_turn_with_the_transcript_
             { "role": "user", "content": [{ "type": "text", "text": "De novo" }] },
         ])
     );
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_thread_with_an_open_turn_refuses_the_prompt_without_queueing_it() {
-    let server = TestServer::start().await;
-    server.reply(
-        Reply::sse(
-            message_start("msg_1", 12)
-                + &block_start(0, json!({ "type": "text", "text": "" }))
-                + &delta(0, json!({ "type": "text_delta", "text": "Primeira" })),
-        )
-        .ending(Ending::Hang),
-    );
-    let env = Env::new(&server).await;
-    let mut first = env.start("Oi").await;
-    let thread = first.thread();
-    let open = first.turn();
-    next(&mut first).await;
-
-    let refused = env
-        .runtime
-        .prompt_thread(thread, Prompt::text("De novo"))
-        .await
-        .unwrap_err();
-
-    assert!(
-        matches!(
-            refused,
-            RuntimeError::TurnOpen { thread: refused_thread, turn } if refused_thread == thread && turn == open
-        ),
-        "{refused:?}"
-    );
-    assert!(refused.to_string().contains("turno aberto"), "{refused}");
-    let other = env.other_connection();
-    assert_eq!(other.queue(thread).unwrap(), []);
-    first.cancel();
-    assert_eq!(finish(first).await.1.turn.state, TurnState::Cancelled);
-    assert_eq!(other.load_transcript(thread).unwrap().turns.len(), 1);
 }
 
 /// Uma thread nova com um turno concluído.
@@ -233,6 +195,8 @@ async fn the_next_turn_keeps_the_model_of_the_thread_unless_the_prompt_asks_for_
         .runtime
         .prompt_thread(thread, Prompt::text("De novo"))
         .await
+        .unwrap()
+        .started()
         .unwrap();
     let kept = finish(kept).await.1;
     let switched = env
@@ -242,6 +206,8 @@ async fn the_next_turn_keeps_the_model_of_the_thread_unless_the_prompt_asks_for_
             Prompt::text("Troca").with_model("anthropic/claude-opus-5-5".parse().unwrap()),
         )
         .await
+        .unwrap()
+        .started()
         .unwrap();
     let switched = finish(switched).await.1;
 

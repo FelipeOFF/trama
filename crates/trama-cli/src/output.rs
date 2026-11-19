@@ -8,7 +8,10 @@ use std::time::Duration;
 use jiff::tz::TimeZone;
 use serde_json::{Value, json};
 use trama_core::external::ExternalEvent;
-use trama_core::{CompactionMethod, StopReason, ThreadId, Timestamp, TokenUsage, Turn, TurnState};
+use trama_core::{
+    CompactionMethod, ContentBlock, Message, QueuedMessage, Role, StopReason, ThreadId, Timestamp,
+    TokenUsage, Turn, TurnState,
+};
 use trama_runtime::{OpenWarning, SyncWarning, TurnEvent, WorkspaceOpened};
 
 use crate::children::{self, Children};
@@ -94,11 +97,7 @@ impl<O: Write, E: Write> Output<O, E> {
     pub fn event(&mut self, event: &TurnEvent) {
         match event {
             TurnEvent::Text { text, .. } => self.text(text),
-            TurnEvent::Thinking { index, .. } => {
-                if self.thinking.replace(*index) != Some(*index) {
-                    self.note("pensando…");
-                }
-            }
+            TurnEvent::Thinking { index, .. } => self.thinking(*index),
             TurnEvent::ToolStarted { name, summary, .. } => self.tool(name, summary),
             TurnEvent::Retrying {
                 attempt,
@@ -131,16 +130,33 @@ impl<O: Write, E: Write> Output<O, E> {
                 ));
             }
             TurnEvent::Resumed => self.note("o limite de uso voltou: o turno continua"),
-            TurnEvent::Synced { warnings } => {
-                for warning in warnings {
-                    self.note(sync_warning(warning));
-                }
+            TurnEvent::QueueRead { messages } => {
+                self.close_line();
+                self.show_queue(messages);
             }
+            TurnEvent::NextTurn { ended, next } => self.next_turn(ended, &next.messages),
+            TurnEvent::Synced { warnings } => self.synced(warnings),
             TurnEvent::SyncFailed { message } => self.note(format_args!(
                 "o checkout não foi sincronizado com a árvore: {message}"
             )),
             _ => self.thread_event(event),
         }
+    }
+
+    /// Os avisos do freio de repetição (H15), numa linha própria.
+    fn repeated(&mut self, event: &TurnEvent) {
+        let line = match event {
+            TurnEvent::RepeatedToolCall { name } => format!(
+                "aviso: `{name}` rodou com a mesma entrada em 3 rodadas seguidas, sem mudança no \
+                 disco"
+            ),
+            TurnEvent::ToolLoopStopped { name } => format!(
+                "o turno parou: depois do aviso sobre `{name}`, 2 rodadas passaram sem edição"
+            ),
+            _ => return,
+        };
+        self.close_line();
+        self.note(line);
     }
 
     /// Mostra o fim do turno: o resultado em JSON, ou a quebra de linha que faltou e, num turno
@@ -171,6 +187,25 @@ impl<O: Write, E: Write> Output<O, E> {
             }
             TurnState::Cancelled => self.note("turno cancelado"),
             _ => {}
+        }
+    }
+
+    /// Avisa que o prompt entrou na fila do turno aberto da thread (H08): em JSON, a thread e a
+    /// mensagem na fila. Com `model`, avisa também que o modelo pedido não vale para ela.
+    pub fn queued(&mut self, queued: &QueuedMessage, model: bool) {
+        let thread = queued.thread_id;
+        if self.json {
+            let result = json!({ "thread": thread.to_string(), "queued": queued.id.to_string() });
+            let _ = writeln!(self.out, "{result}");
+        }
+        self.note(format_args!(
+            "a thread {thread} tem um turno aberto: a mensagem ficou na fila, e quem executa o \
+             turno a lê na próxima pausa"
+        ));
+        if model {
+            self.note(
+                "o --model não vale para a mensagem na fila: o turno que a lê usa o modelo dele",
+            );
         }
     }
 
@@ -213,7 +248,7 @@ impl<O: Write, E: Write> Output<O, E> {
                 title,
             } => self.child_started(*thread, *parent, title.as_deref()),
             TurnEvent::Child { thread, event } => self.child(*thread, event),
-            _ => {}
+            other => self.repeated(other),
         }
     }
 
@@ -264,6 +299,28 @@ impl<O: Write, E: Write> Output<O, E> {
         }
     }
 
+    fn thinking(&mut self, index: usize) {
+        if self.thinking.replace(index) != Some(index) {
+            self.note("pensando…");
+        }
+    }
+
+    fn next_turn(&mut self, ended: &Turn, messages: &[Message]) {
+        self.outcome(ended);
+        self.open_line = false;
+        self.thinking = None;
+        self.shown = false;
+        self.external = External::new();
+        self.note("a fila abriu o próximo turno (Ctrl-C cancela)");
+        self.show_queue(messages);
+    }
+
+    fn synced(&mut self, warnings: &[SyncWarning]) {
+        for warning in warnings {
+            self.note(sync_warning(warning));
+        }
+    }
+
     /// Mostra o conteúdo externo: o texto do agente no stdout, com cada mensagem nova num
     /// parágrafo próprio, e o resto em linhas curtas.
     fn external(&mut self, event: &ExternalEvent) {
@@ -280,6 +337,23 @@ impl<O: Write, E: Write> Output<O, E> {
                 self.note(line);
             }
             None => {}
+        }
+    }
+
+    /// Uma linha curta por mensagem da fila que o turno leu, com a primeira linha do texto dela.
+    fn show_queue(&mut self, messages: &[Message]) {
+        for message in messages.iter().filter(|message| message.role == Role::User) {
+            let text = message
+                .content
+                .iter()
+                .find_map(|block| match block {
+                    ContentBlock::Text { text } => {
+                        text.lines().find(|line| !line.trim().is_empty())
+                    }
+                    _ => None,
+                })
+                .unwrap_or_default();
+            self.note(format_args!("da fila: {}", clipped(text)));
         }
     }
 
@@ -364,6 +438,20 @@ impl<O: Write, E: Write> Output<O, E> {
     fn line(&mut self, line: impl Display) {
         self.close_child_line();
         let _ = writeln!(self.err, "{line}");
+    }
+}
+
+/// Quantos caracteres de uma mensagem da fila aparecem no stderr.
+const CLIPPED: usize = 80;
+
+/// O texto até [`CLIPPED`] caracteres, com reticências quando ele é maior.
+fn clipped(text: &str) -> String {
+    let mut chars = text.trim().chars();
+    let head: String = chars.by_ref().take(CLIPPED).collect();
+    if chars.next().is_some() {
+        format!("{head}…")
+    } else {
+        head
     }
 }
 

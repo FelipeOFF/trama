@@ -8,17 +8,20 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::sync::mpsc;
-use trama_core::{Timestamp, TokenUsage, Turn, TurnState};
+use trama_core::{ContentBlock, Message, Role, StopReason, Timestamp, TokenUsage, Turn, TurnState};
 use trama_db::TurnReply;
 use trama_llm::{CancellationToken, Failure, Outcome, Request};
 
 use crate::compaction::{Compactor, View};
-use crate::lease;
 use crate::model::TurnModel;
+use crate::owner;
+use crate::projection;
+use crate::repeat_guard::{self, RepeatGuard, Verdict};
 use crate::round::{self, Round, RoundEnd, TurnContext};
 use crate::runtime::Inner;
 use crate::system_prompt;
-use crate::{RuntimeError, Settings, SettingsError, TurnEvent, TurnHandle, TurnOutcome};
+use crate::{RuntimeError, Settings, SettingsError, TurnEvent, TurnOutcome};
+use crate::{disk_state, lease};
 
 /// A setting da retomada automática (D17), ligada por padrão.
 ///
@@ -42,24 +45,10 @@ impl TurnSettings {
     }
 }
 
-/// Começa a executar o turno numa task própria. Sem o modelo pronto, como quando o catálogo do
-/// provider falhou, o turno termina com a falha.
-pub fn spawn(
-    inner: Arc<Inner>,
-    turn: Turn,
-    model: Result<TurnModel, Failure>,
-    settings: TurnSettings,
-) -> TurnHandle {
-    let (events, receiver) = mpsc::unbounded_channel();
-    let cancel = CancellationToken::new();
-    let (thread, id) = (turn.thread_id, turn.id);
-    let task = tokio::spawn(run(inner, turn, model, settings, cancel.clone(), events));
-    TurnHandle::new(thread, id, receiver, cancel, task)
-}
-
-/// Reserva o turno e o executa. Se outro processo o encerrou porque a reserva venceu, vale o que
+/// Reserva o turno e o executa. Sem o modelo pronto, como quando o catálogo do provider falhou,
+/// o turno termina com a falha. Se outro processo o encerrou porque a reserva venceu, vale o que
 /// ele gravou.
-async fn run(
+pub async fn run(
     inner: Arc<Inner>,
     turn: Turn,
     model: Result<TurnModel, Failure>,
@@ -91,37 +80,30 @@ async fn rounds(
             return close(&inner, &turn, None, state, None).await;
         }
     };
-    let (thread, id) = (turn.thread_id, turn.id);
-    let root = inner
-        .db
-        .write(thread, move |db, version| {
-            db.advance_turn(id, TurnState::Streaming, None, version)?;
-            Ok(db.thread_scope(thread)?.root)
-        })
-        .await?;
-    let system = system_prompt::for_turn(&inner, &turn).await?;
-    let context = TurnContext {
-        tools: Arc::clone(&inner.tools),
-        inner,
-        turn,
-        cancel,
-        events,
-        root,
-        auto_resume: settings.auto_resume,
-    };
-    let compactor = Compactor::for_turn(&context.turn, &model);
+    let (context, system) = start(inner, turn, &model, settings, cancel, events).await?;
+    follow_rounds(&context, &model, &system).await
+}
+
+async fn follow_rounds(
+    context: &TurnContext,
+    model: &TurnModel,
+    system: &str,
+) -> Result<TurnOutcome, RuntimeError> {
+    let thread = context.turn.thread_id;
+    let compactor = Compactor::for_turn(&context.turn, model);
     let mut usage = None;
     let mut retry_attempts = 0;
+    let mut guard = RepeatGuard::default();
+    let mut disk = None;
+    let mut warning = None;
     loop {
         let transcript = context
             .inner
             .db
             .run(move |db| db.load_transcript(thread))
             .await?;
-        let build = |view| request(&context, &model, view, &system);
-        let prepared = compactor
-            .prepare(&context, &model, transcript, build)
-            .await?;
+        let build = |view| request(context, model, view, system, warning.as_ref());
+        let prepared = compactor.prepare(context, model, transcript, build).await?;
         usage = added(usage, prepared.usage);
         let Some(mut request) = prepared.request else {
             return close(
@@ -134,20 +116,138 @@ async fn rounds(
             .await;
         };
         request.retry_attempts = retry_attempts;
-        let mut round = Round::new(&context);
+        let mut round = Round::new(context);
         let end = round
             .run(model.provider.stream(request, context.cancel.clone()))
             .await;
         usage = added(usage, round.usage());
         let end = end?;
-        Compactor::finish_round(&context, round.take_compacted(), prepared.through, &end).await?;
+        Compactor::finish_round(context, round.take_compacted(), prepared.through, &end).await?;
+        if let Some(state) = brake(context, &mut guard, &mut disk, &mut warning, &end).await? {
+            return close(&context.inner, &context.turn, None, state, usage).await;
+        }
         let ControlFlow::Break((reply, state)) =
-            after_round(&context, end, usage, &mut retry_attempts).await?
+            after_round(context, end, usage, &mut retry_attempts).await?
         else {
             continue;
         };
         return close(&context.inner, &context.turn, reply, state, usage).await;
     }
+}
+
+/// Leva o turno a `streaming` e monta o que as rodadas dividem: as tools do modelo, o prompt de
+/// sistema e as instruções aninhadas do turno.
+async fn start(
+    inner: Arc<Inner>,
+    turn: Turn,
+    model: &TurnModel,
+    settings: TurnSettings,
+    cancel: CancellationToken,
+    events: mpsc::UnboundedSender<TurnEvent>,
+) -> Result<(TurnContext, String), RuntimeError> {
+    let (thread, id) = (turn.thread_id, turn.id);
+    let (root, workspace_root) = inner
+        .db
+        .write(thread, move |db, version| {
+            db.advance_turn(id, TurnState::Streaming, None, version)?;
+            let workspace = db.thread(thread)?.workspace_id;
+            let root = db.thread_scope(thread)?.root;
+            let workspace_root = db
+                .workspace_root(workspace)?
+                .unwrap_or_else(|| root.clone());
+            Ok((root, workspace_root))
+        })
+        .await?;
+    owner::read_queue(&inner, &turn, &events).await?;
+    let (system, instructions) = system_prompt::for_turn(&inner, &turn).await?;
+    let context = TurnContext {
+        tools: Arc::new(inner.tools.for_model(model.model.freeform_tools)),
+        inner,
+        turn,
+        cancel,
+        events,
+        root,
+        workspace_root,
+        instructions,
+        auto_resume: settings.auto_resume,
+    };
+    Ok((context, system))
+}
+
+/// Conta a rodada que terminou no freio de repetição (H15): grava no transcript o aviso, que o
+/// modelo lê na rodada seguinte, ou, depois dele, o aviso de parada. Devolve o estado final quando
+/// o turno para. Mensagens da fila reiniciam o freio, sem contar a rodada que as antecedeu.
+async fn brake(
+    context: &TurnContext,
+    guard: &mut RepeatGuard,
+    disk: &mut Option<u64>,
+    warning: &mut Option<Message>,
+    end: &RoundEnd,
+) -> Result<Option<TurnState>, RuntimeError> {
+    if matches!(end, RoundEnd::Close { .. }) {
+        return Ok(None);
+    }
+    if matches!(end, RoundEnd::Tools)
+        && owner::read_queue(&context.inner, &context.turn, &context.events).await?
+    {
+        *guard = RepeatGuard::default();
+        *disk = None;
+        *warning = None;
+        return Ok(None);
+    }
+    let (thread, id) = (context.turn.thread_id, context.turn.id);
+    let transcript = context
+        .inner
+        .db
+        .run(move |db| db.load_transcript(thread))
+        .await?;
+    let calls = repeat_guard::last_round(&transcript, &context.tools);
+    if calls.iter().any(|call| call.edited) {
+        *guard = RepeatGuard::default();
+        *disk = None;
+        *warning = None;
+        return Ok(None);
+    }
+    if !matches!(end, RoundEnd::Tools) {
+        return Ok(None);
+    }
+    let current = disk_state::snapshot(context.root.clone()).await;
+    if current.is_none() || disk.is_some_and(|previous| Some(previous) != current) {
+        guard.disk_changed();
+    }
+    *disk = current;
+    let verdict = guard.observe(&calls);
+    if current.is_none() {
+        guard.disk_changed();
+    }
+    let (notice, event, end) = match verdict {
+        Verdict::Continue => return Ok(None),
+        Verdict::Warn { name } => (
+            repeat_guard::warning(&name),
+            TurnEvent::RepeatedToolCall { name },
+            None,
+        ),
+        // O último pedido do modelo foi de tools; o turno para sem mandar os resultados a ele.
+        Verdict::Stop { name } => (
+            repeat_guard::stopped(&name),
+            TurnEvent::ToolLoopStopped { name },
+            Some(TurnState::Completed {
+                stop: StopReason::ToolUse,
+            }),
+        ),
+    };
+    let content = vec![ContentBlock::Text { text: notice }];
+    *warning = Some(
+        context
+            .inner
+            .db
+            .write(thread, move |db, version| {
+                db.append_message(id, Role::User, content.clone(), version)
+            })
+            .await?,
+    );
+    context.notify(event);
+    Ok(end)
 }
 
 async fn after_round(
@@ -229,13 +329,25 @@ async fn until(context: &TurnContext, resume_at: Timestamp) -> bool {
 
 /// O request da rodada, montado da thread como o último marcador a deixa, com o prompt de sistema
 /// e as tools do turno.
-fn request(context: &TurnContext, model: &TurnModel, view: View, system: &str) -> Request {
+fn request(
+    context: &TurnContext,
+    model: &TurnModel,
+    view: View,
+    system: &str,
+    warning: Option<&Message>,
+) -> Request {
     let turn = &context.turn;
-    let mut request = Request::new(
-        &turn.model.model_id,
-        view.messages,
-        model.max_output_tokens(),
-    );
+    let mut messages = view.messages;
+    // Keep the persisted warning literal when a compaction replaces its message.
+    if let Some(warning) = warning
+        && !messages.iter().any(|message| message.id == warning.id)
+    {
+        messages.push(warning.clone());
+    }
+    if !model.model.freeform_tools {
+        projection::freeform_as_json(&mut messages);
+    }
+    let mut request = Request::new(&turn.model.model_id, messages, model.max_output_tokens());
     request.compacted = view.native;
     request.thinking = model.thinking();
     request.system = Some(system.to_owned());

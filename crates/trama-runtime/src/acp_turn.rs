@@ -25,32 +25,34 @@ use trama_llm::CancellationToken;
 use crate::children::Children;
 use crate::claude_agent::{self, model_option};
 use crate::lease;
+use crate::owner;
 use crate::reply::Reply;
 use crate::runtime::Inner;
-use crate::{
-    ElicitationPrompt, PermissionPrompt, RuntimeError, TurnEvent, TurnHandle, TurnOutcome,
-};
+use crate::{ElicitationPrompt, PermissionPrompt, RuntimeError, TurnEvent, TurnOutcome};
 
-/// Começa a executar o turno do agente numa task própria. Sem o agente, como quando ele não
-/// subiu, o turno termina com a falha.
-pub fn spawn(inner: Arc<Inner>, turn: Turn, agent: Result<Agent, Failure>) -> TurnHandle {
-    let (events, receiver) = mpsc::unbounded_channel();
-    let cancel = CancellationToken::new();
-    let (thread, id) = (turn.thread_id, turn.id);
+/// Executa o turno do agente. Sem o agente, como quando ele não subiu, o turno termina com a
+/// falha.
+pub async fn run(
+    inner: Arc<Inner>,
+    turn: Turn,
+    agent: Result<Agent, Failure>,
+    cancel: CancellationToken,
+    events: mpsc::UnboundedSender<TurnEvent>,
+) -> Result<TurnOutcome, RuntimeError> {
     let reply = Reply::new(inner.db.clone(), &turn);
     let children = Children::new(Arc::clone(&inner), &turn, events.clone());
-    let task = tokio::spawn(
+    Box::pin(
         AcpTurn {
             inner,
             turn,
-            cancel: cancel.clone(),
+            cancel,
             events,
             reply,
             children,
         }
         .run(agent),
-    );
-    TurnHandle::new(thread, id, receiver, cancel, task)
+    )
+    .await
 }
 
 /// Onde a thread trabalha e a sessão que ela guardou.
@@ -97,6 +99,7 @@ impl AcpTurn {
             Err(failure) => return self.finish(Outcome::Failed(failure)).await,
         };
         let thread = self.turn.thread_id;
+        owner::read_queue(&self.inner, &self.turn, &self.events).await?;
         let (transcript, place) = self.start().await?;
         self.children.restore().await?;
         let opened = self

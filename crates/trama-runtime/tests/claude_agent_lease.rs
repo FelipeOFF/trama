@@ -178,6 +178,8 @@ async fn a_late_idle_cannot_replace_the_session_created_after_recovery() {
         reopened
             .prompt_thread(thread, Prompt::text("Continua"))
             .await
+            .unwrap()
+            .started()
             .unwrap(),
     )
     .await;

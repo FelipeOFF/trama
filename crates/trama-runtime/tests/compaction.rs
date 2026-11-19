@@ -106,7 +106,15 @@ async fn prompt(
     if let Some(model) = model {
         prompt = prompt.with_model(model.parse().unwrap());
     }
-    finish(env.runtime.prompt_thread(thread, prompt).await.unwrap()).await
+    finish(
+        env.runtime
+            .prompt_thread(thread, prompt)
+            .await
+            .unwrap()
+            .started()
+            .unwrap(),
+    )
+    .await
 }
 
 fn assert_completed(outcome: &TurnOutcome) {
@@ -809,6 +817,8 @@ async fn cancelling_the_turn_during_the_summary_cancels_it_without_a_marker() {
         .runtime
         .prompt_thread(thread, Prompt::text("Continue"))
         .await
+        .unwrap()
+        .started()
         .unwrap();
     // O retry comprova que o uso da primeira tentativa já foi recebido.
     received(&server, 3).await;

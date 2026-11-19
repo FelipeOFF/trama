@@ -261,7 +261,8 @@ async fn a_file_reached_by_two_paths_enters_only_the_first_time() {
     write(&home.join("compartilhado/AGENTS.md"), "Compartilhado.");
     symlink(home.join("compartilhado"), home.join(".claude")).unwrap();
     symlink(home.join(".claude/AGENTS.md"), home.join("AGENT.md")).unwrap();
-    symlink(home.join("CLAUDE.md"), dir.join("AGENTS.md")).unwrap();
+    write(&dir.join("AGENTS.md"), "Do projeto e pessoal.");
+    symlink(dir.join("AGENTS.md"), home.join("AGENTS.md")).unwrap();
     write(
         &dir.join("CLAUDE.md"),
         "Fica de fora: o AGENTS.md vem antes.",
@@ -273,6 +274,7 @@ async fn a_file_reached_by_two_paths_enters_only_the_first_time() {
     let expected = [
         RULES_INTRO.to_owned(),
         personal(&home.join("CLAUDE.md"), "Regras pessoais."),
+        personal(&home.join("AGENTS.md"), "Do projeto e pessoal."),
         personal(&home.join("AGENT.md"), "Compartilhado."),
     ]
     .join("\n\n");

@@ -65,7 +65,7 @@ impl Pages {
         };
         ToolOutput {
             content: noted(&first, &note),
-            is_error: output.is_error,
+            ..output
         }
     }
 

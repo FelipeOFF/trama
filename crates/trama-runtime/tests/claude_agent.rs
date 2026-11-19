@@ -473,12 +473,7 @@ async fn what_the_agent_writes_in_the_checkout_reaches_the_mounted_timeline_afte
     fake.script([Script::handshake()
         .new_session("sess-1", &[model_option("default")])
         .accept_prompt()
-        .spawn(&[
-            "/bin/sh",
-            "-c",
-            &format!("printf 'feito\\n' > '{}'", file.display()),
-        ])
-        .sleep_ms(300)
+        .write_file(&file, "feito\n")
         .idle("sess-1", "end_turn")]);
 
     let handle = start(&env, "Anota", "default").await;

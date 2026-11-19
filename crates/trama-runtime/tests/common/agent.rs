@@ -124,6 +124,10 @@ impl Script {
         self.step(json!({"wait_for_file": path}))
     }
 
+    pub fn write_file(self, path: &std::path::Path, content: &str) -> Self {
+        self.step(json!({"write_file": {"path": path, "content": content}}))
+    }
+
     pub fn sleep_ms(self, millis: u64) -> Self {
         self.step(json!({"sleep_ms": millis}))
     }
