@@ -71,8 +71,14 @@ async fn a_ctrl_c_while_waiting_for_the_title_exits_with_the_code_of_the_turn() 
     })
     .await
     .expect("o turno não terminou a tempo");
-    // O desfecho já saiu no stdout: o processo espera o título.
-    assert_eq!(server.side_requests().len(), 1);
+    // O desfecho já saiu no stdout: o processo espera o título, cujo pedido já chegou ao servidor.
+    tokio::time::timeout(PATIENCE, async {
+        while server.side_requests().is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("o pedido de título não chegou ao servidor");
 
     interrupt(&child);
     let status = tokio::time::timeout(PATIENCE, child.wait())
