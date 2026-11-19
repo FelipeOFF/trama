@@ -77,22 +77,15 @@ pub async fn run(
     }
 }
 
-/// O turno que a fila abriu no fim de `ended`, se ele é deste runtime: o turno aberto da thread,
-/// reservado para ele, com as mensagens da fila.
+/// O sucessor de `ended` aberto pela fila e reservado para este runtime.
 async fn queued_turn(inner: &Inner, ended: &Turn) -> Result<Option<TurnRecord>, RuntimeError> {
-    let (thread, owner) = (ended.thread_id, inner.owner);
+    let (thread, id, owner) = (ended.thread_id, ended.id, inner.owner);
     inner
         .db
         .run(move |db| {
-            let Some(open) = db.open_turn(thread)? else {
+            let Some(open) = db.queued_turn_after(id, owner)? else {
                 return Ok(None);
             };
-            if db
-                .turn_lease(open.id)?
-                .is_none_or(|lease| lease.owner != owner)
-            {
-                return Ok(None);
-            }
             let transcript = db.load_transcript(thread)?;
             Ok(transcript
                 .turns

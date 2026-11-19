@@ -522,3 +522,40 @@ async fn cancelling_a_turn_leaves_the_queue_to_the_next_turn_and_cancelling_agai
         ]
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn send_now_in_the_same_runtime_does_not_give_its_turn_to_the_previous_handle() {
+    let server = TestServer::start().await;
+    server.reply(hanging("Primeiro"));
+    server.reply(hanging("Substituto"));
+    let env = brisk(&server).await;
+    let mut first = env.start("Oi").await;
+    let thread = first.thread();
+    next(&mut first).await;
+    let mut now = env
+        .runtime
+        .send_now(thread, Prompt::text("Agora"))
+        .await
+        .unwrap();
+    next(&mut now).await;
+
+    let (events, cancelled) = finish(first).await;
+
+    assert_eq!(cancelled.turn.state, TurnState::Cancelled);
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, TurnEvent::NextTurn { .. }))
+    );
+    assert_eq!(
+        env.other_connection()
+            .open_turn(thread)
+            .unwrap()
+            .unwrap()
+            .id,
+        now.turn()
+    );
+    assert_eq!(server.requests().len(), 2);
+    now.cancel();
+    finish(now).await;
+}

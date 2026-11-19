@@ -83,6 +83,10 @@ pub fn pass_lease(
     next: TurnId,
     now: Timestamp,
 ) -> Result<(), DbError> {
+    tx.execute(
+        "INSERT INTO queue_successors (ended_turn_id, next_turn_id) VALUES (?1, ?2)",
+        params![ended.as_bytes(), next.as_bytes()],
+    )?;
     if let Some(lease) = lease_of(tx, ended)? {
         write_lease(tx, next, lease.owner, after(now, UNCLAIMED_LEASE))?;
     }
@@ -90,6 +94,28 @@ pub fn pass_lease(
 }
 
 impl Db {
+    /// O sucessor que a fila abriu ao encerrar `ended`, se continua aberto e reservado para
+    /// `owner`. Um turno de outro envio nunca é adotado só por ter o mesmo dono.
+    pub fn queued_turn_after(
+        &self,
+        ended: TurnId,
+        owner: LeaseOwnerId,
+    ) -> Result<Option<Turn>, DbError> {
+        self.read(|tx| {
+            let next: Option<Vec<u8>> = tx
+                .query_row(
+                    "SELECT t.id FROM queue_successors q JOIN turns t ON t.id = q.next_turn_id
+                     WHERE q.ended_turn_id = ?1 AND t.lease_owner = ?2
+                     AND t.state IN ('pending', 'streaming', 'waiting')",
+                    params![ended.as_bytes(), owner.as_bytes()],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            next.map(|id| load_turn(tx, TurnId::from_bytes(&id)?))
+                .transpose()
+        })
+    }
+
     /// Reserva o turno aberto para `owner` por `ttl`, a partir de agora. Quem já é o dono reserva
     /// de novo; um turno reservado por outro dono é recusado com [`DbError::TurnLeased`], mesmo
     /// com a reserva vencida, que só [`Db::close_expired_turn`] desfaz.

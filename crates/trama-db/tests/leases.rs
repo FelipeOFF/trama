@@ -191,6 +191,16 @@ fn the_turn_the_queue_opens_when_a_reserved_turn_ends_stays_reserved_for_the_sam
     let next = env.db.open_turn(thread.id).unwrap().unwrap();
     assert_ne!(next.id, turn.id);
     assert_eq!(
+        env.db.queued_turn_after(turn.id, owner).unwrap(),
+        Some(next.clone())
+    );
+    assert_eq!(
+        env.db
+            .queued_turn_after(turn.id, LeaseOwnerId::new())
+            .unwrap(),
+        None
+    );
+    assert_eq!(
         env.db.turn_lease(next.id).unwrap(),
         Some(TurnLease {
             owner,
@@ -202,6 +212,15 @@ fn the_turn_the_queue_opens_when_a_reserved_turn_ends_stays_reserved_for_the_sam
         env.db.claim_turn(next.id, LeaseOwnerId::new(), TTL),
         Err(DbError::TurnLeased { .. })
     ));
+
+    let version = env.version(&thread);
+    let (replacement, _) = env
+        .db
+        .send_now(thread.id, text("agora"), model(), version)
+        .unwrap();
+    env.db.claim_turn(replacement.id, owner, TTL).unwrap();
+    assert_eq!(env.db.queued_turn_after(turn.id, owner).unwrap(), None);
+    assert_eq!(env.db.queued_turn_after(next.id, owner).unwrap(), None);
 }
 
 #[test]
