@@ -120,6 +120,10 @@ impl Script {
         self.step(json!({"spawn": command}))
     }
 
+    pub fn wait_for_file(self, path: &std::path::Path) -> Self {
+        self.step(json!({"wait_for_file": path}))
+    }
+
     pub fn write_file(self, path: &std::path::Path, content: &str) -> Self {
         self.step(json!({"write_file": {"path": path, "content": content}}))
     }
@@ -291,12 +295,7 @@ impl Env {
     /// Como [`Env::with_agent`], com `TRAMA_CLAUDE_ACP_EXECUTABLE` em `executable`, ou sem ela.
     pub async fn with_agent_at(server: &TestServer, executable: Option<PathBuf>) -> Self {
         let lookup = lookup(server, executable);
-        Self::with(server, move |options: Options| {
-            options
-                .with_env(lookup)
-                .with_agent_environment([("PATH", "/usr/bin:/bin"), ("TRAMA_TESTE", "1")])
-        })
-        .await
+        Self::with(server, move |options: Options| options.with_env(lookup)).await
     }
 
     /// Outro runtime na mesma instância, como o de outro processo, com o mesmo agente falso.
@@ -305,7 +304,10 @@ impl Env {
             .with_home(self.home())
             .with_key_source(self.keys.clone())
             .with_env(lookup(server, Some(fake.executable())))
-            .with_agent_environment([("PATH", "/usr/bin:/bin")]);
+            .with_agent_environment([
+                ("PATH", std::ffi::OsString::from("/usr/bin:/bin")),
+                ("HOME", self.home().into_os_string()),
+            ]);
         Runtime::open_with(Instance::at(self.instance()), options)
             .await
             .unwrap()

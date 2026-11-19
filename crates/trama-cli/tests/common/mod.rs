@@ -17,6 +17,7 @@ pub mod copilot;
 pub mod keys;
 #[path = "../../../trama-llm/tests/common/login.rs"]
 pub mod login;
+pub mod pty;
 #[path = "../../../trama-llm/tests/common/server.rs"]
 pub mod server;
 #[path = "../../../trama-llm/tests/common/websocket.rs"]
@@ -120,13 +121,17 @@ impl Cli {
         command
     }
 
-    /// O `trama` no projeto só com a home, o `PATH` e as variáveis da cobertura.
+    /// O `trama` no projeto, com home temporária e o agente desativado até o teste apontar o falso.
     pub fn bare(&self) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_trama"));
         command
             .env_clear()
             .envs(std::env::vars().filter(|(name, _)| inherited(name)))
             .env("HOME", self.home())
+            .env(
+                "TRAMA_CLAUDE_ACP_EXECUTABLE",
+                self.dir.path().join("agent-not-configured"),
+            )
             .current_dir(self.project())
             .stdin(Stdio::null())
             .stdout(Stdio::piped())

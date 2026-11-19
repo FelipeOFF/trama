@@ -20,7 +20,6 @@ async fn environment(server: &TestServer, fake: &FakeAgent, renew: Duration) -> 
             .with_env(move |name| {
                 (name == "TRAMA_CLAUDE_ACP_EXECUTABLE").then(|| executable.clone())
             })
-            .with_agent_environment([("PATH", "/usr/bin:/bin")])
             .with_turn_lease(Duration::from_secs(30), renew)
             .with_flush_interval(Duration::from_millis(20))
     })

@@ -185,11 +185,15 @@ fn options(server: &TestServer, dir: &Path, clock: &Arc<FixedClock>, keys: &Memo
         .with_clock(Arc::clone(clock))
         .with_home(dir.join("home"))
         .with_key_source(keys.clone())
-        .with_env(move |name| match name {
+        .with_agent_environment([
+            ("PATH", std::ffi::OsString::from("/usr/bin:/bin")),
+            ("HOME", dir.join("home").into_os_string()),
+        ])
+        .with_env(without_agent(move |name| match name {
             "ANTHROPIC_API_KEY" => Some(KEY.to_owned()),
             "ANTHROPIC_BASE_URL" => Some(base_url.clone()),
             _ => None,
-        })
+        }))
 }
 
 /// O próximo evento do turno, sem esperar além da paciência.
@@ -254,4 +258,24 @@ pub fn streamed_text(events: &[TurnEvent]) -> String {
 /// O caminho do marcador do checkout num diretório.
 pub fn marker(dir: &Path) -> PathBuf {
     dir.join(".trama").join("checkout.local.json")
+}
+
+/// Um teste sem agente configurado falha localmente se tentar usá-lo; nunca instala pela rede.
+pub fn without_agent(
+    lookup: impl Fn(&str) -> Option<String> + Send + Sync + 'static,
+) -> impl Fn(&str) -> Option<String> + Send + Sync + 'static {
+    let dir = tempfile::tempdir().unwrap();
+    move |name| {
+        let value = lookup(name);
+        if name == "TRAMA_CLAUDE_ACP_EXECUTABLE" && value.as_ref().is_none_or(String::is_empty) {
+            Some(
+                dir.path()
+                    .join("agent-not-configured")
+                    .display()
+                    .to_string(),
+            )
+        } else {
+            value
+        }
+    }
 }

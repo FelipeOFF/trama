@@ -8,11 +8,17 @@
 
 mod args;
 mod auth;
+mod children;
 mod external;
+mod form;
 mod interrupts;
+mod keys;
 mod output;
+mod questions;
+mod requests;
 mod run;
 mod secret;
+mod terminal;
 mod thread;
 
 use std::io::{self, Write};

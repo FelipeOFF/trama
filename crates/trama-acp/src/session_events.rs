@@ -80,6 +80,7 @@ impl Mailbox {
         let pending = Pending::default();
         let replies = Replies {
             pending: pending.clone(),
+            scope: None,
         };
         let mailbox = self.clone();
         if let Some(id) = self.id {

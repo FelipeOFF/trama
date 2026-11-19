@@ -24,6 +24,7 @@ use trama_runtime::{
 use crate::args::RunArgs;
 use crate::interrupts::Interrupts;
 use crate::output::{self, Output};
+use crate::requests::{self, Asker};
 
 /// Por que o `trama run` parou antes do fim do turno.
 #[derive(Debug, thiserror::Error)]
@@ -140,7 +141,16 @@ async fn execute(
     if cancelled {
         turn.cancel();
     }
-    follow(&mut turn, &mut interrupts, output, &mut cancelled).await?;
+    let mut asker = Asker::for_turn(args.json);
+    follow(
+        &mut turn,
+        asker.as_mut(),
+        &mut interrupts,
+        output,
+        &mut cancelled,
+    )
+    .await?;
+    drop(asker);
     wait_with_interrupts(
         async { Ok(Ran::Turn(turn.outcome().await?)) },
         &mut interrupts,
@@ -203,30 +213,43 @@ async fn last_thread(runtime: &Runtime) -> Result<ThreadId, RunError> {
     Ok(thread.id)
 }
 
-/// Mostra os eventos do turno, e dos que a fila abrir depois dele, até o último terminar. O
-/// primeiro Ctrl-C cancela o turno em curso; o segundo desiste de esperar o cancelamento.
+/// Mostra os eventos do turno, e dos que a fila abrir depois dele, até o último terminar, com os
+/// pedidos do agente perguntados à pessoa quando há quem pergunte (H23). O primeiro Ctrl-C cancela
+/// o turno em curso; o segundo desiste de esperar o cancelamento.
 async fn follow(
     turn: &mut TurnHandle,
+    mut asker: Option<&mut Asker>,
     interrupts: &mut Interrupts,
     output: &mut Output<io::Stdout, io::Stderr>,
     cancelled: &mut bool,
 ) -> Result<(), RunError> {
     loop {
         tokio::select! {
+            biased;
+            request = async {
+                match asker.as_mut() {
+                    Some(asker) => asker.interrupted().await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                turn.cancel();
+                interrupted(cancelled, output)?;
+                drop(request);
+            },
+            () = interrupts.next() => {
+                interrupted(cancelled, output)?;
+                turn.cancel();
+            }
             event = turn.next_event() => match event {
                 Some(event) => {
                     // O turno que a fila abriu tem o seu próprio primeiro Ctrl-C.
                     if matches!(event, TurnEvent::NextTurn { .. }) {
                         *cancelled = false;
                     }
-                    output.event(&event);
+                    requests::show(asker.as_deref(), output, event);
                 }
                 None => return Ok(()),
             },
-            () = interrupts.next() => {
-                interrupted(cancelled, output)?;
-                turn.cancel();
-            }
         }
     }
 }

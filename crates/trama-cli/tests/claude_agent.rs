@@ -190,3 +190,18 @@ async fn the_json_result_of_a_claude_agent_turn_has_no_usage() {
     assert_eq!(result["stop_reason"], "max_tokens");
     assert_eq!(result["usage"], Value::Null);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unconfigured_test_agent_fails_locally_without_installing_anything() {
+    let cli = Cli::new();
+    let result = common::output(cli.bare().env("TRAMA_HOME", cli.instance()).args([
+        "run",
+        "--model",
+        "claude-agent/default",
+        "Oi",
+    ]))
+    .await;
+    assert_eq!(result.status.code(), Some(1), "{}", common::stderr(&result));
+    assert!(common::stderr(&result).contains("agent-not-configured"));
+    assert!(!cli.instance().join("agents").exists());
+}
