@@ -571,6 +571,40 @@ async fn a_reduction_below_a_quarter_falls_back_to_the_native_compaction() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_jev_that_does_not_answer_within_the_timeout_falls_back_to_the_reference_method() {
+    let (events, _, system_one) = falls_back_to_native(
+        json!({ "preserve_recent_messages": 2, "timeout_secs": 0.2 }),
+        Reply::json(200, json!({ "answers": {} })).ending(Ending::Hang),
+    )
+    .await;
+
+    assert_eq!(system_one.requests().len(), 1);
+    let [message] = fallbacks(&events).try_into().unwrap();
+    assert!(message.contains("não respondeu"), "{message}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_zero_timeout_lets_the_jev_answer_without_a_deadline() {
+    let server = TestServer::start().await;
+    let system_one = SystemOne::start().await;
+    let env = env(&server, Some(JEV_KEY)).await;
+    use_jev(
+        &env,
+        &system_one,
+        json!({ "preserve_recent_messages": 2, "timeout_secs": 0 }),
+    );
+    system_one.answer(answers(10, &[1, 2, 3, 4], &[]));
+    script_reads(&server, &env);
+    server.reply(answer("Li tudo."));
+
+    let (_, events, outcome) = run(&env, NATIVE).await;
+
+    assert_completed(&outcome);
+    assert_eq!(compactions(&events), [CompactionMethod::Jev]);
+    assert_eq!(system_one.requests().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_state_that_does_not_fit_the_limits_of_the_settings_falls_back_without_asking_the_jev() {
     let cases = [
         (

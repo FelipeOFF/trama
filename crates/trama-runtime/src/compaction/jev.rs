@@ -8,12 +8,16 @@
 //! abaixo de 25%, a compactação segue pelo método da referência.
 
 use std::collections::HashMap;
+use std::future::Future;
 use std::sync::Arc;
+use std::time::Duration;
 
 use serde::Deserialize;
 use trama_core::external;
 use trama_core::{CompactionContent, ContentBlock, Message, RemovedCall, Role, TruncatedCall};
-use trama_jev::{CallAction, CompactOptions, CompactResult, HttpTransport, JevClientOptions};
+use trama_jev::{
+    CallAction, CompactOptions, CompactResult, HttpTransport, JevClientOptions, JevError,
+};
 use trama_llm::credentials::{Credential, Credentials, ProviderId, Resolved};
 
 use super::{Compacted, Job, Method, Pending};
@@ -22,13 +26,27 @@ use crate::{Settings, SettingsError};
 /// A setting do método da compactação da thread: `reference`, o padrão, ou `jev`.
 pub const METHOD_SETTING: &str = "compaction.method";
 
-/// A seção das settings com os parâmetros do Jev: `keep_threshold`, `preserve_recent_messages`,
-/// `max_state_tokens`, `max_request_tokens`, `truncate_head_chars`, `model` e `url`, o endereço
-/// do System One.
+/// A seção das settings com os parâmetros do Jev (H26), lidas na instância e no workspace, com o
+/// padrão da lib quando a chave falta (H44):
+///
+/// - `keep_threshold` (número, 0,5): o limiar `noul` a partir do qual a call fica na thread;
+/// - `preserve_recent_messages` (número, 6): as mensagens mais novas ficam fixas, fora da decisão
+///   do Jev;
+/// - `max_state_tokens` (número, 25.000): o maior estado mandado ao System One;
+/// - `max_request_tokens` (número, 30.000): o maior request ao System One;
+/// - `truncate_head_chars` (número, 300): a cabeça que fica de um resultado truncado;
+/// - `model` (texto, `jev-latest`): o modelo do System One;
+/// - `url` (texto, o System One da `TypeSafe`): o endereço do System One;
+/// - `timeout_secs` (número, 120): o maior tempo de espera da resposta do System One, em
+///   segundos; vencido, a compactação cai para o método da referência. 0 desliga o limite.
 pub const JEV_SETTING: &str = "compaction.jev";
 
 /// A menor fração dos caracteres da thread que o Jev precisa tirar para a compactação dele valer.
 const MIN_REDUCTION: f64 = 0.25;
+
+/// O prazo padrão da chamada ao System One, em segundos: sem resposta nele, o turno não fica
+/// preso e a compactação segue pelo método da referência.
+const DEFAULT_TIMEOUT_SECS: f64 = 120.0;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -49,6 +67,7 @@ struct JevSettings {
     truncate_head_chars: Option<f64>,
     model: Option<String>,
     url: Option<String>,
+    timeout_secs: Option<f64>,
 }
 
 /// O que as settings decidem da compactação da thread.
@@ -102,6 +121,12 @@ impl Jev {
         }
     }
 
+    /// O prazo da chamada ao System One, das settings ou o padrão; `None` com o limite desligado.
+    fn timeout(&self) -> Option<Duration> {
+        let seconds = self.settings.timeout_secs.unwrap_or(DEFAULT_TIMEOUT_SECS);
+        (seconds > 0.0).then(|| Duration::from_secs_f64(seconds))
+    }
+
     async fn run(&self, job: Job<'_>) -> Compacted {
         let api_key = match typesafe_key(Arc::clone(&self.credentials)).await {
             Ok(key) => key,
@@ -117,8 +142,16 @@ impl Jev {
         let compacting =
             trama_jev::compact_messages(&messages, client, &options, HttpTransport::default());
         let result = tokio::select! {
-            result = compacting => result,
+            result = answered(self.timeout(), compacting) => result,
             () = job.cancel.cancelled() => return Compacted::Cancelled { usage: None },
+        };
+        let result = match result {
+            Ok(result) => result,
+            Err(seconds) => {
+                return failed(format!(
+                    "o Jev não respondeu em {seconds} s (compaction.jev.timeout_secs)"
+                ));
+            }
         };
         match result {
             Ok(result) if result.reduction_ratio() >= MIN_REDUCTION => Compacted::Done {
@@ -138,6 +171,20 @@ const fn failed(message: String) -> Compacted {
     Compacted::Failed {
         message,
         usage: None,
+    }
+}
+
+/// O resultado da compactação, ou os segundos do prazo que venceu sem resposta do System One.
+/// Sem prazo, espera a resposta pelo tempo que for.
+async fn answered(
+    limit: Option<Duration>,
+    compacting: impl Future<Output = Result<CompactResult, JevError>>,
+) -> Result<Result<CompactResult, JevError>, f64> {
+    match limit {
+        Some(limit) => tokio::time::timeout(limit, compacting)
+            .await
+            .map_err(|_| limit.as_secs_f64()),
+        None => Ok(compacting.await),
     }
 }
 
