@@ -5,6 +5,7 @@
 
 use std::ffi::OsStr;
 use std::fs::File;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
@@ -26,6 +27,7 @@ pub struct Resolved {
 pub struct Entry {
     pub path: PathBuf,
     pub kind: FileType,
+    pub revision: u64,
 }
 
 impl Resolved {
@@ -152,11 +154,29 @@ impl Resolved {
             entries.push(Entry {
                 path: path.join(std::ffi::OsStr::from_bytes(name.to_bytes())),
                 kind: FileType::from_raw_mode(metadata.st_mode),
+                revision: revision(&metadata),
             });
         }
         entries.sort_by(|a, b| a.path.cmp(&b.path));
         Ok(entries)
     }
+}
+
+/// Leituras mudam atime, e o marcador altera a pasta que o contém; nenhum dos dois é edição.
+fn revision(metadata: &fs::Stat) -> u64 {
+    let mut hash = DefaultHasher::new();
+    (metadata.st_dev, metadata.st_ino, metadata.st_mode).hash(&mut hash);
+    if FileType::from_raw_mode(metadata.st_mode) != FileType::Directory {
+        (
+            metadata.st_size,
+            metadata.st_mtime,
+            metadata.st_mtime_nsec,
+            metadata.st_ctime,
+            metadata.st_ctime_nsec,
+        )
+            .hash(&mut hash);
+    }
+    hash.finish()
 }
 
 const fn read_flags() -> OFlags {

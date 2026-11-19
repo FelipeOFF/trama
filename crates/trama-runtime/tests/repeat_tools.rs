@@ -8,9 +8,10 @@
 mod common;
 
 use std::fs;
+use std::sync::Arc;
 
 use common::anthropic::{message_end, message_start, text_block};
-use common::{Env, Reply, TestServer, finish, tool_use_block};
+use common::{Ending, Env, Piece, Reply, TestServer, eventually, finish, next, tool_use_block};
 use serde_json::{Value, json};
 use trama_core::{ContentBlock, Role, StopReason, TurnState};
 use trama_runtime::TurnEvent;
@@ -134,4 +135,189 @@ async fn a_successful_edit_in_a_repeated_round_keeps_the_turn_going() {
         "{events:?}"
     );
     assert_eq!(server.requests().len(), 6);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_external_edit_breaks_the_streak_before_the_warning() {
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    fs::write(env.project().join("a.txt"), "a\n").unwrap();
+    let resume = Arc::new(tokio::sync::Notify::new());
+    server.reply(round(0, "read_file", &read()));
+    server.reply(
+        Reply::sse(message_start("msg_1", 10) + &text_block(0, &["barrier"]))
+            .then(Piece::Wait(Arc::clone(&resume)))
+            .then(Piece::Bytes(
+                (tool_use_block(1, "toolu_1", "read_file", &read()) + &message_end("tool_use", 5))
+                    .into_bytes(),
+            )),
+    );
+    server.reply(round(2, "read_file", &read()));
+    server.reply(Reply::sse(
+        message_start("done", 10) + &text_block(0, &["Done."]) + &message_end("end_turn", 1),
+    ));
+    let mut handle = env.start("Read the file").await;
+    loop {
+        let event = next(&mut handle).await.expect("missing barrier");
+        if matches!(event, TurnEvent::Text { ref text, .. } if text == "barrier") {
+            break;
+        }
+    }
+    fs::write(env.project().join("a.txt"), "changed by the person\n").unwrap();
+    resume.notify_one();
+    let (events, outcome) = finish(handle).await;
+
+    assert_eq!(
+        outcome.turn.state,
+        TurnState::Completed {
+            stop: StopReason::EndTurn
+        }
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, TurnEvent::RepeatedToolCall { .. })),
+        "{events:?}"
+    );
+    assert_eq!(server.requests().len(), 4);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_edit_preserved_by_retry_clears_the_previous_warning() {
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    fs::write(env.project().join("a.txt"), "a\n").unwrap();
+    for number in 0..3 {
+        server.reply(round(number, "read_file", &read()));
+    }
+    let cut = Arc::new(tokio::sync::Notify::new());
+    let edit = json!({ "path": "a.txt", "edits": [{ "old_string": "a", "new_string": "b" }] });
+    server.reply(
+        Reply::sse(message_start("editing", 10) + &tool_use_block(0, "edit", "edit_file", &edit))
+            .then(Piece::Wait(Arc::clone(&cut)))
+            .ending(Ending::Cut),
+    );
+    server.reply(round(4, "read_file", &read()));
+    server.reply(round(5, "read_file", &read()));
+    server.reply(Reply::sse(
+        message_start("done", 10) + &text_block(0, &["Done."]) + &message_end("end_turn", 1),
+    ));
+    let mut handle = env.start("Read and edit").await;
+    loop {
+        let event = next(&mut handle).await.expect("missing edit");
+        if matches!(event, TurnEvent::ToolStarted { ref id, .. } if id == "edit") {
+            break;
+        }
+    }
+    let db = env.other_connection();
+    eventually(&db, handle.thread(), |transcript| {
+        transcript.turns[0]
+            .messages
+            .iter()
+            .flat_map(|message| &message.content)
+            .any(|block| {
+                matches!(block,
+            ContentBlock::ToolResult { tool_use_id, is_error: false, .. } if tool_use_id == "edit")
+            })
+    });
+    assert_eq!(
+        fs::read_to_string(env.project().join("a.txt")).unwrap(),
+        "b\n"
+    );
+    cut.notify_one();
+    let (events, outcome) = finish(handle).await;
+
+    assert_eq!(
+        outcome.turn.state,
+        TurnState::Completed {
+            stop: StopReason::EndTurn
+        }
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, TurnEvent::ToolLoopStopped { .. })),
+        "{events:?}"
+    );
+    assert_eq!(server.requests().len(), 7);
+}
+
+fn paused_read(number: usize, marker: &str, resume: &Arc<tokio::sync::Notify>) -> Reply {
+    Reply::sse(message_start(&format!("msg_{number}"), 10) + &text_block(0, &[marker]))
+        .then(Piece::Wait(Arc::clone(resume)))
+        .then(Piece::Bytes(
+            (tool_use_block(1, &format!("toolu_{number}"), "read_file", &read())
+                + &message_end("tool_use", 5))
+                .into_bytes(),
+        ))
+}
+
+async fn wait_for_marker(handle: &mut trama_runtime::TurnHandle, marker: &str) {
+    loop {
+        let event = next(handle).await.expect("missing barrier");
+        if matches!(event, TurnEvent::Text { ref text, .. } if text == marker) {
+            break;
+        }
+    }
+}
+
+async fn snapshot_failure_and_recovery(warned: bool) {
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    fs::write(env.project().join("a.txt"), "a\n").unwrap();
+    let initial = if warned { 3 } else { 1 };
+    for number in 0..initial {
+        server.reply(round(number, "read_file", &read()));
+    }
+    let missing = Arc::new(tokio::sync::Notify::new());
+    let recovered = Arc::new(tokio::sync::Notify::new());
+    server.reply(paused_read(initial, "unavailable", &missing));
+    server.reply(paused_read(initial + 1, "recovered", &recovered));
+    if !warned {
+        server.reply(round(initial + 2, "read_file", &read()));
+    }
+    server.reply(Reply::sse(
+        message_start("done", 10) + &text_block(0, &["Done."]) + &message_end("end_turn", 1),
+    ));
+
+    let mut handle = env.start("Read the file").await;
+    wait_for_marker(&mut handle, "unavailable").await;
+    let saved = env.project().with_file_name("temporarily-moved-checkout");
+    fs::rename(env.project(), &saved).unwrap();
+    missing.notify_one();
+    wait_for_marker(&mut handle, "recovered").await;
+    fs::rename(&saved, env.project()).unwrap();
+    recovered.notify_one();
+    let (events, outcome) = finish(handle).await;
+
+    let stop = if warned {
+        StopReason::ToolUse
+    } else {
+        StopReason::EndTurn
+    };
+    assert_eq!(outcome.turn.state, TurnState::Completed { stop });
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, TurnEvent::RepeatedToolCall { .. })),
+        "{events:?}"
+    );
+    assert_eq!(
+        events
+            .iter()
+            .any(|event| matches!(event, TurnEvent::ToolLoopStopped { .. })),
+        warned,
+        "{events:?}"
+    );
+    assert_eq!(server.requests().len(), 5);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_snapshot_breaks_the_streak_when_the_checkout_returns() {
+    snapshot_failure_and_recovery(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_snapshot_does_not_erase_a_warning_when_the_checkout_returns() {
+    snapshot_failure_and_recovery(true).await;
 }

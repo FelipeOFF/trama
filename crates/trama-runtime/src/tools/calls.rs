@@ -118,8 +118,8 @@ impl Calls {
         }
     }
 
-    /// Derruba as chamadas que ainda rodam: a task delas cai sem saída, e o modelo as lê como não
-    /// concluídas. As que já terminaram ficam com o resultado.
+    /// Espera as edições iniciadas e preserva seus resultados. As demais chamadas em execução
+    /// são derrubadas e o modelo as lê como não concluídas.
     pub async fn abort(&mut self) {
         while let Some(finished) = self.running.try_join_next() {
             self.keep(Some(finished)).await;

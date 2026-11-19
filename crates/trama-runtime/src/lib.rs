@@ -45,6 +45,7 @@ pub mod auth;
 mod bridge;
 mod claude_agent;
 mod credentials;
+mod disk_state;
 mod draft;
 mod error;
 mod instance;

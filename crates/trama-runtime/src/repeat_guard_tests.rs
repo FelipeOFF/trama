@@ -109,3 +109,23 @@ fn a_failed_edit_is_not_a_change_on_disk() {
         }
     );
 }
+
+#[test]
+fn external_changes_reset_only_the_streak_before_the_warning() {
+    let mut guard = RepeatGuard::default();
+    let same = [read("a.txt")];
+    assert_eq!(
+        rounds(&mut guard, &[&same, &same]),
+        vec![Verdict::Continue; 2]
+    );
+    guard.disk_changed();
+    assert_eq!(
+        rounds(&mut guard, &[&same, &same, &same]),
+        [Verdict::Continue, Verdict::Continue, warn()]
+    );
+    guard.disk_changed();
+    assert_eq!(
+        rounds(&mut guard, &[&same, &same]),
+        [Verdict::Continue, stop()]
+    );
+}

@@ -11,7 +11,6 @@ use trama_core::{ContentBlock, Role, StopReason, Timestamp, TokenUsage, Turn, Tu
 use trama_db::{Transcript, TurnReply};
 use trama_llm::{CancellationToken, Failure, Outcome, Request};
 
-use crate::lease;
 use crate::model::TurnModel;
 use crate::projection;
 use crate::repeat_guard::{self, RepeatGuard, Verdict};
@@ -19,6 +18,7 @@ use crate::round::{self, Round, RoundEnd, TurnContext};
 use crate::runtime::Inner;
 use crate::system_prompt;
 use crate::{RuntimeError, Settings, SettingsError, TurnEvent, TurnHandle, TurnOutcome};
+use crate::{disk_state, lease};
 
 /// A setting da retomada automática (D17), ligada por padrão.
 ///
@@ -96,6 +96,7 @@ async fn rounds(
     let mut usage = None;
     let mut retry_attempts = 0;
     let mut guard = RepeatGuard::default();
+    let mut disk = None;
     loop {
         let transcript = context
             .inner
@@ -109,10 +110,12 @@ async fn rounds(
             .run(model.provider.stream(request, context.cancel.clone()))
             .await;
         usage = added(usage, round.usage());
-        let (reply, state) = match end? {
+        let end = end?;
+        let stopped = brake(&context, &mut guard, &mut disk, &end).await?;
+        let (reply, state) = match end {
             RoundEnd::Tools => {
                 retry_attempts = 0;
-                if let Some(state) = brake(&context, &mut guard).await? {
+                if let Some(state) = stopped {
                     (None, state)
                 } else {
                     continue;
@@ -181,7 +184,12 @@ async fn start(
 async fn brake(
     context: &TurnContext,
     guard: &mut RepeatGuard,
+    disk: &mut Option<u64>,
+    end: &RoundEnd,
 ) -> Result<Option<TurnState>, RuntimeError> {
+    if matches!(end, RoundEnd::Close { .. }) {
+        return Ok(None);
+    }
     let (thread, id) = (context.turn.thread_id, context.turn.id);
     let transcript = context
         .inner
@@ -189,7 +197,24 @@ async fn brake(
         .run(move |db| db.load_transcript(thread))
         .await?;
     let calls = repeat_guard::last_round(&transcript, &context.tools);
-    let (notice, event, end) = match guard.observe(&calls) {
+    if calls.iter().any(|call| call.edited) {
+        *guard = RepeatGuard::default();
+        *disk = None;
+        return Ok(None);
+    }
+    if !matches!(end, RoundEnd::Tools) {
+        return Ok(None);
+    }
+    let current = disk_state::snapshot(context.root.clone()).await;
+    if current.is_none() || disk.is_some_and(|previous| Some(previous) != current) {
+        guard.disk_changed();
+    }
+    *disk = current;
+    let verdict = guard.observe(&calls);
+    if current.is_none() {
+        guard.disk_changed();
+    }
+    let (notice, event, end) = match verdict {
         Verdict::Continue => return Ok(None),
         Verdict::Warn { name } => (
             repeat_guard::warning(&name),

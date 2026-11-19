@@ -2,7 +2,8 @@
 //! a mesma tool com a mesma entrada em 3 rodadas seguidas, sem mudança no disco, gera um aviso;
 //! mais 2 rodadas sem edição bem-sucedida encerram o turno.
 //!
-//! A mudança no disco que o freio enxerga é uma chamada bem-sucedida de uma tool de edição.
+//! Antes do aviso, o runtime também confere mudanças externas no checkout. Depois dele, vale
+//! a edição bem-sucedida, inclusive numa tentativa que precisou de retry.
 
 use serde_json::Value;
 use trama_core::{ContentBlock, Role};
@@ -46,6 +47,14 @@ pub struct RepeatGuard {
 }
 
 impl RepeatGuard {
+    /// Uma mudança externa quebra a sequência anterior ao aviso. Depois dele, H15 exige uma
+    /// edição bem-sucedida para recomeçar.
+    pub fn disk_changed(&mut self) {
+        if self.warned.is_none() {
+            self.streaks.clear();
+        }
+    }
+
     /// Conta a rodada que acabou com estas chamadas.
     pub fn observe(&mut self, calls: &[Call]) -> Verdict {
         if calls.iter().any(|call| call.edited) {
