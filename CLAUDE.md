@@ -19,7 +19,14 @@ sqlite3 -readonly ~/Projects/delta/.code-review-graph/graph.db \
 
 Use igualdade exata no nome: `LIKE '%…'` varre o banco inteiro (~36 s). O grafo guarda só o último trecho do nome de cada chamada, então nomes genéricos como `drop` trazem milhares de callers.
 
+## Settings
+
+Toda configuração do Trama, a que existe e a que vier, fica nos arquivos JSON de settings (da instância e do workspace), para que o agente possa ler e editar o Trama pela pessoa. Nenhuma configuração mora só no banco, numa variável de ambiente ou numa constante. Uma setting nova entra documentada no mesmo commit: chave, tipo, padrão, escopo e efeito. A lista de configurações da referência sai do decompilado, onde elas ficam dentro do programa e não num arquivo.
+
 ## Divisão de trabalho
 
-- Qualidade de código vai para o Codex: correções de achados de revisão, testes, lint, cobertura e complexidade. Rode com `codex exec -m gpt-6-astra -s danger-full-access -c approval_policy=never -C <worktree> -o <resultado.md> - < <briefing.md>`, numa worktree própria, com o briefing completo no arquivo (o Codex tem permissão total na worktree e não pede confirmação). Os commits dele levam `Co-Authored-By: Codex <noreply@openai.com>` e nunca id, URL ou caminho de sessão.
+- O Claude implementa e testa cada ticket, com TDD. O Codex revisa o diff de cada ticket antes do merge na integração e corrige o que achar; um achado que muda uma decisão do grill volta para o Felipe.
+- Qualidade de código vai para o Codex: correções de achados de revisão, testes, lint, cobertura e complexidade. Rode com `codex exec -m gpt-6.2-sol -s danger-full-access -c approval_policy=never -C <worktree> -o <resultado.md> - < <briefing.md>`, numa worktree própria, com o briefing completo no arquivo (o Codex tem permissão total na worktree e não pede confirmação). Os commits dele levam `Co-Authored-By: Codex <noreply@openai.com>` e nunca id, URL ou caminho de sessão.
+- Enquanto o Codex estiver sem cota, o papel dele fica com o Kimi K3 local: `cd <worktree> && kimi -m kimi-code/k3 -p "$(cat <briefing.md>)" > <log> 2>&1`, e `kimi -c -p "Continue de onde parou."` quando ele parar no limite de passos. No modo `-p` ele roda as tools sem pedir confirmação. Os commits dele levam `Co-Authored-By: Kimi K3 <noreply@moonshot.ai>`; a linha "To resume this session" que o CLI imprime traz o id da sessão e nunca entra em commit, PR ou issue.
+- Todo briefing de revisão, do Codex ou do Kimi, aponta o decompilado (`~/Projects/delta/decompiled/`), as notas de `docs/research/` e o grafo de chamadas, para o revisor conferir o comportamento da referência antes de decidir um achado.
 - Os tickets e o fluxo das tarefas (grill, spec, tickets, implementação e merges) ficam com o Claude.
