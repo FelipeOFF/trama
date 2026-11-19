@@ -262,15 +262,14 @@ impl AcpTurn {
     }
 
     async fn read(&mut self, stream: &mut TurnStream) -> Result<TurnEnd, RuntimeError> {
-        let replies = stream.replies();
         let mut batch = tokio::time::interval(self.inner.flush_interval);
         batch.set_missed_tick_behavior(MissedTickBehavior::Delay);
         batch.reset();
         loop {
             tokio::select! {
-                event = stream.next() => match event {
-                    Some(trama_acp::TurnEvent::End(end)) => return Ok(end),
-                    Some(event) => self.receive(event, &replies).await?,
+                event = stream.next_with_replies() => match event {
+                    Some((trama_acp::TurnEvent::End(end), _)) => return Ok(end),
+                    Some((event, replies)) => self.receive(event, &replies).await?,
                     None => return Ok(lost_end(self.reply.take_content())),
                 },
                 _ = batch.tick() => {

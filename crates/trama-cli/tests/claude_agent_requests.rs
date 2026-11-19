@@ -393,3 +393,46 @@ async fn an_agent_failure_while_asking_restores_the_terminal() {
     assert_eq!(output.status.code(), Some(1), "{shown}");
     assert!(pty.is_restored(), "o terminal não voltou ao modo de antes");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_withdrawn_request_does_not_hide_a_new_request_with_the_same_id() {
+    let cli = Cli::new();
+    let release = cli.dir.path().join("withdraw-and-reuse");
+    let mut repeated = ask_permission();
+    repeated["request"]["params"]["title"] = json!("Rodar de novo?");
+    let agent = ClaudeAgent::new(&script([
+        ask_permission(),
+        json!({"wait_for_file": release}),
+        json!({"notify": {"method": "$/cancel_request", "params": {"requestId": 7}}}),
+        json!({"response": 7}),
+        repeated,
+        json!({"response": 7}),
+        idle("end_turn"),
+    ]));
+    let pty = Pty::open();
+    let (child, mut err) = start(&cli, &agent, &pty, &["Testa"]);
+    let mut shown = String::new();
+    until(&mut err, &mut shown, "Esc cancela): ").await;
+    std::fs::write(release, "").unwrap();
+    let mut repeated = String::new();
+    until(&mut err, &mut repeated, "Rodar de novo?").await;
+    until(&mut err, &mut repeated, "Esc cancela): ").await;
+    pty.type_keys(b"2\r");
+    shown.push_str(&repeated);
+    let (output, shown) = finish(child, err, shown).await;
+    assert_eq!(output.status.code(), Some(0), "{shown}");
+    let answers: Vec<_> = agent
+        .received()
+        .into_iter()
+        .filter(|message| message.get("method").is_none() && message["id"] == json!(7))
+        .map(|message| message["result"].clone())
+        .collect();
+    assert_eq!(
+        answers,
+        [
+            json!({"outcome": {"outcome": "cancelled"}}),
+            json!({"outcome": {"outcome": "selected", "optionId": "reject"}}),
+        ]
+    );
+    assert!(pty.is_restored());
+}

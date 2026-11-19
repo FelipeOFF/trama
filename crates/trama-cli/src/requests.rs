@@ -6,13 +6,13 @@
 //! com `--json`, quem mostra o pedido é o [`Output`](crate::output::Output), e ele vai ao agente
 //! como `cancelled`.
 
-use std::collections::HashSet;
 use std::io::{self, Write};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 
-use trama_runtime::{ElicitationPrompt, PermissionPrompt, RequestId, TurnEvent};
+use trama_runtime::{ElicitationPrompt, PermissionPrompt, TurnEvent};
 
 use crate::output::Output;
 use crate::questions::{self, Reply};
@@ -25,27 +25,19 @@ pub enum Request {
 }
 
 impl Request {
-    fn id(&self) -> RequestId {
+    fn is_pending(&self) -> bool {
         match self {
-            Self::Permission(prompt) => prompt.request().id.clone(),
-            Self::Elicitation(prompt) => prompt.request().id.clone(),
+            Self::Permission(prompt) => prompt.is_pending(),
+            Self::Elicitation(prompt) => prompt.is_pending(),
         }
     }
-}
-
-/// Os pedidos que deixaram de valer.
-#[derive(Default)]
-struct Closed {
-    withdrawn: HashSet<RequestId>,
-    /// O turno terminou: nenhum pedido vale mais.
-    all: bool,
 }
 
 /// Quem pergunta à pessoa no terminal.
 pub struct Asker {
     requests: Option<mpsc::Sender<Request>>,
     interruptions: tokio::sync::mpsc::UnboundedReceiver<Request>,
-    closed: Arc<Mutex<Closed>>,
+    closed: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
 }
 
@@ -62,7 +54,7 @@ impl Asker {
     fn start() -> io::Result<Self> {
         let (requests, queue) = mpsc::channel();
         let (interruptions, interrupted) = tokio::sync::mpsc::unbounded_channel();
-        let closed = Arc::new(Mutex::new(Closed::default()));
+        let closed = Arc::new(AtomicBool::new(false));
         let shared = Arc::clone(&closed);
         let worker = std::thread::Builder::new()
             .name("trama-questions".to_owned())
@@ -95,10 +87,7 @@ impl Asker {
         let request = match event {
             TurnEvent::Permission(prompt) => Request::Permission(Box::new(prompt)),
             TurnEvent::Elicitation(prompt) => Request::Elicitation(Box::new(prompt)),
-            TurnEvent::Withdrawn(id) => {
-                lock(&self.closed).withdrawn.insert(id);
-                return None;
-            }
+            TurnEvent::Withdrawn(_) => return None,
             event => return Some(event),
         };
         if let Some(requests) = &self.requests {
@@ -111,7 +100,7 @@ impl Asker {
 impl Drop for Asker {
     /// O turno terminou: a pergunta aberta para, e o terminal volta ao modo de antes.
     fn drop(&mut self) {
-        lock(&self.closed).all = true;
+        self.closed.store(true, Ordering::Release);
         drop(self.requests.take());
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
@@ -140,17 +129,9 @@ pub fn show<O: Write, E: Write>(
     }
 }
 
-fn lock(closed: &Mutex<Closed>) -> std::sync::MutexGuard<'_, Closed> {
-    closed.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
 /// Pergunta o pedido à pessoa e manda a resposta ao agente.
-fn answer(request: &Request, closed: &Mutex<Closed>) -> bool {
-    let id = request.id();
-    let valid = || {
-        let closed = lock(closed);
-        !closed.all && !closed.withdrawn.contains(&id)
-    };
+fn answer(request: &Request, closed: &AtomicBool) -> bool {
+    let valid = || !closed.load(Ordering::Acquire) && request.is_pending();
     if !valid() {
         return false;
     }

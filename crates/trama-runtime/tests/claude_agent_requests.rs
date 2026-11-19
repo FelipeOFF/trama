@@ -300,3 +300,63 @@ async fn an_elicitation_is_answered_with_the_form_fields() {
         [json!({"action": "accept", "content": {"name": "Felipe"}})]
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_old_request_cannot_answer_or_dismiss_a_new_request_with_the_same_id() {
+    for form in [false, true] {
+        let server = TestServer::start().await;
+        let ask = if form { ask_form } else { ask_permission };
+        let script = ask(turn(), json!(7))
+            .notify("$/cancel_request", json!({"requestId": 7}))
+            .response(json!(7));
+        let fake = FakeAgent::new([ask(script, json!(7))
+            .response(json!(7))
+            .idle("sess-1", "end_turn")]);
+        let env = Env::with_agent(&server, &fake).await;
+        let mut handle = start(&env).await;
+        let old = next(&mut handle).await.unwrap();
+        assert_eq!(
+            next(&mut handle).await,
+            Some(TurnEvent::Withdrawn(RequestId::Number(7)))
+        );
+        let new = next(&mut handle).await.unwrap();
+        match (&old, &new) {
+            (TurnEvent::Permission(old), TurnEvent::Permission(_)) => {
+                assert!(matches!(
+                    old.answer(PermissionAnswer::Selected("allow-once".into())),
+                    Err(ReplyError::NotPending { .. })
+                ));
+            }
+            (TurnEvent::Elicitation(old), TurnEvent::Elicitation(_)) => {
+                assert!(matches!(
+                    old.answer(ElicitationAnswer::Decline),
+                    Err(ReplyError::NotPending { .. })
+                ));
+            }
+            _ => panic!("pedidos inesperados"),
+        }
+        drop(old);
+        match new {
+            TurnEvent::Permission(prompt) => prompt
+                .answer(PermissionAnswer::Selected("reject".into()))
+                .unwrap(),
+            TurnEvent::Elicitation(prompt) => prompt
+                .answer(ElicitationAnswer::Accept(Some(serde_json::Map::new())))
+                .unwrap(),
+            _ => unreachable!(),
+        }
+        assert_eq!(ignore(handle).await, completed());
+        let expected = if form {
+            vec![
+                json!({"action": "cancel"}),
+                json!({"action": "accept", "content": {}}),
+            ]
+        } else {
+            vec![
+                json!({"outcome": {"outcome": "cancelled"}}),
+                json!({"outcome": {"outcome": "selected", "optionId": "reject"}}),
+            ]
+        };
+        assert_eq!(fake.answers(&json!(7)), expected);
+    }
+}
