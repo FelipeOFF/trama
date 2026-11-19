@@ -97,18 +97,20 @@ async fn queued_turn(inner: &Inner, ended: &Turn) -> Result<Option<TurnRecord>, 
 
 /// Lê a fila da thread no turno aberto, no começo dele e entre rodadas (H21): cada mensagem da
 /// fila vira uma mensagem `user` do turno, e o modelo a recebe no request seguinte.
+/// Devolve `true` quando entregou mensagens ao turno.
 pub async fn read_queue(
     inner: &Inner,
     turn: &Turn,
     events: &mpsc::UnboundedSender<TurnEvent>,
-) -> Result<(), RuntimeError> {
+) -> Result<bool, RuntimeError> {
     let (thread, id) = (turn.thread_id, turn.id);
     let messages = inner
         .db
         .write(thread, move |db, version| db.deliver_queue(id, version))
         .await?;
-    if !messages.is_empty() {
+    let delivered = !messages.is_empty();
+    if delivered {
         let _ = events.send(TurnEvent::QueueRead { messages });
     }
-    Ok(())
+    Ok(delivered)
 }

@@ -176,7 +176,7 @@ async fn start(
 
 /// Conta a rodada que terminou no freio de repetição (H15): grava no transcript o aviso, que o
 /// modelo lê na rodada seguinte, ou, depois dele, o aviso de parada. Devolve o estado final quando
-/// o turno para.
+/// o turno para. Mensagens da fila reiniciam o freio, sem contar a rodada que as antecedeu.
 async fn brake(
     context: &TurnContext,
     guard: &mut RepeatGuard,
@@ -185,6 +185,14 @@ async fn brake(
     end: &RoundEnd,
 ) -> Result<Option<TurnState>, RuntimeError> {
     if matches!(end, RoundEnd::Close { .. }) {
+        return Ok(None);
+    }
+    if matches!(end, RoundEnd::Tools)
+        && owner::read_queue(&context.inner, &context.turn, &context.events).await?
+    {
+        *guard = RepeatGuard::default();
+        *disk = None;
+        *warning = None;
         return Ok(None);
     }
     let (thread, id) = (context.turn.thread_id, context.turn.id);
@@ -251,7 +259,6 @@ async fn after_round(
     let closing = match end {
         RoundEnd::Tools => {
             *retry_attempts = 0;
-            owner::read_queue(&context.inner, &context.turn, &context.events).await?;
             return Ok(ControlFlow::Continue(()));
         }
         RoundEnd::Retry { attempt, wait } => {
