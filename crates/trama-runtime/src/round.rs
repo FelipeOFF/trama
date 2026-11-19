@@ -13,7 +13,9 @@ use trama_llm::{CancellationToken, EventStream, Failure, Outcome, StreamEnd, Str
 
 use crate::recorder::Recorder;
 use crate::runtime::Inner;
-use crate::tools::{Calls, NestedInstructions, Pages, ToolContext, ToolSet};
+use crate::tools::{
+    Calls, NestedInstructions, Pages, TerminalContext, TerminalSettings, ToolContext, ToolSet,
+};
 use crate::{RuntimeError, TurnEvent};
 
 /// O que as rodadas de um turno dividem.
@@ -30,6 +32,8 @@ pub struct TurnContext {
     pub instructions: NestedInstructions,
     /// Se um limite de uso com horário de volta espera em `waiting` (D17).
     pub auto_resume: bool,
+    /// O que as settings do workspace decidem nos comandos do terminal.
+    pub terminal: TerminalSettings,
 }
 
 impl TurnContext {
@@ -42,6 +46,11 @@ impl TurnContext {
             pages: Pages::new(self.inner.db.clone(), self.turn.thread_id, self.turn.id),
             instructions: self.instructions.clone(),
             cancel: CancellationToken::new(),
+            terminal: TerminalContext {
+                home: self.inner.home.clone(),
+                temp: self.inner.temp_dir.clone(),
+                settings: self.terminal,
+            },
         }
     }
 

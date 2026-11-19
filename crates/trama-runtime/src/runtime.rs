@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use serde_json::Value;
 use tokio::sync::mpsc;
 use trama_core::{
     Availability, CheckoutId, Clock, ContentBlock, LeaseOwnerId, ModelRef, ThreadId, Turn, TurnId,
@@ -51,6 +52,10 @@ pub struct Inner {
     pub clock: Arc<dyn Clock>,
     pub resume_check: Duration,
     pub tools: Arc<ToolSet>,
+    /// A pasta temporária dos comandos do terminal.
+    pub temp_dir: PathBuf,
+    /// As settings dadas na hora, na frente das dos arquivos.
+    pub settings: Vec<(String, Value)>,
 }
 
 /// O workspace aberto num diretório.
@@ -77,13 +82,15 @@ impl Inner {
             .await
     }
 
-    /// As settings da instância com as do workspace nesta raiz.
+    /// As settings da instância com as do workspace nesta raiz e, na frente delas, as dadas na
+    /// hora.
     pub fn settings(&self, workspace_root: Option<&Path>) -> Result<Settings, RuntimeError> {
         let workspace =
             workspace_root.map(|root| root.join(WORKSPACE_DIR).join(settings::FILE_NAME));
-        Ok(Settings::load(
-            std::iter::once(self.instance.settings()).chain(workspace),
-        )?)
+        let files = Settings::load(std::iter::once(self.instance.settings()).chain(workspace))?;
+        Ok(self.settings.iter().fold(files, |settings, (key, value)| {
+            settings.with(key, value.clone())
+        }))
     }
 }
 
@@ -119,6 +126,8 @@ impl Runtime {
                 clock: options.clock,
                 resume_check: options.resume_check,
                 tools: Arc::new(ToolSet::native()),
+                temp_dir: options.temp_dir,
+                settings: options.settings,
             }),
         })
     }
@@ -167,7 +176,8 @@ impl Runtime {
     }
 
     /// As settings do workspace: as da instância, sobrescritas chave por chave pelas do
-    /// `.trama/settings.json` da raiz do workspace (H31).
+    /// `.trama/settings.json` da raiz do workspace, com as dadas nas [`Options`] na frente das
+    /// duas (H31).
     pub async fn settings(&self, workspace: WorkspaceId) -> Result<Settings, RuntimeError> {
         let root = self
             .inner

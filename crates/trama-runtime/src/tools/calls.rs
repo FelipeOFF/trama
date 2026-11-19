@@ -1,7 +1,8 @@
 //! O executor das chamadas de tool de uma tentativa (H14): cada chamada roda numa task própria
 //! assim que o input dela fecha, em paralelo e sem limite, e os resultados saem na ordem dos
 //! `tool_use`, não na de término. Uma saída maior que uma página fica guardada em páginas, e o
-//! resultado leva a primeira (H12).
+//! resultado leva a primeira, ou a última numa saída que cresce com o tempo, como a do terminal
+//! (H12).
 //! O cancelamento do turno dá a cada chamada que roda a saída de
 //! cancelamento (H22); o de uma tentativa refeita as derruba sem saída.
 
@@ -31,7 +32,9 @@ struct Call {
     id: String,
     output: Option<ToolOutput>,
     edits_files: bool,
-    paged: bool,
+    /// Como uma saída longa fica guardada em páginas: `None` quando a tool não pagina, ou se o
+    /// modelo recebe a última página no lugar da primeira.
+    paging: Option<bool>,
     task: AbortHandle,
 }
 
@@ -48,26 +51,22 @@ impl Calls {
 
     /// Começa a chamada do bloco `index`, com o input completo, e devolve o evento que a anuncia.
     pub fn start(&mut self, index: usize, id: &str, name: &str, input: Value) -> TurnEvent {
-        let (summary, run, paged, edits_files): (String, ToolFuture, bool, bool) =
+        let (summary, run, paging, edits_files): (String, ToolFuture, Option<bool>, bool) =
             if let Some(tool) = self.tools.get(name) {
                 let summary = tool.summary(&input);
                 let run = execution(tool.as_ref(), input, self.context.clone());
-                (summary, run, tool.pages_long_output(), tool.edits_files())
+                let paging = tool.pages_long_output().then(|| tool.latest_page_first());
+                (summary, run, paging, tool.edits_files())
             } else {
                 let missing = ToolOutput::error(format!("There is no tool named `{name}`."));
-                (
-                    String::new(),
-                    Box::pin(async move { missing }),
-                    false,
-                    false,
-                )
+                (String::new(), Box::pin(async move { missing }), None, false)
             };
         let task = self.running.spawn(async move { (index, run.await) });
         let call = Call {
             id: id.to_owned(),
             output: None,
             edits_files,
-            paged,
+            paging,
             task,
         };
         self.calls.insert(index, call);
@@ -155,9 +154,11 @@ impl Calls {
                 .context
                 .instructions
                 .attach(output.content, std::mem::take(&mut output.instructions));
-            if call.paged {
-                output = self.context.pages.shown(&call.id, output).await;
-            }
+            output = match call.paging {
+                Some(false) => self.context.pages.shown(&call.id, output).await,
+                Some(true) => self.context.pages.latest(&call.id, output).await,
+                None => output,
+            };
             call.output = Some(output);
         }
     }

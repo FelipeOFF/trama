@@ -23,9 +23,12 @@ mod mutation;
 mod pages;
 mod patch;
 pub mod path;
+mod pty;
 mod read_file;
 mod read_tool_output;
+mod sandbox;
 mod symbols;
+mod terminal;
 mod walk;
 mod write_file;
 
@@ -42,6 +45,10 @@ use trama_llm::{CancellationToken, ToolDefinition};
 pub use crate::nested::NestedInstructions;
 pub use calls::Calls;
 pub use pages::Pages;
+pub use terminal::{
+    MAX_TERMINAL_TIMEOUT_SETTING, SANDBOX_SETTING, TerminalContext, TerminalSettings,
+    describe_sandbox,
+};
 
 /// O fim do erro de uma tool de edição que não gravou nada.
 pub const NO_EDITS: &str = "No edits were made.";
@@ -66,6 +73,12 @@ pub trait Tool: Send + Sync {
     /// jeito, diz que não.
     fn pages_long_output(&self) -> bool {
         true
+    }
+
+    /// Se, numa saída guardada em páginas, o modelo recebe a última no lugar da primeira: a mais
+    /// recente de uma saída que cresce com o tempo, como a do terminal.
+    fn latest_page_first(&self) -> bool {
+        false
     }
 
     /// Executa a chamada com o input completo.
@@ -99,6 +112,8 @@ pub struct ToolContext {
     pub pages: Pages,
     /// Cancelado quando o turno é cancelado com a chamada rodando.
     pub cancel: CancellationToken,
+    /// O que os comandos do terminal enxergam além do checkout.
+    pub terminal: TerminalContext,
 }
 
 /// O que a tool devolve ao modelo.
@@ -179,6 +194,7 @@ impl ToolSet {
             Arc::new(fetch::Fetch),
             Arc::new(edit_file::EditFile),
             Arc::new(apply_patch::ApplyPatch),
+            Arc::new(terminal::Terminal),
         ])
     }
 

@@ -124,7 +124,8 @@ async fn a_tool_call_runs_and_the_next_round_sends_the_result_until_the_model_st
             "grep",
             "read_tool_output",
             "fetch",
-            "edit_file"
+            "edit_file",
+            "terminal"
         ]
     );
     assert_eq!(

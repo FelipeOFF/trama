@@ -99,6 +99,7 @@ pub use provider_turn::AUTO_RESUME_SETTING;
 pub use runtime::{Runtime, WorkspaceOpened};
 pub use settings::{Settings, SettingsError};
 pub use threads::ThreadSummary;
+pub use tools::{MAX_TERMINAL_TIMEOUT_SETTING, SANDBOX_SETTING};
 pub use trama_acp::{
     ElicitationAnswer, ElicitationMode, ElicitationRequest, PermissionAnswer, PermissionKind,
     PermissionOption, PermissionRequest, PermissionSubject, ReplyError, RequestId,

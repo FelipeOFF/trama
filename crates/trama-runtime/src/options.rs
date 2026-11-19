@@ -1,5 +1,6 @@
 //! O que muda de um runtime para outro: o relógio, o ambiente, a pasta home, a chave das
-//! credenciais, o ritmo das gravações e da reserva dos turnos e o ambiente do Claude Agent.
+//! credenciais, o ritmo das gravações e da reserva dos turnos, o ambiente do Claude Agent, a pasta
+//! temporária do terminal e as settings dadas na hora.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -8,6 +9,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use serde_json::Value;
 use trama_core::{Clock, SystemClock};
 use trama_llm::credentials::{CipherKey, KeyError, KeySource};
 
@@ -37,7 +39,8 @@ pub struct LeaseTiming {
 
 /// As opções de um [`crate::Runtime`].
 ///
-/// O padrão usa o relógio do sistema, as variáveis de ambiente e a pasta home do processo, a chave
+/// O padrão usa o relógio do sistema, as variáveis de ambiente, a pasta home e a pasta temporária do
+/// processo, a chave
 /// das credenciais no keychain (ou no arquivo de [`crate::KEY_FILE_VAR`]), grava o parcial a cada
 /// 250 ms e reserva cada turno por 30 s, renovando a reserva a cada 10 s, e confere o horário de
 /// volta de um turno em `waiting` a cada segundo. O Claude Agent usa o ambiente do login shell.
@@ -52,6 +55,10 @@ pub struct Options {
     pub(crate) resume_check: Duration,
     /// O ambiente do Claude Agent no lugar do login shell.
     pub(crate) agent_environment: Option<BTreeMap<OsString, OsString>>,
+    /// A pasta temporária dos comandos do terminal.
+    pub(crate) temp_dir: PathBuf,
+    /// As settings dadas na hora, como as flags do CLI, na ordem em que foram dadas.
+    pub(crate) settings: Vec<(String, Value)>,
 }
 
 impl Default for Options {
@@ -65,6 +72,8 @@ impl Default for Options {
             lease: LEASE,
             resume_check: RESUME_CHECK,
             agent_environment: None,
+            temp_dir: std::env::temp_dir(),
+            settings: Vec::new(),
         }
     }
 }
@@ -78,6 +87,8 @@ impl fmt::Debug for Options {
             .field("flush_interval", &self.flush_interval)
             .field("lease", &self.lease)
             .field("resume_check", &self.resume_check)
+            .field("temp_dir", &self.temp_dir)
+            .field("settings", &self.settings)
             .finish_non_exhaustive()
     }
 }
@@ -138,6 +149,22 @@ impl Options {
     #[must_use]
     pub const fn with_resume_check(mut self, every: Duration) -> Self {
         self.resume_check = every;
+        self
+    }
+
+    /// Troca a pasta temporária dos comandos do terminal: ela vira o `TMPDIR` deles e, com o
+    /// sandbox ligado, é a única fora do checkout e dos caches onde eles escrevem (H13).
+    #[must_use]
+    pub fn with_temp_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.temp_dir = dir.into();
+        self
+    }
+
+    /// Dá `value` à setting `key` em todos os workspaces, na frente dos arquivos de settings da
+    /// instância e do workspace, como uma flag do CLI (H31).
+    #[must_use]
+    pub fn with_setting(mut self, key: &str, value: impl Into<Value>) -> Self {
+        self.settings.push((key.to_owned(), value.into()));
         self
     }
 
