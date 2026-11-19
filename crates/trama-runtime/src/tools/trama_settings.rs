@@ -501,24 +501,39 @@ fn redacted(at: &[String], value: Value) -> Value {
     }
 }
 
-/// Onde está o `usuário:senha` de uma URL no texto: entre o `://` do esquema e o último `@` antes
-/// do caminho, da query ou do fragmento. `None` quando o texto não é uma URL com esse trecho.
-fn userinfo(text: &str) -> Option<Range<usize>> {
-    let (scheme, rest) = text.split_once("://")?;
-    let mut chars = scheme.chars();
-    let is_scheme = chars
-        .next()
-        .is_some_and(|first| first.is_ascii_alphabetic())
-        && chars.all(|char| char.is_ascii_alphanumeric() || matches!(char, '+' | '-' | '.'));
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    let end = authority.rfind('@').filter(|end| is_scheme && *end > 0)?;
-    let start = scheme.len() + "://".len();
-    Some(start..start + end)
+/// Onde está o `usuário:senha` de cada URL no texto: entre o `://` do esquema e o último `@`
+/// antes do caminho, da query ou do fragmento. Vazio quando o texto não tem nenhum, e com um
+/// trecho por URL quando ele tem várias.
+fn userinfos(text: &str) -> Vec<Range<usize>> {
+    let bytes = text.as_bytes();
+    let mut found = Vec::new();
+    for (mark, _) in text.match_indices("://") {
+        let first = bytes[..mark]
+            .iter()
+            .rposition(|byte| !byte.is_ascii_alphanumeric() && !matches!(byte, b'+' | b'-' | b'.'))
+            .map_or(0, |index| index + 1);
+        let mut chars = text[first..mark].chars();
+        let is_scheme = chars
+            .next()
+            .is_some_and(|first| first.is_ascii_alphabetic());
+        if !is_scheme {
+            continue;
+        }
+        let start = mark + "://".len();
+        let authority = text[start..]
+            .split(['/', '?', '#'])
+            .next()
+            .unwrap_or_default();
+        if let Some(end) = authority.rfind('@').filter(|end| *end > 0) {
+            found.push(start..start + end);
+        }
+    }
+    found
 }
 
-/// O texto com o `usuário:senha` de uma URL trocado por [`REDACTED`], e o resto dela como está.
+/// O texto com o `usuário:senha` de cada URL trocado por [`REDACTED`], e o resto delas como está.
 fn without_userinfo(mut text: String) -> String {
-    if let Some(range) = userinfo(&text) {
+    for range in userinfos(&text).into_iter().rev() {
         text.replace_range(range, REDACTED);
     }
     text
@@ -537,7 +552,9 @@ fn placeholder(pointer: &Pointer, value: &Value) -> Option<String> {
         match value {
             Value::String(text)
                 if (text == REDACTED && sensitive(at))
-                    || userinfo(text).is_some_and(|range| &text[range] == REDACTED) =>
+                    || userinfos(text)
+                        .iter()
+                        .any(|range| text[range.clone()] == *REDACTED) =>
             {
                 Some(Pointer::from(at.clone()).to_string())
             }
