@@ -33,7 +33,7 @@ pub use model::Effort;
 pub use names::UnknownName;
 pub use queue::QueuedMessage;
 pub use runner::{Runner, RunnerKind};
-pub use thread::{ChildLink, MutationVersion, Thread, ThreadStatus};
+pub use thread::{ChildLink, MutationVersion, Thread, ThreadMetadata, ThreadStatus};
 #[cfg(any(test, feature = "test-support"))]
 pub use time::FixedClock;
 pub use time::{Clock, SystemClock, Timestamp};

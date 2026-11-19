@@ -51,7 +51,8 @@ fn upgrading_from_version_eight_keeps_turns_and_adds_the_pending_migrations() {
     let before = env.db.load_transcript(thread.id).unwrap();
     let conn = rusqlite::Connection::open(env.db_path()).unwrap();
     conn.execute_batch(
-        "DROP TABLE thread_children;
+        "DROP TABLE thread_metadata;
+         DROP TABLE thread_children;
          DROP TABLE send_now_requests;
          DROP TABLE queue_successors;
          DROP TABLE thread_compactions;
@@ -97,7 +98,8 @@ fn upgrading_from_version_eight_keeps_turns_and_adds_the_pending_migrations() {
             (13, "thread_compactions".to_owned()),
             (14, "queue_successors".to_owned()),
             (15, "send_now_requests".to_owned()),
-            (16, "thread_children".to_owned())
+            (16, "thread_children".to_owned()),
+            (17, "thread_metadata".to_owned())
         ]
     );
 }

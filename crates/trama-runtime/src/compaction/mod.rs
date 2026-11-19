@@ -29,7 +29,7 @@ use crate::round::{RoundEnd, TurnContext};
 use crate::{RuntimeError, TurnEvent};
 
 pub use jev::{CompactionSettings, JEV_SETTING, Jev, METHOD_SETTING};
-pub use summary::Summary;
+pub use summary::{Summary, fitted};
 pub use view::View;
 
 /// O beta da compactação nativa da Anthropic, que o catálogo põe nos modelos que a aceitam.

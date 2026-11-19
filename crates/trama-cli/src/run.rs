@@ -10,6 +10,10 @@
 //! sai na hora, sem esperar o cancelamento, e a reserva vencida encerra o turno depois (H22, H10).
 //! Se o prompt só entrou na fila, o Ctrl-C sai com 130, mantendo a mensagem e o turno do outro
 //! processo (H36).
+//!
+//! Depois de mostrar o desfecho do turno, ou a mensagem que entrou na fila, o processo espera o
+//! pedido do título da thread, que roda em paralelo com o turno (H19). Um Ctrl-C durante essa
+//! espera sai na hora, com o código do turno ou da fila.
 
 use std::future::Future;
 use std::io;
@@ -80,23 +84,8 @@ enum Ran {
 /// Roda o turno e devolve o código de saída do processo.
 pub async fn run(args: RunArgs) -> u8 {
     let mut output = Output::new(io::stdout(), io::stderr(), args.json);
-    let model = args.model.is_some();
     match execute(args, &mut output).await {
-        Ok(Ran::Turn(outcome)) => {
-            output.outcome(&outcome.turn);
-            output::status(&outcome.turn.state)
-        }
-        Ok(Ran::Queued {
-            message,
-            interrupted,
-        }) => {
-            output.queued(&message, model);
-            if interrupted {
-                output::CANCELLED
-            } else {
-                output::COMPLETED
-            }
-        }
+        Ok(status) => status,
         Err(RunError::Abandoned) => {
             output.abandoned();
             output::CANCELLED
@@ -108,10 +97,13 @@ pub async fn run(args: RunArgs) -> u8 {
     }
 }
 
+/// Manda o prompt, mostra o desfecho do turno ou a mensagem na fila e espera o título da thread;
+/// devolve o código de saída.
 async fn execute(
     mut args: RunArgs,
     output: &mut Output<io::Stdout, io::Stderr>,
-) -> Result<Ran, RunError> {
+) -> Result<u8, RunError> {
+    let model = args.model.is_some();
     let mut prompt = Prompt::text(read_prompt(args.prompt.take())?);
     if let Some(model) = args.model.take() {
         prompt = prompt.with_model(model);
@@ -122,10 +114,54 @@ async fn execute(
     }
     let runtime = Runtime::open_with(Instance::from_env()?, options).await?;
     let mut interrupts = Interrupts::listen().map_err(RunError::Interrupts)?;
-    let starting = start(&runtime, &args, prompt);
+    let ran = drive(&runtime, &args, prompt, &mut interrupts, output).await?;
+    let status = shown(output, ran, model);
+    wait_titles(&runtime, &mut interrupts).await;
+    Ok(status)
+}
+
+/// Mostra o que o `trama run` fez com o prompt e devolve o código de saída. `model` diz se a pessoa
+/// pediu um modelo, que não vale para a mensagem na fila.
+fn shown(output: &mut Output<io::Stdout, io::Stderr>, ran: Ran, model: bool) -> u8 {
+    match ran {
+        Ran::Turn(outcome) => {
+            output.outcome(&outcome.turn);
+            output::status(&outcome.turn.state)
+        }
+        Ran::Queued {
+            message,
+            interrupted,
+        } => {
+            output.queued(&message, model);
+            if interrupted {
+                output::CANCELLED
+            } else {
+                output::COMPLETED
+            }
+        }
+    }
+}
+
+/// Espera o pedido do título da thread, que corre em paralelo com o turno (H19). Um Ctrl-C para a
+/// espera, e o processo sai com o código que já tem.
+async fn wait_titles(runtime: &Runtime, interrupts: &mut Interrupts) {
+    tokio::select! {
+        () = runtime.wait_titles() => {}
+        () = interrupts.next() => {}
+    }
+}
+
+/// Manda o prompt e acompanha o turno até o fim, ou até o prompt entrar na fila.
+async fn drive(
+    runtime: &Runtime,
+    args: &RunArgs,
+    prompt: Prompt,
+    interrupts: &mut Interrupts,
+    output: &mut Output<io::Stdout, io::Stderr>,
+) -> Result<Ran, RunError> {
+    let starting = start(runtime, args, prompt);
     let mut cancelled = false;
-    let (sent, opened) =
-        wait_with_interrupts(starting, &mut interrupts, output, &mut cancelled).await?;
+    let (sent, opened) = wait_with_interrupts(starting, interrupts, output, &mut cancelled).await?;
     if let Some(opened) = opened {
         output.workspace(&opened);
     }
@@ -145,7 +181,7 @@ async fn execute(
     follow(
         &mut turn,
         asker.as_mut(),
-        &mut interrupts,
+        interrupts,
         output,
         &mut cancelled,
     )
@@ -153,7 +189,7 @@ async fn execute(
     drop(asker);
     wait_with_interrupts(
         async { Ok(Ran::Turn(turn.outcome().await?)) },
-        &mut interrupts,
+        interrupts,
         output,
         &mut cancelled,
     )

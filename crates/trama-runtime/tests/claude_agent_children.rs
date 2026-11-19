@@ -117,7 +117,10 @@ async fn a_subagent_works_in_a_child_thread_linked_to_the_parent_with_its_transc
     let env = Env::with_agent(&server, &fake).await;
 
     let (events, outcome) = finish(start(&env).await).await;
+    env.runtime.wait_titles().await;
 
+    // O turno da filha não é um envio: nenhum pedido de título troca o nome do subagente.
+    assert!(server.side_requests().is_empty());
     let parent = outcome.turn.thread_id;
     let [(child, mother, title)] = started(&events).try_into().unwrap();
     assert_eq!(mother, parent);
