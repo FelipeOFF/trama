@@ -1,0 +1,271 @@
+//! Os agentes externos do runtime (H02, H35): o Claude Agent e os agentes ACP declarados nas
+//! settings, em `agents.<id>`.
+//!
+//! Cada agente sobe uma vez por runtime, no primeiro turno dele, com o ambiente do login shell da
+//! pessoa sem a chave de API da Anthropic (G06). Um agente declarado sobe com o comando, os
+//! argumentos e o ambiente extra da declaração, que entram por cima do login shell. O Trama não
+//! instala agentes declarados: o comando é um caminho ou um nome procurado no `PATH` do login
+//! shell. As threads dividem o processo de cada agente, cada uma com a sua sessão, que o runtime
+//! guarda aberta entre os turnos.
+//!
+//! O `_meta.claudeCode` e as exclusões de instruções da G16 só vão ao Claude Agent.
+
+use std::collections::{BTreeMap, HashMap};
+use std::ffi::{OsStr, OsString};
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+use serde::Deserialize;
+use trama_acp::{
+    Agent, AgentCommand, Error, Failure, Session, login_shell_environment, user_shell,
+};
+use trama_core::{FailureCategory, ThreadId};
+
+use crate::agent_title::TitleTask;
+use crate::bridge::Bridge;
+use crate::claude_agent::{self, model_option, offers};
+use crate::options::EnvLookup;
+use crate::{Instance, ModelSpec, Options, RuntimeError, Settings, SettingsError, providers};
+
+/// A seção das settings com os agentes declarados.
+pub const SECTION: &str = "agents";
+
+/// Um agente ACP declarado nas settings: o comando que o sobe, os argumentos e o ambiente extra.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Declaration {
+    /// Um caminho, ou um nome procurado no `PATH` do login shell.
+    pub command: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    /// As variáveis que entram por cima do ambiente do login shell.
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+}
+
+/// A declaração do agente `id` nas settings, se há uma.
+///
+/// Um id que já é de um provider ou do Claude Agent, ou uma declaração sem comando, não vale.
+pub fn declared(settings: &Settings, id: &str) -> Result<Option<Declaration>, SettingsError> {
+    if !settings.keys(SECTION).iter().any(|declared| declared == id) {
+        return Ok(None);
+    }
+    let key = format!("{SECTION}.{id}");
+    if id == claude_agent::PROVIDER || providers::exists(id, settings) {
+        return Err(SettingsError::invalid(
+            &key,
+            None,
+            format!("o id `{id}` já é de um provider do Trama; declare o agente com outro id"),
+        ));
+    }
+    let Some(declaration) = settings.get_at::<Declaration>(&[SECTION, id])? else {
+        return Ok(None);
+    };
+    if declaration.command.trim().is_empty() {
+        return Err(SettingsError::invalid(
+            &key,
+            None,
+            "o `command` precisa dizer o executável do agente",
+        ));
+    }
+    Ok(Some(declaration))
+}
+
+/// Os agentes externos de um runtime: o Claude Agent e os declarados que já subiram, com as
+/// sessões abertas das threads.
+pub struct Agents {
+    installs: PathBuf,
+    env: EnvLookup,
+    environment: Option<BTreeMap<OsString, OsString>>,
+    claude: tokio::sync::Mutex<Option<Agent>>,
+    /// Cada agente declarado que subiu, com a declaração com que ele subiu.
+    declared: tokio::sync::Mutex<HashMap<String, (Declaration, Agent)>>,
+    /// A sessão aberta de cada thread, com o agente dela.
+    sessions: Mutex<HashMap<ThreadId, (String, Session)>>,
+    titles: Mutex<HashMap<ThreadId, TitleTask>>,
+}
+
+impl std::fmt::Debug for Agents {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Agents")
+            .field("installs", &self.installs)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Agents {
+    pub fn new(instance: &Instance, options: &Options) -> Self {
+        Self {
+            installs: instance.agents(),
+            env: options.env.clone(),
+            environment: options.agent_environment.clone(),
+            claude: tokio::sync::Mutex::new(None),
+            declared: tokio::sync::Mutex::new(HashMap::new()),
+            sessions: Mutex::new(HashMap::new()),
+            titles: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// Prepara o turno no agente externo do modelo: o Claude Agent ou o agente declarado com o id
+    /// do provider. Sobe o agente, se ele ainda não subiu, e confere o modelo entre os que ele
+    /// oferece. `None` quando o provider não é um agente externo.
+    ///
+    /// Um modelo que o agente não oferece é recusado antes de a thread nascer. O agente que não
+    /// sobe ou não responde, como sem login ou com um comando que não existe, não impede o turno:
+    /// ele termina com a falha.
+    pub async fn prepare(
+        &self,
+        spec: &ModelSpec,
+        checkout: &Path,
+        settings: &Settings,
+    ) -> Result<Option<Result<Agent, Failure>>, RuntimeError> {
+        let declaration = declared(settings, &spec.provider)?;
+        let started = if spec.provider == claude_agent::PROVIDER {
+            self.claude().await
+        } else if let Some(declaration) = declaration {
+            self.declared(&spec.provider, declaration).await
+        } else {
+            return Ok(None);
+        };
+        let agent = match started {
+            Ok(agent) => agent,
+            Err(failure) => return Ok(Some(Err(failure))),
+        };
+        let options = match agent.session_options(checkout).await {
+            Ok(options) => options,
+            Err(error) => return Ok(Some(Err(failure(&spec.provider, &error)))),
+        };
+        if let Some(option) = options.as_deref().and_then(model_option)
+            && !offers(option, &spec.model)
+        {
+            return Err(RuntimeError::UnknownModel {
+                provider: spec.provider.clone(),
+                model: spec.model.clone(),
+            });
+        }
+        Ok(Some(Ok(agent)))
+    }
+
+    /// O Claude Agent do runtime, subindo-o na primeira vez. Quem chega enquanto ele sobe espera
+    /// e usa o mesmo.
+    async fn claude(&self) -> Result<Agent, Failure> {
+        let mut slot = self.claude.lock().await;
+        if let Some(agent) = slot.as_ref() {
+            return Ok(agent.clone());
+        }
+        let environment = self.environment().await?;
+        let agent = claude_agent::start(&self.installs, &self.env, environment).await?;
+        *slot = Some(agent.clone());
+        drop(slot);
+        Ok(agent)
+    }
+
+    /// O agente declarado `id`, subindo-o na primeira vez ou quando a declaração muda.
+    async fn declared(&self, id: &str, declaration: Declaration) -> Result<Agent, Failure> {
+        let mut started = self.declared.lock().await;
+        if let Some((current, agent)) = started.get(id)
+            && *current == declaration
+        {
+            return Ok(agent.clone());
+        }
+        // As sessões do processo da declaração anterior não continuam no novo.
+        self.sessions()
+            .retain(|_, (provider, _)| provider.as_str() != id);
+        let environment = self.environment().await?;
+        let program = resolve(id, &declaration.command, &environment)?;
+        let command = declaration
+            .args
+            .iter()
+            .fold(AgentCommand::new(program), AgentCommand::arg)
+            .envs(environment)
+            .envs(declaration.env.clone());
+        let agent = Agent::start(command)
+            .await
+            .map_err(|error| failure(id, &error))?;
+        started.insert(id.to_owned(), (declaration, agent.clone()));
+        drop(started);
+        Ok(agent)
+    }
+
+    /// O ambiente dos agentes: o das opções ou o do login shell da pessoa (G06).
+    async fn environment(&self) -> Result<BTreeMap<OsString, OsString>, Failure> {
+        match &self.environment {
+            Some(environment) => Ok(environment.clone()),
+            None => login_shell_environment(&user_shell())
+                .await
+                .map_err(|error| Failure::new(FailureCategory::Unknown, error.to_string())),
+        }
+    }
+
+    /// A sessão aberta da thread no agente `provider`, que sai daqui enquanto o turno a usa. A de
+    /// outro agente, de quando a thread usava outro, é descartada.
+    pub fn take_session(&self, thread: ThreadId, provider: &str) -> Option<Session> {
+        let kept = self.sessions().remove(&thread);
+        kept.and_then(|(owner, session)| (owner == provider).then_some(session))
+    }
+
+    /// Guarda a sessão da thread no agente `provider` aberta para o próximo turno.
+    pub fn keep_session(&self, thread: ThreadId, provider: &str, session: Session) {
+        self.sessions()
+            .insert(thread, (provider.to_owned(), session));
+    }
+
+    pub fn watch_title(&self, db: Bridge, thread: ThreadId, session: &Session) {
+        let mut titles = self.titles.lock().unwrap_or_else(PoisonError::into_inner);
+        titles.remove(&thread);
+        titles.insert(thread, TitleTask::watch(db, thread, session));
+    }
+
+    fn sessions(&self) -> MutexGuard<'_, HashMap<ThreadId, (String, Session)>> {
+        self.sessions.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// O executável do comando de um agente declarado: um caminho, como está, ou o primeiro com esse
+/// nome no `PATH` do ambiente do agente.
+fn resolve(
+    id: &str,
+    command: &str,
+    environment: &BTreeMap<OsString, OsString>,
+) -> Result<PathBuf, Failure> {
+    if command.contains('/') {
+        return Ok(PathBuf::from(command));
+    }
+    environment
+        .get(OsStr::new("PATH"))
+        .into_iter()
+        .flat_map(std::env::split_paths)
+        .map(|dir| dir.join(command))
+        .find(|candidate| executable(candidate))
+        .ok_or_else(|| {
+            Failure::new(
+                FailureCategory::NotFound,
+                format!(
+                    "o agente `{id}` não subiu: o comando `{command}` não está no PATH do login \
+                     shell. O Trama não instala agentes declarados: instale o agente ou aponte \
+                     `agents.{id}.command` para o executável"
+                ),
+            )
+        })
+}
+
+fn executable(path: &Path) -> bool {
+    path.metadata()
+        .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
+}
+
+/// A falha do turno quando o agente não sobe ou não atende (G08). Sem login, o Claude Agent
+/// manda entrar pelo `trama auth login`; um agente declarado, pelo próprio agente.
+pub fn failure(provider: &str, error: &Error) -> Failure {
+    if provider == claude_agent::PROVIDER {
+        return claude_agent::failure(error);
+    }
+    match error {
+        Error::Authentication { .. } => Failure::new(
+            FailureCategory::Authentication,
+            format!("{error}. Entre na conta pelo próprio agente `{provider}` e tente de novo."),
+        ),
+        _ => Failure::new(FailureCategory::Unknown, error.to_string()),
+    }
+}

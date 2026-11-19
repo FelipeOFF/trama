@@ -36,7 +36,7 @@ pub enum RuntimeError {
     /// As credenciais guardadas não puderam ser lidas ou gravadas.
     #[error(transparent)]
     Credentials(#[from] CredentialError),
-    /// O Claude Agent não subiu, não instalou ou não atendeu o pedido.
+    /// O agente externo não subiu, não instalou ou não atendeu o pedido.
     #[error(transparent)]
     Agent(#[from] trama_acp::Error),
     /// `TRAMA_CLAUDE_ACP_EXECUTABLE` não aponta um caminho absoluto.
@@ -48,11 +48,12 @@ pub enum RuntimeError {
     /// As settings da instância ou do workspace não puderam ser lidas.
     #[error(transparent)]
     Settings(#[from] SettingsError),
-    /// O provider não é um da M3a, o Claude Agent nem um custom das settings.
+    /// O provider não é um da M3a, o Claude Agent, um custom das settings nem um agente
+    /// declarado nelas.
     #[error(
         "o provider `{provider}` não existe: use anthropic, openai, chatgpt, google, grok, \
-         copilot, openrouter, opencode, opencode-go, claude-agent ou um provider custom das \
-         settings"
+         copilot, openrouter, opencode, opencode-go, claude-agent, um provider custom das \
+         settings ou um agente declarado em `agents.<id>`"
     )]
     UnknownProvider { provider: String },
     /// O modelo não está no catálogo do provider.

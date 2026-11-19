@@ -39,8 +39,12 @@
 //! limite de saída e o thinking que o catálogo do provider dá ao modelo.
 //!
 //! O Claude Agent é um provider próprio, [`CLAUDE_AGENT`], cujo modelo é a config option de
-//! modelo da sessão: o agente externo roda o turno inteiro pelo ACP. Um processo dele por runtime
-//! atende as threads, cada uma com a sua sessão, retomada nos turnos seguintes. O conteúdo externo
+//! modelo da sessão: o agente externo roda o turno inteiro pelo ACP. As settings declaram outros
+//! agentes ACP em [`AGENTS_SETTING`] (`agents.<id>`), com o comando, os argumentos e o ambiente
+//! extra de cada um, e `<id>/<modelo>` roda o turno neles, no ACP v2 ou no v1 (H35); o Trama não
+//! os instala. Um processo de cada agente por runtime atende as threads, cada uma com a sua
+//! sessão, retomada nos turnos seguintes; no ACP v1, cada reabertura abre uma sessão nova com o
+//! transcript que ela não viu. O conteúdo externo
 //! chega em [`TurnEvent::External`], e os pedidos do agente, em [`TurnEvent::Permission`] e
 //! [`TurnEvent::Elicitation`], com o jeito de respondê-los; sem resposta, vão como `cancelled`.
 //! Cada subagente do agente trabalha numa thread filha, ligada à thread mãe (H11): o trabalho dele
@@ -53,6 +57,7 @@
 mod acp_turn;
 mod agent_requests;
 mod agent_title;
+mod agents;
 pub mod auth;
 mod bridge;
 mod children;
@@ -91,6 +96,7 @@ extern crate self as trama_runtime;
 mod round_tests;
 
 pub use agent_requests::{ElicitationPrompt, PermissionPrompt};
+pub use agents::SECTION as AGENTS_SETTING;
 pub use claude_agent::PROVIDER as CLAUDE_AGENT;
 pub use credentials::{KEY_FILE_VAR, KeyFile};
 pub use error::RuntimeError;
