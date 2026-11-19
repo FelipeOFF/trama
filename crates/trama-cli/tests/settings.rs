@@ -194,6 +194,36 @@ async fn settings_check_refuses_a_jev_timeout_that_fits_no_duration_with_the_key
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn api_preset_or_headers_in_a_provider_of_the_m3a_exit_with_two_naming_the_key_and_the_file()
+{
+    let server = TestServer::start().await;
+    let cli = Cli::new();
+    open_workspace(&cli);
+    write_settings(
+        &instance_file(&cli),
+        &json!({ "providers": { "anthropic": { "headers": { "x-equipe": "trama" } } } }),
+    );
+
+    let checked = output(
+        cli.bare()
+            .env("TRAMA_HOME", cli.instance())
+            .args(["settings", "check"]),
+    )
+    .await;
+    let run = output(cli.trama(&server).args(["run", "Oi"])).await;
+
+    let instance = instance_file(&cli).display().to_string();
+    for refused in [&checked, &run] {
+        assert_eq!(refused.status.code(), Some(2), "{}", stderr(refused));
+        let error = stderr(refused);
+        assert!(error.contains("`providers.anthropic.headers`"), "{error}");
+        assert!(error.contains(&instance), "{error}");
+        assert!(error.contains("provider custom"), "{error}");
+    }
+    assert!(server.requests().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn outside_a_workspace_settings_check_checks_only_the_instance_file() {
     let cli = Cli::new();
     write_settings(&instance_file(&cli), &json!({ "auto_resume": false }));

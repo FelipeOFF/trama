@@ -2,8 +2,9 @@
 //! credenciais da instância e os endereços das settings.
 //!
 //! Os providers da M3a têm ids fixos. A seção `providers.<id>` das settings troca os endereços
-//! deles, como o de um proxy; um id que não é de um provider da M3a declara um provider custom,
-//! com um `preset` ou com a `api` e o `base_url`.
+//! deles, como o de um proxy, e recusa a `api`, o `preset` e os `headers` (H49); um id que não é
+//! de um provider da M3a declara um provider custom, com um `preset` ou com a `api` e o
+//! `base_url`.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -11,6 +12,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use serde::Deserialize;
+use serde_json::{Map, Value};
 use trama_llm::chatgpt::ChatGptLogin;
 use trama_llm::copilot::{GitHub, Login};
 use trama_llm::credentials::{Credentials, ProviderId};
@@ -167,6 +169,37 @@ impl PresetName {
             Self::Baseten => Preset::Baseten,
         }
     }
+}
+
+/// As chaves de `providers.<id>` que só valem num provider custom (H49).
+const CUSTOM_ONLY: [&str; 3] = ["api", "preset", "headers"];
+
+/// Os problemas de um arquivo de settings que dá a um provider da M3a uma chave que só vale num
+/// provider custom (H49), cada um com a chave e o arquivo. `null` só apaga a chave e vale.
+pub fn builtin_problems(values: &Map<String, Value>, file: &Path) -> Vec<SettingsError> {
+    let Some(Value::Object(section)) = values.get(SECTION) else {
+        return Vec::new();
+    };
+    section
+        .iter()
+        .filter(|(id, _)| Builtin::from_id(id).is_some())
+        .filter_map(|(id, provider)| provider.as_object().map(|provider| (id, provider)))
+        .flat_map(|(id, provider)| {
+            CUSTOM_ONLY
+                .into_iter()
+                .filter(|name| provider.get(*name).is_some_and(|value| !value.is_null()))
+                .map(move |name| {
+                    SettingsError::invalid(
+                        &format!("{SECTION}.{id}.{name}"),
+                        Some(file),
+                        format!(
+                            "o provider `{id}` é da M3a e só troca os endereços; `api`, `preset` \
+                             e `headers` só valem num provider custom"
+                        ),
+                    )
+                })
+        })
+        .collect()
 }
 
 /// Se `id` é um provider: um da M3a ou um custom das settings.
