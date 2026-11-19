@@ -3,6 +3,9 @@
 //!
 //! O primeiro Ctrl-C cancela o turno, que termina `cancelled` com o parcial gravado; o segundo
 //! sai na hora, sem esperar o cancelamento, e a reserva vencida encerra o turno depois (H22, H10).
+//!
+//! Depois de mostrar o desfecho do turno, o processo espera o pedido do título da thread, que roda
+//! em paralelo com o turno (H19). Um Ctrl-C durante essa espera sai na hora, com o código do turno.
 
 use std::future::Future;
 use std::io;
@@ -61,10 +64,7 @@ impl RunError {
 pub async fn run(args: RunArgs) -> u8 {
     let mut output = Output::new(io::stdout(), io::stderr(), args.json);
     match execute(args, &mut output).await {
-        Ok(outcome) => {
-            output.outcome(&outcome.turn);
-            output::status(&outcome.turn.state)
-        }
+        Ok(status) => status,
         Err(RunError::Abandoned) => {
             output.abandoned();
             output::CANCELLED
@@ -76,30 +76,62 @@ pub async fn run(args: RunArgs) -> u8 {
     }
 }
 
+/// Roda o turno, mostra o desfecho e espera o título da thread; devolve o código de saída do
+/// desfecho.
 async fn execute(
     args: RunArgs,
     output: &mut Output<io::Stdout, io::Stderr>,
-) -> Result<TurnOutcome, RunError> {
+) -> Result<u8, RunError> {
     let mut prompt = Prompt::text(read_prompt(args.prompt)?);
     if let Some(model) = args.model {
         prompt = prompt.with_model(model);
     }
     let runtime = Runtime::open(Instance::from_env()?).await?;
     let mut interrupts = Interrupts::listen().map_err(RunError::Interrupts)?;
-    let starting = start(&runtime, args.thread, args.resume, prompt);
+    let outcome = drive(
+        &runtime,
+        (args.thread, args.resume),
+        prompt,
+        &mut interrupts,
+        output,
+    )
+    .await?;
+    output.outcome(&outcome.turn);
+    wait_titles(&runtime, &mut interrupts).await;
+    Ok(output::status(&outcome.turn.state))
+}
+
+/// Espera o pedido do título da thread, que corre em paralelo com o turno (H19). Um Ctrl-C para a
+/// espera, e o processo sai com o código do turno.
+async fn wait_titles(runtime: &Runtime, interrupts: &mut Interrupts) {
+    tokio::select! {
+        () = runtime.wait_titles() => {}
+        () = interrupts.next() => {}
+    }
+}
+
+/// Manda o prompt e acompanha o turno até o fim.
+async fn drive(
+    runtime: &Runtime,
+    (thread, resume): (Option<ThreadId>, bool),
+    prompt: Prompt,
+    interrupts: &mut Interrupts,
+    output: &mut Output<io::Stdout, io::Stderr>,
+) -> Result<TurnOutcome, RunError> {
+    let starting = start(runtime, thread, resume, prompt);
     let mut cancelled = false;
     let (mut turn, opened) =
-        wait_with_interrupts(starting, &mut interrupts, output, &mut cancelled).await?;
+        wait_with_interrupts(starting, interrupts, output, &mut cancelled).await?;
     if let Some(opened) = opened {
         output.workspace(&opened);
     }
     if cancelled {
         turn.cancel();
     }
-    follow(&mut turn, &mut interrupts, output, &mut cancelled).await?;
+    follow(&mut turn, interrupts, output, &mut cancelled).await?;
     wait_with_interrupts(
         async { Ok(turn.outcome().await?) },
-        &mut interrupts,
+        interrupts,
         output,
         &mut cancelled,
     )
