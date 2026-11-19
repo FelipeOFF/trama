@@ -210,7 +210,7 @@ fn old_markers_are_rewritten_without_changing_the_mutation_version() {
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .unwrap();
-    assert_eq!(stored, 2);
+    assert_eq!(stored, 3);
     assert_eq!(
         serde_json::from_str::<serde_json::Value>(&content).unwrap()["response_prefix"],
         0

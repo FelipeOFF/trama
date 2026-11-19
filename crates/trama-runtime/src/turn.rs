@@ -110,6 +110,9 @@ pub enum TurnEvent {
     Compacted { method: CompactionMethod },
     /// A compactação antes do request falhou, e o request segue sem ela.
     CompactionFailed { message: String },
+    /// O Jev não compactou a thread (H25): falhou, faltou a chave da `TypeSafe`, o estado não coube
+    /// ou a redução ficou abaixo de 25%. A compactação segue pelo método da referência.
+    JevFallback { message: String },
     /// Uma atualização do agente externo, como um pedaço da resposta, o card de uma tool call ou
     /// o plano (G03). Ela já está aplicada ao conteúdo externo do turno.
     External(ExternalEvent),

@@ -21,6 +21,24 @@ pub enum NativeCompaction {
     },
 }
 
+/// Uma tool call que o Jev tirou da thread, junto com o resultado dela.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemovedCall {
+    pub tool_use_id: String,
+    /// O nome da tool.
+    pub tool: String,
+}
+
+/// Uma tool call que o Jev deixou na thread com o resultado truncado.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TruncatedCall {
+    pub tool_use_id: String,
+    /// O nome da tool.
+    pub tool: String,
+    /// O resultado como o request o leva: a cabeça do original e a nota do corte.
+    pub content: String,
+}
+
 /// O que um marcador põe no lugar do começo da thread.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "method", rename_all = "snake_case")]
@@ -34,6 +52,12 @@ pub enum CompactionContent {
         /// Zero nos marcadores antigos e quando o bloco nativo abre a resposta.
         #[serde(default)]
         response_prefix: usize,
+    },
+    /// O fast-jev-compaction (H25): as mensagens até o marcador ficam literais, menos as tool
+    /// calls que o Jev tirou e os resultados que ele truncou.
+    Jev {
+        removed: Vec<RemovedCall>,
+        truncated: Vec<TruncatedCall>,
     },
 }
 
@@ -50,11 +74,12 @@ impl CompactionContent {
                 native: NativeCompaction::Responses { .. },
                 ..
             } => CompactionMethod::Responses,
+            Self::Jev { .. } => CompactionMethod::Jev,
         }
     }
 
     /// O resumo em texto, quando ele pode ser lido: o do resumo e o da Anthropic. O item da
-    /// Responses é cifrado.
+    /// Responses é cifrado, e o Jev não resume.
     pub fn readable_summary(&self) -> Option<&str> {
         match self {
             Self::Summary { text }
@@ -65,7 +90,8 @@ impl CompactionContent {
             Self::Native {
                 native: NativeCompaction::Responses { .. },
                 ..
-            } => None,
+            }
+            | Self::Jev { .. } => None,
         }
     }
 
@@ -75,18 +101,27 @@ impl CompactionContent {
             Self::Native {
                 response_prefix, ..
             } => *response_prefix,
-            Self::Summary { .. } => 0,
+            Self::Summary { .. } | Self::Jev { .. } => 0,
         }
     }
 }
 
+/// Versões: a v2 guarda o `response_prefix` da compactação nativa; a v3 aceita o marcador do Jev.
+/// Nada muda no JSON das anteriores: a v3 sobe para um binário que não conhece o Jev recusar o
+/// marcador como mais novo, em vez de lê-lo como inválido.
 impl Evolving for CompactionContent {
     const KIND: &'static str = "compaction_content";
-    const CURRENT: u32 = 2;
-    const STEPS: &'static [Step] = &[Step {
-        from: 1,
-        evolve: Ok,
-    }];
+    const CURRENT: u32 = 3;
+    const STEPS: &'static [Step] = &[
+        Step {
+            from: 1,
+            evolve: Ok,
+        },
+        Step {
+            from: 2,
+            evolve: Ok,
+        },
+    ];
 }
 
 /// Como uma compactação foi feita.
@@ -98,6 +133,8 @@ pub enum CompactionMethod {
     Anthropic,
     /// A compactação nativa da Responses API da `OpenAI`.
     Responses,
+    /// O fast-jev-compaction, que tira da thread as tool calls que não importam mais.
+    Jev,
 }
 
 impl CompactionMethod {
@@ -107,6 +144,7 @@ impl CompactionMethod {
             Self::Summary => "summary",
             Self::Anthropic => "anthropic",
             Self::Responses => "responses",
+            Self::Jev => "jev",
         }
     }
 }

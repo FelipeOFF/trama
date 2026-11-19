@@ -227,8 +227,8 @@ impl<O: Write, E: Write> Output<O, E> {
         let _ = writeln!(self.err, "erro: {error}");
     }
 
-    /// Mostra os eventos sobre as threads: a compactação da thread e o trabalho das threads
-    /// filhas dos subagentes.
+    /// Mostra os eventos sobre as threads: a compactação da thread, com a reserva quando o Jev não
+    /// compacta, e o trabalho das threads filhas dos subagentes.
     fn thread_event(&mut self, event: &TurnEvent) {
         match event {
             TurnEvent::Compacted { method } => {
@@ -241,6 +241,12 @@ impl<O: Write, E: Write> Output<O, E> {
             TurnEvent::CompactionFailed { message } => {
                 self.close_line();
                 self.note(format_args!("a compactação da thread falhou: {message}"));
+            }
+            TurnEvent::JevFallback { message } => {
+                self.close_line();
+                self.note(format_args!(
+                    "o Jev não compactou a thread ({message}); vale o método da referência"
+                ));
             }
             TurnEvent::ChildStarted {
                 thread,
@@ -461,6 +467,7 @@ pub const fn compaction_label(method: CompactionMethod) -> &'static str {
         CompactionMethod::Summary => "resumo",
         CompactionMethod::Anthropic => "nativa da Anthropic",
         CompactionMethod::Responses => "nativa da OpenAI",
+        CompactionMethod::Jev => "Jev",
     }
 }
 
