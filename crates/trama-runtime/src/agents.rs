@@ -4,9 +4,10 @@
 //! Cada agente sobe uma vez por runtime, no primeiro turno dele, com o ambiente do login shell da
 //! pessoa sem a chave de API da Anthropic (G06). Um agente declarado sobe com o comando, os
 //! argumentos e o ambiente extra da declaração, que entram por cima do login shell. O Trama não
-//! instala agentes declarados: o comando é um caminho ou um nome procurado no `PATH` do login
-//! shell. As threads dividem o processo de cada agente, cada uma com a sua sessão, que o runtime
-//! guarda aberta entre os turnos.
+//! instala agentes declarados: o comando é um caminho ou um nome procurado no `PATH` com que o
+//! agente sobe, o do ambiente extra quando ele o troca, senão o do login shell. As threads dividem
+//! o processo de cada agente, cada uma com a sua sessão, que o runtime guarda aberta entre os
+//! turnos.
 //!
 //! O `_meta.claudeCode` e as exclusões de instruções da G16 só vão ao Claude Agent.
 
@@ -35,7 +36,8 @@ pub const SECTION: &str = "agents";
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Declaration {
-    /// Um caminho, ou um nome procurado no `PATH` do login shell.
+    /// Um caminho, ou um nome procurado no `PATH` com que o agente sobe: o do `env`, quando ele o
+    /// declara, senão o do login shell.
     pub command: String,
     #[serde(default)]
     pub args: Vec<String>,
@@ -223,14 +225,19 @@ impl Agents {
         // As sessões do processo da declaração anterior não continuam no novo.
         self.sessions()
             .retain(|_, (provider, _)| provider.as_str() != id);
-        let environment = self.environment().await?;
-        let program = resolve(id, &declaration.command, &environment)?;
+        let mut environment = self.environment().await?;
+        environment.extend(
+            declaration
+                .env
+                .iter()
+                .map(|(name, value)| (OsString::from(name), OsString::from(value))),
+        );
+        let program = resolve(id, &declaration, &environment)?;
         let command = declaration
             .args
             .iter()
             .fold(AgentCommand::new(program), AgentCommand::arg)
-            .envs(environment)
-            .envs(declaration.env.clone());
+            .envs(environment);
         let agent = Agent::start(command)
             .await
             .map_err(|error| failure(id, &error))?;
@@ -274,12 +281,14 @@ impl Agents {
 }
 
 /// O executável do comando de um agente declarado: um caminho, como está, ou o primeiro com esse
-/// nome no `PATH` do ambiente do agente.
+/// nome no `PATH` do `environment` com que o agente sobe, o do login shell com o ambiente extra
+/// da declaração por cima.
 fn resolve(
     id: &str,
-    command: &str,
+    declaration: &Declaration,
     environment: &BTreeMap<OsString, OsString>,
 ) -> Result<PathBuf, Failure> {
+    let command = declaration.command.as_str();
     if command.contains('/') {
         return Ok(PathBuf::from(command));
     }
@@ -290,11 +299,16 @@ fn resolve(
         .map(|dir| dir.join(command))
         .find(|candidate| executable(candidate))
         .ok_or_else(|| {
+            let path = if declaration.env.contains_key("PATH") {
+                format!("de `agents.{id}.env`")
+            } else {
+                "do login shell".to_owned()
+            };
             Failure::new(
                 FailureCategory::NotFound,
                 format!(
-                    "o agente `{id}` não subiu: o comando `{command}` não está no PATH do login \
-                     shell. O Trama não instala agentes declarados: instale o agente ou aponte \
+                    "o agente `{id}` não subiu: o comando `{command}` não está no PATH {path}. O \
+                     Trama não instala agentes declarados: instale o agente ou aponte \
                      `agents.{id}.command` para o executável"
                 ),
             )

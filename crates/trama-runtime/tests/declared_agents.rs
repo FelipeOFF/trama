@@ -112,6 +112,62 @@ async fn a_declared_command_is_looked_up_in_the_login_shell_path() {
     assert_eq!(outcome.turn.state, completed());
 }
 
+/// O `agy` declarado pelo nome do agente falso, com o `PATH` do ambiente extra em `path`.
+fn declare_with_path(options: Options, path: &str) -> Options {
+    options.with_setting(
+        "agents.agy",
+        json!({"command": "claude-agent-acp", "env": {"PATH": path}}),
+    )
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_declared_command_is_looked_up_in_the_path_the_agent_runs_with() {
+    let server = TestServer::start().await;
+    let fake = FakeAgent::new([Script::handshake()
+        .new_session("sess-1", &[])
+        .accept_prompt()
+        .idle("sess-1", "end_turn")]);
+    let dir = fake.executable().parent().unwrap().display().to_string();
+    let path = format!("{dir}:/usr/bin:/bin");
+    let declared = path.clone();
+    let env = Env::with(&server, move |options| {
+        declare_with_path(options, &declared).with_agent_environment(login_shell("/usr/bin:/bin"))
+    })
+    .await;
+
+    let (_, outcome) = finish(start(&env, "Oi").await).await;
+
+    assert_eq!(outcome.turn.state, completed());
+    assert_eq!(fake.environment(0)["PATH"], path);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_declared_path_without_the_command_fails_the_turn_naming_that_path() {
+    let server = TestServer::start().await;
+    let fake = FakeAgent::new([Script::handshake()]);
+    let dir = fake.executable().parent().unwrap().display().to_string();
+    let env = Env::with(&server, move |options| {
+        declare_with_path(options, "/usr/bin:/bin")
+            .with_agent_environment(login_shell(&format!("{dir}:/usr/bin")))
+    })
+    .await;
+
+    let (_, outcome) = finish(start(&env, "Oi").await).await;
+
+    assert_eq!(
+        outcome.turn.state,
+        TurnState::Failed {
+            category: FailureCategory::NotFound,
+            message: "o agente `agy` não subiu: o comando `claude-agent-acp` não está no PATH de \
+                      `agents.agy.env`. O Trama não instala agentes declarados: instale o agente \
+                      ou aponte `agents.agy.command` para o executável"
+                .to_owned(),
+            resume_at: None,
+        }
+    );
+    assert_eq!(fake.launched(), 0);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_declared_command_that_does_not_exist_fails_the_turn_with_the_command() {
     let server = TestServer::start().await;
