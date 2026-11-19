@@ -25,6 +25,12 @@
 //! um turno aberto com a reserva vencida, como o de um processo que morreu, é encerrado por quem o
 //! encontra ([`Runtime::close_expired_turn`]).
 //!
+//! O prompt mandado a uma thread com turno aberto entra na fila dela ([`Sent::Queued`]), e quem
+//! executa o turno a lê no começo dele e entre rodadas (H08, H21). O que sobra na fila no fim do
+//! turno abre o próximo, que o mesmo runtime executa até a thread ficar sem turno aberto (D15); o
+//! turno da fila de um processo que parou é assumido por quem encerra o turno vencido dele.
+//! [`Runtime::send_now`] cancela o turno aberto e abre um com a fila e o prompt (D16).
+//!
 //! Cada turno em execução tem um [`TurnHandle`]: os [`TurnEvent`]s chegam por ele enquanto o
 //! turno anda, e o [`TurnOutcome`] sai dele no fim. O CLI e a UI são clientes desta API.
 //!
@@ -58,6 +64,7 @@ mod lease;
 mod model;
 mod nested;
 mod options;
+mod owner;
 mod projection;
 mod provider_turn;
 mod providers;
@@ -99,4 +106,4 @@ pub use trama_acp::{
 pub use trama_core::CompactionMethod;
 pub use trama_db::{OpenWarning, Opened, SyncWarning, Transcript, TurnRecord};
 pub use trama_llm::{CancellationToken, Effort};
-pub use turn::{Prompt, TurnEvent, TurnHandle, TurnOutcome};
+pub use turn::{Prompt, Sent, TurnEvent, TurnHandle, TurnOutcome};

@@ -11,6 +11,7 @@ use trama_core::{
 
 use crate::compactions::{self, load_compactions};
 use crate::content::{self, Evolved};
+use crate::leases::pass_lease;
 use crate::queue::{enqueue, take_queue};
 use crate::stored::{non_negative, parse, saturated, unknown};
 use crate::threads::{claim_version, load_thread};
@@ -513,13 +514,24 @@ pub fn open_turn_with(
     contents: &[Vec<ContentBlock>],
     now: Timestamp,
 ) -> Result<(Turn, Vec<Message>), DbError> {
+    open_turn_with_id(tx, TurnId::new(), thread, model, contents, now)
+}
+
+/// Abre o turno com o id reservado pelo envio, para a espera entre processos ser idempotente.
+pub fn open_turn_with_id(
+    tx: &Transaction<'_>,
+    id: TurnId,
+    thread: ThreadId,
+    model: &ModelRef,
+    contents: &[Vec<ContentBlock>],
+    now: Timestamp,
+) -> Result<(Turn, Vec<Message>), DbError> {
     let runner = local_runner_in(tx, now)?;
     let index: u32 = tx.query_row(
         "SELECT COALESCE(MAX(turn_index) + 1, 0) FROM turns WHERE thread_id = ?1",
         [thread.as_bytes()],
         |row| row.get(0),
     )?;
-    let id = TurnId::new();
     tx.execute(
         "INSERT INTO turns (id, thread_id, turn_index, runner_id, provider_id, model_id,
          state, started_at, model_effort) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'pending', ?7, ?8)",
@@ -558,8 +570,9 @@ pub fn open_turn_after_queue(
 }
 
 /// Leva o turno a `next` dentro da transação: confere a transição, sobe a `mutation_version`,
-/// grava o estado e, se o turno terminou com mensagens na fila, abre o próximo turno com elas.
-/// Numa thread arquivada ou de checkout indisponível, a fila fica guardada.
+/// grava o estado e, se o turno terminou com mensagens na fila, abre o próximo turno com elas,
+/// reservado para o dono do turno que terminou (H08). Numa thread arquivada ou de checkout
+/// indisponível, a fila fica guardada.
 pub fn advance_in(
     tx: &Transaction<'_>,
     turn: TurnId,
@@ -569,17 +582,34 @@ pub fn advance_in(
     now: Timestamp,
 ) -> Result<Turn, DbError> {
     let current = load_turn(tx, turn)?;
+    let sending_now = next.is_final() && crate::send_now::requested(tx, turn)?;
+    let next = if sending_now {
+        &TurnState::Cancelled
+    } else {
+        next
+    };
     current.state.check_transition(next)?;
     claim_version(tx, current.thread_id, expected, now)?;
     set_turn_state(tx, turn, next, usage, now)?;
-    // D30: numa thread que recusa prompt, a fila fica guardada para o próximo prompt.
-    if next.is_final() && prompt_refusal(tx, &load_thread(tx, current.thread_id)?)?.is_none() {
-        let queue = take_queue(tx, current.thread_id)?;
-        if !queue.is_empty() {
-            open_turn_with(tx, current.thread_id, &current.model, &queue, now)?;
-        }
+    if sending_now {
+        crate::send_now::finish(tx, &current, now)?;
+    } else if next.is_final() {
+        open_queued_turn(tx, &current, now)?;
     }
     load_turn(tx, turn)
+}
+
+/// D30: numa thread que recusa prompt, a fila fica guardada para o próximo envio.
+fn open_queued_turn(tx: &Transaction<'_>, ended: &Turn, now: Timestamp) -> Result<(), DbError> {
+    if prompt_refusal(tx, &load_thread(tx, ended.thread_id)?)?.is_some() {
+        return Ok(());
+    }
+    let queue = take_queue(tx, ended.thread_id)?;
+    if !queue.is_empty() {
+        let (opened, _) = open_turn_with(tx, ended.thread_id, &ended.model, &queue, now)?;
+        pass_lease(tx, ended.id, opened.id, now)?;
+    }
+    Ok(())
 }
 
 /// Grava o novo estado do turno; um estado final ganha `finished_at`.

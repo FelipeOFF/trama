@@ -13,7 +13,7 @@ use common::{Env, Reply, TestServer, finish};
 use serde_json::json;
 use trama_core::external::{SessionBinding, SessionId};
 use trama_core::{Effort, ThreadId, TurnState};
-use trama_runtime::{ModelSpec, Prompt, Runtime, RuntimeError, TurnHandle};
+use trama_runtime::{ModelSpec, Prompt, Runtime, TurnEvent, TurnHandle};
 
 fn claude(text: &str) -> Prompt {
     Prompt::text(text).with_model(ModelSpec::new("claude-agent", "default"))
@@ -31,6 +31,8 @@ async fn prompt(runtime: &Runtime, thread: ThreadId, text: &str) -> TurnHandle {
     runtime
         .prompt_thread(thread, Prompt::text(text))
         .await
+        .unwrap()
+        .started()
         .unwrap()
 }
 
@@ -237,6 +239,8 @@ async fn a_resumed_session_uses_the_requested_model_after_the_process_ends() {
             Prompt::text("Continua").with_model(ModelSpec::new("claude-agent", "opus")),
         )
         .await
+        .unwrap()
+        .started()
         .unwrap();
     let (_, second) = finish(handle).await;
 
@@ -305,6 +309,8 @@ async fn a_thread_that_talked_to_a_provider_hands_its_transcript_to_the_claude_a
         env.runtime
             .prompt_thread(first.turn.thread_id, claude("Continua"))
             .await
+            .unwrap()
+            .started()
             .unwrap(),
     )
     .await;
@@ -320,28 +326,42 @@ async fn a_thread_that_talked_to_a_provider_hands_its_transcript_to_the_claude_a
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_thread_with_an_open_turn_refuses_the_prompt() {
+async fn a_prompt_during_the_agent_turn_waits_in_the_queue_and_the_next_turn_takes_it_to_the_session()
+ {
     let server = TestServer::start().await;
     let fake = FakeAgent::new([Script::handshake()
         .new_session("sess-1", &[model_option("default")])
         .accept_prompt()
         .sleep_ms(500)
+        .idle("sess-1", "end_turn")
+        .accept_prompt()
+        .chunk("sess-1", "msg-2", "Até mais")
         .idle("sess-1", "end_turn")]);
     let env = Env::with_agent(&server, &fake).await;
     let handle = start(&env, claude("Oi")).await;
-    let (thread, turn) = (handle.thread(), handle.turn());
+    let thread = handle.thread();
+    fake.wait_for("session/prompt").await;
 
-    let refused = env
+    let queued = env
         .runtime
         .prompt_thread(thread, Prompt::text("Tchau"))
         .await
-        .unwrap_err();
-    finish(handle).await;
+        .unwrap()
+        .queued()
+        .unwrap();
+    let (events, outcome) = finish(handle).await;
 
+    assert_eq!(queued.content, common::text_blocks("Tchau"));
+    assert!(completed(&outcome.turn.state), "{:?}", outcome.turn.state);
     assert!(
-        matches!(refused, RuntimeError::TurnOpen { thread: t, turn: open } if t == thread && open == turn),
-        "{refused:?}"
+        events
+            .iter()
+            .any(|event| matches!(event, TurnEvent::NextTurn { next, .. } if next.turn.id == outcome.turn.id)),
+        "{events:?}"
     );
+    assert_eq!(prompts(&fake), [["Oi"], ["Tchau"]]);
+    assert_eq!(fake.params("session/new").len(), 1);
     let transcript = env.other_connection().load_transcript(thread).unwrap();
-    assert_eq!(transcript.turns.len(), 1);
+    assert_eq!(transcript.turns.len(), 2);
+    assert!(completed(&transcript.turns[0].turn.state));
 }
