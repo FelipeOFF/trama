@@ -75,7 +75,10 @@ async fn a_recovered_pending_turn_returns_its_outcome_before_either_runner_can_c
                     None,
                     "unused",
                 )),
-                provider_turn::TurnSettings { auto_resume: true },
+                provider_turn::TurnSettings {
+                    auto_resume: true,
+                    compaction: crate::compaction::CompactionSettings::default(),
+                },
             )
         };
 

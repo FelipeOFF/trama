@@ -6,8 +6,8 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use trama_core::{
-    FailureCategory, ModelRef, RunnerId, StopReason, ThreadId, Timestamp, TokenUsage, Turn, TurnId,
-    TurnState,
+    CompactionMethod, FailureCategory, ModelRef, RunnerId, StopReason, ThreadId, Timestamp,
+    TokenUsage, Turn, TurnId, TurnState,
 };
 
 use trama_core::CheckoutId;
@@ -328,6 +328,30 @@ fn with_json_the_messages_of_the_agent_stay_out_of_stdout() {
     output.event(&agent("msg-2", "Pronto."));
 
     assert_eq!(shown(&output), (String::new(), String::new()));
+}
+
+#[test]
+fn the_jev_compaction_and_its_fallback_get_a_line_on_stderr() {
+    let mut output = output(false);
+
+    output.event(&text("Lendo"));
+    output.event(&TurnEvent::JevFallback {
+        message: "o Jev recusou o request (500): indisponível".to_owned(),
+    });
+    output.event(&TurnEvent::Compacted {
+        method: CompactionMethod::Jev,
+    });
+
+    assert_eq!(
+        shown(&output),
+        (
+            "Lendo\n".to_owned(),
+            "· o Jev não compactou a thread (o Jev recusou o request (500): indisponível); vale \
+             o método da referência\n\
+             · a thread foi compactada (Jev)\n"
+                .to_owned()
+        )
+    );
 }
 
 #[test]

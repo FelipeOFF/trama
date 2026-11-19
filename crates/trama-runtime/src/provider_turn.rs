@@ -12,7 +12,7 @@ use trama_core::{Timestamp, TokenUsage, Turn, TurnState};
 use trama_db::TurnReply;
 use trama_llm::{CancellationToken, Failure, Outcome, Request};
 
-use crate::compaction::{Compactor, View};
+use crate::compaction::{CompactionSettings, Compactor, View};
 use crate::lease;
 use crate::model::TurnModel;
 use crate::round::{self, Round, RoundEnd, TurnContext};
@@ -27,10 +27,12 @@ use crate::{RuntimeError, Settings, SettingsError, TurnEvent, TurnHandle, TurnOu
 pub const AUTO_RESUME_SETTING: &str = "auto_resume";
 
 /// O que as settings do workspace decidem num turno de provider.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct TurnSettings {
     /// A [`AUTO_RESUME_SETTING`].
     pub auto_resume: bool,
+    /// O método da compactação da thread e os parâmetros do Jev (H25, H26).
+    pub compaction: CompactionSettings,
 }
 
 impl TurnSettings {
@@ -38,6 +40,7 @@ impl TurnSettings {
     pub fn read(settings: &Settings) -> Result<Self, SettingsError> {
         Ok(Self {
             auto_resume: settings.get(AUTO_RESUME_SETTING)?.unwrap_or(true),
+            compaction: CompactionSettings::read(settings)?,
         })
     }
 }
@@ -109,7 +112,10 @@ async fn rounds(
         root,
         auto_resume: settings.auto_resume,
     };
-    let compactor = Compactor::for_turn(&context.turn, &model);
+    let jev = settings
+        .compaction
+        .jev(context.inner.providers.credentials());
+    let compactor = Compactor::for_turn(&context.turn, &model, jev);
     let mut usage = None;
     let mut retry_attempts = 0;
     loop {
@@ -263,7 +269,7 @@ async fn close(
 }
 
 /// A soma do uso de duas rodadas, campo a campo.
-const fn added(a: Option<TokenUsage>, b: Option<TokenUsage>) -> Option<TokenUsage> {
+pub const fn added(a: Option<TokenUsage>, b: Option<TokenUsage>) -> Option<TokenUsage> {
     match (a, b) {
         (Some(a), Some(b)) => Some(TokenUsage {
             input: a.input.saturating_add(b.input),

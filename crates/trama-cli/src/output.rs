@@ -143,6 +143,12 @@ impl<O: Write, E: Write> Output<O, E> {
                 self.close_line();
                 self.note(format_args!("a compactação da thread falhou: {message}"));
             }
+            TurnEvent::JevFallback { message } => {
+                self.close_line();
+                self.note(format_args!(
+                    "o Jev não compactou a thread ({message}); vale o método da referência"
+                ));
+            }
             _ => {}
         }
     }
@@ -288,6 +294,7 @@ pub const fn compaction_label(method: CompactionMethod) -> &'static str {
         CompactionMethod::Summary => "resumo",
         CompactionMethod::Anthropic => "nativa da Anthropic",
         CompactionMethod::Responses => "nativa da OpenAI",
+        CompactionMethod::Jev => "Jev",
     }
 }
 

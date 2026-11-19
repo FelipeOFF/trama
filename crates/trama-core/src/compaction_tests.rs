@@ -25,17 +25,71 @@ fn responses() -> CompactionContent {
     }
 }
 
+fn jev() -> CompactionContent {
+    CompactionContent::Jev {
+        removed: vec![RemovedCall {
+            tool_use_id: "toolu_1".to_owned(),
+            tool: "grep".to_owned(),
+        }],
+        truncated: vec![TruncatedCall {
+            tool_use_id: "toolu_2".to_owned(),
+            tool: "read_file".to_owned(),
+            content: "1 fn main() {\n[fast-jev-compaction truncated 900 chars]".to_owned(),
+        }],
+    }
+}
+
 #[test]
 fn each_content_names_how_the_thread_was_compacted() {
     let summary = CompactionContent::Summary {
         text: "Resumo.".to_owned(),
     };
-    let methods: Vec<_> = [summary, anthropic("Resumo."), responses()]
+    let methods: Vec<_> = [summary, anthropic("Resumo."), responses(), jev()]
         .iter()
         .map(|content| content.method().as_str())
         .collect();
 
-    assert_eq!(methods, ["summary", "anthropic", "responses"]);
+    assert_eq!(methods, ["summary", "anthropic", "responses", "jev"]);
+}
+
+#[test]
+fn the_jev_marker_keeps_the_removed_and_truncated_calls_and_no_summary() {
+    let (version, stored) = evolution::encode(&jev()).unwrap();
+
+    assert_eq!(version, 3);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&stored).unwrap(),
+        json!({
+            "method": "jev",
+            "removed": [{ "tool_use_id": "toolu_1", "tool": "grep" }],
+            "truncated": [{
+                "tool_use_id": "toolu_2",
+                "tool": "read_file",
+                "content": "1 fn main() {\n[fast-jev-compaction truncated 900 chars]",
+            }],
+        })
+    );
+    assert_eq!(
+        evolution::decode::<CompactionContent>(version, &stored)
+            .unwrap()
+            .value,
+        jev()
+    );
+    assert_eq!(jev().readable_summary(), None);
+    assert_eq!(jev().response_prefix(), 0);
+}
+
+#[test]
+fn markers_of_the_previous_version_are_read_as_they_were() {
+    let summary = CompactionContent::Summary {
+        text: "Resumo.".to_owned(),
+    };
+    let (_, stored) = evolution::encode(&summary).unwrap();
+
+    let decoded = evolution::decode::<CompactionContent>(2, &stored).unwrap();
+
+    assert_eq!(decoded.value, summary);
+    assert_eq!(decoded.evolved_from, Some(2));
 }
 
 #[test]
@@ -56,7 +110,7 @@ fn the_summary_can_be_read_except_in_the_cipher_of_the_responses() {
 fn the_content_is_stored_tagged_by_method_and_api() {
     let (version, stored) = evolution::encode(&responses()).unwrap();
 
-    assert_eq!(version, 2);
+    assert_eq!(version, 3);
     assert_eq!(
         serde_json::from_str::<serde_json::Value>(&stored).unwrap(),
         json!({

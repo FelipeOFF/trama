@@ -1,0 +1,260 @@
+//! O fast-jev-compaction como método da compactação da thread (H25, H26): o Jev diz quais tool
+//! calls antigas saem da thread e quais resultados ficam truncados, e o resto fica literal.
+//!
+//! A setting [`METHOD_SETTING`] escolhe o método: `reference`, o padrão, ou `jev`, que vale para
+//! todos os providers no lugar da compactação nativa e do resumo. Os parâmetros do Jev ficam em
+//! [`JEV_SETTING`], com os padrões da lib, e a chave vem de `TYPESAFE_API_KEY` ou da credencial
+//! guardada da `TypeSafe`. Quando o Jev falha, a chave falta, o estado não cabe ou a redução fica
+//! abaixo de 25%, a compactação segue pelo método da referência.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use serde::Deserialize;
+use trama_core::external;
+use trama_core::{CompactionContent, ContentBlock, Message, RemovedCall, Role, TruncatedCall};
+use trama_jev::{CallAction, CompactOptions, CompactResult, HttpTransport, JevClientOptions};
+use trama_llm::credentials::{Credential, Credentials, ProviderId, Resolved};
+
+use super::{Compacted, Job, Method, Pending};
+use crate::{Settings, SettingsError};
+
+/// A setting do método da compactação da thread: `reference`, o padrão, ou `jev`.
+pub const METHOD_SETTING: &str = "compaction.method";
+
+/// A seção das settings com os parâmetros do Jev: `keep_threshold`, `preserve_recent_messages`,
+/// `max_state_tokens`, `max_request_tokens`, `truncate_head_chars`, `model` e `url`, o endereço
+/// do System One.
+pub const JEV_SETTING: &str = "compaction.jev";
+
+/// A menor fração dos caracteres da thread que o Jev precisa tirar para a compactação dele valer.
+const MIN_REDUCTION: f64 = 0.25;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum MethodName {
+    #[default]
+    Reference,
+    Jev,
+}
+
+/// Os parâmetros do Jev nas settings; o que falta fica no padrão da lib (H26).
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct JevSettings {
+    keep_threshold: Option<f64>,
+    preserve_recent_messages: Option<f64>,
+    max_state_tokens: Option<f64>,
+    max_request_tokens: Option<f64>,
+    truncate_head_chars: Option<f64>,
+    model: Option<String>,
+    url: Option<String>,
+}
+
+/// O que as settings decidem da compactação da thread.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CompactionSettings {
+    /// Os parâmetros do Jev, quando ele é o método.
+    jev: Option<Box<JevSettings>>,
+}
+
+impl CompactionSettings {
+    /// O método e os parâmetros do Jev; um valor que não serve é recusado com a chave dele.
+    pub fn read(settings: &Settings) -> Result<Self, SettingsError> {
+        let method: MethodName = settings.get(METHOD_SETTING)?.unwrap_or_default();
+        let jev: JevSettings = settings.get(JEV_SETTING)?.unwrap_or_default();
+        Ok(Self {
+            jev: (method == MethodName::Jev).then(|| Box::new(jev)),
+        })
+    }
+
+    /// O Jev, quando as settings o escolhem, com a chave das credenciais.
+    pub fn jev(&self, credentials: Arc<Credentials>) -> Option<Jev> {
+        self.jev.as_deref().map(|settings| Jev {
+            settings: settings.clone(),
+            credentials,
+        })
+    }
+}
+
+/// O fast-jev-compaction, falando com o System One da `TypeSafe`.
+pub struct Jev {
+    settings: JevSettings,
+    credentials: Arc<Credentials>,
+}
+
+impl Method for Jev {
+    fn compact<'a>(&'a self, job: Job<'a>) -> Pending<'a> {
+        Box::pin(self.run(job))
+    }
+}
+
+impl Jev {
+    const fn options(&self) -> CompactOptions {
+        let settings = &self.settings;
+        CompactOptions {
+            goal: None,
+            keep_threshold: settings.keep_threshold,
+            preserve_recent_messages: settings.preserve_recent_messages,
+            max_state_tokens: settings.max_state_tokens,
+            max_request_tokens: settings.max_request_tokens,
+            truncate_head_chars: settings.truncate_head_chars,
+        }
+    }
+
+    async fn run(&self, job: Job<'_>) -> Compacted {
+        let api_key = match typesafe_key(Arc::clone(&self.credentials)).await {
+            Ok(key) => key,
+            Err(message) => return failed(message),
+        };
+        let messages: Vec<trama_jev::Message> = job.messages.iter().map(to_jev).collect();
+        let client = JevClientOptions {
+            api_key,
+            model: self.settings.model.clone(),
+            base_url: self.settings.url.clone(),
+        };
+        let options = self.options();
+        let compacting =
+            trama_jev::compact_messages(&messages, client, &options, HttpTransport::default());
+        let result = tokio::select! {
+            result = compacting => result,
+            () = job.cancel.cancelled() => return Compacted::Cancelled { usage: None },
+        };
+        match result {
+            Ok(result) if result.reduction_ratio() >= MIN_REDUCTION => Compacted::Done {
+                content: marker(&messages, &result, &options),
+                usage: None,
+            },
+            Ok(result) => failed(format!(
+                "o Jev tiraria {:.0}% da thread, menos que os 25% que valem a compactação",
+                result.reduction_ratio() * 100.0
+            )),
+            Err(error) => failed(error.to_string()),
+        }
+    }
+}
+
+const fn failed(message: String) -> Compacted {
+    Compacted::Failed {
+        message,
+        usage: None,
+    }
+}
+
+/// A chave da `TypeSafe`: a de `TYPESAFE_API_KEY` ou a guardada, lida fora do runtime, porque o
+/// keychain pode esperar a pessoa.
+async fn typesafe_key(credentials: Arc<Credentials>) -> Result<Option<String>, String> {
+    let resolved = tokio::task::spawn_blocking(move || {
+        credentials
+            .resolve(&ProviderId::TypeSafe)
+            .map_err(|error| error.to_string())
+    })
+    .await
+    .unwrap_or_else(|error| Err(error.to_string()));
+    match resolved {
+        Ok(Some(Resolved {
+            credential: Credential::ApiKey { key },
+            ..
+        })) => Ok(Some(key)),
+        Ok(_) => Ok(None),
+        Err(error) => Err(format!("não foi possível ler a chave da TypeSafe: {error}")),
+    }
+}
+
+/// A mensagem como a lib a lê: o texto, as tool calls e os resultados. O raciocínio fica de fora,
+/// e o conteúdo externo vira o texto que um provider leria.
+fn to_jev(message: &Message) -> trama_jev::Message {
+    let blocks = external::as_text(&message.content);
+    let mut text = Vec::new();
+    let mut tool_uses = Vec::new();
+    let mut tool_results = Vec::new();
+    for block in blocks.iter() {
+        match block {
+            ContentBlock::Text { text: said } => text.push(said.as_str()),
+            ContentBlock::ToolUse { id, name, input } => tool_uses.push(trama_jev::ToolUse {
+                tool_use_id: id.clone(),
+                tool: name.clone(),
+                input: input.clone(),
+                text: None,
+                is_error: None,
+            }),
+            ContentBlock::ToolResult {
+                tool_use_id,
+                content,
+                is_error,
+            } => tool_results.push(trama_jev::ToolResult {
+                tool_use_id: tool_use_id.clone(),
+                text: content.clone(),
+                is_error: is_error.then_some(true),
+            }),
+            ContentBlock::Thinking(_) | ContentBlock::External(_) => {}
+        }
+    }
+    let role = if message.role == Role::Assistant {
+        trama_jev::Role::Assistant
+    } else {
+        trama_jev::Role::User
+    };
+    trama_jev::Message {
+        role,
+        text: text.join("\n"),
+        tool_uses,
+        tool_results: (!tool_results.is_empty()).then_some(tool_results),
+    }
+}
+
+/// O marcador da compactação: as calls que saíram e as que ficaram com o resultado truncado.
+///
+/// As decisões nomeiam a call pelo id curto da lib, que volta ao `tool_use_id` pelo mesmo
+/// pareamento que a compactação fez. Um resultado curto demais para o corte fica como estava e não
+/// entra no marcador.
+fn marker(
+    messages: &[trama_jev::Message],
+    result: &CompactResult,
+    options: &CompactOptions,
+) -> CompactionContent {
+    let preserve = trama_jev::resolve_options(options).preserve_recent_messages;
+    let calls: HashMap<String, trama_jev::ToolCall> =
+        trama_jev::collect_tool_calls(messages, preserve)
+            .into_iter()
+            .map(|call| (call.id.clone(), call))
+            .collect();
+    let before = results(messages);
+    let after = results(&result.messages);
+    let mut removed = Vec::new();
+    let mut truncated = Vec::new();
+    let decided = result
+        .decisions
+        .iter()
+        .filter_map(|decision| Some((calls.get(&decision.id)?, decision.action)));
+    for (call, action) in decided {
+        let id = call.tool_use_id.as_str();
+        match action {
+            CallAction::DropCall => removed.push(RemovedCall {
+                tool_use_id: call.tool_use_id.clone(),
+                tool: call.tool.clone(),
+            }),
+            CallAction::DropResult => {
+                let content = after.get(id).copied();
+                if let Some(content) = content.filter(|text| before.get(id) != Some(text)) {
+                    truncated.push(TruncatedCall {
+                        tool_use_id: call.tool_use_id.clone(),
+                        tool: call.tool.clone(),
+                        content: content.to_owned(),
+                    });
+                }
+            }
+            CallAction::Keep => {}
+        }
+    }
+    CompactionContent::Jev { removed, truncated }
+}
+
+/// O texto de cada resultado, pelo `tool_use_id`.
+fn results(messages: &[trama_jev::Message]) -> HashMap<&str, &str> {
+    messages
+        .iter()
+        .flat_map(|message| message.tool_results.iter().flatten())
+        .map(|result| (result.tool_use_id.as_str(), result.text.as_str()))
+        .collect()
+}
