@@ -349,6 +349,26 @@ async fn a_declaration_that_does_not_hold_is_a_usage_error_before_the_thread_is_
             "o `command` precisa dizer o executável do agente",
         ),
         (
+            "agy",
+            json!({"command": "agy", "args": ["acp", "a\0b"]}),
+            "um argumento do agente não pode ter o byte NUL",
+        ),
+        (
+            "agy",
+            json!({"command": "agy", "env": {"FOO=BAR": "1"}}),
+            "o nome de uma variável de ambiente não pode ter `=` nem o byte NUL",
+        ),
+        (
+            "agy",
+            json!({"command": "agy", "env": {"FO\0O": "1"}}),
+            "o nome de uma variável de ambiente não pode ter `=` nem o byte NUL",
+        ),
+        (
+            "agy",
+            json!({"command": "agy", "env": {"FOO": "a\0b"}}),
+            "o valor de uma variável de ambiente não pode ter o byte NUL",
+        ),
+        (
             "anthropic",
             json!({"command": "agy"}),
             "o id `anthropic` já é de um provider do Trama; declare o agente com outro id",
@@ -379,6 +399,32 @@ async fn a_declaration_that_does_not_hold_is_a_usage_error_before_the_thread_is_
             "{refused:?}"
         );
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agents_section_that_is_not_an_object_is_a_usage_error() {
+    let server = TestServer::start().await;
+    let env = Env::with(&server, |options| {
+        options.with_setting("agents", json!("agy"))
+    })
+    .await;
+    let opened = env.runtime.open_workspace(env.project()).await.unwrap();
+
+    let refused = env
+        .runtime
+        .start_thread(
+            opened.opened.checkout.id,
+            Prompt::text("Oi").with_model(ModelSpec::new("agy", "default")),
+        )
+        .await
+        .unwrap_err();
+
+    assert!(refused.is_usage(), "{refused:?}");
+    assert!(
+        matches!(&refused, RuntimeError::Settings(SettingsError::Invalid { key, message, .. })
+            if key == "agents" && message.contains("precisa ser um objeto")),
+        "{refused:?}"
+    );
 }
 
 /// Grava o `agents.agy` nas settings da instância, com este `AGY_TOKEN`.

@@ -46,8 +46,18 @@ pub struct Declaration {
 
 /// A declaração do agente `id` nas settings, se há uma.
 ///
-/// Um id que já é de um provider ou do Claude Agent, ou uma declaração sem comando, não vale.
+/// Um id que já é de um provider ou do Claude Agent, uma seção `agents` que não é um objeto, uma
+/// declaração sem comando, ou um argumento ou variável que o processo não aceita, não vale.
 pub fn declared(settings: &Settings, id: &str) -> Result<Option<Declaration>, SettingsError> {
+    if let Some(section) = settings.get_at::<serde_json::Value>(&[SECTION])?
+        && !section.is_object()
+    {
+        return Err(SettingsError::invalid(
+            SECTION,
+            None,
+            "a seção `agents` precisa ser um objeto com os agentes declarados",
+        ));
+    }
     if !settings.keys(SECTION).iter().any(|declared| declared == id) {
         return Ok(None);
     }
@@ -67,6 +77,31 @@ pub fn declared(settings: &Settings, id: &str) -> Result<Option<Declaration>, Se
             &key,
             None,
             "o `command` precisa dizer o executável do agente",
+        ));
+    }
+    if declaration.args.iter().any(|arg| arg.contains('\0')) {
+        return Err(SettingsError::invalid(
+            &key,
+            None,
+            "um argumento do agente não pode ter o byte NUL",
+        ));
+    }
+    if declaration
+        .env
+        .keys()
+        .any(|name| name.contains(['=', '\0']))
+    {
+        return Err(SettingsError::invalid(
+            &key,
+            None,
+            "o nome de uma variável de ambiente não pode ter `=` nem o byte NUL",
+        ));
+    }
+    if declaration.env.values().any(|value| value.contains('\0')) {
+        return Err(SettingsError::invalid(
+            &key,
+            None,
+            "o valor de uma variável de ambiente não pode ter o byte NUL",
         ));
     }
     Ok(Some(declaration))
