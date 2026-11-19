@@ -284,3 +284,21 @@ pub fn api_error(status: u16, kind: Option<&str>, code: Option<&str>, message: &
         json!({ "error": { "message": message, "type": kind, "param": null, "code": code } }),
     )
 }
+
+/// Um item `compaction` como sai no fim: o resumo cifrado da compactação do servidor.
+pub fn compaction_json(id: &str, encrypted: &str) -> Value {
+    json!({ "id": id, "type": "compaction", "encrypted_content": encrypted })
+}
+
+/// O item `compaction` inteiro no stream, aberto e fechado com o resumo cifrado.
+pub fn compaction_item(output_index: usize, id: &str, encrypted: &str) -> String {
+    event(json!({
+        "type": "response.output_item.added",
+        "output_index": output_index,
+        "item": { "id": id, "type": "compaction" }
+    })) + &event(json!({
+        "type": "response.output_item.done",
+        "output_index": output_index,
+        "item": compaction_json(id, encrypted)
+    }))
+}

@@ -152,3 +152,14 @@ pub fn listed_thinking(id: &str, max_tokens: u32, efforts: &[&str]) -> Value {
 pub fn listing(models: Vec<Value>) -> Reply {
     Reply::json(200, json!({ "data": models, "has_more": false }))
 }
+
+/// Um bloco `compaction` da compactação nativa (beta `compact-2026-01-12`): a abertura sem o
+/// resumo, o resumo inteiro num `compaction_delta` só e o fim. Sem resumo, o delta leva `null`.
+pub fn compaction_block(index: usize, summary: Option<&str>) -> String {
+    block_start(index, json!({ "type": "compaction", "content": null }))
+        + &delta(
+            index,
+            json!({ "type": "compaction_delta", "content": summary }),
+        )
+        + &block_stop(index)
+}

@@ -9,7 +9,7 @@ mod common;
 use common::env;
 use trama_core::external::{SessionBinding, SessionId};
 use trama_core::{LeaseOwnerId, TurnId, TurnState};
-use trama_db::{Db, DbError, RetainedOutput};
+use trama_db::{Db, DbError, RetainedOutput, SCHEMA_VERSION};
 
 fn pages(texts: &[&str]) -> Vec<String> {
     texts.iter().map(|text| (*text).to_owned()).collect()
@@ -40,6 +40,8 @@ fn upgrading_from_version_eleven_to_twelve_keeps_data_and_adds_readable_output_p
     conn.execute_batch(
         "DROP TABLE send_now_requests;
          DROP TABLE queue_successors;
+         DROP TABLE thread_compactions;
+         DROP INDEX messages_id_thread;
          DROP TABLE tool_output_pages;
          DROP TABLE tool_outputs;
          DELETE FROM schema_migrations WHERE version > 11;
@@ -51,13 +53,13 @@ fn upgrading_from_version_eleven_to_twelve_keeps_data_and_adds_readable_output_p
 
     env.reopen();
 
-    assert_eq!(env.db.info().unwrap().schema_version, 14);
+    assert_eq!(env.db.info().unwrap().schema_version, SCHEMA_VERSION);
     assert_eq!(env.db.load_transcript(thread.id).unwrap(), before);
     assert_eq!(env.db.session_binding(thread.id).unwrap(), Some(binding));
     assert_eq!(env.db.turn_lease(turn.id).unwrap(), Some(lease));
     let migrated = migration_history(&conn);
     assert_eq!(&migrated[..11], previous);
-    assert_eq!(migrated.len(), 14);
+    assert_eq!(migrated.len(), usize::try_from(SCHEMA_VERSION).unwrap());
     assert_eq!(migrated[8].1, "model_effort");
     assert_eq!(migrated[9].1, "acp_sessions");
     assert_eq!(migrated[10].1, "turn_leases");

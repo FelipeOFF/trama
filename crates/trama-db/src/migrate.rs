@@ -83,13 +83,18 @@ pub const MIGRATIONS: &[Migration] = &[
     },
     Migration {
         version: 13,
-        name: "queue_successors",
-        sql: include_str!("../migrations/0013_queue_successors.sql"),
+        name: "thread_compactions",
+        sql: include_str!("../migrations/0013_thread_compactions.sql"),
     },
     Migration {
         version: 14,
+        name: "queue_successors",
+        sql: include_str!("../migrations/0014_queue_successors.sql"),
+    },
+    Migration {
+        version: 15,
         name: "send_now_requests",
-        sql: include_str!("../migrations/0014_send_now_requests.sql"),
+        sql: include_str!("../migrations/0015_send_now_requests.sql"),
     },
 ];
 

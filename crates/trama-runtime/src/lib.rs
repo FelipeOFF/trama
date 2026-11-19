@@ -16,7 +16,10 @@
 //! assim que o input de cada uma fecha, e recebe os resultados no request seguinte, até parar
 //! sem pedir tool. Um limite de uso com horário de volta deixa o turno em `waiting` até o horário,
 //! e ele retoma sozinho nele, salvo com a retomada automática desligada nas settings (H07, D17).
-//! Cancelar o turno dá a cada tool que roda a saída de cancelamento (H22).
+//! Cancelar o turno dá a cada tool que roda a saída de cancelamento (H22). Perto do limite de
+//! contexto do modelo, a thread é compactada (H18): pela compactação nativa na Anthropic e na
+//! `OpenAI`, por um resumo nos outros providers. O marcador da compactação fica no turno, e o
+//! transcript guardado não muda (H27).
 //!
 //! O runtime reserva no banco cada turno que executa e renova a reserva enquanto ele anda (H10);
 //! um turno aberto com a reserva vencida, como o de um processo que morreu, é encerrado por quem o
@@ -50,6 +53,7 @@ mod agent_title;
 pub mod auth;
 mod bridge;
 mod claude_agent;
+mod compaction;
 mod credentials;
 mod draft;
 mod error;
@@ -96,6 +100,7 @@ pub use trama_acp::{
     ElicitationAnswer, ElicitationMode, ElicitationRequest, PermissionAnswer, PermissionKind,
     PermissionOption, PermissionRequest, PermissionSubject, ReplyError, RequestId,
 };
+pub use trama_core::CompactionMethod;
 pub use trama_db::{OpenWarning, Opened, SyncWarning, Transcript, TurnRecord};
 pub use trama_llm::{CancellationToken, Effort};
 pub use turn::{Prompt, Sent, TurnEvent, TurnHandle, TurnOutcome};

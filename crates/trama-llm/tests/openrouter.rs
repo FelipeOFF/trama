@@ -143,10 +143,12 @@ async fn the_models_come_from_the_listing_with_the_name_the_window_and_the_outpu
                 display_name: "Anthropic: Claude Opus 5.5".to_owned(),
                 context_window: Some(1_000_000),
                 max_output_tokens: Some(128_000),
+                output_in_window: true,
                 ..Model::new("anthropic/claude-opus-5.5")
             },
             Model {
                 display_name: "Auto Router".to_owned(),
+                output_in_window: true,
                 ..Model::new("openrouter/auto")
             },
         ]

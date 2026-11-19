@@ -9,7 +9,9 @@ mod common;
 use std::sync::Arc;
 use std::time::Duration;
 
-use common::anthropic::{block_start, delta, message_end, message_start, text_block};
+use common::anthropic::{
+    block_start, compaction_block, delta, message_end, message_start, text_block,
+};
 use common::{
     Ending, Env, Piece, Reply, TestServer, eventually, finish, next, reply, text_blocks,
     tool_use_block,
@@ -197,6 +199,71 @@ async fn the_owner_reads_the_queue_between_rounds_and_each_message_becomes_a_use
             (Role::Assistant, "Feito".to_owned()),
         ]
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_next_round_keeps_the_queued_message_after_native_compaction() {
+    let server = TestServer::start().await;
+    let release = Arc::new(Notify::new());
+    server.reply(
+        Reply::sse(
+            message_start("msg_1", 10)
+                + &compaction_block(0, Some("Resumo anterior."))
+                + &tool_use_block(1, "toolu_1", "list_directory", &json!({ "path": "." })),
+        )
+        .then(Piece::Wait(Arc::clone(&release)))
+        .then(Piece::Bytes(message_end("tool_use", 5).into_bytes())),
+    );
+    server.reply(answer("Feito"));
+    let env = Env::new(&server).await;
+    let mut first = env.start("Liste o projeto").await;
+    let thread = first.thread();
+    until_tool(&mut first).await;
+    let other = env.other_runtime(&server, |options| options).await;
+    other
+        .prompt_thread(thread, Prompt::text("E leia o README"))
+        .await
+        .unwrap()
+        .queued()
+        .unwrap();
+
+    release.notify_one();
+    let (events, outcome) = finish(first).await;
+
+    assert!(matches!(outcome.turn.state, TurnState::Completed { .. }));
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, TurnEvent::Compacted { .. }))
+    );
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, TurnEvent::QueueRead { .. }))
+    );
+    let requests = server.requests();
+    assert_eq!(requests.len(), 2);
+    let second = requests[1].json();
+    assert_eq!(
+        second["messages"][0]["content"][0],
+        json!({ "type": "compaction", "content": "Resumo anterior." })
+    );
+    assert_eq!(
+        request_shape(&second),
+        pairs(&[
+            ("assistant", "[tool] [tool]"),
+            ("user", "[tool]"),
+            ("user", "E leia o README"),
+        ])
+    );
+    let db = env.other_connection();
+    assert!(db.queue(thread).unwrap().is_empty());
+    let transcript = db.load_transcript(thread).unwrap();
+    assert_eq!(transcript.turns.len(), 1);
+    let record = &transcript.turns[0];
+    assert_eq!(record.compactions[0].through, record.messages[0].id);
+    assert_eq!(record.messages[0].content, text_blocks("Liste o projeto"));
+    assert_eq!(record.messages[3].content, text_blocks("E leia o README"));
 }
 
 /// Uma resposta que manda `text` e espera `release` antes de terminar o turno.

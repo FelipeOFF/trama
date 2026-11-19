@@ -4,11 +4,12 @@ use std::collections::HashMap;
 
 use rusqlite::{OptionalExtension, Transaction, params};
 use trama_core::{
-    Availability, ContentBlock, Decoded, Message, MessageId, ModelRef, MutationVersion,
+    Availability, Compaction, ContentBlock, Decoded, Message, MessageId, ModelRef, MutationVersion,
     QueuedMessage, Role, Runner, RunnerId, RunnerKind, Thread, ThreadId, ThreadStatus, Timestamp,
     TokenUsage, Turn, TurnId, TurnState,
 };
 
+use crate::compactions::{self, load_compactions};
 use crate::content::{self, Evolved};
 use crate::leases::pass_lease;
 use crate::queue::{enqueue, take_queue};
@@ -32,12 +33,14 @@ pub struct Transcript {
     pub turns: Vec<TurnRecord>,
 }
 
-/// Um turno e as suas mensagens, em ordem.
+/// Um turno, as suas mensagens e os marcadores das compactações feitas nele, em ordem.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TurnRecord {
     pub turn: Turn,
     /// As mensagens do turno, pela posição.
     pub messages: Vec<Message>,
+    /// Os marcadores das compactações do turno, na ordem em que foram gravados (H27).
+    pub compactions: Vec<Compaction>,
 }
 
 /// As colunas de estado de um turno: estado, motivo de parada, categoria, mensagem e volta.
@@ -793,7 +796,7 @@ impl Db {
     /// nela, sem subir a `mutation_version` (D29). Se algum conteúdo não chega à versão atual, a leitura
     /// falha com [`DbError::Content`] e nada é regravado.
     pub fn load_transcript(&self, thread: ThreadId) -> Result<Transcript, DbError> {
-        let (transcript, evolved) = self.read(|tx| {
+        let (transcript, evolved, evolved_compactions) = self.read(|tx| {
             let thread = load_thread(tx, thread)?;
             let mut messages: HashMap<TurnId, Vec<Message>> = HashMap::new();
             let mut evolved = Vec::new();
@@ -812,6 +815,7 @@ impl Db {
                 ));
                 messages.entry(message.turn_id).or_default().push(message);
             }
+            let mut compactions = load_compactions(tx, thread.id)?;
             let mut statement = tx.prepare(&format!(
                 "SELECT {TURN_COLUMNS} FROM turns WHERE thread_id = ?1 ORDER BY turn_index"
             ))?;
@@ -820,12 +824,18 @@ impl Db {
                 .map(|row| {
                     let turn = row?.into_turn()?;
                     let messages = messages.remove(&turn.id).unwrap_or_default();
-                    Ok(TurnRecord { turn, messages })
+                    let compactions = compactions.by_turn.remove(&turn.id).unwrap_or_default();
+                    Ok(TurnRecord {
+                        turn,
+                        messages,
+                        compactions,
+                    })
                 })
                 .collect::<Result<_, DbError>>()?;
-            Ok((Transcript { thread, turns }, evolved))
+            Ok((Transcript { thread, turns }, evolved, compactions.evolved))
         })?;
         content::rewrite(self, "messages", &evolved)?;
+        compactions::rewrite(self, &evolved_compactions)?;
         Ok(transcript)
     }
 
