@@ -8,6 +8,7 @@ use trama_runtime::{Instance, Prompt, Runtime, RuntimeError, TurnHandle, TurnOut
 
 use crate::args::RunArgs;
 use crate::output::{self, Output};
+use crate::requests::{self, Asker};
 
 /// Por que o `trama run` parou antes do fim do turno.
 #[derive(Debug, thiserror::Error)]
@@ -78,9 +79,11 @@ async fn execute(
                 .await?
         }
     };
+    let asker = Asker::for_turn(args.json);
     while let Some(event) = turn.next_event().await {
-        output.event(&event);
+        requests::show(asker.as_ref(), output, event);
     }
+    drop(asker);
     Ok(turn.outcome().await?)
 }
 

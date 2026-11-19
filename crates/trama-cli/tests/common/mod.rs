@@ -17,6 +17,7 @@ pub mod copilot;
 pub mod keys;
 #[path = "../../../trama-llm/tests/common/login.rs"]
 pub mod login;
+pub mod pty;
 #[path = "../../../trama-llm/tests/common/server.rs"]
 pub mod server;
 #[path = "../../../trama-llm/tests/common/websocket.rs"]

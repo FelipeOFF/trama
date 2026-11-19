@@ -229,9 +229,18 @@ impl<O: Write, E: Write> Output<O, E> {
     /// Um pedido do agente que o `trama run` não responde.
     fn unanswered(&mut self, request: impl Display) {
         self.close_line();
-        self.note(format_args!(
-            "{request}; sem terminal para responder, o pedido foi cancelado"
-        ));
+        let reason = if self.json {
+            "com --json"
+        } else {
+            "sem terminal para responder"
+        };
+        self.note(format_args!("{request}; {reason}, o pedido foi cancelado"));
+    }
+
+    /// Termina as linhas abertas no stdout e no stderr, antes de uma pergunta à pessoa.
+    pub fn break_lines(&mut self) {
+        self.close_line();
+        self.close_child_line();
     }
 
     /// Uma linha curta por tool, com a resposta retomada numa linha nova depois.
