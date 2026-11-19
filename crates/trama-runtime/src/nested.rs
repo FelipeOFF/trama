@@ -4,7 +4,7 @@
 //! Valem as pastas do arquivo tocado e as acima dele dentro do checkout, menos a raiz do checkout
 //! e a de cada repositório, cujas regras já estão no prompt de sistema. Cada arquivo entra uma
 //! vez por turno e nunca repete um que já está no prompt. Um arquivo cujo caminho real sai do
-//! checkout, como por um symlink, fica de fora (H34).
+//! repositório onde foi achado, ou do checkout fora de um repositório, fica de fora (H34).
 
 use std::collections::HashSet;
 use std::fmt::Write;
@@ -110,12 +110,16 @@ impl Shared {
         found
     }
 
-    /// O primeiro arquivo não vazio da pasta cujo caminho real fica no checkout.
+    /// O primeiro arquivo não vazio confinado ao repositório da pasta, ou ao checkout.
     fn first_in(&self, dir: &Path) -> Option<Found> {
-        let relative = dir.strip_prefix(&self.root).ok()?;
+        let boundary = dir
+            .ancestors()
+            .find(|ancestor| self.project_roots.contains(*ancestor))?;
+        let relative = dir.strip_prefix(boundary).ok()?;
         FILES.iter().find_map(|name| {
-            let shown = relative.join(name);
-            let file = path::resolve(&self.root, shown.to_str()?).ok()?;
+            let candidate = relative.join(name);
+            let shown = dir.strip_prefix(&self.root).ok()?.join(name);
+            let file = path::resolve(boundary, candidate.to_str()?).ok()?;
             let bytes = file.read(&file.real).ok()?;
             let text = String::from_utf8_lossy(&bytes).trim().to_owned();
             (!text.is_empty()).then(|| Found {

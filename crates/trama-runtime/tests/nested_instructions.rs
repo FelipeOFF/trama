@@ -234,3 +234,26 @@ async fn a_project_instruction_only_counts_when_its_real_file_is_inside_where_it
         )
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nested_instructions_cannot_follow_links_outside_their_repository() {
+    let project = Project::new().await;
+    fs::create_dir_all(project.path("api/.git")).unwrap();
+    project.file("private.md", "Private workspace data.");
+    project.file("api/rules.md", "Rules inside the repository.");
+    project.file("api/src/main.rs", "fn main() {}\n");
+    symlink(project.path("private.md"), project.path("api/src/AGENT.md")).unwrap();
+    symlink(
+        project.path("api/rules.md"),
+        project.path("api/src/AGENTS.md"),
+    )
+    .unwrap();
+
+    let thread = project
+        .calls(&[("read_file", json!({ "path": "api/src/main.rs" }))])
+        .await;
+
+    let result = &project.results(thread)[0];
+    assert!(!result.contains("Private workspace data."), "{result}");
+    assert!(result.contains("Rules inside the repository."), "{result}");
+}
