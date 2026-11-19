@@ -12,7 +12,7 @@ use std::fs;
 use common::anthropic::{listed, listing, message_end, message_start, text_block};
 use common::{Env, Reply, TestServer, copilot, finish, openai};
 use serde_json::{Value, json};
-use trama_core::Timestamp;
+use trama_core::{StopReason, Timestamp, TurnState};
 use trama_llm::credentials::{Credential, Credentials, OAuthTokens, ProviderId};
 use trama_runtime::ModelSource;
 
@@ -303,6 +303,68 @@ async fn an_empty_or_failing_catalog_leaves_the_default_of_the_local_table() {
         ]
     );
     assert_eq!(failing_server.requests().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_turn_with_an_empty_catalog_uses_the_default_of_the_local_table() {
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    server.always("GET", "/v1/models", listing(vec![]));
+    server.reply(Reply::sse(
+        message_start("msg_1", 12) + &text_block(0, &["Olá"]) + &message_end("end_turn", 7),
+    ));
+
+    let (_, outcome) = finish(env.start("Oi").await).await;
+
+    assert_eq!(
+        outcome.turn.state,
+        TurnState::Completed {
+            stop: StopReason::EndTurn
+        }
+    );
+    assert_eq!(outcome.turn.model.model_id, "claude-opus-5-5");
+    let request = server.requests()[0].json();
+    assert_eq!(request["model"], "claude-opus-5-5");
+    assert_eq!(server.fixed_requests().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_model_that_does_not_chat_is_never_the_default() {
+    let openai_server = TestServer::start().await;
+    let openai = env_with(
+        &openai_server,
+        &[("OPENAI_API_KEY", "chave-openai")],
+        &all_on(&openai_server),
+    )
+    .await;
+    openai_server.reply(openai::listing(&["text-embedding-3-large", "o5"]));
+    openai_server.reply(openai::catalog(vec![]));
+    let only_server = TestServer::start().await;
+    let only = env_with(
+        &only_server,
+        &[("OPENAI_API_KEY", "chave-openai")],
+        &all_on(&only_server),
+    )
+    .await;
+    only_server.reply(openai::listing(&["text-embedding-3-large", "gpt-image-2"]));
+    only_server.reply(openai::catalog(vec![]));
+    let grok_server = TestServer::start().await;
+    let settings = json!({ "providers": { "grok": { "base_url": grok_server.base_url() } } });
+    let grok = env_with(&grok_server, &[], &settings).await;
+    signed_in_to_grok(&grok);
+    let listed = vec![grok_listed("grok-2-image")];
+    grok_server.reply(Reply::json(200, json!({ "data": listed })));
+
+    let defaults = [
+        default_of(&openai).await,
+        default_of(&only).await,
+        default_of(&grok).await,
+    ];
+
+    assert_eq!(
+        defaults,
+        ["openai/o5", "openai/gpt-5.6-sol", "grok/grok-4.6"]
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

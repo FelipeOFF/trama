@@ -133,16 +133,39 @@ impl Builtin {
         }
     }
 
-    /// O padrão do catálogo (H51) pela regra do provider; sem nenhum modelo da família, o
-    /// primeiro da listagem. Num catálogo vazio, nenhum.
+    /// O padrão do catálogo (H51) pela regra do provider, entre os modelos que conversam; sem
+    /// nenhum modelo da família, o primeiro da listagem. Num catálogo vazio ou sem modelo que
+    /// converse, nenhum.
     fn pick(self, models: Vec<Model>) -> Option<Model> {
+        let chat: Vec<Model> = models
+            .into_iter()
+            .filter(|model| chats(&model.id))
+            .collect();
         let index = match self.rule() {
             Rule::First => None,
-            Rule::FirstOf(family) => models.iter().position(|model| family.contains(model)),
-            Rule::NewestOf(family) => family.newest(&models),
+            Rule::FirstOf(family) => chat.iter().position(|model| family.contains(model)),
+            Rule::NewestOf(family) => family.newest(&chat),
         };
-        models.into_iter().nth(index.unwrap_or(0))
+        chat.into_iter().nth(index.unwrap_or(0))
     }
+}
+
+/// Os trechos do id de um modelo que não conversa, de embedding, imagem, áudio ou moderação, que
+/// a listagem de um provider pode trazer junto com os de chat e que não servem de padrão (H51).
+const NOT_CHAT: [&str; 8] = [
+    "embedding",
+    "dall-e",
+    "tts",
+    "whisper",
+    "moderation",
+    "transcribe",
+    "-image",
+    "imagen",
+];
+
+/// Se o modelo conversa, pelo id dele.
+fn chats(id: &str) -> bool {
+    !NOT_CHAT.iter().any(|mark| id.contains(mark))
 }
 
 /// Como achar o padrão numa listagem (H51).
@@ -232,7 +255,9 @@ impl Family {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DefaultModel {
     pub spec: ModelSpec,
-    /// O modelo no catálogo; `None` quando o padrão é o da tabela local.
+    /// O modelo como o turno o prepara, sem ler o catálogo de novo: o da listagem, ou o da
+    /// tabela local quando o catálogo respondeu sem um modelo que converse; `None` quando o
+    /// catálogo falhou.
     pub listed: Option<Model>,
 }
 
@@ -394,15 +419,17 @@ impl Providers {
     }
 
     /// O padrão que o catálogo do provider dá (H51), ou o da tabela local quando o catálogo falha
-    /// ou vem vazio. Uma seção do provider nas settings que não monta o provider é recusada.
+    /// ou não tem modelo que converse. Num catálogo vazio, o modelo da tabela já vem pronto para o
+    /// turno, que não lê o catálogo de novo para recusá-lo. Uma seção do provider nas settings que
+    /// não monta o provider é recusada.
     async fn catalog_default(
         &self,
         builtin: Builtin,
         settings: &Settings,
     ) -> Result<DefaultModel, RuntimeError> {
         let provider = self.build(builtin.id(), settings)?;
-        let listed = match provider.models().await {
-            Ok(models) => builtin.pick(models),
+        let models = match provider.models().await {
+            Ok(models) => Some(models),
             Err(failure) => {
                 tracing::debug!(
                     provider = builtin.id(),
@@ -412,11 +439,16 @@ impl Providers {
                 None
             }
         };
-        Ok(match listed {
-            Some(model) => DefaultModel {
-                spec: ModelSpec::new(builtin.id(), &model.id),
-                listed: Some(model),
-            },
+        Ok(match models {
+            Some(models) => {
+                let model = builtin
+                    .pick(models)
+                    .unwrap_or_else(|| Model::new(builtin.fallback_model()));
+                DefaultModel {
+                    spec: ModelSpec::new(builtin.id(), &model.id),
+                    listed: Some(model),
+                }
+            }
             None => DefaultModel::fixed(builtin.id(), builtin.fallback_model()),
         })
     }

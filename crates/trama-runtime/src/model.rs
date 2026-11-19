@@ -144,7 +144,7 @@ pub struct ChosenModel {
     pub spec: ModelSpec,
     pub source: ModelSource,
     /// O modelo como o catálogo o descreve, quando a escolha já leu o catálogo para achar o
-    /// padrão: o turno não o lê de novo.
+    /// padrão (ou viu que ele não tem modelo que converse): o turno não o lê de novo.
     pub(crate) listed: Option<Model>,
 }
 
