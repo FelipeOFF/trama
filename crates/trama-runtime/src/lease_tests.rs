@@ -60,14 +60,19 @@ async fn a_recovered_pending_turn_returns_its_outcome_before_either_runner_can_c
         let (_dir, runtime, turn) = pending().await;
         let closed = recover(&runtime, &turn);
         let inner = Arc::clone(&runtime.inner);
-        let handle = if agent {
-            acp_turn::spawn(
+        let (events, _) = tokio::sync::mpsc::unbounded_channel();
+        let cancel = CancellationToken::new();
+        let outcome = if agent {
+            acp_turn::run(
                 inner,
                 turn,
                 Err(trama_acp::Failure::new(FailureCategory::Internal, "unused")),
+                cancel,
+                events,
             )
+            .await
         } else {
-            provider_turn::spawn(
+            provider_turn::run(
                 inner,
                 turn,
                 Err(trama_llm::Failure::new(
@@ -79,10 +84,12 @@ async fn a_recovered_pending_turn_returns_its_outcome_before_either_runner_can_c
                     auto_resume: true,
                     compaction: crate::compaction::CompactionSettings::default(),
                 },
+                cancel,
+                events,
             )
-        };
-
-        let outcome = handle.outcome().await.unwrap();
+            .await
+        }
+        .unwrap();
 
         assert_eq!(outcome.turn, closed);
     }

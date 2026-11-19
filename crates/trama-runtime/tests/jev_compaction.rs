@@ -9,10 +9,15 @@
 mod common;
 
 use std::fs;
+use std::sync::Arc;
 
 use common::anthropic::{listed, listing, message_end, message_start, text_block};
-use common::{Ending, Env, KEY, PATIENCE, Recorded, Reply, TestServer, finish, tool_use_block};
+use common::{
+    Ending, Env, KEY, PATIENCE, Piece, Recorded, Reply, TestServer, finish, text_blocks,
+    tool_use_block,
+};
 use serde_json::{Map, Value, json};
+use tokio::sync::Notify;
 use trama_core::{
     CompactionContent, CompactionMethod, RemovedCall, StopReason, ThreadId, TruncatedCall,
     TurnState,
@@ -136,8 +141,8 @@ fn write_files(env: &Env, letters: &[char]) {
     }
 }
 
-/// A resposta que lê os cinco arquivos da rodada em paralelo, depois de uma frase.
-fn reads(letter: char) -> Reply {
+/// O começo da resposta que lê os cinco arquivos da rodada em paralelo, depois de uma frase.
+fn read_blocks(letter: char) -> String {
     let mut body = message_start("msg_1", 12) + &text_block(0, &[&format!("Vou ler {letter}.")]);
     for (index, file) in round(letter).iter().enumerate() {
         body += &tool_use_block(
@@ -147,7 +152,12 @@ fn reads(letter: char) -> Reply {
             &json!({ "path": file }),
         );
     }
-    Reply::sse(body + &message_end("tool_use", 9))
+    body
+}
+
+/// A resposta que lê os cinco arquivos da rodada em paralelo, depois de uma frase.
+fn reads(letter: char) -> Reply {
+    Reply::sse(read_blocks(letter) + &message_end("tool_use", 9))
 }
 
 fn answer(text: &str) -> Reply {
@@ -344,6 +354,86 @@ async fn with_the_jev_the_thread_loses_the_calls_it_removed_and_keeps_the_rest_l
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_queued_message_that_enters_the_turn_stays_literal_after_the_jev_marker() {
+    let server = TestServer::start().await;
+    let system_one = SystemOne::start().await;
+    let env = env(&server, Some(JEV_KEY)).await;
+    use_jev(&env, &system_one, json!({ "preserve_recent_messages": 2 }));
+    system_one.answer(answers(10, &[1, 2, 3, 4], &[5]));
+    write_files(&env, &['a', 'b', 'c']);
+    let release = Arc::new(Notify::new());
+    server.reply(reads('a'));
+    server.reply(reads('b'));
+    server.reply(
+        Reply::sse(read_blocks('c'))
+            .then(Piece::Wait(Arc::clone(&release)))
+            .then(Piece::Bytes(message_end("tool_use", 9).into_bytes())),
+    );
+    server.reply(answer("Li tudo."));
+    let handle = start(&env, NATIVE).await;
+    let thread = handle.thread();
+    tokio::time::timeout(PATIENCE, async {
+        while server.requests().len() < 3 {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("a terceira rodada não começou a tempo");
+    let other = env.other_runtime(&server, |options| options).await;
+    other
+        .prompt_thread(thread, Prompt::text("E resuma no fim"))
+        .await
+        .unwrap()
+        .queued()
+        .unwrap();
+
+    release.notify_one();
+    let (events, outcome) = finish(handle).await;
+
+    assert_completed(&outcome);
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, TurnEvent::QueueRead { .. }))
+    );
+    assert_eq!(compactions(&events), [CompactionMethod::Jev]);
+    assert_eq!(system_one.requests().len(), 1);
+    let requests = server.requests();
+    assert_eq!(requests.len(), 4);
+    let compacted = &requests[3];
+    let mut kept = ids(&['a', 'b', 'c']);
+    kept.drain(..4);
+    assert_eq!(tool_ids(compacted), kept);
+    assert!(result_in(compacted, "toolu_a5").contains("[fast-jev-compaction truncated"));
+    let messages = compacted.json()["messages"].as_array().unwrap().clone();
+    let last = messages.last().unwrap();
+    assert_eq!(last["role"], "user");
+    assert_eq!(last["content"][0]["text"], "E resuma no fim");
+    let db = env.other_connection();
+    assert!(db.queue(thread).unwrap().is_empty());
+    let transcript = db.load_transcript(thread).unwrap();
+    let record = &transcript.turns[0];
+    assert_eq!(record.messages.len(), 9);
+    assert_eq!(record.messages[7].content, text_blocks("E resuma no fim"));
+    assert_eq!(record.compactions.len(), 1);
+    assert_eq!(
+        record.compactions[0].through, record.messages[6].id,
+        "a mensagem da fila fica literal depois do marcador, como o prompt do turno"
+    );
+    assert_eq!(
+        record.compactions[0].content,
+        CompactionContent::Jev {
+            removed: removed(&["a1", "a2", "a3", "a4"]),
+            truncated: vec![TruncatedCall {
+                tool_use_id: "toolu_a5".to_owned(),
+                tool: "read_file".to_owned(),
+                content: result_in(compacted, "toolu_a5"),
+            }],
+        }
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_next_turn_starts_from_the_jev_marker_and_a_new_compaction_stacks_on_it() {
     let server = TestServer::start().await;
     let system_one = SystemOne::start().await;
@@ -364,6 +454,8 @@ async fn the_next_turn_starts_from_the_jev_marker_and_a_new_compaction_stacks_on
         env.runtime
             .prompt_thread(thread, Prompt::text("Continue"))
             .await
+            .unwrap()
+            .started()
             .unwrap(),
     )
     .await;

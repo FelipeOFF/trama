@@ -81,6 +81,8 @@ async fn titles_between_turns_and_after_process_exit_replace_the_older_titles() 
         .runtime
         .prompt_thread(thread, Prompt::text("Continua"))
         .await
+        .unwrap()
+        .started()
         .unwrap();
     let (_, second) = finish(handle).await;
     fake.gone(0).await;
@@ -118,6 +120,8 @@ async fn a_resumed_session_updates_its_title_without_receiving_a_prompt() {
             Prompt::text("Continua").with_model(ModelSpec::new("claude-agent", "opus")),
         )
         .await
+        .unwrap()
+        .started()
         .unwrap();
     let (_, second) = finish(handle).await;
 

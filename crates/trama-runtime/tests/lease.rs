@@ -19,7 +19,7 @@ use trama_core::{
     TurnId, TurnLease, TurnState,
 };
 use trama_db::{Db, INTERRUPTED, TurnRecord};
-use trama_runtime::{Prompt, RuntimeError, TurnEvent};
+use trama_runtime::{Prompt, TurnEvent};
 
 const TTL: Duration = Duration::from_secs(30);
 
@@ -222,25 +222,18 @@ async fn a_prompt_to_a_thread_a_dead_process_left_running_closes_that_turn_and_s
         message_start("msg_1", 12) + &text_block(0, &["De volta"]) + &message_end("end_turn", 2),
     ));
     let env = Env::new(&server).await;
-    let (db, thread, turn) = orphan(&env).await;
+    let (db, thread, _) = orphan(&env).await;
 
-    let refused = env
-        .runtime
-        .prompt_thread(thread, Prompt::text("Ainda aí?"))
-        .await
-        .unwrap_err();
     env.clock.advance(30_001);
     let handle = env
         .runtime
         .prompt_thread(thread, Prompt::text("Ainda aí?"))
         .await
+        .unwrap()
+        .started()
         .unwrap();
     let (_, outcome) = finish(handle).await;
 
-    assert!(
-        matches!(refused, RuntimeError::TurnOpen { turn: open, .. } if open == turn),
-        "{refused:?}"
-    );
     assert_eq!(
         outcome.turn.state,
         TurnState::Completed {

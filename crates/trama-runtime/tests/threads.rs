@@ -74,6 +74,8 @@ async fn the_last_thread_of_a_checkout_is_the_one_prompted_most_recently_and_not
         env.runtime
             .prompt_thread(older, Prompt::text("Três"))
             .await
+            .unwrap()
+            .started()
             .unwrap(),
     )
     .await;
@@ -152,6 +154,8 @@ async fn the_transcript_of_a_thread_has_its_turns_in_order() {
         env.runtime
             .prompt_thread(thread, Prompt::text("De novo"))
             .await
+            .unwrap()
+            .started()
             .unwrap(),
     )
     .await;
