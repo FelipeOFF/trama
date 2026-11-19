@@ -21,21 +21,35 @@ use std::path::{Path, PathBuf};
 const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
 
 /// Os caches de pacote, relativos à pasta home, onde o comando pode escrever para baixar e
-/// compilar dependências.
-const CACHES: [&str; 13] = [
+/// compilar dependências. São só os stores e caches de dados: as pastas onde os gerenciadores
+/// guardam o próprio código, como `~/Library/pnpm` e `~/.pub-cache/bin`, ficam de fora, porque o
+/// que um comando alterasse ali rodaria depois fora do sandbox.
+const CACHES: [&str; 16] = [
     "Library/Caches",
     ".cache",
     ".cargo/registry",
     ".cargo/git",
     ".npm",
-    "Library/pnpm",
-    ".yarn/berry",
+    "Library/pnpm/store",
+    ".yarn/berry/cache",
     ".bun/install/cache",
     "go/pkg/mod",
     ".gradle/caches",
     ".m2/repository",
-    ".pub-cache",
-    ".cocoapods",
+    ".pub-cache/hosted",
+    ".pub-cache/hosted-hashes",
+    ".pub-cache/git",
+    ".pub-cache/_temp",
+    ".cocoapods/repos",
+];
+
+/// O código dos gerenciadores de pacote guardado dentro dos caches liberados, relativo à pasta
+/// home, que fica só leitura: os gerenciadores que o Corepack baixa e as toolchains que o Go
+/// baixa para o módulo e roda no lugar do `go` instalado.
+const PACKAGE_MANAGER_CODE: [&str; 3] = [
+    r"\.cache/node/corepack(/.*)?",
+    r"go/pkg/mod/golang\.org/toolchain@[^/]*(/.*)?",
+    r"go/pkg/mod/cache/download/golang\.org/toolchain(/.*)?",
 ];
 
 /// Os arquivos de um diretório git que um comando no sandbox não altera, porque o git os segue
@@ -179,10 +193,17 @@ impl Policy {
         }
     }
 
-    /// Libera os caches de pacote da pasta home e protege a config global do git.
+    /// Libera os caches de pacote da pasta home, sem o código dos gerenciadores guardado neles, e
+    /// protege a config global do git.
     fn allow_caches(&mut self, home: &Path) {
         self.writable
             .extend(CACHES.iter().map(|cache| home.join(cache)));
+        let prefix = escaped(home);
+        self.protected.extend(
+            PACKAGE_MANAGER_CODE
+                .iter()
+                .map(|code| format!("^{prefix}/{code}$")),
+        );
         for (name, below) in GLOBAL_GIT_CONFIG {
             let config = home.join(name);
             self.protected.push(exactly(&config, below));
@@ -232,8 +253,8 @@ impl Policy {
             let _ = write!(profile, "\n  (subpath (param \"WRITABLE_{index}\"))");
         }
         profile.push_str(
-            ")\n\n; A config, os hooks e os attributes do git e os ponteiros até eles ficam só \
-             leitura.\n",
+            ")\n\n; A config, os hooks e os attributes do git, os ponteiros até eles e o código dos \
+             gerenciadores de pacote ficam só leitura.\n",
         );
         profile.push_str("(deny file-write*");
         for index in 0..self.protected.len() {

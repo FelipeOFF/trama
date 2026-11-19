@@ -741,3 +741,52 @@ async fn the_git_protection_survives_renames_and_symlinks() {
         );
     }
 }
+
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread")]
+async fn the_sandbox_writes_in_package_stores_but_not_in_package_manager_code() {
+    let scratch = tempfile::tempdir().unwrap();
+    let mut session = sandboxed(scratch.path()).await;
+    let home = session.env.home();
+    let toolchain = "go/pkg/mod/golang.org/toolchain@v0.0.1-go1.24.0.darwin-arm64/bin";
+    for dir in [
+        "Library/pnpm/store",
+        ".yarn/berry/cache",
+        ".pub-cache/hosted",
+        ".pub-cache/bin",
+        ".cache/node/corepack",
+        toolchain,
+    ] {
+        fs::create_dir_all(home.join(dir)).unwrap();
+    }
+    let code = [
+        "Library/pnpm/pnpm".to_owned(),
+        ".yarn/berry/yarn.js".to_owned(),
+        ".pub-cache/bin/flutterfire".to_owned(),
+        ".cache/node/corepack/yarn.js".to_owned(),
+        format!("{toolchain}/go"),
+    ];
+
+    let stores = session
+        .terminal(json!({
+            "command": "echo ok > \"$HOME/Library/pnpm/store/a\" \
+                        && echo ok > \"$HOME/.yarn/berry/cache/a\" \
+                        && echo ok > \"$HOME/.pub-cache/hosted/a\"",
+        }))
+        .await;
+    let managers = session
+        .terminal(json!({
+            "command": format!(
+                "for code in {}; do {{ echo changed > \"$HOME/$code\"; }} 2>/dev/null \
+                 && echo \"gravou $code\"; done",
+                code.join(" ")
+            ),
+        }))
+        .await;
+
+    assert_eq!(stores.content, "Process exited with code 0");
+    assert_eq!(managers.content, "Process exited with code 1");
+    for code in &code {
+        assert!(!home.join(code).exists(), "{code}");
+    }
+}
