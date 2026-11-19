@@ -37,9 +37,12 @@ pub const METHOD_SETTING: &str = "compaction.method";
 /// - `truncate_head_chars` (número, 300): a cabeça que fica de um resultado truncado;
 /// - `model` (texto, `jev-latest`): o modelo do System One;
 /// - `url` (texto, o System One da `TypeSafe`): o endereço do System One;
-/// - `timeout_secs` (número, 120): o maior tempo de espera da resposta do System One, em
+/// - `timeout_secs` (número ≥ 0, 120): o maior tempo de espera da resposta do System One, em
 ///   segundos; vencido, a compactação cai para o método da referência. 0 desliga o limite.
 pub const JEV_SETTING: &str = "compaction.jev";
+
+/// A setting do prazo da resposta do System One, dentro de [`JEV_SETTING`].
+const TIMEOUT_SETTING: &str = "compaction.jev.timeout_secs";
 
 /// A menor fração dos caracteres da thread que o Jev precisa tirar para a compactação dele valer.
 const MIN_REDUCTION: f64 = 0.25;
@@ -78,10 +81,20 @@ pub struct CompactionSettings {
 }
 
 impl CompactionSettings {
-    /// O método e os parâmetros do Jev; um valor que não serve é recusado com a chave dele.
+    /// O método e os parâmetros do Jev; um valor que não serve é recusado com a chave dele. Um
+    /// `timeout_secs` que não cabe numa [`Duration`] é recusado em vez de estourar na conversão.
     pub fn read(settings: &Settings) -> Result<Self, SettingsError> {
         let method: MethodName = settings.get(METHOD_SETTING)?.unwrap_or_default();
         let jev: JevSettings = settings.get(JEV_SETTING)?.unwrap_or_default();
+        if let Some(seconds) = jev.timeout_secs
+            && Duration::try_from_secs_f64(seconds).is_err()
+        {
+            return Err(SettingsError::invalid(
+                TIMEOUT_SETTING,
+                settings.origin(&["compaction", "jev", "timeout_secs"]),
+                format!("precisa ser um número de segundos de 0 a {}", u64::MAX),
+            ));
+        }
         Ok(Self {
             jev: (method == MethodName::Jev).then(|| Box::new(jev)),
         })

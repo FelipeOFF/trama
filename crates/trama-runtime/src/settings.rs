@@ -6,6 +6,16 @@
 //! valores dados na hora, como as flags do CLI, passam na frente dos dois arquivos.
 //!
 //! Uma chave é o caminho até o valor, com os nomes separados por ponto, como `sandbox.enabled`.
+//!
+//! Cada arquivo é conferido contra o [`SettingsSchema`] ao ser lido (H44, H46): uma chave que o
+//! schema não descreve, um valor fora dele ou uma chave só da instância no arquivo do workspace
+//! recusa o arquivo, com a chave e o arquivo. Os valores dados na hora ficam com quem lê a chave.
+//! Nos builds de debug, ler uma chave que o schema não descreve para o processo, para o código
+//! não ler uma setting sem documentação.
+
+mod schema;
+#[cfg(debug_assertions)]
+mod shape;
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -14,6 +24,8 @@ use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 
 use crate::regular_file;
+
+pub use schema::{SCHEMA, Scope, SettingsSchema};
 
 /// O nome do arquivo de settings, no diretório da instância e no `.trama` do workspace.
 pub const FILE_NAME: &str = "settings.json";
@@ -48,6 +60,10 @@ pub enum SettingsError {
         file: Option<PathBuf>,
         message: String,
     },
+    /// O schema das settings não vale, como um embutido no binário com uma palavra que o Trama
+    /// não confere.
+    #[error("o schema das settings não vale: {message}")]
+    Schema { message: String },
 }
 
 impl SettingsError {
@@ -67,21 +83,42 @@ fn place(file: Option<&Path>) -> String {
 }
 
 impl Settings {
-    /// As settings destes arquivos, do que vale menos para o que vale mais. Um arquivo que não
-    /// existe não tem nenhuma chave.
+    /// As settings destes arquivos, do que vale menos para o que vale mais, cada um com o seu
+    /// escopo. Um arquivo que não existe não tem nenhuma chave; o primeiro problema de um arquivo
+    /// contra o schema o recusa.
     pub fn load<P: Into<PathBuf>>(
-        files: impl IntoIterator<Item = P>,
+        files: impl IntoIterator<Item = (Scope, P)>,
     ) -> Result<Self, SettingsError> {
+        let schema = SettingsSchema::trama()?;
         let layers = files
             .into_iter()
-            .map(|file| read(file.into()))
+            .map(|(scope, file)| {
+                let layer = read(file.into())?;
+                match checked(schema, &layer, scope).into_iter().next() {
+                    Some(problem) => Err(problem),
+                    None => Ok(layer),
+                }
+            })
             .collect::<Result<_, _>>()?;
         Ok(Self { layers })
+    }
+
+    /// Todos os problemas do arquivo contra o schema; um arquivo que não existe não tem nenhum.
+    /// Um arquivo que não é um objeto JSON é um problema; um que não pôde ser lido, um erro.
+    pub fn check_file(path: &Path, scope: Scope) -> Result<Vec<SettingsError>, SettingsError> {
+        let schema = SettingsSchema::trama()?;
+        match read(path.to_path_buf()) {
+            Ok(layer) => Ok(checked(schema, &layer, scope)),
+            Err(error @ SettingsError::Malformed { .. }) => Ok(vec![error]),
+            Err(error) => Err(error),
+        }
     }
 
     /// As settings com `value` na chave, na frente dos arquivos, como uma flag do CLI.
     #[must_use]
     pub fn with(mut self, key: &str, value: Value) -> Self {
+        #[cfg(debug_assertions)]
+        assert_described::<Value>(&path(key));
         if self.layers.last().is_none_or(|layer| layer.file.is_some()) {
             self.layers.push(Layer {
                 file: None,
@@ -104,6 +141,8 @@ impl Settings {
         &self,
         path: &[&str],
     ) -> Result<Option<T>, SettingsError> {
+        #[cfg(debug_assertions)]
+        assert_described::<T>(path);
         let Some((value, file)) = self.value(path) else {
             return Ok(None);
         };
@@ -112,8 +151,16 @@ impl Settings {
             .map_err(|error| SettingsError::invalid(&path.join("."), file, error.to_string()))
     }
 
+    /// O arquivo da camada mais forte que define o caminho; `None` num valor dado na hora ou
+    /// sem camada que o defina.
+    pub(crate) fn origin(&self, path: &[&str]) -> Option<&Path> {
+        self.value(path).and_then(|(_, file)| file)
+    }
+
     /// As chaves de primeiro nível dentro de `key` que têm valor, em ordem alfabética.
     pub fn keys(&self, key: &str) -> Vec<String> {
+        #[cfg(debug_assertions)]
+        assert_described::<Value>(&path(key));
         let mut keys: Vec<String> = match self.value(&path(key)) {
             Some((Value::Object(values), _)) => values
                 .into_iter()
@@ -127,7 +174,7 @@ impl Settings {
     }
 
     /// O valor no caminho com as camadas mescladas, e o arquivo da camada mais forte que o
-    /// define. `null` conta como sem valor.
+    /// define. `null` conta como sem valor, também dentro de um objeto.
     fn value(&self, path: &[&str]) -> Option<(Value, Option<&Path>)> {
         let mut found: Option<(Value, Option<&Path>)> = None;
         for layer in &self.layers {
@@ -143,7 +190,60 @@ impl Settings {
                 Lookup::Absent => {}
             }
         }
-        found.filter(|(value, _)| !value.is_null())
+        found
+            .filter(|(value, _)| !value.is_null())
+            .map(|(value, file)| (without_nulls(value), file))
+    }
+}
+
+/// Os problemas da camada de um arquivo contra o schema.
+fn checked(schema: &SettingsSchema, layer: &Layer, scope: Scope) -> Vec<SettingsError> {
+    layer
+        .file
+        .as_deref()
+        .map_or_else(Vec::new, |file| schema.check(&layer.values, scope, file))
+}
+
+/// Confere que o schema descreve a chave que o código lê e o que `T` lê abaixo dela: os campos de
+/// uma struct e as variantes de um enum.
+#[cfg(debug_assertions)]
+fn assert_described<T: DeserializeOwned>(path: &[&str]) {
+    let Ok(schema) = SettingsSchema::trama() else {
+        return;
+    };
+    let key = path.join(".");
+    assert!(
+        schema.describes(path),
+        "a chave `{key}` não está no settings.schema.json: descreva-a lá e em docs/settings.md"
+    );
+    let shape = shape::of::<T>();
+    for field in shape.fields {
+        assert!(
+            schema.describes(&[path, &[field]].concat()),
+            "a chave `{key}.{field}` não está no settings.schema.json: descreva-a lá e em \
+             docs/settings.md"
+        );
+    }
+    for variant in shape.variants {
+        assert!(
+            schema.accepts_text(path, variant),
+            "o valor `{variant}` de `{key}` não está no settings.schema.json: descreva-o lá e em \
+             docs/settings.md"
+        );
+    }
+}
+
+/// O valor sem os membros `null` dos objetos, que só apagam a chave das camadas de baixo.
+fn without_nulls(value: Value) -> Value {
+    match value {
+        Value::Object(members) => Value::Object(
+            members
+                .into_iter()
+                .filter(|(_, value)| !value.is_null())
+                .map(|(name, value)| (name, without_nulls(value)))
+                .collect(),
+        ),
+        other => other,
     }
 }
 

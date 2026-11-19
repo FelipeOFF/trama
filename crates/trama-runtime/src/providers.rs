@@ -28,7 +28,7 @@ use crate::{Instance, RuntimeError, Settings, SettingsError, credentials};
 const ANTHROPIC_BASE_URL: &str = "ANTHROPIC_BASE_URL";
 
 /// A seção das settings com a configuração de cada provider.
-const SECTION: &str = "providers";
+pub const SECTION: &str = "providers";
 
 /// Os providers da M3a, na ordem em que o modelo padrão os procura (H17).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

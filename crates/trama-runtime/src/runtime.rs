@@ -27,7 +27,7 @@ use crate::tools::ToolSet;
 use crate::turn::Cancel;
 use crate::{
     CancellationToken, ChosenModel, Instance, ModelSpec, Options, Prompt, RuntimeError, Sent,
-    Settings, TurnHandle,
+    Settings, SettingsScope, TurnHandle,
 };
 
 /// O motor de uma instância do Trama. Os clones dividem o mesmo banco.
@@ -92,12 +92,21 @@ impl Inner {
     /// As settings da instância com as do workspace nesta raiz e, na frente delas, as dadas na
     /// hora.
     pub fn settings(&self, workspace_root: Option<&Path>) -> Result<Settings, RuntimeError> {
-        let workspace =
-            workspace_root.map(|root| root.join(WORKSPACE_DIR).join(settings::FILE_NAME));
-        let files = Settings::load(std::iter::once(self.instance.settings()).chain(workspace))?;
+        let files = Settings::load(self.settings_files(workspace_root))?;
         Ok(self.settings.iter().fold(files, |settings, (key, value)| {
             settings.with(key, value.clone())
         }))
+    }
+
+    /// Os arquivos de settings, do que vale menos para o que vale mais: o da instância e o do
+    /// workspace nesta raiz, cada um com o seu escopo.
+    pub fn settings_files(&self, workspace_root: Option<&Path>) -> Vec<(SettingsScope, PathBuf)> {
+        let instance = (SettingsScope::Instance, self.instance.settings());
+        let workspace = workspace_root.map(|root| {
+            let file = root.join(WORKSPACE_DIR).join(settings::FILE_NAME);
+            (SettingsScope::Workspace, file)
+        });
+        std::iter::once(instance).chain(workspace).collect()
     }
 }
 
