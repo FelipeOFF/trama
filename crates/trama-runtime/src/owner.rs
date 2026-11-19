@@ -30,18 +30,45 @@ pub enum Prepared {
     Agent(Result<Agent, trama_acp::Failure>),
 }
 
+impl Prepared {
+    /// O que o turno que a fila abre usa (H53): o mesmo, salvo o agente declarado cuja declaração
+    /// mudou nas settings, que sobe de novo. O turno de provider relê as settings em cada rodada.
+    async fn reload(self, inner: &Inner, turn: &Turn) -> Result<Self, RuntimeError> {
+        let Self::Agent(agent) = self else {
+            return Ok(self);
+        };
+        let thread = turn.thread_id;
+        let root = inner
+            .db
+            .run(move |db| {
+                let workspace = db.thread(thread)?.workspace_id;
+                db.workspace_root(workspace)
+            })
+            .await?;
+        let settings = inner.live_settings(root.as_deref())?;
+        let provider = &turn.model.provider_id;
+        Ok(Self::Agent(
+            inner.agents.reload(provider, agent, &settings).await,
+        ))
+    }
+}
+
 /// Executa o turno e os que a fila abre depois dele, e devolve o desfecho do último. Cada turno
-/// tem o seu cancelamento: cancelar um não cancela o que a fila abre no fim dele.
+/// tem o seu cancelamento: cancelar um não cancela o que a fila abre no fim dele. Antes de cada
+/// turno, avisa as versões de arquivos de settings que não valem (H53).
 pub async fn run(
     runtime: Runtime,
     mut turn: Turn,
-    prepared: Prepared,
+    mut prepared: Prepared,
     cancel: Cancel,
     events: mpsc::UnboundedSender<TurnEvent>,
 ) -> Result<TurnOutcome, RuntimeError> {
     let inner = Arc::clone(&runtime.inner);
     let mut stop = cancel.current();
     loop {
+        for rejected in inner.live.take_rejected() {
+            let _ = events.send(rejected.into());
+        }
         let outcome = match &prepared {
             Prepared::Provider(model, settings) => {
                 let model = model.clone();
@@ -63,6 +90,7 @@ pub async fn run(
             return Ok(outcome);
         };
         turn = next.turn.clone();
+        prepared = prepared.reload(&inner, &turn).await?;
         stop = cancel.renew();
         let _ = events.send(TurnEvent::NextTurn {
             ended: outcome.turn,

@@ -46,7 +46,8 @@ impl Runtime {
     }
 }
 
-async fn check(inner: &Inner, root: Option<&Path>) -> Result<SettingsCheck, RuntimeError> {
+/// A conferência dos arquivos de settings da instância e do workspace nesta raiz.
+pub async fn check(inner: &Inner, root: Option<&Path>) -> Result<SettingsCheck, RuntimeError> {
     let files = inner.settings_files(root);
     let mut problems = Vec::new();
     for (scope, file) in &files {

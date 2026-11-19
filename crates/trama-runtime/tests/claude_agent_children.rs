@@ -839,11 +839,15 @@ async fn a_successor_that_cannot_be_prepared_stays_open_for_the_lease_to_expire(
         .unwrap()
         .queued()
         .expect("a filha com turno aberto recebe o prompt na fila");
-    // As settings quebradas só valem daqui em diante: a preparação do turno da fila falha, e o
-    // turno fica aberto para a reserva vencer.
+    // A declaração que toma o id do Claude Agent só vale daqui em diante: o schema aceita o arquivo,
+    // mas a preparação do turno da fila falha, e o turno fica aberto para a reserva vencer.
     let settings = env.project().join(".trama").join("settings.json");
     std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
-    std::fs::write(&settings, "{ não é json").unwrap();
+    std::fs::write(
+        &settings,
+        json!({ "agents": { "claude-agent": { "command": "agente" } } }).to_string(),
+    )
+    .unwrap();
     std::fs::write(&release, "").unwrap();
 
     let (_, outcome) = finish(handle).await;

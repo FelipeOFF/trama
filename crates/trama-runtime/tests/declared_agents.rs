@@ -542,3 +542,72 @@ async fn threads_share_the_declared_agent_until_its_declaration_changes() {
     assert_eq!(fake.environment(1)["AGY_TOKEN"], "segundo");
     assert_eq!(fake.params("session/resume")[0]["sessionId"], "sess-1");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_changed_declaration_restarts_the_agent_for_the_queued_turn_without_stopping_the_running_one()
+ {
+    let server = TestServer::start().await;
+    let scratch = tempfile::tempdir().unwrap();
+    let go = scratch.path().join("pode-seguir");
+    let fake = FakeAgent::new([
+        Script::handshake()
+            .new_session("sess-1", &[])
+            .accept_prompt()
+            .wait_for_file(&go)
+            .chunk("sess-1", "msg-1", "Primeiro")
+            .idle("sess-1", "end_turn"),
+        Script::handshake()
+            .expect("session/resume")
+            .reply(json!({}))
+            .accept_prompt()
+            .idle("sess-1", "end_turn"),
+    ]);
+    let env = Env::with(&server, |options| {
+        options.with_agent_environment(login_shell("/usr/bin:/bin"))
+    })
+    .await;
+    declare_in_file(&env, &fake, "primeiro");
+    let handle = start(&env, "Oi").await;
+    fake.wait_for("session/prompt").await;
+
+    declare_in_file(&env, &fake, "segundo");
+    let workspace = env.project().join(".trama").join("settings.json");
+    std::fs::write(
+        &workspace,
+        json!({ "sandbox": { "enable": true } }).to_string(),
+    )
+    .unwrap();
+    let sent = env
+        .runtime
+        .prompt_thread(handle.thread(), Prompt::text("De novo"))
+        .await
+        .unwrap();
+    assert!(sent.queued().is_some(), "o prompt devia entrar na fila");
+    std::fs::write(&go, "").unwrap();
+    let (events, last) = finish(handle).await;
+
+    let ended = events
+        .iter()
+        .find_map(|event| match event {
+            TurnEvent::NextTurn { ended, .. } => Some(ended),
+            _ => None,
+        })
+        .expect("a fila devia abrir o próximo turno");
+    assert_eq!(ended.state, completed());
+    assert_eq!(last.turn.state, completed());
+    assert_eq!(fake.launched(), 2);
+    assert_eq!(fake.environment(0)["AGY_TOKEN"], "primeiro");
+    assert_eq!(fake.environment(1)["AGY_TOKEN"], "segundo");
+    let rejected: Vec<&Vec<String>> = events
+        .iter()
+        .filter_map(|event| match event {
+            TurnEvent::SettingsRejected { problems } => Some(problems),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(rejected.len(), 1, "{events:?}");
+    assert!(
+        rejected[0][0].contains("a chave `enable` não existe"),
+        "{rejected:?}"
+    );
+}

@@ -160,6 +160,12 @@ impl Calls {
                 .context
                 .instructions
                 .attach(output.content, std::mem::take(&mut output.instructions));
+            if call.edits_files
+                && let Some(settings) = &self.context.settings
+                && let Some(problems) = settings.edited(&output.touched).await
+            {
+                output.content = format!("{}\n\n{problems}", output.content);
+            }
             call.output = Some(output);
         }
     }

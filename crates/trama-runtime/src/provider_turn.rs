@@ -16,6 +16,7 @@ use crate::compaction::{CompactionSettings, Compactor, View};
 use crate::model::TurnModel;
 use crate::owner;
 use crate::projection;
+use crate::reload::Reload;
 use crate::repeat_guard::{self, RepeatGuard, Verdict};
 use crate::round::{self, Round, RoundEnd, TurnContext};
 use crate::runtime::Inner;
@@ -88,20 +89,22 @@ async fn rounds(
         }
     };
     let (context, system) = start(inner, turn, &model, &settings, cancel, events).await?;
-    let jev = settings
-        .compaction
-        .jev(context.inner.providers.credentials());
-    let compactor = Compactor::for_turn(&context.turn, &model, jev);
-    follow_rounds(&context, &model, &system, &compactor).await
+    Box::pin(follow_rounds(
+        context,
+        model,
+        Reload::new(settings),
+        &system,
+    ))
+    .await
 }
 
-/// As rodadas do turno até ele fechar. Cada rodada relê o transcript, com as mensagens que a fila
-/// entregou, e o passa pelo mesmo compactador.
+/// As rodadas do turno até ele fechar. Cada rodada relê as settings (H53) e o transcript, com as
+/// mensagens que a fila entregou, e o passa pelo compactador das settings dela.
 async fn follow_rounds(
-    context: &TurnContext,
-    model: &TurnModel,
+    mut context: TurnContext,
+    mut model: TurnModel,
+    mut reload: Reload,
     system: &str,
-    compactor: &Compactor,
 ) -> Result<TurnOutcome, RuntimeError> {
     let thread = context.turn.thread_id;
     let mut usage = None;
@@ -110,6 +113,13 @@ async fn follow_rounds(
     let mut disk = None;
     let mut warning = None;
     loop {
+        reload.round(&mut context, &mut model)?;
+        let (context, model) = (&context, &model);
+        let jev = reload
+            .settings
+            .compaction
+            .jev(context.inner.providers.credentials());
+        let compactor = Compactor::for_turn(&context.turn, model, jev);
         let transcript = context
             .inner
             .db

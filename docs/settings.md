@@ -48,7 +48,18 @@ Antes de gravar, a tool confere o arquivo mudado como o `trama settings check`: 
 
 Os valores que podem trazer um token voltam redigidos na leitura: os headers dos providers e as variáveis de `env` dos agentes. Cada um é mudado pelo próprio caminho, e um `set` que traz o valor redigido é recusado, para não trocar o valor escondido pelo marcador.
 
-A mudança vale do próximo turno em diante, porque cada turno lê as settings ao começar. A tool só existe no turno de provider: um agente externo, como o Claude Agent, edita os arquivos pelas próprias tools, sem a conferência. Os arquivos continuam editáveis à mão.
+A mudança vale na hora, como qualquer mudança nos arquivos (abaixo). A tool só existe no turno de provider: um agente externo, como o Claude Agent, edita os arquivos pelas próprias tools, sem a conferência. Os arquivos continuam editáveis à mão. Uma edição do agente nativo num arquivo de settings pelo `edit_file` ou pelo `apply_patch` é conferida como no `trama settings check`, e os problemas voltam no resultado da tool.
+
+## Quando a mudança vale
+
+Uma mudança nos arquivos vale na hora no processo que está rodando, venha ela da `trama_settings`, das tools de edição, do terminal ou da pessoa (H53). O turno de provider relê os arquivos no começo de cada rodada:
+
+- `model`: nas threads novas; o turno e as threads que já existem seguem com o modelo delas;
+- `auto_resume`, `sandbox.enabled`, `terminal.max_timeout_ms` e `compaction.*`: na próxima rodada, com o terminal nas chamadas que começam nela;
+- `providers.<id>`: no próximo request, com o provider montado de novo;
+- `agents.<id>`: no próximo turno do agente, que sobe de novo; o turno em andamento termina no processo antigo.
+
+Quem executa o turno também vê a mudança que chega com uma mensagem na fila. Um arquivo que muda para uma versão que não vale (JSON quebrado, chave desconhecida, valor fora do schema ou chave só da instância no workspace) não derruba o turno: o processo segue com a última versão válida dele e avisa uma vez no stderr, com a chave e o arquivo. Um valor que o turno não consegue usar, como um provider custom sem `api`, mantém o que valia, também com aviso. Sem versão válida anterior, o comando sai com 2.
 
 ## Chaves
 

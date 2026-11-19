@@ -149,6 +149,14 @@ impl<O: Write, E: Write> Output<O, E> {
             TurnEvent::SyncFailed { message } => self.note(format_args!(
                 "o checkout não foi sincronizado com a árvore: {message}"
             )),
+            TurnEvent::SettingsRejected { problems } => {
+                self.close_line();
+                for problem in problems {
+                    self.note(format_args!(
+                        "aviso: {problem}; o Trama segue com as settings que valiam antes"
+                    ));
+                }
+            }
             _ => self.thread_event(event),
         }
     }

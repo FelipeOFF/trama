@@ -71,7 +71,7 @@ async fn the_system_prompt_has_the_base_the_model_the_checkout_the_settings_and_
              before writing it. Its `schema` operation returns the schema and the documentation \
              of every setting, also published at \
              https://github.com/FelipeOFF/trama/blob/main/docs/settings.md. A change takes \
-             effect from the next turn.\n\n\
+             effect right away, from the next round of this turn.\n\n\
              ## Environment\n\n\
              This session runs locally, on the person's computer. Commands and file edits take \
              effect there directly."

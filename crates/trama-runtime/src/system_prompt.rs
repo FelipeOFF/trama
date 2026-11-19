@@ -27,7 +27,7 @@ const SETTINGS: &str = "When the person asks to see or change a setting, use the
                         change against the settings schema before writing it. Its `schema` \
                         operation returns the schema and the documentation of every setting, also \
                         published at https://github.com/FelipeOFF/trama/blob/main/docs/settings.md. \
-                        A change takes effect from the next turn.";
+                        A change takes effect right away, from the next round of this turn.";
 
 /// Onde a thread trabalha: a raiz do checkout, a pasta de cada repositório que ela enxerga e a
 /// raiz do workspace, onde ficam as settings dele.

@@ -10,7 +10,8 @@ mod common;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use common::{Cli, TestServer, output, stderr, stdout};
+use common::anthropic::{message_end, message_start, text_block};
+use common::{Cli, Reply, TestServer, output, stderr, stdout, tool_use_block};
 use serde_json::{Value, json};
 use trama_core::SystemClock;
 use trama_db::Db;
@@ -300,4 +301,50 @@ async fn a_run_with_a_settings_file_outside_the_schema_exits_with_two_naming_the
     assert!(error.contains(".trama/settings.json"), "{error}");
     assert!(error.contains("`max_timeout_ms`"), "{error}");
     assert!(server.requests().is_empty());
+}
+
+/// A resposta do modelo que pede o terminal com `command`.
+fn terminal(id: &str, command: &str) -> Reply {
+    Reply::sse(
+        message_start(&format!("msg_{id}"), 10)
+            + &tool_use_block(0, id, "terminal", &json!({ "command": command }))
+            + &message_end("tool_use", 5),
+    )
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_whose_settings_file_turns_invalid_keeps_going_and_warns_once_with_the_key_and_file()
+{
+    let server = TestServer::start().await;
+    let cli = Cli::new();
+    let file = instance_file(&cli);
+    write_settings(&file, &json!({ "auto_resume": true }));
+    let invalid = r#"{ "auto_resume": "sim" }"#;
+    server.reply(terminal(
+        "toolu_1",
+        &format!("printf '%s' '{invalid}' > '{}'", file.display()),
+    ));
+    server.reply(terminal("toolu_2", "true"));
+    server.reply(Reply::sse(
+        message_start("msg_3", 10) + &text_block(0, &["Pronto."]) + &message_end("end_turn", 1),
+    ));
+
+    let run = output(cli.trama(&server).args(["run", "Mude as settings"])).await;
+
+    assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
+    assert_eq!(stdout(&run), "Pronto.\n");
+    let error = stderr(&run);
+    let warnings: Vec<&str> = error
+        .lines()
+        .filter(|line| line.contains("aviso"))
+        .collect();
+    assert_eq!(
+        warnings,
+        [format!(
+            "· aviso: a setting `auto_resume` em {} não vale: precisa ser true ou false; o Trama \
+             segue com as settings que valiam antes",
+            file.display()
+        )],
+        "{error}"
+    );
 }

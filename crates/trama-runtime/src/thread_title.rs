@@ -106,7 +106,7 @@ async fn generate(
     known: SentModel,
 ) -> Result<(), Failed> {
     let material = inner.db.run(move |db| gather(db, thread)).await?;
-    let settings = inner.settings(material.workspace_root.as_deref())?;
+    let settings = inner.live_settings(material.workspace_root.as_deref())?;
     if agents::external(&settings, &sent.provider_id).map_err(RuntimeError::from)? {
         tracing::debug!(%thread, "the agent of the thread gives its title");
         return Ok(());
