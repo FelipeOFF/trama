@@ -1,35 +1,85 @@
 //! O turno de provider em rodadas (H04, H28): cada rodada manda um request montado do transcript
 //! gravado e roda as tools que o modelo pede; o turno termina quando o modelo para sem pedir
-//! tool, e o fim do último stream fecha o turno.
+//! tool, e o fim do último stream fecha o turno. O turno fica reservado para o runtime enquanto
+//! anda (H10), e um limite de uso com horário de volta o deixa em `waiting` até lá (H07, D17).
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use tokio::sync::mpsc;
-use trama_core::{TokenUsage, Turn, TurnState};
+use trama_core::{Timestamp, TokenUsage, Turn, TurnState};
 use trama_db::{Transcript, TurnReply};
 use trama_llm::{CancellationToken, Failure, Outcome, Request};
 
+use crate::lease;
 use crate::model::TurnModel;
 use crate::projection;
 use crate::round::{self, Round, RoundEnd, TurnContext};
 use crate::runtime::Inner;
 use crate::system_prompt;
-use crate::{RuntimeError, TurnEvent, TurnHandle, TurnOutcome};
+use crate::{RuntimeError, Settings, SettingsError, TurnEvent, TurnHandle, TurnOutcome};
+
+/// A setting da retomada automática (D17), ligada por padrão.
+///
+/// Ligada, um limite de uso com horário de volta espera em `waiting` e retoma o turno no horário;
+/// desligada, o turno termina `failed` com o horário gravado.
+pub const AUTO_RESUME_SETTING: &str = "auto_resume";
+
+/// O que as settings do workspace decidem num turno de provider.
+#[derive(Debug, Clone, Copy)]
+pub struct TurnSettings {
+    /// A [`AUTO_RESUME_SETTING`].
+    pub auto_resume: bool,
+}
+
+impl TurnSettings {
+    /// As settings do turno; um valor do tipo errado é recusado com a chave dele.
+    pub fn read(settings: &Settings) -> Result<Self, SettingsError> {
+        Ok(Self {
+            auto_resume: settings.get(AUTO_RESUME_SETTING)?.unwrap_or(true),
+        })
+    }
+}
 
 /// Começa a executar o turno numa task própria. Sem o modelo pronto, como quando o catálogo do
 /// provider falhou, o turno termina com a falha.
-pub fn spawn(inner: Arc<Inner>, turn: Turn, model: Result<TurnModel, Failure>) -> TurnHandle {
+pub fn spawn(
+    inner: Arc<Inner>,
+    turn: Turn,
+    model: Result<TurnModel, Failure>,
+    settings: TurnSettings,
+) -> TurnHandle {
     let (events, receiver) = mpsc::unbounded_channel();
     let cancel = CancellationToken::new();
     let (thread, id) = (turn.thread_id, turn.id);
-    let task = tokio::spawn(run(inner, turn, model, cancel.clone(), events));
+    let task = tokio::spawn(run(inner, turn, model, settings, cancel.clone(), events));
     TurnHandle::new(thread, id, receiver, cancel, task)
 }
 
+/// Reserva o turno e o executa. Se outro processo o encerrou porque a reserva venceu, vale o que
+/// ele gravou.
 async fn run(
     inner: Arc<Inner>,
     turn: Turn,
     model: Result<TurnModel, Failure>,
+    settings: TurnSettings,
+    cancel: CancellationToken,
+    events: mpsc::UnboundedSender<TurnEvent>,
+) -> Result<TurnOutcome, RuntimeError> {
+    lease::run(
+        &inner,
+        turn.id,
+        cancel.clone(),
+        rounds(Arc::clone(&inner), turn, model, settings, cancel, events),
+    )
+    .await
+}
+
+async fn rounds(
+    inner: Arc<Inner>,
+    turn: Turn,
+    model: Result<TurnModel, Failure>,
+    settings: TurnSettings,
     cancel: CancellationToken,
     events: mpsc::UnboundedSender<TurnEvent>,
 ) -> Result<TurnOutcome, RuntimeError> {
@@ -56,6 +106,7 @@ async fn run(
         cancel,
         events,
         root,
+        auto_resume: settings.auto_resume,
     };
     let mut usage = None;
     let mut retry_attempts = 0;
@@ -84,9 +135,63 @@ async fn run(
                     () = context.cancel.cancelled() => (None, TurnState::Cancelled),
                 }
             }
+            RoundEnd::Wait { resume_at, reply } => {
+                if wait_for_limit(&context, reply, resume_at, usage).await? {
+                    continue;
+                }
+                (None, TurnState::Cancelled)
+            }
             RoundEnd::Close { state, reply } => (reply, state),
         };
         return close(&context.inner, &context.turn, reply, state, usage).await;
+    }
+}
+
+/// Espera o limite de uso voltar (H07, D17): grava o turno em `waiting` com a resposta e o uso até
+/// aqui, espera o horário de volta e leva o turno de volta a `streaming`. Devolve `false` se o
+/// turno foi cancelado durante a espera.
+async fn wait_for_limit(
+    context: &TurnContext,
+    reply: TurnReply,
+    resume_at: Timestamp,
+    usage: Option<TokenUsage>,
+) -> Result<bool, RuntimeError> {
+    let (thread, id) = (context.turn.thread_id, context.turn.id);
+    context
+        .inner
+        .db
+        .write(thread, move |db, version| {
+            db.pause_turn(id, Some(reply.clone()), resume_at, usage, version)
+        })
+        .await?;
+    context.notify(TurnEvent::Waiting { resume_at });
+    if !until(context, resume_at).await {
+        return Ok(false);
+    }
+    context
+        .inner
+        .db
+        .write(thread, move |db, version| db.resume_turn(id, version))
+        .await?;
+    context.notify(TurnEvent::Resumed);
+    Ok(true)
+}
+
+/// Espera o relógio chegar a `resume_at`, conferindo-o a cada intervalo: o relógio do sistema
+/// anda enquanto o computador dorme, e a espera do tokio não. Devolve `false` se o turno é
+/// cancelado antes.
+async fn until(context: &TurnContext, resume_at: Timestamp) -> bool {
+    loop {
+        let now = context.inner.clock.now();
+        let left = resume_at.as_millis().saturating_sub(now.as_millis());
+        let Ok(left @ 1..) = u64::try_from(left) else {
+            return true;
+        };
+        let nap = Duration::from_millis(left).min(context.inner.resume_check);
+        tokio::select! {
+            () = tokio::time::sleep(nap) => {}
+            () = context.cancel.cancelled() => return false,
+        }
     }
 }
 

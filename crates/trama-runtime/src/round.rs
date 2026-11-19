@@ -7,13 +7,13 @@ use std::time::Duration;
 
 use tokio::sync::mpsc;
 use tokio::time::MissedTickBehavior;
-use trama_core::{FailureCategory, TokenUsage, Turn, TurnState};
+use trama_core::{FailureCategory, Timestamp, TokenUsage, Turn, TurnState};
 use trama_db::TurnReply;
 use trama_llm::{CancellationToken, EventStream, Failure, Outcome, StreamEnd, StreamEvent};
 
 use crate::recorder::Recorder;
 use crate::runtime::Inner;
-use crate::tools::{Calls, ToolSet};
+use crate::tools::{Calls, Pages, ToolContext, ToolSet};
 use crate::{RuntimeError, TurnEvent};
 
 /// O que as rodadas de um turno dividem.
@@ -25,12 +25,23 @@ pub struct TurnContext {
     pub tools: Arc<ToolSet>,
     /// A raiz do checkout da thread.
     pub root: PathBuf,
+    /// Se um limite de uso com horário de volta espera em `waiting` (D17).
+    pub auto_resume: bool,
 }
 
 impl TurnContext {
+    /// O que as tools do turno enxergam: a raiz do checkout e as saídas guardadas da thread.
+    fn tool_context(&self) -> ToolContext {
+        ToolContext {
+            root: self.root.clone(),
+            pages: Pages::new(self.inner.db.clone(), self.turn.thread_id, self.turn.id),
+            cancel: CancellationToken::new(),
+        }
+    }
+
     /// Manda o evento a quem acompanha o turno. Quem consome pode ter parado de ler; o turno
     /// segue.
-    fn notify(&self, event: TurnEvent) {
+    pub fn notify(&self, event: TurnEvent) {
         let _ = self.events.send(event);
     }
 }
@@ -45,6 +56,13 @@ pub enum RoundEnd {
     /// espera. As tools que terminaram ficam no transcript, as que rodavam foram canceladas, e a
     /// tentativa nova parte do transcript depois da espera (H14).
     Retry { attempt: u32, wait: Duration },
+    /// O provider avisou um limite de uso com horário de volta, e a retomada automática está
+    /// ligada (D17): o turno espera até `resume_at` com esta resposta, que guarda da tentativa só
+    /// as tool calls, como num retry (H14), e a rodada seguinte parte do transcript.
+    Wait {
+        resume_at: Timestamp,
+        reply: TurnReply,
+    },
     /// O turno termina com este estado e esta resposta.
     Close {
         state: TurnState,
@@ -74,7 +92,7 @@ impl<'a> Round<'a> {
         Self {
             context,
             recorder: Recorder::new(context.inner.db.clone(), &context.turn),
-            calls: Calls::new(Arc::clone(&context.tools), context.root.clone()),
+            calls: Calls::new(Arc::clone(&context.tools), context.tool_context()),
             usage: None,
         }
     }
@@ -99,9 +117,23 @@ impl<'a> Round<'a> {
             self.recorder.finish_reply(end.content).await?;
             return self.wait_tools().await;
         }
-        self.stop_tools().await?;
+        if matches!(end.outcome, Outcome::Cancelled) {
+            self.cancel_tools().await?;
+        } else {
+            self.stop_tools().await?;
+        }
+        let state = end_state(end.outcome, self.context.auto_resume);
+        if let TurnState::Waiting { resume_at } = state {
+            let kept = if self.calls.is_empty() {
+                Vec::new()
+            } else {
+                self.recorder.finished()
+            };
+            let reply = self.recorder.closing(kept);
+            return Ok(RoundEnd::Wait { resume_at, reply });
+        }
         Ok(RoundEnd::Close {
-            state: final_state(end.outcome),
+            state,
             reply: Some(self.recorder.closing(end.content)),
         })
     }
@@ -177,7 +209,7 @@ impl<'a> Round<'a> {
                     self.recorder.results(self.calls.results()).await?;
                 }
                 () = self.context.cancel.cancelled() => {
-                    self.stop_tools().await?;
+                    self.cancel_tools().await?;
                     return Ok(RoundEnd::Close { state: TurnState::Cancelled, reply: None });
                 }
             }
@@ -185,7 +217,14 @@ impl<'a> Round<'a> {
         Ok(RoundEnd::Tools)
     }
 
-    /// Cancela as tools que ainda rodam e grava as que terminaram.
+    /// Cancela as tools que ainda rodam com o turno e grava a saída de cada uma, com a de
+    /// cancelamento nas que não tinham terminado (H22).
+    async fn cancel_tools(&mut self) -> Result<(), RuntimeError> {
+        self.calls.cancel().await;
+        self.recorder.results(self.calls.results()).await
+    }
+
+    /// Derruba as tools que ainda rodam, sem saída, e grava as que terminaram.
     async fn stop_tools(&mut self) -> Result<(), RuntimeError> {
         self.calls.abort();
         self.recorder.results(self.calls.results()).await
@@ -209,6 +248,17 @@ fn lost_end() -> StreamEnd {
         outcome: Outcome::Failed(failure),
         content: Vec::new(),
         usage: None,
+    }
+}
+
+/// O estado em que o turno fica com o fim do stream. Um limite de uso com horário de volta espera
+/// até ele quando a retomada automática está ligada, e falha com o horário quando não está (D17).
+fn end_state(outcome: Outcome, auto_resume: bool) -> TurnState {
+    match outcome {
+        Outcome::Failed(failure) if failure.category == FailureCategory::RateLimited => {
+            TurnState::after_usage_limit(failure.resume_at, auto_resume, failure.api_error())
+        }
+        outcome => final_state(outcome),
     }
 }
 

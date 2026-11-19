@@ -114,3 +114,39 @@ fn an_unknown_thread_has_no_session_to_read_or_bind() {
         );
     }
 }
+
+#[test]
+fn upgrading_from_version_ten_keeps_the_session_and_adds_turn_leases() {
+    let mut env = env();
+    let (thread, turn) = env.prompted();
+    let session = binding("sessao-1", Some(turn.id));
+    env.db
+        .bind_session(thread.id, &session, env.version(&thread))
+        .unwrap();
+    let before = env.db.load_transcript(thread.id).unwrap();
+    let conn = rusqlite::Connection::open(env.db_path()).unwrap();
+    conn.execute_batch(
+        "DROP TABLE thread_children;
+         DROP TABLE tool_output_pages;
+         DROP TABLE tool_outputs;
+         ALTER TABLE turns DROP COLUMN lease_expires_at;
+         ALTER TABLE turns DROP COLUMN lease_owner;
+         DELETE FROM schema_migrations WHERE version > 10;
+         PRAGMA user_version = 10;",
+    )
+    .unwrap();
+
+    env.reopen();
+
+    assert_eq!(env.db.info().unwrap().schema_version, 13);
+    assert_eq!(env.db.load_transcript(thread.id).unwrap(), before);
+    assert_eq!(env.db.session_binding(thread.id).unwrap(), Some(session));
+    assert_eq!(env.db.turn_lease(turn.id).unwrap(), None);
+    env.db
+        .claim_turn(
+            turn.id,
+            trama_core::LeaseOwnerId::new(),
+            std::time::Duration::from_secs(30),
+        )
+        .unwrap();
+}

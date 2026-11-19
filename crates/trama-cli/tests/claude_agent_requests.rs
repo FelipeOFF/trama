@@ -317,8 +317,17 @@ async fn ctrl_c_while_asking_gives_up_the_request_and_restores_the_terminal() {
     pty.type_keys(b"\x03");
     let (output, shown) = finish(child, err, shown).await;
 
-    // O Ctrl-C chega ao processo como sempre: ele não termina o turno como concluído.
-    assert!(!output.status.success(), "{shown}");
+    // O pedido vai como `cancelled`, e o Ctrl-C chega ao processo como sempre: o turno é
+    // cancelado, mesmo que o agente falso termine o turno sem atender o cancelamento.
+    assert!(
+        lines(&shown).contains(&"· cancelando o turno (outro Ctrl-C sai agora)"),
+        "{shown}"
+    );
+    assert!(output.status.code().is_some(), "{shown}");
+    assert_eq!(
+        answer(&agent, &json!(7)),
+        json!({"outcome": {"outcome": "cancelled"}})
+    );
     assert!(pty.is_canonical(), "o terminal não voltou ao modo de antes");
 }
 

@@ -61,8 +61,14 @@ impl Recorder {
     /// Deixa na resposta de uma tentativa que falhou só o que fica dela (H14): as tool calls com o
     /// input completo e o raciocínio que as precede.
     pub async fn keep_finished(&mut self) -> Result<(), RuntimeError> {
-        let kept = self.draft.finished_blocks();
+        let kept = self.finished();
         self.write_reply(kept).await
+    }
+
+    /// O que fica da tentativa quando ela é refeita depois de pedir tools (H14): as tool calls com
+    /// o input completo e o raciocínio que as precede.
+    pub fn finished(&self) -> Vec<ContentBlock> {
+        self.draft.finished_blocks()
     }
 
     /// Grava os resultados das tools que terminaram, na ordem dos `tool_use`.

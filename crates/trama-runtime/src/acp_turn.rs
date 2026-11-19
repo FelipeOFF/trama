@@ -24,6 +24,7 @@ use trama_llm::CancellationToken;
 
 use crate::children::Children;
 use crate::claude_agent::{self, model_option};
+use crate::lease;
 use crate::reply::Reply;
 use crate::runtime::Inner;
 use crate::{
@@ -73,6 +74,20 @@ struct AcpTurn {
 
 impl AcpTurn {
     async fn run(mut self, agent: Result<Agent, Failure>) -> Result<TurnOutcome, RuntimeError> {
+        let inner = Arc::clone(&self.inner);
+        lease::run(
+            &inner,
+            self.turn.id,
+            self.cancel.clone(),
+            self.execute(agent),
+        )
+        .await
+    }
+
+    async fn execute(
+        &mut self,
+        agent: Result<Agent, Failure>,
+    ) -> Result<TurnOutcome, RuntimeError> {
         let agent = match agent {
             Ok(agent) => agent,
             Err(failure) => return self.finish(Outcome::Failed(failure)).await,
@@ -88,7 +103,7 @@ impl AcpTurn {
             Some(Err(failure)) => return self.finish(Outcome::Failed(failure)).await,
             None => return self.finish(Outcome::Cancelled).await,
         };
-        let saved = self.bind(place.binding.as_ref(), &session).await?;
+        self.bind(&session).await?;
         self.watch_title(&session);
         let configured = self
             .cancel
@@ -110,14 +125,13 @@ impl AcpTurn {
         let Some((session, stream)) = prompted else {
             return self.finish(Outcome::Cancelled).await;
         };
-        self.follow_session(session, saved, stream, place.checkout_id)
+        self.follow_session(session, stream, place.checkout_id)
             .await
     }
 
     async fn follow_session(
         &mut self,
         session: Session,
-        saved: SessionBinding,
         stream: Result<TurnStream, Failure>,
         checkout: CheckoutId,
     ) -> Result<TurnOutcome, RuntimeError> {
@@ -128,7 +142,7 @@ impl AcpTurn {
         };
         let closed = async {
             let end = end?;
-            self.bind(Some(&saved), &session).await?;
+            self.bind(&session).await?;
             crate::agent_title::sync(&self.inner.db, self.turn.thread_id, &session).await?;
             self.inner
                 .claude_agent
@@ -158,7 +172,7 @@ impl AcpTurn {
     }
 
     /// Fecha o turno antes de o agente receber o prompt.
-    async fn finish(self, outcome: Outcome) -> Result<TurnOutcome, RuntimeError> {
+    async fn finish(&self, outcome: Outcome) -> Result<TurnOutcome, RuntimeError> {
         let closed = self.reply.close(Vec::new(), final_state(outcome)).await?;
         Ok(TurnOutcome { turn: closed })
     }
@@ -182,21 +196,15 @@ impl AcpTurn {
         opened.map_err(|error| claude_agent::failure(&error))
     }
 
-    /// Guarda o vínculo da sessão, se ele mudou desde `saved`, e devolve o vínculo gravado.
-    async fn bind(
-        &self,
-        saved: Option<&SessionBinding>,
-        session: &Session,
-    ) -> Result<SessionBinding, RuntimeError> {
+    /// Guarda o vínculo enquanto este turno está aberto; um executor encerrado não pode
+    /// substituir a sessão do turno seguinte.
+    async fn bind(&self, session: &Session) -> Result<SessionBinding, RuntimeError> {
         let binding = session.binding();
-        if saved == Some(&binding) {
-            return Ok(binding);
-        }
-        let thread = self.turn.thread_id;
+        let (thread, turn) = (self.turn.thread_id, self.turn.id);
         self.inner
             .db
             .write(thread, move |db, version| {
-                db.bind_session(thread, &binding, version)
+                db.bind_turn_session(turn, &binding, version)
             })
             .await
     }

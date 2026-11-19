@@ -67,6 +67,9 @@ fn signed_thinking(index: usize, thinking: &str, signature: &str) -> String {
     ) + &block_stop(index)
 }
 
+/// A saída de uma tool que o cancelamento do turno interrompeu.
+const INTERRUPTED: &str = "Tool call was interrupted by the user.";
+
 /// Os nomes das tools que o request oferece ao modelo.
 fn offered_tools(request: &Value) -> Vec<String> {
     request["tools"]
@@ -115,7 +118,13 @@ async fn a_tool_call_runs_and_the_next_round_sends_the_result_until_the_model_st
     assert_eq!(requests.len(), 2);
     assert_eq!(
         offered_tools(&requests[0].json()),
-        ["read_file", "list_directory", "grep"]
+        [
+            "read_file",
+            "list_directory",
+            "grep",
+            "read_tool_output",
+            "fetch"
+        ]
     );
     assert_eq!(
         requests[1].json()["messages"],
@@ -370,7 +379,7 @@ async fn a_retry_cancels_running_tools_keeps_finished_ones_and_restarts_from_the
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn cancelling_while_a_tool_runs_ends_the_turn_cancelled_with_the_call_unanswered() {
+async fn cancelling_while_a_tool_runs_records_the_interrupted_output_and_ends_cancelled() {
     let server = TestServer::start().await;
     server.reply(Reply::sse(
         message_start("msg_1", 20)
@@ -406,6 +415,135 @@ async fn cancelling_while_a_tool_runs_ends_the_turn_cancelled_with_the_call_unan
                 Role::Assistant,
                 vec![tool_use("toolu_1", "read_file", json!({ "path": "fila" }))]
             ),
+            (Role::User, vec![tool_result("toolu_1", INTERRUPTED, true)]),
         ]
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cancelling_the_stream_while_a_tool_runs_records_the_interrupted_output() {
+    let server = TestServer::start().await;
+    server.reply(
+        Reply::sse(
+            message_start("msg_1", 20)
+                + &tool_use_block(0, "toolu_1", "read_file", &json!({ "path": "fila" }))
+                + &text_block(1, &["Lendo"]),
+        )
+        .ending(Ending::Hang),
+    );
+    let mut env = Env::new(&server).await;
+    let _queue = SlowRead::install(&mut env);
+
+    let mut handle = env.start("Leia a fila").await;
+    let thread = handle.thread();
+    assert_eq!(
+        next(&mut handle).await,
+        Some(tool_started("toolu_1", "read_file", "fila"))
+    );
+    handle.cancel();
+    let (_, outcome) = finish(handle).await;
+
+    assert_eq!(outcome.turn.state, TurnState::Cancelled);
+    let transcript = env.other_connection().load_transcript(thread).unwrap();
+    let messages = &transcript.turns[0].messages;
+    assert_eq!(messages.len(), 3, "{messages:?}");
+    assert_eq!(
+        messages[1].content[0],
+        tool_use("toolu_1", "read_file", json!({ "path": "fila" }))
+    );
+    assert_eq!(
+        messages[2].content,
+        [tool_result("toolu_1", INTERRUPTED, true)]
+    );
+}
+
+struct CancellationOutput(String);
+
+impl Tool for CancellationOutput {
+    fn definition(&self) -> trama_llm::ToolDefinition {
+        trama_llm::ToolDefinition {
+            name: "terminal".to_owned(),
+            description: "Returns its output when cancelled.".to_owned(),
+            input_schema: json!({ "type": "object" }),
+        }
+    }
+
+    fn summary(&self, _: &Value) -> String {
+        String::new()
+    }
+
+    fn records_cancellation(&self) -> bool {
+        true
+    }
+
+    fn run(&self, _: Value, context: ToolContext) -> ToolFuture {
+        let output = self.0.clone();
+        Box::pin(async move {
+            context.cancel.cancelled().await;
+            ToolOutput::error(output)
+        })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_long_cancellation_output_is_paged_and_remains_readable_after_the_turn_closes() {
+    let first = "x".repeat(16 * 1024);
+    let last = "shown so far\nCommand was interrupted by the user";
+    let output = first.clone() + last;
+    for during_stream in [false, true] {
+        let server = TestServer::start().await;
+        let response =
+            message_start("msg_1", 20) + &tool_use_block(0, "toolu_1", "terminal", &json!({}));
+        server.reply(if during_stream {
+            Reply::sse(response).ending(Ending::Hang)
+        } else {
+            Reply::sse(response + &message_end("tool_use", 9))
+        });
+        let mut env = Env::new(&server).await;
+        Arc::get_mut(&mut env.runtime.inner).unwrap().tools =
+            Arc::new(ToolSet::new(vec![Arc::new(CancellationOutput(
+                output.clone(),
+            ))]));
+
+        let mut handle = env.start("Execute o comando").await;
+        let thread = handle.thread();
+        assert_eq!(
+            next(&mut handle).await,
+            Some(tool_started("toolu_1", "terminal", ""))
+        );
+        handle.cancel();
+        let (_, outcome) = finish(handle).await;
+
+        assert_eq!(outcome.turn.state, TurnState::Cancelled);
+        assert_eq!(server.requests().len(), 1);
+        let db = env.other_connection();
+        let transcript = db.load_transcript(thread).unwrap();
+        let [
+            ContentBlock::ToolResult {
+                tool_use_id,
+                content,
+                is_error,
+            },
+        ] = results(&transcript).unwrap()
+        else {
+            panic!("expected the cancellation result");
+        };
+        assert_eq!(tool_use_id, "toolu_1");
+        assert!(is_error);
+        let start = content.find("`out_").expect("expected a retained output") + 1;
+        let retained = &content[start..start + 16];
+        assert_eq!(
+            content,
+            &(first.clone()
+                + &format!(
+                    "\n\n[This output is too long for one result, so it was retained as \
+                     `{retained}` in 2 pages; this is page 1. Read the others with read_tool_output.]"
+                ))
+        );
+        assert_eq!(db.tool_output(thread, retained).unwrap().unwrap().pages, 2);
+        let saved_first = db.tool_output_page(thread, retained, 1).unwrap().unwrap();
+        let saved_last = db.tool_output_page(thread, retained, 2).unwrap().unwrap();
+        assert_eq!(saved_last, last);
+        assert_eq!(saved_first + &saved_last, output);
+    }
 }

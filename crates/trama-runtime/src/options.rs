@@ -1,5 +1,5 @@
 //! O que muda de um runtime para outro: o relógio, o ambiente, a pasta home, a chave das
-//! credenciais, o ritmo das gravações e o ambiente do Claude Agent.
+//! credenciais, o ritmo das gravações e da reserva dos turnos e o ambiente do Claude Agent.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -19,11 +19,28 @@ pub type EnvLookup = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 /// Quanto o parcial da resposta espera entre uma gravação e outra (H20).
 const FLUSH_INTERVAL: Duration = Duration::from_millis(250);
 
+/// De quanto em quanto tempo o turno em `waiting` confere o relógio (D17).
+const RESUME_CHECK: Duration = Duration::from_secs(1);
+
+/// O prazo da reserva de um turno e de quanto em quanto tempo o dono a renova (H10).
+const LEASE: LeaseTiming = LeaseTiming {
+    ttl: Duration::from_secs(30),
+    renew_every: Duration::from_secs(10),
+};
+
+/// O prazo da reserva de um turno e de quanto em quanto tempo o runtime a renova.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LeaseTiming {
+    pub ttl: Duration,
+    pub renew_every: Duration,
+}
+
 /// As opções de um [`crate::Runtime`].
 ///
 /// O padrão usa o relógio do sistema, as variáveis de ambiente e a pasta home do processo, a chave
 /// das credenciais no keychain (ou no arquivo de [`crate::KEY_FILE_VAR`]), grava o parcial a cada
-/// 250 ms e sobe o Claude Agent com o ambiente do login shell da pessoa.
+/// 250 ms e reserva cada turno por 30 s, renovando a reserva a cada 10 s, e confere o horário de
+/// volta de um turno em `waiting` a cada segundo. O Claude Agent usa o ambiente do login shell.
 #[derive(Clone)]
 pub struct Options {
     pub(crate) clock: Arc<dyn Clock>,
@@ -31,6 +48,8 @@ pub struct Options {
     pub(crate) home: Option<PathBuf>,
     pub(crate) keys: SharedKeys,
     pub(crate) flush_interval: Duration,
+    pub(crate) lease: LeaseTiming,
+    pub(crate) resume_check: Duration,
     /// O ambiente do Claude Agent no lugar do login shell.
     pub(crate) agent_environment: Option<BTreeMap<OsString, OsString>>,
 }
@@ -43,6 +62,8 @@ impl Default for Options {
             home: std::env::home_dir(),
             keys: credentials::process_keys(),
             flush_interval: FLUSH_INTERVAL,
+            lease: LEASE,
+            resume_check: RESUME_CHECK,
             agent_environment: None,
         }
     }
@@ -55,6 +76,8 @@ impl fmt::Debug for Options {
             .field("home", &self.home)
             .field("keys", &self.keys)
             .field("flush_interval", &self.flush_interval)
+            .field("lease", &self.lease)
+            .field("resume_check", &self.resume_check)
             .finish_non_exhaustive()
     }
 }
@@ -99,6 +122,22 @@ impl Options {
     #[must_use]
     pub const fn with_flush_interval(mut self, interval: Duration) -> Self {
         self.flush_interval = interval;
+        self
+    }
+
+    /// Troca o prazo da reserva de cada turno e de quanto em quanto tempo o runtime a renova
+    /// enquanto o turno anda (H10).
+    #[must_use]
+    pub const fn with_turn_lease(mut self, ttl: Duration, renew_every: Duration) -> Self {
+        self.lease = LeaseTiming { ttl, renew_every };
+        self
+    }
+
+    /// Troca de quanto em quanto tempo um turno em `waiting` confere o relógio para ver se o
+    /// horário de volta chegou.
+    #[must_use]
+    pub const fn with_resume_check(mut self, every: Duration) -> Self {
+        self.resume_check = every;
         self
     }
 

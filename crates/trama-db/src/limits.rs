@@ -3,10 +3,10 @@
 //! O banco guarda o estado `waiting` e o horário de volta. O agendador que retoma o turno na hora
 //! certa e a configuração da retomada automática entram com o runtime (D17).
 
-use trama_core::{MutationVersion, Timestamp, Turn, TurnId, TurnState};
+use trama_core::{MutationVersion, Timestamp, TokenUsage, Turn, TurnId, TurnState};
 
-use crate::turns::{TURN_COLUMNS, advance_in, load_turn, read_turn};
-use crate::{Db, DbError};
+use crate::turns::{TURN_COLUMNS, advance_in, load_open_turn, load_turn, read_turn, write_reply};
+use crate::{Db, DbError, TurnReply};
 
 impl Db {
     /// Registra que o provider avisou o fim de um limite de uso no turno.
@@ -26,6 +26,28 @@ impl Db {
         self.write(|tx, clock| {
             let next = TurnState::after_usage_limit(resume_at, auto_resume, message.to_owned());
             advance_in(tx, turn, &next, None, expected, clock.now())
+        })
+    }
+
+    /// Põe o turno em `waiting` até `resume_at` com a resposta da tentativa e o uso até aqui, numa
+    /// transação só, como [`Db::close_turn`] faz no fim do turno. É o que o runtime grava quando
+    /// a retomada automática espera um limite de uso (D17). Sem `usage`, o uso gravado fica.
+    pub fn pause_turn(
+        &mut self,
+        turn: TurnId,
+        reply: Option<TurnReply>,
+        resume_at: Timestamp,
+        usage: Option<TokenUsage>,
+        expected: MutationVersion,
+    ) -> Result<Turn, DbError> {
+        self.write(|tx, clock| {
+            let now = clock.now();
+            let current = load_open_turn(tx, turn)?;
+            if let Some(reply) = reply {
+                write_reply(tx, &current, reply, now)?;
+            }
+            let waiting = TurnState::Waiting { resume_at };
+            advance_in(tx, turn, &waiting, usage, expected, now)
         })
     }
 

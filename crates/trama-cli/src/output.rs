@@ -5,6 +5,7 @@ use std::fmt::Display;
 use std::io::Write;
 use std::time::Duration;
 
+use jiff::tz::TimeZone;
 use serde_json::{Value, json};
 use trama_core::external::ExternalEvent;
 use trama_core::{StopReason, ThreadId, Timestamp, TokenUsage, Turn, TurnState};
@@ -46,6 +47,8 @@ pub struct Output<O, E> {
     thinking: Option<usize>,
     /// Se a tentativa em curso já mostrou texto, que a próxima vai repetir.
     shown: bool,
+    /// O fuso em que os horários aparecem: o do sistema.
+    zone: TimeZone,
     /// O que já apareceu do conteúdo externo de um turno do agente.
     external: External,
     /// O que já apareceu das threads filhas dos subagentes (H11).
@@ -56,7 +59,7 @@ pub struct Output<O, E> {
 
 // Uma escrita que falha, como num pipe fechado, não muda o desfecho do turno.
 impl<O: Write, E: Write> Output<O, E> {
-    pub const fn new(out: O, err: E, json: bool) -> Self {
+    pub fn new(out: O, err: E, json: bool) -> Self {
         Self {
             out,
             err,
@@ -64,6 +67,7 @@ impl<O: Write, E: Write> Output<O, E> {
             open_line: false,
             thinking: None,
             shown: false,
+            zone: TimeZone::system(),
             external: External::new(),
             children: Children::new(),
             child_line: None,
@@ -102,6 +106,14 @@ impl<O: Write, E: Write> Output<O, E> {
                 message,
                 ..
             } => self.retrying(*attempt, *wait, message),
+            TurnEvent::Waiting { resume_at } => {
+                self.close_line();
+                let at = self.local_time(*resume_at);
+                self.note(format_args!(
+                    "limite de uso: o turno continua em {at} (Ctrl-C cancela)"
+                ));
+            }
+            TurnEvent::Resumed => self.note("o limite de uso voltou: o turno continua"),
             TurnEvent::External(event) => self.external(event),
             // Sem um terminal para responder, o pedido vai ao agente como `cancelled` quando o
             // evento sai de cena.
@@ -121,13 +133,7 @@ impl<O: Write, E: Write> Output<O, E> {
             TurnEvent::SyncFailed { message } => self.note(format_args!(
                 "o checkout não foi sincronizado com a árvore: {message}"
             )),
-            TurnEvent::ChildStarted {
-                thread,
-                parent,
-                title,
-            } => self.child_started(*thread, *parent, title.as_deref()),
-            TurnEvent::Child { thread, event } => self.child(*thread, event),
-            _ => {}
+            _ => self.child_event(event),
         }
     }
 
@@ -147,17 +153,50 @@ impl<O: Write, E: Write> Output<O, E> {
                 stop: StopReason::Refusal,
             } => self.note("o modelo recusou responder"),
             TurnState::Failed {
-                category, message, ..
-            } => self.error(format_args!("{}: {message}", category.as_str())),
+                category,
+                message,
+                resume_at,
+            } => {
+                self.error(format_args!("{}: {message}", category.as_str()));
+                if let Some(resume_at) = resume_at {
+                    let at = self.local_time(*resume_at);
+                    self.note(format_args!("o limite de uso volta em {at}"));
+                }
+            }
             TurnState::Cancelled => self.note("turno cancelado"),
             _ => {}
         }
+    }
+
+    /// Confirma o primeiro Ctrl-C enquanto o cancelamento ainda está em andamento.
+    pub fn cancelling(&mut self) {
+        self.close_line();
+        self.note("cancelando o turno (outro Ctrl-C sai agora)");
+    }
+
+    /// Avisa que o processo sai no segundo Ctrl-C, sem esperar o turno cancelado terminar.
+    pub fn abandoned(&mut self) {
+        self.close_line();
+        self.note("saindo sem esperar o turno terminar");
     }
 
     /// Mostra um erro no stderr.
     pub fn error(&mut self, error: impl Display) {
         self.close_child_line();
         let _ = writeln!(self.err, "erro: {error}");
+    }
+
+    /// Mostra os eventos das threads filhas dos subagentes.
+    fn child_event(&mut self, event: &TurnEvent) {
+        match event {
+            TurnEvent::ChildStarted {
+                thread,
+                parent,
+                title,
+            } => self.child_started(*thread, *parent, title.as_deref()),
+            TurnEvent::Child { thread, event } => self.child(*thread, event),
+            _ => {}
+        }
     }
 
     /// Um subagente começou a trabalhar: a linha dele fica no nível de quem o abriu.
@@ -265,6 +304,18 @@ impl<O: Write, E: Write> Output<O, E> {
         }
         self.shown = false;
         self.thinking = None;
+    }
+
+    /// O instante no fuso de quem roda o `trama`, como `2026-11-18 15:04:05 -03:00`.
+    fn local_time(&self, at: Timestamp) -> String {
+        jiff::Timestamp::from_millisecond(at.as_millis()).map_or_else(
+            |_| at.as_millis().to_string(),
+            |at| {
+                at.to_zoned(self.zone.clone())
+                    .strftime("%Y-%m-%d %H:%M:%S %:z")
+                    .to_string()
+            },
+        )
     }
 
     /// Termina a linha da resposta que ficou aberta no stdout.
