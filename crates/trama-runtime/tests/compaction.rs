@@ -523,6 +523,91 @@ async fn a_request_over_4_mib_gets_a_summary_even_without_the_window_of_the_mode
     assert!(asked.contains("part of the conversation omitted"));
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn the_summary_keeps_the_conversation_when_input_and_output_share_the_window() {
+    let server = TestServer::start().await;
+    let base_url = server.base_url();
+    let env = Env::with(&server, move |options| {
+        options.with_env(move |name| match name {
+            "OPENROUTER_API_KEY" => Some("chave-openrouter".to_owned()),
+            _ => None,
+        })
+    })
+    .await;
+    let settings = json!({ "providers": { "openrouter": { "base_url": base_url } } });
+    fs::write(env.runtime.instance().settings(), settings.to_string()).unwrap();
+    server.always(
+        "GET",
+        "/models",
+        Reply::json(
+            200,
+            json!({ "data": [{
+        "id": "small", "context_length": 32_768,
+        "top_provider": { "max_completion_tokens": 16_384 }
+    }] }),
+        ),
+    );
+    let answer = |text: &str| {
+        Reply::sse(
+            common::chat::role()
+                + &common::chat::content(text)
+                + &common::chat::finish("stop")
+                + &common::chat::done(),
+        )
+    };
+    server.reply(answer(&long_text(100_000)));
+    server.reply(answer("<summary>Decisão mantida.</summary>"));
+    server.reply(answer("Continuando."));
+    let (thread, _, _) = start(&env, "Decisão: use SQLite", "openrouter/small").await;
+
+    let (_, outcome) = prompt(&env, thread, "Continue", None).await;
+
+    assert_completed(&outcome);
+    let requests = server.requests();
+    assert_eq!(requests.len(), 3);
+    let summary = requests[1].json();
+    let asked = summary["messages"][0]["content"].as_str().unwrap();
+    assert!(asked.contains("Decisão: use SQLite"));
+    assert!(asked.contains("palavra palavra"));
+    assert!(requests[1].body.len() / 4 + 16_384 < 32_768);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_summary_request_fits_after_json_escaping_the_conversation() {
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    server.always(
+        "GET",
+        "/v1/models",
+        listing(vec![without_window(WITHOUT_NATIVE)]),
+    );
+    server.reply(answer(&format!("Começo {} Fim", "\"\\\t".repeat(800_000))));
+    server.reply(answer("<summary>Resumo.</summary>"));
+    server.reply(answer("Continuando."));
+    let (thread, _, _) = start(
+        &env,
+        "Decisão mantida",
+        &format!("anthropic/{WITHOUT_NATIVE}"),
+    )
+    .await;
+
+    let (_, outcome) = prompt(&env, thread, "Continue", None).await;
+
+    assert_completed(&outcome);
+    let requests = server.requests();
+    assert_eq!(requests.len(), 3);
+    assert!(
+        requests[1].body.len() < REQUEST_LIMIT,
+        "{} bytes",
+        requests[1].body.len()
+    );
+    let asked = text_of(&requests[1].json()["messages"][0], 0);
+    assert!(asked.contains("Decisão mantida"));
+    assert!(asked.contains("Começo"));
+    assert!(asked.contains("Fim"));
+    assert!(asked.contains("part of the conversation omitted"));
+}
+
 /// Um ambiente com a `OpenAI` no servidor local, por SSE, além da Anthropic.
 async fn with_openai(server: &TestServer) -> Env {
     let base_url = server.base_url();

@@ -7,7 +7,7 @@ use trama_core::external;
 use trama_core::{CompactionContent, ContentBlock, Message, MessageId, Role};
 use trama_llm::{Intent, Model, Outcome, Request, StreamEvent};
 
-use super::trigger::{REQUEST_LIMIT_BYTES, usable_window};
+use super::trigger::REQUEST_LIMIT_BYTES;
 use super::{Compacted, Job, Method, Pending};
 
 /// O tamanho máximo do resumo.
@@ -20,6 +20,8 @@ const SUMMARY_TOKENS: u32 = 16_384;
 /// Quantos bytes de texto cabem, no pedido de resumo, em cada token da janela que sobra: menos que
 /// os 4 da estimativa, para o texto da conversa caber com folga.
 const BYTES_PER_TOKEN: u64 = 3;
+
+const PROMPT_OVERHEAD: u64 = 4_096;
 
 /// O que vem antes da conversa no pedido de resumo.
 const INTRO: &str = "Below is the transcript of a working session between a person and a coding \
@@ -97,10 +99,15 @@ async fn summarize(job: Job<'_>) -> Compacted {
 /// a 3 bytes por token, e nunca mais que o limite do request.
 fn budget(model: &Model, output: u32) -> usize {
     let ceiling = REQUEST_LIMIT_BYTES - SUMMARY_LIMIT_BYTES;
-    usable_window(model).map_or(ceiling, |usable| {
-        let room = usable
-            .saturating_sub(u64::from(output))
-            .saturating_mul(BYTES_PER_TOKEN);
+    model.context_window.map_or(ceiling, |window| {
+        let input = if model.output_in_window {
+            window.saturating_sub(u64::from(output))
+        } else {
+            window
+        };
+        let room = input
+            .saturating_mul(BYTES_PER_TOKEN)
+            .saturating_sub(PROMPT_OVERHEAD);
         usize::try_from(room).map_or(ceiling, |room| room.min(ceiling))
     })
 }
@@ -143,13 +150,46 @@ fn transcript_text(messages: &[Message]) -> String {
 /// O texto em até `budget` bytes: inteiro quando cabe; senão, o primeiro quarto do orçamento do
 /// começo, onde a tarefa foi pedida, e o resto do fim, onde o trabalho está.
 fn fitted(text: &str, budget: usize) -> String {
-    if text.len() <= budget {
+    if text.chars().map(json_width).sum::<usize>() <= budget {
         return text.to_owned();
     }
-    let room = budget.saturating_sub(OMITTED.len() + 4);
-    let head = floor_boundary(text, room / 4);
-    let tail = ceil_boundary(text, text.len() - (room - head));
+    let Some(room) = budget.checked_sub(OMITTED.len() + 8) else {
+        return text[..prefix(text, budget)].to_owned();
+    };
+    let head = prefix(text, room / 4);
+    let used = text[..head].chars().map(json_width).sum::<usize>();
+    let tail = suffix(text, room - used);
     format!("{}\n\n{OMITTED}\n\n{}", &text[..head], &text[tail..])
+}
+
+const fn json_width(ch: char) -> usize {
+    match ch {
+        '"' | '\\' | '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => 2,
+        '\0'..='\u{1f}' => 6,
+        _ => ch.len_utf8(),
+    }
+}
+
+fn prefix(text: &str, mut budget: usize) -> usize {
+    for (index, ch) in text.char_indices() {
+        let Some(left) = budget.checked_sub(json_width(ch)) else {
+            return index;
+        };
+        budget = left;
+    }
+    text.len()
+}
+
+fn suffix(text: &str, mut budget: usize) -> usize {
+    let mut start = text.len();
+    for (index, ch) in text.char_indices().rev() {
+        let Some(left) = budget.checked_sub(json_width(ch)) else {
+            break;
+        };
+        budget = left;
+        start = index;
+    }
+    start
 }
 
 /// O resumo da resposta: o texto dentro de `<summary></summary>`, ou a resposta inteira sem as
@@ -179,15 +219,6 @@ fn floor_boundary(text: &str, index: usize) -> usize {
     let mut index = index.min(text.len());
     while !text.is_char_boundary(index) {
         index -= 1;
-    }
-    index
-}
-
-/// O menor limite de caractere em `text` a partir de `index`.
-fn ceil_boundary(text: &str, index: usize) -> usize {
-    let mut index = index.min(text.len());
-    while !text.is_char_boundary(index) {
-        index += 1;
     }
     index
 }
