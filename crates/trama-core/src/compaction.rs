@@ -28,7 +28,13 @@ pub enum CompactionContent {
     /// O resumo que o modelo escreveu, nos providers sem compactação nativa.
     Summary { text: String },
     /// A compactação nativa do provider.
-    Native { native: NativeCompaction },
+    Native {
+        native: NativeCompaction,
+        /// Quantos blocos iniciais da resposta seguinte a `through` também foram compactados.
+        /// Zero nos marcadores antigos e quando o bloco nativo abre a resposta.
+        #[serde(default)]
+        response_prefix: usize,
+    },
 }
 
 impl CompactionContent {
@@ -38,9 +44,11 @@ impl CompactionContent {
             Self::Summary { .. } => CompactionMethod::Summary,
             Self::Native {
                 native: NativeCompaction::Anthropic { .. },
+                ..
             } => CompactionMethod::Anthropic,
             Self::Native {
                 native: NativeCompaction::Responses { .. },
+                ..
             } => CompactionMethod::Responses,
         }
     }
@@ -52,18 +60,33 @@ impl CompactionContent {
             Self::Summary { text }
             | Self::Native {
                 native: NativeCompaction::Anthropic { content: text },
+                ..
             } => Some(text),
             Self::Native {
                 native: NativeCompaction::Responses { .. },
+                ..
             } => None,
+        }
+    }
+
+    /// Quantos blocos da resposta após `through` também são substituídos pelo marcador.
+    pub const fn response_prefix(&self) -> usize {
+        match self {
+            Self::Native {
+                response_prefix, ..
+            } => *response_prefix,
+            Self::Summary { .. } => 0,
         }
     }
 }
 
 impl Evolving for CompactionContent {
     const KIND: &'static str = "compaction_content";
-    const CURRENT: u32 = 1;
-    const STEPS: &'static [Step] = &[];
+    const CURRENT: u32 = 2;
+    const STEPS: &'static [Step] = &[Step {
+        from: 1,
+        evolve: Ok,
+    }];
 }
 
 /// Como uma compactação foi feita.
@@ -91,7 +114,7 @@ impl CompactionMethod {
 /// O marcador de uma compactação, gravado no turno em que ela aconteceu (H27).
 ///
 /// Os requests seguintes trocam as mensagens da thread até [`Compaction::through`], inclusive,
-/// pelo [`Compaction::content`].
+/// pelo [`Compaction::content`], que também pode cobrir o começo da resposta seguinte.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Compaction {
     pub id: CompactionId,

@@ -303,7 +303,7 @@ impl Messages {
         // Sem resumo, a API não compactou nada e ignora o bloco.
         if let Some(Some(content)) = self.compactions.remove(&index) {
             let native = NativeCompaction::Anthropic { content };
-            steps.push_back(Step::Event(StreamEvent::Compacted(native)));
+            steps.push_back(Step::Event(StreamEvent::Compacted { index, native }));
         }
         if let Some((thinking, signature)) = self.thinking.remove(&index) {
             // Sem assinatura, o raciocínio fica como os pedaços o montaram.

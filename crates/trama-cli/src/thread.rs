@@ -219,6 +219,7 @@ fn compaction_json(compaction: &Compaction) -> Value {
         "id": compaction.id.to_string(),
         "method": compaction.content.method().as_str(),
         "through": compaction.through.to_string(),
+        "response_prefix": compaction.content.response_prefix(),
         "summary": compaction.content.readable_summary(),
         "created_at": compaction.created_at.as_millis(),
     })

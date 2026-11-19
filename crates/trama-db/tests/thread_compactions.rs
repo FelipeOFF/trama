@@ -25,6 +25,7 @@ fn a_marker_is_read_with_the_transcript_in_its_turn_after_the_database_is_reopen
     let prompt = env.db.load_transcript(thread.id).unwrap().turns[0].messages[0].clone();
     let version = env.version(&thread);
     let native = CompactionContent::Native {
+        response_prefix: 0,
         native: NativeCompaction::Responses {
             id: Some("cmp_1".to_owned()),
             encrypted_content: "cifrado".to_owned(),
@@ -170,5 +171,92 @@ fn a_finished_turn_takes_no_marker() {
     assert!(
         matches!(refused, Err(DbError::TurnClosed { .. })),
         "{refused:?}"
+    );
+}
+
+#[test]
+fn old_markers_are_rewritten_without_changing_the_mutation_version() {
+    let mut env = env();
+    let (thread, turn) = env.streaming();
+    let prompt = env.db.load_transcript(thread.id).unwrap().turns[0].messages[0].id;
+    let content = CompactionContent::Native {
+        native: NativeCompaction::Anthropic {
+            content: "Resumo.".to_owned(),
+        },
+        response_prefix: 0,
+    };
+    let marker = env
+        .db
+        .record_compaction(turn.id, prompt, content, env.version(&thread))
+        .unwrap();
+    let conn = rusqlite::Connection::open(env.db_path()).unwrap();
+    conn.execute(
+        "UPDATE thread_compactions SET content_version = 1,
+        content_json = json_remove(content_json, '$.response_prefix')",
+        [],
+    )
+    .unwrap();
+    let version = env.version(&thread);
+
+    env.reopen();
+    let transcript = env.db.load_transcript(thread.id).unwrap();
+
+    assert_eq!(transcript.turns[0].compactions, [marker]);
+    assert_eq!(env.version(&thread), version);
+    let (stored, content): (u32, String) = conn
+        .query_row(
+            "SELECT content_version, content_json FROM thread_compactions",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(stored, 2);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&content).unwrap()["response_prefix"],
+        0
+    );
+}
+
+#[test]
+fn a_marker_from_a_newer_binary_leaves_all_older_payloads_untouched() {
+    let mut env = env();
+    let (thread, turn) = env.streaming();
+    let prompt = env.db.load_transcript(thread.id).unwrap().turns[0].messages[0].id;
+    let older = env
+        .db
+        .record_compaction(turn.id, prompt, summary("antigo"), env.version(&thread))
+        .unwrap();
+    let newer = env
+        .db
+        .record_compaction(turn.id, prompt, summary("novo"), env.version(&thread))
+        .unwrap();
+    let conn = rusqlite::Connection::open(env.db_path()).unwrap();
+    conn.execute(
+        "UPDATE thread_compactions SET content_version = 1 WHERE id = ?1",
+        [older.id.as_bytes()],
+    )
+    .unwrap();
+    conn.execute(
+        "UPDATE thread_compactions SET content_version = 99 WHERE id = ?1",
+        [newer.id.as_bytes()],
+    )
+    .unwrap();
+    let version = env.version(&thread);
+
+    let loaded = env.db.load_transcript(thread.id);
+
+    assert!(matches!(
+        loaded,
+        Err(DbError::Content(trama_core::EvolutionError::TooNew { .. }))
+    ));
+    assert_eq!(env.version(&thread), version);
+    assert_eq!(
+        conn.query_row(
+            "SELECT content_version FROM thread_compactions WHERE id = ?1",
+            [older.id.as_bytes()],
+            |row| row.get::<_, u32>(0)
+        )
+        .unwrap(),
+        1
     );
 }

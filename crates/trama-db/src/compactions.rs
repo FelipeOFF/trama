@@ -75,10 +75,22 @@ fn in_thread(tx: &Transaction<'_>, message: MessageId, thread: ThreadId) -> Resu
 }
 
 /// Os marcadores da thread por turno, cada lista na ordem em que eles foram gravados.
+#[derive(Default)]
+pub struct LoadedCompactions {
+    pub by_turn: HashMap<TurnId, Vec<Compaction>>,
+    pub evolved: Vec<EvolvedCompaction>,
+}
+
+pub struct EvolvedCompaction {
+    id: CompactionId,
+    from: u32,
+    content: CompactionContent,
+}
+
 pub fn load_compactions(
     tx: &Transaction<'_>,
     thread: ThreadId,
-) -> Result<HashMap<TurnId, Vec<Compaction>>, DbError> {
+) -> Result<LoadedCompactions, DbError> {
     let mut statement = tx.prepare(
         "SELECT id, turn_id, through, content_json, content_version, created_at
          FROM thread_compactions WHERE thread_id = ?1 ORDER BY created_at, rowid",
@@ -93,21 +105,49 @@ pub fn load_compactions(
             row.get::<_, i64>(5)?,
         ))
     })?;
-    let mut compactions: HashMap<TurnId, Vec<Compaction>> = HashMap::new();
+    let mut compactions = LoadedCompactions::default();
     for row in rows {
         let (id, turn, through, json, version, created_at) = row?;
+        let id = CompactionId::from_bytes(&id)?;
+        let decoded = evolution::decode::<CompactionContent>(version, &json)?;
+        if let Some(from) = decoded.evolved_from {
+            compactions.evolved.push(EvolvedCompaction {
+                id,
+                from,
+                content: decoded.value.clone(),
+            });
+        }
         let compaction = Compaction {
-            id: CompactionId::from_bytes(&id)?,
+            id,
             thread_id: thread,
             turn_id: TurnId::from_bytes(&turn)?,
             through: MessageId::from_bytes(&through)?,
-            content: evolution::decode::<CompactionContent>(version, &json)?.value,
+            content: decoded.value,
             created_at: Timestamp::from_millis(created_at),
         };
         compactions
+            .by_turn
             .entry(compaction.turn_id)
             .or_default()
             .push(compaction);
     }
     Ok(compactions)
+}
+
+/// A evolução não muda o conteúdo lógico nem a `mutation_version` (D29).
+pub fn rewrite(db: &Db, evolved: &[EvolvedCompaction]) -> Result<(), DbError> {
+    if evolved.is_empty() {
+        return Ok(());
+    }
+    db.rewrite(|tx| {
+        for row in evolved {
+            let (version, json) = evolution::encode(&row.content)?;
+            tx.execute(
+                "UPDATE thread_compactions SET content_json = ?1, content_version = ?2
+                 WHERE id = ?3 AND content_version = ?4",
+                params![json, version, row.id.as_bytes(), row.from],
+            )?;
+        }
+        Ok(())
+    })
 }

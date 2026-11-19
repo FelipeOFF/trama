@@ -42,10 +42,12 @@ pub enum StreamEvent {
         name: String,
         input: Value,
     },
-    /// O provider compactou a conversa dentro do request (H18): o começo dela, até a resposta,
-    /// fica trocado por este bloco, que volta em [`crate::Request::compacted`]. Não entra no
-    /// conteúdo do fim.
-    Compacted(NativeCompaction),
+    /// O provider compactou a entrada e os blocos desta resposta anteriores a `index` (H18).
+    /// O bloco volta em [`crate::Request::compacted`] e não entra no conteúdo do fim.
+    Compacted {
+        index: usize,
+        native: NativeCompaction,
+    },
     /// O uso de tokens do turno até aqui, com o das tentativas descartadas; substitui o anterior.
     Usage(TokenUsage),
     /// A tentativa falhou com um erro temporário e o request vai ser refeito do zero depois da

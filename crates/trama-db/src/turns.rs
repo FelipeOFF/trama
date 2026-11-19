@@ -9,7 +9,7 @@ use trama_core::{
     TokenUsage, Turn, TurnId, TurnState,
 };
 
-use crate::compactions::load_compactions;
+use crate::compactions::{self, load_compactions};
 use crate::content::{self, Evolved};
 use crate::queue::{enqueue, take_queue};
 use crate::stored::{non_negative, parse, saturated, unknown};
@@ -766,7 +766,7 @@ impl Db {
     /// nela, sem subir a `mutation_version` (D29). Se algum conteúdo não chega à versão atual, a leitura
     /// falha com [`DbError::Content`] e nada é regravado.
     pub fn load_transcript(&self, thread: ThreadId) -> Result<Transcript, DbError> {
-        let (transcript, evolved) = self.read(|tx| {
+        let (transcript, evolved, evolved_compactions) = self.read(|tx| {
             let thread = load_thread(tx, thread)?;
             let mut messages: HashMap<TurnId, Vec<Message>> = HashMap::new();
             let mut evolved = Vec::new();
@@ -794,7 +794,7 @@ impl Db {
                 .map(|row| {
                     let turn = row?.into_turn()?;
                     let messages = messages.remove(&turn.id).unwrap_or_default();
-                    let compactions = compactions.remove(&turn.id).unwrap_or_default();
+                    let compactions = compactions.by_turn.remove(&turn.id).unwrap_or_default();
                     Ok(TurnRecord {
                         turn,
                         messages,
@@ -802,9 +802,10 @@ impl Db {
                     })
                 })
                 .collect::<Result<_, DbError>>()?;
-            Ok((Transcript { thread, turns }, evolved))
+            Ok((Transcript { thread, turns }, evolved, compactions.evolved))
         })?;
         content::rewrite(self, "messages", &evolved)?;
+        compactions::rewrite(self, &evolved_compactions)?;
         Ok(transcript)
     }
 

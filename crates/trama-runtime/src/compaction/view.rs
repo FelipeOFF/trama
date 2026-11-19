@@ -34,18 +34,26 @@ pub fn of(mut messages: Vec<Message>, compactions: &[Compaction], api: Option<Na
         let index = messages
             .iter()
             .position(|message| message.id == compaction.through)?;
-        Some((index, start, compaction.through))
+        Some((
+            index,
+            start,
+            compaction.through,
+            compaction.content.response_prefix(),
+        ))
     });
-    let Some((index, start, through)) = applied else {
+    let Some((index, start, through, prefix)) = applied else {
         return View {
-            messages: projection::messages(messages),
+            messages: projection::messages(messages, &[]),
             ..View::default()
         };
     };
     let mut kept = messages.split_off(index + 1);
-    drop_orphan_results(&mut kept);
+    let pending_calls = drop_response_prefix(&mut kept, prefix);
+    if prefix == 0 {
+        drop_orphan_results(&mut kept);
+    }
     let replaced = messages.swap_remove(index);
-    let mut messages = projection::messages(kept);
+    let mut messages = projection::messages(kept, &pending_calls);
     let native = match start {
         Start::Native(native) => Some(native),
         Start::Summary(summary) => {
@@ -70,7 +78,7 @@ enum Start {
 fn start(content: &CompactionContent, api: Option<NativeApi>) -> Option<Start> {
     match content {
         CompactionContent::Summary { text } => Some(Start::Summary(text.clone())),
-        CompactionContent::Native { native } => match (native, api) {
+        CompactionContent::Native { native, .. } => match (native, api) {
             (NativeCompaction::Anthropic { .. }, Some(NativeApi::Anthropic))
             | (NativeCompaction::Responses { .. }, Some(NativeApi::Responses)) => {
                 Some(Start::Native(native.clone()))
@@ -79,6 +87,29 @@ fn start(content: &CompactionContent, api: Option<NativeApi>) -> Option<Start> {
             (NativeCompaction::Responses { .. }, _) => None,
         },
     }
+}
+
+fn drop_response_prefix(kept: &mut Vec<Message>, prefix: usize) -> Vec<String> {
+    if prefix == 0 {
+        return Vec::new();
+    }
+    let Some(first) = kept
+        .first_mut()
+        .filter(|first| first.role == Role::Assistant)
+    else {
+        return Vec::new();
+    };
+    let count = prefix.min(first.content.len());
+    let calls = first
+        .content
+        .drain(..count)
+        .filter_map(|block| match block {
+            ContentBlock::ToolUse { id, .. } => Some(id),
+            _ => None,
+        })
+        .collect();
+    kept.retain(|message| !message.content.is_empty());
+    calls
 }
 
 /// Tira da primeira mensagem da pessoa os resultados de tool calls que ficaram para trás.

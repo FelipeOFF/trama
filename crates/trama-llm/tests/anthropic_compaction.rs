@@ -134,7 +134,7 @@ async fn a_compaction_block_in_the_stream_arrives_whole_and_stays_out_of_the_con
     let compacted: Vec<_> = events
         .iter()
         .filter_map(|event| match event {
-            StreamEvent::Compacted(native) => Some(native.clone()),
+            StreamEvent::Compacted { native, .. } => Some(native.clone()),
             _ => None,
         })
         .collect();
@@ -167,7 +167,7 @@ async fn a_compaction_block_without_a_summary_compacts_nothing() {
     assert!(
         !events
             .iter()
-            .any(|event| matches!(event, StreamEvent::Compacted(_))),
+            .any(|event| matches!(event, StreamEvent::Compacted { .. })),
         "{events:?}"
     );
 }

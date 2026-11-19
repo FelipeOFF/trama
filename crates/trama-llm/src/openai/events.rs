@@ -366,7 +366,10 @@ impl Responses {
                     id,
                     encrypted_content,
                 };
-                steps.push_back(Step::Event(StreamEvent::Compacted(native)));
+                steps.push_back(Step::Event(StreamEvent::Compacted {
+                    index: output_index,
+                    native,
+                }));
             }
             Item::Compaction { .. } | Item::Message { .. } | Item::Other => {}
         }

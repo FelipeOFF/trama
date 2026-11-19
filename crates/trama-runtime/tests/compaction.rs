@@ -204,6 +204,7 @@ async fn a_native_compaction_is_a_marker_and_the_next_round_starts_from_it() {
     assert_eq!(
         marker.content,
         CompactionContent::Native {
+            response_prefix: 0,
             native: NativeCompaction::Anthropic {
                 content: "Resumo da conversa.".to_owned()
             }
@@ -688,6 +689,7 @@ async fn openai_requests_ask_for_the_server_compaction_and_the_next_turn_starts_
     assert_eq!(
         transcript.turns[0].compactions[0].content,
         CompactionContent::Native {
+            response_prefix: 0,
             native: NativeCompaction::Responses {
                 id: Some("cmp_1".to_owned()),
                 encrypted_content: "cifrado".to_owned()
@@ -847,4 +849,267 @@ async fn an_empty_summary_is_a_failed_compaction() {
     );
     let transcript = env.other_connection().load_transcript(thread).unwrap();
     assert!(transcript.turns[1].compactions.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_or_unfinished_summary_never_replaces_the_conversation() {
+    for stop in ["refusal", "max_tokens", "tool_use"] {
+        let server = TestServer::start().await;
+        let env = Env::new(&server).await;
+        server.always(
+            "GET",
+            "/v1/models",
+            listing(vec![with_window(WITHOUT_NATIVE, 20_000)]),
+        );
+        server.reply(answer(&long_text(100_000)));
+        server.reply(Reply::sse(
+            message_start("msg_summary", 12)
+                + &text_block(0, &["<summary>Resposta incompleta"])
+                + &message_end(stop, 3),
+        ));
+        server.reply(answer("Continuando."));
+        let (thread, _, _) = start(
+            &env,
+            "Decisão original",
+            &format!("anthropic/{WITHOUT_NATIVE}"),
+        )
+        .await;
+
+        let (events, outcome) = prompt(&env, thread, "Continue", None).await;
+
+        assert_completed(&outcome);
+        assert_eq!(outcome.turn.usage, Some(usage(24, 6)));
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, TurnEvent::CompactionFailed { .. })),
+            "{stop}"
+        );
+        let transcript = env.other_connection().load_transcript(thread).unwrap();
+        assert!(transcript.turns[1].compactions.is_empty(), "{stop}");
+        let sent = server.requests()[2].json();
+        assert_eq!(text_of(&sent["messages"][0], 0), "Decisão original");
+        assert_eq!(text_of(&sent["messages"][1], 0), long_text(100_000));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_window_without_room_for_the_transcript_does_not_create_an_uninformed_summary() {
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    server.always(
+        "GET",
+        "/v1/models",
+        listing(vec![with_window(WITHOUT_NATIVE, 1_000)]),
+    );
+    server.reply(answer(&long_text(8_000)));
+    server.reply(answer("<summary>Resposta sem contexto.</summary>"));
+    server.reply(answer("Continuando."));
+    let (thread, _, _) = start(
+        &env,
+        "Decisão original",
+        &format!("anthropic/{WITHOUT_NATIVE}"),
+    )
+    .await;
+
+    let (events, outcome) = prompt(&env, thread, "Continue", None).await;
+
+    assert_completed(&outcome);
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, TurnEvent::CompactionFailed { .. }))
+    );
+    assert_eq!(server.requests().len(), 2);
+    assert_eq!(
+        text_of(&server.requests()[1].json()["messages"][0], 0),
+        "Decisão original"
+    );
+    assert!(
+        env.other_connection()
+            .load_transcript(thread)
+            .unwrap()
+            .turns[1]
+            .compactions
+            .is_empty()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_existing_summary_is_compacted_again_when_the_new_window_cannot_hold_it() {
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    server.always(
+        "GET",
+        "/v1/models",
+        listing(vec![
+            with_window(WITHOUT_NATIVE, 20_000),
+            with_window("small", 8_000),
+        ]),
+    );
+    server.reply(answer(&long_text(100_000)));
+    server.reply(answer(&format!(
+        "<summary>Decisão mantida {}</summary>",
+        long_text(60_000)
+    )));
+    server.reply(common::anthropic::api_error(
+        400,
+        "invalid_request_error",
+        "recusado",
+    ));
+    server.reply(answer("<summary>Resumo menor.</summary>"));
+    server.reply(answer("Continuando."));
+    let (thread, _, _) = start(
+        &env,
+        "Decisão original",
+        &format!("anthropic/{WITHOUT_NATIVE}"),
+    )
+    .await;
+    let (_, failed) = prompt(&env, thread, "Continue", None).await;
+    assert!(matches!(failed.turn.state, TurnState::Failed { .. }));
+
+    let (events, outcome) = prompt(&env, thread, "Retome", Some("anthropic/small")).await;
+
+    assert_completed(&outcome);
+    assert_eq!(compactions(&events), [CompactionMethod::Summary]);
+    let requests = server.requests();
+    assert_eq!(requests.len(), 5);
+    assert!(text_of(&requests[3].json()["messages"][0], 0).contains("Decisão mantida"));
+    let transcript = env.other_connection().load_transcript(thread).unwrap();
+    let previous = &transcript.turns[1].compactions[0];
+    let current = &transcript.turns[2].compactions[0];
+    assert_eq!(current.through, previous.through);
+    assert_eq!(current.content.readable_summary(), Some("Resumo menor."));
+    let sent = requests[4].json();
+    assert!(text_of(&sent["messages"][0], 0).contains("Resumo menor."));
+    assert!(!sent.to_string().contains("palavra palavra"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn native_compaction_in_the_middle_of_a_response_keeps_only_the_following_blocks() {
+    let server = TestServer::start().await;
+    let env = with_openai(&server).await;
+    server.reply(Reply::sse(
+        openai::created("resp_1")
+            + &openai::message_item(0, "msg_before", &["Antes."])
+            + &openai::reasoning_item(1, "rs_before", &[&["Raciocínio antigo."]], Some("antigo"))
+            + &openai::compaction_item(2, "cmp_1", "cifrado")
+            + &openai::message_item(3, "msg_after", &["Depois."])
+            + &openai::completed(
+                "resp_1",
+                json!([
+                    openai::message_json("msg_before", "Antes."),
+                    openai::reasoning_json("rs_before", &["Raciocínio antigo."], Some("antigo")),
+                    openai::compaction_json("cmp_1", "cifrado"),
+                    openai::message_json("msg_after", "Depois."),
+                ]),
+                openai::usage_json(3, 0, 2),
+            ),
+    ));
+    server.reply(responses_answer("Continuando."));
+    let (thread, _, _) = start(&env, "Oi", "openai/gpt-5.5").await;
+
+    let (_, outcome) = prompt(&env, thread, "Continue", None).await;
+
+    assert_completed(&outcome);
+    assert_eq!(
+        server.requests()[1].json()["input"],
+        json!([
+            openai::compaction_json("cmp_1", "cifrado"),
+            { "type": "message", "role": "assistant", "content": "Depois." },
+            { "type": "message", "role": "user", "content": "Continue" },
+        ])
+    );
+    let transcript = env.other_connection().load_transcript(thread).unwrap();
+    let reply = &transcript.turns[0].messages[1].content;
+    assert_eq!(reply.len(), 3);
+    assert_eq!(reply[0], text_blocks("Antes.")[0]);
+    assert_eq!(reply[2], text_blocks("Depois.")[0]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_last_native_marker_covers_only_the_blocks_before_it_even_with_unused_indices() {
+    for after in [false, true] {
+        let server = TestServer::start().await;
+        let env = with_openai(&server).await;
+        let mut body = openai::created("resp_1")
+            + &openai::event(
+                json!({ "type": "response.output_item.done", "output_index": 0,
+                "item": { "type": "future_item" } }),
+            )
+            + &openai::message_item(1, "msg_before", &["Antes."])
+            + &openai::compaction_item(2, "cmp_old", "velho")
+            + &openai::message_item(3, "msg_between", &["Entre."])
+            + &openai::compaction_item(4, "cmp_last", "novo");
+        if after {
+            body += &openai::message_item(5, "msg_after", &["Depois."]);
+        }
+        body += &openai::completed("resp_1", json!([]), openai::usage_json(3, 0, 2));
+        server.reply(Reply::sse(body));
+        server.reply(responses_answer("Continuando."));
+        let (thread, _, _) = start(&env, "Oi", "openai/gpt-5.5").await;
+
+        prompt(&env, thread, "Continue", None).await;
+
+        let mut expected = vec![openai::compaction_json("cmp_last", "novo")];
+        if after {
+            expected.push(json!({ "type": "message", "role": "assistant", "content": "Depois." }));
+        }
+        expected.push(json!({ "type": "message", "role": "user", "content": "Continue" }));
+        assert_eq!(server.requests()[1].json()["input"], json!(expected));
+        let transcript = env.other_connection().load_transcript(thread).unwrap();
+        let record = &transcript.turns[0];
+        assert_eq!(record.compactions.len(), 1);
+        assert_eq!(record.compactions[0].content.response_prefix(), 2);
+        assert_eq!(record.messages[1].content.len(), if after { 3 } else { 2 });
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn results_that_arrive_after_compaction_survive_even_when_the_call_was_compacted() {
+    for keep_call in [false, true] {
+        let server = TestServer::start().await;
+        let env = with_openai(&server).await;
+        let mut body = openai::created("resp_1")
+            + &openai::function_call_item(0, "old_call", "list_directory", &["{}"])
+            + &openai::compaction_item(1, "cmp_1", "cifrado")
+            + &openai::message_item(2, "msg_after", &["Depois."]);
+        if keep_call {
+            body += &openai::function_call_item(3, "new_call", "list_directory", &["{}"]);
+        }
+        body += &openai::completed("resp_1", json!([]), openai::usage_json(3, 0, 2));
+        server.reply(Reply::sse(body));
+        server.reply(responses_answer("Pronto."));
+
+        let (thread, _, outcome) = start(&env, "Liste os arquivos", "openai/gpt-5.5").await;
+
+        assert_completed(&outcome);
+        let sent = server.requests()[1].json();
+        let input = sent["input"].as_array().unwrap();
+        assert_eq!(input[0], openai::compaction_json("cmp_1", "cifrado"));
+        assert_eq!(
+            input[1],
+            json!({ "type": "message", "role": "assistant", "content": "Depois." })
+        );
+        assert!(
+            !input
+                .iter()
+                .any(|item| item["type"] == "function_call" && item["call_id"] == "old_call")
+        );
+        assert_eq!(input.len(), if keep_call { 5 } else { 3 });
+        let old_result = if keep_call { &input[3] } else { &input[2] };
+        assert_eq!(old_result["type"], "function_call_output");
+        assert_eq!(old_result["call_id"], "old_call");
+        if keep_call {
+            assert_eq!(input[2]["type"], "function_call");
+            assert_eq!(input[2]["call_id"], "new_call");
+            assert_eq!(input[4]["type"], "function_call_output");
+            assert_eq!(input[4]["call_id"], "new_call");
+        }
+        let transcript = env.other_connection().load_transcript(thread).unwrap();
+        assert!(transcript.turns[0].messages[1].content.iter().any(|block|
+            matches!(block, trama_core::ContentBlock::ToolUse { id, .. } if id == "old_call")));
+        assert!(transcript.turns[0].messages[2].content.iter().any(|block|
+            matches!(block, trama_core::ContentBlock::ToolResult { tool_use_id, .. } if tool_use_id == "old_call")));
+    }
 }

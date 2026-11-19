@@ -4,7 +4,7 @@
 use std::fmt::Write as _;
 
 use trama_core::external;
-use trama_core::{CompactionContent, ContentBlock, Message, MessageId, Role};
+use trama_core::{CompactionContent, ContentBlock, Message, MessageId, Role, StopReason};
 use trama_llm::{Intent, Model, Outcome, Request, StreamEvent};
 
 use super::trigger::REQUEST_LIMIT_BYTES;
@@ -46,6 +46,12 @@ async fn summarize(job: Job<'_>) -> Compacted {
         &transcript_text(job.messages),
         budget(&job.model.model, output),
     );
+    if transcript.is_empty() {
+        return Compacted::Failed {
+            message: "a janela do modelo não comporta a conversa no pedido de resumo".to_owned(),
+            usage: None,
+        };
+    }
     let prompt = format!(
         "{INTRO}\n\n<transcript>\n{transcript}</transcript>\n\n{}",
         trama_llm::COMPACTION_PROMPT
@@ -77,6 +83,12 @@ async fn summarize(job: Job<'_>) -> Compacted {
         };
     };
     match end.outcome {
+        Outcome::Completed {
+            stop: StopReason::Refusal | StopReason::MaxTokens | StopReason::ToolUse,
+        } => Compacted::Failed {
+            message: "o modelo não concluiu o resumo".to_owned(),
+            usage: end.usage,
+        },
         Outcome::Completed { .. } => match summary(&end.content) {
             Some(text) => Compacted::Done {
                 content: CompactionContent::Summary { text },

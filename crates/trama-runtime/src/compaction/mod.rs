@@ -17,8 +17,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use trama_core::{
-    Compaction, CompactionContent, Message, MessageId, NativeCompaction, Role, TokenUsage, Turn,
-    TurnState,
+    Compaction, CompactionContent, Message, MessageId, Role, TokenUsage, Turn, TurnState,
 };
 use trama_db::Transcript;
 use trama_llm::{CancellationToken, Model, Request};
@@ -150,7 +149,13 @@ impl Compactor {
         let mut usage = None;
         if self.due(size) {
             match self
-                .compact(context, model, &messages, &compactions)
+                .compact(
+                    context,
+                    model,
+                    &messages,
+                    &compactions,
+                    !size.fits(self.usable),
+                )
                 .await?
             {
                 Step::Compacted { marker, used } => {
@@ -183,9 +188,8 @@ impl Compactor {
     /// provider sem compactação nativa, quando o request chega ao gatilho ou passa do limite de
     /// tamanho.
     fn due(&self, size: Size) -> bool {
-        let fits = self.usable.is_none_or(|usable| size.tokens < usable);
         let reached = size.oversized || self.compact_at.is_some_and(|at| size.tokens >= at);
-        !fits || (self.native.is_none() && reached)
+        !size.fits(self.usable) || (self.native.is_none() && reached)
     }
 
     /// O gatilho que o request pede à compactação nativa.
@@ -207,13 +211,14 @@ impl Compactor {
         model: &TurnModel,
         messages: &[Message],
         compactions: &[Compaction],
+        refit: bool,
     ) -> Result<Step, RuntimeError> {
         let Some(cut) = cut(messages) else {
             return Ok(Step::Skipped { used: None });
         };
         let through = messages[cut].id;
         let compacted = view::of(messages[..=cut].to_vec(), compactions, None);
-        if compacted.through == Some(through) {
+        if compacted.through == Some(through) && !refit {
             // O último marcador já troca tudo até o corte.
             return Ok(Step::Skipped { used: None });
         }
@@ -245,11 +250,11 @@ impl Compactor {
     /// compactação inacabada fica de fora.
     pub async fn finish_round(
         context: &TurnContext,
-        compacted: Option<NativeCompaction>,
+        compacted: Option<CompactionContent>,
         through: Option<MessageId>,
         end: &RoundEnd,
     ) -> Result<(), RuntimeError> {
-        let (Some(native), Some(through)) = (compacted, through) else {
+        let (Some(content), Some(through)) = (compacted, through) else {
             return Ok(());
         };
         let finished = matches!(
@@ -261,7 +266,7 @@ impl Compactor {
                 }
         );
         if finished {
-            record(context, through, CompactionContent::Native { native }).await?;
+            record(context, through, content).await?;
         }
         Ok(())
     }
@@ -291,6 +296,10 @@ struct Size {
 }
 
 impl Size {
+    fn fits(self, usable: Option<u64>) -> bool {
+        usable.is_none_or(|usable| self.tokens < usable)
+    }
+
     fn of(request: &Request) -> Self {
         let bytes = serde_json::to_vec(request).map_or(0, |json| json.len());
         Self {

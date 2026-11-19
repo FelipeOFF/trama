@@ -109,7 +109,7 @@ async fn a_compaction_item_in_the_stream_arrives_and_stays_out_of_the_content() 
     let compacted: Vec<_> = events
         .iter()
         .filter_map(|event| match event {
-            StreamEvent::Compacted(native) => Some(native.clone()),
+            StreamEvent::Compacted { native, .. } => Some(native.clone()),
             _ => None,
         })
         .collect();

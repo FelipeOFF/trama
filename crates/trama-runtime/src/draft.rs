@@ -57,7 +57,7 @@ impl Draft {
                 (*index, true)
             }
             StreamEvent::MessageStart { .. }
-            | StreamEvent::Compacted(_)
+            | StreamEvent::Compacted { .. }
             | StreamEvent::Usage(_)
             | StreamEvent::Retrying { .. }
             | StreamEvent::End(_) => return false,
@@ -86,6 +86,10 @@ impl Draft {
             .iter()
             .filter_map(|index| self.blocks.get(index).cloned())
             .collect()
+    }
+
+    pub fn prefix_len(&self, index: usize) -> usize {
+        self.blocks.range(..index).count()
     }
 
     /// Os blocos, em ordem, se mudaram desde a última vez que foram pedidos.

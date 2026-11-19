@@ -266,6 +266,7 @@ fn a_marker_over_an_earlier_turn_opens_its_turn_and_a_cipher_is_not_shown() {
         text: "Resumo.\n".to_owned(),
     };
     let cipher = CompactionContent::Native {
+        response_prefix: 0,
         native: NativeCompaction::Responses {
             id: None,
             encrypted_content: "cifrado".to_owned(),
@@ -299,5 +300,6 @@ fn a_marker_over_an_earlier_turn_opens_its_turn_and_a_cipher_is_not_shown() {
     assert_eq!(compactions[0]["through"], earlier.to_string());
     assert_eq!(compactions[1]["method"], "responses");
     assert_eq!(compactions[1]["summary"], json!(null));
+    assert_eq!(compactions[1]["response_prefix"], 0);
     assert_eq!(json["turns"][0]["compactions"], json!([]));
 }

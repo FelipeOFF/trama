@@ -10,7 +10,7 @@ pub const DID_NOT_COMPLETE: &str = "Tool call did not complete.";
 ///
 /// A mensagem seguinte a uma resposta com tool calls traz primeiro os resultados delas, na ordem
 /// das calls; uma call sem resultado gravado vira [`DID_NOT_COMPLETE`].
-pub fn messages(messages: Vec<Message>) -> Vec<Message> {
+pub fn messages(messages: Vec<Message>, compacted_calls: &[String]) -> Vec<Message> {
     let mut messages = messages.into_iter().peekable();
     let mut projected = Vec::new();
     while let Some(message) = messages.next() {
@@ -20,7 +20,7 @@ pub fn messages(messages: Vec<Message>) -> Vec<Message> {
             continue;
         }
         let next = messages.next_if(|next| next.role == Role::User);
-        let answer = answered(&message, &calls, next);
+        let answer = answered(&message, &calls, next, compacted_calls);
         projected.push(message);
         projected.push(answer);
     }
@@ -44,7 +44,12 @@ fn tool_calls(message: &Message) -> Vec<String> {
 
 /// A mensagem que responde às calls: um resultado por call, na ordem delas, e depois o resto da
 /// mensagem da pessoa que veio em seguida, se veio.
-fn answered(asking: &Message, calls: &[String], next: Option<Message>) -> Message {
+fn answered(
+    asking: &Message,
+    calls: &[String],
+    next: Option<Message>,
+    compacted_calls: &[String],
+) -> Message {
     let mut answer = next.unwrap_or_else(|| Message {
         id: MessageId::new(),
         role: Role::User,
@@ -55,10 +60,11 @@ fn answered(asking: &Message, calls: &[String], next: Option<Message>) -> Messag
         .content
         .into_iter()
         .partition(|block| matches!(block, ContentBlock::ToolResult { .. }));
-    let mut content: Vec<_> = calls
-        .iter()
-        .map(|id| take_result(&mut results, id))
-        .collect();
+    // A compactação pode preceder os resultados de calls emitidas no mesmo stream.
+    let mut content: Vec<_> = results.iter().filter(|block| {
+        matches!(block, ContentBlock::ToolResult { tool_use_id, .. } if compacted_calls.contains(tool_use_id))
+    }).cloned().collect();
+    content.extend(calls.iter().map(|id| take_result(&mut results, id)));
     content.extend(rest);
     answer.content = content;
     answer
