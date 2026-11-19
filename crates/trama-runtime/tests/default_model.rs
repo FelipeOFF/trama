@@ -64,14 +64,14 @@ fn all_on(server: &TestServer) -> Value {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_default_is_the_first_model_of_the_catalog_and_the_turn_reads_the_catalog_once() {
+async fn the_default_comes_from_the_catalog_and_the_turn_reads_the_catalog_once() {
     let server = TestServer::start().await;
     let env = Env::new(&server).await;
     server.always(
         "GET",
         "/v1/models",
         listing(vec![
-            listed("claude-nova", 64_000),
+            listed("claude-opus-6", 64_000),
             listed("claude-opus-5-5", 32_000),
         ]),
     );
@@ -83,12 +83,65 @@ async fn the_default_is_the_first_model_of_the_catalog_and_the_turn_reads_the_ca
     let listings_before_the_turn = server.fixed_requests().len();
     let (_, outcome) = finish(env.start("Oi").await).await;
 
-    assert_eq!(default, "anthropic/claude-nova");
-    assert_eq!(outcome.turn.model.model_id, "claude-nova");
+    assert_eq!(default, "anthropic/claude-opus-6");
+    assert_eq!(outcome.turn.model.model_id, "claude-opus-6");
     let request = server.requests()[0].json();
-    assert_eq!(request["model"], "claude-nova");
+    assert_eq!(request["model"], "claude-opus-6");
     assert_eq!(request["max_tokens"], 64_000);
     assert_eq!(server.fixed_requests().len(), listings_before_the_turn + 1);
+}
+
+/// Um modelo da listagem da Anthropic na linha dada.
+fn in_line(id: &str, line: &str) -> Value {
+    let mut model = listed(id, 32_000);
+    model["line"] = json!(line);
+    model
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_default_of_anthropic_is_the_newest_opus_even_when_a_smaller_line_is_newer() {
+    let default_with = |models: Vec<Value>| async move {
+        let server = TestServer::start().await;
+        let env = Env::new(&server).await;
+        server.always("GET", "/v1/models", listing(models));
+        default_of(&env).await
+    };
+
+    let defaults = [
+        default_with(vec![
+            in_line("claude-haiku-6", "haiku"),
+            in_line("claude-opus-6", "opus"),
+            in_line("claude-opus-5-5", "opus"),
+        ])
+        .await,
+        default_with(vec![
+            listed("claude-haiku-6", 32_000),
+            listed("claude-fable-6", 32_000),
+            listed("claude-opus-5-5", 32_000),
+        ])
+        .await,
+        default_with(vec![
+            in_line("claude-haiku-6", "haiku"),
+            in_line("claude-orion-1", "opus"),
+            in_line("claude-opus-5-5", "opus"),
+        ])
+        .await,
+        default_with(vec![
+            in_line("claude-haiku-6", "haiku"),
+            in_line("claude-sonnet-6", "sonnet"),
+        ])
+        .await,
+    ];
+
+    assert_eq!(
+        defaults,
+        [
+            "anthropic/claude-opus-6",
+            "anthropic/claude-opus-5-5",
+            "anthropic/claude-orion-1",
+            "anthropic/claude-haiku-6",
+        ]
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

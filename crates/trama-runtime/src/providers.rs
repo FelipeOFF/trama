@@ -115,49 +115,81 @@ impl Builtin {
         }
     }
 
-    /// A família principal do provider cuja listagem não vem numa ordem que aponte o padrão: a
-    /// linha do modelo da tabela local.
+    /// Como achar o padrão na listagem do provider (H51). A família principal é a linha do
+    /// modelo da tabela local.
     ///
-    /// As outras listagens têm ordem: a Anthropic lista do modelo mais novo ao mais antigo, o
-    /// catálogo do `ChatGPT` vem pela prioridade dele, o Copilot põe primeiro o padrão que marca e
-    /// o `OpenCode` lista na ordem que publica para o plano.
-    const fn unordered_family(self) -> Option<Family> {
+    /// O catálogo do `ChatGPT` vem pela prioridade dele, o Copilot põe primeiro o padrão que marca
+    /// e o `OpenCode` lista na ordem que publica para o plano. A Anthropic lista do mais novo ao
+    /// mais antigo, mas o mais novo pode ser de uma linha menor, como o Haiku. As listagens da
+    /// `OpenAI`, do Gemini, do Grok e do `OpenRouter` não têm ordem que aponte um padrão.
+    const fn rule(self) -> Rule {
         match self {
-            Self::OpenAi => Some(Family::new("gpt-", None)),
-            Self::Google => Some(Family::new("gemini-", Some("pro"))),
-            Self::Grok => Some(Family::new("grok-", None)),
-            Self::OpenRouter => Some(Family::new("anthropic/claude-opus-", None)),
-            Self::Anthropic
-            | Self::ChatGpt
-            | Self::Copilot
-            | Self::OpenCodeGo
-            | Self::OpenCodeZen => None,
+            Self::Anthropic => Rule::FirstOf(Family::in_line("claude-opus-", "opus")),
+            Self::OpenAi => Rule::NewestOf(Family::new("gpt-", None)),
+            Self::Google => Rule::NewestOf(Family::new("gemini-", Some("pro"))),
+            Self::Grok => Rule::NewestOf(Family::new("grok-", None)),
+            Self::OpenRouter => Rule::NewestOf(Family::new("anthropic/claude-opus-", None)),
+            Self::ChatGpt | Self::Copilot | Self::OpenCodeGo | Self::OpenCodeZen => Rule::First,
         }
     }
 
-    /// O padrão do catálogo (H51): o primeiro da listagem, que é o padrão quando o catálogo marca
-    /// um; numa listagem sem ordem, o mais novo da família principal e, sem nenhum dela, o
-    /// primeiro. Num catálogo vazio, nenhum.
+    /// O padrão do catálogo (H51) pela regra do provider; sem nenhum modelo da família, o
+    /// primeiro da listagem. Num catálogo vazio, nenhum.
     fn pick(self, models: Vec<Model>) -> Option<Model> {
-        let index = self
-            .unordered_family()
-            .and_then(|family| family.newest(&models))
-            .unwrap_or(0);
-        models.into_iter().nth(index)
+        let index = match self.rule() {
+            Rule::First => None,
+            Rule::FirstOf(family) => models.iter().position(|model| family.contains(model)),
+            Rule::NewestOf(family) => family.newest(&models),
+        };
+        models.into_iter().nth(index.unwrap_or(0))
     }
 }
 
-/// Uma família de modelos pelo id: o prefixo antes da versão e, numa família de um nível só, o
-/// nível logo depois da versão, como o `pro` de `gemini-3.1-pro-preview`.
+/// Como achar o padrão numa listagem (H51).
+#[derive(Debug, Clone, Copy)]
+enum Rule {
+    /// O primeiro da listagem, que vem numa ordem que aponta o padrão.
+    First,
+    /// O primeiro da família, numa listagem do mais novo ao mais antigo.
+    FirstOf(Family),
+    /// O de versão maior da família, numa listagem sem ordem.
+    NewestOf(Family),
+}
+
+/// Uma família de modelos: pelo id, o prefixo antes da versão e, numa família de um nível só, o
+/// nível logo depois da versão, como o `pro` de `gemini-3.1-pro-preview`; e a linha, quando a
+/// listagem a informa, como o `opus` da Anthropic.
 #[derive(Debug, Clone, Copy)]
 struct Family {
     prefix: &'static str,
     tier: Option<&'static str>,
+    line: Option<&'static str>,
 }
 
 impl Family {
     const fn new(prefix: &'static str, tier: Option<&'static str>) -> Self {
-        Self { prefix, tier }
+        Self {
+            prefix,
+            tier,
+            line: None,
+        }
+    }
+
+    const fn in_line(prefix: &'static str, line: &'static str) -> Self {
+        Self {
+            prefix,
+            tier: None,
+            line: Some(line),
+        }
+    }
+
+    /// Se o modelo é da família: pela linha, quando a família tem uma e a listagem a informa;
+    /// senão, pelo id.
+    fn contains(self, model: &Model) -> bool {
+        match (self.line, model.line.as_deref()) {
+            (Some(wanted), Some(line)) => line == wanted,
+            _ => self.version(&model.id).is_some(),
+        }
     }
 
     /// A posição do modelo mais novo da família: o de versão maior e, entre os da mesma versão,
