@@ -159,18 +159,16 @@ async fn start(
     events: mpsc::UnboundedSender<TurnEvent>,
 ) -> Result<(TurnContext, String), RuntimeError> {
     let (thread, id) = (turn.thread_id, turn.id);
-    let (root, workspace_root) = inner
+    let (root, settings_root) = inner
         .db
         .write(thread, move |db, version| {
             db.advance_turn(id, TurnState::Streaming, None, version)?;
             let workspace = db.thread(thread)?.workspace_id;
             let root = db.thread_scope(thread)?.root;
-            let workspace_root = db
-                .workspace_root(workspace)?
-                .unwrap_or_else(|| root.clone());
-            Ok((root, workspace_root))
+            Ok((root, db.workspace_root(workspace)?))
         })
         .await?;
+    let workspace_root = settings_root.clone().unwrap_or_else(|| root.clone());
     owner::read_queue(&inner, &turn, &events).await?;
     let (system, instructions) = system_prompt::for_turn(&inner, &turn).await?;
     let context = TurnContext {
@@ -181,6 +179,7 @@ async fn start(
         events,
         root,
         workspace_root,
+        settings_root,
         instructions,
         auto_resume: settings.auto_resume,
         terminal: settings.terminal,

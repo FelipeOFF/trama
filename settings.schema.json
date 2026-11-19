@@ -117,7 +117,7 @@
       "x-scope": "instance_and_workspace",
       "x-key": "id",
       "additionalProperties": { "$ref": "#/$defs/provider" },
-      "description": "A configuração de cada provider, pelo id. Um id da M3a (anthropic, openai, chatgpt, google, grok, copilot, openrouter, opencode-go, opencode) só troca os endereços dele. Qualquer outro id declara um provider custom, que precisa de `preset`, ou de `api` com `base_url`, e é usado como `<id>/<modelo>`."
+      "description": "A configuração de cada provider, pelo id. Um id da M3a (anthropic, openai, chatgpt, google, grok, copilot, openrouter, opencode-go, opencode) só troca os endereços dele e recusa `api`, `preset` e `headers`. Qualquer outro id declara um provider custom, que precisa de `preset`, ou de `api` com `base_url`, e é usado como `<id>/<modelo>`."
     },
     "agents": {
       "type": ["object", "null"],
@@ -139,12 +139,12 @@
         "api": {
           "enum": ["chat_completions", "responses", "messages", null],
           "x-default": "nenhuma",
-          "description": "A API de um provider custom sem `preset`, que também precisa de `base_url`."
+          "description": "A API de um provider custom sem `preset`, que também precisa de `base_url`. Recusada num provider da M3a."
         },
         "preset": {
           "enum": ["ollama", "lm_studio", "litellm", "deepseek", "mistral", "zai", "xai", "baseten", null],
           "x-default": "nenhum",
-          "description": "O preset de um provider custom, com a API e o endereço do serviço. Passa na frente de `api`."
+          "description": "O preset de um provider custom, com a API e o endereço do serviço. Passa na frente de `api`. Recusado num provider da M3a."
         },
         "base_url": {
           "$ref": "#/$defs/url",
@@ -186,7 +186,7 @@
           "x-key": "nome",
           "additionalProperties": { "type": ["string", "null"] },
           "default": {},
-          "description": "Os headers de cada request de um provider custom, pelo nome. Um segredo vai nas credenciais (`trama auth login custom:<id>`), não aqui."
+          "description": "Os headers de cada request de um provider custom, pelo nome. Um segredo vai nas credenciais (`trama auth login custom:<id>`), não aqui. Recusados num provider da M3a."
         }
       }
     },

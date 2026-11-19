@@ -92,10 +92,14 @@ impl Inner {
     /// As settings da instância com as do workspace nesta raiz e, na frente delas, as dadas na
     /// hora.
     pub fn settings(&self, workspace_root: Option<&Path>) -> Result<Settings, RuntimeError> {
-        let files = Settings::load(self.settings_files(workspace_root))?;
-        Ok(self.settings.iter().fold(files, |settings, (key, value)| {
+        Ok(self.given(Settings::load(self.settings_files(workspace_root))?))
+    }
+
+    /// As settings dos arquivos com as dadas na hora na frente delas.
+    pub fn given(&self, files: Settings) -> Settings {
+        self.settings.iter().fold(files, |settings, (key, value)| {
             settings.with(key, value.clone())
-        }))
+        })
     }
 
     /// Os arquivos de settings, do que vale menos para o que vale mais: o da instância e o do

@@ -172,6 +172,61 @@ async fn a_value_outside_the_schema_refuses_the_file_with_the_key_and_what_it_ta
     }
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn api_preset_or_headers_in_a_provider_of_the_m3a_refuse_the_file_with_the_key_and_the_file()
+{
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    let workspace = workspace(&env).await;
+    let file = workspace_file(&env);
+
+    for (providers, key) in [
+        (
+            json!({ "anthropic": { "preset": "ollama" } }),
+            "providers.anthropic.preset",
+        ),
+        (
+            json!({ "openai": { "api": "responses", "base_url": "http://localhost:1" } }),
+            "providers.openai.api",
+        ),
+        (
+            json!({ "copilot": { "headers": { "x-equipe": "trama" } } }),
+            "providers.copilot.headers",
+        ),
+    ] {
+        write(&file, &json!({ "providers": providers }));
+
+        let error = refused(&env, workspace).await;
+        let check = env.runtime.check_settings(Some(workspace)).await.unwrap();
+
+        let (found, from, message) = invalid(&error);
+        assert_eq!(found, key);
+        assert!(from.unwrap().ends_with(".trama/settings.json"), "{from:?}");
+        assert!(message.contains("provider custom"), "{key}: {message}");
+        assert!(
+            matches!(
+                &check.problems[..],
+                [problem @ RuntimeError::Settings(SettingsError::Invalid { key: found, .. })]
+                if found == key && problem.is_usage()
+            ),
+            "{:?}",
+            check.problems
+        );
+    }
+
+    write(
+        &file,
+        &json!({
+            "providers": {
+                "anthropic": { "preset": null, "headers": null, "base_url": server.base_url() },
+                "local": { "preset": "ollama", "headers": { "x-equipe": "trama" } },
+            },
+        }),
+    );
+    let accepted = env.runtime.settings(workspace).await;
+    assert!(accepted.is_ok(), "{accepted:?}");
+}
+
 #[tokio::test]
 async fn the_settings_files_may_declare_the_schema_and_null_anywhere() {
     let server = TestServer::start().await;

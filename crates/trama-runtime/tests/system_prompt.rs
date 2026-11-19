@@ -39,7 +39,7 @@ fn after_base(system: &str) -> &str {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_system_prompt_has_the_base_the_model_the_checkout_and_the_environment_in_order() {
+async fn the_system_prompt_has_the_base_the_model_the_checkout_the_settings_and_the_environment() {
     let server = TestServer::start().await;
     server.reply(answer());
     let env = Env::new(&server).await;
@@ -52,6 +52,7 @@ async fn the_system_prompt_has_the_base_the_model_the_checkout_and_the_environme
         "{system}"
     );
     let root = canonical(&env.project());
+    let instance = env.runtime.instance().settings().display().to_string();
     assert_eq!(
         after_base(&system),
         format!(
@@ -60,6 +61,17 @@ async fn the_system_prompt_has_the_base_the_model_the_checkout_and_the_environme
              ## Checkout\n\n\
              You work in the checkout at `{root}`. Relative paths are relative to it.\n\n\
              There is no git repository in the checkout.\n\n\
+             ## Settings\n\n\
+             The person's Trama settings are in these JSON files:\n\
+             - `{instance}`, for the whole instance\n\
+             - `{root}/.trama/settings.json`, for this workspace, which overrides the instance \
+             file key by key\n\n\
+             When the person asks to see or change a setting, use the `trama_settings` tool, not \
+             the file tools or the terminal: it checks each change against the settings schema \
+             before writing it. Its `schema` operation returns the schema and the documentation \
+             of every setting, also published at \
+             https://github.com/FelipeOFF/trama/blob/main/docs/settings.md. A change takes \
+             effect from the next turn.\n\n\
              ## Environment\n\n\
              This session runs locally, on the person's computer. Commands and file edits take \
              effect there directly."

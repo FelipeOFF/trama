@@ -55,7 +55,7 @@ async fn check(inner: &Inner, root: Option<&Path>) -> Result<SettingsCheck, Runt
     }
     if problems.is_empty() {
         let settings = inner.settings(root)?;
-        problems = read(inner, &settings).await?;
+        problems = merged(inner, &settings).await?;
     }
     Ok(SettingsCheck {
         files: files.into_iter().map(|(_, file)| file).collect(),
@@ -65,7 +65,7 @@ async fn check(inner: &Inner, root: Option<&Path>) -> Result<SettingsCheck, Runt
 
 /// Os problemas das settings mescladas, lidas como um turno as leria. Os erros dos leitores,
 /// que apontam só a chave, ganham o arquivo da camada que a definiu.
-async fn read(inner: &Inner, settings: &Settings) -> Result<Vec<RuntimeError>, RuntimeError> {
+pub async fn merged(inner: &Inner, settings: &Settings) -> Result<Vec<RuntimeError>, RuntimeError> {
     let mut found = Vec::new();
     keep(
         &mut found,

@@ -1,16 +1,17 @@
 //! O prompt de sistema do turno de provider (H30), montado no início de cada turno: a base escrita
-//! pelo Trama, o modelo, o checkout e os repositórios dele, as regras (H16) e o ambiente local.
-//! Não leva data, sistema operacional nem estado do git.
+//! pelo Trama, o modelo, o checkout e os repositórios dele, os arquivos de settings e a tool que os
+//! muda (H45), as regras (H16) e o ambiente local. Não leva data, sistema operacional nem estado
+//! do git.
 
 use std::path::{Path, PathBuf};
 
 use trama_core::{ModelRef, ThreadId, Turn};
 use trama_db::{Db, DbError};
 
-use crate::RuntimeError;
 use crate::instructions::{Instruction, Instructions};
 use crate::nested::NestedInstructions;
 use crate::runtime::Inner;
+use crate::{RuntimeError, SettingsScope};
 
 /// A base, escrita do zero para o Trama (ADR 0001).
 const BASE: &str = include_str!("system_prompt/base.md");
@@ -21,10 +22,19 @@ const RULES_INTRO: &str = "Follow these instruction files. The person's own file
 const ENVIRONMENT: &str = "This session runs locally, on the person's computer. Commands and \
                            file edits take effect there directly.";
 
-/// Onde a thread trabalha: a raiz do checkout e a pasta de cada repositório que ela enxerga.
+const SETTINGS: &str = "When the person asks to see or change a setting, use the \
+                        `trama_settings` tool, not the file tools or the terminal: it checks each \
+                        change against the settings schema before writing it. Its `schema` \
+                        operation returns the schema and the documentation of every setting, also \
+                        published at https://github.com/FelipeOFF/trama/blob/main/docs/settings.md. \
+                        A change takes effect from the next turn.";
+
+/// Onde a thread trabalha: a raiz do checkout, a pasta de cada repositório que ela enxerga e a
+/// raiz do workspace, onde ficam as settings dele.
 struct Place {
     root: PathBuf,
     repositories: Vec<PathBuf>,
+    workspace_root: Option<PathBuf>,
 }
 
 /// O prompt de sistema do turno e os arquivos aninhados que as tools podem anexar, sem os que o
@@ -35,6 +45,7 @@ pub async fn for_turn(
 ) -> Result<(String, NestedInstructions), RuntimeError> {
     let thread = turn.thread_id;
     let mut place = inner.db.run(move |db| place(db, thread)).await?;
+    let settings = inner.settings_files(place.workspace_root.as_deref());
     let model = turn.model.clone();
     let instance = inner.instance.dir().to_path_buf();
     let home = inner.home.clone();
@@ -51,7 +62,7 @@ pub async fn for_turn(
             &place.repositories,
             instructions.loaded.iter().cloned(),
         );
-        (assemble(&model, &place, &instructions), nested)
+        (assemble(&model, &place, &settings, &instructions), nested)
     })
     .await
     .map_err(|_| RuntimeError::Stopped)
@@ -82,14 +93,21 @@ fn place(db: &Db, thread: ThreadId) -> Result<Place, DbError> {
     Ok(Place {
         root: scope.root,
         repositories,
+        workspace_root: db.workspace_root(record.workspace_id)?,
     })
 }
 
-fn assemble(model: &ModelRef, place: &Place, instructions: &Instructions) -> String {
+fn assemble(
+    model: &ModelRef,
+    place: &Place,
+    settings: &[(SettingsScope, PathBuf)],
+    instructions: &Instructions,
+) -> String {
     let sections = [
         Some(BASE.trim_end().to_owned()),
         Some(model_section(model)),
         Some(checkout_section(place)),
+        Some(settings_section(settings)),
         rules_section(&place.root, instructions),
         Some(format!("## Environment\n\n{ENVIRONMENT}")),
     ];
@@ -126,6 +144,24 @@ fn checkout_section(place: &Place) -> String {
         "## Checkout\n\nYou work in the checkout at `{}`. Relative paths are relative to it.\n\n\
          {listing}",
         root.display()
+    )
+}
+
+/// Os arquivos de settings da thread e a tool que os lê e muda (H45).
+fn settings_section(files: &[(SettingsScope, PathBuf)]) -> String {
+    let listed: Vec<String> = files
+        .iter()
+        .map(|(scope, file)| match scope {
+            SettingsScope::Instance => format!("- `{}`, for the whole instance", file.display()),
+            SettingsScope::Workspace => format!(
+                "- `{}`, for this workspace, which overrides the instance file key by key",
+                file.display()
+            ),
+        })
+        .collect();
+    format!(
+        "## Settings\n\nThe person's Trama settings are in these JSON files:\n{}\n\n{SETTINGS}",
+        listed.join("\n")
     )
 }
 

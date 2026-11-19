@@ -14,7 +14,8 @@ use trama_llm::{CancellationToken, EventStream, Failure, Outcome, StreamEnd, Str
 use crate::recorder::Recorder;
 use crate::runtime::Inner;
 use crate::tools::{
-    Calls, NestedInstructions, Pages, TerminalContext, TerminalSettings, ToolContext, ToolSet,
+    Calls, NestedInstructions, Pages, SettingsAccess, TerminalContext, TerminalSettings,
+    ToolContext, ToolSet,
 };
 use crate::{RuntimeError, TurnEvent};
 
@@ -28,6 +29,8 @@ pub struct TurnContext {
     /// A raiz do checkout da thread.
     pub root: PathBuf,
     pub workspace_root: PathBuf,
+    /// A raiz do workspace de onde vêm as settings da thread, se o banco a tem.
+    pub settings_root: Option<PathBuf>,
     /// Os arquivos de instrução aninhados do turno (H16).
     pub instructions: NestedInstructions,
     /// Se um limite de uso com horário de volta espera em `waiting` (D17).
@@ -38,7 +41,7 @@ pub struct TurnContext {
 
 impl TurnContext {
     /// O que as tools de uma rodada enxergam: a raiz do checkout, as saídas guardadas da thread,
-    /// as instruções aninhadas e um cancelamento próprio da rodada.
+    /// as instruções aninhadas, as settings da thread e um cancelamento próprio da rodada.
     fn tool_context(&self) -> ToolContext {
         ToolContext {
             workspace_root: self.workspace_root.clone(),
@@ -51,6 +54,10 @@ impl TurnContext {
                 temp: self.inner.temp_dir.clone(),
                 settings: self.terminal,
             },
+            settings: Some(SettingsAccess::new(
+                Arc::clone(&self.inner),
+                self.settings_root.clone(),
+            )),
         }
     }
 
