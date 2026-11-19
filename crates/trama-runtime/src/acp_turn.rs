@@ -134,7 +134,7 @@ impl AcpTurn {
                 .claude_agent
                 .keep_session(self.turn.thread_id, session);
             let state = final_state(end.outcome);
-            self.children.close(&state).await?;
+            self.children.close(&state).await;
             self.reply.close(end.content, state).await
         }
         .await;
@@ -259,7 +259,7 @@ impl AcpTurn {
                 },
                 _ = batch.tick() => {
                     self.reply.flush().await?;
-                    self.children.flush().await?;
+                    self.children.flush().await;
                 }
             }
         }
@@ -273,12 +273,13 @@ impl AcpTurn {
         use trama_acp::TurnEvent as Acp;
         let event = match event {
             Acp::External(event) => {
-                self.children.parent_event(&event).await?;
+                self.children.parent_event(&event).await;
                 self.reply.apply(event.clone());
                 TurnEvent::External(event)
             }
             Acp::Child { session_id, event } => {
-                return self.children.child_event(session_id, event).await;
+                self.children.child_event(session_id, event).await;
+                return Ok(());
             }
             Acp::Permission(request) => {
                 TurnEvent::Permission(PermissionPrompt::new(request, replies.clone()))

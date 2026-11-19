@@ -3,7 +3,8 @@
 //! Cada subagente que um turno anuncia ganha uma thread filha, ligada à thread que o anunciou: a
 //! do turno ou a de outro subagente. O que acontece na sessão dele vai para um turno da filha,
 //! aberto quando ele começa a trabalhar e fechado quando ele fica ocioso, ou junto com o turno da
-//! mãe, com o mesmo desfecho dela.
+//! mãe, com o mesmo desfecho dela. Uma falha ao gravar uma filha, como a de um turno dela que outro
+//! processo encerrou, fica no log e não para o turno da mãe.
 
 use std::collections::HashMap;
 
@@ -46,53 +47,58 @@ impl Children {
     }
 
     /// Um evento do turno: um subagente que ele anuncia ganha a thread filha.
-    pub async fn parent_event(&mut self, event: &ExternalEvent) -> Result<(), RuntimeError> {
-        match event {
-            ExternalEvent::Subagent(patch) => self.announce(self.root, patch).await,
-            _ => Ok(()),
+    pub async fn parent_event(&mut self, event: &ExternalEvent) {
+        if let ExternalEvent::Subagent(patch) = event {
+            let announced = self.announce(self.root, patch).await;
+            unrecorded(&patch.session_id, announced);
         }
     }
 
     /// Um evento da sessão de um subagente: entra no turno da thread filha dele, aberto agora se
     /// ela não tem um. Um subagente que ele anuncia ganha a filha dele, abaixo da dele.
-    pub async fn child_event(
-        &mut self,
-        session: SessionId,
-        event: ExternalEvent,
-    ) -> Result<(), RuntimeError> {
-        let thread = self.child(self.root, &session).await?;
-        self.open(&session).await?;
-        if let ExternalEvent::Subagent(patch) = &event {
-            self.announce(thread, patch).await?;
-        }
-        if let Some(turn) = self.turn(&session) {
-            turn.apply(event.clone());
-        }
-        let _ = self.events.send(TurnEvent::Child { thread, event });
-        Ok(())
+    pub async fn child_event(&mut self, session: SessionId, event: ExternalEvent) {
+        let recorded = self.record(&session, event).await;
+        unrecorded(&session, recorded);
     }
 
-    /// Grava o que chegou aos turnos abertos das filhas desde a última gravação.
-    pub async fn flush(&mut self) -> Result<(), RuntimeError> {
-        for turn in self
-            .known
-            .values_mut()
-            .filter_map(|child| child.turn.as_mut())
-        {
-            turn.flush().await?;
+    /// Grava o que chegou aos turnos abertos das filhas desde a última gravação. Um turno que não
+    /// aceita mais a gravação sai de cena, e o trabalho seguinte do subagente abre outro.
+    pub async fn flush(&mut self) {
+        for (session, child) in &mut self.known {
+            let Some(turn) = child.turn.as_mut() else {
+                continue;
+            };
+            if let Err(error) = turn.flush().await {
+                unrecorded(session, Err(error));
+                child.turn = None;
+            }
         }
-        Ok(())
     }
 
     /// Fecha os turnos abertos das filhas com o estado final do turno da mãe.
-    pub async fn close(&mut self, state: &TurnState) -> Result<(), RuntimeError> {
-        for turn in self
-            .known
-            .values_mut()
-            .filter_map(|child| child.turn.take())
-        {
-            turn.close(turn.content().to_vec(), state.clone()).await?;
+    pub async fn close(&mut self, state: &TurnState) {
+        for (session, child) in &mut self.known {
+            if let Some(turn) = child.turn.take() {
+                let closed = turn.close(turn.content().to_vec(), state.clone()).await;
+                unrecorded(session, closed.map(drop));
+            }
         }
+    }
+
+    async fn record(
+        &mut self,
+        session: &SessionId,
+        event: ExternalEvent,
+    ) -> Result<(), RuntimeError> {
+        let thread = self.child(self.root, session).await?;
+        self.open(session).await?;
+        if let ExternalEvent::Subagent(patch) = &event {
+            self.announce(thread, patch).await?;
+        }
+        if let Some(turn) = self.turn(session) {
+            turn.apply(event.clone());
+        }
+        let _ = self.events.send(TurnEvent::Child { thread, event });
         Ok(())
     }
 
@@ -207,5 +213,12 @@ impl Children {
 
     fn turn(&mut self, session: &SessionId) -> Option<&mut Reply> {
         self.known.get_mut(session)?.turn.as_mut()
+    }
+}
+
+/// Deixa no log a falha ao gravar o trabalho de um subagente.
+fn unrecorded(session: &SessionId, result: Result<(), RuntimeError>) {
+    if let Err(error) = result {
+        tracing::warn!("could not record the work of subagent {session}: {error}");
     }
 }

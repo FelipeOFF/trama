@@ -339,3 +339,41 @@ async fn another_connection_sees_the_partial_work_of_a_subagent_before_the_turn_
         [(completed(), vec![agent_message("agent-1", "Revisando")])]
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_child_turn_that_another_process_closes_does_not_stop_the_turn_of_the_mother() {
+    let server = TestServer::start().await;
+    let script = subagent(
+        turn(),
+        "sess-1",
+        "child-1",
+        json!({"title": "Revisor", "state": {"state": "running"}}),
+    )
+    .sleep_ms(500)
+    .chunk("child-1", "agent-1", "Revisando")
+    .sleep_ms(500)
+    .chunk("sess-1", "msg-1", "Pronto")
+    .idle("sess-1", "end_turn");
+    let fake = FakeAgent::new([script]);
+    let env = Env::with_agent(&server, &fake).await;
+
+    let mut handle = start(&env).await;
+    let child = loop {
+        if let Some(TurnEvent::ChildStarted { thread, .. }) = common::next(&mut handle).await {
+            break thread;
+        }
+    };
+    // Outro processo encerra o turno da filha, como quem encontra uma reserva vencida.
+    let mut other = env.other_connection();
+    let open = other.open_turn(child).unwrap().unwrap();
+    let version = other.thread(child).unwrap().mutation_version;
+    other
+        .close_turn(open.id, None, TurnState::Cancelled, None, version)
+        .unwrap();
+    let (_, outcome) = finish(handle).await;
+
+    assert_eq!(outcome.turn.state, completed());
+    let reply = &other.load_transcript(outcome.turn.thread_id).unwrap().turns[0].messages[1];
+    assert_eq!(reply.content[1], agent_message("msg-1", "Pronto"));
+    assert_eq!(turns(&env, child), [(TurnState::Cancelled, Vec::new())]);
+}
