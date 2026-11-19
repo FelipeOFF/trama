@@ -161,7 +161,7 @@ fn transcript_text(messages: &[Message]) -> String {
 
 /// O texto em até `budget` bytes: inteiro quando cabe; senão, o primeiro quarto do orçamento do
 /// começo, onde a tarefa foi pedida, e o resto do fim, onde o trabalho está.
-fn fitted(text: &str, budget: usize) -> String {
+pub fn fitted(text: &str, budget: usize) -> String {
     if text.chars().map(json_width).sum::<usize>() <= budget {
         return text.to_owned();
     }

@@ -26,7 +26,7 @@ use crate::model::TurnModel;
 use crate::round::{RoundEnd, TurnContext};
 use crate::{RuntimeError, TurnEvent};
 
-pub use summary::Summary;
+pub use summary::{Summary, fitted};
 pub use view::View;
 
 /// O beta da compactação nativa da Anthropic, que o catálogo põe nos modelos que a aceitam.

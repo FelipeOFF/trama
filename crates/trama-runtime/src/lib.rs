@@ -28,6 +28,11 @@
 //! Cada turno em execução tem um [`TurnHandle`]: os [`TurnEvent`]s chegam por ele enquanto o
 //! turno anda, e o [`TurnOutcome`] sai dele no fim. O CLI e a UI são clientes desta API.
 //!
+//! A cada envio, um pedido em paralelo com o turno gera o título da thread e o
+//! [`ThreadMetadata`] dela (H19), no modelo do envio ou, num provider sem pedido auxiliar, no
+//! modelo padrão. [`Runtime::wait_titles`] espera os pedidos em andamento; uma falha deles não
+//! muda o turno. A thread do Claude Agent fica com o título que o agente manda.
+//!
 //! O turno roda em qualquer provider da M3a (H02), no modelo que o [`Prompt`] pede, no da thread,
 //! no das [`Settings`] do workspace ou no padrão do primeiro provider com credencial (H17), com o
 //! limite de saída e o thinking que o catálogo do provider dá ao modelo.
@@ -68,6 +73,7 @@ mod round;
 mod runtime;
 mod settings;
 mod system_prompt;
+mod thread_title;
 mod threads;
 mod tools;
 mod turn;
@@ -96,7 +102,7 @@ pub use trama_acp::{
     ElicitationAnswer, ElicitationMode, ElicitationRequest, PermissionAnswer, PermissionKind,
     PermissionOption, PermissionRequest, PermissionSubject, ReplyError, RequestId,
 };
-pub use trama_core::CompactionMethod;
+pub use trama_core::{CompactionMethod, ThreadMetadata};
 pub use trama_db::{OpenWarning, Opened, SyncWarning, Transcript, TurnRecord};
 pub use trama_llm::{CancellationToken, Effort};
 pub use turn::{Prompt, TurnEvent, TurnHandle, TurnOutcome};

@@ -468,9 +468,17 @@ async fn a_custom_provider_with_an_api_and_the_anthropic_address_come_from_the_s
     assert_completed(&outcome);
     assert_eq!(text, "Oi");
     assert_eq!(paths(&server.requests()), ["/meu/models", "/meu/responses"]);
+    // O pedido de título do provider custom vai ao modelo padrão, na Anthropic (H19).
+    env.runtime.wait_titles().await;
     let anthropic = server.fixed_requests();
-    assert_eq!(anthropic.len(), 1);
-    assert_eq!(anthropic[0].header("x-api-key"), Some("chave"));
+    assert_eq!(
+        anthropic.len(),
+        2,
+        "o catálogo do prompt recusado e o do título"
+    );
+    for request in &anthropic {
+        assert_eq!(request.header("x-api-key"), Some("chave"));
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

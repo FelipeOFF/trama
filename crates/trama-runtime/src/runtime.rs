@@ -18,6 +18,7 @@ use crate::options::LeaseTiming;
 use crate::provider_turn::TurnSettings;
 use crate::providers::Providers;
 use crate::settings;
+use crate::thread_title::{SentModel, Titles};
 use crate::tools::ToolSet;
 use crate::{
     ChosenModel, Instance, ModelSpec, Options, Prompt, RuntimeError, Settings, TurnHandle,
@@ -28,6 +29,8 @@ use crate::{
 #[derive(Debug, Clone)]
 pub struct Runtime {
     pub(crate) inner: Arc<Inner>,
+    /// Os pedidos de título em andamento (H19). Fora do [`Inner`], que eles levam junto.
+    titles: Arc<Titles>,
 }
 
 /// A pasta do Trama na raiz do workspace, onde ficam as settings dele.
@@ -106,6 +109,7 @@ impl Runtime {
             options.home.as_deref(),
         );
         Ok(Self {
+            titles: Arc::default(),
             inner: Arc::new(Inner {
                 instance,
                 db,
@@ -227,7 +231,31 @@ impl Runtime {
             // Uma thread que acabou de nascer não tem turno aberto para o prompt entrar na fila.
             .ok_or(RuntimeError::Stopped)?
             .0;
+        self.sent(turn.thread_id, turn.model.clone(), Some(&prepared));
         Ok(self.spawn(turn, prepared))
+    }
+
+    /// Começa, em paralelo com o turno, o pedido que gera o título, o resumo, as keywords e os
+    /// intents da thread que recebeu um envio no modelo `model` (H19). O pedido usa o modelo que
+    /// o turno preparou, quando há um. A thread do Claude Agent recebe o título do próprio agente.
+    fn sent(&self, thread: ThreadId, model: ModelRef, prepared: Option<&Prepared>) {
+        if model.provider_id == claude_agent::PROVIDER {
+            return;
+        }
+        let known = match prepared {
+            Some(Prepared::Provider(Ok(ready), _)) => SentModel::Ready(ready.clone()),
+            Some(Prepared::Provider(Err(_), _)) => SentModel::Unusable,
+            Some(Prepared::Agent(_)) | None => SentModel::Unprepared,
+        };
+        self.titles
+            .start(Arc::clone(&self.inner), thread, model, known);
+    }
+
+    /// Espera os pedidos de título das threads que receberam envios deste runtime (H19),
+    /// inclusive os que começarem durante a espera. Um pedido que falha não grava nada e não
+    /// muda o turno. Quando o último clone do runtime sai, os pedidos em andamento param.
+    pub async fn wait_titles(&self) {
+        self.titles.wait().await;
     }
 
     /// Escolhe o modelo do turno e o prepara: o provider com o modelo do catálogo, ou o Claude
@@ -313,6 +341,7 @@ impl Runtime {
             })
             .await??;
         let turn = submitted.turn().ok_or(RuntimeError::Stopped)?.0;
+        self.sent(thread, turn.model.clone(), Some(&prepared));
         Ok(self.spawn(turn, prepared))
     }
 }
