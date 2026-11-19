@@ -96,6 +96,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "send_now_requests",
         sql: include_str!("../migrations/0015_send_now_requests.sql"),
     },
+    Migration {
+        version: 16,
+        name: "thread_children",
+        sql: include_str!("../migrations/0016_thread_children.sql"),
+    },
 ];
 
 /// A versão de schema mais nova que este binário conhece.

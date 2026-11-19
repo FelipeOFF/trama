@@ -160,13 +160,23 @@ pub enum ReplyError {
 #[derive(Debug, Clone)]
 pub struct Replies {
     pub(crate) pending: Pending,
+    pub(crate) scope: Option<Arc<()>>,
 }
 
 impl Replies {
+    /// Se este pedido ainda pode ser respondido por este canal.
+    pub fn is_pending(&self, id: &RequestId) -> bool {
+        self.pending.lock().requests.get(id).is_some_and(|request| {
+            self.scope
+                .as_ref()
+                .is_none_or(|scope| Arc::ptr_eq(scope, &request.identity))
+        })
+    }
+
     /// Responde a um pedido de permissão. Uma opção que o agente não ofereceu é recusada antes de
     /// ir ao agente, e o pedido segue aberto.
     pub fn permission(&self, id: &RequestId, answer: PermissionAnswer) -> Result<(), ReplyError> {
-        let (channel, outcome) = self.pending.take(id, |channel| {
+        let (channel, outcome) = self.pending.take(id, self.scope.as_ref(), |channel| {
             let ResponseChannel::Permission { options, .. } = channel else {
                 return Err(ReplyError::WrongKind {
                     id: id.clone(),
@@ -198,13 +208,15 @@ impl Replies {
 
     /// Responde a uma elicitation.
     pub fn elicitation(&self, id: &RequestId, answer: ElicitationAnswer) -> Result<(), ReplyError> {
-        let (channel, ()) = self.pending.take(id, |channel| match channel {
-            ResponseChannel::Permission { .. } => Err(ReplyError::WrongKind {
-                id: id.clone(),
-                expected: "elicitation",
-            }),
-            ResponseChannel::Elicitation(_) => Ok(()),
-        })?;
+        let (channel, ()) =
+            self.pending
+                .take(id, self.scope.as_ref(), |channel| match channel {
+                    ResponseChannel::Permission { .. } => Err(ReplyError::WrongKind {
+                        id: id.clone(),
+                        expected: "elicitation",
+                    }),
+                    ResponseChannel::Elicitation(_) => Ok(()),
+                })?;
         let ResponseChannel::Elicitation(responder) = channel else {
             unreachable!("o tipo do pedido foi conferido acima");
         };
@@ -247,6 +259,7 @@ pub struct PendingRequests {
 
 #[derive(Debug)]
 struct PendingRequest {
+    identity: Arc<()>,
     kind: ResponseChannel,
     /// A espera pela desistência do agente, que sai quando o pedido fecha.
     watcher: AbortHandle,
@@ -291,10 +304,24 @@ impl ResponseChannel {
 }
 
 impl Pending {
+    /// O canal fica ligado a esta ocorrência do pedido, mesmo se o agente reutilizar o id.
+    pub(crate) fn replies_for(&self, id: &RequestId) -> Replies {
+        let identity = self
+            .lock()
+            .requests
+            .get(id)
+            .map(|request| Arc::clone(&request.identity));
+        Replies {
+            pending: self.clone(),
+            scope: Some(identity.unwrap_or_default()),
+        }
+    }
+
     /// Valida e retira a resposta sob a mesma guarda, antes de encerrar sua espera.
     fn take<T>(
         &self,
         id: &RequestId,
+        scope: Option<&Arc<()>>,
         validate: impl FnOnce(&ResponseChannel) -> Result<T, ReplyError>,
     ) -> Result<(ResponseChannel, T), ReplyError> {
         let mut pending = self.lock();
@@ -302,6 +329,9 @@ impl Pending {
             .requests
             .get(id)
             .ok_or_else(|| ReplyError::NotPending { id: id.clone() })?;
+        if scope.is_some_and(|scope| !Arc::ptr_eq(scope, &request.identity)) {
+            return Err(ReplyError::NotPending { id: id.clone() });
+        }
         let value = validate(&request.kind)?;
         let request = pending
             .requests
@@ -337,7 +367,14 @@ impl Pending {
             kind.interrupt();
             return false;
         }
-        table.requests.insert(id, PendingRequest { kind, watcher });
+        table.requests.insert(
+            id,
+            PendingRequest {
+                identity: Arc::new(()),
+                kind,
+                watcher,
+            },
+        );
         true
     }
 

@@ -52,7 +52,7 @@ pub async fn run(
 impl Lease {
     /// Reserva o turno para este runtime e começa a renová-la. Se a reserva se perder, `stop` é
     /// cancelado. Um turno reservado por outro processo é recusado com `DbError::TurnLeased`.
-    async fn hold(
+    pub async fn hold(
         inner: &Inner,
         turn: TurnId,
         stop: CancellationToken,

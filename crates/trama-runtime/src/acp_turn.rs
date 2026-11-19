@@ -15,18 +15,18 @@ use trama_acp::{
     Agent, ConfigSetting, Failure, Outcome, Prompt, PromptRefusal, Replies, Session, SessionSetup,
     TurnEnd, TurnStream,
 };
-use trama_core::external::{self, ConfigValue, ExternalEvent, SessionBinding};
+use trama_core::external::{ConfigValue, SessionBinding};
 use trama_core::{
-    CheckoutId, ContentBlock, FailureCategory, Message, MessageId, Role, ThreadId, Turn, TurnId,
-    TurnState,
+    CheckoutId, ContentBlock, FailureCategory, Message, Role, ThreadId, Turn, TurnId, TurnState,
 };
-use trama_db::{Db, DbError, Transcript, TurnReply};
+use trama_db::{Db, DbError, Transcript};
 use trama_llm::CancellationToken;
 
-use crate::bridge::Bridge;
+use crate::children::Children;
 use crate::claude_agent::{self, model_option};
 use crate::lease;
 use crate::owner;
+use crate::reply::Reply;
 use crate::runtime::Inner;
 use crate::{ElicitationPrompt, PermissionPrompt, RuntimeError, TurnEvent, TurnOutcome};
 
@@ -40,6 +40,7 @@ pub async fn run(
     events: mpsc::UnboundedSender<TurnEvent>,
 ) -> Result<TurnOutcome, RuntimeError> {
     let reply = Reply::new(inner.db.clone(), &turn);
+    let children = Children::new(Arc::clone(&inner), &turn, events.clone());
     Box::pin(
         AcpTurn {
             inner,
@@ -47,6 +48,7 @@ pub async fn run(
             cancel,
             events,
             reply,
+            children,
         }
         .run(agent),
     )
@@ -68,18 +70,24 @@ struct AcpTurn {
     cancel: CancellationToken,
     events: mpsc::UnboundedSender<TurnEvent>,
     reply: Reply,
+    /// As threads filhas dos subagentes que o turno anuncia (H11).
+    children: Children,
 }
 
 impl AcpTurn {
     async fn run(mut self, agent: Result<Agent, Failure>) -> Result<TurnOutcome, RuntimeError> {
         let inner = Arc::clone(&self.inner);
-        lease::run(
+        let outcome = lease::run(
             &inner,
             self.turn.id,
             self.cancel.clone(),
             self.execute(agent),
         )
-        .await
+        .await;
+        if let Ok(outcome) = &outcome {
+            self.children.close(&outcome.turn.state).await;
+        }
+        outcome
     }
 
     async fn execute(
@@ -93,6 +101,7 @@ impl AcpTurn {
         let thread = self.turn.thread_id;
         owner::read_queue(&self.inner, &self.turn, &self.events).await?;
         let (transcript, place) = self.start().await?;
+        self.children.restore().await?;
         let opened = self
             .cancel
             .run_until_cancelled(self.session(&agent, &place))
@@ -146,7 +155,12 @@ impl AcpTurn {
             self.inner
                 .claude_agent
                 .keep_session(self.turn.thread_id, session);
-            self.reply.close(end).await
+            let state = if self.cancel.is_cancelled() {
+                TurnState::Cancelled
+            } else {
+                final_state(end.outcome)
+            };
+            self.reply.close(end.content, state).await
         }
         .await;
         self.sync(checkout).await;
@@ -170,13 +184,7 @@ impl AcpTurn {
 
     /// Fecha o turno antes de o agente receber o prompt.
     async fn finish(&self, outcome: Outcome) -> Result<TurnOutcome, RuntimeError> {
-        let closed = self
-            .reply
-            .close(TurnEnd {
-                outcome,
-                content: Vec::new(),
-            })
-            .await?;
+        let closed = self.reply.close(Vec::new(), final_state(outcome)).await?;
         Ok(TurnOutcome { turn: closed })
     }
 
@@ -257,28 +265,39 @@ impl AcpTurn {
     }
 
     async fn read(&mut self, stream: &mut TurnStream) -> Result<TurnEnd, RuntimeError> {
-        let replies = stream.replies();
         let mut batch = tokio::time::interval(self.inner.flush_interval);
         batch.set_missed_tick_behavior(MissedTickBehavior::Delay);
         batch.reset();
         loop {
             tokio::select! {
-                event = stream.next() => match event {
-                    Some(trama_acp::TurnEvent::End(end)) => return Ok(end),
-                    Some(event) => self.receive(event, &replies),
-                    None => return Ok(lost_end(std::mem::take(&mut self.reply.content))),
+                event = stream.next_with_replies() => match event {
+                    Some((trama_acp::TurnEvent::End(end), _)) => return Ok(end),
+                    Some((event, replies)) => self.receive(event, &replies).await?,
+                    None => return Ok(lost_end(self.reply.take_content())),
                 },
-                _ = batch.tick() => self.reply.flush().await?,
+                _ = batch.tick() => {
+                    self.reply.flush().await?;
+                    self.children.flush().await;
+                }
             }
         }
     }
 
-    fn receive(&mut self, event: trama_acp::TurnEvent, replies: &Replies) {
+    async fn receive(
+        &mut self,
+        event: trama_acp::TurnEvent,
+        replies: &Replies,
+    ) -> Result<(), RuntimeError> {
         use trama_acp::TurnEvent as Acp;
         let event = match event {
             Acp::External(event) => {
+                self.children.parent_event(&event).await;
                 self.reply.apply(event.clone());
                 TurnEvent::External(event)
+            }
+            Acp::Child { session_id, event } => {
+                self.children.child_event(session_id, event).await;
+                return Ok(());
             }
             Acp::Permission(request) => {
                 TurnEvent::Permission(PermissionPrompt::new(request, replies.clone()))
@@ -290,12 +309,12 @@ impl AcpTurn {
                 TurnEvent::ElicitationComplete { elicitation_id }
             }
             Acp::Withdrawn(id) => TurnEvent::Withdrawn(id),
-            // Os subagentes ainda não têm thread filha.
-            Acp::Child { .. } | Acp::End(_) => return,
+            Acp::End(_) => return Ok(()),
         };
         // Quem consome pode ter parado de ler; o turno segue, e um pedido sem leitor vai ao agente
         // como `cancelled`.
         let _ = self.events.send(event);
+        Ok(())
     }
 
     fn watch_title(&self, session: &Session) {
@@ -417,78 +436,5 @@ fn final_state(outcome: Outcome) -> TurnState {
             message: failure.message,
             resume_at: None,
         },
-    }
-}
-
-/// O conteúdo externo do turno enquanto ele chega, gravado numa mensagem do assistente criada na
-/// primeira gravação e atualizada no lugar depois.
-struct Reply {
-    db: Bridge,
-    thread: ThreadId,
-    turn: TurnId,
-    content: Vec<ContentBlock>,
-    changed: bool,
-    saved: Option<MessageId>,
-}
-
-impl Reply {
-    const fn new(db: Bridge, turn: &Turn) -> Self {
-        Self {
-            db,
-            thread: turn.thread_id,
-            turn: turn.id,
-            content: Vec::new(),
-            changed: false,
-            saved: None,
-        }
-    }
-
-    fn apply(&mut self, event: ExternalEvent) {
-        external::apply(&mut self.content, event);
-        self.changed = true;
-    }
-
-    /// Grava o conteúdo, se ele mudou desde a última gravação.
-    async fn flush(&mut self) -> Result<(), RuntimeError> {
-        if !std::mem::take(&mut self.changed) || self.content.is_empty() {
-            return Ok(());
-        }
-        let content = self.content.clone();
-        if let Some(message) = self.saved {
-            self.db
-                .write(self.thread, move |db, version| {
-                    db.update_message(message, content.clone(), version)
-                })
-                .await?;
-        } else {
-            let turn = self.turn;
-            let message = self
-                .db
-                .write(self.thread, move |db, version| {
-                    db.append_message(turn, Role::Assistant, content.clone(), version)
-                })
-                .await?;
-            self.saved = Some(message.id);
-        }
-        Ok(())
-    }
-
-    /// Fecha o turno com o fim do agente: o conteúdo final e o estado numa transação só, sem uso
-    /// de tokens, que o agente não informa.
-    async fn close(&self, end: TurnEnd) -> Result<Turn, RuntimeError> {
-        let reply = match self.saved {
-            Some(message) => TurnReply::Replace {
-                message,
-                content: end.content,
-            },
-            None => TurnReply::Append(end.content),
-        };
-        let state = final_state(end.outcome);
-        let turn = self.turn;
-        self.db
-            .write(self.thread, move |db, version| {
-                db.close_turn(turn, Some(reply.clone()), state.clone(), None, version)
-            })
-            .await
     }
 }

@@ -1,15 +1,18 @@
 //! O `trama thread`: as threads do workspace atual e o transcript de uma delas (H09).
 
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::io::{self, Write};
 use std::path::PathBuf;
 
 use serde_json::{Value, json};
 use trama_core::{
-    Compaction, CompactionContent, ContentBlock, Message, Reasoning, Role, ThreadStatus, Timestamp,
-    Turn, TurnState,
+    Compaction, CompactionContent, ContentBlock, Message, Reasoning, Role, ThreadId, ThreadStatus,
+    Timestamp, Turn, TurnState,
 };
-use trama_runtime::{Instance, Runtime, RuntimeError, ThreadSummary, Transcript, TurnRecord};
+use trama_runtime::{
+    Instance, Runtime, RuntimeError, ThreadSummary, ThreadTree, Transcript, TurnRecord,
+};
 
 use crate::args::{ThreadArgs, ThreadCommand};
 use crate::output;
@@ -60,22 +63,31 @@ async fn execute(command: ThreadCommand) -> Result<String, ThreadError> {
         }
         ThreadCommand::Show { thread, json } => {
             let transcript = runtime.transcript(thread).await?;
+            let tree = runtime.thread_tree(thread).await?;
             Ok(if json {
-                format!("{}\n", transcript_json(&transcript))
+                format!("{}\n", show_json(&transcript, &tree))
             } else {
-                transcript_text(&transcript)
+                transcript_text(&transcript, Some(&tree))
             })
         }
     }
 }
 
-/// Uma linha por thread: o id, o status e o título.
+/// Uma linha por thread: o id, o status e o título, com cada thread filha recuada abaixo da mãe
+/// (H11).
 fn list_text(threads: &[ThreadSummary]) -> String {
+    let mut depths: HashMap<ThreadId, usize> = HashMap::new();
     let mut text = String::new();
     for summary in threads {
+        let depth = summary
+            .parent
+            .and_then(|parent| depths.get(&parent))
+            .map_or(0, |depth| depth + 1);
+        depths.insert(summary.thread.id, depth);
         let _ = writeln!(
             text,
-            "{}  {}  {}",
+            "{}{}  {}  {}",
+            "  ".repeat(depth),
             summary.thread.id,
             status_name(summary.status),
             title(summary.thread.title.as_deref())
@@ -92,6 +104,7 @@ fn list_json(threads: &[ThreadSummary]) -> Value {
                 "id": summary.thread.id.to_string(),
                 "title": summary.thread.title,
                 "status": status_name(summary.status),
+                "parent": summary.parent.map(|parent| parent.to_string()),
                 "checkout": summary.thread.checkout_id.to_string(),
                 "created_at": summary.thread.created_at.as_millis(),
                 "updated_at": summary.thread.updated_at.as_millis(),
@@ -101,10 +114,10 @@ fn list_json(threads: &[ThreadSummary]) -> Value {
         .collect()
 }
 
-/// O cabeçalho da thread e, por turno, o estado, o modelo, as mensagens e os marcadores das
-/// compactações, cada um depois da última mensagem que ele troca. O marcador que troca mensagens
-/// de um turno anterior abre o turno.
-fn transcript_text(transcript: &Transcript) -> String {
+/// O cabeçalho da thread, a árvore de threads mãe e filhas, quando ela está numa (H11), e, por
+/// turno, o estado, o modelo, as mensagens e os marcadores das compactações, cada um depois da
+/// última mensagem que ele troca. O marcador que troca mensagens de um turno anterior abre o turno.
+fn transcript_text(transcript: &Transcript, tree: Option<&ThreadTree>) -> String {
     let thread = &transcript.thread;
     let mut text = format!(
         "thread {} · {} · {}\n",
@@ -112,6 +125,10 @@ fn transcript_text(transcript: &Transcript) -> String {
         title(thread.title.as_deref()),
         status_name(status(transcript))
     );
+    if let Some(tree) = tree.filter(|tree| !tree.children.is_empty()) {
+        text.push_str("\nárvore:\n");
+        tree_text(&mut text, tree, thread.id, 0);
+    }
     for record in &transcript.turns {
         let _ = write!(text, "\n── {}\n", turn_heading(&record.turn));
         let earlier = record.compactions.iter().filter(|compaction| {
@@ -134,6 +151,54 @@ fn transcript_text(transcript: &Transcript) -> String {
         }
     }
     text
+}
+
+/// Uma linha por thread da árvore, com as filhas recuadas e a thread mostrada marcada.
+fn tree_text(text: &mut String, tree: &ThreadTree, shown: ThreadId, depth: usize) {
+    let thread = &tree.summary.thread;
+    let mark = if thread.id == shown {
+        "  ← esta thread"
+    } else {
+        ""
+    };
+    let _ = writeln!(
+        text,
+        "{}{} · {} · {}{mark}",
+        "  ".repeat(depth),
+        thread.id,
+        title(thread.title.as_deref()),
+        status_name(tree.summary.status)
+    );
+    for child in &tree.children {
+        tree_text(text, child, shown, depth + 1);
+    }
+}
+
+/// O transcript em JSON, com a mãe da thread e a árvore de threads mãe e filhas (H11).
+fn show_json(transcript: &Transcript, tree: &ThreadTree) -> Value {
+    let mut shown = transcript_json(transcript);
+    let parent = find(tree, transcript.thread.id).and_then(|node| node.summary.parent);
+    shown["thread"]["parent"] = json!(parent.map(|parent| parent.to_string()));
+    shown["tree"] = tree_json(tree);
+    shown
+}
+
+fn tree_json(tree: &ThreadTree) -> Value {
+    let thread = &tree.summary.thread;
+    json!({
+        "id": thread.id.to_string(),
+        "title": thread.title,
+        "status": status_name(tree.summary.status),
+        "children": tree.children.iter().map(tree_json).collect::<Vec<_>>(),
+    })
+}
+
+/// O nó da thread na árvore.
+fn find(tree: &ThreadTree, thread: ThreadId) -> Option<&ThreadTree> {
+    if tree.summary.thread.id == thread {
+        return Some(tree);
+    }
+    tree.children.iter().find_map(|child| find(child, thread))
 }
 
 /// Os marcadores do turno que trocam as mensagens até esta.

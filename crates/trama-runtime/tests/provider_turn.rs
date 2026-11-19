@@ -260,7 +260,9 @@ async fn without_a_key_the_turn_fails_as_authentication_before_reaching_the_prov
     let server = TestServer::start().await;
     let base_url = server.base_url();
     let env = Env::with(&server, move |options| {
-        options.with_env(move |name| (name == "ANTHROPIC_BASE_URL").then(|| base_url.clone()))
+        options.with_env(common::without_agent(move |name| {
+            (name == "ANTHROPIC_BASE_URL").then(|| base_url.clone())
+        }))
     })
     .await;
 

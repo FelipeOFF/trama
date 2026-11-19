@@ -129,7 +129,7 @@ fn reasoning_and_tools_are_shown_in_short_labelled_lines() {
         ],
     );
 
-    let text = transcript_text(&shown);
+    let text = transcript_text(&shown, None);
 
     let body = text.split_once("\n\n").unwrap().1;
     assert_eq!(
@@ -163,7 +163,7 @@ fn a_failed_turn_shows_the_category_and_the_message_in_the_heading() {
         Vec::new(),
     );
 
-    let text = transcript_text(&shown);
+    let text = transcript_text(&shown, None);
     let json = transcript_json(&shown);
 
     assert!(
@@ -207,7 +207,7 @@ fn external_content_is_shown_as_the_text_a_provider_would_read() {
         vec![(Role::Assistant, vec![agent, notice])],
     );
 
-    let text = transcript_text(&shown);
+    let text = transcript_text(&shown, None);
 
     assert!(
         text.ends_with("── turno 1 · cancelled · openai/gpt-6\n\nassistente:\nFeito.\n"),
@@ -220,7 +220,7 @@ fn the_transcript_shows_the_effort_selected_for_each_turn() {
     let mut shown = transcript(TurnState::Cancelled, Vec::new());
     shown.turns[0].turn.model.effort = Some(trama_core::Effort::Low);
 
-    assert!(transcript_text(&shown).contains("openai/gpt-6[effort=low]"));
+    assert!(transcript_text(&shown, None).contains("openai/gpt-6[effort=low]"));
     assert_eq!(
         transcript_json(&shown)["turns"][0]["model"]["effort"],
         "low"
@@ -274,7 +274,7 @@ fn a_jev_marker_shows_the_calls_it_removed_and_truncated() {
         marker(&record.turn, prompt, jev),
     ];
 
-    let text = transcript_text(&shown);
+    let text = transcript_text(&shown, None);
     let json = transcript_json(&shown);
 
     assert!(
@@ -348,7 +348,7 @@ fn a_marker_over_an_earlier_turn_opens_its_turn_and_a_cipher_is_not_shown() {
     ];
     shown.turns.push(second);
 
-    let text = transcript_text(&shown);
+    let text = transcript_text(&shown, None);
     let json = transcript_json(&shown);
 
     let second_turn = text.split("── turno 2").nth(1).unwrap();
