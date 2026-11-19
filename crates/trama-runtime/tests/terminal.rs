@@ -242,12 +242,12 @@ async fn a_long_output_is_retained_in_pages_and_the_latest_comes_first() {
         .call("read_tool_output", json!({ "output": handle, "page": 1 }))
         .await;
 
-    // A primeira página leva as linhas inteiras que cabem em 16 KiB: 3.888 bytes até o 999 e
-    // 2.499 linhas de 5 bytes, do 1000 ao 3498.
+    // As páginas são cortadas a partir do fim: a última leva as linhas inteiras que cabem em
+    // 16 KiB, 3.271 linhas de 5 bytes, do 1730 ao 5000, e as 26 do desfecho.
     assert_eq!(
         latest,
         Answer {
-            content: numbers(3499, 5000)
+            content: numbers(1730, 5000)
                 + "Process exited with code 0\n\n"
                 + &format!(
                     "[This output is too long for one result, so it was retained as `{handle}` \
@@ -259,7 +259,7 @@ async fn a_long_output_is_retained_in_pages_and_the_latest_comes_first() {
     );
     assert_eq!(
         earlier.content,
-        numbers(1, 3498) + &format!("\n[Page 1 of 2 of `{handle}`.]")
+        numbers(1, 1729) + &format!("\n[Page 1 of 2 of `{handle}`.]")
     );
 }
 
