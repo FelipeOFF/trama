@@ -1,6 +1,7 @@
-//! `read_file`: as linhas de um arquivo do checkout, numeradas, inteiras ou num intervalo. Um
-//! arquivo maior que uma página, lido sem intervalo, vem como outline: os símbolos e as linhas
-//! de cada um (H12). Sem símbolos, ele vem inteiro, em páginas.
+//! `read_file`: as linhas de um arquivo do checkout, numeradas, inteiras ou num intervalo, com os
+//! arquivos de instrução aninhados da pasta dele (H16). Um arquivo maior que uma página, lido sem
+//! intervalo, vem como outline: os símbolos e as linhas de cada um (H12). Sem símbolos, ele vem
+//! inteiro, em páginas.
 
 use std::fmt::Write;
 use std::io;
@@ -11,7 +12,7 @@ use trama_llm::ToolDefinition;
 
 use super::pages::PAGE_SIZE;
 use super::symbols::{self, Symbol};
-use super::{Tool, ToolContext, ToolFuture, blocking, parse, path};
+use super::{Tool, ToolContext, ToolFuture, ToolOutput, blocking, parse, path};
 
 pub struct ReadFile;
 
@@ -66,7 +67,16 @@ impl Tool for ReadFile {
     }
 
     fn run(&self, input: Value, context: ToolContext) -> ToolFuture {
-        blocking(move || read(input, &context))
+        blocking(move || {
+            let file = input["path"]
+                .as_str()
+                .and_then(|shown| path::resolve(&context.root, shown).ok());
+            let shown = read(input, &context)?;
+            let touched: Vec<_> = file.into_iter().map(|file| file.real).collect();
+            Ok::<_, String>(
+                ToolOutput::ok(shown).with_instructions(&context.instructions, &touched),
+            )
+        })
     }
 }
 
