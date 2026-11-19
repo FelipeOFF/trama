@@ -38,7 +38,7 @@ pub fn spawn(inner: Arc<Inner>, turn: Turn, agent: Result<Agent, Failure>) -> Tu
     let cancel = CancellationToken::new();
     let (thread, id) = (turn.thread_id, turn.id);
     let reply = Reply::new(inner.db.clone(), &turn);
-    let children = Children::new(inner.db.clone(), &turn, events.clone());
+    let children = Children::new(Arc::clone(&inner), &turn, events.clone());
     let task = tokio::spawn(
         AcpTurn {
             inner,
@@ -75,13 +75,17 @@ struct AcpTurn {
 impl AcpTurn {
     async fn run(mut self, agent: Result<Agent, Failure>) -> Result<TurnOutcome, RuntimeError> {
         let inner = Arc::clone(&self.inner);
-        lease::run(
+        let outcome = lease::run(
             &inner,
             self.turn.id,
             self.cancel.clone(),
             self.execute(agent),
         )
-        .await
+        .await;
+        if let Ok(outcome) = &outcome {
+            self.children.close(&outcome.turn.state).await;
+        }
+        outcome
     }
 
     async fn execute(
@@ -94,6 +98,7 @@ impl AcpTurn {
         };
         let thread = self.turn.thread_id;
         let (transcript, place) = self.start().await?;
+        self.children.restore().await?;
         let opened = self
             .cancel
             .run_until_cancelled(self.session(&agent, &place))
@@ -152,7 +157,6 @@ impl AcpTurn {
             } else {
                 final_state(end.outcome)
             };
-            self.children.close(&state).await;
             self.reply.close(end.content, state).await
         }
         .await;

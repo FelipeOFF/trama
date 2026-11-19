@@ -7,18 +7,21 @@
 //! processo encerrou, fica no log e não para o turno da mãe.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use tokio::sync::mpsc;
 use trama_core::external::{ExternalEvent, Patch, SessionId, SessionState, SubagentPatch};
 use trama_core::{ModelRef, StopReason, ThreadId, Turn, TurnState};
+use trama_llm::CancellationToken;
 
-use crate::bridge::Bridge;
+use crate::lease::Lease;
 use crate::reply::Reply;
+use crate::runtime::Inner;
 use crate::{RuntimeError, TurnEvent};
 
 /// As threads filhas dos subagentes de um turno.
 pub struct Children {
-    db: Bridge,
+    inner: Arc<Inner>,
     /// A thread do turno.
     root: ThreadId,
     /// O modelo dos turnos das filhas: o do turno da mãe.
@@ -32,18 +35,54 @@ struct Child {
     thread: ThreadId,
     parent: ThreadId,
     title: Option<String>,
-    turn: Option<Reply>,
+    turn: Option<ChildTurn>,
+}
+
+struct ChildTurn {
+    reply: Reply,
+    _lease: Lease,
 }
 
 impl Children {
-    pub fn new(db: Bridge, turn: &Turn, events: mpsc::UnboundedSender<TurnEvent>) -> Self {
+    pub fn new(inner: Arc<Inner>, turn: &Turn, events: mpsc::UnboundedSender<TurnEvent>) -> Self {
         Self {
-            db,
+            inner,
             root: turn.thread_id,
             model: turn.model.clone(),
             events,
             known: HashMap::new(),
         }
+    }
+
+    /// Retoma as ligações já guardadas, inclusive de netas que voltam sem um novo anúncio.
+    pub async fn restore(&mut self) -> Result<(), RuntimeError> {
+        let root = self.root;
+        self.known = self
+            .inner
+            .db
+            .run(move |db| {
+                let links = db.child_links(db.thread(root)?.workspace_id)?;
+                let mut parents = vec![root];
+                let mut known = HashMap::new();
+                while let Some(parent) = parents.pop() {
+                    for link in links.iter().filter(|link| link.parent_id == parent) {
+                        let thread = db.thread(link.thread_id)?;
+                        parents.push(thread.id);
+                        known.insert(
+                            link.session_id.clone(),
+                            Child {
+                                thread: thread.id,
+                                parent,
+                                title: thread.title,
+                                turn: None,
+                            },
+                        );
+                    }
+                }
+                Ok(known)
+            })
+            .await?;
+        Ok(())
     }
 
     /// Um evento do turno: um subagente que ele anuncia ganha a thread filha.
@@ -68,7 +107,7 @@ impl Children {
             let Some(turn) = child.turn.as_mut() else {
                 continue;
             };
-            if let Err(error) = turn.flush().await {
+            if let Err(error) = turn.reply.flush().await {
                 unrecorded(session, Err(error));
                 child.turn = None;
             }
@@ -79,7 +118,10 @@ impl Children {
     pub async fn close(&mut self, state: &TurnState) {
         for (session, child) in &mut self.known {
             if let Some(turn) = child.turn.take() {
-                let closed = turn.close(turn.content().to_vec(), state.clone()).await;
+                let closed = turn
+                    .reply
+                    .close(turn.reply.content().to_vec(), state.clone())
+                    .await;
                 unrecorded(session, closed.map(drop));
             }
         }
@@ -135,6 +177,7 @@ impl Children {
         }
         let key = session.clone();
         let thread = self
+            .inner
             .db
             .write(parent, move |db, version| {
                 db.child_thread(parent, &key, version)
@@ -162,12 +205,17 @@ impl Children {
         }
         let (thread, model) = (child.thread, self.model.clone());
         let turn = self
+            .inner
             .db
             .write(thread, move |db, version| {
                 db.start_child_turn(thread, &model, version)
             })
             .await?;
-        child.turn = Some(Reply::new(self.db.clone(), &turn));
+        let lease = Lease::hold(&self.inner, turn.id, CancellationToken::new()).await?;
+        child.turn = Some(ChildTurn {
+            reply: Reply::new(self.inner.db.clone(), &turn),
+            _lease: lease,
+        });
         let _ = self.events.send(TurnEvent::ChildStarted {
             thread,
             parent: child.parent,
@@ -188,7 +236,9 @@ impl Children {
         let state = TurnState::Completed {
             stop: StopReason::EndTurn,
         };
-        turn.close(turn.content().to_vec(), state).await?;
+        turn.reply
+            .close(turn.reply.content().to_vec(), state)
+            .await?;
         Ok(())
     }
 
@@ -202,6 +252,7 @@ impl Children {
         }
         let (thread, name) = (child.thread, title.to_owned());
         let renamed = self
+            .inner
             .db
             .write(thread, move |db, version| {
                 db.rename_thread(thread, Some(&name), version)
@@ -212,7 +263,11 @@ impl Children {
     }
 
     fn turn(&mut self, session: &SessionId) -> Option<&mut Reply> {
-        self.known.get_mut(session)?.turn.as_mut()
+        self.known
+            .get_mut(session)?
+            .turn
+            .as_mut()
+            .map(|turn| &mut turn.reply)
     }
 }
 

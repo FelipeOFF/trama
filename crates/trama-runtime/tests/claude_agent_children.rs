@@ -377,3 +377,200 @@ async fn a_child_turn_that_another_process_closes_does_not_stop_the_turn_of_the_
     assert_eq!(reply.content[1], agent_message("msg-1", "Pronto"));
     assert_eq!(turns(&env, child), [(TurnState::Cancelled, Vec::new())]);
 }
+
+async fn leased_env(server: &TestServer, fake: &FakeAgent, renew: std::time::Duration) -> Env {
+    let executable = fake.executable().display().to_string();
+    Env::with(server, move |options| {
+        options
+            .with_env(move |name| {
+                (name == "TRAMA_CLAUDE_ACP_EXECUTABLE").then(|| executable.clone())
+            })
+            .with_agent_environment([("PATH", "/usr/bin:/bin")])
+            .with_turn_lease(std::time::Duration::from_secs(30), renew)
+    })
+    .await
+}
+
+fn pending_child() -> Script {
+    subagent(
+        turn(),
+        "sess-1",
+        "child-1",
+        json!({"state": {"state": "running"}}),
+    )
+    .chunk("child-1", "agent-1", "Parcial da filha")
+    .request(
+        json!(7),
+        "session/request_permission",
+        json!({
+            "sessionId": "sess-1", "title": "Continuar?", "options": []
+        }),
+    )
+    .response(json!(7))
+    .idle("sess-1", "end_turn")
+}
+
+async fn pending(handle: &mut TurnHandle) -> (ThreadId, trama_runtime::PermissionPrompt) {
+    let mut child = None;
+    loop {
+        match common::next(handle).await.unwrap() {
+            TurnEvent::ChildStarted { thread, .. } => child = Some(thread),
+            TurnEvent::Permission(request) => return (child.unwrap(), request),
+            _ => {}
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_child_keeps_its_reservation_and_refuses_a_direct_prompt_after_thirty_seconds() {
+    let server = TestServer::start().await;
+    let fake = FakeAgent::new([pending_child()]);
+    let env = leased_env(&server, &fake, std::time::Duration::from_millis(20)).await;
+    let mut handle = start(&env).await;
+    let (child, request) = pending(&mut handle).await;
+    let mut db = trama_db::Db::open(&env.runtime.instance().database(), env.clock.clone()).unwrap();
+    let turn = db.open_turn(child).unwrap().unwrap();
+    let first = db
+        .turn_lease(turn.id)
+        .unwrap()
+        .expect("a filha precisa de reserva");
+    assert_eq!(first.owner, env.runtime.lease_owner());
+    assert_eq!(
+        first.expires_at.as_millis(),
+        common::START.as_millis() + 30_000
+    );
+    common::eventually(&db, child, |transcript| common::reply(transcript).is_some());
+    let version = db.thread(child).unwrap().mutation_version;
+    env.clock.advance(40_000);
+    tokio::time::timeout(common::PATIENCE, async {
+        while db.turn_lease(turn.id).unwrap().unwrap().expires_at == first.expires_at {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        db.turn_lease(turn.id)
+            .unwrap()
+            .unwrap()
+            .expires_at
+            .as_millis(),
+        common::START.as_millis() + 70_000
+    );
+    assert_eq!(db.thread(child).unwrap().mutation_version, version);
+    assert_eq!(db.close_expired_turn(child).unwrap(), None);
+    assert!(
+        matches!(env.runtime.prompt_thread(child, Prompt::text("Outro prompt")).await,
+        Err(trama_runtime::RuntimeError::TurnOpen { thread, turn: open }) if thread == child && open == turn.id)
+    );
+    request
+        .answer(trama_runtime::PermissionAnswer::Dismissed)
+        .unwrap();
+    let (_, outcome) = finish(handle).await;
+    assert_eq!(outcome.turn.state, completed());
+    assert_eq!(
+        turns(&env, child),
+        [(
+            completed(),
+            vec![agent_message("agent-1", "Parcial da filha")]
+        )]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn children_close_with_the_saved_parent_outcome_after_cancel_send_now_or_recovery() {
+    for ending in ["cancel", "send-now", "expired"] {
+        let server = TestServer::start().await;
+        let fake = FakeAgent::new([pending_child()]);
+        let env = leased_env(&server, &fake, std::time::Duration::from_secs(3600)).await;
+        let mut handle = start(&env).await;
+        let (child, request) = pending(&mut handle).await;
+        let thread = handle.thread();
+        let mut db = trama_db::Db::open(
+            &env.runtime.instance().database(),
+            trama_core::FixedClock::at(trama_core::Timestamp::from_millis(
+                common::START.as_millis() + 60_000,
+            )),
+        )
+        .unwrap();
+        let replacement = match ending {
+            "cancel" => {
+                handle.cancel();
+                None
+            }
+            "send-now" => {
+                let version = db.thread(thread).unwrap().mutation_version;
+                let (turn, _) = db
+                    .send_now(
+                        thread,
+                        common::text_blocks("Agora"),
+                        ModelRef::new("claude-agent", "default"),
+                        version,
+                    )
+                    .unwrap();
+                Some(turn)
+            }
+            _ => {
+                db.close_expired_turn(thread).unwrap().unwrap();
+                None
+            }
+        };
+        if ending != "cancel" {
+            request
+                .answer(trama_runtime::PermissionAnswer::Dismissed)
+                .unwrap();
+        }
+        let (_, outcome) = finish(handle).await;
+        if ending == "expired" {
+            assert!(matches!(outcome.turn.state, TurnState::Failed { .. }));
+        } else {
+            assert_eq!(outcome.turn.state, TurnState::Cancelled);
+        }
+        assert_eq!(
+            turns(&env, child),
+            [(
+                outcome.turn.state,
+                vec![agent_message("agent-1", "Parcial da filha")]
+            )],
+            "{ending}"
+        );
+        if let Some(replacement) = replacement {
+            assert_eq!(db.open_turn(thread).unwrap(), Some(replacement));
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_grandchild_resumes_in_its_original_thread_without_repeating_the_announcements() {
+    let server = TestServer::start().await;
+    let script = subagent(turn(), "sess-1", "child-1", json!({"title": "Filha"}));
+    let script = subagent(script, "child-1", "child-2", json!({"title": "Neta"}))
+        .chunk("child-2", "msg-1", "Primeira")
+        .idle("sess-1", "end_turn")
+        .accept_prompt()
+        .chunk("child-2", "msg-2", "Segunda")
+        .idle("sess-1", "end_turn");
+    let fake = FakeAgent::new([script]);
+    let env = Env::with_agent(&server, &fake).await;
+    let (first, outcome) = finish(start(&env).await).await;
+    let [(child, _, _), (grandchild, _, _)] = started(&first).try_into().unwrap();
+    let second = env
+        .runtime
+        .prompt_thread(outcome.turn.thread_id, Prompt::text("De novo"))
+        .await
+        .unwrap();
+    let (second, _) = finish(second).await;
+    assert_eq!(started(&second), [(grandchild, child, Some("Neta".into()))]);
+    let tree = env.runtime.thread_tree(grandchild).await.unwrap();
+    assert_eq!(tree.children.len(), 1);
+    assert_eq!(tree.children[0].summary.thread.id, child);
+    assert_eq!(tree.children[0].children.len(), 1);
+    assert_eq!(tree.children[0].children[0].summary.thread.id, grandchild);
+    assert_eq!(
+        turns(&env, grandchild),
+        [
+            (completed(), vec![agent_message("msg-1", "Primeira")]),
+            (completed(), vec![agent_message("msg-2", "Segunda")]),
+        ]
+    );
+}
