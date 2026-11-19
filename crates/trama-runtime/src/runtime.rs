@@ -6,10 +6,10 @@ use std::time::Duration;
 
 use tokio::sync::mpsc;
 use trama_core::{
-    Availability, CheckoutId, Clock, ContentBlock, LeaseOwnerId, ModelRef, ThreadId, Turn,
+    Availability, CheckoutId, Clock, ContentBlock, LeaseOwnerId, ModelRef, ThreadId, Turn, TurnId,
     WorkspaceId,
 };
-use trama_db::{Db, DbError, Opened, Submitted, WorkspaceAvailability};
+use trama_db::{Db, DbError, Opened, SendNowRequest, Submitted, WorkspaceAvailability};
 
 use crate::bridge::Bridge;
 use crate::claude_agent::{self, ClaudeAgent};
@@ -140,7 +140,8 @@ impl Runtime {
     ///
     /// O turno que a fila abre fica sem reserva e sem quem o execute. [`Runtime::prompt_thread`]
     /// encerra o turno vencido antes de mandar o prompt e assume o turno da fila, para a thread não
-    /// ficar presa num turno sem dono.
+    /// ficar presa num turno sem dono. Um enviar agora pendente termina o turno como `cancelled`
+    /// e mantém o substituto reservado para quem pediu o envio.
     pub async fn close_expired_turn(&self, thread: ThreadId) -> Result<Option<Turn>, RuntimeError> {
         self.inner
             .db
@@ -320,13 +321,13 @@ impl Runtime {
         Ok(Sent::Started(self.spawn(turn, prepared)))
     }
 
-    /// Envia agora (D16): cancela o turno aberto da thread, mantendo o que ele já gravou, e abre
+    /// Envia agora (D16): cancela o turno aberto da thread, mantendo o parcial, e abre
     /// um turno novo com as mensagens da fila seguidas do prompt, que este runtime executa. Sem
     /// turno aberto, o prompt abre o turno do mesmo jeito.
     ///
-    /// O turno cancelado é de quem o executava, deste runtime ou de outro processo, que para na
-    /// próxima gravação ou na renovação da reserva; um turno aberto com a reserva vencida também
-    /// termina `cancelled`, e a fila dele entra no turno novo.
+    /// O pedido é persistido, e o executor anterior encerra o stream e as tools antes de fechar
+    /// o turno. O fechamento abre o substituto com a fila seguida do prompt e o reserva para este
+    /// runtime. Se a reserva anterior vencer, a transferência usa o parcial já gravado.
     ///
     /// O modelo é o pedido no prompt, o do último turno da thread ou o das settings (H17). Uma
     /// thread arquivada ou com o checkout indisponível recusa o prompt.
@@ -340,17 +341,26 @@ impl Runtime {
         let found = self.find(thread, false).await?;
         let thread_model = self.inner.thread_model(thread).await?;
         let (model, prepared) = self.prepare(found.place, thread_model, requested).await?;
-        let turn = self
-            .inner
-            .db
-            .write(thread, move |db, version| {
-                if let Some(refusal) = refusal(db, thread)? {
-                    return Ok(Err(refusal));
-                }
-                let (turn, _) = db.send_now(thread, content.clone(), model.clone(), version)?;
-                Ok(Ok(turn))
-            })
-            .await??;
+        let request = Arc::new(SendNowRequest {
+            turn: TurnId::new(),
+            owner: self.inner.owner,
+            model,
+            content,
+        });
+        let turn = loop {
+            let request = Arc::clone(&request);
+            let ready = self
+                .inner
+                .db
+                .write(thread, move |db, version| {
+                    db.request_send_now(thread, &request, version)
+                })
+                .await?;
+            if let Some(turn) = ready {
+                break turn;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        };
         Ok(self.spawn(turn, prepared))
     }
 
@@ -366,8 +376,15 @@ impl Runtime {
             .inner
             .db
             .run(move |db| {
-                let took_over =
-                    close_expired && db.close_expired_turn_for(thread, owner)?.is_some();
+                let recovered = if close_expired {
+                    db.close_expired_turn_for(thread, owner)?
+                } else {
+                    None
+                };
+                let took_over = match recovered {
+                    Some(turn) => !db.turn_cancel_requested(turn.id)?,
+                    None => false,
+                };
                 let record = db.thread(thread)?;
                 let checkout = db.checkout(record.checkout_id)?;
                 let root = db.workspace_root(record.workspace_id)?;

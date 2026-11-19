@@ -38,7 +38,8 @@ fn upgrading_from_version_eleven_to_twelve_keeps_data_and_adds_readable_output_p
     let before = env.db.load_transcript(thread.id).unwrap();
     let conn = rusqlite::Connection::open(env.db_path()).unwrap();
     conn.execute_batch(
-        "DROP TABLE queue_successors;
+        "DROP TABLE send_now_requests;
+         DROP TABLE queue_successors;
          DROP TABLE tool_output_pages;
          DROP TABLE tool_outputs;
          DELETE FROM schema_migrations WHERE version > 11;
@@ -50,13 +51,13 @@ fn upgrading_from_version_eleven_to_twelve_keeps_data_and_adds_readable_output_p
 
     env.reopen();
 
-    assert_eq!(env.db.info().unwrap().schema_version, 13);
+    assert_eq!(env.db.info().unwrap().schema_version, 14);
     assert_eq!(env.db.load_transcript(thread.id).unwrap(), before);
     assert_eq!(env.db.session_binding(thread.id).unwrap(), Some(binding));
     assert_eq!(env.db.turn_lease(turn.id).unwrap(), Some(lease));
     let migrated = migration_history(&conn);
     assert_eq!(&migrated[..11], previous);
-    assert_eq!(migrated.len(), 13);
+    assert_eq!(migrated.len(), 14);
     assert_eq!(migrated[8].1, "model_effort");
     assert_eq!(migrated[9].1, "acp_sessions");
     assert_eq!(migrated[10].1, "turn_leases");

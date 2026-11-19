@@ -241,3 +241,65 @@ async fn losing_the_open_turn_stops_the_agent_before_returning_the_saved_outcome
         TurnState::Cancelled
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn send_now_waits_for_agent_cancellation_and_preserves_its_last_updates() {
+    let server = TestServer::start().await;
+    let fake = FakeAgent::new([Script::handshake()
+        .new_session("sess-1", &[model_option("default")])
+        .accept_prompt()
+        .chunk("sess-1", "msg-1", "Parcial")
+        .expect("session/cancel")
+        .chunk("sess-1", "msg-1", " no cancelamento")
+        .idle("sess-1", "cancelled")
+        .accept_prompt()
+        .chunk("sess-1", "msg-2", "Novo")
+        .idle("sess-1", "end_turn")]);
+    let env = Env::with_agent(&server, &fake).await;
+    let mut old = start(&env, "default").await;
+    let (thread, old_id) = (old.thread(), old.turn());
+    assert!(matches!(next(&mut old).await, Some(TurnEvent::External(_))));
+
+    let now = tokio::time::timeout(
+        PATIENCE,
+        env.runtime.send_now(thread, Prompt::text("Agora")),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let (_, completed) = finish(now).await;
+    let (events, cancelled) = finish(old).await;
+
+    assert_eq!(cancelled.turn.id, old_id);
+    assert_eq!(cancelled.turn.state, TurnState::Cancelled);
+    assert!(matches!(completed.turn.state, TurnState::Completed { .. }));
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, TurnEvent::NextTurn { .. }))
+    );
+    let methods: Vec<_> = fake
+        .received()
+        .iter()
+        .filter_map(|message| message["method"].as_str().map(str::to_owned))
+        .filter(|method| {
+            matches!(
+                method.as_str(),
+                "session/new" | "session/prompt" | "session/cancel"
+            )
+        })
+        .collect();
+    assert_eq!(
+        methods,
+        [
+            "session/new",
+            "session/prompt",
+            "session/cancel",
+            "session/prompt"
+        ]
+    );
+    let transcript = env.other_connection().load_transcript(thread).unwrap();
+    let encoded = serde_json::to_string(&transcript.turns[0].messages[1].content).unwrap();
+    assert!(encoded.contains("Parcial no cancelamento"), "{encoded}");
+    assert_eq!(transcript.turns.len(), 2);
+}

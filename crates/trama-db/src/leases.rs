@@ -24,13 +24,13 @@ pub const UNCLAIMED_LEASE: Duration = Duration::from_secs(30);
 pub const INTERRUPTED: &str = "interrompido: o processo que executava o turno parou antes do fim";
 
 /// O instante `ttl` depois de `at`, sem passar do maior instante.
-fn after(at: Timestamp, ttl: Duration) -> Timestamp {
+pub fn after(at: Timestamp, ttl: Duration) -> Timestamp {
     let millis = i64::try_from(ttl.as_millis()).unwrap_or(i64::MAX);
     Timestamp::from_millis(at.as_millis().saturating_add(millis))
 }
 
 /// A reserva gravada no turno, se há uma.
-fn lease_of(tx: &Transaction<'_>, turn: TurnId) -> Result<Option<TurnLease>, DbError> {
+pub fn lease_of(tx: &Transaction<'_>, turn: TurnId) -> Result<Option<TurnLease>, DbError> {
     let row: Option<(Option<Vec<u8>>, Option<i64>)> = tx
         .query_row(
             "SELECT lease_owner, lease_expires_at FROM turns WHERE id = ?1",
@@ -53,7 +53,7 @@ fn lease_of(tx: &Transaction<'_>, turn: TurnId) -> Result<Option<TurnLease>, DbE
     }))
 }
 
-fn write_lease(
+pub fn write_lease(
     tx: &Transaction<'_>,
     turn: TurnId,
     owner: LeaseOwnerId,
@@ -170,14 +170,15 @@ impl Db {
     /// abre o próximo turno, como em qualquer fim de turno, sem reserva. Devolve o turno encerrado.
     ///
     /// A reserva vence depois do prazo; um turno que ninguém reservou vence
-    /// [`UNCLAIMED_LEASE`] depois de abrir.
+    /// [`UNCLAIMED_LEASE`] depois de abrir. Com um enviar agora pendente, o turno termina
+    /// `cancelled`, e o substituto fica reservado para quem pediu o envio.
     pub fn close_expired_turn(&mut self, thread: ThreadId) -> Result<Option<Turn>, DbError> {
         self.write(|tx, clock| close_expired(tx, thread, None, clock.now()))
     }
 
     /// Como [`Db::close_expired_turn`], e o turno que a fila abre fica reservado para `owner` por
     /// [`UNCLAIMED_LEASE`], na mesma transação: quem encerra o turno de um processo que parou
-    /// executa a fila dele (H08).
+    /// executa a fila dele (H08). A reserva de um enviar agora pendente continua com quem o pediu.
     pub fn close_expired_turn_for(
         &mut self,
         thread: ThreadId,
@@ -213,7 +214,25 @@ fn close_expired(
         resume_at: None,
     };
     let closed = advance_in(tx, id, &interrupted, None, version, now)?;
-    if let Some(next) = open_turn_id(tx, thread)? {
+    recover_successor(tx, &closed, heir, now)?;
+    Ok(Some(closed))
+}
+
+fn recover_successor(
+    tx: &Transaction<'_>,
+    closed: &Turn,
+    heir: Option<LeaseOwnerId>,
+    now: Timestamp,
+) -> Result<(), DbError> {
+    // A recuperação cria outra cadeia de execução, mesmo quando ocorre no mesmo runtime.
+    tx.execute(
+        "DELETE FROM queue_successors WHERE ended_turn_id = ?1",
+        [closed.id.as_bytes()],
+    )?;
+    if crate::send_now::requested(tx, closed.id)? {
+        return Ok(());
+    }
+    if let Some(next) = open_turn_id(tx, closed.thread_id)? {
         match heir {
             Some(owner) => {
                 write_lease(tx, next, owner, after(now, UNCLAIMED_LEASE))?;
@@ -221,5 +240,5 @@ fn close_expired(
             None => clear_lease(tx, next)?,
         }
     }
-    Ok(Some(closed))
+    Ok(())
 }

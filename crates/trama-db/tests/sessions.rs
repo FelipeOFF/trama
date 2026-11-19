@@ -126,7 +126,8 @@ fn upgrading_from_version_ten_keeps_the_session_and_adds_turn_leases() {
     let before = env.db.load_transcript(thread.id).unwrap();
     let conn = rusqlite::Connection::open(env.db_path()).unwrap();
     conn.execute_batch(
-        "DROP TABLE queue_successors;
+        "DROP TABLE send_now_requests;
+         DROP TABLE queue_successors;
          DROP TABLE tool_output_pages;
          DROP TABLE tool_outputs;
          ALTER TABLE turns DROP COLUMN lease_expires_at;
@@ -138,7 +139,7 @@ fn upgrading_from_version_ten_keeps_the_session_and_adds_turn_leases() {
 
     env.reopen();
 
-    assert_eq!(env.db.info().unwrap().schema_version, 13);
+    assert_eq!(env.db.info().unwrap().schema_version, 14);
     assert_eq!(env.db.load_transcript(thread.id).unwrap(), before);
     assert_eq!(env.db.session_binding(thread.id).unwrap(), Some(session));
     assert_eq!(env.db.turn_lease(turn.id).unwrap(), None);

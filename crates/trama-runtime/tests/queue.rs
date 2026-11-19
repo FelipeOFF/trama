@@ -559,3 +559,45 @@ async fn send_now_in_the_same_runtime_does_not_give_its_turn_to_the_previous_han
     now.cancel();
     finish(now).await;
 }
+#[tokio::test(flavor = "multi_thread")]
+async fn send_now_keeps_the_partial_that_has_not_reached_the_database_yet() {
+    let server = TestServer::start().await;
+    server.reply(hanging("Ainda no lote"));
+    server.reply(answer("Novo turno"));
+    let env = Env::with(&server, |options| {
+        options
+            .with_flush_interval(Duration::from_secs(3_600))
+            .with_turn_lease(Duration::from_secs(30), Duration::from_millis(20))
+    })
+    .await;
+    let mut first = env.start("Oi").await;
+    let thread = first.thread();
+    assert!(matches!(
+        next(&mut first).await,
+        Some(TurnEvent::Text { .. })
+    ));
+    assert!(reply(&env.other_connection().load_transcript(thread).unwrap()).is_none());
+    let other = env.other_runtime(&server, |options| options).await;
+
+    let now = other.send_now(thread, Prompt::text("Agora")).await.unwrap();
+    finish(now).await;
+    let (_, cancelled) = finish(first).await;
+
+    assert_eq!(cancelled.turn.state, TurnState::Cancelled);
+    let transcript = env.other_connection().load_transcript(thread).unwrap();
+    assert_eq!(
+        shape(&transcript.turns[0].messages),
+        [
+            (Role::User, "Oi".to_owned()),
+            (Role::Assistant, "Ainda no lote".to_owned())
+        ]
+    );
+    assert_eq!(
+        request_shape(&server.requests()[1].json()),
+        pairs(&[
+            ("user", "Oi"),
+            ("assistant", "Ainda no lote"),
+            ("user", "Agora")
+        ])
+    );
+}
