@@ -114,6 +114,100 @@ async fn an_agent_that_speaks_v2_keeps_a_single_process() {
 }
 
 #[tokio::test]
+async fn an_agent_that_chooses_the_other_version_on_every_initialize_is_refused() {
+    let fake = FakeAgent::relaunching([
+        Script::new().handshake_v1(),
+        Script::new().expect("initialize").reply(json!({
+            "protocolVersion": 2,
+            "info": {"name": "confuso", "version": "2.0.0"},
+            "capabilities": {},
+        })),
+    ]);
+
+    let refused = within(Agent::start(fake.declared_command()))
+        .await
+        .unwrap_err();
+
+    assert!(
+        matches!(refused, Error::UnsupportedProtocol { selected: 2 }),
+        "{refused:?}"
+    );
+    assert_eq!(fake.launched().len(), 2);
+}
+
+#[tokio::test]
+async fn an_agent_that_rejects_v1_on_the_restart_comes_back_in_v2() {
+    let fake = FakeAgent::relaunching([
+        Script::new().handshake_v1(),
+        prompted(),
+        Script::new().expect("initialize").fail_with_data(
+            -32600,
+            "unsupported version",
+            json!("unsupported ACP protocol version 1; this endpoint only supports ACP protocol version 2"),
+        ),
+        Script::new().handshake().new_session("s2"),
+    ]);
+    let agent = within(Agent::start_with(fake.declared_command(), SHORT))
+        .await
+        .unwrap();
+    let session = within(agent.new_session(ThreadId::new(), CHECKOUT.as_ref()))
+        .await
+        .unwrap();
+    let cancel = CancellationToken::new();
+    let stream = session.prompt("Oi", cancel.clone()).unwrap();
+    eventually(|| (!fake.params("session/prompt").is_empty()).then_some(())).await;
+
+    cancel.cancel();
+    let events = collect(stream).await;
+    let again = within(agent.new_session(ThreadId::new(), CHECKOUT.as_ref()))
+        .await
+        .unwrap();
+
+    assert_eq!(end(&events).outcome, Outcome::Cancelled);
+    assert_eq!(agent.protocol(), Protocol::V2);
+    assert_eq!(again.id().as_str(), "s2");
+    assert_eq!(fake.launched().len(), 4);
+    assert_eq!(fake.received_by(2)[0]["params"]["protocolVersion"], 1);
+    assert_eq!(fake.received_by(3)[0]["params"]["protocolVersion"], 2);
+}
+
+#[tokio::test]
+async fn an_agent_that_now_speaks_v2_comes_back_in_v2_when_it_restarts() {
+    let fake = FakeAgent::relaunching([
+        Script::new().handshake_v1(),
+        prompted(),
+        Script::new().expect("initialize").reply(json!({
+            "protocolVersion": 2,
+            "info": {"name": "agy", "version": "2.0.0"},
+            "capabilities": {"session": {}},
+        })),
+        Script::new().handshake().new_session("s2"),
+    ]);
+    let agent = within(Agent::start_with(fake.declared_command(), SHORT))
+        .await
+        .unwrap();
+    let session = within(agent.new_session(ThreadId::new(), CHECKOUT.as_ref()))
+        .await
+        .unwrap();
+    let cancel = CancellationToken::new();
+    let stream = session.prompt("Oi", cancel.clone()).unwrap();
+    eventually(|| (!fake.params("session/prompt").is_empty()).then_some(())).await;
+
+    cancel.cancel();
+    let events = collect(stream).await;
+    let again = within(agent.new_session(ThreadId::new(), CHECKOUT.as_ref()))
+        .await
+        .unwrap();
+
+    assert_eq!(end(&events).outcome, Outcome::Cancelled);
+    assert_eq!(agent.protocol(), Protocol::V2);
+    assert_eq!(again.id().as_str(), "s2");
+    assert_eq!(fake.launched().len(), 4);
+    assert_eq!(fake.received_by(2)[0]["params"]["protocolVersion"], 1);
+    assert_eq!(fake.received_by(3)[0]["params"]["protocolVersion"], 2);
+}
+
+#[tokio::test]
 async fn a_v1_turn_ends_with_the_prompt_response_and_joins_the_chunks_without_message_ids() {
     let script = prompted()
         .update("s1", chunk("agent_thought_chunk", "Pensando"))

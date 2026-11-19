@@ -49,6 +49,25 @@ async fn an_agent_that_selects_neither_v2_nor_v1_is_refused_with_the_reason() {
 }
 
 #[tokio::test]
+async fn an_agent_that_only_speaks_a_newer_version_is_refused_with_it() {
+    let fake = FakeAgent::new(Script::new().expect("initialize").fail_with_data(
+        -32600,
+        "unsupported version",
+        json!(
+            "unsupported ACP protocol version 2; this endpoint only supports ACP protocol version 3"
+        ),
+    ));
+
+    let refused = within(Agent::start(fake.command())).await.unwrap_err();
+
+    assert!(
+        matches!(refused, Error::UnsupportedProtocol { selected: 3 }),
+        "{refused:?}"
+    );
+    assert_eq!(fake.launched().len(), 1);
+}
+
+#[tokio::test]
 async fn an_agent_that_refuses_the_initialize_is_refused_with_its_reason() {
     let fake = FakeAgent::new(
         Script::new()

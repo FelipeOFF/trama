@@ -42,6 +42,24 @@ pub enum Protocol {
     V2,
 }
 
+impl Protocol {
+    /// A outra versão que o Trama fala.
+    const fn other(self) -> Self {
+        match self {
+            Self::V1 => Self::V2,
+            Self::V2 => Self::V1,
+        }
+    }
+
+    /// O número da versão no `initialize`.
+    const fn number(self) -> u16 {
+        match self {
+            Self::V1 => 1,
+            Self::V2 => 2,
+        }
+    }
+}
+
 /// A conexão com o processo, na versão que ele negociou.
 #[derive(Debug, Clone)]
 pub enum Wire {
@@ -251,10 +269,10 @@ impl Process {
     /// API da Anthropic, e negocia o ACP no `initialize` (G06, H35). O stderr vai para `stderr`,
     /// e o estado do login que o agente notifica, para `auth`.
     ///
-    /// O Trama oferece o v2. Quando o agente responde com o v1, aquele processo só viu o
-    /// `initialize` do v2, cujas capabilities o v1 não lê: o Trama o encerra e sobe outro, que
-    /// recebe o `initialize` do v1. Com `protocol`, o que um processo anterior negociou, o novo já
-    /// sobe nessa versão.
+    /// O Trama oferece o v2, ou a versão que um processo anterior negociou (`protocol`). Quando
+    /// o agente escolhe a outra, aquele processo só viu o `initialize` da primeira, cujas
+    /// capabilities o v1 não lê: o Trama o encerra e sobe outro, que recebe o `initialize` da
+    /// versão escolhida. Um agente que não fala nenhuma das duas é recusado com o motivo.
     pub(crate) async fn start(
         command: &AgentCommand,
         deadlines: Deadlines,
@@ -273,16 +291,21 @@ impl Process {
             installation: installation.clone(),
             protocol,
         };
-        if protocol != Some(Protocol::V1) {
-            if let Some(process) = launch(Protocol::V2).run().await? {
+        let versions = match protocol {
+            Some(Protocol::V1) => [Protocol::V1, Protocol::V2],
+            Some(Protocol::V2) | None => [Protocol::V2, Protocol::V1],
+        };
+        let mut chosen = versions[0];
+        for version in versions {
+            if let Some(process) = launch(version).run().await? {
                 return Ok(process);
             }
-            tracing::info!("the ACP agent selected protocol v1; starting it again in v1");
+            chosen = version.other();
+            tracing::info!(?chosen, "the ACP agent selected the other protocol version");
         }
-        launch(Protocol::V1)
-            .run()
-            .await?
-            .ok_or(Error::UnsupportedProtocol { selected: 1 })
+        Err(Error::UnsupportedProtocol {
+            selected: chosen.number(),
+        })
     }
 
     /// A versão do ACP que o processo negociou.
@@ -444,23 +467,56 @@ fn initialize_request() -> schema::InitializeRequest {
     schema::InitializeRequest::new(ProtocolVersion::V2, info).capabilities(capabilities)
 }
 
-/// A falha do `initialize`. Uma versão que o SDK não conhece, nem v1 nem v2, chega como pedido
-/// inválido, com a versão na explicação.
+/// A falha do `initialize` do v2. Uma versão que o Trama não fala, nem v1 nem v2, chega como
+/// pedido inválido com a versão na explicação. Na resposta com uma versão desconhecida, o erro
+/// local diz primeiro a que o agente escolheu (`... version {dele}; this endpoint ...` ou
+/// `... version {dele} in initialize response`); na recusa do pedido pelo agente, a primeira é a
+/// que o Trama pediu, e a que ele fala vem no fim (`... only supports ACP protocol version
+/// {dele}`).
 fn initialize_error(error: acp::Error) -> Error {
-    let selected = (error.code == acp::ErrorCode::INVALID_REQUEST)
-        .then(|| error.data.as_ref()?.as_str())
-        .flatten()
-        .and_then(|data| data.strip_prefix("unsupported ACP protocol version "))
-        .and_then(|rest| {
-            rest.split(|c: char| !c.is_ascii_digit())
-                .next()?
-                .parse()
-                .ok()
-        });
+    let selected = unsupported_version(&error).and_then(|rest| {
+        if let Some(chosen) = rest.strip_suffix(" in initialize response") {
+            return chosen.parse().ok();
+        }
+        let first = rest.split([';', ' ']).next()?.parse().ok();
+        match first {
+            Some(first) if first == Protocol::V2.number() && rest.contains("only supports") => {
+                rest.rsplit(' ').next()?.parse().ok()
+            }
+            other => other,
+        }
+    });
     match selected {
         Some(selected) => Error::UnsupportedProtocol { selected },
         None => Error::from_acp("initialize", error),
     }
+}
+
+/// O resto da explicação do erro depois de "unsupported ACP protocol version ", quando é esse o
+/// erro: o agente não fala a versão pedida no `initialize`.
+fn unsupported_version(error: &acp::Error) -> Option<&str> {
+    if error.code != acp::ErrorCode::INVALID_REQUEST {
+        return None;
+    }
+    error
+        .data
+        .as_ref()?
+        .as_str()?
+        .strip_prefix("unsupported ACP protocol version ")
+}
+
+/// Se o erro do `initialize` do v1 é a versão não negociada: o agente recusou a pedida, ou a
+/// resposta dele negociou outra e a conexão não pôde usá-la.
+fn version_refused(error: &acp::Error) -> bool {
+    if unsupported_version(error).is_some() {
+        return true;
+    }
+    error.code == acp::ErrorCode::INVALID_REQUEST
+        && error
+            .data
+            .as_ref()
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|data| data.starts_with("required ACP protocol version "))
 }
 
 /// A conexão caiu antes do `initialize`.
@@ -480,8 +536,8 @@ struct Launch<'a> {
 }
 
 impl Launch<'_> {
-    /// Sobe o processo e negocia a versão. `None` quando o agente escolheu o v1 numa conexão v2:
-    /// o processo já morreu, e o Trama sobe outro no v1.
+    /// Sobe o processo e negocia a versão. `None` quando o agente escolheu a outra versão: o
+    /// processo já morreu, e o Trama sobe outro nela.
     async fn run(self) -> Result<Option<Arc<Process>>, Error> {
         let command = self.command;
         let spawn_failed = |source| Error::Spawn {
@@ -563,7 +619,8 @@ impl Launch<'_> {
     }
 }
 
-/// Negocia o ACP na conexão. `None` quando o agente escolheu o v1 numa conexão v2.
+/// Negocia o ACP na conexão. `None` quando o agente não quis a versão que a conexão ofereceu: o
+/// Trama sobe outro processo na versão que ele escolheu.
 async fn initialize(wire: &Wire) -> Result<Option<schema::InitializeResponse>, Error> {
     match wire {
         Wire::V2(connection) => {
@@ -579,11 +636,17 @@ async fn initialize(wire: &Wire) -> Result<Option<schema::InitializeResponse>, E
             }
         }
         Wire::V1(connection, _) => {
-            let init = connection
+            let init = match connection
                 .send_request(crate::v1::initialize_request())
                 .block_task()
                 .await
-                .map_err(initialize_error)?;
+            {
+                Ok(init) => init,
+                // O agente não quis o v1: ele fala outra versão. Uma resposta que escolhe
+                // outra versão a conexão recusa antes, com o mesmo desfecho.
+                Err(error) if version_refused(&error) => return Ok(None),
+                Err(error) => return Err(Error::from_acp("initialize", error)),
+            };
             Ok(Some(crate::v1::initialized(init)))
         }
     }

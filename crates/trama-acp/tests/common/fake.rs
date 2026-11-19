@@ -42,6 +42,11 @@ impl Script {
         self.step(json!({"fail": {"code": code, "message": message}}))
     }
 
+    /// Responde ao pedido corrente com um erro JSON-RPC com `data`.
+    pub fn fail_with_data(self, code: i64, message: &str, data: Value) -> Self {
+        self.step(json!({"fail": {"code": code, "message": message, "data": data}}))
+    }
+
     /// Manda uma notificação ao cliente.
     pub fn notify(self, method: &str, params: Value) -> Self {
         self.step(json!({"notify": {"method": method, "params": params}}))
