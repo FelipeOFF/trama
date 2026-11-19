@@ -23,7 +23,8 @@ Ao ler as settings, o Trama recusa o arquivo inteiro quando acha:
 
 - uma chave que o schema não descreve, como um erro de digitação;
 - um valor fora do schema, como um texto onde a chave pede `true` ou `false`;
-- no arquivo do workspace, uma chave que só vale na instância (H46). Nenhuma chave de hoje é só da instância; as de aparência, atalhos e notificações, que vêm nos marcos seguintes, serão.
+- no arquivo do workspace, uma chave que só vale na instância (H46). Nenhuma chave de hoje é só da instância; as de aparência, atalhos e notificações, que vêm nos marcos seguintes, serão;
+- num provider da M3a, como `providers.anthropic`, a `api`, o `preset` ou os `headers`, que só valem num provider custom (H49).
 
 O comando sai com 2 e diz a chave e o arquivo. Uma chave que não existe aparece no objeto que não a tem, como em:
 
@@ -63,16 +64,16 @@ Escopo **instância** quer dizer que a chave só vale no arquivo da instância; 
 | `compaction.jev.url` | texto | `"https://api.typesafe.ai/v1/systemone"` | instância e workspace | O endereço do System One. |
 | `compaction.method` | `reference` \| `jev` | `"reference"` | instância e workspace | O método da compactação. `reference` usa a compactação nativa na Anthropic e na OpenAI e um resumo nos outros providers. `jev` usa o fast-jev-compaction em todos os providers e cai no `reference` quando o Jev falha, a chave da TypeSafe falta, o estado não cabe ou a redução fica abaixo de 25%. A chave vem de TYPESAFE_API_KEY ou de `trama auth login typesafe`. |
 | `model` | texto | o padrão do primeiro provider com credencial; sem nenhum, `anthropic/claude-opus-5-5` | instância e workspace | O modelo das threads novas, `provider/model-id` ou `provider/model-id[effort=LEVEL]`, com LEVEL entre minimal, low, medium, high, xhigh e max. O `--model` do `trama run` passa na frente, e o modelo de uma thread vale para os turnos seguintes dela. |
-| `providers` | objeto: `<id>` → objeto | — | instância e workspace | A configuração de cada provider, pelo id. Um id da M3a (anthropic, openai, chatgpt, google, grok, copilot, openrouter, opencode-go, opencode) só troca os endereços dele. Qualquer outro id declara um provider custom, que precisa de `preset`, ou de `api` com `base_url`, e é usado como `<id>/<modelo>`. |
+| `providers` | objeto: `<id>` → objeto | — | instância e workspace | A configuração de cada provider, pelo id. Um id da M3a (anthropic, openai, chatgpt, google, grok, copilot, openrouter, opencode-go, opencode) só troca os endereços dele e recusa `api`, `preset` e `headers`. Qualquer outro id declara um provider custom, que precisa de `preset`, ou de `api` com `base_url`, e é usado como `<id>/<modelo>`. |
 | `providers.<id>` | objeto | — | instância e workspace | Um provider: os endereços de um da M3a, ou a API, o preset, o endereço e os headers de um custom. |
-| `providers.<id>.api` | `chat_completions` \| `responses` \| `messages` | nenhuma | instância e workspace | A API de um provider custom sem `preset`, que também precisa de `base_url`. |
+| `providers.<id>.api` | `chat_completions` \| `responses` \| `messages` | nenhuma | instância e workspace | A API de um provider custom sem `preset`, que também precisa de `base_url`. Recusada num provider da M3a. |
 | `providers.<id>.base_url` | texto | o do provider ou do preset | instância e workspace | O endereço da API do provider. Na Anthropic, a variável ANTHROPIC_BASE_URL passa na frente. |
 | `providers.<id>.catalog_url` | texto | o do provider | instância e workspace | O endereço do catálogo de modelos. Vale no openai, no opencode e no opencode-go. |
 | `providers.<id>.github_api_url` | texto | https://api.github.com | instância e workspace | O endereço da API do GitHub do login do copilot. |
 | `providers.<id>.github_url` | texto | https://github.com | instância e workspace | O endereço web do GitHub do login do copilot. |
-| `providers.<id>.headers` | objeto: `<nome>` → texto | `{}` | instância e workspace | Os headers de cada request de um provider custom, pelo nome. Um segredo vai nas credenciais (`trama auth login custom:<id>`), não aqui. |
+| `providers.<id>.headers` | objeto: `<nome>` → texto | `{}` | instância e workspace | Os headers de cada request de um provider custom, pelo nome. Um segredo vai nas credenciais (`trama auth login custom:<id>`), não aqui. Recusados num provider da M3a. |
 | `providers.<id>.issuer` | texto | o do provider | instância e workspace | O emissor do login por assinatura. Vale no chatgpt e no grok. |
-| `providers.<id>.preset` | `ollama` \| `lm_studio` \| `litellm` \| `deepseek` \| `mistral` \| `zai` \| `xai` \| `baseten` | nenhum | instância e workspace | O preset de um provider custom, com a API e o endereço do serviço. Passa na frente de `api`. |
+| `providers.<id>.preset` | `ollama` \| `lm_studio` \| `litellm` \| `deepseek` \| `mistral` \| `zai` \| `xai` \| `baseten` | nenhum | instância e workspace | O preset de um provider custom, com a API e o endereço do serviço. Passa na frente de `api`. Recusado num provider da M3a. |
 | `providers.<id>.usage_url` | texto | o do provider | instância e workspace | O endereço do uso do plano. Vale no opencode e no opencode-go. |
 | `providers.<id>.websocket_url` | texto | o do provider | instância e workspace | O endereço do WebSocket da Responses API. Vale no openai e no chatgpt. |
 | `sandbox` | objeto | — | instância e workspace | O sandbox da tool `terminal`. |

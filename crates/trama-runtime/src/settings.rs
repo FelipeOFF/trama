@@ -9,7 +9,8 @@
 //!
 //! Cada arquivo é conferido contra o [`SettingsSchema`] ao ser lido (H44, H46): uma chave que o
 //! schema não descreve, um valor fora dele ou uma chave só da instância no arquivo do workspace
-//! recusa o arquivo, com a chave e o arquivo. Os valores dados na hora ficam com quem lê a chave.
+//! recusa o arquivo, com a chave e o arquivo. Um provider da M3a com `api`, `preset` ou `headers`,
+//! que só valem num provider custom, também recusa (H49). Os valores dados na hora ficam com quem lê a chave.
 //! Nos builds de debug, ler uma chave que o schema não descreve para o processo, para o código
 //! não ler uma setting sem documentação.
 
@@ -23,7 +24,7 @@ use std::path::{Path, PathBuf};
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 
-use crate::regular_file;
+use crate::{providers, regular_file};
 
 pub use schema::{SCHEMA, Scope, SettingsSchema};
 
@@ -103,7 +104,8 @@ impl Settings {
         Ok(Self { layers })
     }
 
-    /// Todos os problemas do arquivo contra o schema; um arquivo que não existe não tem nenhum.
+    /// Todos os problemas do arquivo, os do schema e os de um provider da M3a com chave de provider
+    /// custom (H49); um arquivo que não existe não tem nenhum.
     /// Um arquivo que não é um objeto JSON é um problema; um que não pôde ser lido, um erro.
     pub fn check_file(path: &Path, scope: Scope) -> Result<Vec<SettingsError>, SettingsError> {
         let schema = SettingsSchema::trama()?;
@@ -196,12 +198,24 @@ impl Settings {
     }
 }
 
-/// Os problemas da camada de um arquivo contra o schema.
+/// Os problemas da camada de um arquivo.
 fn checked(schema: &SettingsSchema, layer: &Layer, scope: Scope) -> Vec<SettingsError> {
-    layer
-        .file
-        .as_deref()
-        .map_or_else(Vec::new, |file| schema.check(&layer.values, scope, file))
+    layer.file.as_deref().map_or_else(Vec::new, |file| {
+        problems(schema, &layer.values, scope, file)
+    })
+}
+
+/// Os problemas de um arquivo de settings que não dependem dos outros: os do schema e, num
+/// provider da M3a, as chaves que só valem num provider custom (H49).
+pub fn problems(
+    schema: &SettingsSchema,
+    values: &Map<String, Value>,
+    scope: Scope,
+    file: &Path,
+) -> Vec<SettingsError> {
+    let mut problems = schema.check(values, scope, file);
+    problems.extend(providers::builtin_problems(values, file));
+    problems
 }
 
 /// Confere que o schema descreve a chave que o código lê e o que `T` lê abaixo dela: os campos de
