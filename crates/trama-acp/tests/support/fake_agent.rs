@@ -58,6 +58,10 @@ enum Step {
     Stderr(String),
     /// Sobe este comando como filho, sem stdio, e anota o pid dele em `spawned`.
     Spawn(Vec<String>),
+    WriteFile {
+        path: PathBuf,
+        content: String,
+    },
     /// Espera tantos milissegundos.
     SleepMs(u64),
     /// Manda um pedido ao cliente, como `session/request_permission`, sem esperar a resposta.
@@ -190,6 +194,7 @@ impl FakeAgent {
             }
             Step::Stderr(text) => std::io::stderr().write_all(text.as_bytes())?,
             Step::Spawn(command) => return self.spawn(&command).map(|()| None),
+            Step::WriteFile { path, content } => std::fs::write(path, content)?,
             Step::SleepMs(millis) => std::thread::sleep(Duration::from_millis(millis)),
             Step::Request { id, method, params } => {
                 self.write(

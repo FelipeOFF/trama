@@ -1,4 +1,4 @@
-//! A leitura e a gravação de uma edição usam a mesma reserva do checkout. Assim duas tools
+//! A leitura e a gravação de uma edição usam a mesma reserva do workspace. Assim duas tools
 //! não preparam versões diferentes do mesmo arquivo e depois sobrescrevem uma à outra.
 
 use std::io;
@@ -12,7 +12,13 @@ pub fn run(
     work: impl FnOnce(&ToolContext) -> Result<ToolOutput, String> + Send + 'static,
 ) -> ToolFuture {
     blocking(move || {
-        let root = path::resolve(&context.root, ".")?;
+        // Um checkout montado fora da raiz continua disponível se a raiz do workspace sumiu.
+        let shared = if context.workspace_root.is_dir() {
+            &context.workspace_root
+        } else {
+            &context.root
+        };
+        let root = path::resolve(shared, ".")?;
         loop {
             if context.cancel.is_cancelled() {
                 return Err(INTERRUPTED.to_owned());

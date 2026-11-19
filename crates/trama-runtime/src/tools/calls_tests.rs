@@ -91,6 +91,7 @@ async fn calls() -> (tempfile::TempDir, Calls) {
         }),
     ]);
     let context = ToolContext {
+        workspace_root: root.clone(),
         root,
         pages: Pages::new(db, turn.thread_id, turn.id),
         instructions: NestedInstructions::default(),
@@ -276,15 +277,19 @@ async fn a_cancelled_native_edit_writes_nothing() {
 }
 
 #[tokio::test]
-async fn edits_reserve_the_checkout_until_their_read_and_write_finish() {
+async fn overlapping_checkouts_share_the_reservation_until_their_read_and_write_finish() {
     let (_dir, calls) = calls().await;
     let root = calls.context.root.clone();
-    let file = root.join("counter.txt");
+    let checkout = root.join("api");
+    std::fs::create_dir(&checkout).unwrap();
+    let file = checkout.join("counter.txt");
+    let mut nested = calls.context.clone();
+    nested.root = checkout;
     std::fs::write(&file, "a").unwrap();
     let (entered, waiting) = tokio::sync::oneshot::channel();
     let release = Release(Arc::new((Mutex::new(false), Condvar::new())));
     let blocked = Arc::clone(&release.0);
-    let mut first = crate::tools::mutation::run(calls.context.clone(), move |context| {
+    let mut first = crate::tools::mutation::run(nested, move |context| {
         let path = context.root.join("counter.txt");
         let text = std::fs::read_to_string(&path).unwrap();
         entered.send(()).unwrap();
@@ -305,7 +310,7 @@ async fn edits_reserve_the_checkout_until_their_read_and_write_finish() {
     );
 
     let mut second = crate::tools::mutation::run(calls.context.clone(), move |context| {
-        let path = context.root.join("counter.txt");
+        let path = context.root.join("api/counter.txt");
         let text = std::fs::read_to_string(&path).unwrap();
         std::fs::write(path, text + "c").unwrap();
         Ok(ToolOutput::ok("second"))
@@ -316,6 +321,28 @@ async fn edits_reserve_the_checkout_until_their_read_and_write_finish() {
     assert!(!second.await.is_error);
     assert_eq!(std::fs::read_to_string(file).unwrap(), "abc");
     competing.try_lock().unwrap();
+}
+
+#[tokio::test]
+async fn a_detached_checkout_remains_writable_when_its_workspace_root_disappears() {
+    let (_dir, calls) = calls().await;
+    let mut context = calls.context.clone();
+    context.workspace_root = context.root.join("missing-workspace");
+    let tools = ToolSet::native();
+    let output = tools
+        .get("edit_file")
+        .unwrap()
+        .run(
+            json!({ "path": "new.txt", "edits": [{ "old_string": "", "new_string": "new" }] }),
+            context.clone(),
+        )
+        .await;
+
+    assert!(!output.is_error, "{output:?}");
+    assert_eq!(
+        std::fs::read_to_string(context.root.join("new.txt")).unwrap(),
+        "new"
+    );
 }
 
 #[tokio::test]

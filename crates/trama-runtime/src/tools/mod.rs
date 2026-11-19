@@ -88,6 +88,9 @@ pub trait Tool: Send + Sync {
 /// O que uma chamada enxerga do turno.
 #[derive(Debug, Clone)]
 pub struct ToolContext {
+    /// Raiz comum de reserva das edições, inclusive entre a thread do workspace e as dos
+    /// repositórios internos. Não amplia o acesso a caminhos, limitado por `root`.
+    pub workspace_root: PathBuf,
     /// A raiz do checkout da thread, de onde saem os caminhos relativos.
     pub root: PathBuf,
     /// Os arquivos de instrução aninhados que as tools anexam ao que leem ou editam (H16).

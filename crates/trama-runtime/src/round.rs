@@ -25,6 +25,7 @@ pub struct TurnContext {
     pub tools: Arc<ToolSet>,
     /// A raiz do checkout da thread.
     pub root: PathBuf,
+    pub workspace_root: PathBuf,
     /// Os arquivos de instrução aninhados do turno (H16).
     pub instructions: NestedInstructions,
     /// Se um limite de uso com horário de volta espera em `waiting` (D17).
@@ -36,6 +37,7 @@ impl TurnContext {
     /// as instruções aninhadas e um cancelamento próprio da rodada.
     fn tool_context(&self) -> ToolContext {
         ToolContext {
+            workspace_root: self.workspace_root.clone(),
             root: self.root.clone(),
             pages: Pages::new(self.inner.db.clone(), self.turn.thread_id, self.turn.id),
             instructions: self.instructions.clone(),
