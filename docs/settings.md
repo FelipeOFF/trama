@@ -33,6 +33,8 @@ erro: a setting `sandbox` em /home/ana/.trama/settings.json não vale: a chave `
 
 O schema confere cada arquivo sozinho. O que depende dos dois arquivos mesclados fica com quem lê a chave, quando ela é usada: o `command` obrigatório de um agente declarado, o `preset` ou a `api` com `base_url` de um provider custom e o formato do `model`.
 
+`trama settings check` confere sem rodar turno os arquivos da instância e do workspace do diretório atual. Ele confere cada arquivo contra o schema e, se os dois passam, as settings mescladas como um turno as leria: o modelo, cada provider e cada agente declarado. Sai com 0 quando tudo vale e com 2 apontando cada problema no stderr. Fora de um workspace, confere só o arquivo da instância.
+
 ## Chaves
 
 Escopo **instância** quer dizer que a chave só vale no arquivo da instância; **instância e workspace**, que vale nos dois, com o workspace na frente. Em `<id>` entra o id do provider ou do agente, e em `<nome>`, o nome do header ou da variável.

@@ -200,6 +200,114 @@ async fn the_settings_files_may_declare_the_schema_and_null_anywhere() {
     assert!(settings.keys("agents").is_empty());
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn the_check_points_every_problem_of_both_files_before_reading_the_merged_settings() {
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    let workspace = workspace(&env).await;
+    let instance = env.runtime.instance().settings();
+    write(
+        &instance,
+        &json!({ "auto_resume": 1, "model": "nao-existe/x", "sandbox": { "on": true } }),
+    );
+    write(
+        &workspace_file(&env),
+        &json!({ "terminal": { "max_timeout_ms": "1s" } }),
+    );
+
+    let check = env.runtime.check_settings(Some(workspace)).await.unwrap();
+
+    assert_eq!(check.files.len(), 2);
+    assert_eq!(check.files[0], instance);
+    assert!(check.files[1].ends_with(".trama/settings.json"));
+    let keys: Vec<&str> = check
+        .problems
+        .iter()
+        .map(|problem| match problem {
+            RuntimeError::Settings(error) => invalid(error).0,
+            other => panic!("não é um problema das settings: {other:?}"),
+        })
+        .collect();
+    assert_eq!(keys, ["auto_resume", "sandbox", "terminal.max_timeout_ms"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_check_reads_the_merged_settings_as_a_turn_would_once_the_files_hold() {
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    let workspace = workspace(&env).await;
+    write(
+        &env.runtime.instance().settings(),
+        &json!({
+            "model": "agy/modelo",
+            "providers": {
+                "sem-api": { "base_url": "http://localhost:1" },
+                "local": { "preset": "ollama" },
+            },
+            "agents": { "agy": { "args": ["acp"] }, "outro": { "command": "outro" } },
+        }),
+    );
+    write(
+        &workspace_file(&env),
+        &json!({ "agents": { "agy": { "command": " " } } }),
+    );
+
+    let check = env.runtime.check_settings(Some(workspace)).await.unwrap();
+
+    let problems: Vec<String> = check.problems.iter().map(ToString::to_string).collect();
+    assert_eq!(problems.len(), 2, "{problems:?}");
+    assert!(problems[0].contains("`agents.agy`"), "{}", problems[0]);
+    assert!(
+        problems[0].contains("o `command` precisa dizer"),
+        "{}",
+        problems[0]
+    );
+    assert!(
+        problems[1].contains("`providers.sem-api`"),
+        "{}",
+        problems[1]
+    );
+    assert!(check.problems.iter().all(RuntimeError::is_usage));
+
+    write(
+        &env.runtime.instance().settings(),
+        &json!({ "model": "nao-existe/x", "auto_resume": false }),
+    );
+    write(&workspace_file(&env), &json!({}));
+    let unknown = env.runtime.check_settings(Some(workspace)).await.unwrap();
+    assert!(
+        matches!(&unknown.problems[..], [RuntimeError::UnknownProvider { provider }] if provider == "nao-existe"),
+        "{:?}",
+        unknown.problems
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn without_a_workspace_the_check_reads_only_the_instance_file_and_a_valid_one_has_no_problem()
+{
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    write(
+        &env.runtime.instance().settings(),
+        &json!({ "auto_resume": false }),
+    );
+
+    let check = env.runtime.check_settings(None).await.unwrap();
+    fs::remove_file(env.runtime.instance().settings()).unwrap();
+    fs::create_dir(env.runtime.instance().settings()).unwrap();
+    let unreadable = env.runtime.check_settings(None).await;
+
+    assert_eq!(check.files, [env.runtime.instance().settings()]);
+    assert!(check.problems.is_empty(), "{:?}", check.problems);
+    assert!(
+        matches!(
+            &unreadable,
+            Err(RuntimeError::Settings(SettingsError::Read { .. }))
+        ),
+        "{unreadable:?}"
+    );
+}
+
 /// Um schema com uma chave só da instância, como as de aparência que vêm depois do M4.
 fn schema_with_an_instance_key() -> SettingsSchema {
     SettingsSchema::parse(json!({

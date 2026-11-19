@@ -47,6 +47,10 @@
 //! no das [`Settings`] do workspace ou no padrão do primeiro provider com credencial (H17), com o
 //! limite de saída e o thinking que o catálogo do provider dá ao modelo.
 //!
+//! Os arquivos de settings são conferidos ao ser lidos contra o [`SettingsSchema`], o mesmo
+//! `settings.schema.json` publicado para a pessoa e para o agente (H44), e
+//! [`Runtime::check_settings`] confere os arquivos e as settings mescladas sem rodar turno.
+//!
 //! O Claude Agent é um provider próprio, [`CLAUDE_AGENT`], cujo modelo é a config option de
 //! modelo da sessão: o agente externo roda o turno inteiro pelo ACP. As settings declaram outros
 //! agentes ACP em [`AGENTS_SETTING`] (`agents.<id>`), com o comando, os argumentos e o ambiente
@@ -93,6 +97,7 @@ mod reply;
 mod round;
 mod runtime;
 mod settings;
+mod settings_check;
 mod system_prompt;
 mod thread_title;
 mod threads;
@@ -122,6 +127,7 @@ pub use runtime::{Runtime, WorkspaceOpened};
 pub use settings::{
     SCHEMA as SETTINGS_SCHEMA, Scope as SettingsScope, Settings, SettingsError, SettingsSchema,
 };
+pub use settings_check::SettingsCheck;
 pub use threads::{ThreadSummary, ThreadTree};
 pub use tools::{MAX_TERMINAL_TIMEOUT_SETTING, SANDBOX_SETTING};
 pub use trama_acp::{

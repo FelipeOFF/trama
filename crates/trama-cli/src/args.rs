@@ -22,6 +22,8 @@ pub enum Command {
     Thread(ThreadArgs),
     /// Cuida das chaves de API, dos logins por assinatura e do login do Claude Agent.
     Auth(AuthArgs),
+    /// Confere os arquivos de settings da instância e do workspace atual.
+    Settings(SettingsArgs),
 }
 
 #[derive(Debug, Args)]
@@ -86,6 +88,20 @@ pub enum ThreadCommand {
         #[arg(long)]
         json: bool,
     },
+}
+
+#[derive(Debug, Args)]
+pub struct SettingsArgs {
+    #[command(subcommand)]
+    pub command: SettingsCommand,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum SettingsCommand {
+    /// Confere, sem rodar turno, os arquivos de settings da instância e do workspace do diretório
+    /// atual contra o schema e, se eles valem, as settings mescladas como um turno as leria. Sai
+    /// com 0 quando elas valem e com 2 apontando cada problema.
+    Check,
 }
 
 #[derive(Debug, Args)]
