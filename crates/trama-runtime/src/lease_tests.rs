@@ -7,6 +7,7 @@ use trama_core::{FailureCategory, FixedClock, ModelRef, Timestamp, Turn, TurnId,
 use trama_db::{Db, DbError};
 use trama_llm::CancellationToken;
 
+use crate::tools::TerminalSettings;
 use crate::{Instance, Options, Runtime, RuntimeError, TurnOutcome, acp_turn, provider_turn};
 
 async fn pending() -> (tempfile::TempDir, Runtime, Turn) {
@@ -80,7 +81,10 @@ async fn a_recovered_pending_turn_returns_its_outcome_before_either_runner_can_c
                     None,
                     "unused",
                 )),
-                provider_turn::TurnSettings { auto_resume: true },
+                provider_turn::TurnSettings {
+                    auto_resume: true,
+                    terminal: TerminalSettings::default(),
+                },
                 cancel,
                 events,
             )

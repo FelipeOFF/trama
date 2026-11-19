@@ -20,6 +20,7 @@ use crate::repeat_guard::{self, RepeatGuard, Verdict};
 use crate::round::{self, Round, RoundEnd, TurnContext};
 use crate::runtime::Inner;
 use crate::system_prompt;
+use crate::tools::{self, TerminalSettings};
 use crate::{RuntimeError, Settings, SettingsError, TurnEvent, TurnOutcome};
 use crate::{disk_state, lease};
 
@@ -34,6 +35,8 @@ pub const AUTO_RESUME_SETTING: &str = "auto_resume";
 pub struct TurnSettings {
     /// A [`AUTO_RESUME_SETTING`].
     pub auto_resume: bool,
+    /// As do terminal.
+    pub terminal: TerminalSettings,
 }
 
 impl TurnSettings {
@@ -41,6 +44,7 @@ impl TurnSettings {
     pub fn read(settings: &Settings) -> Result<Self, SettingsError> {
         Ok(Self {
             auto_resume: settings.get(AUTO_RESUME_SETTING)?.unwrap_or(true),
+            terminal: TerminalSettings::read(settings)?,
         })
     }
 }
@@ -170,6 +174,7 @@ async fn start(
         workspace_root,
         instructions,
         auto_resume: settings.auto_resume,
+        terminal: settings.terminal,
     };
     Ok((context, system))
 }
@@ -353,6 +358,9 @@ fn request(
     request.system = Some(system.to_owned());
     request.thread = Some(turn.thread_id);
     request.tools = context.tools.definitions();
+    if context.terminal.sandbox {
+        tools::describe_sandbox(&mut request.tools);
+    }
     request
 }
 
