@@ -17,7 +17,7 @@ use crate::projection;
 use crate::round::{self, Round, RoundEnd, TurnContext};
 use crate::runtime::Inner;
 use crate::system_prompt;
-use crate::tools::TerminalSettings;
+use crate::tools::{self, TerminalSettings};
 use crate::{RuntimeError, Settings, SettingsError, TurnEvent, TurnHandle, TurnOutcome};
 
 /// A setting da retomada automática (D17), ligada por padrão.
@@ -215,6 +215,9 @@ fn request(
     request.system = Some(system.to_owned());
     request.thread = Some(turn.thread_id);
     request.tools = context.tools.definitions();
+    if context.terminal.sandbox {
+        tools::describe_sandbox(&mut request.tools);
+    }
     request
 }
 

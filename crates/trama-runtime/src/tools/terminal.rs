@@ -17,8 +17,13 @@ use serde_json::{Value, json};
 use trama_llm::ToolDefinition;
 
 use super::pty::Process;
+use super::sandbox::Policy;
 use super::{Tool, ToolContext, ToolFuture, ToolOutput, parse};
 use crate::{Settings, SettingsError};
+
+/// A setting do sandbox do terminal (H13), desligada por padrão: ligada, cada comando roda no
+/// sandbox do sistema, e onde não há sandbox o comando não roda.
+pub const SANDBOX_SETTING: &str = "sandbox.enabled";
 
 /// A setting do maior tempo de cada comando do terminal, em milissegundos. Sem ela, ou com 0, não
 /// há limite; o `timeout_ms` da chamada só encurta o limite.
@@ -43,6 +48,13 @@ answering prompts.
 read_tool_output. Don't trim output with `head`, `tail` or similar filters: paging already bounds \
 what you receive, and trimming only loses information. Narrow the command itself instead.";
 
+/// O que a descrição ganha com o sandbox ligado, para o modelo entender uma escrita recusada.
+const SANDBOX_NOTE: &str = "\n\n## Sandbox\n\nEvery command runs inside an OS sandbox. It can read \
+any file and use the network, but it can write only inside the checkout, the temporary directory \
+in `$TMPDIR` and the common package caches, and Git configuration, hooks and attributes are \
+read-only. A write anywhere else fails with `Operation not permitted`: when that happens, tell the \
+user what was blocked instead of working around it.";
+
 /// As variáveis que todo comando recebe: um terminal sem recursos, para os programas não pintarem
 /// a saída nem desenharem barras, e os pagers trocados pelo `cat`, para nada esperar uma tecla.
 const ENVIRONMENT: [(&str, &str); 3] = [("TERM", "dumb"), ("PAGER", "cat"), ("GIT_PAGER", "cat")];
@@ -63,6 +75,8 @@ pub struct Terminal;
 pub struct TerminalSettings {
     /// O maior tempo de um comando ([`MAX_TERMINAL_TIMEOUT_SETTING`]); `None` sem limite.
     pub max_timeout: Option<Duration>,
+    /// Se cada comando roda no sandbox ([`SANDBOX_SETTING`]).
+    pub sandbox: bool,
 }
 
 impl TerminalSettings {
@@ -73,6 +87,7 @@ impl TerminalSettings {
                 .get::<u64>(MAX_TERMINAL_TIMEOUT_SETTING)?
                 .filter(|&millis| millis > 0)
                 .map(Duration::from_millis),
+            sandbox: settings.get(SANDBOX_SETTING)?.unwrap_or(false),
         })
     }
 }
@@ -80,8 +95,10 @@ impl TerminalSettings {
 /// O que os comandos do terminal enxergam além do checkout.
 #[derive(Debug, Clone, Default)]
 pub struct TerminalContext {
-    /// A pasta home da pessoa, onde o comando roda quando a chamada pede.
+    /// A pasta home da pessoa: o `HOME` dos comandos e onde o comando roda quando a chamada pede.
     pub home: Option<PathBuf>,
+    /// A pasta temporária: o `TMPDIR` dos comandos e, no sandbox, onde eles podem escrever.
+    pub temp: PathBuf,
     pub settings: TerminalSettings,
 }
 
@@ -152,23 +169,9 @@ async fn run(input: Value, context: ToolContext) -> ToolOutput {
         Ok(input) => input,
         Err(error) => return ToolOutput::error(error),
     };
-    let dir = if input.home {
-        match &context.terminal.home {
-            Some(home) => home.clone(),
-            None => {
-                return ToolOutput::error(
-                    "The home directory is unknown, so the command did not run.",
-                );
-            }
-        }
-    } else {
-        context.root.clone()
-    };
-    let args = [OsStr::new("-c"), OsStr::new(&input.command)];
-    let env = ENVIRONMENT.map(|(name, value)| (OsStr::new(name), OsStr::new(value)));
-    let mut process = match Process::spawn(OsStr::new(SHELL), args, &dir, env) {
+    let mut process = match start(&input, &context) {
         Ok(process) => process,
-        Err(error) => return ToolOutput::error(format!("The command could not start: {error}")),
+        Err(refusal) => return ToolOutput::error(refusal),
     };
     let limit = limit(input.timeout_ms, context.terminal.settings.max_timeout);
     let end = tokio::select! {
@@ -180,6 +183,56 @@ async fn run(input: Value, context: ToolContext) -> ToolOutput {
         process.stop().await;
     }
     end.output(&visible(process.output()))
+}
+
+/// Acrescenta à descrição do terminal, entre as tools do request, o aviso do sandbox.
+pub fn describe_sandbox(definitions: &mut [ToolDefinition]) {
+    for definition in definitions
+        .iter_mut()
+        .filter(|tool| tool.name == "terminal")
+    {
+        definition.description.push_str(SANDBOX_NOTE);
+    }
+}
+
+/// Começa o comando no seu diretório, no sandbox quando ele está ligado. Devolve por que o comando
+/// não rodou.
+fn start(input: &Input, context: &ToolContext) -> Result<Process, String> {
+    let terminal = &context.terminal;
+    let dir = if input.home {
+        terminal
+            .home
+            .clone()
+            .ok_or("The home directory is unknown, so the command did not run.")?
+    } else {
+        context.root.clone()
+    };
+    let shell_args = [OsStr::new("-c"), OsStr::new(&input.command)];
+    let (program, args) = if terminal.settings.sandbox {
+        Policy::new(&context.root, &terminal.temp, terminal.home.as_deref())
+            .wrap(std::env::consts::OS, OsStr::new(SHELL), shell_args)
+            .map_err(|error| {
+                format!(
+                    "The terminal sandbox is enabled, but it could not be set up, so the \
+                     command did not run: {error}."
+                )
+            })?
+    } else {
+        (
+            SHELL.into(),
+            shell_args.into_iter().map(OsStr::to_owned).collect(),
+        )
+    };
+    let mut env: Vec<(&OsStr, &OsStr)> = ENVIRONMENT
+        .iter()
+        .map(|(name, value)| (OsStr::new(name), OsStr::new(value)))
+        .collect();
+    env.push((OsStr::new("TMPDIR"), terminal.temp.as_os_str()));
+    if let Some(home) = &terminal.home {
+        env.push((OsStr::new("HOME"), home.as_os_str()));
+    }
+    Process::spawn(&program, args, &dir, env)
+        .map_err(|error| format!("The command could not start: {error}"))
 }
 
 /// Como o comando terminou.

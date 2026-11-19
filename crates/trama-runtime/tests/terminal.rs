@@ -15,6 +15,8 @@ use common::anthropic::{message_end, message_start, text_block};
 use common::{Env, PATIENCE, Reply, TestServer, finish, next, tool_use_block};
 use serde_json::{Value, json};
 use trama_core::{ContentBlock, StopReason, ThreadId, TurnState};
+#[cfg(target_os = "macos")]
+use trama_runtime::SANDBOX_SETTING;
 use trama_runtime::{MAX_TERMINAL_TIMEOUT_SETTING, Options, Prompt, TurnEvent};
 
 /// O resultado que o modelo recebe de uma chamada.
@@ -97,6 +99,16 @@ fn shown(path: &Path) -> String {
     path.display().to_string()
 }
 
+/// A descrição do `terminal` que o request oferece ao modelo.
+fn terminal_description(request: &Value) -> String {
+    let tools = request["tools"].as_array().unwrap();
+    let terminal = tools
+        .iter()
+        .find(|tool| tool["name"] == "terminal")
+        .unwrap();
+    terminal["description"].as_str().unwrap().to_owned()
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_command_runs_in_sh_on_a_new_pty_in_the_checkout() {
     let mut session = Session::new().await;
@@ -117,6 +129,8 @@ async fn the_command_runs_in_sh_on_a_new_pty_in_the_checkout() {
             is_error: false,
         }
     );
+    let description = terminal_description(&session.server.requests()[0].json());
+    assert!(!description.contains("## Sandbox"), "{description}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -332,4 +346,256 @@ async fn the_model_sees_the_visible_text_of_a_terminal_without_pagers() {
         answer.content,
         "vermelho\nbaixando 100%\nfim\ndumb cat cat\nProcess exited with code 0"
     );
+}
+
+/// Roda git em `dir`, fora do sandbox, para preparar um repositório.
+#[cfg(target_os = "macos")]
+fn git(dir: &Path, args: &[&str]) {
+    let status = std::process::Command::new("git")
+        .args([
+            "-c",
+            "user.name=Teste",
+            "-c",
+            "user.email=teste@exemplo.com",
+        ])
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .status()
+        .unwrap();
+    assert!(status.success(), "git {args:?}");
+}
+
+/// Um runtime com o sandbox ligado e a pasta temporária dos comandos em `scratch/tmp`, ao lado de
+/// `scratch/fora`, uma pasta fora de tudo que o sandbox libera.
+#[cfg(target_os = "macos")]
+async fn sandboxed(scratch: &Path) -> Session {
+    fs::create_dir_all(scratch.join("tmp")).unwrap();
+    fs::create_dir_all(scratch.join("fora")).unwrap();
+    let temp = scratch.join("tmp");
+    Session::with(move |options| {
+        options
+            .with_temp_dir(temp)
+            .with_setting(SANDBOX_SETTING, json!(true))
+    })
+    .await
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread")]
+async fn the_sandbox_writes_only_in_the_checkout_the_temp_folder_and_the_caches() {
+    let scratch = tempfile::tempdir().unwrap();
+    let mut session = sandboxed(scratch.path()).await;
+    let outside = fs::canonicalize(scratch.path().join("fora")).unwrap();
+    fs::write(outside.join("lido.txt"), "lido\n").unwrap();
+    let models = format!("{}/v1/models", session.server.base_url());
+
+    let inside = session
+        .terminal(json!({ "command": "echo dentro > dentro.txt && cat dentro.txt" }))
+        .await;
+    let elsewhere = session
+        .terminal(json!({
+            "command": format!("cat {0}/lido.txt; echo fora > {0}/escrito.txt", shown(&outside)),
+        }))
+        .await;
+    let temp = session
+        .terminal(json!({ "command": "echo temp > \"$TMPDIR/t.txt\" && cat \"$TMPDIR/t.txt\"" }))
+        .await;
+    let caches = session
+        .terminal(json!({
+            "command": "mkdir -p \"$HOME/.cache/pacote\" && echo cache > \"$HOME/.cache/pacote/c\" \
+                        && cat \"$HOME/.cache/pacote/c\"; echo home > \"$HOME/h.txt\"",
+        }))
+        .await;
+    let network = session
+        .terminal(json!({
+            "command": format!("curl -sS -o /dev/null -w '%{{http_code}}\\n' {models}"),
+        }))
+        .await;
+
+    assert_eq!(inside.content, "dentro\nProcess exited with code 0");
+    assert_eq!(
+        fs::read_to_string(session.env.project().join("dentro.txt")).unwrap(),
+        "dentro\n"
+    );
+    assert_eq!(
+        elsewhere,
+        Answer {
+            content: format!(
+                "lido\n/bin/sh: {}/escrito.txt: Operation not permitted\nProcess exited with code 1",
+                shown(&outside)
+            ),
+            is_error: true,
+        }
+    );
+    assert!(!outside.join("escrito.txt").exists());
+    assert_eq!(temp.content, "temp\nProcess exited with code 0");
+    assert_eq!(
+        caches.content,
+        "cache\n/bin/sh: $HOME/h.txt: Operation not permitted\nProcess exited with code 1"
+            .replace("$HOME", &shown(&session.env.home()))
+    );
+    assert!(!session.env.home().join("h.txt").exists());
+    assert_eq!(network.content, "200\nProcess exited with code 0");
+    assert!(
+        terminal_description(&session.server.requests()[0].json()).ends_with(
+            "\n\n## Sandbox\n\nEvery command runs inside an OS sandbox. It can read any file and \
+             use the network, but it can write only inside the checkout, the temporary directory \
+             in `$TMPDIR` and the common package caches, and Git configuration, hooks and \
+             attributes are read-only. A write anywhere else fails with `Operation not \
+             permitted`: when that happens, tell the user what was blocked instead of working \
+             around it."
+        )
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread")]
+async fn in_the_sandbox_git_commits_but_its_config_hooks_and_attributes_are_read_only() {
+    let scratch = tempfile::tempdir().unwrap();
+    let mut session = sandboxed(scratch.path()).await;
+    git(&session.env.project(), &["init", "-q"]);
+
+    let commit = session
+        .terminal(json!({
+            "command": "echo a > a.txt && git add a.txt \
+                        && git -c user.name=T -c user.email=t@t commit -qm primeiro \
+                        && git log --format=%s",
+        }))
+        .await;
+    let protected = session
+        .terminal(json!({
+            "command": "git config user.name Outro; echo x > .git/hooks/pre-commit; \
+                        echo x > .git/info/attributes",
+        }))
+        .await;
+
+    assert_eq!(commit.content, "primeiro\nProcess exited with code 0");
+    assert_eq!(
+        protected.content,
+        "error: could not write config file .git/config: Operation not permitted\n\
+         /bin/sh: .git/hooks/pre-commit: Operation not permitted\n\
+         /bin/sh: .git/info/attributes: Operation not permitted\n\
+         Process exited with code 1"
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread")]
+async fn in_a_checkout_that_is_a_worktree_the_sandbox_lets_git_commit_in_the_main_repository() {
+    let scratch = tempfile::tempdir().unwrap();
+    let main = scratch.path().join("principal");
+    fs::create_dir(&main).unwrap();
+    git(&main, &["init", "-q"]);
+    git(&main, &["commit", "-q", "--allow-empty", "-m", "início"]);
+    let mut session = sandboxed(scratch.path()).await;
+    let checkout = session.env.project();
+    git(
+        &main,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "ramo",
+            checkout.to_str().unwrap(),
+        ],
+    );
+    let main = fs::canonicalize(main).unwrap();
+
+    let commit = session
+        .terminal(json!({
+            "command": "echo b > b.txt && git add b.txt \
+                        && git -c user.name=T -c user.email=t@t commit -qm segundo \
+                        && git log --format=%s",
+        }))
+        .await;
+    let protected = session
+        .terminal(json!({
+            "command": format!(
+                "git config user.name Outro; echo x > {}/.git/hooks/pre-commit",
+                shown(&main)
+            ),
+        }))
+        .await;
+
+    assert_eq!(
+        commit.content,
+        "segundo\ninício\nProcess exited with code 0"
+    );
+    assert_eq!(
+        protected.content,
+        format!(
+            "error: could not write config file {0}/.git/config: Operation not permitted\n\
+             /bin/sh: {0}/.git/hooks/pre-commit: Operation not permitted\n\
+             Process exited with code 1",
+            shown(&main)
+        )
+    );
+}
+
+#[cfg(not(target_os = "macos"))]
+#[tokio::test(flavor = "multi_thread")]
+async fn without_a_sandbox_on_the_platform_the_enabled_sandbox_refuses_to_run_the_command() {
+    let mut session =
+        Session::with(|options| options.with_setting(trama_runtime::SANDBOX_SETTING, true)).await;
+
+    let refused = session
+        .terminal(json!({ "command": "echo nunca > nunca.txt" }))
+        .await;
+
+    assert_eq!(
+        refused,
+        Answer {
+            content: format!(
+                "The terminal sandbox is enabled, but it could not be set up, so the command did \
+                 not run: there is no terminal sandbox on {}; it exists only on macOS.",
+                std::env::consts::OS
+            ),
+            is_error: true,
+        }
+    );
+    assert!(!session.env.project().join("nunca.txt").exists());
+}
+
+/// Uma escrita fora do checkout num runtime com a pasta temporária dos comandos em `scratch/tmp`,
+/// com o sandbox ligado no `settings.json` do workspace e as opções ajustadas por `adjust`.
+#[cfg(target_os = "macos")]
+async fn write_outside_with_the_workspace_sandbox(
+    adjust: impl FnOnce(Options) -> Options,
+) -> (Answer, bool) {
+    let scratch = tempfile::tempdir().unwrap();
+    let temp = scratch.path().join("tmp");
+    fs::create_dir(&temp).unwrap();
+    let mut session = Session::with(|options| adjust(options.with_temp_dir(temp))).await;
+    let settings = session.env.project().join(".trama").join("settings.json");
+    fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    fs::write(
+        &settings,
+        json!({ "sandbox": { "enabled": true } }).to_string(),
+    )
+    .unwrap();
+    let target = scratch.path().join("fora.txt");
+
+    let answer = session
+        .terminal(
+            json!({ "command": format!("{{ echo fora > {}; }} 2>/dev/null", shown(&target)) }),
+        )
+        .await;
+    (answer, target.exists())
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread")]
+async fn the_sandbox_setting_comes_from_the_settings_files_and_a_value_given_now_overrides_them() {
+    let (from_file, written) = write_outside_with_the_workspace_sandbox(|options| options).await;
+    let (overridden, written_anyway) = write_outside_with_the_workspace_sandbox(|options| {
+        options.with_setting(SANDBOX_SETTING, false)
+    })
+    .await;
+
+    assert_eq!(from_file.content, "Process exited with code 1");
+    assert!(!written);
+    assert_eq!(overridden.content, "Process exited with code 0");
+    assert!(written_anyway);
 }

@@ -40,6 +40,7 @@ impl TurnContext {
             cancel: CancellationToken::new(),
             terminal: TerminalContext {
                 home: self.inner.home.clone(),
+                temp: self.inner.temp_dir.clone(),
                 settings: self.terminal,
             },
         }

@@ -22,6 +22,7 @@ mod path;
 mod pty;
 mod read_file;
 mod read_tool_output;
+mod sandbox;
 mod symbols;
 mod terminal;
 mod walk;
@@ -38,7 +39,10 @@ use trama_llm::{CancellationToken, ToolDefinition};
 
 pub use calls::Calls;
 pub use pages::Pages;
-pub use terminal::{MAX_TERMINAL_TIMEOUT_SETTING, TerminalContext, TerminalSettings};
+pub use terminal::{
+    MAX_TERMINAL_TIMEOUT_SETTING, SANDBOX_SETTING, TerminalContext, TerminalSettings,
+    describe_sandbox,
+};
 
 /// A saída de uma chamada que o cancelamento do turno interrompeu, numa tool que não grava a
 /// própria saída de cancelamento.

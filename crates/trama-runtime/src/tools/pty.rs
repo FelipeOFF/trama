@@ -34,12 +34,17 @@ pub struct Process {
 
 impl Process {
     /// Roda `program` com `args` em `dir`, com estas variáveis somadas às do processo.
-    pub fn spawn<'a>(
+    pub fn spawn<A, K, V>(
         program: &OsStr,
-        args: impl IntoIterator<Item = &'a OsStr>,
+        args: impl IntoIterator<Item = A>,
         dir: &Path,
-        env: impl IntoIterator<Item = (&'a OsStr, &'a OsStr)>,
-    ) -> io::Result<Self> {
+        env: impl IntoIterator<Item = (K, V)>,
+    ) -> io::Result<Self>
+    where
+        A: AsRef<OsStr>,
+        K: AsRef<OsStr>,
+        V: AsRef<OsStr>,
+    {
         let (pty, pts) = pty_process::open().map_err(io::Error::other)?;
         // O terminal entrega cada `\n` como foi escrito: a troca por `\r\n` do PTY às vezes
         // repete o `\r` no macOS, quando a fila de saída enche.
