@@ -3,14 +3,16 @@
 //! tool, e o fim do último stream fecha o turno. O turno fica reservado para o runtime enquanto
 //! anda (H10), e um limite de uso com horário de volta o deixa em `waiting` até lá (H07, D17).
 
+use std::ops::ControlFlow;
 use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::sync::mpsc;
-use trama_core::{ContentBlock, Role, StopReason, Timestamp, TokenUsage, Turn, TurnState};
-use trama_db::{Transcript, TurnReply};
+use trama_core::{ContentBlock, Message, Role, StopReason, Timestamp, TokenUsage, Turn, TurnState};
+use trama_db::TurnReply;
 use trama_llm::{CancellationToken, Failure, Outcome, Request};
 
+use crate::compaction::{Compactor, View};
 use crate::model::TurnModel;
 use crate::projection;
 use crate::repeat_guard::{self, RepeatGuard, Verdict};
@@ -93,17 +95,33 @@ async fn rounds(
     };
     let thread = turn.thread_id;
     let (context, system) = start(inner, turn, &model, settings, cancel, events).await?;
+    let compactor = Compactor::for_turn(&context.turn, &model);
     let mut usage = None;
     let mut retry_attempts = 0;
     let mut guard = RepeatGuard::default();
     let mut disk = None;
+    let mut warning = None;
     loop {
         let transcript = context
             .inner
             .db
             .run(move |db| db.load_transcript(thread))
             .await?;
-        let mut request = request(&context, &model, transcript, &system);
+        let build = |view| request(&context, &model, view, &system, warning.as_ref());
+        let prepared = compactor
+            .prepare(&context, &model, transcript, build)
+            .await?;
+        usage = added(usage, prepared.usage);
+        let Some(mut request) = prepared.request else {
+            return close(
+                &context.inner,
+                &context.turn,
+                None,
+                TurnState::Cancelled,
+                usage,
+            )
+            .await;
+        };
         request.retry_attempts = retry_attempts;
         let mut round = Round::new(&context);
         let end = round
@@ -111,30 +129,14 @@ async fn rounds(
             .await;
         usage = added(usage, round.usage());
         let end = end?;
-        let stopped = brake(&context, &mut guard, &mut disk, &end).await?;
-        let (reply, state) = match end {
-            RoundEnd::Tools => {
-                retry_attempts = 0;
-                if let Some(state) = stopped {
-                    (None, state)
-                } else {
-                    continue;
-                }
-            }
-            RoundEnd::Retry { attempt, wait } => {
-                retry_attempts = attempt;
-                tokio::select! {
-                    () = tokio::time::sleep(wait) => continue,
-                    () = context.cancel.cancelled() => (None, TurnState::Cancelled),
-                }
-            }
-            RoundEnd::Wait { resume_at, reply } => {
-                if wait_for_limit(&context, reply, resume_at, usage).await? {
-                    continue;
-                }
-                (None, TurnState::Cancelled)
-            }
-            RoundEnd::Close { state, reply } => (reply, state),
+        Compactor::finish_round(&context, round.take_compacted(), prepared.through, &end).await?;
+        if let Some(state) = brake(&context, &mut guard, &mut disk, &mut warning, &end).await? {
+            return close(&context.inner, &context.turn, None, state, usage).await;
+        }
+        let ControlFlow::Break((reply, state)) =
+            after_round(&context, end, usage, &mut retry_attempts).await?
+        else {
+            continue;
         };
         return close(&context.inner, &context.turn, reply, state, usage).await;
     }
@@ -185,6 +187,7 @@ async fn brake(
     context: &TurnContext,
     guard: &mut RepeatGuard,
     disk: &mut Option<u64>,
+    warning: &mut Option<Message>,
     end: &RoundEnd,
 ) -> Result<Option<TurnState>, RuntimeError> {
     if matches!(end, RoundEnd::Close { .. }) {
@@ -200,6 +203,7 @@ async fn brake(
     if calls.iter().any(|call| call.edited) {
         *guard = RepeatGuard::default();
         *disk = None;
+        *warning = None;
         return Ok(None);
     }
     if !matches!(end, RoundEnd::Tools) {
@@ -231,15 +235,46 @@ async fn brake(
         ),
     };
     let content = vec![ContentBlock::Text { text: notice }];
-    context
-        .inner
-        .db
-        .write(thread, move |db, version| {
-            db.append_message(id, Role::User, content.clone(), version)
-        })
-        .await?;
+    *warning = Some(
+        context
+            .inner
+            .db
+            .write(thread, move |db, version| {
+                db.append_message(id, Role::User, content.clone(), version)
+            })
+            .await?,
+    );
     context.notify(event);
     Ok(end)
+}
+
+async fn after_round(
+    context: &TurnContext,
+    end: RoundEnd,
+    usage: Option<TokenUsage>,
+    retry_attempts: &mut u32,
+) -> Result<ControlFlow<(Option<TurnReply>, TurnState)>, RuntimeError> {
+    let closing = match end {
+        RoundEnd::Tools => {
+            *retry_attempts = 0;
+            return Ok(ControlFlow::Continue(()));
+        }
+        RoundEnd::Retry { attempt, wait } => {
+            *retry_attempts = attempt;
+            tokio::select! {
+                () = tokio::time::sleep(wait) => return Ok(ControlFlow::Continue(())),
+                () = context.cancel.cancelled() => (None, TurnState::Cancelled),
+            }
+        }
+        RoundEnd::Wait { resume_at, reply } => {
+            if wait_for_limit(context, reply, resume_at, usage).await? {
+                return Ok(ControlFlow::Continue(()));
+            }
+            (None, TurnState::Cancelled)
+        }
+        RoundEnd::Close { state, reply } => (reply, state),
+    };
+    Ok(ControlFlow::Break(closing))
 }
 
 /// Espera o limite de uso voltar (H07, D17): grava o turno em `waiting` com a resposta e o uso até
@@ -290,20 +325,28 @@ async fn until(context: &TurnContext, resume_at: Timestamp) -> bool {
     }
 }
 
-/// O request da rodada, montado do transcript gravado, com o prompt de sistema e as tools do
-/// turno.
+/// O request da rodada, montado da thread como o último marcador a deixa, com o prompt de sistema
+/// e as tools do turno.
 fn request(
     context: &TurnContext,
     model: &TurnModel,
-    transcript: Transcript,
+    view: View,
     system: &str,
+    warning: Option<&Message>,
 ) -> Request {
     let turn = &context.turn;
-    let mut messages = projection::messages(transcript);
+    let mut messages = view.messages;
+    // Keep the persisted warning literal when a compaction replaces its message.
+    if let Some(warning) = warning
+        && !messages.iter().any(|message| message.id == warning.id)
+    {
+        messages.push(warning.clone());
+    }
     if !model.model.freeform_tools {
         projection::freeform_as_json(&mut messages);
     }
     let mut request = Request::new(&turn.model.model_id, messages, model.max_output_tokens());
+    request.compacted = view.native;
     request.thinking = model.thinking();
     request.system = Some(system.to_owned());
     request.thread = Some(turn.thread_id);

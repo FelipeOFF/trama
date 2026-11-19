@@ -8,7 +8,7 @@ use std::time::Duration;
 use jiff::tz::TimeZone;
 use serde_json::{Value, json};
 use trama_core::external::ExternalEvent;
-use trama_core::{StopReason, Timestamp, TokenUsage, Turn, TurnState};
+use trama_core::{CompactionMethod, StopReason, Timestamp, TokenUsage, Turn, TurnState};
 use trama_runtime::{OpenWarning, SyncWarning, TurnEvent, WorkspaceOpened};
 
 use crate::external::{External, Shown};
@@ -99,14 +99,6 @@ impl<O: Write, E: Write> Output<O, E> {
                 message,
                 ..
             } => self.retrying(*attempt, *wait, message),
-            TurnEvent::Waiting { resume_at } => {
-                self.close_line();
-                let at = self.local_time(*resume_at);
-                self.note(format_args!(
-                    "limite de uso: o turno continua em {at} (Ctrl-C cancela)"
-                ));
-            }
-            TurnEvent::Resumed => self.note("o limite de uso voltou: o turno continua"),
             TurnEvent::External(event) => self.external(event),
             // Sem um terminal para responder, o pedido vai ao agente como `cancelled` quando o
             // evento sai de cena.
@@ -118,6 +110,20 @@ impl<O: Write, E: Write> Output<O, E> {
                 "o agente perguntou: {}",
                 prompt.request().message
             )),
+            _ => self.notice(event),
+        }
+    }
+
+    fn notice(&mut self, event: &TurnEvent) {
+        match event {
+            TurnEvent::Waiting { resume_at } => {
+                self.close_line();
+                let at = self.local_time(*resume_at);
+                self.note(format_args!(
+                    "limite de uso: o turno continua em {at} (Ctrl-C cancela)"
+                ));
+            }
+            TurnEvent::Resumed => self.note("o limite de uso voltou: o turno continua"),
             TurnEvent::Synced { warnings } => {
                 for warning in warnings {
                     self.note(sync_warning(warning));
@@ -126,6 +132,17 @@ impl<O: Write, E: Write> Output<O, E> {
             TurnEvent::SyncFailed { message } => self.note(format_args!(
                 "o checkout não foi sincronizado com a árvore: {message}"
             )),
+            TurnEvent::Compacted { method } => {
+                self.close_line();
+                self.note(format_args!(
+                    "a thread foi compactada ({})",
+                    compaction_label(*method)
+                ));
+            }
+            TurnEvent::CompactionFailed { message } => {
+                self.close_line();
+                self.note(format_args!("a compactação da thread falhou: {message}"));
+            }
             other => self.repeated(other),
         }
     }
@@ -278,6 +295,15 @@ impl<O: Write, E: Write> Output<O, E> {
     /// Uma linha curta no stderr.
     fn note(&mut self, line: impl Display) {
         let _ = writeln!(self.err, "· {line}");
+    }
+}
+
+/// Como a thread foi compactada, em poucas palavras.
+pub const fn compaction_label(method: CompactionMethod) -> &'static str {
+    match method {
+        CompactionMethod::Summary => "resumo",
+        CompactionMethod::Anthropic => "nativa da Anthropic",
+        CompactionMethod::Responses => "nativa da OpenAI",
     }
 }
 

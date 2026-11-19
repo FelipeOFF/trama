@@ -4,7 +4,7 @@ use std::collections::HashSet;
 
 use crate::api_request::{ApiBlock as ContentBlock, ApiRequest};
 use serde_json::{Value, json};
-use trama_core::{Reasoning, Role};
+use trama_core::{NativeCompaction, Reasoning, Role};
 
 use crate::{Effort, Thinking};
 
@@ -22,6 +22,9 @@ pub enum Dialect {
     Copilot,
 }
 
+/// O menor gatilho que a compactação do servidor aceita, em tokens.
+const MIN_COMPACTION_THRESHOLD: u64 = 1_000;
+
 /// O corpo do request: sem guardar a resposta na `OpenAI` (`store: false`) e pedindo o raciocínio
 /// cifrado, que volta no request seguinte.
 ///
@@ -31,7 +34,9 @@ pub enum Dialect {
 pub(super) fn body(request: &ApiRequest, dialect: Dialect) -> Value {
     let mut instructions: Vec<&str> = request.system.iter().map(String::as_str).collect();
     let custom = custom_calls(request);
-    let mut input = Vec::new();
+    let mut input: Vec<Value> = compacted_start(request.compacted.as_ref())
+        .into_iter()
+        .collect();
     for message in &request.messages {
         let role = match message.role {
             Role::User => "user",
@@ -97,7 +102,30 @@ pub(super) fn body(request: &ApiRequest, dialect: Dialect) -> Value {
         body["tools"] = Value::Array(tools);
         body["tool_choice"] = Value::String(request.tool_choice.as_str().to_owned());
     }
+    if let Some(tokens) = request.compact_at {
+        body["context_management"] = json!([{
+            "type": "compaction",
+            "compact_threshold": tokens.max(MIN_COMPACTION_THRESHOLD),
+        }]);
+    }
     body
+}
+
+/// O item `compaction` que abre o `input`, quando o começo da conversa já foi compactado pela
+/// Responses. A API ignora o que vem antes dele.
+fn compacted_start(compacted: Option<&NativeCompaction>) -> Option<Value> {
+    let Some(NativeCompaction::Responses {
+        id,
+        encrypted_content,
+    }) = compacted
+    else {
+        return None;
+    };
+    let mut item = json!({ "type": "compaction", "encrypted_content": encrypted_content });
+    if let Some(id) = id {
+        item["id"] = Value::String(id.clone());
+    }
+    Some(item)
 }
 
 /// O pedido de raciocínio, ou `None` quando o request não fala de raciocínio.

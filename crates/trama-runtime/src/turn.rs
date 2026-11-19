@@ -6,7 +6,9 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use trama_acp::RequestId;
 use trama_core::external::ExternalEvent;
-use trama_core::{ContentBlock, FailureCategory, ThreadId, Timestamp, Turn, TurnId};
+use trama_core::{
+    CompactionMethod, ContentBlock, FailureCategory, ThreadId, Timestamp, Turn, TurnId,
+};
 use trama_db::SyncWarning;
 use trama_llm::CancellationToken;
 
@@ -98,6 +100,11 @@ pub enum TurnEvent {
     /// Depois do aviso sobre a tool `name`, 2 rodadas passaram sem edição bem-sucedida: o turno
     /// termina `completed`, com o aviso de parada no transcript (H15).
     ToolLoopStopped { name: String },
+    /// A thread foi compactada (H18): o marcador está gravado no turno, e os requests seguintes
+    /// partem dele.
+    Compacted { method: CompactionMethod },
+    /// A compactação antes do request falhou, e o request segue sem ela.
+    CompactionFailed { message: String },
     /// Uma atualização do agente externo, como um pedaço da resposta, o card de uma tool call ou
     /// o plano (G03). Ela já está aplicada ao conteúdo externo do turno.
     External(ExternalEvent),

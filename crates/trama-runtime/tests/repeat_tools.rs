@@ -10,11 +10,13 @@ mod common;
 use std::fs;
 use std::sync::Arc;
 
-use common::anthropic::{message_end, message_start, text_block};
+use common::anthropic::{
+    compaction_block, listed, listing, message_end, message_start, text_block,
+};
 use common::{Ending, Env, Piece, Reply, TestServer, eventually, finish, next, tool_use_block};
 use serde_json::{Value, json};
-use trama_core::{ContentBlock, Role, StopReason, TurnState};
-use trama_runtime::TurnEvent;
+use trama_core::{CompactionMethod, ContentBlock, Role, StopReason, TurnState};
+use trama_runtime::{Prompt, TurnEvent};
 
 const WARNING: &str = "Repeated tool call: `read_file` ran with the same input in 3 rounds in a \
                        row, and nothing changed on disk in between. Change your approach before \
@@ -135,6 +137,187 @@ async fn a_successful_edit_in_a_repeated_round_keeps_the_turn_going() {
         "{events:?}"
     );
     assert_eq!(server.requests().len(), 6);
+}
+
+fn repeated_reads_with_summaries(server: &TestServer) {
+    for number in 0..5 {
+        let text = if matches!(number, 2 | 3) {
+            "long response ".repeat(8_000)
+        } else {
+            String::new()
+        };
+        server.reply(Reply::sse(
+            message_start(&format!("msg_{number}"), 10)
+                + &text_block(0, &[&text])
+                + &tool_use_block(1, &format!("toolu_{number}"), "read_file", &read())
+                + &message_end("tool_use", 5),
+        ));
+        if matches!(number, 2 | 3) {
+            server.reply(Reply::sse(
+                message_start("summary", 10)
+                    + &text_block(0, &["<summary>The file was read.</summary>"])
+                    + &message_end("end_turn", 5),
+            ));
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn summaries_preserve_the_warning_and_do_not_count_as_rounds() {
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    fs::write(env.project().join("a.txt"), "a\n").unwrap();
+    let mut model = listed("claude-haiku-4-5", 32_000);
+    model["max_input_tokens"] = json!(20_000);
+    server.always("GET", "/v1/models", listing(vec![model]));
+    repeated_reads_with_summaries(&server);
+    let opened = env.runtime.open_workspace(env.project()).await.unwrap();
+    let handle = env
+        .runtime
+        .start_thread(
+            opened.opened.checkout.id,
+            Prompt::text("Leia").with_model("anthropic/claude-haiku-4-5".parse().unwrap()),
+        )
+        .await
+        .unwrap();
+    let (events, outcome) = finish(handle).await;
+
+    assert_eq!(
+        outcome.turn.state,
+        TurnState::Completed {
+            stop: StopReason::ToolUse
+        }
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(
+                event,
+                TurnEvent::Compacted {
+                    method: CompactionMethod::Summary
+                }
+            ))
+            .count(),
+        2
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(event, TurnEvent::RepeatedToolCall { .. }))
+            .count(),
+        1
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(event, TurnEvent::ToolLoopStopped { .. }))
+            .count(),
+        1
+    );
+    let requests = server.requests();
+    assert_eq!(requests.len(), 7);
+    for index in [4, 6] {
+        let body = requests[index].json();
+        let warnings = body["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|message| message["content"].as_array().unwrap())
+            .filter(|block| block["text"] == WARNING)
+            .count();
+        assert_eq!(warnings, 1, "request {index}: {body}");
+    }
+    let transcript = env
+        .other_connection()
+        .load_transcript(outcome.turn.thread_id)
+        .unwrap();
+    let record = &transcript.turns[0];
+    assert_eq!(record.compactions.len(), 2);
+    let warning = record
+        .messages
+        .iter()
+        .find(|message| {
+            message.content
+                == [ContentBlock::Text {
+                    text: WARNING.to_owned(),
+                }]
+        })
+        .unwrap();
+    let cut = record
+        .messages
+        .iter()
+        .find(|message| message.id == record.compactions[1].through)
+        .unwrap();
+    assert!(warning.seq < cut.seq);
+    assert_eq!(
+        record.messages.last().unwrap().content,
+        [ContentBlock::Text {
+            text: STOPPED.to_owned()
+        }]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_edit_before_a_native_marker_resets_the_warning_for_the_round() {
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    fs::write(env.project().join("a.txt"), "a\n").unwrap();
+    for number in 0..3 {
+        server.reply(round(number, "read_file", &read()));
+    }
+    let edit = json!({ "path": "a.txt", "edits": [{ "old_string": "a", "new_string": "b" }] });
+    server.reply(Reply::sse(
+        message_start("editing", 10)
+            + &tool_use_block(0, "edit", "edit_file", &edit)
+            + &compaction_block(1, Some("The file was edited."))
+            + &tool_use_block(2, "read", "read_file", &read())
+            + &message_end("tool_use", 5),
+    ));
+    for number in 4..6 {
+        server.reply(round(number, "read_file", &read()));
+    }
+    server.reply(Reply::sse(
+        message_start("done", 10) + &text_block(0, &["Done."]) + &message_end("end_turn", 1),
+    ));
+
+    let (events, outcome) = finish(env.start("Leia e edite").await).await;
+
+    assert_eq!(
+        outcome.turn.state,
+        TurnState::Completed {
+            stop: StopReason::EndTurn
+        }
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(event, TurnEvent::RepeatedToolCall { .. }))
+            .count(),
+        1
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, TurnEvent::ToolLoopStopped { .. }))
+    );
+    assert!(events.iter().any(|event| matches!(
+        event,
+        TurnEvent::Compacted {
+            method: CompactionMethod::Anthropic
+        }
+    )));
+    assert_eq!(
+        fs::read_to_string(env.project().join("a.txt")).unwrap(),
+        "b\n"
+    );
+    let requests = server.requests();
+    assert_eq!(requests.len(), 7);
+    assert!(!requests[4].json()["messages"].to_string().contains(WARNING));
+    let transcript = env
+        .other_connection()
+        .load_transcript(outcome.turn.thread_id)
+        .unwrap();
+    assert_eq!(transcript.turns[0].compactions.len(), 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]

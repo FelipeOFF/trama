@@ -111,6 +111,11 @@ define_id!(
 );
 
 define_id!(
+    /// Identidade de um marcador de compactação da thread.
+    CompactionId
+);
+
+define_id!(
     /// Identidade de um runner, quem executa os turnos.
     RunnerId
 );
