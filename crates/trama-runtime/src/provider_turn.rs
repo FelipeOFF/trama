@@ -14,12 +14,14 @@ use trama_llm::{CancellationToken, Failure, Outcome, Request};
 
 use crate::compaction::{Compactor, View};
 use crate::model::TurnModel;
+use crate::owner;
 use crate::projection;
 use crate::repeat_guard::{self, RepeatGuard, Verdict};
 use crate::round::{self, Round, RoundEnd, TurnContext};
 use crate::runtime::Inner;
 use crate::system_prompt;
-use crate::{RuntimeError, Settings, SettingsError, TurnEvent, TurnHandle, TurnOutcome};
+use crate::tools::{self, TerminalSettings};
+use crate::{RuntimeError, Settings, SettingsError, TurnEvent, TurnOutcome};
 use crate::{disk_state, lease};
 
 /// A setting da retomada automática (D17), ligada por padrão.
@@ -33,6 +35,8 @@ pub const AUTO_RESUME_SETTING: &str = "auto_resume";
 pub struct TurnSettings {
     /// A [`AUTO_RESUME_SETTING`].
     pub auto_resume: bool,
+    /// As do terminal.
+    pub terminal: TerminalSettings,
 }
 
 impl TurnSettings {
@@ -40,28 +44,15 @@ impl TurnSettings {
     pub fn read(settings: &Settings) -> Result<Self, SettingsError> {
         Ok(Self {
             auto_resume: settings.get(AUTO_RESUME_SETTING)?.unwrap_or(true),
+            terminal: TerminalSettings::read(settings)?,
         })
     }
 }
 
-/// Começa a executar o turno numa task própria. Sem o modelo pronto, como quando o catálogo do
-/// provider falhou, o turno termina com a falha.
-pub fn spawn(
-    inner: Arc<Inner>,
-    turn: Turn,
-    model: Result<TurnModel, Failure>,
-    settings: TurnSettings,
-) -> TurnHandle {
-    let (events, receiver) = mpsc::unbounded_channel();
-    let cancel = CancellationToken::new();
-    let (thread, id) = (turn.thread_id, turn.id);
-    let task = tokio::spawn(run(inner, turn, model, settings, cancel.clone(), events));
-    TurnHandle::new(thread, id, receiver, cancel, task)
-}
-
-/// Reserva o turno e o executa. Se outro processo o encerrou porque a reserva venceu, vale o que
+/// Reserva o turno e o executa. Sem o modelo pronto, como quando o catálogo do provider falhou,
+/// o turno termina com a falha. Se outro processo o encerrou porque a reserva venceu, vale o que
 /// ele gravou.
-async fn run(
+pub async fn run(
     inner: Arc<Inner>,
     turn: Turn,
     model: Result<TurnModel, Failure>,
@@ -93,9 +84,17 @@ async fn rounds(
             return close(&inner, &turn, None, state, None).await;
         }
     };
-    let thread = turn.thread_id;
     let (context, system) = start(inner, turn, &model, settings, cancel, events).await?;
-    let compactor = Compactor::for_turn(&context.turn, &model);
+    follow_rounds(&context, &model, &system).await
+}
+
+async fn follow_rounds(
+    context: &TurnContext,
+    model: &TurnModel,
+    system: &str,
+) -> Result<TurnOutcome, RuntimeError> {
+    let thread = context.turn.thread_id;
+    let compactor = Compactor::for_turn(&context.turn, model);
     let mut usage = None;
     let mut retry_attempts = 0;
     let mut guard = RepeatGuard::default();
@@ -107,10 +106,8 @@ async fn rounds(
             .db
             .run(move |db| db.load_transcript(thread))
             .await?;
-        let build = |view| request(&context, &model, view, &system, warning.as_ref());
-        let prepared = compactor
-            .prepare(&context, &model, transcript, build)
-            .await?;
+        let build = |view| request(context, model, view, system, warning.as_ref());
+        let prepared = compactor.prepare(context, model, transcript, build).await?;
         usage = added(usage, prepared.usage);
         let Some(mut request) = prepared.request else {
             return close(
@@ -123,18 +120,18 @@ async fn rounds(
             .await;
         };
         request.retry_attempts = retry_attempts;
-        let mut round = Round::new(&context);
+        let mut round = Round::new(context);
         let end = round
             .run(model.provider.stream(request, context.cancel.clone()))
             .await;
         usage = added(usage, round.usage());
         let end = end?;
-        Compactor::finish_round(&context, round.take_compacted(), prepared.through, &end).await?;
-        if let Some(state) = brake(&context, &mut guard, &mut disk, &mut warning, &end).await? {
+        Compactor::finish_round(context, round.take_compacted(), prepared.through, &end).await?;
+        if let Some(state) = brake(context, &mut guard, &mut disk, &mut warning, &end).await? {
             return close(&context.inner, &context.turn, None, state, usage).await;
         }
         let ControlFlow::Break((reply, state)) =
-            after_round(&context, end, usage, &mut retry_attempts).await?
+            after_round(context, end, usage, &mut retry_attempts).await?
         else {
             continue;
         };
@@ -165,6 +162,7 @@ async fn start(
             Ok((root, workspace_root))
         })
         .await?;
+    owner::read_queue(&inner, &turn, &events).await?;
     let (system, instructions) = system_prompt::for_turn(&inner, &turn).await?;
     let context = TurnContext {
         tools: Arc::new(inner.tools.for_model(model.model.freeform_tools)),
@@ -176,13 +174,14 @@ async fn start(
         workspace_root,
         instructions,
         auto_resume: settings.auto_resume,
+        terminal: settings.terminal,
     };
     Ok((context, system))
 }
 
 /// Conta a rodada que terminou no freio de repetição (H15): grava no transcript o aviso, que o
 /// modelo lê na rodada seguinte, ou, depois dele, o aviso de parada. Devolve o estado final quando
-/// o turno para.
+/// o turno para. Mensagens da fila reiniciam o freio, sem contar a rodada que as antecedeu.
 async fn brake(
     context: &TurnContext,
     guard: &mut RepeatGuard,
@@ -191,6 +190,14 @@ async fn brake(
     end: &RoundEnd,
 ) -> Result<Option<TurnState>, RuntimeError> {
     if matches!(end, RoundEnd::Close { .. }) {
+        return Ok(None);
+    }
+    if matches!(end, RoundEnd::Tools)
+        && owner::read_queue(&context.inner, &context.turn, &context.events).await?
+    {
+        *guard = RepeatGuard::default();
+        *disk = None;
+        *warning = None;
         return Ok(None);
     }
     let (thread, id) = (context.turn.thread_id, context.turn.id);
@@ -351,6 +358,9 @@ fn request(
     request.system = Some(system.to_owned());
     request.thread = Some(turn.thread_id);
     request.tools = context.tools.definitions();
+    if context.terminal.sandbox {
+        tools::describe_sandbox(&mut request.tools);
+    }
     request
 }
 

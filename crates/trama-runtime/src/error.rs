@@ -2,7 +2,7 @@ use std::io;
 use std::path::PathBuf;
 
 use trama_acp::RelativeExecutable;
-use trama_core::{ThreadId, TurnId};
+use trama_core::ThreadId;
 use trama_db::DbError;
 use trama_llm::credentials::CredentialError;
 
@@ -33,9 +33,6 @@ pub enum RuntimeError {
         root.display()
     )]
     CheckoutUnavailable { thread: ThreadId, root: PathBuf },
-    /// A thread já tem um turno aberto, e o prompt é recusado sem entrar na fila.
-    #[error("a thread {thread} já tem um turno aberto ({turn}); espere ele terminar")]
-    TurnOpen { thread: ThreadId, turn: TurnId },
     /// As credenciais guardadas não puderam ser lidas ou gravadas.
     #[error(transparent)]
     Credentials(#[from] CredentialError),

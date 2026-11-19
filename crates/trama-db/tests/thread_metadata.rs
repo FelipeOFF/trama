@@ -170,14 +170,14 @@ fn a_request_for_a_thread_that_does_not_exist_is_refused() {
 }
 
 #[test]
-fn upgrading_from_version_thirteen_keeps_the_titles_and_starts_without_metadata() {
+fn upgrading_from_version_sixteen_keeps_the_titles_and_starts_without_metadata() {
     let mut env = env();
     let thread = env.thread();
     let conn = rusqlite::Connection::open(env.db_path()).unwrap();
     conn.execute_batch(
         "DROP TABLE thread_metadata;
-         DELETE FROM schema_migrations WHERE version > 13;
-         PRAGMA user_version = 13;",
+         DELETE FROM schema_migrations WHERE version > 16;
+         PRAGMA user_version = 16;",
     )
     .unwrap();
 

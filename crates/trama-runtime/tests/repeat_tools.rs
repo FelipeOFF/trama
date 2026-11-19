@@ -504,3 +504,175 @@ async fn a_failed_snapshot_breaks_the_streak_when_the_checkout_returns() {
 async fn a_failed_snapshot_does_not_erase_a_warning_when_the_checkout_returns() {
     snapshot_failure_and_recovery(true).await;
 }
+
+async fn queued_input_resets_the_guard(initial: usize) {
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    fs::write(env.project().join("a.txt"), "a\n").unwrap();
+    for number in 0..initial {
+        server.reply(round(number, "read_file", &read()));
+    }
+    let resume = Arc::new(tokio::sync::Notify::new());
+    server.reply(paused_read(initial, "queue boundary", &resume));
+    for number in initial + 1..initial + 6 {
+        server.reply(round(number, "read_file", &read()));
+    }
+
+    let mut handle = env.start("Read the file").await;
+    let turn = handle.turn();
+    wait_for_marker(&mut handle, "queue boundary").await;
+    let other = env.other_runtime(&server, |options| options).await;
+    other
+        .prompt_thread(
+            handle.thread(),
+            Prompt::text("Read it again with this new instruction"),
+        )
+        .await
+        .unwrap()
+        .queued()
+        .unwrap();
+    resume.notify_one();
+    let (events, outcome) = finish(handle).await;
+
+    assert_eq!(
+        outcome.turn.id, turn,
+        "the queued input stays in the same turn"
+    );
+    assert_eq!(
+        outcome.turn.state,
+        TurnState::Completed {
+            stop: StopReason::ToolUse
+        }
+    );
+    let notices: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            TurnEvent::QueueRead { messages } => {
+                assert_eq!(messages.len(), 1);
+                assert_eq!(messages[0].turn_id, turn);
+                Some("queue")
+            }
+            TurnEvent::RepeatedToolCall { .. } => Some("warning"),
+            TurnEvent::ToolLoopStopped { .. } => Some("stop"),
+            TurnEvent::NextTurn { .. } => panic!("the queued input opened another turn"),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(notices, ["queue", "warning", "stop"], "{events:?}");
+    assert_eq!(server.requests().len(), initial + 6);
+    let transcript = env
+        .other_connection()
+        .load_transcript(outcome.turn.thread_id)
+        .unwrap();
+    assert_eq!(transcript.turns.len(), 1);
+    assert!(
+        env.other_connection()
+            .queue(outcome.turn.thread_id)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn queued_input_before_the_warning_starts_a_new_three_plus_two_count() {
+    queued_input_resets_the_guard(2).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn queued_input_after_the_warning_starts_a_new_three_plus_two_count() {
+    queued_input_resets_the_guard(3).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn queued_input_on_the_stopping_round_keeps_the_same_turn_running() {
+    queued_input_resets_the_guard(4).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn queued_input_during_compaction_does_not_restore_the_previous_warning() {
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    fs::write(env.project().join("a.txt"), "a\n").unwrap();
+    for number in 0..3 {
+        server.reply(round(number, "read_file", &read()));
+    }
+    let resume = Arc::new(tokio::sync::Notify::new());
+    server.reply(
+        Reply::sse(message_start("compacting", 10) + &text_block(0, &["queue boundary"]))
+            .then(Piece::Wait(Arc::clone(&resume)))
+            .then(Piece::Bytes(
+                (compaction_block(1, Some("The file was read."))
+                    + &tool_use_block(2, "read_after_marker", "read_file", &read())
+                    + &message_end("tool_use", 5))
+                    .into_bytes(),
+            )),
+    );
+    for number in 4..6 {
+        server.reply(round(number, "read_file", &read()));
+    }
+    server.reply(Reply::sse(
+        message_start("done", 10) + &text_block(0, &["Done."]) + &message_end("end_turn", 1),
+    ));
+
+    let mut handle = env.start("Read the file").await;
+    let turn = handle.turn();
+    wait_for_marker(&mut handle, "queue boundary").await;
+    let other = env.other_runtime(&server, |options| options).await;
+    let instruction = "Read it again with this new instruction";
+    other
+        .prompt_thread(handle.thread(), Prompt::text(instruction))
+        .await
+        .unwrap()
+        .queued()
+        .unwrap();
+    resume.notify_one();
+    let (events, outcome) = finish(handle).await;
+
+    assert_eq!(outcome.turn.id, turn);
+    assert_eq!(
+        outcome.turn.state,
+        TurnState::Completed {
+            stop: StopReason::EndTurn
+        }
+    );
+    assert!(
+        !events.iter().any(|event| matches!(
+            event,
+            TurnEvent::RepeatedToolCall { .. } | TurnEvent::ToolLoopStopped { .. }
+        )),
+        "{events:?}"
+    );
+    let requests = server.requests();
+    assert_eq!(requests.len(), 7);
+    for request in &requests[4..] {
+        let body = request.json();
+        let blocks: Vec<_> = body["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|message| message["content"].as_array().unwrap())
+            .collect();
+        assert!(
+            blocks.iter().any(|block| block["text"] == instruction),
+            "{body}"
+        );
+        assert!(
+            !blocks.iter().any(|block| block["text"] == WARNING),
+            "{body}"
+        );
+    }
+    let transcript = env
+        .other_connection()
+        .load_transcript(outcome.turn.thread_id)
+        .unwrap();
+    assert_eq!(transcript.turns[0].compactions.len(), 1);
+    assert_eq!(
+        transcript.turns[0]
+            .messages
+            .iter()
+            .flat_map(|message| &message.content)
+            .filter(|block| matches!(block, ContentBlock::Text { text } if text == WARNING))
+            .count(),
+        1
+    );
+}

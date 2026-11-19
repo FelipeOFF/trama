@@ -141,6 +141,8 @@ async fn the_request_has_the_conversation_without_tool_output_the_repositories_a
         .runtime
         .prompt_thread(thread, Prompt::text("E agora?"))
         .await
+        .unwrap()
+        .started()
         .unwrap();
     finish(second).await;
     env.runtime.wait_titles().await;
@@ -406,6 +408,8 @@ async fn each_send_asks_again_and_the_newest_title_replaces_the_one_before() {
         .runtime
         .prompt_thread(thread, Prompt::text("Resuma o projeto"))
         .await
+        .unwrap()
+        .started()
         .unwrap();
     finish(second).await;
     env.runtime.wait_titles().await;
@@ -424,6 +428,88 @@ async fn each_send_asks_again_and_the_newest_title_replaces_the_one_before() {
     let (_, text) = asked(&server, 1);
     assert!(
         text.contains("AGENT: Primeira.\n\nUSER: Resuma o projeto"),
+        "{text}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_that_only_goes_to_the_queue_also_asks_for_the_title() {
+    let server = TestServer::start().await;
+    let release = Arc::new(Notify::new());
+    let mut held = answer("Primeira.");
+    held.body.insert(0, Piece::Wait(Arc::clone(&release)));
+    server.reply(held);
+    server.reply(answer("Segunda."));
+    let env = Env::new(&server).await;
+    server.side_reply(generated(&json!({ "title": "Cumprimenta o agente" })));
+    server.side_reply(generated(&json!({
+        "title": "Pede o resumo do projeto",
+        "summary": "A pessoa pediu um resumo.",
+        "keywords": ["resumo"],
+        "intents": ["entender o projeto"],
+    })));
+    let first = env.start("Oi").await;
+    let thread = first.thread();
+    env.runtime.wait_titles().await;
+    let other = env.other_runtime(&server, |options| options).await;
+
+    let sent = other
+        .prompt_thread(thread, Prompt::text("Resuma o projeto"))
+        .await
+        .unwrap();
+    assert!(sent.queued().is_some(), "o turno aberto recebe a mensagem");
+    other.wait_titles().await;
+    let renamed = env.other_connection().thread(thread).unwrap().title;
+    release.notify_one();
+    let (_, outcome) = finish(first).await;
+
+    assert_completed(&outcome);
+    assert_eq!(renamed.as_deref(), Some("Pede o resumo do projeto"));
+    assert_eq!(
+        other.thread_metadata(thread).await.unwrap(),
+        Some(metadata(
+            "A pessoa pediu um resumo.",
+            &["resumo"],
+            &["entender o projeto"],
+        ))
+    );
+    assert_eq!(server.side_requests().len(), 2);
+    assert_eq!(server.side_requests()[1].json()["model"], "claude-opus-5-5");
+    let (_, text) = asked(&server, 1);
+    assert!(
+        text.ends_with("USER: Oi\n\nUSER: Resuma o projeto\n</thread_transcript>"),
+        "{text}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn send_now_asks_for_the_title_of_the_turn_it_opens() {
+    let server = TestServer::start().await;
+    server.reply(answer("Primeira."));
+    server.reply(answer("Agora sim."));
+    let env = Env::new(&server).await;
+    server.side_reply(generated(&json!({ "title": "Cumprimenta o agente" })));
+    server.side_reply(generated(&json!({ "title": "Pede para refazer agora" })));
+    let first = env.start("Oi").await;
+    let thread = first.thread();
+    finish(first).await;
+    env.runtime.wait_titles().await;
+
+    let now = env
+        .runtime
+        .send_now(thread, Prompt::text("Refaça agora"))
+        .await
+        .unwrap();
+    let (_, outcome) = finish(now).await;
+    env.runtime.wait_titles().await;
+
+    assert_completed(&outcome);
+    assert_eq!(server.side_requests().len(), 2);
+    let title = env.other_connection().thread(thread).unwrap().title;
+    assert_eq!(title.as_deref(), Some("Pede para refazer agora"));
+    let (_, text) = asked(&server, 1);
+    assert!(
+        text.contains("AGENT: Primeira.\n\nUSER: Refaça agora"),
         "{text}"
     );
 }
@@ -453,6 +539,8 @@ async fn a_failed_or_unreadable_title_request_leaves_the_thread_as_it_was_and_th
         env.runtime
             .prompt_thread(thread, Prompt::text("De novo"))
             .await
+            .unwrap()
+            .started()
             .unwrap(),
     )
     .await;
@@ -460,6 +548,8 @@ async fn a_failed_or_unreadable_title_request_leaves_the_thread_as_it_was_and_th
         env.runtime
             .prompt_thread(thread, Prompt::text("Corte"))
             .await
+            .unwrap()
+            .started()
             .unwrap(),
     )
     .await;
@@ -468,6 +558,8 @@ async fn a_failed_or_unreadable_title_request_leaves_the_thread_as_it_was_and_th
         env.runtime
             .prompt_thread(thread, Prompt::text("Mais uma"))
             .await
+            .unwrap()
+            .started()
             .unwrap(),
     )
     .await;

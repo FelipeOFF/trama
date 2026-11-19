@@ -106,7 +106,15 @@ async fn prompt(
     if let Some(model) = model {
         prompt = prompt.with_model(model.parse().unwrap());
     }
-    finish(env.runtime.prompt_thread(thread, prompt).await.unwrap()).await
+    finish(
+        env.runtime
+            .prompt_thread(thread, prompt)
+            .await
+            .unwrap()
+            .started()
+            .unwrap(),
+    )
+    .await
 }
 
 fn assert_completed(outcome: &TurnOutcome) {
@@ -529,10 +537,10 @@ async fn the_summary_keeps_the_conversation_when_input_and_output_share_the_wind
     let server = TestServer::start().await;
     let base_url = server.base_url();
     let env = Env::with(&server, move |options| {
-        options.with_env(move |name| match name {
+        options.with_env(common::without_agent(move |name| match name {
             "OPENROUTER_API_KEY" => Some("chave-openrouter".to_owned()),
             _ => None,
-        })
+        }))
     })
     .await;
     let settings = json!({ "providers": { "openrouter": { "base_url": base_url } } });
@@ -613,13 +621,13 @@ async fn the_summary_request_fits_after_json_escaping_the_conversation() {
 async fn with_openai(server: &TestServer) -> Env {
     let base_url = server.base_url();
     let env = Env::with(server, move |options| {
-        options.with_env(move |name| match name {
+        options.with_env(common::without_agent(move |name| match name {
             "ANTHROPIC_API_KEY" => Some(common::KEY.to_owned()),
             "ANTHROPIC_BASE_URL" => Some(base_url.clone()),
             "OPENAI_API_KEY" => Some("chave-openai".to_owned()),
             "TRAMA_DISABLE_OPENAI_WEBSOCKET" => Some("1".to_owned()),
             _ => None,
-        })
+        }))
     })
     .await;
     let settings = json!({ "providers": { "openai": {
@@ -809,6 +817,8 @@ async fn cancelling_the_turn_during_the_summary_cancels_it_without_a_marker() {
         .runtime
         .prompt_thread(thread, Prompt::text("Continue"))
         .await
+        .unwrap()
+        .started()
         .unwrap();
     // O retry comprova que o uso da primeira tentativa já foi recebido.
     received(&server, 3).await;

@@ -224,7 +224,10 @@ impl Session {
         tokio::spawn(turn.run(sender));
         Ok(TurnStream {
             events,
-            replies: Replies { pending },
+            replies: Replies {
+                pending,
+                scope: None,
+            },
         })
     }
 }
@@ -261,7 +264,7 @@ enum Stopping {
 }
 
 impl Turn {
-    async fn run(mut self, sender: mpsc::Sender<TurnEvent>) {
+    async fn run(mut self, sender: mpsc::Sender<crate::turn::Delivery>) {
         let mut content = Vec::new();
         let outcome = tokio::select! {
             biased;
@@ -276,7 +279,7 @@ impl Turn {
             .finish_turn(&self.session, self.route_id, &mut self.inbound);
         if let Some(outcome) = outcome {
             let _ = sender
-                .send(TurnEvent::End(TurnEnd { outcome, content }))
+                .send((TurnEvent::End(TurnEnd { outcome, content }), None))
                 .await;
         }
     }
@@ -285,7 +288,7 @@ impl Turn {
     async fn read(
         &mut self,
         content: &mut Vec<ContentBlock>,
-        sender: &mpsc::Sender<TurnEvent>,
+        sender: &mpsc::Sender<crate::turn::Delivery>,
     ) -> Outcome {
         let mut accepted = false;
         let mut stopping = Stopping::No;
@@ -343,7 +346,7 @@ impl Turn {
         accepted: &mut bool,
         cancelling: bool,
         content: &mut Vec<ContentBlock>,
-        sender: &mpsc::Sender<TurnEvent>,
+        sender: &mpsc::Sender<crate::turn::Delivery>,
     ) -> Option<Outcome> {
         match inbound {
             None if cancelling => Some(Outcome::Cancelled),
@@ -395,7 +398,7 @@ impl Turn {
         update: schema::SessionUpdate,
         accepted: bool,
         content: &mut Vec<ContentBlock>,
-        sender: &mpsc::Sender<TurnEvent>,
+        sender: &mpsc::Sender<crate::turn::Delivery>,
     ) -> Option<Outcome> {
         match update {
             schema::SessionUpdate::StateUpdate(schema::StateUpdate::Idle(idle)) if accepted => {
@@ -422,7 +425,7 @@ impl Turn {
         &mut self,
         inbound: Inbound,
         cancelling: bool,
-        sender: &mpsc::Sender<TurnEvent>,
+        sender: &mpsc::Sender<crate::turn::Delivery>,
     ) {
         match inbound {
             Inbound::Permission(request, responder) => {
@@ -434,15 +437,33 @@ impl Turn {
                     .map(|option| option.option_id.clone())
                     .collect();
                 let open = ResponseChannel::Permission { options, responder };
-                if self.open(id, open, cancelling) {
-                    send_turn_event(sender, TurnEvent::Permission(request)).await;
+                if self.open(id.clone(), open, cancelling) {
+                    send_delivery(
+                        sender,
+                        (
+                            TurnEvent::Permission(request),
+                            Some(self.pending.replies_for(&id)),
+                        ),
+                    )
+                    .await;
                 }
             }
             Inbound::Elicitation(request, responder) => {
                 let request = *request;
                 let id = request.id.clone();
-                if self.open(id, ResponseChannel::Elicitation(responder), cancelling) {
-                    send_turn_event(sender, TurnEvent::Elicitation(request)).await;
+                if self.open(
+                    id.clone(),
+                    ResponseChannel::Elicitation(responder),
+                    cancelling,
+                ) {
+                    send_delivery(
+                        sender,
+                        (
+                            TurnEvent::Elicitation(request),
+                            Some(self.pending.replies_for(&id)),
+                        ),
+                    )
+                    .await;
                 }
             }
             Inbound::ElicitationComplete(elicitation_id) => {
@@ -539,8 +560,15 @@ fn outcome(stop: Option<schema::StopReason>) -> Outcome {
 }
 
 /// Entrega um evento a quem consome.
-async fn send_turn_event(sender: &mpsc::Sender<TurnEvent>, event: TurnEvent) {
-    if sender.send(event).await.is_err() {
+async fn send_turn_event(sender: &mpsc::Sender<crate::turn::Delivery>, event: TurnEvent) {
+    send_delivery(sender, (event, None)).await;
+}
+
+async fn send_delivery(
+    sender: &mpsc::Sender<crate::turn::Delivery>,
+    delivery: crate::turn::Delivery,
+) {
+    if sender.send(delivery).await.is_err() {
         // O `closed` do `select!` de `run` encerra a task.
         std::future::pending::<()>().await;
     }

@@ -24,12 +24,12 @@ async fn env_with(server: &TestServer, variables: &[(&str, &str)], settings: &Va
         .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
         .collect();
     let env = Env::with(server, move |options| {
-        options.with_env(move |name| {
+        options.with_env(common::without_agent(move |name| {
             variables
                 .iter()
                 .find(|(variable, _)| variable == name)
                 .map(|(_, value)| value.clone())
-        })
+        }))
     })
     .await;
     let file = env.runtime.instance().settings();

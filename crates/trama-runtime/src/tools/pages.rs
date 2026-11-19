@@ -2,7 +2,8 @@
 //!
 //! Uma saída maior que [`PAGE_SIZE`] não vai inteira ao modelo: ela é cortada em páginas, que
 //! ficam no banco com a thread sob um handle `out_…`, e o modelo recebe a primeira página com o
-//! handle. As outras ele lê com `read_tool_output`.
+//! handle, ou a última, cheia, numa saída que cresce com o tempo, como a do terminal. As outras ele
+//! lê com `read_tool_output`.
 
 use trama_core::{ThreadId, TurnId};
 use trama_db::RetainedOutput;
@@ -47,12 +48,35 @@ impl Pages {
     /// páginas, com a primeira e o handle. Se o banco recusa guardar, o modelo recebe a primeira
     /// página e o motivo.
     pub async fn shown(&self, tool_use_id: &str, output: ToolOutput) -> ToolOutput {
+        self.paged(tool_use_id, output, false).await
+    }
+
+    /// Como [`Pages::shown`], com a última página no lugar da primeira: a mais recente de uma
+    /// saída que cresce com o tempo, como a do terminal. As páginas são cortadas a partir do fim,
+    /// para a que o modelo recebe ficar cheia.
+    pub async fn latest(&self, tool_use_id: &str, output: ToolOutput) -> ToolOutput {
+        self.paged(tool_use_id, output, true).await
+    }
+
+    async fn paged(&self, tool_use_id: &str, output: ToolOutput, latest: bool) -> ToolOutput {
         if output.content.len() <= PAGE_SIZE {
             return output;
         }
-        let pages = split(&output.content);
-        let first = pages[0].clone();
+        let pages = if latest {
+            split_from_end(&output.content)
+        } else {
+            split(&output.content)
+        };
+        let shown = if latest { pages.last() } else { pages.first() }
+            .cloned()
+            .unwrap_or_default();
         let note = match self.retain(tool_use_id, pages).await {
+            Ok(retained) if latest => format!(
+                "This output is too long for one result, so it was retained as `{}` in {} \
+                 pages; this is page {}, the latest. Read the earlier pages with \
+                 read_tool_output.",
+                retained.handle, retained.pages, retained.pages
+            ),
             Ok(retained) => format!(
                 "This output is too long for one result, so it was retained as `{}` in {} \
                  pages; this is page 1. Read the others with read_tool_output.",
@@ -64,7 +88,7 @@ impl Pages {
             ),
         };
         ToolOutput {
-            content: noted(&first, &note),
+            content: noted(&shown, &note),
             ..output
         }
     }
@@ -132,6 +156,38 @@ fn cut_point(text: &str) -> usize {
         .unwrap_or_default();
     match text[..fits].rfind('\n') {
         Some(newline) if newline + 1 >= fits / 2 => newline + 1,
+        _ => fits,
+    }
+}
+
+/// O texto cortado em páginas como em [`split`], mas a partir do fim, para a última, a mais
+/// recente, ficar cheia. Cada página começa no começo de uma linha quando fica com pelo menos
+/// metade do tamanho; senão, no primeiro caractere que cabe.
+pub fn split_from_end(text: &str) -> Vec<String> {
+    let mut pages = Vec::new();
+    let mut rest = text;
+    while rest.len() > PAGE_SIZE {
+        let start = start_point(rest);
+        pages.push(rest[start..].to_owned());
+        rest = &rest[..start];
+    }
+    pages.push(rest.to_owned());
+    pages.reverse();
+    pages
+}
+
+/// Onde começa a última página do texto, que é maior que uma página.
+fn start_point(text: &str) -> usize {
+    let fits = (text.len() - PAGE_SIZE..text.len())
+        .find(|&start| text.is_char_boundary(start))
+        .unwrap_or_default();
+    let from = fits.saturating_sub(1);
+    let line_start = text.as_bytes()[from..]
+        .iter()
+        .position(|&byte| byte == b'\n')
+        .map(|newline| from + newline + 1);
+    match line_start {
+        Some(start) if text.len() - start >= (text.len() - fits) / 2 => start,
         _ => fits,
     }
 }

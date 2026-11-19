@@ -331,12 +331,12 @@ async fn without_a_model_the_default_is_the_one_of_the_first_provider_with_a_cre
         let server = &server;
         async move {
             let env = Env::with(server, move |options| {
-                options.with_env(move |name| {
+                options.with_env(common::without_agent(move |name| {
                     variables
                         .iter()
                         .find(|(variable, _)| *variable == name)
                         .map(|(_, value)| (*value).to_owned())
-                })
+                }))
             })
             .await;
             let workspace = workspace(&env).await;

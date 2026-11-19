@@ -30,6 +30,11 @@ impl PermissionPrompt {
         &self.request
     }
 
+    /// Se esta ocorrência do pedido ainda espera uma resposta.
+    pub fn is_pending(&self) -> bool {
+        self.pending.replies.is_pending(&self.request.id)
+    }
+
     /// Responde ao agente. Uma opção que ele não ofereceu é recusada, e o pedido segue aberto.
     pub fn answer(&self, answer: PermissionAnswer) -> Result<(), ReplyError> {
         self.pending
@@ -61,6 +66,11 @@ impl ElicitationPrompt {
     /// A pergunta: um formulário ou uma página.
     pub const fn request(&self) -> &ElicitationRequest {
         &self.request
+    }
+
+    /// Se esta ocorrência do pedido ainda espera uma resposta.
+    pub fn is_pending(&self) -> bool {
+        self.pending.replies.is_pending(&self.request.id)
     }
 
     /// Responde ao agente.

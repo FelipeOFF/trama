@@ -124,16 +124,7 @@ impl Env {
         fs::create_dir(dir.path().join("home")).unwrap();
         let clock = Arc::new(FixedClock::at(START));
         let keys = MemoryKey::empty();
-        let base_url = server.base_url();
-        let options = Options::default()
-            .with_clock(clock.clone())
-            .with_home(dir.path().join("home"))
-            .with_key_source(keys.clone())
-            .with_env(move |name| match name {
-                "ANTHROPIC_API_KEY" => Some(KEY.to_owned()),
-                "ANTHROPIC_BASE_URL" => Some(base_url.clone()),
-                _ => None,
-            });
+        let options = options(server, dir.path(), &clock, &keys);
         let instance = Instance::at(dir.path().join("instancia"));
         let runtime = Runtime::open_with(instance, adjust(options)).await.unwrap();
         Self {
@@ -142,6 +133,19 @@ impl Env {
             keys,
             runtime,
         }
+    }
+
+    /// Outro runtime na mesma instância, como o de outro processo: o mesmo relógio, a mesma
+    /// pasta home e a mesma Anthropic, com o seu próprio dono de reserva e as opções ajustadas
+    /// por `adjust`.
+    pub async fn other_runtime(
+        &self,
+        server: &TestServer,
+        adjust: impl FnOnce(Options) -> Options,
+    ) -> Runtime {
+        let options = options(server, self.dir.path(), &self.clock, &self.keys);
+        let instance = Instance::at(self.instance());
+        Runtime::open_with(instance, adjust(options)).await.unwrap()
     }
 
     pub fn project(&self) -> PathBuf {
@@ -171,6 +175,25 @@ impl Env {
     pub fn other_connection(&self) -> Db {
         Db::open(&self.runtime.instance().database(), SystemClock).unwrap()
     }
+}
+
+/// As opções dos runtimes de teste: o relógio, a pasta home e a chave do teste, e a Anthropic no
+/// servidor local.
+fn options(server: &TestServer, dir: &Path, clock: &Arc<FixedClock>, keys: &MemoryKey) -> Options {
+    let base_url = server.base_url();
+    Options::default()
+        .with_clock(Arc::clone(clock))
+        .with_home(dir.join("home"))
+        .with_key_source(keys.clone())
+        .with_agent_environment([
+            ("PATH", std::ffi::OsString::from("/usr/bin:/bin")),
+            ("HOME", dir.join("home").into_os_string()),
+        ])
+        .with_env(without_agent(move |name| match name {
+            "ANTHROPIC_API_KEY" => Some(KEY.to_owned()),
+            "ANTHROPIC_BASE_URL" => Some(base_url.clone()),
+            _ => None,
+        }))
 }
 
 /// O próximo evento do turno, sem esperar além da paciência.
@@ -235,4 +258,24 @@ pub fn streamed_text(events: &[TurnEvent]) -> String {
 /// O caminho do marcador do checkout num diretório.
 pub fn marker(dir: &Path) -> PathBuf {
     dir.join(".trama").join("checkout.local.json")
+}
+
+/// Um teste sem agente configurado falha localmente se tentar usá-lo; nunca instala pela rede.
+pub fn without_agent(
+    lookup: impl Fn(&str) -> Option<String> + Send + Sync + 'static,
+) -> impl Fn(&str) -> Option<String> + Send + Sync + 'static {
+    let dir = tempfile::tempdir().unwrap();
+    move |name| {
+        let value = lookup(name);
+        if name == "TRAMA_CLAUDE_ACP_EXECUTABLE" && value.as_ref().is_none_or(String::is_empty) {
+            Some(
+                dir.path()
+                    .join("agent-not-configured")
+                    .display()
+                    .to_string(),
+            )
+        } else {
+            value
+        }
+    }
 }

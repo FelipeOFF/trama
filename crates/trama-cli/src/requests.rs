@@ -1,0 +1,168 @@
+//! Os pedidos do Claude Agent no `trama run` (H23, G12, G13).
+//!
+//! Num terminal interativo, cada pedido de permissão ou elicitation vira uma pergunta, uma de cada
+//! vez, numa thread própria que lê as teclas do stdin enquanto o turno segue. Um pedido de que o
+//! agente desiste, ou que o fim do turno interrompe, deixa de ser perguntado. Sem terminal, ou
+//! com `--json`, quem mostra o pedido é o [`Output`](crate::output::Output), e ele vai ao agente
+//! como `cancelled`.
+
+use std::io::{self, Write};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
+use std::thread::JoinHandle;
+
+use trama_runtime::{ElicitationPrompt, PermissionPrompt, TurnEvent};
+
+use crate::output::Output;
+use crate::questions::{self, Reply};
+use crate::terminal::{self, Terminal};
+
+/// Um pedido à espera da pessoa.
+pub enum Request {
+    Permission(Box<PermissionPrompt>),
+    Elicitation(Box<ElicitationPrompt>),
+}
+
+impl Request {
+    fn is_pending(&self) -> bool {
+        match self {
+            Self::Permission(prompt) => prompt.is_pending(),
+            Self::Elicitation(prompt) => prompt.is_pending(),
+        }
+    }
+}
+
+/// Quem pergunta à pessoa no terminal.
+pub struct Asker {
+    requests: Option<mpsc::Sender<Request>>,
+    interruptions: tokio::sync::mpsc::UnboundedReceiver<Request>,
+    closed: Arc<AtomicBool>,
+    worker: Option<JoinHandle<()>>,
+}
+
+impl Asker {
+    /// Quem pergunta nos pedidos do turno: só num terminal interativo e sem `--json` (H23).
+    pub fn for_turn(json: bool) -> Option<Self> {
+        if json || !terminal::interactive() {
+            return None;
+        }
+        Self::start().ok()
+    }
+
+    /// Começa a perguntar no terminal do stdin.
+    fn start() -> io::Result<Self> {
+        let (requests, queue) = mpsc::channel();
+        let (interruptions, interrupted) = tokio::sync::mpsc::unbounded_channel();
+        let closed = Arc::new(AtomicBool::new(false));
+        let shared = Arc::clone(&closed);
+        let worker = std::thread::Builder::new()
+            .name("trama-questions".to_owned())
+            .spawn(move || {
+                for request in queue {
+                    if answer(&request, &shared) {
+                        let _ = interruptions.send(request);
+                    }
+                }
+            })?;
+        Ok(Self {
+            requests: Some(requests),
+            interruptions: interrupted,
+            closed,
+            worker: Some(worker),
+        })
+    }
+
+    /// Um Ctrl-C mantém o pedido aberto até quem executa o turno cancelar. Descartar o pedido
+    /// depois disso responde `cancelled`, sem deixar o agente concluir antes do cancelamento.
+    pub async fn interrupted(&mut self) -> Request {
+        match self.interruptions.recv().await {
+            Some(request) => request,
+            None => std::future::pending().await,
+        }
+    }
+
+    /// Fica com os eventos que são pedidos ou desistências do agente; devolve os outros.
+    pub fn take(&self, event: TurnEvent) -> Option<TurnEvent> {
+        let request = match event {
+            TurnEvent::Permission(prompt) => Request::Permission(Box::new(prompt)),
+            TurnEvent::Elicitation(prompt) => Request::Elicitation(Box::new(prompt)),
+            TurnEvent::Withdrawn(_) => return None,
+            event => return Some(event),
+        };
+        if let Some(requests) = &self.requests {
+            let _ = requests.send(request);
+        }
+        None
+    }
+}
+
+impl Drop for Asker {
+    /// O turno terminou: a pergunta aberta para, e o terminal volta ao modo de antes.
+    fn drop(&mut self) {
+        self.closed.store(true, Ordering::Release);
+        drop(self.requests.take());
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
+/// Mostra o evento do turno, ou o passa a quem pergunta quando ele é um pedido do agente. A
+/// pergunta começa numa linha própria.
+pub fn show<O: Write, E: Write>(
+    asker: Option<&Asker>,
+    output: &mut Output<O, E>,
+    event: TurnEvent,
+) {
+    let event = match asker {
+        Some(asker) => {
+            if matches!(event, TurnEvent::Permission(_) | TurnEvent::Elicitation(_)) {
+                output.break_lines();
+            }
+            asker.take(event)
+        }
+        None => Some(event),
+    };
+    if let Some(event) = event {
+        output.event(&event);
+    }
+}
+
+/// Pergunta o pedido à pessoa e manda a resposta ao agente.
+fn answer(request: &Request, closed: &AtomicBool) -> bool {
+    let valid = || !closed.load(Ordering::Acquire) && request.is_pending();
+    if !valid() {
+        return false;
+    }
+    let mut err = io::stderr();
+    // Sem o terminal, o pedido sai de cena sem resposta e vai ao agente como `cancelled`.
+    let Ok(mut keys) = Terminal::open(valid) else {
+        return false;
+    };
+    let interrupted = match request {
+        Request::Permission(prompt) => settle(
+            questions::permission(prompt.request(), &mut keys, &mut err),
+            |answer| prompt.answer(answer),
+        ),
+        Request::Elicitation(prompt) => settle(
+            questions::elicitation(prompt.request(), &mut keys, &mut err),
+            |answer| prompt.answer(answer),
+        ),
+    };
+    drop(keys);
+    interrupted
+}
+
+/// Manda a resposta da pessoa e diz se houve Ctrl-C. O pedido interrompido espera o cancelamento
+/// do turno antes de sair de cena.
+fn settle<T, E>(reply: Reply<T>, send: impl Fn(T) -> Result<(), E>) -> bool {
+    match reply {
+        Reply::Answer(answer) => {
+            let _ = send(answer);
+            false
+        }
+        Reply::Interrupted => true,
+        Reply::Stopped => false,
+    }
+}

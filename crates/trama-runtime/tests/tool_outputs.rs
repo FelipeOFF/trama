@@ -63,6 +63,8 @@ impl Session {
                 .runtime
                 .prompt_thread(thread, Prompt::text("Use a tool"))
                 .await
+                .unwrap()
+                .started()
                 .unwrap(),
         };
         self.thread = Some(handle.thread());

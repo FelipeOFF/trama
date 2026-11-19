@@ -88,8 +88,23 @@ pub const MIGRATIONS: &[Migration] = &[
     },
     Migration {
         version: 14,
+        name: "queue_successors",
+        sql: include_str!("../migrations/0014_queue_successors.sql"),
+    },
+    Migration {
+        version: 15,
+        name: "send_now_requests",
+        sql: include_str!("../migrations/0015_send_now_requests.sql"),
+    },
+    Migration {
+        version: 16,
+        name: "thread_children",
+        sql: include_str!("../migrations/0016_thread_children.sql"),
+    },
+    Migration {
+        version: 17,
         name: "thread_metadata",
-        sql: include_str!("../migrations/0014_thread_metadata.sql"),
+        sql: include_str!("../migrations/0017_thread_metadata.sql"),
     },
 ];
 

@@ -45,13 +45,16 @@ fn every_effort_survives_reopening_and_is_inherited_by_the_queued_turn() {
 }
 
 #[test]
-fn upgrading_from_version_eight_to_twelve_keeps_turns_and_adds_the_pending_migrations() {
+fn upgrading_from_version_eight_keeps_turns_and_adds_the_pending_migrations() {
     let mut env = env();
     let (thread, turn) = env.prompted();
     let before = env.db.load_transcript(thread.id).unwrap();
     let conn = rusqlite::Connection::open(env.db_path()).unwrap();
     conn.execute_batch(
         "DROP TABLE thread_metadata;
+         DROP TABLE thread_children;
+         DROP TABLE send_now_requests;
+         DROP TABLE queue_successors;
          DROP TABLE thread_compactions;
          DROP INDEX messages_id_thread;
          DROP TABLE tool_output_pages;
@@ -79,10 +82,7 @@ fn upgrading_from_version_eight_to_twelve_keeps_turns_and_adds_the_pending_migra
     assert_eq!(upgraded.load_transcript(thread.id).unwrap(), before);
     assert_eq!(upgraded.session_binding(thread.id).unwrap(), None);
     let migrations: Vec<(u32, String)> = conn
-        .prepare(
-            "SELECT version, name FROM schema_migrations WHERE version BETWEEN 9 AND 12
-             ORDER BY version",
-        )
+        .prepare("SELECT version, name FROM schema_migrations WHERE version > 8 ORDER BY version")
         .unwrap()
         .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
         .unwrap()
@@ -94,7 +94,12 @@ fn upgrading_from_version_eight_to_twelve_keeps_turns_and_adds_the_pending_migra
             (9, "model_effort".to_owned()),
             (10, "acp_sessions".to_owned()),
             (11, "turn_leases".to_owned()),
-            (12, "tool_outputs".to_owned())
+            (12, "tool_outputs".to_owned()),
+            (13, "thread_compactions".to_owned()),
+            (14, "queue_successors".to_owned()),
+            (15, "send_now_requests".to_owned()),
+            (16, "thread_children".to_owned()),
+            (17, "thread_metadata".to_owned())
         ]
     );
 }

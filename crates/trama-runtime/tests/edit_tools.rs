@@ -467,6 +467,8 @@ async fn a_patch_call_reaches_a_model_without_freeform_tool_calls_as_a_json_inpu
             Prompt::text("E agora?").with_model(CLAUDE.parse().unwrap()),
         )
         .await
+        .unwrap()
+        .started()
         .unwrap();
     finish(handle).await;
 

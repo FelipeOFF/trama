@@ -1,10 +1,11 @@
 //! As threads que já existem: o workspace de um diretório sem criar outro, a última thread do
 //! checkout, a lista do workspace e o transcript.
 
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use trama_core::{Checkout, Thread, ThreadId, ThreadMetadata, ThreadStatus, WorkspaceId};
-use trama_db::{Opened, Transcript, WorkspaceAvailability};
+use trama_db::{Db, DbError, Opened, Transcript, WorkspaceAvailability};
 
 use crate::{Runtime, RuntimeError};
 
@@ -15,6 +16,76 @@ pub struct ThreadSummary {
     pub thread: Thread,
     /// O status derivado do último turno.
     pub status: ThreadStatus,
+    /// A thread mãe, se esta é a thread filha de um subagente (H11).
+    pub parent: Option<ThreadId>,
+}
+
+/// Uma thread e as filhas dela, cada uma com as suas, das mais antigas para as mais novas (H11).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ThreadTree {
+    pub summary: ThreadSummary,
+    pub children: Vec<Self>,
+}
+
+/// A mãe de cada thread filha do workspace.
+fn parents(db: &Db, workspace: WorkspaceId) -> Result<HashMap<ThreadId, ThreadId>, DbError> {
+    Ok(db
+        .child_links(workspace)?
+        .into_iter()
+        .map(|link| (link.thread_id, link.parent_id))
+        .collect())
+}
+
+fn summary(
+    db: &Db,
+    thread: Thread,
+    parents: &HashMap<ThreadId, ThreadId>,
+) -> Result<ThreadSummary, DbError> {
+    Ok(ThreadSummary {
+        status: db.thread_status(thread.id)?,
+        parent: parents.get(&thread.id).copied(),
+        thread,
+    })
+}
+
+/// A thread e, abaixo dela, as filhas da lista, das mais antigas para as mais novas, cada uma com
+/// as suas. A lista vem da mais nova para a mais antiga.
+fn descend(
+    db: &Db,
+    thread: Thread,
+    children: &[Thread],
+    parents: &HashMap<ThreadId, ThreadId>,
+    ordered: &mut Vec<ThreadSummary>,
+) -> Result<(), DbError> {
+    let id = thread.id;
+    ordered.push(summary(db, thread, parents)?);
+    for child in children
+        .iter()
+        .rev()
+        .filter(|child| parents.get(&child.id) == Some(&id))
+    {
+        descend(db, child.clone(), children, parents, ordered)?;
+    }
+    Ok(())
+}
+
+/// A árvore a partir de `thread`, com as filhas na ordem das ligações.
+fn tree(
+    db: &Db,
+    thread: ThreadId,
+    parents: &HashMap<ThreadId, ThreadId>,
+    order: &[ThreadId],
+) -> Result<ThreadTree, DbError> {
+    let children = order
+        .iter()
+        .filter(|child| parents.get(child) == Some(&thread))
+        .map(|child| tree(db, *child, parents, order))
+        .collect::<Result<_, _>>()?;
+    Ok(ThreadTree {
+        summary: summary(db, db.thread(thread)?, parents)?,
+        children,
+    })
 }
 
 impl Runtime {
@@ -36,16 +107,19 @@ impl Runtime {
     }
 
     /// A última thread do checkout: a que recebeu prompt por último, ou a mais nova sem prompt,
-    /// fora as arquivadas.
+    /// fora as arquivadas e as filhas dos subagentes (H11).
     pub async fn last_thread(&self, checkout: &Checkout) -> Result<Option<Thread>, RuntimeError> {
         let (workspace, checkout) = (checkout.workspace_id, checkout.id);
         self.inner
             .db
             .run(move |db| {
+                let parents = parents(db, workspace)?;
                 Ok(db
                     .list_threads(workspace, false)?
                     .into_iter()
-                    .filter(|thread| thread.checkout_id == checkout)
+                    .filter(|thread| {
+                        thread.checkout_id == checkout && !parents.contains_key(&thread.id)
+                    })
                     .max_by_key(|thread| {
                         (
                             thread.last_prompted_at.unwrap_or(thread.created_at),
@@ -57,7 +131,8 @@ impl Runtime {
     }
 
     /// As threads do workspace, da mais recente para a mais antiga, com o status; as arquivadas
-    /// ficam de fora (D10).
+    /// ficam de fora (D10). Cada thread filha vem logo abaixo da mãe, depois das irmãs mais
+    /// antigas (H11); a filha cuja mãe ficou de fora vem no lugar dela na lista.
     pub async fn threads(
         &self,
         workspace: WorkspaceId,
@@ -65,13 +140,42 @@ impl Runtime {
         self.inner
             .db
             .run(move |db| {
-                db.list_threads(workspace, false)?
+                let parents = parents(db, workspace)?;
+                let listed = db.list_threads(workspace, false)?;
+                let shown: HashSet<ThreadId> = listed.iter().map(|thread| thread.id).collect();
+                let (tops, children): (Vec<Thread>, Vec<Thread>) =
+                    listed.into_iter().partition(|thread| {
+                        parents
+                            .get(&thread.id)
+                            .is_none_or(|parent| !shown.contains(parent))
+                    });
+                let mut ordered = Vec::with_capacity(tops.len() + children.len());
+                for top in tops {
+                    descend(db, top, &children, &parents, &mut ordered)?;
+                }
+                Ok(ordered)
+            })
+            .await
+    }
+
+    /// A árvore de threads mãe e filhas em que a thread está (H11), a partir da thread que não é
+    /// filha de nenhuma.
+    pub async fn thread_tree(&self, thread: ThreadId) -> Result<ThreadTree, RuntimeError> {
+        self.inner
+            .db
+            .run(move |db| {
+                let workspace = db.thread(thread)?.workspace_id;
+                let links = db.child_links(workspace)?;
+                let order: Vec<ThreadId> = links.iter().map(|link| link.thread_id).collect();
+                let parents: HashMap<ThreadId, ThreadId> = links
                     .into_iter()
-                    .map(|thread| {
-                        let status = db.thread_status(thread.id)?;
-                        Ok(ThreadSummary { thread, status })
-                    })
-                    .collect()
+                    .map(|link| (link.thread_id, link.parent_id))
+                    .collect();
+                let mut root = thread;
+                while let Some(parent) = parents.get(&root) {
+                    root = *parent;
+                }
+                tree(db, root, &parents, &order)
             })
             .await
     }
