@@ -189,8 +189,8 @@ impl Compactor {
         }
         Ok(
             match self.run(context, model, jev, pass, false, build).await? {
-                Ran::Compacted => Plan::Jev,
-                Ran::Skipped => Plan::Reference,
+                // Sem nada a trocar, como no Jev que compactou, a referência não entra.
+                Ran::Compacted | Ran::Skipped => Plan::Jev,
                 Ran::Failed(message) => {
                     tracing::info!(%message, "jev compaction fell back to the reference method");
                     context.notify(TurnEvent::JevFallback { message });
@@ -417,8 +417,9 @@ fn flatten(transcript: Transcript) -> (Vec<Message>, Vec<Compaction>) {
     (messages, compactions)
 }
 
-/// A posição da última mensagem que o resumo troca: a que vem antes das mensagens da pessoa no
-/// fim da thread, como o prompt do turno, que ficam literais. `None` quando não há o que trocar.
+/// A posição da última mensagem que a compactação troca: a que vem antes das mensagens da pessoa
+/// no fim da thread, como o prompt do turno, que ficam literais. `None` quando não há o que
+/// trocar.
 fn cut(messages: &[Message]) -> Option<usize> {
     let literal = messages
         .iter()
