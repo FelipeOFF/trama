@@ -298,3 +298,25 @@ fn assert_upgrade_from(before: usize) {
         .unwrap();
     assert_eq!(applied as usize, MIGRATIONS.len());
 }
+
+#[test]
+fn a_database_opens_and_migrates_from_every_intermediate_version() {
+    for before in 1..SCHEMA_VERSION {
+        let (_dir, path) = temp_db();
+        {
+            let conn = raw(&path);
+            for migration in &MIGRATIONS[..usize::try_from(before).unwrap()] {
+                conn.execute_batch(migration.sql).unwrap();
+            }
+            conn.pragma_update(None, "user_version", before).unwrap();
+        }
+
+        let db = Db::open(&path, FixedClock::at(CREATED_AT)).unwrap();
+
+        assert_eq!(
+            db.info().unwrap().schema_version,
+            SCHEMA_VERSION,
+            "da versão {before}"
+        );
+    }
+}
