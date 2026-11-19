@@ -71,6 +71,10 @@ impl Recorder {
         self.draft.finished_blocks()
     }
 
+    pub fn prefix_len(&self, index: usize) -> usize {
+        self.draft.prefix_len(index)
+    }
+
     /// Grava os resultados das tools que terminaram, na ordem dos `tool_use`.
     pub async fn results(&mut self, results: Vec<ContentBlock>) -> Result<(), RuntimeError> {
         self.results = self.write(self.results, Role::User, results).await?;

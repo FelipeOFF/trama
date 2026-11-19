@@ -106,7 +106,9 @@ impl Listed {
         if let Some(name) = self.name {
             model.display_name = name;
         }
+        // O `context_length` do OpenRouter é o total da conversa, com a resposta.
         model.context_window = self.context_length;
+        model.output_in_window = true;
         model.max_output_tokens = self
             .top_provider
             .and_then(|provider| provider.max_completion_tokens);

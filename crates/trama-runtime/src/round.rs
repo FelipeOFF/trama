@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use tokio::sync::mpsc;
 use tokio::time::MissedTickBehavior;
-use trama_core::{FailureCategory, Timestamp, TokenUsage, Turn, TurnState};
+use trama_core::{CompactionContent, FailureCategory, Timestamp, TokenUsage, Turn, TurnState};
 use trama_db::TurnReply;
 use trama_llm::{CancellationToken, EventStream, Failure, Outcome, StreamEnd, StreamEvent};
 
@@ -85,6 +85,8 @@ pub struct Round<'a> {
     calls: Calls,
     /// O uso do stream até aqui, com o das tentativas descartadas dentro dele.
     usage: Option<TokenUsage>,
+    /// A compactação nativa que a tentativa em curso recebeu.
+    compacted: Option<CompactionContent>,
 }
 
 impl<'a> Round<'a> {
@@ -94,7 +96,13 @@ impl<'a> Round<'a> {
             recorder: Recorder::new(context.inner.db.clone(), &context.turn),
             calls: Calls::new(Arc::clone(&context.tools), context.tool_context()),
             usage: None,
+            compacted: None,
         }
+    }
+
+    /// A compactação nativa que a última tentativa da rodada recebeu.
+    pub const fn take_compacted(&mut self) -> Option<CompactionContent> {
+        self.compacted.take()
     }
 
     /// O uso de tokens da rodada.
@@ -194,7 +202,16 @@ impl<'a> Round<'a> {
                 attempt,
                 wait,
                 failure,
-            } => self.context.notify(retrying(attempt, wait, failure)),
+            } => {
+                self.compacted = None;
+                self.context.notify(retrying(attempt, wait, failure));
+            }
+            StreamEvent::Compacted { index, native } => {
+                self.compacted = Some(CompactionContent::Native {
+                    native,
+                    response_prefix: self.recorder.prefix_len(index),
+                });
+            }
             StreamEvent::Usage(usage) => self.usage = Some(usage),
             _ => {}
         }

@@ -6,8 +6,9 @@ use trama_core::external::{
     ExternalBlock, ExternalContent, ExternalMessage, MessageKind, Notice, NoticeSeverity,
 };
 use trama_core::{
-    CheckoutId, ContentBlock, FailureCategory, Message, MessageId, ModelRef, MutationVersion,
-    Reasoning, Role, RunnerId, Thread, ThreadId, Timestamp, Turn, TurnId, TurnState, WorkspaceId,
+    CheckoutId, Compaction, CompactionContent, CompactionId, ContentBlock, FailureCategory,
+    Message, MessageId, ModelRef, MutationVersion, NativeCompaction, Reasoning, Role, RunnerId,
+    Thread, ThreadId, Timestamp, Turn, TurnId, TurnState, WorkspaceId,
 };
 use trama_runtime::{Transcript, TurnRecord};
 
@@ -66,7 +67,11 @@ fn transcript(state: TurnState, messages: Vec<(Role, Vec<ContentBlock>)>) -> Tra
         .collect();
     Transcript {
         thread,
-        turns: vec![TurnRecord { turn, messages }],
+        turns: vec![TurnRecord {
+            turn,
+            messages,
+            compactions: Vec::new(),
+        }],
     }
 }
 
@@ -220,4 +225,81 @@ fn the_transcript_shows_the_effort_selected_for_each_turn() {
         transcript_json(&shown)["turns"][0]["model"]["effort"],
         "low"
     );
+}
+
+fn marker(turn: &Turn, through: MessageId, content: CompactionContent) -> Compaction {
+    Compaction {
+        id: CompactionId::new(),
+        thread_id: turn.thread_id,
+        turn_id: turn.id,
+        through,
+        content,
+        created_at: Timestamp::from_millis(5),
+    }
+}
+
+#[test]
+fn a_marker_over_an_earlier_turn_opens_its_turn_and_a_cipher_is_not_shown() {
+    let mut shown = transcript(
+        TurnState::Completed {
+            stop: trama_core::StopReason::EndTurn,
+        },
+        vec![(
+            Role::User,
+            vec![ContentBlock::Text {
+                text: "Oi".to_owned(),
+            }],
+        )],
+    );
+    let earlier = shown.turns[0].messages[0].id;
+    let mut second = shown.turns[0].clone();
+    second.turn.id = TurnId::new();
+    second.turn.index = 1;
+    second.messages = vec![message(
+        &second.turn,
+        Role::User,
+        vec![ContentBlock::Text {
+            text: "De novo".to_owned(),
+        }],
+    )];
+    let summary = CompactionContent::Summary {
+        text: "Resumo.\n".to_owned(),
+    };
+    let cipher = CompactionContent::Native {
+        response_prefix: 0,
+        native: NativeCompaction::Responses {
+            id: None,
+            encrypted_content: "cifrado".to_owned(),
+        },
+    };
+    let prompt = second.messages[0].id;
+    second.compactions = vec![
+        marker(&second.turn, earlier, summary),
+        marker(&second.turn, prompt, cipher),
+    ];
+    shown.turns.push(second);
+
+    let text = transcript_text(&shown, None);
+    let json = transcript_json(&shown);
+
+    let second_turn = text.split("── turno 2").nth(1).unwrap();
+    assert_eq!(
+        second_turn,
+        " · completed · end_turn · openai/gpt-6\n\
+         \n\
+         ── compactação · resumo · os requests seguintes partem daqui\n\
+         Resumo.\n\
+         \n\
+         pessoa:\nDe novo\n\
+         \n\
+         ── compactação · nativa da OpenAI · os requests seguintes partem daqui\n\
+         (resumo cifrado pela OpenAI)\n"
+    );
+    let compactions = &json["turns"][1]["compactions"];
+    assert_eq!(compactions[0]["method"], "summary");
+    assert_eq!(compactions[0]["through"], earlier.to_string());
+    assert_eq!(compactions[1]["method"], "responses");
+    assert_eq!(compactions[1]["summary"], json!(null));
+    assert_eq!(compactions[1]["response_prefix"], 0);
+    assert_eq!(json["turns"][0]["compactions"], json!([]));
 }

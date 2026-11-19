@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use common::env;
 use trama_core::external::{SessionBinding, SessionId};
 use trama_core::{ThreadId, TurnId};
-use trama_db::DbError;
+use trama_db::{DbError, SCHEMA_VERSION};
 
 fn binding(session: &str, cursor: Option<TurnId>) -> SessionBinding {
     SessionBinding {
@@ -127,6 +127,8 @@ fn upgrading_from_version_ten_keeps_the_session_and_adds_turn_leases() {
     let conn = rusqlite::Connection::open(env.db_path()).unwrap();
     conn.execute_batch(
         "DROP TABLE thread_children;
+         DROP TABLE thread_compactions;
+         DROP INDEX messages_id_thread;
          DROP TABLE tool_output_pages;
          DROP TABLE tool_outputs;
          ALTER TABLE turns DROP COLUMN lease_expires_at;
@@ -138,7 +140,7 @@ fn upgrading_from_version_ten_keeps_the_session_and_adds_turn_leases() {
 
     env.reopen();
 
-    assert_eq!(env.db.info().unwrap().schema_version, 13);
+    assert_eq!(env.db.info().unwrap().schema_version, SCHEMA_VERSION);
     assert_eq!(env.db.load_transcript(thread.id).unwrap(), before);
     assert_eq!(env.db.session_binding(thread.id).unwrap(), Some(session));
     assert_eq!(env.db.turn_lease(turn.id).unwrap(), None);

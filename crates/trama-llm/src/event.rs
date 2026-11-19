@@ -3,7 +3,9 @@
 use std::time::Duration;
 
 use serde_json::Value;
-use trama_core::{ContentBlock, FailureCategory, Reasoning, StopReason, Timestamp, TokenUsage};
+use trama_core::{
+    ContentBlock, FailureCategory, NativeCompaction, Reasoning, StopReason, Timestamp, TokenUsage,
+};
 
 /// Um evento da resposta de um provider.
 ///
@@ -39,6 +41,12 @@ pub enum StreamEvent {
         id: String,
         name: String,
         input: Value,
+    },
+    /// O provider compactou a entrada e os blocos desta resposta anteriores a `index` (H18).
+    /// O bloco volta em [`crate::Request::compacted`] e não entra no conteúdo do fim.
+    Compacted {
+        index: usize,
+        native: NativeCompaction,
     },
     /// O uso de tokens do turno até aqui, com o das tentativas descartadas; substitui o anterior.
     Usage(TokenUsage),

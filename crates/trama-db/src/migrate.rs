@@ -83,8 +83,13 @@ pub const MIGRATIONS: &[Migration] = &[
     },
     Migration {
         version: 13,
+        name: "thread_compactions",
+        sql: include_str!("../migrations/0013_thread_compactions.sql"),
+    },
+    Migration {
+        version: 14,
         name: "thread_children",
-        sql: include_str!("../migrations/0013_thread_children.sql"),
+        sql: include_str!("../migrations/0014_thread_children.sql"),
     },
 ];
 

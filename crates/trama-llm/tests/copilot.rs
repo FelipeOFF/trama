@@ -45,6 +45,7 @@ async fn the_models_are_listed_from_the_copilot_api_with_the_login_token() {
             display_name: "Modelo gpt-6-copilot".to_owned(),
             context_window: Some(200_000),
             max_output_tokens: Some(64_000),
+            output_in_window: true,
             api: Some(Api::ChatCompletions),
             ..Model::new("gpt-6-copilot")
         }]

@@ -8,6 +8,7 @@ mod availability;
 mod batch;
 mod children;
 mod compaction;
+mod compactions;
 mod content;
 mod db;
 mod error;
