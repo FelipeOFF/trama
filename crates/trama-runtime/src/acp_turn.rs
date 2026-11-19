@@ -29,20 +29,21 @@ use crate::claude_agent::model_option;
 use crate::lease;
 use crate::owner;
 use crate::reply::Reply;
-use crate::runtime::Inner;
+use crate::runtime::{Inner, Runtime};
 use crate::{ElicitationPrompt, PermissionPrompt, RuntimeError, TurnEvent, TurnOutcome};
 
 /// Executa o turno do agente. Sem o agente, como quando ele não subiu, o turno termina com a
 /// falha.
 pub async fn run(
-    inner: Arc<Inner>,
+    runtime: Runtime,
     turn: Turn,
     agent: Result<Agent, Failure>,
     cancel: CancellationToken,
     events: mpsc::UnboundedSender<TurnEvent>,
 ) -> Result<TurnOutcome, RuntimeError> {
+    let inner = Arc::clone(&runtime.inner);
     let reply = Reply::new(inner.db.clone(), &turn);
-    let children = Children::new(Arc::clone(&inner), &turn, events.clone());
+    let children = Children::new(runtime, &turn, events.clone());
     Box::pin(
         AcpTurn {
             inner,

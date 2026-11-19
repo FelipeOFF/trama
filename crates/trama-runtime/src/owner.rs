@@ -18,7 +18,7 @@ use trama_llm::Failure;
 
 use crate::model::TurnModel;
 use crate::provider_turn::TurnSettings;
-use crate::runtime::Inner;
+use crate::runtime::{Inner, Runtime};
 use crate::turn::Cancel;
 use crate::{RuntimeError, TurnEvent, TurnOutcome, acp_turn, provider_turn};
 
@@ -33,12 +33,13 @@ pub enum Prepared {
 /// Executa o turno e os que a fila abre depois dele, e devolve o desfecho do último. Cada turno
 /// tem o seu cancelamento: cancelar um não cancela o que a fila abre no fim dele.
 pub async fn run(
-    inner: Arc<Inner>,
+    runtime: Runtime,
     mut turn: Turn,
     prepared: Prepared,
     cancel: Cancel,
     events: mpsc::UnboundedSender<TurnEvent>,
 ) -> Result<TurnOutcome, RuntimeError> {
+    let inner = Arc::clone(&runtime.inner);
     let mut stop = cancel.current();
     loop {
         let outcome = match &prepared {
@@ -55,14 +56,7 @@ pub async fn run(
                 .await?
             }
             Prepared::Agent(agent) => {
-                acp_turn::run(
-                    Arc::clone(&inner),
-                    turn,
-                    agent.clone(),
-                    stop,
-                    events.clone(),
-                )
-                .await?
+                acp_turn::run(runtime.clone(), turn, agent.clone(), stop, events.clone()).await?
             }
         };
         let Some(next) = queued_turn(&inner, &outcome.turn).await? else {

@@ -7,27 +7,33 @@
 //! processo encerrou, fica no log e não para o turno da mãe.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use tokio::sync::mpsc;
+use tokio::task::JoinHandle;
 use trama_core::external::{ExternalEvent, Patch, SessionId, SessionState, SubagentPatch};
-use trama_core::{ModelRef, StopReason, ThreadId, Turn, TurnState};
+use trama_core::{ModelRef, StopReason, ThreadId, Turn, TurnId, TurnState};
 use trama_llm::CancellationToken;
 
 use crate::lease::Lease;
 use crate::reply::Reply;
-use crate::runtime::Inner;
+use crate::runtime::{Inner, Runtime};
 use crate::{RuntimeError, TurnEvent};
 
 /// As threads filhas dos subagentes de um turno.
 pub struct Children {
     inner: Arc<Inner>,
+    /// O runtime, que executa o turno que a fila de uma filha abre (D15).
+    runtime: Runtime,
     /// A thread do turno.
     root: ThreadId,
     /// O modelo dos turnos das filhas: o do turno da mãe.
     model: ModelRef,
     events: mpsc::UnboundedSender<TurnEvent>,
     known: HashMap<SessionId, Child>,
+    /// Os turnos que as filas das filhas abriram, executados até o fim no `close`.
+    successors: Vec<JoinHandle<()>>,
 }
 
 /// A thread filha de um subagente e o turno aberto nela, se há um.
@@ -44,13 +50,15 @@ struct ChildTurn {
 }
 
 impl Children {
-    pub fn new(inner: Arc<Inner>, turn: &Turn, events: mpsc::UnboundedSender<TurnEvent>) -> Self {
+    pub fn new(runtime: Runtime, turn: &Turn, events: mpsc::UnboundedSender<TurnEvent>) -> Self {
         Self {
-            inner,
+            inner: Arc::clone(&runtime.inner),
+            runtime,
             root: turn.thread_id,
             model: turn.model.clone(),
             events,
             known: HashMap::new(),
+            successors: Vec::new(),
         }
     }
 
@@ -114,16 +122,24 @@ impl Children {
         }
     }
 
-    /// Fecha os turnos abertos das filhas com o estado final do turno da mãe.
+    /// Fecha os turnos abertos das filhas com o estado final do turno da mãe, executa os que as
+    /// filas delas abrirem e os espera terminar (D15).
     pub async fn close(&mut self, state: &TurnState) {
+        let mut closed = Vec::new();
         for (session, child) in &mut self.known {
             if let Some(turn) = child.turn.take() {
-                let closed = turn
+                let result = turn
                     .reply
                     .close(turn.reply.content().to_vec(), state.clone())
                     .await;
-                unrecorded(session, closed.map(drop));
+                unrecorded(session, result.map(|turn| closed.push(turn)));
             }
+        }
+        for turn in closed {
+            self.execute_successor(turn.id).await;
+        }
+        for successor in self.successors.drain(..) {
+            let _ = successor.await;
         }
     }
 
@@ -224,7 +240,8 @@ impl Children {
         Ok(())
     }
 
-    /// Fecha o turno da filha de um subagente que ficou ocioso: ele terminou o que fazia.
+    /// Fecha o turno da filha de um subagente que ficou ocioso: ele terminou o que fazia. A fila
+    /// dela abre o turno seguinte, que este runtime executa sem prender o turno da mãe.
     async fn finish(&mut self, session: &SessionId) -> Result<(), RuntimeError> {
         let Some(turn) = self
             .known
@@ -236,10 +253,58 @@ impl Children {
         let state = TurnState::Completed {
             stop: StopReason::EndTurn,
         };
-        turn.reply
+        let closed = turn
+            .reply
             .close(turn.reply.content().to_vec(), state)
             .await?;
+        self.execute_successor(closed.id).await;
         Ok(())
+    }
+
+    /// Executa o turno que a fila da filha abriu ao fechar `closed`, reservado para este runtime
+    /// (H08, D15): sem executor, ele ficava aberto até a reserva vencer e terminava `failed` sem
+    /// nunca rodar. O desfecho é esperado no `close`.
+    async fn execute_successor(&mut self, closed: TurnId) {
+        let owner = self.inner.owner;
+        let found = self
+            .inner
+            .db
+            .run(move |db| db.queued_turn_after(closed, owner))
+            .await;
+        // Sem sucessor — ou com a leitura falha —, o turno da fila fica para a reserva vencer.
+        let Ok(Some(next)) = found else {
+            return;
+        };
+        match self.prepare_successor(&next).await {
+            Ok(prepared) => {
+                let handle = self.runtime.spawn(next, prepared);
+                self.successors.push(tokio::spawn(async move {
+                    drop(handle.outcome().await);
+                }));
+            }
+            Err(error) => {
+                let thread = next.thread_id;
+                tracing::warn!(
+                    "could not prepare the queued turn of the child thread {thread}: {error}"
+                );
+            }
+        }
+    }
+
+    /// O modelo pronto do turno que a fila abriu na filha, preparado onde ela trabalha.
+    async fn prepare_successor(&self, turn: &Turn) -> Result<crate::owner::Prepared, RuntimeError> {
+        let thread = turn.thread_id;
+        let place = self
+            .inner
+            .db
+            .run(move |db| {
+                let record = db.thread(thread)?;
+                let checkout = db.checkout(record.checkout_id)?;
+                let root = db.workspace_root(record.workspace_id)?;
+                Ok::<(PathBuf, Option<PathBuf>), trama_db::DbError>((checkout.root, root))
+            })
+            .await?;
+        self.runtime.prepare_turn(turn, place).await
     }
 
     /// Dá à filha o título do subagente, se ele mudou.
