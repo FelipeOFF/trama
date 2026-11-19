@@ -23,6 +23,7 @@ tracing.workspace = true
 trama-acp.workspace = true
 trama-core.workspace = true
 trama-db.workspace = true
+trama-jev.workspace = true
 trama-llm.workspace = true
 
 [dev-dependencies]

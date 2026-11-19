@@ -23,6 +23,7 @@ publish = false
 trama-acp = { path = "crates/trama-acp" }
 trama-core = { path = "crates/trama-core" }
 trama-db = { path = "crates/trama-db" }
+trama-jev = { path = "crates/trama-jev" }
 trama-llm = { path = "crates/trama-llm" }
 trama-runtime = { path = "crates/trama-runtime" }
 trama-sync = { path = "crates/trama-sync" }

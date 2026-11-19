@@ -19,7 +19,9 @@ pub mod tree;
 pub mod turn;
 pub mod workspace;
 
-pub use compaction::{Compaction, CompactionContent, CompactionMethod, NativeCompaction};
+pub use compaction::{
+    Compaction, CompactionContent, CompactionMethod, NativeCompaction, RemovedCall, TruncatedCall,
+};
 pub use evolution::{Decoded, EvolutionError, Evolving, Step};
 pub use hooks::{HookEvent, StopFailureError, TurnEndHook, UnknownHookEvent};
 pub use ids::{
@@ -31,7 +33,7 @@ pub use model::Effort;
 pub use names::UnknownName;
 pub use queue::QueuedMessage;
 pub use runner::{Runner, RunnerKind};
-pub use thread::{ChildLink, MutationVersion, Thread, ThreadStatus};
+pub use thread::{ChildLink, MutationVersion, Thread, ThreadMetadata, ThreadStatus};
 #[cfg(any(test, feature = "test-support"))]
 pub use time::FixedClock;
 pub use time::{Clock, SystemClock, Timestamp};

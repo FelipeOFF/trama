@@ -26,7 +26,7 @@ use crate::agent_title::TitleTask;
 use crate::bridge::Bridge;
 use crate::claude_agent::{self, model_option, offers};
 use crate::options::EnvLookup;
-use crate::{Instance, ModelSpec, Options, RuntimeError, Settings, SettingsError, providers};
+use crate::{Instance, ModelSpec, Options, RuntimeError, Settings, SettingsError, auth, providers};
 
 /// A seção das settings com os agentes declarados.
 pub const SECTION: &str = "agents";
@@ -44,10 +44,16 @@ pub struct Declaration {
     pub env: BTreeMap<String, String>,
 }
 
+/// Se o provider `id` é um agente externo: o Claude Agent ou um agente declarado nas settings.
+pub fn external(settings: &Settings, id: &str) -> Result<bool, SettingsError> {
+    Ok(id == claude_agent::PROVIDER || declared(settings, id)?.is_some())
+}
+
 /// A declaração do agente `id` nas settings, se há uma.
 ///
-/// Um id que já é de um provider ou do Claude Agent, uma seção `agents` que não é um objeto, uma
-/// declaração sem comando, ou um argumento ou variável que o processo não aceita, não vale.
+/// Um id que já é de um provider, do Claude Agent ou de uma credencial, como a da `TypeSafe`, uma
+/// seção `agents` que não é um objeto, uma declaração sem comando, ou um argumento ou variável
+/// que o processo não aceita, não vale.
 pub fn declared(settings: &Settings, id: &str) -> Result<Option<Declaration>, SettingsError> {
     if let Some(section) = settings.get_at::<serde_json::Value>(&[SECTION])?
         && !section.is_object()
@@ -67,6 +73,16 @@ pub fn declared(settings: &Settings, id: &str) -> Result<Option<Declaration>, Se
             &key,
             None,
             format!("o id `{id}` já é de um provider do Trama; declare o agente com outro id"),
+        ));
+    }
+    if auth::PROVIDERS
+        .iter()
+        .any(|provider| auth::provider_name(provider) == id)
+    {
+        return Err(SettingsError::invalid(
+            &key,
+            None,
+            format!("o id `{id}` já é de uma credencial do Trama; declare o agente com outro id"),
         ));
     }
     let Some(declaration) = settings.get_at::<Declaration>(&[SECTION, id])? else {

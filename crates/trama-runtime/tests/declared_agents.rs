@@ -378,6 +378,11 @@ async fn a_declaration_that_does_not_hold_is_a_usage_error_before_the_thread_is_
             json!({"command": "agy"}),
             "o id `claude-agent` já é de um provider do Trama; declare o agente com outro id",
         ),
+        (
+            "typesafe",
+            json!({"command": "agy"}),
+            "o id `typesafe` já é de uma credencial do Trama; declare o agente com outro id",
+        ),
     ] {
         let key = format!("agents.{id}");
         let env = Env::with(&server, |options| options.with_setting(&key, declaration)).await;

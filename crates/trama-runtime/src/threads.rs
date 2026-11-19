@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
-use trama_core::{Checkout, Thread, ThreadId, ThreadStatus, WorkspaceId};
+use trama_core::{Checkout, Thread, ThreadId, ThreadMetadata, ThreadStatus, WorkspaceId};
 use trama_db::{Db, DbError, Opened, Transcript, WorkspaceAvailability};
 
 use crate::{Runtime, RuntimeError};
@@ -177,6 +177,18 @@ impl Runtime {
                 }
                 tree(db, root, &parents, &order)
             })
+            .await
+    }
+
+    /// O resumo, as keywords e os intents que o último pedido de título gravou na thread (H19);
+    /// `None` antes do primeiro.
+    pub async fn thread_metadata(
+        &self,
+        thread: ThreadId,
+    ) -> Result<Option<ThreadMetadata>, RuntimeError> {
+        self.inner
+            .db
+            .run(move |db| db.thread_metadata(thread))
             .await
     }
 

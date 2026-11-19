@@ -18,8 +18,10 @@
 //! e ele retoma sozinho nele, salvo com a retomada automática desligada nas settings (H07, D17).
 //! Cancelar o turno dá a cada tool que roda a saída de cancelamento (H22). Perto do limite de
 //! contexto do modelo, a thread é compactada (H18): pela compactação nativa na Anthropic e na
-//! `OpenAI`, por um resumo nos outros providers. O marcador da compactação fica no turno, e o
-//! transcript guardado não muda (H27).
+//! `OpenAI`, por um resumo nos outros providers. Com `compaction.method` em `jev` nas settings, o
+//! Jev, o fast-jev-compaction portado no `trama-jev`, compacta em qualquer provider, tirando as
+//! tool calls antigas que não importam mais, e o método da referência só vale quando ele não
+//! compacta (H25). O marcador da compactação fica no turno, e o transcript guardado não muda (H27).
 //!
 //! O runtime reserva no banco cada turno que executa e renova a reserva enquanto ele anda (H10);
 //! um turno aberto com a reserva vencida, como o de um processo que morreu, é encerrado por quem o
@@ -33,6 +35,13 @@
 //!
 //! Cada turno em execução tem um [`TurnHandle`]: os [`TurnEvent`]s chegam por ele enquanto o
 //! turno anda, e o [`TurnOutcome`] sai dele no fim. O CLI e a UI são clientes desta API.
+//!
+//! A cada envio, inclusive o que só entra na fila e o enviar agora, um pedido em paralelo com o
+//! turno gera o título da thread e o [`ThreadMetadata`] dela (H19), no modelo do envio ou, num
+//! provider sem pedido auxiliar, no modelo padrão. [`Runtime::wait_titles`] espera os pedidos em
+//! andamento; uma falha deles não muda o turno. A thread de um agente externo, o Claude Agent ou
+//! um declarado nas settings, fica com o título que o agente manda, e o turno de uma thread filha
+//! não é um envio.
 //!
 //! O turno roda em qualquer provider da M3a (H02), no modelo que o [`Prompt`] pede, no da thread,
 //! no das [`Settings`] do workspace ou no padrão do primeiro provider com credencial (H17), com o
@@ -85,6 +94,7 @@ mod round;
 mod runtime;
 mod settings;
 mod system_prompt;
+mod thread_title;
 mod threads;
 mod tools;
 mod turn;
@@ -98,6 +108,7 @@ mod round_tests;
 pub use agent_requests::{ElicitationPrompt, PermissionPrompt};
 pub use agents::SECTION as AGENTS_SETTING;
 pub use claude_agent::PROVIDER as CLAUDE_AGENT;
+pub use compaction::{JEV_SETTING, METHOD_SETTING as COMPACTION_METHOD_SETTING};
 pub use credentials::{KEY_FILE_VAR, KeyFile};
 pub use error::RuntimeError;
 pub use instance::Instance;
@@ -115,7 +126,7 @@ pub use trama_acp::{
     ElicitationAnswer, ElicitationMode, ElicitationRequest, PermissionAnswer, PermissionKind,
     PermissionOption, PermissionRequest, PermissionSubject, ReplyError, RequestId,
 };
-pub use trama_core::CompactionMethod;
+pub use trama_core::{CompactionMethod, ThreadMetadata};
 pub use trama_db::{OpenWarning, Opened, SyncWarning, Transcript, TurnRecord};
 pub use trama_llm::{CancellationToken, Effort};
 pub use turn::{Prompt, Sent, TurnEvent, TurnHandle, TurnOutcome};

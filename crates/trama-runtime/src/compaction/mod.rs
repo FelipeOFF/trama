@@ -1,20 +1,21 @@
-//! A compactação da thread no turno de provider (H18, H27).
+//! A compactação da thread no turno de provider (H18, H25, H27).
 //!
 //! Antes de cada request da rodada, o runtime estima o tamanho do que vai mandar. Na Anthropic e
 //! na `OpenAI`, o request pede a compactação nativa no gatilho, e o provider compacta dentro dele;
 //! o bloco que volta vira o marcador quando a rodada termina bem. Nos outros providers, e quando a
 //! thread nem cabe na janela do modelo, como depois de trocar para um modelo menor, o runtime
-//! compacta antes do request com um [`Method`], o resumo, e grava o marcador. Os requests
-//! seguintes partem do último marcador que o provider sabe ler; o transcript guardado fica
-//! inteiro.
+//! compacta antes do request com um [`Method`], o resumo, e grava o marcador. Com o Jev nas
+//! settings, ele compacta antes do request em qualquer provider, e o método da referência só vale
+//! quando ele não compacta. Os requests seguintes partem do último marcador que o provider sabe
+//! ler; o transcript guardado fica inteiro.
 
+mod jev;
 mod summary;
 mod trigger;
 mod view;
 
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
 
 use trama_core::{
     Compaction, CompactionContent, Message, MessageId, Role, TokenUsage, Turn, TurnState,
@@ -23,10 +24,12 @@ use trama_db::Transcript;
 use trama_llm::{CancellationToken, Model, Request};
 
 use crate::model::TurnModel;
+use crate::provider_turn::added;
 use crate::round::{RoundEnd, TurnContext};
 use crate::{RuntimeError, TurnEvent};
 
-pub use summary::Summary;
+pub use jev::{CompactionSettings, JEV_SETTING, Jev, METHOD_SETTING};
+pub use summary::{Summary, fitted};
 pub use view::View;
 
 /// O beta da compactação nativa da Anthropic, que o catálogo põe nos modelos que a aceitam.
@@ -63,7 +66,7 @@ impl NativeApi {
 pub type Pending<'a> = Pin<Box<dyn Future<Output = Compacted> + Send + 'a>>;
 
 /// Um jeito de compactar a thread antes do request, quando o provider não compacta dentro dele:
-/// o resumo ([`Summary`]) e, depois, o fast-jev-compaction (H24).
+/// o resumo ([`Summary`]) e o fast-jev-compaction ([`Jev`]).
 pub trait Method: Send + Sync {
     /// Compacta as mensagens do job.
     fn compact<'a>(&'a self, job: Job<'a>) -> Pending<'a>;
@@ -88,7 +91,7 @@ pub enum Compacted {
         content: CompactionContent,
         usage: Option<TokenUsage>,
     },
-    /// A compactação falhou, e o request segue sem ela.
+    /// A compactação não aconteceu: falhou ou, no Jev, não valeu.
     Failed {
         message: String,
         usage: Option<TokenUsage>,
@@ -104,7 +107,8 @@ pub struct Compactor {
     compact_at: Option<u64>,
     /// A janela útil do modelo, quando o catálogo dá a janela.
     usable: Option<u64>,
-    method: Arc<dyn Method>,
+    /// O Jev, quando as settings o põem no lugar do método da referência (H25).
+    jev: Option<Jev>,
 }
 
 /// O request da rodada, pronto.
@@ -118,78 +122,115 @@ pub struct Prepared {
 
 impl Compactor {
     /// A compactação do turno no modelo: nativa quando o provider tem, e o resumo para quando ele
-    /// não tem ou quando a thread não cabe na janela.
-    pub fn for_turn(turn: &Turn, model: &TurnModel) -> Self {
+    /// não tem ou quando a thread não cabe na janela; com o `jev`, o Jev antes deles.
+    pub fn for_turn(turn: &Turn, model: &TurnModel, jev: Option<Jev>) -> Self {
         Self {
             native: NativeApi::of(&turn.model.provider_id, &model.model),
             compact_at: trigger::compact_at(&model.model),
             usable: trigger::usable_window(&model.model),
-            method: Arc::new(Summary),
+            jev,
         }
     }
 
     /// O request da rodada, montado por `build` com a thread vista do último marcador.
     ///
-    /// No provider com compactação nativa, o request pede a compactação no gatilho, que desce ao
-    /// mínimo quando ele passa do limite de tamanho. Nos outros, e quando a thread não cabe na
-    /// janela, o runtime compacta antes, se o request chegou ao gatilho, e monta o request de
-    /// novo do marcador novo. Sem request quando o turno foi cancelado durante a compactação,
-    /// mas conservando o uso que ela informou.
+    /// Com o Jev, a thread é compactada por ele antes do request que chega ao gatilho; se ele não
+    /// compacta, vale o método da referência. Na referência, o provider com compactação nativa
+    /// tem o request pedindo a compactação no gatilho, que desce ao mínimo quando ele passa do
+    /// limite de tamanho; nos outros, o runtime faz o resumo antes, se o request chegou ao
+    /// gatilho. Quando a thread não cabe na janela, o resumo vem antes do request em qualquer
+    /// caso. Sem request quando o turno foi cancelado durante a compactação, mas conservando o
+    /// uso que ela informou.
     pub async fn prepare(
         &self,
         context: &TurnContext,
         model: &TurnModel,
         transcript: Transcript,
-        build: impl Fn(View) -> Request,
+        build: impl Fn(View) -> Request + Sync,
     ) -> Result<Prepared, RuntimeError> {
-        let (messages, mut compactions) = flatten(transcript);
+        let (messages, compactions) = flatten(transcript);
         let through = messages.last().map(|message| message.id);
-        let mut request = build(view::of(messages.clone(), &compactions, self.native));
-        let mut size = Size::of(&request);
-        let mut usage = None;
-        if self.due(size) {
-            match self
-                .compact(
-                    context,
-                    model,
-                    &messages,
-                    &compactions,
-                    !size.fits(self.usable),
-                )
+        let mut pass = Pass::new(messages, compactions, self.native, &build);
+        let reference = match &self.jev {
+            Some(jev) => match self
+                .jev_pass(context, model, jev, &mut pass, &build)
                 .await?
             {
-                Step::Compacted { marker, used } => {
-                    compactions.push(marker);
-                    usage = used;
-                    request = build(view::of(messages, &compactions, self.native));
-                    size = Size::of(&request);
-                }
-                Step::Skipped { used } => usage = used,
-                Step::Cancelled { used } => {
-                    return Ok(Prepared {
-                        request: None,
-                        through,
-                        usage: used,
-                    });
-                }
-            }
+                Plan::Jev => false,
+                Plan::Reference => true,
+                Plan::Cancelled => return Ok(pass.cancelled(through)),
+            },
+            None => true,
+        };
+        let summary = self
+            .summary_pass(context, model, &mut pass, reference, &build)
+            .await?;
+        if matches!(summary, Ran::Cancelled) {
+            return Ok(pass.cancelled(through));
         }
-        if self.native.is_some() {
-            request.compact_at = self.native_trigger(size);
+        if reference && self.native.is_some() {
+            pass.request.compact_at = self.native_trigger(pass.size);
         }
-        Ok(Prepared {
-            request: Some(request),
-            through,
-            usage,
-        })
+        Ok(pass.prepared(through))
     }
 
-    /// Se a thread é compactada antes do request: quando ela não cabe na janela útil e, no
-    /// provider sem compactação nativa, quando o request chega ao gatilho ou passa do limite de
-    /// tamanho.
-    fn due(&self, size: Size) -> bool {
-        let reached = size.oversized || self.compact_at.is_some_and(|at| size.tokens >= at);
-        !size.fits(self.usable) || (self.native.is_none() && reached)
+    /// Compacta pelo Jev quando o request chega ao gatilho ou passa do limite de tamanho, e diz
+    /// se o método da referência ainda vale.
+    async fn jev_pass(
+        &self,
+        context: &TurnContext,
+        model: &TurnModel,
+        jev: &Jev,
+        pass: &mut Pass,
+        build: &Build<'_>,
+    ) -> Result<Plan, RuntimeError> {
+        if !self.reached(pass.size) {
+            return Ok(Plan::Jev);
+        }
+        Ok(
+            match self.run(context, model, jev, pass, false, build).await? {
+                // Sem nada a trocar, como no Jev que compactou, a referência não entra.
+                Ran::Compacted | Ran::Skipped => Plan::Jev,
+                Ran::Failed(message) => {
+                    tracing::info!(%message, "jev compaction fell back to the reference method");
+                    context.notify(TurnEvent::JevFallback { message });
+                    Plan::Reference
+                }
+                Ran::Cancelled => Plan::Cancelled,
+            },
+        )
+    }
+
+    /// Faz o resumo antes do request quando a thread não cabe na janela e, na referência sem
+    /// compactação nativa, quando o request chegou ao gatilho ou passou do limite de tamanho.
+    async fn summary_pass(
+        &self,
+        context: &TurnContext,
+        model: &TurnModel,
+        pass: &mut Pass,
+        reference: bool,
+        build: &Build<'_>,
+    ) -> Result<Ran, RuntimeError> {
+        let refit = !pass.size.fits(self.usable);
+        let due = refit || (reference && self.native.is_none() && self.reached(pass.size));
+        if !due {
+            return Ok(Ran::Skipped);
+        }
+        let ran = self
+            .run(context, model, &Summary, pass, refit, build)
+            .await?;
+        if let Ran::Failed(message) = &ran {
+            tracing::warn!(%message, "thread compaction failed");
+            context.notify(TurnEvent::CompactionFailed {
+                message: message.clone(),
+            });
+        }
+        Ok(ran)
+    }
+
+    /// Se o request chegou ao gatilho ou passou do limite de tamanho.
+    fn reached(&self, size: Size) -> bool {
+        size.oversized || self.compact_at.is_some_and(|at| size.tokens >= at)
     }
 
     /// O gatilho que o request pede à compactação nativa.
@@ -204,23 +245,25 @@ impl Compactor {
         }
     }
 
-    /// Compacta com o método as mensagens até o corte e grava o marcador.
-    async fn compact(
+    /// Compacta com o método as mensagens até o corte, grava o marcador e monta o request de novo
+    /// a partir dele.
+    async fn run(
         &self,
         context: &TurnContext,
         model: &TurnModel,
-        messages: &[Message],
-        compactions: &[Compaction],
+        method: &dyn Method,
+        pass: &mut Pass,
         refit: bool,
-    ) -> Result<Step, RuntimeError> {
-        let Some(cut) = cut(messages) else {
-            return Ok(Step::Skipped { used: None });
+        build: &Build<'_>,
+    ) -> Result<Ran, RuntimeError> {
+        let Some(cut) = cut(&pass.messages) else {
+            return Ok(Ran::Skipped);
         };
-        let through = messages[cut].id;
-        let compacted = view::of(messages[..=cut].to_vec(), compactions, None);
+        let through = pass.messages[cut].id;
+        let compacted = view::of(pass.messages[..=cut].to_vec(), &pass.compactions, None);
         if compacted.through == Some(through) && !refit {
-            // O último marcador já troca tudo até o corte.
-            return Ok(Step::Skipped { used: None });
+            // O último marcador já cobre tudo até o corte.
+            return Ok(Ran::Skipped);
         }
         let job = Job {
             model,
@@ -228,21 +271,17 @@ impl Compactor {
             messages: &compacted.messages,
             cancel: &context.cancel,
         };
-        match self.method.compact(job).await {
+        let (ran, usage) = match method.compact(job).await {
             Compacted::Done { content, usage } => {
                 let marker = record(context, through, content).await?;
-                Ok(Step::Compacted {
-                    marker,
-                    used: usage,
-                })
+                pass.add(marker, self.native, build);
+                (Ran::Compacted, usage)
             }
-            Compacted::Failed { message, usage } => {
-                tracing::warn!(%message, "thread compaction failed");
-                context.notify(TurnEvent::CompactionFailed { message });
-                Ok(Step::Skipped { used: usage })
-            }
-            Compacted::Cancelled { usage } => Ok(Step::Cancelled { used: usage }),
-        }
+            Compacted::Failed { message, usage } => (Ran::Failed(message), usage),
+            Compacted::Cancelled { usage } => (Ran::Cancelled, usage),
+        };
+        pass.usage = added(pass.usage, usage);
+        Ok(ran)
     }
 
     /// Grava o marcador da compactação nativa que a rodada recebeu, se ela terminou bem: com as
@@ -272,18 +311,76 @@ impl Compactor {
     }
 }
 
-/// O que a compactação antes do request fez.
-enum Step {
-    Compacted {
-        marker: Compaction,
-        used: Option<TokenUsage>,
-    },
-    Skipped {
-        used: Option<TokenUsage>,
-    },
-    Cancelled {
-        used: Option<TokenUsage>,
-    },
+/// Quem monta o request da rodada a partir da thread vista dos marcadores.
+type Build<'a> = dyn Fn(View) -> Request + Sync + 'a;
+
+/// O que vale depois da passada do Jev.
+enum Plan {
+    /// O Jev compactou, ou nada precisou ser compactado: a referência fica de fora.
+    Jev,
+    /// O Jev não compactou: vale o método da referência.
+    Reference,
+    Cancelled,
+}
+
+/// O que uma compactação antes do request fez.
+enum Ran {
+    Compacted,
+    /// Nada a compactar: a thread não tem o que trocar, ou o último marcador já cobre o corte.
+    Skipped,
+    Failed(String),
+    Cancelled,
+}
+
+/// O request da rodada enquanto as compactações o preparam: as mensagens e os marcadores da
+/// thread, o request montado deles, o tamanho dele e o uso das compactações.
+struct Pass {
+    messages: Vec<Message>,
+    compactions: Vec<Compaction>,
+    request: Request,
+    size: Size,
+    usage: Option<TokenUsage>,
+}
+
+impl Pass {
+    fn new(
+        messages: Vec<Message>,
+        compactions: Vec<Compaction>,
+        native: Option<NativeApi>,
+        build: &Build<'_>,
+    ) -> Self {
+        let request = build(view::of(messages.clone(), &compactions, native));
+        Self {
+            size: Size::of(&request),
+            messages,
+            compactions,
+            request,
+            usage: None,
+        }
+    }
+
+    /// Acrescenta o marcador e monta o request de novo a partir dele.
+    fn add(&mut self, marker: Compaction, native: Option<NativeApi>, build: &Build<'_>) {
+        self.compactions.push(marker);
+        self.request = build(view::of(self.messages.clone(), &self.compactions, native));
+        self.size = Size::of(&self.request);
+    }
+
+    fn prepared(self, through: Option<MessageId>) -> Prepared {
+        Prepared {
+            request: Some(self.request),
+            through,
+            usage: self.usage,
+        }
+    }
+
+    fn cancelled(self, through: Option<MessageId>) -> Prepared {
+        Prepared {
+            request: None,
+            through,
+            usage: self.usage,
+        }
+    }
 }
 
 /// O tamanho estimado de um request.
@@ -320,8 +417,9 @@ fn flatten(transcript: Transcript) -> (Vec<Message>, Vec<Compaction>) {
     (messages, compactions)
 }
 
-/// A posição da última mensagem que o resumo troca: a que vem antes das mensagens da pessoa no
-/// fim da thread, como o prompt do turno, que ficam literais. `None` quando não há o que trocar.
+/// A posição da última mensagem que a compactação troca: a que vem antes das mensagens da pessoa
+/// no fim da thread, como o prompt do turno, que ficam literais. `None` quando não há o que
+/// trocar.
 fn cut(messages: &[Message]) -> Option<usize> {
     let literal = messages
         .iter()

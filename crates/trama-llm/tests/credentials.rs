@@ -122,6 +122,7 @@ fn every_provider_has_its_own_slot() {
         ProviderId::ChatGpt,
         ProviderId::Grok,
         ProviderId::Copilot,
+        ProviderId::TypeSafe,
         ProviderId::Custom("ollama".to_owned()),
         ProviderId::Custom("litellm".to_owned()),
     ];
@@ -377,6 +378,7 @@ fn each_environment_variable_goes_ahead_of_what_is_stored() {
         (ProviderId::OpenCodeGo, "OPENCODE_GO_API_KEY"),
         (ProviderId::Copilot, "GH_COPILOT_TOKEN"),
         (ProviderId::Copilot, "GITHUB_COPILOT_TOKEN"),
+        (ProviderId::TypeSafe, "TYPESAFE_API_KEY"),
     ];
     for (provider, variable) in cases {
         let dir = tempfile::tempdir().unwrap();

@@ -76,6 +76,12 @@ impl Builtin {
         Self::ALL.into_iter().find(|builtin| builtin.id() == id)
     }
 
+    /// Se o provider aceita um pedido auxiliar, como o do título da thread (H19): todos menos a
+    /// assinatura do `ChatGPT`.
+    const fn accepts_auxiliary(self) -> bool {
+        !matches!(self, Self::ChatGpt)
+    }
+
     /// O dono da credencial do provider.
     const fn credential(self) -> ProviderId {
         match self {
@@ -168,6 +174,12 @@ pub fn exists(id: &str, settings: &Settings) -> bool {
     Builtin::from_id(id).is_some() || settings.keys(SECTION).iter().any(|name| name == id)
 }
 
+/// Se o provider `id` aceita um pedido auxiliar, como o do título da thread (H19). A assinatura do
+/// `ChatGPT` e os providers custom não aceitam.
+pub fn accepts_auxiliary(id: &str) -> bool {
+    Builtin::from_id(id).is_some_and(Builtin::accepts_auxiliary)
+}
+
 /// Os providers da instância, com as credenciais dela.
 pub struct Providers {
     credentials: Arc<Credentials>,
@@ -196,17 +208,33 @@ impl Providers {
     /// O modelo padrão do primeiro provider da M3a com credencial (H17); sem nenhum, o da
     /// Anthropic, cujo turno termina pedindo a chave.
     pub async fn default_model(&self) -> ModelSpec {
-        let credentials = Arc::clone(&self.credentials);
-        let found = tokio::task::spawn_blocking(move || {
-            Builtin::ALL
-                .into_iter()
-                .find(|builtin| matches!(credentials.resolve(&builtin.credential()), Ok(Some(_))))
-        })
-        .await;
-        match found.ok().flatten() {
+        match self.first_with_credential(|_| true).await {
             Some(builtin) => ModelSpec::new(builtin.id(), builtin.default_model()),
             None => ModelSpec::new(DEFAULT_PROVIDER, DEFAULT_MODEL),
         }
+    }
+
+    /// O modelo padrão do primeiro provider da M3a com credencial que aceita pedido auxiliar
+    /// (H19), se há um.
+    pub async fn auxiliary_default(&self) -> Option<ModelSpec> {
+        self.first_with_credential(Builtin::accepts_auxiliary)
+            .await
+            .map(|builtin| ModelSpec::new(builtin.id(), builtin.default_model()))
+    }
+
+    /// O primeiro provider da M3a, na ordem do modelo padrão, que `accepted` aceita e tem
+    /// credencial.
+    async fn first_with_credential(&self, accepted: fn(Builtin) -> bool) -> Option<Builtin> {
+        let credentials = Arc::clone(&self.credentials);
+        tokio::task::spawn_blocking(move || {
+            Builtin::ALL
+                .into_iter()
+                .filter(|builtin| accepted(*builtin))
+                .find(|builtin| matches!(credentials.resolve(&builtin.credential()), Ok(Some(_))))
+        })
+        .await
+        .ok()
+        .flatten()
     }
 
     /// O provider com este id, pronto para o turno.
@@ -252,7 +280,8 @@ impl Providers {
         }
     }
 
-    fn credentials(&self) -> Arc<Credentials> {
+    /// As credenciais da instância, com as variáveis de ambiente na frente.
+    pub fn credentials(&self) -> Arc<Credentials> {
         Arc::clone(&self.credentials)
     }
 
