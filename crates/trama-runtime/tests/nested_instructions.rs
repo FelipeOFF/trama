@@ -257,3 +257,26 @@ async fn nested_instructions_cannot_follow_links_outside_their_repository() {
     assert!(!result.contains("Private workspace data."), "{result}");
     assert!(result.contains("Rules inside the repository."), "{result}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_attachment_lands_on_the_page_the_model_receives_of_a_long_output() {
+    let project = Project::new().await;
+    project.file("src/AGENTS.md", "Regras do src.");
+    let mut long = String::new();
+    for line in 1..=2000 {
+        writeln!(long, "linha {line} sem símbolo nenhum").unwrap();
+    }
+    project.file("src/longas.txt", &long);
+
+    let thread = project
+        .calls(&[("read_file", json!({ "path": "src/longas.txt" }))])
+        .await;
+
+    let result = &project.results(thread)[0];
+    assert!(result.contains("retained as `out_"), "{result}");
+    assert!(result.contains("this is page 1"), "{result}");
+    assert!(
+        result.contains(nested(&[("src/AGENTS.md", "Regras do src.")]).as_str()),
+        "{result}"
+    );
+}

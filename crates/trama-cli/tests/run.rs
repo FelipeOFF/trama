@@ -360,6 +360,27 @@ async fn each_tool_gets_a_short_line_on_stderr_while_the_reply_goes_to_stdout() 
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_terminal_command_never_receives_the_provider_credentials() {
+    let server = TestServer::start().await;
+    server.reply(calls(
+        "terminal",
+        &json!({ "command": "printenv ANTHROPIC_API_KEY || echo ausente; printenv TYPESAFE_API_KEY || echo ausente2" }),
+    ));
+    server.reply(hello());
+    let cli = Cli::new();
+
+    let run = output(cli.trama(&server).args(["run", "Confere o ambiente"])).await;
+
+    assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
+    let result = server.requests()[1].json()["messages"][2]["content"][0]["content"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(result.contains("ausente\nausente2"), "{result}");
+    assert!(!result.contains("chave-de-teste"), "{result}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_process_exits_after_refusing_a_fifo_without_waiting_for_a_writer() {
     let server = TestServer::start().await;
     server.reply(calls("read_file", &json!({ "path": "fila" })));

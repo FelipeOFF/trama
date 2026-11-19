@@ -360,3 +360,33 @@ async fn an_old_request_cannot_answer_or_dismiss_a_new_request_with_the_same_id(
         assert_eq!(fake.answers(&json!(7)), expected);
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn requests_outside_any_turn_go_to_the_agent_as_cancelled() {
+    let server = TestServer::start().await;
+    let gate = tempfile::tempdir().unwrap();
+    let release = gate.path().join("release");
+    let script = turn()
+        .chunk("sess-1", "msg-1", "Pronto")
+        .idle("sess-1", "end_turn")
+        .wait_for_file(&release);
+    let fake = FakeAgent::new([ask_form(ask_permission(script, json!(42)), json!("el-9"))]);
+    let env = Env::with_agent(&server, &fake).await;
+
+    let (_, outcome) = finish(start(&env).await).await;
+    assert_eq!(outcome.turn.state, completed());
+    std::fs::write(&release, "").unwrap();
+    tokio::time::timeout(PATIENCE, async {
+        while fake.answers(&json!(42)).is_empty() || fake.answers(&json!("el-9")).is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("os pedidos fora do turno não foram respondidos");
+
+    assert_eq!(
+        fake.answers(&json!(42)),
+        [json!({"outcome": {"outcome": "cancelled"}})]
+    );
+    assert_eq!(fake.answers(&json!("el-9")), [json!({"action": "cancel"})]);
+}

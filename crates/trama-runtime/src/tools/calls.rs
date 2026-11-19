@@ -144,21 +144,22 @@ impl Calls {
         }
     }
 
-    /// Chamado fora do select da rodada: depois de aceitar a saída, os anexos e as páginas
+    /// Chamado fora do select da rodada: depois de aceitar a saída, as páginas e os anexos
     /// precisam terminar antes de processar o próximo evento de stream ou de cancelamento.
     pub async fn keep(&mut self, finished: Option<Result<(usize, ToolOutput), JoinError>>) {
         if let Some(Ok((index, mut output))) = finished
             && let Some(call) = self.calls.get_mut(&index)
         {
-            output.content = self
-                .context
-                .instructions
-                .attach(output.content, std::mem::take(&mut output.instructions));
             output = match call.paging {
                 Some(false) => self.context.pages.shown(&call.id, output).await,
                 Some(true) => self.context.pages.latest(&call.id, output).await,
                 None => output,
             };
+            // O anexo entra depois da paginação, para ficar sempre na página que o modelo recebe.
+            output.content = self
+                .context
+                .instructions
+                .attach(output.content, std::mem::take(&mut output.instructions));
             call.output = Some(output);
         }
     }

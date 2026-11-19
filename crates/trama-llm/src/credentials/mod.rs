@@ -113,6 +113,32 @@ impl ProviderId {
     }
 }
 
+/// As variáveis de ambiente que guardam credenciais de provider.
+///
+/// As de cada provider e a chave de cada preset de serviço compatível. Um processo que o Trama
+/// sobe para o modelo, como o terminal, não herda nenhuma delas.
+pub fn credential_env_vars() -> impl Iterator<Item = &'static str> {
+    [
+        ProviderId::Anthropic,
+        ProviderId::OpenAi,
+        ProviderId::Google,
+        ProviderId::OpenRouter,
+        ProviderId::OpenCodeZen,
+        ProviderId::OpenCodeGo,
+        ProviderId::ChatGpt,
+        ProviderId::Grok,
+        ProviderId::Copilot,
+        ProviderId::TypeSafe,
+    ]
+    .into_iter()
+    .flat_map(|provider| provider.env_vars().iter().copied())
+    .chain(
+        crate::custom::Preset::ALL
+            .iter()
+            .map(|preset| preset.env_var()),
+    )
+}
+
 impl fmt::Display for ProviderId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let name = match self {

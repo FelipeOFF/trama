@@ -152,6 +152,55 @@ async fn a_compaction_block_in_the_stream_arrives_whole_and_stays_out_of_the_con
 }
 
 #[tokio::test]
+async fn the_usage_of_a_reply_with_iterations_is_the_saturating_sum_over_them() {
+    let server = TestServer::start().await;
+    server.reply(Reply::sse(
+        message_start("msg_1", 12)
+            + &compaction_block(0, Some("Resumo da conversa."))
+            + &text_block(1, &["Continuando."])
+            + &common::sse(
+                "message_delta",
+                json!({
+                    "type": "message_delta",
+                    "delta": { "stop_reason": "end_turn", "stop_sequence": null },
+                    "usage": {
+                        "input_tokens": 12, "output_tokens": 7,
+                        "iterations": [
+                            {
+                                "input_tokens": 9000, "output_tokens": 400,
+                                "cache_creation_input_tokens": 100,
+                                "cache_read_input_tokens": 8000
+                            },
+                            {
+                                "input_tokens": 12, "output_tokens": 7,
+                                "cache_creation_input_tokens": null,
+                                "cache_read_input_tokens": 5
+                            }
+                        ]
+                    }
+                }),
+            )
+            + &common::sse("message_stop", json!({ "type": "message_stop" })),
+    ));
+    let request = Request::new(MODEL, vec![message(Role::User, "Oi")], 1024);
+
+    let events = collect(provider(&server).stream(request, CancellationToken::new())).await;
+
+    let Some(StreamEvent::End(end)) = events.last() else {
+        panic!("o stream não terminou com o fim: {events:?}");
+    };
+    assert_eq!(
+        end.usage,
+        Some(trama_core::TokenUsage {
+            input: 9012,
+            output: 407,
+            cache_read: 8005,
+            cache_write: 100,
+        })
+    );
+}
+
+#[tokio::test]
 async fn a_compaction_block_without_a_summary_compacts_nothing() {
     let server = TestServer::start().await;
     server.reply(Reply::sse(

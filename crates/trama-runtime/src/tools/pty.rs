@@ -35,7 +35,8 @@ pub struct Process {
 }
 
 impl Process {
-    /// Roda `program` com `args` em `dir`, com estas variáveis somadas às do processo.
+    /// Roda `program` com `args` em `dir`, com estas variáveis como o ambiente inteiro: quem
+    /// chama decide o que o comando herda do processo do Trama.
     pub fn spawn<A, K, V>(
         program: &OsStr,
         args: impl IntoIterator<Item = A>,
@@ -56,6 +57,7 @@ impl Process {
         let child = Command::new(program)
             .args(args)
             .current_dir(dir)
+            .env_clear()
             .envs(env)
             .kill_on_drop(true)
             .spawn(pts)

@@ -3,7 +3,7 @@
 //!
 //! O modelo recebe a saída visível do terminal seguida de uma linha com o desfecho.
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::io;
 use std::os::unix::process::ExitStatusExt;
 use std::path::PathBuf;
@@ -14,7 +14,7 @@ use std::time::Duration;
 use regex::Regex;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use trama_llm::ToolDefinition;
+use trama_llm::{ToolDefinition, credentials};
 
 use super::pty::Process;
 use super::sandbox::Policy;
@@ -223,16 +223,33 @@ fn start(input: &Input, context: &ToolContext) -> Result<Process, String> {
             shell_args.into_iter().map(OsStr::to_owned).collect(),
         )
     };
-    let mut env: Vec<(&OsStr, &OsStr)> = ENVIRONMENT
-        .iter()
-        .map(|(name, value)| (OsStr::new(name), OsStr::new(value)))
-        .collect();
-    env.push((OsStr::new("TMPDIR"), terminal.temp.as_os_str()));
-    if let Some(home) = &terminal.home {
-        env.push((OsStr::new("HOME"), home.as_os_str()));
-    }
-    Process::spawn(&program, args, &dir, env)
+    Process::spawn(&program, args, &dir, environment(terminal))
         .map_err(|error| format!("The command could not start: {error}"))
+}
+
+/// O ambiente do comando: o do processo do Trama sem as variáveis que guardam credenciais, para
+/// nenhuma chave chegar ao modelo pela saída do terminal, mais as variáveis da tool, que valem
+/// por cima das herdadas.
+fn environment(terminal: &TerminalContext) -> Vec<(OsString, OsString)> {
+    let mut env: Vec<(OsString, OsString)> = std::env::vars_os()
+        .filter(|(name, _)| !credential(name))
+        .collect();
+    for (name, value) in ENVIRONMENT {
+        env.push((OsString::from(name), OsString::from(value)));
+    }
+    env.push((
+        OsString::from("TMPDIR"),
+        terminal.temp.clone().into_os_string(),
+    ));
+    if let Some(home) = &terminal.home {
+        env.push((OsString::from("HOME"), home.clone().into_os_string()));
+    }
+    env
+}
+
+/// Se a variável guarda uma credencial de provider, que um comando do modelo nunca recebe.
+fn credential(name: &OsStr) -> bool {
+    credentials::credential_env_vars().any(|var| name == OsStr::new(var))
 }
 
 /// Como o comando terminou.
