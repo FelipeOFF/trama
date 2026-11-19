@@ -126,7 +126,11 @@ async fn the_persisted_agent_model_keeps_its_effort_ahead_of_invalid_settings() 
             .idle("sess-1", "end_turn"),
     ]);
     let env = Env::with_agent(&server, &fake).await;
-    std::fs::write(env.runtime.instance().settings(), r#"{"model": 5}"#).unwrap();
+    std::fs::write(
+        env.runtime.instance().settings(),
+        r#"{"model": "sem-provider"}"#,
+    )
+    .unwrap();
     let chosen: ModelSpec = "claude-agent/default[effort=high]".parse().unwrap();
     let (_, first) = finish(start(&env, Prompt::text("Oi").with_model(chosen.clone())).await).await;
     let other = env.reopen_with_agent(&server, &fake).await;

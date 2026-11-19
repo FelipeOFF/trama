@@ -34,7 +34,11 @@ async fn the_agent_model_flag_overrides_invalid_settings_and_persists_its_effort
     let cli = Cli::new();
     let agent = ClaudeAgent::new(&script([chunk("msg-1", "Olá"), idle("end_turn")]));
     std::fs::create_dir_all(cli.instance()).unwrap();
-    std::fs::write(cli.instance().join("settings.json"), r#"{"model": 5}"#).unwrap();
+    std::fs::write(
+        cli.instance().join("settings.json"),
+        r#"{"model": "sem-provider"}"#,
+    )
+    .unwrap();
 
     let result = output(
         cli.bare()
