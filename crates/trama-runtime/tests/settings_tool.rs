@@ -262,7 +262,7 @@ async fn set_writes_the_value_in_the_file_of_the_scope_and_says_it_holds_from_th
         .await;
 
     sandbox.assert_ok_mentions(&workspace.display().to_string());
-    sandbox.assert_ok_mentions("next turn");
+    sandbox.assert_ok_mentions("next round");
     jev.assert_ok_mentions(&instance.display().to_string());
     assert_eq!(
         Project::read(&workspace),
@@ -363,7 +363,7 @@ async fn unset_removes_the_key_from_the_file_of_the_scope_and_the_other_file_sho
         .await;
 
     removed.assert_ok_mentions("Removed `/auto_resume`");
-    removed.assert_ok_mentions("next turn");
+    removed.assert_ok_mentions("next round");
     assert_eq!(Project::read(&workspace), Some(json!({})));
     assert_eq!(effective.json()["source"], "instance");
     assert_eq!(effective.json()["value"], false);
@@ -459,7 +459,7 @@ fn terminal_descriptions(server: &TestServer) -> Vec<String> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_setting_changed_by_the_tool_holds_from_the_next_turn_on() {
+async fn a_setting_changed_by_the_tool_holds_from_the_next_round_on() {
     let project = Project::new().await;
 
     project
@@ -467,7 +467,7 @@ async fn a_setting_changed_by_the_tool_holds_from_the_next_turn_on() {
             "op": "set", "path": "/sandbox/enabled", "value": true, "scope": "instance",
         }))
         .await
-        .assert_ok_mentions("next turn");
+        .assert_ok_mentions("next round");
     project.server.reply(Reply::sse(
         message_start("msg_3", 10) + &text_block(0, &["Ok."]) + &message_end("end_turn", 1),
     ));
@@ -475,16 +475,16 @@ async fn a_setting_changed_by_the_tool_holds_from_the_next_turn_on() {
 
     let descriptions = terminal_descriptions(&project.server);
     assert_eq!(descriptions.len(), 3, "{descriptions:?}");
-    assert_eq!(descriptions[0], descriptions[1]);
     assert!(
-        !descriptions[1].contains("## Sandbox"),
+        !descriptions[0].contains("## Sandbox"),
+        "{}",
+        descriptions[0]
+    );
+    assert_eq!(descriptions[1], descriptions[2]);
+    assert!(
+        descriptions[1].contains("## Sandbox"),
         "{}",
         descriptions[1]
-    );
-    assert!(
-        descriptions[2].contains("## Sandbox"),
-        "{}",
-        descriptions[2]
     );
 }
 

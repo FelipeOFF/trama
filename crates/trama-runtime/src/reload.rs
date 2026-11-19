@@ -1,0 +1,91 @@
+//! O que o turno de provider relê das settings no começo de cada rodada (H53).
+//!
+//! As settings do turno valem a partir da rodada que as lê: o sandbox e o limite do terminal nas
+//! chamadas dela, a retomada automática no fim do stream dela e a compactação antes do request
+//! dela. O provider do turno é montado de novo quando a seção `providers.<id>` dele muda, e o
+//! request da rodada já sai por ele. O modelo do turno não muda.
+//!
+//! Um arquivo que mudou para uma versão que não vale fica na última versão válida
+//! ([`crate::settings::LiveSettings`]); um valor que o turno não consegue usar mantém o que valia.
+//! Os dois saem em [`TurnEvent::SettingsRejected`], uma vez cada.
+
+use std::collections::HashSet;
+
+use serde_json::Value;
+
+use crate::model::TurnModel;
+use crate::provider_turn::TurnSettings;
+use crate::providers;
+use crate::round::TurnContext;
+use crate::{RuntimeError, TurnEvent};
+
+/// O que as rodadas de um turno leram das settings.
+#[derive(Debug)]
+pub struct Reload {
+    /// As settings do turno que valem agora.
+    pub settings: TurnSettings,
+    /// A seção do provider do turno na última leitura, `null` sem seção; `None` antes da primeira
+    /// rodada.
+    provider: Option<Value>,
+    /// Os problemas já avisados no turno.
+    warned: HashSet<String>,
+}
+
+impl Reload {
+    /// Começa com as settings com que o turno foi preparado.
+    pub fn new(settings: TurnSettings) -> Self {
+        Self {
+            settings,
+            provider: None,
+            warned: HashSet::new(),
+        }
+    }
+
+    /// Relê as settings para a rodada que começa e avisa das mudanças que não valem.
+    pub fn round(
+        &mut self,
+        context: &mut TurnContext,
+        model: &mut TurnModel,
+    ) -> Result<(), RuntimeError> {
+        let settings = context
+            .inner
+            .live_settings(context.settings_root.as_deref())?;
+        for rejected in context.inner.live.take_rejected() {
+            tracing::warn!(file = %rejected.file.display(), "settings file rejected; keeping its last valid version");
+            context.notify(rejected.into());
+        }
+        match TurnSettings::read(&settings) {
+            Ok(read) => self.settings = read,
+            Err(error) => self.warn(context, error.to_string()),
+        }
+        context.auto_resume = self.settings.auto_resume;
+        context.terminal = self.settings.terminal;
+        let id = context.turn.model.provider_id.clone();
+        let section = settings
+            .get_at::<Value>(&[providers::SECTION, &id])
+            .ok()
+            .flatten()
+            .unwrap_or(Value::Null);
+        let changed = self
+            .provider
+            .replace(section.clone())
+            .is_some_and(|previous| previous != section);
+        if changed {
+            match context.inner.providers.build(&id, &settings) {
+                Ok(provider) => model.provider = provider,
+                Err(error) => self.warn(context, error.to_string()),
+            }
+        }
+        Ok(())
+    }
+
+    /// Avisa um problema que o turno ainda não avisou.
+    fn warn(&mut self, context: &TurnContext, problem: String) {
+        if self.warned.insert(problem.clone()) {
+            tracing::warn!(%problem, "settings value rejected; the turn keeps what it had");
+            context.notify(TurnEvent::SettingsRejected {
+                problems: vec![problem],
+            });
+        }
+    }
+}

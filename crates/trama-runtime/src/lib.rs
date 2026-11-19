@@ -51,8 +51,14 @@
 //! `settings.schema.json` publicado para a pessoa e para o agente (H44), e
 //! [`Runtime::check_settings`] confere os arquivos e as settings mescladas sem rodar turno. No
 //! turno de provider, o modelo lê e muda as settings pela tool `trama_settings` (H45), que confere
-//! cada mudança do mesmo jeito antes de gravar o arquivo; a mudança vale do próximo turno em
-//! diante.
+//! cada mudança do mesmo jeito antes de gravar o arquivo.
+//!
+//! Uma mudança nos arquivos de settings vale na hora no processo, venha ela da `trama_settings`,
+//! das tools de edição, do terminal ou da pessoa (H53): cada rodada do turno de provider relê as
+//! settings, e o turno de agente que a fila abre sobe de novo o agente declarado cuja declaração
+//! mudou. Um arquivo que muda para uma versão que não vale deixa o processo com a última versão
+//! válida dele, e o turno avisa em [`TurnEvent::SettingsRejected`]; uma edição do modelo que deixa
+//! as settings com problemas os recebe no resultado da tool.
 //!
 //! O Claude Agent é um provider próprio, [`CLAUDE_AGENT`], cujo modelo é a config option de
 //! modelo da sessão: o agente externo roda o turno inteiro pelo ACP. As settings declaram outros
@@ -95,6 +101,7 @@ mod provider_turn;
 mod providers;
 mod recorder;
 mod regular_file;
+mod reload;
 mod repeat_guard;
 mod reply;
 mod round;

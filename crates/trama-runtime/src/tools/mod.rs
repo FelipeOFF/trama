@@ -130,6 +130,8 @@ pub struct ToolOutput {
     pub is_error: bool,
     /// Candidatos lidos no disco; só são marcados como entregues quando o resultado é aceito.
     pub(crate) instructions: Vec<crate::nested::Found>,
+    /// Os caminhos reais que a chamada leu ou gravou.
+    pub(crate) touched: Vec<PathBuf>,
 }
 
 impl ToolOutput {
@@ -138,6 +140,7 @@ impl ToolOutput {
             content: content.into(),
             is_error: false,
             instructions: Vec::new(),
+            touched: Vec::new(),
         }
     }
 
@@ -146,6 +149,7 @@ impl ToolOutput {
             content: content.into(),
             is_error: true,
             instructions: Vec::new(),
+            touched: Vec::new(),
         }
     }
 
@@ -155,6 +159,7 @@ impl ToolOutput {
         touched: &[PathBuf],
     ) -> Self {
         self.instructions = instructions.collect(touched);
+        self.touched = touched.to_vec();
         self
     }
 }

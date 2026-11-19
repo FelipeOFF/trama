@@ -610,3 +610,43 @@ async fn apply_patch_called_with_a_json_input_asks_for_the_patch_as_text() {
         .answer(thread, "call_1")
         .assert_refused("plain text");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_edit_that_leaves_the_settings_invalid_gives_the_problems_back_to_the_model() {
+    let project = Project::new().await;
+    project.file(
+        ".trama/settings.json",
+        r#"{ "sandbox": { "enabled": false } }"#,
+    );
+    let file = fs::canonicalize(project.path(".trama/settings.json")).unwrap();
+
+    let valid = project
+        .edit(json!({ "path": ".trama/settings.json", "edits": [
+            { "old_string": "false", "new_string": "true" },
+        ] }))
+        .await;
+    let edited = project
+        .edit(json!({ "path": ".trama/settings.json", "edits": [
+            { "old_string": "\"enabled\"", "new_string": "\"enable\"" },
+        ] }))
+        .await;
+    let patched = project
+        .patch(
+            "*** Begin Patch\n*** Update File: .trama/settings.json\n@@\n-{ \"sandbox\": { \
+             \"enable\": true } }\n+{ \"model\": \n*** End Patch",
+        )
+        .await;
+
+    assert_eq!(
+        valid,
+        Answer {
+            content: "Edited `.trama/settings.json` with 1 edits.".to_owned(),
+            is_error: false,
+        }
+    );
+    edited.assert_ok_mentions("a chave `enable` não existe");
+    edited.assert_ok_mentions(&file.display().to_string());
+    edited.assert_ok_mentions("Trama keeps using the last valid version");
+    patched.assert_ok_mentions("não são um objeto JSON");
+    patched.assert_ok_mentions(&file.display().to_string());
+}

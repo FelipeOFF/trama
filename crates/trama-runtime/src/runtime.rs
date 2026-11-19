@@ -21,7 +21,7 @@ use crate::options::LeaseTiming;
 use crate::owner::{self, Prepared};
 use crate::provider_turn::TurnSettings;
 use crate::providers::Providers;
-use crate::settings;
+use crate::settings::{self, LiveSettings};
 use crate::thread_title::{SentModel, Titles};
 use crate::tools::ToolSet;
 use crate::turn::Cancel;
@@ -63,6 +63,8 @@ pub struct Inner {
     pub temp_dir: PathBuf,
     /// As settings dadas na hora, na frente das dos arquivos.
     pub settings: Vec<(String, Value)>,
+    /// A última versão válida de cada arquivo de settings, que os turnos leem (H53).
+    pub live: LiveSettings,
 }
 
 /// O workspace aberto num diretório.
@@ -93,6 +95,14 @@ impl Inner {
     /// hora.
     pub fn settings(&self, workspace_root: Option<&Path>) -> Result<Settings, RuntimeError> {
         Ok(self.given(Settings::load(self.settings_files(workspace_root))?))
+    }
+
+    /// As settings que valem no processo (H53): as da instância com as do workspace nesta raiz,
+    /// cada arquivo na versão atual ou, quando ela não vale, na última versão válida, e as dadas na
+    /// hora na frente delas.
+    pub fn live_settings(&self, workspace_root: Option<&Path>) -> Result<Settings, RuntimeError> {
+        let files = self.live.read(self.settings_files(workspace_root))?;
+        Ok(self.given(files))
     }
 
     /// As settings dos arquivos com as dadas na hora na frente delas.
@@ -149,6 +159,7 @@ impl Runtime {
                 tools: Arc::new(ToolSet::native()),
                 temp_dir: options.temp_dir,
                 settings: options.settings,
+                live: LiveSettings::default(),
             }),
         })
     }
@@ -300,7 +311,7 @@ impl Runtime {
         thread_model: Option<ModelRef>,
         requested: Option<ModelSpec>,
     ) -> Result<(ModelRef, Prepared), RuntimeError> {
-        let settings = self.inner.settings(workspace_root.as_deref())?;
+        let settings = self.inner.live_settings(workspace_root.as_deref())?;
         let chosen =
             model::choose(&self.inner.providers, &settings, thread_model, requested).await?;
         let agent = self

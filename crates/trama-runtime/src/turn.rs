@@ -14,6 +14,7 @@ use trama_core::{
 use trama_db::{SyncWarning, TurnRecord};
 use trama_llm::CancellationToken;
 
+use crate::settings::Rejected;
 use crate::{ElicitationPrompt, ModelSpec, PermissionPrompt, RuntimeError};
 
 /// O que a pessoa manda a uma thread: os blocos e, quando ela escolhe, o modelo do turno.
@@ -156,6 +157,18 @@ pub enum TurnEvent {
     /// O sync do checkout depois do turno do agente externo falhou; as mudanças dele entram no
     /// próximo sync.
     SyncFailed { message: String },
+    /// Uma mudança nas settings não vale, e o turno segue com o que valia antes (H53): um arquivo
+    /// que mudou para uma versão que não vale, que fica na última versão válida, ou um valor que o
+    /// turno não consegue usar. Cada problema diz a chave e o arquivo. Sai uma vez por mudança.
+    SettingsRejected { problems: Vec<String> },
+}
+
+impl From<Rejected> for TurnEvent {
+    fn from(rejected: Rejected) -> Self {
+        Self::SettingsRejected {
+            problems: rejected.problems,
+        }
+    }
 }
 
 /// O que aconteceu com um prompt mandado a uma thread que já existe.

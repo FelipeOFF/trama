@@ -8,7 +8,12 @@
 //! os headers dos providers e o ambiente dos agentes, voltam redigidos.
 //!
 //! A tool só existe no turno de provider: um agente externo edita os arquivos pelas próprias
-//! tools. A mudança vale do próximo turno em diante, porque cada turno lê as settings ao começar.
+//! tools. A mudança vale na hora, a partir da próxima rodada do turno, porque cada rodada relê as
+//! settings (H53).
+//!
+//! O [`SettingsAccess`] também confere as settings depois de uma edição do `edit_file` ou do
+//! `apply_patch` num arquivo de settings da thread, e os problemas voltam ao modelo no resultado
+//! dela.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -35,8 +40,7 @@ const DOCUMENTATION: &str = include_str!("../../../../docs/settings.md");
 /// O começo e o fim da tabela de chaves da documentação, que repete o schema.
 const TABLE: (&str, &str) = ("<!-- chaves:início -->", "<!-- chaves:fim -->");
 
-const NEXT_TURN: &str =
-    "The change takes effect from the next turn; this turn keeps the settings it started with.";
+const TAKES_EFFECT: &str = "The change takes effect right away, from the next round of this turn.";
 
 const DESCRIPTION: &str = "Reads and changes the person's Trama settings: the JSON file of the \
 instance and the one of the workspace. Use it only when the person asks to see or change a \
@@ -58,7 +62,8 @@ there. Every change is checked before anything is written: an invalid value, a k
 does not have or a key only the instance file takes is refused. Secrets never go in the \
 settings: API keys and logins are stored with `trama auth login`. Provider header values and \
 agent environment variables come back redacted; set each one by its own path. A change takes \
-effect from the next turn. Do not read or edit the settings files with other tools.";
+effect right away, from the next round of this turn. Do not read or edit the settings files with \
+other tools.";
 
 /// O que a tool enxerga das settings do turno: o runtime, com os arquivos da instância e as
 /// settings dadas na hora, e a raiz do workspace da thread.
@@ -89,6 +94,34 @@ impl SettingsAccess {
             .ok_or_else(|| {
                 "This thread has no workspace, so it has no workspace settings file.".to_owned()
             })
+    }
+
+    /// Os problemas das settings depois de uma edição que tocou um arquivo de settings da thread,
+    /// para o modelo corrigir na mesma rodada (H53). `None` quando a edição não tocou nenhum ou as
+    /// settings valem.
+    pub async fn edited(&self, touched: &[PathBuf]) -> Option<String> {
+        let files = self.files();
+        let real = |file: &Path| std::fs::canonicalize(file).unwrap_or_else(|_| file.to_path_buf());
+        if !files.iter().any(|(_, file)| touched.contains(&real(file))) {
+            return None;
+        }
+        let problems: Vec<String> =
+            match settings_check::check(&self.inner, self.workspace_root.as_deref()).await {
+                Ok(check) => check.problems.iter().map(ToString::to_string).collect(),
+                Err(error) => vec![error.to_string()],
+            };
+        if problems.is_empty() {
+            return None;
+        }
+        let listed: Vec<String> = problems
+            .iter()
+            .map(|problem| format!("- {problem}"))
+            .collect();
+        Some(format!(
+            "The settings check found problems after this edit. Until they are fixed, Trama keeps \
+             using the last valid version of a settings file that does not hold:\n{}",
+            listed.join("\n")
+        ))
     }
 
     /// As settings de cada arquivo, lidas agora.
@@ -376,7 +409,7 @@ async fn change(access: &SettingsAccess, input: Input) -> Result<String, String>
             file.display()
         ),
     };
-    Ok(format!("{done} {NEXT_TURN}"))
+    Ok(format!("{done} {TAKES_EFFECT}"))
 }
 
 /// Uma mudança num arquivo de settings: `value` no caminho, ou o caminho tirado sem ele.

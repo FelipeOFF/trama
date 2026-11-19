@@ -14,6 +14,7 @@
 //! Nos builds de debug, ler uma chave que o schema não descreve para o processo, para o código
 //! não ler uma setting sem documentação.
 
+mod live;
 mod schema;
 #[cfg(debug_assertions)]
 mod shape;
@@ -26,6 +27,7 @@ use serde_json::{Map, Value};
 
 use crate::{providers, regular_file};
 
+pub use live::{LiveSettings, Rejected};
 pub use schema::{SCHEMA, Scope, SettingsSchema};
 
 /// O nome do arquivo de settings, no diretório da instância e no `.trama` do workspace.

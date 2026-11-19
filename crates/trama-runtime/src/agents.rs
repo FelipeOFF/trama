@@ -200,6 +200,22 @@ impl Agents {
         Ok(Some(Ok(agent)))
     }
 
+    /// O agente do turno que a fila abre depois de um turno do `provider` (H53): o declarado sobe
+    /// de novo quando a declaração dele mudou nas settings, e o processo anterior acaba quando os
+    /// turnos e as sessões que ainda o usam terminam. Sem uma declaração que valha, fica o agente
+    /// do turno anterior.
+    pub async fn reload(
+        &self,
+        provider: &str,
+        agent: Result<Agent, Failure>,
+        settings: &Settings,
+    ) -> Result<Agent, Failure> {
+        match declared(settings, provider) {
+            Ok(Some(declaration)) => self.declared(provider, declaration).await,
+            _ => agent,
+        }
+    }
+
     /// O Claude Agent do runtime, subindo-o na primeira vez. Quem chega enquanto ele sobe espera
     /// e usa o mesmo.
     async fn claude(&self) -> Result<Agent, Failure> {
