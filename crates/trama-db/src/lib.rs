@@ -7,6 +7,7 @@ mod adoption;
 mod availability;
 mod batch;
 mod compaction;
+mod compactions;
 mod content;
 mod db;
 mod error;

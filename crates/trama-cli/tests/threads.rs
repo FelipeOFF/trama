@@ -6,7 +6,7 @@
 
 mod common;
 
-use common::anthropic::{message_end, message_start, text_block};
+use common::anthropic::{compaction_block, message_end, message_start, text_block};
 use common::{Cli, Reply, TestServer, output, output_with_stdin, stderr, stdout};
 use serde_json::{Value, json};
 use trama_core::ThreadId;
@@ -311,4 +311,60 @@ async fn thread_show_of_an_unknown_thread_exits_with_one() {
 
     assert_eq!(run.status.code(), Some(1));
     assert!(stderr(&run).contains("não existe"), "{}", stderr(&run));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_compacted_thread_shows_the_marker_in_run_and_in_thread_show() {
+    let server = TestServer::start().await;
+    server.reply(Reply::sse(
+        message_start("msg_1", 12)
+            + &compaction_block(0, Some("Resumo da conversa."))
+            + &text_block(1, &["Primeira"])
+            + &message_end("end_turn", 3),
+    ));
+    let cli = Cli::new();
+    let run = output(cli.trama(&server).args(["run", "Oi"])).await;
+    assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
+    assert!(
+        stderr(&run).contains("· a thread foi compactada (nativa da Anthropic)"),
+        "{}",
+        stderr(&run)
+    );
+    let db = cli.db();
+    let workspace = db.list_workspaces().unwrap()[0].id;
+    let thread = db.list_threads(workspace, false).unwrap()[0].id;
+    let thread_arg = thread.to_string();
+
+    let text = output(cli.trama(&server).args(["thread", "show", &thread_arg])).await;
+    let json = output(
+        cli.trama(&server)
+            .args(["thread", "show", "--json", &thread_arg]),
+    )
+    .await;
+
+    assert_eq!(text.status.code(), Some(0), "{}", stderr(&text));
+    assert_eq!(
+        stdout(&text),
+        format!(
+            "thread {thread} · (sem título) · idle\n\
+             \n\
+             ── turno 1 · completed · end_turn · anthropic/claude-opus-5-5\n\
+             \n\
+             pessoa:\nOi\n\
+             \n\
+             ── compactação · nativa da Anthropic · os requests seguintes partem daqui\n\
+             Resumo da conversa.\n\
+             \n\
+             assistente:\nPrimeira\n"
+        )
+    );
+    let shown: Value = serde_json::from_str(&stdout(&json)).unwrap();
+    let turn = &shown["turns"][0];
+    let compactions = turn["compactions"].as_array().unwrap();
+    assert_eq!(compactions.len(), 1);
+    assert_eq!(compactions[0]["method"], "anthropic");
+    assert_eq!(compactions[0]["summary"], "Resumo da conversa.");
+    assert_eq!(compactions[0]["through"], turn["messages"][0]["id"]);
+    assert!(compactions[0]["id"].is_string());
+    assert!(compactions[0]["created_at"].is_i64());
 }

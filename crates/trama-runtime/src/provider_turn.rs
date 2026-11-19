@@ -3,17 +3,18 @@
 //! tool, e o fim do último stream fecha o turno. O turno fica reservado para o runtime enquanto
 //! anda (H10), e um limite de uso com horário de volta o deixa em `waiting` até lá (H07, D17).
 
+use std::ops::ControlFlow;
 use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::sync::mpsc;
 use trama_core::{Timestamp, TokenUsage, Turn, TurnState};
-use trama_db::{Transcript, TurnReply};
+use trama_db::TurnReply;
 use trama_llm::{CancellationToken, Failure, Outcome, Request};
 
+use crate::compaction::{Compactor, View};
 use crate::lease;
 use crate::model::TurnModel;
-use crate::projection;
 use crate::round::{self, Round, RoundEnd, TurnContext};
 use crate::runtime::Inner;
 use crate::system_prompt;
@@ -108,6 +109,7 @@ async fn rounds(
         root,
         auto_resume: settings.auto_resume,
     };
+    let compactor = Compactor::for_turn(&context.turn, &model);
     let mut usage = None;
     let mut retry_attempts = 0;
     loop {
@@ -116,35 +118,65 @@ async fn rounds(
             .db
             .run(move |db| db.load_transcript(thread))
             .await?;
-        let mut request = request(&context, &model, transcript, &system);
+        let build = |view| request(&context, &model, view, &system);
+        let prepared = compactor
+            .prepare(&context, &model, transcript, build)
+            .await?;
+        usage = added(usage, prepared.usage);
+        let Some(mut request) = prepared.request else {
+            return close(
+                &context.inner,
+                &context.turn,
+                None,
+                TurnState::Cancelled,
+                usage,
+            )
+            .await;
+        };
         request.retry_attempts = retry_attempts;
         let mut round = Round::new(&context);
         let end = round
             .run(model.provider.stream(request, context.cancel.clone()))
             .await;
         usage = added(usage, round.usage());
-        let (reply, state) = match end? {
-            RoundEnd::Tools => {
-                retry_attempts = 0;
-                continue;
-            }
-            RoundEnd::Retry { attempt, wait } => {
-                retry_attempts = attempt;
-                tokio::select! {
-                    () = tokio::time::sleep(wait) => continue,
-                    () = context.cancel.cancelled() => (None, TurnState::Cancelled),
-                }
-            }
-            RoundEnd::Wait { resume_at, reply } => {
-                if wait_for_limit(&context, reply, resume_at, usage).await? {
-                    continue;
-                }
-                (None, TurnState::Cancelled)
-            }
-            RoundEnd::Close { state, reply } => (reply, state),
+        let end = end?;
+        Compactor::finish_round(&context, round.take_compacted(), prepared.through, &end).await?;
+        let ControlFlow::Break((reply, state)) =
+            after_round(&context, end, usage, &mut retry_attempts).await?
+        else {
+            continue;
         };
         return close(&context.inner, &context.turn, reply, state, usage).await;
     }
+}
+
+async fn after_round(
+    context: &TurnContext,
+    end: RoundEnd,
+    usage: Option<TokenUsage>,
+    retry_attempts: &mut u32,
+) -> Result<ControlFlow<(Option<TurnReply>, TurnState)>, RuntimeError> {
+    let closing = match end {
+        RoundEnd::Tools => {
+            *retry_attempts = 0;
+            return Ok(ControlFlow::Continue(()));
+        }
+        RoundEnd::Retry { attempt, wait } => {
+            *retry_attempts = attempt;
+            tokio::select! {
+                () = tokio::time::sleep(wait) => return Ok(ControlFlow::Continue(())),
+                () = context.cancel.cancelled() => (None, TurnState::Cancelled),
+            }
+        }
+        RoundEnd::Wait { resume_at, reply } => {
+            if wait_for_limit(context, reply, resume_at, usage).await? {
+                return Ok(ControlFlow::Continue(()));
+            }
+            (None, TurnState::Cancelled)
+        }
+        RoundEnd::Close { state, reply } => (reply, state),
+    };
+    Ok(ControlFlow::Break(closing))
 }
 
 /// Espera o limite de uso voltar (H07, D17): grava o turno em `waiting` com a resposta e o uso até
@@ -195,17 +227,16 @@ async fn until(context: &TurnContext, resume_at: Timestamp) -> bool {
     }
 }
 
-/// O request da rodada, montado do transcript gravado, com o prompt de sistema e as tools do
-/// turno.
-fn request(
-    context: &TurnContext,
-    model: &TurnModel,
-    transcript: Transcript,
-    system: &str,
-) -> Request {
+/// O request da rodada, montado da thread como o último marcador a deixa, com o prompt de sistema
+/// e as tools do turno.
+fn request(context: &TurnContext, model: &TurnModel, view: View, system: &str) -> Request {
     let turn = &context.turn;
-    let messages = projection::messages(transcript);
-    let mut request = Request::new(&turn.model.model_id, messages, model.max_output_tokens());
+    let mut request = Request::new(
+        &turn.model.model_id,
+        view.messages,
+        model.max_output_tokens(),
+    );
+    request.compacted = view.native;
     request.thinking = model.thinking();
     request.system = Some(system.to_owned());
     request.thread = Some(turn.thread_id);
