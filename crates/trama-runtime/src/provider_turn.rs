@@ -20,6 +20,7 @@ use crate::reload::Reload;
 use crate::repeat_guard::{self, RepeatGuard, Verdict};
 use crate::round::{self, Round, RoundEnd, TurnContext};
 use crate::runtime::Inner;
+use crate::skills::{self, SkillSettings};
 use crate::system_prompt;
 use crate::tools::{self, TerminalSettings};
 use crate::{RuntimeError, Settings, SettingsError, TurnEvent, TurnOutcome};
@@ -181,8 +182,18 @@ async fn start(
     let workspace_root = settings_root.clone().unwrap_or_else(|| root.clone());
     owner::read_queue(&inner, &turn, &events).await?;
     let (system, instructions) = system_prompt::for_turn(&inner, &turn).await?;
+    let skill_settings = SkillSettings::read(&inner.live_settings(settings_root.as_deref())?)?;
+    let window = model.model.context_window;
+    let (skills, listing) = skills::for_turn(&inner, &turn, &skill_settings, window).await?;
+    let mut tools = inner.tools.for_model(model.model.freeform_tools);
+    let system = if let Some(listing) = listing {
+        format!("{system}\n\n{listing}")
+    } else {
+        tools = tools.without(tools::skill::NAME);
+        system
+    };
     let context = TurnContext {
-        tools: Arc::new(inner.tools.for_model(model.model.freeform_tools)),
+        tools: Arc::new(tools),
         inner,
         turn,
         cancel,
@@ -193,6 +204,7 @@ async fn start(
         instructions,
         auto_resume: settings.auto_resume,
         terminal: settings.terminal,
+        skills,
     };
     Ok((context, system))
 }

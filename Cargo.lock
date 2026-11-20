@@ -2682,6 +2682,7 @@ dependencies = [
  "trama-acp",
  "trama-core",
  "trama-db",
+ "trama-extensions",
  "trama-jev",
  "trama-llm",
  "url",

@@ -58,6 +58,7 @@ Uma mudança nos arquivos vale na hora no processo que está rodando, venha ela 
 - `auto_resume`, `sandbox.enabled`, `terminal.max_timeout_ms` e `compaction.*`: na próxima rodada, com o terminal nas chamadas que começam nela;
 - `providers.<id>`: no próximo request, com o provider montado de novo;
 - `agents.<id>`: no próximo turno do agente, que sobe de novo; o turno em andamento termina no processo antigo.
+- `skills.*`: no próximo turno, que lê as pastas de skills de novo.
 
 Quem executa o turno também vê a mudança que chega com uma mensagem na fila. Um arquivo que muda para uma versão que não vale (JSON quebrado, chave desconhecida, valor fora do schema ou chave só da instância no workspace) não derruba o turno: o processo segue com a última versão válida dele e avisa uma vez no stderr, com a chave e o arquivo. Um valor que o turno não consegue usar, como um provider custom sem `api`, mantém o que valia, também com aviso. Sem versão válida anterior, o comando sai com 2.
 
@@ -103,6 +104,9 @@ Escopo **instância** quer dizer que a chave só vale no arquivo da instância; 
 | `providers.<id>.websocket_url` | texto | o do provider | instância e workspace | O endereço do WebSocket da Responses API. Vale no openai e no chatgpt. |
 | `sandbox` | objeto | — | instância e workspace | O sandbox da tool `terminal`. |
 | `sandbox.enabled` | bool | `false` | instância e workspace | Roda cada comando da tool `terminal` no sandbox do macOS: o comando lê tudo e usa a rede, mas só escreve no checkout, na pasta temporária e nos caches de pacote, e a config, os hooks e os attributes do git ficam só leitura. Onde não há sandbox, o terminal recusa rodar. O `--sandbox` do `trama run` liga o sandbox no processo. |
+| `skills` | objeto | — | instância e workspace | As skills que o modelo vê no prompt de sistema e carrega pela tool `skill`. |
+| `skills.directories` | lista de texto | `["~/.agents/skills","~/.claude/skills",".trama/skills",".agents/skills",".claude/skills"]` | instância e workspace | As pastas de skills. Uma com caminho absoluto ou começada por `~` é pessoal; uma relativa é do projeto, procurada na raiz do checkout e na de cada repositório dele. Cada pasta com `SKILL.md` dentro delas, em qualquer profundidade, é uma skill, e a busca não desce além dela. Num nome repetido, a skill do projeto vence a pessoal, e dentro de cada nível vale a ordem da lista. A mesma pasta real achada por dois caminhos conta uma vez. A lista é lida de novo a cada turno. |
+| `skills.listing_budget` | número ≥ 0 | `0.01` | instância e workspace | A fração da janela de contexto do modelo que a listagem das skills ocupa no prompt de sistema, contando 4 caracteres por token, ou 200 mil tokens quando o catálogo do provider não informa a janela. Acima dela, saem as descrições das skills menos invocadas em todas as threads, e os nomes ficam todos. |
 | `terminal` | objeto | — | instância e workspace | A tool `terminal`. |
 | `terminal.max_timeout_ms` | inteiro ≥ 0 | `0` | instância e workspace | O maior tempo de cada comando da tool `terminal`, em milissegundos; o `timeout_ms` da chamada só encurta esse limite. 0 é sem limite. |
 <!-- chaves:fim -->

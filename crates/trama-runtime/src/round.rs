@@ -13,6 +13,7 @@ use trama_llm::{CancellationToken, EventStream, Failure, Outcome, StreamEnd, Str
 
 use crate::recorder::Recorder;
 use crate::runtime::Inner;
+use crate::skills::TurnSkills;
 use crate::tools::{
     Calls, NestedInstructions, Pages, SettingsAccess, TerminalContext, TerminalSettings,
     ToolContext, ToolSet,
@@ -37,6 +38,8 @@ pub struct TurnContext {
     pub auto_resume: bool,
     /// O que as settings do workspace decidem nos comandos do terminal.
     pub terminal: TerminalSettings,
+    /// As skills do turno, que a tool `skill` carrega.
+    pub skills: TurnSkills,
 }
 
 impl TurnContext {
@@ -58,6 +61,7 @@ impl TurnContext {
                 Arc::clone(&self.inner),
                 self.settings_root.clone(),
             )),
+            skills: Some(self.skills.clone()),
         }
     }
 
