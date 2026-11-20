@@ -12,9 +12,9 @@ use std::fs;
 use common::anthropic::{message_end, message_start, text_block};
 use common::{Env, KEY, Reply, TestServer, finish, tool_use_block, without_agent};
 use serde_json::{Value, json};
-use trama_core::{StopReason, ThreadId, TurnState};
+use trama_core::{ContentBlock, HookNoticeKind, StopReason, ThreadId, TurnState};
 use trama_runtime::secrets::{SecretName, Secrets};
-use trama_runtime::{Instance, Options};
+use trama_runtime::{Instance, Options, TurnEvent};
 
 const TOKEN: &str = "ghp_segredo_do_cofre";
 
@@ -129,6 +129,88 @@ async fn a_long_tool_output_keeps_its_pages_without_the_vault_values() {
         .unwrap();
     assert!(first.contains("token=[redacted:GITHUB_TOKEN]"), "{first}");
     assert!(!first.contains(TOKEN));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hook_notice_shows_and_keeps_no_vault_value() {
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    env.runtime
+        .secrets()
+        .set(&name("GITHUB_TOKEN"), TOKEN)
+        .await
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let hook = dir.path().join("hook.sh");
+    fs::write(
+        &hook,
+        format!(
+            "#!/bin/sh\necho '{{\"systemMessage\": \"o token é {TOKEN}\", \
+             \"hookSpecificOutput\": {{\"hookEventName\": \"PreToolUse\", \
+             \"additionalContext\": \"use {TOKEN}\"}}}}'\n"
+        ),
+    )
+    .unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let command = format!("'{}'", hook.display());
+    settings(
+        &env,
+        &json!({ "hooks": { "PreToolUse": [{
+            "matcher": "Bash",
+            "hooks": [{ "type": "command", "command": command }]
+        }] } }),
+    );
+    server.reply(tool_call("terminal", &json!({ "command": "echo oi" })));
+    server.reply(answer("Pronto."));
+
+    let (events, outcome) = finish(env.start("Rode o comando").await).await;
+
+    let shown: Vec<String> = events
+        .iter()
+        .filter_map(|event| match event {
+            TurnEvent::Hook(notice) => Some(notice.text.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            "o token é [redacted:GITHUB_TOKEN]",
+            "use [redacted:GITHUB_TOKEN]"
+        ]
+    );
+    let recorded = env
+        .other_connection()
+        .load_transcript(outcome.turn.thread_id)
+        .unwrap();
+    let kept: Vec<_> = recorded
+        .turns
+        .iter()
+        .flat_map(|record| &record.messages)
+        .flat_map(|message| &message.content)
+        .filter_map(|block| match block {
+            ContentBlock::Hook(notice) => Some((notice.kind, notice.text.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        kept,
+        [
+            (
+                HookNoticeKind::Message,
+                "o token é [redacted:GITHUB_TOKEN]".to_owned()
+            ),
+            (
+                HookNoticeKind::Context,
+                "use [redacted:GITHUB_TOKEN]".to_owned()
+            ),
+        ]
+    );
+    assert!(!sent(&server).contains(TOKEN));
+    assert!(!transcript(&env, outcome.turn.thread_id).contains(TOKEN));
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -68,6 +68,7 @@ impl TurnContext {
                 self.turn.thread_id,
                 self.root.clone(),
                 self.events.clone(),
+                self.inner.secrets.clone(),
             ),
         }
     }
