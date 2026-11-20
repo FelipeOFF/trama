@@ -8,6 +8,10 @@
 //! uma vez. O nome vem do frontmatter, com o nome da pasta como padrão, e a descrição, com a
 //! primeira linha do corpo como padrão.
 //!
+//! A busca segue symlinks, mas, como nas instruções (H34 do grill do M4), uma pasta ou um
+//! `SKILL.md` do projeto cujo caminho real fica fora da raiz onde foi achado não entra; as
+//! pessoais seguem symlinks para qualquer destino.
+//!
 //! O que está errado num `SKILL.md` vira um [`SkillProblem`], sem derrubar as outras skills: um
 //! frontmatter que não vale deixa a skill sem campos, e um arquivo grande demais ou que não é texto
 //! fica de fora.
@@ -170,7 +174,8 @@ pub struct Catalog {
 }
 
 impl Catalog {
-    /// Lê as skills das pastas, com as do projeto procuradas em cada raiz, na ordem das raízes.
+    /// Lê as skills das pastas, com as do projeto procuradas em cada raiz, na ordem das raízes,
+    /// e limitadas ao caminho real dentro dela.
     pub fn load(directories: &[SkillDirectory], roots: &[&Path]) -> Self {
         let mut scan = Scan::default();
         let mut seen_roots = HashSet::new();
@@ -180,22 +185,25 @@ impl Catalog {
             .filter(|root| seen_roots.insert(*root))
             .collect();
         let project = roots.iter().flat_map(|root| {
+            let root = *root;
             directories
                 .iter()
                 .filter_map(move |directory| match directory {
-                    SkillDirectory::Project(path) => Some(root.join(path)),
+                    SkillDirectory::Project(path) => Some((root, root.join(path))),
                     SkillDirectory::Personal(_) => None,
                 })
         });
-        let project: Vec<_> = project.map(|dir| (SkillSource::Project, dir)).collect();
+        let project: Vec<(SkillSource, PathBuf, Option<&Path>)> = project
+            .map(|(root, dir)| (SkillSource::Project, dir, Some(root)))
+            .collect();
         let personal = directories.iter().filter_map(|directory| match directory {
-            SkillDirectory::Personal(path) => Some((SkillSource::Personal, path.clone())),
+            SkillDirectory::Personal(path) => Some((SkillSource::Personal, path.clone(), None)),
             SkillDirectory::Project(_) => None,
         });
         let mut catalog = Self::default();
         let mut names = HashSet::new();
-        for (source, dir) in project.into_iter().chain(personal) {
-            for file in scan.files(&dir) {
+        for (source, dir, boundary) in project.into_iter().chain(personal) {
+            for file in scan.files(&dir, boundary) {
                 if let Some(skill) = catalog.read(source, file)
                     && names.insert(skill.name.clone())
                 {

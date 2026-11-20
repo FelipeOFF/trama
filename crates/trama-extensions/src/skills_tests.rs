@@ -282,13 +282,65 @@ fn uma_skill_por_symlink_para_fora_das_pastas_entra() {
 
 #[cfg(unix)]
 #[test]
-fn a_pasta_do_projeto_que_aponta_para_uma_pessoal_conta_como_do_projeto() {
+fn uma_pasta_do_projeto_por_symlink_para_fora_do_checkout_nao_entra() {
     use std::os::unix::fs::symlink;
 
     let fixture = Fixture::new();
     Fixture::skill(&fixture.agents(), "pdf", &frontmatter("pdf", "PDF"));
     fs::create_dir_all(fixture.project().join(".claude")).unwrap();
     symlink(fixture.agents(), fixture.project().join(".claude/skills")).unwrap();
+
+    let catalog = fixture.catalog();
+
+    // A pasta do projeto que aponta para fora do checkout não entra (H34); a pessoal entra pela
+    // pasta dela.
+    assert_eq!(names(&catalog), [("pdf", SkillSource::Personal)]);
+}
+
+#[cfg(unix)]
+#[test]
+fn uma_pasta_de_skill_do_projeto_por_symlink_para_fora_nao_entra() {
+    use std::os::unix::fs::symlink;
+
+    let fixture = Fixture::new();
+    let outside = fixture.dir.path().join("fora");
+    Fixture::skill(&outside, "pdf", &frontmatter("pdf", "PDF"));
+    let skills = fixture.project().join(".trama/skills");
+    fs::create_dir_all(&skills).unwrap();
+    symlink(outside.join("pdf"), skills.join("pdf")).unwrap();
+
+    let catalog = fixture.catalog();
+
+    assert_eq!(catalog, Catalog::default());
+}
+
+#[cfg(unix)]
+#[test]
+fn um_skill_md_do_projeto_por_symlink_para_um_arquivo_de_fora_nao_entra() {
+    use std::os::unix::fs::symlink;
+
+    let fixture = Fixture::new();
+    let outside = fixture.dir.path().join("fora");
+    let file = Fixture::skill(&outside, "pdf", &frontmatter("pdf", "PDF"));
+    let dir = fixture.project().join(".trama/skills/pdf");
+    fs::create_dir_all(&dir).unwrap();
+    symlink(&file, dir.join(SKILL_FILE)).unwrap();
+
+    let catalog = fixture.catalog();
+
+    assert_eq!(catalog, Catalog::default());
+}
+
+#[cfg(unix)]
+#[test]
+fn uma_skill_do_projeto_por_symlink_dentro_do_checkout_entra() {
+    use std::os::unix::fs::symlink;
+
+    let fixture = Fixture::new();
+    let real = fixture.project().join("reais");
+    Fixture::skill(&real, "pdf", &frontmatter("pdf", "PDF"));
+    fs::create_dir_all(fixture.project().join(".claude")).unwrap();
+    symlink(&real, fixture.project().join(".claude/skills")).unwrap();
 
     let catalog = fixture.catalog();
 
