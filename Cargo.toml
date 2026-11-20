@@ -48,6 +48,9 @@ getrandom = "0.4"
 ignore = "0.4"
 indexmap = { version = "2", features = ["serde"] }
 jiff = "0.2"
+# A chave de cifra das credenciais fora do macOS: a API dos stores do sistema e os stores do
+# Windows (Credential Manager) e do Linux (Secret Service, em Rust puro).
+keyring-core = "1"
 # O terminal das tools roda cada comando num PTY novo, como líder de uma sessão com o PTY de terminal
 # de controle.
 pty-process = { version = "0.5", features = ["async"] }
@@ -69,6 +72,8 @@ tokio-util = "0.7"
 tracing = "0.1"
 url = "2"
 uuid = { version = "1", features = ["v4", "v5"] }
+windows-native-keyring-store = { version = "1", default-features = false }
+zbus-secret-service-keyring-store = { version = "1", features = ["crypto-rust"] }
 zeroize = "1"
 zip = { version = "9.2", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
