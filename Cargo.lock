@@ -2991,13 +2991,24 @@ dependencies = [
 [[package]]
 name = "trama-extensions"
 version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "trama-hooks",
+]
 
 [[package]]
 name = "trama-hooks"
 version = "0.1.0"
 dependencies = [
+ "futures-util",
  "regex",
+ "rustix",
+ "serde",
+ "serde_json",
  "thiserror",
+ "tokio",
+ "tokio-util",
+ "trama-core",
 ]
 
 [[package]]
@@ -3074,6 +3085,8 @@ dependencies = [
  "trama-acp",
  "trama-core",
  "trama-db",
+ "trama-extensions",
+ "trama-hooks",
  "trama-jev",
  "trama-llm",
  "trama-mcp",

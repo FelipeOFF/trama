@@ -68,6 +68,8 @@ pub struct Inner {
     pub live: LiveSettings,
     /// Os servidores MCP de cada thread que o runtime executou.
     pub mcp: McpThreads,
+    /// O motor dos hooks do processo.
+    pub hooks: Arc<trama_hooks::Engine>,
 }
 
 /// O workspace aberto num diretório.
@@ -140,6 +142,7 @@ impl Runtime {
         instance.prepare()?;
         let db = Bridge::open(instance.database(), Arc::clone(&options.clock)).await?;
         let agents = Agents::new(&instance, &options);
+        let hooks = Arc::new(crate::hooks::engine(&options.env, options.home.as_deref()));
         let providers = Providers::new(
             &instance,
             options.env,
@@ -164,6 +167,7 @@ impl Runtime {
                 settings: options.settings,
                 live: LiveSettings::default(),
                 mcp: McpThreads::default(),
+                hooks,
             }),
         })
     }

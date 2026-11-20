@@ -210,7 +210,8 @@ fn said(text: &mut String, speaker: &str, content: &[ContentBlock]) {
                 let _ = write!(text, "{speaker}: [called the tool {name}]\n\n");
             }
             ContentBlock::External(external) => external_said(text, speaker, external),
-            ContentBlock::ToolResult { .. } | ContentBlock::Thinking(_) => {}
+            ContentBlock::ToolResult { .. } | ContentBlock::Thinking(_) | ContentBlock::Hook(_) => {
+            }
         }
     }
 }

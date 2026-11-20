@@ -6,8 +6,8 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use trama_core::{
-    CompactionMethod, FailureCategory, ModelRef, RunnerId, StopReason, ThreadId, Timestamp,
-    TokenUsage, Turn, TurnId, TurnState,
+    CompactionMethod, FailureCategory, HookEvent, HookNotice, HookNoticeKind, ModelRef, RunnerId,
+    StopReason, ThreadId, Timestamp, TokenUsage, Turn, TurnId, TurnState,
 };
 
 use trama_core::CheckoutId;
@@ -143,6 +143,69 @@ fn each_tool_gets_a_short_line_on_stderr_and_the_reply_resumes_on_a_new_line() {
         (
             "Vou ler.\nLi.".to_owned(),
             "· read_file src/main.rs\n· apaga_tudo\n".to_owned()
+        )
+    );
+}
+
+#[test]
+fn each_hook_notice_gets_a_line_on_stderr_with_the_event_the_tool_and_what_the_hook_did() {
+    let mut output = output(false);
+    let notice = |event, subject: Option<&str>, kind, text: &str| {
+        TurnEvent::Hook(HookNotice {
+            event,
+            subject: subject.map(str::to_owned),
+            hook: "./hook.sh".to_owned(),
+            kind,
+            text: text.to_owned(),
+        })
+    };
+
+    for event in [
+        text("Vou rodar."),
+        notice(
+            HookEvent::PreToolUse,
+            Some("Bash"),
+            HookNoticeKind::Context,
+            "rode os testes",
+        ),
+        notice(
+            HookEvent::PreToolUse,
+            Some("Bash"),
+            HookNoticeKind::Message,
+            "cuidado",
+        ),
+        notice(
+            HookEvent::PreToolUse,
+            Some("Read"),
+            HookNoticeKind::Rewrote,
+            "{}",
+        ),
+        notice(
+            HookEvent::PostToolUse,
+            Some("Read"),
+            HookNoticeKind::Rewrote,
+            "curto",
+        ),
+        notice(
+            HookEvent::PostToolUseFailure,
+            None,
+            HookNoticeKind::Failed,
+            " \n",
+        ),
+    ] {
+        output.event(&event);
+    }
+
+    assert_eq!(
+        shown(&output),
+        (
+            "Vou rodar.\n".to_owned(),
+            "· hook PreToolUse em Bash `./hook.sh` acrescentou contexto: rode os testes\n\
+             · hook PreToolUse em Bash `./hook.sh` avisou: cuidado\n\
+             · hook PreToolUse em Read `./hook.sh` reescreveu o input: {}\n\
+             · hook PostToolUse em Read `./hook.sh` trocou o resultado: curto\n\
+             · hook PostToolUseFailure `./hook.sh` falhou, e o turno seguiu\n"
+                .to_owned()
         )
     );
 }

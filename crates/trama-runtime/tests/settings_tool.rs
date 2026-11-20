@@ -13,7 +13,7 @@ use common::agent::{FakeAgent, Script};
 use common::anthropic::{message_end, message_start, text_block};
 use common::{Env, Reply, TestServer, finish, tool_use_block};
 use serde_json::{Value, json};
-use trama_core::{StopReason, TurnState};
+use trama_core::{StopReason, ThreadId, TurnState};
 use trama_runtime::{ModelSpec, Options, Prompt, SANDBOX_SETTING, SETTINGS_SCHEMA};
 
 /// Um projeto aberto como workspace e um modelo roteirizado que chama a tool uma vez por turno.
@@ -85,15 +85,38 @@ impl Project {
 
     /// Roda um turno em que o modelo chama a tool com `input`, e devolve o resultado.
     async fn call(&self, input: Value) -> Answer {
+        self.call_in(None, "trama_settings", &input).await.1
+    }
+
+    /// Roda um turno em que o modelo chama `tool` com `input`, numa thread nova ou na `thread`, e
+    /// devolve a thread e o resultado.
+    async fn call_in(
+        &self,
+        thread: Option<ThreadId>,
+        tool: &str,
+        input: &Value,
+    ) -> (ThreadId, Answer) {
         self.server.reply(Reply::sse(
             message_start("msg_1", 10)
-                + &tool_use_block(0, "toolu_1", "trama_settings", &input)
+                + &tool_use_block(0, "toolu_1", tool, input)
                 + &message_end("tool_use", 5),
         ));
         self.server.reply(Reply::sse(
             message_start("msg_2", 10) + &text_block(0, &["Pronto."]) + &message_end("end_turn", 1),
         ));
-        let (_, outcome) = finish(self.env.start("Mude a setting").await).await;
+        let handle = match thread {
+            None => self.env.start("Mude a setting").await,
+            Some(thread) => self
+                .env
+                .runtime
+                .prompt_thread(thread, Prompt::text("Leia a próxima página"))
+                .await
+                .unwrap()
+                .started()
+                .unwrap(),
+        };
+        let thread = handle.thread();
+        let (_, outcome) = finish(handle).await;
         assert_eq!(
             outcome.turn.state,
             TurnState::Completed {
@@ -101,98 +124,55 @@ impl Project {
             }
         );
         let request = self.server.requests().last().unwrap().json();
-        let result = &request["messages"][2]["content"][0];
+        let messages = request["messages"].as_array().unwrap();
+        let result = &messages[messages.len() - 1]["content"][0];
         assert_eq!(result["tool_use_id"], "toolu_1");
-        Answer {
+        let answer = Answer {
             content: result["content"].as_str().unwrap().to_owned(),
             is_error: result["is_error"].as_bool().unwrap(),
-        }
+        };
+        (thread, answer)
     }
+}
+
+/// O conteúdo de uma página, sem a nota que a tool acrescenta no fim.
+fn page_content(answer: &Answer) -> &str {
+    answer
+        .content
+        .rsplit_once("\n\n[")
+        .map_or(answer.content.as_str(), |(content, _)| content)
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn schema_gives_the_published_schema_the_documentation_and_the_settings_files() {
     let project = Project::new().await;
 
-    let whole = project.whole_output(json!({ "op": "schema" })).await;
-
-    let published: Value = serde_json::from_str(SETTINGS_SCHEMA).unwrap();
-    // O corte das páginas pode cair no meio de uma linha; o schema compacto não tem quebras.
-    assert!(
-        whole.replace('\n', "").contains(&published.to_string()),
-        "{whole}"
-    );
-    assert!(
-        whole.contains("Os segredos nunca entram nas settings"),
-        "{whole}"
-    );
-    let instance = format!("instance: {}", project.instance_file().display());
-    assert!(whole.contains(&instance), "{whole}");
-    let workspace = format!("workspace: {}", project.workspace_file().display());
-    assert!(whole.contains(&workspace), "{whole}");
-    assert!(!whole.contains("<!-- chaves"), "{whole}");
-}
-
-impl Project {
-    /// Roda um turno na thread, ou numa nova, em que o modelo chama `name` com `input`, e devolve
-    /// a thread e o resultado da chamada.
-    async fn turn(
-        &self,
-        thread: Option<trama_core::ThreadId>,
-        name: &str,
-        input: &Value,
-    ) -> (trama_core::ThreadId, String) {
-        self.server.reply(Reply::sse(
-            message_start("msg_1", 10)
-                + &tool_use_block(0, "toolu_1", name, input)
-                + &message_end("tool_use", 5),
-        ));
-        self.server.reply(Reply::sse(
-            message_start("msg_2", 10) + &text_block(0, &["Pronto."]) + &message_end("end_turn", 1),
-        ));
-        let handle = match thread {
-            None => self.env.start("Leia as settings").await,
-            Some(thread) => self
-                .env
-                .runtime
-                .prompt_thread(thread, Prompt::text("Leia o resto"))
-                .await
-                .unwrap()
-                .started()
-                .unwrap(),
-        };
-        let thread = handle.thread();
-        finish(handle).await;
-        let request = self.server.requests().last().unwrap().json();
-        let result = &request["messages"].as_array().unwrap().last().unwrap()["content"][0];
-        assert_eq!(result["is_error"], false, "{result}");
-        (thread, result["content"].as_str().unwrap().to_owned())
-    }
-
-    /// O resultado inteiro da chamada à `trama_settings`: uma saída longa fica guardada em
-    /// páginas, e as outras são lidas por `read_tool_output` na mesma thread. Cada página vem sem
-    /// a nota do fim.
-    async fn whole_output(&self, input: Value) -> String {
-        let (thread, first) = self.turn(None, "trama_settings", &input).await;
-        let Some(start) = first.find("retained as `") else {
-            return first;
-        };
-        let rest = &first[start + "retained as `".len()..];
-        let (handle, rest) = rest.split_once("` in ").unwrap();
+    let (thread, answer) = project
+        .call_in(None, "trama_settings", &json!({ "op": "schema" }))
+        .await;
+    // O schema e a documentação passam de uma página: o resto vem pelo `read_tool_output`.
+    let mut whole = page_content(&answer).to_owned();
+    if let Some((_, retained)) = answer.content.split_once("retained as `") {
+        let (handle, rest) = retained.split_once("` in ").unwrap();
         let pages: u32 = rest.split_once(' ').unwrap().0.parse().unwrap();
-        let mut whole = without_note(&first).to_owned();
         for page in 2..=pages {
             let input = json!({ "output": handle, "page": page });
-            let (_, content) = self.turn(Some(thread), "read_tool_output", &input).await;
-            whole.push_str(without_note(&content));
+            let (_, next) = project
+                .call_in(Some(thread), "read_tool_output", &input)
+                .await;
+            whole.push_str(page_content(&next));
         }
-        whole
     }
-}
 
-/// A página sem a nota entre colchetes que a encerra.
-fn without_note(page: &str) -> &str {
-    page.rfind("\n[").map_or(page, |at| &page[..at])
+    let published: Value = serde_json::from_str(SETTINGS_SCHEMA).unwrap();
+    assert!(whole.contains(&published.to_string()), "{whole}");
+    answer.assert_ok_mentions("Os segredos nunca entram nas settings");
+    answer.assert_ok_mentions(&format!("instance: {}", project.instance_file().display()));
+    answer.assert_ok_mentions(&format!(
+        "workspace: {}",
+        project.workspace_file().display()
+    ));
+    assert!(!whole.contains("<!-- chaves"), "{whole}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

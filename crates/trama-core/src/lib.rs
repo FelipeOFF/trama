@@ -6,6 +6,7 @@
 pub mod compaction;
 pub mod evolution;
 pub mod external;
+pub mod hook_notice;
 pub mod hooks;
 pub mod ids;
 pub mod message;
@@ -23,6 +24,7 @@ pub use compaction::{
     Compaction, CompactionContent, CompactionMethod, NativeCompaction, RemovedCall, TruncatedCall,
 };
 pub use evolution::{Decoded, EvolutionError, Evolving, Step};
+pub use hook_notice::{HookNotice, HookNoticeKind};
 pub use hooks::{HookEvent, StopFailureError, TurnEndHook, UnknownHookEvent};
 pub use ids::{
     CheckoutId, CompactionId, DatabaseId, FileId, IdError, LeaseOwnerId, MessageId, QueuedId,

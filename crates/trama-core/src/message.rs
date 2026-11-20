@@ -5,6 +5,7 @@ use std::str::FromStr;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::HookNotice;
 use crate::evolution::{Evolving, Step};
 use crate::external::ExternalBlock;
 use crate::names::{self, UnknownName};
@@ -71,6 +72,9 @@ pub enum ContentBlock {
     },
     /// Conteúdo de um agente externo, no formato do agente.
     External(ExternalBlock),
+    /// O aviso de um hook que mudou o turno (I19 do grill do M4b). É só para a pessoa: o modelo não
+    /// o lê, porque o que o hook mudou para ele já está no resultado da tool.
+    Hook(HookNotice),
 }
 
 /// O raciocínio de um bloco, na forma da API que o produziu, com o dado que essa API exige receber
@@ -103,7 +107,8 @@ pub enum Reasoning {
 /// campos sem mudar de forma.
 ///
 /// Versões: a v1 era a lista de blocos solta; a v2 põe a lista em `blocks`; a v3 diz em `format`
-/// de que API veio cada raciocínio; a v4 aceita os blocos `external` de um agente externo.
+/// de que API veio cada raciocínio; a v4 aceita os blocos `external` de um agente externo; a v5
+/// aceita os blocos `hook` dos avisos de hook.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MessageContent {
     /// Os blocos, em ordem.
@@ -112,7 +117,7 @@ pub struct MessageContent {
 
 impl Evolving for MessageContent {
     const KIND: &'static str = "message_content";
-    const CURRENT: u32 = 4;
+    const CURRENT: u32 = 5;
     const STEPS: &'static [Step] = &[
         Step {
             from: 1,
@@ -125,6 +130,10 @@ impl Evolving for MessageContent {
         Step {
             from: 3,
             evolve: admit_external_blocks,
+        },
+        Step {
+            from: 4,
+            evolve: admit_hook_blocks,
         },
     ];
 }
@@ -165,6 +174,15 @@ fn tag_reasoning_format(mut value: Value) -> Result<Value, String> {
 fn admit_external_blocks(value: Value) -> Result<Value, String> {
     if !value.get("blocks").is_some_and(Value::is_array) {
         return Err("a v3 do conteúdo é um objeto com a lista de blocos em blocks".to_owned());
+    }
+    Ok(value)
+}
+
+/// v4 → v5: nada muda nos blocos da v4. A versão sobe para um binário que não conhece os avisos de
+/// hook recusar o conteúdo como mais novo, em vez de lê-lo como inválido.
+fn admit_hook_blocks(value: Value) -> Result<Value, String> {
+    if !value.get("blocks").is_some_and(Value::is_array) {
+        return Err("a v4 do conteúdo é um objeto com a lista de blocos em blocks".to_owned());
     }
     Ok(value)
 }

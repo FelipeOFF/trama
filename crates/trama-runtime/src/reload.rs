@@ -10,9 +10,11 @@
 //! Os dois saem em [`TurnEvent::SettingsRejected`], uma vez cada.
 
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use serde_json::Value;
 
+use crate::hooks;
 use crate::mcp;
 use crate::model::TurnModel;
 use crate::provider_turn::TurnSettings;
@@ -69,6 +71,11 @@ impl Reload {
             model.model.freeform_tools,
         )
         .0;
+        let (hooks, problems) = hooks::catalog(&settings);
+        for problem in problems {
+            self.warn(context, problem);
+        }
+        context.hooks = Arc::new(hooks);
         let id = context.turn.model.provider_id.clone();
         let section = settings
             .get_at::<Value>(&[providers::SECTION, &id])
