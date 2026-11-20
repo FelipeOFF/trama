@@ -99,3 +99,83 @@ async fn the_server_starts_without_the_provider_keys_and_dies_with_the_trama_pro
         std::thread::sleep(Duration::from_millis(20));
     }
 }
+
+/// O roteiro de um servidor com o resource `file:///notas.md` e as settings da instância que o
+/// declaram como `fake`.
+fn notes(cli: &Cli, script: &Path) {
+    fs::write(
+        script.join("server.json"),
+        json!({"resources": [{
+            "uri": "file:///notas.md",
+            "name": "notas.md",
+            "mime_type": "text/markdown",
+            "text": "Comprar pão.",
+        }]})
+        .to_string(),
+    )
+    .unwrap();
+    fs::create_dir_all(cli.instance()).unwrap();
+    fs::write(
+        cli.instance().join("settings.json"),
+        json!({"mcp": {"servers": {"fake": {"command": fake_server(), "args": [script]}}}})
+            .to_string(),
+    )
+    .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_mentioned_resource_goes_to_the_model_attached_to_the_prompt() {
+    let server = TestServer::start().await;
+    server.reply(Reply::sse(
+        message_start("msg_1", 10) + &text_block(0, &["Pronto."]) + &message_end("end_turn", 1),
+    ));
+    let cli = Cli::new();
+    let script = tempfile::tempdir().unwrap();
+    notes(&cli, script.path());
+
+    let run = output(
+        cli.trama(&server)
+            .args(["run", "Resuma @fake:file:///notas.md"]),
+    )
+    .await;
+
+    assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
+    let request = server.requests()[0].json();
+    let blocks = request["messages"][0]["content"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert_eq!(blocks[0]["text"], "Resuma @fake:file:///notas.md");
+    assert!(
+        blocks[1]["text"]
+            .as_str()
+            .unwrap()
+            .ends_with("Contents of `file:///notas.md` (text/markdown):\n\n```\nComprar pão.\n```"),
+        "{blocks:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_resource_that_does_not_exist_refuses_the_prompt_as_a_usage_error() {
+    let server = TestServer::start().await;
+    let cli = Cli::new();
+    let script = tempfile::tempdir().unwrap();
+    notes(&cli, script.path());
+
+    let run = output(
+        cli.trama(&server)
+            .args(["run", "Resuma @fake:file:///nada.md"]),
+    )
+    .await;
+
+    assert_eq!(run.status.code(), Some(2), "{}", stderr(&run));
+    assert!(
+        stderr(&run).contains(
+            "o prompt cita o resource `file:///nada.md` do servidor MCP `fake`, que não pôde ser \
+             anexado: Resource not found: file:///nada.md"
+        ),
+        "{}",
+        stderr(&run)
+    );
+    assert!(server.requests().is_empty());
+}

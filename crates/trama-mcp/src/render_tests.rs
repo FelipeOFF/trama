@@ -131,10 +131,10 @@ fn uma_imagem_que_nao_pode_ser_gravada_recusa_o_resultado() {
 
 #[test]
 fn a_extensao_sai_do_tipo_mime() {
-    assert_eq!(extension("image/png"), "png");
-    assert_eq!(extension("image/jpeg"), "jpg");
-    assert_eq!(extension("image/svg+xml"), "svg");
-    assert_eq!(extension("image/WEBP; q=1"), "webp");
-    assert_eq!(extension("imagem"), "img");
-    assert_eq!(extension("image/x.y"), "img");
+    assert_eq!(extension("image/png", "img"), "png");
+    assert_eq!(extension("image/jpeg", "img"), "jpg");
+    assert_eq!(extension("image/svg+xml", "img"), "svg");
+    assert_eq!(extension("image/WEBP; q=1", "img"), "webp");
+    assert_eq!(extension("imagem", "img"), "img");
+    assert_eq!(extension("image/x.y", "img"), "img");
 }

@@ -1,5 +1,6 @@
 //! A chamada de uma tool MCP pelo id que a busca deu (I26, I33): os argumentos são conferidos
-//! contra o schema antes, e a chamada espera o servidor da tool, se ele ainda conecta.
+//! contra o schema antes, e a chamada espera o servidor da tool, se ele ainda conecta. Os ids das
+//! tools de resources chamam as do Trama (I45).
 
 use std::path::Path;
 use std::sync::Arc;
@@ -9,9 +10,10 @@ use serde_json::Value;
 use crate::connection::{CallError, Connection, seconds};
 use crate::render::{Invoked, render};
 use crate::servers::{Server, Servers, State};
-use crate::tool_id;
+use crate::{resources, tool_id};
 
-/// Chama a tool `tool_id` com os argumentos, gravando as imagens do resultado em `images`.
+/// Chama a tool `tool_id` com os argumentos, gravando as imagens do resultado, e os resources
+/// binários, em `images`.
 pub async fn invoke(servers: &Servers, tool_id: &str, arguments: Value, images: &Path) -> Invoked {
     let arguments = match arguments {
         Value::Null => serde_json::Map::new(),
@@ -22,6 +24,12 @@ pub async fn invoke(servers: &Servers, tool_id: &str, arguments: Value, images: 
             );
         }
     };
+    if let Some(builtin) = resources::tool(tool_id) {
+        if let Err(error) = builtin.check(&Value::Object(arguments.clone())) {
+            return Invoked::error(error);
+        }
+        return resources::call(servers, tool_id, &arguments, images).await;
+    }
     let (server, connection) = match connection(servers, tool_id).await {
         Ok(found) => found,
         Err(error) => return Invoked::error(error),

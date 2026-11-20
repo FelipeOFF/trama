@@ -76,7 +76,11 @@
 //! No turno de provider, os servidores MCP stdio de [`MCP_SETTING`] (`mcp.servers`) conectam em
 //! paralelo quando o runtime começa a thread, sem segurar o primeiro request, e o modelo acha as
 //! tools deles por `search_mcp_tools` e as chama por `invoke_mcp_tool` (I26). Os processos morrem
-//! com o runtime, e as imagens dos resultados ficam em [`Instance::thread_files`].
+//! com o runtime, e as imagens dos resultados ficam em [`Instance::thread_files`]. A mesma busca
+//! acha `list_mcp_resources` e `read_mcp_resource`, com que o modelo lê os resources dos
+//! servidores (I45). Um `@servidor:protocolo://caminho` no prompt, em qualquer thread, anexa o
+//! resource lido do servidor antes de o prompt ser gravado, e um resource que não pôde ser lido
+//! recusa o prompt com [`RuntimeError::ResourceRefused`] (I39).
 //!
 //! O crate é assíncrono, sobre tokio: o runtime precisa ser aberto e usado dentro de um runtime
 //! tokio.
@@ -107,6 +111,7 @@ mod projection;
 mod provider_turn;
 mod providers;
 mod recorder;
+mod references;
 mod regular_file;
 mod reload;
 mod repeat_guard;

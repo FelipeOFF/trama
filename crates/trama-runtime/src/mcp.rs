@@ -177,6 +177,34 @@ impl McpThreads {
         servers.reconcile(settings.servers.clone(), settings.timeouts);
         Some(servers)
     }
+
+    /// Os servidores que um prompt já conectou para a thread que ele abriu passam a ser os dela.
+    pub fn adopt(&self, thread: ThreadId, servers: Arc<Servers>) {
+        let mut threads = self.threads.lock().unwrap_or_else(PoisonError::into_inner);
+        threads.entry(thread).or_insert(servers);
+    }
+}
+
+/// Os servidores com que um prompt lê os resources que cita (I39): os da thread, que ficam com
+/// ela, ou, sem a thread, que ainda vai nascer, servidores novos, que [`McpThreads::adopt`] entrega
+/// a ela. `None` com o MCP desligado ou sem servidor.
+pub fn prompt_servers(
+    inner: &Inner,
+    thread: Option<ThreadId>,
+    root: &Path,
+    settings: &McpSettings,
+) -> Option<Arc<Servers>> {
+    if let Some(thread) = thread {
+        return inner
+            .mcp
+            .reconcile(thread, settings, || launch(inner, root));
+    }
+    if !settings.enabled || settings.servers.is_empty() {
+        return None;
+    }
+    let servers = Arc::new(Servers::new(launch(inner, root)));
+    servers.reconcile(settings.servers.clone(), settings.timeouts);
+    Some(servers)
 }
 
 /// As tools do turno: as nativas que o modelo vê e, com servidores MCP, as duas do MCP, que leem

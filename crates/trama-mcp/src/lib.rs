@@ -1,6 +1,7 @@
 //! O cliente MCP do Trama, sobre o `rmcp` (I30): os servidores de uma thread, que conectam em
 //! paralelo sem segurar o turno (I34), a busca e a invocação das tools deles (I26), o resultado
-//! como o modelo o lê (I33) e a seção do prompt de sistema com os servidores.
+//! como o modelo o lê (I33), os resources que a pessoa anexa e o modelo lê (I45) e a seção do
+//! prompt de sistema com os servidores.
 //!
 //! Por enquanto só há servidores stdio: um processo local que sobe no checkout, com o ambiente
 //! que quem declara os servidores dá, e morre quando os servidores são largados.
@@ -11,6 +12,7 @@ pub mod fence;
 mod invoke;
 mod prompt;
 mod render;
+mod resources;
 mod search;
 mod servers;
 mod tool_id;
@@ -20,6 +22,7 @@ pub use fence::{fenced, fenced_as};
 pub use invoke::invoke;
 pub use prompt::section as prompt_section;
 pub use render::{Invoked, MAX_IMAGE_BYTES, MAX_IMAGES};
+pub use resources::{LIST_RESOURCES, READ_RESOURCE, attach};
 pub use search::{MAX_RESULTS, search};
 pub use servers::{Servers, State as ServerState};
 pub use tool_id::tool_id;

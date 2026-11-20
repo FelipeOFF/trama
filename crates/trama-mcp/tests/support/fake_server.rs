@@ -8,7 +8,8 @@
 //! O diretório traz `server.json`, com as tools que o servidor lista e o que cada uma faz (veja
 //! [`Script`]). Cada processo que sobe grava ali `launch-<pid>.json`, com o pid, o diretório de
 //! trabalho, os argumentos e o ambiente com que subiu, e acrescenta a `calls.jsonl` uma linha com
-//! o nome e os argumentos de cada chamada que recebe. Sai quando o stdin fecha.
+//! o nome e os argumentos de cada chamada que recebe, e a `reads.jsonl` o URI de cada resource
+//! que lê. Sai quando o stdin fecha.
 
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
@@ -19,8 +20,10 @@ use std::time::Duration;
 
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, CancelledNotificationParam,
-    Implementation, InputRequiredResult, ListToolsResult, PaginatedRequestParams,
-    ProgressNotificationParam, ServerCapabilities, ServerConfig, Tool,
+    Implementation, InputRequiredResult, ListResourcesResult, ListToolsResult,
+    PaginatedRequestParams, ProgressNotificationParam, ReadResourceRequestParams,
+    ReadResourceResponse, ReadResourceResult, Resource, ResourceContents, ServerCapabilities,
+    ServerConfig, Tool,
 };
 use rmcp::service::{NotificationContext, RequestContext};
 use rmcp::{ErrorData, RoleServer, ServerHandler, ServiceExt};
@@ -45,6 +48,26 @@ struct Script {
     list_sleep_ms: u64,
     #[serde(default)]
     tools: Vec<Scripted>,
+    /// Os resources que o servidor lista e lê. Com a lista, mesmo vazia, ele declara a
+    /// capability `resources`.
+    #[serde(default)]
+    resources: Option<Vec<ScriptedResource>>,
+}
+
+/// Um resource do roteiro, com o texto ou o binário em base64 que a leitura devolve.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ScriptedResource {
+    uri: String,
+    name: String,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
+    mime_type: Option<String>,
+    #[serde(default)]
+    text: Option<String>,
+    #[serde(default)]
+    blob: Option<String>,
 }
 
 /// Uma tool do roteiro.
@@ -99,7 +122,15 @@ struct Fake {
 
 impl ServerHandler for Fake {
     fn get_info(&self) -> ServerConfig {
-        let mut info = ServerConfig::new(ServerCapabilities::builder().enable_tools().build());
+        let capabilities = if self.script.resources.is_some() {
+            ServerCapabilities::builder()
+                .enable_tools()
+                .enable_resources()
+                .build()
+        } else {
+            ServerCapabilities::builder().enable_tools().build()
+        };
+        let mut info = ServerConfig::new(capabilities);
         info.server_info = Implementation::new("trama-mcp-fake-server", "0.0.0");
         info
     }
@@ -167,6 +198,58 @@ impl ServerHandler for Fake {
         Ok(CallToolResponse::Complete(result))
     }
 
+    async fn list_resources(
+        &self,
+        _: Option<PaginatedRequestParams>,
+        _: RequestContext<RoleServer>,
+    ) -> Result<ListResourcesResult, ErrorData> {
+        let resources = self
+            .resources()
+            .iter()
+            .map(|resource| {
+                let mut listed = Resource::new(resource.uri.clone(), resource.name.clone());
+                listed.description.clone_from(&resource.description);
+                listed.mime_type.clone_from(&resource.mime_type);
+                listed
+            })
+            .collect();
+        Ok(ListResourcesResult::with_all_items(resources))
+    }
+
+    async fn read_resource(
+        &self,
+        request: ReadResourceRequestParams,
+        _: RequestContext<RoleServer>,
+    ) -> Result<ReadResourceResponse, ErrorData> {
+        record(&self.dir.join("reads.jsonl"), &json!({"uri": request.uri}));
+        let Some(resource) = self
+            .resources()
+            .iter()
+            .find(|resource| resource.uri == request.uri)
+        else {
+            return Err(ErrorData::resource_not_found(
+                format!("Resource not found: {}", request.uri),
+                None,
+            ));
+        };
+        let contents = match (&resource.text, &resource.blob) {
+            (Some(text), _) => ResourceContents::TextResourceContents {
+                uri: resource.uri.clone(),
+                mime_type: resource.mime_type.clone(),
+                text: text.clone(),
+                meta: None,
+            },
+            (None, Some(blob)) => ResourceContents::BlobResourceContents {
+                uri: resource.uri.clone(),
+                mime_type: resource.mime_type.clone(),
+                blob: blob.clone(),
+                meta: None,
+            },
+            (None, None) => return Ok(ReadResourceResult::new(Vec::new()).into()),
+        };
+        Ok(ReadResourceResult::new(vec![contents]).into())
+    }
+
     async fn on_cancelled(
         &self,
         notification: CancelledNotificationParam,
@@ -176,6 +259,12 @@ impl ServerHandler for Fake {
             &self.dir.join("cancelled.jsonl"),
             &json!({"reason": notification.reason}),
         );
+    }
+}
+
+impl Fake {
+    fn resources(&self) -> &[ScriptedResource] {
+        self.script.resources.as_deref().unwrap_or_default()
     }
 }
 

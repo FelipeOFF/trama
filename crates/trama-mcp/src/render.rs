@@ -149,7 +149,7 @@ fn saved(pictures: &[ImageContent], images: &Path) -> Result<Vec<String>, String
     decoded
         .into_iter()
         .map(|(mime, bytes)| {
-            let path = write(images, mime, &bytes)
+            let path = write(images, mime, &bytes, "img")
                 .map_err(|error| format!("MCP image was not saved: {error}."))?;
             Ok(format!(
                 "![MCP image]({path})\n[The MCP server returned an image ({mime}, {} bytes). It \
@@ -162,23 +162,24 @@ fn saved(pictures: &[ImageContent], images: &Path) -> Result<Vec<String>, String
         .collect()
 }
 
-/// Grava a imagem em `dir` com um nome tirado do conteúdo, para a mesma imagem não repetir.
-fn write(dir: &Path, mime: &str, bytes: &[u8]) -> io::Result<PathBuf> {
+/// Grava o arquivo em `dir` com um nome tirado do conteúdo, para o mesmo arquivo não repetir, e
+/// a extensão do tipo MIME, ou `fallback` quando o tipo não dá uma.
+pub fn write(dir: &Path, mime: &str, bytes: &[u8], fallback: &str) -> io::Result<PathBuf> {
     fs::create_dir_all(dir)?;
     let digest = Sha256::digest(bytes);
     let name = digest.iter().take(8).fold(String::new(), |mut name, byte| {
         let _ = write!(name, "{byte:02x}");
         name
     });
-    let path = dir.join(format!("mcp-{name}.{}", extension(mime)));
+    let path = dir.join(format!("mcp-{name}.{}", extension(mime, fallback)));
     if !path.exists() {
         fs::write(&path, bytes)?;
     }
     Ok(path)
 }
 
-/// A extensão do arquivo de uma imagem com este tipo MIME.
-fn extension(mime: &str) -> String {
+/// A extensão do arquivo com este tipo MIME, ou `fallback`.
+fn extension(mime: &str, fallback: &str) -> String {
     let subtype = mime
         .split_once('/')
         .map_or("", |(_, subtype)| subtype)
@@ -189,7 +190,7 @@ fn extension(mime: &str) -> String {
         .to_ascii_lowercase();
     match subtype.as_str() {
         "jpeg" => "jpg".to_owned(),
-        "" => "img".to_owned(),
+        "" => fallback.to_owned(),
         other
             if other
                 .chars()
@@ -197,7 +198,7 @@ fn extension(mime: &str) -> String {
         {
             other.to_owned()
         }
-        _ => "img".to_owned(),
+        _ => fallback.to_owned(),
     }
 }
 

@@ -22,6 +22,7 @@ use crate::options::LeaseTiming;
 use crate::owner::{self, Prepared};
 use crate::provider_turn::TurnSettings;
 use crate::providers::Providers;
+use crate::references;
 use crate::settings::{self, LiveSettings};
 use crate::thread_title::{SentModel, Titles};
 use crate::tools::ToolSet;
@@ -266,6 +267,8 @@ impl Runtime {
                 Ok((checkout.root, root))
             })
             .await?;
+        let (content, servers) =
+            Box::pin(references::attached(&self.inner, None, &place, content)).await?;
         let (model, prepared) = self.prepare(place, None, requested).await?;
         let turn = self
             .inner
@@ -280,6 +283,9 @@ impl Runtime {
             // Uma thread que acabou de nascer não tem turno aberto para o prompt entrar na fila.
             .ok_or(RuntimeError::Stopped)?
             .0;
+        if let Some(servers) = servers {
+            self.inner.mcp.adopt(turn.thread_id, servers);
+        }
         self.sent(turn.thread_id, turn.model.clone(), Some(&prepared));
         Ok(self.spawn(turn, prepared))
     }
@@ -382,6 +388,13 @@ impl Runtime {
         let requested = prompt.model().cloned();
         let content = prompt.into_content();
         let found = self.find(thread, true).await?;
+        let (content, _) = Box::pin(references::attached(
+            &self.inner,
+            Some(thread),
+            &found.place,
+            content,
+        ))
+        .await?;
         let (model, prepared) = if let Some(open) = &found.open {
             (open.model.clone(), None)
         } else {
@@ -432,6 +445,13 @@ impl Runtime {
         let requested = prompt.model().cloned();
         let content = prompt.into_content();
         let found = self.find(thread, false).await?;
+        let (content, _) = Box::pin(references::attached(
+            &self.inner,
+            Some(thread),
+            &found.place,
+            content,
+        ))
+        .await?;
         let thread_model = self.inner.thread_model(thread).await?;
         let (model, prepared) = self.prepare(found.place, thread_model, requested).await?;
         let request = Arc::new(SendNowRequest {
