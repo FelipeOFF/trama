@@ -12,6 +12,7 @@ pub mod message;
 pub mod model;
 pub mod names;
 pub mod queue;
+pub mod redaction;
 pub mod runner;
 pub mod thread;
 pub mod time;
@@ -32,6 +33,7 @@ pub use message::{ContentBlock, Message, MessageContent, Reasoning, Role};
 pub use model::Effort;
 pub use names::UnknownName;
 pub use queue::QueuedMessage;
+pub use redaction::Redactions;
 pub use runner::{Runner, RunnerKind};
 pub use thread::{ChildLink, MutationVersion, Thread, ThreadMetadata, ThreadStatus};
 #[cfg(any(test, feature = "test-support"))]

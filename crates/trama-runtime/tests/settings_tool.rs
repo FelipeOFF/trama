@@ -13,7 +13,7 @@ use common::agent::{FakeAgent, Script};
 use common::anthropic::{message_end, message_start, text_block};
 use common::{Env, Reply, TestServer, finish, tool_use_block};
 use serde_json::{Value, json};
-use trama_core::{StopReason, TurnState};
+use trama_core::{StopReason, ThreadId, TurnState};
 use trama_runtime::{ModelSpec, Options, Prompt, SANDBOX_SETTING, SETTINGS_SCHEMA};
 
 /// Um projeto aberto como workspace e um modelo roteirizado que chama a tool uma vez por turno.
@@ -27,9 +27,35 @@ struct Project {
 struct Answer {
     content: String,
     is_error: bool,
+    /// A thread do turno, onde fica a saída longa que a tool cortou em páginas.
+    thread: ThreadId,
 }
 
 impl Answer {
+    /// A saída inteira: a que voltou ao modelo ou, numa saída longa, todas as páginas que a tool
+    /// guardou na thread.
+    fn whole(&self, env: &Env) -> String {
+        let Some((_, retained)) = self.content.split_once("retained as `") else {
+            return self.content.clone();
+        };
+        let (handle, rest) = retained.split_once('`').unwrap();
+        let pages: u32 = rest
+            .trim_start_matches(" in ")
+            .split(' ')
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap();
+        let db = env.other_connection();
+        (1..=pages)
+            .map(|page| {
+                db.tool_output_page(self.thread, handle, page)
+                    .unwrap()
+                    .unwrap()
+            })
+            .collect()
+    }
+
     /// O resultado de uma chamada que deu certo, lido como JSON.
     fn json(&self) -> Value {
         assert!(!self.is_error, "a chamada falhou: {self:?}");
@@ -106,6 +132,7 @@ impl Project {
         Answer {
             content: result["content"].as_str().unwrap().to_owned(),
             is_error: result["is_error"].as_bool().unwrap(),
+            thread: outcome.turn.thread_id,
         }
     }
 }
@@ -117,7 +144,9 @@ async fn schema_gives_the_published_schema_the_documentation_and_the_settings_fi
     let answer = project.call(json!({ "op": "schema" })).await;
 
     let published: Value = serde_json::from_str(SETTINGS_SCHEMA).unwrap();
-    answer.assert_ok_mentions(&published.to_string());
+    assert!(!answer.is_error, "{answer:?}");
+    let whole = answer.whole(&project.env);
+    assert!(whole.contains(&published.to_string()), "{whole}");
     answer.assert_ok_mentions("Os segredos nunca entram nas settings");
     answer.assert_ok_mentions(&format!("instance: {}", project.instance_file().display()));
     answer.assert_ok_mentions(&format!(

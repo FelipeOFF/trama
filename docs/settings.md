@@ -9,6 +9,8 @@ O arquivo do workspace sobrescreve o da instância assim: dois objetos se mescla
 
 Os segredos nunca entram nas settings. As chaves de API e os logins ficam nas credenciais cifradas da instância (`trama auth login <provider>`), e as variáveis de ambiente do provider passam na frente delas.
 
+Os outros segredos, como o token de um servidor MCP, ficam no cofre da instância, cifrado com a mesma chave das credenciais: `trama secret set NOME` lê o valor sem eco, `trama secret import <arquivo .env>` guarda as variáveis de um `.env`, `trama secret list` mostra os nomes sem os valores e `trama secret remove NOME` apaga o valor. Um valor que começa por `op://`, como `op://Dev/GitHub/token`, é uma referência do 1Password, resolvida pelo `op read` na hora do uso. As settings da instância guardam só as opções de cada segredo, em `secrets.<NOME>`, e o agente as lê e muda pela `trama_settings` sem ver o valor.
+
 ## Schema e conferência
 
 O schema das settings é o [`settings.schema.json`](../settings.schema.json) da raiz do repositório, um JSON Schema 2020-12. O Trama embute esse mesmo arquivo no binário e confere cada arquivo de settings contra ele ao ler. Um arquivo pode declarar o schema para o editor conferir enquanto a pessoa escreve:
@@ -23,7 +25,7 @@ Ao ler as settings, o Trama recusa o arquivo inteiro quando acha:
 
 - uma chave que o schema não descreve, como um erro de digitação;
 - um valor fora do schema, como um texto onde a chave pede `true` ou `false`;
-- no arquivo do workspace, uma chave que só vale na instância (H46). Nenhuma chave de hoje é só da instância; as de aparência, atalhos e notificações, que vêm nos marcos seguintes, serão;
+- no arquivo do workspace, uma chave que só vale na instância (H46), como a `secrets`. As de aparência, atalhos e notificações, que vêm nos marcos seguintes, também serão;
 - num provider da M3a, como `providers.anthropic`, a `api`, o `preset` ou os `headers`, que só valem num provider custom (H49).
 
 O comando sai com 2 e diz a chave e o arquivo. Uma chave que não existe aparece no objeto que não a tem, como em:
@@ -57,7 +59,8 @@ Uma mudança nos arquivos vale na hora no processo que está rodando, venha ela 
 - `model`: nas threads novas; o turno e as threads que já existem seguem com o modelo delas;
 - `auto_resume`, `sandbox.enabled`, `terminal.max_timeout_ms` e `compaction.*`: na próxima rodada, com o terminal nas chamadas que começam nela;
 - `providers.<id>`: no próximo request, com o provider montado de novo;
-- `agents.<id>`: no próximo turno do agente, que sobe de novo; o turno em andamento termina no processo antigo.
+- `agents.<id>`: no próximo turno do agente, que sobe de novo; o turno em andamento termina no processo antigo;
+- `secrets.<NOME>`: a redação, no próximo turno, junto com os valores que o `trama secret` guardou em outro processo.
 
 Quem executa o turno também vê a mudança que chega com uma mensagem na fila. Um arquivo que muda para uma versão que não vale (JSON quebrado, chave desconhecida, valor fora do schema ou chave só da instância no workspace) não derruba o turno: o processo segue com a última versão válida dele e avisa uma vez no stderr, com a chave e o arquivo. Um valor que o turno não consegue usar, como um provider custom sem `api`, mantém o que valia, também com aviso. Sem versão válida anterior, o comando sai com 2.
 
@@ -103,6 +106,11 @@ Escopo **instância** quer dizer que a chave só vale no arquivo da instância; 
 | `providers.<id>.websocket_url` | texto | o do provider | instância e workspace | O endereço do WebSocket da Responses API. Vale no openai e no chatgpt. |
 | `sandbox` | objeto | — | instância e workspace | O sandbox da tool `terminal`. |
 | `sandbox.enabled` | bool | `false` | instância e workspace | Roda cada comando da tool `terminal` no sandbox do macOS: o comando lê tudo e usa a rede, mas só escreve no checkout, na pasta temporária e nos caches de pacote, e a config, os hooks e os attributes do git ficam só leitura. Onde não há sandbox, o terminal recusa rodar. O `--sandbox` do `trama run` liga o sandbox no processo. |
+| `secrets` | objeto: `<NOME>` → objeto | — | instância | As opções de cada segredo do cofre, pelo nome, com letras, dígitos e `_`, começando por letra ou `_`. O valor, ou a referência `op://cofre/item/campo` do 1Password, fica só no cofre cifrado da instância (`trama secret set NOME`), nunca aqui. Um segredo declarado aqui sem valor no cofre fica pendente no `trama secret list`. |
+| `secrets.<NOME>` | objeto | — | instância | Um segredo do cofre: a descrição, a redação e os workspaces liberados. |
+| `secrets.<NOME>.description` | texto | nenhuma | instância | Para que serve o segredo, para a pessoa e o agente lerem. O `trama secret list` a mostra. |
+| `secrets.<NOME>.redact` | bool | `true` | instância | Troca o valor por `[redacted:NOME]` no conteúdo da thread, que fica gravado e que o modelo lê, e nos avisos de hook. Um valor com menos de 8 caracteres não é redigido, para não trocar palavras comuns da thread. |
+| `secrets.<NOME>.workspaces` | lista de texto | `[]` | instância | Os workspaces para os quais o segredo está liberado, pelo id ou pela raiz, em caminho absoluto ou começando por `~/`. Nas fontes de um workspace e do projeto, só um segredo liberado para ele expande. |
 | `terminal` | objeto | — | instância e workspace | A tool `terminal`. |
 | `terminal.max_timeout_ms` | inteiro ≥ 0 | `0` | instância e workspace | O maior tempo de cada comando da tool `terminal`, em milissegundos; o `timeout_ms` da chamada só encurta esse limite. 0 é sem limite. |
 <!-- chaves:fim -->

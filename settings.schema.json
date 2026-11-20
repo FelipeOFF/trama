@@ -125,11 +125,41 @@
       "x-key": "id",
       "additionalProperties": { "$ref": "#/$defs/agent" },
       "description": "Os agentes ACP declarados, pelo id; `<id>/<modelo>` roda o turno no agente. O id não pode ser de um provider, do `claude-agent` nem de uma credencial do Trama, como `typesafe`. O Trama não instala o agente."
+    },
+    "secrets": {
+      "type": ["object", "null"],
+      "x-scope": "instance",
+      "x-key": "NOME",
+      "additionalProperties": { "$ref": "#/$defs/secret" },
+      "description": "As opções de cada segredo do cofre, pelo nome, com letras, dígitos e `_`, começando por letra ou `_`. O valor, ou a referência `op://cofre/item/campo` do 1Password, fica só no cofre cifrado da instância (`trama secret set NOME`), nunca aqui. Um segredo declarado aqui sem valor no cofre fica pendente no `trama secret list`."
     }
   },
   "$defs": {
     "url": {
       "type": ["string", "null"]
+    },
+    "secret": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "description": "Um segredo do cofre: a descrição, a redação e os workspaces liberados.",
+      "properties": {
+        "description": {
+          "type": ["string", "null"],
+          "x-default": "nenhuma",
+          "description": "Para que serve o segredo, para a pessoa e o agente lerem. O `trama secret list` a mostra."
+        },
+        "redact": {
+          "type": ["boolean", "null"],
+          "default": true,
+          "description": "Troca o valor por `[redacted:NOME]` no conteúdo da thread, que fica gravado e que o modelo lê, e nos avisos de hook. Um valor com menos de 8 caracteres não é redigido, para não trocar palavras comuns da thread."
+        },
+        "workspaces": {
+          "type": ["array", "null"],
+          "items": { "type": "string" },
+          "default": [],
+          "description": "Os workspaces para os quais o segredo está liberado, pelo id ou pela raiz, em caminho absoluto ou começando por `~/`. Nas fontes de um workspace e do projeto, só um segredo liberado para ele expande."
+        }
+      }
     },
     "provider": {
       "type": ["object", "null"],

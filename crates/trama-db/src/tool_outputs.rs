@@ -33,6 +33,7 @@ impl Db {
         if pages.is_empty() {
             return Err(DbError::EmptyToolOutput);
         }
+        let pages: Vec<String> = pages.iter().map(|page| self.redacted_text(page)).collect();
         let count = u32::try_from(pages.len()).unwrap_or(u32::MAX);
         self.write(|tx, clock| {
             let thread = load_open_turn(tx, turn)?.thread_id;
@@ -42,7 +43,7 @@ impl Db {
             let mut insert = tx.prepare(
                 "INSERT INTO tool_output_pages (handle, page, content) VALUES (?1, ?2, ?3)",
             )?;
-            for (page, content) in (1..).zip(pages) {
+            for (page, content) in (1..).zip(&pages) {
                 insert.execute(params![handle, page, content])?;
             }
             Ok(RetainedOutput {

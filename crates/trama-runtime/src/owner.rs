@@ -69,6 +69,7 @@ pub async fn run(
         for rejected in inner.live.take_rejected() {
             let _ = events.send(rejected.into());
         }
+        crate::runtime::refresh_secrets(&inner.secrets).await;
         let outcome = match &prepared {
             Prepared::Provider(model, settings) => {
                 let model = model.clone();

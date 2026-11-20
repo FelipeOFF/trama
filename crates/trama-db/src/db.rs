@@ -2,7 +2,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior, params};
-use trama_core::{Clock, DatabaseId, Timestamp};
+use trama_core::{Clock, ContentBlock, DatabaseId, Redactions, Timestamp};
 
 use crate::DbError;
 use crate::migrate::{self, SCHEMA_VERSION};
@@ -14,6 +14,8 @@ const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 pub struct Db {
     pub(crate) conn: Connection,
     clock: Box<dyn Clock>,
+    /// Os segredos que o conteúdo gravado não pode trazer.
+    redactions: Redactions,
 }
 
 /// Identidade e versão do banco local.
@@ -50,6 +52,7 @@ impl Db {
         let mut db = Self {
             conn,
             clock: Box::new(clock),
+            redactions: Redactions::new(),
         };
         db.write(|tx, clock| {
             tx.execute(
@@ -91,6 +94,23 @@ impl Db {
     /// O instante atual, pelo relógio do banco.
     pub(crate) fn now(&self) -> Timestamp {
         self.clock.now()
+    }
+
+    /// Redige com `redactions` o conteúdo que as escritas seguintes gravam (I51): os prompts, as
+    /// mensagens dos turnos, a resposta que fecha o turno, os pedidos de enviar agora e as páginas
+    /// das saídas longas de tool. O que já estava gravado fica como está.
+    pub fn redact_with(&mut self, redactions: Redactions) {
+        self.redactions = redactions;
+    }
+
+    /// Os blocos sem os segredos do conjunto de redação.
+    pub(crate) fn redacted(&self, content: Vec<ContentBlock>) -> Vec<ContentBlock> {
+        self.redactions.blocks(content)
+    }
+
+    /// O texto sem os segredos do conjunto de redação.
+    pub(crate) fn redacted_text(&self, text: &str) -> String {
+        self.redactions.text(text).into_owned()
     }
 
     /// Roda uma mutação numa transação `BEGIN IMMEDIATE`, que reserva a escrita já no início.
