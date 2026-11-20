@@ -8,7 +8,27 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+# O servidor MCP falso dos testes (I53). Os testes de integração o acham por
+# `CARGO_BIN_EXE_trama-mcp-fake-server`, e os dos outros crates, ao lado do binário do teste.
+[[bin]]
+name = "trama-mcp-fake-server"
+path = "tests/support/fake_server.rs"
+test = false
+doc = false
+
 [dependencies]
+base64.workspace = true
+jsonschema.workspace = true
+rmcp.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "process", "rt", "sync", "time"] }
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "process", "rt", "rt-multi-thread", "sync", "time"] }
 
 [lints]
 workspace = true

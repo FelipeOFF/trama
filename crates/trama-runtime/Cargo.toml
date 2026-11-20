@@ -25,6 +25,7 @@ trama-core.workspace = true
 trama-db.workspace = true
 trama-jev.workspace = true
 trama-llm.workspace = true
+trama-mcp.workspace = true
 
 [dev-dependencies]
 # O servidor local roteirizado e os emissores dos logins vêm dos testes do trama-llm, incluídos

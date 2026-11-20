@@ -13,6 +13,7 @@ use std::collections::HashSet;
 
 use serde_json::Value;
 
+use crate::mcp;
 use crate::model::TurnModel;
 use crate::provider_turn::TurnSettings;
 use crate::providers;
@@ -60,6 +61,14 @@ impl Reload {
         }
         context.auto_resume = self.settings.auto_resume;
         context.terminal = self.settings.terminal;
+        context.tools = mcp::turn_tools(
+            &context.inner,
+            context.turn.thread_id,
+            &context.root,
+            &self.settings.mcp,
+            model.model.freeform_tools,
+        )
+        .0;
         let id = context.turn.model.provider_id.clone();
         let section = settings
             .get_at::<Value>(&[providers::SECTION, &id])

@@ -2,7 +2,7 @@
 //! conjunto que o modelo vê e o contexto de uma chamada.
 //!
 //! Uma tool nova implementa [`Tool`] e entra em [`ToolSet::native`]; o laço das rodadas e o
-//! executor ([`Calls`]) não mudam.
+//! executor ([`Calls`]) não mudam. As tools do MCP entram por thread, com [`ToolSet::with`].
 //!
 //! Quando o turno é cancelado com uma chamada rodando, a chamada recebe a saída de cancelamento
 //! (H22): a própria, numa tool que a grava, como o terminal com o que já mostrou, ou
@@ -19,6 +19,7 @@ mod grep;
 mod html;
 mod list_directory;
 mod markdown;
+mod mcp;
 mod mutation;
 mod pages;
 mod patch;
@@ -47,6 +48,7 @@ use trama_llm::{CancellationToken, ToolDefinition};
 
 pub use crate::nested::NestedInstructions;
 pub use calls::Calls;
+pub use mcp::tools as mcp_tools;
 pub use pages::Pages;
 pub use terminal::{
     MAX_TERMINAL_TIMEOUT_SETTING, SANDBOX_SETTING, TerminalContext, TerminalSettings,
@@ -227,6 +229,14 @@ impl ToolSet {
                 .cloned()
                 .collect(),
         }
+    }
+
+    /// Estas tools com `extra` depois delas, como as do MCP da thread.
+    #[must_use]
+    pub fn with(mut self, extra: Vec<Arc<dyn Tool>>) -> Self {
+        self.tools
+            .extend(extra.into_iter().map(|tool| (tool.definition(), tool)));
+        self
     }
 
     pub(crate) fn new(tools: Vec<Arc<dyn Tool>>) -> Self {

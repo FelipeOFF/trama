@@ -25,3 +25,8 @@ fn a_quebra_final_do_texto_nao_duplica() {
 fn texto_vazio_vira_bloco_vazio() {
     assert_eq!(fenced(""), "```\n```");
 }
+
+#[test]
+fn a_linguagem_vem_depois_das_crases_que_abrem() {
+    assert_eq!(fenced_as("json", "{}"), "```json\n{}\n```");
+}

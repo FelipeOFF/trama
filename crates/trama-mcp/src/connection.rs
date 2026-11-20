@@ -1,0 +1,307 @@
+//! Uma conexão com um servidor MCP: o processo stdio no ar, o protocolo aberto nas duas revisões
+//! (I25) e as tools que ele lista.
+
+use std::future::Future;
+use std::process::Stdio;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::time::Duration;
+
+use rmcp::model::{
+    CallToolRequestParams, CancelledNotificationParam, ClientCapabilities, ClientConfig,
+    ClientRequest, Implementation, JsonObject, ProtocolVersion, Request, RequestId, ServerResult,
+};
+use rmcp::service::{PeerRequestOptions, RunningService};
+use rmcp::transport::TokioChildProcess;
+use rmcp::{ClientLifecycleMode, ClientServiceExt, Peer, RoleClient, ServiceError};
+use serde_json::Value;
+use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
+use tokio::task::JoinHandle;
+
+use crate::config::{Launch, ServerConfig, Timeouts, Transport};
+use crate::tool_id::tool_id;
+
+/// Quantos bytes do fim do stderr do servidor entram no motivo de uma falha.
+const STDERR_TAIL: usize = 2048;
+
+/// Quanto uma falha ao conectar espera o stderr do servidor fechar.
+const STDERR_WAIT: Duration = Duration::from_millis(500);
+
+/// Uma conexão aberta, com as tools que o servidor listou ao conectar.
+#[derive(Debug)]
+pub struct Connection {
+    service: RunningService<RoleClient, ClientConfig>,
+    pub tools: Vec<McpTool>,
+}
+
+/// Uma tool de um servidor conectado.
+#[derive(Debug)]
+pub struct McpTool {
+    /// O id que o modelo cita (`servidor__tool`).
+    pub id: String,
+    /// O nome no servidor.
+    pub name: String,
+    pub description: String,
+    pub schema: Arc<JsonObject>,
+    validator: OnceLock<Result<jsonschema::Validator, String>>,
+}
+
+impl McpTool {
+    /// A tool `name` do servidor, com o id que o modelo cita.
+    pub const fn new(
+        id: String,
+        name: String,
+        description: String,
+        schema: Arc<JsonObject>,
+    ) -> Self {
+        Self {
+            id,
+            name,
+            description,
+            schema,
+            validator: OnceLock::new(),
+        }
+    }
+
+    /// Confere os argumentos contra o schema da tool. Só valem os `$ref` de dentro do schema.
+    pub fn check(&self, arguments: &Value) -> Result<(), String> {
+        let validator = self.validator.get_or_init(|| {
+            jsonschema::validator_for(&Value::Object((*self.schema).clone()))
+                .map_err(|error| error.to_string())
+        });
+        let validator = validator
+            .as_ref()
+            .map_err(|error| format!("The schema of tool {} cannot be used: {error}", self.id))?;
+        match validator.iter_errors(arguments).next() {
+            None => Ok(()),
+            Some(error) => {
+                let path = error.instance_path().to_string();
+                let path = if path.is_empty() {
+                    "/".to_owned()
+                } else {
+                    path
+                };
+                Err(format!(
+                    "Arguments for tool {} do not match its schema at {path}: {error}",
+                    self.id
+                ))
+            }
+        }
+    }
+}
+
+/// Por que a chamada de uma tool não teve resultado.
+#[derive(Debug)]
+pub enum CallError {
+    /// A conexão caiu antes da resposta.
+    Closed,
+    /// O servidor ficou sem responder nem mandar progresso pelo prazo.
+    Idle(Duration),
+    /// O servidor recusou o request ou respondeu algo que não é o resultado de uma tool.
+    Rejected(String),
+}
+
+impl Connection {
+    /// Sobe o servidor e abre o protocolo: a revisão 2026-07-28 primeiro, e o `initialize` da
+    /// 2025-06-18 quando o servidor é antigo. Lista as tools no fim.
+    pub async fn open(
+        server: &ServerConfig,
+        launch: &Launch,
+        timeouts: Timeouts,
+    ) -> Result<Self, String> {
+        let Transport::Stdio { command, args, env } = &server.transport;
+        let mut process = tokio::process::Command::new(command);
+        process
+            .args(args)
+            .current_dir(&launch.cwd)
+            .env_clear()
+            .envs(launch.env.iter().cloned())
+            .envs(env)
+            .kill_on_drop(true);
+        let (transport, stderr) = TokioChildProcess::builder(process)
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|error| format!("the command `{command}` could not start: {error}"))?;
+        let tail = Tail::default();
+        let follow = stderr.map(|stderr| tokio::spawn(tail.clone().follow(stderr)));
+        let lifecycle = ClientLifecycleMode::Auto {
+            preferred_versions: vec![ProtocolVersion::V_2026_07_28],
+            legacy_version: Some(ProtocolVersion::V_2025_06_18),
+        };
+        let connected = within(
+            timeouts.connect,
+            client().serve_with_lifecycle(transport, lifecycle),
+        )
+        .await;
+        let service = match connected {
+            Ok(Ok(service)) => service,
+            Ok(Err(error)) => {
+                let reason = format!("it failed to connect: {error}");
+                return Err(tail.explained(follow, reason).await);
+            }
+            Err(waited) => {
+                let reason = format!("it did not connect within {waited}");
+                return Err(tail.explained(follow, reason).await);
+            }
+        };
+        let listed = within(timeouts.request, service.list_all_tools())
+            .await
+            .map_err(|waited| format!("it did not list its tools within {waited}"))?
+            .map_err(|error| format!("it failed to list its tools: {error}"))?;
+        let tools = listed
+            .into_iter()
+            .filter_map(|tool| {
+                Some(McpTool::new(
+                    tool_id(&server.name, &tool.name)?,
+                    tool.name.into_owned(),
+                    tool.description.map(String::from).unwrap_or_default(),
+                    tool.input_schema,
+                ))
+            })
+            .collect();
+        Ok(Self { service, tools })
+    }
+
+    /// Se o processo ou o protocolo caiu.
+    pub fn is_closed(&self) -> bool {
+        self.service.is_transport_closed() || self.service.is_closed()
+    }
+
+    /// Chama a tool, esperando sem teto enquanto o servidor responde ou manda progresso dentro
+    /// de `idle`. Uma chamada largada no meio avisa o servidor que foi cancelada.
+    pub async fn call(
+        &self,
+        tool: &McpTool,
+        arguments: JsonObject,
+        idle: Option<Duration>,
+    ) -> Result<rmcp::model::CallToolResult, CallError> {
+        let params = CallToolRequestParams::new(tool.name.clone()).with_arguments(arguments);
+        let request = ClientRequest::CallToolRequest(Request::new(params));
+        let options = idle.map_or_else(PeerRequestOptions::no_options, |idle| {
+            PeerRequestOptions::with_timeout(idle).reset_timeout_on_progress()
+        });
+        let handle = self
+            .service
+            .send_request_with_option(request, options)
+            .await
+            .map_err(|_| CallError::Closed)?;
+        let mut guard = Abandoned::new(self.service.peer().clone(), handle.id.clone());
+        let response = handle.await_response().await;
+        guard.disarm();
+        match response {
+            Ok(ServerResult::CallToolResult(result)) => Ok(result),
+            Ok(_) => Err(CallError::Rejected(
+                "the server answered with something that is not a tool result".to_owned(),
+            )),
+            Err(ServiceError::Timeout { timeout }) => Err(CallError::Idle(timeout)),
+            Err(ServiceError::McpError(error)) => Err(CallError::Rejected(error.message.into())),
+            Err(_) => Err(CallError::Closed),
+        }
+    }
+}
+
+/// O cliente do Trama: o nome e a versão, sem capabilities.
+fn client() -> ClientConfig {
+    ClientConfig::new(
+        ClientCapabilities::default(),
+        Implementation::new("trama", env!("CARGO_PKG_VERSION")),
+    )
+}
+
+/// O futuro com prazo, ou o prazo vencido descrito em segundos.
+async fn within<T>(limit: Option<Duration>, future: impl Future<Output = T>) -> Result<T, String> {
+    match limit {
+        Some(limit) => tokio::time::timeout(limit, future)
+            .await
+            .map_err(|_| seconds(limit)),
+        None => Ok(future.await),
+    }
+}
+
+/// O prazo como o modelo o lê, como `30 s`.
+pub fn seconds(duration: Duration) -> String {
+    let millis = duration.as_millis();
+    if millis.is_multiple_of(1000) {
+        format!("{} s", millis / 1000)
+    } else {
+        format!("{millis} ms")
+    }
+}
+
+/// O fim do stderr do servidor, guardado para explicar uma falha.
+#[derive(Debug, Clone, Default)]
+struct Tail(Arc<Mutex<String>>);
+
+impl Tail {
+    async fn follow(self, stderr: impl AsyncRead + Unpin) {
+        let mut lines = BufReader::new(stderr).lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            let mut tail = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            tail.push_str(&line);
+            tail.push('\n');
+            if tail.len() > STDERR_TAIL {
+                let cut = tail.len() - STDERR_TAIL;
+                let cut = (cut..tail.len())
+                    .find(|&at| tail.is_char_boundary(at))
+                    .unwrap_or(cut);
+                tail.drain(..cut);
+            }
+        }
+    }
+
+    /// O motivo, seguido do fim do stderr quando o servidor escreveu alguma coisa. Espera um
+    /// pouco o stderr fechar, para o que o servidor escreveu antes de sair entrar no motivo.
+    async fn explained(&self, follow: Option<JoinHandle<()>>, reason: String) -> String {
+        if let Some(mut follow) = follow {
+            let _ = tokio::time::timeout(STDERR_WAIT, &mut follow).await;
+        }
+        let tail = self
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .trim()
+            .to_owned();
+        if tail.is_empty() {
+            reason
+        } else {
+            format!("{reason}; its stderr ends with: {tail}")
+        }
+    }
+}
+
+/// Avisa o servidor de que um request largado antes da resposta foi cancelado.
+struct Abandoned {
+    pending: Option<(Peer<RoleClient>, RequestId)>,
+}
+
+impl Abandoned {
+    const fn new(peer: Peer<RoleClient>, id: RequestId) -> Self {
+        Self {
+            pending: Some((peer, id)),
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.pending = None;
+    }
+}
+
+impl Drop for Abandoned {
+    fn drop(&mut self) {
+        let Some((peer, id)) = self.pending.take() else {
+            return;
+        };
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            let params = CancelledNotificationParam::new(
+                Some(id),
+                Some("The Trama turn was cancelled.".to_owned()),
+            );
+            runtime.spawn(async move {
+                let _ = peer.notify_cancelled(params).await;
+            });
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "connection_tests.rs"]
+mod tests;
