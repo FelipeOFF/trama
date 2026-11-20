@@ -9,8 +9,8 @@ use jiff::tz::TimeZone;
 use serde_json::{Value, json};
 use trama_core::external::ExternalEvent;
 use trama_core::{
-    CompactionMethod, ContentBlock, Message, QueuedMessage, Role, StopReason, ThreadId, Timestamp,
-    TokenUsage, Turn, TurnState,
+    CompactionMethod, ContentBlock, HookEvent, HookNotice, HookNoticeKind, Message, QueuedMessage,
+    Role, StopReason, ThreadId, Timestamp, TokenUsage, Turn, TurnState,
 };
 use trama_runtime::{OpenWarning, SyncWarning, TurnEvent, WorkspaceOpened};
 
@@ -149,6 +149,10 @@ impl<O: Write, E: Write> Output<O, E> {
             TurnEvent::SyncFailed { message } => self.note(format_args!(
                 "o checkout não foi sincronizado com a árvore: {message}"
             )),
+            TurnEvent::Hook(notice) => {
+                self.close_line();
+                self.note(hook_notice(notice));
+            }
             TurnEvent::SettingsRejected { problems } => {
                 self.close_line();
                 for problem in problems {
@@ -483,6 +487,34 @@ fn clipped(text: &str) -> String {
     } else {
         head
     }
+}
+
+/// O aviso de um hook que mudou o turno (I19), numa linha: o evento, a tool que ele viu, o hook e
+/// o que ele fez.
+pub fn hook_notice(notice: &HookNotice) -> String {
+    let subject = notice
+        .subject
+        .as_deref()
+        .map(|subject| format!(" em {subject}"))
+        .unwrap_or_default();
+    let done = match notice.kind {
+        HookNoticeKind::Blocked => "bloqueou",
+        HookNoticeKind::Context => "acrescentou contexto",
+        HookNoticeKind::Message => "avisou",
+        HookNoticeKind::Rewrote if notice.event == HookEvent::PreToolUse => "reescreveu o input",
+        HookNoticeKind::Rewrote => "trocou o resultado",
+        HookNoticeKind::Failed => "falhou, e o turno seguiu",
+    };
+    let text = notice.text.trim();
+    let text = if text.is_empty() {
+        String::new()
+    } else {
+        format!(": {text}")
+    };
+    format!(
+        "hook {}{subject} `{}` {done}{text}",
+        notice.event, notice.hook
+    )
 }
 
 /// Como a thread foi compactada, em poucas palavras.
