@@ -103,6 +103,7 @@ async fn calls() -> (tempfile::TempDir, Calls) {
         cancel: CancellationToken::new(),
         terminal: TerminalContext::default(),
         settings: None,
+        hooks: None,
     };
     (dir, Calls::new(Arc::new(tools), context))
 }

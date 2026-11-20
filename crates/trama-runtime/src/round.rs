@@ -9,8 +9,10 @@ use tokio::sync::mpsc;
 use tokio::time::MissedTickBehavior;
 use trama_core::{CompactionContent, FailureCategory, Timestamp, TokenUsage, Turn, TurnState};
 use trama_db::TurnReply;
+use trama_extensions::HookCatalog;
 use trama_llm::{CancellationToken, EventStream, Failure, Outcome, StreamEnd, StreamEvent};
 
+use crate::hooks::Hooks;
 use crate::recorder::Recorder;
 use crate::runtime::Inner;
 use crate::tools::{
@@ -37,6 +39,8 @@ pub struct TurnContext {
     pub auto_resume: bool,
     /// O que as settings do workspace decidem nos comandos do terminal.
     pub terminal: TerminalSettings,
+    /// Os hooks que valem na rodada, relidos das settings a cada rodada (H53).
+    pub hooks: Arc<HookCatalog>,
 }
 
 impl TurnContext {
@@ -58,6 +62,13 @@ impl TurnContext {
                 Arc::clone(&self.inner),
                 self.settings_root.clone(),
             )),
+            hooks: Hooks::new(
+                Arc::clone(&self.inner.hooks),
+                Arc::clone(&self.hooks),
+                self.turn.thread_id,
+                self.root.clone(),
+                self.events.clone(),
+            ),
         }
     }
 

@@ -3,9 +3,15 @@
 
 /// O texto cercado por uma sequência de crases maior que a maior que ele tem, com no mínimo três.
 pub fn fenced(text: &str) -> String {
+    fenced_as("", text)
+}
+
+/// Como [`fenced`], com a linguagem do bloco, como `json`, depois das crases que o abrem.
+pub fn fenced_as(info: &str, text: &str) -> String {
     let fence = "`".repeat(longest_run(text).max(2) + 1);
-    let mut block = String::with_capacity(text.len() + 2 * fence.len() + 2);
+    let mut block = String::with_capacity(text.len() + info.len() + 2 * fence.len() + 2);
     block.push_str(&fence);
+    block.push_str(info);
     block.push('\n');
     block.push_str(text);
     if !text.is_empty() && !text.ends_with('\n') {

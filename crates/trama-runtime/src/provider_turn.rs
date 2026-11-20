@@ -13,6 +13,7 @@ use trama_db::TurnReply;
 use trama_llm::{CancellationToken, Failure, Outcome, Request};
 
 use crate::compaction::{CompactionSettings, Compactor, View};
+use crate::mcp::{self, McpSettings};
 use crate::model::TurnModel;
 use crate::owner;
 use crate::projection;
@@ -40,6 +41,8 @@ pub struct TurnSettings {
     pub compaction: CompactionSettings,
     /// As do terminal.
     pub terminal: TerminalSettings,
+    /// As do MCP, divididas entre os turnos que a fila abre.
+    pub mcp: Arc<McpSettings>,
 }
 
 impl TurnSettings {
@@ -49,6 +52,7 @@ impl TurnSettings {
             auto_resume: settings.get(AUTO_RESUME_SETTING)?.unwrap_or(true),
             compaction: CompactionSettings::read(settings)?,
             terminal: TerminalSettings::read(settings)?,
+            mcp: Arc::new(McpSettings::read(settings)?),
         })
     }
 }
@@ -180,9 +184,16 @@ async fn start(
         .await?;
     let workspace_root = settings_root.clone().unwrap_or_else(|| root.clone());
     owner::read_queue(&inner, &turn, &events).await?;
-    let (system, instructions) = system_prompt::for_turn(&inner, &turn).await?;
+    let (tools, servers) = mcp::turn_tools(
+        &inner,
+        thread,
+        &root,
+        &settings.mcp,
+        model.model.freeform_tools,
+    );
+    let (system, instructions) = system_prompt::for_turn(&inner, &turn, servers.as_deref()).await?;
     let context = TurnContext {
-        tools: Arc::new(inner.tools.for_model(model.model.freeform_tools)),
+        tools,
         inner,
         turn,
         cancel,
@@ -193,6 +204,7 @@ async fn start(
         instructions,
         auto_resume: settings.auto_resume,
         terminal: settings.terminal,
+        hooks: Arc::default(),
     };
     Ok((context, system))
 }

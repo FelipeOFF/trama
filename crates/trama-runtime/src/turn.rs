@@ -8,8 +8,8 @@ use tokio::task::JoinHandle;
 use trama_acp::RequestId;
 use trama_core::external::ExternalEvent;
 use trama_core::{
-    CompactionMethod, ContentBlock, FailureCategory, Message, QueuedMessage, ThreadId, Timestamp,
-    Turn, TurnId,
+    CompactionMethod, ContentBlock, FailureCategory, HookNotice, Message, QueuedMessage, ThreadId,
+    Timestamp, Turn, TurnId,
 };
 use trama_db::{SyncWarning, TurnRecord};
 use trama_llm::CancellationToken;
@@ -157,6 +157,9 @@ pub enum TurnEvent {
     /// O sync do checkout depois do turno do agente externo falhou; as mudanças dele entram no
     /// próximo sync.
     SyncFailed { message: String },
+    /// Um hook mudou o turno (I19): bloqueou, acrescentou contexto, avisou, reescreveu ou falhou.
+    /// O aviso também fica no transcript, redigido.
+    Hook(HookNotice),
     /// Uma mudança nas settings não vale, e o turno segue com o que valia antes (H53): um arquivo
     /// que mudou para uma versão que não vale, que fica na última versão válida, ou um valor que o
     /// turno não consegue usar. Cada problema diz a chave e o arquivo. Sai uma vez por mudança.

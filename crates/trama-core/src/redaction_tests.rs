@@ -5,7 +5,7 @@ use serde_json::json;
 
 use super::{MIN_LENGTH, Redactions};
 use crate::external::{ExternalBlock, ExternalContent, ExternalMessage, MessageKind};
-use crate::{ContentBlock, Reasoning};
+use crate::{ContentBlock, HookEvent, HookNotice, HookNoticeKind, Reasoning};
 
 fn redactions(secrets: &[(&str, &str)]) -> Redactions {
     let redactions = Redactions::new();
@@ -177,4 +177,32 @@ fn signed_reasoning_and_blocks_without_the_values_stay_as_they_came() {
 
     assert_eq!(redactions.blocks(untouched.clone()), untouched);
     assert_eq!(Redactions::new().blocks(untouched.clone()), untouched);
+}
+
+#[test]
+fn a_hook_notice_has_the_values_redacted_in_the_hook_the_subject_and_the_text() {
+    let redactions = redactions(&[("TOKEN", "tok-secreto-42")]);
+    let notice = HookNotice {
+        event: HookEvent::PreToolUse,
+        subject: Some("Bash tok-secreto-42".to_owned()),
+        hook: "aviso.sh tok-secreto-42".to_owned(),
+        kind: HookNoticeKind::Message,
+        text: "o token é tok-secreto-42".to_owned(),
+    };
+
+    let blocks = redactions.blocks(vec![ContentBlock::Hook(notice.clone())]);
+
+    let redacted = HookNotice {
+        subject: Some("Bash [redacted:TOKEN]".to_owned()),
+        hook: "aviso.sh [redacted:TOKEN]".to_owned(),
+        text: "o token é [redacted:TOKEN]".to_owned(),
+        ..notice
+    };
+    assert_eq!(blocks, [ContentBlock::Hook(redacted.clone())]);
+    assert_eq!(redactions.hook_notice(notice), redacted);
+    let silent = HookNotice {
+        subject: None,
+        ..redacted
+    };
+    assert_eq!(redactions.hook_notice(silent.clone()), silent);
 }

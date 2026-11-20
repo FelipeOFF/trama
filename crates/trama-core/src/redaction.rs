@@ -14,7 +14,7 @@ use std::sync::{Arc, PoisonError, RwLock};
 
 use serde_json::Value;
 
-use crate::{ContentBlock, Reasoning};
+use crate::{ContentBlock, HookNotice, Reasoning};
 
 /// O menor valor, em caracteres, que a redação troca.
 pub const MIN_LENGTH: usize = 8;
@@ -78,9 +78,14 @@ impl Redactions {
         self.snapshot().text(text)
     }
 
+    /// O aviso de hook com os valores trocados no hook, no que o matcher viu e no texto.
+    pub fn hook_notice(&self, notice: HookNotice) -> HookNotice {
+        self.snapshot().hook_notice(notice)
+    }
+
     /// Os blocos com os valores trocados no texto, no raciocínio sem assinatura, no input das
-    /// tool calls, nos resultados e no conteúdo externo. O raciocínio assinado ou cifrado fica como
-    /// veio: o provider recusa um raciocínio mudado.
+    /// tool calls, nos resultados, no conteúdo externo e nos avisos de hook. O raciocínio assinado
+    /// ou cifrado fica como veio: o provider recusa um raciocínio mudado.
     pub fn blocks(&self, blocks: Vec<ContentBlock>) -> Vec<ContentBlock> {
         let snapshot = self.snapshot();
         if snapshot.values.is_empty() {
@@ -185,7 +190,17 @@ impl Snapshot {
                     .and_then(|(value, _)| serde_json::from_value(value).ok());
                 ContentBlock::External(redacted.unwrap_or(external))
             }
+            ContentBlock::Hook(notice) => ContentBlock::Hook(self.hook_notice(notice)),
             signed @ ContentBlock::Thinking(_) => signed,
+        }
+    }
+
+    fn hook_notice(&self, notice: HookNotice) -> HookNotice {
+        HookNotice {
+            subject: notice.subject.map(|subject| self.owned(subject)),
+            hook: self.owned(notice.hook),
+            text: self.owned(notice.text),
+            ..notice
         }
     }
 

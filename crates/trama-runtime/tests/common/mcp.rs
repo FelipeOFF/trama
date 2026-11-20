@@ -1,0 +1,172 @@
+//! O servidor MCP falso do `trama-mcp` visto dos testes do runtime: o roteiro de cada servidor, a
+//! entrada que o declara nas settings e o que ele recebeu.
+//!
+//! O binário `trama-mcp-fake-server` é compilado pelo `cargo test --workspace` ao lado dos testes.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+use tempfile::TempDir;
+
+use super::PATIENCE;
+
+/// O binário do servidor falso, na pasta dos binários do teste.
+pub fn binary() -> PathBuf {
+    let exe = std::env::current_exe().unwrap();
+    let path = exe
+        .parent()
+        .and_then(|deps| deps.parent())
+        .unwrap()
+        .join("trama-mcp-fake-server");
+    assert!(
+        path.is_file(),
+        "o servidor MCP falso não está em {}: rode os testes com --workspace",
+        path.display()
+    );
+    path
+}
+
+/// Um servidor MCP falso: a pasta do roteiro e do que ele gravou.
+#[derive(Debug)]
+pub struct FakeServer {
+    dir: TempDir,
+    script: Value,
+}
+
+impl FakeServer {
+    pub fn new() -> Self {
+        Self {
+            dir: tempfile::tempdir().unwrap(),
+            script: json!({"tools": []}),
+        }
+    }
+
+    /// Acrescenta uma tool com este nome, descrição e schema, que devolve os argumentos.
+    pub fn tool(self, name: &str, description: &str, input_schema: Value) -> Self {
+        self.scripted(json!({
+            "name": name,
+            "description": description,
+            "input_schema": input_schema,
+        }))
+    }
+
+    /// Acrescenta uma tool que devolve este `CallToolResult`.
+    pub fn tool_returning(self, name: &str, result: Value) -> Self {
+        self.scripted(json!({"name": name, "reply": {"result": result}}))
+    }
+
+    /// Acrescenta uma tool com esta resposta do roteiro (`sleep_ms`, `progress_every_ms`,
+    /// `exit`, `fail`, `result`).
+    pub fn tool_replying(self, name: &str, reply: Value) -> Self {
+        self.scripted(json!({"name": name, "reply": reply}))
+    }
+
+    pub fn scripted(mut self, tool: Value) -> Self {
+        self.script["tools"].as_array_mut().unwrap().push(tool);
+        self
+    }
+
+    /// O servidor só responde depois que [`FakeServer::open_gate`] cria o arquivo.
+    pub fn gated(mut self) -> Self {
+        self.script["gate"] = json!(self.gate());
+        self
+    }
+
+    /// A listagem das tools espera tantos milissegundos.
+    pub fn slow_listing(mut self, millis: u64) -> Self {
+        self.script["list_sleep_ms"] = json!(millis);
+        self
+    }
+
+    /// O servidor sai com este código logo ao subir.
+    pub fn exiting_at_start(mut self, code: u8) -> Self {
+        self.script["exit_at_start"] = json!(code);
+        self
+    }
+
+    fn gate(&self) -> PathBuf {
+        self.dir.path().join("gate")
+    }
+
+    pub fn open_gate(&self) {
+        fs::write(self.gate(), "").unwrap();
+    }
+
+    /// A entrada de `mcp.servers` que sobe este servidor.
+    pub fn entry(&self) -> Value {
+        fs::write(self.dir.path().join("server.json"), self.script.to_string()).unwrap();
+        json!({
+            "command": binary(),
+            "args": [self.dir.path()],
+        })
+    }
+
+    /// Os processos que subiram, cada um com o pid, o cwd, os argumentos e o ambiente.
+    pub fn launches(&self) -> Vec<Value> {
+        let mut launches: Vec<Value> = fs::read_dir(self.dir.path())
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_name().to_string_lossy().starts_with("launch-"))
+            .map(|entry| serde_json::from_slice(&fs::read(entry.path()).unwrap()).unwrap())
+            .collect();
+        launches.sort_by_key(|launch| launch["pid"].as_u64());
+        launches
+    }
+
+    /// Espera o servidor ter subido `count` vezes e devolve os processos.
+    pub fn wait_launches(&self, count: usize) -> Vec<Value> {
+        let started = Instant::now();
+        loop {
+            let launches = self.launches();
+            if launches.len() >= count {
+                return launches;
+            }
+            assert!(
+                started.elapsed() < PATIENCE,
+                "o servidor subiu {} vezes, não {count}",
+                launches.len()
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// As chamadas que o servidor recebeu, com o nome e os argumentos.
+    pub fn calls(&self) -> Vec<Value> {
+        fs::read_to_string(self.dir.path().join("calls.jsonl"))
+            .unwrap_or_default()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+}
+
+/// Grava as settings da instância.
+pub fn instance_settings(instance: &Path, settings: &Value) {
+    fs::create_dir_all(instance).unwrap();
+    fs::write(instance.join("settings.json"), settings.to_string()).unwrap();
+}
+
+/// Se o processo ainda roda: um zumbi conta como morto.
+pub fn alive(pid: u64) -> bool {
+    let output = std::process::Command::new("ps")
+        .args(["-o", "stat=", "-p", &pid.to_string()])
+        .output()
+        .unwrap();
+    let stat = String::from_utf8_lossy(&output.stdout);
+    let stat = stat.trim();
+    !stat.is_empty() && !stat.starts_with('Z')
+}
+
+/// Espera o processo morrer.
+pub fn wait_death(pid: u64) {
+    let started = Instant::now();
+    while alive(pid) {
+        assert!(
+            started.elapsed() < PATIENCE,
+            "o processo {pid} do servidor MCP continua vivo"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
