@@ -59,6 +59,8 @@ security-framework = "3"
 semver = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# O frontmatter YAML das skills (I12), com o YAML 1.2 que o Claude Code lê.
+serde_yaml_ng = "0.10"
 sha2 = "0.11"
 tar = { version = "0.4", default-features = false }
 tempfile = "3"

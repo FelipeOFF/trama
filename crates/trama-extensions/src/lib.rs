@@ -5,3 +5,7 @@
 pub mod homes;
 
 pub use homes::Homes;
+
+pub mod skills;
+
+pub use skills::{Catalog, Skill, SkillDirectory, SkillProblem, SkillSource};
