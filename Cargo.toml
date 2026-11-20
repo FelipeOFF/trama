@@ -5,8 +5,11 @@ members = [
     "crates/trama-cli",
     "crates/trama-core",
     "crates/trama-db",
+    "crates/trama-extensions",
+    "crates/trama-hooks",
     "crates/trama-jev",
     "crates/trama-llm",
+    "crates/trama-mcp",
     "crates/trama-runtime",
     "crates/trama-sync",
 ]
@@ -23,8 +26,11 @@ publish = false
 trama-acp = { path = "crates/trama-acp" }
 trama-core = { path = "crates/trama-core" }
 trama-db = { path = "crates/trama-db" }
+trama-extensions = { path = "crates/trama-extensions" }
+trama-hooks = { path = "crates/trama-hooks" }
 trama-jev = { path = "crates/trama-jev" }
 trama-llm = { path = "crates/trama-llm" }
+trama-mcp = { path = "crates/trama-mcp" }
 trama-runtime = { path = "crates/trama-runtime" }
 trama-sync = { path = "crates/trama-sync" }
 # O ACP v2 fica atrás de um feature instável, que pode mudar numa versão minor, como o status

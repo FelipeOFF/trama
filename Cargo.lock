@@ -2584,6 +2584,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "trama-extensions"
+version = "0.1.0"
+
+[[package]]
+name = "trama-hooks"
+version = "0.1.0"
+dependencies = [
+ "regex",
+ "thiserror",
+]
+
+[[package]]
 name = "trama-jev"
 version = "0.1.0"
 dependencies = [
@@ -2620,6 +2632,10 @@ dependencies = [
  "url",
  "zeroize",
 ]
+
+[[package]]
+name = "trama-mcp"
+version = "0.1.0"
 
 [[package]]
 name = "trama-runtime"
