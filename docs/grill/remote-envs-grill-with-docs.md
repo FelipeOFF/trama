@@ -2,6 +2,8 @@
 
 Decisões do Felipe para a ideia #72: ambientes remotos como cidadãos de primeira classe, escolhidos por `#nome` e com credenciais guardadas. A pesquisa no app de referência está em `docs/research/remote-envs-reference.md`.
 
+**Mudança posterior (I39, grill do M4b):** o símbolo da Referência passou a ser o `@` (`@minha_vps`, `@localmachine`, `@x`, `@servidor:uri`). Onde as decisões abaixo dizem `#`, vale `@`; as regras de cada uma continuam.
+
 Na referência não há ambiente por SSH, nem credencial por máquina, nem `#nome`. Ali, o turno roda na máquina atual, noutra máquina da conta ou num sandbox na nuvem, e a escolha é feita por um seletor, com a nuvem entregando o turno. O que está aqui é uma divergência deliberada, porque o Trama não tem nuvem.
 
 ## Rodada 1

@@ -51,7 +51,7 @@ Fonte única das decisões do M1 (trama-core + trama-db), consolidada em 2026-11
 
 | Id | Decisão |
 |---|---|
-| D23 `hooks-m1` | O M1 reserva o enum dos 33 eventos de hook do Claude Code, com conversão de e para texto. O motor fica no M4b, com handlers `command` e `http` e leitura de `~/.trama/`, `<projeto>/.trama/` e dos arquivos do Claude Code. Eventos de compactação e de subagentes ficam inativos na fase 1. |
+| D23 `hooks-m1` | O M1 reserva o enum dos 33 eventos de hook do Claude Code, com conversão de e para texto. O motor fica no M4b, com handlers `command` e `http` e leitura de `~/.trama/`, `<projeto>/.trama/` e dos arquivos do Claude Code. Eventos de compactação e de subagentes ficam inativos na fase 1. (Detalhada e em parte substituída no grill do M4b: compactação ativa na I01, handlers na I03, fontes na I05 e I06.) |
 
 ## Fechamento (confirmado pela pessoa)
 

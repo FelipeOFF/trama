@@ -17,7 +17,7 @@ Um diretório concreto de um workspace onde as threads trabalham; pode pertencer
 _Avoid_: Worktree (fora do sentido git), pasta
 
 **Ambiente**:
-Um lugar nomeado onde as tools de um turno rodam: a própria máquina (`#localmachine`) ou uma máquina, container ou VM que a pessoa cadastrou. O turno continua sendo executado na instância local.
+Um lugar nomeado onde as tools de um turno rodam: a própria máquina (`@localmachine`) ou uma máquina, container ou VM que a pessoa cadastrou. O turno continua sendo executado na instância local.
 _Avoid_: Máquina, host, remoto, runner
 
 **Checkout indisponível**:
@@ -118,7 +118,7 @@ Um item do transcript dentro de um turno, com papel `system`, `user` ou `assista
 Uma parte tipada de uma mensagem: texto, thinking, tool use, tool result ou conteúdo externo.
 
 **Referência**:
-Um `#nome` no prompt que aponta um lugar: um ambiente (`#minha_vps`) ou um arquivo do checkout (`#x`, completado para o caminho inteiro). Um ambiente citado fica ao alcance das tools naquele turno.
+Um `@nome` no prompt que aponta um lugar: um ambiente (`@minha_vps`), um arquivo do checkout (`@x`, completado para o caminho inteiro) ou um resource de um servidor MCP (`@servidor:uri`). Um ambiente citado fica ao alcance das tools naquele turno.
 _Avoid_: Menção, tag, hashtag
 
 **Conteúdo externo**:
@@ -142,6 +142,26 @@ Quem executa turnos. Na fase 1 só existe o runner local.
 
 **Evento de hook**:
 Um dos 33 momentos nomeados do Claude Code em que um hook pode rodar, como `PreToolUse` ou `SessionStart`.
+
+**Hook**:
+Um comando, uma URL, um pedido a um modelo ou uma tool MCP ligada a um evento de hook, que observa, bloqueia ou muda o que o turno faz naquele momento. Vem das settings do Trama, dos arquivos do Claude Code, de um plugin ou de uma skill invocada.
+_Avoid_: Gatilho, callback
+
+**Skill**:
+Instruções numa pasta com `SKILL.md`, que o modelo carrega pelo nome quando a tarefa pede ou que a pessoa invoca com `/nome`.
+_Avoid_: Comando, prompt
+
+**Plugin**:
+Um pacote que o Claude Code instalou e habilitou, com hooks, skills e servidores MCP que o Trama também carrega.
+_Avoid_: Extensão
+
+**Servidor MCP**:
+Um processo local ou um serviço remoto que oferece tools, resources e prompts pelo protocolo MCP.
+_Avoid_: Conector, MCP (sozinho)
+
+**Segredo**:
+Um valor sensível com nome, guardado cifrado no computador da pessoa, que as settings citam por `${NOME}` sem conter o valor. Não é a credencial de um provider.
+_Avoid_: Credencial, variável
 
 ## Referência
 
