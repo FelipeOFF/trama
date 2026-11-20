@@ -10,14 +10,15 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use trama_core::{ThreadId, Turn, TurnId};
+use trama_core::{ThreadId, Turn, TurnId, WorkspaceId};
+use trama_db::Opened;
 use trama_extensions::skills::DEFAULT_DIRECTORIES;
-use trama_extensions::{Catalog, Homes, SkillDirectory};
+use trama_extensions::{Catalog, Homes, SkillDirectory, SkillProblem};
 
 use crate::bridge::Bridge;
 use crate::runtime::Inner;
 use crate::tools::skill;
-use crate::{RuntimeError, Settings, SettingsError, system_prompt};
+use crate::{Runtime, RuntimeError, Settings, SettingsError, system_prompt};
 
 /// A setting das pastas de skills, pessoais e do projeto.
 pub const DIRECTORIES_SETTING: &str = "skills.directories";
@@ -168,4 +169,70 @@ async fn load(
     })
     .await
     .map_err(|_| RuntimeError::Stopped)
+}
+
+/// As raízes do projeto de um checkout aberto: a do checkout e, no checkout da raiz do
+/// workspace, a de cada repositório, como a thread do checkout as veria.
+fn checkout_roots(opened: &Opened, workspace_root: Option<&Path>) -> Vec<PathBuf> {
+    let root = &opened.checkout.root;
+    let repositories = opened
+        .repositories
+        .iter()
+        .filter(|_| workspace_root == Some(root.as_path()))
+        .map(|listed| root.join(&listed.repository.path));
+    std::iter::once(root.clone()).chain(repositories).collect()
+}
+
+impl Runtime {
+    /// As skills que um turno de provider num checkout deste diretório veria (I44): as pessoais e,
+    /// quando o diretório está num workspace, as do projeto, com as settings dele. O catálogo traz
+    /// também o que estava errado nas pastas e nos `SKILL.md`.
+    pub async fn skills(&self, dir: impl Into<PathBuf>) -> Result<Catalog, RuntimeError> {
+        let (settings_root, roots) = match self.existing_workspace(dir).await? {
+            Some(opened) => {
+                let workspace = opened.workspace.id;
+                let root = self
+                    .inner
+                    .db
+                    .run(move |db| db.workspace_root(workspace))
+                    .await?;
+                let roots = checkout_roots(&opened, root.as_deref());
+                (root, roots)
+            }
+            None => (None, Vec::new()),
+        };
+        let settings = SkillSettings::read(&self.inner.settings(settings_root.as_deref())?)?;
+        load(&self.inner, &settings, roots).await
+    }
+}
+
+/// O que está errado nas skills do workspace: as pessoais e as da raiz e de todos os repositórios
+/// dele, com as settings já lidas.
+pub async fn problems(
+    inner: &Inner,
+    settings: &Settings,
+    workspace: Option<WorkspaceId>,
+) -> Result<Vec<SkillProblem>, RuntimeError> {
+    let read = SkillSettings::read(settings)?;
+    let roots = match workspace {
+        Some(workspace) => {
+            inner
+                .db
+                .run(move |db| {
+                    let root = db.workspace_root(workspace)?;
+                    let repositories = db.repositories(workspace)?;
+                    Ok(root
+                        .map(|root| {
+                            let inside = repositories
+                                .iter()
+                                .map(|listed| root.join(&listed.repository.path));
+                            std::iter::once(root.clone()).chain(inside).collect()
+                        })
+                        .unwrap_or_default())
+                })
+                .await?
+        }
+        None => Vec::new(),
+    };
+    Ok(load(inner, &read, roots).await?.problems().to_vec())
 }

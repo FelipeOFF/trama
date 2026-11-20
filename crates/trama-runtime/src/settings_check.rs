@@ -9,7 +9,8 @@ use trama_core::WorkspaceId;
 use crate::provider_turn::TurnSettings;
 use crate::runtime::Inner;
 use crate::{
-    MODEL_SETTING, Runtime, RuntimeError, Settings, SettingsError, agents, model, providers,
+    MODEL_SETTING, Runtime, RuntimeError, Settings, SettingsError, SkillProblem, agents, model,
+    providers, skills,
 };
 
 /// O que a conferência das settings achou.
@@ -21,6 +22,9 @@ pub struct SettingsCheck {
     /// Os problemas, na ordem dos arquivos. Cada um diz a chave e, quando ela vem de um arquivo
     /// que o schema recusa, o arquivo.
     pub problems: Vec<RuntimeError>,
+    /// O que está errado nas pastas de skills e nos `SKILL.md` do workspace, conferido só quando
+    /// as settings valem. Não impede as settings de valer.
+    pub skill_problems: Vec<SkillProblem>,
 }
 
 impl Runtime {
@@ -28,7 +32,9 @@ impl Runtime {
     ///
     /// Cada arquivo é conferido contra o schema, com todos os problemas dele. Quando os arquivos
     /// valem, as settings mescladas são lidas como um turno as leria: as do turno, o modelo, cada
-    /// provider e cada agente declarado. Um arquivo que não pôde ser lido é um erro.
+    /// provider e cada agente declarado. Com as settings valendo, as skills pessoais e as da raiz e
+    /// dos repositórios do workspace são lidas, e o que está errado nelas vira um aviso. Um arquivo
+    /// que não pôde ser lido é um erro.
     pub async fn check_settings(
         &self,
         workspace: Option<WorkspaceId>,
@@ -42,7 +48,12 @@ impl Runtime {
             }
             None => None,
         };
-        check(&self.inner, root.as_deref()).await
+        let mut check = check(&self.inner, root.as_deref()).await?;
+        if check.problems.is_empty() {
+            let settings = self.inner.settings(root.as_deref())?;
+            check.skill_problems = skills::problems(&self.inner, &settings, workspace).await?;
+        }
+        Ok(check)
     }
 }
 
@@ -61,6 +72,7 @@ pub async fn check(inner: &Inner, root: Option<&Path>) -> Result<SettingsCheck, 
     Ok(SettingsCheck {
         files: files.into_iter().map(|(_, file)| file).collect(),
         problems,
+        skill_problems: Vec::new(),
     })
 }
 

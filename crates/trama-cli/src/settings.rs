@@ -54,6 +54,9 @@ fn report(check: &SettingsCheck, out: &mut impl Write, err: &mut impl Write) -> 
     for problem in &check.problems {
         let _ = writeln!(err, "erro: {problem}");
     }
+    for problem in &check.skill_problems {
+        let _ = writeln!(err, "aviso: skill em {problem}");
+    }
     if !check.problems.is_empty() {
         return output::USAGE;
     }
