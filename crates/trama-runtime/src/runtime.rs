@@ -16,6 +16,7 @@ use crate::agents::Agents;
 use crate::bridge::Bridge;
 use crate::claude_agent;
 use crate::lease::Lease;
+use crate::mcp::McpThreads;
 use crate::model;
 use crate::options::LeaseTiming;
 use crate::owner::{self, Prepared};
@@ -65,6 +66,10 @@ pub struct Inner {
     pub settings: Vec<(String, Value)>,
     /// A última versão válida de cada arquivo de settings, que os turnos leem (H53).
     pub live: LiveSettings,
+    /// Os servidores MCP de cada thread que o runtime executou.
+    pub mcp: McpThreads,
+    /// O motor dos hooks do processo.
+    pub hooks: Arc<trama_hooks::Engine>,
 }
 
 /// O workspace aberto num diretório.
@@ -137,6 +142,7 @@ impl Runtime {
         instance.prepare()?;
         let db = Bridge::open(instance.database(), Arc::clone(&options.clock)).await?;
         let agents = Agents::new(&instance, &options);
+        let hooks = Arc::new(crate::hooks::engine(&options.env, options.home.as_deref()));
         let providers = Providers::new(
             &instance,
             options.env,
@@ -160,6 +166,8 @@ impl Runtime {
                 temp_dir: options.temp_dir,
                 settings: options.settings,
                 live: LiveSettings::default(),
+                mcp: McpThreads::default(),
+                hooks,
             }),
         })
     }

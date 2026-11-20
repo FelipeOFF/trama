@@ -111,13 +111,16 @@ impl Project {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn schema_gives_the_published_schema_the_documentation_and_the_settings_files() {
+async fn schema_gives_the_whole_published_schema_the_documentation_and_the_settings_files() {
     let project = Project::new().await;
 
     let answer = project.call(json!({ "op": "schema" })).await;
 
+    // O schema e a documentação passam de uma página, e mesmo assim vão inteiros, sem handle.
     let published: Value = serde_json::from_str(SETTINGS_SCHEMA).unwrap();
+    assert!(answer.content.len() > 16 * 1024, "{}", answer.content.len());
     answer.assert_ok_mentions(&published.to_string());
+    assert!(!answer.content.contains("retained as"), "{answer:?}");
     answer.assert_ok_mentions("Os segredos nunca entram nas settings");
     answer.assert_ok_mentions(&format!("instance: {}", project.instance_file().display()));
     answer.assert_ok_mentions(&format!(

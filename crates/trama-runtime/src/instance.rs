@@ -4,6 +4,8 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use trama_core::ThreadId;
+
 use crate::RuntimeError;
 use crate::settings;
 
@@ -18,6 +20,9 @@ const DATABASE: &str = "trama.db";
 
 /// O diretório das instalações dos agentes externos dentro do diretório da instância.
 const AGENTS: &str = "agents";
+
+/// O diretório dos arquivos das threads dentro do diretório da instância.
+const THREAD_FILES: &str = "files";
 
 /// Uma instalação do Trama com o seu próprio banco: o diretório onde ela guarda tudo.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -67,6 +72,12 @@ impl Instance {
     /// Onde ficam as instalações dos agentes externos, como a do Claude Agent.
     pub fn agents(&self) -> PathBuf {
         self.dir.join(AGENTS)
+    }
+
+    /// Onde ficam os arquivos da thread, como as imagens que um servidor MCP devolveu (I33):
+    /// `files/<thread>` no diretório da instância.
+    pub fn thread_files(&self, thread: ThreadId) -> PathBuf {
+        self.dir.join(THREAD_FILES).join(thread.to_string())
     }
 
     /// Cria o diretório da instância, se falta, só com permissão do dono: as credenciais ficam

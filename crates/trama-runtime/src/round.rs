@@ -9,8 +9,10 @@ use tokio::sync::mpsc;
 use tokio::time::MissedTickBehavior;
 use trama_core::{CompactionContent, FailureCategory, Timestamp, TokenUsage, Turn, TurnState};
 use trama_db::TurnReply;
+use trama_extensions::HookCatalog;
 use trama_llm::{CancellationToken, EventStream, Failure, Outcome, StreamEnd, StreamEvent};
 
+use crate::hooks::Hooks;
 use crate::recorder::Recorder;
 use crate::runtime::Inner;
 use crate::skills::TurnSkills;
@@ -40,6 +42,8 @@ pub struct TurnContext {
     pub terminal: TerminalSettings,
     /// As skills do turno, que a tool `skill` carrega.
     pub skills: TurnSkills,
+    /// Os hooks que valem na rodada, relidos das settings a cada rodada (H53).
+    pub hooks: Arc<HookCatalog>,
 }
 
 impl TurnContext {
@@ -62,6 +66,13 @@ impl TurnContext {
                 self.settings_root.clone(),
             )),
             skills: Some(self.skills.clone()),
+            hooks: Hooks::new(
+                Arc::clone(&self.inner.hooks),
+                Arc::clone(&self.hooks),
+                self.turn.thread_id,
+                self.root.clone(),
+                self.events.clone(),
+            ),
         }
     }
 

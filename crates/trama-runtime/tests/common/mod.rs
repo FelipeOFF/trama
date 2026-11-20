@@ -31,6 +31,7 @@ pub mod server;
 pub mod websocket;
 
 pub mod fifo;
+pub mod mcp;
 
 use std::fs;
 use std::path::{Path, PathBuf};

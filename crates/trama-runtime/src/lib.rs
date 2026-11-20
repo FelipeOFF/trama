@@ -79,6 +79,11 @@
 //! chega em [`TurnEvent::Child`] e fica gravado no transcript da filha, e
 //! [`Runtime::thread_tree`] mostra a árvore de threads mãe e filhas.
 //!
+//! No turno de provider, os servidores MCP stdio de [`MCP_SETTING`] (`mcp.servers`) conectam em
+//! paralelo quando o runtime começa a thread, sem segurar o primeiro request, e o modelo acha as
+//! tools deles por `search_mcp_tools` e as chama por `invoke_mcp_tool` (I26). Os processos morrem
+//! com o runtime, e as imagens dos resultados ficam em [`Instance::thread_files`].
+//!
 //! O crate é assíncrono, sobre tokio: o runtime precisa ser aberto e usado dentro de um runtime
 //! tokio.
 
@@ -95,9 +100,11 @@ mod credentials;
 mod disk_state;
 mod draft;
 mod error;
+mod hooks;
 mod instance;
 mod instructions;
 mod lease;
+mod mcp;
 mod model;
 mod nested;
 mod options;
@@ -133,7 +140,9 @@ pub use claude_agent::PROVIDER as CLAUDE_AGENT;
 pub use compaction::{JEV_SETTING, METHOD_SETTING as COMPACTION_METHOD_SETTING};
 pub use credentials::{KEY_FILE_VAR, KeyFile};
 pub use error::RuntimeError;
+pub use hooks::{DISABLE_ALL_HOOKS_SETTING, HOOKS_SETTING};
 pub use instance::Instance;
+pub use mcp::SECTION as MCP_SETTING;
 pub use model::{
     ChosenModel, DEFAULT_MODEL, DEFAULT_PROVIDER, MODEL_SETTING, ModelSource, ModelSpec,
     ModelSpecError,

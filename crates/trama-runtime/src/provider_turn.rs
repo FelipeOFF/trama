@@ -13,6 +13,7 @@ use trama_db::TurnReply;
 use trama_llm::{CancellationToken, Failure, Outcome, Request};
 
 use crate::compaction::{CompactionSettings, Compactor, View};
+use crate::mcp::{self, McpSettings};
 use crate::model::TurnModel;
 use crate::owner;
 use crate::projection;
@@ -41,6 +42,8 @@ pub struct TurnSettings {
     pub compaction: CompactionSettings,
     /// As do terminal.
     pub terminal: TerminalSettings,
+    /// As do MCP, divididas entre os turnos que a fila abre.
+    pub mcp: Arc<McpSettings>,
 }
 
 impl TurnSettings {
@@ -50,6 +53,7 @@ impl TurnSettings {
             auto_resume: settings.get(AUTO_RESUME_SETTING)?.unwrap_or(true),
             compaction: CompactionSettings::read(settings)?,
             terminal: TerminalSettings::read(settings)?,
+            mcp: Arc::new(McpSettings::read(settings)?),
         })
     }
 }
@@ -181,19 +185,25 @@ async fn start(
         .await?;
     let workspace_root = settings_root.clone().unwrap_or_else(|| root.clone());
     owner::read_queue(&inner, &turn, &events).await?;
-    let (system, instructions) = system_prompt::for_turn(&inner, &turn).await?;
+    let (tools, servers) = mcp::turn_tools(
+        &inner,
+        thread,
+        &root,
+        &settings.mcp,
+        model.model.freeform_tools,
+    );
+    let (system, instructions) = system_prompt::for_turn(&inner, &turn, servers.as_deref()).await?;
     let skill_settings = SkillSettings::read(&inner.live_settings(settings_root.as_deref())?)?;
     let window = model.model.context_window;
     let (skills, listing) = skills::for_turn(&inner, &turn, &skill_settings, window).await?;
-    let mut tools = inner.tools.for_model(model.model.freeform_tools);
+    let tools = skills.tools(tools);
     let system = if let Some(listing) = listing {
         format!("{system}\n\n{listing}")
     } else {
-        tools = tools.without(tools::skill::NAME);
         system
     };
     let context = TurnContext {
-        tools: Arc::new(tools),
+        tools,
         inner,
         turn,
         cancel,
@@ -205,6 +215,7 @@ async fn start(
         auto_resume: settings.auto_resume,
         terminal: settings.terminal,
         skills,
+        hooks: Arc::default(),
     };
     Ok((context, system))
 }

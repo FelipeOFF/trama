@@ -191,6 +191,7 @@ async fn the_skill_tool_returns_the_body_records_the_invocation_and_the_body_sta
 
     let (content, is_error) = project.result(1);
     assert!(!is_error, "{content}");
+    assert!(project.tools(1).contains(&"skill".to_owned()));
     assert_eq!(
         content,
         format!(

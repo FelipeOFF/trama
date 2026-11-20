@@ -100,6 +100,7 @@ async fn calls() -> (tempfile::TempDir, Calls) {
         terminal: TerminalContext::default(),
         settings: None,
         skills: None,
+        hooks: None,
     };
     (dir, Calls::new(Arc::new(tools), context))
 }

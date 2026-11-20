@@ -2,7 +2,7 @@
 //! conjunto que o modelo vê e o contexto de uma chamada.
 //!
 //! Uma tool nova implementa [`Tool`] e entra em [`ToolSet::native`]; o laço das rodadas e o
-//! executor ([`Calls`]) não mudam.
+//! executor ([`Calls`]) não mudam. As tools do MCP entram por thread, com [`ToolSet::with`].
 //!
 //! Quando o turno é cancelado com uma chamada rodando, a chamada recebe a saída de cancelamento
 //! (H22): a própria, numa tool que a grava, como o terminal com o que já mostrou, ou
@@ -16,9 +16,11 @@ mod edit_file;
 mod expanded;
 mod fetch;
 mod grep;
+mod hooked;
 mod html;
 mod list_directory;
 mod markdown;
+mod mcp;
 mod mutation;
 mod pages;
 mod patch;
@@ -48,6 +50,7 @@ use trama_llm::{CancellationToken, ToolDefinition};
 
 pub use crate::nested::NestedInstructions;
 pub use calls::Calls;
+pub use mcp::tools as mcp_tools;
 pub use pages::Pages;
 pub use terminal::{
     MAX_TERMINAL_TIMEOUT_SETTING, SANDBOX_SETTING, TerminalContext, TerminalSettings,
@@ -125,6 +128,8 @@ pub struct ToolContext {
     pub settings: Option<SettingsAccess>,
     /// As skills que a tool `skill` carrega; `None` fora de um turno.
     pub skills: Option<TurnSkills>,
+    /// Os hooks que rodam em volta de cada chamada; `None` sem nenhum hook.
+    pub hooks: Option<crate::hooks::Hooks>,
 }
 
 /// O que a tool devolve ao modelo.
@@ -137,6 +142,10 @@ pub struct ToolOutput {
     pub(crate) instructions: Vec<crate::nested::Found>,
     /// Os caminhos reais que a chamada leu ou gravou.
     pub(crate) touched: Vec<PathBuf>,
+    /// O que os hooks da chamada acrescentaram para o modelo, depois da paginação.
+    pub(crate) hook_context: Vec<String>,
+    /// Os avisos dos hooks da chamada, gravados com o resultado.
+    pub(crate) hook_notices: Vec<trama_core::HookNotice>,
 }
 
 impl ToolOutput {
@@ -146,6 +155,8 @@ impl ToolOutput {
             is_error: false,
             instructions: Vec::new(),
             touched: Vec::new(),
+            hook_context: Vec::new(),
+            hook_notices: Vec::new(),
         }
     }
 
@@ -155,6 +166,8 @@ impl ToolOutput {
             is_error: true,
             instructions: Vec::new(),
             touched: Vec::new(),
+            hook_context: Vec::new(),
+            hook_notices: Vec::new(),
         }
     }
 
@@ -246,6 +259,14 @@ impl ToolSet {
                 .cloned()
                 .collect(),
         }
+    }
+
+    /// Estas tools com `extra` depois delas, como as do MCP da thread.
+    #[must_use]
+    pub fn with(mut self, extra: Vec<Arc<dyn Tool>>) -> Self {
+        self.tools
+            .extend(extra.into_iter().map(|tool| (tool.definition(), tool)));
+        self
     }
 
     pub(crate) fn new(tools: Vec<Arc<dyn Tool>>) -> Self {

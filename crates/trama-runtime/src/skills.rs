@@ -17,7 +17,7 @@ use trama_extensions::{Catalog, Homes, SkillDirectory, SkillProblem};
 
 use crate::bridge::Bridge;
 use crate::runtime::Inner;
-use crate::tools::skill;
+use crate::tools::{ToolSet, skill};
 use crate::{Runtime, RuntimeError, Settings, SettingsError, system_prompt};
 
 /// A setting das pastas de skills, pessoais e do projeto.
@@ -90,12 +90,23 @@ impl SkillSettings {
 #[derive(Debug, Clone)]
 pub struct TurnSkills {
     catalog: Arc<Catalog>,
+    /// Se o prompt de sistema do turno listou alguma skill, e a tool `skill` vai ao modelo.
+    listed: bool,
     db: Bridge,
     thread: ThreadId,
     turn: TurnId,
 }
 
 impl TurnSkills {
+    /// As tools do turno com a `skill` só quando o prompt de sistema listou alguma skill.
+    pub fn tools(&self, tools: Arc<ToolSet>) -> Arc<ToolSet> {
+        if self.listed {
+            tools
+        } else {
+            Arc::new(tools.without(skill::NAME))
+        }
+    }
+
     /// O conteúdo da skill para o modelo, com a invocação gravada na thread, ou o erro da tool
     /// quando o modelo não pode carregá-la.
     pub async fn load(&self, name: &str) -> Result<String, String> {
@@ -148,6 +159,7 @@ pub async fn for_turn(
         .map(|listing| format!("## Skills\n\n{INTRO}\n\n{listing}"));
     let skills = TurnSkills {
         catalog: Arc::new(catalog),
+        listed: section.is_some(),
         db: inner.db.clone(),
         thread,
         turn: turn.id,
