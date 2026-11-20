@@ -9,6 +9,8 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+serde_json.workspace = true
+trama-hooks.workspace = true
 
 [lints]
 workspace = true

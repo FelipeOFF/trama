@@ -193,6 +193,7 @@ async fn start(
         instructions,
         auto_resume: settings.auto_resume,
         terminal: settings.terminal,
+        hooks: Arc::default(),
     };
     Ok((context, system))
 }

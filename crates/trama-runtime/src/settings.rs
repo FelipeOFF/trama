@@ -211,6 +211,26 @@ impl Settings {
             .map_err(|error| SettingsError::invalid(&path.join("."), file, error.to_string()))
     }
 
+    /// O valor da chave em cada arquivo que a define, do que vale menos para o que vale mais, com
+    /// o escopo e o caminho do arquivo, para as chaves que somam os arquivos em vez de mesclá-los,
+    /// como os `hooks`. Os valores dados na hora ficam de fora.
+    pub(crate) fn each_file(&self, key: &str) -> Vec<(Scope, &Path, &Value)> {
+        #[cfg(debug_assertions)]
+        assert_described::<Value>(&path(key));
+        let path = path(key);
+        self.layers
+            .iter()
+            .filter_map(
+                |layer| match (layer.scope, &layer.file, lookup(&layer.values, &path)) {
+                    (Some(scope), Some(file), Lookup::Found(value)) if !value.is_null() => {
+                        Some((scope, file.as_path(), value))
+                    }
+                    _ => None,
+                },
+            )
+            .collect()
+    }
+
     /// O arquivo da camada mais forte que define o caminho; `None` num valor dado na hora ou
     /// sem camada que o defina.
     pub(crate) fn origin(&self, path: &[&str]) -> Option<&Path> {

@@ -125,6 +125,152 @@
       "x-key": "id",
       "additionalProperties": { "$ref": "#/$defs/agent" },
       "description": "Os agentes ACP declarados, pelo id; `<id>/<modelo>` roda o turno no agente. O id não pode ser de um provider, do `claude-agent` nem de uma credencial do Trama, como `typesafe`. O Trama não instala o agente."
+    },
+    "hooks": {
+      "type": ["object", "null"],
+      "x-scope": "instance_and_workspace",
+      "additionalProperties": false,
+      "description": "Os hooks, no schema do Claude Code e com os nomes dele em camelCase: cada evento leva uma lista de grupos `{matcher, hooks}`, e cada hook do grupo roda quando o matcher casa. Os hooks da instância e os do workspace se somam, em vez de o workspace sobrescrever. Só rodam nos turnos de provider. A seção Hooks de docs/settings.md descreve o contrato.",
+      "properties": {
+        "PreToolUse": {
+          "$ref": "#/$defs/hook_event",
+          "description": "Antes de cada tool nativa de um turno de provider, na task da chamada. O matcher casa o nome da tool como o Claude Code a vê (`Bash`, `Read`, `Edit`, `Grep`, `WebFetch`) ou o nome do Trama das outras. Nega a chamada, reescreve o input ou acrescenta contexto ao resultado."
+        },
+        "PostToolUse": {
+          "$ref": "#/$defs/hook_event",
+          "description": "Depois de cada tool nativa que deu certo, na task da chamada, sem segurar a rodada. Acrescenta contexto ao resultado ou o troca (`updatedToolOutput`)."
+        },
+        "PostToolUseFailure": {
+          "$ref": "#/$defs/hook_event",
+          "description": "Depois de cada tool nativa que falhou ou foi interrompida, na task da chamada. Acrescenta contexto ao resultado."
+        },
+        "PostToolBatch": {
+          "$ref": "#/$defs/hook_event",
+          "description": "Aceito; ainda não dispara."
+        },
+        "Notification": {
+          "$ref": "#/$defs/hook_event",
+          "description": "Aceito; ainda não dispara."
+        },
+        "UserPromptSubmit": {
+          "$ref": "#/$defs/hook_event",
+          "description": "Aceito; ainda não dispara."
+        },
+        "UserPromptExpansion": {
+          "$ref": "#/$defs/hook_event",
+          "description": "Aceito; ainda não dispara."
+        },
+        "SessionStart": {
+          "$ref": "#/$defs/hook_event",
+          "description": "Aceito; ainda não dispara."
+        },
+        "SessionEnd": {
+          "$ref": "#/$defs/hook_event",
+          "description": "Aceito; ainda não dispara."
+        },
+        "Stop": {
+          "$ref": "#/$defs/hook_event",
+          "description": "Aceito; ainda não dispara."
+        },
+        "StopFailure": {
+          "$ref": "#/$defs/hook_event",
+          "description": "Aceito; ainda não dispara."
+        },
+        "SubagentStart": {
+          "$ref": "#/$defs/hook_event",
+          "description": "Aceito e sem disparar: o turno de provider não abre subagente."
+        },
+        "SubagentStop": {
+          "$ref": "#/$defs/hook_event",
+          "description": "Aceito e sem disparar: o turno de provider não abre subagente."
+        },
+        "PreCompact": {
+          "$ref": "#/$defs/hook_event",
+          "description": "Aceito; ainda não dispara."
+        },
+        "PostCompact": {
+          "$ref": "#/$defs/hook_event",
+          "description": "Aceito; ainda não dispara."
+        },
+        "PreModelSwitch": {
+          "$ref": "#/$defs/hook_event",
+          "description": "Aceito; ainda não dispara."
+        },
+        "PostModelSwitch": {
+          "$ref": "#/$defs/hook_event",
+          "description": "Aceito; ainda não dispara."
+        },
+        "PermissionRequest": {
+          "$ref": "#/$defs/hook_event",
+          "description": "Aceito e sem disparar: o Trama não pede confirmação."
+        },
+        "PermissionDenied": {
+          "$ref": "#/$defs/hook_event",
+          "description": "Aceito e sem disparar: o Trama não pede confirmação."
+        },
+        "Setup": {
+          "$ref": "#/$defs/hook_event",
+          "description": "Aceito e sem disparar: o Trama não tem preparação por `--init`."
+        },
+        "TeammateIdle": {
+          "$ref": "#/$defs/hook_event",
+          "description": "Aceito e sem disparar: o Trama não tem equipes de agentes."
+        },
+        "TaskCreated": {
+          "$ref": "#/$defs/hook_event",
+          "description": "Aceito e sem disparar: o Trama não tem tool de tarefas."
+        },
+        "TaskCompleted": {
+          "$ref": "#/$defs/hook_event",
+          "description": "Aceito e sem disparar: o Trama não tem tool de tarefas."
+        },
+        "Elicitation": {
+          "$ref": "#/$defs/hook_event",
+          "description": "Aceito; ainda não dispara."
+        },
+        "ElicitationResult": {
+          "$ref": "#/$defs/hook_event",
+          "description": "Aceito; ainda não dispara."
+        },
+        "ConfigChange": {
+          "$ref": "#/$defs/hook_event",
+          "description": "Aceito; ainda não dispara."
+        },
+        "WorktreeCreate": {
+          "$ref": "#/$defs/hook_event",
+          "description": "Aceito e sem disparar: o Trama ainda não cria checkout por thread."
+        },
+        "WorktreeRemove": {
+          "$ref": "#/$defs/hook_event",
+          "description": "Aceito e sem disparar: o Trama ainda não cria checkout por thread."
+        },
+        "InstructionsLoaded": {
+          "$ref": "#/$defs/hook_event",
+          "description": "Aceito; ainda não dispara."
+        },
+        "CwdChanged": {
+          "$ref": "#/$defs/hook_event",
+          "description": "Aceito e sem disparar: o cwd da thread é sempre a raiz do checkout."
+        },
+        "FileChanged": {
+          "$ref": "#/$defs/hook_event",
+          "description": "Aceito e sem disparar: o Trama não vigia os arquivos."
+        },
+        "DirectoryAdded": {
+          "$ref": "#/$defs/hook_event",
+          "description": "Aceito e sem disparar: os diretórios do turno são o checkout e os repositórios dele."
+        },
+        "MessageDisplay": {
+          "$ref": "#/$defs/hook_event",
+          "description": "Aceito e sem disparar: o `trama run` mostra o texto em pedaços, sem uma mensagem inteira exibida."
+        }
+      }
+    },
+    "disableAllHooks": {
+      "type": ["boolean", "null"],
+      "x-scope": "instance_and_workspace",
+      "default": false,
+      "description": "Desliga todos os hooks. Segue a mescla das settings: um `false` no workspace vence um `true` da instância."
     }
   },
   "$defs": {
@@ -212,6 +358,117 @@
           "additionalProperties": { "type": ["string", "null"] },
           "default": {},
           "description": "As variáveis que entram por cima do ambiente do login shell, que sobe sem a ANTHROPIC_API_KEY. O nome não tem `=` nem o byte NUL, e o valor não tem o byte NUL."
+        }
+      }
+    },
+    "hook_event": {
+      "type": ["array", "null"],
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Um grupo de hooks de um evento: o matcher e os hooks que rodam quando ele casa.",
+        "properties": {
+          "matcher": {
+            "type": "string",
+            "description": "O que o grupo casa: `*`, vazio ou ausente casam tudo; um texto só com letras, dígitos, `_`, `-`, espaço, `,` e `|` é um nome exato ou uma lista deles, separados por `|` ou `,`; outro texto é uma regex sem âncora."
+          },
+          "hooks": {
+            "type": "array",
+            "items": { "$ref": "#/$defs/hook_handler" },
+            "description": "Os hooks do grupo."
+          }
+        }
+      }
+    },
+    "hook_handler": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Um hook: o tipo do handler e os campos dele, como no Claude Code.",
+      "properties": {
+        "type": {
+          "enum": ["command", "http", "mcp_tool", "prompt", "agent"],
+          "description": "O tipo do handler. Obrigatório."
+        },
+        "command": {
+          "type": "string",
+          "description": "No `command`, o comando de shell, rodado com `bash -c` (forma shell), ou, com `args`, o executável procurado no PATH e rodado sem shell (forma exec). Obrigatório no `command`."
+        },
+        "args": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Os argumentos da forma exec, cada um literal."
+        },
+        "shell": {
+          "enum": ["bash", "powershell"],
+          "description": "O shell da forma shell."
+        },
+        "async": {
+          "type": "boolean",
+          "description": "Roda em segundo plano, sem segurar o evento."
+        },
+        "asyncRewake": {
+          "type": "boolean",
+          "description": "Roda em segundo plano e acorda o turno com o exit 2."
+        },
+        "onFailure": {
+          "enum": ["continue", "block"],
+          "description": "O que uma falha do hook faz: deixa seguir ou vale como o exit 2."
+        },
+        "timeout": {
+          "type": "number",
+          "minimum": 0,
+          "description": "O tempo máximo do hook, em segundos; 600 no `command`."
+        },
+        "statusMessage": {
+          "type": "string",
+          "description": "O texto mostrado enquanto o hook roda."
+        },
+        "once": {
+          "type": "boolean",
+          "description": "Só vale no frontmatter de skill: tira o hook depois da primeira execução bem-sucedida."
+        },
+        "if": {
+          "type": "string",
+          "description": "Uma regra de permissão, como `Bash(git *)`, que filtra a chamada nos eventos de tool."
+        },
+        "url": {
+          "type": "string",
+          "description": "No `http`, o endereço que recebe a entrada por POST."
+        },
+        "headers": {
+          "type": "object",
+          "additionalProperties": { "type": "string" },
+          "description": "No `http`, os headers do POST."
+        },
+        "allowedEnvVars": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "No `http`, as variáveis que os headers podem citar."
+        },
+        "server": {
+          "type": "string",
+          "description": "No `mcp_tool`, o servidor MCP."
+        },
+        "tool": {
+          "type": "string",
+          "description": "No `mcp_tool`, a tool do servidor."
+        },
+        "input": {
+          "type": "object",
+          "additionalProperties": {},
+          "description": "No `mcp_tool`, os argumentos da tool."
+        },
+        "prompt": {
+          "type": "string",
+          "description": "No `prompt` e no `agent`, o texto mandado ao modelo."
+        },
+        "model": {
+          "type": "string",
+          "description": "No `prompt` e no `agent`, o modelo."
+        },
+        "continueOnBlock": {
+          "type": "boolean",
+          "description": "No `prompt`, devolve o motivo ao modelo e continua, em vez de encerrar o turno."
         }
       }
     }

@@ -16,6 +16,7 @@ mod edit_file;
 mod expanded;
 mod fetch;
 mod grep;
+mod hooked;
 mod html;
 mod list_directory;
 mod markdown;
@@ -120,6 +121,8 @@ pub struct ToolContext {
     pub terminal: TerminalContext,
     /// As settings da thread, que a tool `trama_settings` lê e muda; `None` fora de um turno.
     pub settings: Option<SettingsAccess>,
+    /// Os hooks que rodam em volta de cada chamada; `None` sem nenhum hook.
+    pub hooks: Option<crate::hooks::Hooks>,
 }
 
 /// O que a tool devolve ao modelo.
@@ -132,6 +135,10 @@ pub struct ToolOutput {
     pub(crate) instructions: Vec<crate::nested::Found>,
     /// Os caminhos reais que a chamada leu ou gravou.
     pub(crate) touched: Vec<PathBuf>,
+    /// O que os hooks da chamada acrescentaram para o modelo, depois da paginação.
+    pub(crate) hook_context: Vec<String>,
+    /// Os avisos dos hooks da chamada, gravados com o resultado.
+    pub(crate) hook_notices: Vec<trama_core::HookNotice>,
 }
 
 impl ToolOutput {
@@ -141,6 +148,8 @@ impl ToolOutput {
             is_error: false,
             instructions: Vec::new(),
             touched: Vec::new(),
+            hook_context: Vec::new(),
+            hook_notices: Vec::new(),
         }
     }
 
@@ -150,6 +159,8 @@ impl ToolOutput {
             is_error: true,
             instructions: Vec::new(),
             touched: Vec::new(),
+            hook_context: Vec::new(),
+            hook_notices: Vec::new(),
         }
     }
 

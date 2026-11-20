@@ -61,6 +61,32 @@ Uma mudança nos arquivos vale na hora no processo que está rodando, venha ela 
 
 Quem executa o turno também vê a mudança que chega com uma mensagem na fila. Um arquivo que muda para uma versão que não vale (JSON quebrado, chave desconhecida, valor fora do schema ou chave só da instância no workspace) não derruba o turno: o processo segue com a última versão válida dele e avisa uma vez no stderr, com a chave e o arquivo. Um valor que o turno não consegue usar, como um provider custom sem `api`, mantém o que valia, também com aviso. Sem versão válida anterior, o comando sai com 2.
 
+## Hooks
+
+A chave `hooks` usa o schema dos hooks do Claude Code, com os nomes dele em camelCase, para um bloco copiado do `~/.claude/settings.json` valer sem mudança. Cada evento leva uma lista de grupos, e cada grupo, um `matcher` e os `hooks` que rodam quando ele casa:
+
+```json
+{
+  "hooks": {
+    "PreToolUse": [
+      { "matcher": "Bash", "hooks": [{ "type": "command", "command": "./scripts/confere-comando.sh" }] }
+    ]
+  }
+}
+```
+
+Os hooks do arquivo da instância e os do arquivo do workspace se somam: o workspace acrescenta hooks, em vez de substituir os da instância. `disableAllHooks` desliga todos, e um `false` no workspace vence um `true` da instância. Como as outras settings, os hooks são relidos no começo de cada rodada. Um grupo com um matcher que não é uma regex válida, ou um hook `command` sem `command`, fica de fora com um aviso no stderr, e o resto vale.
+
+- **Onde rodam:** nos turnos de provider. Um turno de agente externo, como o do Claude Agent, ainda não roda os hooks do Trama.
+- **Eventos:** `PreToolUse`, antes de cada tool nativa, e `PostToolUse` ou `PostToolUseFailure`, depois dela, na falha e na interrupção. Tudo roda na task da chamada, sem segurar as outras chamadas da rodada. Os outros eventos são aceitos e ainda não disparam; o efeito de cada um na tabela abaixo diz quais nunca disparam e por quê.
+- **Nomes das tools:** o hook vê o `terminal` como `Bash`, o `read_file` como `Read`, o `edit_file` como `Edit`, o `grep` como `Grep` e o `fetch` como `WebFetch`, com `command`, `file_path` (absoluto), `pattern` e `url` no `tool_input`, e o matcher casa esses nomes. As outras tools, como o `apply_patch`, seguem com o nome e o input do Trama.
+- **Handlers:** roda o `command`. O `http`, o `mcp_tool`, o `prompt` e o `agent` são aceitos e ainda não rodam.
+- **Processo:** a forma shell roda o `command` com `bash -c`; com `args`, a forma exec roda o executável sem shell, com `${CLAUDE_PROJECT_DIR}` trocado nos argumentos. O cwd é a raiz do checkout, a entrada vai no stdin e a saída volta por pipes, sem terminal, num grupo de processos próprio. O ambiente é o do processo do Trama sem as variáveis de credencial dos providers, com `CLAUDE_PROJECT_DIR` e `TRAMA_PROJECT_DIR` na raiz do checkout. Os hooks que casam rodam ao mesmo tempo, cada um com até `timeout` segundos, 600 por padrão. Cancelar o turno, como no Ctrl-C, mata os hooks que rodam, com o que eles abriram no grupo.
+- **Entrada:** um JSON no stdin com `session_id` (o id da thread), `cwd`, `hook_event_name`, `tool_name`, `tool_input` e `tool_use_id`. O `PostToolUse` leva também `tool_response`, o texto do resultado, e `duration_ms`; o `PostToolUseFailure`, `error`, `is_interrupt` e `duration_ms`.
+- **Saída:** o exit 0 aplica o JSON do stdout, quando ele é um objeto. O exit 2 nega a tool no `PreToolUse`, com o stderr como motivo, e nos eventos depois da tool mostra o stderr ao modelo. Outro código, uma falha ao começar, o fim do prazo e um JSON inválido não bloqueiam. No `PreToolUse`, o `permissionDecision: "deny"` nega a tool, e o modelo recebe o motivo; `ask` e `defer` também negam, com a nota de que o Trama não pede confirmação; o `updatedInput` troca o input, pelos mesmos campos do `tool_input`; e o `additionalContext` chega ao modelo junto do resultado. No `PostToolUse`, o `updatedToolOutput` troca o resultado. Entre vários hooks, vence `deny`, depois `defer` e `ask`, e todos os contextos chegam.
+- **Avisos:** um bloqueio, um contexto, um `systemMessage`, uma reescrita ou uma falha de hook aparecem no stderr do `trama run` e ficam no transcript, com os valores das credenciais dos providers trocados por `[redacted]`. Uma execução calada não deixa nada.
+- **Confiança:** o `trama run` roda os hooks do workspace sem perguntar, como o `claude -p`. O arquivo do workspace é versionado, então um hook nele roda no computador de quem clona o repositório.
+
 ## Chaves
 
 Escopo **instância** quer dizer que a chave só vale no arquivo da instância; **instância e workspace**, que vale nos dois, com o workspace na frente. Em `<id>` entra o id do provider ou do agente, e em `<nome>`, o nome do header ou da variável.
@@ -88,6 +114,41 @@ Escopo **instância** quer dizer que a chave só vale no arquivo da instância; 
 | `compaction.jev.truncate_head_chars` | número | `300` | instância e workspace | Quantos caracteres do começo ficam num resultado truncado. |
 | `compaction.jev.url` | texto | `"https://api.typesafe.ai/v1/systemone"` | instância e workspace | O endereço do System One. |
 | `compaction.method` | `reference` \| `jev` | `"reference"` | instância e workspace | O método da compactação. `reference` usa a compactação nativa na Anthropic e na OpenAI e um resumo nos outros providers. `jev` usa o fast-jev-compaction em todos os providers e cai no `reference` quando o Jev falha, a chave da TypeSafe falta, o estado não cabe ou a redução fica abaixo de 25%. A chave vem de TYPESAFE_API_KEY ou de `trama auth login typesafe`. |
+| `disableAllHooks` | bool | `false` | instância e workspace | Desliga todos os hooks. Segue a mescla das settings: um `false` no workspace vence um `true` da instância. |
+| `hooks` | objeto | — | instância e workspace | Os hooks, no schema do Claude Code e com os nomes dele em camelCase: cada evento leva uma lista de grupos `{matcher, hooks}`, e cada hook do grupo roda quando o matcher casa. Os hooks da instância e os do workspace se somam, em vez de o workspace sobrescrever. Só rodam nos turnos de provider. A seção Hooks de docs/settings.md descreve o contrato. |
+| `hooks.ConfigChange` | lista de objeto | — | instância e workspace | Aceito; ainda não dispara. |
+| `hooks.CwdChanged` | lista de objeto | — | instância e workspace | Aceito e sem disparar: o cwd da thread é sempre a raiz do checkout. |
+| `hooks.DirectoryAdded` | lista de objeto | — | instância e workspace | Aceito e sem disparar: os diretórios do turno são o checkout e os repositórios dele. |
+| `hooks.Elicitation` | lista de objeto | — | instância e workspace | Aceito; ainda não dispara. |
+| `hooks.ElicitationResult` | lista de objeto | — | instância e workspace | Aceito; ainda não dispara. |
+| `hooks.FileChanged` | lista de objeto | — | instância e workspace | Aceito e sem disparar: o Trama não vigia os arquivos. |
+| `hooks.InstructionsLoaded` | lista de objeto | — | instância e workspace | Aceito; ainda não dispara. |
+| `hooks.MessageDisplay` | lista de objeto | — | instância e workspace | Aceito e sem disparar: o `trama run` mostra o texto em pedaços, sem uma mensagem inteira exibida. |
+| `hooks.Notification` | lista de objeto | — | instância e workspace | Aceito; ainda não dispara. |
+| `hooks.PermissionDenied` | lista de objeto | — | instância e workspace | Aceito e sem disparar: o Trama não pede confirmação. |
+| `hooks.PermissionRequest` | lista de objeto | — | instância e workspace | Aceito e sem disparar: o Trama não pede confirmação. |
+| `hooks.PostCompact` | lista de objeto | — | instância e workspace | Aceito; ainda não dispara. |
+| `hooks.PostModelSwitch` | lista de objeto | — | instância e workspace | Aceito; ainda não dispara. |
+| `hooks.PostToolBatch` | lista de objeto | — | instância e workspace | Aceito; ainda não dispara. |
+| `hooks.PostToolUse` | lista de objeto | — | instância e workspace | Depois de cada tool nativa que deu certo, na task da chamada, sem segurar a rodada. Acrescenta contexto ao resultado ou o troca (`updatedToolOutput`). |
+| `hooks.PostToolUseFailure` | lista de objeto | — | instância e workspace | Depois de cada tool nativa que falhou ou foi interrompida, na task da chamada. Acrescenta contexto ao resultado. |
+| `hooks.PreCompact` | lista de objeto | — | instância e workspace | Aceito; ainda não dispara. |
+| `hooks.PreModelSwitch` | lista de objeto | — | instância e workspace | Aceito; ainda não dispara. |
+| `hooks.PreToolUse` | lista de objeto | — | instância e workspace | Antes de cada tool nativa de um turno de provider, na task da chamada. O matcher casa o nome da tool como o Claude Code a vê (`Bash`, `Read`, `Edit`, `Grep`, `WebFetch`) ou o nome do Trama das outras. Nega a chamada, reescreve o input ou acrescenta contexto ao resultado. |
+| `hooks.SessionEnd` | lista de objeto | — | instância e workspace | Aceito; ainda não dispara. |
+| `hooks.SessionStart` | lista de objeto | — | instância e workspace | Aceito; ainda não dispara. |
+| `hooks.Setup` | lista de objeto | — | instância e workspace | Aceito e sem disparar: o Trama não tem preparação por `--init`. |
+| `hooks.Stop` | lista de objeto | — | instância e workspace | Aceito; ainda não dispara. |
+| `hooks.StopFailure` | lista de objeto | — | instância e workspace | Aceito; ainda não dispara. |
+| `hooks.SubagentStart` | lista de objeto | — | instância e workspace | Aceito e sem disparar: o turno de provider não abre subagente. |
+| `hooks.SubagentStop` | lista de objeto | — | instância e workspace | Aceito e sem disparar: o turno de provider não abre subagente. |
+| `hooks.TaskCompleted` | lista de objeto | — | instância e workspace | Aceito e sem disparar: o Trama não tem tool de tarefas. |
+| `hooks.TaskCreated` | lista de objeto | — | instância e workspace | Aceito e sem disparar: o Trama não tem tool de tarefas. |
+| `hooks.TeammateIdle` | lista de objeto | — | instância e workspace | Aceito e sem disparar: o Trama não tem equipes de agentes. |
+| `hooks.UserPromptExpansion` | lista de objeto | — | instância e workspace | Aceito; ainda não dispara. |
+| `hooks.UserPromptSubmit` | lista de objeto | — | instância e workspace | Aceito; ainda não dispara. |
+| `hooks.WorktreeCreate` | lista de objeto | — | instância e workspace | Aceito e sem disparar: o Trama ainda não cria checkout por thread. |
+| `hooks.WorktreeRemove` | lista de objeto | — | instância e workspace | Aceito e sem disparar: o Trama ainda não cria checkout por thread. |
 | `model` | texto | o padrão do catálogo do primeiro provider com credencial, ou o da tabela local quando o catálogo falha ou vem vazio; sem nenhum provider com credencial, `anthropic/claude-opus-5-5` | instância e workspace | O modelo das threads novas, `provider/model-id` ou `provider/model-id[effort=LEVEL]`, com LEVEL entre minimal, low, medium, high, xhigh e max. O `--model` do `trama run` passa na frente, e o modelo de uma thread vale para os turnos seguintes dela. |
 | `providers` | objeto: `<id>` → objeto | — | instância e workspace | A configuração de cada provider, pelo id. Um id da M3a (anthropic, openai, chatgpt, google, grok, copilot, openrouter, opencode-go, opencode) só troca os endereços dele e recusa `api`, `preset` e `headers`. Qualquer outro id declara um provider custom, que precisa de `preset`, ou de `api` com `base_url`, e é usado como `<id>/<modelo>`. |
 | `providers.<id>` | objeto | — | instância e workspace | Um provider: os endereços de um da M3a, ou a API, o preset, o endereço e os headers de um custom. |

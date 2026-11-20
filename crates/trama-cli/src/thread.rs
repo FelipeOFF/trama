@@ -397,7 +397,7 @@ fn block_text(block: &ContentBlock) -> Option<String> {
             };
             format!("[{label}] {}", content.trim_end_matches('\n'))
         }
-        ContentBlock::External(_) => return None,
+        ContentBlock::External(_) | ContentBlock::Hook(_) => return None,
     };
     Some(text)
 }

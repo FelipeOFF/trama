@@ -89,6 +89,7 @@ mod credentials;
 mod disk_state;
 mod draft;
 mod error;
+mod hooks;
 mod instance;
 mod instructions;
 mod lease;
@@ -126,6 +127,7 @@ pub use claude_agent::PROVIDER as CLAUDE_AGENT;
 pub use compaction::{JEV_SETTING, METHOD_SETTING as COMPACTION_METHOD_SETTING};
 pub use credentials::{KEY_FILE_VAR, KeyFile};
 pub use error::RuntimeError;
+pub use hooks::{DISABLE_ALL_HOOKS_SETTING, HOOKS_SETTING};
 pub use instance::Instance;
 pub use model::{
     ChosenModel, DEFAULT_MODEL, DEFAULT_PROVIDER, MODEL_SETTING, ModelSource, ModelSpec,

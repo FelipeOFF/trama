@@ -3,5 +3,8 @@
 //! M4b). O crate só lê e junta; quem roda é o `trama-hooks`, o `trama-mcp` e o runtime.
 
 pub mod homes;
+pub mod hooks;
+pub mod tool_names;
 
 pub use homes::Homes;
+pub use hooks::{HookCatalog, HookOrigin, HookProblem, SourcedHook};
