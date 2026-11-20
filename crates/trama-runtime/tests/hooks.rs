@@ -999,7 +999,7 @@ async fn a_turn_of_the_claude_agent_does_not_run_the_trama_hooks() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_handlers_that_do_not_run_yet_are_accepted_and_a_command_without_command_is_left_out() {
+async fn the_handlers_that_do_not_run_yet_warn_and_a_command_without_command_is_left_out() {
     let scene = Scene::new().await;
     let ran = scene.scratch("ran");
     scene.instance_hooks(&json!({
@@ -1020,7 +1020,36 @@ async fn the_handlers_that_do_not_run_yet_are_accepted_and_a_command_without_com
         "oi\nProcess exited with code 0"
     );
     assert!(ran.exists(), "o hook command não rodou");
-    assert!(turned.notices().is_empty(), "{:?}", turned.notices());
+    let skipped: Vec<(&str, &str)> = turned
+        .notices()
+        .into_iter()
+        .map(|notice| {
+            assert_eq!(notice.kind, HookNoticeKind::Skipped);
+            (notice.hook.as_str(), notice.text.as_str())
+        })
+        .collect();
+    assert_eq!(
+        skipped,
+        [
+            (
+                "http",
+                "o Trama aceita hooks do tipo `http` e ainda não os roda"
+            ),
+            (
+                "prompt",
+                "o Trama aceita hooks do tipo `prompt` e ainda não os roda"
+            ),
+            (
+                "mcp_tool",
+                "o Trama aceita hooks do tipo `mcp_tool` e ainda não os roda"
+            ),
+            (
+                "agent",
+                "o Trama aceita hooks do tipo `agent` e ainda não os roda"
+            ),
+        ]
+    );
+    assert_eq!(scene.recorded(turned.thread).await.len(), 4);
     let warned: Vec<&String> = turned
         .events
         .iter()

@@ -1,6 +1,7 @@
 //! O processo de um hook `command` (I09 do grill do M4b).
 //!
-//! A forma shell roda com `bash -c`, e a forma exec roda o executável no PATH, sem shell. O cwd é
+//! A forma shell roda com `bash -c`, ou `pwsh -Command` com `shell: "powershell"`, e a forma exec
+//! roda o executável no PATH, sem shell. O cwd é
 //! a raiz do checkout, a entrada JSON vai no stdin, e o stdout e o stderr voltam em pipes
 //! separados, sem terminal.
 //!
@@ -9,9 +10,11 @@
 //! leitura espera um pouco pelo resto da saída: um processo que ficou no fundo segurando o pipe
 //! não prende o evento.
 
+use std::collections::HashSet;
 use std::ffi::OsString;
 use std::path::Path;
 use std::process::{ExitStatus, Stdio};
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use rustix::process::{Pid, Signal};
@@ -19,13 +22,10 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::Child;
 use tokio_util::sync::CancellationToken;
 
-use crate::hook::Command;
+use crate::hook::{Command, Shell};
 
 /// Quanto a leitura espera o resto da saída depois que o hook sai.
 const DRAIN: Duration = Duration::from_secs(2);
-
-/// O shell da forma shell.
-const SHELL: &str = "bash";
 
 /// Como um processo de hook terminou.
 #[derive(Debug)]
@@ -51,13 +51,46 @@ pub struct Launch<'a> {
     pub environment: &'a [(OsString, OsString)],
     /// O cwd do processo: a raiz do checkout.
     pub dir: &'a Path,
+    /// Onde o grupo do hook fica anotado enquanto roda, para morrer com o motor.
+    pub groups: Option<&'a Groups>,
 }
 
-/// Roda o hook com `input` no stdin até ele sair, o prazo vencer ou o evento ser cancelado.
+/// Os grupos de processos dos hooks em segundo plano que ainda rodam.
+#[derive(Debug, Default)]
+pub struct Groups(Mutex<HashSet<i32>>);
+
+impl Groups {
+    fn insert(&self, leader: i32) {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(leader);
+    }
+
+    fn remove(&self, leader: i32) {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&leader);
+    }
+
+    /// Mata cada grupo que ainda roda.
+    pub fn kill_all(&self) {
+        let mut leaders = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        for leader in leaders.drain().filter_map(Pid::from_raw) {
+            // O grupo pode já ter saído inteiro; não há o que matar.
+            let _ = rustix::process::kill_process_group(leader, Signal::KILL);
+        }
+    }
+}
+
+/// Roda o hook com `input` no stdin até ele sair, o prazo vencer ou o evento ser cancelado. Sem
+/// prazo, o hook roda até sair ou ser cancelado.
 pub async fn run(
     command: &Command,
     launch: Launch<'_>,
     input: Vec<u8>,
+    limit: Option<Duration>,
     cancel: &CancellationToken,
 ) -> Ended {
     let mut child = match spawn(command, launch) {
@@ -65,18 +98,30 @@ pub async fn run(
         Err(error) => return Ended::NotStarted(error.to_string()),
     };
     let mut group = Group::of(&child);
+    let registered = launch.groups.zip(group.leader.map(Pid::as_raw_nonzero));
+    if let Some((groups, leader)) = registered {
+        groups.insert(leader.get());
+    }
     if let Some(mut stdin) = child.stdin.take() {
         // Um hook que não lê o stdin fecha o pipe; a escrita que falha não muda nada.
         tokio::spawn(async move {
             let _ = stdin.write_all(&input).await;
         });
     }
-    let limit = command.timeout();
+    let deadline = async {
+        match limit {
+            Some(limit) => tokio::time::sleep(limit).await,
+            None => std::future::pending().await,
+        }
+    };
     let ended = tokio::select! {
         ended = collect(&mut child) => ended,
-        () = tokio::time::sleep(limit) => Ended::TimedOut(limit),
+        () = deadline => Ended::TimedOut(limit.unwrap_or_default()),
         () = cancel.cancelled() => Ended::Interrupted,
     };
+    if let Some((groups, leader)) = registered {
+        groups.remove(leader.get());
+    }
     if matches!(ended, Ended::Exited { .. }) {
         // O que o hook deixou no fundo continua; depois que o líder sai, o número do grupo pode
         // passar a outro processo.
@@ -92,8 +137,12 @@ fn spawn(command: &Command, launch: Launch<'_>) -> std::io::Result<Child> {
         process.args(args.iter().map(|arg| placeholders(arg, launch.environment)));
         process
     } else {
-        let mut process = tokio::process::Command::new(SHELL);
-        process.arg("-c").arg(&command.command);
+        let (shell, flag) = match command.shell {
+            Shell::Bash => ("bash", "-c"),
+            Shell::PowerShell => ("pwsh", "-Command"),
+        };
+        let mut process = tokio::process::Command::new(shell);
+        process.arg(flag).arg(&command.command);
         process
     };
     process

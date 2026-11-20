@@ -15,11 +15,17 @@ regex.workspace = true
 # O grupo de processos de cada hook, morto no cancelamento e no fim do prazo.
 rustix = { workspace = true, features = ["process"] }
 serde.workspace = true
-serde_json.workspace = true
+# A ordem da declaração decide entre os hooks (o primeiro `updatedInput` vale), então o bloco
+# `hooks` é lido na ordem do arquivo também quando o crate compila sozinho.
+serde_json = { workspace = true, features = ["preserve_order"] }
 thiserror.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "process", "rt", "time"] }
 tokio-util.workspace = true
 trama-core.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 
 [lints]
 workspace = true

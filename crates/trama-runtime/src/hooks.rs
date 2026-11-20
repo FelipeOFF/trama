@@ -99,10 +99,7 @@ impl Hooks {
         (!catalog.is_empty()).then(|| Self {
             engine,
             catalog,
-            session: Session {
-                id: thread.to_string(),
-                root,
-            },
+            session: Session::new(thread.to_string(), root),
             events,
         })
     }

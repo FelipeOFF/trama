@@ -162,6 +162,39 @@ impl HookEvent {
         ];
         NAMES[self as usize]
     }
+
+    /// O campo da entrada que o matcher do evento casa, como o `tool_name` do `PreToolUse`; `None`
+    /// num evento sem matcher, em que o matcher de um grupo é ignorado e todo grupo casa.
+    pub const fn matcher_field(self) -> Option<&'static str> {
+        match self {
+            Self::PreToolUse
+            | Self::PostToolUse
+            | Self::PostToolUseFailure
+            | Self::PermissionRequest
+            | Self::PermissionDenied => Some("tool_name"),
+            Self::SessionStart | Self::ConfigChange | Self::DirectoryAdded => Some("source"),
+            Self::Setup | Self::PreCompact | Self::PostCompact => Some("trigger"),
+            Self::InstructionsLoaded => Some("load_reason"),
+            Self::UserPromptExpansion => Some("command_name"),
+            Self::Notification => Some("notification_type"),
+            Self::SubagentStart | Self::SubagentStop => Some("agent_type"),
+            Self::StopFailure => Some("error"),
+            Self::FileChanged => Some("file_path"),
+            Self::PreModelSwitch | Self::PostModelSwitch => Some("to_model"),
+            Self::Elicitation | Self::ElicitationResult => Some("mcp_server_name"),
+            Self::SessionEnd => Some("reason"),
+            Self::UserPromptSubmit
+            | Self::MessageDisplay
+            | Self::PostToolBatch
+            | Self::TaskCreated
+            | Self::TaskCompleted
+            | Self::Stop
+            | Self::TeammateIdle
+            | Self::CwdChanged
+            | Self::WorktreeCreate
+            | Self::WorktreeRemove => None,
+        }
+    }
 }
 
 impl fmt::Display for HookEvent {
