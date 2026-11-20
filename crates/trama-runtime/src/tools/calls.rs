@@ -157,6 +157,14 @@ impl Calls {
         }
     }
 
+    /// Se o hook de alguma chamada que terminou pediu para o agente parar (`continue: false`).
+    pub fn halted(&self) -> bool {
+        self.calls
+            .values()
+            .filter_map(|call| call.output.as_ref())
+            .any(|output| output.hook_halted)
+    }
+
     /// Chamado fora do select da rodada: depois de aceitar a saída, as páginas e os anexos
     /// precisam terminar antes de processar o próximo evento de stream ou de cancelamento.
     pub async fn keep(&mut self, finished: Option<Result<(usize, ToolOutput), JoinError>>) {

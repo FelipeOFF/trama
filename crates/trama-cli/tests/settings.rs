@@ -348,3 +348,54 @@ async fn a_run_whose_settings_file_turns_invalid_keeps_going_and_warns_once_with
         "{error}"
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn settings_check_warns_a_hook_type_that_does_not_run_yet_and_still_exits_with_zero() {
+    let cli = Cli::new();
+    open_workspace(&cli);
+    write_settings(
+        &instance_file(&cli),
+        &json!({ "hooks": { "PreToolUse": [{ "hooks": [{ "type": "agent", "prompt": "Confira" }] }] } }),
+    );
+
+    let checked = output(
+        cli.bare()
+            .env("TRAMA_HOME", cli.instance())
+            .args(["settings", "check"]),
+    )
+    .await;
+
+    assert_eq!(checked.status.code(), Some(0), "{}", stderr(&checked));
+    assert_eq!(
+        stderr(&checked),
+        format!(
+            "aviso: o hook `agent` do PreToolUse em {} é aceito e ainda não roda no Trama\n",
+            instance_file(&cli).display()
+        )
+    );
+    assert!(stdout(&checked).starts_with("ok: "), "{}", stdout(&checked));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn settings_check_refuses_an_unknown_hook_event() {
+    let cli = Cli::new();
+    open_workspace(&cli);
+    write_settings(
+        &instance_file(&cli),
+        &json!({ "hooks": { "PreToolUze": [] } }),
+    );
+
+    let checked = output(
+        cli.bare()
+            .env("TRAMA_HOME", cli.instance())
+            .args(["settings", "check"]),
+    )
+    .await;
+
+    assert_eq!(checked.status.code(), Some(2), "{}", stderr(&checked));
+    assert!(
+        stderr(&checked).contains("PreToolUze"),
+        "{}",
+        stderr(&checked)
+    );
+}

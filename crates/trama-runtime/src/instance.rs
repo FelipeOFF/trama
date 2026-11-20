@@ -4,6 +4,8 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use trama_core::ThreadId;
+
 use crate::RuntimeError;
 use crate::settings;
 
@@ -18,6 +20,9 @@ const DATABASE: &str = "trama.db";
 
 /// O diretório das instalações dos agentes externos dentro do diretório da instância.
 const AGENTS: &str = "agents";
+
+/// A pasta das threads como sessões dos hooks.
+const TRANSCRIPTS: &str = "transcripts";
 
 /// Uma instalação do Trama com o seu próprio banco: o diretório onde ela guarda tudo.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -67,6 +72,12 @@ impl Instance {
     /// Onde ficam as instalações dos agentes externos, como a do Claude Agent.
     pub fn agents(&self) -> PathBuf {
         self.dir.join(AGENTS)
+    }
+
+    /// A pasta da thread como sessão dos hooks (I08), em `transcripts/<thread>`, onde fica cada
+    /// texto de hook acima do limite.
+    pub fn session_dir(&self, thread: ThreadId) -> PathBuf {
+        self.dir.join(TRANSCRIPTS).join(thread.to_string())
     }
 
     /// Cria o diretório da instância, se falta, só com permissão do dono: as credenciais ficam

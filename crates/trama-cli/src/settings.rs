@@ -48,11 +48,15 @@ async fn check() -> Result<SettingsCheck, CheckError> {
     Ok(runtime.check_settings(workspace).await?)
 }
 
-/// Mostra cada problema no stderr, ou cada arquivo conferido no stdout, e devolve o código de
-/// saída: 0 quando as settings valem, 2 com algum problema.
+/// Mostra cada problema e cada aviso no stderr, e cada arquivo conferido no stdout quando não há
+/// problema, e devolve o código de saída: 0 quando as settings valem, mesmo com avisos, e 2 com
+/// algum problema.
 fn report(check: &SettingsCheck, out: &mut impl Write, err: &mut impl Write) -> u8 {
     for problem in &check.problems {
         let _ = writeln!(err, "erro: {problem}");
+    }
+    for warning in &check.warnings {
+        let _ = writeln!(err, "aviso: {warning}");
     }
     if !check.problems.is_empty() {
         return output::USAGE;

@@ -7,12 +7,14 @@ use std::time::Duration;
 
 use tokio::sync::mpsc;
 use tokio::time::MissedTickBehavior;
-use trama_core::{CompactionContent, FailureCategory, Timestamp, TokenUsage, Turn, TurnState};
+use trama_core::{
+    CompactionContent, FailureCategory, StopReason, Timestamp, TokenUsage, Turn, TurnState,
+};
 use trama_db::TurnReply;
 use trama_extensions::HookCatalog;
 use trama_llm::{CancellationToken, EventStream, Failure, Outcome, StreamEnd, StreamEvent};
 
-use crate::hooks::Hooks;
+use crate::hooks::{self, Hooks};
 use crate::recorder::Recorder;
 use crate::runtime::Inner;
 use crate::tools::{
@@ -41,6 +43,8 @@ pub struct TurnContext {
     pub terminal: TerminalSettings,
     /// Os hooks que valem na rodada, relidos das settings a cada rodada (H53).
     pub hooks: Arc<HookCatalog>,
+    /// Os tipos de hook sem suporte que o turno já avisou.
+    pub hook_warnings: hooks::Warned,
 }
 
 impl TurnContext {
@@ -65,9 +69,9 @@ impl TurnContext {
             hooks: Hooks::new(
                 Arc::clone(&self.inner.hooks),
                 Arc::clone(&self.hooks),
-                self.turn.thread_id,
-                self.root.clone(),
+                hooks::session(&self.inner, self.turn.thread_id, self.root.clone()),
                 self.events.clone(),
+                Arc::clone(&self.hook_warnings),
             ),
         }
     }
@@ -273,6 +277,15 @@ impl<'a> Round<'a> {
                     return Ok(RoundEnd::Close { state: TurnState::Cancelled, reply: None });
                 }
             }
+        }
+        if self.calls.halted() {
+            // O `continue: false` de um hook para o agente depois das tools, sem outro request.
+            return Ok(RoundEnd::Close {
+                state: TurnState::Completed {
+                    stop: StopReason::ToolUse,
+                },
+                reply: None,
+            });
         }
         Ok(RoundEnd::Tools)
     }
