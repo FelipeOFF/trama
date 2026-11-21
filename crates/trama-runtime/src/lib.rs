@@ -169,6 +169,7 @@ mod skill_command;
 mod skills;
 mod stop_hook;
 mod system_prompt;
+mod thread_settings;
 mod thread_title;
 mod threads;
 mod tool_batch;

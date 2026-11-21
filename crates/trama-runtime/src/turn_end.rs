@@ -24,13 +24,14 @@ use crate::hooks::{self, Hooks};
 use crate::mcp;
 use crate::round::TurnContext;
 use crate::runtime::Inner;
+use crate::thread_settings;
 use crate::{RuntimeError, TurnEvent};
 
 /// O começo do texto de uma falha do provider, antes do status e da mensagem dele.
 const API_ERROR: &str = "API Error: ";
 
-/// Os hooks da thread fora de uma rodada, das settings do workspace em `workspace_root` e das
-/// skills já invocadas nela, nenhuma numa thread que ainda vai nascer, com o checkout em `root`;
+/// Os hooks da thread fora de uma rodada, das settings do workspace em `workspace_root` na versão
+/// que a thread aceitou de cada arquivo (I69) e das skills já invocadas nela, nenhuma numa thread que ainda vai nascer, com o checkout em `root`;
 /// `None` sem nenhum hook. Os avisos saem em `events`.
 pub async fn thread_hooks(
     inner: &Inner,
@@ -39,6 +40,7 @@ pub async fn thread_hooks(
     events: mpsc::UnboundedSender<TurnEvent>,
 ) -> Result<Option<Hooks>, RuntimeError> {
     let settings = inner.live_settings(workspace_root)?;
+    let settings = thread_settings::overlay(inner, thread, &root, settings).await?;
     let skills = inner
         .db
         .run(move |db| match db.skill_invocations(thread) {

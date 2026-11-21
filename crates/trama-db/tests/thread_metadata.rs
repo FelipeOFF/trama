@@ -175,7 +175,8 @@ fn upgrading_from_version_sixteen_keeps_the_titles_and_starts_without_metadata()
     let thread = env.thread();
     let conn = rusqlite::Connection::open(env.db_path()).unwrap();
     conn.execute_batch(
-        "DROP TABLE skill_hooks_spent;
+        "DROP TABLE thread_settings;
+         DROP TABLE skill_hooks_spent;
          DROP TABLE skill_invocations;
          DROP TABLE thread_metadata;
          DELETE FROM schema_migrations WHERE version > 16;

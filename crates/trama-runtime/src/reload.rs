@@ -19,7 +19,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use serde_json::Value;
-use trama_extensions::{ClaudeFile, Homes};
+use trama_extensions::{ClaudeFiles, Homes};
 
 use crate::config_change;
 use crate::hooks;
@@ -28,6 +28,7 @@ use crate::model::TurnModel;
 use crate::provider_turn::TurnSettings;
 use crate::providers;
 use crate::round::TurnContext;
+use crate::thread_settings;
 use crate::{RuntimeError, Settings, TurnEvent, plugins};
 
 /// O que as rodadas de um turno leram das settings.
@@ -59,19 +60,7 @@ impl Reload {
         context: &mut TurnContext,
         model: &mut TurnModel,
     ) -> Result<(), RuntimeError> {
-        let settings = context
-            .inner
-            .live_settings(context.settings_root.as_deref())?;
-        let (settings, claude) = pin_claude(context, settings);
-        let files = context
-            .inner
-            .settings_files(context.settings_root.as_deref());
-        let changed = context.inner.live.take_changed(&files, &claude);
-        let settings = if changed.is_empty() {
-            settings
-        } else {
-            config_change::perceive(context, settings, changed).await?
-        };
+        let settings = accepted(context).await?;
         for rejected in context.inner.live.take_rejected() {
             tracing::warn!(file = %rejected.file.display(), "settings file rejected; keeping its last valid version");
             context.notify(rejected.into());
@@ -152,14 +141,27 @@ impl Reload {
     }
 }
 
-/// As settings da rodada com a versão dos arquivos do Claude Code do checkout fixada, e os
-/// arquivos; nenhum com as fontes do Claude Code desligadas.
-fn pin_claude(context: &TurnContext, settings: Settings) -> (Settings, Vec<ClaudeFile>) {
+/// As settings que valem na rodada: as de agora, com a versão dos arquivos do Claude Code fixada,
+/// depois do `ConfigChange` das que a thread ainda não aceitou.
+async fn accepted(context: &TurnContext) -> Result<Settings, RuntimeError> {
+    let settings = context
+        .inner
+        .live_settings(context.settings_root.as_deref())?;
+    let (settings, claude) = pin_claude(context, settings);
+    let (settings, changed) = thread_settings::perceive(context, settings, &claude).await?;
+    if changed.is_empty() {
+        return Ok(settings);
+    }
+    config_change::perceive(context, settings, changed).await
+}
+
+/// As settings da rodada com a versão dos arquivos do Claude Code do checkout fixada, e essa
+/// versão; nenhum arquivo com as fontes do Claude Code desligadas.
+fn pin_claude(context: &TurnContext, settings: Settings) -> (Settings, ClaudeFiles) {
     if !plugins::claude_code_enabled(&settings) {
-        return (settings, Vec::new());
+        return (settings, ClaudeFiles::default());
     }
     let homes = context.inner.home.as_deref().map(Homes::new);
     let files = settings.claude_files(homes.as_ref(), Some(&context.root));
-    let read = files.files.iter().map(|(file, _)| file.clone()).collect();
-    (settings.pinning(files), read)
+    (settings.pinning(files.clone()), files)
 }

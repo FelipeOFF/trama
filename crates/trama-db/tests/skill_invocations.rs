@@ -150,7 +150,8 @@ fn upgrading_from_version_seventeen_keeps_the_threads_and_starts_without_invocat
     let before = env.db.load_transcript(thread.id).unwrap();
     let conn = rusqlite::Connection::open(env.db_path()).unwrap();
     conn.execute_batch(
-        "DROP TABLE skill_hooks_spent;
+        "DROP TABLE thread_settings;
+         DROP TABLE skill_hooks_spent;
          DROP TABLE skill_invocations;
          DELETE FROM schema_migrations WHERE version > 17;
          PRAGMA user_version = 17;",
@@ -298,7 +299,8 @@ fn upgrading_from_version_eighteen_keeps_the_invocations_without_hooks() {
         .unwrap();
     let conn = rusqlite::Connection::open(env.db_path()).unwrap();
     conn.execute_batch(
-        "DROP TABLE skill_hooks_spent;
+        "DROP TABLE thread_settings;
+         DROP TABLE skill_hooks_spent;
          ALTER TABLE skill_invocations DROP COLUMN hooks;
          DELETE FROM schema_migrations WHERE version > 18;
          PRAGMA user_version = 18;",

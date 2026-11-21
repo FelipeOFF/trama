@@ -15,8 +15,7 @@
 //! não ler uma setting sem documentação.
 //!
 //! As settings também dizem de onde vem a parte dos arquivos do Claude Code que o Trama lê
-//! ([`ClaudeReader`]): as que valem no processo a leem pelas versões que valem nele (H53), e as
-//! outras, do disco.
+//! ([`ClaudeReader`]): a versão fixada de um arquivo, como a que a thread aceitou, ou a do disco.
 
 mod live;
 mod schema;
@@ -25,7 +24,6 @@ mod shape;
 
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
@@ -33,7 +31,7 @@ use trama_extensions::{ClaudeFile, ClaudeFiles, ClaudeRead, Homes};
 
 use crate::{providers, regular_file};
 
-pub use live::{Changed, LiveSettings, Rejected, Source};
+pub use live::{LiveSettings, Rejected};
 pub use schema::{SCHEMA, Scope, SettingsSchema};
 
 /// O nome do arquivo de settings, no diretório da instância e no `.trama` do workspace.
@@ -46,30 +44,34 @@ pub struct Settings {
     claude: ClaudeReader,
 }
 
+/// Um arquivo de settings que uma thread lê: um do Trama, inteiro, ou a parte de um arquivo do
+/// Claude Code que o Trama lê.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Source {
+    Trama(Scope),
+    Claude(ClaudeFile),
+}
+
 /// De onde as settings leem a parte que o Trama lê dos arquivos do Claude Code.
 #[derive(Debug, Clone, Default)]
 pub struct ClaudeReader {
-    /// As versões que valem no processo, nas settings que valem nele; sem elas, o disco.
-    live: Option<Arc<LiveSettings>>,
-    /// As versões fixadas de alguns arquivos, como as que a rodada leu ou as de antes de uma
-    /// mudança.
+    /// As versões fixadas de alguns arquivos, como as que a rodada leu ou as que a thread aceitou;
+    /// os outros arquivos são lidos do disco.
     pinned: Vec<(ClaudeFile, ClaudeRead)>,
 }
 
 impl ClaudeReader {
-    /// Os arquivos, cada um na versão fixada, na que vale no processo ou na do disco.
+    /// Os arquivos, cada um na versão fixada ou na do disco.
     pub fn read(&self, files: Vec<ClaudeFile>) -> ClaudeFiles {
         let files = files
             .into_iter()
-            .flat_map(
-                |file| match self.pinned.iter().find(|(pinned, _)| *pinned == file) {
-                    Some(pinned) => vec![pinned.clone()],
-                    None => match &self.live {
-                        Some(live) => live.claude(vec![file]).files,
-                        None => ClaudeFiles::read(vec![file]).files,
-                    },
-                },
-            )
+            .map(|file| {
+                let pinned = self.pinned.iter().find(|(pinned, _)| *pinned == file);
+                pinned.cloned().unwrap_or_else(|| {
+                    let read = file.load(std::fs::read(file.file()));
+                    (file, read)
+                })
+            })
             .collect();
         ClaudeFiles { files }
     }
@@ -242,14 +244,6 @@ impl Settings {
         self
     }
 
-    /// As mesmas settings, com a parte dos arquivos do Claude Code lida pelas versões que valem
-    /// no processo.
-    #[must_use]
-    pub(crate) fn live_claude(mut self, live: Arc<LiveSettings>) -> Self {
-        self.claude.live = Some(live);
-        self
-    }
-
     /// As mesmas settings, com estas versões dos arquivos do Claude Code fixadas.
     #[must_use]
     pub(crate) fn pinning(mut self, files: ClaudeFiles) -> Self {
@@ -257,6 +251,13 @@ impl Settings {
             self.claude.pin(file, read);
         }
         self
+    }
+
+    /// Os arquivos de settings do Trama das camadas, com o escopo e as settings de cada um.
+    pub(crate) fn files(&self) -> impl Iterator<Item = (Scope, &Path, &Map<String, Value>)> {
+        self.layers
+            .iter()
+            .filter_map(|layer| Some((layer.scope?, layer.file.as_deref()?, &layer.values)))
     }
 
     /// De onde as settings leem os arquivos do Claude Code.

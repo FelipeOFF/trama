@@ -1,15 +1,16 @@
 //! O `ConfigChange` no turno de provider (I42 e I46 do grill do M4b).
 //!
-//! No começo de cada rodada, o turno relê as settings (H53), e cada arquivo de settings da thread
-//! que mudou para outra versão que vale dispara o `ConfigChange`, com o `source` do Claude Code e o
-//! `file_path`. O `source` é `user_settings` no arquivo da instância, no `~/.claude/settings.json` e
+//! No começo de cada rodada, o turno relê as settings (H53), e cada arquivo de settings cuja versão
+//! que vale é outra que a aceita pela thread ([`crate::thread_settings`]) dispara o `ConfigChange`,
+//! com o `source` do Claude Code e o `file_path`. O `source` é `user_settings` no arquivo da instância, no `~/.claude/settings.json` e
 //! no `mcpServers` do topo do `~/.claude.json`; `project_settings` no do workspace, no
 //! `.claude/settings.json` e no `.mcp.json`; e `local_settings` no `.claude/settings.local.json` e
 //! no escopo local do `~/.claude.json`, como os escopos do Claude Code. Dos arquivos do Claude Code
 //! conta só a parte que o Trama lê. A mudança pode vir da `trama_settings`, de uma edição de
 //! arquivo do agente ou da pessoa. Os hooks que decidem são os da versão de antes, para uma
-//! mudança que desliga os hooks, ou que tira o hook que a barraria, não escapar dele. Um bloqueio
-//! mantém a versão anterior do arquivo, com um aviso, até o arquivo mudar de novo.
+//! mudança que desliga os hooks, ou que tira o hook que a barraria, não escapar dele. A mudança que
+//! passa vira a versão aceita. Um bloqueio mantém a thread na versão aceita, com um aviso, até o
+//! arquivo mudar de novo ou, num processo novo, até um hook deixar a mudança passar (I69).
 //!
 //! Uma mudança nos hooks, no `disableAllHooks` ou nos servidores de `mcp.servers` (o `mcpServers`,
 //! nos arquivos do Claude Code) vira também um aviso, no transcript e para quem acompanha o turno,
@@ -29,7 +30,8 @@ use trama_hooks::{Firing, Outcome};
 
 use crate::hooks::{self, DISABLE_ALL_HOOKS_SETTING, HOOKS_SETTING, Hooks};
 use crate::round::TurnContext;
-use crate::settings::{Changed, Scope, Source};
+use crate::settings::{Scope, Source};
+use crate::thread_settings::{self, Changed};
 use crate::tools::redacted;
 use crate::turn_end::{self, declares};
 use crate::{RuntimeError, Settings, TurnEvent};
@@ -45,6 +47,7 @@ pub async fn perceive(
         before.replacing(&change.source, &change.file, &change.previous)
     });
     let hooks = deciding(context, &before).await?;
+    let mut passed = Vec::new();
     for change in changed {
         let outcome = match &hooks {
             Some(hooks) => hooks.fire(&firing(&change), &context.cancel).await,
@@ -53,7 +56,7 @@ pub async fn perceive(
         let barred = outcome.refusal.is_some();
         if barred {
             tracing::warn!(file = %change.file.display(), "a ConfigChange hook barred a settings change; keeping the previous version");
-            context.inner.live.revert(&change);
+            thread_settings::bar(&context.inner, context.turn.thread_id, &change).await?;
             settings = settings.replacing(&change.source, &change.file, &change.previous);
             context.notify(TurnEvent::SettingsRejected {
                 problems: vec![format!(
@@ -75,7 +78,11 @@ pub async fn perceive(
         if !content.is_empty() {
             turn_end::append(context, Role::User, content).await?;
         }
+        if !barred {
+            passed.push((change.source, change.file, change.current));
+        }
     }
+    thread_settings::accept(&context.inner, context.turn.thread_id, passed).await?;
     Ok(settings)
 }
 

@@ -873,3 +873,113 @@ async fn a_config_change_hook_bars_a_claude_code_change_and_the_rounds_keep_its_
         }]
     );
 }
+
+/// Um hook `ConfigChange` que acrescenta cada entrada a `<name>.jsonl` e barra a mudança, menos
+/// quando o arquivo `allow` existe.
+fn gate(scene: &Scene, name: &str, allow: &Path) -> Value {
+    let path = scene.scratch(&format!("{name}.sh"));
+    fs::write(
+        &path,
+        format!(
+            "#!/bin/bash\ninput=$(cat); printf '%s\\n' \"$input\" >> '{}'; [ -f '{}' ] && exit 0; \
+             echo 'Ainda não' >&2; exit 2\n",
+            scene.log(name).display(),
+            allow.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    json!({ "type": "command", "command": format!("'{}'", path.display()) })
+}
+
+impl Scene {
+    /// Quantas vezes o hook `name` gravou uma entrada.
+    fn runs(&self, name: &str) -> usize {
+        entries(&self.log(name)).len()
+    }
+
+    /// Prepara um turno em que o modelo chama o `terminal` uma vez e para.
+    fn terminal_turn(&self, id: &str) {
+        let echo = json!({ "command": "echo oi" });
+        self.server.reply(calls(id, "terminal", &echo));
+        self.server.reply(said(&format!("msg_{id}"), "Pronto"));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_barred_in_a_thread_stays_barred_in_the_next_process_until_a_hook_lets_it_pass() {
+    let scene = Scene::new().await;
+    let allow = scene.scratch("allow");
+    scene.hooks(&json!({ "ConfigChange": every(&[gate(&scene, "change", &allow)]) }));
+    scene.server.reply(said("msg_1", "Um"));
+    let handle = scene.env.start("Um").await;
+    let thread = handle.thread();
+    finish(handle).await;
+    let (tool, prompt) = (
+        every(&[scene.recording("novo")]),
+        every(&[scene.recording("envio")]),
+    );
+    write(
+        &scene.claude().local,
+        &json!({ "hooks": { "PreToolUse": tool, "UserPromptSubmit": prompt } }).to_string(),
+    );
+
+    scene.terminal_turn("toolu_a");
+    prompted(&scene.env.runtime, thread, "Dois").await;
+    assert_eq!(
+        (scene.runs("change"), scene.runs("novo")),
+        (1, 0),
+        "a mudança não foi barrada uma vez"
+    );
+    assert_eq!(
+        scene.runs("envio"),
+        1,
+        "a mudança que a rodada ainda não decidiu não valeu fora dela"
+    );
+
+    let other = scene
+        .env
+        .other_runtime(&scene.server, |options| options)
+        .await;
+    scene.terminal_turn("toolu_b");
+    prompted(&other, thread, "Três").await;
+    assert_eq!(
+        (
+            scene.runs("change"),
+            scene.runs("novo"),
+            scene.runs("envio")
+        ),
+        (2, 0, 1),
+        "o processo novo não perguntou de novo, ou a mudança barrada passou a valer"
+    );
+
+    fs::write(&allow, "").unwrap();
+    let third = scene
+        .env
+        .other_runtime(&scene.server, |options| options)
+        .await;
+    scene.terminal_turn("toolu_c");
+    prompted(&third, thread, "Quatro").await;
+    assert_eq!(
+        (
+            scene.runs("change"),
+            scene.runs("novo"),
+            scene.runs("envio")
+        ),
+        (3, 1, 1),
+        "o hook deixou a mudança passar, e ela não valeu"
+    );
+
+    fs::remove_file(&allow).unwrap();
+    scene.terminal_turn("toolu_d");
+    finish(scene.env.start("Cinco").await).await;
+    assert_eq!(
+        (
+            scene.runs("change"),
+            scene.runs("novo"),
+            scene.runs("envio")
+        ),
+        (3, 2, 2),
+        "a thread nova não começou do arquivo como está"
+    );
+}
