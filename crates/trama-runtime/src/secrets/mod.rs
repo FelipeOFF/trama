@@ -28,6 +28,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use serde::Deserialize;
 use trama_core::{Redactions, WorkspaceId};
 use trama_db::WorkspaceAvailability;
+use trama_extensions::Homes;
 use trama_llm::credentials::{CredentialError, StoredSecret, Vault, credential_env_vars};
 
 use crate::bridge::Bridge;
@@ -142,6 +143,19 @@ pub enum Reach {
 }
 
 impl Reach {
+    /// Onde fica um `${NOME}` de uma fonte pessoal ou de uma que chega com o checkout, com o
+    /// workspace do checkout, que só é buscado para esta.
+    pub async fn of(
+        from_checkout: bool,
+        workspace: impl Future<Output = Option<Workspace>> + Send,
+    ) -> Self {
+        if from_checkout {
+            Self::Workspace(workspace.await)
+        } else {
+            Self::Personal
+        }
+    }
+
     /// O workspace de uma fonte que vem com o checkout, quando ele é conhecido.
     pub const fn workspace(&self) -> Option<&Workspace> {
         match self {
@@ -153,11 +167,10 @@ impl Reach {
 
 /// O caminho com o `~` trocado pela pasta home, se ele é absoluto ou começa por `~/`.
 fn expanded(path: &str, home: Option<&Path>) -> Option<PathBuf> {
-    match path.strip_prefix("~/") {
-        Some(below) => home.map(|home| home.join(below)),
-        None if path == "~" => home.map(Path::to_path_buf),
-        None => Some(PathBuf::from(path)).filter(|path| path.is_absolute()),
+    if path == "~" || path.starts_with("~/") {
+        return home.map(|home| Homes::new(home).expand(path));
     }
+    Some(PathBuf::from(path)).filter(|path| path.is_absolute())
 }
 
 fn canonical(path: &Path) -> PathBuf {

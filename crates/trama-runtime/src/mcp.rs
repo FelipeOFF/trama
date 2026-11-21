@@ -338,11 +338,7 @@ impl<'a> Expansion<'a> {
         endpoint: McpEndpoint,
         problems: &mut Vec<String>,
     ) -> McpEndpoint {
-        let reach = if origin.from_checkout() {
-            Reach::Workspace(self.workspace.clone())
-        } else {
-            Reach::Personal
-        };
+        let reach = Reach::of(origin.from_checkout(), async { self.workspace.clone() }).await;
         let mut values: HashMap<String, Result<Expanded, String>> = HashMap::new();
         let mut warned = HashSet::new();
         for text in texts(&endpoint) {

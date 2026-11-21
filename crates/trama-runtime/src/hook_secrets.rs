@@ -7,11 +7,10 @@
 //! headers do ambiente dele e não lê o cofre: os hooks das settings do Trama vão à camada de flag
 //! com o valor do cofre já no header.
 
-use std::collections::HashMap;
 use std::path::Path;
 
 use serde_json::{Map, Value};
-use trama_hooks::HttpPolicy;
+use trama_hooks::{HeaderValues, HttpPolicy};
 
 use crate::hooks::{self, HOOKS_SETTING};
 use crate::runtime::Inner;
@@ -53,10 +52,8 @@ pub async fn flag_blocks(
     let workspace = secrets::workspace(&inner.db, root).await;
     let mut blocks = Vec::new();
     for (scope, _, block) in settings.each_file(HOOKS_SETTING).into_iter().rev() {
-        let reach = match scope {
-            SettingsScope::Instance => Reach::Personal,
-            SettingsScope::Workspace => Reach::Workspace(workspace.clone()),
-        };
+        let from_checkout = scope == SettingsScope::Workspace;
+        let reach = Reach::of(from_checkout, async { workspace.clone() }).await;
         let mut block = block.clone();
         vault.block(&mut block, &reach).await;
         blocks.push(block);
@@ -108,22 +105,16 @@ impl HeaderVault<'_> {
         let Some(headers) = handler.get_mut("headers").and_then(Value::as_object_mut) else {
             return;
         };
-        let mut values: HashMap<String, Option<String>> = HashMap::new();
+        let mut values = HeaderValues::default();
         for value in headers.values_mut() {
             let Some(text) = value.as_str() else {
                 continue;
             };
-            for name in trama_hooks::header_variables(text) {
-                let wanted = allowed.iter().any(|allowed| allowed == name)
-                    && self.policy.allows_env_var(name);
-                if wanted && !values.contains_key(name) {
-                    let found = self.value(name, reach, &url).await;
-                    values.insert(name.to_owned(), found);
-                }
+            for name in values.missing(text, &allowed, &self.policy) {
+                let found = self.value(name, reach, &url).await;
+                values.insert(name, found);
             }
-            let replaced = trama_hooks::replace_header_variables(text, |name| {
-                values.get(name).cloned().flatten()
-            });
+            let replaced = trama_hooks::replace_header_variables(text, |name| values.get(name));
             *value = Value::String(replaced);
         }
     }

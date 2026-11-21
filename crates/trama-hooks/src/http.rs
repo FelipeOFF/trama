@@ -131,7 +131,7 @@ fn answer(body: String) -> Reply {
 async fn headers(http: &Http, call: Call<'_>) -> Result<HeaderMap, String> {
     let mut headers = HeaderMap::new();
     headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
-    let mut values = Values::default();
+    let mut values = HeaderValues::default();
     for (name, value) in &http.headers {
         if IGNORED
             .iter()
@@ -141,8 +141,7 @@ async fn headers(http: &Http, call: Call<'_>) -> Result<HeaderMap, String> {
         }
         let invalid = || format!("o header `{name}` não vale num request HTTP");
         let name = HeaderName::from_bytes(name.as_bytes()).map_err(|_| invalid())?;
-        let value = values
-            .expand(value, http, call)
+        let value = expand(&mut values, value, http, call)
             .await
             .replace(['\r', '\n', '\0'], "");
         let value = HeaderValue::from_str(&value).map_err(|_| invalid())?;
@@ -151,36 +150,53 @@ async fn headers(http: &Http, call: Call<'_>) -> Result<HeaderMap, String> {
     Ok(headers)
 }
 
-/// Os valores das variáveis dos headers de um request, cada uma buscada uma vez.
-#[derive(Default)]
-struct Values(HashMap<String, String>);
+/// O valor com cada variável trocada pelo valor dela, quando o hook a lista e as settings a
+/// deixam, ou por nada.
+async fn expand(values: &mut HeaderValues, value: &str, http: &Http, call: Call<'_>) -> String {
+    for name in values.missing(value, &http.allowed_env_vars, call.policy) {
+        let found = lookup(name, http, call).await;
+        values.insert(name, found);
+    }
+    replace_header_variables(value, |name| Some(values.get(name).unwrap_or_default()))
+}
 
-impl Values {
-    /// O valor com cada variável trocada pelo valor dela, quando o hook a lista e as settings a
-    /// deixam, ou por nada.
-    async fn expand(&mut self, value: &str, http: &Http, call: Call<'_>) -> String {
-        let Some(variable) = VARIABLE.as_ref() else {
-            return value.to_owned();
-        };
-        for captures in variable.captures_iter(value) {
-            let name = captured(&captures);
-            let allowed = http.allowed_env_vars.iter().any(|allowed| allowed == name);
-            if !allowed || !call.policy.allows_env_var(name) || self.0.contains_key(name) {
-                continue;
+/// Os valores das variáveis dos headers de um hook `http`, cada uma buscada uma vez.
+#[derive(Debug, Default)]
+pub struct HeaderValues(HashMap<String, Option<String>>);
+
+impl HeaderValues {
+    /// As variáveis de `value` que ainda não foram buscadas, cada uma uma vez, entre as que o
+    /// `allowedEnvVars` do hook lista e o `httpHookAllowedEnvVars` das settings deixa.
+    pub fn missing<'v>(
+        &self,
+        value: &'v str,
+        allowed: &[String],
+        policy: &HttpPolicy,
+    ) -> Vec<&'v str> {
+        let mut missing: Vec<&str> = Vec::new();
+        for name in header_variables(value) {
+            let wanted =
+                allowed.iter().any(|allowed| allowed == name) && policy.allows_env_var(name);
+            if wanted && !self.0.contains_key(name) && !missing.contains(&name) {
+                missing.push(name);
             }
-            let found = lookup(name, http, call).await.unwrap_or_default();
-            self.0.insert(name.to_owned(), found);
         }
-        variable
-            .replace_all(value, |captures: &Captures<'_>| {
-                self.0.get(captured(captures)).cloned().unwrap_or_default()
-            })
-            .into_owned()
+        missing
+    }
+
+    /// Guarda o que a busca da variável achou, também quando não achou nada.
+    pub fn insert(&mut self, name: &str, found: Option<String>) {
+        self.0.insert(name.to_owned(), found);
+    }
+
+    /// O valor achado da variável; `None` quando ela não foi buscada ou a busca não achou nada.
+    pub fn get(&self, name: &str) -> Option<String> {
+        self.0.get(name).cloned().flatten()
     }
 }
 
 /// Os nomes dos `$NOME` e `${NOME}` do valor de um header de hook `http`, na ordem.
-pub fn header_variables(value: &str) -> Vec<&str> {
+fn header_variables(value: &str) -> Vec<&str> {
     VARIABLE.as_ref().map_or_else(Vec::new, |variable| {
         variable
             .captures_iter(value)
