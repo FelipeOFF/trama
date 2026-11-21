@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use trama_core::ThreadId;
 pub use trama_core::external::SessionBinding;
 
-use crate::ConfigSetting;
+use crate::{ClaudeOverlay, ConfigSetting, McpServer};
 
 /// A sessão que uma thread pede ao agente: de quem é, em que checkout ela trabalha e a config que
 /// a thread quer nela.
@@ -16,6 +16,8 @@ pub struct SessionSetup {
     pub(crate) workspace: PathBuf,
     pub(crate) home: Option<PathBuf>,
     pub(crate) config: Vec<(String, ConfigSetting)>,
+    pub(crate) mcp_servers: Vec<McpServer>,
+    pub(crate) claude: ClaudeOverlay,
 }
 
 impl SessionSetup {
@@ -28,6 +30,8 @@ impl SessionSetup {
             home: std::env::var_os("HOME").map(PathBuf::from),
             checkout,
             config: Vec::new(),
+            mcp_servers: Vec::new(),
+            claude: ClaudeOverlay::default(),
         }
     }
 
@@ -51,6 +55,23 @@ impl SessionSetup {
         setup.workspace = crate::meta::canonical(&setup.workspace);
         setup.home = setup.home.as_deref().map(crate::meta::canonical);
         setup
+    }
+
+    /// Os servidores MCP que a sessão manda ao agente, na ordem (I48, I60). Os de um transporte
+    /// que o agente não anuncia, e no ACP v2 os stdio cujo comando não tem caminho absoluto,
+    /// ficam de fora, em [`Session::mcp_left_out`](crate::Session::mcp_left_out).
+    #[must_use]
+    pub fn mcp_servers(mut self, servers: Vec<McpServer>) -> Self {
+        self.mcp_servers = servers;
+        self
+    }
+
+    /// O que o Trama sobrepõe ao Claude Agent na sessão (I49, I58, I60). Os outros agentes não
+    /// recebem nada fora do protocolo.
+    #[must_use]
+    pub fn claude(mut self, overlay: ClaudeOverlay) -> Self {
+        self.claude = overlay;
+        self
     }
 
     /// Mais uma config option que a thread quer na sessão nova, aplicada na ordem (G10).

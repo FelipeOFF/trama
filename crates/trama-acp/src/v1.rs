@@ -67,14 +67,17 @@ pub fn initialize_request() -> wire::InitializeRequest {
         .client_capabilities(capabilities)
 }
 
-/// A resposta do `initialize` do v1 no formato do v2: só a versão do agente, sem capabilities do
-/// v2 nem métodos de login.
+/// A resposta do `initialize` do v1 no formato do v2: a versão do agente e os transportes MCP que
+/// ele anuncia, sem as outras capabilities do v2 nem métodos de login.
 pub fn initialized(init: wire::InitializeResponse) -> schema::InitializeResponse {
     let info = init.agent_info.map_or_else(
         || schema::Implementation::new("agent", ""),
         |info| schema::Implementation::new(info.name, info.version),
     );
-    schema::InitializeResponse::new(init.protocol_version, info)
+    let mcp = crate::mcp::Transports::v1(&init.agent_capabilities.mcp_capabilities);
+    let capabilities =
+        schema::AgentCapabilities::new().session(schema::SessionCapabilities::new().mcp(mcp));
+    schema::InitializeResponse::new(init.protocol_version, info).capabilities(capabilities)
 }
 
 /// Fala o ACP v1 com o processo: os pedidos e as notificações do agente viram os do v2 e vão às
@@ -182,12 +185,15 @@ fn permission(
     Some((request, responder))
 }
 
-/// O `session/new` do v1, com a lista de servidores MCP vazia que ele exige.
+/// O `session/new` do v1, com a lista de servidores MCP, que ele exige mesmo vazia.
 pub fn new_session(
     cwd: std::path::PathBuf,
+    servers: Vec<wire::McpServer>,
     meta: Option<Map<String, Value>>,
 ) -> wire::NewSessionRequest {
-    wire::NewSessionRequest::new(cwd).meta(meta)
+    wire::NewSessionRequest::new(cwd)
+        .mcp_servers(servers)
+        .meta(meta)
 }
 
 /// A resposta do `session/new` do v1: o id da sessão e as config options no formato do Trama.
