@@ -119,7 +119,7 @@ async fn follow_rounds(
     let mut disk = None;
     let mut warning = None;
     loop {
-        reload.round(&mut context, &mut model)?;
+        reload.round(&mut context, &mut model).await?;
         hooks::deliver_later(&context).await?;
         let (context, model) = (&context, &model);
         let jev = reload

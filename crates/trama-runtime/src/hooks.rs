@@ -5,6 +5,11 @@
 //! que um hook devolve. Cada rodada relê os hooks das settings (H53): o bloco `hooks` de cada
 //! arquivo, da instância e do workspace, somados, ou nenhum com `disableAllHooks`.
 //!
+//! Os hooks do frontmatter das skills invocadas na thread entram depois dos das settings, com o
+//! bloco gravado na invocação, e valem até o fim da thread (I13). Invocar a skill de novo registra
+//! os hooks dela de novo, no lugar dos anteriores. Um hook `once` de skill que roda bem sai: o
+//! disparo grava a saída no banco, e nem este processo nem outro o rodam de novo.
+//!
 //! [`Hooks::fire`] dispara um evento na thread do turno, e cada aviso do disparo sai para quem
 //! acompanha o turno em [`TurnEvent::Hook`] assim que o hook termina, também sem os valores do
 //! cofre com a redação ligada (I51). Quem dispara guarda os avisos no transcript, junto do que o
@@ -18,10 +23,12 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use tokio::sync::mpsc;
 use trama_core::{ContentBlock, HookEvent, HookNoticeKind, Role, ThreadId};
-use trama_extensions::{HookCatalog, HookOrigin};
+use trama_db::SkillInvocation;
+use trama_extensions::{HookCatalog, HookOrigin, SourcedHook};
 use trama_hooks::{Engine, Firing, Handler, Outcome, Session};
 use trama_llm::{CancellationToken, credentials};
 
+use crate::bridge::Bridge;
 use crate::options::EnvLookup;
 use crate::round::TurnContext;
 use crate::runtime::Inner;
@@ -60,9 +67,10 @@ fn is_credential(name: &OsString) -> bool {
     credentials::credential_env_vars().any(|var| name == var)
 }
 
-/// Os hooks das settings: o bloco `hooks` de cada arquivo, do que vale menos para o que vale mais,
-/// somados, e os problemas dos que ficaram de fora. Com `disableAllHooks`, nenhum.
-pub fn catalog(settings: &Settings) -> (HookCatalog, Vec<String>) {
+/// Os hooks das settings, o bloco `hooks` de cada arquivo, do que vale menos para o que vale mais,
+/// e depois os das skills invocadas na thread, menos os `once` que já saíram, somados, com os
+/// problemas dos que ficaram de fora. Com `disableAllHooks`, nenhum.
+pub fn catalog(settings: &Settings, skills: &[SkillInvocation]) -> (HookCatalog, Vec<String>) {
     let mut catalog = HookCatalog::default();
     if settings
         .get::<bool>(DISABLE_ALL_HOOKS_SETTING)
@@ -80,7 +88,29 @@ pub fn catalog(settings: &Settings) -> (HookCatalog, Vec<String>) {
         };
         problems.extend(catalog.add(&origin, hooks).iter().map(ToString::to_string));
     }
+    for invocation in latest(skills) {
+        if let Some(hooks) = &invocation.hooks {
+            let origin = HookOrigin::Skill {
+                file: invocation.path.clone(),
+                invocation: invocation.id,
+            };
+            let added = catalog.add_except(&origin, hooks, &invocation.spent);
+            problems.extend(added.iter().map(ToString::to_string));
+        }
+    }
     (catalog, problems)
+}
+
+/// A última invocação de cada skill, na ordem em que a skill foi invocada pela primeira vez.
+fn latest(skills: &[SkillInvocation]) -> Vec<&SkillInvocation> {
+    let mut latest: Vec<&SkillInvocation> = Vec::new();
+    for invocation in skills {
+        match latest.iter_mut().find(|seen| seen.name == invocation.name) {
+            Some(seen) => *seen = invocation,
+            None => latest.push(invocation),
+        }
+    }
+    latest
 }
 
 /// Os tipos de handler sem suporte já avisados num turno: cada um avisa uma vez por turno.
@@ -117,7 +147,7 @@ pub fn check(settings: &Settings) -> (Vec<SettingsError>, Vec<String>) {
 }
 
 /// Os hooks de um turno numa thread: o motor do processo, os hooks que valem na rodada, para
-/// onde vão os avisos e o que o turno já avisou.
+/// onde vão os avisos, o que o turno já avisou e os hooks `once` que saíram.
 #[derive(Debug, Clone)]
 pub struct Hooks {
     engine: Arc<Engine>,
@@ -127,38 +157,46 @@ pub struct Hooks {
     warned: Warned,
     /// O cofre, cujos valores com a redação ligada saem dos avisos.
     secrets: Secrets,
+    /// O banco, onde um hook `once` grava que saiu.
+    db: Bridge,
+    thread: ThreadId,
+    /// Os hooks `once` que saíram desde que o catálogo foi lido, pela invocação e pela posição.
+    spent: Arc<Mutex<HashSet<(i64, usize)>>>,
 }
 
 impl Hooks {
-    /// Os hooks do turno na sessão da thread, ou `None` sem nenhum hook. O `statusMessage` de um
-    /// hook que começa sai em [`TurnEvent::Hook`], os tipos sem suporte avisam uma vez em
-    /// `warned`, que o turno inteiro divide, e os avisos saem sem os valores de `secrets` com a
-    /// redação ligada.
+    /// Os hooks do turno na sessão da thread `thread`, cujo checkout está em `root`, com o motor
+    /// do processo, ou `None` sem nenhum hook. O `statusMessage` de um hook que começa sai em
+    /// [`TurnEvent::Hook`], os tipos sem suporte avisam uma vez em `warned`, que o turno inteiro
+    /// divide, e os avisos saem sem os valores do cofre com a redação ligada.
     pub fn new(
-        engine: Arc<Engine>,
+        inner: &Inner,
         catalog: Arc<HookCatalog>,
-        session: Session,
+        thread: ThreadId,
+        root: PathBuf,
         events: mpsc::UnboundedSender<TurnEvent>,
         warned: Warned,
-        secrets: Secrets,
     ) -> Option<Self> {
         (!catalog.is_empty()).then(|| {
             let status = events.clone();
-            let vault = secrets.clone();
+            let vault = inner.secrets.clone();
             let session = Session {
                 status: Some(Arc::new(move |notice| {
                     let notice = vault.redactions().hook_notice(notice);
                     let _ = status.send(TurnEvent::Hook(notice));
                 })),
-                ..session
+                ..session(inner, thread, root)
             };
             Self {
-                engine,
+                engine: Arc::clone(&inner.hooks),
                 catalog,
                 session,
                 events,
                 warned,
-                secrets,
+                secrets: inner.secrets.clone(),
+                db: inner.db.clone(),
+                thread,
+                spent: Arc::default(),
             }
         })
     }
@@ -171,10 +209,25 @@ impl Hooks {
     /// Dispara o evento e manda cada aviso a quem acompanha o turno. Um hook de um tipo que o
     /// Trama ainda não roda avisa uma vez por turno.
     pub async fn fire(&self, firing: &Firing, cancel: &CancellationToken) -> Outcome {
-        let mut outcome = self
+        let live: Vec<&SourcedHook> = {
+            let spent = self.spent.lock().unwrap_or_else(PoisonError::into_inner);
+            self.catalog
+                .sourced()
+                .iter()
+                .filter(|sourced| once(sourced).is_none_or(|key| !spent.contains(&key)))
+                .collect()
+        };
+        let tracked = self
             .engine
-            .fire(self.catalog.hooks(), &self.session, firing, cancel)
+            .fire_tracked(
+                live.iter().map(|sourced| &sourced.hook),
+                &self.session,
+                firing,
+                cancel,
+            )
             .await;
+        self.spend(&live, &tracked.succeeded).await;
+        let mut outcome = tracked.outcome;
         outcome.notices.retain(|notice| {
             notice.kind != HookNoticeKind::Skipped
                 || self
@@ -193,6 +246,48 @@ impl Hooks {
             let _ = self.events.send(TurnEvent::Hook(notice.clone()));
         }
         outcome
+    }
+}
+
+impl Hooks {
+    /// Grava que saíram os hooks `once` de skill que rodaram bem, cada um uma vez, mesmo com
+    /// chamadas em paralelo.
+    async fn spend(&self, live: &[&SourcedHook], succeeded: &[usize]) {
+        let keys = succeeded
+            .iter()
+            .filter_map(|&position| live.get(position))
+            .filter_map(|sourced| once(sourced));
+        for key in keys {
+            if !self
+                .spent
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(key)
+            {
+                continue;
+            }
+            let (invocation, position) = key;
+            let spent = self
+                .db
+                .write(self.thread, move |db, version| {
+                    db.spend_skill_hook(invocation, position, version)
+                })
+                .await;
+            if let Err(error) = spent {
+                tracing::warn!(%error, "could not record that a once hook left");
+            }
+        }
+    }
+}
+
+/// A invocação e a posição de um hook `once` de skill, o que ele grava ao sair; `None` nos outros
+/// hooks, em que o `once` não vale.
+const fn once(sourced: &SourcedHook) -> Option<(i64, usize)> {
+    match &sourced.origin {
+        HookOrigin::Skill { invocation, .. } if sourced.hook.once => {
+            Some((*invocation, sourced.position))
+        }
+        _ => None,
     }
 }
 

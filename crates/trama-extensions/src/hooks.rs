@@ -1,8 +1,8 @@
-//! As fontes dos hooks (I05 do grill do M4b).
+//! As fontes dos hooks (I05, I13 do grill do M4b).
 //!
-//! Por enquanto, o bloco `hooks` de cada arquivo de settings do Trama, da instância e do
-//! workspace. Os hooks das fontes se somam: o workspace acrescenta hooks aos da instância, em vez
-//! de substituí-los, como no Claude Code.
+//! O bloco `hooks` de cada arquivo de settings do Trama, da instância e do workspace, e o do
+//! frontmatter de cada skill invocada na thread. Os hooks das fontes se somam: o workspace
+//! acrescenta hooks aos da instância, em vez de substituí-los, como no Claude Code.
 
 use std::fmt;
 use std::path::PathBuf;
@@ -17,13 +17,16 @@ pub enum HookOrigin {
     Instance(PathBuf),
     /// O `.trama/settings.json` do workspace.
     Workspace(PathBuf),
+    /// O frontmatter de uma skill invocada na thread: o `SKILL.md` e a invocação que registrou
+    /// os hooks dele.
+    Skill { file: PathBuf, invocation: i64 },
 }
 
 impl HookOrigin {
     /// O arquivo de onde o hook veio.
     pub const fn file(&self) -> &PathBuf {
         match self {
-            Self::Instance(file) | Self::Workspace(file) => file,
+            Self::Instance(file) | Self::Workspace(file) | Self::Skill { file, .. } => file,
         }
     }
 }
@@ -33,6 +36,9 @@ impl HookOrigin {
 pub struct SourcedHook {
     pub hook: Hook,
     pub origin: HookOrigin,
+    /// A posição do hook entre os que valem no bloco `hooks` de onde ele veio, na ordem do
+    /// bloco: o que um hook `once` gasto grava.
+    pub position: usize,
 }
 
 /// Um hook de uma fonte que não vale e ficou de fora.
@@ -63,12 +69,30 @@ pub struct HookCatalog {
 impl HookCatalog {
     /// Soma os hooks do bloco `hooks` de uma fonte e devolve os problemas do que ficou de fora.
     pub fn add(&mut self, origin: &HookOrigin, hooks: &Value) -> Vec<HookProblem> {
+        self.add_except(origin, hooks, &[])
+    }
+
+    /// Soma os hooks do bloco `hooks` de uma fonte, menos os das posições `spent`, como os hooks
+    /// `once` de uma skill que já saíram, e devolve os problemas do que ficou de fora.
+    pub fn add_except(
+        &mut self,
+        origin: &HookOrigin,
+        hooks: &Value,
+        spent: &[usize],
+    ) -> Vec<HookProblem> {
         let parsed = trama_hooks::parse(hooks);
-        self.hooks
-            .extend(parsed.hooks.into_iter().map(|hook| SourcedHook {
-                hook,
-                origin: origin.clone(),
-            }));
+        self.hooks.extend(
+            parsed
+                .hooks
+                .into_iter()
+                .enumerate()
+                .filter(|(position, _)| !spent.contains(position))
+                .map(|(position, hook)| SourcedHook {
+                    hook,
+                    origin: origin.clone(),
+                    position,
+                }),
+        );
         parsed
             .problems
             .into_iter()

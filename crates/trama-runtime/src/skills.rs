@@ -116,9 +116,10 @@ impl TurnSkills {
             .filter(|skill| skill.model_invocable)
             .ok_or_else(|| skill::unknown(name))?;
         let (turn, recorded, file) = (self.turn, name.to_owned(), skill.file.clone());
+        let hooks = skill.hooks.clone();
         self.db
             .write(self.thread, move |db, version| {
-                db.record_skill_invocation(turn, &recorded, &file, version)
+                db.record_skill_invocation(turn, &recorded, &file, hooks.as_ref(), version)
             })
             .await
             .map_err(|error| format!("The skill `{name}` couldn't be loaded: {error}"))?;

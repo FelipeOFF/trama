@@ -71,12 +71,12 @@ impl TurnContext {
             )),
             skills: Some(self.skills.clone()),
             hooks: Hooks::new(
-                Arc::clone(&self.inner.hooks),
+                &self.inner,
                 Arc::clone(&self.hooks),
-                hooks::session(&self.inner, self.turn.thread_id, self.root.clone()),
+                self.turn.thread_id,
+                self.root.clone(),
                 self.events.clone(),
                 Arc::clone(&self.hook_warnings),
-                self.inner.secrets.clone(),
             ),
         }
     }

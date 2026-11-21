@@ -16,18 +16,19 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use serde_json::Map;
+use serde_json::{Map, Value};
 use tokio::sync::mpsc;
 use trama_core::{CheckoutId, ContentBlock, HookEvent, HookNotice, ModelRef, ThreadId};
-use trama_extensions::Skill;
+use trama_db::{DbError, ListedRepository, SkillInvocation};
+use trama_extensions::{HookCatalog, Skill};
 use trama_hooks::{Firing, Outcome};
 use trama_llm::CancellationToken;
 
+use crate::RuntimeError;
 use crate::agents;
 use crate::hooks::{self, Hooks, Warned};
 use crate::runtime::Inner;
 use crate::skills::{self, SkillSettings};
-use crate::{RuntimeError, Settings};
 
 /// Onde o prompt vai: a thread, que ainda pode nascer com este id, e o checkout dela.
 #[derive(Debug, Clone, Copy)]
@@ -52,6 +53,8 @@ pub struct Invocation(Option<Invoked>);
 struct Invoked {
     name: String,
     file: PathBuf,
+    /// O bloco `hooks` do frontmatter, que passa a valer na thread.
+    hooks: Option<Value>,
 }
 
 /// O `/nome args` do começo do prompt.
@@ -94,8 +97,14 @@ impl Command {
     }
 }
 
-/// Onde o checkout fica: a raiz dele, a do workspace e os repositórios do workspace.
-type Place = (PathBuf, Option<PathBuf>, Vec<trama_db::ListedRepository>);
+/// Onde o checkout fica, a raiz dele, a do workspace e os repositórios do workspace, e as skills
+/// já invocadas na thread, nenhuma numa thread que ainda vai nascer.
+type Place = (
+    PathBuf,
+    Option<PathBuf>,
+    Vec<ListedRepository>,
+    Vec<SkillInvocation>,
+);
 
 /// Expande o `/nome` do começo do prompt que vai à thread no modelo `model`. Um hook que recusa a
 /// expansão recusa o prompt.
@@ -108,16 +117,21 @@ pub async fn expand(
     let Some(command) = Command::of(&content) else {
         return Ok(Expanded::literal(content));
     };
-    let checkout = target.checkout;
-    let (root, workspace_root, repositories): Place = inner
+    let Target { thread, checkout } = target;
+    let (root, workspace_root, repositories, invoked): Place = inner
         .db
         .run(move |db| {
             let checkout = db.checkout(checkout)?;
             let workspace = checkout.workspace_id;
+            let invoked = match db.skill_invocations(thread) {
+                Err(DbError::NotFound { .. }) => Vec::new(),
+                invoked => invoked?,
+            };
             Ok((
                 checkout.root,
                 db.workspace_root(workspace)?,
                 db.repositories(workspace)?,
+                invoked,
             ))
         })
         .await?;
@@ -133,14 +147,8 @@ pub async fn expand(
     else {
         return Ok(Expanded::literal(content));
     };
-    let outcome = fire(
-        inner,
-        &settings,
-        target.thread,
-        root,
-        &command.firing(skill),
-    )
-    .await;
+    let hooks = hooks::catalog(&settings, &invoked).0;
+    let outcome = fire(inner, hooks, thread, root, &command.firing(skill)).await;
     if let Some(refusal) = outcome.refusal {
         return Err(RuntimeError::ExpansionRefused {
             command: command.name,
@@ -150,24 +158,23 @@ pub async fn expand(
     Ok(Expanded::invoking(content, skill, &command, outcome))
 }
 
-/// Dispara o `UserPromptExpansion` com os hooks das settings, antes de existir um turno.
+/// Dispara o `UserPromptExpansion` com os hooks da thread, antes de existir um turno.
 async fn fire(
     inner: &Inner,
-    settings: &Settings,
+    catalog: HookCatalog,
     thread: ThreadId,
     root: PathBuf,
     firing: &Firing,
 ) -> Outcome {
-    let (catalog, _) = hooks::catalog(settings);
     // Fora do turno, ninguém lê os eventos: os avisos voltam no `Outcome`.
     let (events, _) = mpsc::unbounded_channel();
     let hooks = Hooks::new(
-        Arc::clone(&inner.hooks),
+        inner,
         Arc::new(catalog),
-        hooks::session(inner, thread, root),
+        thread,
+        root,
         events,
         Warned::default(),
-        inner.secrets.clone(),
     );
     match hooks {
         Some(hooks) => hooks.fire(firing, &CancellationToken::new()).await,
@@ -209,6 +216,7 @@ impl Expanded {
             invocation: Invocation(Some(Invoked {
                 name: skill.name.clone(),
                 file: skill.file.clone(),
+                hooks: skill.hooks.clone(),
             })),
             notices: outcome.notices,
         }
@@ -225,7 +233,14 @@ impl Invocation {
             .db
             .write(thread, move |db, version| {
                 if let Some(turn) = db.open_turn(thread)? {
-                    db.record_skill_invocation(turn.id, &invoked.name, &invoked.file, version)?;
+                    let hooks = invoked.hooks.as_ref();
+                    db.record_skill_invocation(
+                        turn.id,
+                        &invoked.name,
+                        &invoked.file,
+                        hooks,
+                        version,
+                    )?;
                 }
                 Ok(())
             })

@@ -44,8 +44,9 @@ impl Reload {
         }
     }
 
-    /// Relê as settings para a rodada que começa e avisa das mudanças que não valem.
-    pub fn round(
+    /// Relê as settings e as skills invocadas na thread para a rodada que começa e avisa das
+    /// mudanças que não valem.
+    pub async fn round(
         &mut self,
         context: &mut TurnContext,
         model: &mut TurnModel,
@@ -72,7 +73,13 @@ impl Reload {
         )
         .0;
         context.tools = context.skills.tools(tools);
-        let (hooks, problems) = hooks::catalog(&settings);
+        let thread = context.turn.thread_id;
+        let skills = context
+            .inner
+            .db
+            .run(move |db| db.skill_invocations(thread))
+            .await?;
+        let (hooks, problems) = hooks::catalog(&settings, &skills);
         for problem in problems {
             self.warn(context, problem);
         }
