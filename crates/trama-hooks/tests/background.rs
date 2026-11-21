@@ -7,9 +7,9 @@
 
 mod common;
 
-use std::time::{Duration, Instant};
-
-use common::{Answer, Bench, alive, block, command_with, eventually, firing, notices, tool};
+use common::{
+    Answer, Bench, alive, block, command_with, eventually, firing, notices, tool, within,
+};
 use serde_json::json;
 use trama_core::{HookEvent, HookNoticeKind};
 use trama_hooks::{Later, Outcome};
@@ -18,7 +18,7 @@ fn background() -> serde_json::Value {
     json!({ "async": true })
 }
 
-/// Espera o que os hooks em segundo plano da sessão deixam, até alguns segundos.
+/// Espera o que os hooks em segundo plano da sessão deixam, até a paciência da bancada.
 async fn later(bench: &Bench) -> Later {
     let mut taken = Later::default();
     eventually(|| {
@@ -35,6 +35,7 @@ async fn later(bench: &Bench) -> Later {
 #[tokio::test]
 async fn an_async_hook_does_not_hold_the_event_nor_decide_and_its_context_comes_later() {
     let bench = Bench::new();
+    let gate = bench.path("pode-responder");
     let script = bench.script(
         &Answer::json(&json!({
             "decision": "block",
@@ -45,28 +46,23 @@ async fn an_async_hook_does_not_hold_the_event_nor_decide_and_its_context_comes_
                 "additionalContext": "rodei os testes",
             },
         }))
-        .sleep(1.0),
+        .until(&gate),
     );
-    let started = Instant::now();
 
-    let outcome = bench
-        .fire(
-            &block(
-                HookEvent::PreToolUse,
-                None,
-                &[command_with(&script, &background())],
-            ),
-            &tool(HookEvent::PreToolUse, "Bash", &json!({ "command": "ls" })),
-        )
-        .await;
+    // O hook só responde depois do `gate`: se o evento esperasse por ele, o disparo não voltaria.
+    let outcome = within(bench.fire(
+        &block(
+            HookEvent::PreToolUse,
+            None,
+            &[command_with(&script, &background())],
+        ),
+        &tool(HookEvent::PreToolUse, "Bash", &json!({ "command": "ls" })),
+    ))
+    .await;
 
-    assert!(
-        started.elapsed() < Duration::from_millis(900),
-        "{:?}",
-        started.elapsed()
-    );
     assert_eq!(outcome, Outcome::default());
     assert!(bench.engine.take_later("thread").is_empty());
+    std::fs::write(&gate, "").unwrap();
     let later = later(&bench).await;
     assert_eq!(
         later.context,

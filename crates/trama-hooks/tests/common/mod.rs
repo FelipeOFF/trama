@@ -25,6 +25,8 @@ pub struct Answer {
     pub stderr: String,
     /// Quantos segundos ele espera antes de responder.
     pub sleep: f64,
+    /// O arquivo que ele espera aparecer antes de responder, para o teste liberar o hook.
+    pub gate: Option<PathBuf>,
 }
 
 impl Answer {
@@ -54,6 +56,13 @@ impl Answer {
     #[must_use]
     pub const fn sleep(mut self, seconds: f64) -> Self {
         self.sleep = seconds;
+        self
+    }
+
+    /// Só responde depois que o arquivo `gate` existir.
+    #[must_use]
+    pub fn until(mut self, gate: &Path) -> Self {
+        self.gate = Some(gate.to_path_buf());
         self
     }
 }
@@ -108,10 +117,13 @@ impl Bench {
         fs::write(base.with_extension("out"), &answer.stdout).unwrap();
         fs::write(base.with_extension("err"), &answer.stderr).unwrap();
         let script = base.with_extension("sh");
+        let gate = answer.gate.as_ref().map_or_else(String::new, |gate| {
+            format!("while [ ! -e '{}' ]; do sleep 0.05; done\n", gate.display())
+        });
         fs::write(
             &script,
             format!(
-                "#!/bin/bash\ncat > '{input}'\nsleep {sleep}\ncat '{out}'\ncat '{err}' >&2\nexit {code}\n",
+                "#!/bin/bash\ncat > '{input}'\n{gate}sleep {sleep}\ncat '{out}'\ncat '{err}' >&2\nexit {code}\n",
                 input = base.with_extension("in").display(),
                 sleep = answer.sleep,
                 out = base.with_extension("out").display(),
@@ -206,16 +218,27 @@ pub fn notices(outcome: &Outcome) -> Vec<(HookNoticeKind, String)> {
         .collect()
 }
 
-/// Espera que a condição valha. O limite de 30 s só declara a falha: com a máquina carregada, um
-/// hook em segundo plano leva mais que alguns segundos para terminar.
+/// Quanto um teste espera uma condição antes de desistir. O limite só declara a falha: com a
+/// máquina carregada, um hook em segundo plano leva mais que alguns segundos para terminar.
+pub const PATIENCE: Duration = Duration::from_secs(60);
+
+/// Espera, até a [`PATIENCE`], que a condição valha.
 pub async fn eventually(mut condition: impl FnMut() -> bool) -> bool {
-    for _ in 0..600 {
+    let started = std::time::Instant::now();
+    while started.elapsed() < PATIENCE {
         if condition() {
             return true;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     condition()
+}
+
+/// Espera `future` até a [`PATIENCE`].
+pub async fn within<F: Future>(future: F) -> F::Output {
+    tokio::time::timeout(PATIENCE, future)
+        .await
+        .expect("o motor não terminou a tempo")
 }
 
 /// Se o processo ainda existe.

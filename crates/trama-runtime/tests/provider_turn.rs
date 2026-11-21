@@ -6,6 +6,7 @@
 
 mod common;
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use common::anthropic::{
@@ -16,6 +17,7 @@ use common::{
     Ending, Env, KEY, Piece, Reply, TestServer, eventually, finish, next, reply, text_blocks,
 };
 use serde_json::json;
+use tokio::sync::Notify;
 use trama_core::{ContentBlock, FailureCategory, Reasoning, Role, StopReason, TurnState};
 use trama_runtime::TurnEvent;
 
@@ -93,14 +95,14 @@ async fn a_prompt_in_a_new_thread_streams_the_reply_and_records_the_completed_tu
     );
 }
 
-/// Uma resposta de texto que para depois do primeiro pedaço, pelo tempo dado, antes do resto.
-fn paused_reply(first: &str, pause: Duration, rest: &str) -> Reply {
+/// Uma resposta de texto que para depois do primeiro pedaço até o teste liberar o resto.
+fn held_reply(first: &str, release: &Arc<Notify>, rest: &str) -> Reply {
     Reply::sse(
         message_start("msg_1", 12)
             + &block_start(0, json!({ "type": "text", "text": "" }))
             + &delta(0, json!({ "type": "text_delta", "text": first })),
     )
-    .then(Piece::Pause(pause))
+    .then(Piece::Wait(Arc::clone(release)))
     .then(Piece::Bytes(
         (delta(0, json!({ "type": "text_delta", "text": rest }))
             + &block_stop(0)
@@ -112,7 +114,8 @@ fn paused_reply(first: &str, pause: Duration, rest: &str) -> Reply {
 #[tokio::test(flavor = "multi_thread")]
 async fn another_connection_sees_the_partial_reply_while_the_turn_streams() {
     let server = TestServer::start().await;
-    server.reply(paused_reply("Olá", Duration::from_secs(3), ", mundo"));
+    let release = Arc::new(Notify::new());
+    server.reply(held_reply("Olá", &release, ", mundo"));
     let env = Env::new(&server).await;
     let other = env.other_connection();
 
@@ -122,6 +125,7 @@ async fn another_connection_sees_the_partial_reply_while_the_turn_streams() {
         reply(transcript) == Some(text_blocks("Olá").as_slice())
     });
     let thread = handle.thread();
+    release.notify_one();
     let (_, outcome) = finish(handle).await;
 
     assert_eq!(streaming.turns[0].turn.state, TurnState::Streaming);
@@ -140,6 +144,7 @@ async fn another_connection_sees_the_partial_reply_while_the_turn_streams() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_block_is_recorded_when_it_ends_even_before_the_next_batch() {
     let server = TestServer::start().await;
+    let release = Arc::new(Notify::new());
     server.reply(
         Reply::sse(
             message_start("msg_1", 30)
@@ -156,7 +161,7 @@ async fn a_block_is_recorded_when_it_ends_even_before_the_next_batch() {
                 + &block_start(1, json!({ "type": "text", "text": "" }))
                 + &delta(1, json!({ "type": "text_delta", "text": "Olá" })),
         )
-        .then(Piece::Pause(Duration::from_secs(2)))
+        .then(Piece::Wait(Arc::clone(&release)))
         .then(Piece::Bytes(
             (delta(1, json!({ "type": "text_delta", "text": ", mundo" }))
                 + &block_stop(1)
@@ -189,6 +194,7 @@ async fn a_block_is_recorded_when_it_ends_even_before_the_next_batch() {
     });
     tokio::time::sleep(Duration::from_millis(300)).await;
     let mid_block = other.load_transcript(thread).unwrap();
+    release.notify_one();
     finish(handle).await;
 
     assert_eq!(
@@ -282,13 +288,14 @@ async fn without_a_key_the_turn_fails_as_authentication_before_reaching_the_prov
 #[tokio::test(flavor = "multi_thread")]
 async fn a_retried_request_discards_the_partial_of_the_failed_attempt() {
     let server = TestServer::start().await;
+    let cut = Arc::new(Notify::new());
     server.reply(
         Reply::sse(
             message_start("msg_1", 12)
                 + &block_start(0, json!({ "type": "text", "text": "" }))
                 + &delta(0, json!({ "type": "text_delta", "text": "Olá" })),
         )
-        .then(Piece::Pause(Duration::from_millis(600)))
+        .then(Piece::Wait(Arc::clone(&cut)))
         .ending(Ending::Cut),
     );
     server.reply(Reply::sse(
@@ -303,6 +310,7 @@ async fn a_retried_request_discards_the_partial_of_the_failed_attempt() {
     eventually(&other, thread, |transcript| {
         reply(transcript) == Some(text_blocks("Olá").as_slice())
     });
+    cut.notify_one();
     let (events, outcome) = finish(handle).await;
 
     let [

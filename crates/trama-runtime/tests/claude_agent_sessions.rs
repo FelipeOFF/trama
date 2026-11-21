@@ -333,10 +333,13 @@ async fn a_thread_that_talked_to_a_provider_hands_its_transcript_to_the_claude_a
 async fn a_prompt_during_the_agent_turn_waits_in_the_queue_and_the_next_turn_takes_it_to_the_session()
  {
     let server = TestServer::start().await;
+    // O turno do agente só acaba depois de o prompt novo entrar na fila.
+    let gates = tempfile::tempdir().unwrap();
+    let go = gates.path().join("pode-acabar");
     let fake = FakeAgent::new([Script::handshake()
         .new_session("sess-1", &[model_option("default")])
         .accept_prompt()
-        .sleep_ms(500)
+        .wait_for_file(&go)
         .idle("sess-1", "end_turn")
         .accept_prompt()
         .chunk("sess-1", "msg-2", "Até mais")
@@ -353,6 +356,7 @@ async fn a_prompt_during_the_agent_turn_waits_in_the_queue_and_the_next_turn_tak
         .unwrap()
         .queued()
         .unwrap();
+    std::fs::write(&go, "").unwrap();
     let (events, outcome) = finish(handle).await;
 
     assert_eq!(queued.content, common::text_blocks("Tchau"));
