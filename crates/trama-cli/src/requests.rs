@@ -1,10 +1,11 @@
-//! Os pedidos do Claude Agent no `trama run` (H23, G12, G13).
+//! Os pedidos do Claude Agent e as perguntas dos servidores MCP no `trama run` (H23, G12, G13,
+//! I37).
 //!
 //! Num terminal interativo, cada pedido de permissão ou elicitation vira uma pergunta, uma de cada
 //! vez, numa thread própria que lê as teclas do stdin enquanto o turno segue. Um pedido de que o
 //! agente desiste, ou que o fim do turno interrompe, deixa de ser perguntado. Sem terminal, ou
 //! com `--json`, quem mostra o pedido é o [`Output`](crate::output::Output), e ele vai ao agente
-//! como `cancelled`.
+//! como `cancelled`, ou ao servidor MCP como `decline`.
 
 use std::io::{self, Write};
 use std::sync::Arc;
@@ -12,7 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::thread::JoinHandle;
 
-use trama_runtime::{ElicitationPrompt, PermissionPrompt, TurnEvent};
+use trama_runtime::{ElicitationPrompt, McpElicitationPrompt, PermissionPrompt, TurnEvent};
 
 use crate::output::Output;
 use crate::questions::{self, Reply};
@@ -22,6 +23,7 @@ use crate::terminal::{self, Terminal};
 pub enum Request {
     Permission(Box<PermissionPrompt>),
     Elicitation(Box<ElicitationPrompt>),
+    McpElicitation(Box<McpElicitationPrompt>),
 }
 
 impl Request {
@@ -29,6 +31,7 @@ impl Request {
         match self {
             Self::Permission(prompt) => prompt.is_pending(),
             Self::Elicitation(prompt) => prompt.is_pending(),
+            Self::McpElicitation(prompt) => prompt.is_pending(),
         }
     }
 }
@@ -87,6 +90,7 @@ impl Asker {
         let request = match event {
             TurnEvent::Permission(prompt) => Request::Permission(Box::new(prompt)),
             TurnEvent::Elicitation(prompt) => Request::Elicitation(Box::new(prompt)),
+            TurnEvent::McpElicitation(prompt) => Request::McpElicitation(Box::new(prompt)),
             TurnEvent::Withdrawn(_) => return None,
             event => return Some(event),
         };
@@ -117,7 +121,10 @@ pub fn show<O: Write, E: Write>(
 ) {
     let event = match asker {
         Some(asker) => {
-            if matches!(event, TurnEvent::Permission(_) | TurnEvent::Elicitation(_)) {
+            if matches!(
+                event,
+                TurnEvent::Permission(_) | TurnEvent::Elicitation(_) | TurnEvent::McpElicitation(_)
+            ) {
                 output.break_lines();
             }
             asker.take(event)
@@ -148,6 +155,10 @@ fn answer(request: &Request, closed: &AtomicBool) -> bool {
         Request::Elicitation(prompt) => settle(
             questions::elicitation(prompt.request(), &mut keys, &mut err),
             |answer| prompt.answer(answer),
+        ),
+        Request::McpElicitation(prompt) => settle(
+            questions::mcp_elicitation(prompt, &mut keys, &mut err),
+            |answer| prompt.answer(answer).then_some(()).ok_or(()),
         ),
     };
     drop(keys);
