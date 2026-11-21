@@ -140,18 +140,35 @@ pub fn list(settings: &Settings, home: Option<&Path>, checkout: Option<&Path>) -
                 .iter()
                 .map(ToString::to_string),
         );
-        let plugins = plugins::read(settings, home, checkout, claude);
-        problems.extend(plugins.problems().iter().map(ToString::to_string));
-        for plugin in plugins.enabled() {
-            problems.extend(plugin.problems.iter().map(ToString::to_string));
-            problems.extend(catalog.add_plugin(plugin).iter().map(ToString::to_string));
-        }
+        problems.extend(add_plugins(
+            settings,
+            (home, checkout),
+            claude,
+            &mut catalog,
+        ));
     }
     HookList {
         catalog,
         problems,
         ..HookList::default()
     }
+}
+
+/// Soma ao catálogo os hooks dos plugins habilitados no checkout e devolve o que ficou de fora
+/// deles e dos plugins.
+fn add_plugins(
+    settings: &Settings,
+    (home, checkout): (Option<&Path>, Option<&Path>),
+    claude: &ClaudeSettings,
+    catalog: &mut HookCatalog,
+) -> Vec<String> {
+    let plugins = plugins::read(settings, home, checkout, claude);
+    let mut problems: Vec<String> = plugins.problems().iter().map(ToString::to_string).collect();
+    for plugin in plugins.enabled() {
+        problems.extend(plugin.problems.iter().map(ToString::to_string));
+        problems.extend(catalog.add_plugin(plugin).iter().map(ToString::to_string));
+    }
+    problems
 }
 
 /// Soma aos hooks que valem os do frontmatter das skills invocadas na thread, depois dos das
@@ -195,10 +212,10 @@ pub fn claude_settings(
         .then(|| ClaudeSettings::read(home.map(Homes::new).as_ref(), checkout))
 }
 
-/// Os avisos da conferência nos arquivos do Claude Code, valendo ou não o `disableAllHooks`: o
-/// arquivo que não vale, os hooks que ficam de fora e os de um tipo que o Trama ainda não roda.
-/// Os arquivos do Claude Code não passam pelo schema do Trama, então nada disso é erro das
-/// settings.
+/// Os avisos da conferência nos arquivos do Claude Code e nos plugins habilitados, valendo ou não
+/// o `disableAllHooks`: o arquivo que não vale, o que fica de fora dos plugins, os hooks que ficam
+/// de fora e os de um tipo que o Trama ainda não roda. Os arquivos do Claude Code e os plugins não
+/// passam pelo schema do Trama, então nada disso é erro das settings.
 fn claude_warnings(
     settings: &Settings,
     home: Option<&Path>,
@@ -215,6 +232,12 @@ fn claude_warnings(
             .iter()
             .map(ToString::to_string),
     );
+    warnings.extend(add_plugins(
+        settings,
+        (home, checkout),
+        &claude,
+        &mut catalog,
+    ));
     for sourced in catalog.sourced() {
         if let Handler::NotRun(kind) = &sourced.hook.handler {
             warnings.push(not_run(kind, sourced.hook.event, sourced.origin.file()));
@@ -261,6 +284,20 @@ impl Runtime {
     /// workspace quando o diretório está num. Fora de um workspace, só os da instância e os do
     /// `~/.claude/settings.json`.
     pub async fn hooks(&self, dir: impl Into<PathBuf>) -> Result<HookList, RuntimeError> {
+        let (settings, checkout) = self.checkout_settings(dir).await?;
+        Ok(list(
+            &settings,
+            self.inner.home.as_deref(),
+            checkout.as_deref(),
+        ))
+    }
+
+    /// As settings que um turno num checkout deste diretório leria, com as do workspace quando o
+    /// diretório está num, e a raiz do checkout; fora de um workspace, só as da instância.
+    pub(crate) async fn checkout_settings(
+        &self,
+        dir: impl Into<PathBuf>,
+    ) -> Result<(Settings, Option<PathBuf>), RuntimeError> {
         let (settings_root, checkout) = match self.existing_workspace(dir).await? {
             Some(opened) => {
                 let workspace = opened.workspace.id;
@@ -273,12 +310,7 @@ impl Runtime {
             }
             None => (None, None),
         };
-        let settings = self.inner.settings(settings_root.as_deref())?;
-        Ok(list(
-            &settings,
-            self.inner.home.as_deref(),
-            checkout.as_deref(),
-        ))
+        Ok((self.inner.settings(settings_root.as_deref())?, checkout))
     }
 }
 

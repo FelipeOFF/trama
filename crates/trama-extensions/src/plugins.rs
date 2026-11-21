@@ -33,7 +33,7 @@ use std::path::{Component, Path, PathBuf};
 
 use serde_json::{Map, Value};
 
-use crate::{ClaudeSettings, Homes, claude_code};
+use crate::{Catalog, ClaudeSettings, Homes, claude_code};
 
 pub use components::PluginCommand;
 pub use installed::FILE as INSTALLED_FILE;
@@ -253,6 +253,25 @@ impl Plugin {
             .fold(text.to_owned(), |text, option| {
                 text.replace(&option.placeholder(), &option.value)
             })
+    }
+
+    /// Quantos hooks valem nos blocos do plugin.
+    pub fn hook_count(&self) -> usize {
+        self.hooks
+            .iter()
+            .map(|(_, hooks)| trama_hooks::parse(hooks).hooks.len())
+            .sum()
+    }
+
+    /// Os nomes das skills e dos commands do plugin, `plugin:nome`, como o catálogo os veria.
+    pub fn skill_names(&self) -> Vec<String> {
+        let mut catalog = Catalog::default();
+        catalog.add_plugins([self]);
+        catalog
+            .skills()
+            .iter()
+            .map(|skill| skill.name.clone())
+            .collect()
     }
 
     fn manifest_file(&self) -> PathBuf {

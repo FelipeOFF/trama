@@ -790,3 +790,90 @@ async fn the_plugin_options_reach_the_hooks_and_the_sensitive_ones_stay_empty_wi
         "Chame https://api.exemplo.dev com ${user_config.token}."
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_plugin_list_shows_the_mcp_servers_and_the_agents_of_each_plugin() {
+    let scene = Scene::new().await;
+    let root = scene.install(
+        "servidores@loja",
+        &[
+            (
+                ".claude-plugin/plugin.json",
+                json!({
+                    "mcpServers": [
+                        "./mcp/mais.json",
+                        { "inline": { "url": "http://127.0.0.1:1/mcp" }, "api": { "command": "outra" } },
+                        "./pacote.mcpb",
+                        "./mcp/quebrado.json",
+                        "../fora.json",
+                        3,
+                    ],
+                    "agents": ["./outros/revisor.md", "./falta.md"],
+                }),
+            ),
+            (".mcp.json", json!({ "api": { "command": "api" } })),
+            ("mcp/mais.json", json!({ "mcpServers": { "mais": { "command": "mais" } } })),
+            ("mcp/quebrado.json", json!("{ quebrado")),
+            ("outros/revisor.md", json!("Revisa.")),
+            ("agents/ignorado.md", json!("A chave `agents` troca a pasta.")),
+        ],
+    );
+    write(
+        &scene.instance(),
+        &json!({ "enabledPlugins": { "servidores@loja": false } }),
+    );
+
+    let plugins = scene
+        .env
+        .runtime
+        .plugins(scene.env.project())
+        .await
+        .unwrap()
+        .unwrap();
+
+    let plugin = &plugins.all()[0];
+    assert!(!plugin.enabled);
+    assert_eq!(
+        plugin.decided_in.as_deref(),
+        Some(scene.instance().as_path())
+    );
+    assert_eq!(plugin.agents(), ["revisor"]);
+    let (servers, problems) = plugin.mcp_servers();
+    assert_eq!(
+        servers,
+        [
+            ("api".to_owned(), json!({ "command": "outra" })),
+            ("mais".to_owned(), json!({ "command": "mais" })),
+            (
+                "inline".to_owned(),
+                json!({ "url": "http://127.0.0.1:1/mcp" })
+            ),
+        ]
+    );
+    let problems: Vec<String> = problems.iter().map(ToString::to_string).collect();
+    let manifest = root
+        .join(".claude-plugin/plugin.json")
+        .display()
+        .to_string();
+    assert_eq!(problems.len(), 3, "{problems:?}");
+    assert!(
+        problems[0].starts_with(&format!(
+            "plugin `servidores@loja`, {}: não é um JSON válido",
+            root.join("mcp/quebrado.json").display()
+        )),
+        "{problems:?}"
+    );
+    assert_eq!(
+        problems[1..],
+        [
+            format!(
+                "plugin `servidores@loja`, {manifest}: o caminho `../fora.json` do `mcpServers` \
+                 não começa por `./`, e os servidores dele ficam de fora"
+            ),
+            format!(
+                "plugin `servidores@loja`, {manifest}: o `mcpServers` precisa ser um mapa, um \
+                 caminho ou uma lista deles, e fica de fora"
+            ),
+        ]
+    );
+}

@@ -183,6 +183,8 @@ pub use trama_acp::{
 pub use trama_core::{CompactionMethod, ThreadMetadata};
 pub use trama_db::{OpenWarning, Opened, SyncWarning, Transcript, TurnRecord};
 pub use trama_extensions::{Catalog as SkillCatalog, Skill, SkillProblem, SkillSource};
-pub use trama_extensions::{HookCatalog, HookOrigin, SourcedHook};
+pub use trama_extensions::{
+    HookCatalog, HookOrigin, Plugin, PluginOption, PluginProblem, Plugins, SourcedHook,
+};
 pub use trama_llm::{CancellationToken, Effort};
 pub use turn::{Prompt, Sent, TurnEvent, TurnHandle, TurnOutcome};

@@ -11,8 +11,8 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 use trama_extensions::{ClaudeSettings, Homes, Plugins};
 
-use crate::Settings;
 use crate::hooks::CLAUDE_CODE_SETTING;
+use crate::{Runtime, RuntimeError, Settings};
 
 /// A setting que liga e desliga cada plugin pelo id só no Trama, como a camada de flag do Claude
 /// Code.
@@ -78,4 +78,16 @@ pub fn claude_code_enabled(settings: &Settings) -> bool {
         .ok()
         .flatten()
         .unwrap_or(true)
+}
+
+impl Runtime {
+    /// Os plugins que o Claude Code instalou e que um turno num checkout deste diretório veria
+    /// (I44), ligados ou não, com as settings do workspace quando o diretório está num; fora de um
+    /// workspace, só os instalados para o usuário. `None` com [`CLAUDE_CODE_SETTING`] desligada,
+    /// em que nenhum plugin carrega.
+    pub async fn plugins(&self, dir: impl Into<PathBuf>) -> Result<Option<Plugins>, RuntimeError> {
+        let (settings, checkout) = self.checkout_settings(dir).await?;
+        let home = self.inner.home.as_deref();
+        Ok(PluginSettings::read(&settings).map(|plugins| plugins.load(home, checkout.as_deref())))
+    }
 }
