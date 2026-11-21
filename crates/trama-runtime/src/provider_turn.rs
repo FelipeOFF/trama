@@ -286,6 +286,7 @@ async fn start(
         hooks: Arc::default(),
         hook_warnings: Arc::default(),
         mcp,
+        model: model.clone(),
     };
     Ok((context, system))
 }

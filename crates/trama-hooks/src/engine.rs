@@ -17,6 +17,7 @@ use std::time::Duration;
 
 use futures_util::future::join_all;
 use serde_json::{Map, Value};
+use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 use trama_core::{HookEvent, HookNotice, HookNoticeKind};
 
@@ -28,10 +29,26 @@ use crate::mcp::{self, McpSource};
 use crate::outcome::{Heard, Outcome, Reply};
 use crate::policy::HttpPolicy;
 use crate::process::{self, Launch};
+use crate::prompt::{self, PROMPT_LIMIT, PromptSource};
 use crate::rule::Place;
 
 /// Um hook do disparo com a posição dele entre os hooks dados.
 type Placed<'a> = (usize, &'a Hook);
+
+/// O que os hooks que um disparo espera dividem: a sessão, o disparo, a entrada, o ambiente, as
+/// vagas dos hooks `prompt`, o orçamento do `SessionEnd` e o cancelamento.
+#[derive(Clone, Copy)]
+struct Shared<'a> {
+    session: &'a Session,
+    firing: &'a Firing,
+    entry: &'a Value,
+    /// A entrada em JSON.
+    input: &'a [u8],
+    environment: &'a [(OsString, OsString)],
+    slots: &'a Semaphore,
+    budget: Option<Duration>,
+    cancel: &'a CancellationToken,
+}
 
 /// O que substitui um segredo nos textos que um hook devolve.
 pub const REDACTED: &str = "[redacted]";
@@ -114,6 +131,8 @@ pub struct Session {
     pub secrets: Option<SecretSource>,
     /// Quem chama as tools dos hooks `mcp_tool`; sem ele, um hook `mcp_tool` falha.
     pub mcp: Option<McpSource>,
+    /// Quem responde aos hooks `prompt`; sem ele, um hook `prompt` falha.
+    pub model: Option<PromptSource>,
 }
 
 impl fmt::Debug for Session {
@@ -128,6 +147,7 @@ impl fmt::Debug for Session {
             .field("http", &self.http)
             .field("secrets", &self.secrets.is_some())
             .field("mcp", &self.mcp.is_some())
+            .field("model", &self.model.is_some())
             .finish()
     }
 }
@@ -135,7 +155,7 @@ impl fmt::Debug for Session {
 impl Session {
     /// A sessão da thread `id`, com o checkout em `root`, sem transcript, sem pasta para os textos
     /// grandes demais, sem ninguém vendo os hooks rodarem, sem limite nos hooks `http`, com as
-    /// variáveis dos headers só do ambiente e sem MCP.
+    /// variáveis dos headers só do ambiente, sem MCP e sem modelo.
     pub fn new(id: impl Into<String>, root: impl Into<PathBuf>) -> Self {
         Self {
             id: id.into(),
@@ -146,6 +166,7 @@ impl Session {
             http: HttpPolicy::default(),
             secrets: None,
             mcp: None,
+            model: None,
         }
     }
 }
@@ -243,43 +264,20 @@ impl Engine {
         for (_, hook) in background {
             self.start_background(hook, session, firing, &environment, &input);
         }
-        let budget = (firing.event == HookEvent::SessionEnd)
-            .then(|| session_end_budget(waited.iter().map(|&(_, hook)| hook)));
-        let (input, environment, entry) = (&input, &environment, &entry);
+        let shared = Shared {
+            session,
+            firing,
+            entry: &entry,
+            input: &input,
+            environment: &environment,
+            slots: &Semaphore::new(PROMPT_LIMIT),
+            budget: (firing.event == HookEvent::SessionEnd)
+                .then(|| session_end_budget(waited.iter().map(|&(_, hook)| hook))),
+            cancel,
+        };
+        let shared = &shared;
         let replies = join_all(waited.iter().map(|&(position, hook)| async move {
-            let reply = match &hook.handler {
-                Handler::Command(command) => {
-                    status(session, firing, hook, &self.secrets);
-                    let limit = budget.or_else(|| hook.timeout());
-                    let environment = of_hook(environment, hook);
-                    let launch = Launch {
-                        environment: &environment,
-                        dir: &session.root,
-                        groups: None,
-                    };
-                    Reply::of(process::run(command, launch, input.clone(), limit, cancel).await)
-                }
-                Handler::Http(request) => {
-                    status(session, firing, hook, &self.secrets);
-                    let limit = budget.or_else(|| hook.timeout());
-                    let environment = of_hook(environment, hook);
-                    let call = Call {
-                        input,
-                        environment: &environment,
-                        policy: &session.http,
-                        secrets: session.secrets.as_ref(),
-                        from_checkout: hook.from_checkout,
-                    };
-                    http::run(&self.http, request, call, limit, cancel).await
-                }
-                Handler::McpTool(call) => {
-                    status(session, firing, hook, &self.secrets);
-                    let limit = budget.or_else(|| hook.timeout());
-                    mcp::run(call, session.mcp.as_ref(), entry, limit, cancel).await
-                }
-                Handler::NotRun(_) => Reply::Skipped,
-            };
-            (position, hook, reply)
+            (position, hook, self.answer(hook, shared).await)
         }))
         .await;
         let redact = |text: &str| redact(&self.secrets, text);
@@ -298,6 +296,64 @@ impl Engine {
         }
         outcome.settle(firing.event);
         Tracked { outcome, succeeded }
+    }
+
+    /// Roda um hook que o disparo espera e devolve o que ele respondeu.
+    async fn answer(&self, hook: &Hook, shared: &Shared<'_>) -> Reply {
+        let Shared {
+            session,
+            firing,
+            cancel,
+            ..
+        } = *shared;
+        let limit = shared.budget.or_else(|| hook.timeout());
+        let started = || status(session, firing, hook, &self.secrets);
+        match &hook.handler {
+            Handler::Command(command) => {
+                started();
+                let environment = of_hook(shared.environment, hook);
+                let launch = Launch {
+                    environment: &environment,
+                    dir: &session.root,
+                    groups: None,
+                };
+                Reply::of(process::run(command, launch, shared.input.to_vec(), limit, cancel).await)
+            }
+            Handler::Http(request) => {
+                started();
+                let environment = of_hook(shared.environment, hook);
+                let call = Call {
+                    input: shared.input,
+                    environment: &environment,
+                    policy: &session.http,
+                    secrets: session.secrets.as_ref(),
+                    from_checkout: hook.from_checkout,
+                };
+                http::run(&self.http, request, call, limit, cancel).await
+            }
+            Handler::McpTool(call) => {
+                started();
+                mcp::run(call, session.mcp.as_ref(), shared.entry, limit, cancel).await
+            }
+            Handler::Prompt(_) if !contract::runs_prompt(firing.event) => Reply::Skipped(format!(
+                "o Claude Code não roda hooks `prompt` no {}",
+                firing.event
+            )),
+            Handler::Prompt(asked) => {
+                let call = prompt::Call {
+                    source: session.model.as_ref(),
+                    event: firing.event,
+                    input: shared.input,
+                    slots: shared.slots,
+                    limit,
+                    cancel,
+                };
+                prompt::run(asked, call, started).await
+            }
+            Handler::NotRun(kind) => Reply::Skipped(format!(
+                "o Trama aceita hooks do tipo `{kind}` e ainda não os roda"
+            )),
+        }
     }
 
     /// Tira o que os hooks em segundo plano da sessão deixaram ao terminar, desde a última vez.

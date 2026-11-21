@@ -35,6 +35,7 @@ use trama_llm::{CancellationToken, credentials};
 
 use crate::bridge::Bridge;
 use crate::hook_mcp::HookMcp;
+use crate::hook_model::HookModel;
 use crate::hook_secrets;
 use crate::options::EnvLookup;
 use crate::round::TurnContext;
@@ -454,6 +455,13 @@ impl Hooks {
     pub fn with_mcp(mut self, mcp: HookMcp) -> Self {
         self.session.mcp = Some(mcp.source());
         self.mcp = mcp;
+        self
+    }
+
+    /// Os mesmos hooks, com o modelo que responde aos hooks `prompt` (I16).
+    #[must_use]
+    pub fn with_model(mut self, model: &HookModel) -> Self {
+        self.session.model = Some(model.source());
         self
     }
 

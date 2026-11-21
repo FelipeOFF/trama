@@ -14,7 +14,7 @@
 //! A invocação fica gravada no turno aberto da thread depois do envio: o turno que o prompt abriu,
 //! ou o que lê a fila.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use serde_json::{Map, Value};
 use tokio::sync::mpsc;
@@ -24,6 +24,7 @@ use trama_extensions::Skill;
 use trama_hooks::{Firing, Outcome};
 use trama_llm::CancellationToken;
 
+use crate::hook_model::HookModel;
 use crate::hooks;
 use crate::runtime::Inner;
 use crate::skills::{self, SkillSettings};
@@ -101,14 +102,15 @@ impl Command {
 type Place = (PathBuf, Option<PathBuf>, Vec<ListedRepository>);
 
 /// Expande o `/nome` do começo do prompt que vai à thread, quando ele vai a um turno de provider
-/// (`provider`). Os avisos dos hooks da expansão saem em `events`, e um hook que recusa a expansão
-/// recusa o prompt.
+/// (`provider`). Os avisos dos hooks da expansão saem em `events`, um hook que recusa a expansão
+/// recusa o prompt, e o `model` responde aos hooks `prompt`.
 pub async fn expand(
     inner: &Inner,
     target: Target,
     provider: bool,
     content: Vec<ContentBlock>,
     events: &mpsc::UnboundedSender<TurnEvent>,
+    model: &HookModel,
 ) -> Result<Expanded, RuntimeError> {
     let command = match Command::of(&content) {
         Some(command) if provider => command,
@@ -137,7 +139,16 @@ pub async fn expand(
         return Ok(Expanded::literal(content));
     };
     let place = (root, workspace_root.as_deref());
-    let mut outcome = fire(inner, thread, place, events, &command.firing(skill)).await?;
+    let hooks = thread_hooks(inner, thread, place, events.clone()).await?;
+    let mut outcome = match hooks {
+        Some(hooks) => {
+            let hooks = hooks.with_model(model);
+            hooks
+                .fire(&command.firing(skill), &CancellationToken::new())
+                .await
+        }
+        None => Outcome::default(),
+    };
     let refused = outcome.refusal.take().map(|refusal| refusal.reason);
     if let Some(reason) = refused.or_else(|| outcome.halt.take()) {
         return Err(RuntimeError::ExpansionRefused {
@@ -146,20 +157,6 @@ pub async fn expand(
         });
     }
     Ok(Expanded::invoking(content, skill, &command, outcome))
-}
-
-/// Dispara o `UserPromptExpansion` com os hooks da thread, antes de existir um turno.
-async fn fire(
-    inner: &Inner,
-    thread: ThreadId,
-    place: (PathBuf, Option<&Path>),
-    events: &mpsc::UnboundedSender<TurnEvent>,
-    firing: &Firing,
-) -> Result<Outcome, RuntimeError> {
-    let Some(hooks) = thread_hooks(inner, thread, place, events.clone()).await? else {
-        return Ok(Outcome::default());
-    };
-    Ok(hooks.fire(firing, &CancellationToken::new()).await)
 }
 
 impl Expanded {

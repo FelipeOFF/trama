@@ -198,3 +198,23 @@ pub const fn checks_condition(event: HookEvent) -> bool {
             | HookEvent::PermissionDenied
     )
 }
+
+/// Se o evento roda hooks `prompt`, como no Claude Code; nos outros, o hook não roda.
+pub const fn runs_prompt(event: HookEvent) -> bool {
+    matches!(
+        event,
+        HookEvent::PreToolUse
+            | HookEvent::PostToolUse
+            | HookEvent::PostToolUseFailure
+            | HookEvent::PostToolBatch
+            | HookEvent::PermissionRequest
+            | HookEvent::PermissionDenied
+            | HookEvent::UserPromptSubmit
+            | HookEvent::UserPromptExpansion
+            | HookEvent::Stop
+            | HookEvent::SubagentStop
+            | HookEvent::TaskCreated
+            | HookEvent::TaskCompleted
+            | HookEvent::TeammateIdle
+    )
+}

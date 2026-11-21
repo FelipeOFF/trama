@@ -13,6 +13,7 @@ use trama_core::{ContentBlock, HookEvent, ThreadId};
 use trama_hooks::Firing;
 use trama_llm::CancellationToken;
 
+use crate::hook_model::HookModel;
 use crate::hooks::reminder;
 use crate::runtime::Inner;
 use crate::turn_end::{text, thread_hooks};
@@ -20,15 +21,17 @@ use crate::{RuntimeError, TurnEvent};
 
 /// Dispara o `UserPromptSubmit` com o prompt da thread, no checkout `root` do workspace em
 /// `workspace_root`, e devolve o prompt com o que os hooks acrescentaram. Os avisos saem em
-/// `events`.
+/// `events`, e o `model` responde aos hooks `prompt`.
 pub async fn submit(
     inner: &Inner,
     thread: ThreadId,
     (root, workspace_root): (PathBuf, Option<&Path>),
     mut content: Vec<ContentBlock>,
     events: mpsc::UnboundedSender<TurnEvent>,
+    model: &HookModel,
 ) -> Result<Vec<ContentBlock>, RuntimeError> {
-    let Some(hooks) = thread_hooks(inner, thread, (root, workspace_root), events).await? else {
+    let hooks = thread_hooks(inner, thread, (root, workspace_root), events).await?;
+    let Some(hooks) = hooks.map(|hooks| hooks.with_model(model)) else {
         return Ok(content);
     };
     let mut fields = Map::new();

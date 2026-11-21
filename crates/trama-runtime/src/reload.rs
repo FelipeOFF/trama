@@ -133,6 +133,7 @@ impl Reload {
                 Err(error) => self.warn(context, error.to_string()),
             }
         }
+        context.model.clone_from(model);
         Ok(())
     }
 

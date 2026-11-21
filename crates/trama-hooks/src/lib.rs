@@ -17,6 +17,7 @@ mod mcp;
 pub mod outcome;
 mod policy;
 mod process;
+mod prompt;
 pub mod rule;
 
 pub use background::Later;
@@ -26,8 +27,8 @@ pub use engine::{
 };
 pub use hook::{
     AGENT_TIMEOUT, COMMAND_TIMEOUT, Command, DISPLAY_TIMEOUT, Handler, Hook, Http, Identity,
-    McpTool, OnFailure, Parsed, Problem, Run, SESSION_END_BUDGET, SESSION_END_MAX, SHORT_TIMEOUT,
-    Shell, parse,
+    McpTool, OnFailure, Parsed, Problem, Prompt, Run, SESSION_END_BUDGET, SESSION_END_MAX,
+    SHORT_TIMEOUT, Shell, parse,
 };
 pub use http::{header_variables, replace_header_variables};
 pub use limit::{PREVIEW, TEXT_LIMIT};
@@ -35,4 +36,5 @@ pub use matcher::{InvalidMatcher, Matcher, Syntax};
 pub use mcp::{McpAnswer, McpReply, McpRequest, McpSource};
 pub use outcome::{Decision, Outcome, Refusal};
 pub use policy::HttpPolicy;
+pub use prompt::{PROMPT_LIMIT, PROMPT_SYSTEM, PromptReply, PromptRequest, PromptSource};
 pub use rule::{InvalidRule, Place, Rule};

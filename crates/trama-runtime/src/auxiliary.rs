@@ -1,0 +1,105 @@
+//! O pedido auxiliar (H19): um request de uma resposta só, ao lado do turno, como o do título da
+//! thread e o dos hooks `prompt` (I16).
+//!
+//! O pedido usa o modelo da thread; num provider sem pedido auxiliar, como a assinatura do
+//! `ChatGPT` e os providers custom, usa o modelo padrão: o da setting `model`, se o provider dele
+//! aceita, senão o do catálogo do primeiro provider com credencial que aceita.
+
+use trama_core::{ContentBlock, ModelRef, StopReason};
+use trama_llm::{Outcome, Request, StreamEvent};
+
+use crate::Settings;
+use crate::model::{self, MODEL_SETTING, ModelSpec, TurnModel};
+use crate::providers::{self, DefaultModel};
+use crate::runtime::Inner;
+use crate::{RuntimeError, thread_title::SentModel};
+
+/// O modelo do pedido auxiliar de uma thread no modelo `sent`: o dela, se o provider dele aceita
+/// pedido auxiliar; senão, o padrão. `None` quando nenhum modelo aceita, ou quando o modelo da
+/// thread não ficou pronto. O `Err` interno é a falha do catálogo do modelo escolhido.
+pub async fn model(
+    inner: &Inner,
+    settings: &Settings,
+    sent: &ModelRef,
+    known: SentModel,
+) -> Result<Result<Option<TurnModel>, String>, RuntimeError> {
+    let chosen = if providers::accepts_auxiliary(&sent.provider_id) {
+        match known {
+            SentModel::Ready(model) => return Ok(Ok(Some(model))),
+            SentModel::Unusable => return Ok(Ok(None)),
+            SentModel::Unprepared => DefaultModel {
+                spec: ModelSpec {
+                    effort: sent.effort,
+                    ..ModelSpec::new(&sent.provider_id, &sent.model_id)
+                },
+                listed: None,
+            },
+        }
+    } else {
+        match default(inner, settings).await? {
+            Some(chosen) => chosen,
+            None => return Ok(Ok(None)),
+        }
+    };
+    prepared(inner, settings, &chosen.spec, chosen.listed).await
+}
+
+/// O modelo padrão que aceita pedido auxiliar: o das settings, senão o do catálogo do primeiro
+/// provider com credencial que aceita.
+pub async fn default(
+    inner: &Inner,
+    settings: &Settings,
+) -> Result<Option<DefaultModel>, RuntimeError> {
+    if let Some(spec) = settings.get::<ModelSpec>(MODEL_SETTING)?
+        && providers::accepts_auxiliary(&spec.provider)
+    {
+        return Ok(Some(DefaultModel { spec, listed: None }));
+    }
+    inner.providers.auxiliary_default(settings).await
+}
+
+/// O modelo pronto, ou a falha do catálogo dele.
+pub async fn prepared(
+    inner: &Inner,
+    settings: &Settings,
+    spec: &ModelSpec,
+    listed: Option<trama_llm::Model>,
+) -> Result<Result<Option<TurnModel>, String>, RuntimeError> {
+    Ok(model::prepare(&inner.providers, settings, spec, listed)
+        .await?
+        .map(Some)
+        .map_err(|failure| failure.api_error()))
+}
+
+/// Manda o pedido e devolve os blocos da resposta, que precisa terminar por conta própria; senão,
+/// o motivo.
+pub async fn answer(model: &TurnModel, request: Request) -> Result<Vec<ContentBlock>, String> {
+    let mut stream = model
+        .provider
+        .stream(request, trama_llm::CancellationToken::new());
+    let mut end = None;
+    while let Some(event) = stream.next().await {
+        if let StreamEvent::End(last) = event {
+            end = Some(last);
+        }
+    }
+    let end = end.ok_or_else(|| "o stream parou sem o fim".to_owned())?;
+    match end.outcome {
+        Outcome::Completed {
+            stop: StopReason::EndTurn | StopReason::StopSequence,
+        } => Ok(end.content),
+        Outcome::Failed(failure) => Err(failure.api_error()),
+        unfinished => Err(format!("o pedido terminou como {unfinished:?}")),
+    }
+}
+
+/// O texto dos blocos de texto da resposta, juntos.
+pub fn text(content: &[ContentBlock]) -> String {
+    content
+        .iter()
+        .filter_map(|block| match block {
+            ContentBlock::Text { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect()
+}

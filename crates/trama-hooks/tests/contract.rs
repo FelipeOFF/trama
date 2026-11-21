@@ -907,22 +907,17 @@ fn the_default_timeouts_follow_the_type_and_the_event() {
 #[tokio::test]
 async fn a_type_that_does_not_run_yet_is_accepted_and_warns_without_running() {
     let bench = Bench::new();
-    let hooks = json!({ "PreToolUse": [{ "hooks": [
-        { "type": "agent", "prompt": "confira" },
-        { "type": "prompt", "prompt": "confira" },
-    ] }] });
+    let hooks = json!({ "PreToolUse": [{ "hooks": [{ "type": "agent", "prompt": "confira" }] }] });
 
     let outcome = bench.fire(&hooks, &bash("ls")).await;
 
     assert_eq!(outcome.refusal, None);
     assert_eq!(
         notices(&outcome),
-        ["agent", "prompt"]
-            .map(|kind| (
-                HookNoticeKind::Skipped,
-                format!("o Trama aceita hooks do tipo `{kind}` e ainda não os roda")
-            ))
-            .to_vec()
+        [(
+            HookNoticeKind::Skipped,
+            "o Trama aceita hooks do tipo `agent` e ainda não os roda".to_owned()
+        )]
     );
 }
 

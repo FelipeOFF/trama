@@ -15,11 +15,14 @@ use trama_extensions::HookCatalog;
 use trama_llm::{CancellationToken, EventStream, Failure, Outcome, StreamEnd, StreamEvent};
 
 use crate::hook_mcp::HookMcp;
+use crate::hook_model::HookModel;
 use crate::hooks::{self, Hooks};
 use crate::instruction_hooks::Loaded;
+use crate::model::TurnModel;
 use crate::recorder::Recorder;
 use crate::runtime::Inner;
 use crate::skills::TurnSkills;
+use crate::thread_title::SentModel;
 use crate::tools::{
     Calls, NestedInstructions, Pages, SettingsAccess, TerminalContext, TerminalSettings,
     ToolContext, ToolSet,
@@ -55,6 +58,8 @@ pub struct TurnContext {
     pub hook_warnings: hooks::Warned,
     /// O MCP que os hooks veem, relido com as settings a cada rodada.
     pub mcp: HookMcp,
+    /// O modelo pronto do turno, que responde aos hooks `prompt` sem `model` (I16).
+    pub model: TurnModel,
 }
 
 impl TurnContext {
@@ -83,6 +88,13 @@ impl TurnContext {
 
     /// Os hooks que valem na rodada, na sessão da thread; `None` sem nenhum hook.
     pub fn turn_hooks(&self) -> Option<Hooks> {
+        let model = HookModel::new(
+            Arc::clone(&self.inner),
+            self.settings_root.clone(),
+            self.turn.thread_id,
+            self.turn.model.clone(),
+            SentModel::Ready(self.model.clone()),
+        );
         Hooks::new(
             &self.inner,
             Arc::clone(&self.hooks),
@@ -91,7 +103,7 @@ impl TurnContext {
             self.events.clone(),
             Arc::clone(&self.hook_warnings),
         )
-        .map(|hooks| hooks.with_mcp(self.mcp.clone()))
+        .map(|hooks| hooks.with_mcp(self.mcp.clone()).with_model(&model))
     }
 
     /// Manda o evento a quem acompanha o turno. Quem consome pode ter parado de ler; o turno

@@ -161,7 +161,7 @@ impl Job {
             Reply::Failed(reason) | Reply::TimedOut(reason) => {
                 self.notice(&mut later, HookNoticeKind::Failed, &reason);
             }
-            Reply::Interrupted | Reply::Skipped => {}
+            Reply::Interrupted | Reply::Skipped(_) => {}
         }
         later
     }
