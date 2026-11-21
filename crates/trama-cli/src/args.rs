@@ -29,6 +29,8 @@ pub enum Command {
     Settings(SettingsArgs),
     /// Guarda, lista e apaga os segredos do cofre, que as settings citam por `${NOME}`.
     Secret(SecretArgs),
+    /// Mostra as skills que o modelo e a pessoa podem invocar no diretório atual.
+    Skills(SkillsArgs),
 }
 
 #[derive(Debug, Args)]
@@ -109,6 +111,23 @@ pub enum SettingsCommand {
     /// atual contra o schema e, se eles valem, as settings mescladas como um turno as leria. Sai
     /// com 0 quando elas valem e com 2 apontando cada problema.
     Check,
+}
+
+#[derive(Debug, Args)]
+pub struct SkillsArgs {
+    #[command(subcommand)]
+    pub command: SkillsCommand,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum SkillsCommand {
+    /// As skills pessoais e, num workspace, as do projeto do checkout atual, uma por nome, com a
+    /// origem e o `SKILL.md` de cada uma. O que está errado nos arquivos sai no stderr.
+    List {
+        /// Imprime a lista em JSON.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Debug, Args)]

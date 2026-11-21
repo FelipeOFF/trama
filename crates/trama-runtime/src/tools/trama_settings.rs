@@ -239,6 +239,12 @@ impl Tool for TramaSettings {
         }
     }
 
+    /// O `schema` vai inteiro, porque o modelo precisa dele todo antes de mudar uma setting; as
+    /// outras operações devolvem pouco.
+    fn pages_long_output(&self) -> bool {
+        false
+    }
+
     fn run(&self, input: Value, context: ToolContext) -> ToolFuture {
         Box::pin(async move { ToolOutput::from(call(input, context).await) })
     }

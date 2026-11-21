@@ -55,6 +55,12 @@
 //! turno de provider, o modelo lê e muda as settings pela tool `trama_settings` (H45), que confere
 //! cada mudança do mesmo jeito antes de gravar o arquivo.
 //!
+//! O prompt de sistema do turno de provider lista as skills das pastas pessoais e do projeto de
+//! [`SKILL_DIRECTORIES_SETTING`], com nome, descrição e origem, dentro de
+//! [`SKILL_LISTING_BUDGET_SETTING`] da janela do modelo, e o modelo carrega uma pela tool `skill`,
+//! que grava a invocação na thread (I10, I22 e I53 do grill do M4b). [`Runtime::skills`] mostra o
+//! catálogo que um turno num diretório veria, com o que está errado nos `SKILL.md`.
+//!
 //! Uma mudança nos arquivos de settings vale na hora no processo, venha ela da `trama_settings`,
 //! das tools de edição, do terminal ou da pessoa (H53): cada rodada do turno de provider relê as
 //! settings, e o turno de agente que a fila abre sobe de novo o agente declarado cuja declaração
@@ -118,6 +124,7 @@ mod runtime;
 pub mod secrets;
 mod settings;
 mod settings_check;
+mod skills;
 mod system_prompt;
 mod thread_title;
 mod threads;
@@ -150,6 +157,10 @@ pub use settings::{
     SCHEMA as SETTINGS_SCHEMA, Scope as SettingsScope, Settings, SettingsError, SettingsSchema,
 };
 pub use settings_check::SettingsCheck;
+pub use skills::{
+    DIRECTORIES_SETTING as SKILL_DIRECTORIES_SETTING,
+    LISTING_BUDGET_SETTING as SKILL_LISTING_BUDGET_SETTING,
+};
 pub use threads::{ThreadSummary, ThreadTree};
 pub use tools::{MAX_TERMINAL_TIMEOUT_SETTING, SANDBOX_SETTING};
 pub use trama_acp::{
@@ -158,5 +169,6 @@ pub use trama_acp::{
 };
 pub use trama_core::{CompactionMethod, ThreadMetadata};
 pub use trama_db::{OpenWarning, Opened, SyncWarning, Transcript, TurnRecord};
+pub use trama_extensions::{Catalog as SkillCatalog, Skill, SkillProblem, SkillSource};
 pub use trama_llm::{CancellationToken, Effort};
 pub use turn::{Prompt, Sent, TurnEvent, TurnHandle, TurnOutcome};

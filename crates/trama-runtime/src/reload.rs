@@ -63,7 +63,7 @@ impl Reload {
         }
         context.auto_resume = self.settings.auto_resume;
         context.terminal = self.settings.terminal;
-        context.tools = mcp::turn_tools(
+        let tools = mcp::turn_tools(
             &context.inner,
             context.turn.thread_id,
             &context.root,
@@ -71,6 +71,7 @@ impl Reload {
             model.model.freeform_tools,
         )
         .0;
+        context.tools = context.skills.tools(tools);
         let (hooks, problems) = hooks::catalog(&settings);
         for problem in problems {
             self.warn(context, problem);

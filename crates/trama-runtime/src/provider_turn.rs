@@ -21,6 +21,7 @@ use crate::reload::Reload;
 use crate::repeat_guard::{self, RepeatGuard, Verdict};
 use crate::round::{self, Round, RoundEnd, TurnContext};
 use crate::runtime::Inner;
+use crate::skills::{self, SkillSettings};
 use crate::system_prompt;
 use crate::tools::{self, TerminalSettings};
 use crate::{RuntimeError, Settings, SettingsError, TurnEvent, TurnOutcome};
@@ -192,6 +193,15 @@ async fn start(
         model.model.freeform_tools,
     );
     let (system, instructions) = system_prompt::for_turn(&inner, &turn, servers.as_deref()).await?;
+    let skill_settings = SkillSettings::read(&inner.live_settings(settings_root.as_deref())?)?;
+    let window = model.model.context_window;
+    let (skills, listing) = skills::for_turn(&inner, &turn, &skill_settings, window).await?;
+    let tools = skills.tools(tools);
+    let system = if let Some(listing) = listing {
+        format!("{system}\n\n{listing}")
+    } else {
+        system
+    };
     let context = TurnContext {
         tools,
         inner,
@@ -204,6 +214,7 @@ async fn start(
         instructions,
         auto_resume: settings.auto_resume,
         terminal: settings.terminal,
+        skills,
         hooks: Arc::default(),
     };
     Ok((context, system))

@@ -60,6 +60,7 @@ Uma mudança nos arquivos vale na hora no processo que está rodando, venha ela 
 - `auto_resume`, `sandbox.enabled`, `terminal.max_timeout_ms` e `compaction.*`: na próxima rodada, com o terminal nas chamadas que começam nela;
 - `providers.<id>`: no próximo request, com o provider montado de novo;
 - `agents.<id>`: no próximo turno do agente, que sobe de novo; o turno em andamento termina no processo antigo;
+- `skills.*`: no próximo turno, que lê as pastas de skills de novo;
 - `mcp.*`: na próxima rodada: um servidor novo ou com a declaração mudada conecta, um que saiu da lista cai, e os tempos valem nas chamadas seguintes;
 - `secrets.<NOME>`: a redação, no próximo turno, junto com os valores que o `trama secret` guardou em outro processo.
 
@@ -191,6 +192,9 @@ Escopo **instância** quer dizer que a chave só vale no arquivo da instância; 
 | `secrets.<NOME>.description` | texto | nenhuma | instância | Para que serve o segredo, para a pessoa e o agente lerem. O `trama secret list` a mostra. |
 | `secrets.<NOME>.redact` | bool | `true` | instância | Troca o valor por `[redacted:NOME]` no conteúdo da thread, que fica gravado e que o modelo lê, e nos avisos de hook. Um valor com menos de 8 caracteres não é redigido, para não trocar palavras comuns da thread. |
 | `secrets.<NOME>.workspaces` | lista de texto | `[]` | instância | Os workspaces para os quais o segredo está liberado, pelo id ou pela raiz, em caminho absoluto ou começando por `~/`. Nas fontes de um workspace e do projeto, só um segredo liberado para ele expande. |
+| `skills` | objeto | — | instância e workspace | As skills que o modelo vê no prompt de sistema e carrega pela tool `skill`. |
+| `skills.directories` | lista de texto | `["~/.agents/skills","~/.claude/skills",".trama/skills",".agents/skills",".claude/skills"]` | instância e workspace | As pastas de skills. Uma com caminho absoluto ou começada por `~` é pessoal; uma relativa é do projeto, procurada na raiz do checkout e na de cada repositório dele. Cada pasta com `SKILL.md` dentro delas, em qualquer profundidade, é uma skill, e a busca não desce além dela. Num nome repetido, a skill do projeto vence a pessoal, e dentro de cada nível vale a ordem da lista. A mesma pasta real achada por dois caminhos conta uma vez. A busca segue symlinks, mas do projeto só entra a skill cujo arquivo real fica dentro da raiz onde foi achada. A lista é lida de novo a cada turno. |
+| `skills.listing_budget` | número ≥ 0 | `0.01` | instância e workspace | A fração da janela de contexto do modelo que a listagem das skills ocupa no prompt de sistema, contando 4 caracteres por token, ou 200 mil tokens quando o catálogo do provider não informa a janela. Acima dela, saem as descrições das skills menos invocadas em todas as threads, e os nomes ficam todos. |
 | `terminal` | objeto | — | instância e workspace | A tool `terminal`. |
 | `terminal.max_timeout_ms` | inteiro ≥ 0 | `0` | instância e workspace | O maior tempo de cada comando da tool `terminal`, em milissegundos; o `timeout_ms` da chamada só encurta esse limite. 0 é sem limite. |
 <!-- chaves:fim -->
