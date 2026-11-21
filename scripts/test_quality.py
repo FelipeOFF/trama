@@ -351,10 +351,13 @@ fn f<'a>(x: &'a str) -> &'a str { x }
         self.assertEqual(quality.package_args(("trama-core", "trama-db")),
                          ["-p", "trama-core", "-p", "trama-db"])
 
-    def _fake_run(self, commands):
+    def _fake_run(self, commands, failing=()):
         def run(command, log, **_):
             commands.append(command)
-            if command[1] == "llvm-cov":
+            if any(owner in command for owner in failing):
+                log.write_text("error: could not compile\n")
+                return 101
+            if command[1] == "llvm-cov" and "--output-path" in command:
                 output = Path(command[command.index("--output-path") + 1])
                 output.write_text("SF:crates/trama-db/src/a.rs\nDA:1,1\nDA:2,1\n"
                                   "SF:crates/trama-core/src/b.rs\nDA:1,0\n")
@@ -411,6 +414,82 @@ fn f<'a>(x: &'a str) -> &'a str { x }
         self.assertEqual(commands[1], ["cargo", "llvm-cov", "--workspace", "--locked", "--lcov",
                                        "--output-path", str(out / "coverage.lcov")])
         self.assertEqual(report["falhas"], ["cobertura workspace < 90%"])
+
+    def _helper_workspace(self):
+        package = lambda name, bins, tests: {
+            "id": name, "name": name,
+            "targets": [{"name": "lib", "kind": ["lib"]}]
+            + [{"name": target, "kind": ["bin"]} for target in bins]
+            + [{"name": target, "kind": ["test"]} for target in tests]}
+        return {"workspace_members": ["trama-acp", "trama-cli", "trama-mcp"],
+                "packages": [package("trama-acp", ["trama-acp-fake-agent"], ["cancel", "agent"]),
+                             package("trama-cli", ["trama"], ["run"]),
+                             package("trama-mcp", ["trama-mcp-fake-server"], ["servers"]),
+                             package("serde", ["serde-bin"], ["serde"])]}
+
+    def test_binarios_de_outro_crate_que_os_testes_do_escopo_sobem(self):
+        binaries, tests = quality.workspace_binaries(self._helper_workspace())
+        self.assertEqual(binaries, {"trama-acp-fake-agent": "trama-acp", "trama": "trama-cli",
+                                    "trama-mcp-fake-server": "trama-mcp"})
+        self.assertEqual(tests, {"trama-acp": "agent", "trama-cli": "run", "trama-mcp": "servers"})
+        sources = [
+            ("trama-cli", "crates/trama-cli", "crates/trama-cli/tests/common/agent.rs",
+             '// O `trama-mcp-fake-server` fica ao lado.\n'
+             'Path::new(env!("CARGO_BIN_EXE_trama")).with_file_name("trama-acp-fake-agent")'),
+            ("trama-cli", "crates/trama-cli", "crates/trama-cli/src/output_tests.rs",
+             'let path = "trama-mcp-fake-server";'),
+            ("trama-cli", "crates/trama-cli", "crates/trama-cli/src/main.rs",
+             'const NOME: &str = "trama-mcp-fake-server";'),
+            ("trama-acp", "crates/trama-acp", "crates/trama-acp/tests/fake.rs",
+             'let own = "trama-acp-fake-agent";'),
+        ]
+        self.assertEqual(quality.helper_binaries(("trama-cli",), binaries, sources),
+                         {"trama-acp": ["trama-acp-fake-agent"],
+                          "trama-mcp": ["trama-mcp-fake-server"]})
+        self.assertEqual(quality.helper_binaries(("trama-acp", "trama-cli"), binaries, sources),
+                         {"trama-mcp": ["trama-mcp-fake-server"]})
+        self.assertEqual(quality.helper_binaries(None, binaries, sources), {})
+        only_production = [source for source in sources if source[2].endswith("main.rs")]
+        self.assertEqual(quality.helper_binaries(("trama-cli",), binaries, only_production), {})
+
+    def test_os_binarios_de_outro_crate_compilam_antes_dos_testes_sem_rodar_os_testes_dele(self):
+        commands = []
+        helpers = {"trama-acp": ["trama-acp-fake-agent"], "trama-mcp": ["trama-mcp-fake-server"]}
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(quality, "run", self._fake_run(commands)):
+            out = Path(directory)
+            diff = out / "staged.diff"
+            diff.write_text("+++ b/crates/trama-db/src/a.rs\n@@ -1 +1,2 @@\n")
+            report = {"falhas": [], "lints": []}
+            self.assertEqual(quality.crate_checks(
+                "commit", out, diff, report, ("trama-db",), helpers,
+                {"trama-acp": "agent", "trama-mcp": "servers"}), 0)
+        self.assertEqual(commands[0][:5], ["cargo", "clippy", "-p", "trama-db", "--all-targets"])
+        self.assertEqual(commands[1:3], [
+            ["cargo", "llvm-cov", "--no-report", "--no-clean", "-p", "trama-acp", "--test",
+             "agent", "--locked", "--", "--list"],
+            ["cargo", "llvm-cov", "--no-report", "--no-clean", "-p", "trama-mcp", "--test",
+             "servers", "--locked", "--", "--list"],
+        ])
+        self.assertEqual(commands[3][:4], ["cargo", "llvm-cov", "-p", "trama-db"])
+        self.assertNotIn("trama-acp", commands[3])
+        self.assertNotIn("--no-clean", commands[3])
+        self.assertEqual(report["falhas"], [])
+
+    def test_binario_de_outro_crate_que_nao_compila_reprova_sem_rodar_os_testes(self):
+        commands = []
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(quality, "run", self._fake_run(commands, failing=("trama-acp",))):
+            out = Path(directory)
+            diff = out / "staged.diff"
+            diff.write_text("")
+            report = {"falhas": [], "lints": []}
+            self.assertEqual(quality.crate_checks(
+                "commit", out, diff, report, ("trama-cli",), {"trama-acp": ["trama-acp-fake-agent"]},
+                {"trama-acp": "agent"}), 1)
+        self.assertEqual(len(commands), 2)
+        self.assertEqual(report["falhas"], ["binários de teste de trama-acp"])
+        self.assertIn("não executados", report["testes"])
 
     def test_sem_crate_afetado_pula_clippy_e_cobertura(self):
         commands = []
