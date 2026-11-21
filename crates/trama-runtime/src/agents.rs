@@ -331,7 +331,7 @@ fn resolve(
         })
 }
 
-fn executable(path: &Path) -> bool {
+pub fn executable(path: &Path) -> bool {
     path.metadata()
         .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
 }

@@ -400,6 +400,19 @@ pub enum TurnReply {
     },
 }
 
+impl Db {
+    /// A resposta sem os segredos do conjunto de redação.
+    pub(crate) fn redacted_reply(&self, reply: TurnReply) -> TurnReply {
+        match reply {
+            TurnReply::Append(content) => TurnReply::Append(self.redacted(content)),
+            TurnReply::Replace { message, content } => TurnReply::Replace {
+                message,
+                content: self.redacted(content),
+            },
+        }
+    }
+}
+
 /// Grava a mensagem que fecha a resposta do turno.
 pub fn write_reply(
     tx: &Transaction<'_>,
@@ -688,6 +701,7 @@ impl Db {
         model: ModelRef,
         expected: MutationVersion,
     ) -> Result<Submitted, DbError> {
+        let content = self.redacted(content);
         self.write(|tx, clock| {
             let now = clock.now();
             let current = load_thread(tx, thread)?;
@@ -744,6 +758,7 @@ impl Db {
                 state: next.as_str(),
             });
         }
+        let reply = reply.map(|reply| self.redacted_reply(reply));
         self.write(|tx, clock| {
             let now = clock.now();
             let current = load_open_turn(tx, turn)?;
@@ -762,6 +777,7 @@ impl Db {
         content: Vec<ContentBlock>,
         expected: MutationVersion,
     ) -> Result<Message, DbError> {
+        let content = self.redacted(content);
         self.write(|tx, clock| {
             let now = clock.now();
             let current = load_open_turn(tx, turn)?;
@@ -782,6 +798,7 @@ impl Db {
         content: Vec<ContentBlock>,
         expected: MutationVersion,
     ) -> Result<Message, DbError> {
+        let content = self.redacted(content);
         self.write(|tx, clock| {
             let current = load_message(tx, message)?;
             load_open_turn(tx, current.turn_id)?;

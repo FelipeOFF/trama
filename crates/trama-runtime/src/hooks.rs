@@ -6,8 +6,9 @@
 //! arquivo, da instância e do workspace, somados, ou nenhum com `disableAllHooks`.
 //!
 //! [`Hooks::fire`] dispara um evento na thread do turno, e cada aviso do disparo sai para quem
-//! acompanha o turno em [`TurnEvent::Hook`] assim que o hook termina. Quem dispara guarda os
-//! avisos no transcript, junto do que o evento mudou.
+//! acompanha o turno em [`TurnEvent::Hook`] assim que o hook termina, também sem os valores do
+//! cofre com a redação ligada (I51). Quem dispara guarda os avisos no transcript, junto do que o
+//! evento mudou.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -20,6 +21,7 @@ use trama_hooks::{Engine, Firing, Outcome, Session};
 use trama_llm::{CancellationToken, credentials};
 
 use crate::options::EnvLookup;
+use crate::secrets::Secrets;
 use crate::{Settings, SettingsScope, TurnEvent};
 
 /// A setting dos hooks, no schema do Claude Code (I17).
@@ -85,16 +87,20 @@ pub struct Hooks {
     catalog: Arc<HookCatalog>,
     session: Session,
     events: mpsc::UnboundedSender<TurnEvent>,
+    /// O cofre, cujos valores com a redação ligada saem dos avisos.
+    secrets: Secrets,
 }
 
 impl Hooks {
-    /// Os hooks da thread `thread`, cujo checkout está em `root`, ou `None` sem nenhum hook.
+    /// Os hooks da thread `thread`, cujo checkout está em `root`, ou `None` sem nenhum hook. Os
+    /// avisos saem sem os valores de `secrets` com a redação ligada.
     pub fn new(
         engine: Arc<Engine>,
         catalog: Arc<HookCatalog>,
         thread: ThreadId,
         root: PathBuf,
         events: mpsc::UnboundedSender<TurnEvent>,
+        secrets: Secrets,
     ) -> Option<Self> {
         (!catalog.is_empty()).then(|| Self {
             engine,
@@ -104,6 +110,7 @@ impl Hooks {
                 root,
             },
             events,
+            secrets,
         })
     }
 
@@ -114,10 +121,15 @@ impl Hooks {
 
     /// Dispara o evento e manda cada aviso a quem acompanha o turno.
     pub async fn fire(&self, firing: &Firing, cancel: &CancellationToken) -> Outcome {
-        let outcome = self
+        let mut outcome = self
             .engine
             .fire(self.catalog.hooks(), &self.session, firing, cancel)
             .await;
+        let redactions = self.secrets.redactions();
+        outcome.notices = std::mem::take(&mut outcome.notices)
+            .into_iter()
+            .map(|notice| redactions.hook_notice(notice))
+            .collect();
         for notice in &outcome.notices {
             tracing::debug!(event = %notice.event, kind = ?notice.kind, "hook changed the turn");
             let _ = self.events.send(TurnEvent::Hook(notice.clone()));

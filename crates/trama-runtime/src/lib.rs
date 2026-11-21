@@ -10,7 +10,9 @@
 //!
 //! O [`auth::Auth`] cuida das credenciais e dos logins da instância sem abrir o banco: as chaves
 //! de API, os logins por assinatura e o Claude Agent. A chave de cifra das credenciais fica no
-//! keychain, ou no [`KeyFile`] que [`KEY_FILE_VAR`] aponta.
+//! keychain, ou no [`KeyFile`] que [`KEY_FILE_VAR`] aponta. O [`secrets::Secrets`] cuida do cofre
+//! de segredos com nome, cifrado com a mesma chave, e o runtime redige os valores dele no
+//! conteúdo da thread que grava.
 //!
 //! O turno de provider anda em rodadas (H04, H28): o modelo pede as tools nativas, que rodam
 //! assim que o input de cada uma fecha, e recebe os resultados no request seguinte, até parar
@@ -124,6 +126,7 @@ mod repeat_guard;
 mod reply;
 mod round;
 mod runtime;
+pub mod secrets;
 mod settings;
 mod settings_check;
 mod skills;
