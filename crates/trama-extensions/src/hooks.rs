@@ -1,15 +1,18 @@
 //! As fontes dos hooks (I05, I13 do grill do M4b).
 //!
 //! O bloco `hooks` de cada arquivo de settings do Trama, da instância e do workspace, dos
-//! arquivos de settings do Claude Code ([`crate::claude_code`]) e do frontmatter de cada skill
-//! invocada na thread. Os hooks das fontes se somam: uma
-//! fonte acrescenta hooks aos das outras, em vez de substituí-los, como no Claude Code.
+//! arquivos de settings do Claude Code ([`crate::claude_code`]), dos plugins habilitados
+//! ([`crate::plugins`]) e do frontmatter de cada skill invocada na thread. Os hooks das fontes se
+//! somam: uma fonte acrescenta hooks aos das outras, em vez de substituí-los, como no Claude Code.
 
+use std::ffi::OsString;
 use std::fmt;
 use std::path::PathBuf;
 
 use serde_json::Value;
 use trama_hooks::Hook;
+
+use crate::Plugin;
 
 /// Onde um hook foi declarado.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -24,6 +27,9 @@ pub enum HookOrigin {
     ClaudeProject(PathBuf),
     /// O `.claude/settings.local.json` do checkout.
     ClaudeLocal(PathBuf),
+    /// Um plugin habilitado do Claude Code: o id dele e o arquivo do bloco, o `hooks/hooks.json`,
+    /// outro arquivo que o manifesto cita ou o próprio manifesto.
+    Plugin { id: String, file: PathBuf },
     /// O frontmatter de uma skill invocada na thread: o `SKILL.md` e a invocação que registrou
     /// os hooks dele.
     Skill { file: PathBuf, invocation: i64 },
@@ -38,12 +44,13 @@ impl HookOrigin {
             | Self::ClaudeUser(file)
             | Self::ClaudeProject(file)
             | Self::ClaudeLocal(file)
+            | Self::Plugin { file, .. }
             | Self::Skill { file, .. } => file,
         }
     }
 
     /// O nome estável da fonte: `instance`, `workspace`, `claude_user`, `claude_project`,
-    /// `claude_local` ou `skill`.
+    /// `claude_local`, `plugin` ou `skill`.
     pub const fn as_str(&self) -> &'static str {
         match self {
             Self::Instance(_) => "instance",
@@ -51,6 +58,7 @@ impl HookOrigin {
             Self::ClaudeUser(_) => "claude_user",
             Self::ClaudeProject(_) => "claude_project",
             Self::ClaudeLocal(_) => "claude_local",
+            Self::Plugin { .. } => "plugin",
             Self::Skill { .. } => "skill",
         }
     }
@@ -105,6 +113,31 @@ impl HookCatalog {
         hooks: &Value,
         spent: &[usize],
     ) -> Vec<HookProblem> {
+        self.extend(origin, hooks, spent, &[])
+    }
+
+    /// Soma os hooks de cada bloco do plugin, que rodam com as variáveis dele, e devolve os
+    /// problemas do que ficou de fora.
+    pub fn add_plugin(&mut self, plugin: &Plugin) -> Vec<HookProblem> {
+        let environment = plugin.environment();
+        let mut problems = Vec::new();
+        for (file, hooks) in &plugin.hooks {
+            let origin = HookOrigin::Plugin {
+                id: plugin.id.clone(),
+                file: file.clone(),
+            };
+            problems.extend(self.extend(&origin, hooks, &[], &environment));
+        }
+        problems
+    }
+
+    fn extend(
+        &mut self,
+        origin: &HookOrigin,
+        hooks: &Value,
+        spent: &[usize],
+        environment: &[(OsString, OsString)],
+    ) -> Vec<HookProblem> {
         let parsed = trama_hooks::parse(hooks);
         self.hooks.extend(
             parsed
@@ -112,10 +145,13 @@ impl HookCatalog {
                 .into_iter()
                 .enumerate()
                 .filter(|(position, _)| !spent.contains(position))
-                .map(|(position, hook)| SourcedHook {
-                    hook,
-                    origin: origin.clone(),
-                    position,
+                .map(|(position, mut hook)| {
+                    hook.environment.extend_from_slice(environment);
+                    SourcedHook {
+                        hook,
+                        origin: origin.clone(),
+                        position,
+                    }
                 }),
         );
         parsed

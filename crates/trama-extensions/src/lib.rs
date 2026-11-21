@@ -5,11 +5,13 @@
 pub mod claude_code;
 pub mod homes;
 pub mod hooks;
+pub mod plugins;
 pub mod tool_names;
 
 pub use claude_code::{ClaudeProblem, ClaudeSettings};
 pub use homes::Homes;
 pub use hooks::{HookCatalog, HookOrigin, HookProblem, SourcedHook};
+pub use plugins::{Plugin, PluginProblem, Plugins};
 
 pub mod skills;
 

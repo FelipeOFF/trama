@@ -115,6 +115,7 @@ mod model;
 mod nested;
 mod options;
 mod owner;
+mod plugins;
 mod projection;
 mod prompt_submit;
 mod provider_turn;
@@ -161,6 +162,7 @@ pub use model::{
     ModelSpecError,
 };
 pub use options::Options;
+pub use plugins::ENABLED_PLUGINS_SETTING;
 pub use provider_turn::AUTO_RESUME_SETTING;
 pub use runtime::{Runtime, WorkspaceOpened};
 pub use settings::{

@@ -33,7 +33,9 @@ use crate::options::EnvLookup;
 use crate::round::TurnContext;
 use crate::runtime::Inner;
 use crate::secrets::Secrets;
-use crate::{Runtime, RuntimeError, Settings, SettingsError, SettingsScope, TurnEvent, skills};
+use crate::{
+    Runtime, RuntimeError, Settings, SettingsError, SettingsScope, TurnEvent, plugins, skills,
+};
 
 /// A setting dos hooks, no schema do Claude Code (I17).
 pub const HOOKS_SETTING: &str = "hooks";
@@ -42,7 +44,8 @@ pub const HOOKS_SETTING: &str = "hooks";
 pub const DISABLE_ALL_HOOKS_SETTING: &str = "disableAllHooks";
 
 /// A setting que liga as fontes do Claude Code: os hooks do `~/.claude/settings.json` e do
-/// `.claude/settings.json` e do `.claude/settings.local.json` do checkout (I05).
+/// `.claude/settings.json` e do `.claude/settings.local.json` do checkout (I05) e os plugins
+/// (I15).
 pub const CLAUDE_CODE_SETTING: &str = "claude_code.enabled";
 
 /// O motor de hooks do processo: o ambiente sem as credenciais dos providers, com o HOME do
@@ -137,6 +140,12 @@ pub fn list(settings: &Settings, home: Option<&Path>, checkout: Option<&Path>) -
                 .iter()
                 .map(ToString::to_string),
         );
+        let plugins = plugins::read(settings, home, checkout, claude);
+        problems.extend(plugins.problems().iter().map(ToString::to_string));
+        for plugin in plugins.enabled() {
+            problems.extend(plugin.problems.iter().map(ToString::to_string));
+            problems.extend(catalog.add_plugin(plugin).iter().map(ToString::to_string));
+        }
     }
     HookList {
         catalog,
@@ -177,16 +186,12 @@ fn latest(skills: &[SkillInvocation]) -> Vec<&SkillInvocation> {
 }
 
 /// Os arquivos do Claude Code do checkout, lidos quando [`CLAUDE_CODE_SETTING`] está ligada.
-fn claude_settings(
+pub fn claude_settings(
     settings: &Settings,
     home: Option<&Path>,
     checkout: Option<&Path>,
 ) -> Option<ClaudeSettings> {
-    settings
-        .get::<bool>(CLAUDE_CODE_SETTING)
-        .ok()
-        .flatten()
-        .unwrap_or(true)
+    plugins::claude_code_enabled(settings)
         .then(|| ClaudeSettings::read(home.map(Homes::new).as_ref(), checkout))
 }
 
@@ -338,6 +343,7 @@ impl Hooks {
         warned: Warned,
     ) -> Option<Self> {
         (!catalog.is_empty()).then(|| {
+            plugin_data(&catalog);
             let status = events.clone();
             let vault = inner.secrets.clone();
             let session = Session {
@@ -436,6 +442,23 @@ impl Hooks {
             if let Err(error) = spent {
                 tracing::warn!(%error, "could not record that a once hook left");
             }
+        }
+    }
+}
+
+/// Cria a pasta de dados de cada plugin com hooks, como o Claude Code faz antes de o plugin usá-la.
+fn plugin_data(catalog: &HookCatalog) {
+    let data = catalog
+        .sourced()
+        .iter()
+        .filter(|sourced| matches!(sourced.origin, HookOrigin::Plugin { .. }))
+        .flat_map(|sourced| &sourced.hook.environment)
+        .filter(|(name, _)| name == "CLAUDE_PLUGIN_DATA")
+        .map(|(_, dir)| PathBuf::from(dir));
+    let mut created = HashSet::new();
+    for dir in data.filter(|dir| created.insert(dir.clone())) {
+        if let Err(error) = std::fs::create_dir_all(&dir) {
+            tracing::warn!(%error, dir = %dir.display(), "could not create the plugin data folder");
         }
     }
 }
