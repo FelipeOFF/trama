@@ -1,7 +1,8 @@
 //! O prompt de sistema do turno de provider (H30), montado no início de cada turno: a base escrita
 //! pelo Trama, o modelo, o checkout e os repositórios dele, os arquivos de settings e a tool que os
 //! muda (H45), as regras (H16), os servidores MCP da thread (I26) e o ambiente local. Não leva
-//! data, sistema operacional nem estado do git.
+//! data, sistema operacional nem estado do git. A listagem das skills, quando há, vem depois, do
+//! [`crate::skills`].
 
 use std::path::{Path, PathBuf};
 
@@ -32,9 +33,9 @@ const SETTINGS: &str = "When the person asks to see or change a setting, use the
 
 /// Onde a thread trabalha: a raiz do checkout, a pasta de cada repositório que ela enxerga e a
 /// raiz do workspace, onde ficam as settings dele.
-struct Place {
-    root: PathBuf,
-    repositories: Vec<PathBuf>,
+pub struct Place {
+    pub root: PathBuf,
+    pub repositories: Vec<PathBuf>,
     workspace_root: Option<PathBuf>,
 }
 
@@ -75,7 +76,7 @@ pub async fn for_turn(
 /// A raiz do checkout da thread e as pastas dos repositórios dela. Num checkout de repositório, a
 /// pasta do repositório é a própria raiz; no checkout da raiz do workspace, cada repositório fica
 /// no caminho dele sob a raiz.
-fn place(db: &Db, thread: ThreadId) -> Result<Place, DbError> {
+pub fn place(db: &Db, thread: ThreadId) -> Result<Place, DbError> {
     let scope = db.thread_scope(thread)?;
     let record = db.thread(thread)?;
     let own = db

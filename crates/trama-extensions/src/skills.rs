@@ -1,0 +1,322 @@
+//! O catálogo de skills (I10, I12, I22 do grill do M4b): as pastas com `SKILL.md` das pastas de
+//! skills pessoais e do projeto, o frontmatter de cada uma e a listagem para o modelo.
+//!
+//! As pastas vêm de uma setting, numa lista só: uma pasta com caminho absoluto ou com `~` é
+//! pessoal, e uma relativa é do projeto, procurada na raiz do checkout e na de cada repositório
+//! dele. Num nome repetido, a skill do projeto vence a pessoal, e dentro de cada nível vale a ordem
+//! da lista e, numa mesma pasta, a dos caminhos. A mesma pasta real achada por dois caminhos conta
+//! uma vez. O nome vem do frontmatter, com o nome da pasta como padrão, e a descrição, com a
+//! primeira linha do corpo como padrão.
+//!
+//! A busca segue symlinks, mas, como nas instruções (H34 do grill do M4), uma pasta ou um
+//! `SKILL.md` do projeto cujo caminho real fica fora da raiz onde foi achado não entra; as
+//! pessoais seguem symlinks para qualquer destino.
+//!
+//! O que está errado num `SKILL.md` vira um [`SkillProblem`], sem derrubar as outras skills: um
+//! frontmatter que não vale deixa a skill sem campos, e um arquivo grande demais ou que não é texto
+//! fica de fora.
+
+mod frontmatter;
+mod listing;
+mod scan;
+
+use std::collections::{HashMap, HashSet};
+use std::fmt;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde_json::Value;
+
+use crate::Homes;
+use scan::Scan;
+
+pub use listing::MAX_DESCRIPTION_CHARS;
+pub use scan::MAX_DIRECTORIES;
+
+/// O arquivo que faz de uma pasta uma skill.
+pub const SKILL_FILE: &str = "SKILL.md";
+
+/// O maior `SKILL.md` que o catálogo lê, como na referência: 100 KiB.
+pub const MAX_SKILL_BYTES: u64 = 100 * 1024;
+
+/// As pastas de skills do padrão (I22): as pessoais da referência e do Claude Code, e as do
+/// projeto do Trama, da referência e do Claude Code.
+pub const DEFAULT_DIRECTORIES: [&str; 5] = [
+    "~/.agents/skills",
+    "~/.claude/skills",
+    ".trama/skills",
+    ".agents/skills",
+    ".claude/skills",
+];
+
+/// O tamanho mais longo de um nome de skill na regra do Claude Code.
+const MAX_NAME_CHARS: usize = 64;
+
+/// Uma pasta de skills da setting.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SkillDirectory {
+    /// Uma pasta pessoal, pelo caminho absoluto.
+    Personal(PathBuf),
+    /// Uma pasta do projeto, relativa à raiz do checkout e à de cada repositório dele.
+    Project(PathBuf),
+}
+
+impl SkillDirectory {
+    /// A pasta de uma entrada da setting: com `~` ou `~/` no começo trocados pelo HOME, ou com
+    /// caminho absoluto, pessoal; senão, do projeto. Sem HOME, uma entrada com `~` não vale.
+    pub fn parse(homes: Option<&Homes>, entry: &str) -> Option<Self> {
+        let path = match homes {
+            Some(homes) => homes.expand(entry),
+            None if entry == "~" || entry.starts_with("~/") => return None,
+            None => PathBuf::from(entry),
+        };
+        Some(if path.is_absolute() {
+            Self::Personal(path)
+        } else {
+            Self::Project(path)
+        })
+    }
+
+    /// As pastas de todas as entradas da setting, na ordem dela.
+    pub fn all<S: AsRef<str>>(homes: Option<&Homes>, entries: &[S]) -> Vec<Self> {
+        entries
+            .iter()
+            .filter_map(|entry| Self::parse(homes, entry.as_ref()))
+            .collect()
+    }
+}
+
+/// De onde veio uma skill.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum SkillSource {
+    /// De uma pasta pessoal.
+    Personal,
+    /// De uma pasta do projeto.
+    Project,
+}
+
+impl SkillSource {
+    /// O nome da origem, como o modelo e a pessoa o leem.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Personal => "personal",
+            Self::Project => "project",
+        }
+    }
+}
+
+/// Uma skill do catálogo.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Skill {
+    /// O nome com que o modelo e a pessoa a invocam.
+    pub name: String,
+    /// O `description` do frontmatter ou, sem ele, a primeira linha do corpo.
+    pub description: String,
+    pub when_to_use: Option<String>,
+    pub argument_hint: Option<String>,
+    /// Os nomes dos argumentos posicionais, para o corpo citar como `$nome`.
+    pub arguments: Vec<String>,
+    /// Se a pessoa pode invocá-la por `/nome` (`user-invocable`, ligado por padrão).
+    pub user_invocable: bool,
+    /// Se o modelo pode invocá-la e a vê na listagem: o contrário de `disable-model-invocation`.
+    pub model_invocable: bool,
+    /// O `hooks` do frontmatter, como veio, que passa a valer quando a skill é invocada.
+    pub hooks: Option<Value>,
+    /// O texto depois do frontmatter, sem as linhas em branco das pontas.
+    pub body: String,
+    /// O `SKILL.md`, pelo caminho em que foi achado.
+    pub file: PathBuf,
+    pub source: SkillSource,
+}
+
+impl Skill {
+    /// A pasta da skill, de onde valem os caminhos que o corpo cita.
+    pub fn dir(&self) -> &Path {
+        self.file.parent().unwrap_or(&self.file)
+    }
+
+    /// A descrição com o `when_to_use`, numa linha, como a listagem a mostra.
+    pub fn summary(&self) -> String {
+        listing::summary(self)
+    }
+}
+
+/// Algo errado numa pasta de skills ou num `SKILL.md`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkillProblem {
+    /// O arquivo ou a pasta do problema.
+    pub path: PathBuf,
+    pub message: String,
+}
+
+impl SkillProblem {
+    fn new(path: &Path, message: impl Into<String>) -> Self {
+        Self {
+            path: path.to_path_buf(),
+            message: message.into(),
+        }
+    }
+}
+
+impl fmt::Display for SkillProblem {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{}: {}", self.path.display(), self.message)
+    }
+}
+
+/// As skills que valem, uma por nome, em ordem de nome, e os problemas achados ao lê-las.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Catalog {
+    skills: Vec<Skill>,
+    problems: Vec<SkillProblem>,
+}
+
+impl Catalog {
+    /// Lê as skills das pastas, com as do projeto procuradas em cada raiz, na ordem das raízes,
+    /// e limitadas ao caminho real dentro dela.
+    pub fn load(directories: &[SkillDirectory], roots: &[&Path]) -> Self {
+        let mut scan = Scan::default();
+        let mut seen_roots = HashSet::new();
+        let roots: Vec<&Path> = roots
+            .iter()
+            .copied()
+            .filter(|root| seen_roots.insert(*root))
+            .collect();
+        let project = roots.iter().flat_map(|root| {
+            let root = *root;
+            directories
+                .iter()
+                .filter_map(move |directory| match directory {
+                    SkillDirectory::Project(path) => Some((root, root.join(path))),
+                    SkillDirectory::Personal(_) => None,
+                })
+        });
+        let project: Vec<(SkillSource, PathBuf, Option<&Path>)> = project
+            .map(|(root, dir)| (SkillSource::Project, dir, Some(root)))
+            .collect();
+        let personal = directories.iter().filter_map(|directory| match directory {
+            SkillDirectory::Personal(path) => Some((SkillSource::Personal, path.clone(), None)),
+            SkillDirectory::Project(_) => None,
+        });
+        let mut catalog = Self::default();
+        let mut names = HashSet::new();
+        for (source, dir, boundary) in project.into_iter().chain(personal) {
+            for file in scan.files(&dir, boundary) {
+                if let Some(skill) = catalog.read(source, file)
+                    && names.insert(skill.name.clone())
+                {
+                    catalog.skills.push(skill);
+                }
+            }
+        }
+        catalog.problems.append(&mut scan.problems);
+        catalog.skills.sort_by(|a, b| a.name.cmp(&b.name));
+        catalog
+    }
+
+    /// As skills, em ordem de nome.
+    pub fn skills(&self) -> &[Skill] {
+        &self.skills
+    }
+
+    /// A skill com este nome.
+    pub fn get(&self, name: &str) -> Option<&Skill> {
+        self.skills.iter().find(|skill| skill.name == name)
+    }
+
+    /// O que estava errado nas pastas e nos arquivos, na ordem em que foi achado.
+    pub fn problems(&self) -> &[SkillProblem] {
+        &self.problems
+    }
+
+    /// O bloco `<available_skills>` das skills que o modelo pode invocar, dentro de `budget`
+    /// caracteres: as descrições das menos invocadas segundo `invocations` saem primeiro, e os
+    /// nomes ficam todos. `None` quando o modelo não pode invocar nenhuma.
+    pub fn listing(&self, budget: usize, invocations: &HashMap<String, u64>) -> Option<String> {
+        listing::listing(&self.skills, budget, invocations)
+    }
+
+    /// A skill de um `SKILL.md`, ou `None` com um problema quando ele não pode ser lido.
+    fn read(&mut self, source: SkillSource, file: PathBuf) -> Option<Skill> {
+        let text = match contents(&file) {
+            Ok(text) => text,
+            Err(message) => {
+                self.problems.push(SkillProblem::new(&file, message));
+                return None;
+            }
+        };
+        let parsed = frontmatter::parse(&text);
+        let fields = parsed.fields;
+        let folder = file
+            .parent()
+            .and_then(Path::file_name)
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let name = fields.name.unwrap_or(folder);
+        let mut problems = parsed.problems;
+        if !follows_name_rule(&name) {
+            problems.push(format!(
+                "o nome `{name}` foge da regra do Claude Code: até {MAX_NAME_CHARS} letras \
+                 minúsculas, números e hífens"
+            ));
+        }
+        self.problems.extend(
+            problems
+                .into_iter()
+                .map(|message| SkillProblem::new(&file, message)),
+        );
+        Some(Skill {
+            name,
+            description: fields
+                .description
+                .unwrap_or_else(|| first_line(&parsed.body)),
+            when_to_use: fields.when_to_use,
+            argument_hint: fields.argument_hint,
+            arguments: fields.arguments,
+            user_invocable: fields.user_invocable.unwrap_or(true),
+            model_invocable: !fields.disable_model_invocation.unwrap_or(false),
+            hooks: fields.hooks,
+            body: parsed.body,
+            file,
+            source,
+        })
+    }
+}
+
+/// O texto do arquivo, ou o motivo de ele ficar de fora.
+fn contents(file: &Path) -> Result<String, String> {
+    let size = fs::metadata(file)
+        .map_err(|error| format!("não foi possível ler o arquivo: {error}"))?
+        .len();
+    if size > MAX_SKILL_BYTES {
+        return Err(format!(
+            "o arquivo passa de {MAX_SKILL_BYTES} bytes, e a skill ficou de fora"
+        ));
+    }
+    let bytes =
+        fs::read(file).map_err(|error| format!("não foi possível ler o arquivo: {error}"))?;
+    String::from_utf8(bytes)
+        .map_err(|_| "o arquivo não é texto UTF-8, e a skill ficou de fora".to_owned())
+}
+
+fn first_line(body: &str) -> String {
+    body.lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or_default()
+        .to_owned()
+}
+
+fn follows_name_rule(name: &str) -> bool {
+    !name.is_empty()
+        && name.chars().count() <= MAX_NAME_CHARS
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
+#[cfg(test)]
+#[path = "skills_tests.rs"]
+mod tests;

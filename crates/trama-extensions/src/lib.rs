@@ -8,3 +8,7 @@ pub mod tool_names;
 
 pub use homes::Homes;
 pub use hooks::{HookCatalog, HookOrigin, HookProblem, SourcedHook};
+
+pub mod skills;
+
+pub use skills::{Catalog, Skill, SkillDirectory, SkillProblem, SkillSource};

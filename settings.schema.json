@@ -51,6 +51,26 @@
         }
       }
     },
+    "skills": {
+      "type": ["object", "null"],
+      "x-scope": "instance_and_workspace",
+      "additionalProperties": false,
+      "description": "As skills que o modelo vê no prompt de sistema e carrega pela tool `skill`.",
+      "properties": {
+        "directories": {
+          "type": ["array", "null"],
+          "items": { "type": "string" },
+          "default": ["~/.agents/skills", "~/.claude/skills", ".trama/skills", ".agents/skills", ".claude/skills"],
+          "description": "As pastas de skills. Uma com caminho absoluto ou começada por `~` é pessoal; uma relativa é do projeto, procurada na raiz do checkout e na de cada repositório dele. Cada pasta com `SKILL.md` dentro delas, em qualquer profundidade, é uma skill, e a busca não desce além dela. Num nome repetido, a skill do projeto vence a pessoal, e dentro de cada nível vale a ordem da lista. A mesma pasta real achada por dois caminhos conta uma vez. A busca segue symlinks, mas do projeto só entra a skill cujo arquivo real fica dentro da raiz onde foi achada. A lista é lida de novo a cada turno."
+        },
+        "listing_budget": {
+          "type": ["number", "null"],
+          "minimum": 0,
+          "default": 0.01,
+          "description": "A fração da janela de contexto do modelo que a listagem das skills ocupa no prompt de sistema, contando 4 caracteres por token, ou 200 mil tokens quando o catálogo do provider não informa a janela. Acima dela, saem as descrições das skills menos invocadas em todas as threads, e os nomes ficam todos."
+        }
+      }
+    },
     "compaction": {
       "type": ["object", "null"],
       "x-scope": "instance_and_workspace",

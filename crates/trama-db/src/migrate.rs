@@ -106,6 +106,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "thread_metadata",
         sql: include_str!("../migrations/0017_thread_metadata.sql"),
     },
+    Migration {
+        version: 18,
+        name: "skill_invocations",
+        sql: include_str!("../migrations/0018_skill_invocations.sql"),
+    },
 ];
 
 /// A versão de schema mais nova que este binário conhece.

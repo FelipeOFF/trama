@@ -31,6 +31,7 @@ mod read_file;
 mod read_tool_output;
 mod sandbox;
 mod settings_file;
+pub mod skill;
 mod symbols;
 mod terminal;
 mod trama_settings;
@@ -56,6 +57,8 @@ pub use terminal::{
     describe_sandbox,
 };
 pub use trama_settings::SettingsAccess;
+
+use crate::skills::TurnSkills;
 
 /// O fim do erro de uma tool de edição que não gravou nada.
 pub const NO_EDITS: &str = "No edits were made.";
@@ -123,6 +126,8 @@ pub struct ToolContext {
     pub terminal: TerminalContext,
     /// As settings da thread, que a tool `trama_settings` lê e muda; `None` fora de um turno.
     pub settings: Option<SettingsAccess>,
+    /// As skills que a tool `skill` carrega; `None` fora de um turno.
+    pub skills: Option<TurnSkills>,
     /// Os hooks que rodam em volta de cada chamada; `None` sem nenhum hook.
     pub hooks: Option<crate::hooks::Hooks>,
 }
@@ -220,7 +225,21 @@ impl ToolSet {
             Arc::new(apply_patch::ApplyPatch),
             Arc::new(terminal::Terminal),
             Arc::new(trama_settings::TramaSettings),
+            Arc::new(skill::LoadSkill),
         ])
+    }
+
+    /// As tools sem a deste nome.
+    #[must_use]
+    pub fn without(&self, name: &str) -> Self {
+        Self {
+            tools: self
+                .tools
+                .iter()
+                .filter(|(definition, _)| definition.name != name)
+                .cloned()
+                .collect(),
+        }
     }
 
     /// As tools que um modelo vê (H12): `apply_patch` para quem aceita tool call livre, e
