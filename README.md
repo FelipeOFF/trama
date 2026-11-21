@@ -62,7 +62,7 @@ Os vínculos de arquivo embutido saem, a cada execução, de uma varredura das s
 
 Um commit de merge (com `MERGE_HEAD`) recusa `QUALITY_COVERAGE=defer`: o merge é o ponto de medir a cobertura, com `QUALITY_COVERAGE_BASE`. O portão também para com qualquer outro valor de `QUALITY_COVERAGE`, com uma ref que não resolve para commit, com as duas variáveis juntas e com qualquer uma delas no modo `full`.
 
-O hook versionado é só o `pre-commit`, e o `git merge` que commita sozinho não o chama. Faça o merge com `--no-commit` e commite em seguida:
+O `git merge` que commita sozinho não chama o `pre-commit`; por isso o `.githooks/pre-merge-commit` roda o mesmo portão nesse caso. Como esse hook não recebe variáveis por commit, faça o merge da ponta da integração com `--no-commit` e commite em seguida, com a base:
 
 ```sh
 QUALITY_COVERAGE=defer git commit            # commits do meio do ticket
