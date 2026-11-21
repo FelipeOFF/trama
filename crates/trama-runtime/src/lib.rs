@@ -91,7 +91,11 @@
 //! acha `list_mcp_resources` e `read_mcp_resource`, com que o modelo lê os resources dos
 //! servidores (I45). Um `@servidor:protocolo://caminho` no prompt, em qualquer thread, anexa o
 //! resource lido do servidor antes de o prompt ser gravado, e um resource que não pôde ser lido
-//! recusa o prompt com [`RuntimeError::ResourceRefused`] (I39).
+//! recusa o prompt com [`RuntimeError::ResourceRefused`] (I39). Nos hooks, uma chamada a
+//! `invoke_mcp_tool` aparece como `mcp__<servidor>__<tool>`, e o matcher casa também os outros
+//! nomes de um servidor deduplicado; um hook `mcp_tool` chama a tool de um servidor da thread, e
+//! fora de uma rodada, como no `UserPromptSubmit`, os servidores começam a conectar para ele
+//! (I03, I26, I35).
 //!
 //! A thread é a sessão dos hooks: o `session_id` é o id dela, e o `transcript_path` aponta para
 //! [`Instance::transcript`], um JSONL no formato do Claude Code que o processo que executa a thread

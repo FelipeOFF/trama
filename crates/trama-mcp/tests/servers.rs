@@ -462,3 +462,138 @@ async fn a_tool_whose_id_passes_128_characters_is_left_out() {
     );
     assert!(!found.contains(&long), "{found}");
 }
+
+/// Chama a tool pelo nome, como um hook `mcp_tool`, com estes argumentos.
+async fn hook_call(
+    servers: &Servers,
+    server: &str,
+    tool: &str,
+) -> Result<trama_mcp::Called, String> {
+    let Value::Object(arguments) = json!({"a": 1}) else {
+        unreachable!()
+    };
+    trama_mcp::call(servers, server, tool, arguments).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hook_call_gets_each_block_of_the_answer_as_a_line_of_text() {
+    let image = json!({"type": "image", "data": "aGk=", "mimeType": "image/png"});
+    let fake = Fake::new(
+        "fake",
+        &json!({"tools": [
+            {"name": "eco"},
+            {"name": "misto", "reply": {"result": {"content": [
+                {"type": "text", "text": "primeiro"},
+                image,
+                {"type": "text", "text": "último"},
+            ]}}},
+            {"name": "ruim", "reply": {"result": {
+                "content": [{"type": "text", "text": "deu errado"}],
+                "isError": true,
+            }}},
+        ]}),
+    );
+    let (servers, _checkout) = servers(&[&fake], Timeouts::default());
+
+    let echoed = hook_call(&servers, "fake", "eco").await;
+    let mixed = hook_call(&servers, "fake", "misto").await;
+    let failed = hook_call(&servers, "fake", "ruim").await;
+
+    assert_eq!(
+        echoed,
+        Ok(trama_mcp::Called {
+            text: "{\"a\":1}".to_owned(),
+            is_error: false,
+        })
+    );
+    assert_eq!(
+        mixed,
+        Ok(trama_mcp::Called {
+            text: "primeiro\n[image]\núltimo".to_owned(),
+            is_error: false,
+        })
+    );
+    assert_eq!(
+        failed,
+        Ok(trama_mcp::Called {
+            text: "deu errado".to_owned(),
+            is_error: true,
+        })
+    );
+    assert_eq!(
+        fake.recorded("calls.jsonl")[0],
+        json!({"name": "eco", "arguments": {"a": 1}})
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hook_call_says_why_it_did_not_happen() {
+    let fake = Fake::new(
+        "fake",
+        &json!({"tools": [
+            {"name": "falha", "reply": {"fail": "sem permissão"}},
+            {"name": "morre", "reply": {"exit": 3}},
+        ]}),
+    );
+    let down = Fake::new("fora", &json!({"exit_at_start": 1, "stderr": "caiu"}));
+    let (servers, _checkout) = servers(
+        &[&fake, &down],
+        Timeouts {
+            max_reconnects: 0,
+            ..Timeouts::default()
+        },
+    );
+
+    let undeclared = hook_call(&servers, "nenhum", "eco").await;
+    let missing = hook_call(&servers, "fake", "nenhuma").await;
+    let rejected = hook_call(&servers, "fake", "falha").await;
+    let unavailable = hook_call(&servers, "fora", "eco").await.unwrap_err();
+    let closed = hook_call(&servers, "fake", "morre").await;
+
+    assert_eq!(
+        undeclared,
+        Err("o servidor MCP `nenhum` não está declarado".to_owned())
+    );
+    assert_eq!(
+        missing,
+        Err("o servidor MCP `fake` não tem a tool `nenhuma`".to_owned())
+    );
+    assert_eq!(
+        rejected,
+        Err("o servidor MCP `fake` recusou a chamada: sem permissão".to_owned())
+    );
+    assert!(
+        unavailable.starts_with("o servidor MCP `fora` não está conectado: "),
+        "{unavailable}"
+    );
+    assert_eq!(
+        closed,
+        Err("o servidor MCP `fake` fechou a conexão durante a chamada".to_owned())
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hook_call_gives_up_on_a_tool_that_stays_silent_past_the_idle_time() {
+    let fake = Fake::new(
+        "fake",
+        &json!({"tools": [{"name": "lenta", "reply": {"sleep_ms": 60_000}}]}),
+    );
+    let (servers, _checkout) = servers(
+        &[&fake],
+        Timeouts {
+            stdio_idle: Some(std::time::Duration::from_millis(100)),
+            ..Timeouts::default()
+        },
+    );
+
+    let silent = hook_call(&servers, "fake", "lenta").await;
+
+    assert_eq!(
+        silent,
+        Err(
+            "a tool `lenta` do servidor MCP `fake` passou 100 ms sem responder nem mandar \
+             progresso"
+                .to_owned()
+        )
+    );
+}

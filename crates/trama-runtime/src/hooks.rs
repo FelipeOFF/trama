@@ -449,9 +449,10 @@ impl Hooks {
         })
     }
 
-    /// Os mesmos hooks, com o MCP da thread.
+    /// Os mesmos hooks, com o MCP da thread, que os hooks `mcp_tool` chamam.
     #[must_use]
     pub fn with_mcp(mut self, mcp: HookMcp) -> Self {
+        self.session.mcp = Some(mcp.source());
         self.mcp = mcp;
         self
     }

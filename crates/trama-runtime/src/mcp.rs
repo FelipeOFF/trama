@@ -569,10 +569,28 @@ pub async fn turn_tools(
     };
     TurnMcp {
         tools: Arc::new(tools),
-        hooks: HookMcp::new(&list),
+        hooks: HookMcp::new(&list, servers.clone()),
         servers,
         problems: list.problems,
     }
+}
+
+/// O MCP dos hooks de uma thread fora de uma rodada, como no `UserPromptSubmit` e no
+/// `SessionEnd`, com as settings lidas agora: os servidores da thread passam a ser os delas e
+/// começam a conectar, sem esperar, como no começo de uma rodada.
+pub async fn hook_mcp(
+    inner: &Inner,
+    thread: ThreadId,
+    root: &Path,
+    settings: &Settings,
+) -> HookMcp {
+    let mcp = McpSettings::read(settings).unwrap_or_default();
+    let expansion = Expansion::of(inner, Some(root)).await;
+    let list = Box::pin(mcp.resolve(&expansion, inner.home.as_deref(), Some(root))).await;
+    let servers = inner
+        .mcp
+        .reconcile(thread, &list, mcp.timeouts, || launch(inner, root));
+    HookMcp::new(&list, servers)
 }
 
 impl Runtime {

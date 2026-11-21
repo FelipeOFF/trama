@@ -16,11 +16,12 @@ use trama_core::{
 };
 use trama_db::DbError;
 use trama_extensions::HookCatalog;
-use trama_hooks::Firing;
+use trama_hooks::{Firing, Handler};
 use trama_llm::CancellationToken;
 
 use crate::agents;
 use crate::hooks::{self, Hooks};
+use crate::mcp;
 use crate::round::TurnContext;
 use crate::runtime::Inner;
 use crate::{RuntimeError, TurnEvent};
@@ -50,14 +51,28 @@ pub async fn thread_hooks(
     for problem in list.problems {
         tracing::debug!(%problem, "hook left out outside the turn");
     }
-    Ok(Hooks::new(
+    let calls_mcp = list
+        .catalog
+        .sourced()
+        .iter()
+        .any(|sourced| matches!(sourced.hook.handler, Handler::McpTool(_)));
+    let mcp = if calls_mcp {
+        Some(mcp::hook_mcp(inner, thread, &root, &settings).await)
+    } else {
+        None
+    };
+    let hooks = Hooks::new(
         inner,
         Arc::new(list.catalog),
         thread,
         root,
         events,
         hooks::Warned::default(),
-    ))
+    );
+    Ok(match (hooks, mcp) {
+        (Some(hooks), Some(mcp)) => Some(hooks.with_mcp(mcp)),
+        (hooks, _) => hooks,
+    })
 }
 
 /// Dispara o `StopFailure` do turno que este processo fechou, se o estado final pede (F10), com

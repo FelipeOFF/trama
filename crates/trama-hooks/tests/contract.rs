@@ -910,7 +910,6 @@ async fn a_type_that_does_not_run_yet_is_accepted_and_warns_without_running() {
     let hooks = json!({ "PreToolUse": [{ "hooks": [
         { "type": "agent", "prompt": "confira" },
         { "type": "prompt", "prompt": "confira" },
-        { "type": "mcp_tool", "server": "s", "tool": "t" },
     ] }] });
 
     let outcome = bench.fire(&hooks, &bash("ls")).await;
@@ -918,7 +917,7 @@ async fn a_type_that_does_not_run_yet_is_accepted_and_warns_without_running() {
     assert_eq!(outcome.refusal, None);
     assert_eq!(
         notices(&outcome),
-        ["agent", "prompt", "mcp_tool"]
+        ["agent", "prompt"]
             .map(|kind| (
                 HookNoticeKind::Skipped,
                 format!("o Trama aceita hooks do tipo `{kind}` e ainda não os roda")

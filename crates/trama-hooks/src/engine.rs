@@ -24,6 +24,7 @@ use crate::background::{Background, Job, Later};
 use crate::contract;
 use crate::hook::{Handler, Hook, Run, SESSION_END_BUDGET, SESSION_END_MAX};
 use crate::http::{self, Call};
+use crate::mcp::{self, McpSource};
 use crate::outcome::{Heard, Outcome, Reply};
 use crate::policy::HttpPolicy;
 use crate::process::{self, Launch};
@@ -111,6 +112,8 @@ pub struct Session {
     pub http: HttpPolicy,
     /// De onde vêm as variáveis dos headers que o ambiente não tem; sem ele, só do ambiente.
     pub secrets: Option<SecretSource>,
+    /// Quem chama as tools dos hooks `mcp_tool`; sem ele, um hook `mcp_tool` falha.
+    pub mcp: Option<McpSource>,
 }
 
 impl fmt::Debug for Session {
@@ -124,14 +127,15 @@ impl fmt::Debug for Session {
             .field("status", &self.status.is_some())
             .field("http", &self.http)
             .field("secrets", &self.secrets.is_some())
+            .field("mcp", &self.mcp.is_some())
             .finish()
     }
 }
 
 impl Session {
     /// A sessão da thread `id`, com o checkout em `root`, sem transcript, sem pasta para os textos
-    /// grandes demais, sem ninguém vendo os hooks rodarem, sem limite nos hooks `http` e com as
-    /// variáveis dos headers só do ambiente.
+    /// grandes demais, sem ninguém vendo os hooks rodarem, sem limite nos hooks `http`, com as
+    /// variáveis dos headers só do ambiente e sem MCP.
     pub fn new(id: impl Into<String>, root: impl Into<PathBuf>) -> Self {
         Self {
             id: id.into(),
@@ -141,6 +145,7 @@ impl Session {
             status: None,
             http: HttpPolicy::default(),
             secrets: None,
+            mcp: None,
         }
     }
 }
@@ -229,7 +234,8 @@ impl Engine {
         if matched.is_empty() {
             return Tracked::default();
         }
-        let input = input(session, firing);
+        let entry = input(session, firing);
+        let input = serde_json::to_vec(&entry).unwrap_or_default();
         let environment = self.environment_of(session);
         let (waited, background): (Vec<Placed<'_>>, Vec<Placed<'_>>) = matched
             .into_iter()
@@ -239,7 +245,7 @@ impl Engine {
         }
         let budget = (firing.event == HookEvent::SessionEnd)
             .then(|| session_end_budget(waited.iter().map(|&(_, hook)| hook)));
-        let (input, environment) = (&input, &environment);
+        let (input, environment, entry) = (&input, &environment, &entry);
         let replies = join_all(waited.iter().map(|&(position, hook)| async move {
             let reply = match &hook.handler {
                 Handler::Command(command) => {
@@ -265,6 +271,11 @@ impl Engine {
                         from_checkout: hook.from_checkout,
                     };
                     http::run(&self.http, request, call, limit, cancel).await
+                }
+                Handler::McpTool(call) => {
+                    status(session, firing, hook, &self.secrets);
+                    let limit = budget.or_else(|| hook.timeout());
+                    mcp::run(call, session.mcp.as_ref(), entry, limit, cancel).await
                 }
                 Handler::NotRun(_) => Reply::Skipped,
             };
@@ -420,7 +431,7 @@ fn status(session: &Session, firing: &Firing, hook: &Hook, secrets: &[String]) {
 }
 
 /// A entrada JSON do hook: os campos comuns e os do evento.
-fn input(session: &Session, firing: &Firing) -> Vec<u8> {
+fn input(session: &Session, firing: &Firing) -> Value {
     let mut input = Map::new();
     input.insert("session_id".to_owned(), session.id.clone().into());
     if let Some(transcript) = &session.transcript {
@@ -432,5 +443,5 @@ fn input(session: &Session, firing: &Firing) -> Vec<u8> {
     input.insert("cwd".to_owned(), session.root.display().to_string().into());
     input.insert("hook_event_name".to_owned(), firing.event.as_str().into());
     input.extend(firing.fields.clone());
-    serde_json::to_vec(&Value::Object(input)).unwrap_or_default()
+    Value::Object(input)
 }

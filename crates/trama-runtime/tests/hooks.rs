@@ -1064,7 +1064,6 @@ async fn the_handlers_that_do_not_run_yet_warn_once_per_turn_and_a_command_witho
     scene.instance_hooks(&json!({
         "PreToolUse": group("Bash", &[
             json!({ "type": "prompt", "prompt": "Pode?" }),
-            json!({ "type": "mcp_tool", "server": "s", "tool": "t" }),
             json!({ "type": "agent", "prompt": "Confira" }),
             json!({ "type": "command" }),
             shell(&format!("touch '{}'", ran.display())),
@@ -1099,17 +1098,13 @@ async fn the_handlers_that_do_not_run_yet_warn_once_per_turn_and_a_command_witho
                 "o Trama aceita hooks do tipo `prompt` e ainda não os roda"
             ),
             (
-                "mcp_tool",
-                "o Trama aceita hooks do tipo `mcp_tool` e ainda não os roda"
-            ),
-            (
                 "agent",
                 "o Trama aceita hooks do tipo `agent` e ainda não os roda"
             ),
         ],
         "cada tipo avisa uma vez no turno, mesmo com duas chamadas"
     );
-    assert_eq!(scene.recorded(turned.thread).await.len(), 3);
+    assert_eq!(scene.recorded(turned.thread).await.len(), 2);
     let warned: Vec<&String> = turned
         .events
         .iter()
@@ -1122,7 +1117,7 @@ async fn the_handlers_that_do_not_run_yet_warn_once_per_turn_and_a_command_witho
     assert_eq!(
         warned,
         [&format!(
-            "o hook `hooks.PreToolUse[0].hooks[3]` em {} não vale e fica de fora: o hook \
+            "o hook `hooks.PreToolUse[0].hooks[2]` em {} não vale e fica de fora: o hook \
              `command` precisa de `command`",
             scene.env.runtime.instance().settings().display()
         )]
