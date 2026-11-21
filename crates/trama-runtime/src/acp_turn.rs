@@ -23,15 +23,15 @@ use trama_core::{
 use trama_db::{Db, DbError, Transcript};
 use trama_llm::CancellationToken;
 
-use crate::agents;
+use crate::agents::{self, Kind};
 use crate::children::Children;
-use crate::claude_agent::{self, model_option};
-use crate::claude_overlay;
+use crate::claude_agent::model_option;
 use crate::lease;
 use crate::owner;
 use crate::reply::Reply;
 use crate::runtime::{Inner, Runtime};
 use crate::{ElicitationPrompt, PermissionPrompt, RuntimeError, TurnEvent, TurnOutcome};
+use crate::{agent_overlay, claude_overlay};
 
 /// Executa o turno do agente. Sem o agente, como quando ele não subiu, o turno termina com a
 /// falha.
@@ -190,25 +190,31 @@ impl AcpTurn {
             .await
     }
 
-    /// Põe na sessão do Claude Agent o que o Trama sobrepõe a ele (I48, I49, I58, I60) e avisa
-    /// das settings que ficaram de fora. Devolve os servidores MCP que ficaram de fora. Os outros
-    /// agentes não recebem nada.
+    /// Põe na sessão do agente o que o Trama sobrepõe a ele (I48, I49, I58, I60 a I63) e avisa
+    /// das settings e dos hooks que ficaram de fora. Devolve os servidores MCP que ficaram de fora.
     async fn overlay(&self, place: &mut Place) -> Result<Vec<String>, RuntimeError> {
-        if self.provider() != claude_agent::PROVIDER {
-            return Ok(Vec::new());
-        }
-        let overlay = claude_overlay::prepare(&self.inner, self.turn.thread_id).await?;
+        let thread = self.turn.thread_id;
+        let overlay = match self.inner.agents.kind(self.provider()).await {
+            Kind::ClaudeAgent => claude_overlay::prepare(&self.inner, thread).await?,
+            kind => agent_overlay::prepare(&self.inner, thread, &kind).await?,
+        };
         if !overlay.rejected.is_empty() {
             let _ = self.events.send(TurnEvent::SettingsRejected {
                 problems: overlay.rejected,
             });
         }
+        if !overlay.hooks_left_out.is_empty() {
+            let _ = self.events.send(TurnEvent::HooksLeftOut {
+                problems: overlay.hooks_left_out,
+            });
+        }
         place.setup = std::mem::replace(
             &mut place.setup,
-            SessionSetup::new(self.turn.thread_id, &place.checkout_root),
+            SessionSetup::new(thread, &place.checkout_root),
         )
         .mcp_servers(overlay.servers)
-        .claude(overlay.claude);
+        .claude(overlay.claude)
+        .gemini(overlay.gemini);
         Ok(overlay.left_out)
     }
 
@@ -219,7 +225,7 @@ impl AcpTurn {
             return;
         }
         for problem in &problems {
-            tracing::warn!(%problem, "MCP server left out of the Claude Agent session");
+            tracing::warn!(%problem, "MCP server left out of the ACP agent session");
         }
         let _ = self.events.send(TurnEvent::McpServersLeftOut { problems });
     }

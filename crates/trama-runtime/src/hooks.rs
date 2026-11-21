@@ -515,7 +515,7 @@ impl Hooks {
 }
 
 /// Cria a pasta de dados de cada plugin com hooks, como o Claude Code faz antes de o plugin usá-la.
-fn plugin_data(catalog: &HookCatalog) {
+pub fn plugin_data(catalog: &HookCatalog) {
     let data = catalog
         .sourced()
         .iter()

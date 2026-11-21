@@ -148,6 +148,12 @@ impl Script {
         self.step(json!({"sleep_ms": millis}))
     }
 
+    /// Copia para `to` o arquivo que a variável `var` do ambiente do agente aponta, como ele está
+    /// agora.
+    pub fn copy_env_file(self, var: &str, to: &std::path::Path) -> Self {
+        self.step(json!({"copy_env_file": {"var": var, "to": to}}))
+    }
+
     /// O processo morre com este código.
     pub fn exit(self, code: u8) -> Self {
         self.step(json!({"exit": code}))
