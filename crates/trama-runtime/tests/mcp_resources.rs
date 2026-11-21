@@ -581,3 +581,31 @@ async fn hooks_see_the_resource_tools_with_the_claude_code_names_and_fields() {
         answer(&server, "toolu_1")
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn user_prompt_submit_sees_the_prompt_as_typed_without_the_attached_resources() {
+    let server = TestServer::start().await;
+    server.reply(done());
+    let fake = notes();
+    let env = Env::new(&server).await;
+    let scratch = tempfile::tempdir().unwrap();
+    let seen = scratch.path().join("prompt.json");
+    let hook = hook_script(
+        scratch.path(),
+        "prompt.sh",
+        &format!("cat > '{}'", seen.display()),
+    );
+    instance_settings(
+        &env.instance(),
+        &json!({
+            "mcp": {"servers": {"fake": fake.entry()}},
+            "hooks": {"UserPromptSubmit": [{"hooks": [hook]}]},
+        }),
+    );
+
+    finish(env.start("Resuma @fake:file:///notas.md, por favor").await).await;
+
+    let input: Value = serde_json::from_slice(&std::fs::read(&seen).unwrap()).unwrap();
+    assert_eq!(input["prompt"], "Resuma @fake:file:///notas.md, por favor");
+    assert_eq!(prompt_blocks(&server, 0).len(), 2);
+}

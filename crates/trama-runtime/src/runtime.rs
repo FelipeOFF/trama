@@ -307,7 +307,7 @@ impl Runtime {
                 Ok((checkout.root, root))
             })
             .await?;
-        let (content, servers) =
+        let (attached, servers) =
             Box::pin(references::attached(&self.inner, None, &place, content)).await?;
         let (model, prepared) = self.prepare(place.clone(), None, requested).await?;
         let thread = ThreadId::new();
@@ -316,7 +316,7 @@ impl Runtime {
         let target = Target { thread, checkout };
         let hook_model = self.hook_model(thread, &place, &model, Some(&prepared));
         let expanded = self
-            .incoming(target, &place, provider, content, &events.0, &hook_model)
+            .incoming(target, &place, provider, attached, &events.0, &hook_model)
             .await?;
         let content = expanded.content;
         let turn = self
@@ -394,7 +394,7 @@ impl Runtime {
         target: Target,
         place: &(PathBuf, Option<PathBuf>),
         provider: bool,
-        content: Vec<ContentBlock>,
+        prompt: references::Attached,
         events: &mpsc::UnboundedSender<crate::TurnEvent>,
         model: &HookModel,
     ) -> Result<skill_command::Expanded, RuntimeError> {
@@ -404,13 +404,13 @@ impl Runtime {
                 &self.inner,
                 target.thread,
                 place,
-                content,
+                prompt,
                 events.clone(),
                 model,
             )
             .await?
         } else {
-            content
+            prompt.content
         };
         skill_command::expand(&self.inner, target, provider, content, events, model).await
     }
@@ -567,7 +567,7 @@ impl Runtime {
         let found = self.find(thread, true).await?;
         let events = mpsc::unbounded_channel();
         self.recovered(&found, &events.0).await;
-        let (content, _) = Box::pin(references::attached(
+        let (attached, _) = Box::pin(references::attached(
             &self.inner,
             Some(thread),
             &found.place,
@@ -588,7 +588,7 @@ impl Runtime {
                 target,
                 &found.place,
                 provider,
-                content,
+                attached,
                 &events.0,
                 &hook_model,
             )
@@ -635,7 +635,7 @@ impl Runtime {
         let requested = prompt.model().cloned();
         let content = prompt.into_content();
         let found = self.find(thread, false).await?;
-        let (content, _) = Box::pin(references::attached(
+        let (attached, _) = Box::pin(references::attached(
             &self.inner,
             Some(thread),
             &found.place,
@@ -667,7 +667,7 @@ impl Runtime {
                 target,
                 &found.place,
                 provider,
-                content,
+                attached,
                 &events.0,
                 &hook_model,
             )

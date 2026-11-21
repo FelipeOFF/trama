@@ -75,18 +75,51 @@ fn is_uri(text: &str) -> bool {
         })
 }
 
+/// O prompt com os resources citados anexados: os blocos que a pessoa escreveu, seguidos de um
+/// por resource.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Attached {
+    pub content: Vec<ContentBlock>,
+    /// Quantos blocos do começo de `content` a pessoa escreveu.
+    written: usize,
+}
+
+impl Attached {
+    /// O prompt sem resources anexados.
+    pub const fn plain(content: Vec<ContentBlock>) -> Self {
+        let written = content.len();
+        Self { content, written }
+    }
+
+    /// Os blocos que a pessoa escreveu, sem os resources anexados (I24).
+    pub fn written(&self) -> &[ContentBlock] {
+        &self.content[..self.written]
+    }
+}
+
 /// O prompt com os resources citados anexados, lidos dos servidores MCP da thread, ou, numa
 /// thread que ainda vai nascer, de servidores novos, devolvidos para ela. Os servidores só sobem
 /// quando o prompt cita um servidor declarado.
 pub async fn attached(
     inner: &Inner,
     thread: Option<ThreadId>,
+    places: &(PathBuf, Option<PathBuf>),
+    content: Vec<ContentBlock>,
+) -> Result<(Attached, Option<Arc<Servers>>), RuntimeError> {
+    let mut prompt = Attached::plain(content);
+    let servers = Box::pin(attach(inner, thread, places, &mut prompt.content)).await?;
+    Ok((prompt, servers))
+}
+
+async fn attach(
+    inner: &Inner,
+    thread: Option<ThreadId>,
     (checkout_root, workspace_root): &(PathBuf, Option<PathBuf>),
-    mut content: Vec<ContentBlock>,
-) -> Result<(Vec<ContentBlock>, Option<Arc<Servers>>), RuntimeError> {
-    let mut cited = mentions(&content);
+    content: &mut Vec<ContentBlock>,
+) -> Result<Option<Arc<Servers>>, RuntimeError> {
+    let mut cited = mentions(content);
     if cited.is_empty() {
-        return Ok((content, None));
+        return Ok(None);
     }
     let settings = McpSettings::read(&inner.live_settings(workspace_root.as_deref())?)?;
     let expansion = mcp::Expansion::of(inner, Some(checkout_root)).await;
@@ -98,7 +131,7 @@ pub async fn attached(
         .then(|| mcp::prompt_servers(inner, thread, checkout_root, (&list, settings.timeouts)))
         .flatten()
     else {
-        return Ok((content, None));
+        return Ok(None);
     };
     for Mention { server, uri } in cited {
         let connected = list
@@ -115,7 +148,7 @@ pub async fn attached(
             }
         }
     }
-    Ok((content, Some(servers)))
+    Ok(Some(servers))
 }
 
 #[cfg(test)]
