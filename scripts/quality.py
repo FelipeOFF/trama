@@ -217,11 +217,20 @@ def crate_sources(crates):
                    file.read_text(errors="replace"))
 
 
-def staged_files():
-    # No commit de um merge, o índice é comparado ao HEAD, o primeiro pai.
+def staged_files(base=None):
+    """Os arquivos do staged; com `base`, também os que mudaram desde esse commit.
+
+    Sem `base`, no commit de um merge, o índice é comparado ao HEAD, o primeiro pai."""
     output = capture("git", "-c", "core.quotePath=false", "diff", "--cached", "--name-only",
-                     "--no-renames", "-z")
+                     "--no-renames", "-z", *([base] if base else []))
     return [path for path in output.split("\0") if path]
+
+
+def staged_diff(base=None):
+    """O diff do staged, sem contexto; com `base`, desde esse commit."""
+    command = ["git", "-c", "core.quotePath=false", "diff", "--cached", "--no-ext-diff",
+               "--no-renames", "--unified=0", *([base] if base else [])]
+    return subprocess.check_output(command, cwd=ROOT, text=True, env=command_env(command))
 
 
 def classify(path, graph, links):
@@ -266,7 +275,7 @@ def validation_scope(staged, graph, links, force=None):
     return scope
 
 
-def scope_for(mode, graph, environ=os.environ):
+def scope_for(mode, graph, environ=os.environ, base=None):
     choice = environ.get("QUALITY_SCOPE", "")
     if choice not in ("", "workspace"):
         raise GateError(f"QUALITY_SCOPE={choice}: o único valor aceito é workspace.")
@@ -274,7 +283,62 @@ def scope_for(mode, graph, environ=os.environ):
         return validation_scope([], graph, {}, "modo full")
     if choice:
         return validation_scope([], graph, {}, "QUALITY_SCOPE=workspace")
-    return validation_scope(staged_files(), graph, embedded_links(crate_sources(graph)))
+    return validation_scope(staged_files(base), graph, embedded_links(crate_sources(graph)))
+
+
+def merging():
+    """Se o commit em preparo é um merge."""
+    command = ["git", "rev-parse", "-q", "--verify", "MERGE_HEAD"]
+    return subprocess.run(command, cwd=ROOT, env=command_env(command),
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+
+
+def merge_base(ref):
+    """O merge-base da ref com o commit em preparo e as pontas que entraram no cálculo.
+
+    Num merge, o commit que vai nascer tem o HEAD e o MERGE_HEAD como pais. O `git merge-base
+    A B C` calcula a base de A com esse merge hipotético, e o que a integração traz no merge
+    não conta como mudança do ticket."""
+    try:
+        commit = capture("git", "rev-parse", "-q", "--verify", "--end-of-options",
+                         f"{ref}^{{commit}}")
+    except subprocess.CalledProcessError:
+        raise GateError(f"QUALITY_COVERAGE_BASE={ref}: a ref não resolve para um "
+                        "commit.") from None
+    tips = ["HEAD", "MERGE_HEAD"] if merging() else ["HEAD"]
+    try:
+        return capture("git", "merge-base", commit, *tips), tips
+    except subprocess.CalledProcessError:
+        raise GateError(f"QUALITY_COVERAGE_BASE={ref}: a ref não tem merge-base com o "
+                        "HEAD.") from None
+
+
+def coverage_for(mode, environ=os.environ):
+    """Como o commit mede a cobertura: sobre o staged, desde o merge-base de uma ref ou adiada
+    para o fim do ticket."""
+    choice = environ.get("QUALITY_COVERAGE", "")
+    base = environ.get("QUALITY_COVERAGE_BASE", "")
+    if choice not in ("", "defer"):
+        raise GateError(f"QUALITY_COVERAGE={choice}: o único valor aceito é defer.")
+    if mode == "full":
+        if choice or base:
+            raise GateError("QUALITY_COVERAGE e QUALITY_COVERAGE_BASE só valem no modo commit; "
+                            "o full mede sempre a cobertura do workspace.")
+        return {"estado": "medida"}
+    if choice:
+        if merging():
+            raise GateError(
+                "QUALITY_COVERAGE=defer num commit de merge: o merge da ponta da integração é o "
+                "ponto de medir a cobertura de tudo o que o ticket mudou. Rode sem o defer e com "
+                "QUALITY_COVERAGE_BASE=feat/<integração>.")
+        if base:
+            raise GateError("QUALITY_COVERAGE_BASE vale só numa execução com cobertura; "
+                            "tire o QUALITY_COVERAGE=defer.")
+        return {"estado": "adiada"}
+    if not base:
+        return {"estado": "medida"}
+    commit, tips = merge_base(base)
+    return {"estado": "medida", "base": base, "merge-base": commit, "com": tips}
 
 
 def scope_targets(scope):
@@ -303,6 +367,19 @@ def scope_lines(scope):
     if scope["portão"]:
         lines.append(f"  Portão (testes Python): {listing(scope['portão'])}")
     return lines
+
+
+def coverage_lines(coverage):
+    """Como a cobertura foi medida, quando não é a do staged de hoje."""
+    if coverage.get("estado") == "adiada":
+        return ["Cobertura adiada (`QUALITY_COVERAGE=defer`): os testes rodam sem "
+                "instrumentação. O último commit do ticket mede a cobertura com "
+                "`QUALITY_COVERAGE_BASE`."]
+    if coverage.get("base"):
+        return [f"Cobertura das linhas mudadas desde `{coverage['base']}` "
+                f"(`QUALITY_COVERAGE_BASE`): merge-base `{coverage['merge-base']}`, calculado "
+                f"com o {' e o '.join(coverage['com'])}."]
+    return []
 
 
 def package_args(targets):
@@ -511,14 +588,18 @@ def nightly_check(out):
     return {"estado": "Miri em trama-core; FFI/rede fora do escopo", "saída": code}
 
 
-def helper_builds(out, report, helpers, integration_tests):
-    """Compila no build instrumentado os binários de fora do escopo que os testes sobem, pelo
-    primeiro teste de integração do crate dono, só listado: nenhum teste desse crate roda. O
-    `--no-report` não aceita `--no-clean`; o `cargo llvm-cov` do escopo limpa só os crates
-    dele, e os binários ficam."""
+INSTRUMENTED = ("cargo", "llvm-cov", "--no-report")
+PLAIN = ("cargo", "test")
+
+
+def helper_builds(out, report, helpers, integration_tests, build=INSTRUMENTED):
+    """Compila no build dos testes (`build`: o instrumentado ou o comum) os binários de fora do
+    escopo que os testes sobem, pelo primeiro teste de integração do crate dono, só listado:
+    nenhum teste desse crate roda. O `--no-report` não aceita `--no-clean`; o `cargo llvm-cov`
+    do escopo limpa só os crates dele, e os binários ficam."""
     for owner, names in helpers.items():
         say(f"Binários de teste de {owner} para o escopo: {', '.join(names)}.")
-        code = run(["cargo", "llvm-cov", "--no-report", "-p", owner,
+        code = run([*build, "-p", owner,
                     "--test", integration_tests[owner], "--locked", "--", "--list"],
                    out / f"binarios-{owner}.log", heavy=True)
         if code:
@@ -527,17 +608,37 @@ def helper_builds(out, report, helpers, integration_tests):
     return 0
 
 
-def coverage_check(out, diff, report, targets, helpers=None, integration_tests=None):
-    """Testes instrumentados pelo llvm-cov e cobertura mínima nos crates do escopo."""
+def suite_results(log, code):
+    text = log.read_text()
+    return {"aprovados": sum(map(int, re.findall(r"test result: ok\. (\d+) passed", text))),
+            "ignorados": sum(map(int, re.findall(r"; (\d+) ignored;", text))), "saída": code}
+
+
+def plain_tests(out, report, targets, helpers=None, integration_tests=None):
+    """Os testes do escopo sem instrumentação, com a cobertura adiada para o fim do ticket. O
+    `--tests` repete a seleção de alvos que o `cargo llvm-cov` faz sozinho: sem doctests."""
+    if helpers and helper_builds(out, report, helpers, integration_tests, PLAIN):
+        report["testes"] = "não executados: os binários de teste de outro crate não compilaram"
+        return 1
+    tests = run([*PLAIN, *package_args(targets), "--locked", "--tests"], out / "testes.log",
+                heavy=True)
+    report["testes"] = suite_results(out / "testes.log", tests)
+    if tests:
+        report["falhas"].append("testes")
+    return tests
+
+
+def coverage_check(out, diff, report, targets, helpers=None, integration_tests=None,
+                   base=None):
+    """Testes instrumentados pelo llvm-cov e cobertura mínima nos crates do escopo e nas linhas
+    do diff, que vai desde o merge-base de `base` quando há uma."""
     crates = CRATES if targets is None else targets
     if helpers and helper_builds(out, report, helpers, integration_tests):
         report["testes"] = "não executados: os binários de teste de outro crate não compilaram"
         return 1
     tests = run(["cargo", "llvm-cov", *package_args(targets), "--locked", "--lcov",
                  "--output-path", str(out / "coverage.lcov")], out / "testes.log", heavy=True)
-    log = (out / "testes.log").read_text()
-    report["testes"] = {"aprovados": sum(map(int, re.findall(r"test result: ok\. (\d+) passed", log))),
-                        "ignorados": sum(map(int, re.findall(r"; (\d+) ignored;", log))), "saída": tests}
+    report["testes"] = suite_results(out / "testes.log", tests)
     if tests:
         report["falhas"].append("testes/cobertura")
     if (out / "coverage.lcov").exists():
@@ -550,7 +651,8 @@ def coverage_check(out, diff, report, targets, helpers=None, integration_tests=N
         (out / "linhas-sem-cobertura.txt").write_text("\n".join(missing))
         (out / "diff-sem-cobertura.txt").write_text("\n".join(diff_missing))
         scope = "workspace" if targets is None else "dos crates afetados"
-        for name, values in ((scope, stats), ("staged", changed)):
+        lines_name = f"desde {base}" if base else "staged"
+        for name, values in ((scope, stats), (lines_name, changed)):
             hit, total = map(sum, zip(*values.values()))
             say(f"Cobertura {name}: {hit}/{total}" + (f" ({ratio(hit, total):.2f}%)." if total else " (sem linhas executáveis)."))
             if (total and hit * 100 < total * MIN_COVERAGE) or (name == scope and not total):
@@ -558,10 +660,13 @@ def coverage_check(out, diff, report, targets, helpers=None, integration_tests=N
     return tests
 
 
-def crate_checks(mode, out, diff, report, targets, helpers=None, integration_tests=None):
+def crate_checks(mode, out, diff, report, targets, helpers=None, integration_tests=None,
+                 coverage=None):
     """Clippy e testes nos crates do escopo; devolve a saída dos testes, ou None sem crate.
-    `helpers` são os binários de outros crates que os testes do escopo sobem, e
-    `integration_tests`, o teste de integração que os compila em cada crate dono."""
+    `helpers` são os binários de outros crates que os testes do escopo sobem;
+    `integration_tests`, o teste de integração que os compila em cada crate dono; e `coverage`,
+    a medição que `coverage_for` escolheu (sem ela, a cobertura do staged)."""
+    coverage = coverage or {"estado": "medida"}
     if targets == ():
         say("Clippy e llvm-cov pulados: nenhum crate afetado.")
         report["testes"] = "não executados: nenhum crate afetado"
@@ -574,7 +679,10 @@ def crate_checks(mode, out, diff, report, targets, helpers=None, integration_tes
     report["lints"] = diagnostics(out / "clippy.jsonl")
     if clippy or report["lints"]:
         report["falhas"].append("clippy")
-    return coverage_check(out, diff, report, targets, helpers, integration_tests)
+    if coverage["estado"] == "adiada":
+        return plain_tests(out, report, targets, helpers, integration_tests)
+    return coverage_check(out, diff, report, targets, helpers, integration_tests,
+                          coverage.get("base"))
 
 
 def summary(report, out, path):
@@ -582,14 +690,19 @@ def summary(report, out, path):
             f"Commit de referência: `{report['referência']}`.",
             f"Modo: `{report['modo']}`. Relatórios: `{out.relative_to(ROOT)}`.", ""]
     first, *details = scope_lines(report["escopo"])
+    coverage = report.get("medição", {})
+    measured = coverage_lines(coverage)
+    deferred = coverage.get("estado") == "adiada"
     rows += [first, "", *(f"- {line.strip()}" for line in details), *([""] if details else []),
+             *measured, *([""] if measured else []),
              "| Crate | Lints | Funções > 15 | Linhas cobertas | Mutação |",
              "|---|---:|---:|---:|---|"]
     for crate in CRATES:
         lint = sum(f"/{crate}/" in d["arquivo"] for d in report["lints"])
         complexity_count = sum(f"/{crate}/" in d["arquivo"] for d in report["complexidade"])
         hit, total = report.get("cobertura", {}).get(crate, [0, 0])
-        cov = f"{hit}/{total} ({ratio(hit, total):.2f}%)" if total else "não medida"
+        cov = (f"{hit}/{total} ({ratio(hit, total):.2f}%)" if total
+               else "adiada" if deferred else "não medida")
         mut = report.get("mutação", {}).get(crate, {})
         outcome = mut.get("resultado", {})
         counts = {key: outcome.get(key) for key in ("caught", "missed", "timeout", "unviable", "total_mutants")}
@@ -606,6 +719,15 @@ def summary(report, out, path):
              "## Lints", "", "```json", json.dumps(report["lints"], ensure_ascii=False, indent=2), "```", ""]
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("\n".join(rows))
+
+
+def verdict(report):
+    """A última linha do portão e o código de saída."""
+    deferred = report.get("medição", {}).get("estado") == "adiada"
+    if report["falhas"]:
+        return ("Portão reprovado: " + ", ".join(report["falhas"]) + "."
+                + (" Cobertura adiada." if deferred else ""), 1)
+    return ("Portão aprovado, com a cobertura adiada." if deferred else "Portão aprovado.", 0)
 
 
 def main():
@@ -636,22 +758,22 @@ def main():
     metadata = workspace_metadata()
     graph = workspace_graph(metadata)
     CRATES = ordered(graph)
-    scope = scope_for(args.mode, graph)
+    coverage = coverage_for(args.mode)
+    base = coverage.get("merge-base")
+    scope = scope_for(args.mode, graph, base=base)
     targets = scope_targets(scope)
     binaries, integration_tests = workspace_binaries(metadata)
     helpers = helper_binaries(targets, binaries, crate_sources(targets or ()))
-    for line in scope_lines(scope):
-        say(line)
+    for line in scope_lines(scope) + coverage_lines(coverage):
+        say(line.replace("`", ""))
     out = ROOT / "target/quality" / time.strftime("%Y%m%d-%H%M%S")
     out.mkdir(parents=True)
-    diff = out / "staged.diff"
-    diff.write_text(subprocess.check_output(
-        ["git", "-c", "core.quotePath=false", "diff", "--cached", "--no-ext-diff",
-         "--no-renames", "--unified=0"], cwd=ROOT, text=True))
+    diff = out / ("base.diff" if base else "staged.diff")
+    diff.write_text(staged_diff(base))
     staged_tree = capture("git", "write-tree")
     report = {"modo": args.mode, "referência": capture("git", "rev-parse", "HEAD"),
-              "staged": staged_tree, "escopo": scope, "falhas": [], "lints": [],
-              "complexidade": [], "binários": helpers}
+              "staged": staged_tree, "escopo": scope, "medição": coverage, "falhas": [],
+              "lints": [], "complexidade": [], "binários": helpers}
     if run([sys.executable, "-m", "unittest", "discover", "-s", "scripts", "-p", "test_*.py"],
            out / "script-testes.log"):
         report["falhas"].append("regressões do script")
@@ -667,7 +789,8 @@ def main():
     report["complexidade"] = complexity(metrics)
     if report["complexidade"]:
         report["falhas"].append("complexidade")
-    tests = crate_checks(args.mode, out, diff, report, targets, helpers, integration_tests)
+    tests = crate_checks(args.mode, out, diff, report, targets, helpers, integration_tests,
+                         coverage)
     if args.mode == "full":
         if tests == 0:
             report["mutação"] = mutations(args, out, diff)
@@ -689,11 +812,9 @@ def main():
     if args.report:
         summary(report, out, args.report)
     say(f"Relatório: {out.relative_to(ROOT) / 'resultado.md'}")
-    if report["falhas"]:
-        say("Portão reprovado: " + ", ".join(report["falhas"]) + ".")
-        return 1
-    say("Portão aprovado.")
-    return 0
+    message, code = verdict(report)
+    say(message)
+    return code
 
 
 if __name__ == "__main__":

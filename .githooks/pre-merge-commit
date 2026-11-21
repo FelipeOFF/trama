@@ -1,0 +1,4 @@
+#!/bin/sh
+# Um merge sem conflito commita sem chamar o pre-commit; este hook roda o mesmo portão.
+set -eu
+exec "$(dirname "$0")/pre-commit"
