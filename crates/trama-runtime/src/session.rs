@@ -5,7 +5,7 @@
 //! uma vez por thread em cada processo: `startup` no primeiro turno da thread e `resume` nos
 //! outros. Ele dispara também depois de cada compactação da thread, com `compact`. O contexto dos
 //! hooks entra numa mensagem `user` do turno, que o request seguinte já leva: no começo do turno,
-//! ou logo depois do marcador da compactação. A compactação nativa chega dentro de uma resposta,
+//! antes do prompt, como no Claude Code, ou logo depois do marcador da compactação. A compactação nativa chega dentro de uma resposta,
 //! e o `SessionStart` dela espera o começo da rodada seguinte da thread no processo, para o
 //! contexto não ficar no meio da resposta. Numa thread de agente externo, os hooks são do agente
 //! (I49).
@@ -126,7 +126,7 @@ impl Sessions {
 /// Dispara, no começo da rodada, o `SessionStart` que a thread espera: na primeira rodada dela no
 /// processo, com `startup` no primeiro turno dela e `resume` nos outros, e depois de uma
 /// compactação nativa, com `compact`. O hook do começo da thread vê o transcript com o prompt do
-/// turno.
+/// turno, e o contexto dele entra antes do prompt.
 pub async fn start(context: &TurnContext) -> Result<(), RuntimeError> {
     let thread = context.turn.thread_id;
     let place = Place {
@@ -142,10 +142,10 @@ pub async fn start(context: &TurnContext) -> Result<(), RuntimeError> {
         if declares(&context.hooks, HookEvent::SessionStart) {
             transcript::sync(&context.inner, thread).await;
         }
-        fire(context, source).await?;
+        fire(context, source, Spot::Start).await?;
     }
     if context.inner.sessions.take_compacted(thread) {
-        fire(context, "compact").await?;
+        fire(context, "compact", Spot::End).await?;
     }
     Ok(())
 }
@@ -153,10 +153,23 @@ pub async fn start(context: &TurnContext) -> Result<(), RuntimeError> {
 /// Dispara o `SessionStart` com `compact` logo depois de uma compactação da thread e devolve a
 /// mensagem com o contexto dos hooks, que entra depois do marcador.
 pub async fn after_compaction(context: &TurnContext) -> Result<Option<Message>, RuntimeError> {
-    fire(context, "compact").await
+    fire(context, "compact", Spot::End).await
 }
 
-async fn fire(context: &TurnContext, source: &str) -> Result<Option<Message>, RuntimeError> {
+/// Onde a mensagem com o contexto dos hooks entra no turno.
+#[derive(Debug, Clone, Copy)]
+enum Spot {
+    /// No começo, antes do prompt.
+    Start,
+    /// No fim, depois do que o turno já tem.
+    End,
+}
+
+async fn fire(
+    context: &TurnContext,
+    source: &str,
+    spot: Spot,
+) -> Result<Option<Message>, RuntimeError> {
     if !declares(&context.hooks, HookEvent::SessionStart) {
         return Ok(None);
     }
@@ -195,8 +208,9 @@ async fn fire(context: &TurnContext, source: &str) -> Result<Option<Message>, Ru
     let message = context
         .inner
         .db
-        .write(thread, move |db, version| {
-            db.append_message(turn, Role::User, content.clone(), version)
+        .write(thread, move |db, version| match spot {
+            Spot::Start => db.prepend_message(turn, Role::User, content.clone(), version),
+            Spot::End => db.append_message(turn, Role::User, content.clone(), version),
         })
         .await?;
     Ok(Some(message))

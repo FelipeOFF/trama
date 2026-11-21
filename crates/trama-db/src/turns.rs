@@ -789,6 +789,49 @@ impl Db {
         })
     }
 
+    /// Grava uma mensagem no começo de um turno aberto, antes das que ele já tem, como o contexto
+    /// do `SessionStart`, que no Claude Code vem antes do prompt. As outras mensagens do turno
+    /// descem uma posição, na mesma ordem.
+    pub fn prepend_message(
+        &mut self,
+        turn: TurnId,
+        role: Role,
+        content: Vec<ContentBlock>,
+        expected: MutationVersion,
+    ) -> Result<Message, DbError> {
+        let content = self.redacted(content);
+        self.write(|tx, clock| {
+            let now = clock.now();
+            let current = load_open_turn(tx, turn)?;
+            claim_version(tx, current.thread_id, expected, now)?;
+            // O `seq` é único no turno: as mensagens passam primeiro para depois da última, e
+            // depois voltam uma posição abaixo de onde estavam.
+            let count: u32 = tx.query_row(
+                "SELECT COALESCE(MAX(seq) + 1, 0) FROM messages WHERE turn_id = ?1",
+                [turn.as_bytes()],
+                |row| row.get(0),
+            )?;
+            tx.execute(
+                "UPDATE messages SET seq = seq + ?2 + 1 WHERE turn_id = ?1",
+                params![turn.as_bytes(), count],
+            )?;
+            tx.execute(
+                "UPDATE messages SET seq = seq - ?2 WHERE turn_id = ?1",
+                params![turn.as_bytes(), count],
+            )?;
+            let mut messages = insert_messages(tx, &current, role, &[content], now)?;
+            let mut message = messages
+                .pop()
+                .ok_or_else(|| unknown("messages", "nenhuma mensagem gravada"))?;
+            tx.execute(
+                "UPDATE messages SET seq = 0 WHERE id = ?1",
+                [message.id.as_bytes()],
+            )?;
+            message.seq = 0;
+            Ok(message)
+        })
+    }
+
     /// Troca no lugar o conteúdo de uma mensagem de um turno aberto, como o parcial da resposta
     /// que chega em stream (H20). A mensagem fica na mesma posição e com o mesmo instante de
     /// criação.

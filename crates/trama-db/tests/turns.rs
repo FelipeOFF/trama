@@ -784,3 +784,65 @@ fn a_turn_stored_with_auth_before_the_m3_reads_as_authentication_and_the_others_
         .unwrap();
     assert_eq!(next.index as usize, old.len());
 }
+
+#[test]
+fn a_message_put_at_the_start_of_an_open_turn_comes_before_the_ones_it_has() {
+    let mut env = env();
+    let thread = env.thread();
+    let (turn, prompt) = env
+        .db
+        .submit_prompt(
+            thread.id,
+            text("o prompt"),
+            model(),
+            thread.mutation_version,
+        )
+        .unwrap()
+        .turn()
+        .unwrap();
+    let version = env.version(&thread);
+    env.db
+        .append_message(turn.id, Role::User, text("da fila"), version)
+        .unwrap();
+    let version = env.version(&thread);
+
+    let first = env
+        .db
+        .prepend_message(turn.id, Role::User, text("o contexto"), version)
+        .unwrap();
+
+    let transcript = env.db.load_transcript(thread.id).unwrap();
+    let messages = &transcript.turns[0].messages;
+    let texts: Vec<&[ContentBlock]> = messages
+        .iter()
+        .map(|message| message.content.as_slice())
+        .collect();
+    assert_eq!(
+        texts,
+        [
+            text("o contexto").as_slice(),
+            text("o prompt").as_slice(),
+            text("da fila").as_slice(),
+        ]
+    );
+    assert_eq!(messages[0].id, first.id);
+    assert_eq!(first.seq, 0);
+    assert_eq!(messages[1].id, prompt.id);
+    let seqs: Vec<u32> = messages.iter().map(|message| message.seq).collect();
+    assert_eq!(seqs, [0, 1, 2]);
+    assert!(matches!(
+        env.db
+            .prepend_message(turn.id, Role::User, text("velha"), version),
+        Err(DbError::Conflict { .. })
+    ));
+    let version = env.version(&thread);
+    env.db
+        .advance_turn(turn.id, TurnState::Cancelled, None, version)
+        .unwrap();
+    let version = env.version(&thread);
+    assert!(
+        env.db
+            .prepend_message(turn.id, Role::User, text("tarde"), version)
+            .is_err()
+    );
+}

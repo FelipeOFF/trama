@@ -404,7 +404,7 @@ async fn prompted(runtime: &Runtime, thread: ThreadId, text: &str) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_new_thread_fires_session_start_with_startup_and_its_context_opens_the_turn() {
+async fn a_new_thread_fires_session_start_with_startup_and_its_context_comes_before_the_prompt() {
     let scene = Scene::new().await;
     let inputs = scene.scratch("start.jsonl");
     scene.hooks(&json!({ "SessionStart": [{
@@ -425,10 +425,10 @@ async fn a_new_thread_fires_session_start_with_startup_and_its_context_opens_the
     assert_eq!(
         sent(&scene, 0),
         [
-            json!({ "role": "user", "content": [{ "type": "text", "text": "Olá" }] }),
             json!({ "role": "user", "content": [
                 { "type": "text", "text": session_reminder("Contexto do projeto") },
             ] }),
+            json!({ "role": "user", "content": [{ "type": "text", "text": "Olá" }] }),
         ]
     );
 }
