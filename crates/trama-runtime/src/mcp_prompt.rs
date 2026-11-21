@@ -2,7 +2,8 @@
 //! do M4b), como uma skill que só ela invoca.
 //!
 //! O comando é um prompt quando o servidor está declarado no checkout, com o nome que conecta ou
-//! um dos outros nomes do mesmo endpoint, e lista o prompt; senão, ele segue literal, como um
+//! um dos outros nomes do mesmo endpoint, e lista o prompt; o servidor é o do nome mais longo que
+//! começa o comando seguido de `:`, como no `@servidor:uri`. Senão, ele segue literal, como um
 //! `/nome` que não é skill. Os servidores sobem só quando o comando cita um servidor declarado. As
 //! palavras dos argumentos, separadas como no shell, vão para os campos do prompt na ordem em que
 //! o servidor os lista, e o último campo leva o resto delas; falta de um campo obrigatório recusa
@@ -37,13 +38,13 @@ pub async fn find(
     settings: &Settings,
     name: &str,
 ) -> Result<Option<Found>, RuntimeError> {
-    let Some((server, prompt)) = name.rsplit_once(':') else {
+    if !name.contains(':') {
         return Ok(None);
-    };
+    }
     let mcp = McpSettings::read(settings)?;
     let expansion = mcp::Expansion::of(inner, Some(root)).await;
     let list = Box::pin(mcp.resolve(&expansion, inner.home.as_deref(), Some(root))).await;
-    let Some(declared) = list.named(server).filter(|_| list.enabled) else {
+    let Some((declared, prompt)) = list.prefixed(name).filter(|_| list.enabled) else {
         return Ok(None);
     };
     let server = declared.name.clone();

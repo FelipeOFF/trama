@@ -49,6 +49,9 @@ pub struct McpSettings {
     /// Os servidores declarados que ficam de fora, como um SSE, cada um com o arquivo e o
     /// motivo.
     pub left_out: Vec<String>,
+    /// Os nomes desses servidores, que ficam reservados: uma fonte mais distante não entra no
+    /// lugar deles (I27).
+    refused: Vec<String>,
     /// O [`DISABLED_MCPJSON_SERVERS_SETTING`] de todos os arquivos.
     disabled: Vec<String>,
     /// O que as settings decidem dos plugins; `None` com as fontes do Claude Code desligadas, em
@@ -64,6 +67,7 @@ impl Default for McpSettings {
             servers: Vec::new(),
             timeouts: Timeouts::default(),
             left_out: Vec::new(),
+            refused: Vec::new(),
             disabled: Vec::new(),
             plugins: None,
         }
@@ -93,6 +97,39 @@ impl McpList {
             .iter()
             .find(|server| server.name == name || server.aliases.iter().any(|alias| alias == name))
     }
+
+    /// Os nomes que valem para os servidores: o com que cada um conecta e os outros do mesmo
+    /// endpoint.
+    pub fn names(&self) -> Vec<&str> {
+        self.servers
+            .iter()
+            .flat_map(|server| {
+                std::iter::once(server.name.as_str())
+                    .chain(server.aliases.iter().map(String::as_str))
+            })
+            .collect()
+    }
+
+    /// O servidor do texto `servidor:resto`, como o `/servidor:prompt` e o `@servidor:uri`, com o
+    /// resto: o do nome mais longo que começa o texto seguido de `:` (#94), para o nome de um
+    /// servidor de plugin, `plugin:<plugin>:<servidor>`, valer inteiro.
+    pub fn prefixed<'a>(&self, text: &'a str) -> Option<(&McpServer, &'a str)> {
+        let name = longest_prefix(text, self.names())?;
+        Some((self.named(name)?, &text[name.len() + 1..]))
+    }
+}
+
+/// O nome em `names` mais longo que começa o texto seguido de `:`.
+pub fn longest_prefix<'n>(text: &str, names: impl IntoIterator<Item = &'n str>) -> Option<&'n str> {
+    names
+        .into_iter()
+        .filter(|name| {
+            !name.is_empty()
+                && text
+                    .strip_prefix(name)
+                    .is_some_and(|rest| rest.starts_with(':'))
+        })
+        .max_by_key(|name| name.len())
 }
 
 impl McpSettings {
@@ -161,6 +198,7 @@ impl McpSettings {
             }
             Err(McpRefusal::Unsupported(reason)) => {
                 self.left_out.push(left_out(name, file, &reason));
+                self.refused.push(name.to_owned());
             }
             Err(McpRefusal::Invalid(message)) => {
                 return Err(SettingsError::invalid(&path.join("."), file, message));
@@ -183,6 +221,7 @@ impl McpSettings {
         for server in &self.servers {
             declared.push(&server.origin, &server.name, server.endpoint.clone());
         }
+        declared.names.extend(self.refused.iter().cloned());
         if let Some(plugins) = &self.plugins {
             let homes = home.map(Homes::new);
             let claude = ClaudeSettings::read(homes.as_ref(), checkout);
@@ -233,7 +272,8 @@ impl Declared {
     }
 
     /// Põe os servidores aprovados da fonte cujo nome nenhuma fonte mais próxima declarou; os
-    /// que não valem ficam de fora, com o problema.
+    /// que não valem ficam de fora, com o problema, e o nome deles fica reservado, como no Claude
+    /// Code, onde a entrada da fonte mais próxima vale inteira mesmo quando ele não a conecta.
     fn add(
         &mut self,
         problems: &mut Vec<String>,
@@ -246,11 +286,14 @@ impl Declared {
             }
             match endpoint(name, declaration) {
                 Ok(endpoint) => self.push(&source.origin, name, endpoint),
-                Err(refusal) => problems.push(left_out(
-                    name,
-                    Some(source.origin.file()),
-                    &refusal.to_string(),
-                )),
+                Err(refusal) => {
+                    self.names.insert(name.clone());
+                    problems.push(left_out(
+                        name,
+                        Some(source.origin.file()),
+                        &refusal.to_string(),
+                    ));
+                }
             }
         }
     }

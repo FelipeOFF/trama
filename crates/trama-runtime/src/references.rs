@@ -1,7 +1,8 @@
 //! As referências do prompt (I39). No M4b, o `@` só anexa resources MCP:
 //! `@servidor:protocolo://caminho`, no início de uma linha ou depois de um espaço, como no Claude
-//! Code. Cada resource citado de um servidor declarado é lido antes de o prompt ser gravado e
-//! entra como um bloco de texto depois dos da pessoa; um que não pôde ser lido recusa o prompt.
+//! Code, com o servidor pelo nome conhecido mais longo antes do `:`. Cada resource citado de um
+//! servidor declarado é lido antes de o prompt ser gravado e entra como um bloco de texto depois
+//! dos da pessoa; um que não pôde ser lido recusa o prompt.
 //! Qualquer outro `@` segue literal: os arquivos e os ambientes ficam para o M6 (#72).
 
 use std::path::PathBuf;
@@ -25,39 +26,54 @@ pub struct Mention {
     pub uri: String,
 }
 
-/// Os resources citados nos textos do prompt, na ordem em que aparecem e sem repetição.
-pub fn mentions(content: &[ContentBlock]) -> Vec<Mention> {
+/// Os resources citados nos textos do prompt, na ordem em que aparecem e sem repetição, dos
+/// servidores com os nomes em `servers`. O servidor de uma citação é o do nome mais longo que
+/// começa o texto depois do `@` seguido de `:`, como no `/servidor:prompt` (#94), para o nome de
+/// um servidor de plugin, `plugin:<plugin>:<servidor>`, valer inteiro.
+pub fn mentions(content: &[ContentBlock], servers: &[&str]) -> Vec<Mention> {
     let mut found: Vec<Mention> = Vec::new();
-    for block in content {
-        let ContentBlock::Text { text } = block else {
+    for token in content.iter().flat_map(tokens) {
+        let Some(server) = mcp::longest_prefix(token, servers.iter().copied()) else {
             continue;
         };
-        for mention in in_text(text) {
-            if !found.contains(&mention) {
-                found.push(mention);
-            }
+        let uri = &token[server.len() + 1..];
+        let mention = Mention {
+            server: server.to_owned(),
+            uri: uri.to_owned(),
+        };
+        if is_uri(uri) && !found.contains(&mention) {
+            found.push(mention);
         }
     }
     found
 }
 
-fn in_text(text: &str) -> impl Iterator<Item = Mention> + '_ {
-    text.match_indices('@').filter_map(|(at, _)| {
-        if text[..at]
-            .chars()
-            .next_back()
-            .is_some_and(|before| !before.is_whitespace())
-        {
-            return None;
-        }
-        let rest = &text[at + 1..];
-        let token = &rest[..rest.find(char::is_whitespace).unwrap_or(rest.len())];
-        let (server, uri) = token.trim_end_matches(TRAILING).split_once(':')?;
-        (!server.is_empty() && is_uri(uri)).then(|| Mention {
-            server: server.to_owned(),
-            uri: uri.to_owned(),
+/// Se o prompt pode citar um resource: um `@` seguido de um texto com `://`.
+fn cites(content: &[ContentBlock]) -> bool {
+    content
+        .iter()
+        .flat_map(tokens)
+        .any(|token| token.contains("://"))
+}
+
+/// O texto depois de cada `@` de um bloco de texto, no início de uma linha ou depois de um espaço,
+/// até o espaço seguinte e sem a pontuação do fim.
+fn tokens(block: &ContentBlock) -> Vec<&str> {
+    let ContentBlock::Text { text } = block else {
+        return Vec::new();
+    };
+    text.match_indices('@')
+        .filter(|(at, _)| {
+            text[..*at]
+                .chars()
+                .next_back()
+                .is_none_or(char::is_whitespace)
         })
-    })
+        .map(|(at, _)| {
+            let rest = &text[at + 1..];
+            rest[..rest.find(char::is_whitespace).unwrap_or(rest.len())].trim_end_matches(TRAILING)
+        })
+        .collect()
 }
 
 /// Se o texto é um URI com protocolo e `//`: um esquema que começa com letra e segue com letras,
@@ -117,8 +133,7 @@ async fn attach(
     (checkout_root, workspace_root): &(PathBuf, Option<PathBuf>),
     content: &mut Vec<ContentBlock>,
 ) -> Result<Option<Arc<Servers>>, RuntimeError> {
-    let mut cited = mentions(content);
-    if cited.is_empty() {
+    if !cites(content) {
         return Ok(None);
     }
     let settings = McpSettings::read(&inner.live_settings(workspace_root.as_deref())?)?;
@@ -126,7 +141,11 @@ async fn attach(
     let list = settings
         .resolve(&expansion, inner.home.as_deref(), Some(checkout_root))
         .await;
-    cited.retain(|mention| list.enabled && list.named(&mention.server).is_some());
+    let cited = if list.enabled {
+        mentions(content, &list.names())
+    } else {
+        Vec::new()
+    };
     let Some(servers) = (!cited.is_empty())
         .then(|| mcp::prompt_servers(inner, thread, checkout_root, (&list, settings.timeouts)))
         .flatten()

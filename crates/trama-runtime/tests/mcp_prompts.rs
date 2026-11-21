@@ -155,6 +155,31 @@ async fn a_prompt_the_person_invokes_brings_its_messages_with_the_arguments_in_i
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_server_of_the_command_is_the_longest_known_name_before_the_prompt() {
+    let scene = Scene::new().await;
+    let fake = FakeServer::new().prompt(json!({
+        "name": "revisar:rapido",
+        "description": "Revisa depressa.",
+        "messages": [{"role": "user", "content": {"type": "text", "text": "Revise depressa."}}],
+    }));
+    scene.settings(&[("fake", &fake)], &json!({}));
+
+    scene.turn("/fake:revisar:rapido").await;
+
+    assert_eq!(
+        scene.prompt(0),
+        [
+            "/fake:revisar:rapido".to_owned(),
+            invoked("fake:revisar:rapido", "Revise depressa."),
+        ]
+    );
+    assert_eq!(
+        fake.prompts(),
+        [json!({"name": "revisar:rapido", "arguments": {}})]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_words_past_the_last_argument_go_with_it_and_a_missing_required_one_refuses() {
     let scene = Scene::new().await;
     let fake = reviewing();

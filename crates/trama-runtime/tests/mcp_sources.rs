@@ -352,6 +352,60 @@ async fn what_is_wrong_in_the_claude_code_files_is_left_out_with_a_problem() {
     }
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_entry_of_the_closest_source_keeps_its_name_from_the_farther_ones() {
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    instance_settings(
+        &env.instance(),
+        &json!({"mcp": {"servers": {"docs": {"type": "sse", "url": "https://docs.example/sse"}}}}),
+    );
+    write(
+        &env.project().join(".mcp.json"),
+        &json!({"mcpServers": {"docs": stdio("docs-projeto"), "vazio": {}}}),
+    );
+    claude_json(
+        &env,
+        &json!({
+            "docs": stdio("docs-usuario"),
+            "ws": stdio("ws-usuario"),
+            "vazio": stdio("vazio-usuario"),
+            "bom": stdio("bom"),
+        }),
+        &json!({"ws": {"type": "ws", "url": "wss://ws.example/mcp"}}),
+    );
+
+    let list = listed(&env).await;
+
+    assert_eq!(
+        summary(&list.servers),
+        [("bom".to_owned(), "claude_user", "bom".to_owned())]
+    );
+    for (name, file, reason) in [
+        (
+            "docs",
+            env.instance().join("settings.json"),
+            "o transporte SSE, que o MCP deixou de usar, não é falado pelo Trama; use `http`",
+        ),
+        (
+            "ws",
+            env.home().join(".claude.json"),
+            "o transporte WebSocket não é falado pelo Trama",
+        ),
+        (
+            "vazio",
+            checkout(&env).join(".mcp.json"),
+            "falta o `command` de um servidor stdio ou o `url` de um servidor http",
+        ),
+    ] {
+        let expected = format!(
+            "o servidor MCP `{name}` em {} fica de fora: {reason}",
+            file.display()
+        );
+        assert!(list.problems.contains(&expected), "{:?}", list.problems);
+    }
+}
+
 /// Instala o plugin `id` (`nome@marketplace`) no cache, com os arquivos dados, e o registra no
 /// escopo do usuário. Devolve a raiz.
 fn install(env: &Env, id: &str, files: &[(&str, Value)]) -> PathBuf {
@@ -426,6 +480,29 @@ async fn a_server_of_an_enabled_plugin_connects_with_the_plugin_folders() {
             .collect::<Vec<_>>(),
         ["plugin:kit:extra"]
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reference_to_a_plugin_server_matches_the_longest_known_name() {
+    let server = TestServer::start().await;
+    server.reply(done());
+    let env = Env::new(&server).await;
+    let fake = FakeServer::new().resource("file:///notas.md", "text/markdown", "Comprar pão.");
+    install(
+        &env,
+        "kit@loja",
+        &[
+            (".claude-plugin/plugin.json", json!({"name": "kit"})),
+            (".mcp.json", json!({"mcpServers": {"extra": fake.entry()}})),
+        ],
+    );
+
+    finish(env.start("Resuma @plugin:kit:extra:file:///notas.md").await).await;
+
+    assert_eq!(fake.reads(), [json!({"uri": "file:///notas.md"})]);
+    let request = server.requests()[0].json();
+    let prompt = request["messages"][0]["content"].to_string();
+    assert!(prompt.contains("Comprar pão."), "{prompt}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

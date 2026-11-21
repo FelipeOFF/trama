@@ -3,9 +3,16 @@ use trama_core::ContentBlock;
 use super::*;
 
 fn cited(text: &str) -> Vec<(String, String)> {
-    mentions(&[ContentBlock::Text {
-        text: text.to_owned(),
-    }])
+    cited_of(text, &["fake"])
+}
+
+fn cited_of(text: &str, servers: &[&str]) -> Vec<(String, String)> {
+    mentions(
+        &[ContentBlock::Text {
+            text: text.to_owned(),
+        }],
+        servers,
+    )
     .into_iter()
     .map(|mention| (mention.server, mention.uri))
     .collect()
@@ -77,10 +84,24 @@ fn cada_resource_entra_uma_vez_na_ordem_dos_textos() {
         },
     ];
 
-    let found: Vec<String> = mentions(&content)
+    let found: Vec<String> = mentions(&content, &["a", "b", "c"])
         .into_iter()
         .map(|mention| format!("{}:{}", mention.server, mention.uri))
         .collect();
 
     assert_eq!(found, ["b:x://2", "a:x://1", "a:x://4"]);
+}
+
+#[test]
+fn o_servidor_e_o_nome_conhecido_mais_longo_antes_do_uri() {
+    let servers = ["plugin", "plugin:kit:extra"];
+
+    assert_eq!(
+        cited_of("@plugin:kit:extra:file:///a.md", &servers),
+        [("plugin:kit:extra".to_owned(), "file:///a.md".to_owned())]
+    );
+    assert_eq!(
+        cited_of("@plugin:file:///b.md @outro:file:///c.md", &servers),
+        [("plugin".to_owned(), "file:///b.md".to_owned())]
+    );
 }
