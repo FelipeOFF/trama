@@ -155,6 +155,13 @@ impl<O: Write, E: Write> Output<O, E> {
                 self.close_line();
                 self.note(hook_notice(notice));
             }
+            _ => self.warning(event),
+        }
+    }
+
+    /// Os avisos do que ficou de fora do turno: settings, hooks, servidores MCP e segredos.
+    fn warning(&mut self, event: &TurnEvent) {
+        match event {
             TurnEvent::SettingsRejected { problems } => {
                 self.close_line();
                 for problem in problems {
@@ -174,6 +181,10 @@ impl<O: Write, E: Write> Output<O, E> {
                 for problem in problems {
                     self.note(format_args!("aviso: {problem}"));
                 }
+            }
+            TurnEvent::SecretWithheld { warning } => {
+                self.close_line();
+                self.note(format_args!("aviso: {warning}"));
             }
             _ => self.thread_event(event),
         }

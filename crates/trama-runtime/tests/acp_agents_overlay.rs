@@ -17,6 +17,7 @@ use common::mcp::instance_settings;
 use common::{Env, TestServer, finish};
 use serde_json::{Value, json};
 use trama_acp::GEMINI_SETTINGS_ENV;
+use trama_runtime::secrets::SecretName;
 use trama_runtime::{ModelSpec, Prompt, TurnEvent};
 
 fn write(file: &Path, contents: &Value) {
@@ -396,7 +397,7 @@ async fn the_antigravity_gets_only_the_stdio_servers_it_does_not_load_and_no_hoo
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn another_agent_gets_every_server_of_the_trama_with_the_plugin_ones() {
+async fn another_agent_gets_every_server_of_the_trama_with_the_plugin_ones_and_the_secrets() {
     let server = TestServer::start().await;
     let fake = FakeAgent::new([Script::handshake_with(
         json!({"session": {"mcp": {"stdio": {}, "http": {}}}}),
@@ -405,13 +406,20 @@ async fn another_agent_gets_every_server_of_the_trama_with_the_plugin_ones() {
     .accept_prompt()
     .idle("o1", "end_turn")]);
     let env = Env::new(&server).await;
+    env.runtime
+        .secrets()
+        .set(&"DOCS_TOKEN".parse::<SecretName>().unwrap(), "tok-do-cofre")
+        .await
+        .unwrap();
     declare(
         &env,
         "outro",
         &fake.executable(),
         &[],
         &json!({"mcp": {"servers": {
-            "docs": {"type": "http", "url": "https://docs.example/mcp"},
+            "docs": {"type": "http", "url": "https://docs.example/mcp", "headers": {
+                "Authorization": "Bearer ${DOCS_TOKEN}",
+            }},
         }}}),
     );
     let root = install_plugin(&env, &json!({}));
@@ -425,7 +433,9 @@ async fn another_agent_gets_every_server_of_the_trama_with_the_plugin_ones() {
     let servers = params["mcpServers"].as_array().unwrap();
     assert_eq!(
         servers[0],
-        json!({"type": "http", "name": "docs", "url": "https://docs.example/mcp"})
+        json!({"type": "http", "name": "docs", "url": "https://docs.example/mcp", "headers": [
+            {"name": "Authorization", "value": "Bearer tok-do-cofre"},
+        ]})
     );
     assert_eq!(servers[1]["name"], "plugin:kit:srv");
     assert_eq!(servers[1]["command"], "/bin/plugin");

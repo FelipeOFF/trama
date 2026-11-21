@@ -46,7 +46,7 @@ pub async fn thread_hooks(
         })
         .await?;
     let mut list = hooks::list(&settings, inner.home.as_deref(), Some(&root));
-    hooks::add_skills(&mut list, &skills);
+    hooks::add_skills(&mut list, &skills, &root);
     for problem in list.problems {
         tracing::debug!(%problem, "hook left out outside the turn");
     }

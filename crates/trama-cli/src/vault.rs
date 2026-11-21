@@ -1,4 +1,4 @@
-//! O `trama secret`: o cofre de segredos com nome (I51, I54, I57). Nenhum comando mostra um
+//! O `trama secret`: o cofre de segredos com nome (I51, I54, I55, I57). Nenhum comando mostra um
 //! valor.
 
 use std::fmt::Write as _;
@@ -6,7 +6,7 @@ use std::io::{self, Write};
 use std::path::Path;
 
 use trama_runtime::secrets::{Kept, SecretEntry, SecretError, SecretName, Secrets};
-use trama_runtime::{Instance, Options, RuntimeError};
+use trama_runtime::{Instance, Options, Runtime, RuntimeError};
 
 use crate::args::{SecretArgs, SecretCommand};
 use crate::{output, secret};
@@ -22,6 +22,8 @@ enum VaultError {
     Secret(#[from] SecretError),
     #[error(transparent)]
     Runtime(#[from] RuntimeError),
+    #[error("não foi possível ler o diretório atual: {0}")]
+    CurrentDir(io::Error),
 }
 
 impl VaultError {
@@ -29,6 +31,7 @@ impl VaultError {
         match self {
             Self::Interrupted => output::CANCELLED,
             Self::Secret(error) if error.is_usage() => output::USAGE,
+            Self::Runtime(error) if error.is_usage() => output::USAGE,
             _ => output::FAILED,
         }
     }
@@ -45,6 +48,7 @@ pub async fn run(args: SecretArgs) -> u8 {
         SecretCommand::List => list(&secrets).await,
         SecretCommand::Remove { name } => remove(&secrets, &name).await,
         SecretCommand::Import { file } => import(&secrets, &file).await,
+        SecretCommand::Allow { name } => allow(&name).await,
     };
     match result {
         Ok(shown) => {
@@ -103,6 +107,16 @@ async fn import(secrets: &Secrets, file: &Path) -> Result<String, VaultError> {
         let _ = writeln!(text, "sem valor, ficaram de fora: {empty}.");
     }
     Ok(text)
+}
+
+async fn allow(name: &SecretName) -> Result<String, VaultError> {
+    let runtime = Runtime::open(Instance::from_env()?).await?;
+    let dir = std::env::current_dir().map_err(VaultError::CurrentDir)?;
+    let root = runtime.allow_secret(dir, name).await?;
+    Ok(format!(
+        "{name}: segredo liberado para o workspace em {}.\n",
+        root.display()
+    ))
 }
 
 /// Os nomes separados por vírgula.

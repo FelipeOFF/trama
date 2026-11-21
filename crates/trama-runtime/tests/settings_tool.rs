@@ -782,3 +782,51 @@ async fn an_acp_agent_turn_gets_no_settings_tool_and_edits_the_files_with_its_ow
             .all(|request| request.path != "/v1/messages")
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn get_redacts_the_headers_of_the_mcp_servers_and_set_refuses_the_placeholder() {
+    let project = Project::new().await;
+    let workspace = project.workspace_file();
+    Project::write(
+        &workspace,
+        &json!({ "mcp": { "servers": { "remoto": {
+            "url": "https://mcp.example/mcp",
+            "headers": { "Authorization": "Bearer segredo-do-mcp", "X-Conta": "${CONTA}" },
+        } } } }),
+    );
+
+    let everything = project.call(json!({ "op": "get" })).await;
+    let server = project
+        .call(json!({ "op": "get", "path": "/mcp/servers/remoto", "scope": "workspace" }))
+        .await;
+    let header = project
+        .call(json!({ "op": "get", "path": "/mcp/servers/remoto/headers/Authorization" }))
+        .await;
+    let placeholder = project
+        .call(json!({
+            "op": "set", "path": "/mcp/servers/remoto", "value": server.json()["value"],
+            "scope": "workspace",
+        }))
+        .await;
+
+    for answer in [&everything, &server, &header] {
+        assert!(!answer.content.contains("segredo-do-mcp"), "{answer:?}");
+    }
+    assert_eq!(
+        server.json()["value"],
+        json!({
+            "url": "https://mcp.example/mcp",
+            "headers": { "Authorization": "[redacted]", "X-Conta": "[redacted]" },
+        })
+    );
+    assert_eq!(
+        everything.json()["value"]["mcp"]["servers"]["remoto"]["headers"],
+        json!({ "Authorization": "[redacted]", "X-Conta": "[redacted]" })
+    );
+    assert_eq!(header.json()["value"], "[redacted]");
+    placeholder.assert_error_mentions("`/mcp/servers/remoto/headers/Authorization`");
+    assert_eq!(
+        Project::read(&workspace).unwrap()["mcp"]["servers"]["remoto"]["headers"],
+        json!({ "Authorization": "Bearer segredo-do-mcp", "X-Conta": "${CONTA}" })
+    );
+}

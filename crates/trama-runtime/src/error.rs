@@ -95,6 +95,10 @@ pub enum RuntimeError {
     /// Nenhum servidor MCP do diretório tem o nome.
     #[error("não há servidor MCP `{name}` no diretório atual; veja `trama mcp list`")]
     UnknownMcpServer { name: String },
+    /// O `trama secret allow` não liberou o segredo: o diretório não está num workspace, ou as
+    /// settings da instância não valem ou não puderam ser gravadas.
+    #[error("{0}")]
+    SecretRelease(String),
 }
 
 /// O motivo depois de dois-pontos, quando há um.
@@ -116,8 +120,8 @@ fn blocked(reason: &str) -> String {
 }
 
 impl RuntimeError {
-    /// Se o erro é de uso: um provider, um modelo ou um resource citado que não existe, ou settings
-    /// que não valem.
+    /// Se o erro é de uso: um provider, um modelo ou um resource citado que não existe, settings
+    /// que não valem ou um segredo liberado fora de um workspace.
     pub const fn is_usage(&self) -> bool {
         matches!(
             self,
@@ -126,6 +130,7 @@ impl RuntimeError {
                 | Self::ResourceRefused { .. }
                 | Self::McpServers(_)
                 | Self::UnknownMcpServer { .. }
+                | Self::SecretRelease(_)
                 | Self::Settings(SettingsError::Malformed { .. } | SettingsError::Invalid { .. })
         )
     }

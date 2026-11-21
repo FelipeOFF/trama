@@ -22,7 +22,7 @@ use trama_extensions::{McpEndpoint, McpServer};
 
 use crate::agents::Kind;
 use crate::gemini;
-use crate::mcp::McpSettings;
+use crate::mcp::{Expansion, McpList, McpSettings};
 use crate::runtime::Inner;
 use crate::{RuntimeError, Settings, system_prompt};
 
@@ -46,6 +46,8 @@ pub struct Overlay {
     pub hooks_left_out: Vec<String>,
     /// As settings que não valem, que ficaram de fora da sobreposição.
     pub rejected: Vec<String>,
+    /// Os segredos do cofre que ficaram vazios nos headers dos hooks da camada de flag.
+    pub withheld: Vec<String>,
 }
 
 /// A sobreposição para a sessão da thread num agente declarado, com as settings, os arquivos do
@@ -61,21 +63,39 @@ pub async fn prepare(
         .await?;
     let settings = inner.live_settings(place.workspace_root.as_deref())?;
     let skills = inner.db.run(move |db| db.skill_invocations(thread)).await?;
+    let mut rejected = Vec::new();
+    let servers = match McpSettings::read(&settings) {
+        Ok(mcp) => {
+            let expansion = Expansion::of(inner, Some(&place.root)).await;
+            let home = inner.home.as_deref();
+            Some(Box::pin(mcp.resolve(&expansion, home, Some(&place.root))).await)
+        }
+        Err(error) => {
+            rejected.push(error.to_string());
+            None
+        }
+    };
     let assembly = Assembly {
         settings,
+        servers,
         home: inner.home.clone(),
         root: place.root,
         kind: kind.clone(),
         skills,
     };
-    tokio::task::spawn_blocking(move || assembly.overlay())
+    let mut overlay = tokio::task::spawn_blocking(move || assembly.overlay())
         .await
-        .map_err(|_| RuntimeError::Stopped)
+        .map_err(|_| RuntimeError::Stopped)?;
+    overlay.rejected = rejected;
+    Ok(overlay)
 }
 
 /// O que a sobreposição lê, fora do runtime async.
 struct Assembly {
     settings: Settings,
+    /// Os servidores MCP do conjunto do Trama, com os `${NOME}` expandidos; `None` quando as
+    /// settings do MCP não valem.
+    servers: Option<McpList>,
     home: Option<PathBuf>,
     root: PathBuf,
     kind: Kind,
@@ -113,17 +133,15 @@ impl Assembly {
             }
             Kind::ClaudeAgent | Kind::Other => KnownServers::default(),
         };
-        match McpSettings::read(&self.settings) {
-            Ok(mcp) => self.servers(&mcp, &known, &mut overlay),
-            Err(error) => overlay.rejected.push(error.to_string()),
+        if let Some(list) = &self.servers {
+            self.servers(list, &known, &mut overlay);
         }
         overlay
     }
 
     /// Os servidores do conjunto que vão no `session/new`: os que o agente não conecta sozinho.
-    fn servers(&self, mcp: &McpSettings, known: &KnownServers, overlay: &mut Overlay) {
-        let list = mcp.resolve(self.home.as_deref(), Some(&self.root));
-        overlay.left_out = list.problems;
+    fn servers(&self, list: &McpList, known: &KnownServers, overlay: &mut Overlay) {
+        overlay.left_out.clone_from(&list.problems);
         if !list.enabled {
             return;
         }

@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use common::{Cli, PATIENCE, output, stderr, stdout};
+use common::{Cli, PATIENCE, output, output_with_stdin, stderr, stdout};
 use serde_json::{Value, json};
 use trama_core::SystemClock;
 use trama_db::Db;
@@ -375,4 +375,48 @@ async fn test_of_a_server_that_asks_for_oauth_fails_pointing_to_issue_76() {
         stderr(&unknown),
         "erro: não há servidor MCP `nenhum` no diretório atual; veja `trama mcp list`\n"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn list_shows_a_vault_secret_of_the_arguments_and_of_the_url_redacted() {
+    const VALUE: &str = "ghp_valor_do_teste_42";
+    let cli = Cli::new();
+    let file = instance_file(&cli);
+    let set = output_with_stdin(
+        cli.auth().args(["secret", "set", "GITHUB_TOKEN"]),
+        &format!("{VALUE}\n"),
+    )
+    .await;
+    assert_eq!(set.status.code(), Some(0), "{}", stderr(&set));
+    fs::write(
+        &file,
+        json!({"mcp": {"servers": {
+            "local": {"command": "srv", "args": ["--token=${GITHUB_TOKEN}"]},
+            "remoto": {"url": "https://exemplo.com/mcp?token=${GITHUB_TOKEN}"},
+        }}})
+        .to_string(),
+    )
+    .unwrap();
+
+    let listed = output(cli.auth().args(["mcp", "list"])).await;
+    let json = output(cli.auth().args(["mcp", "list", "--json"])).await;
+
+    assert_eq!(listed.status.code(), Some(0), "{}", stderr(&listed));
+    assert_eq!(
+        stdout(&listed),
+        format!(
+            "local\tstdio\tsrv --token=[redacted:GITHUB_TOKEN]\t{file}\nremoto\thttp\t\
+             https://exemplo.com/mcp?token=[redacted:GITHUB_TOKEN]\t{file}\n",
+            file = file.display()
+        )
+    );
+    assert_eq!(json.status.code(), Some(0), "{}", stderr(&json));
+    let listed: Value = serde_json::from_str(&stdout(&json)).unwrap();
+    assert_eq!(
+        listed[0]["endpoint"],
+        json!("srv --token=[redacted:GITHUB_TOKEN]")
+    );
+    for shown in [stdout(&json), stderr(&json)] {
+        assert!(!shown.contains(VALUE), "{shown}");
+    }
 }

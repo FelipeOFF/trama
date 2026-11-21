@@ -64,6 +64,10 @@ pub struct Hook {
     /// As variáveis que o hook ganha por cima das da sessão, como as do plugin de onde ele vem.
     /// Um hook lido de um bloco `hooks` não tem nenhuma; quem o soma às fontes as põe.
     pub environment: Vec<(OsString, OsString)>,
+    /// Se o hook vem de uma fonte que chega com o checkout, como o `.trama/` e o `.claude/` dele:
+    /// nos headers, um segredo do cofre só expande liberado para o workspace (I55). Um hook lido
+    /// de um bloco `hooks` é pessoal; quem o soma às fontes diz de onde ele vem.
+    pub from_checkout: bool,
 }
 
 /// O que uma falha do hook (não começar, outro código, fim do prazo, saída inválida) faz.
@@ -421,6 +425,7 @@ impl RawHandler {
             once: self.once,
             identity,
             environment: Vec::new(),
+            from_checkout: false,
             handler: self.into_handler()?,
         })
     }

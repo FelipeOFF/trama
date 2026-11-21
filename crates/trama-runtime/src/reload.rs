@@ -72,7 +72,8 @@ impl Reload {
             &context.root,
             &self.settings.mcp,
             model.model.freeform_tools,
-        );
+        )
+        .await;
         for problem in mcp.problems {
             if self.warned.insert(problem.clone()) {
                 tracing::warn!(%problem, "MCP server left out of the turn");
@@ -93,7 +94,7 @@ impl Reload {
             context.inner.home.as_deref(),
             Some(&context.root),
         );
-        hooks::add_skills(&mut hooks, &skills);
+        hooks::add_skills(&mut hooks, &skills, &context.root);
         for problem in hooks.problems {
             if self.warned.insert(problem.clone()) {
                 tracing::warn!(%problem, "hook left out of the round");

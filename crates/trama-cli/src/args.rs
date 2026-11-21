@@ -302,6 +302,14 @@ pub enum SecretCommand {
         #[arg(value_name = "NOME")]
         name: SecretName,
     },
+    /// Libera o segredo para o workspace do diretório atual: o `${NOME}` das settings do
+    /// workspace, do `.claude/` e do `.mcp.json` dele passa a expandir o valor do cofre. A raiz do
+    /// workspace entra em `secrets.<NOME>.workspaces` das settings da instância.
+    Allow {
+        /// O nome do segredo.
+        #[arg(value_name = "NOME")]
+        name: SecretName,
+    },
     /// Guarda no cofre as variáveis de um arquivo `.env`, cada uma no lugar do segredo de mesmo
     /// nome. As variáveis sem valor ficam de fora, e um arquivo com uma linha que não vale não
     /// guarda nada.

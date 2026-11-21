@@ -28,14 +28,17 @@ use tokio::sync::mpsc;
 use trama_core::{ContentBlock, HookEvent, HookNoticeKind, Role, ThreadId, WorkspaceId};
 use trama_db::SkillInvocation;
 use trama_extensions::{ClaudeSettings, Homes, HookCatalog, HookOrigin, SourcedHook};
-use trama_hooks::{Engine, Firing, Handler, HttpPolicy, Later, Outcome, Session};
+use trama_hooks::{
+    Engine, Firing, Handler, HttpPolicy, Later, Outcome, SecretRequest, SecretSource, Session,
+};
 use trama_llm::{CancellationToken, credentials};
 
 use crate::bridge::Bridge;
+use crate::hook_secrets;
 use crate::options::EnvLookup;
 use crate::round::TurnContext;
 use crate::runtime::Inner;
-use crate::secrets::Secrets;
+use crate::secrets::{self, Reach, SecretName, Secrets};
 use crate::{
     Runtime, RuntimeError, Settings, SettingsError, SettingsScope, TurnEvent, plugins, skills,
 };
@@ -166,7 +169,7 @@ pub fn list(settings: &Settings, home: Option<&Path>, checkout: Option<&Path>) -
 
 /// O que as settings do Trama e, com as fontes do Claude Code ligadas, os arquivos dele deixam os
 /// hooks `http` fazer: as listas de cada arquivo que as define, somadas, como no Claude Code.
-fn http_policy(settings: &Settings, claude: Option<&ClaudeSettings>) -> HttpPolicy {
+pub fn http_policy(settings: &Settings, claude: Option<&ClaudeSettings>) -> HttpPolicy {
     let texts = |value: &Value| -> Vec<String> {
         value
             .as_array()
@@ -209,20 +212,26 @@ fn add_plugins(
 /// Soma aos hooks que valem os do frontmatter das skills invocadas na thread, depois dos das
 /// settings, menos os `once` que já saíram, com os problemas dos que ficam de fora. Nada com o
 /// `disableAllHooks`.
-pub fn add_skills(list: &mut HookList, skills: &[SkillInvocation]) {
+pub fn add_skills(list: &mut HookList, skills: &[SkillInvocation], checkout: &Path) {
     if list.disabled {
         return;
     }
+    let checkout = canonical(checkout);
     for invocation in latest(skills) {
         if let Some(hooks) = &invocation.hooks {
             let origin = HookOrigin::Skill {
                 file: invocation.path.clone(),
                 invocation: invocation.id,
+                project: canonical(&invocation.path).starts_with(&checkout),
             };
             let added = list.catalog.add_except(&origin, hooks, &invocation.spent);
             list.problems.extend(added.iter().map(ToString::to_string));
         }
     }
+}
+
+fn canonical(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
 /// A última invocação de cada skill, na ordem em que a skill foi invocada pela primeira vez.
@@ -419,6 +428,7 @@ impl Hooks {
                     let _ = status.send(TurnEvent::Hook(notice));
                 })),
                 http: catalog.http_policy().clone(),
+                secrets: Some(secret_source(inner, &root, &events, &warned)),
                 ..session(inner, thread, root)
             };
             Self {
@@ -512,6 +522,46 @@ impl Hooks {
             }
         }
     }
+}
+
+/// O cofre dos headers dos hooks `http` do checkout em `root` (I55, I56): o segredo que o ambiente
+/// do hook não tem, de qualquer fonte pessoal, ou, de uma fonte que chega com o checkout, só
+/// liberado para o workspace dele. Sem liberação, ou com o cofre ilegível, o header vai sem ele, e
+/// o aviso sai uma vez por turno.
+fn secret_source(
+    inner: &Inner,
+    root: &Path,
+    events: &mpsc::UnboundedSender<TurnEvent>,
+    warned: &Warned,
+) -> SecretSource {
+    let (secrets, db, root) = (inner.secrets.clone(), inner.db.clone(), root.to_path_buf());
+    let (events, warned) = (events.clone(), Arc::clone(warned));
+    Arc::new(move |request: SecretRequest| {
+        let (secrets, db, root) = (secrets.clone(), db.clone(), root.clone());
+        let (events, warned) = (events.clone(), Arc::clone(&warned));
+        Box::pin(async move {
+            let name = request.name.parse::<SecretName>().ok()?;
+            let reach = if request.from_checkout {
+                Reach::Workspace(secrets::workspace(&db, &root).await)
+            } else {
+                Reach::Personal
+            };
+            let warning =
+                match hook_secrets::vault_header(&secrets, &name, &reach, &request.hook).await {
+                    Ok(found) => return found,
+                    Err(warning) => warning,
+                };
+            let fresh = warned
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(warning.clone());
+            if fresh {
+                tracing::warn!(secret = %name, "a vault secret stayed out of an http hook");
+                let _ = events.send(TurnEvent::SecretWithheld { warning });
+            }
+            None
+        })
+    })
 }
 
 /// Cria a pasta de dados de cada plugin com hooks, como o Claude Code faz antes de o plugin usá-la.

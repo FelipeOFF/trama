@@ -219,6 +219,13 @@ impl McpOrigin {
         }
     }
 
+    /// Se a fonte vem com o checkout: o `.trama/settings.json` do workspace e o `.mcp.json`. As
+    /// outras são pessoais: as settings da instância, o `~/.claude.json` e os plugins que a pessoa
+    /// instalou.
+    pub const fn from_checkout(&self) -> bool {
+        matches!(self, Self::Workspace(_) | Self::ClaudeProject(_))
+    }
+
     /// O nome estável da fonte: `workspace`, `instance`, `claude_local`, `claude_project`,
     /// `claude_user` ou `plugin`.
     pub const fn as_str(&self) -> &'static str {

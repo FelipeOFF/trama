@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 use trama_core::WorkspaceId;
 
-use crate::mcp::McpSettings;
+use crate::mcp::{self, McpSettings};
 use crate::provider_turn::TurnSettings;
 use crate::runtime::Inner;
 use crate::{
@@ -83,7 +83,11 @@ async fn mcp_warnings(
     };
     let mut warnings: Vec<String> = Vec::new();
     for checkout in checkouts {
-        for problem in mcp.resolve(inner.home.as_deref(), checkout).problems {
+        let expansion = mcp::Expansion::of(inner, checkout).await;
+        let list = mcp
+            .resolve(&expansion, inner.home.as_deref(), checkout)
+            .await;
+        for problem in list.problems {
             if !warnings.contains(&problem) {
                 warnings.push(problem);
             }

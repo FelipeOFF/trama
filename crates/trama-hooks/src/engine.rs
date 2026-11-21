@@ -9,7 +9,9 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 use std::ffi::OsString;
 use std::fmt;
+use std::future::Future;
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -71,6 +73,24 @@ pub struct Tracked {
 /// Quem vê o `statusMessage` de cada hook quando ele começa a rodar.
 pub type StatusSink = Arc<dyn Fn(HookNotice) + Send + Sync>;
 
+/// O valor de uma variável dos headers de um hook `http` que o ambiente não tem, ou `None`.
+pub type SecretValue = Pin<Box<dyn Future<Output = Option<String>> + Send>>;
+
+/// Quem dá, depois do ambiente, o valor de uma variável dos headers de um hook `http`: o cofre de
+/// segredos (I51, I56).
+pub type SecretSource = Arc<dyn Fn(SecretRequest) -> SecretValue + Send + Sync>;
+
+/// Uma variável que os headers de um hook `http` pedem e que o ambiente não tem.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SecretRequest {
+    /// O nome da variável.
+    pub name: String,
+    /// Se o hook vem de uma fonte que chega com o checkout ([`Hook::from_checkout`]).
+    pub from_checkout: bool,
+    /// O hook, como nos avisos: a URL.
+    pub hook: String,
+}
+
 /// A sessão em que um evento dispara: a thread, o checkout dela, o transcript, a pasta dos textos
 /// grandes demais e quem vê os hooks rodando.
 #[derive(Clone)]
@@ -89,6 +109,8 @@ pub struct Session {
     pub status: Option<StatusSink>,
     /// O que as settings deixam os hooks `http` fazer.
     pub http: HttpPolicy,
+    /// De onde vêm as variáveis dos headers que o ambiente não tem; sem ele, só do ambiente.
+    pub secrets: Option<SecretSource>,
 }
 
 impl fmt::Debug for Session {
@@ -101,13 +123,15 @@ impl fmt::Debug for Session {
             .field("outputs", &self.outputs)
             .field("status", &self.status.is_some())
             .field("http", &self.http)
+            .field("secrets", &self.secrets.is_some())
             .finish()
     }
 }
 
 impl Session {
     /// A sessão da thread `id`, com o checkout em `root`, sem transcript, sem pasta para os textos
-    /// grandes demais, sem ninguém vendo os hooks rodarem e sem limite nos hooks `http`.
+    /// grandes demais, sem ninguém vendo os hooks rodarem, sem limite nos hooks `http` e com as
+    /// variáveis dos headers só do ambiente.
     pub fn new(id: impl Into<String>, root: impl Into<PathBuf>) -> Self {
         Self {
             id: id.into(),
@@ -116,6 +140,7 @@ impl Session {
             outputs: None,
             status: None,
             http: HttpPolicy::default(),
+            secrets: None,
         }
     }
 }
@@ -231,6 +256,8 @@ impl Engine {
                         input,
                         environment: &environment,
                         policy: &session.http,
+                        secrets: session.secrets.as_ref(),
+                        from_checkout: hook.from_checkout,
                     };
                     http::run(&self.http, request, call, limit, cancel).await
                 }

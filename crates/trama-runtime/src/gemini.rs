@@ -52,7 +52,7 @@ pub fn translate(
     skills: &[SkillInvocation],
 ) -> Translated {
     let mut list = hooks::list(settings, home, Some(root));
-    hooks::add_skills(&mut list, skills);
+    hooks::add_skills(&mut list, skills, root);
     hooks::plugin_data(&list.catalog);
     let files: Vec<Map<String, Value>> = std::iter::once(system.to_path_buf())
         .chain(home.map(|home| home.join(SETTINGS_FILE)))

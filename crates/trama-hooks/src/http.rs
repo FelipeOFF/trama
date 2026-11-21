@@ -7,11 +7,13 @@
 //! falhas do hook. O request não segue redirects: o destino é a URL declarada.
 //!
 //! Os valores dos `headers` expandem `$NOME` e `${NOME}` só das variáveis do `allowedEnvVars` que
-//! o `httpHookAllowedEnvVars` deixa; as outras viram vazio. O `Content-Length` e o
+//! o `httpHookAllowedEnvVars` deixa, do ambiente do hook e, sem ela no ambiente, do cofre da
+//! sessão; as outras viram vazio. O `Content-Length` e o
 //! `Transfer-Encoding` dos `headers` ficam de fora, e as quebras de linha dos valores somem, para
 //! uma variável não inventar outro header. Uma URL fora do `allowedHttpHookUrls` não recebe nada e
 //! conta como falha do hook.
 
+use std::collections::HashMap;
 use std::error::Error as _;
 use std::ffi::OsString;
 use std::sync::{LazyLock, OnceLock};
@@ -22,6 +24,7 @@ use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
 use reqwest::{Client, redirect};
 use tokio_util::sync::CancellationToken;
 
+use crate::engine::{SecretRequest, SecretSource};
 use crate::hook::Http;
 use crate::outcome::Reply;
 use crate::policy::HttpPolicy;
@@ -51,13 +54,15 @@ impl Lazy {
     }
 }
 
-/// O que um request de hook leva: a entrada, o ambiente de onde vêm as variáveis dos headers e
-/// o que as settings deixam o hook fazer.
-#[derive(Debug, Clone, Copy)]
+/// O que um request de hook leva: a entrada, o ambiente e o cofre de onde vêm as variáveis dos
+/// headers, se o hook chega com o checkout e o que as settings deixam o hook fazer.
+#[derive(Clone, Copy)]
 pub struct Call<'a> {
     pub input: &'a [u8],
     pub environment: &'a [(OsString, OsString)],
     pub policy: &'a HttpPolicy,
+    pub secrets: Option<&'a SecretSource>,
+    pub from_checkout: bool,
 }
 
 /// Manda a entrada ao hook e lê a resposta, até o prazo vencer ou o evento ser cancelado.
@@ -94,7 +99,7 @@ async fn send(client: &Lazy, http: &Http, call: Call<'_>) -> Reply {
         Ok(client) => client,
         Err(error) => return Reply::Failed(format!("o cliente HTTP não começou: {error}")),
     };
-    let headers = match headers(http, call) {
+    let headers = match headers(http, call).await {
         Ok(headers) => headers,
         Err(error) => return Reply::Failed(error),
     };
@@ -135,9 +140,10 @@ fn answer(body: String) -> Reply {
 
 /// Os headers do request: o `Content-Type` do JSON e os do hook por cima, com as variáveis
 /// expandidas.
-fn headers(http: &Http, call: Call<'_>) -> Result<HeaderMap, String> {
+async fn headers(http: &Http, call: Call<'_>) -> Result<HeaderMap, String> {
     let mut headers = HeaderMap::new();
     headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+    let mut values = Values::default();
     for (name, value) in &http.headers {
         if IGNORED
             .iter()
@@ -147,43 +153,98 @@ fn headers(http: &Http, call: Call<'_>) -> Result<HeaderMap, String> {
         }
         let invalid = || format!("o header `{name}` não vale num request HTTP");
         let name = HeaderName::from_bytes(name.as_bytes()).map_err(|_| invalid())?;
-        let value = expand(value, http, call).replace(['\r', '\n', '\0'], "");
+        let value = values
+            .expand(value, http, call)
+            .await
+            .replace(['\r', '\n', '\0'], "");
         let value = HeaderValue::from_str(&value).map_err(|_| invalid())?;
         headers.insert(name, value);
     }
     Ok(headers)
 }
 
-/// O valor com cada variável trocada pelo valor dela, quando o hook a lista e as settings a
-/// deixam, ou por nada.
-fn expand(value: &str, http: &Http, call: Call<'_>) -> String {
+/// Os valores das variáveis dos headers de um request, cada uma buscada uma vez.
+#[derive(Default)]
+struct Values(HashMap<String, String>);
+
+impl Values {
+    /// O valor com cada variável trocada pelo valor dela, quando o hook a lista e as settings a
+    /// deixam, ou por nada.
+    async fn expand(&mut self, value: &str, http: &Http, call: Call<'_>) -> String {
+        let Some(variable) = VARIABLE.as_ref() else {
+            return value.to_owned();
+        };
+        for captures in variable.captures_iter(value) {
+            let name = captured(&captures);
+            let allowed = http.allowed_env_vars.iter().any(|allowed| allowed == name);
+            if !allowed || !call.policy.allows_env_var(name) || self.0.contains_key(name) {
+                continue;
+            }
+            let found = lookup(name, http, call).await.unwrap_or_default();
+            self.0.insert(name.to_owned(), found);
+        }
+        variable
+            .replace_all(value, |captures: &Captures<'_>| {
+                self.0.get(captured(captures)).cloned().unwrap_or_default()
+            })
+            .into_owned()
+    }
+}
+
+/// Os nomes dos `$NOME` e `${NOME}` do valor de um header de hook `http`, na ordem.
+pub fn header_variables(value: &str) -> Vec<&str> {
+    VARIABLE.as_ref().map_or_else(Vec::new, |variable| {
+        variable
+            .captures_iter(value)
+            .map(|captures| captured(&captures))
+            .collect()
+    })
+}
+
+/// O valor do header com cada `$NOME` e `${NOME}` a que `known` dá um valor trocado por ele, e os
+/// outros como estão.
+pub fn replace_header_variables(value: &str, known: impl Fn(&str) -> Option<String>) -> String {
     let Some(variable) = VARIABLE.as_ref() else {
         return value.to_owned();
     };
     variable
         .replace_all(value, |captures: &Captures<'_>| {
-            let name = captures
-                .get(1)
-                .or_else(|| captures.get(2))
-                .map_or("", |name| name.as_str());
-            let allowed = http.allowed_env_vars.iter().any(|allowed| allowed == name);
-            if allowed && call.policy.allows_env_var(name) {
-                lookup(name, call.environment).unwrap_or_default()
-            } else {
-                String::new()
-            }
+            known(captured(captures)).unwrap_or_else(|| {
+                captures
+                    .get(0)
+                    .map_or_else(String::new, |whole| whole.as_str().to_owned())
+            })
         })
         .into_owned()
 }
 
-/// O valor de uma variável que um header pode levar: por enquanto, só o do ambiente do hook. O
-/// cofre de segredos (#97) entra aqui, depois do ambiente.
-fn lookup(name: &str, environment: &[(OsString, OsString)]) -> Option<String> {
-    environment
+/// O nome de um `$NOME` ou de um `${NOME}`.
+fn captured<'a>(captures: &Captures<'a>) -> &'a str {
+    captures
+        .get(1)
+        .or_else(|| captures.get(2))
+        .map_or("", |name| name.as_str())
+}
+
+/// O valor de uma variável que um header pode levar: o do ambiente do hook, senão o do cofre da
+/// sessão (I56).
+async fn lookup(name: &str, http: &Http, call: Call<'_>) -> Option<String> {
+    let environment = call
+        .environment
         .iter()
         .rev()
         .find(|(variable, _)| variable == name)
-        .map(|(_, value)| value.to_string_lossy().into_owned())
+        .map(|(_, value)| value.to_string_lossy().into_owned());
+    if environment.is_some() {
+        return environment;
+    }
+    let secrets = call.secrets?;
+    secrets(SecretRequest {
+        name: name.to_owned(),
+        from_checkout: call.from_checkout,
+        hook: http.url.clone(),
+    })
+    .await
 }
 
 /// O erro com as causas dele, numa linha.

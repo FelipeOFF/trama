@@ -19,12 +19,16 @@ mod process;
 pub mod rule;
 
 pub use background::Later;
-pub use engine::{Engine, Firing, REDACTED, Session, StatusSink, Tracked};
+pub use engine::{
+    Engine, Firing, REDACTED, SecretRequest, SecretSource, SecretValue, Session, StatusSink,
+    Tracked,
+};
 pub use hook::{
     AGENT_TIMEOUT, COMMAND_TIMEOUT, Command, DISPLAY_TIMEOUT, Handler, Hook, Http, Identity,
     OnFailure, Parsed, Problem, Run, SESSION_END_BUDGET, SESSION_END_MAX, SHORT_TIMEOUT, Shell,
     parse,
 };
+pub use http::{header_variables, replace_header_variables};
 pub use limit::{PREVIEW, TEXT_LIMIT};
 pub use matcher::{InvalidMatcher, Matcher, Syntax};
 pub use outcome::{Decision, Outcome, Refusal};

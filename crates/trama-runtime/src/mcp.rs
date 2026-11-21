@@ -24,6 +24,7 @@ use trama_mcp::{Launch, ServerConfig, Servers, Timeouts, Transport};
 
 use crate::plugins::PluginSettings;
 use crate::runtime::Inner;
+use crate::secrets::{self, Expanded, Reach, SecretName, Secrets, Workspace, expansion};
 use crate::tools::{self, ToolSet};
 use crate::{Runtime, RuntimeError, Settings, SettingsError, SettingsScope};
 
@@ -168,13 +169,18 @@ impl McpSettings {
     }
 
     /// Os servidores que valem num checkout em `checkout`, ou fora de um, com o HOME em `home`.
-    /// Com as fontes do Claude Code ligadas, os arquivos delas e os plugins são lidos agora.
-    pub fn resolve(&self, home: Option<&Path>, checkout: Option<&Path>) -> McpList {
+    /// Com as fontes do Claude Code ligadas, os arquivos delas e os plugins são lidos agora. Os
+    /// `${NOME}` das declarações expandem antes de os endpoints serem comparados.
+    pub async fn resolve(
+        &self,
+        expansion: &Expansion<'_>,
+        home: Option<&Path>,
+        checkout: Option<&Path>,
+    ) -> McpList {
         let mut problems = self.left_out.clone();
-        let mut catalog = McpCatalog::default();
+        let mut declared = Declared::default();
         for server in &self.servers {
-            let endpoint = expanded(&server.origin, server.endpoint.clone());
-            catalog.insert(&server.origin, &server.name, endpoint);
+            declared.push(&server.origin, &server.name, server.endpoint.clone());
         }
         if let Some(plugins) = &self.plugins {
             let homes = home.map(Homes::new);
@@ -186,13 +192,20 @@ impl McpSettings {
             for source in &sources {
                 let project = matches!(source.origin, McpOrigin::ClaudeProject(_));
                 let approved = |name: &str| !project || !disabled.iter().any(|off| off == name);
-                add(&mut catalog, &mut problems, source, approved);
+                declared.add(&mut problems, source, approved);
             }
             for plugin in plugins.plugins(home, checkout, &claude).enabled() {
                 let (source, unread) = plugin.mcp_source();
                 problems.extend(unread.iter().map(ToString::to_string));
-                add(&mut catalog, &mut problems, &source, |_| true);
+                declared.add(&mut problems, &source, |_| true);
             }
+        }
+        let mut catalog = McpCatalog::default();
+        for (origin, name, endpoint) in declared.servers {
+            let endpoint = expansion
+                .endpoint(&origin, &name, endpoint, &mut problems)
+                .await;
+            catalog.insert(&origin, &name, endpoint);
         }
         McpList {
             enabled: self.enabled,
@@ -202,36 +215,184 @@ impl McpSettings {
     }
 }
 
-/// Põe no catálogo os servidores aprovados da fonte cujo nome nenhuma fonte mais próxima
-/// declarou; os que não valem ficam de fora, com o problema.
-fn add(
-    catalog: &mut McpCatalog,
-    problems: &mut Vec<String>,
-    source: &McpSource,
-    approved: impl Fn(&str) -> bool,
-) {
-    for (name, declaration) in &source.servers {
-        if catalog.has(name) || !approved(name) {
-            continue;
+/// Os servidores declarados nas fontes, da mais próxima para a mais distante, cada nome com a
+/// declaração da fonte mais próxima, ainda sem os `${NOME}` expandidos.
+#[derive(Debug, Default)]
+struct Declared {
+    servers: Vec<(McpOrigin, String, McpEndpoint)>,
+    names: HashSet<String>,
+}
+
+impl Declared {
+    fn push(&mut self, origin: &McpOrigin, name: &str, endpoint: McpEndpoint) {
+        if self.names.insert(name.to_owned()) {
+            self.servers
+                .push((origin.clone(), name.to_owned(), endpoint));
         }
-        match endpoint(name, declaration) {
-            Ok(endpoint) => {
-                catalog.insert(&source.origin, name, expanded(&source.origin, endpoint));
+    }
+
+    /// Põe os servidores aprovados da fonte cujo nome nenhuma fonte mais próxima declarou; os
+    /// que não valem ficam de fora, com o problema.
+    fn add(
+        &mut self,
+        problems: &mut Vec<String>,
+        source: &McpSource,
+        approved: impl Fn(&str) -> bool,
+    ) {
+        for (name, declaration) in &source.servers {
+            if self.names.contains(name) || !approved(name) {
+                continue;
             }
-            Err(refusal) => problems.push(left_out(
-                name,
-                Some(source.origin.file()),
-                &refusal.to_string(),
-            )),
+            match endpoint(name, declaration) {
+                Ok(endpoint) => self.push(&source.origin, name, endpoint),
+                Err(refusal) => problems.push(left_out(
+                    name,
+                    Some(source.origin.file()),
+                    &refusal.to_string(),
+                )),
+            }
         }
     }
 }
 
-/// O ponto onde um `${NOME}` da declaração de um servidor vira o valor, antes de o endpoint ser
-/// comparado com os das outras fontes. A expansão pelo ambiente e pelo cofre fica com o #97, e a
-/// fonte diz se um segredo do cofre pode expandir ali (I55); até lá, a declaração passa como está.
-const fn expanded(_origin: &McpOrigin, endpoint: McpEndpoint) -> McpEndpoint {
-    endpoint
+/// Onde os `${NOME}` das declarações de um checkout expandem: o ambiente e o cofre, e o workspace
+/// do checkout, que decide os segredos das fontes que vêm com ele (I55).
+#[derive(Debug, Clone)]
+pub struct Expansion<'a> {
+    pub secrets: &'a Secrets,
+    pub workspace: Option<Workspace>,
+}
+
+impl<'a> Expansion<'a> {
+    /// A expansão no checkout em `checkout`, com o workspace dele; fora de um checkout, sem
+    /// workspace.
+    pub async fn of(inner: &'a Inner, checkout: Option<&Path>) -> Self {
+        let workspace = match checkout {
+            Some(checkout) => secrets::workspace(&inner.db, checkout).await,
+            None => None,
+        };
+        Self {
+            secrets: &inner.secrets,
+            workspace,
+        }
+    }
+
+    /// O endpoint do servidor `name` com cada `${NOME}` no lugar, e um problema para cada nome
+    /// que fica sem valor.
+    async fn endpoint(
+        &self,
+        origin: &McpOrigin,
+        name: &str,
+        endpoint: McpEndpoint,
+        problems: &mut Vec<String>,
+    ) -> McpEndpoint {
+        let reach = if origin.from_checkout() {
+            Reach::Workspace(self.workspace.clone())
+        } else {
+            Reach::Personal
+        };
+        let mut values: HashMap<String, Expanded> = HashMap::new();
+        let mut warned = HashSet::new();
+        for text in texts(&endpoint) {
+            for (variable, defaulted) in expansion::names(text) {
+                let Ok(secret) = variable.parse::<SecretName>() else {
+                    continue;
+                };
+                if !values.contains_key(variable) {
+                    let value = self.value(&secret, &reach).await;
+                    values.insert(variable.to_owned(), value);
+                }
+                let problem = match values.get(variable) {
+                    Some(Expanded::Absent) if !defaulted => {
+                        Some(unexpanded(&secret, name, origin.file()))
+                    }
+                    Some(Expanded::Withheld) => Some(secrets::withheld(
+                        &secret,
+                        self.workspace.as_ref(),
+                        &format!("do servidor MCP `{name}` {}", file_place(origin.file())),
+                    )),
+                    _ => None,
+                };
+                if let Some(problem) = problem.filter(|_| warned.insert(variable.to_owned())) {
+                    problems.push(problem);
+                }
+            }
+        }
+        let value = |variable: &str| values.get(variable).cloned().unwrap_or(Expanded::Absent);
+        map_texts(endpoint, |text| expansion::substitute(text, value))
+    }
+
+    async fn value(&self, name: &SecretName, reach: &Reach) -> Expanded {
+        self.secrets
+            .expand(name, reach)
+            .await
+            .unwrap_or(Expanded::Absent)
+    }
+}
+
+/// O aviso de um `${NOME}` sem valor e sem padrão, que fica como está.
+fn unexpanded(secret: &SecretName, server: &str, file: &Path) -> String {
+    let reason = if secrets::is_credential(secret) {
+        format!(
+            "`{secret}` guarda a credencial de um provider, que um servidor MCP só recebe do cofre"
+        )
+    } else {
+        format!("`{secret}` não está no ambiente nem no cofre")
+    };
+    format!(
+        "o `${{{secret}}}` do servidor MCP `{server}` {} fica como está: {reason}",
+        file_place(file)
+    )
+}
+
+/// De onde veio a declaração da fonte cujo arquivo é `file`, vazio nos valores dados na hora.
+fn file_place(file: &Path) -> String {
+    place(Some(file).filter(|file| !file.as_os_str().is_empty()))
+}
+
+/// Os textos da declaração em que um `${NOME}` expande: o `command`, os `args` e os valores do
+/// `env`, ou o `url` e os valores dos `headers`.
+fn texts(endpoint: &McpEndpoint) -> Vec<&str> {
+    match endpoint {
+        McpEndpoint::Stdio { command, args, env } => std::iter::once(command)
+            .chain(args)
+            .chain(env.values())
+            .map(String::as_str)
+            .collect(),
+        McpEndpoint::Http { url, headers } => std::iter::once(url)
+            .chain(headers.values())
+            .map(String::as_str)
+            .collect(),
+    }
+}
+
+/// A declaração com cada texto de [`texts`] trocado por `map`.
+fn map_texts(endpoint: McpEndpoint, map: impl Fn(&str) -> String) -> McpEndpoint {
+    match endpoint {
+        McpEndpoint::Stdio { command, args, env } => McpEndpoint::Stdio {
+            command: map(&command),
+            args: args.iter().map(|arg| map(arg)).collect(),
+            env: map_values(env, &map),
+        },
+        McpEndpoint::Http { url, headers } => McpEndpoint::Http {
+            url: map(&url),
+            headers: map_values(headers, &map),
+        },
+    }
+}
+
+/// Os pares com cada valor trocado por `map`, na mesma ordem.
+fn map_values<T>(values: T, map: &impl Fn(&str) -> String) -> T
+where
+    T: IntoIterator<Item = (String, String)> + FromIterator<(String, String)>,
+{
+    values
+        .into_iter()
+        .map(|(key, value)| {
+            let value = map(&value);
+            (key, value)
+        })
+        .collect()
 }
 
 /// Os servidores sem dois com o mesmo id de tool depois de saneados, como `a.b` e `a_b`: vale o
@@ -257,11 +418,18 @@ fn distinct(servers: Vec<McpServer>, problems: &mut Vec<String>) -> Vec<McpServe
 
 /// O aviso de um servidor que fica de fora.
 fn left_out(name: &str, file: Option<&Path>, reason: &str) -> String {
-    let place = file.map_or_else(
+    format!(
+        "o servidor MCP `{name}` {} fica de fora: {reason}",
+        place(file)
+    )
+}
+
+/// De onde veio a declaração: o arquivo, ou os valores dados na hora.
+fn place(file: Option<&Path>) -> String {
+    file.map_or_else(
         || "nos valores dados na hora".to_owned(),
         |file| format!("em {}", file.display()),
-    );
-    format!("o servidor MCP `{name}` {place} fica de fora: {reason}")
+    )
 }
 
 /// O prazo da chave, em milissegundos; 0 é sem prazo.
@@ -375,7 +543,7 @@ pub fn prompt_servers(
 
 /// O MCP do turno: as tools nativas que o modelo vê e, com servidores MCP, as duas do MCP, que
 /// leem os servidores da thread, com as fontes do checkout lidas agora.
-pub fn turn_tools(
+pub async fn turn_tools(
     inner: &Inner,
     thread: ThreadId,
     root: &Path,
@@ -383,7 +551,9 @@ pub fn turn_tools(
     freeform: bool,
 ) -> TurnMcp {
     let native = inner.tools.for_model(freeform);
-    let list = settings.resolve(inner.home.as_deref(), Some(root));
+    let expansion = Expansion::of(inner, Some(root)).await;
+    // Fora do future do turno, que já é grande: a expansão espera o cofre e o banco.
+    let list = Box::pin(settings.resolve(&expansion, inner.home.as_deref(), Some(root))).await;
     let servers = inner
         .mcp
         .reconcile(thread, &list, settings.timeouts, || launch(inner, root));
@@ -409,7 +579,10 @@ impl Runtime {
     pub async fn mcp_servers(&self, dir: impl Into<PathBuf>) -> Result<McpList, RuntimeError> {
         let (settings, checkout) = self.checkout_settings(dir).await?;
         let mcp = McpSettings::read(&settings)?;
-        Ok(mcp.resolve(self.inner.home.as_deref(), checkout.as_deref()))
+        let expansion = Expansion::of(&self.inner, checkout.as_deref()).await;
+        Ok(mcp
+            .resolve(&expansion, self.inner.home.as_deref(), checkout.as_deref())
+            .await)
     }
 }
 

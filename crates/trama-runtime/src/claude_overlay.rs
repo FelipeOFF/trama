@@ -12,7 +12,8 @@
 //!   arquivos dele, e o Trama manda só os servidores que ele não carrega daquele jeito. Com um
 //!   `managed-mcp.json`, o Claude Code recusa servidores de fora, e o Trama não manda nenhum.
 //! - **Hooks:** os das settings do Trama vão na camada de flag, onde o Claude Code deduplica os
-//!   iguais aos dos arquivos dele; os de plugin ficam com o agente. O `disableAllHooks`, o
+//!   iguais aos dos arquivos dele, com os segredos do cofre já nos headers dos hooks `http`, que
+//!   o agente não lê; os de plugin ficam com o agente. O `disableAllHooks`, o
 //!   `allowedHttpHookUrls` e o `httpHookAllowedEnvVars` do Trama vão junto.
 //! - **Plugins:** o `enabledPlugins` leva a escolha do Trama para cada plugin instalado; com as
 //!   fontes do Claude Code desligadas, todos ficam desligados.
@@ -35,11 +36,11 @@ use trama_extensions::{
 };
 
 use crate::agent_overlay::{Overlay, acp_server};
+use crate::hook_secrets;
 use crate::hooks::{
-    ALLOWED_HTTP_HOOK_URLS_SETTING, DISABLE_ALL_HOOKS_SETTING, HOOKS_SETTING,
-    HTTP_HOOK_ALLOWED_ENV_VARS_SETTING,
+    ALLOWED_HTTP_HOOK_URLS_SETTING, DISABLE_ALL_HOOKS_SETTING, HTTP_HOOK_ALLOWED_ENV_VARS_SETTING,
 };
-use crate::mcp::McpSettings;
+use crate::mcp::{Expansion, McpList, McpSettings};
 use crate::plugins::{self, PluginSettings};
 use crate::runtime::Inner;
 use crate::skills::{self, SkillSettings};
@@ -72,8 +73,22 @@ pub async fn prepare(inner: &Inner, thread: ThreadId) -> Result<Overlay, Runtime
             None
         }
     };
+    let servers = match McpSettings::read(&settings) {
+        Ok(mcp) => {
+            let expansion = Expansion::of(inner, Some(&place.root)).await;
+            let home = inner.home.as_deref();
+            Some(Box::pin(mcp.resolve(&expansion, home, Some(&place.root))).await)
+        }
+        Err(error) => {
+            rejected.push(error.to_string());
+            None
+        }
+    };
+    let (blocks, withheld) = hook_secrets::flag_blocks(inner, &settings, &place.root).await;
     let assembly = Assembly {
         settings,
+        servers,
+        hooks: flag_hooks(blocks),
         home: inner.home.clone(),
         root: place.root,
         system: inner.system_root.clone(),
@@ -84,12 +99,18 @@ pub async fn prepare(inner: &Inner, thread: ThreadId) -> Result<Overlay, Runtime
         .await
         .map_err(|_| RuntimeError::Stopped)?;
     overlay.rejected.splice(0..0, rejected);
+    overlay.withheld = withheld;
     Ok(overlay)
 }
 
 /// O que a sobreposição lê, fora do runtime async.
 struct Assembly {
     settings: Settings,
+    /// Os servidores MCP do conjunto do Trama, com os `${NOME}` expandidos; `None` quando as
+    /// settings do MCP não valem.
+    servers: Option<McpList>,
+    /// Os hooks das settings do Trama para a camada de flag, com os segredos do cofre.
+    hooks: Map<String, Value>,
     home: Option<PathBuf>,
     root: PathBuf,
     /// A raiz de onde saem os arquivos de administrador do Claude Code.
@@ -102,9 +123,8 @@ impl Assembly {
     fn overlay(self) -> Overlay {
         let homes = self.home.as_deref().map(Homes::new);
         let mut overlay = Overlay::default();
-        match McpSettings::read(&self.settings) {
-            Ok(mcp) => self.servers(&mcp, homes.as_ref(), &mut overlay),
-            Err(error) => overlay.rejected.push(error.to_string()),
+        if let Some(list) = &self.servers {
+            self.servers(list, homes.as_ref(), &mut overlay);
         }
         self.hooks(&mut overlay.claude);
         overlay.claude.enabled_plugins = self.plugins(homes.as_ref());
@@ -113,8 +133,7 @@ impl Assembly {
     }
 
     /// Os servidores que vão no `session/new`, a trava e as negações dos nomes que sobram.
-    fn servers(&self, mcp: &McpSettings, homes: Option<&Homes>, overlay: &mut Overlay) {
-        let list = mcp.resolve(self.home.as_deref(), Some(&self.root));
+    fn servers(&self, list: &McpList, homes: Option<&Homes>, overlay: &mut Overlay) {
         overlay.left_out.clone_from(&list.problems);
         overlay.claude.mcp_lock = true;
         let managed = Managed::read(&self.system, homes);
@@ -156,7 +175,7 @@ impl Assembly {
             .ok()
             .flatten();
         if claude.disable_all_hooks != Some(true) {
-            claude.hooks = flag_hooks(&self.settings);
+            claude.hooks.clone_from(&self.hooks);
         }
         claude.allowed_http_hook_urls = texts(&self.settings, ALLOWED_HTTP_HOOK_URLS_SETTING);
         claude.http_hook_allowed_env_vars =
@@ -280,18 +299,19 @@ impl AgentServers {
 
 /// Os blocos `hooks` das settings do Trama juntados por evento, do arquivo que vale mais para o
 /// que vale menos. O schema das settings já recusa um bloco que não vale.
-fn flag_hooks(settings: &Settings) -> Map<String, Value> {
+fn flag_hooks(blocks: Vec<Value>) -> Map<String, Value> {
     let mut merged = Map::new();
-    let events = settings
-        .each_file(HOOKS_SETTING)
+    let events = blocks
         .into_iter()
-        .rev()
-        .filter_map(|(_, _, block)| block.as_object())
+        .filter_map(|block| match block {
+            Value::Object(events) => Some(events),
+            _ => None,
+        })
         .flatten();
     for (event, groups) in events {
         let groups = groups.as_array().into_iter().flatten().cloned();
         if let Value::Array(all) = merged
-            .entry(event.clone())
+            .entry(event)
             .or_insert_with(|| Value::Array(Vec::new()))
         {
             all.extend(groups);

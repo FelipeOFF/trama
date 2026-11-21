@@ -30,9 +30,13 @@ pub enum HookOrigin {
     /// Um plugin habilitado do Claude Code: o id dele e o arquivo do bloco, o `hooks/hooks.json`,
     /// outro arquivo que o manifesto cita ou o próprio manifesto.
     Plugin { id: String, file: PathBuf },
-    /// O frontmatter de uma skill invocada na thread: o `SKILL.md` e a invocação que registrou
-    /// os hooks dele.
-    Skill { file: PathBuf, invocation: i64 },
+    /// O frontmatter de uma skill invocada na thread: o `SKILL.md`, a invocação que registrou
+    /// os hooks dele e se a skill é do projeto, com o arquivo dentro do checkout.
+    Skill {
+        file: PathBuf,
+        invocation: i64,
+        project: bool,
+    },
 }
 
 impl HookOrigin {
@@ -46,6 +50,17 @@ impl HookOrigin {
             | Self::ClaudeLocal(file)
             | Self::Plugin { file, .. }
             | Self::Skill { file, .. } => file,
+        }
+    }
+
+    /// Se a fonte chega com o checkout: o `.trama/settings.json` do workspace, o `.claude/` do
+    /// checkout e as skills do projeto. As outras são pessoais: as settings da instância, o
+    /// `~/.claude/settings.json`, os plugins que a pessoa instalou e as skills pessoais.
+    pub const fn from_checkout(&self) -> bool {
+        match self {
+            Self::Workspace(_) | Self::ClaudeProject(_) | Self::ClaudeLocal(_) => true,
+            Self::Skill { project, .. } => *project,
+            Self::Instance(_) | Self::ClaudeUser(_) | Self::Plugin { .. } => false,
         }
     }
 
@@ -159,6 +174,7 @@ impl HookCatalog {
                 .filter(|(position, _)| !spent.contains(position))
                 .map(|(position, mut hook)| {
                     hook.environment.extend_from_slice(environment);
+                    hook.from_checkout = origin.from_checkout();
                     SourcedHook {
                         hook,
                         origin: origin.clone(),
