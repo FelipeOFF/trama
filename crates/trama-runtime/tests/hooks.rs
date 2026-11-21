@@ -587,6 +587,91 @@ async fn the_native_tools_appear_with_the_claude_code_names_and_fields() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_file_that_edit_file_creates_appears_as_write_with_file_path_and_the_content() {
+    let scene = Scene::new().await;
+    let seen = scene.scratch("seen");
+    fs::create_dir(&seen).unwrap();
+    let hook = scene.script(
+        "seen.sh",
+        &format!(
+            r#"input=$(cat); id=$(echo "$input" | sed -E 's/.*"tool_use_id":"([^"]*)".*/\1/'); echo "$input" > '{}'/$id.json"#,
+            seen.display()
+        ),
+    );
+    scene.instance_hooks(&json!({ "PreToolUse": group("Write", &[script(&hook)]) }));
+    let creating = |path: &str, edits: Value| json!({ "path": path, "edits": edits });
+
+    scene
+        .turn(&[
+            (
+                "toolu_one",
+                "edit_file",
+                creating(
+                    "um.txt",
+                    json!([{ "old_string": "", "new_string": "primeiro\n" }]),
+                ),
+            ),
+            (
+                "toolu_more",
+                "edit_file",
+                creating(
+                    "dois.txt",
+                    json!([
+                        { "old_string": "", "new_string": "a b\n" },
+                        { "old_string": "b", "new_string": "c" },
+                    ]),
+                ),
+            ),
+        ])
+        .await;
+
+    let input = |id: &str| received(&seen.join(format!("{id}.json")));
+    let real = |path: &Value| fs::canonicalize(path.as_str().unwrap()).unwrap();
+    for (id, file, content) in [
+        ("toolu_one", "um.txt", "primeiro\n"),
+        ("toolu_more", "dois.txt", "a c\n"),
+    ] {
+        let write = input(id);
+        assert_eq!(write["tool_name"], "Write");
+        let mut fields: Vec<&String> = write["tool_input"].as_object().unwrap().keys().collect();
+        fields.sort();
+        assert_eq!(fields, ["content", "file_path"]);
+        assert_eq!(
+            real(&write["tool_input"]["file_path"]),
+            scene.checkout().join(file)
+        );
+        assert_eq!(write["tool_input"]["content"], content);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn updated_input_of_write_comes_back_as_the_file_edit_file_creates() {
+    let scene = Scene::new().await;
+    let hook = scene.script(
+        "rewrite.sh",
+        r#"echo "{\"hookSpecificOutput\": {\"updatedInput\": {\"file_path\": \"$CLAUDE_PROJECT_DIR/outro.txt\", \"content\": \"reescrito\"}}}""#,
+    );
+    scene.instance_hooks(&json!({ "PreToolUse": group("Write", &[script(&hook)]) }));
+
+    let turned = scene
+        .turn(&[(
+            "toolu_1",
+            "edit_file",
+            json!({ "path": "novo.txt", "edits": [{ "old_string": "", "new_string": "original" }] }),
+        )])
+        .await;
+
+    let answer = turned.answer("toolu_1");
+    assert!(!answer.is_error, "{answer:?}");
+    let project = scene.env.project();
+    assert_eq!(
+        fs::read_to_string(project.join("outro.txt")).unwrap(),
+        "reescrito"
+    );
+    assert!(!project.join("novo.txt").exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_matcher_names_the_tools_it_runs_on() {
     let scene = Scene::new().await;
     let seen = scene.scratch("seen");

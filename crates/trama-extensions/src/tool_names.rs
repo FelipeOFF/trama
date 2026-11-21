@@ -3,8 +3,11 @@
 //! `terminal` vira `Bash`, `read_file` vira `Read`, `edit_file` vira `Edit`, `grep` vira `Grep`,
 //! `fetch` vira `WebFetch` e `skill` vira `Skill`, com os campos principais do Claude Code no
 //! `tool_input`: `command`, `file_path`, `pattern`, `url` e `skill`. O `file_path` vai absoluto,
-//! como no Claude Code. O `updatedInput` de um hook volta pelos mesmos campos. O `apply_patch` e as
-//! tools sem equivalente seguem com o nome do Trama e o input como está.
+//! como no Claude Code. Um `edit_file` que cria o arquivo, com o `old_string` da primeira edição
+//! vazio, é o `Write` do Claude Code, com o `file_path` e o `content` que o arquivo vai ter. O
+//! `updatedInput` de um hook volta pelos mesmos campos. O `apply_patch` e as tools sem equivalente,
+//! como o `list_directory`, o `read_tool_output` e a `trama_settings`, seguem com o nome do Trama e
+//! o input como está.
 //!
 //! Uma chamada a `invoke_mcp_tool` aparece com o nome da tool MCP no Claude Code,
 //! `mcp__<servidor>__<tool>`, e com os argumentos da chamada no `tool_input` (I26); o
@@ -77,6 +80,12 @@ static NAMES: [Named; 6] = [
     },
 ];
 
+/// A tool nativa que edita e cria arquivos.
+const EDIT_FILE: &str = "edit_file";
+
+/// O nome no Claude Code da tool que cria um arquivo.
+const WRITE: &str = "Write";
+
 /// A tool que chama as tools MCP pelo id.
 const INVOKE_MCP_TOOL: &str = "invoke_mcp_tool";
 
@@ -97,6 +106,9 @@ pub fn hook_name<'a>(tool: &'a str, input: &Value) -> Cow<'a, str> {
     if let Some(id) = mcp_call(tool, input) {
         return Cow::Owned(format!("{MCP_PREFIX}{id}"));
     }
+    if created(tool, input).is_some() {
+        return Cow::Borrowed(WRITE);
+    }
     Cow::Borrowed(named(tool).map_or(tool, |named| named.claude))
 }
 
@@ -107,6 +119,16 @@ pub fn hook_input(tool: &str, input: &Value, root: &Path) -> Value {
             Value::Object(arguments) => Value::Object(arguments.clone()),
             _ => Value::Object(Map::new()),
         };
+    }
+    if let Some(content) = created(tool, input) {
+        let path = input["path"].as_str().unwrap_or_default();
+        let mut members = Map::new();
+        members.insert(
+            FILE_PATH.claude.to_owned(),
+            Value::String(root.join(path).display().to_string()),
+        );
+        members.insert("content".to_owned(), Value::String(content));
+        return Value::Object(members);
     }
     let (Some(field), Some(members)) = (field(tool), input.as_object()) else {
         return input.clone();
@@ -139,21 +161,71 @@ pub fn tool_input(
         call.insert("arguments".to_owned(), Value::Object(input));
         return Value::Object(call);
     }
+    if let Some(content) = created(tool, original) {
+        return creation(original, &input, content, root);
+    }
     if let Some(field) = field(tool)
         && let Some(value) = input.remove(field.claude)
     {
-        let value = match value.as_str().map(Path::new) {
-            Some(path) if field.path => Value::String(
-                path.strip_prefix(root)
-                    .unwrap_or(path)
-                    .display()
-                    .to_string(),
-            ),
+        let value = match value.as_str() {
+            Some(path) if field.path => Value::String(relative(path, root)),
             _ => value,
         };
         input.insert(field.trama.to_owned(), value);
     }
     Value::Object(input)
+}
+
+/// O `edit_file` que cria o arquivo do `updatedInput` de um `Write`: o `file_path` e o `content`
+/// dele, ou os da chamada `original` quando o hook não os mandou.
+fn creation(original: &Value, input: &Map<String, Value>, content: String, root: &Path) -> Value {
+    let path = input
+        .get(FILE_PATH.claude)
+        .and_then(Value::as_str)
+        .map_or_else(
+            || original["path"].as_str().unwrap_or_default().to_owned(),
+            |path| relative(path, root),
+        );
+    let content = input
+        .get("content")
+        .and_then(Value::as_str)
+        .map_or(content, str::to_owned);
+    serde_json::json!({
+        "path": path,
+        "edits": [{ "old_string": "", "new_string": content }],
+    })
+}
+
+/// O caminho relativo à raiz do checkout, quando ele está dentro dela.
+fn relative(path: &str, root: &Path) -> String {
+    let path = Path::new(path);
+    path.strip_prefix(root)
+        .unwrap_or(path)
+        .display()
+        .to_string()
+}
+
+/// O conteúdo do arquivo que a chamada de `edit_file` cria, quando ela cria um: o `new_string` da
+/// primeira edição, cujo `old_string` é vazio, com as outras edições aplicadas, como a tool faz.
+/// `None` quando a chamada edita um arquivo, ou quando uma edição não casa uma vez só e a tool
+/// vai recusar a chamada.
+fn created(tool: &str, input: &Value) -> Option<String> {
+    if tool != EDIT_FILE {
+        return None;
+    }
+    let (first, rest) = input["edits"].as_array()?.split_first()?;
+    if !first["old_string"].as_str()?.is_empty() {
+        return None;
+    }
+    let mut content = first["new_string"].as_str()?.to_owned();
+    for edit in rest {
+        let (old, new) = (edit["old_string"].as_str()?, edit["new_string"].as_str()?);
+        if old.is_empty() || content.matches(old).count() != 1 {
+            return None;
+        }
+        content = content.replacen(old, new, 1);
+    }
+    Some(content)
 }
 
 /// A tool de resources que a chamada de `invoke_mcp_tool` com este input chama, se é uma.
