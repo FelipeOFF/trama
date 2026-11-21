@@ -581,7 +581,7 @@ async fn an_mcp_server_edited_into_the_file_shows_in_a_notice_without_its_secret
         keys: vec![
             changed(
                 "mcp.servers.local",
-                json!({ "command": "servidor-docs", "args": ["--porta", "3"] }),
+                json!({ "command": "servidor-docs", "args": ["[redacted]", "[redacted]"] }),
             ),
             changed(
                 "mcp.servers.remoto",

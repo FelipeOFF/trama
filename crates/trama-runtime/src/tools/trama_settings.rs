@@ -5,8 +5,8 @@
 //! arquivo; `set` e `unset` mudam o arquivo de um escopo. Cada mudança é conferida antes de
 //! gravar, contra o schema e como um turno leria as settings, e a gravação é atômica e não perde
 //! a escrita de outro processo ([`super::settings_file`]). Os valores que podem trazer um token
-//! voltam redigidos: os headers dos providers, o ambiente e os argumentos dos agentes e a parte
-//! `usuário:senha` de qualquer URL.
+//! voltam redigidos: os headers dos providers, o ambiente e os argumentos dos agentes, os headers,
+//! o ambiente e os argumentos dos servidores MCP e a parte `usuário:senha` de qualquer URL.
 //!
 //! A tool só existe no turno de provider: um agente externo edita os arquivos pelas próprias
 //! tools. A mudança vale na hora, a partir da próxima rodada do turno, porque cada rodada relê as
@@ -64,8 +64,9 @@ there. Every change is checked before anything is written: an invalid value, a k
 does not have or a key only the instance file takes is refused. Secrets never go in the \
 settings: API keys and logins are stored with `trama auth login`, and the other secrets with \
 `trama secret set NAME`; `/secrets/NAME` only holds the description, the redaction and the \
-released workspaces of each one. Provider and MCP server header values, agent \
-environment variables and each agent argument come back as `[redacted]`, and so does the \
+released workspaces of each one. Provider and MCP server header values, the environment \
+variables and each argument of an agent or of an MCP server come back as `[redacted]`, and so \
+does the \
 `user:password` part of any URL, with the rest of the URL shown; set each one by its own path, \
 with the real value. A change takes effect right away, from the next round of this turn. Do not \
 read or edit the settings files with other tools.";
@@ -471,17 +472,18 @@ fn refused(problems: impl Iterator<Item = String>) -> String {
     )
 }
 
-/// Se o caminho é de um valor que pode trazer um token: o de um header de provider ou de servidor
-/// MCP, o de uma variável de ambiente de agente ou o de um argumento de agente.
+/// Se o caminho é de um valor que pode trazer um token: o de um header de provider, o de uma
+/// variável de ambiente ou de um argumento de agente, e os mesmos de um servidor MCP (H55).
 fn sensitive(names: &[String]) -> bool {
     match names {
         [section, _, field, _] => matches!(
             (section.as_str(), field.as_str()),
             ("providers", "headers") | ("agents", "env" | "args")
         ),
-        [section, servers, _, field, _] => {
-            (section.as_str(), servers.as_str(), field.as_str()) == ("mcp", "servers", "headers")
-        }
+        [section, servers, _, field, _] => matches!(
+            (section.as_str(), servers.as_str(), field.as_str()),
+            ("mcp", "servers", "headers" | "env" | "args")
+        ),
         _ => false,
     }
 }

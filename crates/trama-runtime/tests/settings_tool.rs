@@ -830,3 +830,53 @@ async fn get_redacts_the_headers_of_the_mcp_servers_and_set_refuses_the_placehol
         json!({ "Authorization": "Bearer segredo-do-mcp", "X-Conta": "${CONTA}" })
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn get_redacts_the_environment_and_the_arguments_of_a_stdio_mcp_server_as_in_the_agents() {
+    let project = Project::new().await;
+    let workspace = project.workspace_file();
+    Project::write(
+        &workspace,
+        &json!({ "mcp": { "servers": { "local": {
+            "command": "mcp-local",
+            "args": ["--token", "segredo-do-arg"],
+            "env": { "API_TOKEN": "segredo-do-env" },
+        } } } }),
+    );
+
+    let everything = project.call(json!({ "op": "get" })).await;
+    let server = project
+        .call(json!({ "op": "get", "path": "/mcp/servers/local", "scope": "workspace" }))
+        .await;
+    let argument = project
+        .call(json!({ "op": "get", "path": "/mcp/servers/local/args/1" }))
+        .await;
+    let placeholder = project
+        .call(json!({
+            "op": "set", "path": "/mcp/servers/local", "value": server.json()["value"],
+            "scope": "workspace",
+        }))
+        .await;
+
+    for answer in [&everything, &server, &argument] {
+        assert!(!answer.content.contains("segredo-do"), "{answer:?}");
+    }
+    assert_eq!(
+        server.json()["value"],
+        json!({
+            "command": "mcp-local",
+            "args": ["[redacted]", "[redacted]"],
+            "env": { "API_TOKEN": "[redacted]" },
+        })
+    );
+    assert_eq!(argument.json()["value"], "[redacted]");
+    placeholder.assert_error_mentions("`/mcp/servers/local/");
+    assert_eq!(
+        Project::read(&workspace).unwrap()["mcp"]["servers"]["local"],
+        json!({
+            "command": "mcp-local",
+            "args": ["--token", "segredo-do-arg"],
+            "env": { "API_TOKEN": "segredo-do-env" },
+        })
+    );
+}
