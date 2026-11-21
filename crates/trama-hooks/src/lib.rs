@@ -38,4 +38,4 @@ pub use mcp::{McpAnswer, McpReply, McpRequest, McpSource};
 pub use outcome::{Decision, Outcome, Refusal};
 pub use policy::HttpPolicy;
 pub use prompt::{PROMPT_LIMIT, PROMPT_SYSTEM, PromptReply, PromptRequest, PromptSource};
-pub use rule::{InvalidRule, Place, Rule};
+pub use rule::{InvalidRule, MCP_PREFIX, Place, Rule};

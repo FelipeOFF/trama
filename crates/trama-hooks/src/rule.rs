@@ -12,6 +12,9 @@ use std::path::{Path, PathBuf};
 use regex::Regex;
 use serde_json::Value;
 
+/// O prefixo do nome de uma tool MCP no Claude Code, como em `mcp__servidor__tool`.
+pub const MCP_PREFIX: &str = "mcp__";
+
 /// Uma regra de permissão: a tool e, quando há, o que vai entre parênteses.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Rule {
@@ -99,7 +102,7 @@ impl Rule {
             return true;
         }
         let server = self.tool.strip_suffix("__*").unwrap_or(&self.tool);
-        server.starts_with("mcp__")
+        server.starts_with(MCP_PREFIX)
             && server.matches("__").count() == 1
             && tool
                 .strip_prefix(server)
