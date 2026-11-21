@@ -18,11 +18,13 @@ use common::anthropic::{
     block_start, block_stop, compaction_block, delta, listed, listing, message_end, message_start,
     text_block,
 };
-use common::{Env, PATIENCE, Reply, TestServer, finish, tool_use_block};
+use common::{Ending, Env, PATIENCE, Reply, TestServer, finish, next, tool_use_block};
 use serde_json::{Value, json};
 use tempfile::TempDir;
+use trama_core::external::SessionId;
 use trama_core::{ContentBlock, HookEvent, HookNotice, HookNoticeKind, Role, ThreadId};
-use trama_runtime::{ModelSpec, Prompt, Runtime, Sent};
+use trama_db::DbError;
+use trama_runtime::{ModelSpec, Prompt, Runtime, RuntimeError, Sent, TurnEvent};
 
 /// Um turno de provider com hooks declarados nas settings da instância.
 struct Scene {
@@ -707,5 +709,117 @@ async fn an_async_session_start_does_not_repeat_the_same_context_in_each_process
     assert_eq!(
         fixed, 1,
         "o mesmo contexto do SessionStart em segundo plano entrou de novo"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deleting_a_thread_takes_its_transcript_its_files_and_its_children_along() {
+    let scene = Scene::new().await;
+    let ended = scene.scratch("end.jsonl");
+    // O texto do hook passa do limite e vai para um arquivo da thread.
+    scene.hooks(&json!({
+        "UserPromptSubmit": every(&[json!({
+            "type": "command",
+            "command": "head -c 12000 /dev/zero | tr '\\0' x",
+        })]),
+        "SessionEnd": every(&[json!({
+            "type": "command",
+            "command": format!("input=$(cat); echo \"$input\" >> '{}'", ended.display()),
+            "timeout": 60,
+        })]),
+    }));
+    scene.server.reply(said("msg_1", "Um"));
+    scene.server.reply(said("msg_2", "Dois"));
+    let handle = scene.env.start("Um").await;
+    let deleted = handle.thread();
+    finish(handle).await;
+    let handle = scene.env.start("Dois").await;
+    let kept = handle.thread();
+    finish(handle).await;
+    let mut db = scene.env.other_connection();
+    let version = db.thread(deleted).unwrap().mutation_version;
+    let child = db
+        .child_thread(deleted, &SessionId::new("sess-1"), version)
+        .unwrap()
+        .id;
+    let files = |thread: ThreadId| scene.env.runtime.instance().thread_files(thread);
+    for thread in [deleted, kept] {
+        assert!(scene.transcript(thread).is_file());
+        assert!(files(thread).is_dir(), "o texto longo não virou arquivo");
+    }
+
+    scene.env.runtime.delete_thread(deleted).await.unwrap();
+
+    for thread in [deleted, child] {
+        assert!(
+            matches!(db.thread(thread), Err(DbError::NotFound { .. })),
+            "a thread {thread} ficou no banco"
+        );
+    }
+    assert!(!scene.transcript(deleted).exists());
+    assert!(!files(deleted).exists());
+    assert_eq!(
+        scene
+            .env
+            .runtime
+            .transcript(kept)
+            .await
+            .unwrap()
+            .turns
+            .len(),
+        1
+    );
+    assert!(scene.transcript(kept).is_file());
+    assert!(files(kept).is_dir());
+    scene.env.runtime.close().await;
+    let sessions: Vec<Value> = lines(&ended)
+        .iter()
+        .map(|input| input["session_id"].clone())
+        .collect();
+    assert_eq!(sessions, [json!(kept.to_string())]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_thread_with_an_open_turn_is_not_deleted() {
+    let scene = Scene::new().await;
+    scene.server.reply(
+        Reply::sse(
+            message_start("msg_1", 12)
+                + &block_start(0, json!({ "type": "text", "text": "" }))
+                + &delta(0, json!({ "type": "text_delta", "text": "Olá" })),
+        )
+        .ending(Ending::Hang),
+    );
+    let mut handle = scene.env.start("Oi").await;
+    let thread = handle.thread();
+    loop {
+        match next(&mut handle).await {
+            Some(TurnEvent::Text { .. }) => break,
+            Some(_) => {}
+            None => panic!("o turno terminou antes de responder"),
+        }
+    }
+
+    let refused = scene.env.runtime.delete_thread(thread).await;
+
+    assert!(
+        matches!(
+            refused,
+            Err(RuntimeError::Db(DbError::ThreadRunning { .. }))
+        ),
+        "{refused:?}"
+    );
+    handle.cancel();
+    finish(handle).await;
+    assert_eq!(
+        scene
+            .env
+            .runtime
+            .transcript(thread)
+            .await
+            .unwrap()
+            .turns
+            .len(),
+        1
     );
 }

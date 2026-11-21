@@ -61,6 +61,18 @@ impl Sessions {
         true
     }
 
+    /// Esquece as threads apagadas, sem o `SessionEnd`.
+    pub fn forget(&self, threads: &[ThreadId]) {
+        self.started
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|thread, _| !threads.contains(thread));
+        self.compacted
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|thread| !threads.contains(thread));
+    }
+
     /// Esquece as threads começadas e devolve cada uma com o lugar dela.
     fn end(&self) -> Vec<(ThreadId, Place)> {
         std::mem::take(&mut *self.started.lock().unwrap_or_else(PoisonError::into_inner))

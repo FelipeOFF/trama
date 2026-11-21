@@ -1,8 +1,9 @@
 //! Threads de um workspace.
 
-use rusqlite::{OptionalExtension, Transaction, params};
+use rusqlite::{OptionalExtension, ToSql, Transaction, params};
 use trama_core::{CheckoutId, MutationVersion, Thread, ThreadId, Timestamp, WorkspaceId};
 
+use crate::batch;
 use crate::stored::{non_negative, saturated};
 use crate::{Db, DbError};
 
@@ -106,6 +107,46 @@ pub fn claim_version(
     })
 }
 
+/// O que a thread apagada leva junto, na ordem em que as referências deixam apagar: cada statement
+/// recebe a lista das threads apagadas em `{list}`.
+const ERASED: [&str; 15] = [
+    "DELETE FROM skill_hooks_spent WHERE invocation_id IN
+     (SELECT id FROM skill_invocations WHERE thread_id IN ({list}))",
+    "DELETE FROM skill_invocations WHERE thread_id IN ({list})",
+    "DELETE FROM tool_output_pages WHERE handle IN
+     (SELECT handle FROM tool_outputs WHERE thread_id IN ({list}))",
+    "DELETE FROM tool_outputs WHERE thread_id IN ({list})",
+    "DELETE FROM thread_compactions WHERE thread_id IN ({list})",
+    "DELETE FROM send_now_requests WHERE turn_id IN
+     (SELECT id FROM turns WHERE thread_id IN ({list}))",
+    "DELETE FROM queue_successors WHERE ended_turn_id IN
+     (SELECT id FROM turns WHERE thread_id IN ({list}))",
+    "DELETE FROM queue_successors WHERE next_turn_id IN
+     (SELECT id FROM turns WHERE thread_id IN ({list}))",
+    "DELETE FROM acp_sessions WHERE thread_id IN ({list})",
+    "DELETE FROM messages WHERE thread_id IN ({list})",
+    "DELETE FROM queued_messages WHERE thread_id IN ({list})",
+    "DELETE FROM thread_metadata WHERE thread_id IN ({list})",
+    "DELETE FROM thread_children WHERE thread_id IN ({list})",
+    "DELETE FROM turns WHERE thread_id IN ({list})",
+    "DELETE FROM threads WHERE id IN ({list})",
+];
+
+/// A thread e as filhas dela, cada uma com as suas (H11), a pedida primeiro.
+fn family(tx: &Transaction<'_>, id: ThreadId) -> Result<Vec<ThreadId>, DbError> {
+    let mut statement = tx.prepare(
+        "WITH RECURSIVE family (id) AS (
+             SELECT ?1
+             UNION ALL
+             SELECT thread_children.thread_id FROM thread_children
+             JOIN family ON thread_children.parent_thread_id = family.id
+         )
+         SELECT id FROM family",
+    )?;
+    let rows = statement.query_map([id.as_bytes()], |row| row.get::<_, Vec<u8>>(0))?;
+    rows.map(|row| Ok(ThreadId::from_bytes(&row?)?)).collect()
+}
+
 impl Db {
     /// Cria uma thread no checkout dado, com título opcional.
     ///
@@ -207,6 +248,37 @@ impl Db {
                 params![id.as_bytes(), archived],
             )?;
             load_thread(tx, id)
+        })
+    }
+
+    /// Apaga a thread e as filhas dela (H11) com tudo o que é delas: os turnos, as mensagens, a
+    /// fila, os marcadores de compactação, as saídas guardadas, as skills invocadas, a sessão do
+    /// agente e o resumo. Uma thread com turno aberto, ou com uma filha com turno aberto, é
+    /// recusada com [`DbError::ThreadRunning`], e nada é apagado. Devolve as threads apagadas, a
+    /// pedida primeiro.
+    pub fn delete_thread(&mut self, id: ThreadId) -> Result<Vec<ThreadId>, DbError> {
+        self.write(|tx, _| {
+            load_thread(tx, id)?;
+            let threads = family(tx, id)?;
+            let ids: Vec<&[u8; 16]> = threads.iter().map(ThreadId::as_bytes).collect();
+            let values: Vec<&dyn ToSql> = ids.iter().map(|id| id as &dyn ToSql).collect();
+            let running = batch::select(
+                tx,
+                "SELECT thread_id FROM turns WHERE thread_id IN ({list})
+                 AND state IN ('pending', 'streaming', 'waiting')",
+                &[],
+                &values,
+                |row| row.get::<_, Vec<u8>>(0),
+            )?;
+            if let Some(running) = running.first() {
+                return Err(DbError::ThreadRunning {
+                    thread: ThreadId::from_bytes(running)?.to_string(),
+                });
+            }
+            for statement in ERASED {
+                batch::execute(tx, statement, &[], &values)?;
+            }
+            Ok(threads)
         })
     }
 }

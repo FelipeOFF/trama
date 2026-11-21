@@ -95,7 +95,8 @@
 //! acrescenta com as mensagens gravadas (I08, I20). No turno de provider, o `SessionStart`
 //! dispara quando o processo começa a executar a thread e depois de cada compactação, e o
 //! contexto dos hooks entra no request seguinte (I40). [`Runtime::close`] fecha o runtime com o
-//! `SessionEnd` de cada thread que ele executou.
+//! `SessionEnd` de cada thread que ele executou, e [`Runtime::delete_thread`] apaga a thread com o
+//! JSONL e os arquivos dela.
 //!
 //! O crate é assíncrono, sobre tokio: o runtime precisa ser aberto e usado dentro de um runtime
 //! tokio.

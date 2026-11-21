@@ -32,6 +32,16 @@ pub struct Transcripts {
     threads: Mutex<HashMap<ThreadId, Written>>,
 }
 
+impl Transcripts {
+    /// Esquece o que sabe dos JSONL das threads apagadas.
+    pub async fn forget(&self, threads: &[ThreadId]) {
+        self.threads
+            .lock()
+            .await
+            .retain(|thread, _| !threads.contains(thread));
+    }
+}
+
 /// O que o JSONL de uma thread já tem: os `uuid` das mensagens e o da última linha, o
 /// `parentUuid` da seguinte.
 #[derive(Debug, Default)]
