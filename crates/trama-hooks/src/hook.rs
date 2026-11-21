@@ -142,10 +142,9 @@ fn event_groups(event: HookEvent, groups: &Value, at: &str, parsed: &mut Parsed)
 fn group_hooks(event: HookEvent, group: Group, at: &str, parsed: &mut Parsed) {
     let matcher = match Matcher::parse(group.matcher.as_deref(), syntax(event)) {
         Ok(matcher) => matcher,
+        // O grupo inteiro fica de fora, então o problema aponta o grupo.
         Err(error) => {
-            parsed
-                .problems
-                .push(Problem::new(format!("{at}.matcher"), error.to_string()));
+            parsed.problems.push(Problem::new(at, error.to_string()));
             return;
         }
     };

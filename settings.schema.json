@@ -150,7 +150,7 @@
       "type": ["object", "null"],
       "x-scope": "instance_and_workspace",
       "additionalProperties": false,
-      "description": "Os hooks, no schema do Claude Code e com os nomes dele em camelCase: cada evento leva uma lista de grupos `{matcher, hooks}`, e cada hook do grupo roda quando o matcher casa. Os hooks da instância e os do workspace se somam, em vez de o workspace sobrescrever. Só rodam nos turnos de provider. A seção Hooks de docs/settings.md descreve o contrato.",
+      "description": "Os hooks, no schema do Claude Code e com os nomes dele em camelCase: cada evento leva uma lista de grupos `{matcher, hooks}`, e cada hook do grupo roda quando o matcher casa. Os hooks da instância, os do workspace e os dos arquivos do Claude Code se somam, em vez de uma fonte sobrescrever a outra. Só rodam nos turnos de provider. A seção Hooks de docs/settings.md descreve o contrato.",
       "properties": {
         "PreToolUse": {
           "$ref": "#/$defs/hook_event",
@@ -290,7 +290,20 @@
       "type": ["boolean", "null"],
       "x-scope": "instance_and_workspace",
       "default": false,
-      "description": "Desliga todos os hooks. Segue a mescla das settings: um `false` no workspace vence um `true` da instância."
+      "description": "Desliga todos os hooks, os do Trama e os do Claude Code. Segue a precedência do Claude Code, com as settings do Trama na frente dos arquivos dele: vale o da primeira fonte que o define, na ordem workspace, instância, `.claude/settings.local.json`, `.claude/settings.json` e `~/.claude/settings.json`. Um `false` no workspace vence um `true` da instância, e um `false` do Trama vence um `true` do Claude Code."
+    },
+    "claude_code": {
+      "type": ["object", "null"],
+      "x-scope": "instance_and_workspace",
+      "additionalProperties": false,
+      "description": "O que o Trama lê dos arquivos do Claude Code.",
+      "properties": {
+        "enabled": {
+          "type": ["boolean", "null"],
+          "default": true,
+          "description": "Lê as fontes do Claude Code: os hooks e o `disableAllHooks` do `~/.claude/settings.json` e do `.claude/settings.json` e do `.claude/settings.local.json` do checkout, que se somam aos das settings do Trama e são relidos a cada rodada. Desses arquivos o Trama só lê essas duas chaves, sem conferir o resto contra este schema. Desligada, o Trama não lê esses arquivos."
+        }
+      }
     },
     "mcp": {
       "type": ["object", "null"],

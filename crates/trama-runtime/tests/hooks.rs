@@ -899,14 +899,15 @@ async fn a_group_with_a_broken_matcher_is_left_out_with_a_warning() {
         .events
         .iter()
         .filter_map(|event| match event {
-            TurnEvent::SettingsRejected { problems } => Some(problems),
+            TurnEvent::HooksLeftOut { problems } => Some(problems),
             _ => None,
         })
         .collect();
     assert_eq!(warned.len(), 1, "{warned:?}");
     assert!(
         warned[0][0].starts_with(&format!(
-            "o hook `hooks.PreToolUse[0].matcher` em {} não vale:",
+            "o hook `hooks.PreToolUse[0]` em {} não vale e fica de fora: o matcher \"Bash(\" não é \
+             uma regex válida",
             scene.env.runtime.instance().settings().display()
         )),
         "{warned:?}"
@@ -1025,7 +1026,7 @@ async fn the_handlers_that_do_not_run_yet_are_accepted_and_a_command_without_com
         .events
         .iter()
         .filter_map(|event| match event {
-            TurnEvent::SettingsRejected { problems } => Some(problems),
+            TurnEvent::HooksLeftOut { problems } => Some(problems),
             _ => None,
         })
         .flatten()
@@ -1033,8 +1034,8 @@ async fn the_handlers_that_do_not_run_yet_are_accepted_and_a_command_without_com
     assert_eq!(
         warned,
         [&format!(
-            "o hook `hooks.PreToolUse[0].hooks[4]` em {} não vale: o hook `command` precisa de \
-             `command`",
+            "o hook `hooks.PreToolUse[0].hooks[4]` em {} não vale e fica de fora: o hook \
+             `command` precisa de `command`",
             scene.env.runtime.instance().settings().display()
         )]
     );
