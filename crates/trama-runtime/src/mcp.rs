@@ -213,11 +213,18 @@ impl McpSettings {
         Ok(())
     }
 
-    /// Os servidores que valem num checkout em `checkout`, ou fora de um, com o HOME em `home`.
+    /// Os servidores que valem num checkout em `checkout`, ou fora de um, com o HOME do runtime.
     /// Com as fontes do Claude Code ligadas, os arquivos delas são lidos pelas settings, e os
     /// plugins, agora. Os `${NOME}` das declarações expandem antes de os endpoints serem
-    /// comparados.
-    pub async fn resolve(
+    /// comparados, com o cofre e o workspace do checkout.
+    pub async fn resolve(&self, inner: &Inner, checkout: Option<&Path>) -> McpList {
+        let expansion = Expansion::of(inner, checkout).await;
+        // Fora do future de quem chama, que pode já ser grande: a expansão espera o cofre e o
+        // banco.
+        Box::pin(self.resolve_with(&expansion, inner.home.as_deref(), checkout)).await
+    }
+
+    async fn resolve_with(
         &self,
         expansion: &Expansion<'_>,
         home: Option<&Path>,
@@ -310,15 +317,15 @@ impl Declared {
 /// Onde os `${NOME}` das declarações de um checkout expandem: o ambiente e o cofre, e o workspace
 /// do checkout, que decide os segredos das fontes que vêm com ele (I55).
 #[derive(Debug, Clone)]
-pub struct Expansion<'a> {
-    pub secrets: &'a Secrets,
-    pub workspace: Option<Workspace>,
+struct Expansion<'a> {
+    secrets: &'a Secrets,
+    workspace: Option<Workspace>,
 }
 
 impl<'a> Expansion<'a> {
     /// A expansão no checkout em `checkout`, com o workspace dele; fora de um checkout, sem
     /// workspace.
-    pub async fn of(inner: &'a Inner, checkout: Option<&Path>) -> Self {
+    async fn of(inner: &'a Inner, checkout: Option<&Path>) -> Self {
         let workspace = match checkout {
             Some(checkout) => secrets::workspace(&inner.db, checkout).await,
             None => None,
@@ -608,9 +615,7 @@ pub async fn turn_tools(
     freeform: bool,
 ) -> TurnMcp {
     let native = inner.tools.for_model(freeform);
-    let expansion = Expansion::of(inner, Some(root)).await;
-    // Fora do future do turno, que já é grande: a expansão espera o cofre e o banco.
-    let list = Box::pin(settings.resolve(&expansion, inner.home.as_deref(), Some(root))).await;
+    let list = settings.resolve(inner, Some(root)).await;
     let servers = inner
         .mcp
         .reconcile(thread, &list, settings.timeouts, || launch(inner, root));
@@ -639,8 +644,7 @@ pub async fn hook_mcp(
     settings: &Settings,
 ) -> HookMcp {
     let mcp = McpSettings::read(settings).unwrap_or_default();
-    let expansion = Expansion::of(inner, Some(root)).await;
-    let list = Box::pin(mcp.resolve(&expansion, inner.home.as_deref(), Some(root))).await;
+    let list = mcp.resolve(inner, Some(root)).await;
     let servers = inner
         .mcp
         .reconcile(thread, &list, mcp.timeouts, || launch(inner, root));
@@ -655,10 +659,7 @@ impl Runtime {
     pub async fn mcp_servers(&self, dir: impl Into<PathBuf>) -> Result<McpList, RuntimeError> {
         let (settings, checkout) = self.checkout_settings(dir).await?;
         let mcp = McpSettings::read(&settings)?;
-        let expansion = Expansion::of(&self.inner, checkout.as_deref()).await;
-        Ok(mcp
-            .resolve(&expansion, self.inner.home.as_deref(), checkout.as_deref())
-            .await)
+        Ok(mcp.resolve(&self.inner, checkout.as_deref()).await)
     }
 }
 

@@ -86,10 +86,7 @@ impl Runtime {
         let dir = dir.into();
         let (settings, checkout) = self.checkout_settings(dir.clone()).await?;
         let read = McpSettings::read(&settings)?;
-        let expansion = mcp::Expansion::of(&self.inner, checkout.as_deref()).await;
-        let list = read
-            .resolve(&expansion, self.inner.home.as_deref(), checkout.as_deref())
-            .await;
+        let list = read.resolve(&self.inner, checkout.as_deref()).await;
         let server = list
             .named(name)
             .ok_or_else(|| RuntimeError::UnknownMcpServer {

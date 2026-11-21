@@ -22,7 +22,7 @@ use trama_extensions::{McpEndpoint, McpServer};
 
 use crate::agents::Kind;
 use crate::gemini;
-use crate::mcp::{Expansion, McpList, McpSettings};
+use crate::mcp::{McpList, McpSettings};
 use crate::runtime::Inner;
 use crate::{RuntimeError, Settings, system_prompt};
 
@@ -65,11 +65,7 @@ pub async fn prepare(
     let skills = inner.db.run(move |db| db.skill_invocations(thread)).await?;
     let mut rejected = Vec::new();
     let servers = match McpSettings::read(&settings) {
-        Ok(mcp) => {
-            let expansion = Expansion::of(inner, Some(&place.root)).await;
-            let home = inner.home.as_deref();
-            Some(Box::pin(mcp.resolve(&expansion, home, Some(&place.root))).await)
-        }
+        Ok(mcp) => Some(mcp.resolve(inner, Some(&place.root)).await),
         Err(error) => {
             rejected.push(error.to_string());
             None

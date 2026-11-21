@@ -137,10 +137,7 @@ async fn attach(
         return Ok(None);
     }
     let settings = McpSettings::read(&inner.live_settings(workspace_root.as_deref())?)?;
-    let expansion = mcp::Expansion::of(inner, Some(checkout_root)).await;
-    let list = settings
-        .resolve(&expansion, inner.home.as_deref(), Some(checkout_root))
-        .await;
+    let list = settings.resolve(inner, Some(checkout_root)).await;
     let cited = if list.enabled {
         mentions(content, &list.names())
     } else {

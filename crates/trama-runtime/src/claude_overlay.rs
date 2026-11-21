@@ -41,7 +41,7 @@ use crate::hook_secrets;
 use crate::hooks::{
     ALLOWED_HTTP_HOOK_URLS_SETTING, DISABLE_ALL_HOOKS_SETTING, HTTP_HOOK_ALLOWED_ENV_VARS_SETTING,
 };
-use crate::mcp::{Expansion, McpList, McpSettings};
+use crate::mcp::{McpList, McpSettings};
 use crate::plugins::{self, PluginSettings};
 use crate::runtime::Inner;
 use crate::skills::{self, SkillSettings};
@@ -75,11 +75,7 @@ pub async fn prepare(inner: &Inner, thread: ThreadId) -> Result<Overlay, Runtime
         }
     };
     let servers = match McpSettings::read(&settings) {
-        Ok(mcp) => {
-            let expansion = Expansion::of(inner, Some(&place.root)).await;
-            let home = inner.home.as_deref();
-            Some(Box::pin(mcp.resolve(&expansion, home, Some(&place.root))).await)
-        }
+        Ok(mcp) => Some(mcp.resolve(inner, Some(&place.root)).await),
         Err(error) => {
             rejected.push(error.to_string());
             None

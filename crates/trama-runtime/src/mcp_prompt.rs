@@ -42,8 +42,7 @@ pub async fn find(
         return Ok(None);
     }
     let mcp = McpSettings::read(settings)?;
-    let expansion = mcp::Expansion::of(inner, Some(root)).await;
-    let list = Box::pin(mcp.resolve(&expansion, inner.home.as_deref(), Some(root))).await;
+    let list = mcp.resolve(inner, Some(root)).await;
     let Some((declared, prompt)) = list.prefixed(name).filter(|_| list.enabled) else {
         return Ok(None);
     };
