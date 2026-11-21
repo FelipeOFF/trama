@@ -123,6 +123,7 @@ mod gemini;
 mod hook_secrets;
 mod hooks;
 mod instance;
+mod instruction_hooks;
 mod instructions;
 mod lease;
 mod mcp;

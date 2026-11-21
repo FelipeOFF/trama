@@ -10,6 +10,7 @@ use trama_core::{ModelRef, ThreadId, Turn};
 use trama_db::{Db, DbError};
 use trama_mcp::Servers;
 
+use crate::instruction_hooks::{self, Loaded};
 use crate::instructions::{Instruction, Instructions};
 use crate::nested::NestedInstructions;
 use crate::runtime::Inner;
@@ -39,13 +40,13 @@ pub struct Place {
     pub workspace_root: Option<PathBuf>,
 }
 
-/// O prompt de sistema do turno e os arquivos aninhados que as tools podem anexar, sem os que o
-/// prompt já leva.
+/// O prompt de sistema do turno, os arquivos de instruções que ele leva e os aninhados que as
+/// tools podem anexar, sem os que o prompt já leva.
 pub async fn for_turn(
     inner: &Inner,
     turn: &Turn,
     mcp: Option<&Servers>,
-) -> Result<(String, NestedInstructions), RuntimeError> {
+) -> Result<(String, Vec<Loaded>, NestedInstructions), RuntimeError> {
     let thread = turn.thread_id;
     let mcp = mcp.map(trama_mcp::prompt_section);
     let mut place = inner.db.run(move |db| place(db, thread)).await?;
@@ -67,7 +68,7 @@ pub async fn for_turn(
             instructions.loaded.iter().cloned(),
         );
         let prompt = assemble(&model, &place, &settings, &instructions, mcp);
-        (prompt, nested)
+        (prompt, instruction_hooks::loaded(&instructions), nested)
     })
     .await
     .map_err(|_| RuntimeError::Stopped)

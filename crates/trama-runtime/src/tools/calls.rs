@@ -15,7 +15,7 @@ use trama_core::ContentBlock;
 use trama_llm::CancellationToken;
 
 use super::{INTERRUPTED, Tool, ToolContext, ToolFuture, ToolOutput, ToolSet, hooked};
-use crate::TurnEvent;
+use crate::{TurnEvent, instruction_hooks};
 
 /// As chamadas de uma tentativa, pelo índice do bloco `tool_use` na resposta.
 ///
@@ -177,10 +177,15 @@ impl Calls {
                 None => output,
             };
             // O anexo entra depois da paginação, para ficar sempre na página que o modelo recebe.
-            output.content = self
+            let (content, attached) = self
                 .context
                 .instructions
                 .attach(output.content, std::mem::take(&mut output.instructions));
+            output.content = content;
+            if let Some(hooks) = &self.context.hooks {
+                let notices = instruction_hooks::nested(hooks, &attached, &self.context.cancel);
+                output.hook_notices.extend(notices.await);
+            }
             for context in std::mem::take(&mut output.hook_context) {
                 output.content = format!("{}\n\n{context}", output.content);
             }

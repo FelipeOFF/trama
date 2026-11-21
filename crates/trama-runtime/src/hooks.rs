@@ -450,6 +450,11 @@ impl Hooks {
         &self.session.root
     }
 
+    /// Se algum hook da rodada é do evento.
+    pub fn declares(&self, event: HookEvent) -> bool {
+        crate::turn_end::declares(&self.catalog, event)
+    }
+
     /// Dispara o evento e manda cada aviso a quem acompanha o turno. Um hook de um tipo que o
     /// Trama ainda não roda avisa uma vez por turno.
     pub async fn fire(&self, firing: &Firing, cancel: &CancellationToken) -> Outcome {

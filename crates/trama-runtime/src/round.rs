@@ -15,6 +15,7 @@ use trama_extensions::HookCatalog;
 use trama_llm::{CancellationToken, EventStream, Failure, Outcome, StreamEnd, StreamEvent};
 
 use crate::hooks::{self, Hooks};
+use crate::instruction_hooks::Loaded;
 use crate::recorder::Recorder;
 use crate::runtime::Inner;
 use crate::skills::TurnSkills;
@@ -38,6 +39,9 @@ pub struct TurnContext {
     pub settings_root: Option<PathBuf>,
     /// Os arquivos de instrução aninhados do turno (H16).
     pub instructions: NestedInstructions,
+    /// Os arquivos de instrução que o prompt de sistema do turno leva, até a primeira rodada
+    /// disparar o `InstructionsLoaded` deles.
+    pub instruction_files: Vec<Loaded>,
     /// Se um limite de uso com horário de volta espera em `waiting` (D17).
     pub auto_resume: bool,
     /// O que as settings do workspace decidem nos comandos do terminal.
