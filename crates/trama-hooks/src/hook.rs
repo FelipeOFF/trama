@@ -64,10 +64,24 @@ pub struct Hook {
     /// As variáveis que o hook ganha por cima das da sessão, como as do plugin de onde ele vem.
     /// Um hook lido de um bloco `hooks` não tem nenhuma; quem o soma às fontes as põe.
     pub environment: Vec<(OsString, OsString)>,
-    /// Se o hook vem de uma fonte que chega com o checkout, como o `.trama/` e o `.claude/` dele:
-    /// nos headers, um segredo do cofre só expande liberado para o workspace (I55). Um hook lido
-    /// de um bloco `hooks` é pessoal; quem o soma às fontes diz de onde ele vem.
-    pub from_checkout: bool,
+    /// De onde vem a fonte do hook: de uma que chega com o checkout, como o `.trama/` e o
+    /// `.claude/` dele, um segredo do cofre só expande nos headers liberado para o workspace
+    /// (I55). Um hook lido de um bloco `hooks` é pessoal; quem o soma às fontes diz de onde ele
+    /// vem.
+    pub provenance: Provenance,
+}
+
+/// De onde vem a fonte de um hook ou de um servidor MCP, o que decide os segredos do cofre que os
+/// `${NOME}` dela recebem (I55).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Provenance {
+    /// Uma fonte da pessoa, como as settings da instância, os arquivos do Claude Code no HOME, os
+    /// plugins que ela instalou e as skills pessoais.
+    #[default]
+    Personal,
+    /// Uma fonte que chega com o checkout, como o `.trama/settings.json` do workspace, o
+    /// `.claude/` e o `.mcp.json` do checkout e as skills do projeto.
+    Checkout,
 }
 
 /// O que uma falha do hook (não começar, outro código, fim do prazo, saída inválida) faz.
@@ -487,7 +501,7 @@ impl RawHandler {
             once: self.once,
             identity,
             environment: Vec::new(),
-            from_checkout: false,
+            provenance: Provenance::Personal,
             handler: self.into_handler()?,
         })
     }

@@ -10,7 +10,7 @@ use std::fmt;
 use std::path::PathBuf;
 
 use serde_json::Value;
-use trama_hooks::{Hook, HttpPolicy};
+use trama_hooks::{Hook, HttpPolicy, Provenance};
 
 use crate::Plugin;
 
@@ -53,14 +53,20 @@ impl HookOrigin {
         }
     }
 
-    /// Se a fonte chega com o checkout: o `.trama/settings.json` do workspace, o `.claude/` do
-    /// checkout e as skills do projeto. As outras são pessoais: as settings da instância, o
-    /// `~/.claude/settings.json`, os plugins que a pessoa instalou e as skills pessoais.
-    pub const fn from_checkout(&self) -> bool {
+    /// De onde vem a fonte: chegam com o checkout o `.trama/settings.json` do workspace, o
+    /// `.claude/` do checkout e as skills do projeto. As outras são pessoais: as settings da
+    /// instância, o `~/.claude/settings.json`, os plugins que a pessoa instalou e as skills
+    /// pessoais.
+    pub const fn provenance(&self) -> Provenance {
         match self {
-            Self::Workspace(_) | Self::ClaudeProject(_) | Self::ClaudeLocal(_) => true,
-            Self::Skill { project, .. } => *project,
-            Self::Instance(_) | Self::ClaudeUser(_) | Self::Plugin { .. } => false,
+            Self::Workspace(_) | Self::ClaudeProject(_) | Self::ClaudeLocal(_) => {
+                Provenance::Checkout
+            }
+            Self::Skill { project: true, .. } => Provenance::Checkout,
+            Self::Instance(_)
+            | Self::ClaudeUser(_)
+            | Self::Plugin { .. }
+            | Self::Skill { project: false, .. } => Provenance::Personal,
         }
     }
 
@@ -174,7 +180,7 @@ impl HookCatalog {
                 .filter(|(position, _)| !spent.contains(position))
                 .map(|(position, mut hook)| {
                     hook.environment.extend_from_slice(environment);
-                    hook.from_checkout = origin.from_checkout();
+                    hook.provenance = origin.provenance();
                     SourcedHook {
                         hook,
                         origin: origin.clone(),

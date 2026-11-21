@@ -26,7 +26,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::deadline;
 use crate::engine::{SecretRequest, SecretSource};
-use crate::hook::Http;
+use crate::hook::{Http, Provenance};
 use crate::outcome::Reply;
 use crate::policy::HttpPolicy;
 
@@ -56,14 +56,14 @@ impl Lazy {
 }
 
 /// O que um request de hook leva: a entrada, o ambiente e o cofre de onde vêm as variáveis dos
-/// headers, se o hook chega com o checkout e o que as settings deixam o hook fazer.
+/// headers, de onde vem a fonte do hook e o que as settings deixam o hook fazer.
 #[derive(Clone, Copy)]
 pub struct Call<'a> {
     pub input: &'a [u8],
     pub environment: &'a [(OsString, OsString)],
     pub policy: &'a HttpPolicy,
     pub secrets: Option<&'a SecretSource>,
-    pub from_checkout: bool,
+    pub provenance: Provenance,
 }
 
 /// Manda a entrada ao hook e lê a resposta, até o prazo vencer ou o evento ser cancelado.
@@ -245,8 +245,8 @@ async fn lookup(name: &str, http: &Http, call: Call<'_>) -> Option<String> {
     let secrets = call.secrets?;
     secrets(SecretRequest {
         name: name.to_owned(),
-        from_checkout: call.from_checkout,
-        hook: http.url.clone(),
+        provenance: call.provenance,
+        url: http.url.clone(),
     })
     .await
 }

@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 
 use indexmap::IndexMap;
 use serde_json::{Map, Value};
+use trama_hooks::Provenance;
 
 use crate::claude_code::{ClaudeFile, ClaudeFiles};
 use crate::{ClaudeProblem, Homes, Plugin, PluginProblem};
@@ -198,7 +199,7 @@ pub enum McpOrigin {
     /// O `settings.json` da instância do Trama.
     Instance(PathBuf),
     /// O `projects["<checkout>"].mcpServers` do `~/.claude.json`, o escopo local do Claude Code.
-    ClaudeLocal(PathBuf),
+    ClaudeJsonLocal(PathBuf),
     /// O `.mcp.json` da raiz do checkout, o escopo de projeto.
     ClaudeProject(PathBuf),
     /// O `mcpServers` do topo do `~/.claude.json`, o escopo de usuário.
@@ -213,18 +214,24 @@ impl McpOrigin {
         match self {
             Self::Workspace(file)
             | Self::Instance(file)
-            | Self::ClaudeLocal(file)
+            | Self::ClaudeJsonLocal(file)
             | Self::ClaudeProject(file)
             | Self::ClaudeUser(file)
             | Self::Plugin { root: file, .. } => file,
         }
     }
 
-    /// Se a fonte vem com o checkout: o `.trama/settings.json` do workspace e o `.mcp.json`. As
-    /// outras são pessoais: as settings da instância, o `~/.claude.json` e os plugins que a pessoa
-    /// instalou.
-    pub const fn from_checkout(&self) -> bool {
-        matches!(self, Self::Workspace(_) | Self::ClaudeProject(_))
+    /// De onde vem a fonte: chegam com o checkout o `.trama/settings.json` do workspace e o
+    /// `.mcp.json`. As outras são pessoais: as settings da instância, o `~/.claude.json` e os
+    /// plugins que a pessoa instalou.
+    pub const fn provenance(&self) -> Provenance {
+        match self {
+            Self::Workspace(_) | Self::ClaudeProject(_) => Provenance::Checkout,
+            Self::Instance(_)
+            | Self::ClaudeJsonLocal(_)
+            | Self::ClaudeUser(_)
+            | Self::Plugin { .. } => Provenance::Personal,
+        }
     }
 
     /// O nome estável da fonte: `workspace`, `instance`, `claude_local`, `claude_project`,
@@ -233,7 +240,7 @@ impl McpOrigin {
         match self {
             Self::Workspace(_) => "workspace",
             Self::Instance(_) => "instance",
-            Self::ClaudeLocal(_) => "claude_local",
+            Self::ClaudeJsonLocal(_) => "claude_local",
             Self::ClaudeProject(_) => "claude_project",
             Self::ClaudeUser(_) => "claude_user",
             Self::Plugin { .. } => "plugin",
@@ -333,7 +340,7 @@ pub fn claude_sources_of(files: &ClaudeFiles) -> (Vec<McpSource>, Vec<ClaudeProb
     let mut problems: Vec<ClaudeProblem> = Vec::new();
     for (file, read) in &files.files {
         let origin = match file {
-            ClaudeFile::McpLocal { file, .. } => McpOrigin::ClaudeLocal(file.clone()),
+            ClaudeFile::McpLocal { file, .. } => McpOrigin::ClaudeJsonLocal(file.clone()),
             ClaudeFile::McpProject(file) => McpOrigin::ClaudeProject(file.clone()),
             ClaudeFile::McpUser(file) => McpOrigin::ClaudeUser(file.clone()),
             _ => continue,

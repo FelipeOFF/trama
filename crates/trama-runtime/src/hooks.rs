@@ -652,9 +652,9 @@ fn secret_source(
         let (events, warned) = (events.clone(), Arc::clone(&warned));
         Box::pin(async move {
             let name = request.name.parse::<SecretName>().ok()?;
-            let reach = Reach::of(request.from_checkout, secrets::workspace(&db, &root)).await;
+            let reach = Reach::of(request.provenance, secrets::workspace(&db, &root)).await;
             let warning =
-                match hook_secrets::vault_header(&secrets, &name, &reach, &request.hook).await {
+                match hook_secrets::vault_header(&secrets, &name, &reach, &request.url).await {
                     Ok(found) => return found,
                     Err(warning) => warning,
                 };

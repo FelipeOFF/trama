@@ -29,8 +29,8 @@ pub use engine::{
 };
 pub use hook::{
     AGENT_TIMEOUT, COMMAND_TIMEOUT, Command, DISPLAY_TIMEOUT, Handler, Hook, Http, Identity,
-    McpTool, OnFailure, Parsed, Problem, Prompt, Run, SESSION_END_BUDGET, SESSION_END_MAX,
-    SHORT_TIMEOUT, Shell, parse,
+    McpTool, OnFailure, Parsed, Problem, Prompt, Provenance, Run, SESSION_END_BUDGET,
+    SESSION_END_MAX, SHORT_TIMEOUT, Shell, parse,
 };
 pub use http::{HeaderValues, replace_header_variables};
 pub use limit::{PREVIEW, TEXT_LIMIT};

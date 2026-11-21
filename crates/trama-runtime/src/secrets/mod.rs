@@ -30,6 +30,7 @@ use serde::Deserialize;
 use trama_core::{Redactions, WorkspaceId};
 use trama_db::WorkspaceAvailability;
 use trama_extensions::Homes;
+use trama_hooks::Provenance;
 use trama_llm::credentials::{CredentialError, StoredSecret, Vault, credential_env_vars};
 
 use crate::bridge::Bridge;
@@ -144,16 +145,15 @@ pub enum Reach {
 }
 
 impl Reach {
-    /// Onde fica um `${NOME}` de uma fonte pessoal ou de uma que chega com o checkout, com o
-    /// workspace do checkout, que só é buscado para esta.
+    /// Onde fica um `${NOME}` de uma fonte com esta procedência, com o workspace do checkout, que
+    /// só é buscado para uma fonte que chega com ele.
     pub async fn of(
-        from_checkout: bool,
+        provenance: Provenance,
         workspace: impl Future<Output = Option<Workspace>> + Send,
     ) -> Self {
-        if from_checkout {
-            Self::Workspace(workspace.await)
-        } else {
-            Self::Personal
+        match provenance {
+            Provenance::Personal => Self::Personal,
+            Provenance::Checkout => Self::Workspace(workspace.await),
         }
     }
 

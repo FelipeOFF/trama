@@ -18,6 +18,7 @@ use std::path::Path;
 use std::sync::LazyLock;
 
 use serde_json::{Map, Value};
+use trama_hooks::Provenance;
 
 use super::SettingsError;
 
@@ -52,6 +53,17 @@ pub enum Scope {
     Instance,
     /// O `.trama/settings.json` do workspace: recusa as chaves só da instância.
     Workspace,
+}
+
+impl Scope {
+    /// De onde vem uma fonte deste arquivo: o da instância é pessoal, e o do workspace chega com o
+    /// checkout (I55).
+    pub const fn provenance(self) -> Provenance {
+        match self {
+            Self::Instance => Provenance::Personal,
+            Self::Workspace => Provenance::Checkout,
+        }
+    }
 }
 
 /// O schema das settings, conferido: só usa as palavras que o Trama confere.

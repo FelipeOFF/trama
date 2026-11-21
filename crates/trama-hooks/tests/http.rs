@@ -16,7 +16,7 @@ use server::{Response, Server, closed_url};
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 use trama_core::{HookEvent, HookNoticeKind};
-use trama_hooks::{Decision, Engine, Outcome, Refusal, SecretRequest};
+use trama_hooks::{Decision, Engine, Outcome, Provenance, Refusal, SecretRequest};
 
 /// Um handler `http` para a URL.
 fn http(url: &str) -> Value {
@@ -402,7 +402,7 @@ async fn a_variable_missing_from_the_environment_comes_from_the_secrets_of_the_s
         },
         "allowedEnvVars": ["TOKEN", "COFRE", "SEM"],
     }] }] }));
-    hooks[0].from_checkout = true;
+    hooks[0].provenance = Provenance::Checkout;
     let asked: Arc<Mutex<Vec<SecretRequest>>> = Arc::default();
     let mut session = bench.session();
     let seen = Arc::clone(&asked);
@@ -426,23 +426,23 @@ async fn a_variable_missing_from_the_environment_comes_from_the_secrets_of_the_s
     assert_eq!(request.header("x-sem"), Some(""));
     assert_eq!(request.header("x-fora"), Some(""));
     let url = server.url("/");
-    let asked: Vec<(String, bool, String)> = asked
+    let asked: Vec<(String, Provenance, String)> = asked
         .lock()
         .unwrap()
         .iter()
         .map(|request| {
             (
                 request.name.clone(),
-                request.from_checkout,
-                request.hook.clone(),
+                request.provenance,
+                request.url.clone(),
             )
         })
         .collect();
     assert_eq!(
         asked,
         [
-            ("COFRE".to_owned(), true, url.clone()),
-            ("SEM".to_owned(), true, url),
+            ("COFRE".to_owned(), Provenance::Checkout, url.clone()),
+            ("SEM".to_owned(), Provenance::Checkout, url),
         ]
     );
 }

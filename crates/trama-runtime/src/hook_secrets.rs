@@ -12,10 +12,10 @@ use std::path::Path;
 use serde_json::{Map, Value};
 use trama_hooks::{HeaderValues, HttpPolicy};
 
+use crate::Settings;
 use crate::hooks::{self, HOOKS_SETTING};
 use crate::runtime::Inner;
 use crate::secrets::{self, Expanded, Reach, SecretName, Secrets};
-use crate::{Settings, SettingsScope};
 
 /// O valor do cofre da variável `name` dos headers do hook `hook`, de uma fonte em `reach`:
 /// `Ok(None)` sem o segredo no cofre, e o aviso quando ele fica vazio, sem liberação ou porque o
@@ -52,8 +52,7 @@ pub async fn flag_blocks(
     let workspace = secrets::workspace(&inner.db, root).await;
     let mut blocks = Vec::new();
     for (scope, _, block) in settings.each_file(HOOKS_SETTING).into_iter().rev() {
-        let from_checkout = scope == SettingsScope::Workspace;
-        let reach = Reach::of(from_checkout, async { workspace.clone() }).await;
+        let reach = Reach::of(scope.provenance(), async { workspace.clone() }).await;
         let mut block = block.clone();
         vault.block(&mut block, &reach).await;
         blocks.push(block);

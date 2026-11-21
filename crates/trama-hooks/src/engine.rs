@@ -24,7 +24,7 @@ use trama_core::{HookEvent, HookNotice, HookNoticeKind};
 
 use crate::background::{Background, Job, Later};
 use crate::contract;
-use crate::hook::{Handler, Hook, Run, SESSION_END_BUDGET, SESSION_END_MAX};
+use crate::hook::{Handler, Hook, Provenance, Run, SESSION_END_BUDGET, SESSION_END_MAX};
 use crate::http::{self, Call};
 use crate::mcp::{self, McpSource};
 use crate::outcome::{Heard, Outcome, Reply};
@@ -101,10 +101,10 @@ pub type SecretSource = Arc<dyn Fn(SecretRequest) -> SecretValue + Send + Sync>;
 pub struct SecretRequest {
     /// O nome da variável.
     pub name: String,
-    /// Se o hook vem de uma fonte que chega com o checkout ([`Hook::from_checkout`]).
-    pub from_checkout: bool,
-    /// O hook, como nos avisos: a URL.
-    pub hook: String,
+    /// De onde vem a fonte do hook ([`Hook::provenance`]).
+    pub provenance: Provenance,
+    /// A URL do hook, que os avisos citam.
+    pub url: String,
 }
 
 /// A sessão em que um evento dispara: a thread, o checkout dela, o transcript, a pasta dos textos
@@ -321,7 +321,7 @@ impl Engine {
                     environment: &environment,
                     policy: &session.http,
                     secrets: session.secrets.as_ref(),
-                    from_checkout: hook.from_checkout,
+                    provenance: hook.provenance,
                 };
                 http::run(&self.http, request, call, limit, cancel).await
             }
