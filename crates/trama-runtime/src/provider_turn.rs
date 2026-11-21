@@ -16,6 +16,7 @@ use crate::compaction::{CompactionSettings, Compactor, View};
 use crate::hooks;
 use crate::mcp::{self, McpSettings};
 use crate::model::TurnModel;
+use crate::model_switch;
 use crate::owner;
 use crate::projection;
 use crate::reload::Reload;
@@ -146,8 +147,10 @@ async fn follow_rounds(
     let mut disk = None;
     let mut warning = None;
     let mut stops = Stops::default();
+    let mut first = true;
     loop {
-        begin_round(&mut context, &mut model, &mut reload).await?;
+        let opening = std::mem::take(&mut first);
+        begin_round(&mut context, &mut model, &mut reload, opening).await?;
         let (context, model) = (&context, &model);
         let jev = reload
             .settings
@@ -198,15 +201,20 @@ async fn follow_rounds(
 }
 
 /// O que cada rodada faz antes do request: relê as settings (H53), dispara o `SessionStart` na
-/// primeira rodada da thread no processo (I08), grava o que os hooks em segundo plano deixaram e
+/// primeira rodada da thread no processo (I08) e, na primeira do turno (`opening`), o
+/// `PostModelSwitch` de um modelo novo (I43), grava o que os hooks em segundo plano deixaram e
 /// acrescenta ao JSONL da thread o que ela gravou até aqui (I20).
 async fn begin_round(
     context: &mut TurnContext,
     model: &mut TurnModel,
     reload: &mut Reload,
+    opening: bool,
 ) -> Result<(), RuntimeError> {
     reload.round(context, model).await?;
     session::start(context).await?;
+    if opening {
+        model_switch::opened(context).await?;
+    }
     hooks::deliver_later(context).await?;
     transcript::sync(&context.inner, context.turn.thread_id).await;
     Ok(())

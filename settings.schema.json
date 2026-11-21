@@ -214,11 +214,11 @@
         },
         "PreModelSwitch": {
           "$ref": "#/$defs/hook_event",
-          "description": "Aceito; ainda não dispara."
+          "description": "No processo que recebe um prompt que pede outro modelo para uma thread de provider, antes de gravá-lo, com `from_model`, `to_model`, `requested_model` e `source` (`command`). O matcher casa o `to_model`. Um `deny`, um `ask` ou um `defer`, o `decision: \"block\"`, o exit 2 ou o fim do prazo mantêm o modelo da thread, e o prompt segue com ele, com o motivo no stderr. Uma troca entre provider e agente externo não dispara."
         },
         "PostModelSwitch": {
           "$ref": "#/$defs/hook_event",
-          "description": "Aceito; ainda não dispara."
+          "description": "Quando um turno de provider abre num modelo diferente do turno anterior da thread, antes do primeiro request, com os campos do `PreModelSwitch`. O `additionalContext` e o texto puro com exit 0 entram no primeiro request do modelo novo. Uma troca entre provider e agente externo não dispara."
         },
         "PermissionRequest": {
           "$ref": "#/$defs/hook_event",

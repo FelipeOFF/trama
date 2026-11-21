@@ -13,6 +13,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
+use common::agent::{FakeAgent, Script};
 use common::anthropic::{
     compaction_block, listed, listing, message_end, message_start, text_block,
 };
@@ -521,4 +522,233 @@ async fn after_a_native_compaction_pre_and_post_compact_fire_together_and_nothin
         "o bloqueio desfez a compactação"
     );
     assert_no_empty_message(&scene.request(1));
+}
+
+/// Lista os dois modelos da Anthropic entre os quais a thread troca.
+fn two_models(scene: &Scene) {
+    scene.server.always(
+        "GET",
+        "/v1/models",
+        listing(vec![
+            listed("claude-opus-5-5", 32_000),
+            listed(WITHOUT_NATIVE, 32_000),
+        ]),
+    );
+}
+
+/// O modelo menor, como o prompt o pede.
+fn haiku() -> String {
+    format!("anthropic/{WITHOUT_NATIVE}")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_prompt_that_asks_another_model_fires_pre_model_switch_with_the_destination_in_the_matcher()
+ {
+    let scene = Scene::new().await;
+    scene.hooks(&json!({ "PreModelSwitch": [
+        { "matcher": WITHOUT_NATIVE, "hooks": [scene.recording("pre", "")] },
+        { "matcher": "claude-opus-5-5", "hooks": [scene.recording("other", "")] },
+    ] }));
+    two_models(&scene);
+    for text in ["Um", "Dois", "Três"] {
+        scene.server.reply(said(text));
+    }
+    let handle = scene.env.start("Um").await;
+    let thread = handle.thread();
+    finish(handle).await;
+
+    let (_, switched) = scene.prompt(thread, "Dois", Some(&haiku())).await;
+    let (_, kept) = scene.prompt(thread, "Três", None).await;
+
+    let inputs = scene.received("pre");
+    assert_eq!(inputs.len(), 1, "{inputs:?}");
+    let input = &inputs[0];
+    assert_eq!(input["hook_event_name"], "PreModelSwitch");
+    assert_eq!(input["session_id"], thread.to_string());
+    assert_eq!(input["from_model"], "claude-opus-5-5");
+    assert_eq!(input["to_model"], WITHOUT_NATIVE);
+    assert_eq!(input["requested_model"], haiku());
+    assert_eq!(input["source"], "command");
+    assert!(
+        scene.received("other").is_empty(),
+        "o matcher casou o modelo de origem"
+    );
+    assert_eq!(switched.turn.model.model_id, WITHOUT_NATIVE);
+    assert_eq!(kept.turn.model.model_id, WITHOUT_NATIVE);
+    assert_eq!(scene.request(1)["model"], WITHOUT_NATIVE);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deny_ask_and_defer_keep_the_thread_model_and_the_prompt_goes_on_with_it() {
+    let scene = Scene::new().await;
+    let count = scene.scratch("count");
+    scene.hooks(&json!({
+        "PreModelSwitch": every(&[scene.recording(
+            "pre",
+            &format!(
+                "decisions=(deny ask defer); n=$(cat '{count}' 2>/dev/null || echo 0)\n\
+                 echo $((n + 1)) > '{count}'\n\
+                 echo \"{{\\\"hookSpecificOutput\\\": {{\\\"hookEventName\\\": \\\"PreModelSwitch\\\", \
+                 \\\"permissionDecision\\\": \\\"${{decisions[$n]}}\\\", \
+                 \\\"permissionDecisionReason\\\": \\\"custo ${{decisions[$n]}}\\\"}}}}\"",
+                count = count.display()
+            ),
+        )]),
+        "PostModelSwitch": every(&[scene.recording("post", "")]),
+    }));
+    two_models(&scene);
+    for text in ["Um", "Dois", "Três", "Quatro"] {
+        scene.server.reply(said(text));
+    }
+    let handle = scene.env.start("Um").await;
+    let thread = handle.thread();
+    finish(handle).await;
+
+    for (index, decision) in ["deny", "ask", "defer"].into_iter().enumerate() {
+        let prompt = format!("Prompt {decision}");
+        let (events, outcome) = scene.prompt(thread, &prompt, Some(&haiku())).await;
+
+        assert_eq!(outcome.turn.model.model_id, "claude-opus-5-5", "{decision}");
+        let request = scene.request(index + 1);
+        assert_eq!(request["model"], "claude-opus-5-5", "{decision}");
+        let messages = request["messages"].as_array().unwrap();
+        assert_eq!(
+            messages.last().unwrap()["content"][0]["text"],
+            prompt.as_str(),
+            "{decision}"
+        );
+        let blocked = (
+            HookEvent::PreModelSwitch,
+            HookNoticeKind::Blocked,
+            format!("custo {decision}"),
+        );
+        assert_eq!(hook_events(&events), std::slice::from_ref(&blocked));
+        assert!(
+            recorded_notices(&scene, thread).await.contains(&blocked),
+            "{decision}"
+        );
+    }
+    assert_eq!(scene.received("pre").len(), 3);
+    assert!(
+        scene.received("post").is_empty(),
+        "o PostModelSwitch disparou sem troca"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn post_model_switch_fires_when_the_turn_opens_on_the_new_model_and_its_context_reaches_the_first_request()
+ {
+    let scene = Scene::new().await;
+    scene.hooks(&json!({ "PostModelSwitch": [{
+        "matcher": WITHOUT_NATIVE,
+        "hooks": [scene.recording("post", "echo 'Modelo menor: seja breve'")],
+    }] }));
+    two_models(&scene);
+    for text in ["Um", "Dois", "Três"] {
+        scene.server.reply(said(text));
+    }
+    let handle = scene.env.start("Um").await;
+    let thread = handle.thread();
+    finish(handle).await;
+    assert!(scene.received("post").is_empty());
+
+    scene.prompt(thread, "Dois", Some(&haiku())).await;
+    scene.prompt(thread, "Três", None).await;
+
+    let inputs = scene.received("post");
+    assert_eq!(inputs.len(), 1, "{inputs:?}");
+    assert_eq!(inputs[0]["hook_event_name"], "PostModelSwitch");
+    assert_eq!(inputs[0]["from_model"], "claude-opus-5-5");
+    assert_eq!(inputs[0]["to_model"], WITHOUT_NATIVE);
+    assert_eq!(inputs[0]["requested_model"], haiku());
+    let first = scene.request(1);
+    let messages = first["messages"].as_array().unwrap();
+    assert_eq!(
+        messages[messages.len() - 2..],
+        [
+            json!({ "role": "user", "content": [{ "type": "text", "text": "Dois" }] }),
+            json!({ "role": "user", "content": [{
+                "type": "text",
+                "text": "<system-reminder>\nPostModelSwitch hook additional context: \
+                         Modelo menor: seja breve\n</system-reminder>",
+            }] }),
+        ]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_switch_between_a_provider_and_an_external_agent_fires_neither_hook() {
+    let server = TestServer::start().await;
+    let fake = FakeAgent::new([Script::handshake()
+        .new_session("sess-1", &[])
+        .accept_prompt()
+        .chunk("sess-1", "msg-1", "Do agente")
+        .idle("sess-1", "end_turn")]);
+    let command = fake.executable().display().to_string();
+    let env = Env::with(&server, move |options| {
+        options
+            .with_setting("agents.agy", json!({ "command": command }))
+            .with_agent_environment([("PATH", std::ffi::OsString::from("/usr/bin:/bin"))])
+    })
+    .await;
+    let scene = Scene::with(server, env);
+    scene.hooks(&json!({
+        "PreModelSwitch": every(&[scene.recording_into("pre", "switch", "")]),
+        "PostModelSwitch": every(&[scene.recording_into("post", "switch", "")]),
+    }));
+    scene.server.reply(said("Um"));
+    scene.server.reply(said("Três"));
+    let handle = scene.env.start("Um").await;
+    let thread = handle.thread();
+    finish(handle).await;
+
+    let (_, agent) = scene.prompt(thread, "Dois", Some("agy/default")).await;
+    let (_, back) = scene
+        .prompt(thread, "Três", Some("anthropic/claude-opus-5-5"))
+        .await;
+
+    assert_eq!(agent.turn.model.provider_id, "agy");
+    assert_eq!(back.turn.model.provider_id, "anthropic");
+    assert!(
+        scene.received("switch").is_empty(),
+        "{:?}",
+        scene.received("switch")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sending_now_in_another_model_also_passes_through_pre_model_switch() {
+    let scene = Scene::new().await;
+    scene.hooks(&json!({ "PreModelSwitch": every(&[scene.recording(
+        "pre",
+        "echo 'Fica no maior' >&2; exit 2",
+    )]) }));
+    two_models(&scene);
+    scene.server.reply(said("Um"));
+    scene.server.reply(said("Dois"));
+    let handle = scene.env.start("Um").await;
+    let thread = handle.thread();
+    finish(handle).await;
+
+    let handle = scene
+        .env
+        .runtime
+        .send_now(
+            thread,
+            Prompt::text("Já").with_model(haiku().parse().unwrap()),
+        )
+        .await
+        .unwrap();
+    let (events, outcome) = finish(handle).await;
+
+    assert_eq!(scene.received("pre").len(), 1);
+    assert_eq!(outcome.turn.model.model_id, "claude-opus-5-5");
+    assert_eq!(
+        hook_events(&events),
+        [(
+            HookEvent::PreModelSwitch,
+            HookNoticeKind::Blocked,
+            "Fica no maior".to_owned()
+        )]
+    );
 }

@@ -552,7 +552,7 @@ async fn the_top_decision_blocks_the_events_that_read_it() {
 }
 
 #[tokio::test]
-async fn the_model_switch_reads_deny_and_ask_but_not_defer() {
+async fn the_model_switch_reads_deny_ask_and_defer() {
     let bench = Bench::new();
     let decided = |decision: &str| {
         Answer::json(&json!({ "hookSpecificOutput": {
@@ -573,7 +573,13 @@ async fn the_model_switch_reads_deny_and_ask_but_not_defer() {
             reason: "custo".to_owned()
         })
     );
-    assert_eq!(deferred.refusal, None);
+    assert_eq!(
+        deferred.refusal,
+        Some(Refusal {
+            decision: Decision::Defer,
+            reason: "custo".to_owned()
+        })
+    );
 }
 
 #[tokio::test]

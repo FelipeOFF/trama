@@ -120,6 +120,7 @@ mod instructions;
 mod lease;
 mod mcp;
 mod model;
+mod model_switch;
 mod nested;
 mod options;
 mod owner;
