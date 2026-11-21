@@ -11,19 +11,24 @@ use std::time::Duration;
 use http::header::{AUTHORIZATION, HeaderName, HeaderValue};
 use rmcp::model::{
     CallToolRequestParams, CancelledNotificationParam, ClientCapabilities, ClientConfig,
-    ClientRequest, GetPromptRequestParams, GetPromptResult, Implementation, JsonObject, Prompt,
-    ProtocolVersion, ReadResourceRequestParams, ReadResourceResult, Request, RequestId, Resource,
-    ServerResult,
+    ClientRequest, ElicitRequestParams, ElicitResult, ElicitationCapability,
+    FormElicitationCapability, GetPromptRequestParams, GetPromptResult, Implementation,
+    InputRequest, InputRequiredResult, InputResponses, JsonObject, Prompt, ProtocolVersion,
+    ReadResourceRequestParams, ReadResourceResult, Request, RequestId, Resource, ServerResult,
+    UrlElicitationCapability,
 };
-use rmcp::service::{PeerRequestOptions, RunningService};
+use rmcp::service::{PeerRequestOptions, RequestContext, RunningService};
 use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
 use rmcp::transport::{StreamableHttpClientTransport, TokioChildProcess};
-use rmcp::{ClientLifecycleMode, ClientServiceExt, Peer, RoleClient, ServiceError};
+use rmcp::{
+    ClientHandler, ClientLifecycleMode, ClientServiceExt, ErrorData, Peer, RoleClient, ServiceError,
+};
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
 use tokio::task::JoinHandle;
 
 use crate::config::{Launch, ServerConfig, Timeouts, Transport};
+use crate::elicitation::Answerers;
 use crate::tool_id::{self, tool_id};
 
 /// Quantos bytes do fim do stderr do servidor entram no motivo de uma falha.
@@ -31,6 +36,10 @@ const STDERR_TAIL: usize = 2048;
 
 /// Quanto uma falha ao conectar espera o stderr do servidor fechar.
 const STDERR_WAIT: Duration = Duration::from_millis(500);
+
+/// Quantas vezes seguidas uma chamada repete o pedido com as respostas que o servidor pediu
+/// (`input_required`), como no `rmcp`.
+const INPUT_ROUNDS: usize = 10;
 
 /// O débito técnico do OAuth dos servidores MCP (I29).
 const OAUTH_ISSUE: &str = "https://github.com/FelipeOFF/trama/issues/76";
@@ -46,6 +55,8 @@ pub struct Connection {
     pub prompts: bool,
     /// Quanto cada request que não é a chamada de uma tool espera a resposta.
     request: Option<Duration>,
+    /// O servidor, pelo nome com que conecta, e quem responde às perguntas dele.
+    client: Client,
 }
 
 /// Uma tool de um servidor conectado.
@@ -122,12 +133,25 @@ impl Connection {
         server: &ServerConfig,
         launch: &Launch,
         timeouts: Timeouts,
+        answerers: Answerers,
     ) -> Result<Self, String> {
+        let client = Client {
+            server: server.name.clone(),
+            answerers,
+        };
         let service = match &server.transport {
             Transport::Stdio { command, args, env } => {
-                Box::pin(stdio(command, args, env, launch, timeouts)).await?
+                Box::pin(stdio(
+                    client.clone(),
+                    (command, args, env),
+                    launch,
+                    timeouts,
+                ))
+                .await?
             }
-            Transport::Http { url, headers } => Box::pin(http(url, headers, timeouts)).await?,
+            Transport::Http { url, headers } => {
+                Box::pin(http(client.clone(), url, headers, timeouts)).await?
+            }
         };
         let listed = within(timeouts.request, service.list_all_tools())
             .await
@@ -155,6 +179,7 @@ impl Connection {
             resources,
             prompts,
             request: timeouts.request,
+            client,
         })
     }
 
@@ -208,14 +233,42 @@ impl Connection {
     }
 
     /// Chama a tool, esperando sem teto enquanto o servidor responde ou manda progresso dentro
-    /// de `idle`. Uma chamada largada no meio avisa o servidor que foi cancelada.
+    /// de `idle`. Quando o servidor pede respostas antes de terminar (`input_required`), as
+    /// perguntas vão a quem responde, e a chamada é repetida com as respostas. Uma chamada largada
+    /// no meio avisa o servidor que foi cancelada.
     pub async fn call(
         &self,
         tool: &McpTool,
         arguments: JsonObject,
         idle: Option<Duration>,
     ) -> Result<rmcp::model::CallToolResult, CallError> {
-        let params = CallToolRequestParams::new(tool.name.clone()).with_arguments(arguments);
+        let mut params = CallToolRequestParams::new(tool.name.clone()).with_arguments(arguments);
+        for _ in 0..INPUT_ROUNDS {
+            match self.round(params.clone(), idle).await? {
+                ServerResult::CallToolResult(result) => return Ok(result),
+                ServerResult::InputRequiredResult(input) => {
+                    let (responses, state) = self.client.fulfil(input).await?;
+                    params.input_responses = responses;
+                    params.request_state = state;
+                }
+                _ => {
+                    return Err(CallError::Rejected(
+                        "the server answered with something that is not a tool result".to_owned(),
+                    ));
+                }
+            }
+        }
+        Err(CallError::Rejected(format!(
+            "the server asked for input {INPUT_ROUNDS} times without finishing the call"
+        )))
+    }
+
+    /// Manda a chamada uma vez e espera a resposta, como em [`Connection::call`].
+    async fn round(
+        &self,
+        params: CallToolRequestParams,
+        idle: Option<Duration>,
+    ) -> Result<ServerResult, CallError> {
         let request = ClientRequest::CallToolRequest(Request::new(params));
         let options = idle.map_or_else(PeerRequestOptions::no_options, |idle| {
             PeerRequestOptions::with_timeout(idle).reset_timeout_on_progress()
@@ -229,10 +282,7 @@ impl Connection {
         let response = handle.await_response().await;
         guard.disarm();
         match response {
-            Ok(ServerResult::CallToolResult(result)) => Ok(result),
-            Ok(_) => Err(CallError::Rejected(
-                "the server answered with something that is not a tool result".to_owned(),
-            )),
+            Ok(result) => Ok(result),
             Err(ServiceError::Timeout { timeout }) => Err(CallError::Idle(timeout)),
             Err(ServiceError::McpError(error)) => Err(CallError::Rejected(error.message.into())),
             Err(_) => Err(CallError::Closed),
@@ -241,13 +291,70 @@ impl Connection {
 }
 
 /// O serviço aberto com o servidor.
-type Service = RunningService<RoleClient, ClientConfig>;
+type Service = RunningService<RoleClient, Client>;
+
+/// O lado do Trama na conexão: o nome, a versão e as capabilities, e quem responde às perguntas
+/// do servidor.
+#[derive(Debug, Clone)]
+struct Client {
+    server: String,
+    answerers: Answerers,
+}
+
+impl ClientHandler for Client {
+    fn get_info(&self) -> ClientConfig {
+        let mut capabilities = ClientCapabilities::default();
+        capabilities.elicitation = Some(
+            ElicitationCapability::new()
+                .with_form(FormElicitationCapability::new())
+                .with_url(UrlElicitationCapability::new()),
+        );
+        ClientConfig::new(
+            capabilities,
+            Implementation::new("trama", env!("CARGO_PKG_VERSION")),
+        )
+    }
+
+    async fn create_elicitation(
+        &self,
+        request: ElicitRequestParams,
+        _: RequestContext<RoleClient>,
+    ) -> Result<ElicitResult, ErrorData> {
+        Ok(self.answerers.answer(&self.server, request).await)
+    }
+}
+
+impl Client {
+    /// As respostas aos pedidos de um `input_required`, e o estado que volta ao servidor. O
+    /// Trama só responde a perguntas à pessoa: um pedido de amostra do modelo ou das raízes
+    /// recusa a chamada.
+    async fn fulfil(
+        &self,
+        input: InputRequiredResult,
+    ) -> Result<(Option<InputResponses>, Option<String>), CallError> {
+        let mut responses = InputResponses::new();
+        for (key, request) in input.input_requests.unwrap_or_default() {
+            let InputRequest::Elicitation(request) = request else {
+                return Err(CallError::Rejected(
+                    "the server asked for input that Trama does not give; only questions to the \
+                     person are answered"
+                        .to_owned(),
+                ));
+            };
+            let answer = self.answerers.answer(&self.server, request.params).await;
+            responses.insert(key, serde_json::to_value(answer).unwrap_or_default());
+        }
+        Ok((
+            (!responses.is_empty()).then_some(responses),
+            input.request_state,
+        ))
+    }
+}
 
 /// Sobe o processo do servidor e abre o protocolo pelo stdin e pelo stdout.
 async fn stdio(
-    command: &str,
-    args: &[String],
-    env: &BTreeMap<String, String>,
+    client: Client,
+    (command, args, env): (&str, &[String], &BTreeMap<String, String>),
     launch: &Launch,
     timeouts: Timeouts,
 ) -> Result<Service, String> {
@@ -267,7 +374,7 @@ async fn stdio(
     let follow = stderr.map(|stderr| tokio::spawn(tail.clone().follow(stderr)));
     match within(
         timeouts.connect,
-        Box::pin(client().serve_with_lifecycle(transport, lifecycle())),
+        Box::pin(client.serve_with_lifecycle(transport, lifecycle())),
     )
     .await
     {
@@ -286,6 +393,7 @@ async fn stdio(
 /// Abre o protocolo com o servidor em `url`, com os headers em cada request. Um servidor que
 /// recusa sem um `Authorization` declarado pede OAuth, que o Trama ainda não tem (I29).
 async fn http(
+    client: Client,
     url: &str,
     headers: &BTreeMap<String, String>,
     timeouts: Timeouts,
@@ -303,7 +411,7 @@ async fn http(
     let transport = StreamableHttpClientTransport::from_config(config);
     match within(
         timeouts.connect,
-        Box::pin(client().serve_with_lifecycle(transport, lifecycle())),
+        Box::pin(client.serve_with_lifecycle(transport, lifecycle())),
     )
     .await
     {
@@ -336,14 +444,6 @@ fn reason(error: ServiceError) -> String {
         ServiceError::McpError(error) => error.message.into(),
         other => other.to_string(),
     }
-}
-
-/// O cliente do Trama: o nome e a versão, sem capabilities.
-fn client() -> ClientConfig {
-    ClientConfig::new(
-        ClientCapabilities::default(),
-        Implementation::new("trama", env!("CARGO_PKG_VERSION")),
-    )
 }
 
 /// O futuro com prazo, ou o prazo vencido descrito em segundos.

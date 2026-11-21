@@ -5,6 +5,9 @@
 //!
 //! Um hook `mcp_tool` chama uma tool pelo nome do servidor e da tool, com a resposta em texto.
 //!
+//! No meio de uma chamada, um servidor pode perguntar algo à pessoa (I37): a pergunta vai a quem
+//! [`Servers::answer_with`] pôs para responder, ou, sem ninguém, é recusada.
+//!
 //! Um servidor stdio é um processo local que sobe no checkout, com o ambiente que quem declara os
 //! servidores dá, e morre quando os servidores são largados. Um servidor por Streamable HTTP
 //! recebe os headers declarados em cada request; um que pede OAuth fica indisponível (I29).
@@ -12,6 +15,7 @@
 mod call;
 mod config;
 mod connection;
+mod elicitation;
 pub mod fence;
 mod invoke;
 mod prompt;
@@ -24,6 +28,9 @@ mod tool_id;
 
 pub use call::{Called, call};
 pub use config::{Launch, ServerConfig, Timeouts, Transport};
+pub use elicitation::{
+    Answering, Elicitation, ElicitationKind, ElicitationReply, Elicited, Elicitor,
+};
 pub use fence::{fenced, fenced_as};
 pub use invoke::invoke;
 pub use prompt::section as prompt_section;

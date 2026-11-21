@@ -15,6 +15,7 @@ use trama_llm::{CancellationToken, Failure, Outcome, Request};
 use crate::compaction::{CompactionSettings, Compactor, View};
 use crate::hooks;
 use crate::mcp::{self, McpSettings};
+use crate::mcp_elicitation;
 use crate::model::TurnModel;
 use crate::model_switch;
 use crate::owner;
@@ -151,6 +152,7 @@ async fn follow_rounds(
     loop {
         let opening = std::mem::take(&mut first);
         begin_round(&mut context, &mut model, &mut reload, opening).await?;
+        let _answering = mcp_elicitation::answer(&context);
         let (context, model) = (&context, &model);
         let jev = reload
             .settings

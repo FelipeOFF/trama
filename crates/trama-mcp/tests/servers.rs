@@ -275,8 +275,8 @@ async fn a_call_the_server_rejects_says_why() {
     assert_eq!(
         asked,
         trama_mcp::Invoked::error(
-            "MCP server fake rejected the call to fake__pede: the server answered with something \
-             that is not a tool result"
+            "MCP server fake rejected the call to fake__pede: the server asked for input 10 \
+             times without finishing the call"
         )
     );
 }
@@ -709,5 +709,126 @@ async fn a_prompt_image_is_saved_as_a_file_of_the_thread() {
     assert!(
         got.starts_with(&format!("![MCP image]({})", saved.display())),
         "{got}"
+    );
+}
+
+/// Quem responde nos testes: grava cada pergunta e responde sempre o mesmo.
+struct Answering {
+    asked: std::sync::Mutex<Vec<trama_mcp::Elicitation>>,
+    reply: trama_mcp::ElicitationReply,
+}
+
+impl Answering {
+    fn new(reply: trama_mcp::ElicitationReply) -> std::sync::Arc<Self> {
+        std::sync::Arc::new(Self {
+            asked: std::sync::Mutex::new(Vec::new()),
+            reply,
+        })
+    }
+
+    fn asked(&self) -> Vec<trama_mcp::Elicitation> {
+        self.asked.lock().unwrap().clone()
+    }
+}
+
+impl trama_mcp::Elicitor for Answering {
+    fn elicit(&self, elicitation: trama_mcp::Elicitation) -> trama_mcp::Elicited {
+        self.asked.lock().unwrap().push(elicitation);
+        let reply = self.reply.clone();
+        Box::pin(async move { reply })
+    }
+}
+
+/// Um servidor com a tool `pergunta`, que pergunta à pessoa com estes parâmetros.
+fn asking(elicit: &Value, legacy: bool) -> Value {
+    json!({"legacy": legacy, "tools": [{"name": "pergunta", "reply": {"elicit": elicit}}]})
+}
+
+fn name_form() -> Value {
+    json!({
+        "mode": "form",
+        "message": "Qual o seu nome?",
+        "requestedSchema": {
+            "type": "object",
+            "properties": {"nome": {"type": "string"}},
+            "required": ["nome"],
+        },
+    })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_question_of_either_revision_reaches_the_one_who_answers_and_the_answer_the_server() {
+    let modern = Fake::new("novo", &asking(&name_form(), false));
+    let legacy = Fake::new("antigo", &asking(&name_form(), true));
+    let (servers, checkout) = servers(&[&modern, &legacy], Timeouts::default());
+    let content = json!({"nome": "Ana"}).as_object().cloned().unwrap();
+    let answering = Answering::new(trama_mcp::ElicitationReply::Accept(Some(content)));
+    let _guard = servers.answer_with(answering.clone());
+
+    let new = trama_mcp::invoke(&servers, "novo__pergunta", json!({}), checkout.path()).await;
+    let old = trama_mcp::invoke(&servers, "antigo__pergunta", json!({}), checkout.path()).await;
+
+    let answer = json!({"action": "accept", "content": {"nome": "Ana"}});
+    assert_eq!(new, trama_mcp::Invoked::ok(format!("```\n{answer}\n```")));
+    assert_eq!(old, new);
+    let declared = json!({"form": {}, "url": {}});
+    for fake in [&modern, &legacy] {
+        assert_eq!(
+            fake.recorded("elicitations.jsonl"),
+            [json!({"answer": answer, "elicitation": declared})]
+        );
+    }
+    let asked = answering.asked();
+    assert_eq!(
+        asked
+            .iter()
+            .map(|asked| asked.server.as_str())
+            .collect::<Vec<_>>(),
+        ["novo", "antigo"]
+    );
+    assert_eq!(asked[0].message, "Qual o seu nome?");
+    let trama_mcp::ElicitationKind::Form { schema } = &asked[0].kind else {
+        panic!("{asked:?}");
+    };
+    assert_eq!(schema["properties"]["nome"]["type"], "string");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn without_anyone_to_answer_the_question_goes_as_a_decline() {
+    let page = json!({
+        "mode": "url",
+        "message": "Entre na conta",
+        "url": "https://example.com/entrar",
+        "elicitationId": "login-1",
+    });
+    let fake = Fake::new("antigo", &asking(&page, true));
+    let (servers, checkout) = servers(&[&fake], Timeouts::default());
+    let answering = Answering::new(trama_mcp::ElicitationReply::Accept(None));
+
+    let guard = servers.answer_with(answering.clone());
+    let answered =
+        trama_mcp::invoke(&servers, "antigo__pergunta", json!({}), checkout.path()).await;
+    drop(guard);
+    let unanswered =
+        trama_mcp::invoke(&servers, "antigo__pergunta", json!({}), checkout.path()).await;
+
+    assert_eq!(
+        answered,
+        trama_mcp::Invoked::ok("```\n{\"action\":\"accept\"}\n```")
+    );
+    assert_eq!(
+        unanswered,
+        trama_mcp::Invoked::ok("```\n{\"action\":\"decline\"}\n```")
+    );
+    assert_eq!(
+        answering.asked(),
+        [trama_mcp::Elicitation {
+            server: "antigo".to_owned(),
+            message: "Entre na conta".to_owned(),
+            kind: trama_mcp::ElicitationKind::Url {
+                url: "https://example.com/entrar".to_owned(),
+                elicitation_id: "login-1".to_owned(),
+            },
+        }]
     );
 }

@@ -15,6 +15,7 @@ use tokio::task::AbortHandle;
 
 use crate::config::{Launch, ServerConfig, Timeouts};
 use crate::connection::Connection;
+use crate::elicitation::{Answerers, Answering, Elicitor};
 
 /// A primeira espera antes de reconectar; cada tentativa seguinte espera o dobro.
 const FIRST_BACKOFF: Duration = Duration::from_secs(1);
@@ -35,12 +36,15 @@ pub struct Servers {
     launch: Launch,
     timeouts: Mutex<Timeouts>,
     entries: Mutex<BTreeMap<String, Arc<Server>>>,
+    /// Quem responde às perguntas dos servidores.
+    answerers: Answerers,
 }
 
 /// Um servidor declarado e a sua conexão.
 #[derive(Debug)]
 pub struct Server {
     pub config: ServerConfig,
+    answerers: Answerers,
     state: watch::Sender<State>,
     task: Mutex<Option<AbortHandle>>,
 }
@@ -61,7 +65,14 @@ impl Servers {
             launch,
             timeouts: Mutex::new(Timeouts::default()),
             entries: Mutex::new(BTreeMap::new()),
+            answerers: Answerers::default(),
         }
+    }
+
+    /// Passa a responder às perguntas dos servidores com `elicitor` enquanto o guarda viver.
+    /// Sem ninguém para responder, a pergunta é recusada.
+    pub fn answer_with(&self, elicitor: Arc<dyn Elicitor>) -> Answering {
+        self.answerers.answer_with(elicitor)
     }
 
     /// Passa a valer a lista `servers`: os novos e os de declaração mudada conectam, numa task
@@ -75,7 +86,7 @@ impl Servers {
             let entry = match entries.remove(&config.name) {
                 Some(entry) if entry.config == config => entry,
                 _ => {
-                    let entry = Arc::new(Server::new(config));
+                    let entry = Arc::new(Server::new(config, self.answerers.clone()));
                     entry.connect(self.launch.clone(), timeouts, 0);
                     entry
                 }
@@ -139,9 +150,10 @@ impl Servers {
 }
 
 impl Server {
-    fn new(config: ServerConfig) -> Self {
+    fn new(config: ServerConfig, answerers: Answerers) -> Self {
         Self {
             config,
+            answerers,
             state: watch::Sender::new(State::Connecting),
             task: Mutex::new(None),
         }
@@ -182,13 +194,15 @@ impl Server {
     fn connect(self: &Arc<Self>, launch: Launch, timeouts: Timeouts, attempt: u32) {
         let server = Arc::downgrade(self);
         let config = self.config.clone();
+        let answerers = self.answerers.clone();
         let task = tokio::spawn(async move {
             let mut attempt = attempt;
             let state = loop {
                 if attempt > 0 {
                     tokio::time::sleep(backoff(attempt)).await;
                 }
-                match Box::pin(Connection::open(&config, &launch, timeouts)).await {
+                let answerers = answerers.clone();
+                match Box::pin(Connection::open(&config, &launch, timeouts, answerers)).await {
                     Ok(connection) => break State::Ready(Arc::new(connection)),
                     Err(reason) if attempt == 0 => break State::Failed(reason),
                     Err(reason) if attempt >= timeouts.max_reconnects => {

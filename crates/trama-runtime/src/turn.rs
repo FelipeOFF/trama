@@ -15,7 +15,7 @@ use trama_db::{SyncWarning, TurnRecord};
 use trama_llm::CancellationToken;
 
 use crate::settings::Rejected;
-use crate::{ElicitationPrompt, ModelSpec, PermissionPrompt, RuntimeError};
+use crate::{ElicitationPrompt, McpElicitationPrompt, ModelSpec, PermissionPrompt, RuntimeError};
 
 /// O que a pessoa manda a uma thread: os blocos e, quando ela escolhe, o modelo do turno.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -121,6 +121,9 @@ pub enum TurnEvent {
     Permission(PermissionPrompt),
     /// Uma pergunta do agente externo, que espera a resposta (G13).
     Elicitation(ElicitationPrompt),
+    /// Um servidor MCP pergunta algo à pessoa no meio de uma chamada (I37). Sem resposta, a
+    /// pergunta vai ao servidor como `decline` quando o último clone dela sai de cena.
+    McpElicitation(McpElicitationPrompt),
     /// O agente avisou que a página de uma elicitation em url terminou.
     ElicitationComplete { elicitation_id: String },
     /// O agente desistiu de um pedido antes da resposta; ele não espera mais a resposta.
