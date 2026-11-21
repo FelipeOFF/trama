@@ -68,6 +68,9 @@ pub enum DbError {
     /// A thread está arquivada e não aceita prompt até ser desarquivada.
     #[error("a thread {thread} está arquivada e não aceita prompt")]
     ThreadArchived { thread: String },
+    /// A thread, ou uma filha dela, tem um turno aberto e não pode ser apagada; nada foi apagado.
+    #[error("a thread {thread} tem um turno aberto e não pode ser apagada")]
+    ThreadRunning { thread: String },
     /// O caminho registrado do checkout não existe mais. As threads dele voltam a aceitar prompt,
     /// e ele volta a sincronizar, quando a pessoa abre o checkout no caminho novo.
     #[error("o checkout {checkout} está indisponível")]

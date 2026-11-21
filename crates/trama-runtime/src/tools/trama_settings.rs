@@ -5,8 +5,8 @@
 //! arquivo; `set` e `unset` mudam o arquivo de um escopo. Cada mudança é conferida antes de
 //! gravar, contra o schema e como um turno leria as settings, e a gravação é atômica e não perde
 //! a escrita de outro processo ([`super::settings_file`]). Os valores que podem trazer um token
-//! voltam redigidos: os headers dos providers, o ambiente e os argumentos dos agentes e a parte
-//! `usuário:senha` de qualquer URL.
+//! voltam redigidos: os headers dos providers, o ambiente e os argumentos dos agentes, os headers,
+//! o ambiente e os argumentos dos servidores MCP e a parte `usuário:senha` de qualquer URL.
 //!
 //! A tool só existe no turno de provider: um agente externo edita os arquivos pelas próprias
 //! tools. A mudança vale na hora, a partir da próxima rodada do turno, porque cada rodada relê as
@@ -62,8 +62,11 @@ Paths are RFC 6901 JSON Pointers. The instance file applies to every workspace; 
 file overrides it key by key and is versioned with the workspace, so nothing personal goes \
 there. Every change is checked before anything is written: an invalid value, a key the schema \
 does not have or a key only the instance file takes is refused. Secrets never go in the \
-settings: API keys and logins are stored with `trama auth login`. Provider header values, agent \
-environment variables and each agent argument come back as `[redacted]`, and so does the \
+settings: API keys and logins are stored with `trama auth login`, and the other secrets with \
+`trama secret set NAME`; `/secrets/NAME` only holds the description, the redaction and the \
+released workspaces of each one. Provider and MCP server header values, the environment \
+variables and each argument of an agent or of an MCP server come back as `[redacted]`, and so \
+does the \
 `user:password` part of any URL, with the rest of the URL shown; set each one by its own path, \
 with the real value. A change takes effect right away, from the next round of this turn. Do not \
 read or edit the settings files with other tools.";
@@ -235,6 +238,12 @@ impl Tool for TramaSettings {
             Some(scope) => format!("{op} {path} ({scope})"),
             None => format!("{op} {path}").trim_end().to_owned(),
         }
+    }
+
+    /// O `schema` vai inteiro, porque o modelo precisa dele todo antes de mudar uma setting; as
+    /// outras operações devolvem pouco.
+    fn pages_long_output(&self) -> bool {
+        false
     }
 
     fn run(&self, input: Value, context: ToolContext) -> ToolFuture {
@@ -464,19 +473,43 @@ fn refused(problems: impl Iterator<Item = String>) -> String {
 }
 
 /// Se o caminho é de um valor que pode trazer um token: o de um header de provider, o de uma
-/// variável de ambiente de agente ou o de um argumento de agente.
+/// variável de ambiente ou de um argumento de agente, e os mesmos de um servidor MCP (H55).
 fn sensitive(names: &[String]) -> bool {
     match names {
         [section, _, field, _] => matches!(
             (section.as_str(), field.as_str()),
             ("providers", "headers") | ("agents", "env" | "args")
         ),
+        [section, servers, _, field, _] => matches!(
+            (section.as_str(), servers.as_str(), field.as_str()),
+            ("mcp", "servers", "headers" | "env" | "args")
+        ),
         _ => false,
     }
 }
 
+/// Se o caminho é o de um argumento de servidor MCP.
+fn mcp_argument(names: &[String]) -> bool {
+    matches!(names, [section, servers, _, field, _]
+        if (section.as_str(), servers.as_str(), field.as_str()) == ("mcp", "servers", "args"))
+}
+
 /// O valor do caminho `at` com os valores que podem trazer um token trocados por [`REDACTED`].
 fn redacted(at: &[String], value: Value) -> Value {
+    redacting(at, value, sensitive)
+}
+
+/// O valor do caminho `at` como o aviso de mudança nas settings o mostra (I72): redigido como na
+/// leitura, menos os `args` dos servidores MCP, para a pessoa ver o comando que vai rodar. Neles,
+/// como no `command`, só sai o `usuário:senha` das URLs; os segredos conhecidos saem depois, pelo
+/// cofre ([`crate::secrets::Secrets::settings_change`]).
+pub fn noticed(at: &[String], value: Value) -> Value {
+    redacting(at, value, |names| sensitive(names) && !mcp_argument(names))
+}
+
+/// O valor do caminho `at` com os textos dos caminhos `sensitive` trocados por [`REDACTED`] e,
+/// nos outros, só o `usuário:senha` das URLs.
+fn redacting(at: &[String], value: Value, sensitive: fn(&[String]) -> bool) -> Value {
     let inner = |name: &str| [at, &[name.to_owned()]].concat();
     match value {
         Value::String(_) if sensitive(at) => Value::String(REDACTED.to_owned()),
@@ -485,7 +518,7 @@ fn redacted(at: &[String], value: Value) -> Value {
             members
                 .into_iter()
                 .map(|(name, value)| {
-                    let value = redacted(&inner(&name), value);
+                    let value = redacting(&inner(&name), value, sensitive);
                     (name, value)
                 })
                 .collect(),
@@ -494,7 +527,7 @@ fn redacted(at: &[String], value: Value) -> Value {
             items
                 .into_iter()
                 .enumerate()
-                .map(|(index, value)| redacted(&inner(&index.to_string()), value))
+                .map(|(index, value)| redacting(&inner(&index.to_string()), value, sensitive))
                 .collect(),
         ),
         other => other,

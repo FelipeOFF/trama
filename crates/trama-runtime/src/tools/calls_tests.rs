@@ -10,7 +10,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use futures_util::poll;
 
 use serde_json::{Value, json};
-use trama_core::{ContentBlock, ModelRef, SystemClock};
+use trama_core::{ContentBlock, ModelRef, Redactions, SystemClock};
 use trama_llm::{CancellationToken, ToolDefinition};
 
 use super::Calls;
@@ -60,9 +60,13 @@ impl Tool for Endless {
 async fn calls() -> (tempfile::TempDir, Calls) {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().to_owned();
-    let db = Bridge::open(root.join("trama.db"), Arc::new(SystemClock))
-        .await
-        .unwrap();
+    let db = Bridge::open(
+        root.join("trama.db"),
+        Arc::new(SystemClock),
+        Redactions::new(),
+    )
+    .await
+    .unwrap();
     let checkout = root.clone();
     let turn = db
         .run(move |db| {
@@ -99,6 +103,8 @@ async fn calls() -> (tempfile::TempDir, Calls) {
         cancel: CancellationToken::new(),
         terminal: TerminalContext::default(),
         settings: None,
+        skills: None,
+        hooks: None,
     };
     (dir, Calls::new(Arc::new(tools), context))
 }

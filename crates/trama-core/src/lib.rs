@@ -6,13 +6,16 @@
 pub mod compaction;
 pub mod evolution;
 pub mod external;
+pub mod hook_notice;
 pub mod hooks;
 pub mod ids;
 pub mod message;
 pub mod model;
 pub mod names;
 pub mod queue;
+pub mod redaction;
 pub mod runner;
+pub mod settings_change;
 pub mod thread;
 pub mod time;
 pub mod tree;
@@ -23,6 +26,7 @@ pub use compaction::{
     Compaction, CompactionContent, CompactionMethod, NativeCompaction, RemovedCall, TruncatedCall,
 };
 pub use evolution::{Decoded, EvolutionError, Evolving, Step};
+pub use hook_notice::{HookNotice, HookNoticeKind};
 pub use hooks::{HookEvent, StopFailureError, TurnEndHook, UnknownHookEvent};
 pub use ids::{
     CheckoutId, CompactionId, DatabaseId, FileId, IdError, LeaseOwnerId, MessageId, QueuedId,
@@ -32,7 +36,9 @@ pub use message::{ContentBlock, Message, MessageContent, Reasoning, Role};
 pub use model::Effort;
 pub use names::UnknownName;
 pub use queue::QueuedMessage;
+pub use redaction::Redactions;
 pub use runner::{Runner, RunnerKind};
+pub use settings_change::{ChangedSetting, SettingsChange, SettingsChangeScope};
 pub use thread::{ChildLink, MutationVersion, Thread, ThreadMetadata, ThreadStatus};
 #[cfg(any(test, feature = "test-support"))]
 pub use time::FixedClock;

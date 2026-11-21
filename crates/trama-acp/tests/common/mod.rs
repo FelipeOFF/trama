@@ -20,8 +20,10 @@ use trama_core::external::{
 
 pub use fake::{FakeAgent, Launch, Script};
 
-/// Quanto um teste espera antes de desistir, para um defeito não travar a suíte.
-pub const PATIENCE: Duration = Duration::from_secs(10);
+/// Quanto um teste espera antes de desistir, para um defeito não travar a suíte. O limite só
+/// declara a falha e é folgado para a máquina carregada, em que subir um agente pelo login shell
+/// passa de 10 s.
+pub const PATIENCE: Duration = Duration::from_secs(60);
 
 /// O checkout dos testes que não olham o disco: o agente falso não abre o diretório.
 pub const CHECKOUT: &str = "/trama-test/workspace/repo";
@@ -61,22 +63,38 @@ pub async fn start(fake: &FakeAgent) -> Agent {
         .expect("o agente falso não subiu")
 }
 
-/// Prazos curtos, para os testes de cancelamento não esperarem os prazos de verdade.
+/// O prazo de produção que o roteiro deixa vencer: curto, para o teste não esperar o de verdade.
+pub const EXPIRES: Duration = Duration::from_millis(200);
+
+/// Os dois prazos curtos, para os testes em que o agente não para nem fecha.
 pub const SHORT: Deadlines = Deadlines {
-    cancel: Duration::from_millis(200),
-    close: Duration::from_millis(200),
+    cancel: EXPIRES,
+    close: EXPIRES,
 };
 
-/// Sobe o agente falso com os prazos [`SHORT`].
-pub async fn start_with_short_deadlines(fake: &FakeAgent) -> Agent {
-    within(Agent::start_with(fake.command(), SHORT))
+/// O agente ignora o `session/cancel` (o prazo vence logo) e responde ao `session/close`, que tem
+/// a [`PATIENCE`] para chegar.
+pub const ANSWERS_THE_CLOSE: Deadlines = Deadlines {
+    cancel: EXPIRES,
+    close: PATIENCE,
+};
+
+/// O agente para depois do `session/cancel`, que tem a [`PATIENCE`] para fazer efeito.
+pub const ANSWERS_THE_CANCEL: Deadlines = Deadlines {
+    cancel: PATIENCE,
+    close: EXPIRES,
+};
+
+/// Sobe o agente falso com estes prazos.
+pub async fn start_with_deadlines(fake: &FakeAgent, deadlines: Deadlines) -> Agent {
+    within(Agent::start_with(fake.command(), deadlines))
         .await
         .expect("o agente falso não subiu")
 }
 
-/// Sobe o agente falso com os prazos [`SHORT`] e abre uma sessão no [`CHECKOUT`].
-pub async fn session_with_short_deadlines(fake: &FakeAgent) -> (Agent, Session) {
-    let agent = start_with_short_deadlines(fake).await;
+/// Sobe o agente falso com estes prazos e abre uma sessão no [`CHECKOUT`].
+pub async fn session_with_deadlines(fake: &FakeAgent, deadlines: Deadlines) -> (Agent, Session) {
+    let agent = start_with_deadlines(fake, deadlines).await;
     let session = open_session(&agent).await;
     (agent, session)
 }

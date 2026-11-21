@@ -7,12 +7,22 @@ use std::time::Duration;
 
 use tokio::sync::mpsc;
 use tokio::time::MissedTickBehavior;
-use trama_core::{CompactionContent, FailureCategory, Timestamp, TokenUsage, Turn, TurnState};
+use trama_core::{
+    CompactionContent, FailureCategory, StopReason, Timestamp, TokenUsage, Turn, TurnState,
+};
 use trama_db::TurnReply;
+use trama_extensions::HookCatalog;
 use trama_llm::{CancellationToken, EventStream, Failure, Outcome, StreamEnd, StreamEvent};
 
+use crate::hook_mcp::HookMcp;
+use crate::hook_model::HookModel;
+use crate::hooks::{self, Hooks};
+use crate::instruction_hooks::Loaded;
+use crate::model::TurnModel;
 use crate::recorder::Recorder;
 use crate::runtime::Inner;
+use crate::skills::TurnSkills;
+use crate::thread_title::SentModel;
 use crate::tools::{
     Calls, NestedInstructions, Pages, SettingsAccess, TerminalContext, TerminalSettings,
     ToolContext, ToolSet,
@@ -33,10 +43,23 @@ pub struct TurnContext {
     pub settings_root: Option<PathBuf>,
     /// Os arquivos de instrução aninhados do turno (H16).
     pub instructions: NestedInstructions,
+    /// Os arquivos de instrução que o prompt de sistema do turno leva, até a primeira rodada
+    /// disparar o `InstructionsLoaded` deles.
+    pub instruction_files: Vec<Loaded>,
     /// Se um limite de uso com horário de volta espera em `waiting` (D17).
     pub auto_resume: bool,
     /// O que as settings do workspace decidem nos comandos do terminal.
     pub terminal: TerminalSettings,
+    /// As skills do turno, que a tool `skill` carrega.
+    pub skills: TurnSkills,
+    /// Os hooks que valem na rodada, relidos das settings a cada rodada (H53).
+    pub hooks: Arc<HookCatalog>,
+    /// Os tipos de hook sem suporte que o turno já avisou.
+    pub hook_warnings: hooks::Warned,
+    /// O MCP que os hooks veem, relido com as settings a cada rodada.
+    pub mcp: HookMcp,
+    /// O modelo pronto do turno, que responde aos hooks `prompt` sem `model` (I16).
+    pub model: TurnModel,
 }
 
 impl TurnContext {
@@ -58,7 +81,29 @@ impl TurnContext {
                 Arc::clone(&self.inner),
                 self.settings_root.clone(),
             )),
+            skills: Some(self.skills.clone()),
+            hooks: self.turn_hooks(),
         }
+    }
+
+    /// Os hooks que valem na rodada, na sessão da thread; `None` sem nenhum hook.
+    pub fn turn_hooks(&self) -> Option<Hooks> {
+        let model = HookModel::new(
+            Arc::clone(&self.inner),
+            self.settings_root.clone(),
+            self.turn.thread_id,
+            self.turn.model.clone(),
+            SentModel::Ready(self.model.clone()),
+        );
+        Hooks::new(
+            &self.inner,
+            Arc::clone(&self.hooks),
+            self.turn.thread_id,
+            self.root.clone(),
+            self.events.clone(),
+            Arc::clone(&self.hook_warnings),
+        )
+        .map(|hooks| hooks.with_mcp(self.mcp.clone()).with_model(&model))
     }
 
     /// Manda o evento a quem acompanha o turno. Quem consome pode ter parado de ler; o turno
@@ -262,6 +307,15 @@ impl<'a> Round<'a> {
                     return Ok(RoundEnd::Close { state: TurnState::Cancelled, reply: None });
                 }
             }
+        }
+        if self.calls.halted() {
+            // O `continue: false` de um hook para o agente depois das tools, sem outro request.
+            return Ok(RoundEnd::Close {
+                state: TurnState::Completed {
+                    stop: StopReason::ToolUse,
+                },
+                reply: None,
+            });
         }
         Ok(RoundEnd::Tools)
     }

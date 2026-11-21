@@ -40,6 +40,7 @@ impl Db {
         usage: Option<TokenUsage>,
         expected: MutationVersion,
     ) -> Result<Turn, DbError> {
+        let reply = reply.map(|reply| self.redacted_reply(reply));
         self.write(|tx, clock| {
             let now = clock.now();
             let current = load_open_turn(tx, turn)?;

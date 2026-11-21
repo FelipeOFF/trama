@@ -203,6 +203,7 @@ impl Db {
         model: ModelRef,
         expected: MutationVersion,
     ) -> Result<(Turn, Vec<Message>), DbError> {
+        let content = self.redacted(content);
         self.write(|tx, clock| {
             let now = clock.now();
             let current = load_thread(tx, thread)?;

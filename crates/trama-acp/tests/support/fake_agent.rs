@@ -58,9 +58,18 @@ enum Step {
     Stderr(String),
     /// Sobe este comando como filho, sem stdio, e anota o pid dele em `spawned`.
     Spawn(Vec<String>),
+    /// Como `spawn`, com o stdout e o stderr do agente: o filho segura a saída do agente depois
+    /// de ele sair.
+    SpawnHoldingOutput(Vec<String>),
     WriteFile {
         path: PathBuf,
         content: String,
+    },
+    /// Copia para `to` o arquivo que a variável de ambiente `var` aponta, como ele está agora. Sem
+    /// a variável ou sem o arquivo, não copia nada.
+    CopyEnvFile {
+        var: String,
+        to: PathBuf,
     },
     /// Espera tantos milissegundos.
     SleepMs(u64),
@@ -77,6 +86,14 @@ enum Step {
     Response(Value),
     /// Sai na hora com este código, sem responder nada, como um processo que morre.
     Exit(u8),
+    /// Segue os passos de `then` se o processo subiu com o argumento `arg`, senão os de
+    /// `otherwise`, como um agente que muda o que anuncia por uma flag.
+    IfArg {
+        arg: String,
+        then: Vec<Self>,
+        #[serde(default)]
+        otherwise: Vec<Self>,
+    },
 }
 
 fn main() -> ExitCode {
@@ -120,7 +137,8 @@ fn execute() -> Result<ExitCode, Box<dyn std::error::Error>> {
 }
 
 /// Toma o próximo número de processo, criando `launch-<n>.json` com o que este processo recebeu
-/// ao subir.
+/// ao subir. O número sai de `launch-<n>.claim`, e o registro é gravado com outro nome e
+/// renomeado: o teste que lê `launch-<n>.json` nunca o acha pela metade.
 fn claim_launch(dir: &Path) -> std::io::Result<usize> {
     let pid = std::process::id();
     let pgid = rustix::process::getpgid(None)?.as_raw_pid();
@@ -138,10 +156,12 @@ fn claim_launch(dir: &Path) -> std::io::Result<usize> {
         .collect();
     let launch = json!({"pid": pid, "pgid": pgid, "args": args, "env": env});
     for n in 0.. {
-        let path = dir.join(format!("launch-{n}.json"));
-        match OpenOptions::new().write(true).create_new(true).open(&path) {
-            Ok(mut file) => {
-                writeln!(file, "{launch}")?;
+        let claim = dir.join(format!("launch-{n}.claim"));
+        match OpenOptions::new().write(true).create_new(true).open(&claim) {
+            Ok(_) => {
+                let partial = dir.join(format!("launch-{n}.partial"));
+                std::fs::write(&partial, format!("{launch}\n"))?;
+                std::fs::rename(partial, dir.join(format!("launch-{n}.json")))?;
                 return Ok(n);
             }
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
@@ -195,8 +215,10 @@ impl FakeAgent {
                 self.write(&json!({"jsonrpc": "2.0", "method": method, "params": params}))?;
             }
             Step::Stderr(text) => std::io::stderr().write_all(text.as_bytes())?,
-            Step::Spawn(command) => return self.spawn(&command).map(|()| None),
+            Step::Spawn(command) => return self.spawn(&command, false).map(|()| None),
+            Step::SpawnHoldingOutput(command) => return self.spawn(&command, true).map(|()| None),
             Step::WriteFile { path, content } => std::fs::write(path, content)?,
+            Step::CopyEnvFile { var, to } => copy_env_file(&var, &to)?,
             Step::SleepMs(millis) => std::thread::sleep(Duration::from_millis(millis)),
             Step::WaitForFile(path) => wait_for_file(&path)?,
             Step::Request { id, method, params } => {
@@ -206,6 +228,18 @@ impl FakeAgent {
             }
             Step::Response(id) => return self.response(&id),
             Step::Exit(code) => return Ok(Some(ExitCode::from(code))),
+            Step::IfArg {
+                arg,
+                then,
+                otherwise,
+            } => {
+                let launched_with = std::env::args_os().skip(2).any(|given| given == *arg);
+                for step in if launched_with { then } else { otherwise } {
+                    if let Some(code) = self.run(step)? {
+                        return Ok(Some(code));
+                    }
+                }
+            }
         }
         Ok(None)
     }
@@ -258,15 +292,22 @@ impl FakeAgent {
         }
     }
 
-    fn spawn(&self, command: &[String]) -> std::io::Result<()> {
+    fn spawn(&self, command: &[String], holding_output: bool) -> std::io::Result<()> {
         let (program, args) = command
             .split_first()
             .ok_or_else(|| std::io::Error::other("spawn requires a program"))?;
+        let output = || {
+            if holding_output {
+                Stdio::inherit()
+            } else {
+                Stdio::null()
+            }
+        };
         let child = Command::new(program)
             .args(args)
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stdout(output())
+            .stderr(output())
             .spawn()?;
         let mut spawned = OpenOptions::new()
             .create(true)
@@ -288,6 +329,16 @@ impl FakeAgent {
     fn write(&mut self, message: &Value) -> std::io::Result<()> {
         writeln!(self.output, "{message}")?;
         self.output.flush()
+    }
+}
+
+fn copy_env_file(var: &str, to: &Path) -> std::io::Result<()> {
+    let Some(from) = std::env::var_os(var) else {
+        return Ok(());
+    };
+    match std::fs::copy(from, to) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
     }
 }
 

@@ -9,6 +9,8 @@ use trama_core::ThreadId;
 use trama_core::external::ConfigOption;
 
 use crate::auth::AuthUpdates;
+use crate::gemini::SettingsFile;
+use crate::mcp::{self, Lookup, Transports};
 use crate::process::{Ending, Process, StartReason, StderrTail};
 use crate::session::Session;
 use crate::{AgentCommand, Error, SessionBinding, SessionSetup, config, meta};
@@ -58,6 +60,8 @@ pub struct Inner {
     /// O último estado do login que o agente informou (G11), de um processo ao outro.
     pub(crate) auth: AuthUpdates,
     installation: Option<crate::install::Installation>,
+    /// O arquivo de settings de sistema do Gemini CLI, quando o agente é ele.
+    gemini: Option<SettingsFile>,
 }
 
 impl Agent {
@@ -105,6 +109,7 @@ impl Agent {
             None,
         )
         .await?;
+        let gemini = command.gemini_settings.as_deref().map(SettingsFile::new);
         Ok(Self {
             inner: Arc::new(Inner {
                 command,
@@ -114,6 +119,7 @@ impl Agent {
                 stderr,
                 auth,
                 installation,
+                gemini,
             }),
         })
     }
@@ -144,12 +150,16 @@ impl Agent {
     pub async fn open_session(&self, setup: &SessionSetup) -> Result<Session, Error> {
         let setup = setup.canonicalized();
         let process = self.process().await?;
+        let _settings = self.gemini_settings(&setup).await?;
         if process.v1().is_some() {
             return self.open_v1_session(process, &setup).await;
         }
         let initial_config = accepts_initial_config(&process);
         let checkout = &setup.checkout;
-        let mut request = schema::NewSessionRequest::new(checkout.clone()).meta(self.meta(&setup));
+        let (servers, left_out) = self.v2_servers(&process, &setup);
+        let mut request = schema::NewSessionRequest::new(checkout.clone())
+            .mcp_servers(servers)
+            .meta(self.meta(&setup));
         let mut rejections = Vec::new();
         if initial_config && !setup.config.is_empty() {
             let response = process
@@ -198,7 +208,26 @@ impl Agent {
             }
         }
         session.config_rejections = Arc::new(rejections);
+        session.mcp_left_out = Arc::new(left_out);
         Ok(session)
+    }
+
+    /// Os servidores da sessão no formato do v2 que o processo aceita, e os que ficam de fora.
+    fn v2_servers(
+        &self,
+        process: &Process,
+        setup: &SessionSetup,
+    ) -> (Vec<schema::McpServer>, Vec<crate::McpLeftOut>) {
+        let lookup = Lookup {
+            path: self
+                .inner
+                .command
+                .env
+                .get(std::ffi::OsStr::new("PATH"))
+                .map(std::ffi::OsString::as_os_str),
+            cwd: &setup.checkout,
+        };
+        mcp::v2(&setup.mcp_servers, Transports::of(&process.init), lookup)
     }
 
     /// A sessão nova no ACP v1 (H35): o `session/new` do v1, sem config inicial, e as escolhas da
@@ -208,7 +237,8 @@ impl Agent {
         process: Arc<Process>,
         setup: &SessionSetup,
     ) -> Result<Session, Error> {
-        let request = crate::v1::new_session(setup.checkout.clone(), self.meta(setup));
+        let (servers, left_out) = mcp::v1(&setup.mcp_servers, Transports::of(&process.init));
+        let request = crate::v1::new_session(setup.checkout.clone(), servers, self.meta(setup));
         let owner = process.clone();
         let cwd = setup.checkout.clone();
         let mut session = process
@@ -224,7 +254,20 @@ impl Agent {
             }
         }
         session.config_rejections = Arc::new(rejections);
+        session.mcp_left_out = Arc::new(left_out);
         Ok(session)
+    }
+
+    /// Grava as settings da sessão no arquivo do Gemini CLI, quando o agente é ele, e segura o
+    /// arquivo até a guarda sair, depois da resposta à abertura da sessão.
+    async fn gemini_settings(
+        &self,
+        setup: &SessionSetup,
+    ) -> Result<Option<tokio::sync::MutexGuard<'_, ()>>, Error> {
+        match &self.inner.gemini {
+            Some(file) => file.write(&setup.gemini).await.map(Some),
+            None => Ok(None),
+        }
     }
 
     /// O `_meta` da sessão: o do Claude Agent, só para ele (G10, G16).
@@ -254,11 +297,14 @@ impl Agent {
         }
         let process = self.process().await?;
         if process.v1().is_some() {
-            return self.open_v1_session(process, &setup).await;
+            return self.open_session(&setup).await;
         }
+        let (servers, left_out) = self.v2_servers(&process, &setup);
         let request =
             schema::ResumeSessionRequest::new(binding.session_id.as_str(), setup.checkout.clone())
+                .mcp_servers(servers)
                 .meta(self.meta(&setup));
+        let settings = self.gemini_settings(&setup).await?;
         let owner = process.clone();
         let cwd = setup.checkout.clone();
         let session_id = schema::SessionId::new(binding.session_id.as_str());
@@ -274,8 +320,12 @@ impl Agent {
                 )
             })
             .await;
+        drop(settings);
         match resumed {
-            Ok(session) => Ok(session),
+            Ok(mut session) => {
+                session.mcp_left_out = Arc::new(left_out);
+                Ok(session)
+            }
             Err(Error::Rejected {
                 code: SESSION_NOT_FOUND,
                 ..

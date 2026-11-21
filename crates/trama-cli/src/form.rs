@@ -1,5 +1,7 @@
 //! Os campos de uma elicitation de form (H23): o JSON Schema que o agente manda vira uma pergunta
-//! por campo, e cada resposta vira um valor do tipo do campo.
+//! por campo, e cada resposta vira um valor do tipo do campo. Um texto com um dos `format` do
+//! schema de elicitation do MCP (`email`, `uri`, `date` e `date-time`) é conferido contra ele
+//! (I37).
 
 use serde_json::{Number, Value};
 
@@ -20,6 +22,7 @@ enum Kind {
     Text {
         min: Option<u64>,
         max: Option<u64>,
+        format: Option<Format>,
     },
     Number {
         integer: bool,
@@ -35,6 +38,15 @@ enum Kind {
         min: Option<u64>,
         max: Option<u64>,
     },
+}
+
+/// Um `format` de texto do schema de elicitation do MCP.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Format {
+    Email,
+    Uri,
+    Date,
+    DateTime,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -97,7 +109,10 @@ impl Field {
     /// A pergunta: o título, o que a resposta precisa ser e o padrão.
     pub fn label(&self) -> String {
         let mut hints = match &self.kind {
-            Kind::Text { .. } => Vec::new(),
+            Kind::Text { format, .. } => format
+                .iter()
+                .map(|format| format.hint().to_owned())
+                .collect(),
             Kind::Number { integer: true, .. } => vec!["número inteiro".to_owned()],
             Kind::Number { .. } => vec!["número".to_owned()],
             Kind::Boolean => vec!["s/n".to_owned()],
@@ -149,6 +164,7 @@ fn kind(property: &Value) -> Kind {
             options if options.is_empty() => Kind::Text {
                 min: property["minLength"].as_u64(),
                 max: property["maxLength"].as_u64(),
+                format: property["format"].as_str().and_then(Format::of),
             },
             options => Kind::Choice(options),
         },
@@ -191,7 +207,13 @@ fn options(schema: &Value) -> Vec<Choice> {
 impl Kind {
     fn parse(&self, text: &str) -> Result<Value, String> {
         match self {
-            Self::Text { min, max } => text_value(text, *min, *max),
+            Self::Text { min, max, format } => {
+                let value = text_value(text, *min, *max)?;
+                match format {
+                    Some(format) if !format.fits(text) => Err(format.error().to_owned()),
+                    _ => Ok(value),
+                }
+            }
             Self::Number { integer, min, max } => {
                 number(text, *integer, min.as_ref(), max.as_ref())
             }
@@ -202,6 +224,101 @@ impl Kind {
             Self::Choices { options, min, max } => choices(text, options, *min, *max),
         }
     }
+}
+
+impl Format {
+    fn of(name: &str) -> Option<Self> {
+        match name {
+            "email" => Some(Self::Email),
+            "uri" => Some(Self::Uri),
+            "date" => Some(Self::Date),
+            "date-time" => Some(Self::DateTime),
+            _ => None,
+        }
+    }
+
+    /// O que a resposta precisa ser, na pergunta.
+    const fn hint(self) -> &'static str {
+        match self {
+            Self::Email => "e-mail",
+            Self::Uri => "URI",
+            Self::Date => "AAAA-MM-DD",
+            Self::DateTime => "AAAA-MM-DDTHH:MM:SS com o fuso",
+        }
+    }
+
+    const fn error(self) -> &'static str {
+        match self {
+            Self::Email => "escreva um e-mail, como nome@exemplo.com",
+            Self::Uri => "escreva um URI com o esquema, como https://exemplo.com",
+            Self::Date => "escreva uma data no formato AAAA-MM-DD, como 2026-11-21",
+            Self::DateTime => {
+                "escreva uma data e hora no formato AAAA-MM-DDTHH:MM:SS com o fuso, como \
+                 2026-11-21T14:30:00-03:00"
+            }
+        }
+    }
+
+    fn fits(self, text: &str) -> bool {
+        match self {
+            Self::Email => email(text),
+            Self::Uri => uri(text),
+            Self::Date => full_date(text) && text.parse::<jiff::civil::Date>().is_ok(),
+            Self::DateTime => date_time(text) && text.parse::<jiff::Timestamp>().is_ok(),
+        }
+    }
+}
+
+/// Um e-mail: um nome e um domínio com ponto, separados por um `@`, sem espaços.
+fn email(text: &str) -> bool {
+    let Some((name, domain)) = text.split_once('@') else {
+        return false;
+    };
+    !name.is_empty()
+        && !domain.contains('@')
+        && !text.chars().any(char::is_whitespace)
+        && domain.split('.').count() > 1
+        && domain.split('.').all(|label| !label.is_empty())
+}
+
+/// Um URI (RFC 3986): o esquema, que começa com letra, um `:` e o resto, sem espaços.
+fn uri(text: &str) -> bool {
+    let Some((scheme, rest)) = text.split_once(':') else {
+        return false;
+    };
+    let mut characters = scheme.chars();
+    characters
+        .next()
+        .is_some_and(|first| first.is_ascii_alphabetic())
+        && characters.all(|character| {
+            character.is_ascii_alphanumeric() || matches!(character, '+' | '-' | '.')
+        })
+        && !rest.is_empty()
+        && !text
+            .chars()
+            .any(|character| character.is_whitespace() || character.is_control())
+}
+
+/// O formato `AAAA-MM-DD` de uma data do RFC 3339, sem conferir se o dia existe.
+fn full_date(text: &str) -> bool {
+    text.len() == 10
+        && text.char_indices().all(|(index, character)| match index {
+            4 | 7 => character == '-',
+            _ => character.is_ascii_digit(),
+        })
+}
+
+/// O começo `AAAA-MM-DDTHH:MM:SS` de uma data e hora do RFC 3339, sem conferir o resto.
+fn date_time(text: &str) -> bool {
+    text.get(..10).is_some_and(full_date)
+        && text.len() > 19
+        && text.get(10..19).is_some_and(|clock| {
+            clock.char_indices().all(|(index, character)| match index {
+                0 => matches!(character, 'T' | 't'),
+                3 | 6 => character == ':',
+                _ => character.is_ascii_digit(),
+            })
+        })
 }
 
 fn text_value(text: &str, min: Option<u64>, max: Option<u64>) -> Result<Value, String> {

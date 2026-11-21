@@ -6,10 +6,12 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 use trama_core::WorkspaceId;
 
+use crate::mcp::McpSettings;
 use crate::provider_turn::TurnSettings;
 use crate::runtime::Inner;
 use crate::{
-    MODEL_SETTING, Runtime, RuntimeError, Settings, SettingsError, agents, model, providers,
+    MODEL_SETTING, Runtime, RuntimeError, Settings, SettingsError, SkillProblem, agents, hooks,
+    model, providers, skills,
 };
 
 /// O que a conferência das settings achou.
@@ -21,6 +23,11 @@ pub struct SettingsCheck {
     /// Os problemas, na ordem dos arquivos. Cada um diz a chave e, quando ela vem de um arquivo
     /// que o schema recusa, o arquivo.
     pub problems: Vec<RuntimeError>,
+    /// O que vale e merece aviso, como um hook de um tipo que o Trama ainda não roda.
+    pub warnings: Vec<String>,
+    /// O que está errado nas pastas de skills e nos `SKILL.md` do workspace, conferido só quando
+    /// as settings valem. Não impede as settings de valer.
+    pub skill_problems: Vec<SkillProblem>,
 }
 
 impl Runtime {
@@ -28,7 +35,10 @@ impl Runtime {
     ///
     /// Cada arquivo é conferido contra o schema, com todos os problemas dele. Quando os arquivos
     /// valem, as settings mescladas são lidas como um turno as leria: as do turno, o modelo, cada
-    /// provider e cada agente declarado. Um arquivo que não pôde ser lido é um erro.
+    /// provider e cada agente declarado. Com as settings valendo, as skills pessoais e as da raiz e
+    /// dos repositórios do workspace são lidas, e o que está errado nelas vira um aviso, como os
+    /// hooks dos arquivos do Claude Code dessas raízes, que não passam pelo schema do Trama. Um
+    /// arquivo de settings do Trama que não pôde ser lido é um erro.
     pub async fn check_settings(
         &self,
         workspace: Option<WorkspaceId>,
@@ -42,14 +52,52 @@ impl Runtime {
             }
             None => None,
         };
-        check(&self.inner, root.as_deref()).await
+        let mut check = check(&self.inner, root.as_deref()).await?;
+        if check.problems.is_empty() {
+            let settings = self.inner.settings(root.as_deref())?;
+            check.skill_problems = skills::problems(&self.inner, &settings, workspace).await?;
+            check
+                .warnings
+                .extend(hooks::check_claude(&self.inner, &settings, workspace).await?);
+            check
+                .warnings
+                .extend(mcp_warnings(&self.inner, &settings, workspace).await?);
+        }
+        Ok(check)
     }
+}
+
+/// O que fica de fora dos servidores MCP em cada checkout do workspace, a raiz e os
+/// repositórios, ou só nas fontes pessoais fora de um workspace. Cada aviso aparece uma vez.
+async fn mcp_warnings(
+    inner: &Inner,
+    settings: &Settings,
+    workspace: Option<WorkspaceId>,
+) -> Result<Vec<String>, RuntimeError> {
+    let mcp = McpSettings::read(settings)?;
+    let roots = skills::workspace_roots(inner, workspace).await?;
+    let checkouts: Vec<Option<&Path>> = if roots.is_empty() {
+        vec![None]
+    } else {
+        roots.iter().map(|root| Some(root.as_path())).collect()
+    };
+    let mut warnings: Vec<String> = Vec::new();
+    for checkout in checkouts {
+        let list = mcp.resolve(inner, checkout).await;
+        for problem in list.problems {
+            if !warnings.contains(&problem) {
+                warnings.push(problem);
+            }
+        }
+    }
+    Ok(warnings)
 }
 
 /// A conferência dos arquivos de settings da instância e do workspace nesta raiz.
 pub async fn check(inner: &Inner, root: Option<&Path>) -> Result<SettingsCheck, RuntimeError> {
     let files = inner.settings_files(root);
     let mut problems = Vec::new();
+    let mut warnings = Vec::new();
     for (scope, file) in &files {
         let found = Settings::check_file(file, *scope)?;
         problems.extend(found.into_iter().map(RuntimeError::from));
@@ -57,10 +105,13 @@ pub async fn check(inner: &Inner, root: Option<&Path>) -> Result<SettingsCheck, 
     if problems.is_empty() {
         let settings = inner.settings(root)?;
         problems = merged(inner, &settings).await?;
+        warnings = hooks::check(&settings).1;
     }
     Ok(SettingsCheck {
         files: files.into_iter().map(|(_, file)| file).collect(),
         problems,
+        warnings,
+        skill_problems: Vec::new(),
     })
 }
 
@@ -93,6 +144,7 @@ pub async fn merged(inner: &Inner, settings: &Settings) -> Result<Vec<RuntimeErr
                 .map_err(|error| with_origin_at(settings, &[providers::SECTION, &id], error)),
         )?;
     }
+    found.extend(hooks::check(settings).0.into_iter().map(RuntimeError::from));
     for id in settings.keys(agents::SECTION) {
         let declared = agents::declared(settings, &id);
         keep(

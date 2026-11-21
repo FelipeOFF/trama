@@ -4,7 +4,9 @@
 use std::fmt::Write as _;
 
 use trama_core::external;
-use trama_core::{CompactionContent, ContentBlock, Message, MessageId, Role, StopReason};
+use trama_core::{
+    CompactionContent, CompactionMethod, ContentBlock, Message, MessageId, Role, StopReason,
+};
 use trama_llm::{Intent, Model, Outcome, Request, StreamEvent};
 
 use super::trigger::REQUEST_LIMIT_BYTES;
@@ -35,6 +37,10 @@ const OMITTED: &str = "[… part of the conversation omitted to fit the context 
 pub struct Summary;
 
 impl Method for Summary {
+    fn method(&self) -> CompactionMethod {
+        CompactionMethod::Summary
+    }
+
     fn compact<'a>(&'a self, job: Job<'a>) -> Pending<'a> {
         Box::pin(summarize(job))
     }
@@ -42,9 +48,11 @@ impl Method for Summary {
 
 async fn summarize(job: Job<'_>) -> Compacted {
     let output = job.model.max_output_tokens().min(SUMMARY_TOKENS);
+    // As instruções dos hooks ocupam o lugar de parte da conversa.
+    let instructed = job.instructions.map_or(0, str::len);
     let transcript = fitted(
         &transcript_text(job.messages),
-        budget(&job.model.model, output),
+        budget(&job.model.model, output).saturating_sub(instructed),
     );
     if transcript.is_empty() {
         return Compacted::Failed {
@@ -52,10 +60,13 @@ async fn summarize(job: Job<'_>) -> Compacted {
             usage: None,
         };
     }
-    let prompt = format!(
+    let mut prompt = format!(
         "{INTRO}\n\n<transcript>\n{transcript}</transcript>\n\n{}",
         trama_llm::COMPACTION_PROMPT
     );
+    if let Some(instructions) = job.instructions {
+        let _ = write!(prompt, "\n\nAdditional instructions:\n{instructions}");
+    }
     let message = Message {
         id: MessageId::new(),
         thread_id: job.turn.thread_id,
@@ -152,7 +163,10 @@ fn transcript_text(messages: &[Message]) -> String {
                     };
                     let _ = write!(text, "[{label}]\n{content}\n\n");
                 }
-                ContentBlock::Thinking(_) | ContentBlock::External(_) => {}
+                ContentBlock::Thinking(_)
+                | ContentBlock::External(_)
+                | ContentBlock::Hook(_)
+                | ContentBlock::Settings(_) => {}
             }
         }
     }

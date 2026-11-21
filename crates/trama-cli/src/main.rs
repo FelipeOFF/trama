@@ -2,26 +2,34 @@
 //!
 //! O texto da resposta sai no stdout conforme chega; o resto vai para o stderr em linhas curtas
 //! (H06). O processo sai com 0 num turno `completed`, 1 em `failed` ou num erro antes do turno,
-//! 130 em `cancelled` ou no segundo Ctrl-C e 2 num erro de uso (H22).
+//! 130 em `cancelled` ou no segundo Ctrl-C, 2 num erro de uso (H22) e 3 quando um hook
+//! `UserPromptSubmit` recusa o prompt, que não é gravado (I24).
 //!
-//! Os comandos são `run`, `thread list|show`, `auth login|logout|status` (H09) e
-//! `settings check` (H44).
+//! Os comandos são `run`, `thread list|show`, `auth login|logout|status` (H09),
+//! `settings check` (H44), `secret set|list|remove|import` (I51), `skills list`, `hooks list`,
+//! `plugins list` e `mcp list|add|remove|test` (I44).
 
 mod args;
 mod auth;
 mod children;
+mod extensions;
 mod external;
 mod form;
+mod hooks;
 mod interrupts;
 mod keys;
+mod mcp;
 mod output;
+mod plugins;
 mod questions;
 mod requests;
 mod run;
 mod secret;
 mod settings;
+mod skills;
 mod terminal;
 mod thread;
+mod vault;
 
 use std::io::{self, Write};
 use std::process::ExitCode;
@@ -61,6 +69,11 @@ fn main() -> ExitCode {
             Command::Thread(args) => thread::run(args).await,
             Command::Auth(args) => auth::run(args).await,
             Command::Settings(args) => settings::run(args).await,
+            Command::Secret(args) => vault::run(args).await,
+            Command::Skills(args) => skills::run(args).await,
+            Command::Hooks(args) => hooks::run(args).await,
+            Command::Plugins(args) => plugins::run(args).await,
+            Command::Mcp(args) => mcp::run(args).await,
         }
     });
     // Uma tool cancelada pode continuar presa numa leitura do disco, que nada interrompe; o

@@ -14,8 +14,8 @@ use tokio::task::{AbortHandle, JoinError, JoinSet};
 use trama_core::ContentBlock;
 use trama_llm::CancellationToken;
 
-use super::{INTERRUPTED, Tool, ToolContext, ToolFuture, ToolOutput, ToolSet};
-use crate::TurnEvent;
+use super::{INTERRUPTED, Tool, ToolContext, ToolFuture, ToolOutput, ToolSet, hooked};
+use crate::{TurnEvent, instruction_hooks};
 
 /// As chamadas de uma tentativa, pelo índice do bloco `tool_use` na resposta.
 ///
@@ -54,7 +54,17 @@ impl Calls {
         let (summary, run, paging, edits_files): (String, ToolFuture, Option<bool>, bool) =
             if let Some(tool) = self.tools.get(name) {
                 let summary = tool.summary(&input);
-                let run = execution(tool.as_ref(), input, self.context.clone());
+                let run = match self.context.hooks.clone() {
+                    Some(hooks) => hooked::call(
+                        hooks,
+                        Arc::clone(tool),
+                        name.to_owned(),
+                        id.to_owned(),
+                        input,
+                        self.context.clone(),
+                    ),
+                    None => execution(tool.as_ref(), input, self.context.clone()),
+                };
                 let paging = tool.pages_long_output().then(|| tool.latest_page_first());
                 (summary, run, paging, tool.edits_files())
             } else {
@@ -92,17 +102,20 @@ impl Calls {
         self.running.join_next().await
     }
 
-    /// Os resultados das chamadas que terminaram, na ordem dos `tool_use`.
+    /// Os resultados das chamadas que terminaram, na ordem dos `tool_use`, cada um seguido dos
+    /// avisos dos hooks da chamada.
     pub fn results(&self) -> Vec<ContentBlock> {
         self.calls
             .values()
-            .filter_map(|call| {
-                let output = call.output.as_ref()?;
-                Some(ContentBlock::ToolResult {
+            .filter_map(|call| call.output.as_ref().map(|output| (call, output)))
+            .flat_map(|(call, output)| {
+                let result = ContentBlock::ToolResult {
                     tool_use_id: call.id.clone(),
                     content: output.content.clone(),
                     is_error: output.is_error,
-                })
+                };
+                std::iter::once(result)
+                    .chain(output.hook_notices.iter().cloned().map(ContentBlock::Hook))
             })
             .collect()
     }
@@ -144,6 +157,14 @@ impl Calls {
         }
     }
 
+    /// Se o hook de alguma chamada que terminou pediu para o agente parar (`continue: false`).
+    pub fn halted(&self) -> bool {
+        self.calls
+            .values()
+            .filter_map(|call| call.output.as_ref())
+            .any(|output| output.hook_halted)
+    }
+
     /// Chamado fora do select da rodada: depois de aceitar a saída, as páginas e os anexos
     /// precisam terminar antes de processar o próximo evento de stream ou de cancelamento.
     pub async fn keep(&mut self, finished: Option<Result<(usize, ToolOutput), JoinError>>) {
@@ -156,10 +177,18 @@ impl Calls {
                 None => output,
             };
             // O anexo entra depois da paginação, para ficar sempre na página que o modelo recebe.
-            output.content = self
+            let (content, attached) = self
                 .context
                 .instructions
                 .attach(output.content, std::mem::take(&mut output.instructions));
+            output.content = content;
+            if let Some(hooks) = &self.context.hooks {
+                let notices = instruction_hooks::nested(hooks, &attached, &self.context.cancel);
+                output.hook_notices.extend(notices.await);
+            }
+            for context in std::mem::take(&mut output.hook_context) {
+                output.content = format!("{}\n\n{context}", output.content);
+            }
             if call.edits_files
                 && let Some(settings) = &self.context.settings
                 && let Some(problems) = settings.edited(&output.touched).await
@@ -171,7 +200,7 @@ impl Calls {
     }
 }
 
-fn execution(tool: &dyn Tool, input: Value, context: ToolContext) -> ToolFuture {
+pub(super) fn execution(tool: &dyn Tool, input: Value, context: ToolContext) -> ToolFuture {
     let cancel = context.cancel.clone();
     let run = tool.run(input, context);
     if tool.records_cancellation() || tool.edits_files() {

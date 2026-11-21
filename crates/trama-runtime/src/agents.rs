@@ -9,7 +9,12 @@
 //! o processo de cada agente, cada uma com a sua sessão, que o runtime guarda aberta entre os
 //! turnos.
 //!
-//! O `_meta.claudeCode` e as exclusões de instruções da G16 só vão ao Claude Agent.
+//! O `_meta.claudeCode` e as exclusões de instruções da G16 só vão ao Claude Agent. O Trama
+//! reconhece o Gemini CLI e o Antigravity pelo nome do arquivo do comando (`gemini` e `agy`), para
+//! saber o que cada um carrega sozinho ([`Kind`]). O Gemini CLI sobe com o arquivo de settings de
+//! sistema do Trama, numa pasta própria do agente dentro das instalações, gravado antes de o
+//! processo subir com os hooks do checkout do turno (I49, I61). O Antigravity sobe sempre com
+//! `--process-per-session`, que faz ele aceitar servidores MCP http (I66).
 
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::{OsStr, OsString};
@@ -18,8 +23,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use serde::Deserialize;
+use tempfile::TempDir;
 use trama_acp::{
-    Agent, AgentCommand, Error, Failure, Session, login_shell_environment, user_shell,
+    Agent, AgentCommand, Error, Failure, GEMINI_SETTINGS_ENV, Session, login_shell_environment,
+    user_shell,
 };
 use trama_core::{FailureCategory, ThreadId};
 
@@ -44,6 +51,58 @@ pub struct Declaration {
     /// As variáveis que entram por cima do ambiente do login shell.
     #[serde(default)]
     pub env: BTreeMap<String, String>,
+}
+
+/// O nome do arquivo do comando do Gemini CLI.
+const GEMINI_PROGRAM: &str = "gemini";
+
+/// O nome do arquivo do comando do Antigravity CLI.
+const ANTIGRAVITY_PROGRAM: &str = "agy";
+
+/// O argumento com que o Antigravity sobe um processo por sessão e anuncia o transporte MCP http
+/// (I66).
+const PROCESS_PER_SESSION: &str = "--process-per-session";
+
+/// O arquivo de settings de sistema que o Trama grava para o Gemini CLI, na pasta do agente.
+const GEMINI_SETTINGS_FILE: &str = "system-settings.json";
+
+/// Que agente um turno executa, para o Trama saber o que ele carrega sozinho e o que ele aceita
+/// (I48, I49, I61 a I63).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Kind {
+    /// O Claude Agent, com a sobreposição do `_meta.claudeCode`.
+    ClaudeAgent,
+    /// O Gemini CLI, com o arquivo de settings de sistema que ele leria sem o Trama.
+    Gemini { system_settings: PathBuf },
+    /// O Antigravity CLI, que sobe sempre com `--process-per-session`.
+    Antigravity,
+    /// Outro agente ACP declarado.
+    Other,
+}
+
+impl Kind {
+    /// O agente declarado com o executável `program` e o ambiente `environment` com que ele sobe.
+    fn of(program: &Path, environment: &BTreeMap<OsString, OsString>, system: &Path) -> Self {
+        match program.file_name().and_then(OsStr::to_str) {
+            Some(GEMINI_PROGRAM) => Self::Gemini {
+                system_settings: environment
+                    .get(OsStr::new(GEMINI_SETTINGS_ENV))
+                    .map_or_else(|| gemini_system_settings(system), PathBuf::from),
+            },
+            Some(ANTIGRAVITY_PROGRAM) => Self::Antigravity,
+            _ => Self::Other,
+        }
+    }
+}
+
+/// O arquivo de settings de sistema que o Gemini CLI leria sem o Trama, na raiz do sistema.
+fn gemini_system_settings(system: &Path) -> PathBuf {
+    let file = if cfg!(target_os = "macos") {
+        "Library/Application Support/GeminiCli/settings.json"
+    } else {
+        "etc/gemini-cli/settings.json"
+    };
+    system.join(file)
 }
 
 /// Se o provider `id` é um agente externo: o Claude Agent ou um agente declarado nas settings.
@@ -131,13 +190,29 @@ pub struct Agents {
     installs: PathBuf,
     env: EnvLookup,
     environment: Option<BTreeMap<OsString, OsString>>,
+    /// A pasta home de onde saem os arquivos da pessoa, como os hooks do Claude Code.
+    home: Option<PathBuf>,
+    /// A raiz de onde saem os arquivos de sistema dos agentes.
+    system: PathBuf,
     claude: tokio::sync::Mutex<Option<Agent>>,
     /// Cada agente declarado que subiu, com a declaração com que ele subiu.
-    declared: tokio::sync::Mutex<HashMap<String, (Declaration, Agent)>>,
+    declared: tokio::sync::Mutex<HashMap<String, Declared>>,
     /// A sessão aberta de cada thread, com o agente dela.
     sessions: Mutex<HashMap<ThreadId, (String, Session)>>,
     titles: Mutex<HashMap<ThreadId, TitleTask>>,
 }
+
+/// Um agente declarado que subiu: a declaração com que ele subiu, o agente, que agente ele é e a
+/// pasta das settings do Gemini CLI, que vive com ele.
+struct Declared {
+    declaration: Declaration,
+    agent: Agent,
+    kind: Kind,
+    _files: Option<TempDir>,
+}
+
+/// Onde o turno que sobe o agente roda: as settings e o checkout.
+pub type Place<'a> = (&'a Settings, &'a Path);
 
 impl std::fmt::Debug for Agents {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -153,6 +228,8 @@ impl Agents {
             installs: instance.agents(),
             env: options.env.clone(),
             environment: options.agent_environment.clone(),
+            home: options.home.clone(),
+            system: options.system_root.clone(),
             claude: tokio::sync::Mutex::new(None),
             declared: tokio::sync::Mutex::new(HashMap::new()),
             sessions: Mutex::new(HashMap::new()),
@@ -177,7 +254,8 @@ impl Agents {
         let started = if spec.provider == claude_agent::PROVIDER {
             self.claude().await
         } else if let Some(declaration) = declaration {
-            self.declared(&spec.provider, declaration).await
+            self.declared(&spec.provider, declaration, (settings, checkout))
+                .await
         } else {
             return Ok(None);
         };
@@ -208,10 +286,13 @@ impl Agents {
         &self,
         provider: &str,
         agent: Result<Agent, Failure>,
-        settings: &Settings,
+        (settings, checkout): Place<'_>,
     ) -> Result<Agent, Failure> {
         match declared(settings, provider) {
-            Ok(Some(declaration)) => self.declared(provider, declaration).await,
+            Ok(Some(declaration)) => {
+                self.declared(provider, declaration, (settings, checkout))
+                    .await
+            }
             _ => agent,
         }
     }
@@ -230,13 +311,32 @@ impl Agents {
         Ok(agent)
     }
 
-    /// O agente declarado `id`, subindo-o na primeira vez ou quando a declaração muda.
-    async fn declared(&self, id: &str, declaration: Declaration) -> Result<Agent, Failure> {
+    /// Que agente o provider `provider` executa: o Claude Agent, ou o declarado que subiu com esse
+    /// id.
+    pub async fn kind(&self, provider: &str) -> Kind {
+        if provider == claude_agent::PROVIDER {
+            return Kind::ClaudeAgent;
+        }
+        self.declared
+            .lock()
+            .await
+            .get(provider)
+            .map_or(Kind::Other, |declared| declared.kind.clone())
+    }
+
+    /// O agente declarado `id`, subindo-o na primeira vez ou quando a declaração muda, para um
+    /// turno em `place`.
+    async fn declared(
+        &self,
+        id: &str,
+        declaration: Declaration,
+        place: Place<'_>,
+    ) -> Result<Agent, Failure> {
         let mut started = self.declared.lock().await;
-        if let Some((current, agent)) = started.get(id)
-            && *current == declaration
+        if let Some(current) = started.get(id)
+            && current.declaration == declaration
         {
-            return Ok(agent.clone());
+            return Ok(current.agent.clone());
         }
         // As sessões do processo da declaração anterior não continuam no novo.
         self.sessions()
@@ -249,17 +349,75 @@ impl Agents {
                 .map(|(name, value)| (OsString::from(name), OsString::from(value))),
         );
         let program = resolve(id, &declaration, &environment)?;
-        let command = declaration
+        let kind = Kind::of(&program, &environment, &self.system);
+        let mut command = declaration
             .args
             .iter()
             .fold(AgentCommand::new(program), AgentCommand::arg)
             .envs(environment);
+        let files = match &kind {
+            Kind::Gemini { system_settings } => {
+                let (dir, file) = self.gemini_settings(id, system_settings, place)?;
+                command = command.gemini_cli(file);
+                Some(dir)
+            }
+            Kind::Antigravity => {
+                if !declaration
+                    .args
+                    .iter()
+                    .any(|arg| arg == PROCESS_PER_SESSION)
+                {
+                    command = command.arg(PROCESS_PER_SESSION);
+                }
+                None
+            }
+            Kind::ClaudeAgent | Kind::Other => None,
+        };
         let agent = Agent::start(command)
             .await
             .map_err(|error| failure(id, &error))?;
-        started.insert(id.to_owned(), (declaration, agent.clone()));
+        let declared = Declared {
+            declaration,
+            agent: agent.clone(),
+            kind,
+            _files: files,
+        };
+        started.insert(id.to_owned(), declared);
         drop(started);
         Ok(agent)
+    }
+
+    /// A pasta e o arquivo de settings de sistema de um processo do Gemini CLI, gravado com os
+    /// hooks do checkout do turno que o sobe: o `SessionEnd`, que ele dispara quando sai, roda os
+    /// hooks que ele leu ao subir (I61).
+    fn gemini_settings(
+        &self,
+        id: &str,
+        system: &Path,
+        (settings, checkout): Place<'_>,
+    ) -> Result<(TempDir, PathBuf), Failure> {
+        let failed = |error: std::io::Error| {
+            Failure::new(
+                FailureCategory::Unknown,
+                format!(
+                    "o agente `{id}` não subiu: o Trama não gravou as settings do Gemini CLI em {}: \
+                     {error}",
+                    self.installs.display()
+                ),
+            )
+        };
+        std::fs::create_dir_all(&self.installs).map_err(failed)?;
+        let dir = tempfile::Builder::new()
+            .prefix("gemini-cli-")
+            .tempdir_in(&self.installs)
+            .map_err(failed)?;
+        let file = dir.path().join(GEMINI_SETTINGS_FILE);
+        let translated =
+            crate::gemini::translate(settings, (self.home.as_deref(), checkout), system, &[]);
+        let text =
+            serde_json::to_vec_pretty(&translated.overlay.settings).map_err(std::io::Error::from);
+        std::fs::write(&file, text.map_err(failed)?).map_err(failed)?;
+        Ok((dir, file))
     }
 
     /// O ambiente dos agentes: o das opções ou o do login shell da pessoa (G06).
@@ -331,7 +489,7 @@ fn resolve(
         })
 }
 
-fn executable(path: &Path) -> bool {
+pub fn executable(path: &Path) -> bool {
     path.metadata()
         .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
 }

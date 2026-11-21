@@ -31,6 +31,7 @@ pub mod server;
 pub mod websocket;
 
 pub mod fifo;
+pub mod mcp;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -49,8 +50,9 @@ pub use keys::MemoryKey;
 pub use server::{Ending, Piece, Recorded, Reply, TestServer};
 pub use websocket::{Heard, WsReply};
 
-/// Quanto um teste espera por um evento ou por uma gravação antes de desistir.
-pub const PATIENCE: Duration = Duration::from_secs(10);
+/// Quanto um teste espera por um evento ou por uma gravação antes de desistir. Folgado para a
+/// máquina carregada: o prazo só declara a falha.
+pub const PATIENCE: Duration = Duration::from_secs(60);
 
 pub const START: Timestamp = Timestamp::from_millis(1_763_312_400_000);
 
@@ -152,6 +154,11 @@ impl Env {
         self.dir.path().join("projeto")
     }
 
+    /// A raiz do sistema de onde o runtime confere os arquivos de administrador do Claude Code.
+    pub fn system(&self) -> PathBuf {
+        self.dir.path().join("sistema")
+    }
+
     /// A pasta home que o runtime enxerga.
     pub fn home(&self) -> PathBuf {
         self.dir.path().join("home")
@@ -184,6 +191,7 @@ fn options(server: &TestServer, dir: &Path, clock: &Arc<FixedClock>, keys: &Memo
     Options::default()
         .with_clock(Arc::clone(clock))
         .with_home(dir.join("home"))
+        .with_system_root(dir.join("sistema"))
         .with_key_source(keys.clone())
         .with_agent_environment([
             ("PATH", std::ffi::OsString::from("/usr/bin:/bin")),

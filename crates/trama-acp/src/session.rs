@@ -34,6 +34,7 @@ pub struct Session {
     state: Arc<Mutex<State>>,
     mailbox: Arc<crate::session_events::Mailbox>,
     pub(crate) config_rejections: Arc<Vec<Error>>,
+    pub(crate) mcp_left_out: Arc<Vec<crate::McpLeftOut>>,
 }
 
 /// O que muda na sessão enquanto ela vive, compartilhado entre os clones dela.
@@ -60,6 +61,7 @@ impl Session {
             state: Arc::new(Mutex::new(State { cursor })),
             mailbox,
             config_rejections: Arc::new(Vec::new()),
+            mcp_left_out: Arc::new(Vec::new()),
         }
     }
 
@@ -79,6 +81,12 @@ impl Session {
         self.mailbox.title.clone()
     }
 
+    /// Se o processo da sessão já acabou: ela não recebe mais nada, e o próximo uso do agente
+    /// sobe outro processo, onde ela pode ser retomada pelo [`Session::binding`].
+    pub fn has_ended(&self) -> bool {
+        self.process.has_ended()
+    }
+
     /// O id que o agente deu à sessão.
     pub fn id(&self) -> crate::SessionId {
         self.id.to_string().into()
@@ -92,6 +100,12 @@ impl Session {
     /// As escolhas recusadas ao abrir a sessão, com o motivo de cada recusa.
     pub fn config_rejections(&self) -> &[Error] {
         &self.config_rejections
+    }
+
+    /// Os servidores MCP da [`SessionSetup`](crate::SessionSetup) que ficaram fora da sessão,
+    /// cada um com o motivo.
+    pub fn mcp_left_out(&self) -> &[crate::McpLeftOut] {
+        &self.mcp_left_out
     }
 
     /// Muda uma config option da sessão com `session/set_config_option` (G10).

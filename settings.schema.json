@@ -51,6 +51,26 @@
         }
       }
     },
+    "skills": {
+      "type": ["object", "null"],
+      "x-scope": "instance_and_workspace",
+      "additionalProperties": false,
+      "description": "As skills que o modelo vê no prompt de sistema e carrega pela tool `skill`, e que a pessoa invoca com `/nome args` no começo do prompt, com os argumentos no lugar de `$ARGUMENTS`, `$ARGUMENTS[N]`, `$N` e dos nomes de `arguments`.",
+      "properties": {
+        "directories": {
+          "type": ["array", "null"],
+          "items": { "type": "string" },
+          "default": ["~/.agents/skills", "~/.claude/skills", ".trama/skills", ".agents/skills", ".claude/skills"],
+          "description": "As pastas de skills. Uma com caminho absoluto ou começada por `~` é pessoal; uma relativa é do projeto, procurada na raiz do checkout e na de cada repositório dele. Cada pasta com `SKILL.md` dentro delas, em qualquer profundidade, é uma skill, e a busca não desce além dela. Num nome repetido, a skill do projeto vence a pessoal, e dentro de cada nível vale a ordem da lista. A mesma pasta real achada por dois caminhos conta uma vez. A busca segue symlinks, mas do projeto só entra a skill cujo arquivo real fica dentro da raiz onde foi achada. A lista é lida de novo a cada turno."
+        },
+        "listing_budget": {
+          "type": ["number", "null"],
+          "minimum": 0,
+          "default": 0.01,
+          "description": "A fração da janela de contexto do modelo que a listagem das skills ocupa no prompt de sistema, contando 4 caracteres por token, ou 200 mil tokens quando o catálogo do provider não informa a janela. Acima dela, saem as descrições das skills menos invocadas em todas as threads, e os nomes ficam todos."
+        }
+      }
+    },
     "compaction": {
       "type": ["object", "null"],
       "x-scope": "instance_and_workspace",
@@ -125,11 +145,287 @@
       "x-key": "id",
       "additionalProperties": { "$ref": "#/$defs/agent" },
       "description": "Os agentes ACP declarados, pelo id; `<id>/<modelo>` roda o turno no agente. O id não pode ser de um provider, do `claude-agent` nem de uma credencial do Trama, como `typesafe`. O Trama não instala o agente."
+    },
+    "hooks": {
+      "type": ["object", "null"],
+      "x-scope": "instance_and_workspace",
+      "additionalProperties": false,
+      "x-unknown": "block",
+      "description": "Os hooks, no schema do Claude Code e com os nomes dele em camelCase: cada evento leva uma lista de grupos `{matcher, hooks}`, e cada hook do grupo roda quando o matcher casa. Os hooks da instância, os do workspace e os dos arquivos do Claude Code se somam, em vez de uma fonte sobrescrever a outra, e um hook repetido entre elas roda uma vez. Só rodam nos turnos de provider. A seção Hooks de docs/settings.md descreve o contrato.",
+      "properties": {
+        "PreToolUse": {
+          "$ref": "#/$defs/hook_event",
+          "description": "Antes de cada tool nativa de um turno de provider, na task da chamada. O matcher casa o nome da tool como o Claude Code a vê (`Bash`, `Read`, `Edit`, `Write`, `Grep`, `WebFetch`, `Skill` e, numa chamada a `invoke_mcp_tool`, `mcp__<servidor>__<tool>`) ou o nome do Trama das outras. Nega a chamada, reescreve o input ou acrescenta contexto ao resultado."
+        },
+        "PostToolUse": {
+          "$ref": "#/$defs/hook_event",
+          "description": "Depois de cada tool nativa que deu certo, na task da chamada, sem segurar a rodada. Acrescenta contexto ao resultado ou o troca (`updatedToolOutput`)."
+        },
+        "PostToolUseFailure": {
+          "$ref": "#/$defs/hook_event",
+          "description": "Depois de cada tool nativa que falhou ou foi interrompida, na task da chamada. Acrescenta contexto ao resultado."
+        },
+        "PostToolBatch": {
+          "$ref": "#/$defs/hook_event",
+          "description": "Uma vez por rodada com tools de um turno de provider, depois que todas terminam e antes do request seguinte, com o `tool_name`, o `tool_input`, o `tool_use_id` e o `tool_response` de cada chamada em `tool_calls`. Um bloqueio encerra o turno sem outro request, e o `additionalContext` chega ao modelo antes do request."
+        },
+        "Notification": {
+          "$ref": "#/$defs/hook_event",
+          "description": "Quando a pergunta de um servidor MCP aparece para quem acompanha o turno, junto com ela, com `notification_type` `elicitation_dialog` num formulário e `elicitation_url_dialog` numa página, `message` (a pergunta) e `title`. O Trama não tem as outras notificações do Claude Code. O matcher casa o `notification_type`. Só observa."
+        },
+        "UserPromptSubmit": {
+          "$ref": "#/$defs/hook_event",
+          "description": "No processo que recebe o prompt de um turno de provider, antes de gravá-lo ou de pô-lo na fila: na thread nova, na ociosa, na fila e no `--now`, com o `prompt` em texto. Um bloqueio, ou um `continue: false`, recusa o envio com o motivo, e o `trama run` sai com 3 sem gravar nada. O `additionalContext` e o texto puro com exit 0 ficam gravados com o prompt, e a mensagem que sai da fila não dispara de novo."
+        },
+        "UserPromptExpansion": {
+          "$ref": "#/$defs/hook_event",
+          "description": "Antes de expandir o `/nome` de uma skill, ou o `/servidor:prompt` de um prompt MCP, no começo de um prompt para um provider, depois do `UserPromptSubmit`, no processo que recebe o prompt e antes de gravá-lo. O matcher casa o nome do comando, e o `expansion_type` diz qual dos dois é (`slash_command` ou `mcp_prompt`). Recusa o prompt sem gravar nada, com `decision: \"block\"`, exit 2 ou `continue: false`, e o `trama run` sai com 3; ou acrescenta contexto ao prompt, também com texto puro no stdout."
+        },
+        "SessionStart": {
+          "$ref": "#/$defs/hook_event",
+          "description": "Quando o processo começa a executar uma thread num turno de provider, uma vez por thread em cada processo, com o `source`, que o matcher casa (`startup` no primeiro turno da thread e `resume` nos outros), e o `model`; e depois de cada compactação da thread, com `compact`. O `additionalContext` e o texto puro com exit 0 entram numa mensagem `user` que o request seguinte leva: no começo do turno, logo depois do marcador da compactação ou, na compactação nativa, no começo da rodada seguinte. O contexto de um hook em segundo plano que a thread já tem não entra de novo. Numa thread de agente externo, os hooks são do agente."
+        },
+        "SessionEnd": {
+          "$ref": "#/$defs/hook_event",
+          "description": "No fechamento do runtime, como na saída do `trama run`, também depois de um Ctrl-C, para cada thread em que o processo disparou o `SessionStart`, com o `reason` `other`, que o matcher casa. Os hooks dividem o prazo curto do `SessionEnd` (veja Prazos), e os avisos saem no stderr. Só observa."
+        },
+        "Stop": {
+          "$ref": "#/$defs/hook_event",
+          "description": "Antes de fechar um turno de provider `completed` sem `max_tokens`, com `stop_hook_active` e `last_assistant_message`. Um bloqueio continua o turno com o motivo numa mensagem `user`, e um `additionalContext` também, como lembrete, até `max_stop_hook_continuations` vezes seguidas. Um turno que o freio de repetição ou um hook já parou fecha mesmo com o bloqueio. Um turno cancelado não dispara."
+        },
+        "StopFailure": {
+          "$ref": "#/$defs/hook_event",
+          "description": "Depois que um turno de provider fecha `failed`, ou `completed` com `max_tokens`, no processo que o fecha, inclusive no que encerra o turno de reserva vencida de outro processo. O matcher casa o `error`: `rate_limit`, `authentication_failed`, `billing_error`, `invalid_request`, `model_not_found`, `server_error`, `max_output_tokens` ou `unknown`. Só observa: o que o hook responde não muda nada. Um turno cancelado não dispara."
+        },
+        "SubagentStart": {
+          "$ref": "#/$defs/hook_event",
+          "description": "Aceito e sem disparar: o turno de provider não abre subagente."
+        },
+        "SubagentStop": {
+          "$ref": "#/$defs/hook_event",
+          "description": "Aceito e sem disparar: o turno de provider não abre subagente."
+        },
+        "PreCompact": {
+          "$ref": "#/$defs/hook_event",
+          "description": "Antes do resumo e do Jev de um turno de provider, com `trigger` `auto`, o único (o Trama não compacta à mão), e o método em `trama_compaction_method`. Um bloqueio adia a compactação para a rodada seguinte, menos quando a thread não cabe mais na janela do modelo, e o texto puro com exit 0 vira instrução do resumo. Na compactação nativa, dispara depois que o provider compacta, junto do `PostCompact`, e não bloqueia."
+        },
+        "PostCompact": {
+          "$ref": "#/$defs/hook_event",
+          "description": "Depois de cada compactação da thread num turno de provider, com `trigger` `auto`, o método em `trama_compaction_method` (`summary`, `jev`, `anthropic` ou `responses`) e o resumo legível em `compact_summary`, `null` no Jev e na nativa da `OpenAI`. Só observa."
+        },
+        "PreModelSwitch": {
+          "$ref": "#/$defs/hook_event",
+          "description": "No processo que recebe um prompt que pede outro modelo para uma thread de provider, antes de gravá-lo, com `from_model`, `to_model`, `requested_model` e `source` (`command`). O matcher casa o `to_model`. Um `deny`, um `ask` ou um `defer`, o `decision: \"block\"`, o exit 2 ou o fim do prazo mantêm o modelo da thread, e o prompt segue com ele, com o motivo no stderr. Uma troca entre provider e agente externo não dispara."
+        },
+        "PostModelSwitch": {
+          "$ref": "#/$defs/hook_event",
+          "description": "Quando um turno de provider abre num modelo diferente do turno anterior da thread, antes do primeiro request, com os campos do `PreModelSwitch`. O `additionalContext` e o texto puro com exit 0 entram no primeiro request do modelo novo. Uma troca entre provider e agente externo não dispara."
+        },
+        "PermissionRequest": {
+          "$ref": "#/$defs/hook_event",
+          "description": "Aceito e sem disparar: o Trama não pede confirmação."
+        },
+        "PermissionDenied": {
+          "$ref": "#/$defs/hook_event",
+          "description": "Aceito e sem disparar: o Trama não pede confirmação."
+        },
+        "Setup": {
+          "$ref": "#/$defs/hook_event",
+          "description": "Aceito e sem disparar: o Trama não tem preparação por `--init`."
+        },
+        "TeammateIdle": {
+          "$ref": "#/$defs/hook_event",
+          "description": "Aceito e sem disparar: o Trama não tem equipes de agentes."
+        },
+        "TaskCreated": {
+          "$ref": "#/$defs/hook_event",
+          "description": "Aceito e sem disparar: o Trama não tem tool de tarefas."
+        },
+        "TaskCompleted": {
+          "$ref": "#/$defs/hook_event",
+          "description": "Aceito e sem disparar: o Trama não tem tool de tarefas."
+        },
+        "Elicitation": {
+          "$ref": "#/$defs/hook_event",
+          "description": "Quando um servidor MCP pergunta algo à pessoa no meio de uma chamada de um turno de provider, antes de a pergunta aparecer, com `mcp_server_name`, `message`, `mode` (`form` ou `url`), o `requested_schema` de um formulário e a `url` e o `elicitation_id` de uma página. O matcher casa o nome do servidor, também pelos outros nomes de um servidor deduplicado. Com exit 0, o `hookSpecificOutput.action` responde no lugar da pessoa: `accept`, com o `content`, ou `cancel`; o `decline`, o exit 2 e o `decision: \"block\"` recusam a pergunta, e a recusa de um hook vence a resposta de outro."
+        },
+        "ElicitationResult": {
+          "$ref": "#/$defs/hook_event",
+          "description": "Depois da resposta da pessoa a uma pergunta de um servidor MCP, ou da pergunta que ficou sem resposta, antes de a resposta ir ao servidor, com `mcp_server_name`, `mode`, `action` (`accept`, `decline` ou `cancel`), o `content` de um `accept` e o `elicitation_id` de uma página. Não dispara quando um hook `Elicitation` já respondeu. O `hookSpecificOutput.action` troca a resposta, como no `Elicitation`, e o exit 2 e o `decision: \"block\"` a trocam por `decline`."
+        },
+        "ConfigChange": {
+          "$ref": "#/$defs/hook_event",
+          "description": "Quando o Trama vai carregar os hooks de uma thread, no começo de cada rodada de um turno de provider ou fora dela, como antes do `UserPromptSubmit` e do `SessionEnd`, e percebe que o arquivo de settings da instância ou o do workspace da thread mudou para outra versão que vale, ou, com `claude_code.enabled` ligada, a parte que o Trama lê de um arquivo do Claude Code do checkout, pela `trama_settings`, por uma edição do agente ou da pessoa, com o `source`, que o matcher casa, e o `file_path`. O `source` é `user_settings` no arquivo da instância, no `~/.claude/settings.json` e no `mcpServers` do topo do `~/.claude.json`; `project_settings` no do workspace, no `.claude/settings.json` e no `.mcp.json`; e `local_settings` no `.claude/settings.local.json` e no escopo local do `~/.claude.json`. Uma mudança no resto de um arquivo do Claude Code, como nas permissões, não dispara. A thread guarda a última versão aceita de cada arquivo: a diferença é para ela, e uma thread nova começa do arquivo como está. Decidem os hooks da versão aceita, antes de qualquer outro hook rodar. A mudança que passa vira a versão aceita e vale na hora, já para o hook que ia carregar. Um bloqueio mantém a thread na versão aceita, com um aviso no stderr, e o processo não pergunta de novo até o arquivo mudar; na primeira vez que um processo novo carrega os hooks da thread, a diferença dispara o `ConfigChange` de novo, até um hook deixar a mudança passar."
+        },
+        "WorktreeCreate": {
+          "$ref": "#/$defs/hook_event",
+          "description": "Aceito e sem disparar: o Trama ainda não cria checkout por thread."
+        },
+        "WorktreeRemove": {
+          "$ref": "#/$defs/hook_event",
+          "description": "Aceito e sem disparar: o Trama ainda não cria checkout por thread."
+        },
+        "InstructionsLoaded": {
+          "$ref": "#/$defs/hook_event",
+          "description": "No primeiro turno de provider da thread no processo, para cada arquivo de instruções que o prompt de sistema leva, com `load_reason` `session_start`; nos turnos seguintes, que releem os arquivos, só para o que entrou ou cujo texto mudou, com o mesmo motivo. Também para cada instrução aninhada que uma tool anexa ao resultado, com `nested_traversal` e o arquivo tocado em `trigger_file_path`. O matcher casa o `load_reason`. Leva o `file_path` e o `memory_type`: `User` nos arquivos pessoais e `Project` nos do projeto e nos aninhados. Só observa: o que o hook responde não muda nada."
+        },
+        "CwdChanged": {
+          "$ref": "#/$defs/hook_event",
+          "description": "Aceito e sem disparar: o cwd da thread é sempre a raiz do checkout."
+        },
+        "FileChanged": {
+          "$ref": "#/$defs/hook_event",
+          "description": "Aceito e sem disparar: o Trama não vigia os arquivos."
+        },
+        "DirectoryAdded": {
+          "$ref": "#/$defs/hook_event",
+          "description": "Aceito e sem disparar: os diretórios do turno são o checkout e os repositórios dele."
+        },
+        "MessageDisplay": {
+          "$ref": "#/$defs/hook_event",
+          "description": "Aceito e sem disparar: o `trama run` mostra o texto em pedaços, sem uma mensagem inteira exibida."
+        }
+      }
+    },
+    "disableAllHooks": {
+      "type": ["boolean", "null"],
+      "x-scope": "instance_and_workspace",
+      "default": false,
+      "description": "Desliga todos os hooks, os do Trama e os do Claude Code. Segue a precedência do Claude Code, com as settings do Trama na frente dos arquivos dele: vale o da primeira fonte que o define, na ordem workspace, instância, `.claude/settings.local.json`, `.claude/settings.json` e `~/.claude/settings.json`. Um `false` no workspace vence um `true` da instância, e um `false` do Trama vence um `true` do Claude Code."
+    },
+    "disabledMcpjsonServers": {
+      "type": ["array", "null"],
+      "x-scope": "instance_and_workspace",
+      "items": { "type": "string" },
+      "default": [],
+      "description": "Os servidores do `.mcp.json` do checkout que ficam de fora, pelo nome, como no Claude Code. Os nomes de todos os arquivos se somam, os das settings do Trama e os do `disabledMcpjsonServers` dos arquivos do Claude Code, e a recusa de qualquer um vale. Só tira servidores do `.mcp.json`: um servidor de mesmo nome de outra fonte continua valendo."
+    },
+    "allowedHttpHookUrls": {
+      "type": ["array", "null"],
+      "items": { "type": "string" },
+      "x-scope": "instance_and_workspace",
+      "x-default": "nenhuma: qualquer URL roda",
+      "description": "Os padrões de URL dos hooks `http` que podem rodar, com `*` como curinga, que casa qualquer trecho, inclusive vazio e com `/` ou `:`. O padrão casa a URL inteira, como foi declarada no hook; o esquema e o host não diferenciam maiúsculas, e o ponto final do host (`example.com.`) não conta. Definida, só roda o hook `http` cuja URL casa um padrão: o outro não recebe nada e conta como uma falha dele, que deixa a ação seguir, salvo `onFailure: \"block\"`. As listas da instância, do workspace e, com `claude_code.enabled` ligada, as do `~/.claude/settings.json`, do `.claude/settings.json` e do `.claude/settings.local.json` se somam, e uma lista vazia sem padrão em outra fonte não deixa nenhum hook `http` rodar. Sem a chave em nenhuma fonte, qualquer URL roda."
+    },
+    "httpHookAllowedEnvVars": {
+      "type": ["array", "null"],
+      "items": { "type": "string" },
+      "x-scope": "instance_and_workspace",
+      "x-default": "nenhuma: vale o `allowedEnvVars` de cada hook",
+      "description": "As variáveis que os `headers` dos hooks `http` podem expandir, do ambiente ou do cofre. Definida, um hook só expande a variável que está no `allowedEnvVars` dele e nesta lista, e as outras viram vazio. As listas da instância, do workspace e, com `claude_code.enabled` ligada, as dos arquivos do Claude Code se somam. Sem a chave em nenhuma fonte, vale o `allowedEnvVars` de cada hook."
+    },
+    "claude_code": {
+      "type": ["object", "null"],
+      "x-scope": "instance_and_workspace",
+      "additionalProperties": false,
+      "description": "O que o Trama lê dos arquivos do Claude Code.",
+      "properties": {
+        "enabled": {
+          "type": ["boolean", "null"],
+          "default": true,
+          "description": "Lê as fontes do Claude Code: os hooks, o `disableAllHooks`, o `allowedHttpHookUrls` e o `httpHookAllowedEnvVars` do `~/.claude/settings.json` e do `.claude/settings.json` e do `.claude/settings.local.json` do checkout, que se somam aos das settings do Trama e são relidos a cada rodada, os servidores MCP do `mcpServers` do `~/.claude.json`, de usuário e local do checkout, e do `.mcp.json` do checkout, e os plugins que o Claude Code instalou e habilitou. Desses arquivos o Trama só lê essas chaves, o `enabledPlugins`, o `disabledMcpjsonServers` e o `pluginConfigs`, sem conferir o resto contra este schema. Desligada, o Trama não lê esses arquivos nem carrega plugin nenhum, e só valem os servidores de `mcp.servers`."
+        }
+      }
+    },
+    "enabledPlugins": {
+      "type": ["object", "null"],
+      "x-scope": "instance_and_workspace",
+      "x-key": "id",
+      "additionalProperties": { "type": ["boolean", "null"] },
+      "default": {},
+      "description": "Liga ou desliga, só no Trama, cada plugin que o Claude Code instalou, pelo id `nome@marketplace`. Vale por cima do `enabledPlugins` dos arquivos do Claude Code, como a camada de flag dele: para cada id, vale o da primeira fonte que o cita, na ordem workspace, instância, `.claude/settings.local.json`, `.claude/settings.json` e `~/.claude/settings.json`, e, sem nenhuma, o `defaultEnabled` do manifesto, ligado por padrão. O Trama não instala nada e não muda os arquivos do Claude Code."
+    },
+    "max_stop_hook_continuations": {
+      "type": ["integer", "null"],
+      "x-scope": "instance_and_workspace",
+      "minimum": 0,
+      "default": 8,
+      "description": "Quantas vezes seguidas um hook `Stop` continua o turno de provider, contadas desde a última rodada com tools. Na seguinte, o turno fecha mesmo com o bloqueio, e o stderr avisa. 0 tira o limite; o freio de repetição continua valendo."
+    },
+    "mcp": {
+      "type": ["object", "null"],
+      "x-scope": "instance_and_workspace",
+      "additionalProperties": false,
+      "description": "Os servidores MCP do turno de provider. O modelo acha as tools deles por `search_mcp_tools` e as chama por `invoke_mcp_tool`.",
+      "properties": {
+        "enabled": {
+          "type": ["boolean", "null"],
+          "default": true,
+          "description": "Liga o MCP. Desligado, nenhum servidor conecta, e o modelo não recebe as tools MCP."
+        },
+        "servers": {
+          "type": ["object", "null"],
+          "x-key": "id",
+          "additionalProperties": { "$ref": "#/$defs/mcp_server" },
+          "default": {},
+          "description": "Os servidores MCP, pelo nome. Cada um conecta em paralelo quando o runtime começa a thread, sem segurar o primeiro request, e morre quando o processo do Trama sai. O nome entra no id das tools, `<nome>__<tool>`, e precisa ter uma letra ou um número ASCII. Num nome que o workspace e a instância declaram, vale inteira a entrada do workspace, sem mesclar campos."
+        },
+        "connect_timeout_ms": {
+          "type": ["integer", "null"],
+          "minimum": 0,
+          "default": 30000,
+          "description": "Quanto um servidor tem para subir e abrir o protocolo, em milissegundos. Vencido, o servidor fica indisponível. 0 é sem prazo."
+        },
+        "request_timeout_ms": {
+          "type": ["integer", "null"],
+          "minimum": 0,
+          "default": 60000,
+          "description": "Quanto cada request ao servidor que não é a chamada de uma tool, como a listagem das tools, espera a resposta, em milissegundos. 0 é sem prazo."
+        },
+        "stdio_idle_timeout_ms": {
+          "type": ["integer", "null"],
+          "minimum": 0,
+          "default": 1800000,
+          "description": "Quanto a chamada de uma tool de um servidor stdio espera sem resposta nem progresso, em milissegundos; cada notificação de progresso recomeça a contagem, e a chamada inteira não tem teto. 0 é sem prazo."
+        },
+        "http_idle_timeout_ms": {
+          "type": ["integer", "null"],
+          "minimum": 0,
+          "default": 300000,
+          "description": "Quanto a chamada de uma tool de um servidor http espera sem resposta nem progresso, em milissegundos; cada notificação de progresso recomeça a contagem, e a chamada inteira não tem teto. 0 é sem prazo."
+        },
+        "max_reconnects": {
+          "type": ["integer", "null"],
+          "minimum": 0,
+          "default": 5,
+          "description": "Quantas vezes seguidas o Trama tenta reconectar um servidor que caiu depois de conectar, com espera de 1 s, que dobra a cada tentativa. 0 não reconecta."
+        }
+      }
+    },
+    "secrets": {
+      "type": ["object", "null"],
+      "x-scope": "instance",
+      "x-key": "NOME",
+      "additionalProperties": { "$ref": "#/$defs/secret" },
+      "description": "As opções de cada segredo do cofre, pelo nome, com letras, dígitos e `_`, começando por letra ou `_`. O valor, ou a referência `op://cofre/item/campo` do 1Password, fica só no cofre cifrado da instância (`trama secret set NOME`), nunca aqui. Um segredo declarado aqui sem valor no cofre fica pendente no `trama secret list`."
     }
   },
   "$defs": {
     "url": {
       "type": ["string", "null"]
+    },
+    "secret": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "description": "Um segredo do cofre: a descrição, a redação e os workspaces liberados.",
+      "properties": {
+        "description": {
+          "type": ["string", "null"],
+          "x-default": "nenhuma",
+          "description": "Para que serve o segredo, para a pessoa e o agente lerem. O `trama secret list` a mostra."
+        },
+        "redact": {
+          "type": ["boolean", "null"],
+          "default": true,
+          "description": "Troca o valor por `[redacted:NOME]` no conteúdo da thread, que fica gravado e que o modelo lê, nos avisos de hook e nos avisos de mudança nas settings. Um valor com menos de 8 caracteres não é redigido, para não trocar palavras comuns da thread."
+        },
+        "workspaces": {
+          "type": ["array", "null"],
+          "items": { "type": "string" },
+          "default": [],
+          "description": "Os workspaces para os quais o segredo está liberado, pelo id ou pela raiz, em caminho absoluto ou começando por `~/`. Nas fontes de um workspace e do projeto (o `.trama/settings.json`, o `.claude/` e o `.mcp.json`), só um segredo liberado para ele expande; sem liberação, o `${NOME}` fica vazio, com um aviso. O `trama secret allow NOME` libera o segredo para o workspace do diretório atual."
+        }
+      }
     },
     "provider": {
       "type": ["object", "null"],
@@ -190,6 +486,48 @@
         }
       }
     },
+    "mcp_server": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "description": "Um servidor MCP, no formato do `mcpServers` do Claude Code: stdio, com o comando que o sobe, os argumentos e o ambiente extra, ou http, com o endereço e os headers.",
+      "properties": {
+        "type": {
+          "enum": ["stdio", "http", "streamable-http", "sse", "ws", null],
+          "x-default": "`stdio` com `command`, `http` com `url`",
+          "description": "O transporte do servidor. `stdio` sobe o comando como um processo local, com cwd na raiz do checkout, fora do sandbox e sem as variáveis das credenciais dos providers, e fala MCP pelo stdin e pelo stdout. `http`, ou `streamable-http`, fala Streamable HTTP com o `url`, nas revisões 2026-07-28 e 2025-06-18 do protocolo. Um servidor `sse` ou `ws` fica de fora, com um aviso, porque o Trama não fala esses transportes."
+        },
+        "command": {
+          "type": ["string", "null"],
+          "x-default": "nenhum; obrigatório no stdio",
+          "description": "O executável do servidor stdio: um caminho, ou um nome procurado no PATH do processo do Trama."
+        },
+        "args": {
+          "type": ["array", "null"],
+          "items": { "type": "string" },
+          "default": [],
+          "description": "Os argumentos do comando."
+        },
+        "env": {
+          "type": ["object", "null"],
+          "x-key": "nome",
+          "additionalProperties": { "type": ["string", "null"] },
+          "default": {},
+          "description": "As variáveis que entram por cima do ambiente do servidor stdio, que é o do Trama sem as credenciais dos providers, com HOME e CLAUDE_PROJECT_DIR, a raiz do checkout."
+        },
+        "url": {
+          "type": ["string", "null"],
+          "x-default": "nenhum; obrigatório no http",
+          "description": "O endereço do servidor http, como `https://exemplo.com/mcp`. Um servidor que responde 401 sem um `Authorization` nos `headers` pede OAuth, que o Trama ainda não tem (issue #76): ele fica indisponível, e o motivo aponta a issue."
+        },
+        "headers": {
+          "type": ["object", "null"],
+          "x-key": "nome",
+          "additionalProperties": { "type": ["string", "null"] },
+          "default": {},
+          "description": "Os headers de cada request ao servidor http, como `Authorization: Bearer <token>`."
+        }
+      }
+    },
     "agent": {
       "type": ["object", "null"],
       "additionalProperties": false,
@@ -212,6 +550,119 @@
           "additionalProperties": { "type": ["string", "null"] },
           "default": {},
           "description": "As variáveis que entram por cima do ambiente do login shell, que sobe sem a ANTHROPIC_API_KEY. O nome não tem `=` nem o byte NUL, e o valor não tem o byte NUL."
+        }
+      }
+    },
+    "hook_event": {
+      "type": ["array", "null"],
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "x-unknown": "block",
+        "description": "Um grupo de hooks de um evento: o matcher e os hooks que rodam quando ele casa.",
+        "properties": {
+          "matcher": {
+            "type": "string",
+            "description": "O que o grupo casa: `*`, vazio ou ausente casam tudo; um texto só com letras, dígitos, `_`, `-`, espaço, `,` e `|` é um nome exato ou uma lista deles, separados por `|` ou `,`; outro texto é uma regex sem âncora."
+          },
+          "hooks": {
+            "type": "array",
+            "items": { "$ref": "#/$defs/hook_handler" },
+            "description": "Os hooks do grupo."
+          }
+        }
+      }
+    },
+    "hook_handler": {
+      "type": "object",
+      "additionalProperties": false,
+      "x-unknown": "block",
+      "description": "Um hook: o tipo do handler e os campos dele, como no Claude Code.",
+      "properties": {
+        "type": {
+          "enum": ["command", "http", "mcp_tool", "prompt", "agent"],
+          "description": "O tipo do handler. Obrigatório."
+        },
+        "command": {
+          "type": "string",
+          "description": "No `command`, o comando de shell, rodado com `bash -c` (forma shell), ou, com `args`, o executável procurado no PATH e rodado sem shell (forma exec). Obrigatório no `command`."
+        },
+        "args": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Os argumentos da forma exec, cada um literal."
+        },
+        "shell": {
+          "enum": ["bash", "powershell"],
+          "description": "O shell da forma shell: `bash -c` ou `pwsh -Command`. Ignorado com `args`."
+        },
+        "async": {
+          "type": "boolean",
+          "description": "No `command`, roda em segundo plano, sem o evento esperar, sem prazo e sem decidir nada; o `additionalContext` e o `systemMessage` chegam ao modelo no request seguinte da thread, e o hook que ainda roda morre no fim do processo."
+        },
+        "asyncRewake": {
+          "type": "boolean",
+          "description": "No `command`, roda em segundo plano, com o prazo do `timeout`; o exit 2 manda o stderr, ou o stdout sem stderr, ao modelo no request seguinte da thread."
+        },
+        "onFailure": {
+          "enum": ["continue", "block"],
+          "description": "O que uma falha do hook (não começar, outro código sem JSON, sinal, fim do prazo, saída inválida e, no `http`, outro status que não 2xx, falha de conexão ou URL fora do `allowedHttpHookUrls`) faz: `continue` deixa seguir; `block` vale como o exit 2 do evento, menos no `Stop` e nos hooks em segundo plano."
+        },
+        "timeout": {
+          "type": "number",
+          "minimum": 0,
+          "description": "O tempo máximo do hook, em segundos. Padrão: 600 no `command`, no `http` e no `mcp_tool` (30 no `UserPromptSubmit`, no `PreModelSwitch` e no `PostModelSwitch`, 10 no `MessageDisplay`), 30 no `prompt` e 60 no `agent`. Os hooks do `SessionEnd` dividem 1,5 s, ou o maior `timeout` deles, até 60 s. O `async` não tem prazo."
+        },
+        "statusMessage": {
+          "type": "string",
+          "description": "O texto que o `trama run` mostra no stderr quando o hook começa a rodar."
+        },
+        "once": {
+          "type": "boolean",
+          "description": "Só vale no frontmatter de skill: tira o hook depois da primeira execução bem-sucedida."
+        },
+        "if": {
+          "type": "string",
+          "description": "Uma regra de permissão do Claude Code, como `Bash(git *)` ou `Edit(*.ts)`: o hook só roda quando a chamada casa. Vale nos eventos de tool; em outro evento, o hook com `if` não roda."
+        },
+        "url": {
+          "type": "string",
+          "description": "No `http`, a URL http ou https que recebe a entrada em JSON por POST, sem seguir redirects. Obrigatório no `http`."
+        },
+        "headers": {
+          "type": "object",
+          "additionalProperties": { "type": "string" },
+          "description": "No `http`, os headers do POST. Os valores expandem `$NOME` e `${NOME}` das variáveis do `allowedEnvVars` que o `httpHookAllowedEnvVars` deixa, e as outras viram vazio. O `Content-Length` e o `Transfer-Encoding` são ignorados."
+        },
+        "allowedEnvVars": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "No `http`, as variáveis de ambiente que os valores dos headers podem expandir. Elas vêm do ambiente do hook, sem as credenciais dos providers."
+        },
+        "server": {
+          "type": "string",
+          "description": "No `mcp_tool`, o servidor MCP."
+        },
+        "tool": {
+          "type": "string",
+          "description": "No `mcp_tool`, a tool do servidor."
+        },
+        "input": {
+          "type": "object",
+          "additionalProperties": {},
+          "description": "No `mcp_tool`, os argumentos da tool."
+        },
+        "prompt": {
+          "type": "string",
+          "description": "No `prompt` e no `agent`, o texto mandado ao modelo."
+        },
+        "model": {
+          "type": "string",
+          "description": "No `prompt` e no `agent`, o modelo."
+        },
+        "continueOnBlock": {
+          "type": "boolean",
+          "description": "No `prompt`, devolve o motivo ao modelo e continua, em vez de encerrar o turno."
         }
       }
     }

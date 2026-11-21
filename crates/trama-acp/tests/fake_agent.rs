@@ -4,13 +4,16 @@ use std::os::unix::fs::PermissionsExt;
 use std::process::Stdio;
 use std::time::Duration;
 
+/// Quanto o teste espera o agente falso sair: folgado para a máquina carregada.
+const PATIENCE: Duration = Duration::from_secs(60);
+
 #[tokio::test]
 async fn a_launch_record_write_error_terminates_instead_of_retrying_forever() {
     let directory = tempfile::tempdir().unwrap();
     std::fs::write(directory.path().join("script.json"), "[[]]").unwrap();
     std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o500)).unwrap();
     let output = tokio::time::timeout(
-        Duration::from_secs(2),
+        PATIENCE,
         tokio::process::Command::new(env!("CARGO_BIN_EXE_trama-acp-fake-agent"))
             .arg(directory.path())
             .stdin(Stdio::null())
@@ -60,7 +63,7 @@ async fn waiting_for_a_response_skips_requests_and_responses_with_another_id() {
             .unwrap();
     }
     drop(stdin);
-    let output = tokio::time::timeout(Duration::from_secs(2), child.wait_with_output())
+    let output = tokio::time::timeout(PATIENCE, child.wait_with_output())
         .await
         .unwrap()
         .unwrap();

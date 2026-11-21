@@ -8,14 +8,14 @@ use tokio::task::JoinHandle;
 use trama_acp::RequestId;
 use trama_core::external::ExternalEvent;
 use trama_core::{
-    CompactionMethod, ContentBlock, FailureCategory, Message, QueuedMessage, ThreadId, Timestamp,
-    Turn, TurnId,
+    CompactionMethod, ContentBlock, FailureCategory, HookNotice, Message, QueuedMessage,
+    SettingsChange, ThreadId, Timestamp, Turn, TurnId,
 };
 use trama_db::{SyncWarning, TurnRecord};
 use trama_llm::CancellationToken;
 
 use crate::settings::Rejected;
-use crate::{ElicitationPrompt, ModelSpec, PermissionPrompt, RuntimeError};
+use crate::{ElicitationPrompt, McpElicitationPrompt, ModelSpec, PermissionPrompt, RuntimeError};
 
 /// O que a pessoa manda a uma thread: os blocos e, quando ela escolhe, o modelo do turno.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -121,6 +121,9 @@ pub enum TurnEvent {
     Permission(PermissionPrompt),
     /// Uma pergunta do agente externo, que espera a resposta (G13).
     Elicitation(ElicitationPrompt),
+    /// Um servidor MCP pergunta algo à pessoa no meio de uma chamada (I37). Sem resposta, a
+    /// pergunta vai ao servidor como `decline` quando o último clone dela sai de cena.
+    McpElicitation(McpElicitationPrompt),
     /// O agente avisou que a página de uma elicitation em url terminou.
     ElicitationComplete { elicitation_id: String },
     /// O agente desistiu de um pedido antes da resposta; ele não espera mais a resposta.
@@ -157,10 +160,30 @@ pub enum TurnEvent {
     /// O sync do checkout depois do turno do agente externo falhou; as mudanças dele entram no
     /// próximo sync.
     SyncFailed { message: String },
+    /// Um hook mudou o turno (I19): bloqueou, acrescentou contexto, avisou, reescreveu ou falhou.
+    /// O aviso também fica no transcript, redigido.
+    Hook(HookNotice),
     /// Uma mudança nas settings não vale, e o turno segue com o que valia antes (H53): um arquivo
     /// que mudou para uma versão que não vale, que fica na última versão válida, ou um valor que o
     /// turno não consegue usar. Cada problema diz a chave e o arquivo. Sai uma vez por mudança.
     SettingsRejected { problems: Vec<String> },
+    /// Um arquivo de settings da thread mudou os hooks, o `disableAllHooks` ou os servidores MCP
+    /// (I46): o aviso traz o valor novo de cada chave, sem o que pode trazer um token, e se um hook
+    /// `ConfigChange` barrou a mudança. Ele também fica no transcript. Sai uma vez por mudança.
+    SettingsChanged(SettingsChange),
+    /// Uma parte dos hooks de uma fonte não vale e fica de fora da rodada, e os outros hooks
+    /// rodam: um evento, um grupo ou um hook que não vale, um arquivo do Claude Code que não é um
+    /// objeto JSON ou um `disableAllHooks` que não é `true` nem `false`. Cada problema diz o que
+    /// ficou de fora e o arquivo. Sai uma vez por turno.
+    HooksLeftOut { problems: Vec<String> },
+    /// Um servidor MCP declarado fica de fora do turno, e os outros conectam: um de um transporte
+    /// que o Trama não fala, como SSE ou WebSocket. Cada problema diz o servidor, o arquivo e o
+    /// motivo. Sai uma vez por turno.
+    McpServersLeftOut { problems: Vec<String> },
+    /// Um `${NOME}` dos headers de um hook `http` ficou vazio: o segredo do cofre não está
+    /// liberado para o workspace da fonte do hook (I55), ou não pôde ser lido. O aviso diz o
+    /// segredo, o hook e, sem liberação, o comando que libera. Sai uma vez por turno.
+    SecretWithheld { warning: String },
 }
 
 impl From<Rejected> for TurnEvent {

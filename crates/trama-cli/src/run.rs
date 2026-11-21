@@ -14,6 +14,10 @@
 //! Depois de mostrar o desfecho do turno, ou a mensagem que entrou na fila, o processo espera o
 //! pedido do título da thread, que roda em paralelo com o turno (H19). Um Ctrl-C durante essa
 //! espera sai na hora, com o código do turno ou da fila.
+//!
+//! Ao sair, inclusive depois do Ctrl-C, o processo fecha o runtime, e o `SessionEnd` dispara para
+//! a thread que ele executou (I08), com os avisos dos hooks no stderr. Um Ctrl-C durante o
+//! fechamento sai sem esperar os hooks.
 
 use std::future::Future;
 use std::io;
@@ -26,6 +30,7 @@ use trama_runtime::{
 };
 
 use crate::args::RunArgs;
+use crate::extensions::{self, CurrentDirError};
 use crate::interrupts::Interrupts;
 use crate::output::{self, Output, QueuedFlags};
 use crate::requests::{self, Asker};
@@ -37,8 +42,8 @@ enum RunError {
     EmptyPrompt,
     #[error("não foi possível ler o prompt do stdin: {0}")]
     Stdin(io::Error),
-    #[error("não foi possível ler o diretório atual: {0}")]
-    CurrentDir(io::Error),
+    #[error(transparent)]
+    CurrentDir(#[from] CurrentDirError),
     #[error(
         "nenhuma thread para continuar em {}: rode o trama run sem --continue para abrir uma",
         .0.display()
@@ -55,10 +60,13 @@ enum RunError {
 
 impl RunError {
     /// O código de saída: o prompt vazio, um provider ou modelo que não existe e settings que não
-    /// valem são erros de uso.
+    /// valem são erros de uso, e um prompt que um hook recusou tem o código próprio.
     const fn status(&self) -> u8 {
         match self {
             Self::EmptyPrompt => output::USAGE,
+            Self::Runtime(
+                RuntimeError::PromptBlocked { .. } | RuntimeError::ExpansionRefused { .. },
+            ) => output::BLOCKED,
             Self::Runtime(error) if error.is_usage() => output::USAGE,
             Self::Abandoned => output::CANCELLED,
             Self::Stdin(_)
@@ -117,10 +125,32 @@ async fn execute(
     }
     let runtime = Runtime::open_with(Instance::from_env()?, options).await?;
     let mut interrupts = Interrupts::listen().map_err(RunError::Interrupts)?;
-    let ran = drive(&runtime, &args, prompt, &mut interrupts, output).await?;
-    let status = shown(output, ran, flags);
-    wait_titles(&runtime, &mut interrupts).await;
-    Ok(status)
+    let status = match drive(&runtime, &args, prompt, &mut interrupts, output).await {
+        Ok(ran) => {
+            let status = shown(output, ran, flags);
+            wait_titles(&runtime, &mut interrupts).await;
+            Ok(status)
+        }
+        Err(error) => Err(error),
+    };
+    close(&runtime, &mut interrupts, output).await;
+    status
+}
+
+/// Fecha o runtime, com o `SessionEnd` da thread que o processo executou (I08), e mostra os avisos
+/// dos hooks. Um Ctrl-C sai sem esperar os hooks.
+async fn close(
+    runtime: &Runtime,
+    interrupts: &mut Interrupts,
+    output: &mut Output<io::Stdout, io::Stderr>,
+) {
+    let notices = tokio::select! {
+        notices = runtime.close() => notices,
+        () = interrupts.next() => return,
+    };
+    for notice in notices {
+        output.event(&TurnEvent::Hook(notice));
+    }
 }
 
 /// Mostra o que o `trama run` fez com o prompt e devolve o código de saída. `flags` diz o que a
@@ -224,7 +254,7 @@ async fn start(
         (Some(thread), _) => thread,
         (None, true) => last_thread(runtime).await?,
         (None, false) => {
-            let dir = std::env::current_dir().map_err(RunError::CurrentDir)?;
+            let dir = extensions::current_dir()?;
             let opened = runtime.open_workspace(dir).await?;
             let turn = runtime
                 .start_thread(opened.opened.checkout.id, prompt)
@@ -242,7 +272,7 @@ async fn start(
 
 /// A última thread do checkout do diretório atual, sem abrir workspace.
 async fn last_thread(runtime: &Runtime) -> Result<ThreadId, RunError> {
-    let dir = std::env::current_dir().map_err(RunError::CurrentDir)?;
+    let dir = extensions::current_dir()?;
     let Some(opened) = runtime.existing_workspace(&dir).await? else {
         return Err(RunError::NothingToContinue(dir));
     };

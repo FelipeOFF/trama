@@ -10,7 +10,9 @@
 //!
 //! O [`auth::Auth`] cuida das credenciais e dos logins da instância sem abrir o banco: as chaves
 //! de API, os logins por assinatura e o Claude Agent. A chave de cifra das credenciais fica no
-//! keychain, ou no [`KeyFile`] que [`KEY_FILE_VAR`] aponta.
+//! keychain, ou no [`KeyFile`] que [`KEY_FILE_VAR`] aponta. O [`secrets::Secrets`] cuida do cofre
+//! de segredos com nome, cifrado com a mesma chave, e o runtime redige os valores dele no
+//! conteúdo da thread que grava.
 //!
 //! O turno de provider anda em rodadas (H04, H28): o modelo pede as tools nativas, que rodam
 //! assim que o input de cada uma fecha, e recebe os resultados no request seguinte, até parar
@@ -53,6 +55,12 @@
 //! turno de provider, o modelo lê e muda as settings pela tool `trama_settings` (H45), que confere
 //! cada mudança do mesmo jeito antes de gravar o arquivo.
 //!
+//! O prompt de sistema do turno de provider lista as skills das pastas pessoais e do projeto de
+//! [`SKILL_DIRECTORIES_SETTING`], com nome, descrição e origem, dentro de
+//! [`SKILL_LISTING_BUDGET_SETTING`] da janela do modelo, e o modelo carrega uma pela tool `skill`,
+//! que grava a invocação na thread (I10, I22 e I53 do grill do M4b). [`Runtime::skills`] mostra o
+//! catálogo que um turno num diretório veria, com o que está errado nos `SKILL.md`.
+//!
 //! Uma mudança nos arquivos de settings vale na hora no processo, venha ela da `trama_settings`,
 //! das tools de edição, do terminal ou da pessoa (H53): cada rodada do turno de provider relê as
 //! settings, e o turno de agente que a fila abre sobe de novo o agente declarado cuja declaração
@@ -73,46 +81,102 @@
 //! chega em [`TurnEvent::Child`] e fica gravado no transcript da filha, e
 //! [`Runtime::thread_tree`] mostra a árvore de threads mãe e filhas.
 //!
+//! No turno de provider, os servidores MCP de [`MCP_SETTING`] (`mcp.servers`), stdio ou por
+//! Streamable HTTP, e, com as fontes do Claude Code ligadas, os do `~/.claude.json`, do `.mcp.json`
+//! e dos plugins habilitados conectam em paralelo quando o runtime começa a thread, sem segurar o
+//! primeiro request, e o modelo acha as tools deles por `search_mcp_tools` e as chama por
+//! `invoke_mcp_tool` (I26, I27). [`Runtime::mcp_servers`] mostra os que valem num diretório, com a
+//! fonte de cada um. Os processos morrem
+//! com o runtime, e as imagens dos resultados ficam em [`Instance::thread_files`]. A mesma busca
+//! acha `list_mcp_resources` e `read_mcp_resource`, com que o modelo lê os resources dos
+//! servidores (I45). Um `@servidor:protocolo://caminho` no prompt, em qualquer thread, anexa o
+//! resource lido do servidor antes de o prompt ser gravado, e um resource que não pôde ser lido
+//! recusa o prompt com [`RuntimeError::ResourceRefused`] (I39). Um `/servidor:prompt args` no
+//! começo do prompt invoca o prompt MCP desse servidor, com os argumentos nos campos dele, e um
+//! que não expande recusa o prompt com [`RuntimeError::McpPromptRefused`] (I36). Uma pergunta de
+//! um servidor no meio de uma chamada passa pelos hooks `Elicitation` e `ElicitationResult` e chega
+//! a quem lê o turno em [`TurnEvent::McpElicitation`]; sem resposta, vai como `decline` (I37). Nos
+//! hooks, uma chamada a
+//! `invoke_mcp_tool` aparece como `mcp__<servidor>__<tool>`, e o matcher casa também os outros
+//! nomes de um servidor deduplicado; um hook `mcp_tool` chama a tool de um servidor da thread, e
+//! fora de uma rodada, como no `UserPromptSubmit`, os servidores começam a conectar para ele
+//! (I03, I26, I35).
+//!
+//! A thread é a sessão dos hooks: o `session_id` é o id dela, e o `transcript_path` aponta para
+//! [`Instance::transcript`], um JSONL no formato do Claude Code que o processo que executa a thread
+//! acrescenta com as mensagens gravadas (I08, I20). No turno de provider, o `SessionStart`
+//! dispara quando o processo começa a executar a thread e depois de cada compactação, e o
+//! contexto dos hooks entra no request seguinte (I40). [`Runtime::close`] fecha o runtime com o
+//! `SessionEnd` de cada thread que ele executou, e [`Runtime::delete_thread`] apaga a thread com o
+//! JSONL e os arquivos dela.
+//!
 //! O crate é assíncrono, sobre tokio: o runtime precisa ser aberto e usado dentro de um runtime
 //! tokio.
 
 mod acp_turn;
+mod agent_overlay;
 mod agent_requests;
 mod agent_title;
 mod agents;
 pub mod auth;
+mod auxiliary;
 mod bridge;
 mod children;
 mod claude_agent;
+mod claude_overlay;
 mod compaction;
+mod config_change;
 mod credentials;
 mod disk_state;
 mod draft;
 mod error;
+mod gemini;
+mod hook_mcp;
+mod hook_model;
+mod hook_secrets;
+mod hooks;
 mod instance;
+mod instruction_hooks;
 mod instructions;
 mod lease;
+mod mcp;
+mod mcp_elicitation;
+mod mcp_prompt;
+mod mcp_servers;
 mod model;
+mod model_switch;
 mod nested;
 mod options;
 mod owner;
+mod plugins;
 mod projection;
+mod prompt_submit;
 mod provider_turn;
 mod providers;
 mod recorder;
+mod references;
 mod regular_file;
 mod reload;
 mod repeat_guard;
 mod reply;
 mod round;
 mod runtime;
+pub mod secrets;
+mod session;
 mod settings;
 mod settings_check;
+mod skill_command;
+mod skills;
+mod stop_hook;
 mod system_prompt;
+mod thread_settings;
 mod thread_title;
 mod threads;
+mod tool_batch;
 mod tools;
+mod transcript;
 mod turn;
+mod turn_end;
 
 #[cfg(test)]
 extern crate self as trama_runtime;
@@ -126,18 +190,31 @@ pub use claude_agent::PROVIDER as CLAUDE_AGENT;
 pub use compaction::{JEV_SETTING, METHOD_SETTING as COMPACTION_METHOD_SETTING};
 pub use credentials::{KEY_FILE_VAR, KeyFile};
 pub use error::RuntimeError;
+pub use hooks::{
+    ALLOWED_HTTP_HOOK_URLS_SETTING, CLAUDE_CODE_SETTING, DISABLE_ALL_HOOKS_SETTING, HOOKS_SETTING,
+    HTTP_HOOK_ALLOWED_ENV_VARS_SETTING, HookList,
+};
 pub use instance::Instance;
+pub use mcp::{DISABLED_MCPJSON_SERVERS_SETTING, McpList, SECTION as MCP_SETTING};
+pub use mcp_elicitation::McpElicitationPrompt;
+pub use mcp_servers::McpTest;
 pub use model::{
     ChosenModel, DEFAULT_MODEL, DEFAULT_PROVIDER, MODEL_SETTING, ModelSource, ModelSpec,
     ModelSpecError,
 };
 pub use options::Options;
+pub use plugins::ENABLED_PLUGINS_SETTING;
 pub use provider_turn::AUTO_RESUME_SETTING;
 pub use runtime::{Runtime, WorkspaceOpened};
 pub use settings::{
     SCHEMA as SETTINGS_SCHEMA, Scope as SettingsScope, Settings, SettingsError, SettingsSchema,
 };
 pub use settings_check::SettingsCheck;
+pub use skills::{
+    DIRECTORIES_SETTING as SKILL_DIRECTORIES_SETTING,
+    LISTING_BUDGET_SETTING as SKILL_LISTING_BUDGET_SETTING,
+};
+pub use stop_hook::MAX_STOP_CONTINUATIONS_SETTING;
 pub use threads::{ThreadSummary, ThreadTree};
 pub use tools::{MAX_TERMINAL_TIMEOUT_SETTING, SANDBOX_SETTING};
 pub use trama_acp::{
@@ -146,5 +223,10 @@ pub use trama_acp::{
 };
 pub use trama_core::{CompactionMethod, ThreadMetadata};
 pub use trama_db::{OpenWarning, Opened, SyncWarning, Transcript, TurnRecord};
+pub use trama_extensions::{Catalog as SkillCatalog, Skill, SkillProblem, SkillSource};
+pub use trama_extensions::{
+    Headers as McpHeaders, HookCatalog, HookOrigin, McpEndpoint, McpOrigin, McpServer, Plugin,
+    PluginOption, PluginProblem, Plugins, SourcedHook,
+};
 pub use trama_llm::{CancellationToken, Effort};
 pub use turn::{Prompt, Sent, TurnEvent, TurnHandle, TurnOutcome};

@@ -351,13 +351,18 @@ fn f<'a>(x: &'a str) -> &'a str { x }
         self.assertEqual(quality.package_args(("trama-core", "trama-db")),
                          ["-p", "trama-core", "-p", "trama-db"])
 
-    def _fake_run(self, commands):
+    def _fake_run(self, commands, failing=()):
         def run(command, log, **_):
             commands.append(command)
-            if command[1] == "llvm-cov":
+            if any(owner in command for owner in failing):
+                log.write_text("error: could not compile\n")
+                return 101
+            if command[1] == "llvm-cov" and "--output-path" in command:
                 output = Path(command[command.index("--output-path") + 1])
                 output.write_text("SF:crates/trama-db/src/a.rs\nDA:1,1\nDA:2,1\n"
                                   "SF:crates/trama-core/src/b.rs\nDA:1,0\n")
+                log.write_text("test result: ok. 3 passed; 0 failed; 1 ignored;\n")
+            elif command[1] == "test" and "--list" not in command:
                 log.write_text("test result: ok. 3 passed; 0 failed; 1 ignored;\n")
             else:
                 log.write_text("")
@@ -395,6 +400,22 @@ fn f<'a>(x: &'a str) -> &'a str { x }
         self.assertEqual(report["cobertura"], {"trama-db": [2, 2], "trama-core": [0, 1]})
         self.assertEqual(report["falhas"], ["cobertura dos crates afetados < 90%"])
 
+    def test_cobertura_desde_a_base_reprova_com_o_nome_da_base(self):
+        commands = []
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(quality, "run", self._fake_run(commands)):
+            out = Path(directory)
+            diff = out / "base.diff"
+            diff.write_text("+++ b/crates/trama-core/src/b.rs\n@@ -0,0 +1 @@\n")
+            report = {"falhas": [], "lints": []}
+            quality.crate_checks("commit", out, diff, report, ("trama-db", "trama-core"), None,
+                                 None, {"estado": "medida", "base": "feat/integracao",
+                                        "merge-base": "abc123", "com": ["HEAD"]})
+        self.assertEqual(commands[1][:2], ["cargo", "llvm-cov"])
+        self.assertEqual(report["cobertura_diff"], {"trama-db": [0, 0], "trama-core": [0, 1]})
+        self.assertEqual(report["falhas"], ["cobertura dos crates afetados < 90%",
+                                            "cobertura desde feat/integracao < 90%"])
+
     def test_workspace_inteiro_mantem_as_flags_de_hoje(self):
         commands = []
         with tempfile.TemporaryDirectory() as directory, \
@@ -411,6 +432,123 @@ fn f<'a>(x: &'a str) -> &'a str { x }
         self.assertEqual(commands[1], ["cargo", "llvm-cov", "--workspace", "--locked", "--lcov",
                                        "--output-path", str(out / "coverage.lcov")])
         self.assertEqual(report["falhas"], ["cobertura workspace < 90%"])
+
+    def _helper_workspace(self):
+        package = lambda name, bins, tests: {
+            "id": name, "name": name,
+            "targets": [{"name": "lib", "kind": ["lib"]}]
+            + [{"name": target, "kind": ["bin"]} for target in bins]
+            + [{"name": target, "kind": ["test"]} for target in tests]}
+        return {"workspace_members": ["trama-acp", "trama-cli", "trama-mcp"],
+                "packages": [package("trama-acp", ["trama-acp-fake-agent"], ["cancel", "agent"]),
+                             package("trama-cli", ["trama"], ["run"]),
+                             package("trama-mcp", ["trama-mcp-fake-server"], ["servers"]),
+                             package("serde", ["serde-bin"], ["serde"])]}
+
+    def test_binarios_de_outro_crate_que_os_testes_do_escopo_sobem(self):
+        binaries, tests = quality.workspace_binaries(self._helper_workspace())
+        self.assertEqual(binaries, {"trama-acp-fake-agent": "trama-acp", "trama": "trama-cli",
+                                    "trama-mcp-fake-server": "trama-mcp"})
+        self.assertEqual(tests, {"trama-acp": "agent", "trama-cli": "run", "trama-mcp": "servers"})
+        sources = [
+            ("trama-cli", "crates/trama-cli", "crates/trama-cli/tests/common/agent.rs",
+             '// O `trama-mcp-fake-server` fica ao lado.\n'
+             'Path::new(env!("CARGO_BIN_EXE_trama")).with_file_name("trama-acp-fake-agent")'),
+            ("trama-cli", "crates/trama-cli", "crates/trama-cli/src/output_tests.rs",
+             'let path = "trama-mcp-fake-server";'),
+            ("trama-cli", "crates/trama-cli", "crates/trama-cli/src/main.rs",
+             'const NOME: &str = "trama-mcp-fake-server";'),
+            ("trama-acp", "crates/trama-acp", "crates/trama-acp/tests/fake.rs",
+             'let own = "trama-acp-fake-agent";'),
+        ]
+        self.assertEqual(quality.helper_binaries(("trama-cli",), binaries, sources),
+                         {"trama-acp": ["trama-acp-fake-agent"],
+                          "trama-mcp": ["trama-mcp-fake-server"]})
+        self.assertEqual(quality.helper_binaries(("trama-acp", "trama-cli"), binaries, sources),
+                         {"trama-mcp": ["trama-mcp-fake-server"]})
+        self.assertEqual(quality.helper_binaries(None, binaries, sources), {})
+        only_production = [source for source in sources if source[2].endswith("main.rs")]
+        self.assertEqual(quality.helper_binaries(("trama-cli",), binaries, only_production), {})
+
+    def test_os_binarios_de_outro_crate_compilam_antes_dos_testes_sem_rodar_os_testes_dele(self):
+        commands = []
+        helpers = {"trama-acp": ["trama-acp-fake-agent"], "trama-mcp": ["trama-mcp-fake-server"]}
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(quality, "run", self._fake_run(commands)):
+            out = Path(directory)
+            diff = out / "staged.diff"
+            diff.write_text("+++ b/crates/trama-db/src/a.rs\n@@ -1 +1,2 @@\n")
+            report = {"falhas": [], "lints": []}
+            self.assertEqual(quality.crate_checks(
+                "commit", out, diff, report, ("trama-db",), helpers,
+                {"trama-acp": "agent", "trama-mcp": "servers"}), 0)
+        self.assertEqual(commands[0][:5], ["cargo", "clippy", "-p", "trama-db", "--all-targets"])
+        self.assertEqual(commands[1:3], [
+            ["cargo", "llvm-cov", "--no-report", "-p", "trama-acp", "--test", "agent",
+             "--locked", "--", "--list"],
+            ["cargo", "llvm-cov", "--no-report", "-p", "trama-mcp", "--test", "servers",
+             "--locked", "--", "--list"],
+        ])
+        self.assertEqual(commands[3][:4], ["cargo", "llvm-cov", "-p", "trama-db"])
+        self.assertNotIn("trama-acp", commands[3])
+        self.assertNotIn("--no-clean", commands[3])
+        self.assertEqual(report["falhas"], [])
+
+    def test_binario_de_outro_crate_que_nao_compila_reprova_sem_rodar_os_testes(self):
+        commands = []
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(quality, "run", self._fake_run(commands, failing=("trama-acp",))):
+            out = Path(directory)
+            diff = out / "staged.diff"
+            diff.write_text("")
+            report = {"falhas": [], "lints": []}
+            self.assertEqual(quality.crate_checks(
+                "commit", out, diff, report, ("trama-cli",), {"trama-acp": ["trama-acp-fake-agent"]},
+                {"trama-acp": "agent"}), 1)
+        self.assertEqual(len(commands), 2)
+        self.assertEqual(report["falhas"], ["binários de teste de trama-acp"])
+        self.assertIn("não executados", report["testes"])
+
+    def test_cobertura_adiada_roda_os_testes_do_escopo_sem_instrumentacao(self):
+        helpers = {"trama-acp": ["trama-acp-fake-agent"]}
+        for targets, selection in ((("trama-db",), ["-p", "trama-db"]), (None, ["--workspace"])):
+            commands = []
+            with self.subTest(targets=targets), tempfile.TemporaryDirectory() as directory, \
+                    patch.object(quality, "run", self._fake_run(commands)):
+                out = Path(directory)
+                report = {"falhas": [], "lints": []}
+                self.assertEqual(quality.crate_checks(
+                    "commit", out, out / "staged.diff", report, targets, helpers,
+                    {"trama-acp": "agent"}, {"estado": "adiada"}), 0)
+                self.assertEqual(commands[0][:2], ["cargo", "clippy"])
+                self.assertEqual(commands[1:], [
+                    ["cargo", "test", "-p", "trama-acp", "--test", "agent", "--locked", "--",
+                     "--list"],
+                    ["cargo", "test", *selection, "--locked", "--tests"],
+                ])
+                self.assertFalse(any("llvm-cov" in command for command in commands))
+                self.assertEqual(report["testes"], {"aprovados": 3, "ignorados": 1, "saída": 0})
+                self.assertNotIn("cobertura", report)
+                self.assertEqual(report["falhas"], [])
+
+    def test_cobertura_adiada_reprova_teste_ou_binario_auxiliar_que_falha(self):
+        cases = [
+            # O fake reprova o comando que contém um destes argumentos.
+            (("--tests",), 101, ["testes"], 3),
+            (("trama-acp",), 1, ["binários de teste de trama-acp"], 2),
+        ]
+        for failing, code, failures, runs in cases:
+            commands = []
+            with self.subTest(failing=failing), tempfile.TemporaryDirectory() as directory, \
+                    patch.object(quality, "run", self._fake_run(commands, failing)):
+                out = Path(directory)
+                report = {"falhas": [], "lints": []}
+                self.assertEqual(quality.crate_checks(
+                    "commit", out, out / "staged.diff", report, ("trama-cli",),
+                    {"trama-acp": ["trama-acp-fake-agent"]}, {"trama-acp": "agent"},
+                    {"estado": "adiada"}), code)
+                self.assertEqual(report["falhas"], failures)
+                self.assertEqual(len(commands), runs)
 
     def test_sem_crate_afetado_pula_clippy_e_cobertura(self):
         commands = []
@@ -458,6 +596,191 @@ fn f<'a>(x: &'a str) -> &'a str { x }
             with patch.object(quality, "ROOT", root), patch.dict(os.environ, clean, clear=True):
                 self.assertEqual(sorted(quality.staged_files()),
                                  ["crates/trama-db/src/a.rs", "docs/ação.md", "docs/velho.md"])
+
+    def _repository(self, directory):
+        """Um repositório git temporário, isolado da configuração e do hook de quem roda."""
+        local = subprocess.check_output(
+            ["git", "rev-parse", "--local-env-vars"], text=True).splitlines()
+        clean = {key: value for key, value in os.environ.items() if key not in local}
+        clean |= {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
+                  "GIT_COMMITTER_EMAIL": "t@t", "GIT_CONFIG_GLOBAL": os.devnull,
+                  "GIT_CONFIG_NOSYSTEM": "1"}
+        root = Path(directory)
+
+        def git(*args):
+            return subprocess.run(["git", *args], cwd=root, env=clean, check=True,
+                                  capture_output=True, text=True).stdout.strip()
+
+        def write(path, text):
+            (root / path).parent.mkdir(parents=True, exist_ok=True)
+            (root / path).write_text(text)
+
+        git("init", "-q", "-b", "feat/integracao")
+        write("README.md", "a\n")
+        git("add", ".")
+        git("commit", "-qm", "base")
+        return root, clean, git, write
+
+    def test_cobertura_vem_da_variavel_quality_coverage(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root, clean, _, _ = self._repository(directory)
+            with patch.object(quality, "ROOT", root), patch.dict(os.environ, clean, clear=True):
+                self.assertEqual(quality.coverage_for("commit", {}), {"estado": "medida"})
+                self.assertEqual(quality.coverage_for("commit", {"QUALITY_COVERAGE": ""}),
+                                 {"estado": "medida"})
+                self.assertEqual(quality.coverage_for("commit", {"QUALITY_COVERAGE": "defer"}),
+                                 {"estado": "adiada"})
+                for value in ("0", "skip", "DEFER"):
+                    with self.subTest(value=value), \
+                            self.assertRaisesRegex(quality.GateError,
+                                                   f"QUALITY_COVERAGE={value}: .*defer"):
+                        quality.coverage_for("commit", {"QUALITY_COVERAGE": value})
+                with self.assertRaisesRegex(quality.GateError, "QUALITY_COVERAGE_BASE.*defer"):
+                    quality.coverage_for("commit", {"QUALITY_COVERAGE": "defer",
+                                                    "QUALITY_COVERAGE_BASE": "feat/integracao"})
+                self.assertEqual(quality.coverage_for("full", {}), {"estado": "medida"})
+                for variables in ({"QUALITY_COVERAGE": "defer"},
+                                  {"QUALITY_COVERAGE_BASE": "feat/integracao"}):
+                    with self.subTest(variables=variables), \
+                            self.assertRaisesRegex(quality.GateError, "só valem no modo commit"):
+                        quality.coverage_for("full", variables)
+
+    def test_commit_de_merge_nunca_adia_a_cobertura(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root, clean, git, write = self._repository(directory)
+            git("checkout", "-qb", "ticket")
+            write("crates/trama-db/src/a.rs", "a\n")
+            git("add", ".")
+            git("commit", "-qm", "ticket")
+            git("checkout", "-q", "feat/integracao")
+            write("docs/x.md", "x\n")
+            git("add", ".")
+            git("commit", "-qm", "outro ticket")
+            git("checkout", "-q", "ticket")
+            git("merge", "--no-ff", "--no-commit", "feat/integracao")
+            with patch.object(quality, "ROOT", root), patch.dict(os.environ, clean, clear=True):
+                with self.assertRaisesRegex(quality.GateError,
+                                            "merge.*QUALITY_COVERAGE_BASE=feat/<integração>"):
+                    quality.coverage_for("commit", {"QUALITY_COVERAGE": "defer"})
+                self.assertEqual(quality.coverage_for("commit", {}), {"estado": "medida"})
+
+    def test_base_da_cobertura_e_o_merge_base_da_ref_com_o_commit_em_preparo(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root, clean, git, write = self._repository(directory)
+            fork = git("rev-parse", "HEAD")
+            git("checkout", "-qb", "ticket")
+            write("crates/trama-db/src/a.rs", "a\n")
+            git("add", ".")
+            git("commit", "-qm", "ticket")
+            git("checkout", "-q", "feat/integracao")
+            write("docs/x.md", "x\n")
+            git("add", ".")
+            git("commit", "-qm", "outro ticket")
+            tip = git("rev-parse", "HEAD")
+            git("checkout", "-q", "ticket")
+            base = {"QUALITY_COVERAGE_BASE": "feat/integracao"}
+            with patch.object(quality, "ROOT", root), patch.dict(os.environ, clean, clear=True):
+                self.assertEqual(quality.coverage_for("commit", base), {
+                    "estado": "medida", "base": "feat/integracao", "merge-base": fork,
+                    "com": ["HEAD"]})
+                for ref in ("nao-existe", "--all", "feat/integracao:README.md"):
+                    with self.subTest(ref=ref), \
+                            self.assertRaisesRegex(quality.GateError,
+                                                   f"QUALITY_COVERAGE_BASE={ref}: "):
+                        quality.coverage_for("commit", {"QUALITY_COVERAGE_BASE": ref})
+                git("merge", "--no-ff", "--no-commit", "feat/integracao")
+                # O merge-base é o do commit de merge que vai nascer: as mudanças que a
+                # integração traz não contam como do ticket.
+                self.assertEqual(quality.coverage_for("commit", base), {
+                    "estado": "medida", "base": "feat/integracao", "merge-base": tip,
+                    "com": ["HEAD", "MERGE_HEAD"]})
+
+    def _ticket(self, directory):
+        """Um ticket com um commit em trama-db e trama-core no staged, sobre uma integração que
+        andou em trama-llm depois do fork."""
+        root, clean, git, write = self._repository(directory)
+        fork = git("rev-parse", "HEAD")
+        git("checkout", "-qb", "ticket")
+        write("crates/trama-db/src/a.rs", "a\n")
+        git("add", ".")
+        git("commit", "-qm", "ticket")
+        git("checkout", "-q", "feat/integracao")
+        write("crates/trama-llm/src/c.rs", "c\n")
+        git("add", ".")
+        git("commit", "-qm", "outro ticket")
+        git("checkout", "-q", "ticket")
+        write("crates/trama-core/src/b.rs", "b\n")
+        git("add", ".")
+        return root, clean, git, fork
+
+    def test_com_base_o_escopo_inclui_os_crates_dos_commits_anteriores_do_ticket(self):
+        graph = {"trama-core": set(), "trama-db": set(), "trama-llm": set()}
+        with tempfile.TemporaryDirectory() as directory:
+            root, clean, git, fork = self._ticket(directory)
+            with patch.object(quality, "ROOT", root), patch.dict(os.environ, clean, clear=True):
+                self.assertEqual(quality.scope_for("commit", graph, {})["crates"], {
+                    "trama-core": {"tocado": ["crates/trama-core/src/b.rs"]}})
+                self.assertEqual(quality.scope_for("commit", graph, {}, fork)["crates"], {
+                    "trama-core": {"tocado": ["crates/trama-core/src/b.rs"]},
+                    "trama-db": {"tocado": ["crates/trama-db/src/a.rs"]}})
+                git("commit", "-qm", "fim do ticket")
+                git("merge", "--no-ff", "--no-commit", "feat/integracao")
+                tip = git("rev-parse", "feat/integracao")
+                self.assertEqual(quality.scope_for("commit", graph, {})["crates"], {
+                    "trama-llm": {"tocado": ["crates/trama-llm/src/c.rs"]}})
+                self.assertEqual(quality.scope_for("commit", graph, {}, tip)["crates"], {
+                    "trama-core": {"tocado": ["crates/trama-core/src/b.rs"]},
+                    "trama-db": {"tocado": ["crates/trama-db/src/a.rs"]}})
+
+    def test_com_base_as_linhas_mudadas_incluem_os_commits_anteriores_do_ticket(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root, clean, _, fork = self._ticket(directory)
+            with patch.object(quality, "ROOT", root), patch.dict(os.environ, clean, clear=True):
+                self.assertEqual(quality.changed_lines(quality.staged_diff()),
+                                 {"crates/trama-core/src/b.rs": {1}})
+                self.assertEqual(quality.changed_lines(quality.staged_diff(fork)),
+                                 {"crates/trama-core/src/b.rs": {1},
+                                  "crates/trama-db/src/a.rs": {1}})
+
+    def _summary(self, **fields):
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(quality, "ROOT", Path(directory)), \
+                patch.object(quality, "CRATES", ("trama-db",)):
+            out = Path(directory) / "target/quality/x"
+            report = {"modo": "commit", "referência": "abc", "escopo": self._scope([]),
+                      "falhas": [], "lints": [], "complexidade": [], **fields}
+            quality.summary(report, out, out / "resultado.md")
+            return (out / "resultado.md").read_text().splitlines()
+
+    def test_resultado_diz_quando_a_cobertura_foi_adiada_ou_de_que_base_partiu(self):
+        today = self._summary()
+        self.assertEqual(self._summary(medição={"estado": "medida"}), today)
+        self.assertIn("| trama-db | 0 | 0 | não medida | {'caught': None, 'missed': None, "
+                      "'timeout': None, 'unviable': None, 'total_mutants': None}; saída não "
+                      "executada |", today)
+        deferred = self._summary(medição={"estado": "adiada"})
+        self.assertIn("Cobertura adiada (`QUALITY_COVERAGE=defer`): os testes rodam sem "
+                      "instrumentação. O último commit do ticket mede a cobertura com "
+                      "`QUALITY_COVERAGE_BASE`.", deferred)
+        self.assertTrue(any(line.startswith("| trama-db | 0 | 0 | adiada |") for line in deferred))
+        based = self._summary(medição={"estado": "medida", "base": "feat/integracao",
+                                       "merge-base": "abc123", "com": ["HEAD", "MERGE_HEAD"]})
+        self.assertIn("Cobertura das linhas mudadas desde `feat/integracao` "
+                      "(`QUALITY_COVERAGE_BASE`): merge-base `abc123`, calculado com o HEAD e o "
+                      "MERGE_HEAD.", based)
+        self.assertEqual(len(based), len(today) + 2)
+
+    def test_veredito_diz_quando_a_cobertura_foi_adiada(self):
+        self.assertEqual(quality.verdict({"falhas": []}), ("Portão aprovado.", 0))
+        self.assertEqual(quality.verdict({"falhas": [], "medição": {"estado": "medida"}}),
+                         ("Portão aprovado.", 0))
+        self.assertEqual(quality.verdict({"falhas": [], "medição": {"estado": "adiada"}}),
+                         ("Portão aprovado, com a cobertura adiada.", 0))
+        self.assertEqual(quality.verdict({"falhas": ["clippy", "testes"],
+                                          "medição": {"estado": "adiada"}}),
+                         ("Portão reprovado: clippy, testes. Cobertura adiada.", 1))
+        self.assertEqual(quality.verdict({"falhas": ["clippy"]}),
+                         ("Portão reprovado: clippy.", 1))
 
     def test_relatorio_de_complexidade_vazio_reprova(self):
         with tempfile.TemporaryDirectory() as directory:

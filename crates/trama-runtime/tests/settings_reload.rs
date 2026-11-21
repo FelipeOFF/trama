@@ -107,6 +107,14 @@ async fn a_setting_changed_by_trama_settings_holds_from_the_next_round_of_the_sa
     assert_eq!(result(&requests[2], "toolu_2"), (timed_out(300), true));
 }
 
+/// O limite do terminal na versão válida das settings. O comando que muda o arquivo roda sob ele:
+/// o limite é folgado para esse comando terminar com a máquina carregada, e um comando parado só
+/// sai pelo limite.
+const LIMIT: u64 = 5_000;
+
+/// Um comando que só termina pelo limite do terminal.
+const STUCK: &str = "sleep 600";
+
 /// O comando que grava `content` no arquivo, como o modelo faria pelo terminal.
 fn overwrite(file: &Path, content: &str) -> Value {
     json!({ "command": format!("printf '%s' '{content}' > '{}'", file.display()) })
@@ -117,27 +125,19 @@ async fn a_settings_file_that_turns_invalid_keeps_its_last_valid_version_and_war
     let server = TestServer::start().await;
     let env = Env::new(&server).await;
     let file = env.runtime.instance().settings();
-    write(&file, &json!({ "terminal": { "max_timeout_ms": 300 } }));
+    write(&file, &json!({ "terminal": { "max_timeout_ms": LIMIT } }));
     let invalid = r#"{ "terminal": { "max_timeout_ms": "muito" } }"#;
     server.reply(calls("toolu_1", "terminal", &overwrite(&file, invalid)));
-    server.reply(calls(
-        "toolu_2",
-        "terminal",
-        &json!({ "command": "sleep 2" }),
-    ));
-    server.reply(calls(
-        "toolu_3",
-        "terminal",
-        &json!({ "command": "sleep 2" }),
-    ));
+    server.reply(calls("toolu_2", "terminal", &json!({ "command": STUCK })));
+    server.reply(calls("toolu_3", "terminal", &json!({ "command": STUCK })));
     server.reply(done());
 
     let (events, outcome) = finish(env.start("Mude as settings").await).await;
 
     assert_eq!(outcome.turn.state, completed());
     let requests = server.requests();
-    assert_eq!(result(&requests[2], "toolu_2"), (timed_out(300), true));
-    assert_eq!(result(&requests[3], "toolu_3"), (timed_out(300), true));
+    assert_eq!(result(&requests[2], "toolu_2"), (timed_out(LIMIT), true));
+    assert_eq!(result(&requests[3], "toolu_3"), (timed_out(LIMIT), true));
     let warnings = rejected(&events);
     assert_eq!(warnings.len(), 1, "{events:?}");
     assert_eq!(warnings[0].len(), 1, "{warnings:?}");
@@ -267,14 +267,10 @@ async fn a_settings_file_that_can_no_longer_be_read_keeps_its_last_valid_version
     let server = TestServer::start().await;
     let env = Env::new(&server).await;
     let file = env.runtime.instance().settings();
-    write(&file, &json!({ "terminal": { "max_timeout_ms": 300 } }));
+    write(&file, &json!({ "terminal": { "max_timeout_ms": LIMIT } }));
     let replace = format!("rm '{0}' && mkdir '{0}'", file.display());
     server.reply(calls("toolu_1", "terminal", &json!({ "command": replace })));
-    server.reply(calls(
-        "toolu_2",
-        "terminal",
-        &json!({ "command": "sleep 2" }),
-    ));
+    server.reply(calls("toolu_2", "terminal", &json!({ "command": STUCK })));
     server.reply(done());
 
     let (events, outcome) = finish(env.start("Troque o arquivo").await).await;
@@ -282,7 +278,7 @@ async fn a_settings_file_that_can_no_longer_be_read_keeps_its_last_valid_version
     assert_eq!(outcome.turn.state, completed());
     assert_eq!(
         result(&server.requests()[2], "toolu_2"),
-        (timed_out(300), true)
+        (timed_out(LIMIT), true)
     );
     let warnings = rejected(&events);
     assert_eq!(warnings.len(), 1, "{events:?}");

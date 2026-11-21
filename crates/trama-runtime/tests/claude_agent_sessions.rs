@@ -257,6 +257,46 @@ async fn a_resumed_session_uses_the_requested_model_after_the_process_ends() {
     assert_eq!(prompts(&fake), [["Oi"], ["Continua"]]);
 }
 
+/// O processo saiu, mas um filho dele ainda segura a saída: o runtime já sabe que ele acabou
+/// quando o sistema o recolhe, e o turno seguinte retoma a sessão num processo novo em vez de
+/// falar com o que saiu.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_is_resumed_in_a_new_process_while_a_child_of_the_ended_one_holds_its_output() {
+    let server = TestServer::start().await;
+    let fake = FakeAgent::new([
+        first_turn()
+            .spawn_holding_output(&["/bin/sleep", "30"])
+            .exit(0),
+        Script::handshake()
+            .expect("session/resume")
+            .reply(json!({"configOptions": [model_option("default")]}))
+            .expect("session/set_config_option")
+            .reply(json!({"configOptions": [model_option("opus")]}))
+            .accept_prompt()
+            .idle("sess-1", "end_turn"),
+    ]);
+    let env = Env::with_agent(&server, &fake).await;
+    let (_, first) = finish(start(&env, claude("Oi")).await).await;
+    fake.gone(0).await;
+
+    let handle = env
+        .runtime
+        .prompt_thread(
+            first.turn.thread_id,
+            Prompt::text("Continua").with_model(ModelSpec::new("claude-agent", "opus")),
+        )
+        .await
+        .unwrap()
+        .started()
+        .unwrap();
+    let (_, second) = finish(handle).await;
+
+    assert!(completed(&second.turn.state), "{:?}", second.turn.state);
+    assert_eq!(fake.launched(), 2);
+    assert_eq!(fake.params("session/resume")[0]["sessionId"], "sess-1");
+    assert_eq!(prompts(&fake), [["Oi"], ["Continua"]]);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn moving_the_checkout_replaces_the_cached_session_and_hands_off_the_transcript() {
     let server = TestServer::start().await;
@@ -333,10 +373,13 @@ async fn a_thread_that_talked_to_a_provider_hands_its_transcript_to_the_claude_a
 async fn a_prompt_during_the_agent_turn_waits_in_the_queue_and_the_next_turn_takes_it_to_the_session()
  {
     let server = TestServer::start().await;
+    // O turno do agente só acaba depois de o prompt novo entrar na fila.
+    let gates = tempfile::tempdir().unwrap();
+    let go = gates.path().join("pode-acabar");
     let fake = FakeAgent::new([Script::handshake()
         .new_session("sess-1", &[model_option("default")])
         .accept_prompt()
-        .sleep_ms(500)
+        .wait_for_file(&go)
         .idle("sess-1", "end_turn")
         .accept_prompt()
         .chunk("sess-1", "msg-2", "Até mais")
@@ -353,6 +396,7 @@ async fn a_prompt_during_the_agent_turn_waits_in_the_queue_and_the_next_turn_tak
         .unwrap()
         .queued()
         .unwrap();
+    std::fs::write(&go, "").unwrap();
     let (events, outcome) = finish(handle).await;
 
     assert_eq!(queued.content, common::text_blocks("Tchau"));

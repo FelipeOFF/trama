@@ -14,16 +14,16 @@ use serde::Deserialize;
 use tokio::task::JoinSet;
 use trama_core::external::{ExternalBlock, ExternalContent, MessageKind};
 use trama_core::{
-    ContentBlock, Message, MessageId, ModelRef, QueuedMessage, Role, StopReason, ThreadId,
-    ThreadMetadata, TurnId,
+    ContentBlock, Message, MessageId, ModelRef, QueuedMessage, Role, ThreadId, ThreadMetadata,
+    TurnId,
 };
 use trama_db::{Db, DbError, Transcript};
-use trama_llm::{Intent, Outcome, Request, StreamEvent};
+use trama_llm::{Intent, Request};
 
 use crate::agents;
+use crate::auxiliary;
 use crate::compaction;
-use crate::model::{self, MODEL_SETTING, ModelSpec, TurnModel};
-use crate::providers::{self, DefaultModel};
+use crate::model::TurnModel;
 use crate::runtime::Inner;
 use crate::{RuntimeError, Settings};
 
@@ -44,7 +44,7 @@ const INTENTS: usize = 6;
 const INSTRUCTIONS: &str = include_str!("thread_title/instructions.md");
 
 /// O que o envio já sabe do modelo da thread.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum SentModel {
     /// O turno preparou o modelo, e o pedido usa o mesmo.
     Ready(TurnModel),
@@ -210,7 +210,10 @@ fn said(text: &mut String, speaker: &str, content: &[ContentBlock]) {
                 let _ = write!(text, "{speaker}: [called the tool {name}]\n\n");
             }
             ContentBlock::External(external) => external_said(text, speaker, external),
-            ContentBlock::ToolResult { .. } | ContentBlock::Thinking(_) => {}
+            ContentBlock::ToolResult { .. }
+            | ContentBlock::Thinking(_)
+            | ContentBlock::Hook(_)
+            | ContentBlock::Settings(_) => {}
         }
     }
 }
@@ -246,39 +249,9 @@ async fn choose(
     sent: &ModelRef,
     known: SentModel,
 ) -> Result<Option<TurnModel>, Failed> {
-    let chosen = if providers::accepts_auxiliary(&sent.provider_id) {
-        match known {
-            SentModel::Ready(model) => return Ok(Some(model)),
-            SentModel::Unusable => return Ok(None),
-            SentModel::Unprepared => DefaultModel {
-                spec: ModelSpec {
-                    effort: sent.effort,
-                    ..ModelSpec::new(&sent.provider_id, &sent.model_id)
-                },
-                listed: None,
-            },
-        }
-    } else {
-        match default(inner, settings).await? {
-            Some(chosen) => chosen,
-            None => return Ok(None),
-        }
-    };
-    match model::prepare(&inner.providers, settings, &chosen.spec, chosen.listed).await? {
-        Ok(model) => Ok(Some(model)),
-        Err(failure) => Err(Failed::Request(failure.api_error())),
-    }
-}
-
-/// O modelo padrão que aceita pedido auxiliar: o das settings, senão o do catálogo do primeiro
-/// provider com credencial que aceita.
-async fn default(inner: &Inner, settings: &Settings) -> Result<Option<DefaultModel>, RuntimeError> {
-    if let Some(spec) = settings.get::<ModelSpec>(MODEL_SETTING)?
-        && providers::accepts_auxiliary(&spec.provider)
-    {
-        return Ok(Some(DefaultModel { spec, listed: None }));
-    }
-    inner.providers.auxiliary_default(settings).await
+    auxiliary::model(inner, settings, sent, known)
+        .await?
+        .map_err(Failed::Request)
 }
 
 /// Pede ao modelo o título e o resto, e lê a resposta.
@@ -305,26 +278,10 @@ async fn ask(
     request.thinking = model.model.thinking_off();
     request.intent = Intent::Summary;
     request.thread = Some(thread);
-    let mut stream = model
-        .provider
-        .stream(request, trama_llm::CancellationToken::new());
-    let mut end = None;
-    while let Some(event) = stream.next().await {
-        if let StreamEvent::End(last) = event {
-            end = Some(last);
-        }
-    }
-    let end =
-        end.ok_or_else(|| Failed::Request("the stream stopped without its end".to_owned()))?;
-    match end.outcome {
-        Outcome::Completed {
-            stop: StopReason::EndTurn | StopReason::StopSequence,
-        } => parse(&end.content).ok_or(Failed::Reply),
-        Outcome::Failed(failure) => Err(Failed::Request(failure.api_error())),
-        unfinished => Err(Failed::Request(format!(
-            "the title request ended as {unfinished:?}"
-        ))),
-    }
+    let content = auxiliary::answer(model, request)
+        .await
+        .map_err(Failed::Request)?;
+    parse(&content).ok_or(Failed::Reply)
 }
 
 /// O pedido: os repositórios, os títulos das irmãs e a conversa, cada um entre marcas de dado não
@@ -372,13 +329,7 @@ struct Generated {
 
 /// O título e o resto lidos do primeiro objeto JSON da resposta. Sem título, não há nada.
 fn parse(content: &[ContentBlock]) -> Option<(String, ThreadMetadata)> {
-    let reply: String = content
-        .iter()
-        .filter_map(|block| match block {
-            ContentBlock::Text { text } => Some(text.as_str()),
-            _ => None,
-        })
-        .collect();
+    let reply = auxiliary::text(content);
     let start = reply.find('{')?;
     let end = reply.rfind('}')?;
     let generated: Generated = serde_json::from_str(reply.get(start..=end)?).ok()?;

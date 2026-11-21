@@ -14,7 +14,9 @@ use std::time::Duration;
 
 use serde::Deserialize;
 use trama_core::external;
-use trama_core::{CompactionContent, ContentBlock, Message, RemovedCall, Role, TruncatedCall};
+use trama_core::{
+    CompactionContent, CompactionMethod, ContentBlock, Message, RemovedCall, Role, TruncatedCall,
+};
 use trama_jev::{
     CallAction, CompactOptions, CompactResult, HttpTransport, JevClientOptions, JevError,
 };
@@ -116,6 +118,10 @@ pub struct Jev {
 }
 
 impl Method for Jev {
+    fn method(&self) -> CompactionMethod {
+        CompactionMethod::Jev
+    }
+
     fn compact<'a>(&'a self, job: Job<'a>) -> Pending<'a> {
         Box::pin(self.run(job))
     }
@@ -247,7 +253,10 @@ fn to_jev(message: &Message) -> trama_jev::Message {
                 text: content.clone(),
                 is_error: is_error.then_some(true),
             }),
-            ContentBlock::Thinking(_) | ContentBlock::External(_) => {}
+            ContentBlock::Thinking(_)
+            | ContentBlock::External(_)
+            | ContentBlock::Hook(_)
+            | ContentBlock::Settings(_) => {}
         }
     }
     let role = if message.role == Role::Assistant {

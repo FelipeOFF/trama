@@ -114,7 +114,7 @@ fn content_stored_as_a_bare_v1_list_reads_as_the_current_version_with_the_same_b
         ]
     );
     let (version, json) = encode(&decoded.value).unwrap();
-    assert_eq!(version, 4);
+    assert_eq!(version, 6);
     assert!(json.starts_with(r#"{"blocks":[{"type":"text""#));
 }
 
@@ -251,7 +251,7 @@ fn content_stored_at_v3_reads_at_the_current_version_with_the_same_blocks() {
             },
         ]
     );
-    assert_eq!(encode(&decoded.value).unwrap(), (4, v3.to_owned()));
+    assert_eq!(encode(&decoded.value).unwrap(), (6, v3.to_owned()));
 }
 
 #[test]

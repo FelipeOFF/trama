@@ -97,7 +97,12 @@ fn render(message: &Message) -> Option<(bool, String)> {
                 lines.push(format!("<tool_result>\n{content}\n</tool_result>"));
                 continue;
             }
-            ContentBlock::Thinking(_) | ContentBlock::External(_) => continue,
+            ContentBlock::Thinking(_)
+            | ContentBlock::External(_)
+            | ContentBlock::Hook(_)
+            | ContentBlock::Settings(_) => {
+                continue;
+            }
         }
         only_results = false;
     }

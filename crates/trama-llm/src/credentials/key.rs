@@ -56,8 +56,10 @@ pub trait KeySource: fmt::Debug + Send + Sync {
 
 /// O keychain do sistema, com a chave num item de senha genérica.
 ///
-/// Por enquanto só o keychain do macOS; nos outros sistemas, ler e guardar a chave falham com o
-/// motivo, e as credenciais ficam indisponíveis (as variáveis de ambiente continuam valendo).
+/// No macOS, o keychain do sistema; no Windows, o Credential Manager; no Linux e nos BSD, o Secret
+/// Service (GNOME Keyring, `KWallet`, `KeePassXC`). Os dois últimos vão pelo `keyring-core`. Sem
+/// store, como num Linux sem sessão de desktop, ler e guardar a chave falham com o motivo, e as
+/// credenciais ficam indisponíveis (as variáveis de ambiente continuam valendo).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Keychain {
     service: String,
@@ -147,21 +149,109 @@ mod platform {
 
 #[cfg(not(target_os = "macos"))]
 mod platform {
-    use super::KeyError;
+    use std::sync::Arc;
 
-    fn unsupported() -> KeyError {
-        KeyError::new("o keychain do sistema ainda não é suportado nesta plataforma")
+    use keyring_core::CredentialStore;
+
+    use super::{KeyError, keyring};
+
+    pub(super) fn load(service: &str, account: &str) -> Result<Option<Vec<u8>>, KeyError> {
+        keyring::load(&*system()?, service, account)
     }
 
-    pub(super) fn load(_service: &str, _account: &str) -> Result<Option<Vec<u8>>, KeyError> {
-        Err(unsupported())
+    pub(super) fn store(service: &str, account: &str, bytes: &[u8]) -> Result<(), KeyError> {
+        keyring::store(&*system()?, service, account, bytes)
     }
 
-    pub(super) fn store(_service: &str, _account: &str, _bytes: &[u8]) -> Result<(), KeyError> {
-        Err(unsupported())
+    pub(super) fn delete(service: &str, account: &str) -> Result<(), KeyError> {
+        keyring::delete(&*system()?, service, account)
     }
 
-    pub(super) fn delete(_service: &str, _account: &str) -> Result<(), KeyError> {
-        Err(unsupported())
+    #[cfg(windows)]
+    fn system() -> Result<Arc<CredentialStore>, KeyError> {
+        let store: Arc<CredentialStore> =
+            windows_native_keyring_store::Store::new().map_err(keyring::refused)?;
+        Ok(store)
+    }
+
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    ))]
+    fn system() -> Result<Arc<CredentialStore>, KeyError> {
+        let store: Arc<CredentialStore> =
+            zbus_secret_service_keyring_store::Store::new().map_err(keyring::refused)?;
+        Ok(store)
+    }
+
+    #[cfg(not(any(
+        windows,
+        target_os = "linux",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    )))]
+    fn system() -> Result<Arc<CredentialStore>, KeyError> {
+        Err(KeyError::new(
+            "o keychain do sistema ainda não é suportado nesta plataforma",
+        ))
     }
 }
+
+/// A chave num store do `keyring-core`, como item de bytes do serviço e da conta.
+#[cfg(any(not(target_os = "macos"), test))]
+mod keyring {
+    use keyring_core::{CredentialStore, Entry, Error};
+
+    use super::KeyError;
+
+    pub(super) fn load(
+        store: &CredentialStore,
+        service: &str,
+        account: &str,
+    ) -> Result<Option<Vec<u8>>, KeyError> {
+        match entry(store, service, account)?.get_secret() {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(Error::NoEntry) => Ok(None),
+            Err(error) => Err(refused(error)),
+        }
+    }
+
+    pub(super) fn store(
+        store: &CredentialStore,
+        service: &str,
+        account: &str,
+        bytes: &[u8],
+    ) -> Result<(), KeyError> {
+        entry(store, service, account)?
+            .set_secret(bytes)
+            .map_err(refused)
+    }
+
+    pub(super) fn delete(
+        store: &CredentialStore,
+        service: &str,
+        account: &str,
+    ) -> Result<(), KeyError> {
+        match entry(store, service, account)?.delete_credential() {
+            Ok(()) | Err(Error::NoEntry) => Ok(()),
+            Err(error) => Err(refused(error)),
+        }
+    }
+
+    fn entry(store: &CredentialStore, service: &str, account: &str) -> Result<Entry, KeyError> {
+        store.build(service, account, None).map_err(refused)
+    }
+
+    pub(super) fn refused(error: Error) -> KeyError {
+        KeyError::new(error.to_string())
+    }
+}
+
+#[cfg(test)]
+#[path = "key_tests.rs"]
+mod tests;

@@ -30,7 +30,18 @@ zeroize.workspace = true
 [target.'cfg(target_os = "macos")'.dependencies]
 security-framework.workspace = true
 
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+keyring-core.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-native-keyring-store.workspace = true
+
+[target.'cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", target_os = "dragonfly"))'.dependencies]
+zbus-secret-service-keyring-store.workspace = true
+
 [dev-dependencies]
+# O store em memória do keyring-core, para testar no macOS o caminho do Linux e do Windows.
+keyring-core.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync", "test-util", "time"] }
 
 [lints]

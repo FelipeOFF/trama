@@ -226,8 +226,9 @@ async fn only_temporary_failures_repeat() {
 /// Uma política em que a curva do provider é longa: uma repetição rápida só vem do `retry-after`.
 const fn slow_curve() -> RetryPolicy {
     RetryPolicy {
-        provider_delay: Duration::from_secs(30),
-        provider_max_delay: Duration::from_secs(30),
+        // Uma hora: muito além da paciência dos testes.
+        provider_delay: Duration::from_secs(3600),
+        provider_max_delay: Duration::from_secs(3600),
         ..fast()
     }
 }
@@ -380,7 +381,7 @@ async fn cancelling_while_waiting_for_a_retry_ends_at_once_with_the_usage_but_no
     }
     cancel.cancel();
 
-    let end = tokio::time::timeout(Duration::from_secs(1), stream.next())
+    let end = tokio::time::timeout(common::PATIENCE, stream.next())
         .await
         .expect("o cancelamento esperou o fim da espera");
     assert_eq!(

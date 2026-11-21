@@ -20,7 +20,7 @@ use crate::model::TurnModel;
 use crate::provider_turn::TurnSettings;
 use crate::runtime::{Inner, Runtime};
 use crate::turn::Cancel;
-use crate::{RuntimeError, TurnEvent, TurnOutcome, acp_turn, provider_turn};
+use crate::{RuntimeError, TurnEvent, TurnOutcome, acp_turn, provider_turn, transcript};
 
 /// O que os turnos precisam para começar, ou a falha com que eles terminam. Os turnos que a fila
 /// abre usam o modelo do turno anterior, então servem os mesmos.
@@ -38,17 +38,21 @@ impl Prepared {
             return Ok(self);
         };
         let thread = turn.thread_id;
-        let root = inner
+        let (root, checkout) = inner
             .db
             .run(move |db| {
-                let workspace = db.thread(thread)?.workspace_id;
-                db.workspace_root(workspace)
+                let record = db.thread(thread)?;
+                let root = db.workspace_root(record.workspace_id)?;
+                Ok((root, db.checkout(record.checkout_id)?.root))
             })
             .await?;
         let settings = inner.live_settings(root.as_deref())?;
         let provider = &turn.model.provider_id;
         Ok(Self::Agent(
-            inner.agents.reload(provider, agent, &settings).await,
+            inner
+                .agents
+                .reload(provider, agent, (&settings, &checkout))
+                .await,
         ))
     }
 }
@@ -69,6 +73,7 @@ pub async fn run(
         for rejected in inner.live.take_rejected() {
             let _ = events.send(rejected.into());
         }
+        crate::runtime::refresh_secrets(&inner.secrets).await;
         let outcome = match &prepared {
             Prepared::Provider(model, settings) => {
                 let model = model.clone();
@@ -83,7 +88,12 @@ pub async fn run(
                 .await?
             }
             Prepared::Agent(agent) => {
-                acp_turn::run(runtime.clone(), turn, agent.clone(), stop, events.clone()).await?
+                let thread = turn.thread_id;
+                let outcome =
+                    acp_turn::run(runtime.clone(), turn, agent.clone(), stop, events.clone())
+                        .await?;
+                transcript::sync(&inner, thread).await;
+                outcome
             }
         };
         let Some(next) = queued_turn(&inner, &outcome.turn).await? else {

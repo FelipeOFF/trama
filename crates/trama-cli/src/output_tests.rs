@@ -6,7 +6,8 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use trama_core::{
-    CompactionMethod, FailureCategory, ModelRef, RunnerId, StopReason, ThreadId, Timestamp,
+    ChangedSetting, CompactionMethod, FailureCategory, HookEvent, HookNotice, HookNoticeKind,
+    ModelRef, RunnerId, SettingsChange, SettingsChangeScope, StopReason, ThreadId, Timestamp,
     TokenUsage, Turn, TurnId, TurnState,
 };
 
@@ -14,7 +15,7 @@ use trama_core::CheckoutId;
 use trama_core::external::{ExternalContent, ExternalEvent, MessageKind, Patch, ToolCallPatch};
 use trama_runtime::{SyncWarning, TurnEvent};
 
-use super::{CANCELLED, COMPLETED, FAILED, Output, status};
+use super::{CANCELLED, COMPLETED, FAILED, Output, QueuedFlags, status};
 
 fn output(json: bool) -> Output<Vec<u8>, Vec<u8>> {
     Output::new(Vec::new(), Vec::new(), json)
@@ -143,6 +144,76 @@ fn each_tool_gets_a_short_line_on_stderr_and_the_reply_resumes_on_a_new_line() {
         (
             "Vou ler.\nLi.".to_owned(),
             "· read_file src/main.rs\n· apaga_tudo\n".to_owned()
+        )
+    );
+}
+
+#[test]
+fn each_hook_notice_gets_a_line_on_stderr_with_the_event_the_tool_and_what_the_hook_did() {
+    let mut output = output(false);
+    let notice = |event, subject: Option<&str>, kind, text: &str| {
+        TurnEvent::Hook(HookNotice {
+            event,
+            subject: subject.map(str::to_owned),
+            hook: "./hook.sh".to_owned(),
+            kind,
+            text: text.to_owned(),
+        })
+    };
+
+    for event in [
+        text("Vou rodar."),
+        notice(
+            HookEvent::PreToolUse,
+            Some("Bash"),
+            HookNoticeKind::Context,
+            "rode os testes",
+        ),
+        notice(
+            HookEvent::PreToolUse,
+            Some("Bash"),
+            HookNoticeKind::Message,
+            "cuidado",
+        ),
+        notice(
+            HookEvent::PreToolUse,
+            Some("Read"),
+            HookNoticeKind::Rewrote,
+            "{}",
+        ),
+        notice(
+            HookEvent::PostToolUse,
+            Some("Read"),
+            HookNoticeKind::Rewrote,
+            "curto",
+        ),
+        notice(
+            HookEvent::PostToolUseFailure,
+            None,
+            HookNoticeKind::Failed,
+            " \n",
+        ),
+        notice(
+            HookEvent::Stop,
+            None,
+            HookNoticeKind::Ignored,
+            "o turno já continuou 8 vezes seguidas",
+        ),
+    ] {
+        output.event(&event);
+    }
+
+    assert_eq!(
+        shown(&output),
+        (
+            "Vou rodar.\n".to_owned(),
+            "· hook PreToolUse em Bash `./hook.sh` acrescentou contexto: rode os testes\n\
+             · hook PreToolUse em Bash `./hook.sh` avisou: cuidado\n\
+             · hook PreToolUse em Read `./hook.sh` reescreveu o input: {}\n\
+             · hook PostToolUse em Read `./hook.sh` trocou o resultado: curto\n\
+             · hook PostToolUseFailure `./hook.sh` falhou, e o turno seguiu\n\
+             · hook Stop `./hook.sh` foi ignorado: o turno já continuou 8 vezes seguidas\n"
+                .to_owned()
         )
     );
 }
@@ -412,5 +483,170 @@ fn the_repeat_guard_notices_go_to_stderr_after_the_open_line() {
         "· aviso: `read_file` rodou com a mesma entrada em 3 rodadas seguidas, sem mudança no \
          disco\n\
          · o turno parou: depois do aviso sobre `read_file`, 2 rodadas passaram sem edição\n"
+    );
+}
+
+#[test]
+fn a_hook_left_out_says_that_only_it_is_out_and_the_settings_warning_keeps_its_text() {
+    let mut output = output(false);
+
+    output.event(&text("Lendo"));
+    output.event(&TurnEvent::HooksLeftOut {
+        problems: vec![
+            "o hook `hooks.PreToolUse[0]` em /casa/.claude/settings.json não vale e fica de fora: \
+             o matcher \"Bash(\" não é uma regex válida"
+                .to_owned(),
+        ],
+    });
+    output.event(&TurnEvent::SettingsRejected {
+        problems: vec!["a setting `sandbox` não vale".to_owned()],
+    });
+
+    assert_eq!(
+        shown(&output).1,
+        "· aviso: o hook `hooks.PreToolUse[0]` em /casa/.claude/settings.json não vale e fica de \
+         fora: o matcher \"Bash(\" não é uma regex válida; os outros hooks valem\n\
+         · aviso: a setting `sandbox` não vale; o Trama segue com as settings que valiam antes\n"
+    );
+}
+
+#[test]
+fn a_mcp_server_left_out_is_a_warning_on_its_own_line() {
+    let mut output = output(false);
+
+    output.event(&text("Lendo"));
+    output.event(&TurnEvent::McpServersLeftOut {
+        problems: vec![
+            "o servidor MCP `antigo` em /casa/.mcp.json fica de fora: o transporte WebSocket não \
+             é falado pelo Trama"
+                .to_owned(),
+        ],
+    });
+
+    assert_eq!(
+        shown(&output).1,
+        "· aviso: o servidor MCP `antigo` em /casa/.mcp.json fica de fora: o transporte \
+         WebSocket não é falado pelo Trama\n"
+    );
+}
+
+#[test]
+fn a_queued_message_shows_what_the_prompt_hooks_did_before_the_queue_note() {
+    let mut output = output(false);
+    let thread = ThreadId::new();
+    let queued = trama_core::QueuedMessage {
+        id: trama_core::QueuedId::new(),
+        thread_id: thread,
+        seq: 0,
+        content: vec![
+            trama_core::ContentBlock::Text {
+                text: "Na fila".to_owned(),
+            },
+            trama_core::ContentBlock::Hook(HookNotice {
+                event: HookEvent::UserPromptSubmit,
+                subject: None,
+                hook: "./hook.sh".to_owned(),
+                kind: HookNoticeKind::Context,
+                text: "hoje é sexta".to_owned(),
+            }),
+        ],
+        created_at: Timestamp::from_millis(0),
+    };
+
+    output.queued(
+        &queued,
+        QueuedFlags {
+            model: false,
+            sandbox: false,
+        },
+    );
+
+    assert_eq!(
+        shown(&output).1,
+        format!(
+            "· hook UserPromptSubmit `./hook.sh` acrescentou contexto: hoje é sexta\n\
+             · a thread {thread} tem um turno aberto: a mensagem ficou na fila, e quem executa o \
+             turno a lê na próxima pausa\n"
+        )
+    );
+}
+
+/// Uma mudança nos hooks e nos servidores MCP do arquivo do workspace.
+fn settings_change(barred: bool) -> SettingsChange {
+    SettingsChange {
+        file: PathBuf::from("/ws/.trama/settings.json"),
+        scope: SettingsChangeScope::Workspace,
+        keys: vec![
+            ChangedSetting {
+                key: "hooks.PreToolUse".to_owned(),
+                value: Some(json!([{ "hooks": [{ "type": "command", "command": "./x.sh" }] }])),
+            },
+            ChangedSetting {
+                key: "mcp.servers.docs".to_owned(),
+                value: None,
+            },
+        ],
+        barred,
+    }
+}
+
+#[test]
+fn a_settings_change_shows_each_key_with_the_new_command_on_its_own_line() {
+    let mut output = output(false);
+
+    output.event(&text("Lendo"));
+    output.event(&TurnEvent::SettingsChanged(settings_change(false)));
+    output.event(&TurnEvent::SettingsChanged(SettingsChange {
+        file: PathBuf::from("/inst/settings.json"),
+        scope: SettingsChangeScope::Instance,
+        keys: vec![ChangedSetting {
+            key: "disableAllHooks".to_owned(),
+            value: Some(json!(true)),
+        }],
+        barred: true,
+    }));
+
+    assert_eq!(
+        shown(&output).1,
+        "· settings: hooks.PreToolUse mudou no arquivo do workspace /ws/.trama/settings.json: \
+         [{\"hooks\":[{\"type\":\"command\",\"command\":\"./x.sh\"}]}]\n\
+         · settings: mcp.servers.docs saiu do arquivo do workspace /ws/.trama/settings.json\n\
+         · settings: disableAllHooks mudou no arquivo da instância /inst/settings.json, e um hook \
+         ConfigChange barrou a mudança: true\n"
+    );
+}
+
+#[test]
+fn a_settings_change_in_a_claude_code_file_names_the_scope_of_the_file() {
+    let mut output = output(false);
+    let change = |file: &str, scope| SettingsChange {
+        file: PathBuf::from(file),
+        scope,
+        keys: vec![ChangedSetting {
+            key: "mcpServers.docs".to_owned(),
+            value: Some(json!({ "command": "docs" })),
+        }],
+        barred: false,
+    };
+
+    for (file, scope) in [
+        ("/casa/.claude.json", SettingsChangeScope::ClaudeUser),
+        ("/ws/.mcp.json", SettingsChangeScope::ClaudeProject),
+        (
+            "/ws/.claude/settings.local.json",
+            SettingsChangeScope::ClaudeLocal,
+        ),
+    ] {
+        output.event(&TurnEvent::SettingsChanged(change(file, scope)));
+    }
+
+    assert_eq!(
+        shown(&output).1,
+        "· settings: mcpServers.docs mudou no arquivo do usuário no Claude Code \
+         /casa/.claude.json: {\"command\":\"docs\"}\n\
+         · settings: mcpServers.docs mudou no arquivo do projeto no Claude Code /ws/.mcp.json: \
+         {\"command\":\"docs\"}\n\
+         · settings: mcpServers.docs mudou no arquivo local do Claude Code \
+         /ws/.claude/settings.local.json: {\"command\":\"docs\"}\n"
     );
 }

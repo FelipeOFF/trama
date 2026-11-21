@@ -67,13 +67,16 @@ fn grouped_models(current: &str) -> Value {
 #[tokio::test(flavor = "multi_thread")]
 async fn another_connection_sees_the_partial_reply_updated_in_place_before_the_turn_ends() {
     let server = TestServer::start().await;
+    // O agente só segue depois de o teste ver cada parcial no banco.
+    let gates = tempfile::tempdir().unwrap();
+    let (more, end) = (gates.path().join("mais"), gates.path().join("fim"));
     let fake = FakeAgent::new([Script::handshake()
         .new_session("sess-1", &[model_option("default")])
         .accept_prompt()
         .chunk("sess-1", "msg-1", "Olá")
-        .sleep_ms(700)
+        .wait_for_file(&more)
         .chunk("sess-1", "msg-1", ", mundo")
-        .sleep_ms(700)
+        .wait_for_file(&end)
         .idle("sess-1", "end_turn")]);
     let env = Env::with_agent(&server, &fake).await;
     let other = env.other_connection();
@@ -88,6 +91,7 @@ async fn another_connection_sees_the_partial_reply_updated_in_place_before_the_t
     assert_eq!(partial.turns[0].messages.len(), 2);
     let saved = &partial.turns[0].messages[1];
 
+    std::fs::write(&more, "").unwrap();
     assert_eq!(next(&mut handle).await, Some(chunk("msg-1", ", mundo")));
     let updated = eventually(&other, thread, |transcript| {
         reply(transcript) == Some([agent_message("msg-1", "Olá, mundo")].as_slice())
@@ -97,6 +101,7 @@ async fn another_connection_sees_the_partial_reply_updated_in_place_before_the_t
     assert_eq!(updated.turns[0].messages[1].id, saved.id);
     assert_eq!(updated.turns[0].messages[1].seq, saved.seq);
 
+    std::fs::write(&end, "").unwrap();
     let (_, outcome) = finish(handle).await;
     assert_eq!(
         outcome.turn.state,

@@ -10,6 +10,7 @@ publish.workspace = true
 
 [dependencies]
 ignore.workspace = true
+jiff.workspace = true
 pty-process.workspace = true
 regex.workspace = true
 reqwest.workspace = true
@@ -23,8 +24,11 @@ tracing.workspace = true
 trama-acp.workspace = true
 trama-core.workspace = true
 trama-db.workspace = true
+trama-extensions.workspace = true
+trama-hooks.workspace = true
 trama-jev.workspace = true
 trama-llm.workspace = true
+trama-mcp.workspace = true
 
 [dev-dependencies]
 # O servidor local roteirizado e os emissores dos logins vêm dos testes do trama-llm, incluídos

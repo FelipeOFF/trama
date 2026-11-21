@@ -9,7 +9,8 @@
 //!
 //! A mudança é percebida na leitura, que relê os arquivos; o turno de provider lê no começo de cada
 //! rodada. Um watcher, como o que a interface vai precisar, pode chamar a mesma leitura quando um
-//! arquivo muda, sem mudar quem lê as settings.
+//! arquivo muda, sem mudar quem lê as settings. A versão que cada thread aceitou de cada arquivo
+//! fica com a thread ([`crate::thread_settings`]).
 
 use std::collections::HashMap;
 use std::io;

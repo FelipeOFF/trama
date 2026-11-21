@@ -31,7 +31,9 @@ mod auth;
 mod command;
 mod config;
 mod error;
+mod gemini;
 pub mod install;
+mod mcp;
 mod meta;
 mod notifications;
 mod process;
@@ -48,9 +50,14 @@ mod v1;
 
 pub use agent::{Agent, Deadlines};
 pub use auth::{Account, AuthMethod, AuthMethodKind, AuthState, AuthStatus, LoginCommand};
-pub use command::{API_KEY_ENV, AgentCommand, EXECUTABLE_ENV, RelativeExecutable};
+pub use command::{
+    API_KEY_ENV, AgentCommand, EXECUTABLE_ENV, GEMINI_SETTINGS_ENV, RelativeExecutable,
+};
 pub use config::ConfigSetting;
 pub use error::Error;
+pub use gemini::GeminiOverlay;
+pub use mcp::{McpLeftOut, McpServer};
+pub use meta::ClaudeOverlay;
 pub use process::{Protocol, StartReason};
 pub use prompt::Prompt;
 pub use requests::{

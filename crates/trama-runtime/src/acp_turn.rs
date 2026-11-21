@@ -23,7 +23,7 @@ use trama_core::{
 use trama_db::{Db, DbError, Transcript};
 use trama_llm::CancellationToken;
 
-use crate::agents;
+use crate::agents::{self, Kind};
 use crate::children::Children;
 use crate::claude_agent::model_option;
 use crate::lease;
@@ -31,6 +31,7 @@ use crate::owner;
 use crate::reply::Reply;
 use crate::runtime::{Inner, Runtime};
 use crate::{ElicitationPrompt, PermissionPrompt, RuntimeError, TurnEvent, TurnOutcome};
+use crate::{agent_overlay, claude_overlay};
 
 /// Executa o turno do agente. Sem o agente, como quando ele não subiu, o turno termina com a
 /// falha.
@@ -103,7 +104,8 @@ impl AcpTurn {
         };
         let thread = self.turn.thread_id;
         owner::read_queue(&self.inner, &self.turn, &self.events).await?;
-        let (transcript, place) = self.start().await?;
+        let (transcript, mut place) = self.start().await?;
+        let left_out = self.overlay(&mut place).await?;
         self.children.restore().await?;
         let opened = self
             .cancel
@@ -114,6 +116,7 @@ impl AcpTurn {
             Some(Err(failure)) => return self.finish(Outcome::Failed(failure)).await,
             None => return self.finish(Outcome::Cancelled).await,
         };
+        self.servers_left_out(left_out, &session);
         self.bind(&session).await?;
         self.watch_title(&session);
         let configured = self
@@ -187,19 +190,64 @@ impl AcpTurn {
             .await
     }
 
+    /// Põe na sessão do agente o que o Trama sobrepõe a ele (I48, I49, I58, I60 a I63) e avisa
+    /// das settings e dos hooks que ficaram de fora. Devolve os servidores MCP que ficaram de fora.
+    async fn overlay(&self, place: &mut Place) -> Result<Vec<String>, RuntimeError> {
+        let thread = self.turn.thread_id;
+        let overlay = match self.inner.agents.kind(self.provider()).await {
+            Kind::ClaudeAgent => claude_overlay::prepare(&self.inner, thread).await?,
+            kind => agent_overlay::prepare(&self.inner, thread, &kind).await?,
+        };
+        if !overlay.rejected.is_empty() {
+            let _ = self.events.send(TurnEvent::SettingsRejected {
+                problems: overlay.rejected,
+            });
+        }
+        if !overlay.hooks_left_out.is_empty() {
+            let _ = self.events.send(TurnEvent::HooksLeftOut {
+                problems: overlay.hooks_left_out,
+            });
+        }
+        for warning in overlay.withheld {
+            tracing::warn!("a vault secret stayed out of an http hook of the Claude Agent");
+            let _ = self.events.send(TurnEvent::SecretWithheld { warning });
+        }
+        place.setup = std::mem::replace(
+            &mut place.setup,
+            SessionSetup::new(thread, &place.checkout_root),
+        )
+        .mcp_servers(overlay.servers)
+        .claude(overlay.claude)
+        .gemini(overlay.gemini);
+        Ok(overlay.left_out)
+    }
+
+    /// Avisa, uma vez no turno, dos servidores MCP que ficaram fora da sessão.
+    fn servers_left_out(&self, mut problems: Vec<String>, session: &Session) {
+        problems.extend(session.mcp_left_out().iter().map(ToString::to_string));
+        if problems.is_empty() {
+            return;
+        }
+        for problem in &problems {
+            tracing::warn!(%problem, "MCP server left out of the ACP agent session");
+        }
+        let _ = self.events.send(TurnEvent::McpServersLeftOut { problems });
+    }
+
     /// Fecha o turno antes de o agente receber o prompt.
     async fn finish(&self, outcome: Outcome) -> Result<TurnOutcome, RuntimeError> {
         let closed = self.reply.close(Vec::new(), final_state(outcome)).await?;
         Ok(TurnOutcome { turn: closed })
     }
 
-    /// A sessão da thread: a que o runtime guarda aberta, senão a guardada no banco, retomada
-    /// sem replay, senão uma nova (G07).
+    /// A sessão da thread: a que o runtime guarda aberta, se o processo dela não acabou, senão a
+    /// guardada no banco, retomada sem replay, senão uma nova (G06, G07).
     async fn session(&self, agent: &Agent, place: &Place) -> Result<Session, Failure> {
         if let Some(session) = self
             .inner
             .agents
             .take_session(self.turn.thread_id, self.provider())
+            && !session.has_ended()
             && session.binding().cwd == place.checkout_root
             && place
                 .binding

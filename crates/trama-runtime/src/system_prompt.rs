@@ -1,13 +1,16 @@
 //! O prompt de sistema do turno de provider (H30), montado no início de cada turno: a base escrita
 //! pelo Trama, o modelo, o checkout e os repositórios dele, os arquivos de settings e a tool que os
-//! muda (H45), as regras (H16) e o ambiente local. Não leva data, sistema operacional nem estado
-//! do git.
+//! muda (H45), as regras (H16), os servidores MCP da thread (I26) e o ambiente local. Não leva
+//! data, sistema operacional nem estado do git. A listagem das skills, quando há, vem depois, do
+//! [`crate::skills`].
 
 use std::path::{Path, PathBuf};
 
 use trama_core::{ModelRef, ThreadId, Turn};
 use trama_db::{Db, DbError};
+use trama_mcp::Servers;
 
+use crate::instruction_hooks::{self, Loaded};
 use crate::instructions::{Instruction, Instructions};
 use crate::nested::NestedInstructions;
 use crate::runtime::Inner;
@@ -31,19 +34,21 @@ const SETTINGS: &str = "When the person asks to see or change a setting, use the
 
 /// Onde a thread trabalha: a raiz do checkout, a pasta de cada repositório que ela enxerga e a
 /// raiz do workspace, onde ficam as settings dele.
-struct Place {
-    root: PathBuf,
-    repositories: Vec<PathBuf>,
-    workspace_root: Option<PathBuf>,
+pub struct Place {
+    pub root: PathBuf,
+    pub repositories: Vec<PathBuf>,
+    pub workspace_root: Option<PathBuf>,
 }
 
-/// O prompt de sistema do turno e os arquivos aninhados que as tools podem anexar, sem os que o
-/// prompt já leva.
+/// O prompt de sistema do turno, os arquivos de instruções que ele leva e os aninhados que as
+/// tools podem anexar, sem os que o prompt já leva.
 pub async fn for_turn(
     inner: &Inner,
     turn: &Turn,
-) -> Result<(String, NestedInstructions), RuntimeError> {
+    mcp: Option<&Servers>,
+) -> Result<(String, Vec<Loaded>, NestedInstructions), RuntimeError> {
     let thread = turn.thread_id;
+    let mcp = mcp.map(trama_mcp::prompt_section);
     let mut place = inner.db.run(move |db| place(db, thread)).await?;
     let settings = inner.settings_files(place.workspace_root.as_deref());
     let model = turn.model.clone();
@@ -62,7 +67,8 @@ pub async fn for_turn(
             &place.repositories,
             instructions.loaded.iter().cloned(),
         );
-        (assemble(&model, &place, &settings, &instructions), nested)
+        let prompt = assemble(&model, &place, &settings, &instructions, mcp);
+        (prompt, instruction_hooks::loaded(&instructions), nested)
     })
     .await
     .map_err(|_| RuntimeError::Stopped)
@@ -71,7 +77,7 @@ pub async fn for_turn(
 /// A raiz do checkout da thread e as pastas dos repositórios dela. Num checkout de repositório, a
 /// pasta do repositório é a própria raiz; no checkout da raiz do workspace, cada repositório fica
 /// no caminho dele sob a raiz.
-fn place(db: &Db, thread: ThreadId) -> Result<Place, DbError> {
+pub fn place(db: &Db, thread: ThreadId) -> Result<Place, DbError> {
     let scope = db.thread_scope(thread)?;
     let record = db.thread(thread)?;
     let own = db
@@ -97,11 +103,13 @@ fn place(db: &Db, thread: ThreadId) -> Result<Place, DbError> {
     })
 }
 
+/// O prompt, com a seção dos servidores MCP quando a thread tem servidores.
 fn assemble(
     model: &ModelRef,
     place: &Place,
     settings: &[(SettingsScope, PathBuf)],
     instructions: &Instructions,
+    mcp: Option<String>,
 ) -> String {
     let sections = [
         Some(BASE.trim_end().to_owned()),
@@ -109,6 +117,7 @@ fn assemble(
         Some(checkout_section(place)),
         Some(settings_section(settings)),
         rules_section(&place.root, instructions),
+        mcp,
         Some(format!("## Environment\n\n{ENVIRONMENT}")),
     ];
     sections

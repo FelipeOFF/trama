@@ -1,9 +1,12 @@
 //! Os argumentos do `trama`.
 
+use std::path::PathBuf;
+
 use clap::{ArgGroup, Args, Parser, Subcommand};
 use trama_core::ThreadId;
 use trama_runtime::ModelSpec;
 use trama_runtime::auth::{AuthTarget, CLAUDE_AGENT, PROVIDERS, provider_name};
+use trama_runtime::secrets::SecretName;
 
 /// Harness local de agentes de codificação.
 #[derive(Debug, Parser)]
@@ -24,6 +27,16 @@ pub enum Command {
     Auth(AuthArgs),
     /// Confere os arquivos de settings da instância e do workspace atual.
     Settings(SettingsArgs),
+    /// Guarda, lista e apaga os segredos do cofre, que as settings citam por `${NOME}`.
+    Secret(SecretArgs),
+    /// Mostra as skills que o modelo e a pessoa podem invocar no diretório atual.
+    Skills(SkillsArgs),
+    /// Mostra os hooks que um turno no diretório atual rodaria, com a origem de cada um.
+    Hooks(HooksArgs),
+    /// Mostra os plugins que o Claude Code instalou, se estão ligados e o que cada um traz.
+    Plugins(PluginsArgs),
+    /// Mostra, grava e testa os servidores MCP que um turno no diretório atual usaria.
+    Mcp(McpArgs),
 }
 
 #[derive(Debug, Args)]
@@ -107,6 +120,126 @@ pub enum SettingsCommand {
 }
 
 #[derive(Debug, Args)]
+pub struct HooksArgs {
+    #[command(subcommand)]
+    pub command: HooksCommand,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum HooksCommand {
+    /// Os hooks das settings do Trama e dos arquivos do Claude Code que um turno de provider no
+    /// diretório atual rodaria, da fonte que vale mais para a que vale menos, com o evento, o
+    /// matcher, o tipo e a origem de cada um. Um hook igual a outro anterior roda uma vez com ele.
+    /// O que ficou de fora sai no stderr. Só lê.
+    List {
+        /// Imprime a lista em JSON.
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Debug, Args)]
+pub struct PluginsArgs {
+    #[command(subcommand)]
+    pub command: PluginsCommand,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum PluginsCommand {
+    /// Os plugins que o Claude Code instalou para o checkout atual, em ordem de id, com se estão
+    /// ligados e onde isso foi decidido, a versão, a pasta e o que cada um traz: hooks, skills e
+    /// commands, servidores MCP e os agents, que o Trama não carrega. O que ficou de fora sai no
+    /// stderr. Só lê: o Trama não instala nem habilita plugin.
+    List {
+        /// Imprime a lista em JSON.
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Debug, Args)]
+pub struct McpArgs {
+    #[command(subcommand)]
+    pub command: McpCommand,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum McpCommand {
+    /// Os servidores MCP que um turno de provider no diretório atual usaria, da fonte mais
+    /// próxima para a mais distante: as settings do Trama, o `~/.claude.json`, o `.mcp.json` e os
+    /// plugins habilitados. Cada linha traz o nome, o transporte, o endereço e o arquivo de onde
+    /// o servidor vem, e uma linha recuada traz os outros nomes do mesmo endpoint, que conecta uma
+    /// vez. O que ficou de fora sai no stderr. Só lê, e não conecta.
+    List {
+        /// Imprime a lista em JSON, com os nomes das variáveis e dos headers, sem os valores.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Grava um servidor em `mcp.servers` das settings da instância, ou nas do workspace com
+    /// --workspace: um servidor http com --url, ou um stdio com o comando e os argumentos depois
+    /// de `--`. Um nome que já está no arquivo é recusado.
+    Add(McpAddArgs),
+    /// Tira um servidor de `mcp.servers` das settings da instância, ou das do workspace com
+    /// --workspace. Os servidores dos arquivos do Claude Code e dos plugins não mudam.
+    Remove {
+        /// O nome do servidor.
+        #[arg(value_name = "NOME")]
+        name: String,
+        /// Tira das settings do workspace do diretório atual.
+        #[arg(long)]
+        workspace: bool,
+    },
+    /// Conecta ao servidor como um turno no diretório atual, mesmo com `mcp.enabled` desligado,
+    /// e lista as tools dele, pelo id que o modelo cita. Sai com 1 quando ele não conecta.
+    Test {
+        /// O nome do servidor, ou outro nome do mesmo endpoint.
+        #[arg(value_name = "NOME")]
+        name: String,
+    },
+}
+
+#[derive(Debug, Args)]
+#[command(group(ArgGroup::new("endpoint").required(true).args(["url", "command"])))]
+pub struct McpAddArgs {
+    /// O nome do servidor, que entra no id das tools.
+    #[arg(value_name = "NOME")]
+    pub name: String,
+    /// O endereço de um servidor que fala Streamable HTTP.
+    #[arg(long, value_name = "URL")]
+    pub url: Option<String>,
+    /// Um header de cada request ao servidor http, `Nome: valor`, como `Authorization: Bearer
+    /// ${TOKEN}`. Repita para mais de um.
+    #[arg(long = "header", value_name = "NOME: VALOR", requires = "url")]
+    pub headers: Vec<String>,
+    /// Uma variável do ambiente do servidor stdio, `NOME=valor`. Repita para mais de uma.
+    #[arg(long = "env", value_name = "NOME=VALOR", conflicts_with = "url")]
+    pub env: Vec<String>,
+    /// Grava nas settings do workspace do diretório atual.
+    #[arg(long)]
+    pub workspace: bool,
+    /// O comando de um servidor stdio e os argumentos dele, depois de `--`.
+    #[arg(last = true, value_name = "COMANDO")]
+    pub command: Vec<String>,
+}
+
+#[derive(Debug, Args)]
+pub struct SkillsArgs {
+    #[command(subcommand)]
+    pub command: SkillsCommand,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum SkillsCommand {
+    /// As skills pessoais e, num workspace, as do projeto do checkout atual, uma por nome, com a
+    /// origem e o `SKILL.md` de cada uma. O que está errado nos arquivos sai no stderr.
+    List {
+        /// Imprime a lista em JSON.
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Debug, Args)]
 pub struct AuthArgs {
     #[command(subcommand)]
     pub command: AuthCommand,
@@ -140,4 +273,49 @@ fn target(name: &str) -> Result<AuthTarget, String> {
             known.join(", ")
         )
     })
+}
+
+#[derive(Debug, Args)]
+pub struct SecretArgs {
+    #[command(subcommand)]
+    pub command: SecretCommand,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum SecretCommand {
+    /// Guarda o valor do segredo no cofre, no lugar do que houver, lido sem eco num terminal ou da
+    /// primeira linha do stdin. Um valor que começa por `op://`, como `op://Dev/GitHub/token`, é
+    /// uma referência do 1Password, resolvida pelo `op read` na hora do uso. O valor nunca é
+    /// mostrado.
+    Set {
+        /// O nome, com letras, dígitos e `_`, começando por letra ou `_`.
+        #[arg(value_name = "NOME")]
+        name: SecretName,
+    },
+    /// Mostra os segredos do cofre e os declarados em `secrets.<NOME>` nas settings da instância,
+    /// com a descrição e os pendentes, sem os valores.
+    List,
+    /// Apaga o valor do segredo do cofre. As opções em `secrets.<NOME>` ficam, e o segredo
+    /// declarado nelas fica pendente.
+    Remove {
+        /// O nome do segredo.
+        #[arg(value_name = "NOME")]
+        name: SecretName,
+    },
+    /// Libera o segredo para o workspace do diretório atual: o `${NOME}` das settings do
+    /// workspace, do `.claude/` e do `.mcp.json` dele passa a expandir o valor do cofre. A raiz do
+    /// workspace entra em `secrets.<NOME>.workspaces` das settings da instância.
+    Allow {
+        /// O nome do segredo.
+        #[arg(value_name = "NOME")]
+        name: SecretName,
+    },
+    /// Guarda no cofre as variáveis de um arquivo `.env`, cada uma no lugar do segredo de mesmo
+    /// nome. As variáveis sem valor ficam de fora, e um arquivo com uma linha que não vale não
+    /// guarda nada.
+    Import {
+        /// O arquivo `.env`.
+        #[arg(value_name = "ARQUIVO")]
+        file: PathBuf,
+    },
 }

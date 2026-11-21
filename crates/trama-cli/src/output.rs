@@ -9,8 +9,9 @@ use jiff::tz::TimeZone;
 use serde_json::{Value, json};
 use trama_core::external::ExternalEvent;
 use trama_core::{
-    CompactionMethod, ContentBlock, Message, QueuedMessage, Role, StopReason, ThreadId, Timestamp,
-    TokenUsage, Turn, TurnState,
+    CompactionMethod, ContentBlock, HookEvent, HookNotice, HookNoticeKind, Message, QueuedMessage,
+    Role, SettingsChange, SettingsChangeScope, StopReason, ThreadId, Timestamp, TokenUsage, Turn,
+    TurnState,
 };
 use trama_runtime::{OpenWarning, SyncWarning, TurnEvent, WorkspaceOpened};
 
@@ -25,6 +26,8 @@ pub const FAILED: u8 = 1;
 pub const CANCELLED: u8 = 130;
 /// O código de saída de um erro de uso.
 pub const USAGE: u8 = 2;
+/// O código de saída de um prompt que um hook `UserPromptSubmit` recusou (I24): nada foi gravado.
+pub const BLOCKED: u8 = 3;
 
 /// As flags do `trama run` que não valem para o prompt que entra na fila (H08, H52): quem lê a
 /// mensagem é o turno do processo que o executa, no modelo e com as settings dele.
@@ -118,14 +121,23 @@ impl<O: Write, E: Write> Output<O, E> {
             TurnEvent::External(event) => self.external(event),
             // Sem um terminal para responder, o pedido vai ao agente como `cancelled` quando o
             // evento sai de cena.
-            TurnEvent::Permission(prompt) => self.unanswered(format_args!(
-                "o agente pediu permissão: {}",
-                prompt.request().title
-            )),
-            TurnEvent::Elicitation(prompt) => self.unanswered(format_args!(
-                "o agente perguntou: {}",
-                prompt.request().message
-            )),
+            TurnEvent::Permission(prompt) => self.unanswered(
+                format_args!("o agente pediu permissão: {}", prompt.request().title),
+                "o pedido foi cancelado",
+            ),
+            TurnEvent::Elicitation(prompt) => self.unanswered(
+                format_args!("o agente perguntou: {}", prompt.request().message),
+                "o pedido foi cancelado",
+            ),
+            // Sem resposta, a pergunta vai ao servidor como `decline` (I37).
+            TurnEvent::McpElicitation(prompt) => self.unanswered(
+                format_args!(
+                    "o servidor MCP `{}` perguntou: {}",
+                    prompt.server(),
+                    prompt.message()
+                ),
+                "a pergunta foi recusada",
+            ),
             _ => self.notice(event),
         }
     }
@@ -149,6 +161,17 @@ impl<O: Write, E: Write> Output<O, E> {
             TurnEvent::SyncFailed { message } => self.note(format_args!(
                 "o checkout não foi sincronizado com a árvore: {message}"
             )),
+            TurnEvent::Hook(notice) => {
+                self.close_line();
+                self.note(hook_notice(notice));
+            }
+            _ => self.warning(event),
+        }
+    }
+
+    /// Os avisos do que ficou de fora do turno: settings, hooks, servidores MCP e segredos.
+    fn warning(&mut self, event: &TurnEvent) {
+        match event {
             TurnEvent::SettingsRejected { problems } => {
                 self.close_line();
                 for problem in problems {
@@ -156,6 +179,28 @@ impl<O: Write, E: Write> Output<O, E> {
                         "aviso: {problem}; o Trama segue com as settings que valiam antes"
                     ));
                 }
+            }
+            TurnEvent::SettingsChanged(change) => {
+                self.close_line();
+                for line in settings_change(change) {
+                    self.note(line);
+                }
+            }
+            TurnEvent::HooksLeftOut { problems } => {
+                self.close_line();
+                for problem in problems {
+                    self.note(format_args!("aviso: {problem}; os outros hooks valem"));
+                }
+            }
+            TurnEvent::McpServersLeftOut { problems } => {
+                self.close_line();
+                for problem in problems {
+                    self.note(format_args!("aviso: {problem}"));
+                }
+            }
+            TurnEvent::SecretWithheld { warning } => {
+                self.close_line();
+                self.note(format_args!("aviso: {warning}"));
             }
             _ => self.thread_event(event),
         }
@@ -215,6 +260,11 @@ impl<O: Write, E: Write> Output<O, E> {
         if self.json {
             let result = json!({ "thread": thread.to_string(), "queued": queued.id.to_string() });
             let _ = writeln!(self.out, "{result}");
+        }
+        for block in &queued.content {
+            if let ContentBlock::Hook(notice) = block {
+                self.note(hook_notice(notice));
+            }
         }
         self.note(format_args!(
             "a thread {thread} tem um turno aberto: a mensagem ficou na fila, e quem executa o \
@@ -387,15 +437,15 @@ impl<O: Write, E: Write> Output<O, E> {
         }
     }
 
-    /// Um pedido do agente que o `trama run` não responde.
-    fn unanswered(&mut self, request: impl Display) {
+    /// Um pedido que o `trama run` não responde, e o que aconteceu com ele.
+    fn unanswered(&mut self, request: impl Display, outcome: &str) {
         self.close_line();
         let reason = if self.json {
             "com --json"
         } else {
             "sem terminal para responder"
         };
-        self.note(format_args!("{request}; {reason}, o pedido foi cancelado"));
+        self.note(format_args!("{request}; {reason}, {outcome}"));
     }
 
     /// Termina as linhas abertas no stdout e no stderr, antes de uma pergunta à pessoa.
@@ -483,6 +533,70 @@ fn clipped(text: &str) -> String {
     } else {
         head
     }
+}
+
+/// O aviso de um hook que mudou o turno (I19), numa linha: o evento, a tool que ele viu, o hook e
+/// o que ele fez.
+pub fn hook_notice(notice: &HookNotice) -> String {
+    let subject = notice
+        .subject
+        .as_deref()
+        .map(|subject| format!(" em {subject}"))
+        .unwrap_or_default();
+    let done = match notice.kind {
+        HookNoticeKind::Blocked => "bloqueou",
+        HookNoticeKind::Context => "acrescentou contexto",
+        HookNoticeKind::Message => "avisou",
+        HookNoticeKind::Rewrote if notice.event == HookEvent::PreToolUse => "reescreveu o input",
+        HookNoticeKind::Rewrote => "trocou o resultado",
+        HookNoticeKind::Failed => "falhou, e o turno seguiu",
+        HookNoticeKind::Stopped => "pediu para o agente parar",
+        HookNoticeKind::Ignored => "foi ignorado",
+        HookNoticeKind::Skipped => "não rodou",
+        HookNoticeKind::Running => "está rodando",
+    };
+    let text = notice.text.trim();
+    let text = if text.is_empty() {
+        String::new()
+    } else {
+        format!(": {text}")
+    };
+    format!(
+        "hook {}{subject} `{}` {done}{text}",
+        notice.event, notice.hook
+    )
+}
+
+/// O aviso de uma mudança nos hooks ou nos servidores MCP (I46), uma linha por chave, com o valor
+/// novo, que mostra o comando que vai rodar.
+pub fn settings_change(change: &SettingsChange) -> Vec<String> {
+    let scope = match change.scope {
+        SettingsChangeScope::Instance => "da instância",
+        SettingsChangeScope::Workspace => "do workspace",
+        SettingsChangeScope::ClaudeUser => "do usuário no Claude Code",
+        SettingsChangeScope::ClaudeProject => "do projeto no Claude Code",
+        SettingsChangeScope::ClaudeLocal => "local do Claude Code",
+    };
+    let barred = if change.barred {
+        ", e um hook ConfigChange barrou a mudança"
+    } else {
+        ""
+    };
+    let file = change.file.display();
+    change
+        .keys
+        .iter()
+        .map(|changed| match &changed.value {
+            Some(value) => format!(
+                "settings: {} mudou no arquivo {scope} {file}{barred}: {value}",
+                changed.key
+            ),
+            None => format!(
+                "settings: {} saiu do arquivo {scope} {file}{barred}",
+                changed.key
+            ),
+        })
+        .collect()
 }
 
 /// Como a thread foi compactada, em poucas palavras.

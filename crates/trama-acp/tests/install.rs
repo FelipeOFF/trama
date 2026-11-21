@@ -63,8 +63,33 @@ async fn a_live_agent_keeps_its_installation_even_when_another_process_prunes() 
     prune_in_another_process(root.path()).await;
     assert!(old_dir.exists(), "a sessão também mantém o processo vivo");
     drop(session);
-    prune_in_another_process(root.path()).await;
-    assert!(!old_dir.exists(), "sem agente nem handle, o lease acabou");
+    // O lease sai com o último dono do processo do agente, e as tarefas da sessão o soltam
+    // depois do `drop`.
+    eventually_pruned(
+        || prune_in_another_process(root.path()),
+        || !old_dir.exists(),
+    )
+    .await;
+}
+
+/// Repete o prune até `done` valer, sem passar da paciência. O prune é de melhor esforço: ele
+/// pula, sem erro, a instalação que alguém ainda segura naquele instante.
+async fn eventually_pruned<F: Future<Output = ()>>(
+    mut prune: impl FnMut() -> F,
+    done: impl Fn() -> bool,
+) {
+    let started = std::time::Instant::now();
+    loop {
+        prune().await;
+        if done() {
+            return;
+        }
+        assert!(
+            started.elapsed() < common::PATIENCE,
+            "o prune não apagou a instalação anterior"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
 }
 
 fn installer(server: &TestServer, root: &Path) -> Installer {
@@ -674,8 +699,11 @@ async fn an_update_goes_to_a_new_directory_and_keeps_the_previous_one_while_it_i
     assert_eq!(new_agent.params("initialize").len(), 1);
 
     drop(old);
-    installer.prune();
-    assert_eq!(installations(root.path()), [name(&new_dir)]);
+    eventually_pruned(
+        || async { installer.prune() },
+        || installations(root.path()) == [name(&new_dir)],
+    )
+    .await;
 }
 
 #[tokio::test]

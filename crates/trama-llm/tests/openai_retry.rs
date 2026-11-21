@@ -33,11 +33,12 @@ const fn fast() -> RetryPolicy {
     }
 }
 
-/// Uma política com a primeira espera de 30 s, para cancelar no meio dela.
+/// Uma política com a primeira espera de uma hora, para cancelar no meio dela: muito além da
+/// paciência dos testes.
 const fn slow() -> RetryPolicy {
     RetryPolicy {
-        provider_delay: Duration::from_secs(30),
-        provider_max_delay: Duration::from_secs(30),
+        provider_delay: Duration::from_secs(3600),
+        provider_max_delay: Duration::from_secs(3600),
         ..fast()
     }
 }
@@ -200,7 +201,7 @@ async fn cancelling_while_waiting_for_a_retry_ends_at_once_without_the_discarded
     }
     cancel.cancel();
 
-    let end = tokio::time::timeout(Duration::from_secs(1), stream.next())
+    let end = tokio::time::timeout(common::PATIENCE, stream.next())
         .await
         .expect("o cancelamento esperou o fim da espera");
     assert_eq!(

@@ -56,18 +56,87 @@ pub enum RuntimeError {
          settings ou um agente declarado em `agents.<id>`"
     )]
     UnknownProvider { provider: String },
+    /// Um hook `UserPromptSubmit` recusou o prompt, que não foi gravado nem entrou na fila
+    /// (I24 do grill do M4b).
+    #[error("{}", blocked(reason))]
+    PromptBlocked {
+        /// O motivo dos hooks que recusaram, um por linha; vazio quando nenhum disse por quê.
+        reason: String,
+    },
     /// O modelo não está no catálogo do provider.
     #[error("o modelo `{model}` não está no catálogo do provider `{provider}`")]
     UnknownModel { provider: String, model: String },
+    /// Um hook `UserPromptExpansion` recusou expandir o `/nome` do prompt, ou pediu para parar,
+    /// e nada foi gravado.
+    #[error(
+        "um hook UserPromptExpansion recusou o `/{command}`, e o prompt não foi enviado{}",
+        because(.reason)
+    )]
+    ExpansionRefused {
+        command: String,
+        /// O motivo do hook; vazio quando ele não disse.
+        reason: String,
+    },
+    /// O `/servidor:prompt` do começo do prompt não expandiu o prompt MCP, e nada foi gravado
+    /// (I36): falta um argumento obrigatório, ou o servidor não está disponível ou recusou o
+    /// prompt.
+    #[error("o `/{command}` não expandiu o prompt MCP, e o prompt não foi enviado: {reason}")]
+    McpPromptRefused { command: String, reason: String },
+    /// O prompt cita um resource MCP (`@servidor:uri`) que não pôde ser lido, e nada foi gravado
+    /// (I39).
+    #[error(
+        "o prompt cita o resource `{uri}` do servidor MCP `{server}`, que não pôde ser anexado: \
+         {reason}"
+    )]
+    ResourceRefused {
+        server: String,
+        uri: String,
+        reason: String,
+    },
+    /// O `trama mcp` não pôde gravar ou tirar um servidor das settings (I44): a declaração não
+    /// vale, o nome já está no arquivo, não está nele ou o diretório não está num workspace.
+    #[error("{0}")]
+    McpServers(String),
+    /// Nenhum servidor MCP do diretório tem o nome.
+    #[error("não há servidor MCP `{name}` no diretório atual; veja `trama mcp list`")]
+    UnknownMcpServer { name: String },
+    /// O `trama secret allow` não liberou o segredo: o diretório não está num workspace, ou as
+    /// settings da instância não valem ou não puderam ser gravadas.
+    #[error("{0}")]
+    SecretRelease(String),
+}
+
+/// O motivo depois de dois-pontos, quando há um.
+fn because(reason: &str) -> String {
+    if reason.is_empty() {
+        String::new()
+    } else {
+        format!(": {reason}")
+    }
+}
+
+/// A mensagem de um prompt recusado por um hook.
+fn blocked(reason: &str) -> String {
+    const REFUSED: &str = "um hook UserPromptSubmit recusou o prompt, que não foi enviado";
+    match reason.trim() {
+        "" => REFUSED.to_owned(),
+        reason => format!("{REFUSED}: {reason}"),
+    }
 }
 
 impl RuntimeError {
-    /// Se o erro é de uso: um provider ou um modelo que não existe, ou settings que não valem.
+    /// Se o erro é de uso: um provider, um modelo ou um resource citado que não existe, um prompt
+    /// MCP que não expandiu, settings que não valem ou um segredo liberado fora de um workspace.
     pub const fn is_usage(&self) -> bool {
         matches!(
             self,
             Self::UnknownProvider { .. }
                 | Self::UnknownModel { .. }
+                | Self::ResourceRefused { .. }
+                | Self::McpPromptRefused { .. }
+                | Self::McpServers(_)
+                | Self::UnknownMcpServer { .. }
+                | Self::SecretRelease(_)
                 | Self::Settings(SettingsError::Malformed { .. } | SettingsError::Invalid { .. })
         )
     }

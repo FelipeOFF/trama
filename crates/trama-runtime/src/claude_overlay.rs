@@ -1,0 +1,300 @@
+//! O Trama por cima do Claude Agent (I48, I49, I52, I58, I60 e ADR 0006): o que a sessão da thread
+//! leva para o agente valer o conjunto que o Trama calcula, sem nada rodar duas vezes e sem perder
+//! os conectores do claude.ai nem o OAuth que o Claude Code guardou.
+//!
+//! - **MCP:** a trava `strictPluginOnlyCustomization: ["mcp"]` tira do agente os servidores do
+//!   `~/.claude.json` e do `.mcp.json`, e o Trama manda no `session/new` os servidores de arquivo
+//!   do conjunto dele (`mcp.servers`, `.mcp.json` e `~/.claude.json`), cada um com o nome que o
+//!   agente usa para aquele endpoint, para o login guardado valer. Os de plugin e os conectores
+//!   ficam com o agente. Os nomes dos arquivos do agente que o Trama não manda são negados na
+//!   camada de flag, para nada sobrar se a trava não pegar.
+//! - **Managed de administrador:** quando ele faz o Claude Code descartar a trava, o agente lê os
+//!   arquivos dele, e o Trama manda só os servidores que ele não carrega daquele jeito. Com um
+//!   `managed-mcp.json`, o Claude Code recusa servidores de fora, e o Trama não manda nenhum.
+//! - **Hooks:** os das settings do Trama vão na camada de flag, onde o Claude Code deduplica os
+//!   iguais aos dos arquivos dele, com os segredos do cofre já nos headers dos hooks `http`, que
+//!   o agente não lê; os de plugin ficam com o agente. O `disableAllHooks`, o
+//!   `allowedHttpHookUrls` e o `httpHookAllowedEnvVars` do Trama vão junto.
+//! - **Plugins:** o `enabledPlugins` leva a escolha do Trama para cada plugin instalado; com as
+//!   fontes do Claude Code desligadas, todos ficam desligados.
+//! - **Skills:** um plugin local do turno, na pasta da thread, traz as skills do catálogo que o
+//!   agente não acha sozinho, as que não estão, pela pasta real, no `~/.claude/skills` nem no
+//!   `.claude/skills` do checkout; elas entram como `trama:<skill>`.
+
+use std::collections::{BTreeMap, HashSet};
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use serde_json::{Map, Value, json};
+use trama_acp::ClaudeOverlay;
+use trama_core::ThreadId;
+use trama_extensions::plugins::MANIFEST;
+use trama_extensions::{
+    Catalog, ClaudeSettings, Homes, Managed, McpOrigin, Plugins, Skill, SkillSource,
+};
+
+use crate::agent_overlay::{
+    AgentServers, Overlay, acp_server, assemble, thread_settings, trama_servers,
+};
+use crate::hook_secrets;
+use crate::hooks::{
+    ALLOWED_HTTP_HOOK_URLS_SETTING, DISABLE_ALL_HOOKS_SETTING, HTTP_HOOK_ALLOWED_ENV_VARS_SETTING,
+};
+use crate::mcp::McpList;
+use crate::plugins::{self, PluginSettings};
+use crate::runtime::Inner;
+use crate::skills::{self, SkillSettings};
+use crate::{RuntimeError, Settings};
+
+/// A pasta do plugin do turno, dentro da pasta dos arquivos da thread.
+const PLUGIN_DIR: &str = "claude-plugin";
+
+/// O nome do plugin do turno, que o agente põe na frente das skills dele.
+const PLUGIN_NAME: &str = "trama";
+
+/// A sobreposição para a sessão da thread, com as settings, os arquivos do Claude Code e as skills
+/// lidos agora.
+pub async fn prepare(inner: &Inner, thread: ThreadId) -> Result<Overlay, RuntimeError> {
+    let (place, settings) = thread_settings(inner, thread).await?;
+    let mut rejected = Vec::new();
+    let catalog = match SkillSettings::read(&settings) {
+        Ok(read) => {
+            let roots = std::iter::once(place.root.clone())
+                .chain(place.repositories.iter().cloned())
+                .collect();
+            Some(skills::load(inner, &read, roots).await?)
+        }
+        Err(error) => {
+            rejected.push(error.to_string());
+            None
+        }
+    };
+    let servers = trama_servers(inner, &settings, &place.root, &mut rejected).await;
+    let (blocks, withheld) = hook_secrets::flag_blocks(inner, &settings, &place.root).await;
+    let assembly = Assembly {
+        settings,
+        servers,
+        hooks: flag_hooks(blocks),
+        home: inner.home.clone(),
+        root: place.root,
+        system: inner.system_root.clone(),
+        plugin_dir: inner.instance.thread_files(thread).join(PLUGIN_DIR),
+        catalog,
+    };
+    let mut overlay = assemble(move || assembly.overlay(), rejected).await?;
+    overlay.withheld = withheld;
+    Ok(overlay)
+}
+
+/// O que a sobreposição lê, fora do runtime async.
+struct Assembly {
+    settings: Settings,
+    /// Os servidores MCP do conjunto do Trama, com os `${NOME}` expandidos; `None` quando as
+    /// settings do MCP não valem.
+    servers: Option<McpList>,
+    /// Os hooks das settings do Trama para a camada de flag, com os segredos do cofre.
+    hooks: Map<String, Value>,
+    home: Option<PathBuf>,
+    root: PathBuf,
+    /// A raiz de onde saem os arquivos de administrador do Claude Code.
+    system: PathBuf,
+    plugin_dir: PathBuf,
+    catalog: Option<Catalog>,
+}
+
+impl Assembly {
+    fn overlay(self) -> Overlay {
+        let homes = self.home.as_deref().map(Homes::new);
+        let mut overlay = Overlay::default();
+        if let Some(list) = &self.servers {
+            self.servers(list, homes.as_ref(), &mut overlay);
+        }
+        self.hooks(&mut overlay.claude);
+        overlay.claude.enabled_plugins = self.plugins(homes.as_ref());
+        overlay.claude.plugins = self.turn_plugin(homes.as_ref());
+        overlay
+    }
+
+    /// Os servidores que vão no `session/new`, a trava e as negações dos nomes que sobram.
+    fn servers(&self, list: &McpList, homes: Option<&Homes>, overlay: &mut Overlay) {
+        overlay.left_out.clone_from(&list.problems);
+        overlay.claude.mcp_lock = true;
+        let managed = Managed::read(&self.system, homes);
+        let agent = AgentServers::claude(homes, &self.root);
+        let lock_holds = managed.drops_parent.is_empty();
+        let mut kept = HashSet::new();
+        let wanted = list
+            .servers
+            .iter()
+            .filter(|server| list.enabled && from_file(&server.origin));
+        for server in wanted {
+            let name = agent.name_for(server);
+            kept.insert(name.to_owned());
+            if lock_holds || !agent.loads(name, server) {
+                overlay.servers.push(acp_server(name, &server.endpoint));
+            }
+        }
+        if let Some(file) = &managed.mcp_config
+            && !overlay.servers.is_empty()
+        {
+            overlay.left_out.push(format!(
+                "os servidores MCP do Trama ficaram fora do Claude Agent: o {} de administrador \
+                 faz o Claude Code recusar servidores de quem o embute",
+                file.display()
+            ));
+            overlay.servers.clear();
+        }
+        let (denied, disabled) = agent.unwanted(&kept);
+        overlay.claude.denied_mcp_servers = denied;
+        overlay.claude.disabled_mcpjson_servers = disabled;
+    }
+
+    /// Os hooks das settings do Trama na camada de flag, com o `disableAllHooks` e as listas dos
+    /// hooks `http` dele.
+    fn hooks(&self, claude: &mut ClaudeOverlay) {
+        claude.disable_all_hooks = self
+            .settings
+            .get::<bool>(DISABLE_ALL_HOOKS_SETTING)
+            .ok()
+            .flatten();
+        if claude.disable_all_hooks != Some(true) {
+            claude.hooks.clone_from(&self.hooks);
+        }
+        claude.allowed_http_hook_urls = texts(&self.settings, ALLOWED_HTTP_HOOK_URLS_SETTING);
+        claude.http_hook_allowed_env_vars =
+            texts(&self.settings, HTTP_HOOK_ALLOWED_ENV_VARS_SETTING);
+    }
+
+    /// A escolha do Trama para cada plugin que o Claude Code instalou para o checkout.
+    fn plugins(&self, homes: Option<&Homes>) -> BTreeMap<String, bool> {
+        let Some(homes) = homes else {
+            return BTreeMap::new();
+        };
+        let claude = ClaudeSettings::read(Some(homes), Some(&self.root));
+        let on = plugins::claude_code_enabled(&self.settings);
+        let plugins = PluginSettings::read(&self.settings).map_or_else(
+            || Plugins::read(homes, Some(&self.root), &claude, &[]),
+            |read| read.plugins(self.home.as_deref(), Some(&self.root), &claude),
+        );
+        plugins
+            .all()
+            .iter()
+            .map(|plugin| (plugin.id.clone(), on && plugin.enabled))
+            .collect()
+    }
+
+    /// O plugin do turno com as skills que o agente não acha sozinho, ou nenhum.
+    fn turn_plugin(&self, homes: Option<&Homes>) -> Vec<PathBuf> {
+        let found = agent_skill_dirs(homes, &self.root);
+        let skills: Vec<(&Skill, PathBuf)> = self
+            .catalog
+            .iter()
+            .flat_map(Catalog::skills)
+            .filter(|skill| matches!(skill.source, SkillSource::Personal | SkillSource::Project))
+            .filter(|skill| linkable(&skill.name))
+            .filter_map(|skill| Some((skill, fs::canonicalize(skill.dir()).ok()?)))
+            .filter(|(_, real)| !found.contains(real))
+            .collect();
+        match write_plugin(&self.plugin_dir, &skills) {
+            Ok(true) => vec![self.plugin_dir.clone()],
+            Ok(false) => Vec::new(),
+            Err(error) => {
+                tracing::warn!(%error, dir = %self.plugin_dir.display(), "could not write the Claude Agent turn plugin");
+                Vec::new()
+            }
+        }
+    }
+}
+
+/// Se o servidor vem de um arquivo, e não de um plugin: os que o Trama manda ao agente.
+const fn from_file(origin: &McpOrigin) -> bool {
+    !matches!(origin, McpOrigin::Plugin { .. })
+}
+
+/// Os blocos `hooks` das settings do Trama juntados por evento, do arquivo que vale mais para o
+/// que vale menos. O schema das settings já recusa um bloco que não vale.
+fn flag_hooks(blocks: Vec<Value>) -> Map<String, Value> {
+    let mut merged = Map::new();
+    let events = blocks
+        .into_iter()
+        .filter_map(|block| match block {
+            Value::Object(events) => Some(events),
+            _ => None,
+        })
+        .flatten();
+    for (event, groups) in events {
+        let groups = groups.as_array().into_iter().flatten().cloned();
+        if let Value::Array(all) = merged
+            .entry(event)
+            .or_insert_with(|| Value::Array(Vec::new()))
+        {
+            all.extend(groups);
+        }
+    }
+    merged
+}
+
+/// Os textos da lista `key` de cada arquivo de settings do Trama, somados; `None` sem nenhum.
+fn texts(settings: &Settings, key: &str) -> Option<Vec<String>> {
+    let files = settings.each_file(key);
+    if files.is_empty() {
+        return None;
+    }
+    let mut all: Vec<String> = Vec::new();
+    for text in files
+        .iter()
+        .filter_map(|(_, _, value)| value.as_array())
+        .flatten()
+        .filter_map(Value::as_str)
+    {
+        if !all.iter().any(|known| known == text) {
+            all.push(text.to_owned());
+        }
+    }
+    Some(all)
+}
+
+/// As pastas reais das skills que o agente acha sozinho: as do `~/.claude/skills` e as do
+/// `.claude/skills` do checkout.
+fn agent_skill_dirs(homes: Option<&Homes>, root: &Path) -> HashSet<PathBuf> {
+    homes
+        .map(Homes::claude_skills)
+        .into_iter()
+        .chain(std::iter::once(root.join(".claude").join("skills")))
+        .flat_map(|dir| fs::read_dir(dir).into_iter().flatten())
+        .filter_map(Result::ok)
+        .filter_map(|entry| fs::canonicalize(entry.path()).ok())
+        .collect()
+}
+
+/// Se o nome da skill serve de nome de pasta no plugin.
+fn linkable(name: &str) -> bool {
+    !name.is_empty() && !name.starts_with('.') && !name.contains(['/', '\\', ':'])
+}
+
+/// Escreve de novo o plugin do turno em `dir`, com um link para a pasta real de cada skill.
+/// `false` quando não há skill, e o plugin não fica.
+fn write_plugin(dir: &Path, skills: &[(&Skill, PathBuf)]) -> io::Result<bool> {
+    match fs::remove_dir_all(dir) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    if skills.is_empty() {
+        return Ok(false);
+    }
+    let manifest = dir.join(MANIFEST);
+    fs::create_dir_all(manifest.parent().unwrap_or(dir))?;
+    let description = "As skills do Trama que o Claude Agent não acha sozinho.";
+    fs::write(
+        &manifest,
+        json!({"name": PLUGIN_NAME, "description": description}).to_string(),
+    )?;
+    let folder = dir.join("skills");
+    fs::create_dir_all(&folder)?;
+    for (skill, real) in skills {
+        std::os::unix::fs::symlink(real, folder.join(&skill.name))?;
+    }
+    Ok(true)
+}

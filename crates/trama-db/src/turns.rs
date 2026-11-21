@@ -400,6 +400,19 @@ pub enum TurnReply {
     },
 }
 
+impl Db {
+    /// A resposta sem os segredos do conjunto de redação.
+    pub(crate) fn redacted_reply(&self, reply: TurnReply) -> TurnReply {
+        match reply {
+            TurnReply::Append(content) => TurnReply::Append(self.redacted(content)),
+            TurnReply::Replace { message, content } => TurnReply::Replace {
+                message,
+                content: self.redacted(content),
+            },
+        }
+    }
+}
+
 /// Grava a mensagem que fecha a resposta do turno.
 pub fn write_reply(
     tx: &Transaction<'_>,
@@ -688,6 +701,7 @@ impl Db {
         model: ModelRef,
         expected: MutationVersion,
     ) -> Result<Submitted, DbError> {
+        let content = self.redacted(content);
         self.write(|tx, clock| {
             let now = clock.now();
             let current = load_thread(tx, thread)?;
@@ -744,6 +758,7 @@ impl Db {
                 state: next.as_str(),
             });
         }
+        let reply = reply.map(|reply| self.redacted_reply(reply));
         self.write(|tx, clock| {
             let now = clock.now();
             let current = load_open_turn(tx, turn)?;
@@ -762,6 +777,7 @@ impl Db {
         content: Vec<ContentBlock>,
         expected: MutationVersion,
     ) -> Result<Message, DbError> {
+        let content = self.redacted(content);
         self.write(|tx, clock| {
             let now = clock.now();
             let current = load_open_turn(tx, turn)?;
@@ -770,6 +786,49 @@ impl Db {
             messages
                 .pop()
                 .ok_or_else(|| unknown("messages", "nenhuma mensagem gravada"))
+        })
+    }
+
+    /// Grava uma mensagem no começo de um turno aberto, antes das que ele já tem, como o contexto
+    /// do `SessionStart`, que no Claude Code vem antes do prompt. As outras mensagens do turno
+    /// descem uma posição, na mesma ordem.
+    pub fn prepend_message(
+        &mut self,
+        turn: TurnId,
+        role: Role,
+        content: Vec<ContentBlock>,
+        expected: MutationVersion,
+    ) -> Result<Message, DbError> {
+        let content = self.redacted(content);
+        self.write(|tx, clock| {
+            let now = clock.now();
+            let current = load_open_turn(tx, turn)?;
+            claim_version(tx, current.thread_id, expected, now)?;
+            // O `seq` é único no turno: as mensagens passam primeiro para depois da última, e
+            // depois voltam uma posição abaixo de onde estavam.
+            let count: u32 = tx.query_row(
+                "SELECT COALESCE(MAX(seq) + 1, 0) FROM messages WHERE turn_id = ?1",
+                [turn.as_bytes()],
+                |row| row.get(0),
+            )?;
+            tx.execute(
+                "UPDATE messages SET seq = seq + ?2 + 1 WHERE turn_id = ?1",
+                params![turn.as_bytes(), count],
+            )?;
+            tx.execute(
+                "UPDATE messages SET seq = seq - ?2 WHERE turn_id = ?1",
+                params![turn.as_bytes(), count],
+            )?;
+            let mut messages = insert_messages(tx, &current, role, &[content], now)?;
+            let mut message = messages
+                .pop()
+                .ok_or_else(|| unknown("messages", "nenhuma mensagem gravada"))?;
+            tx.execute(
+                "UPDATE messages SET seq = 0 WHERE id = ?1",
+                [message.id.as_bytes()],
+            )?;
+            message.seq = 0;
+            Ok(message)
         })
     }
 
@@ -782,6 +841,7 @@ impl Db {
         content: Vec<ContentBlock>,
         expected: MutationVersion,
     ) -> Result<Message, DbError> {
+        let content = self.redacted(content);
         self.write(|tx, clock| {
             let current = load_message(tx, message)?;
             load_open_turn(tx, current.turn_id)?;

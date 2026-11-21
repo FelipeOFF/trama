@@ -111,13 +111,16 @@ impl Project {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn schema_gives_the_published_schema_the_documentation_and_the_settings_files() {
+async fn schema_gives_the_whole_published_schema_the_documentation_and_the_settings_files() {
     let project = Project::new().await;
 
     let answer = project.call(json!({ "op": "schema" })).await;
 
+    // O schema e a documentação passam de uma página, e mesmo assim vão inteiros, sem handle.
     let published: Value = serde_json::from_str(SETTINGS_SCHEMA).unwrap();
+    assert!(answer.content.len() > 16 * 1024, "{}", answer.content.len());
     answer.assert_ok_mentions(&published.to_string());
+    assert!(!answer.content.contains("retained as"), "{answer:?}");
     answer.assert_ok_mentions("Os segredos nunca entram nas settings");
     answer.assert_ok_mentions(&format!("instance: {}", project.instance_file().display()));
     answer.assert_ok_mentions(&format!(
@@ -777,5 +780,103 @@ async fn an_acp_agent_turn_gets_no_settings_tool_and_edits_the_files_with_its_ow
             .requests()
             .iter()
             .all(|request| request.path != "/v1/messages")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn get_redacts_the_headers_of_the_mcp_servers_and_set_refuses_the_placeholder() {
+    let project = Project::new().await;
+    let workspace = project.workspace_file();
+    Project::write(
+        &workspace,
+        &json!({ "mcp": { "servers": { "remoto": {
+            "url": "https://mcp.example/mcp",
+            "headers": { "Authorization": "Bearer segredo-do-mcp", "X-Conta": "${CONTA}" },
+        } } } }),
+    );
+
+    let everything = project.call(json!({ "op": "get" })).await;
+    let server = project
+        .call(json!({ "op": "get", "path": "/mcp/servers/remoto", "scope": "workspace" }))
+        .await;
+    let header = project
+        .call(json!({ "op": "get", "path": "/mcp/servers/remoto/headers/Authorization" }))
+        .await;
+    let placeholder = project
+        .call(json!({
+            "op": "set", "path": "/mcp/servers/remoto", "value": server.json()["value"],
+            "scope": "workspace",
+        }))
+        .await;
+
+    for answer in [&everything, &server, &header] {
+        assert!(!answer.content.contains("segredo-do-mcp"), "{answer:?}");
+    }
+    assert_eq!(
+        server.json()["value"],
+        json!({
+            "url": "https://mcp.example/mcp",
+            "headers": { "Authorization": "[redacted]", "X-Conta": "[redacted]" },
+        })
+    );
+    assert_eq!(
+        everything.json()["value"]["mcp"]["servers"]["remoto"]["headers"],
+        json!({ "Authorization": "[redacted]", "X-Conta": "[redacted]" })
+    );
+    assert_eq!(header.json()["value"], "[redacted]");
+    placeholder.assert_error_mentions("`/mcp/servers/remoto/headers/Authorization`");
+    assert_eq!(
+        Project::read(&workspace).unwrap()["mcp"]["servers"]["remoto"]["headers"],
+        json!({ "Authorization": "Bearer segredo-do-mcp", "X-Conta": "${CONTA}" })
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn get_redacts_the_environment_and_the_arguments_of_a_stdio_mcp_server_as_in_the_agents() {
+    let project = Project::new().await;
+    let workspace = project.workspace_file();
+    Project::write(
+        &workspace,
+        &json!({ "mcp": { "servers": { "local": {
+            "command": "mcp-local",
+            "args": ["--token", "segredo-do-arg"],
+            "env": { "API_TOKEN": "segredo-do-env" },
+        } } } }),
+    );
+
+    let everything = project.call(json!({ "op": "get" })).await;
+    let server = project
+        .call(json!({ "op": "get", "path": "/mcp/servers/local", "scope": "workspace" }))
+        .await;
+    let argument = project
+        .call(json!({ "op": "get", "path": "/mcp/servers/local/args/1" }))
+        .await;
+    let placeholder = project
+        .call(json!({
+            "op": "set", "path": "/mcp/servers/local", "value": server.json()["value"],
+            "scope": "workspace",
+        }))
+        .await;
+
+    for answer in [&everything, &server, &argument] {
+        assert!(!answer.content.contains("segredo-do"), "{answer:?}");
+    }
+    assert_eq!(
+        server.json()["value"],
+        json!({
+            "command": "mcp-local",
+            "args": ["[redacted]", "[redacted]"],
+            "env": { "API_TOKEN": "[redacted]" },
+        })
+    );
+    assert_eq!(argument.json()["value"], "[redacted]");
+    placeholder.assert_error_mentions("`/mcp/servers/local/");
+    assert_eq!(
+        Project::read(&workspace).unwrap()["mcp"]["servers"]["local"],
+        json!({
+            "command": "mcp-local",
+            "args": ["--token", "segredo-do-arg"],
+            "env": { "API_TOKEN": "segredo-do-env" },
+        })
     );
 }
