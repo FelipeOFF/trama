@@ -150,7 +150,7 @@
       "type": ["object", "null"],
       "x-scope": "instance_and_workspace",
       "additionalProperties": false,
-      "description": "Os hooks, no schema do Claude Code e com os nomes dele em camelCase: cada evento leva uma lista de grupos `{matcher, hooks}`, e cada hook do grupo roda quando o matcher casa. Os hooks da instância, os do workspace e os dos arquivos do Claude Code se somam, em vez de uma fonte sobrescrever a outra. Só rodam nos turnos de provider. A seção Hooks de docs/settings.md descreve o contrato.",
+      "description": "Os hooks, no schema do Claude Code e com os nomes dele em camelCase: cada evento leva uma lista de grupos `{matcher, hooks}`, e cada hook do grupo roda quando o matcher casa. Os hooks da instância, os do workspace e os dos arquivos do Claude Code se somam, em vez de uma fonte sobrescrever a outra, e um hook repetido entre elas roda uma vez. Só rodam nos turnos de provider. A seção Hooks de docs/settings.md descreve o contrato.",
       "properties": {
         "PreToolUse": {
           "$ref": "#/$defs/hook_event",

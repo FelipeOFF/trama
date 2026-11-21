@@ -318,3 +318,63 @@ async fn what_does_not_hold_in_a_claude_code_file_is_left_out_with_a_warning() {
         )
     );
 }
+
+/// Um hook `command` com os campos a mais.
+fn command(command: &str, extra: &Value) -> Value {
+    let mut hook = json!({ "type": "command", "command": command });
+    for (name, value) in extra.as_object().unwrap() {
+        hook[name] = value.clone();
+    }
+    hook
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_same_hook_in_several_sources_runs_once() {
+    let scene = Scene::new().await;
+    let log = scene.scratch("log");
+    let append = format!("echo shell >> '{}'", log.display());
+    let exec = json!({ "args": ["-c", format!("echo exec >> '{}'", log.display())] });
+    let block = |matcher: &str, hooks: &[Value]| json!({ "hooks": { "PreToolUse": [{ "matcher": matcher, "hooks": hooks }] } });
+    write(
+        &scene.instance(),
+        &block("Bash", &[command(&append, &json!({}))]),
+    );
+    write(
+        &scene.workspace(),
+        &block("*", &[command(&append, &json!({ "timeout": 30 }))]),
+    );
+    write(
+        &scene.user(),
+        &block(
+            "Bash|Read",
+            &[
+                command(
+                    &append,
+                    &json!({ "shell": "bash", "statusMessage": "Conferindo" }),
+                ),
+                command("sh", &exec),
+            ],
+        ),
+    );
+    write(
+        &scene.project(),
+        &block(
+            "Bash",
+            &[command(&append, &json!({})), command("sh", &exec)],
+        ),
+    );
+    write(
+        &scene.local(),
+        &block("Bash", &[command(&append, &json!({ "if": "Bash(true)" }))]),
+    );
+
+    scene.terminal(&["true"]).await;
+
+    let mut ran: Vec<String> = fs::read_to_string(&log)
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    ran.sort();
+    assert_eq!(ran, ["exec", "shell", "shell"]);
+}

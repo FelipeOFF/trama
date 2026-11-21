@@ -18,7 +18,7 @@ use crate::matcher::{Matcher, Syntax};
 /// O tempo máximo padrão de um hook `command`, como no Claude Code.
 pub const COMMAND_TIMEOUT: Duration = Duration::from_secs(600);
 
-/// Um hook de um evento: o matcher do grupo dele e o handler.
+/// Um hook de um evento: o matcher do grupo dele, o handler e a chave que o identifica.
 #[derive(Debug, Clone)]
 pub struct Hook {
     /// O evento em que o hook roda.
@@ -27,7 +27,57 @@ pub struct Hook {
     pub matcher: Matcher,
     /// O que o hook roda.
     pub handler: Handler,
+    /// A chave do hook: dois hooks com a mesma chave são o mesmo hook e rodam uma vez num disparo.
+    pub identity: Identity,
 }
+
+/// A chave com que o Claude Code reconhece o mesmo hook em duas fontes (I47 do grill do M4b).
+///
+/// Ela leva o tipo, o `if` e, no `command`, o `shell` (`bash` quando falta), o `command` e os
+/// `args`; no `http`, a `url`; no `mcp_tool`, o `server`, a `tool` e o `input`; no `prompt` e no
+/// `agent`, o `prompt`. O matcher, o `timeout` e os outros campos ficam de fora.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Identity(String);
+
+impl Identity {
+    /// A chave de um handler como está no arquivo.
+    fn of(handler: &Value) -> Self {
+        let text = |name: &str| {
+            handler
+                .get(name)
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned()
+        };
+        let json = |name: &str, absent: &str| {
+            handler
+                .get(name)
+                .filter(|value| !value.is_null())
+                .map_or_else(|| absent.to_owned(), Value::to_string)
+        };
+        let kind = text("type");
+        let mut parts = match kind.as_str() {
+            "command" => vec![
+                handler
+                    .get("shell")
+                    .and_then(Value::as_str)
+                    .unwrap_or(DEFAULT_SHELL)
+                    .to_owned(),
+                text("command"),
+                json("args", "null"),
+            ],
+            "http" => vec![text("url")],
+            "mcp_tool" => vec![text("server"), text("tool"), json("input", "{}")],
+            _ => vec![text("prompt")],
+        };
+        parts.insert(0, kind);
+        parts.push(text("if"));
+        Self(parts.join("\0"))
+    }
+}
+
+/// O shell da forma shell quando o hook não diz qual.
+const DEFAULT_SHELL: &str = "bash";
 
 /// O que um hook roda.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -133,13 +183,14 @@ fn event_groups(event: HookEvent, groups: &Value, at: &str, parsed: &mut Parsed)
     for (index, group) in groups.iter().enumerate() {
         let at = format!("{at}[{index}]");
         match serde_json::from_value::<Group>(group.clone()) {
-            Ok(group) => group_hooks(event, group, &at, parsed),
+            Ok(read) => group_hooks(event, read, group, &at, parsed),
             Err(error) => parsed.problems.push(Problem::new(at, error.to_string())),
         }
     }
 }
 
-fn group_hooks(event: HookEvent, group: Group, at: &str, parsed: &mut Parsed) {
+/// Os hooks de um grupo lido, com a chave de cada um tirada do grupo como está no arquivo.
+fn group_hooks(event: HookEvent, group: Group, raw: &Value, at: &str, parsed: &mut Parsed) {
     let matcher = match Matcher::parse(group.matcher.as_deref(), syntax(event)) {
         Ok(matcher) => matcher,
         // O grupo inteiro fica de fora, então o problema aponta o grupo.
@@ -148,12 +199,15 @@ fn group_hooks(event: HookEvent, group: Group, at: &str, parsed: &mut Parsed) {
             return;
         }
     };
+    let raw = raw.get("hooks").and_then(Value::as_array);
     for (index, handler) in group.hooks.into_iter().enumerate() {
+        let identity = Identity::of(raw.and_then(|raw| raw.get(index)).unwrap_or(&Value::Null));
         match handler.into_handler() {
             Ok(handler) => parsed.hooks.push(Hook {
                 event,
                 matcher: matcher.clone(),
                 handler,
+                identity,
             }),
             Err(problem) => parsed
                 .problems

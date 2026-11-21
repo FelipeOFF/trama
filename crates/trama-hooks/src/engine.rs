@@ -4,6 +4,7 @@
 //! stdin, e as respostas viram um [`Outcome`] só, com a decisão mais forte, os contextos e os
 //! avisos.
 
+use std::collections::HashSet;
 use std::ffi::OsString;
 use std::fmt;
 use std::path::PathBuf;
@@ -86,7 +87,8 @@ impl Engine {
     }
 
     /// Roda os hooks do evento cujo matcher casa, todos ao mesmo tempo e até o fim, e junta as
-    /// respostas. O cancelamento mata os que ainda rodam.
+    /// respostas. Entre os que casam, os de mesma chave ([`crate::Identity`]) rodam uma vez, com
+    /// o primeiro deles. O cancelamento mata os que ainda rodam.
     pub async fn fire<'a>(
         &self,
         hooks: impl IntoIterator<Item = &'a Hook>,
@@ -94,6 +96,7 @@ impl Engine {
         firing: &Firing,
         cancel: &CancellationToken,
     ) -> Outcome {
+        let mut seen = HashSet::new();
         let matched: Vec<&Hook> = hooks
             .into_iter()
             .filter(|hook| hook.event == firing.event)
@@ -103,6 +106,7 @@ impl Engine {
                     .as_deref()
                     .is_none_or(|subject| hook.matcher.matches(subject))
             })
+            .filter(|hook| seen.insert(&hook.identity))
             .collect();
         if matched.is_empty() {
             return Outcome::default();

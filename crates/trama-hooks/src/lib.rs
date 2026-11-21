@@ -12,6 +12,6 @@ pub mod outcome;
 mod process;
 
 pub use engine::{Engine, Firing, REDACTED, Session};
-pub use hook::{COMMAND_TIMEOUT, Command, Handler, Hook, Parsed, Problem, parse};
+pub use hook::{COMMAND_TIMEOUT, Command, Handler, Hook, Identity, Parsed, Problem, parse};
 pub use matcher::{InvalidMatcher, Matcher, Syntax};
 pub use outcome::{Decision, Outcome, Refusal};
