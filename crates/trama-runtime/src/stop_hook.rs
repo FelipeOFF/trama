@@ -16,6 +16,7 @@ use trama_hooks::{Firing, Outcome};
 
 use crate::hooks::reminder;
 use crate::round::{RoundEnd, TurnContext};
+use crate::transcript;
 use crate::turn_end::{self, append, declares, last_reply};
 use crate::{RuntimeError, TurnEvent};
 
@@ -73,17 +74,20 @@ impl Stops {
         let Some(hooks) = context.turn_hooks() else {
             return Ok(Ending::Close(reply));
         };
+        let replied = reply.is_some();
         let last = match &reply {
             Some(reply) => turn_end::text(content(reply)),
             None => last_reply(&context.inner, context.turn.thread_id, context.turn.id).await?,
         };
+        let reply = settle(context, reply).await?;
+        transcript::sync(&context.inner, context.turn.thread_id).await;
         let mut outcome = hooks.fire(&self.firing(last), &context.cancel).await;
         let feedback =
             feedback(&outcome).filter(|_| !outcome.interrupted && !context.cancel.is_cancelled());
         let Some(feedback) = feedback else {
             return Ok(Ending::Close(with_notices(reply, outcome.notices)));
         };
-        if let Some(why) = self.held(reply.is_some(), limit) {
+        if let Some(why) = self.held(replied, limit) {
             let ignored = ignored(&outcome.notices, &why);
             for notice in &ignored {
                 context.notify(TurnEvent::Hook(notice.clone()));
@@ -91,7 +95,6 @@ impl Stops {
             outcome.notices.extend(ignored);
             return Ok(Ending::Close(with_notices(reply, outcome.notices)));
         }
-        keep(context, reply).await?;
         let asked = std::iter::once(ContentBlock::Text { text: feedback })
             .chain(outcome.notices.into_iter().map(ContentBlock::Hook))
             .collect();
@@ -208,22 +211,40 @@ fn with_notices(reply: Option<TurnReply>, notices: Vec<HookNotice>) -> Option<Tu
     })
 }
 
-/// Grava a resposta do turno que continua: no lugar do parcial, ou numa mensagem nova.
-async fn keep(context: &TurnContext, reply: Option<TurnReply>) -> Result<(), RuntimeError> {
-    match reply {
-        Some(TurnReply::Replace { message, content }) => {
+/// Grava a resposta que fecha o turno antes do `Stop`, para o transcript que o hook lê já a ter,
+/// como no Claude Code: no lugar do parcial, ou numa mensagem nova, que o fechamento troca no
+/// lugar. Uma resposta sem blocos fica como estava.
+async fn settle(
+    context: &TurnContext,
+    reply: Option<TurnReply>,
+) -> Result<Option<TurnReply>, RuntimeError> {
+    let (thread, turn) = (context.turn.thread_id, context.turn.id);
+    Ok(match reply {
+        Some(TurnReply::Replace { message, content }) if !content.is_empty() => {
+            let written = content.clone();
             context
                 .inner
                 .db
-                .write(context.turn.thread_id, move |db, version| {
-                    db.update_message(message, content.clone(), version)
+                .write(thread, move |db, version| {
+                    db.update_message(message, written.clone(), version)
                 })
                 .await?;
+            Some(TurnReply::Replace { message, content })
         }
         Some(TurnReply::Append(content)) if !content.is_empty() => {
-            append(context, Role::Assistant, content).await?;
+            let written = content.clone();
+            let message = context
+                .inner
+                .db
+                .write(thread, move |db, version| {
+                    db.append_message(turn, Role::Assistant, written.clone(), version)
+                })
+                .await?;
+            Some(TurnReply::Replace {
+                message: message.id,
+                content,
+            })
         }
-        _ => {}
-    }
-    Ok(())
+        reply => reply,
+    })
 }

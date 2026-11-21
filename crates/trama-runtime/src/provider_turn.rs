@@ -27,6 +27,7 @@ use crate::stop_hook::{Ending, MAX_STOP_CONTINUATIONS, MAX_STOP_CONTINUATIONS_SE
 use crate::system_prompt;
 use crate::tool_batch;
 use crate::tools::{self, TerminalSettings};
+use crate::transcript;
 use crate::turn_end;
 use crate::{RuntimeError, Settings, SettingsError, TurnEvent, TurnOutcome};
 use crate::{disk_state, lease};
@@ -97,6 +98,7 @@ pub async fn run(
         Ok(outcome)
     })
     .await?;
+    transcript::sync(&inner, turn.thread_id).await;
     if closed_here {
         turn_end::closed(&inner, &outcome.turn, events, &cancel).await;
     }
@@ -146,6 +148,7 @@ async fn follow_rounds(
     loop {
         reload.round(&mut context, &mut model).await?;
         hooks::deliver_later(&context).await?;
+        transcript::sync(&context.inner, thread).await;
         let (context, model) = (&context, &model);
         let jev = reload
             .settings

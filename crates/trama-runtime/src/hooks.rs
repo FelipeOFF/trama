@@ -451,10 +451,11 @@ const fn once(sourced: &SourcedHook) -> Option<(i64, usize)> {
     }
 }
 
-/// A sessão dos hooks de uma thread: o id dela, o checkout e a pasta dos arquivos dela na
-/// instância (I08), onde ficam os textos de hook acima do limite.
+/// A sessão dos hooks de uma thread: o id dela, o checkout, o JSONL dela (I08, I20) e a pasta dos
+/// arquivos dela na instância, onde ficam os textos de hook acima do limite.
 pub fn session(inner: &Inner, thread: ThreadId, root: PathBuf) -> Session {
     Session {
+        transcript: Some(inner.instance.transcript(thread)),
         outputs: Some(inner.instance.thread_files(thread)),
         ..Session::new(thread.to_string(), root)
     }

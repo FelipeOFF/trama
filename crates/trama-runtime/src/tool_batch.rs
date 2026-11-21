@@ -16,6 +16,7 @@ use trama_hooks::Firing;
 use crate::RuntimeError;
 use crate::hooks::reminder;
 use crate::round::TurnContext;
+use crate::transcript;
 use crate::turn_end::{append, declares};
 
 /// Dispara o `PostToolBatch` da rodada com tools que terminou e devolve o estado em que o turno
@@ -27,6 +28,7 @@ pub async fn fire(context: &TurnContext) -> Result<Option<TurnState>, RuntimeErr
     let Some(hooks) = context.turn_hooks() else {
         return Ok(None);
     };
+    transcript::sync(&context.inner, context.turn.thread_id).await;
     let mut fields = Map::new();
     fields.insert("tool_calls".to_owned(), Value::Array(calls(context).await?));
     let firing = Firing {

@@ -193,9 +193,12 @@ fn stop_failure(thread: ThreadId, error: &str, details: Option<&str>, last: &str
     input
 }
 
-/// A entrada que o hook gravou, sem o `cwd`, que varia com a pasta temporária.
+/// A entrada que o hook gravou, sem o `cwd` e o `transcript_path`, que variam com a pasta
+/// temporária.
 fn without_cwd(mut input: Value) -> Value {
-    input.as_object_mut().unwrap().remove("cwd");
+    let input_fields = input.as_object_mut().unwrap();
+    input_fields.remove("cwd");
+    input_fields.remove("transcript_path");
     input
 }
 

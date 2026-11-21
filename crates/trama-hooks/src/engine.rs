@@ -67,14 +67,17 @@ pub struct Tracked {
 /// Quem vê o `statusMessage` de cada hook quando ele começa a rodar.
 pub type StatusSink = Arc<dyn Fn(HookNotice) + Send + Sync>;
 
-/// A sessão em que um evento dispara: a thread, o checkout dela, a pasta dos textos grandes
-/// demais e quem vê os hooks rodando.
+/// A sessão em que um evento dispara: a thread, o checkout dela, o transcript, a pasta dos textos
+/// grandes demais e quem vê os hooks rodando.
 #[derive(Clone)]
 pub struct Session {
     /// O `session_id` dos hooks: o id da thread (I08).
     pub id: String,
     /// A raiz do checkout: o cwd do hook e o `CLAUDE_PROJECT_DIR`.
     pub root: PathBuf,
+    /// O JSONL da conversa, o `transcript_path` dos hooks (I20); sem ele, a entrada não tem o
+    /// campo.
+    pub transcript: Option<PathBuf>,
     /// A pasta da sessão, onde fica cada texto de hook acima do limite; sem ela, o texto é
     /// cortado.
     pub outputs: Option<PathBuf>,
@@ -88,6 +91,7 @@ impl fmt::Debug for Session {
             .debug_struct("Session")
             .field("id", &self.id)
             .field("root", &self.root)
+            .field("transcript", &self.transcript)
             .field("outputs", &self.outputs)
             .field("status", &self.status.is_some())
             .finish()
@@ -95,12 +99,13 @@ impl fmt::Debug for Session {
 }
 
 impl Session {
-    /// A sessão da thread `id`, com o checkout em `root`, sem pasta para os textos grandes demais
-    /// e sem ninguém vendo os hooks rodarem.
+    /// A sessão da thread `id`, com o checkout em `root`, sem transcript, sem pasta para os textos
+    /// grandes demais e sem ninguém vendo os hooks rodarem.
     pub fn new(id: impl Into<String>, root: impl Into<PathBuf>) -> Self {
         Self {
             id: id.into(),
             root: root.into(),
+            transcript: None,
             outputs: None,
             status: None,
         }
@@ -341,6 +346,12 @@ fn status(session: &Session, firing: &Firing, hook: &Hook, secrets: &[String]) {
 fn input(session: &Session, firing: &Firing) -> Vec<u8> {
     let mut input = Map::new();
     input.insert("session_id".to_owned(), session.id.clone().into());
+    if let Some(transcript) = &session.transcript {
+        input.insert(
+            "transcript_path".to_owned(),
+            transcript.display().to_string().into(),
+        );
+    }
     input.insert("cwd".to_owned(), session.root.display().to_string().into());
     input.insert("hook_event_name".to_owned(), firing.event.as_str().into());
     input.extend(firing.fields.clone());

@@ -3485,6 +3485,7 @@ dependencies = [
  "base64",
  "futures-util",
  "ignore",
+ "jiff",
  "pty-process",
  "regex",
  "reqwest",

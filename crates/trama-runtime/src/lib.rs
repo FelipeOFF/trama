@@ -90,6 +90,10 @@
 //! resource lido do servidor antes de o prompt ser gravado, e um resource que não pôde ser lido
 //! recusa o prompt com [`RuntimeError::ResourceRefused`] (I39).
 //!
+//! A thread é a sessão dos hooks: o `session_id` é o id dela, e o `transcript_path` aponta para
+//! [`Instance::transcript`], um JSONL no formato do Claude Code que o processo que executa a thread
+//! acrescenta com as mensagens gravadas (I08, I20).
+//!
 //! O crate é assíncrono, sobre tokio: o runtime precisa ser aberto e usado dentro de um runtime
 //! tokio.
 
@@ -138,6 +142,7 @@ mod thread_title;
 mod threads;
 mod tool_batch;
 mod tools;
+mod transcript;
 mod turn;
 mod turn_end;
 
