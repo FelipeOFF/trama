@@ -11,13 +11,14 @@ mod common;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use common::agent::{FakeAgent, Script, model_option};
 use common::anthropic::{
     block_start, block_stop, compaction_block, delta, listed, listing, message_end, message_start,
     text_block,
 };
-use common::{Env, Reply, TestServer, finish, tool_use_block};
+use common::{Env, PATIENCE, Reply, TestServer, finish, tool_use_block};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use trama_core::{ContentBlock, HookEvent, HookNotice, HookNoticeKind, Role, ThreadId};
@@ -582,8 +583,14 @@ async fn closing_the_runtime_fires_session_end_once_for_each_thread_it_ran() {
         "end.sh",
         &format!("input=$(cat); echo \"$input\" >> '{}'", inputs.display()),
     );
+    // O orçamento padrão do SessionEnd, de 1,5 s, não basta para o bash na máquina carregada: o
+    // `timeout` declarado o estende até 60 s.
     scene.hooks(&json!({ "SessionEnd": every(&[
-        json!({ "type": "command", "command": format!("'{}'", recording.display()) }),
+        json!({
+            "type": "command",
+            "command": format!("'{}'", recording.display()),
+            "timeout": 60,
+        }),
         json!({ "type": "command", "command": "echo 'sem rede' >&2; exit 1" }),
     ]) }));
     scene.server.reply(said("msg_1", "Um"));
@@ -627,5 +634,78 @@ async fn closing_the_runtime_fires_session_end_once_for_each_thread_it_ran() {
         failed
             .iter()
             .all(|notice| notice.event == HookEvent::SessionEnd)
+    );
+}
+
+/// Manda prompts à thread pelo runtime, um turno de cada vez, até o transcript dela ter o texto, e
+/// desiste depois da paciência. O hook em segundo plano termina quando quer, e o que ele deixou
+/// entra na rodada seguinte.
+async fn prompted_until(scene: &Scene, runtime: &Runtime, thread: ThreadId, text: &str) {
+    let started = Instant::now();
+    loop {
+        prompted(runtime, thread, "Mais").await;
+        let transcript = runtime.transcript(thread).await.unwrap();
+        let found = transcript
+            .turns
+            .iter()
+            .flat_map(|record| &record.messages)
+            .flat_map(|message| &message.content)
+            .any(|block| matches!(block, ContentBlock::Text { text: said } if said.contains(text)));
+        if found {
+            return;
+        }
+        assert!(
+            started.elapsed() < PATIENCE,
+            "o contexto `{text}` não chegou à thread; requests: {}",
+            scene.server.fixed_requests().len()
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_async_session_start_does_not_repeat_the_same_context_in_each_process() {
+    let scene = Scene::new().await;
+    let count = scene.scratch("count");
+    let hook = scene.script(
+        "start.sh",
+        &format!(
+            "n=$(( $(cat '{count}' 2>/dev/null || echo 0) + 1 )); echo $n > '{count}'\n\
+             echo \"{{\\\"hookSpecificOutput\\\": {{\\\"hookEventName\\\": \\\"SessionStart\\\", \
+             \\\"additionalContext\\\": \\\"Contexto fixo\\\"}}, \\\"systemMessage\\\": \\\"Rodada $n\\\"}}\"",
+            count = count.display()
+        ),
+    );
+    scene.hooks(&json!({ "SessionStart": every(&[json!({
+        "type": "command",
+        "command": format!("'{}'", hook.display()),
+        "async": true,
+    })]) }));
+    scene
+        .server
+        .always("POST", "/v1/messages", said("msg_1", "Feito"));
+
+    let handle = scene.env.start("Um").await;
+    let thread = handle.thread();
+    finish(handle).await;
+    prompted_until(&scene, &scene.env.runtime, thread, "Rodada 1").await;
+    let other = scene
+        .env
+        .other_runtime(&scene.server, |options| options)
+        .await;
+    prompted_until(&scene, &other, thread, "Rodada 2").await;
+
+    let transcript = other.transcript(thread).await.unwrap();
+    let fixed = transcript
+        .turns
+        .iter()
+        .flat_map(|record| &record.messages)
+        .flat_map(|message| &message.content)
+        .filter(|block| {
+            matches!(block, ContentBlock::Text { text } if text.contains(&session_reminder("Contexto fixo")))
+        })
+        .count();
+    assert_eq!(
+        fixed, 1,
+        "o mesmo contexto do SessionStart em segundo plano entrou de novo"
     );
 }

@@ -14,7 +14,8 @@
 //! acompanha o turno em [`TurnEvent::Hook`] assim que o hook termina, também sem os valores do
 //! cofre com a redação ligada (I51). Quem dispara guarda os avisos no transcript, junto do que o
 //! evento mudou. Os hooks em segundo plano deixam o que respondem no motor, e [`deliver_later`]
-//! grava isso antes do request da rodada seguinte, na mesma thread.
+//! grava isso antes do request da rodada seguinte, na mesma thread, menos o contexto de um
+//! `SessionStart` que a thread já tem.
 
 use std::collections::HashSet;
 use std::ffi::OsString;
@@ -25,7 +26,7 @@ use tokio::sync::mpsc;
 use trama_core::{ContentBlock, HookEvent, HookNoticeKind, Role, ThreadId, WorkspaceId};
 use trama_db::SkillInvocation;
 use trama_extensions::{ClaudeSettings, Homes, HookCatalog, HookOrigin, SourcedHook};
-use trama_hooks::{Engine, Firing, Handler, Outcome, Session};
+use trama_hooks::{Engine, Firing, Handler, Later, Outcome, Session};
 use trama_llm::{CancellationToken, credentials};
 
 use crate::bridge::Bridge;
@@ -479,6 +480,7 @@ pub async fn deliver_later(context: &TurnContext) -> Result<(), RuntimeError> {
         .inner
         .hooks
         .take_later(&context.turn.thread_id.to_string());
+    drop_repeated_starts(context, &mut later).await?;
     let redactions = context.inner.secrets.redactions();
     later.notices = std::mem::take(&mut later.notices)
         .into_iter()
@@ -507,6 +509,62 @@ pub async fn deliver_later(context: &TurnContext) -> Result<(), RuntimeError> {
             db.append_message(turn, Role::User, content.clone(), version)
         })
         .await?;
+    Ok(())
+}
+
+/// Tira do que os hooks em segundo plano deixaram o contexto de um `SessionStart` que a thread já
+/// tem, com o aviso dele. O `SessionStart` roda de novo em cada processo que retoma a thread, e,
+/// como no Claude Code, o hook em segundo plano não repete o mesmo texto.
+async fn drop_repeated_starts(
+    context: &TurnContext,
+    later: &mut Later,
+) -> Result<(), RuntimeError> {
+    if !later
+        .context
+        .iter()
+        .any(|(event, _)| *event == HookEvent::SessionStart)
+    {
+        return Ok(());
+    }
+    let thread = context.turn.thread_id;
+    let transcript = context
+        .inner
+        .db
+        .run(move |db| db.load_transcript(thread))
+        .await?;
+    let mut seen: Vec<String> = transcript
+        .turns
+        .into_iter()
+        .flat_map(|record| record.messages)
+        .flat_map(|message| message.content)
+        .filter_map(|block| match block {
+            ContentBlock::Text { text } => Some(text),
+            _ => None,
+        })
+        .collect();
+    let mut repeated = Vec::new();
+    later.context.retain(|(event, text)| {
+        if *event != HookEvent::SessionStart {
+            return true;
+        }
+        let wrapped = reminder(*event, text);
+        if seen.iter().any(|known| known.contains(&wrapped)) {
+            repeated.push(text.clone());
+            return false;
+        }
+        seen.push(wrapped);
+        true
+    });
+    for text in repeated {
+        let found = later.notices.iter().position(|notice| {
+            notice.event == HookEvent::SessionStart
+                && notice.kind == HookNoticeKind::Context
+                && notice.text == text
+        });
+        if let Some(position) = found {
+            later.notices.remove(position);
+        }
+    }
     Ok(())
 }
 

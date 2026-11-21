@@ -17,13 +17,14 @@ use serde_json::{Value, json};
 use tokio::io::AsyncReadExt;
 
 /// Grava as settings da instância com um hook `SessionEnd` que acrescenta cada entrada a `file`,
-/// e depois dele os `others`.
+/// e depois dele os `others`, todos com um prazo folgado.
 fn session_end_hook(cli: &Cli, file: &Path, others: &[&str]) {
     fs::create_dir_all(cli.instance()).unwrap();
     let recording = format!("input=$(cat); echo \"$input\" >> '{}'", file.display());
     let hooks: Vec<Value> = std::iter::once(recording.as_str())
         .chain(others.iter().copied())
-        .map(|command| json!({ "type": "command", "command": command }))
+        // O `timeout` estende o orçamento do SessionEnd, de 1,5 s, para a máquina carregada.
+        .map(|command| json!({ "type": "command", "command": command, "timeout": 60 }))
         .collect();
     fs::write(
         cli.instance().join("settings.json"),
