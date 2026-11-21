@@ -9,19 +9,19 @@
 //! enquanto o arquivo não mudar, e um processo novo pergunta de novo no primeiro turno dela, até um
 //! hook deixá-la passar.
 //!
-//! Fora de uma rodada, o arquivo que tem a versão barrada também vale na versão aceita
-//! ([`overlay`]); uma mudança que a rodada ainda não decidiu vale como está, como antes da I69.
+//! A comparação vale também fora de uma rodada, sempre que o Trama vai carregar hooks (I70): a
+//! thread que ainda vai nascer não tem versão aceita, e o arquivo vale como está.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use serde_json::{Map, Value};
+use tokio::sync::OwnedMutexGuard;
 use trama_core::ThreadId;
 use trama_db::{AcceptedSettings, DbError};
 use trama_extensions::{ClaudeFile, ClaudeFiles};
 
-use crate::round::TurnContext;
 use crate::runtime::Inner;
 use crate::settings::{Scope, Source};
 use crate::{RuntimeError, Settings};
@@ -77,6 +77,25 @@ impl Barred {
     }
 }
 
+/// A conferência das settings de cada thread neste processo, uma de cada vez: a rodada e um hook
+/// de fora dela não decidem a mesma mudança duas vezes.
+#[derive(Debug, Default)]
+pub struct Checks(Mutex<HashMap<ThreadId, Arc<tokio::sync::Mutex<()>>>>);
+
+impl Checks {
+    /// Espera a vez da thread e a guarda até o fim da conferência.
+    pub async fn turn(&self, thread: ThreadId) -> OwnedMutexGuard<()> {
+        let lock = Arc::clone(
+            self.0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .entry(thread)
+                .or_default(),
+        );
+        lock.lock_owned().await
+    }
+}
+
 /// O nome da fonte no banco.
 const fn key(source: &Source) -> &'static str {
     match source {
@@ -89,26 +108,6 @@ const fn key(source: &Source) -> &'static str {
         Source::Claude(ClaudeFile::McpProject(_)) => "mcp_project",
         Source::Claude(ClaudeFile::McpUser(_)) => "mcp_user",
     }
-}
-
-/// A fonte do arquivo pelo nome dela no banco, com o checkout da thread; `None` num nome que este
-/// binário não conhece.
-fn source(key: &str, file: &Path, checkout: &Path) -> Option<Source> {
-    let file = file.to_path_buf();
-    Some(match key {
-        "instance" => Source::Trama(Scope::Instance),
-        "workspace" => Source::Trama(Scope::Workspace),
-        "claude_local" => Source::Claude(ClaudeFile::Local(file)),
-        "claude_project" => Source::Claude(ClaudeFile::Project(file)),
-        "claude_user" => Source::Claude(ClaudeFile::User(file)),
-        "mcp_local" => Source::Claude(ClaudeFile::McpLocal {
-            file,
-            checkout: checkout.to_path_buf(),
-        }),
-        "mcp_project" => Source::Claude(ClaudeFile::McpProject(file)),
-        "mcp_user" => Source::Claude(ClaudeFile::McpUser(file)),
-        _ => return None,
-    })
 }
 
 /// A versão de agora de cada arquivo que a rodada lê: os do Trama e os do Claude Code que valem;
@@ -131,27 +130,33 @@ fn current(
     trama.chain(claude).collect()
 }
 
-/// As versões que a thread aceitou; nenhuma numa thread que ainda não está no banco.
-async fn accepted(inner: &Inner, thread: ThreadId) -> Result<Vec<AcceptedSettings>, RuntimeError> {
+/// As versões que a thread aceitou; `None` numa thread que ainda não está no banco.
+async fn accepted(
+    inner: &Inner,
+    thread: ThreadId,
+) -> Result<Option<Vec<AcceptedSettings>>, RuntimeError> {
     inner
         .db
         .run(move |db| match db.accepted_settings(thread) {
-            Err(DbError::NotFound { .. }) => Ok(Vec::new()),
-            accepted => accepted,
+            Err(DbError::NotFound { .. }) => Ok(None),
+            accepted => accepted.map(Some),
         })
         .await
 }
 
-/// Compara a versão de agora de cada arquivo com a que a thread aceitou e devolve as settings da
-/// rodada e as mudanças para o `ConfigChange`. Um arquivo que a thread ainda não aceitou é aceito
-/// como está, e um que tem de novo a versão que ela barrou neste processo fica na aceita.
+/// Compara a versão de agora de cada arquivo com a que a thread aceitou e devolve as settings que
+/// valem e as mudanças para o `ConfigChange`. Um arquivo que a thread ainda não aceitou é aceito
+/// como está, e um que tem de novo a versão que ela barrou neste processo fica na aceita. Numa
+/// thread que ainda vai nascer, nada muda.
 pub async fn perceive(
-    context: &TurnContext,
+    inner: &Inner,
+    thread: ThreadId,
     mut settings: Settings,
     claude: &ClaudeFiles,
 ) -> Result<(Settings, Vec<Changed>), RuntimeError> {
-    let thread = context.turn.thread_id;
-    let known = accepted(&context.inner, thread).await?;
+    let Some(known) = accepted(inner, thread).await? else {
+        return Ok((settings, Vec::new()));
+    };
     let mut fresh = Vec::new();
     let mut changed = Vec::new();
     for (source, file, current) in current(&settings, claude) {
@@ -161,7 +166,7 @@ pub async fn perceive(
         match found {
             None => fresh.push((source, file, current)),
             Some(accepted) if accepted.settings == current => {}
-            Some(accepted) if context.inner.barred.holds(thread, &source, &file, &current) => {
+            Some(accepted) if inner.barred.holds(thread, &source, &file, &current) => {
                 settings = settings.replacing(&source, &file, &accepted.settings);
             }
             Some(accepted) => changed.push(Changed {
@@ -172,7 +177,7 @@ pub async fn perceive(
             }),
         }
     }
-    accept(&context.inner, thread, fresh).await?;
+    accept(inner, thread, fresh).await?;
     Ok((settings, changed))
 }
 
@@ -206,7 +211,7 @@ pub async fn accept(
 }
 
 /// Grava que um hook barrou a mudança na thread: o processo não pergunta de novo pela mesma
-/// versão, e os hooks de fora de uma rodada, também em outro processo, seguem com a aceita.
+/// versão, e a versão barrada fica gravada ao lado da aceita.
 pub async fn bar(inner: &Inner, thread: ThreadId, change: &Changed) -> Result<(), RuntimeError> {
     inner.barred.bar(thread, change);
     let (source, file, barred) = (
@@ -220,41 +225,4 @@ pub async fn bar(inner: &Inner, thread: ThreadId, change: &Changed) -> Result<()
             db.bar_settings(thread, source, &file, &barred, version)
         })
         .await
-}
-
-/// As settings com a versão aceita de cada arquivo que tem agora a versão que um hook barrou na
-/// thread, para os hooks de fora de uma rodada não rodarem a mudança barrada.
-pub async fn overlay(
-    inner: &Inner,
-    thread: ThreadId,
-    checkout: &Path,
-    mut settings: Settings,
-) -> Result<Settings, RuntimeError> {
-    for accepted in accepted(inner, thread).await? {
-        let Some(barred) = &accepted.barred else {
-            continue;
-        };
-        let Some(source) = source(&accepted.source, &accepted.file, checkout) else {
-            continue;
-        };
-        if now(&settings, &source, &accepted.file).as_ref() == Some(barred) {
-            settings = settings.replacing(&source, &accepted.file, &accepted.settings);
-        }
-    }
-    Ok(settings)
-}
-
-/// A versão de agora do arquivo nas settings; `None` num arquivo do Claude Code que não vale ou
-/// num do Trama fora das camadas.
-fn now(settings: &Settings, source: &Source, file: &Path) -> Option<Map<String, Value>> {
-    match source {
-        Source::Trama(_) => settings
-            .files()
-            .find(|(_, layer, _)| *layer == file)
-            .map(|(_, _, values)| values.clone()),
-        Source::Claude(claude) => {
-            let read = settings.claude().read(vec![claude.clone()]);
-            read.files.into_iter().next()?.1.ok()
-        }
-    }
 }

@@ -29,7 +29,7 @@ use crate::instruction_hooks;
 use crate::round::TurnContext;
 use crate::runtime::Inner;
 use crate::transcript;
-use crate::turn_end::{declares, thread_hooks};
+use crate::turn_end::{ThreadHooks, declares, thread_hooks};
 use crate::{Runtime, RuntimeError};
 
 /// O `reason` do `SessionEnd` no fechamento do runtime: o do Claude Code fora da saída pelo prompt
@@ -219,7 +219,8 @@ impl Runtime {
     }
 }
 
-/// Dispara o `SessionEnd` da thread com os hooks que as settings dela têm agora.
+/// Dispara o `SessionEnd` da thread com os hooks que as settings dela têm agora, depois do
+/// `ConfigChange` de uma mudança que ela ainda não aceitou, e devolve os avisos dos dois.
 async fn end(
     inner: &Inner,
     thread: ThreadId,
@@ -227,8 +228,16 @@ async fn end(
 ) -> Result<Vec<HookNotice>, RuntimeError> {
     let workspace = (place.root, place.settings_root.as_deref());
     let silent = mpsc::unbounded_channel().0;
-    let Some(hooks) = thread_hooks(inner, thread, workspace, silent).await? else {
-        return Ok(Vec::new());
+    let ThreadHooks { hooks, notices } = thread_hooks(inner, thread, workspace, silent).await?;
+    let mut shown: Vec<HookNotice> = notices
+        .into_iter()
+        .filter_map(|block| match block {
+            ContentBlock::Hook(notice) => Some(notice),
+            _ => None,
+        })
+        .collect();
+    let Some(hooks) = hooks else {
+        return Ok(shown);
     };
     let mut fields = Map::new();
     fields.insert("reason".to_owned(), END_REASON.into());
@@ -238,5 +247,6 @@ async fn end(
         aliases: Vec::new(),
         fields,
     };
-    Ok(hooks.fire(&firing, &CancellationToken::new()).await.notices)
+    shown.extend(hooks.fire(&firing, &CancellationToken::new()).await.notices);
+    Ok(shown)
 }

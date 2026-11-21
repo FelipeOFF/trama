@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Map;
 use tokio::sync::mpsc;
-use trama_core::{ContentBlock, HookEvent, HookNotice, ModelRef, Role, ThreadId};
+use trama_core::{ContentBlock, HookEvent, ModelRef, Role, ThreadId};
 use trama_hooks::Firing;
 use trama_llm::CancellationToken;
 
@@ -23,7 +23,7 @@ use crate::model;
 use crate::round::TurnContext;
 use crate::runtime::Inner;
 use crate::transcript;
-use crate::turn_end::{append, declares, thread_hooks};
+use crate::turn_end::{ThreadHooks, append, declares, thread_hooks};
 use crate::{ModelSpec, RuntimeError, Settings, TurnEvent};
 
 /// O `source` da troca: a pessoa pediu o modelo no prompt, como no `/model` do Claude Code.
@@ -35,7 +35,8 @@ const SOURCE: &str = "command";
 pub struct Switch {
     /// O modelo pedido, ou nenhum quando um hook manteve o modelo da thread.
     pub requested: Option<ModelSpec>,
-    pub notices: Vec<HookNotice>,
+    /// Os avisos do `ConfigChange` que a conferência das settings disparou e os dos hooks.
+    pub notices: Vec<ContentBlock>,
 }
 
 /// Dispara o `PreModelSwitch` do prompt que pede o modelo `requested` à thread que está no modelo
@@ -59,22 +60,20 @@ pub async fn requested(
     let to = model::choose(&inner.providers, &settings, None, Some(to))
         .await?
         .spec;
-    let hooks = if switches(&settings, from, &to)? {
+    let ThreadHooks { hooks, mut notices } = if switches(&settings, from, &to)? {
         thread_hooks(inner, thread, (root, workspace_root), events).await?
     } else {
-        None
+        ThreadHooks::default()
     };
     let Some(hooks) = hooks else {
-        return Ok(Switch {
-            requested,
-            notices: Vec::new(),
-        });
+        return Ok(Switch { requested, notices });
     };
     let firing = firing(HookEvent::PreModelSwitch, from, &to);
     let outcome = hooks.fire(&firing, &CancellationToken::new()).await;
+    notices.extend(outcome.notices.into_iter().map(ContentBlock::Hook));
     Ok(Switch {
         requested: outcome.refusal.is_none().then_some(to),
-        notices: outcome.notices,
+        notices,
     })
 }
 

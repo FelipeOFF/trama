@@ -927,14 +927,13 @@ async fn a_change_barred_in_a_thread_stays_barred_in_the_next_process_until_a_ho
     scene.terminal_turn("toolu_a");
     prompted(&scene.env.runtime, thread, "Dois").await;
     assert_eq!(
-        (scene.runs("change"), scene.runs("novo")),
-        (1, 0),
-        "a mudança não foi barrada uma vez"
-    );
-    assert_eq!(
-        scene.runs("envio"),
-        1,
-        "a mudança que a rodada ainda não decidiu não valeu fora dela"
+        (
+            scene.runs("change"),
+            scene.runs("novo"),
+            scene.runs("envio")
+        ),
+        (1, 0, 0),
+        "a mudança não foi barrada uma vez antes do UserPromptSubmit"
     );
 
     let other = scene
@@ -949,7 +948,7 @@ async fn a_change_barred_in_a_thread_stays_barred_in_the_next_process_until_a_ho
             scene.runs("novo"),
             scene.runs("envio")
         ),
-        (2, 0, 1),
+        (2, 0, 0),
         "o processo novo não perguntou de novo, ou a mudança barrada passou a valer"
     );
 
@@ -982,4 +981,134 @@ async fn a_change_barred_in_a_thread_stays_barred_in_the_next_process_until_a_ho
         (3, 2, 2),
         "a thread nova não começou do arquivo como está"
     );
+}
+
+impl Scene {
+    /// Começa uma thread em que o modelo responde e para, e devolve o id dela.
+    async fn idle_thread(&self, text: &str) -> ThreadId {
+        self.server.reply(said("msg_ociosa", "Pronto"));
+        let handle = self.env.start(text).await;
+        let thread = handle.thread();
+        finish(handle).await;
+        thread
+    }
+
+    /// Começa uma thread em que o agente acrescenta `hook` ao evento nas settings do workspace pela
+    /// `trama_settings`, e devolve o id dela.
+    async fn agent_adds_hook(&self, event: &str, hook: &Value) -> ThreadId {
+        let add = set(&format!("/hooks/{event}"), hook, "workspace");
+        self.server
+            .reply(calls("toolu_hook", "trama_settings", &add));
+        self.server.reply(said("msg_hook", "Pronto"));
+        let handle = self.env.start("Acrescente um hook").await;
+        let thread = handle.thread();
+        finish(handle).await;
+        thread
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_prompt_hook_the_agent_adds_never_runs_when_a_config_change_hook_bars_it() {
+    let scene = Scene::new().await;
+    scene.hooks(&json!({ "ConfigChange": every(&[refusing(&scene, "barred", "Não aprovado")]) }));
+    let other = scene.idle_thread("Um").await;
+    let hook = every(&[scene.recording("novo")]);
+    let thread = scene.agent_adds_hook("UserPromptSubmit", &hook).await;
+    assert_eq!(
+        scene.runs("barred"),
+        1,
+        "a rodada seguinte não barrou o hook"
+    );
+
+    scene.server.reply(said("msg_2", "Dois"));
+    prompted(&scene.env.runtime, other, "Dois").await;
+    scene.server.reply(said("msg_3", "Três"));
+    prompted(&scene.env.runtime, thread, "Três").await;
+
+    assert_eq!(scene.runs("novo"), 0, "o hook barrado rodou");
+    assert_eq!(
+        scene.runs("barred"),
+        2,
+        "o ConfigChange não disparou uma vez em cada thread"
+    );
+    assert_eq!(
+        recorded(&scene, other),
+        [SettingsChange {
+            file: scene.project().join(".trama/settings.json"),
+            scope: SettingsChangeScope::Workspace,
+            keys: vec![changed("hooks.UserPromptSubmit", hook)],
+            barred: true,
+        }]
+    );
+}
+
+/// O evento e a thread de cada entrada que os hooks gravaram.
+fn fired(entries: &[Value]) -> Vec<(String, String)> {
+    entries
+        .iter()
+        .map(|entry| {
+            (
+                entry["hook_event_name"].as_str().unwrap().to_owned(),
+                entry["session_id"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_that_passes_before_a_prompt_hook_counts_at_once_and_fires_only_once() {
+    let scene = Scene::new().await;
+    scene.hooks(&json!({ "ConfigChange": every(&[scene.recording("seen")]) }));
+    let other = scene.idle_thread("Um").await;
+    let thread = scene
+        .agent_adds_hook("UserPromptSubmit", &every(&[scene.recording("seen")]))
+        .await;
+
+    scene.server.reply(said("msg_2", "Dois"));
+    prompted(&scene.env.runtime, other, "Dois").await;
+    scene.server.reply(said("msg_3", "Três"));
+    prompted(&scene.env.runtime, thread, "Três").await;
+
+    let event = |name: &str, thread: ThreadId| (name.to_owned(), thread.to_string());
+    assert_eq!(
+        fired(&entries(&scene.log("seen"))),
+        [
+            event("ConfigChange", thread),
+            event("ConfigChange", other),
+            event("UserPromptSubmit", other),
+            event("UserPromptSubmit", thread),
+        ],
+        "a mudança não passou pelo ConfigChange antes do hook, não valeu na hora ou disparou duas \
+         vezes"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_end_hook_the_agent_adds_never_runs_when_a_config_change_hook_bars_it() {
+    let scene = Scene::new().await;
+    scene.hooks(&json!({ "ConfigChange": every(&[refusing(&scene, "barred", "Não aprovado")]) }));
+    let other = scene.idle_thread("Um").await;
+    scene
+        .agent_adds_hook("SessionEnd", &every(&[scene.recording("novo")]))
+        .await;
+
+    let notices = scene.env.runtime.close().await;
+
+    assert_eq!(scene.runs("novo"), 0, "o hook barrado rodou");
+    let barred: Vec<String> = entries(&scene.log("barred"))
+        .iter()
+        .map(|entry| entry["session_id"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(
+        barred.last(),
+        Some(&other.to_string()),
+        "o ConfigChange não disparou antes do SessionEnd da outra thread"
+    );
+    assert_eq!(barred.len(), 2, "o ConfigChange disparou de novo");
+    let blocked = notices.iter().any(|notice| {
+        notice.event == HookEvent::ConfigChange
+            && notice.kind == HookNoticeKind::Blocked
+            && notice.text == "Não aprovado"
+    });
+    assert!(blocked, "o bloqueio não avisou: {notices:#?}");
 }

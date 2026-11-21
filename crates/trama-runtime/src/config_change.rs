@@ -1,73 +1,146 @@
-//! O `ConfigChange` no turno de provider (I42 e I46 do grill do M4b).
+//! O `ConfigChange` (I42, I46, I69 e I70 do grill do M4b).
 //!
-//! No começo de cada rodada, o turno relê as settings (H53), e cada arquivo de settings cuja versão
-//! que vale é outra que a aceita pela thread ([`crate::thread_settings`]) dispara o `ConfigChange`,
-//! com o `source` do Claude Code e o `file_path`. O `source` é `user_settings` no arquivo da instância, no `~/.claude/settings.json` e
-//! no `mcpServers` do topo do `~/.claude.json`; `project_settings` no do workspace, no
-//! `.claude/settings.json` e no `.mcp.json`; e `local_settings` no `.claude/settings.local.json` e
-//! no escopo local do `~/.claude.json`, como os escopos do Claude Code. Dos arquivos do Claude Code
-//! conta só a parte que o Trama lê. A mudança pode vir da `trama_settings`, de uma edição de
-//! arquivo do agente ou da pessoa. Os hooks que decidem são os da versão de antes, para uma
-//! mudança que desliga os hooks, ou que tira o hook que a barraria, não escapar dele. A mudança que
-//! passa vira a versão aceita. Um bloqueio mantém a thread na versão aceita, com um aviso, até o
-//! arquivo mudar de novo ou, num processo novo, até um hook deixar a mudança passar (I69).
+//! Sempre que o Trama vai carregar hooks, no começo de cada rodada (H53) e fora dela, como antes do
+//! `UserPromptSubmit`, do `SessionEnd` e dos outros ([`crate::turn_end::thread_hooks`]), ele relê
+//! as settings ([`check`]), e cada arquivo de settings cuja versão que vale é outra que a aceita
+//! pela thread ([`crate::thread_settings`]) dispara o `ConfigChange`, com o `source` do Claude Code
+//! e o `file_path`. O `source` é `user_settings` no arquivo da instância, no
+//! `~/.claude/settings.json` e no `mcpServers` do topo do `~/.claude.json`; `project_settings` no
+//! do workspace, no `.claude/settings.json` e no `.mcp.json`; e `local_settings` no
+//! `.claude/settings.local.json` e no escopo local do `~/.claude.json`, como os escopos do Claude
+//! Code. Dos arquivos do Claude Code conta só a parte que o Trama lê. A mudança pode vir da
+//! `trama_settings`, de uma edição de arquivo do agente ou da pessoa. Os hooks que decidem são os
+//! da versão de antes, para uma mudança que desliga os hooks, ou que tira o hook que a barraria,
+//! não escapar dele. A mudança que passa vira a versão aceita e vale na hora, já para o hook que ia
+//! carregar. Um bloqueio mantém a thread na versão aceita, com um aviso, até o arquivo mudar de
+//! novo ou, num processo novo, até um hook deixar a mudança passar (I69). A conferência de uma
+//! thread roda uma de cada vez no processo, para a mesma mudança não disparar duas vezes.
 //!
 //! Uma mudança nos hooks, no `disableAllHooks` ou nos servidores de `mcp.servers` (o `mcpServers`,
-//! nos arquivos do Claude Code) vira também um aviso, no transcript e para quem acompanha o turno,
-//! com o valor novo de cada evento, da chave e de cada servidor, para a pessoa ver o comando que
-//! vai rodar. O valor sai redigido como a `trama_settings` o mostra e sem os valores do cofre, e o
-//! aviso diz se a mudança foi barrada.
+//! nos arquivos do Claude Code) vira também um aviso, no transcript e para quem acompanha, com o
+//! valor novo de cada evento, da chave e de cada servidor, para a pessoa ver o comando que vai
+//! rodar. O valor sai redigido como a `trama_settings` o mostra e sem os valores do cofre, e o
+//! aviso diz se a mudança foi barrada. Na rodada, o aviso fica no turno; fora dela, com o que quem
+//! carrega os hooks grava, como o prompt.
 
 use std::collections::BTreeSet;
+use std::path::Path;
 use std::sync::Arc;
 
 use serde_json::{Map, Value};
+use tokio::sync::mpsc;
 use trama_core::{
-    ChangedSetting, ContentBlock, HookEvent, Role, SettingsChange, SettingsChangeScope,
+    ChangedSetting, ContentBlock, HookEvent, SettingsChange, SettingsChangeScope, ThreadId,
 };
-use trama_extensions::ClaudeFile;
+use trama_extensions::{ClaudeFile, ClaudeFiles, Homes};
 use trama_hooks::{Firing, Outcome};
+use trama_llm::CancellationToken;
 
-use crate::hooks::{self, DISABLE_ALL_HOOKS_SETTING, HOOKS_SETTING, Hooks};
+use crate::hook_mcp::HookMcp;
+use crate::hooks::{self, DISABLE_ALL_HOOKS_SETTING, HOOKS_SETTING, Hooks, Warned};
 use crate::round::TurnContext;
+use crate::runtime::Inner;
 use crate::settings::{Scope, Source};
 use crate::thread_settings::{self, Changed};
 use crate::tools::redacted;
 use crate::turn_end::{self, declares};
-use crate::{RuntimeError, Settings, TurnEvent};
+use crate::{RuntimeError, Settings, TurnEvent, plugins};
 
-/// Dispara o `ConfigChange` de cada arquivo que mudou e devolve as settings da rodada, com a
-/// versão anterior dos arquivos cuja mudança um hook barrou.
-pub async fn perceive(
-    context: &TurnContext,
+/// Onde a conferência das settings roda: a thread, o checkout dela, quem acompanha, o cancelamento
+/// dos hooks, os tipos de hook já avisados e o MCP que os hooks veem; sem ele, fora de uma rodada,
+/// o MCP sobe só para um hook `mcp_tool`.
+pub struct Check<'a> {
+    pub inner: &'a Inner,
+    pub thread: ThreadId,
+    pub root: &'a Path,
+    pub events: &'a mpsc::UnboundedSender<TurnEvent>,
+    pub cancel: &'a CancellationToken,
+    pub warned: &'a Warned,
+    pub mcp: Option<&'a HookMcp>,
+}
+
+impl<'a> Check<'a> {
+    /// A conferência no começo de uma rodada do turno.
+    pub fn round(context: &'a TurnContext) -> Self {
+        Self {
+            inner: &context.inner,
+            thread: context.turn.thread_id,
+            root: &context.root,
+            events: &context.events,
+            cancel: &context.cancel,
+            warned: &context.hook_warnings,
+            mcp: Some(&context.mcp),
+        }
+    }
+
+    /// Manda o evento a quem acompanha. Quem consome pode ter parado de ler.
+    fn notify(&self, event: TurnEvent) {
+        let _ = self.events.send(event);
+    }
+}
+
+/// Confere as settings da thread antes de carregar hooks: fixa a versão dos arquivos do Claude
+/// Code, compara cada arquivo com a versão aceita e dispara o `ConfigChange` dos que mudaram.
+/// Devolve as settings que valem, com a versão aceita dos arquivos cuja mudança um hook barrou, e
+/// o que vai para o transcript, uma lista por mudança.
+pub async fn check(
+    check: &Check<'_>,
+    settings: Settings,
+) -> Result<(Settings, Vec<Vec<ContentBlock>>), RuntimeError> {
+    let (settings, claude) = pin_claude(check.inner, check.root, settings);
+    let _turn = check.inner.checks.turn(check.thread).await;
+    let (settings, changed) =
+        thread_settings::perceive(check.inner, check.thread, settings, &claude).await?;
+    if changed.is_empty() {
+        return Ok((settings, Vec::new()));
+    }
+    decide(check, settings, changed).await
+}
+
+/// As settings com a versão dos arquivos do Claude Code do checkout fixada, e essa versão; nenhum
+/// arquivo com as fontes do Claude Code desligadas.
+fn pin_claude(inner: &Inner, root: &Path, settings: Settings) -> (Settings, ClaudeFiles) {
+    if !plugins::claude_code_enabled(&settings) {
+        return (settings, ClaudeFiles::default());
+    }
+    let homes = inner.home.as_deref().map(Homes::new);
+    let files = settings.claude_files(homes.as_ref(), Some(root));
+    (settings.pinning(files.clone()), files)
+}
+
+/// Dispara o `ConfigChange` de cada arquivo que mudou e devolve as settings que valem, com a
+/// versão anterior dos arquivos cuja mudança um hook barrou, e o que vai para o transcript.
+async fn decide(
+    check: &Check<'_>,
     mut settings: Settings,
     changed: Vec<Changed>,
-) -> Result<Settings, RuntimeError> {
+) -> Result<(Settings, Vec<Vec<ContentBlock>>), RuntimeError> {
     let before = changed.iter().fold(settings.clone(), |before, change| {
         before.replacing(&change.source, &change.file, &change.previous)
     });
-    let hooks = deciding(context, &before).await?;
+    let hooks = deciding(check, &before).await?;
     let mut passed = Vec::new();
+    let mut recorded = Vec::new();
     for change in changed {
         let outcome = match &hooks {
-            Some(hooks) => hooks.fire(&firing(&change), &context.cancel).await,
+            Some(hooks) => hooks.fire(&firing(&change), check.cancel).await,
             None => Outcome::default(),
         };
         let barred = outcome.refusal.is_some();
         if barred {
             tracing::warn!(file = %change.file.display(), "a ConfigChange hook barred a settings change; keeping the previous version");
-            thread_settings::bar(&context.inner, context.turn.thread_id, &change).await?;
+            thread_settings::bar(check.inner, check.thread, &change).await?;
             settings = settings.replacing(&change.source, &change.file, &change.previous);
-            context.notify(TurnEvent::SettingsRejected {
+            check.notify(TurnEvent::SettingsRejected {
                 problems: vec![format!(
                     "um hook ConfigChange barrou a mudança em {}",
                     change.file.display()
                 )],
             });
         }
-        let notice = notice(context, &change, barred);
+        let notice = notice(check.inner, &change, barred);
         if let Some(notice) = &notice {
-            context.notify(TurnEvent::SettingsChanged(notice.clone()));
+            check.notify(TurnEvent::SettingsChanged(notice.clone()));
         }
         let content: Vec<ContentBlock> = outcome
             .notices
@@ -76,45 +149,52 @@ pub async fn perceive(
             .chain(notice.map(ContentBlock::Settings))
             .collect();
         if !content.is_empty() {
-            turn_end::append(context, Role::User, content).await?;
+            recorded.push(content);
         }
         if !barred {
             passed.push((change.source, change.file, change.current));
         }
     }
-    thread_settings::accept(&context.inner, context.turn.thread_id, passed).await?;
-    Ok(settings)
+    thread_settings::accept(check.inner, check.thread, passed).await?;
+    Ok((settings, recorded))
 }
 
 /// Os hooks das settings de antes da mudança que decidem o `ConfigChange`, com os das skills
 /// invocadas na thread e o MCP da thread, para um hook `mcp_tool`; `None` sem nenhum hook do
 /// evento.
-async fn deciding(context: &TurnContext, before: &Settings) -> Result<Option<Hooks>, RuntimeError> {
-    let thread = context.turn.thread_id;
-    let skills = context
+async fn deciding(check: &Check<'_>, before: &Settings) -> Result<Option<Hooks>, RuntimeError> {
+    let thread = check.thread;
+    let skills = check
         .inner
         .db
         .run(move |db| db.skill_invocations(thread))
         .await?;
-    let mut list = hooks::list(before, context.inner.home.as_deref(), Some(&context.root));
-    hooks::add_skills(&mut list, &skills, &context.root);
+    let mut list = hooks::list(before, check.inner.home.as_deref(), Some(check.root));
+    hooks::add_skills(&mut list, &skills, check.root);
     if !declares(&list.catalog, HookEvent::ConfigChange) {
         return Ok(None);
     }
+    let mcp = match check.mcp {
+        Some(mcp) => Some(mcp.clone()),
+        None => turn_end::hook_mcp(check.inner, thread, check.root, &list.catalog, before).await,
+    };
     let hooks = Hooks::new(
-        &context.inner,
+        check.inner,
         Arc::new(list.catalog),
         thread,
-        context.root.clone(),
-        context.events.clone(),
-        Arc::clone(&context.hook_warnings),
+        check.root.to_path_buf(),
+        check.events.clone(),
+        Arc::clone(check.warned),
     );
-    Ok(hooks.map(|hooks| hooks.with_mcp(context.mcp.clone())))
+    Ok(match (hooks, mcp) {
+        (Some(hooks), Some(mcp)) => Some(hooks.with_mcp(mcp)),
+        (hooks, _) => hooks,
+    })
 }
 
 /// O aviso da mudança nos hooks, no `disableAllHooks` e nos servidores MCP do arquivo; `None`
 /// quando nenhum deles mudou.
-fn notice(context: &TurnContext, change: &Changed, barred: bool) -> Option<SettingsChange> {
+fn notice(inner: &Inner, change: &Changed, barred: bool) -> Option<SettingsChange> {
     let mut keys = Vec::new();
     members(&mut keys, &[HOOKS_SETTING], &[], change);
     let flag = |values: &Map<String, Value>| values.get(DISABLE_ALL_HOOKS_SETTING).cloned();
@@ -136,7 +216,7 @@ fn notice(context: &TurnContext, change: &Changed, barred: bool) -> Option<Setti
         keys,
         barred,
     };
-    Some(context.inner.secrets.redactions().settings_change(notice))
+    Some(inner.secrets.redactions().settings_change(notice))
 }
 
 /// O escopo do arquivo no aviso.

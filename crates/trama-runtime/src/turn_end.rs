@@ -20,27 +20,51 @@ use trama_hooks::{Firing, Handler};
 use trama_llm::CancellationToken;
 
 use crate::agents;
+use crate::config_change::{self, Check};
+use crate::hook_mcp::HookMcp;
 use crate::hooks::{self, Hooks};
 use crate::mcp;
 use crate::round::TurnContext;
 use crate::runtime::Inner;
-use crate::thread_settings;
-use crate::{RuntimeError, TurnEvent};
+use crate::{RuntimeError, Settings, TurnEvent};
 
 /// O começo do texto de uma falha do provider, antes do status e da mensagem dele.
 const API_ERROR: &str = "API Error: ";
 
-/// Os hooks da thread fora de uma rodada, das settings do workspace em `workspace_root` na versão
-/// que a thread aceitou de cada arquivo (I69) e das skills já invocadas nela, nenhuma numa thread que ainda vai nascer, com o checkout em `root`;
-/// `None` sem nenhum hook. Os avisos saem em `events`.
+/// Os hooks da thread fora de uma rodada e o que a conferência das settings deixou para o
+/// transcript.
+#[derive(Default)]
+pub struct ThreadHooks {
+    /// Os hooks; `None` sem nenhum.
+    pub hooks: Option<Hooks>,
+    /// Os avisos do `ConfigChange` e das mudanças nos hooks e no MCP, que quem carrega os hooks
+    /// grava com o que ele grava, como o prompt.
+    pub notices: Vec<ContentBlock>,
+}
+
+/// Os hooks da thread fora de uma rodada, das settings do workspace em `workspace_root` depois de
+/// conferi-las (I70): uma mudança que a thread ainda não aceitou passa antes pelo `ConfigChange`,
+/// e os hooks saem da versão que resultar. Entram os das skills já invocadas na thread, nenhuma
+/// numa thread que ainda vai nascer, com o checkout em `root`. Os avisos saem em `events`.
 pub async fn thread_hooks(
     inner: &Inner,
     thread: ThreadId,
     (root, workspace_root): (PathBuf, Option<&Path>),
     events: mpsc::UnboundedSender<TurnEvent>,
-) -> Result<Option<Hooks>, RuntimeError> {
+) -> Result<ThreadHooks, RuntimeError> {
     let settings = inner.live_settings(workspace_root)?;
-    let settings = thread_settings::overlay(inner, thread, &root, settings).await?;
+    let warned = hooks::Warned::default();
+    let cancel = CancellationToken::new();
+    let check = Check {
+        inner,
+        thread,
+        root: &root,
+        events: &events,
+        cancel: &cancel,
+        warned: &warned,
+        mcp: None,
+    };
+    let (settings, recorded) = config_change::check(&check, settings).await?;
     let skills = inner
         .db
         .run(move |db| match db.skill_invocations(thread) {
@@ -53,28 +77,33 @@ pub async fn thread_hooks(
     for problem in list.problems {
         tracing::debug!(%problem, "hook left out outside the turn");
     }
-    let calls_mcp = list
-        .catalog
+    let mcp = hook_mcp(inner, thread, &root, &list.catalog, &settings).await;
+    let hooks = Hooks::new(inner, Arc::new(list.catalog), thread, root, events, warned);
+    Ok(ThreadHooks {
+        hooks: match (hooks, mcp) {
+            (Some(hooks), Some(mcp)) => Some(hooks.with_mcp(mcp)),
+            (hooks, _) => hooks,
+        },
+        notices: recorded.into_iter().flatten().collect(),
+    })
+}
+
+/// O MCP da thread para os hooks `mcp_tool` do catálogo, das `settings`; `None` sem nenhum.
+pub async fn hook_mcp(
+    inner: &Inner,
+    thread: ThreadId,
+    root: &Path,
+    catalog: &HookCatalog,
+    settings: &Settings,
+) -> Option<HookMcp> {
+    let calls_mcp = catalog
         .sourced()
         .iter()
         .any(|sourced| matches!(sourced.hook.handler, Handler::McpTool(_)));
-    let mcp = if calls_mcp {
-        Some(mcp::hook_mcp(inner, thread, &root, &settings).await)
-    } else {
-        None
-    };
-    let hooks = Hooks::new(
-        inner,
-        Arc::new(list.catalog),
-        thread,
-        root,
-        events,
-        hooks::Warned::default(),
-    );
-    Ok(match (hooks, mcp) {
-        (Some(hooks), Some(mcp)) => Some(hooks.with_mcp(mcp)),
-        (hooks, _) => hooks,
-    })
+    if !calls_mcp {
+        return None;
+    }
+    Some(mcp::hook_mcp(inner, thread, root, settings).await)
 }
 
 /// Dispara o `StopFailure` do turno que este processo fechou, se o estado final pede (F10), com
@@ -118,7 +147,10 @@ async fn fire_stop_failure(
     };
     let (root, workspace_root) = workspace_root(inner, turn.thread_id).await?;
     let place = (root, workspace_root.as_deref());
-    let Some(hooks) = thread_hooks(inner, turn.thread_id, place, events).await? else {
+    let Some(hooks) = thread_hooks(inner, turn.thread_id, place, events)
+        .await?
+        .hooks
+    else {
         return Ok(());
     };
     let (details, last) = match &turn.state {

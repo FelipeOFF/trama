@@ -19,17 +19,17 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use serde_json::Value;
-use trama_extensions::{ClaudeFiles, Homes};
+use trama_core::Role;
 
-use crate::config_change;
+use crate::config_change::{self, Check};
 use crate::hooks;
 use crate::mcp;
 use crate::model::TurnModel;
 use crate::provider_turn::TurnSettings;
 use crate::providers;
 use crate::round::TurnContext;
-use crate::thread_settings;
-use crate::{RuntimeError, Settings, TurnEvent, plugins};
+use crate::turn_end;
+use crate::{RuntimeError, Settings, TurnEvent};
 
 /// O que as rodadas de um turno leram das settings.
 #[derive(Debug)]
@@ -142,26 +142,14 @@ impl Reload {
 }
 
 /// As settings que valem na rodada: as de agora, com a versão dos arquivos do Claude Code fixada,
-/// depois do `ConfigChange` das que a thread ainda não aceitou.
+/// depois do `ConfigChange` das que a thread ainda não aceitou, cujos avisos ficam no turno.
 async fn accepted(context: &TurnContext) -> Result<Settings, RuntimeError> {
     let settings = context
         .inner
         .live_settings(context.settings_root.as_deref())?;
-    let (settings, claude) = pin_claude(context, settings);
-    let (settings, changed) = thread_settings::perceive(context, settings, &claude).await?;
-    if changed.is_empty() {
-        return Ok(settings);
+    let (settings, recorded) = config_change::check(&Check::round(context), settings).await?;
+    for content in recorded {
+        turn_end::append(context, Role::User, content).await?;
     }
-    config_change::perceive(context, settings, changed).await
-}
-
-/// As settings da rodada com a versão dos arquivos do Claude Code do checkout fixada, e essa
-/// versão; nenhum arquivo com as fontes do Claude Code desligadas.
-fn pin_claude(context: &TurnContext, settings: Settings) -> (Settings, ClaudeFiles) {
-    if !plugins::claude_code_enabled(&settings) {
-        return (settings, ClaudeFiles::default());
-    }
-    let homes = context.inner.home.as_deref().map(Homes::new);
-    let files = settings.claude_files(homes.as_ref(), Some(&context.root));
-    (settings.pinning(files.clone()), files)
+    Ok(settings)
 }
