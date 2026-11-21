@@ -28,6 +28,7 @@ pub use hook::{
     OnFailure, Parsed, Problem, Run, SESSION_END_BUDGET, SESSION_END_MAX, SHORT_TIMEOUT, Shell,
     parse,
 };
+pub use http::{header_variables, replace_header_variables};
 pub use limit::{PREVIEW, TEXT_LIMIT};
 pub use matcher::{InvalidMatcher, Matcher, Syntax};
 pub use outcome::{Decision, Outcome, Refusal};

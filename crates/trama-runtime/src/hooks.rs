@@ -34,10 +34,11 @@ use trama_hooks::{
 use trama_llm::{CancellationToken, credentials};
 
 use crate::bridge::Bridge;
+use crate::hook_secrets;
 use crate::options::EnvLookup;
 use crate::round::TurnContext;
 use crate::runtime::Inner;
-use crate::secrets::{self, Expanded, Reach, SecretName, Secrets};
+use crate::secrets::{self, Reach, SecretName, Secrets};
 use crate::{
     Runtime, RuntimeError, Settings, SettingsError, SettingsScope, TurnEvent, plugins, skills,
 };
@@ -168,7 +169,7 @@ pub fn list(settings: &Settings, home: Option<&Path>, checkout: Option<&Path>) -
 
 /// O que as settings do Trama e, com as fontes do Claude Code ligadas, os arquivos dele deixam os
 /// hooks `http` fazer: as listas de cada arquivo que as define, somadas, como no Claude Code.
-fn http_policy(settings: &Settings, claude: Option<&ClaudeSettings>) -> HttpPolicy {
+pub fn http_policy(settings: &Settings, claude: Option<&ClaudeSettings>) -> HttpPolicy {
     let texts = |value: &Value| -> Vec<String> {
         value
             .as_array()
@@ -540,21 +541,16 @@ fn secret_source(
         let (events, warned) = (events.clone(), Arc::clone(&warned));
         Box::pin(async move {
             let name = request.name.parse::<SecretName>().ok()?;
-            let workspace = if request.from_checkout {
-                Some(secrets::workspace(&db, &root).await)
+            let reach = if request.from_checkout {
+                Reach::Workspace(secrets::workspace(&db, &root).await)
             } else {
-                None
+                Reach::Personal
             };
-            let reach = workspace.clone().map_or(Reach::Personal, Reach::Workspace);
-            let place = format!("dos headers do hook `{}`", request.hook);
-            let warning = match secrets.from_vault(&name, &reach).await {
-                Ok(Expanded::Value(value)) => return Some(value),
-                Ok(Expanded::Absent) => return None,
-                Ok(Expanded::Withheld) => {
-                    secrets::withheld(&name, workspace.flatten().as_ref(), &place)
-                }
-                Err(error) => format!("o `${{{name}}}` {place} ficou vazio: {error}"),
-            };
+            let warning =
+                match hook_secrets::vault_header(&secrets, &name, &reach, &request.hook).await {
+                    Ok(found) => return found,
+                    Err(warning) => warning,
+                };
             let fresh = warned
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)

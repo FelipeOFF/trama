@@ -191,6 +191,33 @@ impl Values {
     }
 }
 
+/// Os nomes dos `$NOME` e `${NOME}` do valor de um header de hook `http`, na ordem.
+pub fn header_variables(value: &str) -> Vec<&str> {
+    VARIABLE.as_ref().map_or_else(Vec::new, |variable| {
+        variable
+            .captures_iter(value)
+            .map(|captures| captured(&captures))
+            .collect()
+    })
+}
+
+/// O valor do header com cada `$NOME` e `${NOME}` a que `known` dá um valor trocado por ele, e os
+/// outros como estão.
+pub fn replace_header_variables(value: &str, known: impl Fn(&str) -> Option<String>) -> String {
+    let Some(variable) = VARIABLE.as_ref() else {
+        return value.to_owned();
+    };
+    variable
+        .replace_all(value, |captures: &Captures<'_>| {
+            known(captured(captures)).unwrap_or_else(|| {
+                captures
+                    .get(0)
+                    .map_or_else(String::new, |whole| whole.as_str().to_owned())
+            })
+        })
+        .into_owned()
+}
+
 /// O nome de um `$NOME` ou de um `${NOME}`.
 fn captured<'a>(captures: &Captures<'a>) -> &'a str {
     captures

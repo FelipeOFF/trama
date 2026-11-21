@@ -141,6 +141,16 @@ pub enum Reach {
     Workspace(Option<Workspace>),
 }
 
+impl Reach {
+    /// O workspace de uma fonte que vem com o checkout, quando ele é conhecido.
+    pub const fn workspace(&self) -> Option<&Workspace> {
+        match self {
+            Self::Workspace(workspace) => workspace.as_ref(),
+            Self::Personal => None,
+        }
+    }
+}
+
 /// O caminho com o `~` trocado pela pasta home, se ele é absoluto ou começa por `~/`.
 fn expanded(path: &str, home: Option<&Path>) -> Option<PathBuf> {
     match path.strip_prefix("~/") {
@@ -447,14 +457,23 @@ impl Secrets {
     /// nome, quando ela tem valor, senão o do cofre. A variável que guarda a credencial de um
     /// provider não conta, como no ambiente dos servidores stdio e dos hooks: ela só vem do cofre.
     pub async fn expand(&self, name: &SecretName, reach: &Reach) -> Result<Expanded, SecretError> {
-        let environment = (!is_credential(name))
-            .then(|| (self.shared.env)(name.as_str()))
-            .flatten()
-            .filter(|value| !value.is_empty());
-        match environment {
+        match self.environment(name) {
             Some(value) => Ok(Expanded::Value(value)),
             None => self.from_vault(name, reach).await,
         }
+    }
+
+    /// Se a variável de ambiente com o nome tem valor e passa na frente do cofre num `${NOME}`:
+    /// a de uma credencial de provider não passa.
+    pub fn in_environment(&self, name: &SecretName) -> bool {
+        self.environment(name).is_some()
+    }
+
+    fn environment(&self, name: &SecretName) -> Option<String> {
+        (!is_credential(name))
+            .then(|| (self.shared.env)(name.as_str()))
+            .flatten()
+            .filter(|value| !value.is_empty())
     }
 
     /// O valor do segredo no cofre para um `${NOME}` numa fonte em `reach`, sem o ambiente: numa

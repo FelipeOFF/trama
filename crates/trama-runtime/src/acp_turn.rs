@@ -203,6 +203,10 @@ impl AcpTurn {
                 problems: overlay.rejected,
             });
         }
+        for warning in overlay.withheld {
+            tracing::warn!("a vault secret stayed out of an http hook of the Claude Agent");
+            let _ = self.events.send(TurnEvent::SecretWithheld { warning });
+        }
         place.setup = std::mem::replace(
             &mut place.setup,
             SessionSetup::new(self.turn.thread_id, &place.checkout_root),

@@ -15,6 +15,7 @@ use common::agent::{FakeAgent, Script, model_option};
 use common::mcp::instance_settings;
 use common::{Env, TestServer, finish};
 use serde_json::{Value, json};
+use trama_runtime::secrets::SecretName;
 use trama_runtime::{ModelSpec, Prompt, TurnEvent};
 
 fn write(file: &Path, contents: &Value) {
@@ -500,4 +501,124 @@ async fn a_server_the_trama_refuses_leaves_the_agent_mcp_untouched_and_the_turn_
         .collect();
     assert_eq!(rejected.len(), 1, "{events:?}");
     assert!(rejected[0][0].contains("mcp.servers.---"), "{rejected:?}");
+}
+
+/// Guarda o segredo no cofre da instância.
+async fn keep(env: &Env, name: &str, value: &str) {
+    env.runtime
+        .secrets()
+        .set(&name.parse::<SecretName>().unwrap(), value)
+        .await
+        .unwrap();
+}
+
+/// O aviso de um segredo sem liberação para o workspace do checkout.
+fn withheld(env: &Env, name: &str, place: &str) -> String {
+    format!(
+        "o segredo `{name}` do cofre não está liberado para o workspace em {}, e o `${{{name}}}` \
+         {place} ficou vazio; para liberar, rode `trama secret allow {name}` no workspace",
+        checkout(env).display()
+    )
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_servers_sent_to_the_agent_carry_the_vault_secrets_released_for_their_source() {
+    let server = TestServer::start().await;
+    let fake = agent();
+    let env = Env::with_agent(&server, &fake).await;
+    keep(&env, "TRAMA_TESTE_TOKEN", "token-do-cofre").await;
+    instance_settings(
+        &env.instance(),
+        &json!({"mcp": {"servers": {"trama": {
+            "type": "http",
+            "url": "https://trama.example/mcp",
+            "headers": {"Authorization": "Bearer ${TRAMA_TESTE_TOKEN}"},
+        }}}}),
+    );
+    write(
+        &env.project().join(".mcp.json"),
+        &json!({"mcpServers": {"projeto": {
+            "command": "/bin/projeto",
+            "env": {"TOKEN": "${TRAMA_TESTE_TOKEN}"},
+        }}}),
+    );
+
+    let (events, params) = turn(&env, &fake).await;
+
+    assert_eq!(
+        params["mcpServers"],
+        json!([
+            {"type": "http", "name": "trama", "url": "https://trama.example/mcp", "headers": [
+                {"name": "Authorization", "value": "Bearer token-do-cofre"},
+            ]},
+            {"type": "stdio", "name": "projeto", "command": "/bin/projeto",
+             "env": [{"name": "TOKEN", "value": ""}]},
+        ])
+    );
+    let file = checkout(&env).join(".mcp.json");
+    let place = format!("do servidor MCP `projeto` em {}", file.display());
+    assert!(
+        events.contains(&TurnEvent::McpServersLeftOut {
+            problems: vec![withheld(&env, "TRAMA_TESTE_TOKEN", &place)],
+        }),
+        "{events:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_trama_http_hook_goes_in_the_flag_layer_with_the_vault_secrets_of_its_headers() {
+    let server = TestServer::start().await;
+    let fake = agent();
+    let env = Env::with_agent(&server, &fake).await;
+    keep(&env, "TRAMA_TESTE_TOKEN", "token-do-cofre").await;
+    keep(&env, "TRAMA_TESTE_FORA", "fora-do-cofre").await;
+    let hook = |url: &str| {
+        json!({"matcher": "Bash", "hooks": [{
+            "type": "http",
+            "url": url,
+            "headers": {
+                "Authorization": "Bearer ${TRAMA_TESTE_TOKEN}",
+                "X-Fora": "$TRAMA_TESTE_FORA",
+                "X-Ambiente": "$TRAMA_TESTE_AUSENTE",
+            },
+            "allowedEnvVars": ["TRAMA_TESTE_TOKEN", "TRAMA_TESTE_AUSENTE"],
+        }]})
+    };
+    instance_settings(
+        &env.instance(),
+        &json!({"hooks": {"PreToolUse": [hook("https://instancia.example/hook")]}}),
+    );
+    write(
+        &env.project().join(".trama/settings.json"),
+        &json!({"hooks": {"PreToolUse": [hook("https://workspace.example/hook")]}}),
+    );
+
+    let (events, params) = turn(&env, &fake).await;
+
+    let headers = |index: usize| {
+        options(&params)["settings"]["hooks"]["PreToolUse"][index]["hooks"][0]["headers"].clone()
+    };
+    assert_eq!(
+        headers(0),
+        json!({
+            "Authorization": "Bearer ",
+            "X-Fora": "$TRAMA_TESTE_FORA",
+            "X-Ambiente": "$TRAMA_TESTE_AUSENTE",
+        })
+    );
+    assert_eq!(
+        headers(1),
+        json!({
+            "Authorization": "Bearer token-do-cofre",
+            "X-Fora": "$TRAMA_TESTE_FORA",
+            "X-Ambiente": "$TRAMA_TESTE_AUSENTE",
+        })
+    );
+    let place = "dos headers do hook `https://workspace.example/hook`";
+    assert!(
+        events.contains(&TurnEvent::SecretWithheld {
+            warning: withheld(&env, "TRAMA_TESTE_TOKEN", place),
+        }),
+        "{events:?}"
+    );
 }
