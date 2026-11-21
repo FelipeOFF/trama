@@ -709,3 +709,84 @@ async fn the_commands_key_of_the_manifest_replaces_the_default_folder() {
         ]
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_plugin_options_reach_the_hooks_and_the_sensitive_ones_stay_empty_with_a_warning() {
+    let scene = Scene::new().await;
+    let (shell, exec) = (scene.scratch("shell"), scene.scratch("exec"));
+    let print = format!(
+        "printf '%s|%s|%s|%s' \"$CLAUDE_PLUGIN_OPTION_ENDPOINT\" \"$CLAUDE_PLUGIN_OPTION_LEVEL\" \
+         \"$CLAUDE_PLUGIN_OPTION_TAGS\" \"${{CLAUDE_PLUGIN_OPTION_TOKEN-unset}}\" > '{}'",
+        shell.display()
+    );
+    let root = scene.install(
+        "opcoes@loja",
+        &[
+            (
+                ".claude-plugin/plugin.json",
+                json!({
+                    "name": "opcoes",
+                    "userConfig": {
+                        "endpoint": { "type": "string", "title": "E", "description": "E" },
+                        "level": { "type": "number", "title": "N", "description": "N", "default": 3 },
+                        "tags": { "type": "string", "title": "T", "description": "T", "multiple": true },
+                        "token": { "type": "string", "title": "S", "description": "S", "sensitive": true },
+                    },
+                }),
+            ),
+            (
+                "hooks/hooks.json",
+                on_bash(&[
+                    json!({ "type": "command", "command": print }),
+                    json!({
+                        "type": "command",
+                        "command": "bash",
+                        "args": [
+                            "-c",
+                            format!("printf '%s|%s' \"$1\" \"$2\" > '{}'", exec.display()),
+                            "hook",
+                            "${user_config.endpoint}",
+                            "${user_config.token}",
+                        ],
+                    }),
+                ]),
+            ),
+            (
+                "skills/chama/SKILL.md",
+                json!("Chame ${user_config.endpoint} com ${user_config.token}."),
+            ),
+        ],
+    );
+    write(
+        &scene.user(),
+        &json!({ "pluginConfigs": { "opcoes@loja": { "options": {
+            "endpoint": "https://api.exemplo.dev",
+            "tags": ["a", "b"],
+            "token": "guardado-errado",
+        } } } }),
+    );
+
+    let events = scene.terminal().await;
+
+    assert_eq!(
+        fs::read_to_string(&shell).unwrap(),
+        "https://api.exemplo.dev|3|a,b|"
+    );
+    assert_eq!(
+        fs::read_to_string(&exec).unwrap(),
+        "https://api.exemplo.dev|"
+    );
+    assert_eq!(
+        left_out(&events),
+        [format!(
+            "plugin `opcoes@loja`, {}: a opção sensível `token` fica vazia, porque o Trama não lê \
+             o cofre do sistema onde o Claude Code a guarda",
+            root.join(".claude-plugin/plugin.json").display()
+        )]
+    );
+    let catalog = scene.env.runtime.skills(scene.env.project()).await.unwrap();
+    assert_eq!(
+        catalog.get("opcoes:chama").unwrap().body,
+        "Chame https://api.exemplo.dev com ${user_config.token}."
+    );
+}

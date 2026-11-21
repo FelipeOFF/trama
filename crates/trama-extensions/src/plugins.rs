@@ -12,14 +12,19 @@
 //! rodam com essas duas variáveis no ambiente, e a chave de cada um (I47) já vê o comando trocado:
 //! o mesmo script em dois plugins são dois hooks.
 //!
+//! Cada opção do `userConfig` vai aos hooks em `CLAUDE_PLUGIN_OPTION_<KEY>`, e o
+//! `${user_config.KEY}` é trocado nos `args`, com o valor não sensível que o Claude Code guardou;
+//! uma opção sensível fica vazia, com um aviso.
+//!
 //! As skills e os commands do plugin entram no catálogo de skills como `plugin:nome`, com as
-//! mesmas variáveis trocadas no corpo; os agents ficam de fora.
+//! mesmas variáveis trocadas no corpo, menos as opções sensíveis; os agents ficam de fora.
 //!
 //! O que está errado num plugin vira um [`PluginProblem`] e deixa de fora só a parte errada; um
 //! manifesto que não vale deixa o plugin inteiro de fora, como no Claude Code.
 
 mod components;
 mod installed;
+mod options;
 
 use std::ffi::OsString;
 use std::fmt;
@@ -32,6 +37,7 @@ use crate::{ClaudeSettings, Homes, claude_code};
 
 pub use components::PluginCommand;
 pub use installed::FILE as INSTALLED_FILE;
+pub use options::PluginOption;
 
 /// O manifesto, relativo à raiz do plugin.
 pub const MANIFEST: &str = ".claude-plugin/plugin.json";
@@ -66,6 +72,8 @@ pub struct Plugin {
     /// O arquivo cujo `enabledPlugins` decidiu; `None` quando valeu o `defaultEnabled` do
     /// manifesto.
     pub decided_in: Option<PathBuf>,
+    /// As opções do `userConfig`, na ordem do manifesto.
+    pub options: Vec<PluginOption>,
     /// Os blocos `hooks` do plugin, cada um com o arquivo de onde veio e com as variáveis do
     /// plugin já trocadas.
     pub hooks: Vec<(PathBuf, Value)>,
@@ -118,7 +126,8 @@ impl Plugins {
         layers.extend(trama.iter().map(|(file, value)| (file.as_path(), value)));
         let mut plugins = Vec::new();
         for install in installs {
-            match Plugin::load(homes, install, &layers) {
+            let saved = claude.plugin_options(&install.id);
+            match Plugin::load(homes, install, &layers, saved) {
                 Ok(plugin) => plugins.push(plugin),
                 Err(problem) => problems.push(problem),
             }
@@ -147,6 +156,7 @@ impl Plugin {
         homes: &Homes,
         install: installed::Install,
         layers: &[(&Path, &Value)],
+        saved: Option<&Map<String, Value>>,
     ) -> Result<Self, PluginProblem> {
         let installed::Install { id, root, version } = install;
         if !root.is_dir() {
@@ -180,31 +190,69 @@ impl Plugin {
             root,
             enabled,
             decided_in,
+            options: options::read(&manifest, saved),
             hooks: Vec::new(),
             problems: Vec::new(),
             manifest,
         };
+        let sensitive: Vec<String> = plugin
+            .options
+            .iter()
+            .filter(|option| option.sensitive)
+            .map(|option| option.key.clone())
+            .collect();
+        for key in sensitive {
+            plugin.problem(
+                &manifest_file,
+                format!(
+                    "a opção sensível `{key}` fica vazia, porque o Trama não lê o cofre do \
+                     sistema onde o Claude Code a guarda"
+                ),
+            );
+        }
         plugin.read_hooks();
         Ok(plugin)
     }
 
     /// As variáveis com que os hooks do plugin rodam, além das da sessão: a raiz e a pasta de
-    /// dados, com os nomes do Claude Code e os equivalentes do Trama.
+    /// dados, com os nomes do Claude Code e os equivalentes do Trama, e uma por opção.
     pub fn environment(&self) -> Vec<(OsString, OsString)> {
         let (root, data) = (self.root.as_os_str(), self.data.as_os_str());
-        vec![
+        let mut environment: Vec<(OsString, OsString)> = vec![
             ("CLAUDE_PLUGIN_ROOT".into(), root.to_owned()),
             ("CLAUDE_PLUGIN_DATA".into(), data.to_owned()),
             ("TRAMA_PLUGIN_ROOT".into(), root.to_owned()),
             ("TRAMA_PLUGIN_DATA".into(), data.to_owned()),
-        ]
+        ];
+        environment.extend(
+            self.options
+                .iter()
+                .map(|option| (option.variable().into(), option.value.clone().into())),
+        );
+        environment
     }
 
-    /// O texto com `${CLAUDE_PLUGIN_ROOT}` e `${CLAUDE_PLUGIN_DATA}` trocados pelas pastas do
-    /// plugin.
+    /// O texto do corpo de uma skill ou de um command do plugin, com `${CLAUDE_PLUGIN_ROOT}`,
+    /// `${CLAUDE_PLUGIN_DATA}` e o `${user_config.KEY}` de cada opção não sensível trocados.
     pub fn expand(&self, text: &str) -> String {
+        self.with_options(&self.with_paths(text), false)
+    }
+
+    /// O texto com `${CLAUDE_PLUGIN_ROOT}` e `${CLAUDE_PLUGIN_DATA}` trocados pelas pastas.
+    fn with_paths(&self, text: &str) -> String {
         text.replace("${CLAUDE_PLUGIN_ROOT}", &self.root.display().to_string())
             .replace("${CLAUDE_PLUGIN_DATA}", &self.data.display().to_string())
+    }
+
+    /// O texto com o `${user_config.KEY}` de cada opção trocado pelo valor, e o das sensíveis só
+    /// com `sensitive`.
+    fn with_options(&self, text: &str, sensitive: bool) -> String {
+        self.options
+            .iter()
+            .filter(|option| sensitive || !option.sensitive)
+            .fold(text.to_owned(), |text, option| {
+                text.replace(&option.placeholder(), &option.value)
+            })
     }
 
     fn manifest_file(&self) -> PathBuf {
@@ -279,8 +327,9 @@ impl Plugin {
         }
     }
 
-    /// O bloco `hooks` com as variáveis do plugin trocadas no `command` e nos `args` de cada hook,
-    /// como os do frontmatter de uma skill do plugin.
+    /// O bloco `hooks` com as pastas do plugin trocadas no `command` e nos `args` de cada hook, e
+    /// as opções só nos `args`, onde nenhum shell lê o valor, como os do frontmatter de uma skill
+    /// do plugin.
     pub fn expand_hooks(&self, mut hooks: Value) -> Value {
         let handlers = hooks
             .as_object_mut()
@@ -294,12 +343,12 @@ impl Plugin {
             .filter_map(Value::as_object_mut);
         for handler in handlers {
             if let Some(Value::String(command)) = handler.get_mut("command") {
-                *command = self.expand(command);
+                *command = self.with_paths(command);
             }
             if let Some(Value::Array(args)) = handler.get_mut("args") {
                 for arg in args {
                     if let Value::String(text) = arg {
-                        *text = self.expand(text);
+                        *text = self.with_options(&self.with_paths(text), true);
                     }
                 }
             }
