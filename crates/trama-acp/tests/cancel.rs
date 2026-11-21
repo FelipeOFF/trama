@@ -6,8 +6,8 @@
 mod common;
 
 use common::{
-    FakeAgent, Script, agent_chunk, agent_message, agent_piece, collect, next, open_session,
-    session_with_short_deadlines, start_with_short_deadlines,
+    ANSWERS_THE_CANCEL, ANSWERS_THE_CLOSE, FakeAgent, SHORT, Script, agent_chunk, agent_message,
+    agent_piece, collect, next, open_session, session_with_deadlines, start_with_deadlines,
 };
 use serde_json::json;
 use trama_acp::{CancellationToken, Failure, Outcome, StartReason, TurnEnd, TurnEvent};
@@ -24,7 +24,7 @@ async fn cancelling_before_the_prompt_is_accepted_cancels_the_pending_request_to
             .expect("$/cancel_request")
             .fail(-32800, "Request cancelled"),
     );
-    let (_agent, session) = session_with_short_deadlines(&fake).await;
+    let (_agent, session) = session_with_deadlines(&fake, ANSWERS_THE_CANCEL).await;
     let cancel = CancellationToken::new();
     let stream = session.prompt("Oi", cancel.clone()).unwrap();
 
@@ -67,7 +67,7 @@ async fn a_session_that_does_not_stop_is_closed_and_the_turn_ends_cancelled_with
             .expect("session/close")
             .reply(json!({})),
     );
-    let (_agent, session) = session_with_short_deadlines(&fake).await;
+    let (_agent, session) = session_with_deadlines(&fake, ANSWERS_THE_CLOSE).await;
     let cancel = CancellationToken::new();
     let mut stream = session.prompt("Oi", cancel.clone()).unwrap();
     assert_eq!(next(&mut stream).await, Some(agent_piece("agent-1", "Olá")));
@@ -103,7 +103,7 @@ async fn an_error_while_closing_restarts_the_agent_and_preserves_the_partial() {
             .fail(-32603, "close failed"),
         Script::new().handshake().new_session("replacement"),
     ]);
-    let (agent, session) = session_with_short_deadlines(&fake).await;
+    let (agent, session) = session_with_deadlines(&fake, ANSWERS_THE_CLOSE).await;
     let cancel = CancellationToken::new();
     let mut stream = session.prompt("Oi", cancel.clone()).unwrap();
     assert_eq!(
@@ -142,7 +142,7 @@ async fn closing_a_missing_session_keeps_the_agent_running_and_preserves_the_par
             )
             .new_session("next"),
     );
-    let (agent, session) = session_with_short_deadlines(&fake).await;
+    let (agent, session) = session_with_deadlines(&fake, ANSWERS_THE_CLOSE).await;
     let cancel = CancellationToken::new();
     let mut stream = session.prompt("Oi", cancel.clone()).unwrap();
     assert_eq!(
@@ -184,7 +184,7 @@ async fn a_session_that_does_not_close_restarts_the_agent_and_ends_the_other_ses
             .expect("session/close"),
         Script::new().handshake().new_session("sess-3"),
     ]);
-    let agent = start_with_short_deadlines(&fake).await;
+    let agent = start_with_deadlines(&fake, SHORT).await;
     let stuck = open_session(&agent).await;
     let other = open_session(&agent).await;
     let mut other_turn = other.prompt("Oi", CancellationToken::new()).unwrap();

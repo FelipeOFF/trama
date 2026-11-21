@@ -703,17 +703,16 @@ async fn the_matching_hooks_run_at_the_same_time() {
                 mine.display(),
                 other.display()
             ),
-            "timeout": 5,
+            // Em série, os dois se esperariam até o prazo e deixariam um aviso.
+            "timeout": 60,
         })
     };
     scene.instance_hooks(&json!({
         "PreToolUse": group("Bash", &[waits(&a, &b), waits(&b, &a)]),
     }));
 
-    let started = Instant::now();
     let turned = scene.terminal("echo oi").await;
 
-    assert!(started.elapsed() < Duration::from_secs(5));
     assert!(turned.notices().is_empty(), "{:?}", turned.notices());
     assert_eq!(
         turned.answer("toolu_1").content,
