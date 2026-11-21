@@ -444,3 +444,21 @@ async fn the_prompt_names_ten_servers_and_counts_the_rest() {
         "{section}"
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tool_whose_id_passes_128_characters_is_left_out() {
+    let long = "x".repeat(123);
+    let fake = Fake::new(
+        "fake",
+        &json!({"tools": [{"name": long}, {"name": "x".repeat(122)}]}),
+    );
+    let (servers, _checkout) = servers(&[&fake], Timeouts::default());
+
+    let found = trama_mcp::search(&servers, "", None).await.unwrap();
+
+    assert!(
+        found.contains(&format!("### `fake__{}`", "x".repeat(122))),
+        "{found}"
+    );
+    assert!(!found.contains(&long), "{found}");
+}

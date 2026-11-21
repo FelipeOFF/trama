@@ -33,7 +33,11 @@ fn the_strongest_layer_gives_the_whole_value_without_the_fields_below() {
 
     assert_eq!(
         settings.strongest_at(&PATH),
-        Some((&json!({"command": "b"}), Some(Path::new("/w.json"))))
+        Some((
+            &json!({"command": "b"}),
+            Some(Scope::Workspace),
+            Some(Path::new("/w.json"))
+        ))
     );
 }
 
@@ -54,7 +58,11 @@ fn a_layer_without_the_value_leaves_the_one_below() {
 
     assert_eq!(
         settings.strongest_at(&PATH),
-        Some((&json!({"command": "a"}), Some(Path::new("/i.json"))))
+        Some((
+            &json!({"command": "a"}),
+            Some(Scope::Instance),
+            Some(Path::new("/i.json"))
+        ))
     );
 }
 

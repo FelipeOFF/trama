@@ -232,16 +232,20 @@ impl Settings {
     }
 
     /// O valor inteiro do caminho na camada mais forte que o define, sem mesclar com os das
-    /// camadas de baixo, e o arquivo dessa camada, para as entradas que valem inteiras, como as de
-    /// `mcp.servers` (I27 do grill do M4b). `None` sem camada que o defina ou quando a mais forte
-    /// o apaga com `null`; o arquivo é `None` num valor dado na hora.
-    pub(crate) fn strongest_at(&self, path: &[&str]) -> Option<(&Value, Option<&Path>)> {
+    /// camadas de baixo, com o escopo e o arquivo dessa camada, para as entradas que valem
+    /// inteiras, como as de `mcp.servers` (I27 do grill do M4b). `None` sem camada que o defina ou
+    /// quando a mais forte o apaga com `null`; o escopo e o arquivo são `None` num valor dado na
+    /// hora.
+    pub(crate) fn strongest_at(
+        &self,
+        path: &[&str],
+    ) -> Option<(&Value, Option<Scope>, Option<&Path>)> {
         #[cfg(debug_assertions)]
         assert_described::<Value>(path);
         for layer in self.layers.iter().rev() {
             match lookup(&layer.values, path) {
                 Lookup::Found(value) if !value.is_null() => {
-                    return Some((value, layer.file.as_deref()));
+                    return Some((value, layer.scope, layer.file.as_deref()));
                 }
                 Lookup::Found(_) | Lookup::Replaced => return None,
                 Lookup::Absent => {}

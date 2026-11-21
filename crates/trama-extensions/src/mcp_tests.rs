@@ -1,6 +1,8 @@
 // Asserções e preparação de fixtures devem falhar imediatamente no teste.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use std::path::PathBuf;
+
 use serde_json::json;
 
 use super::*;
@@ -86,4 +88,83 @@ fn a_transport_that_trama_does_not_speak_is_unsupported() {
         refusal.to_string(),
         "o transporte `sdk` não é falado pelo Trama"
     );
+}
+#[test]
+fn two_urls_are_the_same_endpoint_without_the_case_of_scheme_and_host_the_default_port_and_the_last_slash()
+ {
+    let same = [
+        "https://exemplo.com/mcp",
+        "HTTPS://Exemplo.COM/mcp",
+        "https://exemplo.com:443/mcp",
+        "https://exemplo.com/mcp/",
+    ];
+    for url in same {
+        assert_eq!(
+            http(url).key(),
+            http("https://exemplo.com/mcp").key(),
+            "{url}"
+        );
+    }
+    assert_ne!(
+        http("https://exemplo.com/MCP").key(),
+        http("https://exemplo.com/mcp").key()
+    );
+    assert_ne!(
+        http("http://exemplo.com/mcp").key(),
+        http("https://exemplo.com/mcp").key()
+    );
+    assert_ne!(
+        http("https://exemplo.com:8443/mcp").key(),
+        http("https://exemplo.com/mcp").key()
+    );
+}
+
+#[test]
+fn two_stdio_servers_are_the_same_endpoint_by_the_command_and_the_args_without_the_env() {
+    let server = |args: &[&str], env: &[(&str, &str)]| McpEndpoint::Stdio {
+        command: "srv".to_owned(),
+        args: args.iter().map(|arg| (*arg).to_owned()).collect(),
+        env: env
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+            .collect(),
+    };
+
+    assert_eq!(
+        server(&["--a"], &[("X", "1")]).key(),
+        server(&["--a"], &[]).key()
+    );
+    assert_ne!(server(&["--a"], &[]).key(), server(&["--b"], &[]).key());
+    assert_ne!(server(&["a b"], &[]).key(), server(&["a", "b"], &[]).key());
+}
+
+#[test]
+fn a_name_keeps_the_entry_of_the_first_source_and_an_endpoint_becomes_an_alias() {
+    let near = McpOrigin::Instance(PathBuf::from("/i"));
+    let far = McpOrigin::ClaudeUser(PathBuf::from("/u"));
+    let mut catalog = McpCatalog::default();
+
+    assert!(catalog.insert(&near, "a", http("https://a.example/mcp")));
+    assert!(!catalog.insert(&far, "a", http("https://b.example/mcp")));
+    assert!(catalog.insert(&far, "copia", http("https://A.example/mcp/")));
+    assert!(catalog.has("copia"));
+
+    assert_eq!(
+        catalog.into_servers(),
+        [McpServer {
+            name: "a".to_owned(),
+            endpoint: http("https://a.example/mcp"),
+            origin: near,
+            aliases: vec!["copia".to_owned()],
+        }]
+    );
+}
+
+#[test]
+fn a_url_with_a_query_keeps_its_slash_and_one_that_cannot_be_read_stays_as_it_is() {
+    assert_ne!(
+        http("https://exemplo.com/mcp/?a=1").key(),
+        http("https://exemplo.com/mcp?a=1").key()
+    );
+    assert_eq!(http("não é url/").key(), "url:não é url/");
 }

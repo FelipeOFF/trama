@@ -23,7 +23,7 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
 use tokio::task::JoinHandle;
 
 use crate::config::{Launch, ServerConfig, Timeouts, Transport};
-use crate::tool_id::tool_id;
+use crate::tool_id::{self, tool_id};
 
 /// Quantos bytes do fim do stderr do servidor entram no motivo de uma falha.
 const STDERR_TAIL: usize = 2048;
@@ -134,7 +134,7 @@ impl Connection {
             .into_iter()
             .filter_map(|tool| {
                 Some(McpTool::new(
-                    tool_id(&server.name, &tool.name)?,
+                    tool_id(&server.name, &tool.name).filter(|id| id.len() <= tool_id::MAX_LEN)?,
                     tool.name.into_owned(),
                     tool.description.map(String::from).unwrap_or_default(),
                     tool.input_schema,

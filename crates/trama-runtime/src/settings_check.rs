@@ -59,9 +59,37 @@ impl Runtime {
             check
                 .warnings
                 .extend(hooks::check_claude(&self.inner, &settings, workspace).await?);
+            check
+                .warnings
+                .extend(mcp_warnings(&self.inner, &settings, workspace).await?);
         }
         Ok(check)
     }
+}
+
+/// O que fica de fora dos servidores MCP em cada checkout do workspace, a raiz e os
+/// repositórios, ou só nas fontes pessoais fora de um workspace. Cada aviso aparece uma vez.
+async fn mcp_warnings(
+    inner: &Inner,
+    settings: &Settings,
+    workspace: Option<WorkspaceId>,
+) -> Result<Vec<String>, RuntimeError> {
+    let mcp = McpSettings::read(settings)?;
+    let roots = skills::workspace_roots(inner, workspace).await?;
+    let checkouts: Vec<Option<&Path>> = if roots.is_empty() {
+        vec![None]
+    } else {
+        roots.iter().map(|root| Some(root.as_path())).collect()
+    };
+    let mut warnings: Vec<String> = Vec::new();
+    for checkout in checkouts {
+        for problem in mcp.resolve(inner.home.as_deref(), checkout).problems {
+            if !warnings.contains(&problem) {
+                warnings.push(problem);
+            }
+        }
+    }
+    Ok(warnings)
 }
 
 /// A conferência dos arquivos de settings da instância e do workspace nesta raiz.
@@ -77,9 +105,6 @@ pub async fn check(inner: &Inner, root: Option<&Path>) -> Result<SettingsCheck, 
         let settings = inner.settings(root)?;
         problems = merged(inner, &settings).await?;
         warnings = hooks::check(&settings).1;
-        if let Ok(mcp) = McpSettings::read(&settings) {
-            warnings.extend(mcp.left_out);
-        }
     }
     Ok(SettingsCheck {
         files: files.into_iter().map(|(_, file)| file).collect(),

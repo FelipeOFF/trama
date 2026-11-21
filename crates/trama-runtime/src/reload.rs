@@ -66,23 +66,22 @@ impl Reload {
         }
         context.auto_resume = self.settings.auto_resume;
         context.terminal = self.settings.terminal;
-        for problem in &self.settings.mcp.left_out {
-            if self.warned.insert(problem.clone()) {
-                tracing::warn!(%problem, "MCP server left out of the turn");
-                context.notify(TurnEvent::McpServersLeftOut {
-                    problems: vec![problem.clone()],
-                });
-            }
-        }
-        let tools = mcp::turn_tools(
+        let mcp = mcp::turn_tools(
             &context.inner,
             context.turn.thread_id,
             &context.root,
             &self.settings.mcp,
             model.model.freeform_tools,
-        )
-        .0;
-        context.tools = context.skills.tools(tools);
+        );
+        for problem in mcp.problems {
+            if self.warned.insert(problem.clone()) {
+                tracing::warn!(%problem, "MCP server left out of the turn");
+                context.notify(TurnEvent::McpServersLeftOut {
+                    problems: vec![problem],
+                });
+            }
+        }
+        context.tools = context.skills.tools(mcp.tools);
         let thread = context.turn.thread_id;
         let skills = context
             .inner

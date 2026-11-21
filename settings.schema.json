@@ -292,6 +292,13 @@
       "default": false,
       "description": "Desliga todos os hooks, os do Trama e os do Claude Code. Segue a precedência do Claude Code, com as settings do Trama na frente dos arquivos dele: vale o da primeira fonte que o define, na ordem workspace, instância, `.claude/settings.local.json`, `.claude/settings.json` e `~/.claude/settings.json`. Um `false` no workspace vence um `true` da instância, e um `false` do Trama vence um `true` do Claude Code."
     },
+    "disabledMcpjsonServers": {
+      "type": ["array", "null"],
+      "x-scope": "instance_and_workspace",
+      "items": { "type": "string" },
+      "default": [],
+      "description": "Os servidores do `.mcp.json` do checkout que ficam de fora, pelo nome, como no Claude Code. Os nomes de todos os arquivos se somam, os das settings do Trama e os do `disabledMcpjsonServers` dos arquivos do Claude Code, e a recusa de qualquer um vale. Só tira servidores do `.mcp.json`: um servidor de mesmo nome de outra fonte continua valendo."
+    },
     "claude_code": {
       "type": ["object", "null"],
       "x-scope": "instance_and_workspace",
@@ -301,7 +308,7 @@
         "enabled": {
           "type": ["boolean", "null"],
           "default": true,
-          "description": "Lê as fontes do Claude Code: os hooks e o `disableAllHooks` do `~/.claude/settings.json` e do `.claude/settings.json` e do `.claude/settings.local.json` do checkout, que se somam aos das settings do Trama e são relidos a cada rodada, e os plugins que o Claude Code instalou e habilitou. Desses arquivos o Trama só lê essas chaves, o `enabledPlugins` e o `pluginConfigs`, sem conferir o resto contra este schema. Desligada, o Trama não lê esses arquivos nem carrega plugin nenhum."
+          "description": "Lê as fontes do Claude Code: os hooks e o `disableAllHooks` do `~/.claude/settings.json` e do `.claude/settings.json` e do `.claude/settings.local.json` do checkout, que se somam aos das settings do Trama e são relidos a cada rodada, os servidores MCP do `mcpServers` do `~/.claude.json`, de usuário e local do checkout, e do `.mcp.json` do checkout, e os plugins que o Claude Code instalou e habilitou. Desses arquivos o Trama só lê essas chaves, o `enabledPlugins`, o `disabledMcpjsonServers` e o `pluginConfigs`, sem conferir o resto contra este schema. Desligada, o Trama não lê esses arquivos nem carrega plugin nenhum, e só valem os servidores de `mcp.servers`."
         }
       }
     },

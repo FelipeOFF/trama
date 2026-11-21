@@ -2,8 +2,8 @@
 //!
 //! São o `~/.claude/settings.json` da pessoa e o `.claude/settings.json` e o
 //! `.claude/settings.local.json` do checkout.
-//! Desses arquivos o Trama só lê o `hooks`, o `disableAllHooks`, o `enabledPlugins` e, no do
-//! usuário, o `pluginConfigs`. O resto deles é do Claude Code e não passa pelo schema das settings
+//! Desses arquivos o Trama só lê o `hooks`, o `disableAllHooks`, o `enabledPlugins`, o
+//! `disabledMcpjsonServers` e, no do usuário, o `pluginConfigs`. O resto deles é do Claude Code e não passa pelo schema das settings
 //! do Trama.
 
 use std::fmt;
@@ -23,6 +23,9 @@ pub const DISABLE_ALL_HOOKS: &str = "disableAllHooks";
 /// A chave que liga e desliga cada plugin pelo id, no Claude Code e no Trama.
 pub const ENABLED_PLUGINS: &str = "enabledPlugins";
 
+/// A chave que tira servidores do `.mcp.json` pelo nome, no Claude Code e no Trama (I28).
+pub const DISABLED_MCPJSON_SERVERS: &str = "disabledMcpjsonServers";
+
 /// A chave das opções que a pessoa deu a cada plugin, no `~/.claude/settings.json`.
 pub const PLUGIN_CONFIGS: &str = "pluginConfigs";
 
@@ -41,6 +44,8 @@ pub enum ClaudeProblem {
     File { file: PathBuf, message: String },
     /// O `disableAllHooks` do arquivo não é `true` nem `false`.
     DisableAllHooks { file: PathBuf },
+    /// O `mcpServers` do arquivo não é um objeto.
+    McpServers { file: PathBuf },
 }
 
 impl fmt::Display for ClaudeProblem {
@@ -54,6 +59,11 @@ impl fmt::Display for ClaudeProblem {
             Self::DisableAllHooks { file } => write!(
                 formatter,
                 "o `{DISABLE_ALL_HOOKS}` em {} não vale e fica de fora: precisa ser true ou false",
+                file.display()
+            ),
+            Self::McpServers { file } => write!(
+                formatter,
+                "o `mcpServers` em {} não vale e fica de fora: precisa ser um objeto",
                 file.display()
             ),
         }
@@ -136,6 +146,18 @@ impl ClaudeSettings {
                     .get(ENABLED_PLUGINS)
                     .map(|enabled| (origin.file().as_path(), enabled))
             })
+            .collect()
+    }
+
+    /// Os nomes do `disabledMcpjsonServers` de todos os arquivos: a recusa de um servidor do
+    /// `.mcp.json` vale venha de que arquivo vier, como no Claude Code.
+    pub fn disabled_mcpjson_servers(&self) -> Vec<String> {
+        self.files
+            .iter()
+            .filter_map(|(_, values)| values.get(DISABLED_MCPJSON_SERVERS)?.as_array())
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
             .collect()
     }
 
