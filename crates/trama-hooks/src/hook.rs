@@ -11,8 +11,10 @@
 use std::ffi::OsString;
 use std::time::Duration;
 
+use reqwest::Url;
+use reqwest::header::HeaderName;
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Map, Value};
 use trama_core::HookEvent;
 
 use crate::matcher::{Matcher, Syntax};
@@ -127,9 +129,21 @@ const DEFAULT_SHELL: &str = "bash";
 pub enum Handler {
     /// Um comando, na forma shell ou na forma exec.
     Command(Command),
-    /// Um tipo que o motor aceita e não roda, com o nome dele: `http`, `mcp_tool`, `prompt` ou
-    /// `agent`.
+    /// Um POST com a entrada em JSON.
+    Http(Http),
+    /// Um tipo que o motor aceita e não roda, com o nome dele: `mcp_tool`, `prompt` ou `agent`.
     NotRun(String),
+}
+
+/// Um hook `http`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Http {
+    /// Para onde vai o POST com a entrada.
+    pub url: String,
+    /// Os headers do request, na ordem do arquivo, com as variáveis ainda por expandir.
+    pub headers: Vec<(String, String)>,
+    /// As variáveis que os valores dos headers podem expandir (`allowedEnvVars`).
+    pub allowed_env_vars: Vec<String>,
 }
 
 /// Um hook `command`.
@@ -172,12 +186,13 @@ impl Handler {
     pub fn kind(&self) -> &str {
         match self {
             Self::Command(_) => "command",
+            Self::Http(_) => "http",
             Self::NotRun(kind) => kind,
         }
     }
 
-    /// O hook como a pessoa o declarou, para os avisos: o comando seguido dos argumentos, ou o
-    /// tipo de um handler que não roda.
+    /// O hook como a pessoa o declarou, para os avisos: o comando seguido dos argumentos, a URL
+    /// de um `http` ou o tipo de um handler que não roda.
     pub fn label(&self) -> String {
         match self {
             Self::Command(Command {
@@ -189,6 +204,7 @@ impl Handler {
                 .collect::<Vec<_>>()
                 .join(" "),
             Self::Command(command) => command.command.clone(),
+            Self::Http(http) => http.url.clone(),
             Self::NotRun(kind) => kind.clone(),
         }
     }
@@ -357,6 +373,12 @@ struct RawHandler {
     on_failure: Option<String>,
     #[serde(default)]
     once: bool,
+    #[serde(default)]
+    url: Option<String>,
+    #[serde(default)]
+    headers: Option<Map<String, Value>>,
+    #[serde(default)]
+    allowed_env_vars: Vec<String>,
 }
 
 impl RawHandler {
@@ -431,8 +453,36 @@ impl RawHandler {
                     run,
                 }))
             }
-            "http" | "mcp_tool" | "prompt" | "agent" => Ok(Handler::NotRun(self.kind)),
+            "http" => self.into_http().map(Handler::Http),
+            "mcp_tool" | "prompt" | "agent" => Ok(Handler::NotRun(self.kind)),
             other => Err(format!("o tipo `{other}` não existe no Claude Code")),
         }
+    }
+
+    fn into_http(self) -> Result<Http, String> {
+        let url = self
+            .url
+            .filter(|url| !url.trim().is_empty())
+            .ok_or("o hook `http` precisa de `url`")?;
+        if !Url::parse(&url).is_ok_and(|parsed| matches!(parsed.scheme(), "http" | "https")) {
+            return Err(format!("a `url` `{url}` não é uma URL http ou https"));
+        }
+        let headers = self
+            .headers
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(name, value)| match value {
+                Value::String(value) if HeaderName::from_bytes(name.as_bytes()).is_ok() => {
+                    Ok((name, value))
+                }
+                Value::String(_) => Err(format!("o header `{name}` não tem um nome válido")),
+                _ => Err(format!("o header `{name}` precisa ser um texto")),
+            })
+            .collect::<Result<_, _>>()?;
+        Ok(Http {
+            url,
+            headers,
+            allowed_env_vars: self.allowed_env_vars,
+        })
     }
 }

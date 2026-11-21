@@ -10,6 +10,7 @@ mod background;
 mod contract;
 pub mod engine;
 pub mod hook;
+mod http;
 mod limit;
 pub mod matcher;
 pub mod outcome;
@@ -19,8 +20,9 @@ pub mod rule;
 pub use background::Later;
 pub use engine::{Engine, Firing, REDACTED, Session, StatusSink, Tracked};
 pub use hook::{
-    AGENT_TIMEOUT, COMMAND_TIMEOUT, Command, DISPLAY_TIMEOUT, Handler, Hook, Identity, OnFailure,
-    Parsed, Problem, Run, SESSION_END_BUDGET, SESSION_END_MAX, SHORT_TIMEOUT, Shell, parse,
+    AGENT_TIMEOUT, COMMAND_TIMEOUT, Command, DISPLAY_TIMEOUT, Handler, Hook, Http, Identity,
+    OnFailure, Parsed, Problem, Run, SESSION_END_BUDGET, SESSION_END_MAX, SHORT_TIMEOUT, Shell,
+    parse,
 };
 pub use limit::{PREVIEW, TEXT_LIMIT};
 pub use matcher::{InvalidMatcher, Matcher, Syntax};

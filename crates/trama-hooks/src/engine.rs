@@ -21,6 +21,7 @@ use trama_core::{HookEvent, HookNotice, HookNoticeKind};
 use crate::background::{Background, Job, Later};
 use crate::contract;
 use crate::hook::{Handler, Hook, Run, SESSION_END_BUDGET, SESSION_END_MAX};
+use crate::http::{self, Call};
 use crate::outcome::{Heard, Outcome, Reply};
 use crate::process::{self, Launch};
 use crate::rule::Place;
@@ -41,6 +42,7 @@ pub struct Engine {
     environment: Vec<(OsString, OsString)>,
     secrets: Vec<String>,
     background: Arc<Background>,
+    http: Arc<http::Lazy>,
 }
 
 // O ambiente e os segredos ficam de fora: o `Debug` do runtime aparece em logs e erros.
@@ -215,6 +217,16 @@ impl Engine {
                         groups: None,
                     };
                     Reply::of(process::run(command, launch, input.clone(), limit, cancel).await)
+                }
+                Handler::Http(request) => {
+                    status(session, firing, hook, &self.secrets);
+                    let limit = budget.or_else(|| hook.timeout());
+                    let environment = of_hook(environment, hook);
+                    let call = Call {
+                        input,
+                        environment: &environment,
+                    };
+                    http::run(&self.http, request, call, limit, cancel).await
                 }
                 Handler::NotRun(_) => Reply::Skipped,
             };

@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use serde_json::json;
 use trama_core::HookEvent;
-use trama_hooks::{Command, Handler, Problem, Run, Shell, parse};
+use trama_hooks::{Command, Handler, Http, Problem, Run, Shell, parse};
 
 fn problem(at: &str, message: &str) -> Problem {
     Problem {
@@ -26,7 +26,12 @@ fn each_hook_of_a_group_comes_with_the_event_and_the_matcher_of_the_group() {
                 { "type": "command", "command": "lint", "args": ["--fix", "."] },
             ] },
         ],
-        "StopFailure": [{ "matcher": "rate_limit", "hooks": [{ "type": "http", "url": "http://x" }] }],
+        "StopFailure": [{ "matcher": "rate_limit", "hooks": [{
+            "type": "http",
+            "url": "https://x/hook",
+            "headers": { "Authorization": "Bearer $TOKEN", "X-Fixed": "1" },
+            "allowedEnvVars": ["TOKEN"],
+        }] }],
     }));
 
     assert!(parsed.problems.is_empty(), "{:?}", parsed.problems);
@@ -69,14 +74,22 @@ fn each_hook_of_a_group_comes_with_the_event_and_the_matcher_of_the_group() {
             ),
             (
                 HookEvent::StopFailure,
-                Handler::NotRun("http".to_owned()),
+                Handler::Http(Http {
+                    url: "https://x/hook".to_owned(),
+                    headers: vec![
+                        ("Authorization".to_owned(), "Bearer $TOKEN".to_owned()),
+                        ("X-Fixed".to_owned(), "1".to_owned()),
+                    ],
+                    allowed_env_vars: vec!["TOKEN".to_owned()],
+                }),
                 false,
                 None,
             ),
         ]
     );
     assert_eq!(parsed.hooks[1].handler.label(), "lint --fix .");
-    assert_eq!(parsed.hooks[2].handler.label(), "http");
+    assert_eq!(parsed.hooks[2].handler.label(), "https://x/hook");
+    assert_eq!(parsed.hooks[2].handler.kind(), "http");
 }
 
 #[test]
@@ -188,4 +201,47 @@ fn two_hooks_are_the_same_hook_by_the_key_of_the_claude_code() {
             );
         }
     }
+}
+
+#[test]
+fn an_http_hook_needs_an_http_url_and_text_headers_with_valid_names() {
+    let parsed = parse(&json!({
+        "Stop": [{ "hooks": [
+            { "type": "http" },
+            { "type": "http", "url": " " },
+            { "type": "http", "url": "ftp://x/arquivo" },
+            { "type": "http", "url": "não é url" },
+            { "type": "http", "url": "http://x", "headers": { "X-Number": 1 } },
+            { "type": "http", "url": "http://x", "headers": { "Com espaço": "1" } },
+            { "type": "http", "url": "http://x", "headers": {} },
+        ] }],
+    }));
+
+    assert_eq!(parsed.hooks.len(), 1);
+    let messages: Vec<(String, String)> = parsed
+        .problems
+        .into_iter()
+        .map(|problem| (problem.at, problem.message))
+        .collect();
+    let at = |index: usize| format!("hooks.Stop[0].hooks[{index}]");
+    assert_eq!(
+        messages,
+        [
+            (at(0), "o hook `http` precisa de `url`".to_owned()),
+            (at(1), "o hook `http` precisa de `url`".to_owned()),
+            (
+                at(2),
+                "a `url` `ftp://x/arquivo` não é uma URL http ou https".to_owned()
+            ),
+            (
+                at(3),
+                "a `url` `não é url` não é uma URL http ou https".to_owned()
+            ),
+            (at(4), "o header `X-Number` precisa ser um texto".to_owned()),
+            (
+                at(5),
+                "o header `Com espaço` não tem um nome válido".to_owned()
+            ),
+        ]
+    );
 }

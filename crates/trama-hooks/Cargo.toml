@@ -12,6 +12,8 @@ publish.workspace = true
 # A espera dos hooks que casam com um evento, todos ao mesmo tempo.
 futures-util.workspace = true
 regex.workspace = true
+# O POST dos hooks `http`, com o cliente que o workspace já usa nos providers e no `fetch`.
+reqwest.workspace = true
 # O grupo de processos de cada hook, morto no cancelamento e no fim do prazo.
 rustix = { workspace = true, features = ["process"] }
 serde.workspace = true
@@ -25,7 +27,7 @@ trama-core.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
-tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
+tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "sync", "time"] }
 
 [lints]
 workspace = true
