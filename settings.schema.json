@@ -154,7 +154,7 @@
       "properties": {
         "PreToolUse": {
           "$ref": "#/$defs/hook_event",
-          "description": "Antes de cada tool nativa de um turno de provider, na task da chamada. O matcher casa o nome da tool como o Claude Code a vê (`Bash`, `Read`, `Edit`, `Grep`, `WebFetch`) ou o nome do Trama das outras. Nega a chamada, reescreve o input ou acrescenta contexto ao resultado."
+          "description": "Antes de cada tool nativa de um turno de provider, na task da chamada. O matcher casa o nome da tool como o Claude Code a vê (`Bash`, `Read`, `Edit`, `Grep`, `WebFetch`, `Skill`) ou o nome do Trama das outras. Nega a chamada, reescreve o input ou acrescenta contexto ao resultado."
         },
         "PostToolUse": {
           "$ref": "#/$defs/hook_event",
