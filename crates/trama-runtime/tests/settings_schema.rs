@@ -659,10 +659,13 @@ fn every_key_of_the_schema_takes_null_has_an_effect_and_a_scope() {
         for name in path.iter().rev() {
             nulled = json!({ *name: nulled });
         }
-        let problems =
-            SettingsSchema::trama()
-                .unwrap()
-                .check(&object(nulled), SettingsScope::Workspace, file);
+        let scope = match schema["properties"][path[0]]["x-scope"].as_str() {
+            Some("instance") => SettingsScope::Instance,
+            _ => SettingsScope::Workspace,
+        };
+        let problems = SettingsSchema::trama()
+            .unwrap()
+            .check(&object(nulled), scope, file);
         assert!(problems.is_empty(), "`{key}` não aceita null: {problems:?}");
         let described =
             node["description"].is_string() || resolve(schema, &node)["description"].is_string();

@@ -22,6 +22,7 @@ use crate::options::LeaseTiming;
 use crate::owner::{self, Prepared};
 use crate::provider_turn::TurnSettings;
 use crate::providers::Providers;
+use crate::secrets::Secrets;
 use crate::settings::{self, LiveSettings};
 use crate::thread_title::{SentModel, Titles};
 use crate::tools::ToolSet;
@@ -70,6 +71,8 @@ pub struct Inner {
     pub mcp: McpThreads,
     /// O motor dos hooks do processo.
     pub hooks: Arc<trama_hooks::Engine>,
+    /// O cofre de segredos e o conjunto de redação que o banco aplica.
+    pub secrets: Secrets,
 }
 
 /// O workspace aberto num diretório.
@@ -140,7 +143,13 @@ impl Runtime {
     /// nele, migrado até a versão deste binário.
     pub async fn open_with(instance: Instance, options: Options) -> Result<Self, RuntimeError> {
         instance.prepare()?;
-        let db = Bridge::open(instance.database(), Arc::clone(&options.clock)).await?;
+        let secrets = Secrets::new(instance.clone(), &options);
+        let db = Bridge::open(
+            instance.database(),
+            Arc::clone(&options.clock),
+            secrets.redactions().clone(),
+        )
+        .await?;
         let agents = Agents::new(&instance, &options);
         let hooks = Arc::new(crate::hooks::engine(&options.env, options.home.as_deref()));
         let providers = Providers::new(
@@ -168,8 +177,15 @@ impl Runtime {
                 live: LiveSettings::default(),
                 mcp: McpThreads::default(),
                 hooks,
+                secrets,
             }),
         })
+    }
+
+    /// O cofre de segredos da instância, com o conjunto de redação que o runtime aplica ao
+    /// conteúdo da thread e que os avisos de hook usam.
+    pub fn secrets(&self) -> &Secrets {
+        &self.inner.secrets
     }
 
     /// A instância do runtime.
@@ -255,6 +271,7 @@ impl Runtime {
         checkout: CheckoutId,
         prompt: Prompt,
     ) -> Result<TurnHandle, RuntimeError> {
+        refresh_secrets(&self.inner.secrets).await;
         let requested = prompt.model().cloned();
         let content = prompt.into_content();
         let place = self
@@ -379,6 +396,7 @@ impl Runtime {
         thread: ThreadId,
         prompt: Prompt,
     ) -> Result<Sent, RuntimeError> {
+        refresh_secrets(&self.inner.secrets).await;
         let requested = prompt.model().cloned();
         let content = prompt.into_content();
         let found = self.find(thread, true).await?;
@@ -429,6 +447,7 @@ impl Runtime {
         thread: ThreadId,
         prompt: Prompt,
     ) -> Result<TurnHandle, RuntimeError> {
+        refresh_secrets(&self.inner.secrets).await;
         let requested = prompt.model().cloned();
         let content = prompt.into_content();
         let found = self.find(thread, false).await?;
@@ -567,4 +586,13 @@ fn refusal(db: &Db, id: ThreadId) -> Result<Option<RuntimeError>, DbError> {
         return Ok(Some(RuntimeError::CheckoutUnavailable { thread: id, root }));
     }
     Ok(None)
+}
+
+/// Refaz o conjunto de redação do cofre antes de um envio ou de um turno gravar conteúdo na
+/// thread. Um cofre ou settings que não se leem deixam o conjunto como estava: o envio segue, e
+/// os segredos que não se leem também não se expandem.
+pub async fn refresh_secrets(secrets: &Secrets) {
+    if let Err(error) = secrets.refresh().await {
+        tracing::warn!(%error, "the secret vault could not be read for redaction");
+    }
 }

@@ -5,34 +5,82 @@
 //!
 //! Na hora de usar, [`Credentials::resolve`] procura nesta ordem: a variável de ambiente do
 //! provider, a credencial guardada e, no `OpenCode`, a chave que o CLI dele guardou no `auth.json`.
+//!
+//! O cofre de segredos com nome ([`Vault`]) fica no mesmo esquema, num arquivo irmão,
+//! `secrets.enc`, cifrado com a mesma chave (I54).
 
 mod file;
 mod key;
 mod opencode;
+mod store;
+mod vault;
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt;
-use std::io::Write;
+use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
-use std::{fs, io};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use trama_core::{FailureCategory, Timestamp};
-use zeroize::Zeroizing;
 
 use crate::Failure;
 
-use file::{OpenError, Sealed};
 pub use key::{CipherKey, KeyError, KeySource, Keychain};
+use store::Store;
+pub use vault::{StoredSecret, Vault};
 
-/// O nome do arquivo cifrado dentro da pasta de configuração.
-const FILE_NAME: &str = "credentials.enc";
+/// O que um arquivo cifrado da pasta do Trama guarda.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EncryptedFile {
+    /// As credenciais dos providers, em `credentials.enc`.
+    Credentials,
+    /// O cofre de segredos com nome, em `secrets.enc`.
+    Secrets,
+}
 
-/// O arquivo ao lado do cifrado que os processos do Trama travam para gravar um por vez. O cifrado
-/// é trocado a cada gravação, então a trava não pode ficar nele.
-const LOCK_NAME: &str = "credentials.lock";
+impl EncryptedFile {
+    /// O nome do arquivo cifrado dentro da pasta.
+    const fn file_name(self) -> &'static str {
+        match self {
+            Self::Credentials => "credentials.enc",
+            Self::Secrets => "secrets.enc",
+        }
+    }
+
+    /// O arquivo ao lado do cifrado que os processos do Trama travam para gravar um por vez.
+    const fn lock_name(self) -> &'static str {
+        match self {
+            Self::Credentials => "credentials.lock",
+            Self::Secrets => "secrets.lock",
+        }
+    }
+
+    /// O dado associado da cifra, que amarra o texto cifrado ao que o arquivo guarda.
+    const fn associated_data(self) -> &'static [u8] {
+        match self {
+            Self::Credentials => b"trama/credentials/v1",
+            Self::Secrets => b"trama/secrets/v1",
+        }
+    }
+
+    /// O arquivo, nas mensagens: "o arquivo de credenciais".
+    const fn named(self) -> &'static str {
+        match self {
+            Self::Credentials => "de credenciais",
+            Self::Secrets => "do cofre de segredos",
+        }
+    }
+
+    /// O que ele guarda, nas mensagens: "as credenciais".
+    const fn held(self) -> &'static str {
+        match self {
+            Self::Credentials => "as credenciais",
+            Self::Secrets => "os segredos",
+        }
+    }
+}
 
 /// A pasta de configuração do usuário do Trama, `~/.trama/` (D23), ou `None` sem home.
 pub fn user_dir() -> Option<PathBuf> {
@@ -316,20 +364,34 @@ pub enum CredentialError {
     #[error("não foi possível achar a pasta home para guardar as credenciais do Trama")]
     NoHome,
     /// O arquivo não pôde ser lido ou gravado.
-    #[error("não foi possível acessar o arquivo de credenciais {}: {source}", path.display())]
-    Io { path: PathBuf, source: io::Error },
-    /// O arquivo não tem o formato das credenciais.
-    #[error("o arquivo de credenciais {} está corrompido", path.display())]
-    Corrupted { path: PathBuf },
+    #[error("não foi possível acessar o arquivo {} {}: {source}", contents.named(), path.display())]
+    Io {
+        contents: EncryptedFile,
+        path: PathBuf,
+        source: io::Error,
+    },
+    /// O arquivo não tem o formato do que ele guarda.
+    #[error("o arquivo {} {} está corrompido", contents.named(), path.display())]
+    Corrupted {
+        contents: EncryptedFile,
+        path: PathBuf,
+    },
     /// O arquivo foi gravado num formato mais novo que esta versão do Trama.
-    #[error("o arquivo de credenciais {} foi gravado por uma versão mais nova do Trama (formato {version}); o arquivo foi mantido", path.display())]
-    UnsupportedVersion { path: PathBuf, version: u8 },
+    #[error("o arquivo {} {} foi gravado por uma versão mais nova do Trama (formato {version}); o arquivo foi mantido", contents.named(), path.display())]
+    UnsupportedVersion {
+        contents: EncryptedFile,
+        path: PathBuf,
+        version: u8,
+    },
     /// O arquivo existe, mas a chave de cifra não está no keychain.
     #[error("a chave de cifra das credenciais não está no keychain; o arquivo {} foi mantido", path.display())]
     MissingKey { path: PathBuf },
     /// O arquivo não decifra com a chave do keychain.
-    #[error("as credenciais de {} não decifram com a chave do keychain; o arquivo foi mantido", path.display())]
-    Undecryptable { path: PathBuf },
+    #[error("{} de {} não decifram com a chave do keychain; o arquivo foi mantido", contents.held(), path.display())]
+    Undecryptable {
+        contents: EncryptedFile,
+        path: PathBuf,
+    },
     /// O keychain não leu ou não guardou a chave de cifra.
     #[error("o keychain recusou a chave de cifra das credenciais: {0}")]
     Keychain(#[from] KeyError),
@@ -346,21 +408,15 @@ type EnvLookup = Box<dyn Fn(&str) -> Option<String> + Send + Sync>;
 
 /// As credenciais guardadas numa pasta, resolvidas com as variáveis de ambiente.
 pub struct Credentials {
-    path: PathBuf,
-    keys: Box<dyn KeySource>,
+    store: Store,
     env: EnvLookup,
     opencode_auth: Vec<PathBuf>,
-    /// Uma gravação por vez no processo; entre processos, a trava do [`LOCK_NAME`]. Duas que
-    /// lessem o mesmo documento perderiam uma à outra, e duas chaves novas ao mesmo tempo
-    /// deixariam um arquivo sem a chave dele.
-    writes: Mutex<()>,
 }
 
 impl fmt::Debug for Credentials {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Credentials")
-            .field("path", &self.path)
-            .field("keys", &self.keys)
+            .field("store", &self.store)
             .field("opencode_auth", &self.opencode_auth)
             .finish_non_exhaustive()
     }
@@ -371,11 +427,9 @@ impl Credentials {
     /// ambiente nem `auth.json` do `OpenCode`.
     pub fn new(dir: impl AsRef<Path>, keys: impl KeySource + 'static) -> Self {
         Self {
-            path: dir.as_ref().join(FILE_NAME),
-            keys: Box::new(keys),
+            store: Store::new(dir.as_ref(), EncryptedFile::Credentials, Box::new(keys)),
             env: Box::new(|_| None),
             opencode_auth: Vec::new(),
-            writes: Mutex::new(()),
         }
     }
 
@@ -455,18 +509,18 @@ impl Credentials {
 
     /// O arquivo cifrado.
     pub fn path(&self) -> &Path {
-        &self.path
+        self.store.path()
     }
 
     /// A credencial guardada do provider.
     pub fn get(&self, provider: &ProviderId) -> Result<Option<Credential>, CredentialError> {
-        let (mut document, _) = self.read()?;
+        let mut document: Document = self.store.read()?;
         Ok(document.credentials.remove(provider.slot().as_ref()))
     }
 
     /// Os providers custom com credencial guardada, em ordem de id, sem expor as chaves.
     pub fn custom_providers(&self) -> Result<Vec<ProviderId>, CredentialError> {
-        let (document, _) = self.read()?;
+        let document: Document = self.store.read()?;
         Ok(document
             .credentials
             .keys()
@@ -484,134 +538,23 @@ impl Credentials {
         provider: &ProviderId,
         credential: Credential,
     ) -> Result<(), CredentialError> {
-        let _writing = self.writes.lock().unwrap_or_else(PoisonError::into_inner);
-        let _locked = self.lock()?;
-        let (mut document, key) = self.read()?;
-        document
-            .credentials
-            .insert(provider.slot().into_owned(), credential);
-        self.write(&document, key)
+        self.store.update(true, |document: &mut Document| {
+            document
+                .credentials
+                .insert(provider.slot().into_owned(), credential);
+            true
+        })
     }
 
     /// Apaga a credencial guardada do provider, com o arquivo travado como em
     /// [`Credentials::set`]. Sem credencial, não faz nada.
     pub fn remove(&self, provider: &ProviderId) -> Result<(), CredentialError> {
-        let _writing = self.writes.lock().unwrap_or_else(PoisonError::into_inner);
-        if !self.dir().exists() {
-            return Ok(());
-        }
-        let _locked = self.lock()?;
-        let (mut document, key) = self.read()?;
-        if document
-            .credentials
-            .remove(provider.slot().as_ref())
-            .is_none()
-        {
-            return Ok(());
-        }
-        self.write(&document, key)
-    }
-
-    /// A pasta do arquivo cifrado.
-    fn dir(&self) -> &Path {
-        self.path.parent().unwrap_or_else(|| Path::new("."))
-    }
-
-    /// Trava o [`LOCK_NAME`] para este processo, esperando o outro que o tenha travado. A trava sai
-    /// quando o arquivo devolvido fecha.
-    fn lock(&self) -> Result<fs::File, CredentialError> {
-        let dir = self.dir();
-        let path = dir.join(LOCK_NAME);
-        let locking = || {
-            create_private_dir(dir)?;
-            let mut options = fs::OpenOptions::new();
-            options.create(true).truncate(false).write(true);
-            #[cfg(unix)]
-            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-            let file = options.open(&path)?;
-            file.lock()?;
-            Ok(file)
-        };
-        locking().map_err(|source| CredentialError::Io { path, source })
-    }
-
-    /// O documento guardado e a chave que o abriu; sem arquivo, o documento vazio e nenhuma chave
-    /// lida, para uma leitura não criar chave no keychain.
-    fn read(&self) -> Result<(Document, Option<CipherKey>), CredentialError> {
-        let sealed = match fs::read(&self.path) {
-            Ok(sealed) => sealed,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                return Ok((Document::default(), None));
-            }
-            Err(source) => return Err(self.io(source)),
-        };
-        let sealed = Sealed::parse(&sealed).map_err(|error| self.unreadable(error))?;
-        let key = self
-            .keys
-            .load()?
-            .ok_or_else(|| CredentialError::MissingKey {
-                path: self.path.clone(),
-            })?;
-        let plaintext = sealed.open(&key).map_err(|error| self.unreadable(error))?;
-        let document =
-            serde_json::from_slice(&plaintext).map_err(|_| CredentialError::Corrupted {
-                path: self.path.clone(),
-            })?;
-        Ok((document, Some(key)))
-    }
-
-    /// Grava o documento cifrado no lugar do arquivo, de uma vez: quem lê ao mesmo tempo vê o
-    /// arquivo antigo ou o novo, nunca um pedaço.
-    fn write(&self, document: &Document, key: Option<CipherKey>) -> Result<(), CredentialError> {
-        let key = match key {
-            Some(key) => key,
-            None => self.key_for_a_new_file()?,
-        };
-        let plaintext = Zeroizing::new(
-            serde_json::to_vec(document).map_err(|error| self.io(io::Error::other(error)))?,
-        );
-        let sealed = file::seal(&key, &plaintext)?;
-        let dir = self.dir();
-        create_private_dir(dir).map_err(|source| self.io(source))?;
-        // O temporário nasce só com permissão do dono (0600) e na mesma pasta, para o rename ser
-        // atômico.
-        let mut temporary =
-            tempfile::NamedTempFile::new_in(dir).map_err(|source| self.io(source))?;
-        temporary
-            .write_all(&sealed)
-            .and_then(|()| temporary.as_file().sync_all())
-            .map_err(|source| self.io(source))?;
-        temporary
-            .persist(&self.path)
-            .map_err(|error| self.io(error.error))?;
-        Ok(())
-    }
-
-    /// A chave que já está na fonte, ou uma nova guardada nela.
-    fn key_for_a_new_file(&self) -> Result<CipherKey, CredentialError> {
-        if let Some(key) = self.keys.load()? {
-            return Ok(key);
-        }
-        let key = CipherKey::generate()?;
-        self.keys.store(&key)?;
-        Ok(key)
-    }
-
-    fn unreadable(&self, error: OpenError) -> CredentialError {
-        let path = self.path.clone();
-        match error {
-            OpenError::UnsupportedVersion(version) => {
-                CredentialError::UnsupportedVersion { path, version }
-            }
-            OpenError::Undecryptable => CredentialError::Undecryptable { path },
-        }
-    }
-
-    fn io(&self, source: io::Error) -> CredentialError {
-        CredentialError::Io {
-            path: self.path.clone(),
-            source,
-        }
+        self.store.update(false, |document: &mut Document| {
+            document
+                .credentials
+                .remove(provider.slot().as_ref())
+                .is_some()
+        })
     }
 }
 
@@ -672,13 +615,4 @@ pub(crate) async fn optional_api_key(
         Err(error) => format!("não foi possível ler a chave de {provider}: {error}"),
     };
     Err(Failure::new(FailureCategory::Authentication, None, message))
-}
-
-/// Cria a pasta e as que faltarem acima dela, só com permissão do dono.
-fn create_private_dir(dir: &Path) -> io::Result<()> {
-    let mut builder = fs::DirBuilder::new();
-    builder.recursive(true);
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    builder.create(dir)
 }

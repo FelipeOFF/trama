@@ -3,7 +3,7 @@
 use std::sync::{Arc, mpsc};
 
 use tokio::sync::oneshot;
-use trama_core::SystemClock;
+use trama_core::{Redactions, SystemClock};
 
 use super::*;
 
@@ -11,9 +11,13 @@ async fn setup() -> (tempfile::TempDir, Bridge, ThreadId, SessionBinding) {
     let dir = tempfile::tempdir().unwrap();
     let project = dir.path().join("project");
     std::fs::create_dir(&project).unwrap();
-    let db = Bridge::open(dir.path().join("trama.db"), Arc::new(SystemClock))
-        .await
-        .unwrap();
+    let db = Bridge::open(
+        dir.path().join("trama.db"),
+        Arc::new(SystemClock),
+        Redactions::new(),
+    )
+    .await
+    .unwrap();
     let binding = SessionBinding {
         session_id: "sess-1".into(),
         cwd: project.clone(),

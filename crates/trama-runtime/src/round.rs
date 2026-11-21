@@ -76,6 +76,7 @@ impl TurnContext {
                 hooks::session(&self.inner, self.turn.thread_id, self.root.clone()),
                 self.events.clone(),
                 Arc::clone(&self.hook_warnings),
+                self.inner.secrets.clone(),
             ),
         }
     }

@@ -1,0 +1,208 @@
+// Asserções e preparação de fixtures devem falhar imediatamente no teste.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use serde_json::json;
+
+use super::{MIN_LENGTH, Redactions};
+use crate::external::{ExternalBlock, ExternalContent, ExternalMessage, MessageKind};
+use crate::{ContentBlock, HookEvent, HookNotice, HookNoticeKind, Reasoning};
+
+fn redactions(secrets: &[(&str, &str)]) -> Redactions {
+    let redactions = Redactions::new();
+    redactions.replace(
+        secrets
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned())),
+    );
+    redactions
+}
+
+#[test]
+fn each_value_becomes_the_name_of_its_secret_and_the_rest_of_the_text_stays() {
+    let redactions = redactions(&[("GITHUB_TOKEN", "ghp_abc123xyz"), ("NPM", "npm_0987654321")]);
+
+    let text = redactions.text("token ghp_abc123xyz, de novo ghp_abc123xyz e npm_0987654321.");
+
+    assert_eq!(
+        text,
+        "token [redacted:GITHUB_TOKEN], de novo [redacted:GITHUB_TOKEN] e [redacted:NPM]."
+    );
+    assert_eq!(redactions.text("nada aqui"), "nada aqui");
+}
+
+#[test]
+fn a_value_inside_another_gives_way_to_the_longer_one() {
+    let redactions = redactions(&[("CURTO", "segredo-123"), ("LONGO", "segredo-1234567")]);
+
+    assert_eq!(
+        redactions.text("a segredo-1234567 b segredo-123 c"),
+        "a [redacted:LONGO] b [redacted:CURTO] c"
+    );
+}
+
+#[test]
+fn overlapping_values_keep_the_one_that_starts_first() {
+    let redactions = redactions(&[("A", "abcdefgh"), ("B", "efghijkl")]);
+
+    assert_eq!(redactions.text("abcdefghijkl"), "[redacted:A]ijkl");
+}
+
+#[test]
+fn a_short_value_is_not_redacted_and_the_set_reports_its_size() {
+    let short = "x".repeat(MIN_LENGTH - 1);
+    let enough = "y".repeat(MIN_LENGTH);
+    let redactions = redactions(&[("DEBUG", "1"), ("SHORT", &short), ("TOKEN", &enough)]);
+    redactions.add("PORTA", "3000");
+
+    assert_eq!(redactions.len(), 1);
+    assert_eq!(
+        redactions.text(&format!("1 {short} {enough} 3000")),
+        format!("1 {short} [redacted:TOKEN] 3000")
+    );
+}
+
+#[test]
+fn replacing_drops_the_old_values_and_adding_keeps_them() {
+    let redactions = redactions(&[("ANTIGO", "valor-antigo")]);
+    assert!(!redactions.is_empty());
+
+    redactions.replace([("NOVO".to_owned(), "valor-do-novo".to_owned())]);
+    redactions.add("OP", "valor-do-1password");
+
+    assert_eq!(
+        redactions.text("valor-antigo valor-do-novo valor-do-1password"),
+        "valor-antigo [redacted:NOVO] [redacted:OP]"
+    );
+    redactions.replace([]);
+    assert!(redactions.is_empty());
+}
+
+#[test]
+fn the_clones_share_the_set_and_the_debug_hides_the_values() {
+    let redactions = Redactions::new();
+    let clone = redactions.clone();
+
+    clone.add("TOKEN", "segredo-compartilhado");
+
+    assert_eq!(redactions.text("segredo-compartilhado"), "[redacted:TOKEN]");
+    let shown = format!("{redactions:?}");
+    assert!(!shown.contains("segredo-compartilhado"), "{shown}");
+    assert!(shown.contains('1'), "{shown}");
+}
+
+#[test]
+fn the_blocks_have_the_values_redacted_where_the_text_goes() {
+    let redactions = redactions(&[("TOKEN", "tok-secreto-42")]);
+    let external = ExternalBlock::Message(ExternalMessage {
+        kind: MessageKind::Agent,
+        message_id: "msg-1".to_owned(),
+        content: vec![ExternalContent::Text {
+            text: "o agente viu tok-secreto-42".to_owned(),
+        }],
+    });
+
+    let blocks = redactions.blocks(vec![
+        ContentBlock::Text {
+            text: "use tok-secreto-42".to_owned(),
+        },
+        ContentBlock::Thinking(Reasoning::Plain {
+            thinking: "pensei em tok-secreto-42".to_owned(),
+        }),
+        ContentBlock::ToolUse {
+            id: "call-1".to_owned(),
+            name: "terminal".to_owned(),
+            input: json!({ "command": "curl -H 'x: tok-secreto-42'", "lines": [1, "tok-secreto-42"] }),
+        },
+        ContentBlock::ToolResult {
+            tool_use_id: "call-1".to_owned(),
+            content: "resposta com tok-secreto-42".to_owned(),
+            is_error: true,
+        },
+        ContentBlock::External(external),
+    ]);
+
+    let redacted_external = ExternalBlock::Message(ExternalMessage {
+        kind: MessageKind::Agent,
+        message_id: "msg-1".to_owned(),
+        content: vec![ExternalContent::Text {
+            text: "o agente viu [redacted:TOKEN]".to_owned(),
+        }],
+    });
+    assert_eq!(
+        blocks,
+        vec![
+            ContentBlock::Text {
+                text: "use [redacted:TOKEN]".to_owned(),
+            },
+            ContentBlock::Thinking(Reasoning::Plain {
+                thinking: "pensei em [redacted:TOKEN]".to_owned(),
+            }),
+            ContentBlock::ToolUse {
+                id: "call-1".to_owned(),
+                name: "terminal".to_owned(),
+                input: json!({
+                    "command": "curl -H 'x: [redacted:TOKEN]'",
+                    "lines": [1, "[redacted:TOKEN]"],
+                }),
+            },
+            ContentBlock::ToolResult {
+                tool_use_id: "call-1".to_owned(),
+                content: "resposta com [redacted:TOKEN]".to_owned(),
+                is_error: true,
+            },
+            ContentBlock::External(redacted_external),
+        ]
+    );
+}
+
+#[test]
+fn signed_reasoning_and_blocks_without_the_values_stay_as_they_came() {
+    let redactions = redactions(&[("TOKEN", "tok-secreto-42")]);
+    let untouched = vec![
+        ContentBlock::Thinking(Reasoning::Anthropic {
+            thinking: "tok-secreto-42".to_owned(),
+            signature: "assinatura".to_owned(),
+        }),
+        ContentBlock::External(ExternalBlock::Message(ExternalMessage {
+            kind: MessageKind::User,
+            message_id: "msg-2".to_owned(),
+            content: vec![ExternalContent::Text {
+                text: "nada secreto".to_owned(),
+            }],
+        })),
+        ContentBlock::Text {
+            text: "nada secreto".to_owned(),
+        },
+    ];
+
+    assert_eq!(redactions.blocks(untouched.clone()), untouched);
+    assert_eq!(Redactions::new().blocks(untouched.clone()), untouched);
+}
+
+#[test]
+fn a_hook_notice_has_the_values_redacted_in_the_hook_the_subject_and_the_text() {
+    let redactions = redactions(&[("TOKEN", "tok-secreto-42")]);
+    let notice = HookNotice {
+        event: HookEvent::PreToolUse,
+        subject: Some("Bash tok-secreto-42".to_owned()),
+        hook: "aviso.sh tok-secreto-42".to_owned(),
+        kind: HookNoticeKind::Message,
+        text: "o token é tok-secreto-42".to_owned(),
+    };
+
+    let blocks = redactions.blocks(vec![ContentBlock::Hook(notice.clone())]);
+
+    let redacted = HookNotice {
+        subject: Some("Bash [redacted:TOKEN]".to_owned()),
+        hook: "aviso.sh [redacted:TOKEN]".to_owned(),
+        text: "o token é [redacted:TOKEN]".to_owned(),
+        ..notice
+    };
+    assert_eq!(blocks, [ContentBlock::Hook(redacted.clone())]);
+    assert_eq!(redactions.hook_notice(notice), redacted);
+    let silent = HookNotice {
+        subject: None,
+        ..redacted
+    };
+    assert_eq!(redactions.hook_notice(silent.clone()), silent);
+}

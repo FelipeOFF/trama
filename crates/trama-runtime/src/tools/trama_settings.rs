@@ -62,7 +62,9 @@ Paths are RFC 6901 JSON Pointers. The instance file applies to every workspace; 
 file overrides it key by key and is versioned with the workspace, so nothing personal goes \
 there. Every change is checked before anything is written: an invalid value, a key the schema \
 does not have or a key only the instance file takes is refused. Secrets never go in the \
-settings: API keys and logins are stored with `trama auth login`. Provider header values, agent \
+settings: API keys and logins are stored with `trama auth login`, and the other secrets with \
+`trama secret set NAME`; `/secrets/NAME` only holds the description, the redaction and the \
+released workspaces of each one. Provider header values, agent \
 environment variables and each agent argument come back as `[redacted]`, and so does the \
 `user:password` part of any URL, with the rest of the URL shown; set each one by its own path, \
 with the real value. A change takes effect right away, from the next round of this turn. Do not \

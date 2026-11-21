@@ -6,10 +6,10 @@
 //! arquivo, da instância e do workspace, somados, ou nenhum com `disableAllHooks`.
 //!
 //! [`Hooks::fire`] dispara um evento na thread do turno, e cada aviso do disparo sai para quem
-//! acompanha o turno em [`TurnEvent::Hook`] assim que o hook termina. Quem dispara guarda os
-//! avisos no transcript, junto do que o evento mudou. Os hooks em segundo plano deixam o que
-//! respondem no motor, e [`deliver_later`] grava isso antes do request da rodada seguinte, na
-//! mesma thread.
+//! acompanha o turno em [`TurnEvent::Hook`] assim que o hook termina, também sem os valores do
+//! cofre com a redação ligada (I51). Quem dispara guarda os avisos no transcript, junto do que o
+//! evento mudou. Os hooks em segundo plano deixam o que respondem no motor, e [`deliver_later`]
+//! grava isso antes do request da rodada seguinte, na mesma thread.
 
 use std::collections::HashSet;
 use std::ffi::OsString;
@@ -25,6 +25,7 @@ use trama_llm::{CancellationToken, credentials};
 use crate::options::EnvLookup;
 use crate::round::TurnContext;
 use crate::runtime::Inner;
+use crate::secrets::Secrets;
 use crate::{RuntimeError, Settings, SettingsError, SettingsScope, TurnEvent};
 
 /// A setting dos hooks, no schema do Claude Code (I17).
@@ -124,23 +125,29 @@ pub struct Hooks {
     session: Session,
     events: mpsc::UnboundedSender<TurnEvent>,
     warned: Warned,
+    /// O cofre, cujos valores com a redação ligada saem dos avisos.
+    secrets: Secrets,
 }
 
 impl Hooks {
     /// Os hooks do turno na sessão da thread, ou `None` sem nenhum hook. O `statusMessage` de um
-    /// hook que começa sai em [`TurnEvent::Hook`], e os tipos sem suporte avisam uma vez em
-    /// `warned`, que o turno inteiro divide.
+    /// hook que começa sai em [`TurnEvent::Hook`], os tipos sem suporte avisam uma vez em
+    /// `warned`, que o turno inteiro divide, e os avisos saem sem os valores de `secrets` com a
+    /// redação ligada.
     pub fn new(
         engine: Arc<Engine>,
         catalog: Arc<HookCatalog>,
         session: Session,
         events: mpsc::UnboundedSender<TurnEvent>,
         warned: Warned,
+        secrets: Secrets,
     ) -> Option<Self> {
         (!catalog.is_empty()).then(|| {
             let status = events.clone();
+            let vault = secrets.clone();
             let session = Session {
                 status: Some(Arc::new(move |notice| {
+                    let notice = vault.redactions().hook_notice(notice);
                     let _ = status.send(TurnEvent::Hook(notice));
                 })),
                 ..session
@@ -151,6 +158,7 @@ impl Hooks {
                 session,
                 events,
                 warned,
+                secrets,
             }
         })
     }
@@ -175,6 +183,11 @@ impl Hooks {
                     .unwrap_or_else(PoisonError::into_inner)
                     .insert(notice.text.clone())
         });
+        let redactions = self.secrets.redactions();
+        outcome.notices = std::mem::take(&mut outcome.notices)
+            .into_iter()
+            .map(|notice| redactions.hook_notice(notice))
+            .collect();
         for notice in &outcome.notices {
             tracing::debug!(event = %notice.event, kind = ?notice.kind, "hook changed the turn");
             let _ = self.events.send(TurnEvent::Hook(notice.clone()));
@@ -203,12 +216,18 @@ pub fn reminder(event: HookEvent, text: &str) -> String {
 
 /// Grava, antes do request da rodada, o que os hooks em segundo plano da thread deixaram desde a
 /// última vez: os contextos numa mensagem `user` que o modelo lê, com os avisos deles, e os avisos
-/// em [`TurnEvent::Hook`]. Sem contexto, os avisos só saem em eventos.
+/// em [`TurnEvent::Hook`], sem os valores do cofre com a redação ligada. Sem contexto, os avisos só
+/// saem em eventos.
 pub async fn deliver_later(context: &TurnContext) -> Result<(), RuntimeError> {
-    let later = context
+    let mut later = context
         .inner
         .hooks
         .take_later(&context.turn.thread_id.to_string());
+    let redactions = context.inner.secrets.redactions();
+    later.notices = std::mem::take(&mut later.notices)
+        .into_iter()
+        .map(|notice| redactions.hook_notice(notice))
+        .collect();
     for notice in &later.notices {
         context.notify(TurnEvent::Hook(notice.clone()));
     }
