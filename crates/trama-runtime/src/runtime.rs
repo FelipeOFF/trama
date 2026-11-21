@@ -59,6 +59,8 @@ pub struct Inner {
     pub agents: Agents,
     /// A pasta home das instruções pessoais e das chaves do CLI do `OpenCode`, se há uma.
     pub home: Option<PathBuf>,
+    /// A raiz de onde saem os arquivos de administrador do Claude Code (I60).
+    pub system_root: PathBuf,
     pub flush_interval: Duration,
     /// O dono das reservas dos turnos que este runtime executa (H10).
     pub owner: LeaseOwnerId,
@@ -176,6 +178,7 @@ impl Runtime {
                 providers,
                 agents,
                 home: options.home,
+                system_root: options.system_root,
                 flush_interval: options.flush_interval,
                 owner: LeaseOwnerId::new(),
                 lease: options.lease,

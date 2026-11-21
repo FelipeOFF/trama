@@ -154,6 +154,11 @@ impl Env {
         self.dir.path().join("projeto")
     }
 
+    /// A raiz do sistema de onde o runtime confere os arquivos de administrador do Claude Code.
+    pub fn system(&self) -> PathBuf {
+        self.dir.path().join("sistema")
+    }
+
     /// A pasta home que o runtime enxerga.
     pub fn home(&self) -> PathBuf {
         self.dir.path().join("home")
@@ -186,6 +191,7 @@ fn options(server: &TestServer, dir: &Path, clock: &Arc<FixedClock>, keys: &Memo
     Options::default()
         .with_clock(Arc::clone(clock))
         .with_home(dir.join("home"))
+        .with_system_root(dir.join("sistema"))
         .with_key_source(keys.clone())
         .with_agent_environment([
             ("PATH", std::ffi::OsString::from("/usr/bin:/bin")),

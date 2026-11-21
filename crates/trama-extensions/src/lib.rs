@@ -5,6 +5,7 @@
 pub mod claude_code;
 pub mod homes;
 pub mod hooks;
+pub mod managed;
 pub mod mcp;
 pub mod plugins;
 pub mod tool_names;
@@ -12,7 +13,8 @@ pub mod tool_names;
 pub use claude_code::{ClaudeProblem, ClaudeSettings};
 pub use homes::Homes;
 pub use hooks::{HookCatalog, HookOrigin, HookProblem, SourcedHook};
-pub use mcp::{McpCatalog, McpEndpoint, McpOrigin, McpRefusal, McpServer, McpSource};
+pub use managed::Managed;
+pub use mcp::{Headers, McpCatalog, McpEndpoint, McpOrigin, McpRefusal, McpServer, McpSource};
 pub use plugins::{Plugin, PluginCommand, PluginOption, PluginProblem, Plugins};
 
 pub mod skills;

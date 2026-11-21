@@ -57,6 +57,8 @@ pub struct Options {
     pub(crate) agent_environment: Option<BTreeMap<OsString, OsString>>,
     /// A pasta temporária dos comandos do terminal.
     pub(crate) temp_dir: PathBuf,
+    /// A raiz de onde saem os arquivos de administrador do Claude Code.
+    pub(crate) system_root: PathBuf,
     /// As settings dadas na hora, como as flags do CLI, na ordem em que foram dadas.
     pub(crate) settings: Vec<(String, Value)>,
 }
@@ -73,6 +75,7 @@ impl Default for Options {
             resume_check: RESUME_CHECK,
             agent_environment: None,
             temp_dir: std::env::temp_dir(),
+            system_root: PathBuf::from("/"),
             settings: Vec::new(),
         }
     }
@@ -88,6 +91,7 @@ impl fmt::Debug for Options {
             .field("lease", &self.lease)
             .field("resume_check", &self.resume_check)
             .field("temp_dir", &self.temp_dir)
+            .field("system_root", &self.system_root)
             .field("settings", &self.settings)
             .finish_non_exhaustive()
     }
@@ -157,6 +161,15 @@ impl Options {
     #[must_use]
     pub fn with_temp_dir(mut self, dir: impl Into<PathBuf>) -> Self {
         self.temp_dir = dir.into();
+        self
+    }
+
+    /// Troca a raiz do sistema de onde o Trama confere os arquivos de administrador do Claude
+    /// Code, como as managed settings e o `managed-mcp.json` (I60). O padrão é `/`; os testes
+    /// passam uma pasta temporária, para nunca lerem os da máquina.
+    #[must_use]
+    pub fn with_system_root(mut self, root: impl Into<PathBuf>) -> Self {
+        self.system_root = root.into();
         self
     }
 

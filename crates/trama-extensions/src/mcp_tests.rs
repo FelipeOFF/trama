@@ -10,7 +10,7 @@ use super::*;
 fn http(url: &str) -> McpEndpoint {
     McpEndpoint::Http {
         url: url.to_owned(),
-        headers: BTreeMap::new(),
+        headers: Headers::new(),
     }
 }
 

@@ -291,7 +291,10 @@ pub fn endpoint(name: &str, declaration: &Value) -> Result<McpEndpoint, McpRefus
 pub fn config(server: &McpServer) -> ServerConfig {
     let transport = match server.endpoint.clone() {
         McpEndpoint::Stdio { command, args, env } => Transport::Stdio { command, args, env },
-        McpEndpoint::Http { url, headers } => Transport::Http { url, headers },
+        McpEndpoint::Http { url, headers } => Transport::Http {
+            url,
+            headers: headers.into_iter().collect(),
+        },
     };
     ServerConfig {
         name: server.name.clone(),

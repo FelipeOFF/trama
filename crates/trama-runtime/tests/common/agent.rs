@@ -323,6 +323,7 @@ impl Env {
     pub async fn reopen_with_agent(&self, server: &TestServer, fake: &FakeAgent) -> Runtime {
         let options = Options::default()
             .with_home(self.home())
+            .with_system_root(self.system())
             .with_key_source(self.keys.clone())
             .with_env(lookup(server, Some(fake.executable())))
             .with_agent_environment([
