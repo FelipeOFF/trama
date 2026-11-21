@@ -141,7 +141,323 @@ DA:1,0
             ],
         }
         with patch.object(quality, "capture", return_value=json.dumps(metadata)):
-            self.assertEqual(quality.workspace_crates(), ("trama-core", "trama-acp"))
+            graph = quality.workspace_graph(quality.workspace_metadata())
+        self.assertEqual(quality.ordered(graph), ("trama-core", "trama-acp"))
+
+    def test_grafo_liga_dependencias_internas_normais_de_build_e_de_dev(self):
+        crate = str(quality.ROOT / "crates")
+        metadata = {
+            "workspace_members": ["core", "db", "runtime", "cli"],
+            "packages": [
+                {"id": "core", "name": "trama-core",
+                 "manifest_path": f"{crate}/trama-core/Cargo.toml", "dependencies": [
+                     {"name": "serde", "kind": None},
+                 ]},
+                {"id": "db", "name": "trama-db",
+                 "manifest_path": f"{crate}/trama-db/Cargo.toml", "dependencies": [
+                     {"name": "trama-core", "kind": None, "path": f"{crate}/trama-core"},
+                     {"name": "fora", "kind": None, "path": "/outro/repositorio/fora"},
+                 ]},
+                {"id": "runtime", "name": "trama-runtime",
+                 "manifest_path": f"{crate}/trama-runtime/Cargo.toml", "dependencies": [
+                     {"name": "trama-db", "kind": "dev", "path": f"{crate}/trama-db"},
+                     {"name": "trama-runtime", "kind": "dev", "path": f"{crate}/trama-runtime"},
+                 ]},
+                {"id": "cli", "name": "trama-cli",
+                 "manifest_path": f"{crate}/trama-cli/Cargo.toml", "dependencies": [
+                     {"name": "trama-runtime", "kind": "build", "path": f"{crate}/trama-runtime"},
+                 ]},
+            ],
+        }
+        self.assertEqual(quality.workspace_graph(metadata), {
+            "trama-core": set(),
+            "trama-db": {"trama-core"},
+            "trama-runtime": {"trama-db"},
+            "trama-cli": {"trama-runtime"},
+        })
+
+    def test_dependentes_sao_transitivos_e_incluem_os_proprios_crates(self):
+        graph = {"trama-core": set(), "trama-db": {"trama-core"},
+                 "trama-runtime": {"trama-db"}, "trama-cli": {"trama-runtime"},
+                 "trama-jev": set()}
+        self.assertEqual(quality.dependents(graph, {"trama-db"}),
+                         {"trama-db", "trama-runtime", "trama-cli"})
+        self.assertEqual(quality.dependents(graph, {"trama-jev"}), {"trama-jev"})
+        self.assertEqual(quality.dependents(graph, set()), set())
+
+    def test_varredura_acha_include_e_path_fora_do_crate(self):
+        sources = [
+            ("trama-runtime", "crates/trama-runtime", "crates/trama-runtime/src/settings/schema.rs",
+             'pub const SCHEMA: &str = include_str!("../../../../settings.schema.json");\n'),
+            ("trama-runtime", "crates/trama-runtime", "crates/trama-runtime/src/tools/doc.rs",
+             'const D: &str = include_str! ( "../../../../docs/settings.md" );\n'
+             'const B: &[u8] = include_bytes!("../../../../docs/logo.png");\n'),
+            ("trama-cli", "crates/trama-cli", "crates/trama-cli/tests/common/mod.rs",
+             '#[path = "../../../trama-llm/tests/common/keys.rs"]\nmod keys;\n'),
+            ("trama-db", "crates/trama-db", "crates/trama-db/src/migrate.rs",
+             'sql: include_str!("../migrations/0001_base.sql"),\n'
+             '#[path = "migrate_tests.rs"]\nmod tests;\n'),
+        ]
+        self.assertEqual(quality.embedded_links(sources), {
+            "settings.schema.json": {"trama-runtime"},
+            "docs/settings.md": {"trama-runtime"},
+            "docs/logo.png": {"trama-runtime"},
+            "crates/trama-llm/tests/common/keys.rs": {"trama-cli"},
+        })
+
+    def test_varredura_resolve_caminhos_a_partir_do_manifest_dir(self):
+        text = '''
+fn repository() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+fn read() {
+    fs::read_to_string(repository().join("settings.schema.json")).unwrap();
+    fs::read_to_string(repository().join("docs/settings.md")).unwrap();
+    let fixture = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/fixture.json");
+}
+'''
+        links = quality.source_links("crates/trama-runtime",
+                                     "crates/trama-runtime/tests/settings_schema.rs", text)
+        self.assertTrue({"settings.schema.json", "docs/settings.md", "docs/fixture.json"} <= links)
+        self.assertNotIn("", links)
+        self.assertFalse(any(link in ("crates", ".") for link in links))
+
+    def test_varredura_sem_manifest_dir_so_le_caminhos_relativos_ao_crate(self):
+        text = ('fn f() { fs::read("../../docs/research/a.json"); let x = "settings.schema.json"; }\n'
+                'fn g() { fs::read("../../../../etc/passwd"); fs::read("../trama-core/src/lib.rs"); }\n')
+        links = quality.source_links("crates/trama-db", "crates/trama-db/tests/a.rs", text)
+        self.assertEqual(links, {"docs/research/a.json", "crates/trama-core/src/lib.rs"})
+
+    def test_varredura_ignora_comentarios_e_nao_se_perde_em_strings(self):
+        text = r'''
+//! O mesmo arquivo entra, por `#[path]`, nos crates de ponte.
+// include_str!("../../../README.md")
+/* #[path = "../../../CLAUDE.md"] mod x; */
+const URL: &str = "https://exemplo.dev/a//b";
+const ASPAS: char = '"';
+const ESCAPADA: &str = "um \" e um //";
+const CRU: &str = r#"include_str!("../../../CONTEXT.md")"#;
+const DOC: &str = include_str!("../../../docs/a.md");
+fn f<'a>(x: &'a str) -> &'a str { x }
+'''
+        links = quality.source_links("crates/trama-core", "crates/trama-core/src/lib.rs", text)
+        self.assertEqual(links, {"docs/a.md"})
+
+    def test_varredura_le_os_arquivos_rs_de_cada_crate(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "crates/trama-core/src/lib.rs"
+            source.parent.mkdir(parents=True)
+            source.write_text('const A: &str = include_str!("../../../docs/a.md");\n')
+            (root / "crates/trama-core/src/nota.md").write_text('include_str!("../../../b.md")\n')
+            with patch.object(quality, "ROOT", root):
+                self.assertEqual(quality.embedded_links(quality.crate_sources(["trama-core"])),
+                                 {"docs/a.md": {"trama-core"}})
+
+    def _scope(self, staged, force=None):
+        graph = {"trama-core": set(), "trama-db": {"trama-core"},
+                 "trama-llm": {"trama-core"}, "trama-runtime": {"trama-db", "trama-llm"},
+                 "trama-cli": {"trama-runtime", "trama-llm"}, "trama-jev": set()}
+        links = {"settings.schema.json": {"trama-runtime"},
+                 "docs/settings.md": {"trama-runtime"},
+                 "crates/trama-llm/tests/common/keys.rs": {"trama-cli"},
+                 "Cargo.lock": {"trama-jev"}}
+        return quality.validation_scope(staged, graph, links, force)
+
+    def test_escopo_classifica_cada_tipo_de_arquivo(self):
+        documentation = ["docs/adr/0001.md", "docs/grill/m4b.md", "docs/research/a.json",
+                         "docs/tickets/t.json", "README.md", "CLAUDE.md", "CONTEXT.md",
+                         "GLOSSARY.md", "docs/plan-m1.md"]
+        gate = ["scripts/quality.py", "scripts/test_quality.py", ".githooks/pre-commit"]
+        workspace = ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "rust-toolchain",
+                     ".cargo/config.toml", "clippy.toml", "rustfmt.toml", ".rustfmt.toml",
+                     "LICENSE-MIT", ".gitignore", "crates/trama-novo/src/lib.rs", "crates/x"]
+        cases = [
+            (["crates/trama-db/src/a.rs"], {
+                "trama-db": {"tocado": ["crates/trama-db/src/a.rs"]},
+                "trama-runtime": {"dependente de": ["trama-db"]},
+                "trama-cli": {"dependente de": ["trama-runtime"]}}),
+            (["crates/trama-jev/tests/a.rs", "crates/trama-jev/README.md"], {
+                "trama-jev": {"tocado": ["crates/trama-jev/tests/a.rs",
+                                         "crates/trama-jev/README.md"]}}),
+            (["docs/settings.md"], {
+                "trama-runtime": {"arquivo embutido": ["docs/settings.md"]},
+                "trama-cli": {"dependente de": ["trama-runtime"]}}),
+            (["crates/trama-llm/tests/common/keys.rs"], {
+                "trama-llm": {"tocado": ["crates/trama-llm/tests/common/keys.rs"]},
+                "trama-cli": {"arquivo embutido": ["crates/trama-llm/tests/common/keys.rs"],
+                              "dependente de": ["trama-llm", "trama-runtime"]},
+                "trama-runtime": {"dependente de": ["trama-llm"]}}),
+            (documentation + gate, {}),
+            ([], {}),
+        ]
+        for staged, crates in cases:
+            with self.subTest(staged=staged):
+                scope = self._scope(staged)
+                self.assertEqual(scope["workspace"], [])
+                self.assertEqual(scope["crates"], crates)
+        scope = self._scope(documentation + gate)
+        self.assertEqual(scope["documentação"], documentation)
+        self.assertEqual(scope["portão"], gate)
+        for path in workspace:
+            with self.subTest(path=path):
+                scope = self._scope(["crates/trama-core/src/a.rs", path])
+                self.assertEqual(scope["workspace"], [path])
+                self.assertIsNone(quality.scope_targets(scope))
+
+    def test_escopo_ordena_os_crates_e_aceita_workspace_forcado(self):
+        scope = self._scope(["crates/trama-jev/src/a.rs", "crates/trama-core/src/a.rs"])
+        self.assertEqual(quality.scope_targets(scope),
+                         ("trama-core", "trama-db", "trama-llm", "trama-cli", "trama-jev",
+                          "trama-runtime"))
+        self.assertEqual(quality.scope_targets(self._scope(["README.md"])), ())
+        forced = self._scope(["README.md"], "QUALITY_SCOPE=workspace")
+        self.assertEqual(forced["workspace"], ["QUALITY_SCOPE=workspace"])
+        self.assertIsNone(quality.scope_targets(forced))
+
+    def test_escopo_vem_do_modo_e_da_variavel_quality_scope(self):
+        graph = {"trama-core": set(), "trama-db": {"trama-core"}}
+        sources = [("trama-db", "crates/trama-db", "crates/trama-db/src/a.rs",
+                    'include_str!("../../../docs/a.md")')]
+        with patch.object(quality, "staged_files", return_value=["docs/a.md"]), \
+                patch.object(quality, "crate_sources", return_value=sources):
+            automatic = quality.scope_for("commit", graph, {})
+            self.assertEqual(automatic["crates"], {"trama-db": {"arquivo embutido": ["docs/a.md"]}})
+            self.assertEqual(quality.scope_for("commit", graph, {"QUALITY_SCOPE": ""}), automatic)
+            self.assertEqual(quality.scope_for("commit", graph, {"QUALITY_SCOPE": "workspace"})
+                             ["workspace"], ["QUALITY_SCOPE=workspace"])
+            self.assertEqual(quality.scope_for("full", graph, {})["workspace"], ["modo full"])
+            with self.assertRaisesRegex(quality.GateError, "QUALITY_SCOPE"):
+                quality.scope_for("commit", graph, {"QUALITY_SCOPE": "crates"})
+
+    def test_escopo_descreve_crates_e_motivos(self):
+        lines = quality.scope_lines(self._scope(["docs/settings.md", "README.md", "scripts/a.py"]))
+        self.assertEqual(lines, [
+            "Escopo: 2 crates.",
+            "  trama-cli: dependente de trama-runtime",
+            "  trama-runtime: arquivo embutido docs/settings.md",
+            "  Só documentação: README.md",
+            "  Portão (testes Python): scripts/a.py",
+        ])
+        self.assertEqual(quality.scope_lines(self._scope(["README.md"]))[0],
+                         "Escopo: nenhum crate afetado; clippy e llvm-cov ficam de fora.")
+        many = [f"crates/x{index}" for index in range(7)]
+        self.assertEqual(quality.scope_lines(self._scope(many)),
+                         ["Escopo: workspace inteiro (crates/x0, crates/x1, crates/x2, "
+                          "crates/x3, crates/x4 e mais 2)."])
+
+    def test_selecao_de_pacotes(self):
+        self.assertEqual(quality.package_args(None), ["--workspace"])
+        self.assertEqual(quality.package_args(("trama-core", "trama-db")),
+                         ["-p", "trama-core", "-p", "trama-db"])
+
+    def _fake_run(self, commands):
+        def run(command, log, **_):
+            commands.append(command)
+            if command[1] == "llvm-cov":
+                output = Path(command[command.index("--output-path") + 1])
+                output.write_text("SF:crates/trama-db/src/a.rs\nDA:1,1\nDA:2,1\n"
+                                  "SF:crates/trama-core/src/b.rs\nDA:1,0\n")
+                log.write_text("test result: ok. 3 passed; 0 failed; 1 ignored;\n")
+            else:
+                log.write_text("")
+            return 0
+        return run
+
+    def test_crates_afetados_rodam_clippy_e_cobertura_so_neles(self):
+        commands = []
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(quality, "run", self._fake_run(commands)):
+            out = Path(directory)
+            diff = out / "staged.diff"
+            diff.write_text("+++ b/crates/trama-db/src/a.rs\n@@ -1 +1,2 @@\n")
+            report = {"falhas": [], "lints": []}
+            self.assertEqual(quality.crate_checks("commit", out, diff, report, ("trama-db",)), 0)
+        self.assertEqual(commands[0][:5], ["cargo", "clippy", "-p", "trama-db", "--all-targets"])
+        self.assertEqual(commands[1][:4], ["cargo", "llvm-cov", "-p", "trama-db"])
+        self.assertFalse(any("--workspace" in command for command in commands))
+        self.assertEqual(report["cobertura"], {"trama-db": [2, 2]})
+        self.assertEqual(report["cobertura_diff"], {"trama-db": [2, 2]})
+        self.assertEqual(report["testes"]["aprovados"], 3)
+        self.assertEqual(report["falhas"], [])
+
+    def test_cobertura_dos_crates_afetados_reprova_abaixo_de_90(self):
+        commands = []
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(quality, "run", self._fake_run(commands)):
+            out = Path(directory)
+            diff = out / "staged.diff"
+            diff.write_text("")
+            report = {"falhas": [], "lints": []}
+            quality.crate_checks("commit", out, diff, report, ("trama-db", "trama-core"))
+        self.assertEqual(commands[1][:6],
+                         ["cargo", "llvm-cov", "-p", "trama-db", "-p", "trama-core"])
+        self.assertEqual(report["cobertura"], {"trama-db": [2, 2], "trama-core": [0, 1]})
+        self.assertEqual(report["falhas"], ["cobertura dos crates afetados < 90%"])
+
+    def test_workspace_inteiro_mantem_as_flags_de_hoje(self):
+        commands = []
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(quality, "run", self._fake_run(commands)), \
+                patch.object(quality, "CRATES", ("trama-core", "trama-db")):
+            out = Path(directory)
+            diff = out / "staged.diff"
+            diff.write_text("")
+            report = {"falhas": [], "lints": []}
+            quality.crate_checks("full", out, diff, report, None)
+        self.assertEqual(commands[0], ["cargo", "clippy", "--workspace", "--all-targets", "--locked",
+                                       "--message-format=json", "--", "-D", "warnings",
+                                       "--cap-lints", "warn"])
+        self.assertEqual(commands[1], ["cargo", "llvm-cov", "--workspace", "--locked", "--lcov",
+                                       "--output-path", str(out / "coverage.lcov")])
+        self.assertEqual(report["falhas"], ["cobertura workspace < 90%"])
+
+    def test_sem_crate_afetado_pula_clippy_e_cobertura(self):
+        commands = []
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(quality, "run", self._fake_run(commands)):
+            out = Path(directory)
+            report = {"falhas": [], "lints": []}
+            self.assertIsNone(quality.crate_checks("commit", out, out / "staged.diff", report, ()))
+        self.assertEqual(commands, [])
+        self.assertEqual(report["testes"], "não executados: nenhum crate afetado")
+        self.assertEqual(report["falhas"], [])
+
+    def test_staged_de_um_merge_e_a_diferenca_para_o_primeiro_pai(self):
+        local = subprocess.check_output(
+            ["git", "rev-parse", "--local-env-vars"], text=True).splitlines()
+        clean = {key: value for key, value in os.environ.items() if key not in local}
+        clean |= {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
+                  "GIT_COMMITTER_EMAIL": "t@t", "GIT_CONFIG_GLOBAL": os.devnull,
+                  "GIT_CONFIG_NOSYSTEM": "1"}
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+
+            def git(*args):
+                subprocess.run(["git", *args], cwd=root, env=clean, check=True,
+                               capture_output=True)
+
+            def write(path, text):
+                (root / path).parent.mkdir(parents=True, exist_ok=True)
+                (root / path).write_text(text)
+
+            git("init", "-q", "-b", "main")
+            write("README.md", "a\n")
+            write("crates/trama-db/src/a.rs", "a\n")
+            write("docs/velho.md", "a\n")
+            git("add", ".")
+            git("commit", "-qm", "base")
+            git("checkout", "-qb", "lado")
+            write("crates/trama-db/src/a.rs", "b\n")
+            git("mv", "docs/velho.md", "docs/ação.md")
+            git("commit", "-qam", "lado")
+            git("checkout", "-q", "main")
+            write("README.md", "b\n")
+            git("commit", "-qam", "main")
+            git("merge", "--no-ff", "--no-commit", "lado")
+            with patch.object(quality, "ROOT", root), patch.dict(os.environ, clean, clear=True):
+                self.assertEqual(sorted(quality.staged_files()),
+                                 ["crates/trama-db/src/a.rs", "docs/ação.md", "docs/velho.md"])
 
     def test_relatorio_de_complexidade_vazio_reprova(self):
         with tempfile.TemporaryDirectory() as directory:
