@@ -112,6 +112,7 @@ mod nested;
 mod options;
 mod owner;
 mod projection;
+mod prompt_submit;
 mod provider_turn;
 mod providers;
 mod recorder;
@@ -125,11 +126,14 @@ pub mod secrets;
 mod settings;
 mod settings_check;
 mod skills;
+mod stop_hook;
 mod system_prompt;
 mod thread_title;
 mod threads;
+mod tool_batch;
 mod tools;
 mod turn;
+mod turn_end;
 
 #[cfg(test)]
 extern crate self as trama_runtime;
@@ -161,6 +165,7 @@ pub use skills::{
     DIRECTORIES_SETTING as SKILL_DIRECTORIES_SETTING,
     LISTING_BUDGET_SETTING as SKILL_LISTING_BUDGET_SETTING,
 };
+pub use stop_hook::MAX_STOP_CONTINUATIONS_SETTING;
 pub use threads::{ThreadSummary, ThreadTree};
 pub use tools::{MAX_TERMINAL_TIMEOUT_SETTING, SANDBOX_SETTING};
 pub use trama_acp::{

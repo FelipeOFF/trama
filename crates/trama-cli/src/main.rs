@@ -2,7 +2,8 @@
 //!
 //! O texto da resposta sai no stdout conforme chega; o resto vai para o stderr em linhas curtas
 //! (H06). O processo sai com 0 num turno `completed`, 1 em `failed` ou num erro antes do turno,
-//! 130 em `cancelled` ou no segundo Ctrl-C e 2 num erro de uso (H22).
+//! 130 em `cancelled` ou no segundo Ctrl-C, 2 num erro de uso (H22) e 3 quando um hook
+//! `UserPromptSubmit` recusa o prompt, que não é gravado (I24).
 //!
 //! Os comandos são `run`, `thread list|show`, `auth login|logout|status` (H09),
 //! `settings check` (H44), `secret set|list|remove|import` (I51), `skills list` e `hooks list`

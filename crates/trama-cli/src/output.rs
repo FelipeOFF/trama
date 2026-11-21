@@ -25,6 +25,8 @@ pub const FAILED: u8 = 1;
 pub const CANCELLED: u8 = 130;
 /// O código de saída de um erro de uso.
 pub const USAGE: u8 = 2;
+/// O código de saída de um prompt que um hook `UserPromptSubmit` recusou (I24): nada foi gravado.
+pub const BLOCKED: u8 = 3;
 
 /// As flags do `trama run` que não valem para o prompt que entra na fila (H08, H52): quem lê a
 /// mensagem é o turno do processo que o executa, no modelo e com as settings dele.
@@ -225,6 +227,11 @@ impl<O: Write, E: Write> Output<O, E> {
         if self.json {
             let result = json!({ "thread": thread.to_string(), "queued": queued.id.to_string() });
             let _ = writeln!(self.out, "{result}");
+        }
+        for block in &queued.content {
+            if let ContentBlock::Hook(notice) = block {
+                self.note(hook_notice(notice));
+            }
         }
         self.note(format_args!(
             "a thread {thread} tem um turno aberto: a mensagem ficou na fila, e quem executa o \
@@ -511,6 +518,7 @@ pub fn hook_notice(notice: &HookNotice) -> String {
         HookNoticeKind::Rewrote => "trocou o resultado",
         HookNoticeKind::Failed => "falhou, e o turno seguiu",
         HookNoticeKind::Stopped => "pediu para o agente parar",
+        HookNoticeKind::Ignored => "foi ignorado",
         HookNoticeKind::Skipped => "não rodou",
         HookNoticeKind::Running => "está rodando",
     };

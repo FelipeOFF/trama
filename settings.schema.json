@@ -166,7 +166,7 @@
         },
         "PostToolBatch": {
           "$ref": "#/$defs/hook_event",
-          "description": "Aceito; ainda não dispara."
+          "description": "Uma vez por rodada com tools de um turno de provider, depois que todas terminam e antes do request seguinte, com o `tool_name`, o `tool_input`, o `tool_use_id` e o `tool_response` de cada chamada em `tool_calls`. Um bloqueio encerra o turno sem outro request, e o `additionalContext` chega ao modelo antes do request."
         },
         "Notification": {
           "$ref": "#/$defs/hook_event",
@@ -174,7 +174,7 @@
         },
         "UserPromptSubmit": {
           "$ref": "#/$defs/hook_event",
-          "description": "Aceito; ainda não dispara."
+          "description": "No processo que recebe o prompt de um turno de provider, antes de gravá-lo ou de pô-lo na fila: na thread nova, na ociosa, na fila e no `--now`, com o `prompt` em texto. Um bloqueio, ou um `continue: false`, recusa o envio com o motivo, e o `trama run` sai com 3 sem gravar nada. O `additionalContext` e o texto puro com exit 0 ficam gravados com o prompt, e a mensagem que sai da fila não dispara de novo."
         },
         "UserPromptExpansion": {
           "$ref": "#/$defs/hook_event",
@@ -190,11 +190,11 @@
         },
         "Stop": {
           "$ref": "#/$defs/hook_event",
-          "description": "Aceito; ainda não dispara."
+          "description": "Antes de fechar um turno de provider `completed` sem `max_tokens`, com `stop_hook_active` e `last_assistant_message`. Um bloqueio continua o turno com o motivo numa mensagem `user`, e um `additionalContext` também, como lembrete, até `max_stop_hook_continuations` vezes seguidas. Um turno que o freio de repetição ou um hook já parou fecha mesmo com o bloqueio. Um turno cancelado não dispara."
         },
         "StopFailure": {
           "$ref": "#/$defs/hook_event",
-          "description": "Aceito; ainda não dispara."
+          "description": "Depois que um turno de provider fecha `failed`, ou `completed` com `max_tokens`, no processo que o fecha, inclusive no que encerra o turno de reserva vencida de outro processo. O matcher casa o `error`: `rate_limit`, `authentication_failed`, `billing_error`, `invalid_request`, `model_not_found`, `server_error`, `max_output_tokens` ou `unknown`. Só observa: o que o hook responde não muda nada. Um turno cancelado não dispara."
         },
         "SubagentStart": {
           "$ref": "#/$defs/hook_event",
@@ -304,6 +304,13 @@
           "description": "Lê as fontes do Claude Code: os hooks e o `disableAllHooks` do `~/.claude/settings.json` e do `.claude/settings.json` e do `.claude/settings.local.json` do checkout, que se somam aos das settings do Trama e são relidos a cada rodada. Desses arquivos o Trama só lê essas duas chaves, sem conferir o resto contra este schema. Desligada, o Trama não lê esses arquivos."
         }
       }
+    },
+    "max_stop_hook_continuations": {
+      "type": ["integer", "null"],
+      "x-scope": "instance_and_workspace",
+      "minimum": 0,
+      "default": 8,
+      "description": "Quantas vezes seguidas um hook `Stop` continua o turno de provider, contadas desde a última rodada com tools. Na seguinte, o turno fecha mesmo com o bloqueio, e o stderr avisa. 0 tira o limite; o freio de repetição continua valendo."
     },
     "mcp": {
       "type": ["object", "null"],

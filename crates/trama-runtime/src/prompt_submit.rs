@@ -1,0 +1,60 @@
+//! O `UserPromptSubmit` (I17, I24 do grill do M4b): o hook roda no processo que recebe o prompt,
+//! antes de ele ser gravado ou entrar na fila, na thread nova, na ociosa, na fila e no enviar
+//! agora. Um bloqueio, ou um `continue: false`, recusa o envio com o motivo, e nada é gravado. O
+//! contexto do hook, e o texto puro de um exit 0, entram no prompt como lembretes, com os avisos
+//! dos hooks, e ficam gravados com ele: a mensagem que sai da fila já os leva, e não dispara o hook
+//! de novo. Numa thread de agente externo, o hook é do agente (I49).
+
+use std::path::{Path, PathBuf};
+
+use serde_json::Map;
+use tokio::sync::mpsc;
+use trama_core::{ContentBlock, HookEvent, ThreadId};
+use trama_hooks::Firing;
+use trama_llm::CancellationToken;
+
+use crate::hooks::reminder;
+use crate::runtime::Inner;
+use crate::turn_end::{text, thread_hooks};
+use crate::{RuntimeError, TurnEvent};
+
+/// Dispara o `UserPromptSubmit` com o prompt da thread, no checkout `root` do workspace em
+/// `workspace_root`, e devolve o prompt com o que os hooks acrescentaram. Os avisos saem em
+/// `events`.
+pub async fn submit(
+    inner: &Inner,
+    thread: ThreadId,
+    (root, workspace_root): (PathBuf, Option<&Path>),
+    mut content: Vec<ContentBlock>,
+    events: mpsc::UnboundedSender<TurnEvent>,
+) -> Result<Vec<ContentBlock>, RuntimeError> {
+    let Some(hooks) = thread_hooks(inner, thread, (root, workspace_root), events)? else {
+        return Ok(content);
+    };
+    let mut fields = Map::new();
+    fields.insert("prompt".to_owned(), text(&content).into());
+    let firing = Firing {
+        event: HookEvent::UserPromptSubmit,
+        subject: None,
+        fields,
+    };
+    let outcome = hooks.fire(&firing, &CancellationToken::new()).await;
+    if let Some(reason) = outcome
+        .refusal
+        .map(|refusal| refusal.reason)
+        .or(outcome.halt)
+    {
+        return Err(RuntimeError::PromptBlocked { reason });
+    }
+    if !outcome.context.is_empty() {
+        let text = outcome
+            .context
+            .iter()
+            .map(|context| reminder(HookEvent::UserPromptSubmit, context))
+            .collect::<Vec<_>>()
+            .join("\n");
+        content.push(ContentBlock::Text { text });
+    }
+    content.extend(outcome.notices.into_iter().map(ContentBlock::Hook));
+    Ok(content)
+}
