@@ -149,3 +149,91 @@ fn an_unknown_type_is_asked_as_text_and_a_number_default_shows_as_is() {
     assert_eq!(other.label(), "campo (opcional) [1.5]");
     assert_eq!(other.parse("amanhã"), Ok(Some(json!("amanhã"))));
 }
+
+#[test]
+fn text_with_a_format_of_the_elicitation_schema_asks_again_until_it_fits() {
+    let cases = [
+        (
+            "email",
+            "campo (e-mail)",
+            &["ana@exemplo.com", "ana.souza+mcp@sub.exemplo.com.br"][..],
+            &[
+                "ana",
+                "ana@",
+                "@exemplo.com",
+                "ana@exemplo",
+                "ana souza@exemplo.com",
+            ][..],
+            "escreva um e-mail, como nome@exemplo.com",
+        ),
+        (
+            "uri",
+            "campo (URI)",
+            &["https://exemplo.com/caminho?x=1", "mailto:ana@exemplo.com"][..],
+            &[
+                "exemplo.com",
+                "1http://x",
+                "https://exemplo .com",
+                "https:",
+                "://x",
+            ][..],
+            "escreva um URI com o esquema, como https://exemplo.com",
+        ),
+        (
+            "date",
+            "campo (AAAA-MM-DD)",
+            &["2026-11-21", "2024-02-29"][..],
+            &[
+                "21/11/2026",
+                "2026-13-01",
+                "2025-02-29",
+                "20261121",
+                "2026-11-21T10:00:00Z",
+            ][..],
+            "escreva uma data no formato AAAA-MM-DD, como 2026-11-21",
+        ),
+        (
+            "date-time",
+            "campo (AAAA-MM-DDTHH:MM:SS com o fuso)",
+            &["2026-11-21T14:30:00-03:00", "2026-11-21T17:30:00.5Z"][..],
+            &[
+                "2026-11-21",
+                "2026-11-21T14:30:00",
+                "2026-11-21T25:00:00Z",
+                "amanhã",
+            ][..],
+            "escreva uma data e hora no formato AAAA-MM-DDTHH:MM:SS com o fuso, como \
+             2026-11-21T14:30:00-03:00",
+        ),
+    ];
+    for (format, label, fit, misfit, error) in cases {
+        let text = field(&json!({"type": "string", "format": format}), true);
+
+        assert_eq!(text.label(), label, "{format}");
+        for &answer in fit {
+            assert_eq!(
+                text.parse(answer),
+                Ok(Some(json!(answer))),
+                "{format}: {answer}"
+            );
+        }
+        for &answer in misfit {
+            assert_eq!(
+                text.parse(answer),
+                Err(error.to_owned()),
+                "{format}: {answer}"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_unknown_format_takes_any_text() {
+    let text = field(&json!({"type": "string", "format": "hostname"}), true);
+
+    assert_eq!(text.label(), "campo");
+    assert_eq!(
+        text.parse("qualquer coisa"),
+        Ok(Some(json!("qualquer coisa")))
+    );
+}
