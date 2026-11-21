@@ -51,6 +51,26 @@
         }
       }
     },
+    "skills": {
+      "type": ["object", "null"],
+      "x-scope": "instance_and_workspace",
+      "additionalProperties": false,
+      "description": "As skills que o modelo vê no prompt de sistema e carrega pela tool `skill`.",
+      "properties": {
+        "directories": {
+          "type": ["array", "null"],
+          "items": { "type": "string" },
+          "default": ["~/.agents/skills", "~/.claude/skills", ".trama/skills", ".agents/skills", ".claude/skills"],
+          "description": "As pastas de skills. Uma com caminho absoluto ou começada por `~` é pessoal; uma relativa é do projeto, procurada na raiz do checkout e na de cada repositório dele. Cada pasta com `SKILL.md` dentro delas, em qualquer profundidade, é uma skill, e a busca não desce além dela. Num nome repetido, a skill do projeto vence a pessoal, e dentro de cada nível vale a ordem da lista. A mesma pasta real achada por dois caminhos conta uma vez. A busca segue symlinks, mas do projeto só entra a skill cujo arquivo real fica dentro da raiz onde foi achada. A lista é lida de novo a cada turno."
+        },
+        "listing_budget": {
+          "type": ["number", "null"],
+          "minimum": 0,
+          "default": 0.01,
+          "description": "A fração da janela de contexto do modelo que a listagem das skills ocupa no prompt de sistema, contando 4 caracteres por token, ou 200 mil tokens quando o catálogo do provider não informa a janela. Acima dela, saem as descrições das skills menos invocadas em todas as threads, e os nomes ficam todos."
+        }
+      }
+    },
     "compaction": {
       "type": ["object", "null"],
       "x-scope": "instance_and_workspace",
@@ -271,6 +291,50 @@
       "x-scope": "instance_and_workspace",
       "default": false,
       "description": "Desliga todos os hooks. Segue a mescla das settings: um `false` no workspace vence um `true` da instância."
+    },
+    "mcp": {
+      "type": ["object", "null"],
+      "x-scope": "instance_and_workspace",
+      "additionalProperties": false,
+      "description": "Os servidores MCP do turno de provider. O modelo acha as tools deles por `search_mcp_tools` e as chama por `invoke_mcp_tool`.",
+      "properties": {
+        "enabled": {
+          "type": ["boolean", "null"],
+          "default": true,
+          "description": "Liga o MCP. Desligado, nenhum servidor conecta, e o modelo não recebe as tools MCP."
+        },
+        "servers": {
+          "type": ["object", "null"],
+          "x-key": "id",
+          "additionalProperties": { "$ref": "#/$defs/mcp_server" },
+          "default": {},
+          "description": "Os servidores MCP, pelo nome. Cada um conecta em paralelo quando o runtime começa a thread, sem segurar o primeiro request, e morre quando o processo do Trama sai. O nome entra no id das tools, `<nome>__<tool>`, e precisa ter uma letra ou um número ASCII."
+        },
+        "connect_timeout_ms": {
+          "type": ["integer", "null"],
+          "minimum": 0,
+          "default": 30000,
+          "description": "Quanto um servidor tem para subir e abrir o protocolo, em milissegundos. Vencido, o servidor fica indisponível. 0 é sem prazo."
+        },
+        "request_timeout_ms": {
+          "type": ["integer", "null"],
+          "minimum": 0,
+          "default": 60000,
+          "description": "Quanto cada request ao servidor que não é a chamada de uma tool, como a listagem das tools, espera a resposta, em milissegundos. 0 é sem prazo."
+        },
+        "stdio_idle_timeout_ms": {
+          "type": ["integer", "null"],
+          "minimum": 0,
+          "default": 1800000,
+          "description": "Quanto a chamada de uma tool de um servidor stdio espera sem resposta nem progresso, em milissegundos; cada notificação de progresso recomeça a contagem, e a chamada inteira não tem teto. 0 é sem prazo."
+        },
+        "max_reconnects": {
+          "type": ["integer", "null"],
+          "minimum": 0,
+          "default": 5,
+          "description": "Quantas vezes seguidas o Trama tenta reconectar um servidor que caiu depois de conectar, com espera de 1 s, que dobra a cada tentativa. 0 não reconecta."
+        }
+      }
     }
   },
   "$defs": {
@@ -333,6 +397,36 @@
           "additionalProperties": { "type": ["string", "null"] },
           "default": {},
           "description": "Os headers de cada request de um provider custom, pelo nome. Um segredo vai nas credenciais (`trama auth login custom:<id>`), não aqui. Recusados num provider da M3a."
+        }
+      }
+    },
+    "mcp_server": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "description": "Um servidor MCP stdio: o comando que o sobe, os argumentos e o ambiente extra.",
+      "properties": {
+        "type": {
+          "enum": ["stdio", null],
+          "default": "stdio",
+          "description": "O transporte do servidor. `stdio` sobe o comando como um processo local, com cwd na raiz do checkout, fora do sandbox e sem as variáveis das credenciais dos providers, e fala MCP pelo stdin e pelo stdout."
+        },
+        "command": {
+          "type": ["string", "null"],
+          "x-default": "nenhum; obrigatório",
+          "description": "O executável do servidor: um caminho, ou um nome procurado no PATH do processo do Trama."
+        },
+        "args": {
+          "type": ["array", "null"],
+          "items": { "type": "string" },
+          "default": [],
+          "description": "Os argumentos do comando."
+        },
+        "env": {
+          "type": ["object", "null"],
+          "x-key": "nome",
+          "additionalProperties": { "type": ["string", "null"] },
+          "default": {},
+          "description": "As variáveis que entram por cima do ambiente do servidor, que é o do Trama sem as credenciais dos providers, com HOME e CLAUDE_PROJECT_DIR, a raiz do checkout."
         }
       }
     },

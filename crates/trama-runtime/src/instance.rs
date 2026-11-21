@@ -21,8 +21,8 @@ const DATABASE: &str = "trama.db";
 /// O diretório das instalações dos agentes externos dentro do diretório da instância.
 const AGENTS: &str = "agents";
 
-/// A pasta das threads como sessões dos hooks.
-const TRANSCRIPTS: &str = "transcripts";
+/// O diretório dos arquivos das threads dentro do diretório da instância.
+const THREAD_FILES: &str = "files";
 
 /// Uma instalação do Trama com o seu próprio banco: o diretório onde ela guarda tudo.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -74,10 +74,10 @@ impl Instance {
         self.dir.join(AGENTS)
     }
 
-    /// A pasta da thread como sessão dos hooks (I08), em `transcripts/<thread>`, onde fica cada
-    /// texto de hook acima do limite.
-    pub fn session_dir(&self, thread: ThreadId) -> PathBuf {
-        self.dir.join(TRANSCRIPTS).join(thread.to_string())
+    /// Onde ficam os arquivos da thread, como as imagens que um servidor MCP devolveu (I33) e
+    /// os textos de hook acima do limite: `files/<thread>` no diretório da instância.
+    pub fn thread_files(&self, thread: ThreadId) -> PathBuf {
+        self.dir.join(THREAD_FILES).join(thread.to_string())
     }
 
     /// Cria o diretório da instância, se falta, só com permissão do dono: as credenciais ficam

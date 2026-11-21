@@ -15,6 +15,7 @@ use std::sync::Arc;
 use serde_json::Value;
 
 use crate::hooks;
+use crate::mcp;
 use crate::model::TurnModel;
 use crate::provider_turn::TurnSettings;
 use crate::providers;
@@ -62,6 +63,15 @@ impl Reload {
         }
         context.auto_resume = self.settings.auto_resume;
         context.terminal = self.settings.terminal;
+        let tools = mcp::turn_tools(
+            &context.inner,
+            context.turn.thread_id,
+            &context.root,
+            &self.settings.mcp,
+            model.model.freeform_tools,
+        )
+        .0;
+        context.tools = context.skills.tools(tools);
         let (hooks, problems) = hooks::catalog(&settings);
         for problem in problems {
             self.warn(context, problem);

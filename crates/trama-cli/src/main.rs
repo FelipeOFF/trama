@@ -4,8 +4,8 @@
 //! (H06). O processo sai com 0 num turno `completed`, 1 em `failed` ou num erro antes do turno,
 //! 130 em `cancelled` ou no segundo Ctrl-C e 2 num erro de uso (H22).
 //!
-//! Os comandos são `run`, `thread list|show`, `auth login|logout|status` (H09) e
-//! `settings check` (H44).
+//! Os comandos são `run`, `thread list|show`, `auth login|logout|status` (H09),
+//! `settings check` (H44) e `skills list` (I44).
 
 mod args;
 mod auth;
@@ -20,6 +20,7 @@ mod requests;
 mod run;
 mod secret;
 mod settings;
+mod skills;
 mod terminal;
 mod thread;
 
@@ -61,6 +62,7 @@ fn main() -> ExitCode {
             Command::Thread(args) => thread::run(args).await,
             Command::Auth(args) => auth::run(args).await,
             Command::Settings(args) => settings::run(args).await,
+            Command::Skills(args) => skills::run(args).await,
         }
     });
     // Uma tool cancelada pode continuar presa numa leitura do disco, que nada interrompe; o

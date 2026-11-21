@@ -58,6 +58,8 @@ Uma mudança nos arquivos vale na hora no processo que está rodando, venha ela 
 - `auto_resume`, `sandbox.enabled`, `terminal.max_timeout_ms` e `compaction.*`: na próxima rodada, com o terminal nas chamadas que começam nela;
 - `providers.<id>`: no próximo request, com o provider montado de novo;
 - `agents.<id>`: no próximo turno do agente, que sobe de novo; o turno em andamento termina no processo antigo.
+- `skills.*`: no próximo turno, que lê as pastas de skills de novo.
+- `mcp.*`: na próxima rodada: um servidor novo ou com a declaração mudada conecta, um que saiu da lista cai, e os tempos valem nas chamadas seguintes.
 
 Quem executa o turno também vê a mudança que chega com uma mensagem na fila. Um arquivo que muda para uma versão que não vale (JSON quebrado, chave desconhecida, valor fora do schema ou chave só da instância no workspace) não derruba o turno: o processo segue com a última versão válida dele e avisa uma vez no stderr, com a chave e o arquivo. Um valor que o turno não consegue usar, como um provider custom sem `api`, mantém o que valia, também com aviso. Sem versão válida anterior, o comando sai com 2.
 
@@ -93,13 +95,19 @@ Os hooks do arquivo da instância e os do arquivo do workspace se somam: o works
   - Outro código com um JSON válido deixa o JSON decidir; sem JSON, é uma falha. Uma falha, como não começar, um sinal ou o fim do prazo, deixa a ação seguir, salvo com `"onFailure": "block"`, em que ela vale como o exit 2 do evento, menos no `Stop` e nos hooks em segundo plano.
   - No `PreToolUse`, o `permissionDecision: "deny"` nega a tool, e o modelo recebe o motivo; `ask` e `defer` também negam, com a nota de que o Trama não pede confirmação; o `updatedInput` troca o input, pelos mesmos campos do `tool_input`; e o `additionalContext` chega ao modelo junto do resultado. No `PostToolUse`, o `updatedToolOutput` troca o resultado. Entre vários hooks, vence `deny`, depois `defer`, `ask` e `allow`, e todos os contextos chegam.
   - O `continue: false` pede para o agente parar, com o `stopReason`, e num `Stop` vence o bloqueio de outro hook. Num hook de tool, ele não nega a tool: as tools da rodada terminam, e o turno fecha `completed` sem mandar outro request ao modelo. O `systemMessage` é um aviso à pessoa. O `suppressOutput` não tem efeito, como no Claude Code.
-- **Limite:** o `additionalContext`, o `systemMessage` e o texto puro têm até 10.000 caracteres cada. Acima disso, o texto inteiro vai para um arquivo em `<instância>/transcripts/<thread>/`, e no lugar dele fica o caminho com os primeiros 2.000 caracteres. No `PreCompact`, o texto é cortado no limite.
+- **Limite:** o `additionalContext`, o `systemMessage` e o texto puro têm até 10.000 caracteres cada. Acima disso, o texto inteiro vai para um arquivo em `<instância>/files/<thread>/`, junto dos outros arquivos da thread, e no lugar dele fica o caminho com os primeiros 2.000 caracteres. No `PreCompact`, o texto é cortado no limite.
 - **Avisos:** um bloqueio, um contexto, um `systemMessage`, um pedido de parada, uma reescrita, uma falha ou um tipo que não roda aparecem no stderr do `trama run` e ficam no transcript, com os valores das credenciais dos providers trocados por `[redacted]`. O `statusMessage` só aparece no stderr. Uma execução calada não deixa nada.
 - **Confiança:** o `trama run` roda os hooks do workspace sem perguntar, como o `claude -p`. O arquivo do workspace é versionado, então um hook nele roda no computador de quem clona o repositório.
 
+## Servidores MCP
+
+Os servidores de `mcp.servers` valem no turno de provider. Um servidor stdio sobe o `command` com os `args` quando o runtime começa a thread, em paralelo com o primeiro request, na raiz do checkout, fora do sandbox e com o ambiente do Trama sem as credenciais dos providers. O processo morre quando o `trama` sai. O modelo não vê cada tool do servidor: ele acha as tools por `search_mcp_tools`, que espera os servidores que ainda conectam, e chama uma por `invoke_mcp_tool`, com o id `<servidor>__<tool>`. As imagens que um servidor devolve ficam em `files/<thread>` no diretório da instância.
+
+Como o resto das settings, `mcp.servers.<id>` no arquivo do workspace se mescla campo a campo com o mesmo id da instância, e `null` tira o servidor. O `trama run` confia no workspace, como o `claude -p`: os servidores do arquivo do workspace sobem sem pergunta.
+
 ## Chaves
 
-Escopo **instância** quer dizer que a chave só vale no arquivo da instância; **instância e workspace**, que vale nos dois, com o workspace na frente. Em `<id>` entra o id do provider ou do agente, e em `<nome>`, o nome do header ou da variável.
+Escopo **instância** quer dizer que a chave só vale no arquivo da instância; **instância e workspace**, que vale nos dois, com o workspace na frente. Em `<id>` entra o id do provider, do agente ou do servidor MCP, e em `<nome>`, o nome do header ou da variável.
 
 <!-- A tabela abaixo é conferida contra o settings.schema.json pelos testes do trama-runtime
      (tests/settings_schema.rs). Mude o schema e copie a tabela que o teste mostra. -->
@@ -159,6 +167,18 @@ Escopo **instância** quer dizer que a chave só vale no arquivo da instância; 
 | `hooks.UserPromptSubmit` | lista de objeto | — | instância e workspace | Aceito; ainda não dispara. |
 | `hooks.WorktreeCreate` | lista de objeto | — | instância e workspace | Aceito e sem disparar: o Trama ainda não cria checkout por thread. |
 | `hooks.WorktreeRemove` | lista de objeto | — | instância e workspace | Aceito e sem disparar: o Trama ainda não cria checkout por thread. |
+| `mcp` | objeto | — | instância e workspace | Os servidores MCP do turno de provider. O modelo acha as tools deles por `search_mcp_tools` e as chama por `invoke_mcp_tool`. |
+| `mcp.connect_timeout_ms` | inteiro ≥ 0 | `30000` | instância e workspace | Quanto um servidor tem para subir e abrir o protocolo, em milissegundos. Vencido, o servidor fica indisponível. 0 é sem prazo. |
+| `mcp.enabled` | bool | `true` | instância e workspace | Liga o MCP. Desligado, nenhum servidor conecta, e o modelo não recebe as tools MCP. |
+| `mcp.max_reconnects` | inteiro ≥ 0 | `5` | instância e workspace | Quantas vezes seguidas o Trama tenta reconectar um servidor que caiu depois de conectar, com espera de 1 s, que dobra a cada tentativa. 0 não reconecta. |
+| `mcp.request_timeout_ms` | inteiro ≥ 0 | `60000` | instância e workspace | Quanto cada request ao servidor que não é a chamada de uma tool, como a listagem das tools, espera a resposta, em milissegundos. 0 é sem prazo. |
+| `mcp.servers` | objeto: `<id>` → objeto | `{}` | instância e workspace | Os servidores MCP, pelo nome. Cada um conecta em paralelo quando o runtime começa a thread, sem segurar o primeiro request, e morre quando o processo do Trama sai. O nome entra no id das tools, `<nome>__<tool>`, e precisa ter uma letra ou um número ASCII. |
+| `mcp.servers.<id>` | objeto | — | instância e workspace | Um servidor MCP stdio: o comando que o sobe, os argumentos e o ambiente extra. |
+| `mcp.servers.<id>.args` | lista de texto | `[]` | instância e workspace | Os argumentos do comando. |
+| `mcp.servers.<id>.command` | texto | nenhum; obrigatório | instância e workspace | O executável do servidor: um caminho, ou um nome procurado no PATH do processo do Trama. |
+| `mcp.servers.<id>.env` | objeto: `<nome>` → texto | `{}` | instância e workspace | As variáveis que entram por cima do ambiente do servidor, que é o do Trama sem as credenciais dos providers, com HOME e CLAUDE_PROJECT_DIR, a raiz do checkout. |
+| `mcp.servers.<id>.type` | `stdio` | `"stdio"` | instância e workspace | O transporte do servidor. `stdio` sobe o comando como um processo local, com cwd na raiz do checkout, fora do sandbox e sem as variáveis das credenciais dos providers, e fala MCP pelo stdin e pelo stdout. |
+| `mcp.stdio_idle_timeout_ms` | inteiro ≥ 0 | `1800000` | instância e workspace | Quanto a chamada de uma tool de um servidor stdio espera sem resposta nem progresso, em milissegundos; cada notificação de progresso recomeça a contagem, e a chamada inteira não tem teto. 0 é sem prazo. |
 | `model` | texto | o padrão do catálogo do primeiro provider com credencial, ou o da tabela local quando o catálogo falha ou vem vazio; sem nenhum provider com credencial, `anthropic/claude-opus-5-5` | instância e workspace | O modelo das threads novas, `provider/model-id` ou `provider/model-id[effort=LEVEL]`, com LEVEL entre minimal, low, medium, high, xhigh e max. O `--model` do `trama run` passa na frente, e o modelo de uma thread vale para os turnos seguintes dela. |
 | `providers` | objeto: `<id>` → objeto | — | instância e workspace | A configuração de cada provider, pelo id. Um id da M3a (anthropic, openai, chatgpt, google, grok, copilot, openrouter, opencode-go, opencode) só troca os endereços dele e recusa `api`, `preset` e `headers`. Qualquer outro id declara um provider custom, que precisa de `preset`, ou de `api` com `base_url`, e é usado como `<id>/<modelo>`. |
 | `providers.<id>` | objeto | — | instância e workspace | Um provider: os endereços de um da M3a, ou a API, o preset, o endereço e os headers de um custom. |
@@ -174,6 +194,9 @@ Escopo **instância** quer dizer que a chave só vale no arquivo da instância; 
 | `providers.<id>.websocket_url` | texto | o do provider | instância e workspace | O endereço do WebSocket da Responses API. Vale no openai e no chatgpt. |
 | `sandbox` | objeto | — | instância e workspace | O sandbox da tool `terminal`. |
 | `sandbox.enabled` | bool | `false` | instância e workspace | Roda cada comando da tool `terminal` no sandbox do macOS: o comando lê tudo e usa a rede, mas só escreve no checkout, na pasta temporária e nos caches de pacote, e a config, os hooks e os attributes do git ficam só leitura. Onde não há sandbox, o terminal recusa rodar. O `--sandbox` do `trama run` liga o sandbox no processo. |
+| `skills` | objeto | — | instância e workspace | As skills que o modelo vê no prompt de sistema e carrega pela tool `skill`. |
+| `skills.directories` | lista de texto | `["~/.agents/skills","~/.claude/skills",".trama/skills",".agents/skills",".claude/skills"]` | instância e workspace | As pastas de skills. Uma com caminho absoluto ou começada por `~` é pessoal; uma relativa é do projeto, procurada na raiz do checkout e na de cada repositório dele. Cada pasta com `SKILL.md` dentro delas, em qualquer profundidade, é uma skill, e a busca não desce além dela. Num nome repetido, a skill do projeto vence a pessoal, e dentro de cada nível vale a ordem da lista. A mesma pasta real achada por dois caminhos conta uma vez. A busca segue symlinks, mas do projeto só entra a skill cujo arquivo real fica dentro da raiz onde foi achada. A lista é lida de novo a cada turno. |
+| `skills.listing_budget` | número ≥ 0 | `0.01` | instância e workspace | A fração da janela de contexto do modelo que a listagem das skills ocupa no prompt de sistema, contando 4 caracteres por token, ou 200 mil tokens quando o catálogo do provider não informa a janela. Acima dela, saem as descrições das skills menos invocadas em todas as threads, e os nomes ficam todos. |
 | `terminal` | objeto | — | instância e workspace | A tool `terminal`. |
 | `terminal.max_timeout_ms` | inteiro ≥ 0 | `0` | instância e workspace | O maior tempo de cada comando da tool `terminal`, em milissegundos; o `timeout_ms` da chamada só encurta esse limite. 0 é sem limite. |
 <!-- chaves:fim -->

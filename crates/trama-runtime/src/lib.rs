@@ -53,6 +53,12 @@
 //! turno de provider, o modelo lê e muda as settings pela tool `trama_settings` (H45), que confere
 //! cada mudança do mesmo jeito antes de gravar o arquivo.
 //!
+//! O prompt de sistema do turno de provider lista as skills das pastas pessoais e do projeto de
+//! [`SKILL_DIRECTORIES_SETTING`], com nome, descrição e origem, dentro de
+//! [`SKILL_LISTING_BUDGET_SETTING`] da janela do modelo, e o modelo carrega uma pela tool `skill`,
+//! que grava a invocação na thread (I10, I22 e I53 do grill do M4b). [`Runtime::skills`] mostra o
+//! catálogo que um turno num diretório veria, com o que está errado nos `SKILL.md`.
+//!
 //! Uma mudança nos arquivos de settings vale na hora no processo, venha ela da `trama_settings`,
 //! das tools de edição, do terminal ou da pessoa (H53): cada rodada do turno de provider relê as
 //! settings, e o turno de agente que a fila abre sobe de novo o agente declarado cuja declaração
@@ -72,6 +78,11 @@
 //! Cada subagente do agente trabalha numa thread filha, ligada à thread mãe (H11): o trabalho dele
 //! chega em [`TurnEvent::Child`] e fica gravado no transcript da filha, e
 //! [`Runtime::thread_tree`] mostra a árvore de threads mãe e filhas.
+//!
+//! No turno de provider, os servidores MCP stdio de [`MCP_SETTING`] (`mcp.servers`) conectam em
+//! paralelo quando o runtime começa a thread, sem segurar o primeiro request, e o modelo acha as
+//! tools deles por `search_mcp_tools` e as chama por `invoke_mcp_tool` (I26). Os processos morrem
+//! com o runtime, e as imagens dos resultados ficam em [`Instance::thread_files`].
 //!
 //! O crate é assíncrono, sobre tokio: o runtime precisa ser aberto e usado dentro de um runtime
 //! tokio.
@@ -93,6 +104,7 @@ mod hooks;
 mod instance;
 mod instructions;
 mod lease;
+mod mcp;
 mod model;
 mod nested;
 mod options;
@@ -109,6 +121,7 @@ mod round;
 mod runtime;
 mod settings;
 mod settings_check;
+mod skills;
 mod system_prompt;
 mod thread_title;
 mod threads;
@@ -129,6 +142,7 @@ pub use credentials::{KEY_FILE_VAR, KeyFile};
 pub use error::RuntimeError;
 pub use hooks::{DISABLE_ALL_HOOKS_SETTING, HOOKS_SETTING};
 pub use instance::Instance;
+pub use mcp::SECTION as MCP_SETTING;
 pub use model::{
     ChosenModel, DEFAULT_MODEL, DEFAULT_PROVIDER, MODEL_SETTING, ModelSource, ModelSpec,
     ModelSpecError,
@@ -140,6 +154,10 @@ pub use settings::{
     SCHEMA as SETTINGS_SCHEMA, Scope as SettingsScope, Settings, SettingsError, SettingsSchema,
 };
 pub use settings_check::SettingsCheck;
+pub use skills::{
+    DIRECTORIES_SETTING as SKILL_DIRECTORIES_SETTING,
+    LISTING_BUDGET_SETTING as SKILL_LISTING_BUDGET_SETTING,
+};
 pub use threads::{ThreadSummary, ThreadTree};
 pub use tools::{MAX_TERMINAL_TIMEOUT_SETTING, SANDBOX_SETTING};
 pub use trama_acp::{
@@ -148,5 +166,6 @@ pub use trama_acp::{
 };
 pub use trama_core::{CompactionMethod, ThreadMetadata};
 pub use trama_db::{OpenWarning, Opened, SyncWarning, Transcript, TurnRecord};
+pub use trama_extensions::{Catalog as SkillCatalog, Skill, SkillProblem, SkillSource};
 pub use trama_llm::{CancellationToken, Effort};
 pub use turn::{Prompt, Sent, TurnEvent, TurnHandle, TurnOutcome};

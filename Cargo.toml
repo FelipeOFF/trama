@@ -48,6 +48,8 @@ getrandom = "0.4"
 ignore = "0.4"
 indexmap = { version = "2", features = ["serde"] }
 jiff = "0.2"
+# Confere os argumentos de uma tool MCP contra o schema dela (I33), sem buscar `$ref` fora dele.
+jsonschema = { version = "0.61", default-features = false }
 # O terminal das tools roda cada comando num PTY novo, como líder de uma sessão com o PTY de terminal
 # de controle.
 pty-process = { version = "0.5", features = ["async"] }
@@ -55,10 +57,15 @@ regex = "1"
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2", "system-proxy"] }
 rusqlite = { version = "0.43", features = ["bundled"] }
 rustix = { version = "1", features = ["process"] }
+# O SDK oficial do MCP (I30), fixado como o `agent-client-protocol`: a troca de versão é uma tarefa
+# própria, com os testes de contrato. O lado servidor serve ao servidor falso dos testes.
+rmcp = { version = "=3.11.0", default-features = false, features = ["client", "server", "transport-child-process", "transport-io"] }
 security-framework = "3"
 semver = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# O frontmatter YAML das skills (I12), com o YAML 1.2 que o Claude Code lê.
+serde_yaml_ng = "0.10"
 sha2 = "0.11"
 tar = { version = "0.4", default-features = false }
 tempfile = "3"

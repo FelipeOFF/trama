@@ -183,10 +183,11 @@ impl Hooks {
     }
 }
 
-/// A sessão dos hooks de uma thread: o id dela, o checkout e a pasta dela na instância (I08).
+/// A sessão dos hooks de uma thread: o id dela, o checkout e a pasta dos arquivos dela na
+/// instância (I08), onde ficam os textos de hook acima do limite.
 pub fn session(inner: &Inner, thread: ThreadId, root: PathBuf) -> Session {
     Session {
-        outputs: Some(inner.instance.session_dir(thread)),
+        outputs: Some(inner.instance.thread_files(thread)),
         ..Session::new(thread.to_string(), root)
     }
 }

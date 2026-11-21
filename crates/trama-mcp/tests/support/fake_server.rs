@@ -1,0 +1,268 @@
+//! O servidor MCP falso dos testes do Trama, feito com o `rmcp` (I53): fala MCP por stdio e
+//! responde às tools por roteiro.
+//!
+//! ```sh
+//! trama-mcp-fake-server <diretório>
+//! ```
+//!
+//! O diretório traz `server.json`, com as tools que o servidor lista e o que cada uma faz (veja
+//! [`Script`]). Cada processo que sobe grava ali `launch-<pid>.json`, com o pid, o diretório de
+//! trabalho, os argumentos e o ambiente com que subiu, e acrescenta a `calls.jsonl` uma linha com
+//! o nome e os argumentos de cada chamada que recebe. Sai quando o stdin fecha.
+
+use std::collections::BTreeMap;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::time::Duration;
+
+use rmcp::model::{
+    CallToolRequestParams, CallToolResponse, CallToolResult, CancelledNotificationParam,
+    Implementation, InputRequiredResult, ListToolsResult, PaginatedRequestParams,
+    ProgressNotificationParam, ServerCapabilities, ServerConfig, Tool,
+};
+use rmcp::service::{NotificationContext, RequestContext};
+use rmcp::{ErrorData, RoleServer, ServerHandler, ServiceExt};
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
+
+/// O roteiro do servidor, em `server.json`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Script {
+    /// Antes de responder a qualquer mensagem, espera este arquivo existir.
+    #[serde(default)]
+    gate: Option<PathBuf>,
+    /// Sai com este código logo ao subir, sem falar MCP.
+    #[serde(default)]
+    exit_at_start: Option<u8>,
+    /// O que o servidor escreve no stderr antes de sair ao subir.
+    #[serde(default)]
+    stderr: Option<String>,
+    /// Quanto a listagem das tools espera antes de responder.
+    #[serde(default)]
+    list_sleep_ms: u64,
+    #[serde(default)]
+    tools: Vec<Scripted>,
+}
+
+/// Uma tool do roteiro.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Scripted {
+    name: String,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default = "any_object")]
+    input_schema: Map<String, Value>,
+    #[serde(default)]
+    reply: Reply,
+}
+
+/// O que a tool faz quando é chamada.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Reply {
+    /// O `CallToolResult` que a tool devolve, como vai no fio. Sem ele, a tool devolve os
+    /// argumentos como texto JSON.
+    #[serde(default)]
+    result: Option<Value>,
+    /// Quanto a tool espera antes de responder.
+    #[serde(default)]
+    sleep_ms: u64,
+    /// Durante a espera, manda uma notificação de progresso a cada tantos milissegundos.
+    #[serde(default)]
+    progress_every_ms: Option<u64>,
+    /// Sai do processo com este código no lugar de responder, como um servidor que morre.
+    #[serde(default)]
+    exit: Option<u8>,
+    /// Responde com um erro JSON-RPC com esta mensagem.
+    #[serde(default)]
+    fail: Option<String>,
+    /// Responde com um pedido de input (MRTR) no lugar do resultado.
+    #[serde(default)]
+    input_required: bool,
+}
+
+fn any_object() -> Map<String, Value> {
+    let Value::Object(schema) = json!({"type": "object"}) else {
+        unreachable!()
+    };
+    schema
+}
+
+struct Fake {
+    dir: PathBuf,
+    script: Script,
+}
+
+impl ServerHandler for Fake {
+    fn get_info(&self) -> ServerConfig {
+        let mut info = ServerConfig::new(ServerCapabilities::builder().enable_tools().build());
+        info.server_info = Implementation::new("trama-mcp-fake-server", "0.0.0");
+        info
+    }
+
+    async fn list_tools(
+        &self,
+        _: Option<PaginatedRequestParams>,
+        _: RequestContext<RoleServer>,
+    ) -> Result<ListToolsResult, ErrorData> {
+        tokio::time::sleep(Duration::from_millis(self.script.list_sleep_ms)).await;
+        let tools = self
+            .script
+            .tools
+            .iter()
+            .map(|tool| {
+                Tool::new_with_raw(
+                    tool.name.clone(),
+                    tool.description.clone().map(Into::into),
+                    tool.input_schema.clone(),
+                )
+            })
+            .collect();
+        Ok(ListToolsResult::with_all_items(tools))
+    }
+
+    async fn call_tool(
+        &self,
+        request: CallToolRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, ErrorData> {
+        let arguments = request.arguments.clone().map_or(Value::Null, Value::Object);
+        record(
+            &self.dir.join("calls.jsonl"),
+            &json!({"name": request.name, "arguments": arguments}),
+        );
+        let Some(tool) = self
+            .script
+            .tools
+            .iter()
+            .find(|tool| tool.name == request.name)
+        else {
+            return Err(ErrorData::invalid_params("unknown tool", None));
+        };
+        let reply = &tool.reply;
+        wait(reply, &context).await;
+        if let Some(code) = reply.exit {
+            std::process::exit(i32::from(code));
+        }
+        if let Some(message) = &reply.fail {
+            return Err(ErrorData::internal_error(message.clone(), None));
+        }
+        if reply.input_required {
+            return Ok(CallToolResponse::InputRequired(InputRequiredResult::new(
+                None,
+                Some("fake".to_owned()),
+            )));
+        }
+        let result = match &reply.result {
+            Some(result) => serde_json::from_value(result.clone())
+                .map_err(|error| ErrorData::internal_error(error.to_string(), None))?,
+            None => CallToolResult::success(vec![rmcp::model::ContentBlock::text(
+                arguments.to_string(),
+            )]),
+        };
+        Ok(CallToolResponse::Complete(result))
+    }
+
+    async fn on_cancelled(
+        &self,
+        notification: CancelledNotificationParam,
+        _: NotificationContext<RoleServer>,
+    ) {
+        record(
+            &self.dir.join("cancelled.jsonl"),
+            &json!({"reason": notification.reason}),
+        );
+    }
+}
+
+/// A espera da tool, com as notificações de progresso pedidas.
+async fn wait(reply: &Reply, context: &RequestContext<RoleServer>) {
+    let total = Duration::from_millis(reply.sleep_ms);
+    let token = context.meta.get_progress_token();
+    match (reply.progress_every_ms, token) {
+        (Some(every), Some(token)) => {
+            let step = Duration::from_millis(every.max(1));
+            let mut waited = Duration::ZERO;
+            let mut progress = 0.0;
+            while waited < total {
+                tokio::time::sleep(step).await;
+                waited += step;
+                progress += 1.0;
+                let _ = context
+                    .peer
+                    .notify_progress(ProgressNotificationParam::new(token.clone(), progress))
+                    .await;
+            }
+        }
+        _ => tokio::time::sleep(total).await,
+    }
+}
+
+fn record(path: &Path, line: &Value) {
+    if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) {
+        let _ = writeln!(file, "{line}");
+    }
+}
+
+fn launch(dir: &Path) {
+    let env: BTreeMap<String, String> = std::env::vars().collect();
+    let launch = json!({
+        "pid": std::process::id(),
+        "cwd": std::env::current_dir().ok(),
+        "args": std::env::args().collect::<Vec<_>>(),
+        "env": env,
+    });
+    let path = dir.join(format!("launch-{}.json", std::process::id()));
+    let _ = fs::write(path, launch.to_string());
+}
+
+async fn serve(dir: PathBuf, script: Script) -> Result<(), String> {
+    if let Some(gate) = &script.gate {
+        while !gate.exists() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+    let service = Fake { dir, script }
+        .serve(rmcp::transport::stdio())
+        .await
+        .map_err(|error| error.to_string())?;
+    service.waiting().await.map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> ExitCode {
+    let Some(dir) = std::env::args_os().nth(1).map(PathBuf::from) else {
+        return ExitCode::from(64);
+    };
+    launch(&dir);
+    let script: Script = match fs::read(dir.join("server.json"))
+        .map_err(|error| error.to_string())
+        .and_then(|bytes| serde_json::from_slice(&bytes).map_err(|error| error.to_string()))
+    {
+        Ok(script) => script,
+        Err(error) => {
+            let _ = writeln!(std::io::stderr(), "fake server: {error}");
+            return ExitCode::from(65);
+        }
+    };
+    if let Some(code) = script.exit_at_start {
+        let message = script
+            .stderr
+            .as_deref()
+            .unwrap_or("fake server exits at start");
+        let _ = writeln!(std::io::stderr(), "{message}");
+        return ExitCode::from(code);
+    }
+    match serve(dir, script).await {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            let _ = writeln!(std::io::stderr(), "fake server: {error}");
+            ExitCode::from(1)
+        }
+    }
+}

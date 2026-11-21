@@ -10,7 +10,11 @@ publish.workspace = true
 
 [dependencies]
 serde_json.workspace = true
+serde_yaml_ng.workspace = true
 trama-hooks.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [lints]
 workspace = true

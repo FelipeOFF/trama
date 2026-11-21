@@ -1,0 +1,428 @@
+//! Os servidores de uma thread pela API do `trama-mcp`, contra o servidor falso por stdio: o
+//! processo sobe só com o ambiente dado, e a busca espera a conexão.
+
+// Asserções e preparação de fixtures devem falhar imediatamente no teste.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::fs;
+use std::path::Path;
+
+use serde_json::{Value, json};
+use trama_mcp::{Launch, ServerConfig, Servers, Timeouts, Transport};
+
+fn server(dir: &Path, env: BTreeMap<String, String>) -> ServerConfig {
+    fs::write(
+        dir.join("server.json"),
+        json!({"tools": [{"name": "echo", "description": "Echoes."}]}).to_string(),
+    )
+    .unwrap();
+    ServerConfig {
+        name: "fake".to_owned(),
+        transport: Transport::Stdio {
+            command: env!("CARGO_BIN_EXE_trama-mcp-fake-server").to_owned(),
+            args: vec![dir.display().to_string()],
+            env,
+        },
+    }
+}
+
+fn launch(dir: &Path) -> Value {
+    let entry = fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| {
+            path.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("launch-")
+        })
+        .expect("o servidor não subiu");
+    serde_json::from_slice(&fs::read(entry).unwrap()).unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_server_starts_with_only_the_given_environment_and_its_own_on_top() {
+    let script = tempfile::tempdir().unwrap();
+    let checkout = tempfile::tempdir().unwrap();
+    let servers = Servers::new(Launch {
+        cwd: checkout.path().to_path_buf(),
+        env: vec![
+            (OsString::from("DADO"), OsString::from("da thread")),
+            (OsString::from("TROCADO"), OsString::from("da thread")),
+        ],
+    });
+    let own = BTreeMap::from([("TROCADO".to_owned(), "do servidor".to_owned())]);
+
+    servers.reconcile(vec![server(script.path(), own)], Timeouts::default());
+    let found = trama_mcp::search(&servers, "echo", None).await.unwrap();
+
+    assert!(found.contains("### `fake__echo`"), "{found}");
+    let launched = launch(script.path());
+    // O runtime da medição de cobertura põe as variáveis dele no processo que sobe.
+    let env: serde_json::Map<String, Value> = launched["env"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .filter(|(name, _)| !name.contains("LLVM_PROFILE"))
+        .map(|(name, value)| (name.clone(), value.clone()))
+        .collect();
+    assert_eq!(
+        Value::Object(env),
+        json!({"DADO": "da thread", "TROCADO": "do servidor"})
+    );
+    assert_eq!(
+        fs::canonicalize(launched["cwd"].as_str().unwrap()).unwrap(),
+        fs::canonicalize(checkout.path()).unwrap()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_removed_from_the_list_is_no_longer_searched() {
+    let script = tempfile::tempdir().unwrap();
+    let checkout = tempfile::tempdir().unwrap();
+    let servers = Servers::new(Launch {
+        cwd: checkout.path().to_path_buf(),
+        env: Vec::new(),
+    });
+    servers.reconcile(
+        vec![server(script.path(), BTreeMap::new())],
+        Timeouts::default(),
+    );
+    assert!(!servers.is_empty());
+
+    servers.reconcile(Vec::new(), Timeouts::default());
+
+    assert!(servers.is_empty());
+    assert_eq!(
+        trama_mcp::search(&servers, "", None).await.unwrap(),
+        "No MCP tools are available."
+    );
+}
+
+/// Um servidor falso com o nome e o roteiro dados, numa pasta própria.
+struct Fake {
+    name: String,
+    dir: tempfile::TempDir,
+}
+
+impl Fake {
+    fn new(name: &str, script: &Value) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("server.json"), script.to_string()).unwrap();
+        Self {
+            name: name.to_owned(),
+            dir,
+        }
+    }
+
+    fn config(&self) -> ServerConfig {
+        ServerConfig {
+            name: self.name.clone(),
+            transport: Transport::Stdio {
+                command: env!("CARGO_BIN_EXE_trama-mcp-fake-server").to_owned(),
+                args: vec![self.dir.path().display().to_string()],
+                env: BTreeMap::new(),
+            },
+        }
+    }
+
+    /// Troca o roteiro dos processos que subirem depois.
+    fn rescript(&self, script: &Value) {
+        fs::write(self.dir.path().join("server.json"), script.to_string()).unwrap();
+    }
+
+    /// As linhas que o servidor gravou no arquivo.
+    fn recorded(&self, file: &str) -> Vec<Value> {
+        fs::read_to_string(self.dir.path().join(file))
+            .unwrap_or_default()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+}
+
+fn echo_tools() -> Value {
+    json!({"tools": [{
+        "name": "echo",
+        "description": "Echoes the text.",
+        "input_schema": {
+            "properties": {"text": {"type": "string"}},
+            "required": ["text"],
+            "type": "object",
+        },
+    }]})
+}
+
+/// Os servidores destes falsos, já declarados, com estes tempos.
+fn servers(fakes: &[&Fake], timeouts: Timeouts) -> (Servers, tempfile::TempDir) {
+    let checkout = tempfile::tempdir().unwrap();
+    let servers = Servers::new(Launch {
+        cwd: checkout.path().to_path_buf(),
+        env: Vec::new(),
+    });
+    servers.reconcile(fakes.iter().map(|fake| fake.config()).collect(), timeouts);
+    (servers, checkout)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_search_filters_by_server_and_names_the_other_connected_ones() {
+    let (a, b) = (Fake::new("a", &echo_tools()), Fake::new("b", &echo_tools()));
+    let (servers, _checkout) = servers(&[&a, &b], Timeouts::default());
+
+    let only_b = trama_mcp::search(&servers, "", Some("b")).await.unwrap();
+    let missing = trama_mcp::search(&servers, "", Some("c")).await;
+
+    assert!(
+        only_b.starts_with("## Server `b`\n\n### `b__echo`"),
+        "{only_b}"
+    );
+    assert!(!only_b.contains("`a__echo`"), "{only_b}");
+    assert!(
+        only_b.ends_with("\n\nOther connected servers: `a`."),
+        "{only_b}"
+    );
+    assert_eq!(
+        missing,
+        Err("There is no MCP server named `c`. The servers are: `a`, `b`.".to_owned())
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_exact_tool_id_comes_first_with_its_schema() {
+    let fake = Fake::new(
+        "fake",
+        &json!({"tools": [
+            {"name": "echo_all", "description": "Echoes every echo."},
+            {"name": "echo", "description": "Echoes."},
+        ]}),
+    );
+    let (servers, _checkout) = servers(&[&fake], Timeouts::default());
+
+    let found = trama_mcp::search(&servers, "fake__echo", None)
+        .await
+        .unwrap();
+
+    assert!(
+        found.starts_with("## Server `fake`\n\n### `fake__echo`\n\nEchoes.\n\n```json"),
+        "{found}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn missing_arguments_are_refused_at_the_root_and_null_arguments_are_an_empty_object() {
+    let fake = Fake::new(
+        "fake",
+        &json!({"tools": [
+            {"name": "echo", "input_schema": {"required": ["text"], "type": "object"}},
+            {"name": "free"},
+        ]}),
+    );
+    let (servers, checkout) = servers(&[&fake], Timeouts::default());
+
+    let refused = trama_mcp::invoke(&servers, "fake__echo", json!({}), checkout.path()).await;
+    let free = trama_mcp::invoke(&servers, "fake__free", Value::Null, checkout.path()).await;
+
+    assert!(refused.is_error);
+    assert_eq!(
+        refused.content,
+        "Arguments for tool fake__echo do not match its schema at /: \"text\" is a required \
+         property"
+    );
+    assert_eq!(free, trama_mcp::Invoked::ok("```\n{}\n```"));
+    assert_eq!(
+        fake.recorded("calls.jsonl"),
+        [json!({"name": "free", "arguments": {}})]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_the_server_rejects_says_why() {
+    let fake = Fake::new(
+        "fake",
+        &json!({"tools": [
+            {"name": "falha", "reply": {"fail": "sem permissão"}},
+            {"name": "pede", "reply": {"input_required": true}},
+        ]}),
+    );
+    let (servers, checkout) = servers(&[&fake], Timeouts::default());
+
+    let failed = trama_mcp::invoke(&servers, "fake__falha", json!({}), checkout.path()).await;
+    let asked = trama_mcp::invoke(&servers, "fake__pede", json!({}), checkout.path()).await;
+
+    assert_eq!(
+        failed,
+        trama_mcp::Invoked::error(
+            "MCP server fake rejected the call to fake__falha: sem permissão"
+        )
+    );
+    assert_eq!(
+        asked,
+        trama_mcp::Invoked::error(
+            "MCP server fake rejected the call to fake__pede: the server answered with something \
+             that is not a tool result"
+        )
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_to_a_server_that_failed_to_connect_says_it_is_not_connected() {
+    let fake = Fake::new("fake", &json!({"exit_at_start": 3}));
+    let (servers, checkout) = servers(&[&fake], Timeouts::default());
+
+    let invoked = trama_mcp::invoke(&servers, "fake__echo", json!({}), checkout.path()).await;
+
+    assert!(invoked.is_error);
+    assert!(
+        invoked
+            .content
+            .starts_with("MCP server fake is not connected: it failed to connect: "),
+        "{}",
+        invoked.content
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_the_end_of_a_long_stderr_explains_the_failure() {
+    let start = "COMEÇO DO STDERR ";
+    let stderr = format!("{start}{}FIM DO STDERR", "x".repeat(4000));
+    let fake = Fake::new("fake", &json!({"exit_at_start": 3, "stderr": stderr}));
+    let (servers, _checkout) = servers(&[&fake], Timeouts::default());
+
+    let found = trama_mcp::search(&servers, "", None).await.unwrap();
+
+    assert!(found.contains("its stderr ends with: "), "{found}");
+    assert!(found.ends_with("FIM DO STDERR."), "{found}");
+    assert!(!found.contains(start), "{found}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn without_a_connect_timeout_the_server_still_connects() {
+    let fake = Fake::new("fake", &echo_tools());
+    let timeouts = Timeouts {
+        connect: None,
+        ..Timeouts::default()
+    };
+    let (servers, _checkout) = servers(&[&fake], timeouts);
+
+    let found = trama_mcp::search(&servers, "echo", None).await.unwrap();
+
+    assert!(found.contains("### `fake__echo`"), "{found}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_dropped_midway_tells_the_server_it_was_cancelled() {
+    let fake = Fake::new(
+        "fake",
+        &json!({"tools": [{"name": "lento", "reply": {"sleep_ms": 10_000}}]}),
+    );
+    let (servers, checkout) = servers(&[&fake], Timeouts::default());
+    let servers = std::sync::Arc::new(servers);
+    let images = checkout.path().to_path_buf();
+
+    let call = {
+        let servers = std::sync::Arc::clone(&servers);
+        tokio::spawn(
+            async move { trama_mcp::invoke(&servers, "fake__lento", json!({}), &images).await },
+        )
+    };
+    wait_until(|| !fake.recorded("calls.jsonl").is_empty()).await;
+    call.abort();
+
+    wait_until(|| !fake.recorded("cancelled.jsonl").is_empty()).await;
+    assert_eq!(
+        fake.recorded("cancelled.jsonl"),
+        [json!({"reason": "The Trama turn was cancelled."})]
+    );
+}
+
+/// Espera a condição valer, sem passar de 10 s.
+async fn wait_until(done: impl Fn() -> bool + Send + Sync) {
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while !done() {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("a condição não valeu a tempo");
+}
+
+fn dying_tools() -> Value {
+    json!({"tools": [
+        {"name": "morre", "reply": {"exit": 1}},
+        {"name": "echo"},
+    ]})
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn without_reconnections_a_lost_server_stays_unavailable() {
+    let fake = Fake::new("fake", &dying_tools());
+    let timeouts = Timeouts {
+        max_reconnects: 0,
+        ..Timeouts::default()
+    };
+    let (servers, checkout) = servers(&[&fake], timeouts);
+
+    let lost = trama_mcp::invoke(&servers, "fake__morre", json!({}), checkout.path()).await;
+    let after = trama_mcp::invoke(&servers, "fake__echo", json!({}), checkout.path()).await;
+
+    assert!(lost.is_error, "{}", lost.content);
+    assert_eq!(
+        after,
+        trama_mcp::Invoked::error("MCP server fake is not connected: its connection was lost")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_reconnection_gives_up_after_the_configured_attempts() {
+    let fake = Fake::new("fake", &dying_tools());
+    let timeouts = Timeouts {
+        max_reconnects: 2,
+        ..Timeouts::default()
+    };
+    let (servers, checkout) = servers(&[&fake], timeouts);
+
+    let lost = trama_mcp::invoke(&servers, "fake__morre", json!({}), checkout.path()).await;
+    fake.rescript(&json!({"exit_at_start": 3}));
+    let after = trama_mcp::invoke(&servers, "fake__echo", json!({}), checkout.path()).await;
+
+    assert!(lost.is_error, "{}", lost.content);
+    assert!(
+        after.content.starts_with(
+            "MCP server fake is not connected: it gave up after 2 reconnection attempts: it \
+             failed to connect: "
+        ),
+        "{}",
+        after.content
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_prompt_names_ten_servers_and_counts_the_rest() {
+    let fakes: Vec<Fake> = (1..=12)
+        .map(|n| Fake::new(&format!("s{n:02}"), &echo_tools()))
+        .collect();
+    let refs: Vec<&Fake> = fakes.iter().collect();
+    let (servers, _checkout) = servers(&refs, Timeouts::default());
+
+    let found = trama_mcp::search(&servers, "", Some("s01")).await.unwrap();
+    let section = trama_mcp::prompt_section(&servers);
+
+    assert!(
+        found.ends_with(
+            "Other connected servers: `s02`, `s03`, `s04`, `s05`, `s06`, `s07`, `s08`, `s09`, \
+             `s10`, `s11` and 1 more."
+        ),
+        "{found}"
+    );
+    let named = section
+        .lines()
+        .filter(|line| line.starts_with("- "))
+        .count();
+    assert_eq!(named, 10, "{section}");
+    assert!(
+        section.contains("\n\n2 additional servers omitted.\n\n"),
+        "{section}"
+    );
+}
