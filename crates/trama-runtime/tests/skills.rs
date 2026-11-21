@@ -153,7 +153,8 @@ async fn the_system_prompt_lists_the_personal_and_project_skills_the_model_can_l
         format!(
             "## Skills\n\n\
              Skills are folders of instructions for specific kinds of tasks, from the person's \
-             own folders (`personal`) or from the project (`project`). When a task matches the \
+             own folders (`personal`), from the project (`project`) or from a Claude Code \
+             plugin (`plugin`, named `plugin:skill`). When a task matches the \
              description of a skill below, load the skill with the `skill` tool before starting \
              the task, then follow its instructions. Only the skills listed here are \
              available.\n\n\

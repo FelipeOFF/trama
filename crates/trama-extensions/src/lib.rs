@@ -11,7 +11,7 @@ pub mod tool_names;
 pub use claude_code::{ClaudeProblem, ClaudeSettings};
 pub use homes::Homes;
 pub use hooks::{HookCatalog, HookOrigin, HookProblem, SourcedHook};
-pub use plugins::{Plugin, PluginProblem, Plugins};
+pub use plugins::{Plugin, PluginCommand, PluginProblem, Plugins};
 
 pub mod skills;
 

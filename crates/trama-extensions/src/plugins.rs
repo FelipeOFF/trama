@@ -12,9 +12,13 @@
 //! rodam com essas duas variáveis no ambiente, e a chave de cada um (I47) já vê o comando trocado:
 //! o mesmo script em dois plugins são dois hooks.
 //!
+//! As skills e os commands do plugin entram no catálogo de skills como `plugin:nome`, com as
+//! mesmas variáveis trocadas no corpo; os agents ficam de fora.
+//!
 //! O que está errado num plugin vira um [`PluginProblem`] e deixa de fora só a parte errada; um
 //! manifesto que não vale deixa o plugin inteiro de fora, como no Claude Code.
 
+mod components;
 mod installed;
 
 use std::ffi::OsString;
@@ -26,6 +30,7 @@ use serde_json::{Map, Value};
 
 use crate::{ClaudeSettings, Homes, claude_code};
 
+pub use components::PluginCommand;
 pub use installed::FILE as INSTALLED_FILE;
 
 /// O manifesto, relativo à raiz do plugin.
@@ -274,8 +279,9 @@ impl Plugin {
         }
     }
 
-    /// O bloco `hooks` com as variáveis do plugin trocadas no `command` e nos `args` de cada hook.
-    fn expand_hooks(&self, mut hooks: Value) -> Value {
+    /// O bloco `hooks` com as variáveis do plugin trocadas no `command` e nos `args` de cada hook,
+    /// como os do frontmatter de uma skill do plugin.
+    pub fn expand_hooks(&self, mut hooks: Value) -> Value {
         let handlers = hooks
             .as_object_mut()
             .into_iter()

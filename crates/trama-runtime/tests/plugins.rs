@@ -16,7 +16,7 @@ use common::{Env, Reply, TestServer, finish, tool_use_block};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use trama_core::{StopReason, TurnState};
-use trama_runtime::TurnEvent;
+use trama_runtime::{SkillSource, TurnEvent};
 
 /// Um checkout, um `~/.claude/plugins` falso e um modelo que chama o `terminal`.
 struct Scene {
@@ -485,5 +485,227 @@ async fn a_broken_registry_loads_no_plugin_with_a_warning() {
             "{}: falta o objeto `plugins`, e nenhum plugin carrega",
             registry.display()
         )]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_skills_and_commands_of_an_enabled_plugin_enter_the_catalog_as_plugin_name() {
+    let scene = Scene::new().await;
+    let root = scene.install(
+        "ferramentas@loja",
+        &[
+            (
+                ".claude-plugin/plugin.json",
+                json!({ "name": "kit", "skills": ["./extra/"] }),
+            ),
+            (
+                "skills/deploy/SKILL.md",
+                json!(
+                    "---\ndescription: Publica\nhooks:\n  Stop:\n    - hooks:\n        - type: \
+                     command\n          command: ${CLAUDE_PLUGIN_ROOT}/fim.sh\n---\nRode \
+                     ${CLAUDE_PLUGIN_ROOT}/deploy.sh em $0."
+                ),
+            ),
+            (
+                "extra/limpa/SKILL.md",
+                json!("---\ndescription: Limpa\n---\nLimpa."),
+            ),
+            (
+                "commands/status.md",
+                json!("---\ndescription: Mostra o status\n---\nStatus."),
+            ),
+            ("commands/deploy.md", json!("O command perde para a skill.")),
+            (
+                "agents/revisor.md",
+                json!("---\ndescription: Revisa\n---\nRevisa."),
+            ),
+        ],
+    );
+    scene.install(
+        "desligado@loja",
+        &[
+            (
+                ".claude-plugin/plugin.json",
+                json!({ "defaultEnabled": false }),
+            ),
+            ("skills/nunca/SKILL.md", json!("Nunca.")),
+        ],
+    );
+
+    let catalog = scene.env.runtime.skills(scene.env.project()).await.unwrap();
+
+    let names: Vec<(&str, SkillSource)> = catalog
+        .skills()
+        .iter()
+        .map(|skill| (skill.name.as_str(), skill.source))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            ("kit:deploy", SkillSource::Plugin),
+            ("kit:limpa", SkillSource::Plugin),
+            ("kit:status", SkillSource::Plugin),
+        ]
+    );
+    assert_eq!(catalog.problems(), []);
+    let deploy = catalog.get("kit:deploy").unwrap();
+    assert_eq!(
+        deploy.body,
+        format!("Rode {}/deploy.sh em $0.", root.display())
+    );
+    assert_eq!(deploy.file, root.join("skills/deploy/SKILL.md"));
+    assert_eq!(
+        deploy.hooks,
+        Some(json!({ "Stop": [{ "hooks": [{
+            "type": "command",
+            "command": format!("{}/fim.sh", root.display()),
+        }] }] }))
+    );
+    let status = catalog.get("kit:status").unwrap();
+    assert_eq!(status.description, "Mostra o status");
+    assert_eq!(status.body, "Status.");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plugin_skill_is_listed_and_the_person_invokes_it_with_slash_plugin_name() {
+    let scene = Scene::new().await;
+    let root = scene.install(
+        "ferramentas@loja",
+        &[
+            (".claude-plugin/plugin.json", json!({ "name": "kit" })),
+            (
+                "skills/deploy/SKILL.md",
+                json!("---\ndescription: Publica\n---\nPublique ${CLAUDE_PLUGIN_DATA} em $0."),
+            ),
+        ],
+    );
+    scene.server.reply(Reply::sse(
+        message_start("msg_0", 10) + &text_block(0, &["Pronto."]) + &message_end("end_turn", 1),
+    ));
+
+    finish(scene.env.start("/kit:deploy prod").await).await;
+
+    let request = scene.server.requests()[0].json();
+    let system = request["system"].to_string();
+    assert!(
+        system.contains("<skill>\\n<name>kit:deploy</name>\\n<description>Publica</description>\\n<source>plugin</source>\\n</skill>"),
+        "{system}"
+    );
+    let prompt = request["messages"][0].to_string();
+    let data = scene.plugins().join("data/ferramentas-loja");
+    assert!(
+        prompt.contains(&format!("Publique {} em prod.", data.display())),
+        "{prompt}"
+    );
+    assert!(
+        prompt.contains(&format!(
+            "The skill's folder is `{}`",
+            root.join("skills/deploy").display()
+        )),
+        "{prompt}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_commands_key_of_the_manifest_replaces_the_default_folder() {
+    let scene = Scene::new().await;
+    let root = scene.install(
+        "kit@loja",
+        &[
+            (
+                ".claude-plugin/plugin.json",
+                json!({
+                    "commands": {
+                        "sobre": { "content": "Explique o kit.", "description": "Sobre o kit" },
+                        "status": { "source": "./outros/estado.md", "argumentHint": "[ambiente]" },
+                        "ambos": { "source": "./outros/estado.md", "content": "Os dois." },
+                        "fora": { "source": "../fora.md" },
+                    },
+                    "skills": 3,
+                }),
+            ),
+            (
+                "outros/estado.md",
+                json!("---\ndescription: Estado\nargument-hint: x\n---\nEstado."),
+            ),
+            ("commands/nunca.md", json!("Fica de fora.")),
+            (
+                "SKILL.md",
+                json!("Não é a skill do plugin: há `skills` no manifesto."),
+            ),
+        ],
+    );
+    let listed = scene.install(
+        "lista@loja",
+        &[
+            (
+                ".claude-plugin/plugin.json",
+                json!({ "commands": ["./mais/", "./um.md", "./falta.md"] }),
+            ),
+            ("mais/a.md", json!("A.")),
+            ("mais/b.txt", json!("Não é command.")),
+            ("um.md", json!("Um.")),
+        ],
+    );
+    let alone = scene.install(
+        "sozinha@loja",
+        &[("SKILL.md", json!("---\ndescription: Só\n---\nSó."))],
+    );
+
+    let catalog = scene.env.runtime.skills(scene.env.project()).await.unwrap();
+
+    let names: Vec<&str> = catalog
+        .skills()
+        .iter()
+        .map(|skill| skill.name.as_str())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "kit:sobre",
+            "kit:status",
+            "lista:a",
+            "lista:um",
+            "sozinha:sozinha"
+        ]
+    );
+    let sobre = catalog.get("kit:sobre").unwrap();
+    assert_eq!(
+        (sobre.description.as_str(), sobre.body.as_str()),
+        ("Sobre o kit", "Explique o kit.")
+    );
+    let status = catalog.get("kit:status").unwrap();
+    assert_eq!(status.argument_hint.as_deref(), Some("[ambiente]"));
+    assert_eq!(status.file, root.join("outros/estado.md"));
+    assert_eq!(
+        catalog.get("sozinha:sozinha").unwrap().file,
+        alone.join("SKILL.md")
+    );
+    let manifest = |root: &Path| root.join(".claude-plugin/plugin.json");
+    let problems: Vec<String> = catalog.problems().iter().map(ToString::to_string).collect();
+    assert_eq!(
+        problems,
+        [
+            format!(
+                "{}: no plugin `kit@loja`, o `skills` precisa ser um caminho ou uma lista deles, e \
+                 fica de fora",
+                manifest(&root).display()
+            ),
+            format!(
+                "{}: no plugin `kit@loja`, o command `ambos` do `commands` precisa de um `source` \
+                 ou de um `content`, só um deles, e fica de fora",
+                manifest(&root).display()
+            ),
+            format!(
+                "{}: no plugin `kit@loja`, o command `fora` do `commands` tem o `source` \
+                 `../fora.md`, que não começa por `./`, e fica de fora",
+                manifest(&root).display()
+            ),
+            format!(
+                "{}: no plugin `lista@loja`, o caminho `./falta.md` do `commands` não existe, e os \
+                 commands dele ficam de fora",
+                manifest(&listed).display()
+            ),
+        ]
     );
 }

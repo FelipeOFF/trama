@@ -77,6 +77,7 @@ const fn source_name(source: SkillSource) -> &'static str {
     match source {
         SkillSource::Personal => "pessoal",
         SkillSource::Project => "projeto",
+        SkillSource::Plugin => "plugin",
         _ => source.as_str(),
     }
 }

@@ -12,6 +12,9 @@
 //! `SKILL.md` do projeto cujo caminho real fica fora da raiz onde foi achado não entra; as
 //! pessoais seguem symlinks para qualquer destino.
 //!
+//! As skills e os commands dos plugins habilitados entram com o nome do plugin na frente,
+//! `plugin:nome` ([`Catalog::add_plugins`]), e não disputam o nome com as outras.
+//!
 //! O que está errado num `SKILL.md` vira um [`SkillProblem`], sem derrubar as outras skills: um
 //! frontmatter que não vale deixa a skill sem campos, e um arquivo grande demais ou que não é texto
 //! fica de fora.
@@ -28,7 +31,8 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-use crate::Homes;
+use crate::plugins::PluginCommand;
+use crate::{Homes, Plugin, PluginProblem};
 use scan::Scan;
 
 pub use listing::MAX_DESCRIPTION_CHARS;
@@ -95,6 +99,8 @@ pub enum SkillSource {
     Personal,
     /// De uma pasta do projeto.
     Project,
+    /// De um plugin habilitado do Claude Code: uma skill ou um command dele.
+    Plugin,
 }
 
 impl SkillSource {
@@ -103,6 +109,7 @@ impl SkillSource {
         match self {
             Self::Personal => "personal",
             Self::Project => "project",
+            Self::Plugin => "plugin",
         }
     }
 }
@@ -163,6 +170,19 @@ impl SkillProblem {
         Self {
             path: path.to_path_buf(),
             message: message.into(),
+        }
+    }
+}
+
+impl From<PluginProblem> for SkillProblem {
+    fn from(problem: PluginProblem) -> Self {
+        let message = match &problem.plugin {
+            Some(plugin) => format!("no plugin `{plugin}`, {}", problem.message),
+            None => problem.message,
+        };
+        Self {
+            path: problem.path,
+            message,
         }
     }
 }
@@ -245,23 +265,106 @@ impl Catalog {
         listing::listing(&self.skills, budget, invocations)
     }
 
+    /// Soma ao catálogo as skills e os commands de cada plugin, com o nome do plugin na frente,
+    /// `plugin:nome`, e `${CLAUDE_PLUGIN_ROOT}` e `${CLAUDE_PLUGIN_DATA}` trocados no corpo e nos
+    /// hooks do frontmatter. Num nome repetido dentro do plugin, a skill vence o command. As
+    /// skills seguem symlinks só para dentro da pasta do plugin.
+    pub fn add_plugins<'a>(&mut self, plugins: impl IntoIterator<Item = &'a Plugin>) {
+        let mut scan = Scan::default();
+        let mut names: HashSet<String> =
+            self.skills.iter().map(|skill| skill.name.clone()).collect();
+        for plugin in plugins {
+            let (directories, problems) = plugin.skill_directories();
+            self.problems
+                .extend(problems.into_iter().map(SkillProblem::from));
+            let files: Vec<PathBuf> = directories
+                .iter()
+                .flat_map(|dir| scan.files(dir, Some(&plugin.root)))
+                .collect();
+            let skills = files.into_iter().filter_map(|file| {
+                let name =
+                    (file.parent() == Some(plugin.root.as_path())).then(|| plugin.name.clone());
+                self.read_named(SkillSource::Plugin, file, name)
+            });
+            let skills: Vec<Skill> = skills.collect();
+            let (commands, problems) = plugin.commands();
+            self.problems
+                .extend(problems.into_iter().map(SkillProblem::from));
+            let commands: Vec<Skill> = commands
+                .into_iter()
+                .filter_map(|command| self.command(command))
+                .collect();
+            for skill in skills.into_iter().chain(commands) {
+                let skill = of_plugin(plugin, skill);
+                if names.insert(skill.name.clone()) {
+                    self.skills.push(skill);
+                }
+            }
+        }
+        self.problems.append(&mut scan.problems);
+        self.skills.sort_by(|a, b| a.name.cmp(&b.name));
+    }
+
+    /// A skill de um command de plugin: o nome do command, sem o `name` do frontmatter, e a
+    /// descrição e a dica de argumentos do manifesto por cima das do arquivo.
+    fn command(&mut self, command: PluginCommand) -> Option<Skill> {
+        let text = match command.content {
+            Some(content) => content,
+            None => self.contents(&command.file)?,
+        };
+        let mut skill = self.parse(
+            SkillSource::Plugin,
+            command.file,
+            &text,
+            Naming::Fixed(command.name),
+        );
+        if let Some(description) = command.description {
+            skill.description = description;
+        }
+        if command.argument_hint.is_some() {
+            skill.argument_hint = command.argument_hint;
+        }
+        Some(skill)
+    }
+
     /// A skill de um `SKILL.md`, ou `None` com um problema quando ele não pode ser lido.
     fn read(&mut self, source: SkillSource, file: PathBuf) -> Option<Skill> {
-        let text = match contents(&file) {
-            Ok(text) => text,
-            Err(message) => {
-                self.problems.push(SkillProblem::new(&file, message));
-                return None;
-            }
-        };
-        let parsed = frontmatter::parse(&text);
+        self.read_named(source, file, None)
+    }
+
+    /// A skill de um `SKILL.md`, com `name` no lugar do nome da pasta quando o frontmatter não diz
+    /// o nome.
+    fn read_named(
+        &mut self,
+        source: SkillSource,
+        file: PathBuf,
+        name: Option<String>,
+    ) -> Option<Skill> {
+        let text = self.contents(&file)?;
+        let name = name.unwrap_or_else(|| {
+            file.parent()
+                .and_then(Path::file_name)
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        });
+        Some(self.parse(source, file, &text, Naming::Default(name)))
+    }
+
+    /// O texto do arquivo, ou `None` com um problema.
+    fn contents(&mut self, file: &Path) -> Option<String> {
+        contents(file)
+            .map_err(|message| self.problems.push(SkillProblem::new(file, message)))
+            .ok()
+    }
+
+    /// A skill do texto de um `SKILL.md` ou de um command.
+    fn parse(&mut self, source: SkillSource, file: PathBuf, text: &str, naming: Naming) -> Skill {
+        let parsed = frontmatter::parse(text);
         let fields = parsed.fields;
-        let folder = file
-            .parent()
-            .and_then(Path::file_name)
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let name = fields.name.unwrap_or(folder);
+        let name = match naming {
+            Naming::Default(folder) => fields.name.unwrap_or(folder),
+            Naming::Fixed(name) => name,
+        };
         let mut problems = parsed.problems;
         if !follows_name_rule(&name) {
             problems.push(format!(
@@ -274,7 +377,7 @@ impl Catalog {
                 .into_iter()
                 .map(|message| SkillProblem::new(&file, message)),
         );
-        Some(Skill {
+        Skill {
             name,
             description: fields
                 .description
@@ -288,8 +391,24 @@ impl Catalog {
             body: parsed.body,
             file,
             source,
-        })
+        }
     }
+}
+
+/// De onde vem o nome de uma skill.
+enum Naming {
+    /// O `name` do frontmatter, com este nome quando ele falta.
+    Default(String),
+    /// Este nome, como num command, que ignora o `name` do frontmatter.
+    Fixed(String),
+}
+
+/// A skill com o nome do plugin na frente e as variáveis dele trocadas no corpo e nos hooks.
+fn of_plugin(plugin: &Plugin, mut skill: Skill) -> Skill {
+    skill.name = format!("{}:{}", plugin.name, skill.name);
+    skill.body = plugin.expand(&skill.body);
+    skill.hooks = skill.hooks.map(|hooks| plugin.expand_hooks(hooks));
+    skill
 }
 
 /// O texto do arquivo, ou o motivo de ele ficar de fora.

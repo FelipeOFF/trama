@@ -3,7 +3,8 @@
 //! Com [`CLAUDE_CODE_SETTING`] ligada, o Trama lê os plugins que o Claude Code instalou para o
 //! checkout e carrega os habilitados, com o `enabledPlugins` dos arquivos do Claude Code e, por
 //! cima, o [`ENABLED_PLUGINS_SETTING`] das settings do Trama, da instância e do workspace. Os
-//! plugins são relidos com as outras fontes: os hooks a cada rodada.
+//! plugins são relidos com as outras fontes: os hooks a cada rodada, e as skills e os commands a
+//! cada turno, com o catálogo de skills.
 
 use std::path::{Path, PathBuf};
 
@@ -17,24 +18,57 @@ use crate::hooks::CLAUDE_CODE_SETTING;
 /// Code.
 pub const ENABLED_PLUGINS_SETTING: &str = trama_extensions::claude_code::ENABLED_PLUGINS;
 
-/// Os plugins que o Claude Code instalou para o checkout em `checkout`, ou só os do usuário sem
-/// ele, com os arquivos do Claude Code já lidos em `claude` e o [`ENABLED_PLUGINS_SETTING`] de
-/// cada arquivo de settings do Trama por cima. Nenhum sem HOME.
+/// O que as settings do Trama decidem nos plugins: o [`ENABLED_PLUGINS_SETTING`] de cada arquivo,
+/// do que vale menos para o que vale mais.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginSettings {
+    enabled: Vec<(PathBuf, Value)>,
+}
+
+impl PluginSettings {
+    /// O que as settings decidem nos plugins, ou `None` com [`CLAUDE_CODE_SETTING`] desligada, em
+    /// que nenhum plugin carrega.
+    pub fn read(settings: &Settings) -> Option<Self> {
+        claude_code_enabled(settings).then(|| Self {
+            enabled: settings
+                .each_file(ENABLED_PLUGINS_SETTING)
+                .into_iter()
+                .map(|(_, file, enabled)| (file.to_path_buf(), enabled.clone()))
+                .collect(),
+        })
+    }
+
+    /// Os plugins que o Claude Code instalou para o checkout em `checkout`, ou só os do usuário
+    /// sem ele, com os arquivos do Claude Code já lidos em `claude` e as settings do Trama por
+    /// cima. Nenhum sem HOME.
+    pub fn plugins(
+        &self,
+        home: Option<&Path>,
+        checkout: Option<&Path>,
+        claude: &ClaudeSettings,
+    ) -> Plugins {
+        home.map_or_else(Plugins::default, |home| {
+            Plugins::read(&Homes::new(home), checkout, claude, &self.enabled)
+        })
+    }
+
+    /// Os plugins do checkout, com os arquivos do Claude Code dele lidos agora.
+    pub fn load(&self, home: Option<&Path>, checkout: Option<&Path>) -> Plugins {
+        let claude = ClaudeSettings::read(home.map(Homes::new).as_ref(), checkout);
+        self.plugins(home, checkout, &claude)
+    }
+}
+
+/// Os plugins do checkout com as settings e os arquivos do Claude Code já lidos.
 pub fn read(
     settings: &Settings,
     home: Option<&Path>,
     checkout: Option<&Path>,
     claude: &ClaudeSettings,
 ) -> Plugins {
-    let Some(home) = home else {
-        return Plugins::default();
-    };
-    let trama: Vec<(PathBuf, Value)> = settings
-        .each_file(ENABLED_PLUGINS_SETTING)
-        .into_iter()
-        .map(|(_, file, enabled)| (file.to_path_buf(), enabled.clone()))
-        .collect();
-    Plugins::read(&Homes::new(home), checkout, claude, &trama)
+    PluginSettings::read(settings)
+        .map(|plugins| plugins.plugins(home, checkout, claude))
+        .unwrap_or_default()
 }
 
 /// Se as fontes do Claude Code, e com elas os plugins, estão ligadas.
