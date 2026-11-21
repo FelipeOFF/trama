@@ -114,6 +114,7 @@ mod instance;
 mod instructions;
 mod lease;
 mod mcp;
+mod mcp_servers;
 mod model;
 mod nested;
 mod options;
@@ -160,6 +161,7 @@ pub use error::RuntimeError;
 pub use hooks::{CLAUDE_CODE_SETTING, DISABLE_ALL_HOOKS_SETTING, HOOKS_SETTING, HookList};
 pub use instance::Instance;
 pub use mcp::{DISABLED_MCPJSON_SERVERS_SETTING, McpList, SECTION as MCP_SETTING};
+pub use mcp_servers::McpTest;
 pub use model::{
     ChosenModel, DEFAULT_MODEL, DEFAULT_PROVIDER, MODEL_SETTING, ModelSource, ModelSpec,
     ModelSpecError,

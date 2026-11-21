@@ -278,7 +278,7 @@ fn millis(
 }
 
 /// O endpoint da declaração do servidor `name`, ou por que ela não dá um.
-fn endpoint(name: &str, declaration: &Value) -> Result<McpEndpoint, McpRefusal> {
+pub fn endpoint(name: &str, declaration: &Value) -> Result<McpEndpoint, McpRefusal> {
     if trama_mcp::tool_id(name, "tool").is_none() {
         return Err(McpRefusal::Invalid(
             "o nome do servidor MCP precisa ter uma letra ou um número ASCII".to_owned(),
@@ -288,7 +288,7 @@ fn endpoint(name: &str, declaration: &Value) -> Result<McpEndpoint, McpRefusal> 
 }
 
 /// A declaração com que o servidor conecta.
-fn config(server: &McpServer) -> ServerConfig {
+pub fn config(server: &McpServer) -> ServerConfig {
     let transport = match server.endpoint.clone() {
         McpEndpoint::Stdio { command, args, env } => Transport::Stdio { command, args, env },
         McpEndpoint::Http { url, headers } => Transport::Http { url, headers },
@@ -413,7 +413,7 @@ impl Runtime {
 /// De onde os servidores stdio da thread sobem: a raiz do checkout, com o ambiente do processo
 /// sem as credenciais dos providers, como o do terminal, a pasta home do runtime e o
 /// `CLAUDE_PROJECT_DIR`, que os servidores do Claude Code recebem.
-fn launch(inner: &Inner, root: &Path) -> Launch {
+pub fn launch(inner: &Inner, root: &Path) -> Launch {
     let mut env: Vec<(OsString, OsString)> = std::env::vars_os()
         .filter(|(name, _)| !credential(name))
         .collect();

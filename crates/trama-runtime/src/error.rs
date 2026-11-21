@@ -88,6 +88,13 @@ pub enum RuntimeError {
         uri: String,
         reason: String,
     },
+    /// O `trama mcp` não pôde gravar ou tirar um servidor das settings (I44): a declaração não
+    /// vale, o nome já está no arquivo, não está nele ou o diretório não está num workspace.
+    #[error("{0}")]
+    McpServers(String),
+    /// Nenhum servidor MCP do diretório tem o nome.
+    #[error("não há servidor MCP `{name}` no diretório atual; veja `trama mcp list`")]
+    UnknownMcpServer { name: String },
 }
 
 /// O motivo depois de dois-pontos, quando há um.
@@ -117,6 +124,8 @@ impl RuntimeError {
             Self::UnknownProvider { .. }
                 | Self::UnknownModel { .. }
                 | Self::ResourceRefused { .. }
+                | Self::McpServers(_)
+                | Self::UnknownMcpServer { .. }
                 | Self::Settings(SettingsError::Malformed { .. } | SettingsError::Invalid { .. })
         )
     }

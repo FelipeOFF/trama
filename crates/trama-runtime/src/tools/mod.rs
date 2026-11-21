@@ -30,7 +30,7 @@ mod pty;
 mod read_file;
 mod read_tool_output;
 mod sandbox;
-mod settings_file;
+pub mod settings_file;
 pub mod skill;
 mod symbols;
 mod terminal;
