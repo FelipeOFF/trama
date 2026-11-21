@@ -13,6 +13,8 @@ indexmap.workspace = true
 serde_json.workspace = true
 serde_yaml_ng.workspace = true
 trama-hooks.workspace = true
+# Os ids das tools de resources MCP, que os hooks veem com os nomes do Claude Code (I45).
+trama-mcp.workspace = true
 # Compara as URLs de dois servidores MCP como o Claude Code (I47).
 url.workspace = true
 

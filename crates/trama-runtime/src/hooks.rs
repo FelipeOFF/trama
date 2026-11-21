@@ -27,7 +27,9 @@ use serde_json::{Map, Value};
 use tokio::sync::mpsc;
 use trama_core::{ContentBlock, HookEvent, HookNoticeKind, Role, ThreadId, WorkspaceId};
 use trama_db::SkillInvocation;
-use trama_extensions::{ClaudeFile, ClaudeSettings, Homes, HookCatalog, HookOrigin, SourcedHook};
+use trama_extensions::{
+    ClaudeFile, ClaudeSettings, Homes, HookCatalog, HookOrigin, SourcedHook, claude_code,
+};
 use trama_hooks::{
     Engine, Firing, Handler, HttpPolicy, Later, Outcome, SecretRequest, SecretSource, Session,
 };
@@ -47,16 +49,16 @@ use crate::{
 };
 
 /// A setting dos hooks, no schema do Claude Code (I17).
-pub const HOOKS_SETTING: &str = "hooks";
+pub const HOOKS_SETTING: &str = claude_code::HOOKS;
 
 /// A setting que desliga todos os hooks.
-pub const DISABLE_ALL_HOOKS_SETTING: &str = "disableAllHooks";
+pub const DISABLE_ALL_HOOKS_SETTING: &str = claude_code::DISABLE_ALL_HOOKS;
 
 /// A setting das URLs que os hooks `http` podem chamar, com `*` como curinga.
-pub const ALLOWED_HTTP_HOOK_URLS_SETTING: &str = "allowedHttpHookUrls";
+pub const ALLOWED_HTTP_HOOK_URLS_SETTING: &str = claude_code::ALLOWED_HTTP_HOOK_URLS;
 
 /// A setting das variáveis que os headers dos hooks `http` podem expandir.
-pub const HTTP_HOOK_ALLOWED_ENV_VARS_SETTING: &str = "httpHookAllowedEnvVars";
+pub const HTTP_HOOK_ALLOWED_ENV_VARS_SETTING: &str = claude_code::HTTP_HOOK_ALLOWED_ENV_VARS;
 
 /// A setting que liga as fontes do Claude Code: os hooks do `~/.claude/settings.json` e do
 /// `.claude/settings.json` e do `.claude/settings.local.json` do checkout (I05) e os plugins
@@ -77,16 +79,12 @@ fn environment(
     home: Option<&Path>,
 ) -> Vec<(OsString, OsString)> {
     let mut environment: Vec<(OsString, OsString)> = vars
-        .filter(|(name, _)| !is_credential(name) && (home.is_none() || name != "HOME"))
+        .filter(|(name, _)| !secrets::is_credential(name) && (home.is_none() || name != "HOME"))
         .collect();
     if let Some(home) = home {
         environment.push(("HOME".into(), home.as_os_str().to_owned()));
     }
     environment
-}
-
-fn is_credential(name: &OsString) -> bool {
-    credentials::credential_env_vars().any(|var| name == var)
 }
 
 /// Os hooks que valem num checkout e o que ficou de fora deles.
@@ -221,22 +219,18 @@ pub fn add_skills(list: &mut HookList, skills: &[SkillInvocation], checkout: &Pa
     if list.disabled {
         return;
     }
-    let checkout = canonical(checkout);
+    let checkout = secrets::canonical(checkout);
     for invocation in latest(skills) {
         if let Some(hooks) = &invocation.hooks {
             let origin = HookOrigin::Skill {
                 file: invocation.path.clone(),
                 invocation: invocation.id,
-                project: canonical(&invocation.path).starts_with(&checkout),
+                project: secrets::canonical(&invocation.path).starts_with(&checkout),
             };
             let added = list.catalog.add_except(&origin, hooks, &invocation.spent);
             list.problems.extend(added.iter().map(ToString::to_string));
         }
     }
-}
-
-fn canonical(path: &Path) -> PathBuf {
-    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
 /// A última invocação de cada skill, na ordem em que a skill foi invocada pela primeira vez.

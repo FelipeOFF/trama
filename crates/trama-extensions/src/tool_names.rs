@@ -19,6 +19,8 @@ use std::borrow::Cow;
 use std::path::Path;
 
 use serde_json::{Map, Value};
+pub use trama_hooks::MCP_PREFIX;
+use trama_mcp::{LIST_RESOURCES, READ_RESOURCE};
 
 /// Uma tool nativa com nome no Claude Code.
 struct Named {
@@ -86,17 +88,15 @@ const EDIT_FILE: &str = "edit_file";
 /// O nome no Claude Code da tool que cria um arquivo.
 const WRITE: &str = "Write";
 
-/// A tool que chama as tools MCP pelo id.
+/// A tool que chama as tools MCP pelo id. Ela é do runtime, que fica acima deste crate, então o
+/// nome se repete aqui.
 const INVOKE_MCP_TOOL: &str = "invoke_mcp_tool";
 
 /// As tools de resources MCP: o id que o `invoke_mcp_tool` chama e o nome no Claude Code.
 const RESOURCE_TOOLS: [(&str, &str); 2] = [
-    ("list_mcp_resources", "ListMcpResourcesTool"),
-    ("read_mcp_resource", "ReadMcpResourceTool"),
+    (LIST_RESOURCES, "ListMcpResourcesTool"),
+    (READ_RESOURCE, "ReadMcpResourceTool"),
 ];
-
-/// O prefixo do nome de uma tool MCP no Claude Code.
-pub const MCP_PREFIX: &str = "mcp__";
 
 /// O nome com que um hook vê a chamada da tool `tool` com este input.
 pub fn hook_name<'a>(tool: &'a str, input: &Value) -> Cow<'a, str> {

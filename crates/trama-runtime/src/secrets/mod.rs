@@ -19,6 +19,7 @@ mod onepassword;
 mod release;
 
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -173,7 +174,8 @@ fn expanded(path: &str, home: Option<&Path>) -> Option<PathBuf> {
     Some(PathBuf::from(path)).filter(|path| path.is_absolute())
 }
 
-fn canonical(path: &Path) -> PathBuf {
+/// O caminho real, sem symlinks; um caminho que não existe fica como está.
+pub(crate) fn canonical(path: &Path) -> PathBuf {
     std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
@@ -483,7 +485,7 @@ impl Secrets {
     }
 
     fn environment(&self, name: &SecretName) -> Option<String> {
-        (!is_credential(name))
+        (!is_credential(name.as_str()))
             .then(|| (self.shared.env)(name.as_str()))
             .flatten()
             .filter(|value| !value.is_empty())
@@ -669,8 +671,9 @@ impl Shared {
 }
 
 /// Se a variável com o nome guarda a credencial de um provider.
-pub fn is_credential(name: &SecretName) -> bool {
-    credential_env_vars().any(|variable| variable == name.as_str())
+pub fn is_credential(name: &(impl AsRef<OsStr> + ?Sized)) -> bool {
+    let name = name.as_ref();
+    credential_env_vars().any(|variable| name == OsStr::new(variable))
 }
 
 /// O aviso de um `${NOME}` de um segredo do cofre que ficou vazio sem liberação (I55).

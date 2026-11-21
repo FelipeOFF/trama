@@ -8,7 +8,7 @@
 //! mudou (H53). Sem servidor, ou com `mcp.enabled` desligado, o turno não tem as tools MCP.
 
 use std::collections::{HashMap, HashSet};
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -20,7 +20,6 @@ use trama_extensions::{
     ClaudeFile, ClaudeSettings, Homes, McpCatalog, McpEndpoint, McpOrigin, McpRefusal, McpServer,
     McpSource,
 };
-use trama_llm::credentials::credential_env_vars;
 use trama_mcp::{Launch, ServerConfig, Servers, Timeouts, Transport};
 
 use crate::hook_mcp::HookMcp;
@@ -394,7 +393,7 @@ impl<'a> Expansion<'a> {
 
 /// O aviso de um `${NOME}` sem valor e sem padrão, que fica como está.
 fn unexpanded(secret: &SecretName, server: &str, file: &Path) -> String {
-    let reason = if secrets::is_credential(secret) {
+    let reason = if secrets::is_credential(secret.as_str()) {
         format!(
             "`{secret}` guarda a credencial de um provider, que um servidor MCP só recebe do cofre"
         )
@@ -668,7 +667,7 @@ impl Runtime {
 /// `CLAUDE_PROJECT_DIR`, que os servidores do Claude Code recebem.
 pub fn launch(inner: &Inner, root: &Path) -> Launch {
     let mut env: Vec<(OsString, OsString)> = std::env::vars_os()
-        .filter(|(name, _)| !credential(name))
+        .filter(|(name, _)| !secrets::is_credential(name))
         .collect();
     if let Some(home) = &inner.home {
         env.push((OsString::from("HOME"), home.clone().into_os_string()));
@@ -681,10 +680,6 @@ pub fn launch(inner: &Inner, root: &Path) -> Launch {
         cwd: root.to_path_buf(),
         env,
     }
-}
-
-fn credential(name: &OsStr) -> bool {
-    credential_env_vars().any(|var| name == OsStr::new(var))
 }
 
 #[cfg(test)]
