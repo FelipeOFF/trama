@@ -55,6 +55,21 @@ Alguns testes sobem binários de outro crate do workspace e os acham pelo nome, 
 
 Os vínculos de arquivo embutido saem, a cada execução, de uma varredura das strings do código Rust de cada crate (comentários não contam), e não de uma lista fixa. Um arquivo lido por um caminho calculado de outro jeito escapa da varredura; nesse caso, ou na dúvida, `QUALITY_SCOPE=workspace python3 scripts/quality.py commit` força o workspace inteiro. O modo `full` valida sempre o workspace inteiro.
 
+**Cobertura no fim do ticket.** A instrumentação do `cargo llvm-cov` é a parte cara do `commit`. Por isso a cobertura mínima é medida uma vez por ticket, no último commit, sobre tudo o que o ticket mudou. Duas variáveis escolhem a medição; sem elas, o `commit` mede a cobertura do staged, como acima.
+
+- `QUALITY_COVERAGE=defer`, nos commits do meio do ticket. Formatação, clippy, complexidade e testes Python rodam como sempre, e os testes dos crates do escopo rodam com `cargo test --tests`, sem instrumentação. O escopo por crate afetado, os binários de outro crate compilados antes dos testes (com `cargo test -p <dono> --test <teste> -- --list`) e os critérios de falha são os mesmos. O `--tests` repete a seleção de alvos do `cargo llvm-cov`, que não roda doctests. A saída e o `resultado.md` dizem que a cobertura foi adiada, e o `resultado.json` grava `"medição": {"estado": "adiada"}`.
+- `QUALITY_COVERAGE_BASE=<ref>`, no último commit do ticket. As linhas mudadas e o escopo de crates saem do `git diff --cached <merge-base>`, em que o merge-base é o da `<ref>` com o commit em preparo: entram os crates e as linhas que o ticket mudou nos commits anteriores. Num merge, o cálculo leva o `MERGE_HEAD` em conta (`git merge-base <ref> HEAD MERGE_HEAD`). No merge da ponta da integração, o merge-base é a própria ponta, e o que a integração traz não conta como mudança do ticket. A saída e o `resultado.md` mostram a base e o merge-base, a cobertura das linhas aparece como `Cobertura desde <ref>`, e o diff fica em `base.diff`.
+
+Um commit de merge (com `MERGE_HEAD`) recusa `QUALITY_COVERAGE=defer`: o merge é o ponto de medir a cobertura, com `QUALITY_COVERAGE_BASE`. O portão também para com qualquer outro valor de `QUALITY_COVERAGE`, com uma ref que não resolve para commit, com as duas variáveis juntas e com qualquer uma delas no modo `full`.
+
+O `git merge` que commita sozinho não chama o `pre-commit`; por isso o `.githooks/pre-merge-commit` roda o mesmo portão nesse caso. Como esse hook não recebe variáveis por commit, faça o merge da ponta da integração com `--no-commit` e commite em seguida, com a base:
+
+```sh
+QUALITY_COVERAGE=defer git commit            # commits do meio do ticket
+git merge --no-ff --no-commit feat/<integração>
+QUALITY_COVERAGE_BASE=feat/<integração> git commit
+```
+
 Testes ignorados nunca são habilitados. O código de teste fica em `tests/` ou em arquivos `*_tests.rs`, excluídos da cobertura. Preserve essa organização ao criar testes unitários; o corpo de um teste ignorado também fica fora da conta. Código de produção usado apenas por testes ignorados continua no denominador.
 
 | Check | Limite e motivo |
@@ -64,7 +79,7 @@ Testes ignorados nunca são habilitados. O código de teste fica em `tests/` ou 
 | Cognitiva | 20: limita o custo de acompanhar decisões aninhadas. |
 | Tamanho | 100 linhas: permite um fluxo completo, mas exige separar suas fases maiores. |
 | Argumentos | 7: acima disso, um tipo deve dar nome aos dados da operação. |
-| Cobertura | Pelo menos 90% no staged e nos crates validados (no `full`, o workspace); exige exercício dos caminhos, mas não prova a qualidade das asserções. |
+| Cobertura | Pelo menos 90% no staged e nos crates validados (no `full`, o workspace; com `QUALITY_COVERAGE_BASE`, nas linhas desde o merge-base; com `QUALITY_COVERAGE=defer`, adiada); exige exercício dos caminhos, mas não prova a qualidade das asserções. |
 | Mutação | Zero sobreviventes no código alterado. Timeouts e execução incompleta também reprovam. Mutantes equivalentes exigem justificativa específica, nunca exclusão genérica do módulo. |
 
 Os mesmos lints e limites do clippy valem no comando manual:
