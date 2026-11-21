@@ -124,14 +124,16 @@ fn lines(shown: &str) -> Vec<&str> {
 }
 
 fn form() -> Value {
+    // Em ordem alfabética: o servidor falso manda os campos nessa ordem com ou sem o
+    // `preserve_order` do serde_json, que depende de com quais crates ele foi compilado.
     json!({
         "mode": "form",
         "message": "Quem é você?",
         "requestedSchema": {
             "type": "object",
             "properties": {
-                "nome": {"type": "string", "title": "Nome"},
                 "idade": {"type": "integer", "title": "Idade"},
+                "nome": {"type": "string", "title": "Nome"},
             },
             "required": ["nome"],
         },

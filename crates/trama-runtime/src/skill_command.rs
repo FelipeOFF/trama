@@ -32,7 +32,7 @@ use crate::hooks;
 use crate::mcp_prompt;
 use crate::runtime::Inner;
 use crate::skills::{self, SkillSettings};
-use crate::turn_end::thread_hooks;
+use crate::turn_end::{ThreadHooks, thread_hooks};
 use crate::{RuntimeError, Settings, TurnEvent};
 
 /// Onde o prompt vai: a thread, que ainda pode nascer com este id, e o checkout dela.
@@ -195,10 +195,11 @@ impl Hooking<'_> {
         place: (PathBuf, Option<&Path>),
         command: &Command,
         firing: &Firing,
-    ) -> Result<Outcome, RuntimeError> {
-        let hooks = thread_hooks(self.inner, self.thread, place, self.events.clone()).await?;
+    ) -> Result<Fired, RuntimeError> {
+        let ThreadHooks { hooks, notices } =
+            thread_hooks(self.inner, self.thread, place, self.events.clone()).await?;
         let Some(hooks) = hooks else {
-            return Ok(Outcome::default());
+            return Ok((Outcome::default(), notices));
         };
         let mut outcome = hooks
             .with_model(self.model)
@@ -210,10 +211,13 @@ impl Hooking<'_> {
                 command: command.name.clone(),
                 reason,
             }),
-            None => Ok(outcome),
+            None => Ok((outcome, notices)),
         }
     }
 }
+
+/// O que os hooks da expansão responderam e os avisos da conferência das settings antes deles.
+type Fired = (Outcome, Vec<ContentBlock>);
 
 impl Expanded {
     /// O prompt como a pessoa o escreveu.
@@ -229,7 +233,7 @@ impl Expanded {
         content: Vec<ContentBlock>,
         skill: &Skill,
         command: &Command,
-        outcome: Outcome,
+        fired: Fired,
     ) -> Self {
         let text = format!(
             "The person invoked the skill `{name}` with `/{name}`. Its instructions are below, \
@@ -239,7 +243,7 @@ impl Expanded {
             name = skill.name,
         );
         Self {
-            content: expanded(content, text, outcome),
+            content: expanded(content, text, fired),
             invocation: Invocation(Some(Invoked {
                 name: skill.name.clone(),
                 file: skill.file.clone(),
@@ -254,7 +258,7 @@ impl Expanded {
         content: Vec<ContentBlock>,
         command: &Command,
         messages: &str,
-        outcome: Outcome,
+        fired: Fired,
     ) -> Self {
         let text = format!(
             "The person invoked the MCP prompt `{name}` with `/{name}`. Its messages are below, \
@@ -262,14 +266,19 @@ impl Expanded {
              name=\"{name}\">\n{messages}\n</mcp_prompt>",
             name = command.name,
         );
-        Self::literal(expanded(content, text, outcome))
+        Self::literal(expanded(content, text, fired))
     }
 }
 
-/// O prompt com o texto expandido logo depois do primeiro bloco, o contexto dos hooks como
-/// lembretes e os avisos deles no fim.
-fn expanded(mut content: Vec<ContentBlock>, text: String, outcome: Outcome) -> Vec<ContentBlock> {
+/// O prompt com o texto expandido logo depois do primeiro bloco, os avisos da conferência das
+/// settings, o contexto dos hooks como lembretes e os avisos deles no fim.
+fn expanded(
+    mut content: Vec<ContentBlock>,
+    text: String,
+    (outcome, notices): Fired,
+) -> Vec<ContentBlock> {
     content.insert(1, ContentBlock::Text { text });
+    content.extend(notices);
     content.extend(outcome.context.iter().map(|context| ContentBlock::Text {
         text: hooks::reminder(HookEvent::UserPromptExpansion, context),
     }));

@@ -7,8 +7,8 @@ use std::time::Duration;
 use serde_json::Value;
 use tokio::sync::mpsc;
 use trama_core::{
-    Availability, CheckoutId, Clock, ContentBlock, HookNotice, LeaseOwnerId, ModelRef, ThreadId,
-    Turn, TurnId, WorkspaceId,
+    Availability, CheckoutId, Clock, ContentBlock, LeaseOwnerId, ModelRef, ThreadId, Turn, TurnId,
+    WorkspaceId,
 };
 use trama_db::{Db, DbError, Opened, SendNowRequest, Submitted, WorkspaceAvailability};
 
@@ -30,6 +30,7 @@ use crate::secrets::Secrets;
 use crate::session::Sessions;
 use crate::settings::{self, LiveSettings};
 use crate::skill_command::{self, Target};
+use crate::thread_settings::{Barred, Checks};
 use crate::thread_title::{SentModel, Titles};
 use crate::tools::ToolSet;
 use crate::transcript::Transcripts;
@@ -77,6 +78,11 @@ pub struct Inner {
     pub settings: Vec<(String, Value)>,
     /// A última versão válida de cada arquivo de settings, que os turnos leem (H53).
     pub live: LiveSettings,
+    /// As mudanças nas settings que um hook `ConfigChange` barrou neste processo, em cada thread
+    /// (I69).
+    pub barred: Barred,
+    /// A conferência das settings de cada thread, uma de cada vez (I70).
+    pub checks: Checks,
     /// Os servidores MCP de cada thread que o runtime executou.
     pub mcp: McpThreads,
     /// O motor dos hooks do processo.
@@ -190,6 +196,8 @@ impl Runtime {
                 temp_dir: options.temp_dir,
                 settings: options.settings,
                 live: LiveSettings::default(),
+                barred: Barred::default(),
+                checks: Checks::default(),
                 mcp: McpThreads::default(),
                 hooks,
                 secrets,
@@ -790,7 +798,7 @@ impl Runtime {
 
 /// O modelo do prompt a uma thread que já existe, o que o runtime preparou para ele e os avisos do
 /// `PreModelSwitch`.
-type PromptModel = (ModelRef, Option<Prepared>, Vec<HookNotice>);
+type PromptModel = (ModelRef, Option<Prepared>, Vec<ContentBlock>);
 
 /// O que o envio sabe do modelo que preparou, para os pedidos auxiliares (H19, I16); `None` no
 /// agente externo, que dá o título e roda os hooks dele.
@@ -805,8 +813,8 @@ fn sent_model(prepared: Option<&Prepared>) -> Option<SentModel> {
 }
 
 /// O prompt com os avisos dos hooks no fim, gravados com ele.
-fn with_notices(mut content: Vec<ContentBlock>, notices: Vec<HookNotice>) -> Vec<ContentBlock> {
-    content.extend(notices.into_iter().map(ContentBlock::Hook));
+fn with_notices(mut content: Vec<ContentBlock>, notices: Vec<ContentBlock>) -> Vec<ContentBlock> {
+    content.extend(notices);
     content
 }
 

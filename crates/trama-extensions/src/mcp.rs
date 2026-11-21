@@ -19,7 +19,8 @@ use std::path::{Path, PathBuf};
 use indexmap::IndexMap;
 use serde_json::{Map, Value};
 
-use crate::{ClaudeProblem, Homes, Plugin, PluginProblem, claude_code};
+use crate::claude_code::{ClaudeFile, ClaudeFiles};
+use crate::{ClaudeProblem, Homes, Plugin, PluginProblem};
 
 /// Os headers de um servidor http, na ordem da declaração: o Claude Code chaveia o login OAuth
 /// de um servidor pelo JSON deles nessa ordem. Dois mapas com os mesmos headers em outra ordem
@@ -322,57 +323,43 @@ pub fn claude_sources(
     homes: Option<&Homes>,
     checkout: Option<&Path>,
 ) -> (Vec<McpSource>, Vec<ClaudeProblem>) {
+    claude_sources_of(&ClaudeFiles::read(ClaudeFile::mcp(homes, checkout)))
+}
+
+/// As fontes MCP do Claude Code entre os arquivos já lidos, na ordem deles. O `~/.claude.json`
+/// que não vale fica de fora uma vez, com um problema, nos dois escopos que guarda.
+pub fn claude_sources_of(files: &ClaudeFiles) -> (Vec<McpSource>, Vec<ClaudeProblem>) {
     let mut sources = Vec::new();
-    let mut problems = Vec::new();
-    let user = homes.map(Homes::claude_json);
-    let values = user.as_ref().and_then(|file| loaded(file, &mut problems));
-    if let (Some(file), Some(values), Some(checkout)) = (&user, &values, checkout)
-        && let Some(project) = local(values, checkout)
-    {
-        let origin = McpOrigin::ClaudeLocal(file.clone());
-        source(
-            &mut sources,
-            &mut problems,
-            origin,
-            project.get(MCP_SERVERS),
-        );
-    }
-    if let Some(checkout) = checkout {
-        let file = checkout.join(PROJECT_FILE);
-        if let Some(project) = loaded(&file, &mut problems) {
-            let origin = McpOrigin::ClaudeProject(file);
-            source(
-                &mut sources,
-                &mut problems,
-                origin,
-                project.get(MCP_SERVERS),
-            );
+    let mut problems: Vec<ClaudeProblem> = Vec::new();
+    for (file, read) in &files.files {
+        let origin = match file {
+            ClaudeFile::McpLocal { file, .. } => McpOrigin::ClaudeLocal(file.clone()),
+            ClaudeFile::McpProject(file) => McpOrigin::ClaudeProject(file.clone()),
+            ClaudeFile::McpUser(file) => McpOrigin::ClaudeUser(file.clone()),
+            _ => continue,
+        };
+        match read {
+            Ok(values) => source(&mut sources, &mut problems, origin, values.get(MCP_SERVERS)),
+            Err(message) => {
+                let problem = ClaudeProblem::File {
+                    file: file.file().to_path_buf(),
+                    message: message.clone(),
+                };
+                if !problems.contains(&problem) {
+                    problems.push(problem);
+                }
+            }
         }
-    }
-    if let (Some(file), Some(values)) = (user, &values) {
-        let origin = McpOrigin::ClaudeUser(file);
-        source(&mut sources, &mut problems, origin, values.get(MCP_SERVERS));
     }
     (sources, problems)
 }
 
-/// O objeto do arquivo, ou nada quando ele não existe ou não vale.
-fn loaded(file: &Path, problems: &mut Vec<ClaudeProblem>) -> Option<Map<String, Value>> {
-    match claude_code::read(file) {
-        Ok(values) => values,
-        Err(message) => {
-            problems.push(ClaudeProblem::File {
-                file: file.to_path_buf(),
-                message,
-            });
-            None
-        }
-    }
-}
-
 /// As settings do checkout no `projects` do `~/.claude.json`, pelo caminho como o Trama o vê
 /// ou pelo caminho real.
-fn local<'a>(values: &'a Map<String, Value>, checkout: &Path) -> Option<&'a Map<String, Value>> {
+pub(crate) fn local<'a>(
+    values: &'a Map<String, Value>,
+    checkout: &Path,
+) -> Option<&'a Map<String, Value>> {
     let projects = values.get("projects")?.as_object()?;
     let real = std::fs::canonicalize(checkout).ok();
     [Some(checkout.to_path_buf()), real]

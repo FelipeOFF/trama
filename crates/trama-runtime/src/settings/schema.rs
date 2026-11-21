@@ -7,7 +7,9 @@
 //! as anotações. Um schema com outra palavra é recusado, para a conferência do Trama não divergir
 //! da de um editor. Cada objeto declara `additionalProperties`, e as chaves de primeiro nível
 //! declaram o escopo em `x-scope`: `instance`, só no arquivo da instância (H46), ou
-//! `instance_and_workspace`.
+//! `instance_and_workspace`. Um objeto com `x-unknown: "block"`, como os eventos, os grupos e os
+//! hooks de `hooks`, não recusa o arquivo por uma chave que ele não descreve: quem lê a chave deixa
+//! de fora só esse objeto, com um aviso (I68 do grill do M4b).
 //!
 //! O schema confere cada arquivo sozinho: a forma das chaves e dos valores. O que depende das
 //! camadas mescladas, como o `command` obrigatório de um agente, fica com quem lê a chave.
@@ -23,7 +25,7 @@ use super::SettingsError;
 pub const SCHEMA: &str = include_str!("../../../../settings.schema.json");
 
 /// As palavras que só anotam o schema, sem conferir nada.
-const ANNOTATIONS: [&str; 7] = [
+const ANNOTATIONS: [&str; 8] = [
     "$schema",
     "$id",
     "title",
@@ -31,6 +33,7 @@ const ANNOTATIONS: [&str; 7] = [
     "default",
     "x-default",
     "x-key",
+    "x-unknown",
 ];
 
 /// Os tipos do JSON Schema.
@@ -118,6 +121,20 @@ impl SettingsSchema {
         self.node(path).is_some()
     }
 
+    /// A primeira chave do objeto que o schema não descreve, quando o objeto, no caminho `path`,
+    /// deixa de fora só a si mesmo por uma chave assim (`x-unknown: "block"`).
+    pub(crate) fn unknown_in<'a>(
+        &self,
+        path: &[&str],
+        members: &'a Map<String, Value>,
+    ) -> Option<&'a str> {
+        let node = self.node(path).filter(|node| blocks(node))?;
+        members
+            .keys()
+            .find(|name| member(node, name).is_none())
+            .map(String::as_str)
+    }
+
     /// Se o texto é um valor que a chave aceita.
     pub(crate) fn accepts_text(&self, path: &[&str], text: &str) -> bool {
         self.node(path)
@@ -156,6 +173,11 @@ fn schema_error(message: impl Into<String>) -> SettingsError {
     SettingsError::Schema {
         message: message.into(),
     }
+}
+
+/// Se uma chave que o objeto não descreve deixa de fora só ele, em vez de recusar o arquivo.
+fn blocks(node: &Value) -> bool {
+    node.get("x-unknown").and_then(Value::as_str) == Some("block")
 }
 
 /// O schema do membro `name` de um objeto: o de `properties`, senão o de `additionalProperties`.
@@ -275,7 +297,9 @@ impl Check<'_> {
     fn members(&mut self, node: &Value, members: &Map<String, Value>) {
         for (name, value) in members {
             let Some(child) = member(node, name) else {
-                self.unknown(node, name);
+                if !blocks(node) {
+                    self.unknown(node, name);
+                }
                 continue;
             };
             self.path.push(name.clone());

@@ -28,6 +28,7 @@ use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 use trama_core::HookEvent;
 
+use crate::deadline;
 use crate::hook::Prompt;
 use crate::outcome::Reply;
 
@@ -97,20 +98,9 @@ pub async fn run(hook: &Prompt, call: Call<'_>, started: impl FnOnce()) -> Reply
         system: PROMPT_SYSTEM.to_owned(),
         prompt: filled(&hook.prompt, &String::from_utf8_lossy(call.input)),
     };
-    let deadline = async {
-        match call.limit {
-            Some(limit) => tokio::time::sleep(limit).await,
-            None => std::future::pending().await,
-        }
-    };
-    tokio::select! {
-        answer = source(request) => reply(answer, hook, call.event),
-        () = deadline => Reply::TimedOut(format!(
-            "passou de {} s e foi cancelado",
-            call.limit.unwrap_or_default().as_secs_f64()
-        )),
-        () = call.cancel.cancelled() => Reply::Interrupted,
-    }
+    let answer = source(request);
+    let answered = async { reply(answer.await, hook, call.event) };
+    deadline::reply_within(answered, call.limit, call.cancel).await
 }
 
 /// O texto do hook com cada `$ARGUMENTS` trocado pela entrada, e cada `\$` por um `$`; sem o

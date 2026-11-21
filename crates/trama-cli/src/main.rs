@@ -12,6 +12,7 @@
 mod args;
 mod auth;
 mod children;
+mod extensions;
 mod external;
 mod form;
 mod hooks;

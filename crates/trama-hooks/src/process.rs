@@ -22,6 +22,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::Child;
 use tokio_util::sync::CancellationToken;
 
+use crate::deadline::{self, Stopped};
 use crate::hook::{Command, Shell};
 
 /// Quanto a leitura espera o resto da saída depois que o hook sai.
@@ -108,16 +109,10 @@ pub async fn run(
             let _ = stdin.write_all(&input).await;
         });
     }
-    let deadline = async {
-        match limit {
-            Some(limit) => tokio::time::sleep(limit).await,
-            None => std::future::pending().await,
-        }
-    };
-    let ended = tokio::select! {
-        ended = collect(&mut child) => ended,
-        () = deadline => Ended::TimedOut(limit.unwrap_or_default()),
-        () = cancel.cancelled() => Ended::Interrupted,
+    let ended = match deadline::within(collect(&mut child), limit, cancel).await {
+        Ok(ended) => ended,
+        Err(Stopped::TimedOut(limit)) => Ended::TimedOut(limit),
+        Err(Stopped::Interrupted) => Ended::Interrupted,
     };
     if let Some((groups, leader)) = registered {
         groups.remove(leader.get());

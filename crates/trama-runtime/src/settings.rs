@@ -13,6 +13,9 @@
 //! que só valem num provider custom, também recusa (H49). Os valores dados na hora ficam com quem lê a chave.
 //! Nos builds de debug, ler uma chave que o schema não descreve para o processo, para o código
 //! não ler uma setting sem documentação.
+//!
+//! As settings também dizem de onde vem a parte dos arquivos do Claude Code que o Trama lê
+//! ([`ClaudeReader`]): a versão fixada de um arquivo, como a que a thread aceitou, ou a do disco.
 
 mod live;
 mod schema;
@@ -24,10 +27,11 @@ use std::path::{Path, PathBuf};
 
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
+use trama_extensions::{ClaudeFile, ClaudeFiles, ClaudeRead, Homes};
 
 use crate::{providers, regular_file};
 
-pub use live::{Changed, LiveSettings, Rejected};
+pub use live::{LiveSettings, Rejected};
 pub use schema::{SCHEMA, Scope, SettingsSchema};
 
 /// O nome do arquivo de settings, no diretório da instância e no `.trama` do workspace.
@@ -37,6 +41,45 @@ pub const FILE_NAME: &str = "settings.json";
 #[derive(Debug, Clone, Default)]
 pub struct Settings {
     layers: Vec<Layer>,
+    claude: ClaudeReader,
+}
+
+/// Um arquivo de settings que uma thread lê: um do Trama, inteiro, ou a parte de um arquivo do
+/// Claude Code que o Trama lê.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Source {
+    Trama(Scope),
+    Claude(ClaudeFile),
+}
+
+/// De onde as settings leem a parte que o Trama lê dos arquivos do Claude Code.
+#[derive(Debug, Clone, Default)]
+pub struct ClaudeReader {
+    /// As versões fixadas de alguns arquivos, como as que a rodada leu ou as que a thread aceitou;
+    /// os outros arquivos são lidos do disco.
+    pinned: Vec<(ClaudeFile, ClaudeRead)>,
+}
+
+impl ClaudeReader {
+    /// Os arquivos, cada um na versão fixada ou na do disco.
+    pub fn read(&self, files: Vec<ClaudeFile>) -> ClaudeFiles {
+        let files = files
+            .into_iter()
+            .map(|file| {
+                let pinned = self.pinned.iter().find(|(pinned, _)| *pinned == file);
+                pinned.cloned().unwrap_or_else(|| {
+                    let read = file.load(std::fs::read(file.file()));
+                    (file, read)
+                })
+            })
+            .collect();
+        ClaudeFiles { files }
+    }
+
+    fn pin(&mut self, file: ClaudeFile, read: ClaudeRead) {
+        self.pinned.retain(|(pinned, _)| *pinned != file);
+        self.pinned.push((file, read));
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -114,7 +157,10 @@ impl Settings {
                 }
             })
             .collect::<Result<_, _>>()?;
-        Ok(Self { layers })
+        Ok(Self {
+            layers,
+            ..Self::default()
+        })
     }
 
     /// Todos os problemas do arquivo, os do schema e os de um provider da M3a com chave de provider
@@ -140,7 +186,10 @@ impl Settings {
                 values,
             })
             .collect();
-        Self { layers }
+        Self {
+            layers,
+            ..Self::default()
+        }
     }
 
     /// Todas as settings, com as camadas mescladas e sem os `null`.
@@ -173,15 +222,57 @@ impl Settings {
         })
     }
 
-    /// As settings com a camada do arquivo `file` trocada por `values`.
+    /// As settings com as do arquivo `file` trocadas por `values`: a camada de um arquivo do
+    /// Trama, ou a parte de um arquivo do Claude Code que o Trama lê.
     #[must_use]
-    pub(crate) fn replacing(mut self, file: &Path, values: &Map<String, Value>) -> Self {
-        for layer in &mut self.layers {
-            if layer.file.as_deref() == Some(file) {
-                values.clone_into(&mut layer.values);
+    pub(crate) fn replacing(
+        mut self,
+        source: &Source,
+        file: &Path,
+        values: &Map<String, Value>,
+    ) -> Self {
+        match source {
+            Source::Trama(_) => {
+                for layer in &mut self.layers {
+                    if layer.file.as_deref() == Some(file) {
+                        values.clone_into(&mut layer.values);
+                    }
+                }
             }
+            Source::Claude(claude) => self.claude.pin(claude.clone(), Ok(values.clone())),
         }
         self
+    }
+
+    /// As mesmas settings, com estas versões dos arquivos do Claude Code fixadas.
+    #[must_use]
+    pub(crate) fn pinning(mut self, files: ClaudeFiles) -> Self {
+        for (file, read) in files.files {
+            self.claude.pin(file, read);
+        }
+        self
+    }
+
+    /// Os arquivos de settings do Trama das camadas, com o escopo e as settings de cada um.
+    pub(crate) fn files(&self) -> impl Iterator<Item = (Scope, &Path, &Map<String, Value>)> {
+        self.layers
+            .iter()
+            .filter_map(|layer| Some((layer.scope?, layer.file.as_deref()?, &layer.values)))
+    }
+
+    /// De onde as settings leem os arquivos do Claude Code.
+    pub(crate) const fn claude(&self) -> &ClaudeReader {
+        &self.claude
+    }
+
+    /// Todos os arquivos do Claude Code do checkout, quando há um, e os do usuário, com as pastas
+    /// pessoais, lidos pelas settings.
+    pub(crate) fn claude_files(
+        &self,
+        homes: Option<&Homes>,
+        checkout: Option<&Path>,
+    ) -> ClaudeFiles {
+        self.claude.read(ClaudeFile::all(homes, checkout))
     }
 
     /// As settings com `value` na chave, na frente dos arquivos, como uma flag do CLI.

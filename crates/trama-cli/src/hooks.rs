@@ -5,49 +5,32 @@ use std::fmt::Write as _;
 use std::io::{self, Write};
 
 use serde_json::{Value, json};
-use trama_runtime::{HookList, HookOrigin, Instance, Runtime, RuntimeError, SourcedHook};
+use trama_runtime::{HookList, HookOrigin, SourcedHook};
 
 use crate::args::{HooksArgs, HooksCommand};
+use crate::extensions::{self, OpenError};
 use crate::output;
-
-/// Por que o `trama hooks list` não listou os hooks.
-#[derive(Debug, thiserror::Error)]
-enum HooksError {
-    #[error("não foi possível ler o diretório atual: {0}")]
-    CurrentDir(io::Error),
-    #[error(transparent)]
-    Runtime(#[from] RuntimeError),
-}
 
 /// Roda o comando e devolve o código de saída do processo.
 pub async fn run(args: HooksArgs) -> u8 {
     let HooksCommand::List { json } = args.command;
     match list().await {
         Ok(list) => {
-            let mut err = io::stderr().lock();
             if list.disabled {
                 let place = list
                     .disabled_in
                     .as_ref()
                     .map(|file| format!(" em {}", file.display()))
                     .unwrap_or_default();
-                let _ = writeln!(
-                    err,
-                    "aviso: o `disableAllHooks`{place} desliga todos os hooks"
-                );
+                extensions::warn([format!("o `disableAllHooks`{place} desliga todos os hooks")]);
             }
-            for problem in &list.problems {
-                let _ = writeln!(err, "aviso: {problem}");
-            }
+            extensions::warn(&list.problems);
             let shown = if json {
                 format!("{}\n", list_json(&list))
             } else {
                 list_text(&list)
             };
-            let mut out = io::stdout().lock();
-            // Um stdout fechado, como num pipe, não muda o desfecho.
-            let _ = out.write_all(shown.as_bytes());
-            let _ = out.flush();
+            extensions::print(&shown);
             output::COMPLETED
         }
         Err(error) => {
@@ -57,9 +40,8 @@ pub async fn run(args: HooksArgs) -> u8 {
     }
 }
 
-async fn list() -> Result<HookList, HooksError> {
-    let runtime = Runtime::open(Instance::from_env()?).await?;
-    let dir = std::env::current_dir().map_err(HooksError::CurrentDir)?;
+async fn list() -> Result<HookList, OpenError> {
+    let (runtime, dir) = extensions::open().await?;
     Ok(runtime.hooks(dir).await?)
 }
 

@@ -24,6 +24,7 @@ use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
 use reqwest::{Client, redirect};
 use tokio_util::sync::CancellationToken;
 
+use crate::deadline;
 use crate::engine::{SecretRequest, SecretSource};
 use crate::hook::Http;
 use crate::outcome::Reply;
@@ -73,20 +74,7 @@ pub async fn run(
     limit: Option<Duration>,
     cancel: &CancellationToken,
 ) -> Reply {
-    let deadline = async {
-        match limit {
-            Some(limit) => tokio::time::sleep(limit).await,
-            None => std::future::pending().await,
-        }
-    };
-    tokio::select! {
-        reply = send(client, http, call) => reply,
-        () = deadline => Reply::TimedOut(format!(
-            "passou de {} s e foi cancelado",
-            limit.unwrap_or_default().as_secs_f64()
-        )),
-        () = cancel.cancelled() => Reply::Interrupted,
-    }
+    deadline::reply_within(send(client, http, call), limit, cancel).await
 }
 
 async fn send(client: &Lazy, http: &Http, call: Call<'_>) -> Reply {

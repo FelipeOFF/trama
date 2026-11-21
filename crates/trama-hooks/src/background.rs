@@ -15,6 +15,7 @@ use std::time::Duration;
 
 use serde_json::{Map, Value};
 use tokio_util::sync::CancellationToken;
+use trama_core::redaction::Unnamed;
 use trama_core::{HookEvent, HookNotice, HookNoticeKind};
 
 use crate::hook::Command;
@@ -82,7 +83,7 @@ pub struct Job {
     pub event: HookEvent,
     pub subject: Option<String>,
     pub label: String,
-    pub secrets: Vec<String>,
+    pub secrets: Unnamed,
     pub outputs: Option<PathBuf>,
 }
 
@@ -215,7 +216,7 @@ impl Job {
     }
 
     fn redacted(&self, text: &str) -> String {
-        crate::engine::redact(&self.secrets, text)
+        self.secrets.text(text).into_owned()
     }
 }
 

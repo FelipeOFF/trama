@@ -474,7 +474,7 @@ async fn a_block_decision_refuses_the_prompt_to_a_thread_that_exists() {
         &project.env,
         &json!({ "UserPromptExpansion": [{ "hooks": [block] }] }),
     );
-    let before = project.env.runtime.transcript(thread).await.unwrap();
+    let before = project.env.runtime.transcript(thread).await.unwrap().turns;
 
     let refused = project
         .env
@@ -489,8 +489,9 @@ async fn a_block_decision_refuses_the_prompt_to_a_thread_that_exists() {
         error.to_string(),
         "um hook UserPromptExpansion recusou o `/deploy`, e o prompt não foi enviado"
     );
+    // A conferência das settings antes do hook grava a versão aceita delas (I70); o prompt não.
     assert_eq!(
-        project.env.runtime.transcript(thread).await.unwrap(),
+        project.env.runtime.transcript(thread).await.unwrap().turns,
         before
     );
     assert_eq!(project.invocations(thread), []);

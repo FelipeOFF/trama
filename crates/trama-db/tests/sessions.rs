@@ -126,7 +126,8 @@ fn upgrading_from_version_ten_keeps_the_session_and_adds_turn_leases() {
     let before = env.db.load_transcript(thread.id).unwrap();
     let conn = rusqlite::Connection::open(env.db_path()).unwrap();
     conn.execute_batch(
-        "DROP TABLE skill_hooks_spent;
+        "DROP TABLE thread_settings;
+         DROP TABLE skill_hooks_spent;
          DROP TABLE skill_invocations;
          DROP TABLE thread_metadata;
          DROP TABLE thread_children;

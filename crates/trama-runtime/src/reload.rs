@@ -6,7 +6,9 @@
 //! request da rodada já sai por ele. O modelo do turno não muda.
 //!
 //! Um arquivo que mudou para outra versão que vale dispara o `ConfigChange` antes de a rodada usá-la
-//! ([`crate::config_change`]), e um bloqueio mantém a versão anterior. Um arquivo que mudou para
+//! ([`crate::config_change`]), e um bloqueio mantém a versão anterior. Os arquivos do Claude Code do
+//! checkout também, na parte que o Trama lê deles: a rodada lê cada um uma vez, e todo o turno da
+//! rodada usa essa versão. Um arquivo que mudou para
 //! uma versão que não vale fica na última versão válida ([`crate::settings::LiveSettings`]); um
 //! valor que o turno não consegue usar mantém o que valia.
 //! Os dois saem em [`TurnEvent::SettingsRejected`], uma vez cada. Um hook que não vale fica de
@@ -17,15 +19,17 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use serde_json::Value;
+use trama_core::Role;
 
-use crate::config_change;
+use crate::config_change::{self, Check};
 use crate::hooks;
 use crate::mcp;
 use crate::model::TurnModel;
 use crate::provider_turn::TurnSettings;
 use crate::providers;
 use crate::round::TurnContext;
-use crate::{RuntimeError, TurnEvent};
+use crate::turn_end;
+use crate::{RuntimeError, Settings, TurnEvent};
 
 /// O que as rodadas de um turno leram das settings.
 #[derive(Debug)]
@@ -56,18 +60,7 @@ impl Reload {
         context: &mut TurnContext,
         model: &mut TurnModel,
     ) -> Result<(), RuntimeError> {
-        let settings = context
-            .inner
-            .live_settings(context.settings_root.as_deref())?;
-        let files = context
-            .inner
-            .settings_files(context.settings_root.as_deref());
-        let changed = context.inner.live.take_changed(&files);
-        let settings = if changed.is_empty() {
-            settings
-        } else {
-            config_change::perceive(context, settings, changed).await?
-        };
+        let settings = accepted(context).await?;
         for rejected in context.inner.live.take_rejected() {
             tracing::warn!(file = %rejected.file.display(), "settings file rejected; keeping its last valid version");
             context.notify(rejected.into());
@@ -146,4 +139,17 @@ impl Reload {
             });
         }
     }
+}
+
+/// As settings que valem na rodada: as de agora, com a versão dos arquivos do Claude Code fixada,
+/// depois do `ConfigChange` das que a thread ainda não aceitou, cujos avisos ficam no turno.
+async fn accepted(context: &TurnContext) -> Result<Settings, RuntimeError> {
+    let settings = context
+        .inner
+        .live_settings(context.settings_root.as_deref())?;
+    let (settings, recorded) = config_change::check(&Check::round(context), settings).await?;
+    for content in recorded {
+        turn_end::append(context, Role::User, content).await?;
+    }
+    Ok(settings)
 }

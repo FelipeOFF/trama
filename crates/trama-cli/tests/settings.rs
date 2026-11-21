@@ -377,7 +377,7 @@ async fn settings_check_warns_a_hook_type_that_does_not_run_yet_and_still_exits_
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn settings_check_refuses_an_unknown_hook_event() {
+async fn settings_check_warns_about_an_unknown_hook_event_and_passes() {
     let cli = Cli::new();
     open_workspace(&cli);
     write_settings(
@@ -392,10 +392,14 @@ async fn settings_check_refuses_an_unknown_hook_event() {
     )
     .await;
 
-    assert_eq!(checked.status.code(), Some(2), "{}", stderr(&checked));
-    assert!(
-        stderr(&checked).contains("PreToolUze"),
-        "{}",
-        stderr(&checked)
+    assert_eq!(checked.status.code(), Some(0), "{}", stderr(&checked));
+    assert_eq!(
+        stderr(&checked),
+        format!(
+            "aviso: o hook `hooks.PreToolUze` em {} não vale e fica de fora: o evento não existe \
+             no Claude Code\n",
+            instance_file(&cli).display()
+        )
     );
+    assert!(stdout(&checked).starts_with("ok: "), "{}", stdout(&checked));
 }

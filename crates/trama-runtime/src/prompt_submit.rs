@@ -3,7 +3,9 @@
 //! agora. Um bloqueio, ou um `continue: false`, recusa o envio com o motivo, e nada é gravado. O
 //! contexto do hook, e o texto puro de um exit 0, entram no prompt como lembretes, com os avisos
 //! dos hooks, e ficam gravados com ele: a mensagem que sai da fila já os leva, e não dispara o hook
-//! de novo. Numa thread de agente externo, o hook é do agente (I49).
+//! de novo. Antes dele, uma mudança nas settings que a thread ainda não aceitou passa pelo
+//! `ConfigChange` (I70), e os avisos dela também ficam com o prompt. Numa thread de agente
+//! externo, o hook é do agente (I49).
 
 use std::path::{Path, PathBuf};
 
@@ -17,7 +19,7 @@ use crate::hook_model::HookModel;
 use crate::hooks::reminder;
 use crate::references::Attached;
 use crate::runtime::Inner;
-use crate::turn_end::{text, thread_hooks};
+use crate::turn_end::{ThreadHooks, text, thread_hooks};
 use crate::{RuntimeError, TurnEvent};
 
 /// Dispara o `UserPromptSubmit` com o prompt da thread, como a pessoa o escreveu, sem os resources
@@ -32,13 +34,16 @@ pub async fn submit(
     events: mpsc::UnboundedSender<TurnEvent>,
     model: &HookModel,
 ) -> Result<Vec<ContentBlock>, RuntimeError> {
-    let hooks = thread_hooks(inner, thread, (root, workspace_root), events).await?;
+    let ThreadHooks { hooks, notices } =
+        thread_hooks(inner, thread, (root, workspace_root), events).await?;
+    let typed = text(prompt.written());
+    let mut content = prompt.content;
+    content.extend(notices);
     let Some(hooks) = hooks.map(|hooks| hooks.with_model(model)) else {
-        return Ok(prompt.content);
+        return Ok(content);
     };
     let mut fields = Map::new();
-    fields.insert("prompt".to_owned(), text(prompt.written()).into());
-    let mut content = prompt.content;
+    fields.insert("prompt".to_owned(), typed.into());
     let firing = Firing {
         event: HookEvent::UserPromptSubmit,
         subject: None,

@@ -19,6 +19,7 @@ use futures_util::future::join_all;
 use serde_json::{Map, Value};
 use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
+use trama_core::redaction::Unnamed;
 use trama_core::{HookEvent, HookNotice, HookNoticeKind};
 
 use crate::background::{Background, Job, Later};
@@ -51,17 +52,14 @@ struct Shared<'a> {
 }
 
 /// O que substitui um segredo nos textos que um hook devolve.
-pub const REDACTED: &str = "[redacted]";
-
-/// O menor segredo que a redação procura: um texto mais curto apareceria em qualquer lugar.
-const SHORTEST_SECRET: usize = 8;
+pub use trama_core::redaction::REDACTED;
 
 /// O motor de hooks de um processo: o ambiente com que cada hook começa, os segredos que somem
 /// dos textos dos hooks e os hooks em segundo plano, que morrem com o motor.
 #[derive(Clone, Default)]
 pub struct Engine {
     environment: Vec<(OsString, OsString)>,
-    secrets: Vec<String>,
+    secrets: Unnamed,
     background: Arc<Background>,
     http: Arc<http::Lazy>,
 }
@@ -201,11 +199,7 @@ impl Engine {
     /// os motivos, os contextos, as mensagens e as falhas.
     #[must_use]
     pub fn redacting(mut self, secrets: impl IntoIterator<Item = String>) -> Self {
-        self.secrets.extend(
-            secrets
-                .into_iter()
-                .filter(|secret| secret.chars().count() >= SHORTEST_SECRET),
-        );
+        self.secrets.extend(secrets);
         self
     }
 
@@ -280,7 +274,7 @@ impl Engine {
             (position, hook, self.answer(hook, shared).await)
         }))
         .await;
-        let redact = |text: &str| redact(&self.secrets, text);
+        let redact = |text: &str| self.secrets.text(text).into_owned();
         let mut outcome = Outcome::default();
         let mut succeeded = Vec::new();
         for (position, hook, reply) in replies {
@@ -442,13 +436,6 @@ fn of_hook<'a>(
     )
 }
 
-/// O texto com cada segredo trocado por [`REDACTED`].
-pub fn redact(secrets: &[String], text: &str) -> String {
-    secrets.iter().fold(text.to_owned(), |text, secret| {
-        text.replace(secret, REDACTED)
-    })
-}
-
 /// Se o `if` do hook deixa ele rodar: sem `if`, sempre; com `if`, só nos eventos de tool e quando
 /// a chamada casa a regra.
 fn holds(hook: &Hook, firing: &Firing, place: Place<'_>) -> bool {
@@ -480,14 +467,14 @@ fn session_end_budget<'a>(hooks: impl Iterator<Item = &'a Hook>) -> Duration {
 }
 
 /// Avisa quem acompanha a sessão que o hook começou, com o `statusMessage` dele.
-fn status(session: &Session, firing: &Firing, hook: &Hook, secrets: &[String]) {
+fn status(session: &Session, firing: &Firing, hook: &Hook, secrets: &Unnamed) {
     if let (Some(sink), Some(message)) = (&session.status, &hook.status_message) {
         sink(HookNotice {
             event: firing.event,
             subject: firing.subject.clone(),
-            hook: redact(secrets, &hook.handler.label()),
+            hook: secrets.text(&hook.handler.label()).into_owned(),
             kind: HookNoticeKind::Running,
-            text: redact(secrets, message),
+            text: secrets.text(message).into_owned(),
         });
     }
 }

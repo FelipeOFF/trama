@@ -30,6 +30,7 @@ use serde_json::{Map, Value, json};
 use trama_acp::ClaudeOverlay;
 use trama_core::ThreadId;
 use trama_extensions::mcp::claude_sources;
+use trama_extensions::plugins::MANIFEST;
 use trama_extensions::{
     Catalog, ClaudeSettings, Homes, Managed, McpEndpoint, McpOrigin, McpServer, Plugins, Skill,
     SkillSource,
@@ -369,11 +370,11 @@ fn write_plugin(dir: &Path, skills: &[(&Skill, PathBuf)]) -> io::Result<bool> {
     if skills.is_empty() {
         return Ok(false);
     }
-    let manifest = dir.join(".claude-plugin");
-    fs::create_dir_all(&manifest)?;
+    let manifest = dir.join(MANIFEST);
+    fs::create_dir_all(manifest.parent().unwrap_or(dir))?;
     let description = "As skills do Trama que o Claude Agent não acha sozinho.";
     fs::write(
-        manifest.join("plugin.json"),
+        &manifest,
         json!({"name": PLUGIN_NAME, "description": description}).to_string(),
     )?;
     let folder = dir.join("skills");

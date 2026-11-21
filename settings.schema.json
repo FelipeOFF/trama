@@ -150,11 +150,12 @@
       "type": ["object", "null"],
       "x-scope": "instance_and_workspace",
       "additionalProperties": false,
+      "x-unknown": "block",
       "description": "Os hooks, no schema do Claude Code e com os nomes dele em camelCase: cada evento leva uma lista de grupos `{matcher, hooks}`, e cada hook do grupo roda quando o matcher casa. Os hooks da instância, os do workspace e os dos arquivos do Claude Code se somam, em vez de uma fonte sobrescrever a outra, e um hook repetido entre elas roda uma vez. Só rodam nos turnos de provider. A seção Hooks de docs/settings.md descreve o contrato.",
       "properties": {
         "PreToolUse": {
           "$ref": "#/$defs/hook_event",
-          "description": "Antes de cada tool nativa de um turno de provider, na task da chamada. O matcher casa o nome da tool como o Claude Code a vê (`Bash`, `Read`, `Edit`, `Write`, `Grep`, `WebFetch`, `Skill`) ou o nome do Trama das outras. Nega a chamada, reescreve o input ou acrescenta contexto ao resultado."
+          "description": "Antes de cada tool nativa de um turno de provider, na task da chamada. O matcher casa o nome da tool como o Claude Code a vê (`Bash`, `Read`, `Edit`, `Write`, `Grep`, `WebFetch`, `Skill` e, numa chamada a `invoke_mcp_tool`, `mcp__<servidor>__<tool>`) ou o nome do Trama das outras. Nega a chamada, reescreve o input ou acrescenta contexto ao resultado."
         },
         "PostToolUse": {
           "$ref": "#/$defs/hook_event",
@@ -182,11 +183,11 @@
         },
         "SessionStart": {
           "$ref": "#/$defs/hook_event",
-          "description": "Aceito; ainda não dispara."
+          "description": "Quando o processo começa a executar uma thread num turno de provider, uma vez por thread em cada processo, com o `source`, que o matcher casa (`startup` no primeiro turno da thread e `resume` nos outros), e o `model`; e depois de cada compactação da thread, com `compact`. O `additionalContext` e o texto puro com exit 0 entram numa mensagem `user` que o request seguinte leva: no começo do turno, logo depois do marcador da compactação ou, na compactação nativa, no começo da rodada seguinte. O contexto de um hook em segundo plano que a thread já tem não entra de novo. Numa thread de agente externo, os hooks são do agente."
         },
         "SessionEnd": {
           "$ref": "#/$defs/hook_event",
-          "description": "Aceito; ainda não dispara."
+          "description": "No fechamento do runtime, como na saída do `trama run`, também depois de um Ctrl-C, para cada thread em que o processo disparou o `SessionStart`, com o `reason` `other`, que o matcher casa. Os hooks dividem o prazo curto do `SessionEnd` (veja Prazos), e os avisos saem no stderr. Só observa."
         },
         "Stop": {
           "$ref": "#/$defs/hook_event",
@@ -254,7 +255,7 @@
         },
         "ConfigChange": {
           "$ref": "#/$defs/hook_event",
-          "description": "Quando uma rodada de um turno de provider percebe que o arquivo de settings da instância ou o do workspace da thread mudou para outra versão que vale, pela `trama_settings`, por uma edição do agente ou da pessoa, com o `source`, que o matcher casa (`user_settings` no arquivo da instância e `project_settings` no do workspace), e o `file_path`. Decidem os hooks da versão de antes da mudança. Um bloqueio mantém a versão anterior do arquivo, com um aviso no stderr, até o arquivo mudar de novo. Os arquivos do Claude Code não disparam."
+          "description": "Quando o Trama vai carregar os hooks de uma thread, no começo de cada rodada de um turno de provider ou fora dela, como antes do `UserPromptSubmit` e do `SessionEnd`, e percebe que o arquivo de settings da instância ou o do workspace da thread mudou para outra versão que vale, ou, com `claude_code.enabled` ligada, a parte que o Trama lê de um arquivo do Claude Code do checkout, pela `trama_settings`, por uma edição do agente ou da pessoa, com o `source`, que o matcher casa, e o `file_path`. O `source` é `user_settings` no arquivo da instância, no `~/.claude/settings.json` e no `mcpServers` do topo do `~/.claude.json`; `project_settings` no do workspace, no `.claude/settings.json` e no `.mcp.json`; e `local_settings` no `.claude/settings.local.json` e no escopo local do `~/.claude.json`. Uma mudança no resto de um arquivo do Claude Code, como nas permissões, não dispara. A thread guarda a última versão aceita de cada arquivo: a diferença é para ela, e uma thread nova começa do arquivo como está. Decidem os hooks da versão aceita, antes de qualquer outro hook rodar. A mudança que passa vira a versão aceita e vale na hora, já para o hook que ia carregar. Um bloqueio mantém a thread na versão aceita, com um aviso no stderr, e o processo não pergunta de novo até o arquivo mudar; na primeira vez que um processo novo carrega os hooks da thread, a diferença dispara o `ConfigChange` de novo, até um hook deixar a mudança passar."
         },
         "WorktreeCreate": {
           "$ref": "#/$defs/hook_event",
@@ -557,6 +558,7 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
+        "x-unknown": "block",
         "description": "Um grupo de hooks de um evento: o matcher e os hooks que rodam quando ele casa.",
         "properties": {
           "matcher": {
@@ -574,6 +576,7 @@
     "hook_handler": {
       "type": "object",
       "additionalProperties": false,
+      "x-unknown": "block",
       "description": "Um hook: o tipo do handler e os campos dele, como no Claude Code.",
       "properties": {
         "type": {

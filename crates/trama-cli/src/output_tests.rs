@@ -615,3 +615,38 @@ fn a_settings_change_shows_each_key_with_the_new_command_on_its_own_line() {
          ConfigChange barrou a mudança: true\n"
     );
 }
+
+#[test]
+fn a_settings_change_in_a_claude_code_file_names_the_scope_of_the_file() {
+    let mut output = output(false);
+    let change = |file: &str, scope| SettingsChange {
+        file: PathBuf::from(file),
+        scope,
+        keys: vec![ChangedSetting {
+            key: "mcpServers.docs".to_owned(),
+            value: Some(json!({ "command": "docs" })),
+        }],
+        barred: false,
+    };
+
+    for (file, scope) in [
+        ("/casa/.claude.json", SettingsChangeScope::ClaudeUser),
+        ("/ws/.mcp.json", SettingsChangeScope::ClaudeProject),
+        (
+            "/ws/.claude/settings.local.json",
+            SettingsChangeScope::ClaudeLocal,
+        ),
+    ] {
+        output.event(&TurnEvent::SettingsChanged(change(file, scope)));
+    }
+
+    assert_eq!(
+        shown(&output).1,
+        "· settings: mcpServers.docs mudou no arquivo do usuário no Claude Code \
+         /casa/.claude.json: {\"command\":\"docs\"}\n\
+         · settings: mcpServers.docs mudou no arquivo do projeto no Claude Code /ws/.mcp.json: \
+         {\"command\":\"docs\"}\n\
+         · settings: mcpServers.docs mudou no arquivo local do Claude Code \
+         /ws/.claude/settings.local.json: {\"command\":\"docs\"}\n"
+    );
+}
