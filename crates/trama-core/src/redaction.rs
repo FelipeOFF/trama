@@ -19,6 +19,9 @@ use crate::{ChangedSetting, ContentBlock, HookNotice, Reasoning, SettingsChange}
 /// O menor valor, em caracteres, que a redação troca.
 pub const MIN_LENGTH: usize = 8;
 
+/// O que substitui um valor sem nome.
+pub const REDACTED: &str = "[redacted]";
+
 /// Os valores que a redação troca, divididos entre os clones: quem grava a thread lê o conjunto
 /// que o runtime mantém atualizado.
 #[derive(Clone, Default)]
@@ -121,6 +124,86 @@ fn long_enough(value: &str) -> bool {
     value.chars().count() >= MIN_LENGTH
 }
 
+/// Os valores sem nome que a redação troca por [`REDACTED`], como as credenciais dos providers.
+///
+/// A regra é a de [`Redactions::text`], e só os valores de pelo menos [`MIN_LENGTH`] caracteres
+/// entram. Ao contrário de [`Redactions`], cada cópia guarda os próprios valores.
+#[derive(Clone, Default)]
+pub struct Unnamed {
+    values: Vec<String>,
+}
+
+impl fmt::Debug for Unnamed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Os valores são os segredos: só a quantidade aparece.
+        f.debug_struct("Unnamed")
+            .field("values", &self.values.len())
+            .finish()
+    }
+}
+
+impl Extend<String> for Unnamed {
+    fn extend<I: IntoIterator<Item = String>>(&mut self, values: I) {
+        self.values
+            .extend(values.into_iter().filter(|value| long_enough(value)));
+    }
+}
+
+impl Unnamed {
+    /// Quantos valores o conjunto troca.
+    pub const fn len(&self) -> usize {
+        self.values.len()
+    }
+
+    /// Se o conjunto não troca nada.
+    pub const fn is_empty(&self) -> bool {
+        self.values.is_empty()
+    }
+
+    /// O texto com cada valor do conjunto trocado por [`REDACTED`].
+    pub fn text<'a>(&self, text: &'a str) -> Cow<'a, str> {
+        replaced(text, self.values.iter().map(|value| (value.as_str(), None)))
+    }
+}
+
+/// O texto com cada valor trocado por `[redacted:NOME]`, com o nome dele, ou por [`REDACTED`],
+/// quando ele não tem nome. Onde dois valores se sobrepõem, vale o que começa antes e, entre os
+/// que começam juntos, o mais longo.
+fn replaced<'t, 'v>(
+    text: &'t str,
+    values: impl Iterator<Item = (&'v str, Option<&'v str>)>,
+) -> Cow<'t, str> {
+    let mut found: Vec<(usize, usize, Option<&str>)> = values
+        .flat_map(|(value, name)| {
+            text.match_indices(value)
+                .map(move |(start, _)| (start, start + value.len(), name))
+        })
+        .collect();
+    if found.is_empty() {
+        return Cow::Borrowed(text);
+    }
+    found.sort_by_key(|&(start, end, _)| (start, std::cmp::Reverse(end)));
+    let mut redacted = String::with_capacity(text.len());
+    let mut cursor = 0;
+    for (start, end, name) in found {
+        if start < cursor {
+            continue;
+        }
+        redacted.push_str(&text[cursor..start]);
+        match name {
+            Some(name) => {
+                redacted.push_str("[redacted:");
+                redacted.push_str(name);
+                redacted.push(']');
+            }
+            None => redacted.push_str(REDACTED),
+        }
+        cursor = end;
+    }
+    redacted.push_str(&text[cursor..]);
+    Cow::Owned(redacted)
+}
+
 /// Os valores do conjunto num instante, cada um com o nome do segredo.
 struct Snapshot {
     values: Vec<(String, String)>,
@@ -128,32 +211,11 @@ struct Snapshot {
 
 impl Snapshot {
     fn text<'t>(&self, text: &'t str) -> Cow<'t, str> {
-        let mut found: Vec<(usize, usize, &str)> = self
+        let values = self
             .values
             .iter()
-            .flat_map(|(value, name)| {
-                text.match_indices(value.as_str())
-                    .map(move |(start, _)| (start, start + value.len(), name.as_str()))
-            })
-            .collect();
-        if found.is_empty() {
-            return Cow::Borrowed(text);
-        }
-        found.sort_by_key(|&(start, end, _)| (start, std::cmp::Reverse(end)));
-        let mut redacted = String::with_capacity(text.len());
-        let mut cursor = 0;
-        for (start, end, name) in found {
-            if start < cursor {
-                continue;
-            }
-            redacted.push_str(&text[cursor..start]);
-            redacted.push_str("[redacted:");
-            redacted.push_str(name);
-            redacted.push(']');
-            cursor = end;
-        }
-        redacted.push_str(&text[cursor..]);
-        Cow::Owned(redacted)
+            .map(|(value, name)| (value.as_str(), Some(name.as_str())));
+        replaced(text, values)
     }
 
     fn owned(&self, text: String) -> String {

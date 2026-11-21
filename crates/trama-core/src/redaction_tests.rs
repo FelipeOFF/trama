@@ -3,7 +3,7 @@
 
 use serde_json::json;
 
-use super::{MIN_LENGTH, Redactions};
+use super::{MIN_LENGTH, REDACTED, Redactions, Unnamed};
 use crate::external::{ExternalBlock, ExternalContent, ExternalMessage, MessageKind};
 use crate::{
     ChangedSetting, ContentBlock, HookEvent, HookNotice, HookNoticeKind, Reasoning, SettingsChange,
@@ -235,4 +235,26 @@ fn a_settings_change_has_the_values_redacted_in_each_new_value() {
     redacted.keys[0].value = Some(json!([{ "hooks": [{ "command": "avisa [redacted:TOKEN]" }] }]));
     assert_eq!(blocks, [ContentBlock::Settings(redacted.clone())]);
     assert_eq!(redactions.settings_change(change), redacted);
+}
+
+#[test]
+fn an_unnamed_value_becomes_the_marker_and_a_short_one_stays() {
+    let mut unnamed = Unnamed::default();
+    assert!(unnamed.is_empty());
+    unnamed.extend(["sk-ant-0123456789".to_owned(), "curto".to_owned()]);
+
+    let text = unnamed.text("a chave sk-ant-0123456789 e o curto");
+
+    assert_eq!(text, format!("a chave {REDACTED} e o curto"));
+    assert_eq!(unnamed.len(), 1);
+    assert_eq!(format!("{unnamed:?}"), "Unnamed { values: 1 }");
+}
+
+#[test]
+fn where_two_unnamed_values_overlap_the_longer_one_goes_whole() {
+    let mut unnamed = Unnamed::default();
+    unnamed.extend(["abcdefgh".to_owned(), "abcdefghij".to_owned()]);
+
+    assert_eq!(unnamed.text("x abcdefghij y"), format!("x {REDACTED} y"));
+    assert_eq!(unnamed.text("nada aqui"), "nada aqui");
 }
