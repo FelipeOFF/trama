@@ -311,7 +311,7 @@
       "items": { "type": "string" },
       "x-scope": "instance_and_workspace",
       "x-default": "nenhuma: vale o `allowedEnvVars` de cada hook",
-      "description": "As variáveis de ambiente que os `headers` dos hooks `http` podem expandir. Definida, um hook só expande a variável que está no `allowedEnvVars` dele e nesta lista, e as outras viram vazio. As listas da instância, do workspace e, com `claude_code.enabled` ligada, as dos arquivos do Claude Code se somam. Sem a chave em nenhuma fonte, vale o `allowedEnvVars` de cada hook."
+      "description": "As variáveis que os `headers` dos hooks `http` podem expandir, do ambiente ou do cofre. Definida, um hook só expande a variável que está no `allowedEnvVars` dele e nesta lista, e as outras viram vazio. As listas da instância, do workspace e, com `claude_code.enabled` ligada, as dos arquivos do Claude Code se somam. Sem a chave em nenhuma fonte, vale o `allowedEnvVars` de cada hook."
     },
     "claude_code": {
       "type": ["object", "null"],
@@ -422,7 +422,7 @@
           "type": ["array", "null"],
           "items": { "type": "string" },
           "default": [],
-          "description": "Os workspaces para os quais o segredo está liberado, pelo id ou pela raiz, em caminho absoluto ou começando por `~/`. Nas fontes de um workspace e do projeto, só um segredo liberado para ele expande."
+          "description": "Os workspaces para os quais o segredo está liberado, pelo id ou pela raiz, em caminho absoluto ou começando por `~/`. Nas fontes de um workspace e do projeto (o `.trama/settings.json`, o `.claude/` e o `.mcp.json`), só um segredo liberado para ele expande; sem liberação, o `${NOME}` fica vazio, com um aviso. O `trama secret allow NOME` libera o segredo para o workspace do diretório atual."
         }
       }
     },

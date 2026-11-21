@@ -89,7 +89,10 @@ pub async fn attached(
         return Ok((content, None));
     }
     let settings = McpSettings::read(&inner.live_settings(workspace_root.as_deref())?)?;
-    let list = settings.resolve(inner.home.as_deref(), Some(checkout_root));
+    let expansion = mcp::Expansion::of(inner, Some(checkout_root)).await;
+    let list = settings
+        .resolve(&expansion, inner.home.as_deref(), Some(checkout_root))
+        .await;
     cited.retain(|mention| list.enabled && list.named(&mention.server).is_some());
     let Some(servers) = (!cited.is_empty())
         .then(|| mcp::prompt_servers(inner, thread, checkout_root, (&list, settings.timeouts)))

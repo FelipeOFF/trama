@@ -1,5 +1,5 @@
-//! O `trama secret` de ponta a ponta (I51, I54, I57): o cofre na instância de teste, com a chave
-//! de cifra num arquivo, e nenhum valor na saída.
+//! O `trama secret` de ponta a ponta (I51, I54, I55, I57): o cofre na instância de teste, com a
+//! chave de cifra num arquivo, e nenhum valor na saída.
 
 // Asserções e preparação de fixtures devem falhar imediatamente no teste.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stderr)]
@@ -9,7 +9,9 @@ mod common;
 use std::fs;
 
 use common::{Cli, output, output_with_stdin, stderr, stdout};
-use serde_json::json;
+use serde_json::{Value, json};
+use trama_core::SystemClock;
+use trama_db::Db;
 
 const VALUE: &str = "ghp_valor_do_teste_42";
 
@@ -198,5 +200,40 @@ async fn a_vault_file_that_does_not_open_fails_with_the_reason() {
         stderr(&list).starts_with("erro: os segredos de "),
         "{}",
         stderr(&list)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn allow_releases_the_secret_for_the_workspace_of_the_current_directory() {
+    let cli = Cli::new();
+    let root = fs::canonicalize(cli.project()).unwrap();
+
+    let outside = output(cli.auth().args(["secret", "allow", "GITHUB_TOKEN"])).await;
+    let mut db = Db::open(&cli.instance().join("trama.db"), SystemClock).unwrap();
+    db.open_workspace(&cli.project()).unwrap();
+    let allowed = output(cli.auth().args(["secret", "allow", "GITHUB_TOKEN"])).await;
+
+    assert_eq!(outside.status.code(), Some(2), "{}", stderr(&outside));
+    assert_eq!(
+        stderr(&outside),
+        format!(
+            "erro: {} não está num workspace; libere o segredo GITHUB_TOKEN de dentro do \
+             workspace em que ele vale\n",
+            root.display()
+        )
+    );
+    assert_eq!(allowed.status.code(), Some(0), "{}", stderr(&allowed));
+    assert_eq!(
+        stdout(&allowed),
+        format!(
+            "GITHUB_TOKEN: segredo liberado para o workspace em {}.\n",
+            root.display()
+        )
+    );
+    let settings: Value =
+        serde_json::from_slice(&fs::read(cli.instance().join("settings.json")).unwrap()).unwrap();
+    assert_eq!(
+        settings,
+        json!({ "secrets": { "GITHUB_TOKEN": { "workspaces": [root.display().to_string()] } } })
     );
 }

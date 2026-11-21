@@ -1,7 +1,7 @@
 //! O `trama mcp list|add|remove|test` (I44): os servidores MCP que um turno no diretório atual
 //! usaria, a gravação de um servidor nas settings da instância ou do workspace e a conexão de
 //! teste, que lista as tools. A lista mostra os nomes das variáveis e dos headers, nunca os
-//! valores.
+//! valores, e o endereço sem os valores do cofre.
 
 use std::fmt::Write as _;
 use std::io::{self, Write};
@@ -61,10 +61,11 @@ async fn list(json: bool) -> Result<u8, McpError> {
     let (runtime, dir) = runtime().await?;
     let list = runtime.mcp_servers(dir).await?;
     warn(&list);
+    let redact = |text: String| runtime.secrets().redact(&text);
     let shown = if json {
-        format!("{}\n", list_json(&list.servers))
+        format!("{}\n", list_json(&list.servers, &redact))
     } else {
-        list_text(&list.servers)
+        list_text(&list.servers, &redact)
     };
     print(&shown);
     Ok(output::COMPLETED)
@@ -93,10 +94,11 @@ fn print(text: &str) {
 
 /// Uma linha por servidor, com o nome, o transporte, o endereço e o arquivo de onde ele vem, e
 /// uma linha recuada com os outros nomes do mesmo endpoint.
-fn list_text(servers: &[McpServer]) -> String {
+fn list_text(servers: &[McpServer], redact: &dyn Fn(String) -> String) -> String {
     let mut text = String::new();
     for server in servers {
         let (transport, endpoint) = describe(&server.endpoint);
+        let endpoint = redact(endpoint);
         let _ = writeln!(
             text,
             "{}\t{transport}\t{endpoint}\t{}",
@@ -111,7 +113,8 @@ fn list_text(servers: &[McpServer]) -> String {
 }
 
 /// O transporte e o endereço, sem os valores dos headers nem do ambiente, que podem ter
-/// segredos.
+/// segredos. Um `${NOME}` já vem expandido no endereço, e quem mostra tira dele os valores do
+/// cofre.
 fn describe(endpoint: &McpEndpoint) -> (&'static str, String) {
     match endpoint {
         McpEndpoint::Stdio { command, args, .. } => {
@@ -126,12 +129,13 @@ fn describe(endpoint: &McpEndpoint) -> (&'static str, String) {
     }
 }
 
-fn list_json(servers: &[McpServer]) -> Value {
+fn list_json(servers: &[McpServer], redact: &dyn Fn(String) -> String) -> Value {
     Value::Array(
         servers
             .iter()
             .map(|server| {
                 let (transport, endpoint) = describe(&server.endpoint);
+                let endpoint = redact(endpoint);
                 let (env, headers): (Vec<&String>, Vec<&String>) = match &server.endpoint {
                     McpEndpoint::Stdio { env, .. } => (env.keys().collect(), Vec::new()),
                     McpEndpoint::Http { headers, .. } => (Vec::new(), headers.keys().collect()),

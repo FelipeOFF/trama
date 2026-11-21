@@ -14,7 +14,9 @@
 //! hora.
 
 mod dotenv;
+pub mod expansion;
 mod onepassword;
+mod release;
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -25,10 +27,13 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use serde::Deserialize;
 use trama_core::{Redactions, WorkspaceId};
-use trama_llm::credentials::{CredentialError, StoredSecret, Vault};
+use trama_db::WorkspaceAvailability;
+use trama_llm::credentials::{CredentialError, StoredSecret, Vault, credential_env_vars};
 
+use crate::bridge::Bridge;
 use crate::options::EnvLookup;
 use crate::{Instance, Options, Settings, SettingsError, SettingsScope};
+pub use expansion::Expanded;
 
 /// A seção das settings da instância com as opções de cada segredo, `secrets.<NOME>`.
 pub const SECTION: &str = "secrets";
@@ -116,6 +121,24 @@ impl SecretOptions {
             released == &id || expanded(released, home).is_some_and(|path| canonical(&path) == root)
         })
     }
+}
+
+/// Um workspace, pelo id e pela raiz, como `secrets.<NOME>.workspaces` o cita.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Workspace {
+    pub id: WorkspaceId,
+    pub root: PathBuf,
+}
+
+/// Onde um `${NOME}` aparece, o que decide se um segredo do cofre expande ali (I55).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Reach {
+    /// Nas settings da instância ou num arquivo pessoal, como o `~/.claude.json`: um segredo do
+    /// cofre expande sempre.
+    Personal,
+    /// Numa fonte do workspace ou do projeto, como o `.trama/`, o `.claude/` e o `.mcp.json`: um
+    /// segredo do cofre só expande liberado para este workspace, e nenhum fora de um workspace.
+    Workspace(Option<Workspace>),
 }
 
 /// O caminho com o `~` trocado pela pasta home, se ele é absoluto ou começa por `~/`.
@@ -256,6 +279,9 @@ struct Shared {
     redactions: Redactions,
     /// Os valores que o 1Password e o ambiente deram, pelo nome, que a redação não acha no cofre.
     resolved: Mutex<BTreeMap<String, String>>,
+    /// O que o `op read` deu a cada referência desde o último [`Secrets::refresh`]: cada rodada
+    /// de um turno expande os servidores MCP de novo, e o 1Password não é lido a cada uma.
+    references: Mutex<BTreeMap<String, String>>,
 }
 
 impl fmt::Debug for Secrets {
@@ -280,6 +306,7 @@ impl Secrets {
                 home: options.home.clone(),
                 redactions: Redactions::new(),
                 resolved: Mutex::default(),
+                references: Mutex::default(),
             }),
         }
     }
@@ -416,9 +443,61 @@ impl Secrets {
         }))
     }
 
+    /// O valor de um `${NOME}` numa fonte em `reach` (I55, I56): o da variável de ambiente com o
+    /// nome, quando ela tem valor, senão o do cofre. A variável que guarda a credencial de um
+    /// provider não conta, como no ambiente dos servidores stdio e dos hooks: ela só vem do cofre.
+    pub async fn expand(&self, name: &SecretName, reach: &Reach) -> Result<Expanded, SecretError> {
+        let environment = (!is_credential(name))
+            .then(|| (self.shared.env)(name.as_str()))
+            .flatten()
+            .filter(|value| !value.is_empty());
+        match environment {
+            Some(value) => Ok(Expanded::Value(value)),
+            None => self.from_vault(name, reach).await,
+        }
+    }
+
+    /// O valor do segredo no cofre para um `${NOME}` numa fonte em `reach`, sem o ambiente: numa
+    /// fonte que vem com o checkout, só o de um segredo liberado para o workspace dela (I55).
+    pub async fn from_vault(
+        &self,
+        name: &SecretName,
+        reach: &Reach,
+    ) -> Result<Expanded, SecretError> {
+        let (key, reach) = (name.as_str().to_owned(), reach.clone());
+        let stored = self
+            .blocking(move |shared| {
+                let Some(stored) = shared.vault.secrets()?.remove(&key) else {
+                    return Ok(None);
+                };
+                let released = match &reach {
+                    Reach::Personal => true,
+                    Reach::Workspace(None) => false,
+                    Reach::Workspace(Some(workspace)) => shared.options(&key)?.released_for(
+                        workspace.id,
+                        &workspace.root,
+                        shared.home.as_deref(),
+                    ),
+                };
+                Ok(Some((stored, released)))
+            })
+            .await?;
+        match stored {
+            None => Ok(Expanded::Absent),
+            Some((_, false)) => Ok(Expanded::Withheld),
+            Some((stored, true)) => Ok(Expanded::Value(self.value_of(name, stored).await?.value)),
+        }
+    }
+
     /// Refaz o conjunto de redação com os valores do cofre e os que o 1Password e o ambiente
-    /// deram, menos os dos segredos com a redação desligada nas settings.
+    /// deram, menos os dos segredos com a redação desligada nas settings. Depois dele, uma
+    /// referência do 1Password é lida de novo na próxima vez que for usada.
     pub async fn refresh(&self) -> Result<(), SecretError> {
+        self.shared
+            .references
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
         self.blocking(|shared| {
             let stored = shared.vault.secrets()?;
             let declared = declared(&shared.settings()?)?;
@@ -446,19 +525,52 @@ impl Secrets {
         let stored = self
             .blocking(move |shared| Ok(shared.vault.secrets()?.remove(&key)))
             .await?;
+        match stored {
+            None => Ok(None),
+            Some(stored) => self.value_of(name, stored).await.map(Some),
+        }
+    }
+
+    /// O valor do que o cofre guarda do segredo, com a referência do 1Password resolvida, e já na
+    /// redação.
+    async fn value_of(
+        &self,
+        name: &SecretName,
+        stored: StoredSecret,
+    ) -> Result<Found, SecretError> {
         let found = match stored {
-            None => return Ok(None),
-            Some(StoredSecret::Value { value }) => Found {
+            StoredSecret::Value { value } => Found {
                 value,
                 source: Source::Vault,
             },
-            Some(StoredSecret::Reference { reference }) => Found {
-                value: onepassword::read(&self.shared.env, name, &reference).await?,
+            StoredSecret::Reference { reference } => Found {
+                value: self.read_reference(name, reference).await?,
                 source: Source::OnePassword,
             },
         };
         self.remember(name, &found.value).await;
-        Ok(Some(found))
+        Ok(found)
+    }
+
+    /// O valor da referência do 1Password: o que o `op read` deu desde o último
+    /// [`Secrets::refresh`], ou o dele agora.
+    async fn read_reference(
+        &self,
+        name: &SecretName,
+        reference: String,
+    ) -> Result<String, SecretError> {
+        let references = || {
+            self.shared
+                .references
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+        };
+        if let Some(value) = references().get(&reference) {
+            return Ok(value.clone());
+        }
+        let value = onepassword::read(&self.shared.env, name, &reference).await?;
+        references().insert(reference, value.clone());
+        Ok(value)
     }
 
     /// Guarda o valor resolvido para a redação e o redige já, salvo com a redação desligada nas
@@ -522,6 +634,52 @@ impl Shared {
             in_environment,
         }
     }
+}
+
+/// Se a variável com o nome guarda a credencial de um provider.
+pub fn is_credential(name: &SecretName) -> bool {
+    credential_env_vars().any(|variable| variable == name.as_str())
+}
+
+/// O aviso de um `${NOME}` de um segredo do cofre que ficou vazio sem liberação (I55).
+///
+/// O `${NOME}` vem de uma fonte do workspace `workspace`, e o aviso traz o comando que o libera.
+/// `place` diz onde o `${NOME}` estava, como "do servidor MCP `x` em <arquivo>".
+pub fn withheld(name: &SecretName, workspace: Option<&Workspace>, place: &str) -> String {
+    match workspace {
+        Some(workspace) => format!(
+            "o segredo `{name}` do cofre não está liberado para o workspace em {}, e o \
+             `${{{name}}}` {place} ficou vazio; para liberar, rode `trama secret allow {name}` no \
+             workspace",
+            workspace.root.display()
+        ),
+        None => format!(
+            "o segredo `{name}` do cofre só expande num workspace liberado para ele, e o \
+             `${{{name}}}` {place} ficou vazio"
+        ),
+    }
+}
+
+/// O workspace do checkout em `checkout`, com a raiz dele, para a liberação dos segredos; `None`
+/// fora de um workspace ou quando o banco não responde.
+pub(crate) async fn workspace(db: &Bridge, checkout: &Path) -> Option<Workspace> {
+    let dir = checkout.to_path_buf();
+    let found = db
+        .run(move |db| {
+            let (WorkspaceAvailability::Open { workspace: id }
+            | WorkspaceAvailability::OpenEnclosing { workspace: id, .. }) =
+                db.workspace_availability(&dir)?
+            else {
+                return Ok(None);
+            };
+            let root = db.workspace_root(id)?.unwrap_or(dir);
+            Ok(Some(Workspace { id, root }))
+        })
+        .await;
+    found.unwrap_or_else(|error| {
+        tracing::warn!(%error, "could not find the workspace of a checkout for the vault");
+        None
+    })
 }
 
 /// As opções de cada segredo declarado nas settings, pelo nome como está nelas.

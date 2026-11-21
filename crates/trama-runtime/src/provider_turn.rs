@@ -248,7 +248,8 @@ async fn start(
         &root,
         &settings.mcp,
         model.model.freeform_tools,
-    );
+    )
+    .await;
     let (system, instructions) = system_prompt::for_turn(&inner, &turn, servers.as_deref()).await?;
     let skill_settings = SkillSettings::read(&inner.live_settings(settings_root.as_deref())?)?;
     let window = model.model.context_window;

@@ -16,7 +16,7 @@ use server::{Response, Server, closed_url};
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 use trama_core::{HookEvent, HookNoticeKind};
-use trama_hooks::{Decision, Engine, Outcome, Refusal};
+use trama_hooks::{Decision, Engine, Outcome, Refusal, SecretRequest};
 
 /// Um handler `http` para a URL.
 fn http(url: &str) -> Value {
@@ -383,5 +383,66 @@ async fn the_policy_of_the_session_keeps_other_urls_from_running_and_limits_the_
             HookNoticeKind::Failed,
             "a URL não casa com nenhum padrão do `allowedHttpHookUrls`"
         )]
+    );
+}
+
+#[tokio::test]
+async fn a_variable_missing_from_the_environment_comes_from_the_secrets_of_the_session() {
+    let bench = Bench::new();
+    let server = Server::start().await;
+    let engine = Engine::new([("TOKEN".into(), "do-ambiente".into())]);
+    let mut hooks = common::hooks_of(&json!({ "Stop": [{ "hooks": [{
+        "type": "http",
+        "url": server.url("/"),
+        "headers": {
+            "X-Token": "$TOKEN",
+            "X-Cofre": "Bearer ${COFRE}",
+            "X-Sem": "${SEM}",
+            "X-Fora": "$FORA",
+        },
+        "allowedEnvVars": ["TOKEN", "COFRE", "SEM"],
+    }] }] }));
+    hooks[0].from_checkout = true;
+    let asked: Arc<Mutex<Vec<SecretRequest>>> = Arc::default();
+    let mut session = bench.session();
+    let seen = Arc::clone(&asked);
+    session.secrets = Some(Arc::new(move |request: SecretRequest| {
+        seen.lock().unwrap().push(request.clone());
+        Box::pin(async move { (request.name == "COFRE").then(|| "do-cofre".to_owned()) })
+    }));
+
+    engine
+        .fire(
+            &hooks,
+            &session,
+            &firing(HookEvent::Stop, None),
+            &CancellationToken::new(),
+        )
+        .await;
+
+    let request = &server.requests()[0];
+    assert_eq!(request.header("x-token"), Some("do-ambiente"));
+    assert_eq!(request.header("x-cofre"), Some("Bearer do-cofre"));
+    assert_eq!(request.header("x-sem"), Some(""));
+    assert_eq!(request.header("x-fora"), Some(""));
+    let url = server.url("/");
+    let asked: Vec<(String, bool, String)> = asked
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|request| {
+            (
+                request.name.clone(),
+                request.from_checkout,
+                request.hook.clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        asked,
+        [
+            ("COFRE".to_owned(), true, url.clone()),
+            ("SEM".to_owned(), true, url),
+        ]
     );
 }

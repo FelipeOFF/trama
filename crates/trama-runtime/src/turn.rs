@@ -173,6 +173,10 @@ pub enum TurnEvent {
     /// que o Trama não fala, como SSE ou WebSocket. Cada problema diz o servidor, o arquivo e o
     /// motivo. Sai uma vez por turno.
     McpServersLeftOut { problems: Vec<String> },
+    /// Um `${NOME}` dos headers de um hook `http` ficou vazio: o segredo do cofre não está
+    /// liberado para o workspace da fonte do hook (I55), ou não pôde ser lido. O aviso diz o
+    /// segredo, o hook e, sem liberação, o comando que libera. Sai uma vez por turno.
+    SecretWithheld { warning: String },
 }
 
 impl From<Rejected> for TurnEvent {
