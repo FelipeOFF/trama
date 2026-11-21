@@ -36,6 +36,7 @@ pub async fn submit(
     let firing = Firing {
         event: HookEvent::UserPromptSubmit,
         subject: None,
+        aliases: Vec::new(),
         fields,
     };
     let outcome = hooks.fire(&firing, &CancellationToken::new()).await;

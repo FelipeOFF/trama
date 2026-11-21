@@ -22,6 +22,7 @@ use trama_extensions::{
 use trama_llm::credentials::credential_env_vars;
 use trama_mcp::{Launch, ServerConfig, Servers, Timeouts, Transport};
 
+use crate::hook_mcp::HookMcp;
 use crate::plugins::PluginSettings;
 use crate::runtime::Inner;
 use crate::secrets::{self, Expanded, Reach, SecretName, Secrets, Workspace, expansion};
@@ -477,6 +478,8 @@ pub struct TurnMcp {
     pub tools: Arc<ToolSet>,
     pub servers: Option<Arc<Servers>>,
     pub problems: Vec<String>,
+    /// O MCP que os hooks do turno veem.
+    pub hooks: HookMcp,
 }
 
 /// Os servidores MCP das threads que o runtime executa.
@@ -566,6 +569,7 @@ pub async fn turn_tools(
     };
     TurnMcp {
         tools: Arc::new(tools),
+        hooks: HookMcp::new(&list),
         servers,
         problems: list.problems,
     }

@@ -153,6 +153,10 @@ pub struct Firing {
     /// O valor do matcher, como o nome da tool no `PreToolUse`; `None` num evento sem matcher,
     /// ou quando o valor não é conhecido, em que todo grupo casa.
     pub subject: Option<String>,
+    /// Os outros valores que o matcher e o `if` casam no lugar do `subject`, como o nome de uma
+    /// tool MCP pelos outros nomes do servidor deduplicado (I47). A entrada do hook leva só o
+    /// `subject`.
+    pub aliases: Vec<String>,
     /// Os campos da entrada além dos comuns, como `tool_name` e `tool_input`.
     pub fields: Map<String, Value>,
 }
@@ -213,10 +217,11 @@ impl Engine {
             .enumerate()
             .filter(|(_, hook)| hook.event == firing.event)
             .filter(|(_, hook)| {
-                firing
-                    .subject
-                    .as_deref()
-                    .is_none_or(|subject| hook.matcher.matches(subject))
+                firing.subject.as_deref().is_none_or(|subject| {
+                    std::iter::once(subject)
+                        .chain(firing.aliases.iter().map(String::as_str))
+                        .any(|value| hook.matcher.matches(value))
+                })
             })
             .filter(|(_, hook)| holds(hook, firing, place))
             .filter(|(_, hook)| seen.insert(&hook.identity))
@@ -387,7 +392,9 @@ fn holds(hook: &Hook, firing: &Firing, place: Place<'_>) -> bool {
         .or(firing.subject.as_deref())
         .unwrap_or_default();
     let input = firing.fields.get("tool_input").unwrap_or(&Value::Null);
-    rule.matches(tool, input, place)
+    std::iter::once(tool)
+        .chain(firing.aliases.iter().map(String::as_str))
+        .any(|tool| rule.matches(tool, input, place))
 }
 
 /// O orçamento dos hooks de um `SessionEnd`, todos juntos: 1,5 s, ou o maior `timeout` declarado,

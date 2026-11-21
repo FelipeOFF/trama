@@ -131,6 +131,7 @@ impl Stops {
         Firing {
             event: HookEvent::Stop,
             subject: None,
+            aliases: Vec::new(),
             fields,
         }
     }

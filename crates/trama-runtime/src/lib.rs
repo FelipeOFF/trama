@@ -118,6 +118,7 @@ mod credentials;
 mod disk_state;
 mod draft;
 mod error;
+mod hook_mcp;
 mod hook_secrets;
 mod hooks;
 mod instance;

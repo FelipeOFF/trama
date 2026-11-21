@@ -6,10 +6,13 @@
 //! como no Claude Code. O `updatedInput` de um hook volta pelos mesmos campos. O `apply_patch` e as
 //! tools sem equivalente seguem com o nome do Trama e o input como está.
 //!
-//! As tools de resources MCP, que o modelo chama pelo `invoke_mcp_tool` (I45), aparecem com os
-//! nomes de resource do Claude Code, `ListMcpResourcesTool` e `ReadMcpResourceTool`, e com os
-//! argumentos da chamada, `server` e `uri`, no `tool_input`.
+//! Uma chamada a `invoke_mcp_tool` aparece com o nome da tool MCP no Claude Code,
+//! `mcp__<servidor>__<tool>`, e com os argumentos da chamada no `tool_input` (I26); o
+//! `updatedInput` volta para os argumentos. As tools de resources MCP, que o modelo chama pelo
+//! mesmo `invoke_mcp_tool` (I45), aparecem com os nomes de resource do Claude Code,
+//! `ListMcpResourcesTool` e `ReadMcpResourceTool`, e com os argumentos, `server` e `uri`.
 
+use std::borrow::Cow;
 use std::path::Path;
 
 use serde_json::{Map, Value};
@@ -83,17 +86,23 @@ const RESOURCE_TOOLS: [(&str, &str); 2] = [
     ("read_mcp_resource", "ReadMcpResourceTool"),
 ];
 
+/// O prefixo do nome de uma tool MCP no Claude Code.
+pub const MCP_PREFIX: &str = "mcp__";
+
 /// O nome com que um hook vê a chamada da tool `tool` com este input.
-pub fn hook_name<'a>(tool: &'a str, input: &Value) -> &'a str {
+pub fn hook_name<'a>(tool: &'a str, input: &Value) -> Cow<'a, str> {
     if let Some((_, claude)) = resource_tool(tool, input) {
-        return claude;
+        return Cow::Borrowed(claude);
     }
-    named(tool).map_or(tool, |named| named.claude)
+    if let Some(id) = mcp_call(tool, input) {
+        return Cow::Owned(format!("{MCP_PREFIX}{id}"));
+    }
+    Cow::Borrowed(named(tool).map_or(tool, |named| named.claude))
 }
 
 /// O input da chamada como um hook o vê, numa tool do checkout em `root`.
 pub fn hook_input(tool: &str, input: &Value, root: &Path) -> Value {
-    if resource_tool(tool, input).is_some() {
+    if resource_tool(tool, input).is_some() || mcp_call(tool, input).is_some() {
         return match &input["arguments"] {
             Value::Object(arguments) => Value::Object(arguments.clone()),
             _ => Value::Object(Map::new()),
@@ -121,9 +130,12 @@ pub fn tool_input(
     mut input: Map<String, Value>,
     root: &Path,
 ) -> Value {
-    if let Some((id, _)) = resource_tool(tool, original) {
+    let id = resource_tool(tool, original)
+        .map(|(id, _)| *id)
+        .or_else(|| mcp_call(tool, original));
+    if let Some(id) = id {
         let mut call = Map::new();
-        call.insert("tool_id".to_owned(), Value::String((*id).to_owned()));
+        call.insert("tool_id".to_owned(), Value::String(id.to_owned()));
         call.insert("arguments".to_owned(), Value::Object(input));
         return Value::Object(call);
     }
@@ -148,6 +160,14 @@ pub fn tool_input(
 fn resource_tool(tool: &str, input: &Value) -> Option<&'static (&'static str, &'static str)> {
     let id = (tool == INVOKE_MCP_TOOL).then(|| input["tool_id"].as_str())??;
     RESOURCE_TOOLS.iter().find(|(trama, _)| *trama == id)
+}
+
+/// O id da tool MCP que a chamada de `invoke_mcp_tool` com este input chama, quando ele tem o
+/// servidor e a tool separados por `__`, como os que a busca dá.
+fn mcp_call<'a>(tool: &str, input: &'a Value) -> Option<&'a str> {
+    let id = (tool == INVOKE_MCP_TOOL).then(|| input["tool_id"].as_str())??;
+    let (server, name) = id.split_once("__")?;
+    (!server.is_empty() && !name.is_empty()).then_some(id)
 }
 
 fn named(tool: &str) -> Option<&'static Named> {

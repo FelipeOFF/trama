@@ -133,6 +133,7 @@ fn stop_failure(error: StopFailureError, details: Option<String>, last: String) 
     Firing {
         event: HookEvent::StopFailure,
         subject: Some(error.as_str().to_owned()),
+        aliases: Vec::new(),
         fields,
     }
 }

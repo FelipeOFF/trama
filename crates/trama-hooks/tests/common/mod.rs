@@ -193,6 +193,7 @@ pub fn firing(event: HookEvent, subject: Option<&str>) -> Firing {
     Firing {
         event,
         subject: subject.map(str::to_owned),
+        aliases: Vec::new(),
         fields: Map::new(),
     }
 }
@@ -205,6 +206,7 @@ pub fn tool(event: HookEvent, name: &str, input: &Value) -> Firing {
     Firing {
         event,
         subject: Some(name.to_owned()),
+        aliases: Vec::new(),
         fields,
     }
 }
