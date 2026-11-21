@@ -24,6 +24,7 @@ use crate::provider_turn::TurnSettings;
 use crate::providers::Providers;
 use crate::secrets::Secrets;
 use crate::settings::{self, LiveSettings};
+use crate::skill_command;
 use crate::thread_title::{SentModel, Titles};
 use crate::tools::ToolSet;
 use crate::turn::Cancel;
@@ -284,6 +285,8 @@ impl Runtime {
             })
             .await?;
         let (model, prepared) = self.prepare(place, None, requested).await?;
+        let expanded = skill_command::expand(&self.inner, checkout, &model, content).await?;
+        let content = expanded.content;
         let turn = self
             .inner
             .db
@@ -297,6 +300,10 @@ impl Runtime {
             // Uma thread que acabou de nascer não tem turno aberto para o prompt entrar na fila.
             .ok_or(RuntimeError::Stopped)?
             .0;
+        expanded
+            .invocation
+            .record(&self.inner, turn.thread_id)
+            .await?;
         self.sent(turn.thread_id, turn.model.clone(), Some(&prepared));
         Ok(self.spawn(turn, prepared))
     }
@@ -409,10 +416,11 @@ impl Runtime {
                 .await?;
             (model, Some(prepared))
         };
-        let turn = match (
-            self.submit(thread, content, model.clone()).await?,
-            found.adopted,
-        ) {
+        let checkout = found.checkout;
+        let expanded = skill_command::expand(&self.inner, checkout, &model, content).await?;
+        let submitted = self.submit(thread, expanded.content, model.clone()).await?;
+        expanded.invocation.record(&self.inner, thread).await?;
+        let turn = match (submitted, found.adopted) {
             (Submitted::Started { turn, .. }, _) => *turn,
             (Submitted::Queued(_), Some(adopted)) => adopted,
             (Submitted::Queued(queued), None) => {
@@ -453,11 +461,12 @@ impl Runtime {
         let found = self.find(thread, false).await?;
         let thread_model = self.inner.thread_model(thread).await?;
         let (model, prepared) = self.prepare(found.place, thread_model, requested).await?;
+        let expanded = skill_command::expand(&self.inner, found.checkout, &model, content).await?;
         let request = Arc::new(SendNowRequest {
             turn: TurnId::new(),
             owner: self.inner.owner,
             model,
-            content,
+            content: expanded.content,
         });
         let turn = loop {
             let request = Arc::clone(&request);
@@ -473,6 +482,7 @@ impl Runtime {
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         };
+        expanded.invocation.record(&self.inner, thread).await?;
         self.sent(thread, turn.model.clone(), Some(&prepared));
         Ok(self.spawn(turn, prepared))
     }
@@ -510,6 +520,7 @@ impl Runtime {
                     _ => None,
                 };
                 let found = Found {
+                    checkout: checkout.id,
                     place: (checkout.root, root),
                     open,
                     adopted,
@@ -569,6 +580,8 @@ impl Runtime {
 /// A thread que vai receber um prompt: onde ela trabalha, o turno aberto dela e, se este runtime
 /// acabou de assumi-lo, o turno que a fila de um processo que parou abriu.
 struct Found {
+    /// O checkout da thread.
+    checkout: CheckoutId,
     place: (PathBuf, Option<PathBuf>),
     open: Option<Turn>,
     adopted: Option<Turn>,

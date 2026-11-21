@@ -16,6 +16,7 @@
 //! frontmatter que não vale deixa a skill sem campos, e um arquivo grande demais ou que não é texto
 //! fica de fora.
 
+mod arguments;
 mod frontmatter;
 mod listing;
 mod scan;
@@ -140,6 +141,12 @@ impl Skill {
     /// A descrição com o `when_to_use`, numa linha, como a listagem a mostra.
     pub fn summary(&self) -> String {
         listing::summary(self)
+    }
+
+    /// O corpo da skill invocada por `/nome args`, com os argumentos `args`, como a pessoa os
+    /// escreveu, no lugar de `$ARGUMENTS`, `$ARGUMENTS[N]`, `$N` e dos nomes de `arguments`.
+    pub fn with_arguments(&self, args: &str) -> String {
+        arguments::substitute(&self.body, args, &self.arguments)
     }
 }
 

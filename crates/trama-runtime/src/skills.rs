@@ -11,9 +11,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use trama_core::{ThreadId, Turn, TurnId, WorkspaceId};
-use trama_db::Opened;
+use trama_db::{ListedRepository, Opened};
 use trama_extensions::skills::DEFAULT_DIRECTORIES;
-use trama_extensions::{Catalog, Homes, SkillDirectory, SkillProblem};
+use trama_extensions::{Catalog, Homes, Skill, SkillDirectory, SkillProblem};
 
 use crate::bridge::Bridge;
 use crate::runtime::Inner;
@@ -122,14 +122,19 @@ impl TurnSkills {
             })
             .await
             .map_err(|error| format!("The skill `{name}` couldn't be loaded: {error}"))?;
-        Ok(format!(
-            "<skill_content name=\"{}\">\nThe skill's folder is `{}`; relative paths in these \
-             instructions start there.\n\n{}\n</skill_content>",
-            skill.name,
-            skill.dir().display(),
-            skill.body
-        ))
+        Ok(content(skill, &skill.body))
     }
+}
+
+/// A skill como o modelo a lê: o corpo `body` dentro de `<skill_content>`, com a pasta de onde
+/// valem os caminhos que ele cita.
+pub fn content(skill: &Skill, body: &str) -> String {
+    format!(
+        "<skill_content name=\"{}\">\nThe skill's folder is `{}`; relative paths in these \
+         instructions start there.\n\n{body}\n</skill_content>",
+        skill.name,
+        skill.dir().display(),
+    )
 }
 
 /// O catálogo de skills do turno e a seção do prompt de sistema que as lista, ou `None` quando o
@@ -169,7 +174,7 @@ pub async fn for_turn(
 
 /// O catálogo das pastas das settings, com as do projeto procuradas em cada raiz, lido fora do
 /// runtime async.
-async fn load(
+pub async fn load(
     inner: &Inner,
     settings: &SkillSettings,
     roots: Vec<PathBuf>,
@@ -183,16 +188,25 @@ async fn load(
     .map_err(|_| RuntimeError::Stopped)
 }
 
-/// As raízes do projeto de um checkout aberto: a do checkout e, no checkout da raiz do
-/// workspace, a de cada repositório, como a thread do checkout as veria.
+/// As raízes do projeto de um checkout aberto, como a thread do checkout as veria.
 fn checkout_roots(opened: &Opened, workspace_root: Option<&Path>) -> Vec<PathBuf> {
-    let root = &opened.checkout.root;
-    let repositories = opened
-        .repositories
+    roots(&opened.checkout.root, workspace_root, &opened.repositories)
+}
+
+/// As raízes do projeto do checkout em `root`: a do checkout e, no checkout da raiz do workspace,
+/// a de cada repositório.
+pub fn roots(
+    root: &Path,
+    workspace_root: Option<&Path>,
+    repositories: &[ListedRepository],
+) -> Vec<PathBuf> {
+    let repositories = repositories
         .iter()
-        .filter(|_| workspace_root == Some(root.as_path()))
+        .filter(|_| workspace_root == Some(root))
         .map(|listed| root.join(&listed.repository.path));
-    std::iter::once(root.clone()).chain(repositories).collect()
+    std::iter::once(root.to_path_buf())
+        .chain(repositories)
+        .collect()
 }
 
 impl Runtime {

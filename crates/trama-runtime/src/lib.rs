@@ -124,6 +124,7 @@ mod runtime;
 pub mod secrets;
 mod settings;
 mod settings_check;
+mod skill_command;
 mod skills;
 mod system_prompt;
 mod thread_title;
