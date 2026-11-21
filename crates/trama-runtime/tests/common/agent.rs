@@ -136,6 +136,12 @@ impl Script {
         self.step(json!({"spawn": command}))
     }
 
+    /// Roda este comando como filho do agente, sem esperar, segurando a saída dele: o stdout e o
+    /// stderr do agente continuam abertos depois de ele sair, até o filho acabar.
+    pub fn spawn_holding_output(self, command: &[&str]) -> Self {
+        self.step(json!({"spawn_holding_output": command}))
+    }
+
     pub fn wait_for_file(self, path: &std::path::Path) -> Self {
         self.step(json!({"wait_for_file": path}))
     }
@@ -157,6 +163,11 @@ impl Script {
     /// O processo morre com este código.
     pub fn exit(self, code: u8) -> Self {
         self.step(json!({"exit": code}))
+    }
+
+    /// Segue `then` se o processo subiu com o argumento `arg`, senão `otherwise`.
+    pub fn if_arg(self, arg: &str, then: Self, otherwise: Self) -> Self {
+        self.step(json!({"if_arg": {"arg": arg, "then": then.steps, "otherwise": otherwise.steps}}))
     }
 
     fn step(mut self, step: Value) -> Self {

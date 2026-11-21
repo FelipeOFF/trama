@@ -168,7 +168,7 @@ Um agente declarado em `agents.<id>` roda o turno inteiro, e o Trama manda a ele
   - **Hook repetido:** o Gemini CLI reconhece o mesmo hook pela chave `nome:comando`. Um hook com o comando de um que as settings dele (as de sistema, o `~/.gemini/settings.json` e o `.gemini/settings.json` do checkout) já têm no mesmo evento vai com o `name` daquele, e roda uma vez.
   - **Cache:** o Gemini CLI guarda as settings de cada pasta por 10 s, então duas threads do mesmo checkout que abrem sessão nesse intervalo ficam com os hooks da primeira.
   - **Servidores MCP:** o Gemini CLI conecta sozinho os do `mcpServers` das settings dele. O `session/new` leva só os servidores do conjunto do Trama que ele não tem, pelo nome ou pelo endpoint; os repetidos ficam com a definição dele.
-- **Antigravity:** recebe só os servidores do conjunto que ele não conecta sozinho, pelo nome ou pelo endpoint, lendo o `~/.gemini/config/mcp_config.json` e o `.agents/mcp_config.json` do checkout, e nenhum hook. Sem o `--process-per-session` nos `args`, um servidor http fica de fora, com um aviso, porque o Antigravity só aceita servidores stdio nesse modo.
+- **Antigravity:** sobe sempre com o `--process-per-session`, que o Trama põe no fim dos `args` quando eles ainda não o têm, porque só nesse modo ele anuncia o transporte http. Recebe os servidores stdio e http do conjunto que ele não conecta sozinho, pelo nome ou pelo endpoint, lendo o `~/.gemini/config/mcp_config.json` e o `.agents/mcp_config.json` do checkout, e nenhum hook.
 - **Outros agentes:** recebem todos os servidores do conjunto do Trama, os de plugin inclusive, com o nome que o Trama usa, e nenhum hook.
 
 ## Chaves

@@ -240,13 +240,14 @@ impl AcpTurn {
         Ok(TurnOutcome { turn: closed })
     }
 
-    /// A sessão da thread: a que o runtime guarda aberta, senão a guardada no banco, retomada
-    /// sem replay, senão uma nova (G07).
+    /// A sessão da thread: a que o runtime guarda aberta, se o processo dela não acabou, senão a
+    /// guardada no banco, retomada sem replay, senão uma nova (G06, G07).
     async fn session(&self, agent: &Agent, place: &Place) -> Result<Session, Failure> {
         if let Some(session) = self
             .inner
             .agents
             .take_session(self.turn.thread_id, self.provider())
+            && !session.has_ended()
             && session.binding().cwd == place.checkout_root
             && place
                 .binding

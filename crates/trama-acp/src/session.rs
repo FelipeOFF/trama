@@ -81,6 +81,12 @@ impl Session {
         self.mailbox.title.clone()
     }
 
+    /// Se o processo da sessão já acabou: ela não recebe mais nada, e o próximo uso do agente
+    /// sobe outro processo, onde ela pode ser retomada pelo [`Session::binding`].
+    pub fn has_ended(&self) -> bool {
+        self.process.has_ended()
+    }
+
     /// O id que o agente deu à sessão.
     pub fn id(&self) -> crate::SessionId {
         self.id.to_string().into()

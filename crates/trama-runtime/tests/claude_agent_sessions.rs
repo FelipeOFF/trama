@@ -257,6 +257,46 @@ async fn a_resumed_session_uses_the_requested_model_after_the_process_ends() {
     assert_eq!(prompts(&fake), [["Oi"], ["Continua"]]);
 }
 
+/// O processo saiu, mas um filho dele ainda segura a saída: o runtime já sabe que ele acabou
+/// quando o sistema o recolhe, e o turno seguinte retoma a sessão num processo novo em vez de
+/// falar com o que saiu.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_is_resumed_in_a_new_process_while_a_child_of_the_ended_one_holds_its_output() {
+    let server = TestServer::start().await;
+    let fake = FakeAgent::new([
+        first_turn()
+            .spawn_holding_output(&["/bin/sleep", "30"])
+            .exit(0),
+        Script::handshake()
+            .expect("session/resume")
+            .reply(json!({"configOptions": [model_option("default")]}))
+            .expect("session/set_config_option")
+            .reply(json!({"configOptions": [model_option("opus")]}))
+            .accept_prompt()
+            .idle("sess-1", "end_turn"),
+    ]);
+    let env = Env::with_agent(&server, &fake).await;
+    let (_, first) = finish(start(&env, claude("Oi")).await).await;
+    fake.gone(0).await;
+
+    let handle = env
+        .runtime
+        .prompt_thread(
+            first.turn.thread_id,
+            Prompt::text("Continua").with_model(ModelSpec::new("claude-agent", "opus")),
+        )
+        .await
+        .unwrap()
+        .started()
+        .unwrap();
+    let (_, second) = finish(handle).await;
+
+    assert!(completed(&second.turn.state), "{:?}", second.turn.state);
+    assert_eq!(fake.launched(), 2);
+    assert_eq!(fake.params("session/resume")[0]["sessionId"], "sess-1");
+    assert_eq!(prompts(&fake), [["Oi"], ["Continua"]]);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn moving_the_checkout_replaces_the_cached_session_and_hands_off_the_transcript() {
     let server = TestServer::start().await;

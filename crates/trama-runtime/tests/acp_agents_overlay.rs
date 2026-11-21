@@ -1,5 +1,5 @@
-//! O Gemini CLI e os outros agentes ACP declarados sob o Trama (I48, I49, I52, I61 a I63, ADR
-//! 0006): o arquivo de settings de sistema que o Gemini CLI recebe, com os hooks do Trama
+//! O Gemini CLI e os outros agentes ACP declarados sob o Trama (I48, I49, I52, I61 a I63, I66,
+//! ADR 0006): o arquivo de settings de sistema que o Gemini CLI recebe, com os hooks do Trama
 //! traduzidos, e os servidores MCP que vão no `session/new` de cada agente. O agente é o falso do
 //! `trama-acp`, chamado pelo nome do comando de cada agente; o HOME e a raiz do sistema são
 //! temporários.
@@ -73,16 +73,42 @@ fn gemini(started: &Path, opened: &Path) -> FakeAgent {
     ])
 }
 
-/// Um agente que só fala o ACP v1 sem anunciar o http, como o Antigravity, e roda um turno.
-fn v1_agent() -> FakeAgent {
+/// O argumento com que o Antigravity sobe um processo por sessão.
+const PROCESS_PER_SESSION: &str = "--process-per-session";
+
+/// O Antigravity, que só fala o ACP v1 e, como o `agy` 1.5.13, só anuncia o transporte http
+/// quando sobe com o `--process-per-session` (spike #78 §5), e roda um turno.
+fn antigravity() -> FakeAgent {
+    let initialized = |capabilities: Value| {
+        Script::default().reply(json!({
+            "protocolVersion": 1,
+            "agentInfo": {"name": "agy", "version": "1.5.13"},
+            "agentCapabilities": capabilities,
+        }))
+    };
     FakeAgent::new([
         Script::handshake_v1(),
-        Script::handshake_v1()
+        Script::default()
+            .expect("initialize")
+            .if_arg(
+                PROCESS_PER_SESSION,
+                initialized(json!({"mcpCapabilities": {"http": true}})),
+                initialized(json!({})),
+            )
             .expect("session/new")
             .reply(json!({"sessionId": "a1"}))
             .expect("session/prompt")
             .stop("end_turn"),
     ])
+}
+
+/// Os argumentos com que o processo `n` do agente falso subiu, sem a pasta do roteiro.
+fn launch_args(fake: &FakeAgent, n: usize) -> Vec<String> {
+    let launch = fake.launch(n);
+    launch["args"].as_array().unwrap()[1..]
+        .iter()
+        .map(|arg| arg.as_str().unwrap().to_owned())
+        .collect()
 }
 
 /// As settings da instância com o agente `id` declarado com este comando e estes argumentos, e
@@ -343,9 +369,9 @@ async fn the_gemini_cli_gets_only_the_servers_it_does_not_load_by_name_or_endpoi
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_antigravity_gets_only_the_stdio_servers_it_does_not_load_and_no_hooks() {
+async fn the_antigravity_runs_per_session_and_gets_the_stdio_and_http_servers_it_does_not_load() {
     let server = TestServer::start().await;
-    let fake = v1_agent();
+    let fake = antigravity();
     let env = Env::new(&server).await;
     let command = named(&fake, "agy");
     declare(
@@ -358,18 +384,27 @@ async fn the_antigravity_gets_only_the_stdio_servers_it_does_not_load_and_no_hoo
             "mcp": {"servers": {
                 "global": {"command": "/bin/trama-global"},
                 "do-workspace": {"command": "/bin/w", "args": ["-v"]},
-                "remoto": {"type": "http", "url": "https://remoto.example/mcp"},
+                "documentos": {"type": "http", "url": "https://docs.example/mcp"},
+                "wiki": {"type": "http", "url": "https://wiki.example/mcp"},
+                "remoto": {"type": "http", "url": "https://remoto.example/mcp",
+                           "headers": {"X-A": "1"}},
                 "novo": {"command": "/bin/novo"},
             }},
         }),
     );
     write(
         &env.home().join(".gemini/config/mcp_config.json"),
-        &json!({"mcpServers": {"global": {"command": "/bin/agy-global"}}}),
+        &json!({"mcpServers": {
+            "global": {"command": "/bin/agy-global"},
+            "docs": {"serverUrl": "https://docs.example/mcp"},
+        }}),
     );
     write(
         &env.project().join(".agents/mcp_config.json"),
-        &json!({"mcpServers": {"wsA": {"command": "/bin/w", "args": ["-v"]}}}),
+        &json!({"mcpServers": {
+            "wsA": {"command": "/bin/w", "args": ["-v"]},
+            "wiki": {"url": "https://outra-wiki.example/mcp"},
+        }}),
     );
 
     let (events, params) = turn(&env, &fake, "antigravity").await;
@@ -378,22 +413,35 @@ async fn the_antigravity_gets_only_the_stdio_servers_it_does_not_load_and_no_hoo
         params,
         json!({"cwd": checkout(&env), "mcpServers": [
             {"name": "novo", "command": "/bin/novo", "args": [], "env": []},
+            {"type": "http", "name": "remoto", "url": "https://remoto.example/mcp",
+             "headers": [{"name": "X-A", "value": "1"}]},
         ]})
     );
-    assert_eq!(
-        servers_left_out(&events),
-        [
-            "o servidor MCP `remoto` fica fora do Antigravity, que só aceita um servidor http com o \
-          `--process-per-session` nos `args` do agente"
-        ]
-    );
+    assert!(servers_left_out(&events).is_empty(), "{events:?}");
     assert!(hooks_left_out(&events).is_empty());
-    let launch = fake.launch(1);
-    assert_eq!(launch["env"].get(GEMINI_SETTINGS_ENV), None);
-    assert_eq!(
-        launch["args"].as_array().unwrap().last(),
-        Some(&json!("acp"))
+    assert_eq!(fake.launch(1)["env"].get(GEMINI_SETTINGS_ENV), None);
+    for n in 0..2 {
+        assert_eq!(launch_args(&fake, n), ["acp", PROCESS_PER_SESSION]);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_process_per_session_already_in_the_antigravity_args_is_not_repeated() {
+    let server = TestServer::start().await;
+    let fake = antigravity();
+    let env = Env::new(&server).await;
+    let command = named(&fake, "agy");
+    declare(
+        &env,
+        "antigravity",
+        &command,
+        &["acp", PROCESS_PER_SESSION],
+        &json!({}),
     );
+
+    turn(&env, &fake, "antigravity").await;
+
+    assert_eq!(launch_args(&fake, 1), ["acp", PROCESS_PER_SESSION]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
