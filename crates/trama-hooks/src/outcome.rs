@@ -407,8 +407,9 @@ impl Answering<'_, '_> {
         refused
     }
 
-    /// A decisão de um `PreModelSwitch`: `deny` e `ask` no `hookSpecificOutput`, ou o
-    /// `decision: "block"` do topo; sem `defer`.
+    /// A decisão de um `PreModelSwitch`: `deny`, `ask` e `defer` no `hookSpecificOutput`, ou o
+    /// `decision: "block"` do topo. O Claude Code não tem `defer` nesse evento; no Trama ele mantém
+    /// o modelo da thread, como o `ask` (I43).
     fn model_permission(
         &mut self,
         json: &Map<String, Value>,
@@ -416,6 +417,7 @@ impl Answering<'_, '_> {
     ) -> bool {
         let decision = match text(specific, "permissionDecision") {
             Some("deny") => Some(Decision::Deny),
+            Some("defer") => Some(Decision::Defer),
             Some("ask") => Some(Decision::Ask),
             _ => (text(Some(json), "decision") == Some("block")).then_some(Decision::Deny),
         };

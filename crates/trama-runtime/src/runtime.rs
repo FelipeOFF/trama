@@ -7,8 +7,8 @@ use std::time::Duration;
 use serde_json::Value;
 use tokio::sync::mpsc;
 use trama_core::{
-    Availability, CheckoutId, Clock, ContentBlock, LeaseOwnerId, ModelRef, ThreadId, Turn, TurnId,
-    WorkspaceId,
+    Availability, CheckoutId, Clock, ContentBlock, HookNotice, LeaseOwnerId, ModelRef, ThreadId,
+    Turn, TurnId, WorkspaceId,
 };
 use trama_db::{Db, DbError, Opened, SendNowRequest, Submitted, WorkspaceAvailability};
 
@@ -18,6 +18,7 @@ use crate::claude_agent;
 use crate::lease::Lease;
 use crate::mcp::McpThreads;
 use crate::model;
+use crate::model_switch::{self, Switch};
 use crate::options::LeaseTiming;
 use crate::owner::{self, Prepared};
 use crate::prompt_submit;
@@ -341,21 +342,46 @@ impl Runtime {
     }
 
     /// O modelo do prompt a uma thread que já existe: o do turno aberto, que lê a fila sem preparar
-    /// nada, ou o que este runtime escolhe e prepara (H17).
+    /// nada, ou o que este runtime escolhe e prepara (H17), depois do `PreModelSwitch` de um modelo
+    /// pedido, com os avisos dele.
     async fn prompt_model(
         &self,
         found: &Found,
         thread: ThreadId,
         requested: Option<ModelSpec>,
-    ) -> Result<(ModelRef, Option<Prepared>), RuntimeError> {
+        events: &mpsc::UnboundedSender<crate::TurnEvent>,
+    ) -> Result<PromptModel, RuntimeError> {
         if let Some(open) = &found.open {
-            return Ok((open.model.clone(), None));
+            return Ok((open.model.clone(), None, Vec::new()));
         }
         let thread_model = self.inner.thread_model(thread).await?;
-        let (model, prepared) = self
-            .prepare(found.place.clone(), thread_model, requested)
+        let switch = self
+            .switching(
+                thread,
+                &found.place,
+                thread_model.as_ref(),
+                requested,
+                events,
+            )
             .await?;
-        Ok((model, Some(prepared)))
+        let (model, prepared) = self
+            .prepare(found.place.clone(), thread_model, switch.requested)
+            .await?;
+        Ok((model, Some(prepared), switch.notices))
+    }
+
+    /// Dispara o `PreModelSwitch` do prompt que pede o modelo `requested` à thread no modelo
+    /// `from`, com os avisos em `events`.
+    async fn switching(
+        &self,
+        thread: ThreadId,
+        (root, workspace_root): &(PathBuf, Option<PathBuf>),
+        from: Option<&ModelRef>,
+        requested: Option<ModelSpec>,
+        events: &mpsc::UnboundedSender<crate::TurnEvent>,
+    ) -> Result<Switch, RuntimeError> {
+        let place = (root.clone(), workspace_root.as_deref());
+        model_switch::requested(&self.inner, thread, place, from, requested, events.clone()).await
     }
 
     /// O prompt que a thread vai receber depois dos hooks do envio: o `UserPromptSubmit`, com o
@@ -537,7 +563,9 @@ impl Runtime {
             content,
         ))
         .await?;
-        let (model, prepared) = self.prompt_model(&found, thread, requested).await?;
+        let (model, prepared, switched) = self
+            .prompt_model(&found, thread, requested, &events.0)
+            .await?;
         let provider = self.on_provider(&found, prepared.as_ref())?;
         let target = Target {
             thread,
@@ -546,7 +574,8 @@ impl Runtime {
         let expanded = self
             .incoming(target, &found.place, provider, content, &events.0)
             .await?;
-        let submitted = self.submit(thread, expanded.content, model.clone()).await?;
+        let content = with_notices(expanded.content, switched);
+        let submitted = self.submit(thread, content, model.clone()).await?;
         expanded.invocation.record(&self.inner, thread).await?;
         let turn = match (submitted, found.adopted) {
             (Submitted::Started { turn, .. }, _) => *turn,
@@ -595,10 +624,19 @@ impl Runtime {
         ))
         .await?;
         let thread_model = self.inner.thread_model(thread).await?;
-        let (model, prepared) = self
-            .prepare(found.place.clone(), thread_model, requested)
-            .await?;
         let events = mpsc::unbounded_channel();
+        let switch = self
+            .switching(
+                thread,
+                &found.place,
+                thread_model.as_ref(),
+                requested,
+                &events.0,
+            )
+            .await?;
+        let (model, prepared) = self
+            .prepare(found.place.clone(), thread_model, switch.requested)
+            .await?;
         let provider = matches!(prepared, Prepared::Provider(..));
         let target = Target {
             thread,
@@ -611,7 +649,7 @@ impl Runtime {
             turn: TurnId::new(),
             owner: self.inner.owner,
             model,
-            content: expanded.content,
+            content: with_notices(expanded.content, switch.notices),
         });
         let turn = loop {
             let request = Arc::clone(&request);
@@ -721,6 +759,16 @@ impl Runtime {
     ) -> Result<Prepared, RuntimeError> {
         Ok(self.prepare(place, Some(turn.model.clone()), None).await?.1)
     }
+}
+
+/// O modelo do prompt a uma thread que já existe, o que o runtime preparou para ele e os avisos do
+/// `PreModelSwitch`.
+type PromptModel = (ModelRef, Option<Prepared>, Vec<HookNotice>);
+
+/// O prompt com os avisos dos hooks no fim, gravados com ele.
+fn with_notices(mut content: Vec<ContentBlock>, notices: Vec<HookNotice>) -> Vec<ContentBlock> {
+    content.extend(notices.into_iter().map(ContentBlock::Hook));
+    content
 }
 
 /// O canal dos eventos de um turno: quem manda e quem lê.

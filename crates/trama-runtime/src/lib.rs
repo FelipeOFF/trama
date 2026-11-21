@@ -125,6 +125,7 @@ mod lease;
 mod mcp;
 mod mcp_servers;
 mod model;
+mod model_switch;
 mod nested;
 mod options;
 mod owner;
