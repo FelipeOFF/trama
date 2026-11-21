@@ -119,6 +119,19 @@ fn received(file: &Path) -> Value {
     serde_json::from_str(&text).unwrap()
 }
 
+/// O texto dos avisos de hook que o turno mandou.
+fn hook_notices(events: &[trama_runtime::TurnEvent]) -> Vec<String> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            trama_runtime::TurnEvent::Hook(notice) => {
+                Some(format!("{}: {}", notice.hook, notice.text))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 /// Cada JSON que um hook acrescentou como uma linha de `file`.
 fn lines(file: &Path) -> Vec<Value> {
     fs::read_to_string(file)
@@ -394,9 +407,16 @@ async fn a_prompt_that_closes_an_expired_turn_fires_its_stop_failure() {
         .prompt_thread(thread, trama_runtime::Prompt::text("De novo"))
         .await
         .unwrap();
-    let (_, outcome) = finish(sent.started().unwrap()).await;
+    let (events, outcome) = finish(sent.started().unwrap()).await;
 
     assert!(matches!(outcome.turn.state, TurnState::Completed { .. }));
+    // O StopFailure roda antes de o prompt_thread voltar; sem a entrada, os avisos dizem por quê,
+    // como um hook que não chegou a começar.
+    assert!(
+        stdin.exists(),
+        "o StopFailure não gravou a entrada; avisos dos hooks: {:?}",
+        hook_notices(&events)
+    );
     assert_eq!(received(&stdin)["error"], "unknown");
     assert_eq!(received(&stdin)["last_assistant_message"], INTERRUPTED);
 }
