@@ -89,8 +89,8 @@ pub(crate) enum Reply {
     TimedOut(String),
     /// O cancelamento o matou.
     Interrupted,
-    /// Não rodou, por ser de um tipo que o motor não roda.
-    Skipped,
+    /// Não rodou: o tipo não roda no motor, ou não roda no evento. O texto diz por quê.
+    Skipped(String),
 }
 
 impl Reply {
@@ -192,13 +192,7 @@ impl Outcome {
             }
             Reply::Failed(reason) | Reply::TimedOut(reason) => hook.failure(&reason),
             Reply::Interrupted => hook.outcome.interrupted = true,
-            Reply::Skipped => hook.notice(
-                HookNoticeKind::Skipped,
-                &format!(
-                    "o Trama aceita hooks do tipo `{}` e ainda não os roda",
-                    heard.hook.handler.kind()
-                ),
-            ),
+            Reply::Skipped(why) => hook.notice(HookNoticeKind::Skipped, &why),
         }
         exited && !hook.failed
     }

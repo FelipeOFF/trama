@@ -1057,13 +1057,12 @@ async fn a_turn_of_the_claude_agent_does_not_run_the_trama_hooks() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_handlers_that_do_not_run_yet_warn_once_per_turn_and_a_command_without_command_is_left_out()
+async fn the_handler_that_does_not_run_yet_warns_once_per_turn_and_a_command_without_command_is_left_out()
  {
     let scene = Scene::new().await;
     let ran = scene.scratch("ran");
     scene.instance_hooks(&json!({
         "PreToolUse": group("Bash", &[
-            json!({ "type": "prompt", "prompt": "Pode?" }),
             json!({ "type": "agent", "prompt": "Confira" }),
             json!({ "type": "command" }),
             shell(&format!("touch '{}'", ran.display())),
@@ -1092,19 +1091,13 @@ async fn the_handlers_that_do_not_run_yet_warn_once_per_turn_and_a_command_witho
         .collect();
     assert_eq!(
         skipped,
-        [
-            (
-                "prompt",
-                "o Trama aceita hooks do tipo `prompt` e ainda não os roda"
-            ),
-            (
-                "agent",
-                "o Trama aceita hooks do tipo `agent` e ainda não os roda"
-            ),
-        ],
-        "cada tipo avisa uma vez no turno, mesmo com duas chamadas"
+        [(
+            "agent",
+            "o Trama aceita hooks do tipo `agent` e ainda não os roda"
+        )],
+        "o tipo avisa uma vez no turno, mesmo com duas chamadas"
     );
-    assert_eq!(scene.recorded(turned.thread).await.len(), 2);
+    assert_eq!(scene.recorded(turned.thread).await.len(), 1);
     let warned: Vec<&String> = turned
         .events
         .iter()
@@ -1117,7 +1110,7 @@ async fn the_handlers_that_do_not_run_yet_warn_once_per_turn_and_a_command_witho
     assert_eq!(
         warned,
         [&format!(
-            "o hook `hooks.PreToolUse[0].hooks[2]` em {} não vale e fica de fora: o hook \
+            "o hook `hooks.PreToolUse[0].hooks[1]` em {} não vale e fica de fora: o hook \
              `command` precisa de `command`",
             scene.env.runtime.instance().settings().display()
         )]

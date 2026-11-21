@@ -27,6 +27,7 @@ use trama_extensions::Skill;
 use trama_hooks::{Firing, Outcome};
 use trama_llm::CancellationToken;
 
+use crate::hook_model::HookModel;
 use crate::hooks;
 use crate::mcp_prompt;
 use crate::runtime::Inner;
@@ -106,14 +107,15 @@ impl Command {
 type Place = (PathBuf, Option<PathBuf>, Vec<ListedRepository>);
 
 /// Expande o `/nome` do começo do prompt que vai à thread, quando ele vai a um turno de provider
-/// (`provider`). Os avisos dos hooks da expansão saem em `events`, e um hook que recusa a expansão
-/// recusa o prompt.
+/// (`provider`). Os avisos dos hooks da expansão saem em `events`, um hook que recusa a expansão
+/// recusa o prompt, e o `model` responde aos hooks `prompt`.
 pub async fn expand(
     inner: &Inner,
     target: Target,
     provider: bool,
     content: Vec<ContentBlock>,
     events: &mpsc::UnboundedSender<TurnEvent>,
+    model: &HookModel,
 ) -> Result<Expanded, RuntimeError> {
     let command = match Command::of(&content) {
         Some(command) if provider => command,
@@ -136,64 +138,80 @@ pub async fn expand(
     let roots = skills::roots(&root, workspace_root.as_deref(), &repositories);
     let catalog = skills::load(inner, &SkillSettings::read(&settings)?, roots).await?;
     let place = (root, workspace_root.as_deref());
+    let hooking = Hooking {
+        inner,
+        thread,
+        events,
+        model,
+    };
     if let Some(skill) = catalog
         .get(&command.name)
         .filter(|skill| skill.user_invocable)
     {
         let firing = command.firing("slash_command", skill.source.as_str());
-        let outcome = fire(inner, thread, place, events, &command, &firing).await?;
+        let outcome = hooking.fire(place, &command, &firing).await?;
         return Ok(Expanded::invoking(content, skill, &command, outcome));
     }
-    Box::pin(prompting(
-        inner, thread, place, &settings, events, command, content,
-    ))
-    .await
+    Box::pin(prompting(&hooking, place, &settings, command, content)).await
 }
 
 /// Expande o prompt MCP do comando, quando ele cita um, ou deixa o prompt como a pessoa o
 /// escreveu.
 async fn prompting(
-    inner: &Inner,
-    thread: ThreadId,
+    hooking: &Hooking<'_>,
     place: (PathBuf, Option<&Path>),
     settings: &Settings,
-    events: &mpsc::UnboundedSender<TurnEvent>,
     command: Command,
     content: Vec<ContentBlock>,
 ) -> Result<Expanded, RuntimeError> {
+    let Hooking { inner, thread, .. } = *hooking;
     let found = mcp_prompt::find(inner, thread, &place.0, settings, &command.name).await?;
     let Some(prompt) = found else {
         return Ok(Expanded::literal(content));
     };
     let fields = prompt.fields(&command.name, &command.args)?;
     let firing = command.firing("mcp_prompt", "mcp");
-    let outcome = fire(inner, thread, place, events, &command, &firing).await?;
+    let outcome = hooking.fire(place, &command, &firing).await?;
     let images = inner.instance.thread_files(thread);
     let messages = prompt.messages(&command.name, &fields, &images).await?;
     Ok(Expanded::prompting(content, &command, &messages, outcome))
 }
 
-/// Dispara o `UserPromptExpansion` com os hooks da thread, antes de existir um turno, e recusa o
-/// comando quando um hook recusa a expansão ou pede para parar.
-async fn fire(
-    inner: &Inner,
+/// Onde disparam os hooks da expansão: a thread, quem acompanha o envio e o modelo que responde
+/// aos hooks `prompt`.
+#[derive(Clone, Copy)]
+struct Hooking<'a> {
+    inner: &'a Inner,
     thread: ThreadId,
-    place: (PathBuf, Option<&Path>),
-    events: &mpsc::UnboundedSender<TurnEvent>,
-    command: &Command,
-    firing: &Firing,
-) -> Result<Outcome, RuntimeError> {
-    let Some(hooks) = thread_hooks(inner, thread, place, events.clone()).await? else {
-        return Ok(Outcome::default());
-    };
-    let mut outcome = hooks.fire(firing, &CancellationToken::new()).await;
-    let refused = outcome.refusal.take().map(|refusal| refusal.reason);
-    match refused.or_else(|| outcome.halt.take()) {
-        Some(reason) => Err(RuntimeError::ExpansionRefused {
-            command: command.name.clone(),
-            reason,
-        }),
-        None => Ok(outcome),
+    events: &'a mpsc::UnboundedSender<TurnEvent>,
+    model: &'a HookModel,
+}
+
+impl Hooking<'_> {
+    /// Dispara o `UserPromptExpansion` com os hooks da thread, antes de existir um turno, e recusa
+    /// o comando quando um hook recusa a expansão ou pede para parar.
+    async fn fire(
+        &self,
+        place: (PathBuf, Option<&Path>),
+        command: &Command,
+        firing: &Firing,
+    ) -> Result<Outcome, RuntimeError> {
+        let hooks = thread_hooks(self.inner, self.thread, place, self.events.clone()).await?;
+        let Some(hooks) = hooks else {
+            return Ok(Outcome::default());
+        };
+        let mut outcome = hooks
+            .with_model(self.model)
+            .fire(firing, &CancellationToken::new())
+            .await;
+        let refused = outcome.refusal.take().map(|refusal| refusal.reason);
+        match refused.or_else(|| outcome.halt.take()) {
+            Some(reason) => Err(RuntimeError::ExpansionRefused {
+                command: command.name.clone(),
+                reason,
+            }),
+            None => Ok(outcome),
+        }
     }
 }
 

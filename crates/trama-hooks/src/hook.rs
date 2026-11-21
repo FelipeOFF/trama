@@ -137,8 +137,22 @@ pub enum Handler {
     Http(Http),
     /// A chamada de uma tool de um servidor MCP.
     McpTool(McpTool),
-    /// Um tipo que o motor aceita e não roda, com o nome dele: `prompt` ou `agent`.
+    /// Um pedido a um modelo, que responde com a decisão.
+    Prompt(Prompt),
+    /// Um tipo que o motor aceita e não roda, com o nome dele: o `agent`.
     NotRun(String),
+}
+
+/// Um hook `prompt`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Prompt {
+    /// O texto que vai ao modelo, com o `$ARGUMENTS` ainda por trocar.
+    pub prompt: String,
+    /// O modelo do hook, como está no arquivo; sem ele, o runtime escolhe.
+    pub model: Option<String>,
+    /// Se um `ok: false` devolve o motivo ao modelo e segue, nos eventos em que isso vale, em vez
+    /// de encerrar o turno (`continueOnBlock`).
+    pub continue_on_block: bool,
 }
 
 /// Um hook `mcp_tool`.
@@ -205,13 +219,14 @@ impl Handler {
             Self::Command(_) => "command",
             Self::Http(_) => "http",
             Self::McpTool(_) => "mcp_tool",
+            Self::Prompt(_) => "prompt",
             Self::NotRun(kind) => kind,
         }
     }
 
     /// O hook como a pessoa o declarou, para os avisos: o comando seguido dos argumentos, a URL
-    /// de um `http`, o servidor e a tool de um `mcp_tool` (`servidor/tool`) ou o tipo de um
-    /// handler que não roda.
+    /// de um `http`, o servidor e a tool de um `mcp_tool` (`servidor/tool`), o começo do texto de
+    /// um `prompt` ou o tipo de um handler que não roda.
     pub fn label(&self) -> String {
         match self {
             Self::Command(Command {
@@ -225,9 +240,23 @@ impl Handler {
             Self::Command(command) => command.command.clone(),
             Self::Http(http) => http.url.clone(),
             Self::McpTool(call) => format!("{}/{}", call.server, call.tool),
+            Self::Prompt(prompt) => opening(&prompt.prompt),
             Self::NotRun(kind) => kind.clone(),
         }
     }
+}
+
+/// Quantos caracteres do texto de um hook `prompt` aparecem nos avisos.
+const PROMPT_LABEL: usize = 60;
+
+/// A primeira linha do texto, cortada em [`PROMPT_LABEL`] caracteres.
+fn opening(text: &str) -> String {
+    let line = text.trim().lines().next().unwrap_or_default();
+    if line.chars().count() <= PROMPT_LABEL {
+        return line.to_owned();
+    }
+    let cut: String = line.chars().take(PROMPT_LABEL).collect();
+    format!("{}…", cut.trim_end())
 }
 
 impl Hook {
@@ -370,6 +399,10 @@ struct Group {
 /// Um handler como está no arquivo. Os campos que o motor não usa ficam de fora da leitura.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "os campos são os do arquivo do Claude Code, um por chave"
+)]
 struct RawHandler {
     #[serde(rename = "type")]
     kind: String,
@@ -406,6 +439,12 @@ struct RawHandler {
     /// Lido como valor, para um `input` que não é objeto deixar de fora só o hook, e não o grupo.
     #[serde(default)]
     input: Option<Value>,
+    #[serde(default)]
+    prompt: Option<String>,
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    continue_on_block: bool,
 }
 
 impl RawHandler {
@@ -483,7 +522,18 @@ impl RawHandler {
             }
             "http" => self.into_http().map(Handler::Http),
             "mcp_tool" => self.into_mcp_tool().map(Handler::McpTool),
-            "prompt" | "agent" => Ok(Handler::NotRun(self.kind)),
+            "prompt" => {
+                let prompt = self
+                    .prompt
+                    .filter(|prompt| !prompt.trim().is_empty())
+                    .ok_or("o hook `prompt` precisa de `prompt`")?;
+                Ok(Handler::Prompt(Prompt {
+                    prompt,
+                    model: self.model.filter(|model| !model.trim().is_empty()),
+                    continue_on_block: self.continue_on_block,
+                }))
+            }
+            "agent" => Ok(Handler::NotRun(self.kind)),
             other => Err(format!("o tipo `{other}` não existe no Claude Code")),
         }
     }

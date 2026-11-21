@@ -15,6 +15,7 @@ use trama_db::{Db, DbError, Opened, SendNowRequest, Submitted, WorkspaceAvailabi
 use crate::agents::Agents;
 use crate::bridge::Bridge;
 use crate::claude_agent;
+use crate::hook_model::HookModel;
 use crate::lease::Lease;
 use crate::mcp::McpThreads;
 use crate::model;
@@ -313,8 +314,9 @@ impl Runtime {
         let events = mpsc::unbounded_channel();
         let provider = matches!(prepared, Prepared::Provider(..));
         let target = Target { thread, checkout };
+        let hook_model = self.hook_model(thread, &place, &model, Some(&prepared));
         let expanded = self
-            .incoming(target, &place, provider, content, &events.0)
+            .incoming(target, &place, provider, content, &events.0, &hook_model)
             .await?;
         let content = expanded.content;
         let turn = self
@@ -385,7 +387,8 @@ impl Runtime {
     }
 
     /// O prompt que a thread vai receber depois dos hooks do envio: o `UserPromptSubmit`, com o
-    /// prompt como a pessoa o escreveu, e a expansão do `/nome` do começo dele (I11, I24).
+    /// prompt como a pessoa o escreveu, e a expansão do `/nome` do começo dele (I11, I24). O
+    /// `model` responde aos hooks `prompt` dos dois.
     async fn incoming(
         &self,
         target: Target,
@@ -393,29 +396,41 @@ impl Runtime {
         provider: bool,
         content: Vec<ContentBlock>,
         events: &mpsc::UnboundedSender<crate::TurnEvent>,
+        model: &HookModel,
     ) -> Result<skill_command::Expanded, RuntimeError> {
-        let content = self
-            .submitting(target.thread, place, provider, content, events)
-            .await?;
-        skill_command::expand(&self.inner, target, provider, content, events).await
+        let content = if provider {
+            let place = (place.0.clone(), place.1.as_deref());
+            prompt_submit::submit(
+                &self.inner,
+                target.thread,
+                place,
+                content,
+                events.clone(),
+                model,
+            )
+            .await?
+        } else {
+            content
+        };
+        skill_command::expand(&self.inner, target, provider, content, events, model).await
     }
 
-    /// Dispara o `UserPromptSubmit` do prompt que a thread vai receber, num turno de provider, e
-    /// devolve o prompt com o que os hooks acrescentaram (I24). Os avisos saem em `events`, que o
-    /// turno aberto pelo prompt herda. Numa thread de agente externo, o hook é do agente.
-    async fn submitting(
+    /// O modelo que responde aos hooks `prompt` do envio à thread no modelo `model` (I16): o que o
+    /// envio preparou, ou o da thread, preparado só se um hook pedir.
+    fn hook_model(
         &self,
         thread: ThreadId,
-        (root, workspace_root): &(PathBuf, Option<PathBuf>),
-        provider: bool,
-        content: Vec<ContentBlock>,
-        events: &mpsc::UnboundedSender<crate::TurnEvent>,
-    ) -> Result<Vec<ContentBlock>, RuntimeError> {
-        if !provider {
-            return Ok(content);
-        }
-        let place = (root.clone(), workspace_root.as_deref());
-        prompt_submit::submit(&self.inner, thread, place, content, events.clone()).await
+        place: &(PathBuf, Option<PathBuf>),
+        model: &ModelRef,
+        prepared: Option<&Prepared>,
+    ) -> HookModel {
+        HookModel::new(
+            Arc::clone(&self.inner),
+            place.1.clone(),
+            thread,
+            model.clone(),
+            sent_model(prepared).unwrap_or(SentModel::Unprepared),
+        )
     }
 
     /// Dispara o `StopFailure` do turno de reserva vencida que a procura da thread encerrou.
@@ -453,12 +468,8 @@ impl Runtime {
         if model.provider_id == claude_agent::PROVIDER {
             return;
         }
-        let known = match prepared {
-            Some(Prepared::Agent(_)) => return,
-            Some(Prepared::Provider(Ok(ready), _)) => SentModel::Ready(ready.clone()),
-            Some(Prepared::Provider(Err(_), _)) => SentModel::Unusable,
-            // Sem o modelo pronto, o pedido confere nas settings se a thread é de um agente.
-            None => SentModel::Unprepared,
+        let Some(known) = sent_model(prepared) else {
+            return;
         };
         self.titles
             .start(Arc::clone(&self.inner), thread, model, known);
@@ -571,8 +582,16 @@ impl Runtime {
             thread,
             checkout: found.checkout,
         };
+        let hook_model = self.hook_model(thread, &found.place, &model, prepared.as_ref());
         let expanded = self
-            .incoming(target, &found.place, provider, content, &events.0)
+            .incoming(
+                target,
+                &found.place,
+                provider,
+                content,
+                &events.0,
+                &hook_model,
+            )
             .await?;
         let content = with_notices(expanded.content, switched);
         let submitted = self.submit(thread, content, model.clone()).await?;
@@ -642,8 +661,16 @@ impl Runtime {
             thread,
             checkout: found.checkout,
         };
+        let hook_model = self.hook_model(thread, &found.place, &model, Some(&prepared));
         let expanded = self
-            .incoming(target, &found.place, provider, content, &events.0)
+            .incoming(
+                target,
+                &found.place,
+                provider,
+                content,
+                &events.0,
+                &hook_model,
+            )
             .await?;
         let request = Arc::new(SendNowRequest {
             turn: TurnId::new(),
@@ -764,6 +791,18 @@ impl Runtime {
 /// O modelo do prompt a uma thread que já existe, o que o runtime preparou para ele e os avisos do
 /// `PreModelSwitch`.
 type PromptModel = (ModelRef, Option<Prepared>, Vec<HookNotice>);
+
+/// O que o envio sabe do modelo que preparou, para os pedidos auxiliares (H19, I16); `None` no
+/// agente externo, que dá o título e roda os hooks dele.
+fn sent_model(prepared: Option<&Prepared>) -> Option<SentModel> {
+    match prepared {
+        Some(Prepared::Agent(_)) => None,
+        Some(Prepared::Provider(Ok(ready), _)) => Some(SentModel::Ready(ready.clone())),
+        Some(Prepared::Provider(Err(_), _)) => Some(SentModel::Unusable),
+        // Sem o modelo pronto, o pedido confere nas settings se a thread é de um agente.
+        None => Some(SentModel::Unprepared),
+    }
+}
 
 /// O prompt com os avisos dos hooks no fim, gravados com ele.
 fn with_notices(mut content: Vec<ContentBlock>, notices: Vec<HookNotice>) -> Vec<ContentBlock> {
