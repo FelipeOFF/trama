@@ -5,7 +5,7 @@
 use rmcp::model::{CallToolResult, ContentBlock, JsonObject};
 
 use crate::connection::{CallError, seconds};
-use crate::servers::{Servers, State};
+use crate::servers::{Servers, connected};
 
 /// O que a tool respondeu.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -24,18 +24,7 @@ pub async fn call(
     tool: &str,
     arguments: JsonObject,
 ) -> Result<Called, String> {
-    let entry = servers
-        .server(server)
-        .ok_or_else(|| format!("o servidor MCP `{server}` não está declarado"))?;
-    let connection = match servers.settle(&entry).await {
-        State::Ready(connection) => connection,
-        State::Failed(reason) => {
-            return Err(format!(
-                "o servidor MCP `{server}` não está conectado: {reason}"
-            ));
-        }
-        State::Connecting => return Err(format!("o servidor MCP `{server}` não está conectado")),
-    };
+    let (entry, connection) = connected(servers, server).await?;
     let found = connection
         .tools
         .iter()

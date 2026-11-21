@@ -121,14 +121,23 @@ impl<O: Write, E: Write> Output<O, E> {
             TurnEvent::External(event) => self.external(event),
             // Sem um terminal para responder, o pedido vai ao agente como `cancelled` quando o
             // evento sai de cena.
-            TurnEvent::Permission(prompt) => self.unanswered(format_args!(
-                "o agente pediu permissão: {}",
-                prompt.request().title
-            )),
-            TurnEvent::Elicitation(prompt) => self.unanswered(format_args!(
-                "o agente perguntou: {}",
-                prompt.request().message
-            )),
+            TurnEvent::Permission(prompt) => self.unanswered(
+                format_args!("o agente pediu permissão: {}", prompt.request().title),
+                "o pedido foi cancelado",
+            ),
+            TurnEvent::Elicitation(prompt) => self.unanswered(
+                format_args!("o agente perguntou: {}", prompt.request().message),
+                "o pedido foi cancelado",
+            ),
+            // Sem resposta, a pergunta vai ao servidor como `decline` (I37).
+            TurnEvent::McpElicitation(prompt) => self.unanswered(
+                format_args!(
+                    "o servidor MCP `{}` perguntou: {}",
+                    prompt.server(),
+                    prompt.message()
+                ),
+                "a pergunta foi recusada",
+            ),
             _ => self.notice(event),
         }
     }
@@ -428,15 +437,15 @@ impl<O: Write, E: Write> Output<O, E> {
         }
     }
 
-    /// Um pedido do agente que o `trama run` não responde.
-    fn unanswered(&mut self, request: impl Display) {
+    /// Um pedido que o `trama run` não responde, e o que aconteceu com ele.
+    fn unanswered(&mut self, request: impl Display, outcome: &str) {
         self.close_line();
         let reason = if self.json {
             "com --json"
         } else {
             "sem terminal para responder"
         };
-        self.note(format_args!("{request}; {reason}, o pedido foi cancelado"));
+        self.note(format_args!("{request}; {reason}, {outcome}"));
     }
 
     /// Termina as linhas abertas no stdout e no stderr, antes de uma pergunta à pessoa.

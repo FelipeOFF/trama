@@ -125,7 +125,7 @@ const fn is_word(c: char) -> bool {
 /// Os argumentos em palavras, com as aspas e a barra do shell: aspas simples guardam o texto como
 /// está, aspas duplas aceitam `\"`, `\\`, `\$` e `` \` ``, e uma barra fora das aspas guarda o
 /// caractere seguinte. Com uma aspa sem par, as palavras são só os trechos entre espaços.
-fn split(args: &str) -> Vec<String> {
+pub fn split(args: &str) -> Vec<String> {
     words(args).unwrap_or_else(|| args.split_whitespace().map(str::to_owned).collect())
 }
 

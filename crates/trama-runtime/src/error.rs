@@ -77,6 +77,11 @@ pub enum RuntimeError {
         /// O motivo do hook; vazio quando ele não disse.
         reason: String,
     },
+    /// O `/servidor:prompt` do começo do prompt não expandiu o prompt MCP, e nada foi gravado
+    /// (I36): falta um argumento obrigatório, ou o servidor não está disponível ou recusou o
+    /// prompt.
+    #[error("o `/{command}` não expandiu o prompt MCP, e o prompt não foi enviado: {reason}")]
+    McpPromptRefused { command: String, reason: String },
     /// O prompt cita um resource MCP (`@servidor:uri`) que não pôde ser lido, e nada foi gravado
     /// (I39).
     #[error(
@@ -120,14 +125,15 @@ fn blocked(reason: &str) -> String {
 }
 
 impl RuntimeError {
-    /// Se o erro é de uso: um provider, um modelo ou um resource citado que não existe, settings
-    /// que não valem ou um segredo liberado fora de um workspace.
+    /// Se o erro é de uso: um provider, um modelo ou um resource citado que não existe, um prompt
+    /// MCP que não expandiu, settings que não valem ou um segredo liberado fora de um workspace.
     pub const fn is_usage(&self) -> bool {
         matches!(
             self,
             Self::UnknownProvider { .. }
                 | Self::UnknownModel { .. }
                 | Self::ResourceRefused { .. }
+                | Self::McpPromptRefused { .. }
                 | Self::McpServers(_)
                 | Self::UnknownMcpServer { .. }
                 | Self::SecretRelease(_)

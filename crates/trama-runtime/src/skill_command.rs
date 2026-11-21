@@ -6,6 +6,9 @@
 //! dos marcadores. Um `/nome` que não é skill, ou de uma skill que só o modelo invoca, segue
 //! literal. Num agente externo, o prompt vai como está, e o agente expande os comandos dele.
 //!
+//! Um `/servidor:prompt` que não é skill pode ser um prompt MCP (I36): as mensagens do prompt
+//! entram logo depois do texto, com os argumentos nos campos dele (veja [`crate::mcp_prompt`]).
+//!
 //! Antes de expandir, dispara o `UserPromptExpansion`, com o nome do comando no matcher, no
 //! processo que recebe o prompt e antes de gravar ou enfileirar: uma recusa, ou um hook que pede
 //! para parar (`continue: false`), devolve o motivo sem gravar nada, e o contexto dos hooks entra
@@ -14,7 +17,7 @@
 //! A invocação fica gravada no turno aberto da thread depois do envio: o turno que o prompt abriu,
 //! ou o que lê a fila.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
 use tokio::sync::mpsc;
@@ -26,10 +29,11 @@ use trama_llm::CancellationToken;
 
 use crate::hook_model::HookModel;
 use crate::hooks;
+use crate::mcp_prompt;
 use crate::runtime::Inner;
 use crate::skills::{self, SkillSettings};
 use crate::turn_end::thread_hooks;
-use crate::{RuntimeError, TurnEvent};
+use crate::{RuntimeError, Settings, TurnEvent};
 
 /// Onde o prompt vai: a thread, que ainda pode nascer com este id, e o checkout dela.
 #[derive(Debug, Clone, Copy)]
@@ -81,13 +85,14 @@ impl Command {
         })
     }
 
-    /// O disparo do `UserPromptExpansion` do comando, que invoca `skill`.
-    fn firing(&self, skill: &Skill) -> Firing {
+    /// O disparo do `UserPromptExpansion` do comando, que expande assim (`slash_command` ou
+    /// `mcp_prompt`) o que vem desta origem.
+    fn firing(&self, expansion: &str, source: &str) -> Firing {
         let mut fields = Map::new();
-        fields.insert("expansion_type".to_owned(), "slash_command".into());
+        fields.insert("expansion_type".to_owned(), expansion.into());
         fields.insert("command_name".to_owned(), self.name.clone().into());
         fields.insert("command_args".to_owned(), self.args.clone().into());
-        fields.insert("command_source".to_owned(), skill.source.as_str().into());
+        fields.insert("command_source".to_owned(), source.into());
         fields.insert("prompt".to_owned(), self.line.clone().into());
         Firing {
             event: HookEvent::UserPromptExpansion,
@@ -132,31 +137,82 @@ pub async fn expand(
     let settings = inner.live_settings(workspace_root.as_deref())?;
     let roots = skills::roots(&root, workspace_root.as_deref(), &repositories);
     let catalog = skills::load(inner, &SkillSettings::read(&settings)?, roots).await?;
-    let Some(skill) = catalog
+    let place = (root, workspace_root.as_deref());
+    let hooking = Hooking {
+        inner,
+        thread,
+        events,
+        model,
+    };
+    if let Some(skill) = catalog
         .get(&command.name)
         .filter(|skill| skill.user_invocable)
-    else {
+    {
+        let firing = command.firing("slash_command", skill.source.as_str());
+        let outcome = hooking.fire(place, &command, &firing).await?;
+        return Ok(Expanded::invoking(content, skill, &command, outcome));
+    }
+    Box::pin(prompting(&hooking, place, &settings, command, content)).await
+}
+
+/// Expande o prompt MCP do comando, quando ele cita um, ou deixa o prompt como a pessoa o
+/// escreveu.
+async fn prompting(
+    hooking: &Hooking<'_>,
+    place: (PathBuf, Option<&Path>),
+    settings: &Settings,
+    command: Command,
+    content: Vec<ContentBlock>,
+) -> Result<Expanded, RuntimeError> {
+    let Hooking { inner, thread, .. } = *hooking;
+    let found = mcp_prompt::find(inner, thread, &place.0, settings, &command.name).await?;
+    let Some(prompt) = found else {
         return Ok(Expanded::literal(content));
     };
-    let place = (root, workspace_root.as_deref());
-    let hooks = thread_hooks(inner, thread, place, events.clone()).await?;
-    let mut outcome = match hooks {
-        Some(hooks) => {
-            let hooks = hooks.with_model(model);
-            hooks
-                .fire(&command.firing(skill), &CancellationToken::new())
-                .await
+    let fields = prompt.fields(&command.name, &command.args)?;
+    let firing = command.firing("mcp_prompt", "mcp");
+    let outcome = hooking.fire(place, &command, &firing).await?;
+    let images = inner.instance.thread_files(thread);
+    let messages = prompt.messages(&command.name, &fields, &images).await?;
+    Ok(Expanded::prompting(content, &command, &messages, outcome))
+}
+
+/// Onde disparam os hooks da expansão: a thread, quem acompanha o envio e o modelo que responde
+/// aos hooks `prompt`.
+#[derive(Clone, Copy)]
+struct Hooking<'a> {
+    inner: &'a Inner,
+    thread: ThreadId,
+    events: &'a mpsc::UnboundedSender<TurnEvent>,
+    model: &'a HookModel,
+}
+
+impl Hooking<'_> {
+    /// Dispara o `UserPromptExpansion` com os hooks da thread, antes de existir um turno, e recusa
+    /// o comando quando um hook recusa a expansão ou pede para parar.
+    async fn fire(
+        &self,
+        place: (PathBuf, Option<&Path>),
+        command: &Command,
+        firing: &Firing,
+    ) -> Result<Outcome, RuntimeError> {
+        let hooks = thread_hooks(self.inner, self.thread, place, self.events.clone()).await?;
+        let Some(hooks) = hooks else {
+            return Ok(Outcome::default());
+        };
+        let mut outcome = hooks
+            .with_model(self.model)
+            .fire(firing, &CancellationToken::new())
+            .await;
+        let refused = outcome.refusal.take().map(|refusal| refusal.reason);
+        match refused.or_else(|| outcome.halt.take()) {
+            Some(reason) => Err(RuntimeError::ExpansionRefused {
+                command: command.name.clone(),
+                reason,
+            }),
+            None => Ok(outcome),
         }
-        None => Outcome::default(),
-    };
-    let refused = outcome.refusal.take().map(|refusal| refusal.reason);
-    if let Some(reason) = refused.or_else(|| outcome.halt.take()) {
-        return Err(RuntimeError::ExpansionRefused {
-            command: command.name,
-            reason,
-        });
     }
-    Ok(Expanded::invoking(content, skill, &command, outcome))
 }
 
 impl Expanded {
@@ -170,7 +226,7 @@ impl Expanded {
 
     /// O prompt com a skill invocada logo depois do texto, o contexto dos hooks e os avisos deles.
     fn invoking(
-        mut content: Vec<ContentBlock>,
+        content: Vec<ContentBlock>,
         skill: &Skill,
         command: &Command,
         outcome: Outcome,
@@ -182,13 +238,8 @@ impl Expanded {
             skills::content(skill, &skill.with_arguments(&command.args)),
             name = skill.name,
         );
-        content.insert(1, ContentBlock::Text { text });
-        content.extend(outcome.context.iter().map(|context| ContentBlock::Text {
-            text: hooks::reminder(HookEvent::UserPromptExpansion, context),
-        }));
-        content.extend(outcome.notices.into_iter().map(ContentBlock::Hook));
         Self {
-            content,
+            content: expanded(content, text, outcome),
             invocation: Invocation(Some(Invoked {
                 name: skill.name.clone(),
                 file: skill.file.clone(),
@@ -196,6 +247,34 @@ impl Expanded {
             })),
         }
     }
+
+    /// O prompt com as mensagens do prompt MCP logo depois do texto, o contexto dos hooks e os
+    /// avisos deles. Um prompt MCP não fica gravado como skill invocada: ele não tem hooks.
+    fn prompting(
+        content: Vec<ContentBlock>,
+        command: &Command,
+        messages: &str,
+        outcome: Outcome,
+    ) -> Self {
+        let text = format!(
+            "The person invoked the MCP prompt `{name}` with `/{name}`. Its messages are below, \
+             with the arguments already in place; follow them directly.\n\n<mcp_prompt \
+             name=\"{name}\">\n{messages}\n</mcp_prompt>",
+            name = command.name,
+        );
+        Self::literal(expanded(content, text, outcome))
+    }
+}
+
+/// O prompt com o texto expandido logo depois do primeiro bloco, o contexto dos hooks como
+/// lembretes e os avisos deles no fim.
+fn expanded(mut content: Vec<ContentBlock>, text: String, outcome: Outcome) -> Vec<ContentBlock> {
+    content.insert(1, ContentBlock::Text { text });
+    content.extend(outcome.context.iter().map(|context| ContentBlock::Text {
+        text: hooks::reminder(HookEvent::UserPromptExpansion, context),
+    }));
+    content.extend(outcome.notices.into_iter().map(ContentBlock::Hook));
+    content
 }
 
 impl Invocation {

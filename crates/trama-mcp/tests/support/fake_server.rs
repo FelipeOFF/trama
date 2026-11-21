@@ -9,8 +9,10 @@
 //! O diretório traz `server.json`, com as tools que o servidor lista e o que cada uma faz (veja
 //! [`Script`]). Cada processo que sobe grava ali `launch-<pid>.json`, com o pid, o diretório de
 //! trabalho, os argumentos e o ambiente com que subiu, e acrescenta a `calls.jsonl` uma linha com
-//! o nome e os argumentos de cada chamada que recebe, e a `reads.jsonl` o URI de cada resource
-//! que lê. Sai quando o stdin fecha.
+//! o nome e os argumentos de cada chamada que recebe, a `reads.jsonl` o URI de cada resource
+//! que lê, a `prompts.jsonl` o nome e os argumentos de cada prompt que devolve e a
+//! `elicitations.jsonl` a resposta de cada pergunta que faz ao cliente, com a capability de
+//! elicitation que ele declarou. Sai quando o stdin fecha.
 //!
 //! Com `--http`, o servidor fala Streamable HTTP em `127.0.0.1`, numa porta livre que ele grava em
 //! `port`, e acrescenta a `requests.jsonl` o método e os headers de cada request HTTP (veja
@@ -27,10 +29,12 @@ use std::time::Duration;
 
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, CancelledNotificationParam,
-    DiscoverResult, ErrorCode, Implementation, InputRequiredResult, ListResourcesResult,
-    ListToolsResult, PaginatedRequestParams, ProgressNotificationParam, ProtocolVersion,
-    ReadResourceRequestParams, ReadResourceResponse, ReadResourceResult, Resource,
-    ResourceContents, ServerCapabilities, ServerConfig, Tool,
+    ClientResult, DiscoverResult, ElicitRequestParams, ErrorCode, GetPromptRequestParams,
+    GetPromptResponse, GetPromptResult, Implementation, InputRequest, InputRequiredResult,
+    ListPromptsResult, ListResourcesResult, ListToolsResult, PaginatedRequestParams,
+    ProgressNotificationParam, Prompt, PromptsCapability, ProtocolVersion,
+    ReadResourceRequestParams, ReadResourceResponse, ReadResourceResult, Request, Resource,
+    ResourceContents, ServerCapabilities, ServerConfig, ServerRequest, Tool,
 };
 use rmcp::service::{NotificationContext, RequestContext};
 use rmcp::{ErrorData, RoleServer, ServerHandler, ServiceExt};
@@ -59,6 +63,10 @@ struct Script {
     /// capability `resources`.
     #[serde(default)]
     resources: Option<Vec<ScriptedResource>>,
+    /// Os prompts que o servidor lista e devolve. Com a lista, mesmo vazia, ele declara a
+    /// capability `prompts`.
+    #[serde(default)]
+    prompts: Option<Vec<ScriptedPrompt>>,
     /// O servidor é da era do `initialize`: não conhece o `server/discover` da revisão
     /// 2026-07-28.
     #[serde(default)]
@@ -87,6 +95,20 @@ struct ScriptedResource {
     text: Option<String>,
     #[serde(default)]
     blob: Option<String>,
+}
+
+/// Um prompt do roteiro: os `arguments` como a listagem os mostra e as `messages` que ele
+/// devolve, como vão no fio, com cada `{argumento}` dos textos trocado pelo valor recebido.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ScriptedPrompt {
+    name: String,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
+    arguments: Vec<Value>,
+    #[serde(default)]
+    messages: Vec<Value>,
 }
 
 /// Uma tool do roteiro.
@@ -125,6 +147,11 @@ struct Reply {
     /// Responde com um pedido de input (MRTR) no lugar do resultado.
     #[serde(default)]
     input_required: bool,
+    /// Pergunta ao cliente com estes parâmetros do `elicitation/create`, como vão no fio, e
+    /// devolve a resposta em texto JSON: na revisão 2026-07-28, por um `input_required`; num
+    /// servidor da era do `initialize`, por um pedido ao cliente.
+    #[serde(default)]
+    elicit: Option<Value>,
 }
 
 fn any_object() -> Map<String, Value> {
@@ -142,7 +169,7 @@ struct Fake {
 
 impl ServerHandler for Fake {
     fn get_info(&self) -> ServerConfig {
-        let capabilities = if self.script.resources.is_some() {
+        let mut capabilities = if self.script.resources.is_some() {
             ServerCapabilities::builder()
                 .enable_tools()
                 .enable_resources()
@@ -150,6 +177,9 @@ impl ServerHandler for Fake {
         } else {
             ServerCapabilities::builder().enable_tools().build()
         };
+        if self.script.prompts.is_some() {
+            capabilities.prompts = Some(PromptsCapability::default());
+        }
         let mut info = ServerConfig::new(capabilities);
         info.server_info = Implementation::new("trama-mcp-fake-server", "0.0.0");
         info
@@ -215,6 +245,9 @@ impl ServerHandler for Fake {
         }
         if let Some(message) = &reply.fail {
             return Err(ErrorData::internal_error(message.clone(), None));
+        }
+        if let Some(params) = &reply.elicit {
+            return elicited(&self.dir, params, &request, &context).await;
         }
         if reply.input_required {
             return Ok(CallToolResponse::InputRequired(InputRequiredResult::new(
@@ -284,6 +317,50 @@ impl ServerHandler for Fake {
         Ok(ReadResourceResult::new(vec![contents]).into())
     }
 
+    async fn list_prompts(
+        &self,
+        _: Option<PaginatedRequestParams>,
+        _: RequestContext<RoleServer>,
+    ) -> Result<ListPromptsResult, ErrorData> {
+        let prompts = self
+            .prompts()
+            .iter()
+            .map(|prompt| {
+                let arguments = serde_json::from_value(Value::Array(prompt.arguments.clone()))
+                    .map_err(|error| ErrorData::internal_error(error.to_string(), None))?;
+                Ok(Prompt::new(
+                    prompt.name.clone(),
+                    prompt.description.clone(),
+                    Some(arguments),
+                ))
+            })
+            .collect::<Result<Vec<_>, ErrorData>>()?;
+        Ok(ListPromptsResult::with_all_items(prompts))
+    }
+
+    async fn get_prompt(
+        &self,
+        request: GetPromptRequestParams,
+        _: RequestContext<RoleServer>,
+    ) -> Result<GetPromptResponse, ErrorData> {
+        let arguments = request.arguments.clone().unwrap_or_default();
+        record(
+            &self.dir.join("prompts.jsonl"),
+            &json!({"name": request.name, "arguments": arguments}),
+        );
+        let Some(prompt) = self
+            .prompts()
+            .iter()
+            .find(|prompt| prompt.name == request.name)
+        else {
+            return Err(ErrorData::invalid_params("unknown prompt", None));
+        };
+        let messages = filled(Value::Array(prompt.messages.clone()), &arguments);
+        let messages = serde_json::from_value(messages)
+            .map_err(|error| ErrorData::internal_error(error.to_string(), None))?;
+        Ok(GetPromptResponse::Complete(GetPromptResult::new(messages)))
+    }
+
     async fn on_cancelled(
         &self,
         notification: CancelledNotificationParam,
@@ -300,6 +377,92 @@ impl Fake {
     fn resources(&self) -> &[ScriptedResource] {
         self.script.resources.as_deref().unwrap_or_default()
     }
+
+    fn prompts(&self) -> &[ScriptedPrompt] {
+        self.script.prompts.as_deref().unwrap_or_default()
+    }
+}
+
+/// O valor com cada `{nome}` dos textos, em qualquer nível, trocado pelo argumento `nome`.
+fn filled(value: Value, arguments: &Map<String, Value>) -> Value {
+    match value {
+        Value::String(text) => Value::String(arguments.iter().fold(text, |text, (name, value)| {
+            text.replace(&format!("{{{name}}}"), value.as_str().unwrap_or_default())
+        })),
+        Value::Array(items) => Value::Array(
+            items
+                .into_iter()
+                .map(|item| filled(item, arguments))
+                .collect(),
+        ),
+        Value::Object(fields) => Value::Object(
+            fields
+                .into_iter()
+                .map(|(key, item)| (key, filled(item, arguments)))
+                .collect(),
+        ),
+        other => other,
+    }
+}
+
+/// A chave da pergunta no `input_required`.
+const QUESTION: &str = "pergunta";
+
+/// Pergunta ao cliente e devolve a resposta em texto JSON, depois de gravá-la.
+async fn elicited(
+    dir: &Path,
+    params: &Value,
+    request: &CallToolRequestParams,
+    context: &RequestContext<RoleServer>,
+) -> Result<CallToolResponse, ErrorData> {
+    let internal = |error: String| ErrorData::internal_error(error, None);
+    let params: ElicitRequestParams =
+        serde_json::from_value(params.clone()).map_err(|error| internal(error.to_string()))?;
+    let modern = context
+        .protocol_version()
+        .is_some_and(|version| version.as_str() >= ProtocolVersion::V_2026_07_28.as_str());
+    let (answer, capabilities) = if modern {
+        let Some(answer) = request
+            .input_responses
+            .as_ref()
+            .and_then(|responses| responses.get(QUESTION))
+        else {
+            let requests = BTreeMap::from([(
+                QUESTION.to_owned(),
+                InputRequest::Elicitation(Request::new(params)),
+            )]);
+            return Ok(CallToolResponse::InputRequired(InputRequiredResult::new(
+                Some(requests),
+                Some(QUESTION.to_owned()),
+            )));
+        };
+        (answer.clone(), context.meta.client_capabilities())
+    } else {
+        let asked = context
+            .peer
+            .send_request(ServerRequest::ElicitRequest(Request::new(params)))
+            .await
+            .map_err(|error| internal(error.to_string()))?;
+        let ClientResult::ElicitResult(result) = asked else {
+            return Err(internal(
+                "the client did not answer the question".to_owned(),
+            ));
+        };
+        let answer = serde_json::to_value(result).map_err(|error| internal(error.to_string()))?;
+        let capabilities = context
+            .peer
+            .peer_info()
+            .map(|info| info.capabilities.clone());
+        (answer, capabilities)
+    };
+    let declared = capabilities.and_then(|capabilities| capabilities.elicitation);
+    record(
+        &dir.join("elicitations.jsonl"),
+        &json!({"answer": answer, "elicitation": declared}),
+    );
+    Ok(CallToolResponse::Complete(CallToolResult::success(vec![
+        rmcp::model::ContentBlock::text(answer.to_string()),
+    ])))
 }
 
 /// A espera da tool, com as notificações de progresso pedidas.

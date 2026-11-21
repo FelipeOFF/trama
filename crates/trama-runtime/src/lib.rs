@@ -91,7 +91,12 @@
 //! acha `list_mcp_resources` e `read_mcp_resource`, com que o modelo lê os resources dos
 //! servidores (I45). Um `@servidor:protocolo://caminho` no prompt, em qualquer thread, anexa o
 //! resource lido do servidor antes de o prompt ser gravado, e um resource que não pôde ser lido
-//! recusa o prompt com [`RuntimeError::ResourceRefused`] (I39). Nos hooks, uma chamada a
+//! recusa o prompt com [`RuntimeError::ResourceRefused`] (I39). Um `/servidor:prompt args` no
+//! começo do prompt invoca o prompt MCP desse servidor, com os argumentos nos campos dele, e um
+//! que não expande recusa o prompt com [`RuntimeError::McpPromptRefused`] (I36). Uma pergunta de
+//! um servidor no meio de uma chamada passa pelos hooks `Elicitation` e `ElicitationResult` e chega
+//! a quem lê o turno em [`TurnEvent::McpElicitation`]; sem resposta, vai como `decline` (I37). Nos
+//! hooks, uma chamada a
 //! `invoke_mcp_tool` aparece como `mcp__<servidor>__<tool>`, e o matcher casa também os outros
 //! nomes de um servidor deduplicado; um hook `mcp_tool` chama a tool de um servidor da thread, e
 //! fora de uma rodada, como no `UserPromptSubmit`, os servidores começam a conectar para ele
@@ -135,6 +140,8 @@ mod instruction_hooks;
 mod instructions;
 mod lease;
 mod mcp;
+mod mcp_elicitation;
+mod mcp_prompt;
 mod mcp_servers;
 mod model;
 mod model_switch;
@@ -188,6 +195,7 @@ pub use hooks::{
 };
 pub use instance::Instance;
 pub use mcp::{DISABLED_MCPJSON_SERVERS_SETTING, McpList, SECTION as MCP_SETTING};
+pub use mcp_elicitation::McpElicitationPrompt;
 pub use mcp_servers::McpTest;
 pub use model::{
     ChosenModel, DEFAULT_MODEL, DEFAULT_PROVIDER, MODEL_SETTING, ModelSource, ModelSpec,

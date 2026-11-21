@@ -1,12 +1,12 @@
-//! As perguntas do Claude Agent à pessoa no terminal (H23): o pedido de permissão com as opções
-//! do agente, a elicitation de form campo a campo e a de url, que mostra o link e espera a
-//! confirmação. Esc ou Ctrl-D responde `cancelled`.
+//! As perguntas do Claude Agent e dos servidores MCP à pessoa no terminal (H23, I37): o pedido de
+//! permissão com as opções do agente, a elicitation de form campo a campo e a de url, que mostra
+//! o link e espera a confirmação. Esc ou Ctrl-D responde `cancelled`.
 
 use std::io::Write;
 
 use trama_runtime::{
-    ElicitationAnswer, ElicitationMode, ElicitationRequest, PermissionAnswer, PermissionRequest,
-    PermissionSubject,
+    ElicitationAnswer, ElicitationMode, ElicitationRequest, McpElicitationPrompt, PermissionAnswer,
+    PermissionRequest, PermissionSubject,
 };
 
 use crate::form::{self, Field, choice};
@@ -130,17 +130,35 @@ pub fn elicitation(
     keys: &mut impl Keyboard,
     out: &mut impl Write,
 ) -> Reply<ElicitationAnswer> {
-    match &request.mode {
+    question("o agente", &request.message, &request.mode, keys, out)
+}
+
+/// Mostra a pergunta de um servidor MCP, como a do agente (I37).
+pub fn mcp_elicitation(
+    prompt: &McpElicitationPrompt,
+    keys: &mut impl Keyboard,
+    out: &mut impl Write,
+) -> Reply<ElicitationAnswer> {
+    let who = format!("o servidor MCP `{}`", prompt.server());
+    question(&who, prompt.message(), prompt.mode(), keys, out)
+}
+
+/// Mostra a pergunta de `who`: o formulário campo a campo, ou o link da página, que espera a
+/// confirmação.
+fn question(
+    who: &str,
+    message: &str,
+    mode: &ElicitationMode,
+    keys: &mut impl Keyboard,
+    out: &mut impl Write,
+) -> Reply<ElicitationAnswer> {
+    match mode {
         ElicitationMode::Form { schema } => {
-            let _ = writeln!(out, "· o agente pergunta: {}", request.message);
+            let _ = writeln!(out, "· {who} pergunta: {message}");
             fill(&form::fields(schema), keys, out)
         }
         ElicitationMode::Url { url, .. } => {
-            let _ = writeln!(
-                out,
-                "· o agente pede que você abra uma página: {}",
-                request.message
-            );
+            let _ = writeln!(out, "· {who} pede que você abra uma página: {message}");
             let _ = writeln!(out, "  {url}");
             ask(
                 keys,

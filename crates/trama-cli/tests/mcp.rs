@@ -221,3 +221,63 @@ async fn settings_check_warns_about_a_server_over_sse_and_still_exits_with_zero(
         )
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_prompt_of_a_server_invoked_with_a_slash_goes_to_the_model_and_one_missing_an_argument_is_refused()
+ {
+    let server = TestServer::start().await;
+    server.reply(Reply::sse(
+        message_start("msg_1", 10) + &text_block(0, &["Pronto."]) + &message_end("end_turn", 1),
+    ));
+    let cli = Cli::new();
+    let script = tempfile::tempdir().unwrap();
+    fs::write(
+        script.path().join("server.json"),
+        json!({"prompts": [{
+            "name": "revisar",
+            "arguments": [{"name": "pr", "required": true}],
+            "messages": [{"role": "user", "content": {"type": "text", "text": "Revise o PR {pr}."}}],
+        }]})
+        .to_string(),
+    )
+    .unwrap();
+    fs::create_dir_all(cli.instance()).unwrap();
+    fs::write(
+        cli.instance().join("settings.json"),
+        json!({"mcp": {"servers": {"fake": {
+            "command": fake_server(),
+            "args": [script.path()],
+            "env": {"LLVM_PROFILE_FILE": profile(script.path())},
+        }}}})
+        .to_string(),
+    )
+    .unwrap();
+
+    let run = output(cli.trama(&server).args(["run", "/fake:revisar 42"])).await;
+    let missing = output(cli.trama(&server).args(["run", "/fake:revisar"])).await;
+
+    assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
+    let request = server.requests()[0].json();
+    let blocks = request["messages"][0]["content"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert_eq!(blocks[0]["text"], "/fake:revisar 42");
+    assert!(
+        blocks[1]["text"]
+            .as_str()
+            .unwrap()
+            .ends_with("<mcp_prompt name=\"fake:revisar\">\nRevise o PR 42.\n</mcp_prompt>"),
+        "{blocks:?}"
+    );
+    assert_eq!(missing.status.code(), Some(2), "{}", stderr(&missing));
+    assert!(
+        stderr(&missing).contains(
+            "o `/fake:revisar` não expandiu o prompt MCP, e o prompt não foi enviado: falta o \
+             argumento obrigatório `pr`; use `/fake:revisar <pr>`"
+        ),
+        "{}",
+        stderr(&missing)
+    );
+    assert_eq!(server.requests().len(), 1);
+}

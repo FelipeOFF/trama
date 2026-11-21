@@ -43,6 +43,20 @@ impl HookMcp {
         }
     }
 
+    /// Os servidores da thread; nenhum com o MCP desligado ou sem servidor.
+    pub const fn servers(&self) -> Option<&Arc<Servers>> {
+        self.servers.as_ref()
+    }
+
+    /// Os outros nomes do servidor `server`, que também casam nos matchers.
+    pub fn server_aliases(&self, server: &str) -> Vec<String> {
+        self.names
+            .iter()
+            .find(|(name, _)| name == server)
+            .map(|(_, aliases)| aliases.clone())
+            .unwrap_or_default()
+    }
+
     /// Os outros nomes de uma tool MCP como o hook a vê (`mcp__<servidor>__<tool>`): os do mesmo
     /// servidor pelos outros nomes dele. Nenhum numa tool que não é MCP.
     pub fn aliases(&self, name: &str) -> Vec<String> {
