@@ -13,12 +13,15 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use common::agent::{FakeAgent, Script, model_option};
-use common::anthropic::{block_start, block_stop, delta, message_end, message_start, text_block};
+use common::anthropic::{
+    block_start, block_stop, compaction_block, delta, listed, listing, message_end, message_start,
+    text_block,
+};
 use common::{Env, Reply, TestServer, finish, tool_use_block};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use trama_core::{ContentBlock, Role, ThreadId};
-use trama_runtime::{ModelSpec, Prompt, Sent};
+use trama_runtime::{ModelSpec, Prompt, Runtime, Sent};
 
 /// Um turno de provider com hooks declarados nas settings da instância.
 struct Scene {
@@ -302,14 +305,7 @@ async fn a_turn_in_another_process_appends_to_the_transcript_without_repeating_i
         .env
         .other_runtime(&scene.server, |options| options)
         .await;
-    let Sent::Started(handle) = other
-        .prompt_thread(thread, Prompt::text("Dois"))
-        .await
-        .unwrap()
-    else {
-        panic!("o prompt entrou na fila");
-    };
-    finish(handle).await;
+    prompted(&other, thread, "Dois").await;
 
     let file = lines(&scene.transcript(thread));
     let said: Vec<&Value> = file
@@ -362,6 +358,218 @@ async fn a_claude_agent_thread_keeps_its_transcript_with_the_agent_reply_as_text
         [
             json!(["user", "Oi"]),
             json!(["assistant", [{ "type": "text", "text": "Olá do agente" }]]),
+        ]
+    );
+}
+
+/// Um hook que acrescenta cada entrada como uma linha de `file` e escreve `context` no stdout, o
+/// contexto em texto puro do `SessionStart`.
+fn recording_with(scene: &Scene, file: &Path, context: &str) -> Value {
+    let hook = scene.script(
+        "start.sh",
+        &format!(
+            "input=$(cat); echo \"$input\" >> '{file}'; echo '{context}'",
+            file = file.display()
+        ),
+    );
+    json!({ "type": "command", "command": format!("'{}'", hook.display()) })
+}
+
+/// O lembrete que o modelo lê com o contexto de um hook `SessionStart`.
+fn session_reminder(text: &str) -> String {
+    format!("<system-reminder>\nSessionStart hook additional context: {text}\n</system-reminder>")
+}
+
+/// As mensagens do request `index` ao modelo.
+fn sent(scene: &Scene, index: usize) -> Vec<Value> {
+    scene.server.requests()[index].json()["messages"]
+        .as_array()
+        .unwrap()
+        .clone()
+}
+
+/// Manda o prompt à thread pelo runtime e espera o turno terminar.
+async fn prompted(runtime: &Runtime, thread: ThreadId, text: &str) {
+    let Sent::Started(handle) = runtime
+        .prompt_thread(thread, Prompt::text(text))
+        .await
+        .unwrap()
+    else {
+        panic!("o prompt entrou na fila");
+    };
+    finish(handle).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_thread_fires_session_start_with_startup_and_its_context_opens_the_turn() {
+    let scene = Scene::new().await;
+    let inputs = scene.scratch("start.jsonl");
+    scene.hooks(&json!({ "SessionStart": [{
+        "matcher": "startup",
+        "hooks": [recording_with(&scene, &inputs, "Contexto do projeto")],
+    }] }));
+    scene.server.reply(said("msg_1", "Oi"));
+
+    let handle = scene.env.start("Olá").await;
+    let thread = handle.thread();
+    finish(handle).await;
+
+    let input = &lines(&inputs)[0];
+    assert_eq!(input["hook_event_name"], "SessionStart");
+    assert_eq!(input["source"], "startup");
+    assert_eq!(input["model"], "claude-opus-5-5");
+    assert_eq!(input["session_id"], thread.to_string());
+    assert_eq!(
+        sent(&scene, 0),
+        [
+            json!({ "role": "user", "content": [{ "type": "text", "text": "Olá" }] }),
+            json!({ "role": "user", "content": [
+                { "type": "text", "text": session_reminder("Contexto do projeto") },
+            ] }),
+        ]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_session_starts_once_per_process_and_resumes_in_another_process() {
+    let scene = Scene::new().await;
+    let inputs = scene.scratch("start.jsonl");
+    scene.hooks(&json!({
+        "SessionStart": every(&[recording_with(&scene, &inputs, "Contexto do projeto")]),
+    }));
+    for (id, text) in [("msg_1", "Um"), ("msg_2", "Dois"), ("msg_3", "Três")] {
+        scene.server.reply(said(id, text));
+    }
+
+    let handle = scene.env.start("Um").await;
+    let thread = handle.thread();
+    finish(handle).await;
+    prompted(&scene.env.runtime, thread, "Dois").await;
+    let other = scene
+        .env
+        .other_runtime(&scene.server, |options| options)
+        .await;
+    prompted(&other, thread, "Três").await;
+
+    let sources: Vec<Value> = lines(&inputs)
+        .iter()
+        .map(|input| input["source"].clone())
+        .collect();
+    assert_eq!(sources, [json!("startup"), json!("resume")]);
+    let reminded = sent(&scene, 2)
+        .iter()
+        .filter(|message| {
+            message
+                .to_string()
+                .contains("SessionStart hook additional context")
+        })
+        .count();
+    assert_eq!(
+        reminded, 2,
+        "o segundo turno do processo disparou o SessionStart de novo"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn after_a_compaction_session_start_fires_with_compact_and_its_context_follows_the_marker() {
+    let scene = Scene::new().await;
+    let inputs = scene.scratch("start.jsonl");
+    scene.hooks(&json!({ "SessionStart": [{
+        "matcher": "compact",
+        "hooks": [recording_with(&scene, &inputs, "Releia o plano")],
+    }] }));
+    let mut model = listed("claude-haiku-4-5", 32_000);
+    model["max_input_tokens"] = json!(20_000);
+    scene
+        .server
+        .always("GET", "/v1/models", listing(vec![model]));
+    scene
+        .server
+        .reply(said("msg_1", &"palavra ".repeat(100_000 / 8)));
+    scene
+        .server
+        .reply(said("msg_2", "<summary>\nResumo da conversa.\n</summary>"));
+    scene.server.reply(said("msg_3", "Continuando."));
+    let opened = scene
+        .env
+        .runtime
+        .open_workspace(scene.env.project())
+        .await
+        .unwrap();
+    let handle = scene
+        .env
+        .runtime
+        .start_thread(
+            opened.opened.checkout.id,
+            Prompt::text("Escreva bastante")
+                .with_model(ModelSpec::new("anthropic", "claude-haiku-4-5")),
+        )
+        .await
+        .unwrap();
+    let thread = handle.thread();
+    finish(handle).await;
+    assert!(
+        !inputs.exists(),
+        "o SessionStart do startup casou o matcher compact"
+    );
+
+    prompted(&scene.env.runtime, thread, "Continue").await;
+
+    let input = &lines(&inputs)[..];
+    assert_eq!(input.len(), 1, "{input:?}");
+    assert_eq!(input[0]["source"], "compact");
+    let after = sent(&scene, 2);
+    let texts: Vec<&str> = after
+        .iter()
+        .flat_map(|message| message["content"].as_array().unwrap())
+        .map(|block| block["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(texts.len(), 3, "{texts:?}");
+    assert!(texts[0].ends_with("<summary>\nResumo da conversa.\n</summary>"));
+    assert_eq!(texts[1], "Continue");
+    assert_eq!(texts[2], session_reminder("Releia o plano"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn after_a_native_compaction_in_the_last_round_the_context_reaches_the_next_request() {
+    let scene = Scene::new().await;
+    let inputs = scene.scratch("start.jsonl");
+    scene.hooks(&json!({ "SessionStart": [{
+        "matcher": "compact",
+        "hooks": [recording_with(&scene, &inputs, "Releia o plano")],
+    }] }));
+    scene.server.reply(Reply::sse(
+        message_start("msg_1", 12)
+            + &compaction_block(0, Some("Resumo da conversa."))
+            + &text_block(1, &["Primeira"])
+            + &message_end("end_turn", 3),
+    ));
+    scene.server.reply(said("msg_2", "Segunda"));
+
+    let handle = scene.env.start("Oi").await;
+    let thread = handle.thread();
+    finish(handle).await;
+    prompted(&scene.env.runtime, thread, "De novo").await;
+
+    let input = lines(&inputs);
+    assert_eq!(input.len(), 1, "{input:?}");
+    assert_eq!(input[0]["source"], "compact");
+    let next = sent(&scene, 1);
+    assert_eq!(
+        next[0]["content"][0],
+        json!({ "type": "compaction", "content": "Resumo da conversa." })
+    );
+    assert_eq!(
+        next[0]["content"][1],
+        json!({ "type": "text", "text": "Primeira" })
+    );
+    assert_eq!(
+        next[1..],
+        [
+            json!({ "role": "user", "content": [{ "type": "text", "text": "De novo" }] }),
+            json!({ "role": "user", "content": [
+                { "type": "text", "text": session_reminder("Releia o plano") },
+            ] }),
         ]
     );
 }

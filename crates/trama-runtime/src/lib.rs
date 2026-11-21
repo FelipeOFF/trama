@@ -92,7 +92,9 @@
 //!
 //! A thread é a sessão dos hooks: o `session_id` é o id dela, e o `transcript_path` aponta para
 //! [`Instance::transcript`], um JSONL no formato do Claude Code que o processo que executa a thread
-//! acrescenta com as mensagens gravadas (I08, I20).
+//! acrescenta com as mensagens gravadas (I08, I20). No turno de provider, o `SessionStart`
+//! dispara quando o processo começa a executar a thread e depois de cada compactação, e o
+//! contexto dos hooks entra no request seguinte (I40).
 //!
 //! O crate é assíncrono, sobre tokio: o runtime precisa ser aberto e usado dentro de um runtime
 //! tokio.
@@ -132,6 +134,7 @@ mod reply;
 mod round;
 mod runtime;
 pub mod secrets;
+mod session;
 mod settings;
 mod settings_check;
 mod skill_command;

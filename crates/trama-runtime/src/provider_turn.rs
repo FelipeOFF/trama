@@ -22,6 +22,7 @@ use crate::reload::Reload;
 use crate::repeat_guard::{self, RepeatGuard, Verdict};
 use crate::round::{self, Round, RoundEnd, TurnContext};
 use crate::runtime::Inner;
+use crate::session;
 use crate::skills::{self, SkillSettings};
 use crate::stop_hook::{Ending, MAX_STOP_CONTINUATIONS, MAX_STOP_CONTINUATIONS_SETTING, Stops};
 use crate::system_prompt;
@@ -146,9 +147,7 @@ async fn follow_rounds(
     let mut warning = None;
     let mut stops = Stops::default();
     loop {
-        reload.round(&mut context, &mut model).await?;
-        hooks::deliver_later(&context).await?;
-        transcript::sync(&context.inner, thread).await;
+        begin_round(&mut context, &mut model, &mut reload).await?;
         let (context, model) = (&context, &model);
         let jev = reload
             .settings
@@ -196,6 +195,21 @@ async fn follow_rounds(
             return close(&context.inner, &context.turn, reply, state, usage).await;
         }
     }
+}
+
+/// O que cada rodada faz antes do request: relê as settings (H53), dispara o `SessionStart` na
+/// primeira rodada da thread no processo (I08), grava o que os hooks em segundo plano deixaram e
+/// acrescenta ao JSONL da thread o que ela gravou até aqui (I20).
+async fn begin_round(
+    context: &mut TurnContext,
+    model: &mut TurnModel,
+    reload: &mut Reload,
+) -> Result<(), RuntimeError> {
+    reload.round(context, model).await?;
+    session::start(context).await?;
+    hooks::deliver_later(context).await?;
+    transcript::sync(&context.inner, context.turn.thread_id).await;
+    Ok(())
 }
 
 /// Leva o turno a `streaming` e monta o que as rodadas dividem: as tools do modelo, o prompt de

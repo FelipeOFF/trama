@@ -25,6 +25,7 @@ use crate::provider_turn::TurnSettings;
 use crate::providers::Providers;
 use crate::references;
 use crate::secrets::Secrets;
+use crate::session::Sessions;
 use crate::settings::{self, LiveSettings};
 use crate::skill_command::{self, Target};
 use crate::thread_title::{SentModel, Titles};
@@ -80,6 +81,8 @@ pub struct Inner {
     pub secrets: Secrets,
     /// O que o JSONL de cada thread já tem (I20).
     pub transcripts: Transcripts,
+    /// As threads que o processo começou a executar, as sessões dos hooks (I08).
+    pub sessions: Sessions,
 }
 
 /// O workspace aberto num diretório.
@@ -186,6 +189,7 @@ impl Runtime {
                 hooks,
                 secrets,
                 transcripts: Transcripts::default(),
+                sessions: Sessions::default(),
             }),
         })
     }
