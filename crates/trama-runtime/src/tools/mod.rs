@@ -57,7 +57,7 @@ pub use terminal::{
     describe_sandbox,
 };
 pub use trama_settings::SettingsAccess;
-pub use trama_settings::redacted;
+pub use trama_settings::noticed;
 
 use crate::skills::TurnSkills;
 

@@ -488,8 +488,28 @@ fn sensitive(names: &[String]) -> bool {
     }
 }
 
+/// Se o caminho é o de um argumento de servidor MCP.
+fn mcp_argument(names: &[String]) -> bool {
+    matches!(names, [section, servers, _, field, _]
+        if (section.as_str(), servers.as_str(), field.as_str()) == ("mcp", "servers", "args"))
+}
+
 /// O valor do caminho `at` com os valores que podem trazer um token trocados por [`REDACTED`].
-pub fn redacted(at: &[String], value: Value) -> Value {
+fn redacted(at: &[String], value: Value) -> Value {
+    redacting(at, value, sensitive)
+}
+
+/// O valor do caminho `at` como o aviso de mudança nas settings o mostra (I72): redigido como na
+/// leitura, menos os `args` dos servidores MCP, para a pessoa ver o comando que vai rodar. Neles,
+/// como no `command`, só sai o `usuário:senha` das URLs; os segredos conhecidos saem depois, pelo
+/// cofre ([`crate::secrets::Secrets::settings_change`]).
+pub fn noticed(at: &[String], value: Value) -> Value {
+    redacting(at, value, |names| sensitive(names) && !mcp_argument(names))
+}
+
+/// O valor do caminho `at` com os textos dos caminhos `sensitive` trocados por [`REDACTED`] e,
+/// nos outros, só o `usuário:senha` das URLs.
+fn redacting(at: &[String], value: Value, sensitive: fn(&[String]) -> bool) -> Value {
     let inner = |name: &str| [at, &[name.to_owned()]].concat();
     match value {
         Value::String(_) if sensitive(at) => Value::String(REDACTED.to_owned()),
@@ -498,7 +518,7 @@ pub fn redacted(at: &[String], value: Value) -> Value {
             members
                 .into_iter()
                 .map(|(name, value)| {
-                    let value = redacted(&inner(&name), value);
+                    let value = redacting(&inner(&name), value, sensitive);
                     (name, value)
                 })
                 .collect(),
@@ -507,7 +527,7 @@ pub fn redacted(at: &[String], value: Value) -> Value {
             items
                 .into_iter()
                 .enumerate()
-                .map(|(index, value)| redacted(&inner(&index.to_string()), value))
+                .map(|(index, value)| redacting(&inner(&index.to_string()), value, sensitive))
                 .collect(),
         ),
         other => other,

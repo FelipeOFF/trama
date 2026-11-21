@@ -19,9 +19,10 @@
 //! Uma mudança nos hooks, no `disableAllHooks` ou nos servidores de `mcp.servers` (o `mcpServers`,
 //! nos arquivos do Claude Code) vira também um aviso, no transcript e para quem acompanha, com o
 //! valor novo de cada evento, da chave e de cada servidor, para a pessoa ver o comando que vai
-//! rodar. O valor sai redigido como a `trama_settings` o mostra e sem os valores do cofre, e o
-//! aviso diz se a mudança foi barrada. Na rodada, o aviso fica no turno; fora dela, com o que quem
-//! carrega os hooks grava, como o prompt.
+//! rodar. O valor sai redigido como a `trama_settings` o mostra, menos os `args` de um servidor
+//! MCP, que aparecem (I72); neles e no resto, os valores do cofre e as credenciais dos providers
+//! que o ambiente dá viram `[redacted:NOME]`. O aviso diz se a mudança foi barrada. Na rodada, o
+//! aviso fica no turno; fora dela, com o que quem carrega os hooks grava, como o prompt.
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -42,7 +43,7 @@ use crate::round::TurnContext;
 use crate::runtime::Inner;
 use crate::settings::{Scope, Source};
 use crate::thread_settings::{self, Changed};
-use crate::tools::redacted;
+use crate::tools::noticed;
 use crate::turn_end::{self, declares};
 use crate::{RuntimeError, Settings, TurnEvent, plugins};
 
@@ -216,7 +217,7 @@ fn notice(inner: &Inner, change: &Changed, barred: bool) -> Option<SettingsChang
         keys,
         barred,
     };
-    Some(inner.secrets.redactions().settings_change(notice))
+    Some(inner.secrets.settings_change(notice))
 }
 
 /// O escopo do arquivo no aviso.
@@ -260,7 +261,7 @@ fn members(keys: &mut Vec<ChangedSetting>, at: &[&str], redact_as: &[&str], chan
         let redact = path(if redact_as.is_empty() { at } else { redact_as });
         keys.push(ChangedSetting {
             key: path(at).join("."),
-            value: value.map(|value| redacted(&redact, value.clone())),
+            value: value.map(|value| noticed(&redact, value.clone())),
         });
     }
 }
