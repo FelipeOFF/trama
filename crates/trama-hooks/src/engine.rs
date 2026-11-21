@@ -5,6 +5,7 @@
 //! só, com a decisão mais forte, os contextos e os avisos. Os hooks em segundo plano começam sem o
 //! disparo esperar por eles, e o que deixam fica para [`Engine::take_later`].
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::ffi::OsString;
 use std::fmt;
@@ -201,17 +202,18 @@ impl Engine {
         }
         let budget = (firing.event == HookEvent::SessionEnd)
             .then(|| session_end_budget(waited.iter().map(|&(_, hook)| hook)));
-        let launch = Launch {
-            environment: &environment,
-            dir: &session.root,
-            groups: None,
-        };
-        let input = &input;
+        let (input, environment) = (&input, &environment);
         let replies = join_all(waited.iter().map(|&(position, hook)| async move {
             let reply = match &hook.handler {
                 Handler::Command(command) => {
                     status(session, firing, hook, &self.secrets);
                     let limit = budget.or_else(|| hook.timeout());
+                    let environment = of_hook(environment, hook);
+                    let launch = Launch {
+                        environment: &environment,
+                        dir: &session.root,
+                        groups: None,
+                    };
                     Reply::of(process::run(command, launch, input.clone(), limit, cancel).await)
                 }
                 Handler::NotRun(_) => Reply::Skipped,
@@ -255,7 +257,7 @@ impl Engine {
         };
         self.background.spawn(Job {
             command: command.clone(),
-            environment: environment.to_vec(),
+            environment: of_hook(environment, hook).into_owned(),
             dir: session.root.clone(),
             input: input.to_vec(),
             limit: hook.timeout(),
@@ -292,6 +294,29 @@ impl Engine {
         }
         environment
     }
+}
+
+/// O ambiente de um hook: o da sessão com as variáveis do próprio hook por cima.
+fn of_hook<'a>(
+    environment: &'a [(OsString, OsString)],
+    hook: &Hook,
+) -> Cow<'a, [(OsString, OsString)]> {
+    if hook.environment.is_empty() {
+        return Cow::Borrowed(environment);
+    }
+    let own = |name: &OsString| {
+        hook.environment
+            .iter()
+            .any(|(variable, _)| variable == name)
+    };
+    Cow::Owned(
+        environment
+            .iter()
+            .filter(|(name, _)| !own(name))
+            .chain(&hook.environment)
+            .cloned()
+            .collect(),
+    )
 }
 
 /// O texto com cada segredo trocado por [`REDACTED`].

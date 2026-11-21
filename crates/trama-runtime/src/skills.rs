@@ -16,6 +16,7 @@ use trama_extensions::skills::DEFAULT_DIRECTORIES;
 use trama_extensions::{Catalog, Homes, Skill, SkillDirectory, SkillProblem};
 
 use crate::bridge::Bridge;
+use crate::plugins::PluginSettings;
 use crate::runtime::Inner;
 use crate::tools::{ToolSet, skill};
 use crate::{Runtime, RuntimeError, Settings, SettingsError, system_prompt};
@@ -36,7 +37,8 @@ const FALLBACK_WINDOW: u64 = 200_000;
 const CHARS_PER_TOKEN: f64 = 4.0;
 
 const INTRO: &str = "Skills are folders of instructions for specific kinds of tasks, from the \
-                     person's own folders (`personal`) or from the project (`project`). When a \
+                     person's own folders (`personal`), from the project (`project`) or from a \
+                     Claude Code plugin (`plugin`, named `plugin:skill`). When a \
                      task matches the description of a skill below, load the skill with the \
                      `skill` tool before starting the task, then follow its instructions. Only \
                      the skills listed here are available.";
@@ -48,11 +50,14 @@ pub struct SkillSettings {
     pub directories: Vec<String>,
     /// A fração da janela de [`LISTING_BUDGET_SETTING`].
     pub listing_budget: f64,
+    /// Os plugins de onde vêm skills e commands; `None` com as fontes do Claude Code desligadas.
+    pub plugins: Option<PluginSettings>,
 }
 
 impl SkillSettings {
     pub fn read(settings: &Settings) -> Result<Self, SettingsError> {
         Ok(Self {
+            plugins: PluginSettings::read(settings),
             directories: settings.get(DIRECTORIES_SETTING)?.unwrap_or_else(|| {
                 DEFAULT_DIRECTORIES
                     .iter()
@@ -173,17 +178,23 @@ pub async fn for_turn(
     Ok((skills, section))
 }
 
-/// O catálogo das pastas das settings, com as do projeto procuradas em cada raiz, lido fora do
-/// runtime async.
+/// O catálogo das pastas das settings, com as do projeto procuradas em cada raiz, e o dos plugins
+/// habilitados para o checkout da primeira raiz, lido fora do runtime async.
 pub async fn load(
     inner: &Inner,
     settings: &SkillSettings,
     roots: Vec<PathBuf>,
 ) -> Result<Catalog, RuntimeError> {
     let directories = settings.directories(inner.home.as_deref());
+    let (plugins, home) = (settings.plugins.clone(), inner.home.clone());
     tokio::task::spawn_blocking(move || {
+        let checkout = roots.first().map(PathBuf::as_path);
         let roots: Vec<&Path> = roots.iter().map(PathBuf::as_path).collect();
-        Catalog::load(&directories, &roots)
+        let mut catalog = Catalog::load(&directories, &roots);
+        if let Some(plugins) = plugins {
+            catalog.add_plugins(plugins.load(home.as_deref(), checkout).enabled());
+        }
+        catalog
     })
     .await
     .map_err(|_| RuntimeError::Stopped)

@@ -123,6 +123,7 @@ mod model;
 mod nested;
 mod options;
 mod owner;
+mod plugins;
 mod projection;
 mod prompt_submit;
 mod provider_turn;
@@ -171,6 +172,7 @@ pub use model::{
     ModelSpecError,
 };
 pub use options::Options;
+pub use plugins::ENABLED_PLUGINS_SETTING;
 pub use provider_turn::AUTO_RESUME_SETTING;
 pub use runtime::{Runtime, WorkspaceOpened};
 pub use settings::{
@@ -191,6 +193,8 @@ pub use trama_acp::{
 pub use trama_core::{CompactionMethod, ThreadMetadata};
 pub use trama_db::{OpenWarning, Opened, SyncWarning, Transcript, TurnRecord};
 pub use trama_extensions::{Catalog as SkillCatalog, Skill, SkillProblem, SkillSource};
-pub use trama_extensions::{HookCatalog, HookOrigin, SourcedHook};
+pub use trama_extensions::{
+    HookCatalog, HookOrigin, Plugin, PluginOption, PluginProblem, Plugins, SourcedHook,
+};
 pub use trama_llm::{CancellationToken, Effort};
 pub use turn::{Prompt, Sent, TurnEvent, TurnHandle, TurnOutcome};

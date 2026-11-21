@@ -8,6 +8,7 @@
 //! grupo. Um evento, um matcher ou um hook que não vale fica de fora com um problema, e o resto do
 //! bloco vale. Num evento sem matcher, o matcher do grupo é ignorado, como no Claude Code.
 
+use std::ffi::OsString;
 use std::time::Duration;
 
 use serde::Deserialize;
@@ -58,6 +59,9 @@ pub struct Hook {
     pub once: bool,
     /// A chave do hook: dois hooks com a mesma chave são o mesmo hook e rodam uma vez num disparo.
     pub identity: Identity,
+    /// As variáveis que o hook ganha por cima das da sessão, como as do plugin de onde ele vem.
+    /// Um hook lido de um bloco `hooks` não tem nenhuma; quem o soma às fontes as põe.
+    pub environment: Vec<(OsString, OsString)>,
 }
 
 /// O que uma falha do hook (não começar, outro código, fim do prazo, saída inválida) faz.
@@ -394,6 +398,7 @@ impl RawHandler {
             on_failure,
             once: self.once,
             identity,
+            environment: Vec::new(),
             handler: self.into_handler()?,
         })
     }

@@ -33,6 +33,8 @@ pub enum Command {
     Skills(SkillsArgs),
     /// Mostra os hooks que um turno no diretório atual rodaria, com a origem de cada um.
     Hooks(HooksArgs),
+    /// Mostra os plugins que o Claude Code instalou, se estão ligados e o que cada um traz.
+    Plugins(PluginsArgs),
 }
 
 #[derive(Debug, Args)]
@@ -127,6 +129,25 @@ pub enum HooksCommand {
     /// diretório atual rodaria, da fonte que vale mais para a que vale menos, com o evento, o
     /// matcher, o tipo e a origem de cada um. Um hook igual a outro anterior roda uma vez com ele.
     /// O que ficou de fora sai no stderr. Só lê.
+    List {
+        /// Imprime a lista em JSON.
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Debug, Args)]
+pub struct PluginsArgs {
+    #[command(subcommand)]
+    pub command: PluginsCommand,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum PluginsCommand {
+    /// Os plugins que o Claude Code instalou para o checkout atual, em ordem de id, com se estão
+    /// ligados e onde isso foi decidido, a versão, a pasta e o que cada um traz: hooks, skills e
+    /// commands, servidores MCP e os agents, que o Trama não carrega. O que ficou de fora sai no
+    /// stderr. Só lê: o Trama não instala nem habilita plugin.
     List {
         /// Imprime a lista em JSON.
         #[arg(long)]

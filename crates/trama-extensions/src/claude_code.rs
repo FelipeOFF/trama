@@ -1,9 +1,10 @@
-//! Os arquivos de settings do Claude Code de onde vêm hooks (I05 do grill do M4b): o
-//! `~/.claude/settings.json` da pessoa e o `.claude/settings.json` e o
-//! `.claude/settings.local.json` do checkout.
+//! Os arquivos de settings do Claude Code de onde vêm hooks e plugins (I05 e I15 do grill do M4b).
 //!
-//! Desses arquivos o Trama só lê o `hooks` e o `disableAllHooks`. O resto deles é do Claude Code e
-//! não passa pelo schema das settings do Trama.
+//! São o `~/.claude/settings.json` da pessoa e o `.claude/settings.json` e o
+//! `.claude/settings.local.json` do checkout.
+//! Desses arquivos o Trama só lê o `hooks`, o `disableAllHooks`, o `enabledPlugins` e, no do
+//! usuário, o `pluginConfigs`. O resto deles é do Claude Code e não passa pelo schema das settings
+//! do Trama.
 
 use std::fmt;
 use std::io;
@@ -18,6 +19,12 @@ pub const HOOKS: &str = "hooks";
 
 /// A chave que desliga todos os hooks, no Claude Code e no Trama.
 pub const DISABLE_ALL_HOOKS: &str = "disableAllHooks";
+
+/// A chave que liga e desliga cada plugin pelo id, no Claude Code e no Trama.
+pub const ENABLED_PLUGINS: &str = "enabledPlugins";
+
+/// A chave das opções que a pessoa deu a cada plugin, no `~/.claude/settings.json`.
+pub const PLUGIN_CONFIGS: &str = "pluginConfigs";
 
 /// Os arquivos de settings do Claude Code de um checkout que existem e valem, do que vale mais
 /// para o que vale menos, como no Claude Code: o local, o do projeto e o do usuário.
@@ -118,6 +125,34 @@ impl ClaudeSettings {
             .collect()
     }
 
+    /// O `enabledPlugins` de cada arquivo que o define, do que vale menos para o que vale mais,
+    /// com o arquivo.
+    pub fn enabled_plugins(&self) -> Vec<(&Path, &Value)> {
+        self.files
+            .iter()
+            .rev()
+            .filter_map(|(origin, values)| {
+                values
+                    .get(ENABLED_PLUGINS)
+                    .map(|enabled| (origin.file().as_path(), enabled))
+            })
+            .collect()
+    }
+
+    /// As opções que a pessoa deu ao plugin `id`, que o Claude Code guarda em
+    /// `pluginConfigs.<id>.options` do `~/.claude/settings.json`.
+    pub fn plugin_options(&self, id: &str) -> Option<&Map<String, Value>> {
+        let (_, values) = self
+            .files
+            .iter()
+            .find(|(origin, _)| matches!(origin, HookOrigin::ClaudeUser(_)))?;
+        values
+            .get(PLUGIN_CONFIGS)?
+            .get(id)?
+            .get("options")?
+            .as_object()
+    }
+
     /// O que ficou de fora dos arquivos.
     pub fn problems(&self) -> &[ClaudeProblem] {
         &self.problems
@@ -125,7 +160,7 @@ impl ClaudeSettings {
 }
 
 /// O objeto JSON de um arquivo, `None` quando ele não existe, ou por que ele não vale.
-fn read(file: &Path) -> Result<Option<Map<String, Value>>, String> {
+pub(crate) fn read(file: &Path) -> Result<Option<Map<String, Value>>, String> {
     let text = match std::fs::read_to_string(file) {
         Ok(text) => text,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
