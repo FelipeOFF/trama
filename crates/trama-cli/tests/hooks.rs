@@ -88,3 +88,83 @@ async fn a_hook_that_blocks_the_terminal_shows_on_stderr_and_stays_in_the_thread
         stdout(&shown)
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_status_message_shows_on_stderr_and_the_async_hooks_still_running_die_with_trama_run() {
+    let server = TestServer::start().await;
+    server.reply(Reply::sse(
+        message_start("msg_1", 12)
+            + &tool_use_block(0, "toolu_1", "terminal", &json!({ "command": "echo oi" }))
+            + &message_end("tool_use", 7),
+    ));
+    server.reply(Reply::sse(
+        message_start("msg_2", 12)
+            + &tool_use_block(0, "toolu_2", "terminal", &json!({ "command": "echo dois" }))
+            + &message_end("tool_use", 7),
+    ));
+    server.reply(Reply::sse(
+        message_start("msg_3", 12) + &text_block(0, &["Pronto."]) + &message_end("end_turn", 3),
+    ));
+    let cli = Cli::new();
+    let pid = cli.dir.path().join("pid");
+    fs::create_dir_all(cli.instance()).unwrap();
+    // A segunda chamada espera o hook em segundo plano da primeira começar.
+    fs::write(
+        cli.instance().join("settings.json"),
+        json!({ "hooks": {
+            "PreToolUse": [{ "matcher": "Bash", "hooks": [
+                {
+                    "type": "command",
+                    "command": "true",
+                    "statusMessage": "Conferindo o comando",
+                    "if": "Bash(echo oi)",
+                },
+                {
+                    "type": "command",
+                    "command": format!("while [ ! -s '{}' ]; do sleep 0.05; done", pid.display()),
+                    "if": "Bash(echo dois)",
+                },
+            ] }],
+            "PostToolUse": [{ "matcher": "Bash", "hooks": [{
+                "type": "command",
+                "command": format!("echo $$ > '{}'; exec sleep 60", pid.display()),
+                "async": true,
+                "if": "Bash(echo oi)",
+            }] }],
+        } })
+        .to_string(),
+    )
+    .unwrap();
+
+    let run = output(cli.trama(&server).args(["run", "Diga oi"])).await;
+
+    assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
+    assert!(
+        stderr(&run)
+            .lines()
+            .any(|line| line
+                == "· hook PreToolUse em Bash `true` está rodando: Conferindo o comando"),
+        "{}",
+        stderr(&run)
+    );
+    let pid = fs::read_to_string(&pid).unwrap();
+    let alive = || {
+        std::process::Command::new("kill")
+            .args(["-0", pid.trim()])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap()
+            .success()
+    };
+    for _ in 0..50 {
+        if !alive() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert!(
+        !alive(),
+        "o hook em segundo plano {} sobreviveu ao trama run",
+        pid.trim()
+    );
+}

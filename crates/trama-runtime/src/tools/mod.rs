@@ -146,6 +146,8 @@ pub struct ToolOutput {
     pub(crate) hook_context: Vec<String>,
     /// Os avisos dos hooks da chamada, gravados com o resultado.
     pub(crate) hook_notices: Vec<trama_core::HookNotice>,
+    /// Se um hook da chamada pediu para o agente parar (`continue: false`).
+    pub(crate) hook_halted: bool,
 }
 
 impl ToolOutput {
@@ -157,6 +159,7 @@ impl ToolOutput {
             touched: Vec::new(),
             hook_context: Vec::new(),
             hook_notices: Vec::new(),
+            hook_halted: false,
         }
     }
 
@@ -168,6 +171,7 @@ impl ToolOutput {
             touched: Vec::new(),
             hook_context: Vec::new(),
             hook_notices: Vec::new(),
+            hook_halted: false,
         }
     }
 

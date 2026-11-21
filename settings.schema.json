@@ -524,28 +524,28 @@
         },
         "shell": {
           "enum": ["bash", "powershell"],
-          "description": "O shell da forma shell."
+          "description": "O shell da forma shell: `bash -c` ou `pwsh -Command`. Ignorado com `args`."
         },
         "async": {
           "type": "boolean",
-          "description": "Roda em segundo plano, sem segurar o evento."
+          "description": "No `command`, roda em segundo plano, sem o evento esperar, sem prazo e sem decidir nada; o `additionalContext` e o `systemMessage` chegam ao modelo no request seguinte da thread, e o hook que ainda roda morre no fim do processo."
         },
         "asyncRewake": {
           "type": "boolean",
-          "description": "Roda em segundo plano e acorda o turno com o exit 2."
+          "description": "No `command`, roda em segundo plano, com o prazo do `timeout`; o exit 2 manda o stderr, ou o stdout sem stderr, ao modelo no request seguinte da thread."
         },
         "onFailure": {
           "enum": ["continue", "block"],
-          "description": "O que uma falha do hook faz: deixa seguir ou vale como o exit 2."
+          "description": "O que uma falha do hook (não começar, outro código sem JSON, sinal, fim do prazo, saída inválida) faz: `continue` deixa seguir; `block` vale como o exit 2 do evento, menos no `Stop` e nos hooks em segundo plano."
         },
         "timeout": {
           "type": "number",
           "minimum": 0,
-          "description": "O tempo máximo do hook, em segundos; 600 no `command`."
+          "description": "O tempo máximo do hook, em segundos. Padrão: 600 no `command`, no `http` e no `mcp_tool` (30 no `UserPromptSubmit`, no `PreModelSwitch` e no `PostModelSwitch`, 10 no `MessageDisplay`), 30 no `prompt` e 60 no `agent`. Os hooks do `SessionEnd` dividem 1,5 s, ou o maior `timeout` deles, até 60 s. O `async` não tem prazo."
         },
         "statusMessage": {
           "type": "string",
-          "description": "O texto mostrado enquanto o hook roda."
+          "description": "O texto que o `trama run` mostra no stderr quando o hook começa a rodar."
         },
         "once": {
           "type": "boolean",
@@ -553,7 +553,7 @@
         },
         "if": {
           "type": "string",
-          "description": "Uma regra de permissão, como `Bash(git *)`, que filtra a chamada nos eventos de tool."
+          "description": "Uma regra de permissão do Claude Code, como `Bash(git *)` ou `Edit(*.ts)`: o hook só roda quando a chamada casa. Vale nos eventos de tool; em outro evento, o hook com `if` não roda."
         },
         "url": {
           "type": "string",
