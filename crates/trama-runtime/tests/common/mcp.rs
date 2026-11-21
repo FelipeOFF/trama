@@ -92,6 +92,24 @@ impl FakeServer {
         self
     }
 
+    /// Acrescenta um prompt com este roteiro (`name`, `description`, `arguments`, `messages`), e
+    /// com ele a capability `prompts`.
+    pub fn prompt(mut self, prompt: Value) -> Self {
+        let prompts = self
+            .script
+            .as_object_mut()
+            .unwrap()
+            .entry("prompts")
+            .or_insert_with(|| json!([]));
+        prompts.as_array_mut().unwrap().push(prompt);
+        self
+    }
+
+    /// Os prompts que o servidor devolveu, com o nome e os argumentos de cada pedido.
+    pub fn prompts(&self) -> Vec<Value> {
+        self.recorded("prompts.jsonl")
+    }
+
     /// Declara a capability `resources`, ainda sem nenhum resource.
     pub fn without_resources(mut self) -> Self {
         self.offers_resources();

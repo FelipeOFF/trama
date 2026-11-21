@@ -157,6 +157,12 @@ impl Skill {
     }
 }
 
+/// Os argumentos de um `/nome args` em palavras, como no `$N` do corpo de uma skill: as aspas e a
+/// barra do shell agrupam e guardam o texto.
+pub fn split_arguments(args: &str) -> Vec<String> {
+    arguments::split(args)
+}
+
 /// Algo errado numa pasta de skills ou num `SKILL.md`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SkillProblem {

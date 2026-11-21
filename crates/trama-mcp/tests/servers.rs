@@ -597,3 +597,117 @@ async fn a_hook_call_gives_up_on_a_tool_that_stays_silent_past_the_idle_time() {
         )
     );
 }
+
+/// Um servidor com o prompt `revisar`, de dois argumentos, que devolve uma mensagem da pessoa e
+/// uma do assistente.
+fn reviewing() -> Value {
+    json!({"prompts": [{
+        "name": "revisar",
+        "description": "Revisa um PR.",
+        "arguments": [
+            {"name": "pr", "description": "O número do PR.", "required": true},
+            {"name": "foco"},
+        ],
+        "messages": [
+            {"role": "user", "content": {"type": "text", "text": "Revise o PR {pr} com foco em {foco}."}},
+            {"role": "assistant", "content": {"type": "text", "text": "Começo pelos testes."}},
+        ],
+    }]})
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_prompt_is_found_by_name_with_its_arguments() {
+    let fake = Fake::new("fake", &reviewing());
+    let plain = Fake::new("simples", &echo_tools());
+    let (servers, _checkout) = servers(&[&fake, &plain], Timeouts::default());
+
+    let found = trama_mcp::prompt(&servers, "fake", "revisar").await;
+    let missing = trama_mcp::prompt(&servers, "fake", "nada").await;
+    let without = trama_mcp::prompt(&servers, "simples", "revisar").await;
+    let undeclared = trama_mcp::prompt(&servers, "nenhum", "revisar").await;
+
+    assert_eq!(
+        found,
+        Ok(Some(trama_mcp::McpPrompt {
+            name: "revisar".to_owned(),
+            description: Some("Revisa um PR.".to_owned()),
+            arguments: vec![
+                trama_mcp::PromptArgument {
+                    name: "pr".to_owned(),
+                    description: Some("O número do PR.".to_owned()),
+                    required: true,
+                },
+                trama_mcp::PromptArgument {
+                    name: "foco".to_owned(),
+                    description: None,
+                    required: false,
+                },
+            ],
+        }))
+    );
+    assert_eq!(missing, Ok(None));
+    assert_eq!(without, Ok(None));
+    assert_eq!(
+        undeclared,
+        Err("o servidor MCP `nenhum` não está declarado".to_owned())
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_prompt_gets_the_arguments_in_its_fields_and_its_messages_in_order() {
+    let fake = Fake::new("fake", &reviewing());
+    let (servers, checkout) = servers(&[&fake], Timeouts::default());
+    let arguments = BTreeMap::from([
+        ("pr".to_owned(), "42".to_owned()),
+        ("foco".to_owned(), "testes".to_owned()),
+    ]);
+
+    let got = trama_mcp::get_prompt(&servers, "fake", "revisar", &arguments, checkout.path()).await;
+    let refused =
+        trama_mcp::get_prompt(&servers, "fake", "nada", &BTreeMap::new(), checkout.path()).await;
+
+    assert_eq!(
+        got,
+        Ok("Revise o PR 42 com foco em testes.\n\n[assistant]\nComeço pelos testes.".to_owned())
+    );
+    assert_eq!(
+        refused,
+        Err("o servidor MCP `fake` recusou o prompt `nada`: unknown prompt".to_owned())
+    );
+    assert_eq!(
+        fake.recorded("prompts.jsonl"),
+        [
+            json!({"name": "revisar", "arguments": {"pr": "42", "foco": "testes"}}),
+            json!({"name": "nada", "arguments": {}}),
+        ]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_prompt_image_is_saved_as_a_file_of_the_thread() {
+    let fake = Fake::new(
+        "fake",
+        &json!({"prompts": [{
+            "name": "foto",
+            "messages": [
+                {"role": "user", "content": {"type": "image", "data": "aGVsbG8=", "mimeType": "image/png"}},
+            ],
+        }]}),
+    );
+    let (servers, checkout) = servers(&[&fake], Timeouts::default());
+
+    let got = trama_mcp::get_prompt(&servers, "fake", "foto", &BTreeMap::new(), checkout.path())
+        .await
+        .unwrap();
+
+    let saved = fs::read_dir(checkout.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.extension().is_some_and(|extension| extension == "png"))
+        .expect("a imagem não foi gravada");
+    assert_eq!(fs::read(&saved).unwrap(), b"hello");
+    assert!(
+        got.starts_with(&format!("![MCP image]({})", saved.display())),
+        "{got}"
+    );
+}

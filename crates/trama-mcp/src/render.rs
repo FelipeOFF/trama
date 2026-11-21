@@ -9,7 +9,9 @@ use std::path::{Path, PathBuf};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use rmcp::model::{CallToolResult, ContentBlock, ImageContent, ResourceContents};
+use rmcp::model::{
+    CallToolResult, ContentBlock, ImageContent, PromptMessage, ResourceContents, Role,
+};
 use sha2::{Digest, Sha256};
 
 use crate::fence::{fenced, fenced_as};
@@ -79,6 +81,25 @@ fn body(result: CallToolResult, images: &Path) -> Result<String, String> {
     sections.extend(parts.notes);
     if sections.is_empty() {
         return Ok("The MCP tool returned no content.".to_owned());
+    }
+    Ok(sections.join("\n\n"))
+}
+
+/// As mensagens de um prompt como o modelo as lê, na ordem: o texto de cada uma, sem cerca, e a
+/// do assistente marcada com `[assistant]`. Cada imagem vira um arquivo em `images`, com o
+/// caminho e uma nota.
+pub fn prompt_messages(messages: Vec<PromptMessage>, images: &Path) -> Result<String, String> {
+    let mut sections = Vec::with_capacity(messages.len());
+    for message in messages {
+        let parts = Parts::of(vec![message.content]);
+        let mut pieces = parts.texts;
+        pieces.extend(saved(&parts.pictures, images)?);
+        pieces.extend(parts.notes);
+        let text = pieces.join("\n\n");
+        sections.push(match message.role {
+            Role::Assistant => format!("[assistant]\n{text}"),
+            Role::User => text,
+        });
     }
     Ok(sections.join("\n\n"))
 }

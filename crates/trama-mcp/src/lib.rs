@@ -1,7 +1,7 @@
 //! O cliente MCP do Trama, sobre o `rmcp` (I30): os servidores de uma thread, que conectam em
 //! paralelo sem segurar o turno (I34), a busca e a invocação das tools deles (I26), o resultado
-//! como o modelo o lê (I33), os resources que a pessoa anexa e o modelo lê (I45) e a seção do
-//! prompt de sistema com os servidores.
+//! como o modelo o lê (I33), os resources que a pessoa anexa e o modelo lê (I45), os prompts que a
+//! pessoa invoca (I36) e a seção do prompt de sistema com os servidores.
 //!
 //! Um hook `mcp_tool` chama uma tool pelo nome do servidor e da tool, com a resposta em texto.
 //!
@@ -15,6 +15,7 @@ mod connection;
 pub mod fence;
 mod invoke;
 mod prompt;
+mod prompts;
 mod render;
 mod resources;
 mod search;
@@ -26,6 +27,7 @@ pub use config::{Launch, ServerConfig, Timeouts, Transport};
 pub use fence::{fenced, fenced_as};
 pub use invoke::invoke;
 pub use prompt::section as prompt_section;
+pub use prompts::{McpPrompt, PromptArgument, get_prompt, prompt};
 pub use render::{Invoked, MAX_IMAGE_BYTES, MAX_IMAGES};
 pub use resources::{LIST_RESOURCES, READ_RESOURCE, attach};
 pub use search::{MAX_RESULTS, search};

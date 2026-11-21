@@ -11,8 +11,9 @@ use std::time::Duration;
 use http::header::{AUTHORIZATION, HeaderName, HeaderValue};
 use rmcp::model::{
     CallToolRequestParams, CancelledNotificationParam, ClientCapabilities, ClientConfig,
-    ClientRequest, Implementation, JsonObject, ProtocolVersion, ReadResourceRequestParams,
-    ReadResourceResult, Request, RequestId, Resource, ServerResult,
+    ClientRequest, GetPromptRequestParams, GetPromptResult, Implementation, JsonObject, Prompt,
+    ProtocolVersion, ReadResourceRequestParams, ReadResourceResult, Request, RequestId, Resource,
+    ServerResult,
 };
 use rmcp::service::{PeerRequestOptions, RunningService};
 use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
@@ -41,6 +42,8 @@ pub struct Connection {
     pub tools: Vec<McpTool>,
     /// Se o servidor declarou a capability `resources`.
     pub resources: bool,
+    /// Se o servidor declarou a capability `prompts`.
+    pub prompts: bool,
     /// Quanto cada request que não é a chamada de uma tool espera a resposta.
     request: Option<Duration>,
 }
@@ -141,15 +144,45 @@ impl Connection {
                 ))
             })
             .collect();
-        let resources = service
-            .peer_info()
+        let info = service.peer_info();
+        let resources = info
+            .as_ref()
             .is_some_and(|info| info.capabilities.resources.is_some());
+        let prompts = info.is_some_and(|info| info.capabilities.prompts.is_some());
         Ok(Self {
             service,
             tools,
             resources,
+            prompts,
             request: timeouts.request,
         })
+    }
+
+    /// Os prompts que o servidor lista, com todas as páginas.
+    pub async fn list_prompts(&self) -> Result<Vec<Prompt>, String> {
+        within(self.request, self.service.list_all_prompts())
+            .await
+            .map_err(|waited| format!("não listou os prompts em {waited}"))?
+            .map_err(reason)
+    }
+
+    /// O prompt `name` com os argumentos.
+    pub async fn get_prompt(
+        &self,
+        name: &str,
+        arguments: &BTreeMap<String, String>,
+    ) -> Result<GetPromptResult, String> {
+        let mut params = GetPromptRequestParams::new(name);
+        params.arguments = Some(
+            arguments
+                .iter()
+                .map(|(name, value)| (name.clone(), Value::String(value.clone())))
+                .collect(),
+        );
+        within(self.request, self.service.get_prompt(params))
+            .await
+            .map_err(|waited| format!("não respondeu em {waited}"))?
+            .map_err(reason)
     }
 
     /// Os resources que o servidor lista, com todas as páginas.

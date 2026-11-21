@@ -27,8 +27,9 @@ use std::time::Duration;
 
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, CancelledNotificationParam,
-    DiscoverResult, ErrorCode, Implementation, InputRequiredResult, ListResourcesResult,
-    ListToolsResult, PaginatedRequestParams, ProgressNotificationParam, ProtocolVersion,
+    DiscoverResult, ErrorCode, GetPromptRequestParams, GetPromptResponse, GetPromptResult,
+    Implementation, InputRequiredResult, ListPromptsResult, ListResourcesResult, ListToolsResult,
+    PaginatedRequestParams, ProgressNotificationParam, Prompt, PromptsCapability, ProtocolVersion,
     ReadResourceRequestParams, ReadResourceResponse, ReadResourceResult, Resource,
     ResourceContents, ServerCapabilities, ServerConfig, Tool,
 };
@@ -59,6 +60,10 @@ struct Script {
     /// capability `resources`.
     #[serde(default)]
     resources: Option<Vec<ScriptedResource>>,
+    /// Os prompts que o servidor lista e devolve. Com a lista, mesmo vazia, ele declara a
+    /// capability `prompts`.
+    #[serde(default)]
+    prompts: Option<Vec<ScriptedPrompt>>,
     /// O servidor é da era do `initialize`: não conhece o `server/discover` da revisão
     /// 2026-07-28.
     #[serde(default)]
@@ -87,6 +92,20 @@ struct ScriptedResource {
     text: Option<String>,
     #[serde(default)]
     blob: Option<String>,
+}
+
+/// Um prompt do roteiro: os `arguments` como a listagem os mostra e as `messages` que ele
+/// devolve, como vão no fio, com cada `{argumento}` dos textos trocado pelo valor recebido.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ScriptedPrompt {
+    name: String,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
+    arguments: Vec<Value>,
+    #[serde(default)]
+    messages: Vec<Value>,
 }
 
 /// Uma tool do roteiro.
@@ -142,7 +161,7 @@ struct Fake {
 
 impl ServerHandler for Fake {
     fn get_info(&self) -> ServerConfig {
-        let capabilities = if self.script.resources.is_some() {
+        let mut capabilities = if self.script.resources.is_some() {
             ServerCapabilities::builder()
                 .enable_tools()
                 .enable_resources()
@@ -150,6 +169,9 @@ impl ServerHandler for Fake {
         } else {
             ServerCapabilities::builder().enable_tools().build()
         };
+        if self.script.prompts.is_some() {
+            capabilities.prompts = Some(PromptsCapability::default());
+        }
         let mut info = ServerConfig::new(capabilities);
         info.server_info = Implementation::new("trama-mcp-fake-server", "0.0.0");
         info
@@ -284,6 +306,50 @@ impl ServerHandler for Fake {
         Ok(ReadResourceResult::new(vec![contents]).into())
     }
 
+    async fn list_prompts(
+        &self,
+        _: Option<PaginatedRequestParams>,
+        _: RequestContext<RoleServer>,
+    ) -> Result<ListPromptsResult, ErrorData> {
+        let prompts = self
+            .prompts()
+            .iter()
+            .map(|prompt| {
+                let arguments = serde_json::from_value(Value::Array(prompt.arguments.clone()))
+                    .map_err(|error| ErrorData::internal_error(error.to_string(), None))?;
+                Ok(Prompt::new(
+                    prompt.name.clone(),
+                    prompt.description.clone(),
+                    Some(arguments),
+                ))
+            })
+            .collect::<Result<Vec<_>, ErrorData>>()?;
+        Ok(ListPromptsResult::with_all_items(prompts))
+    }
+
+    async fn get_prompt(
+        &self,
+        request: GetPromptRequestParams,
+        _: RequestContext<RoleServer>,
+    ) -> Result<GetPromptResponse, ErrorData> {
+        let arguments = request.arguments.clone().unwrap_or_default();
+        record(
+            &self.dir.join("prompts.jsonl"),
+            &json!({"name": request.name, "arguments": arguments}),
+        );
+        let Some(prompt) = self
+            .prompts()
+            .iter()
+            .find(|prompt| prompt.name == request.name)
+        else {
+            return Err(ErrorData::invalid_params("unknown prompt", None));
+        };
+        let messages = filled(Value::Array(prompt.messages.clone()), &arguments);
+        let messages = serde_json::from_value(messages)
+            .map_err(|error| ErrorData::internal_error(error.to_string(), None))?;
+        Ok(GetPromptResponse::Complete(GetPromptResult::new(messages)))
+    }
+
     async fn on_cancelled(
         &self,
         notification: CancelledNotificationParam,
@@ -299,6 +365,32 @@ impl ServerHandler for Fake {
 impl Fake {
     fn resources(&self) -> &[ScriptedResource] {
         self.script.resources.as_deref().unwrap_or_default()
+    }
+
+    fn prompts(&self) -> &[ScriptedPrompt] {
+        self.script.prompts.as_deref().unwrap_or_default()
+    }
+}
+
+/// O valor com cada `{nome}` dos textos, em qualquer nível, trocado pelo argumento `nome`.
+fn filled(value: Value, arguments: &Map<String, Value>) -> Value {
+    match value {
+        Value::String(text) => Value::String(arguments.iter().fold(text, |text, (name, value)| {
+            text.replace(&format!("{{{name}}}"), value.as_str().unwrap_or_default())
+        })),
+        Value::Array(items) => Value::Array(
+            items
+                .into_iter()
+                .map(|item| filled(item, arguments))
+                .collect(),
+        ),
+        Value::Object(fields) => Value::Object(
+            fields
+                .into_iter()
+                .map(|(key, item)| (key, filled(item, arguments)))
+                .collect(),
+        ),
+        other => other,
     }
 }
 

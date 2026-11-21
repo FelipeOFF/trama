@@ -210,6 +210,24 @@ impl Server {
     }
 }
 
+/// O servidor `name` e a conexão dele, depois de ele terminar de conectar, ou, para a pessoa, por
+/// que ele não está disponível.
+pub async fn connected(
+    servers: &Servers,
+    name: &str,
+) -> Result<(Arc<Server>, Arc<Connection>), String> {
+    let server = servers
+        .server(name)
+        .ok_or_else(|| format!("o servidor MCP `{name}` não está declarado"))?;
+    match servers.settle(&server).await {
+        State::Ready(connection) => Ok((server, connection)),
+        State::Failed(reason) => Err(format!(
+            "o servidor MCP `{name}` não está conectado: {reason}"
+        )),
+        State::Connecting => Err(format!("o servidor MCP `{name}` não está conectado")),
+    }
+}
+
 /// O erro de um servidor pedido pelo nome que não está declarado, com os que estão.
 pub fn unknown_server(name: &str, declared: &[(String, State)]) -> String {
     let names: Vec<_> = declared
