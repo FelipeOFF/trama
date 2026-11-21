@@ -1,17 +1,21 @@
 //! O `ConfigChange` no turno de provider (I42 e I46 do grill do M4b).
 //!
 //! No começo de cada rodada, o turno relê as settings (H53), e cada arquivo de settings da thread
-//! que mudou para outra versão que vale dispara o `ConfigChange`, com o `source` do Claude Code
-//! (`user_settings` no arquivo da instância, `project_settings` no do workspace) e o `file_path`. A
-//! mudança pode vir da `trama_settings`, de uma edição de arquivo do agente ou da pessoa. Os hooks
-//! que decidem são os da versão de antes, para uma mudança que desliga os hooks, ou que tira o
-//! hook que a barraria, não escapar dele. Um bloqueio mantém a versão anterior do arquivo, com um
-//! aviso, até o arquivo mudar de novo.
+//! que mudou para outra versão que vale dispara o `ConfigChange`, com o `source` do Claude Code e o
+//! `file_path`. O `source` é `user_settings` no arquivo da instância, no `~/.claude/settings.json` e
+//! no `mcpServers` do topo do `~/.claude.json`; `project_settings` no do workspace, no
+//! `.claude/settings.json` e no `.mcp.json`; e `local_settings` no `.claude/settings.local.json` e
+//! no escopo local do `~/.claude.json`, como os escopos do Claude Code. Dos arquivos do Claude Code
+//! conta só a parte que o Trama lê. A mudança pode vir da `trama_settings`, de uma edição de
+//! arquivo do agente ou da pessoa. Os hooks que decidem são os da versão de antes, para uma
+//! mudança que desliga os hooks, ou que tira o hook que a barraria, não escapar dele. Um bloqueio
+//! mantém a versão anterior do arquivo, com um aviso, até o arquivo mudar de novo.
 //!
-//! Uma mudança nos hooks, no `disableAllHooks` ou nos servidores de `mcp.servers` vira também um
-//! aviso, no transcript e para quem acompanha o turno, com o valor novo de cada evento, da chave e
-//! de cada servidor, para a pessoa ver o comando que vai rodar. O valor sai redigido como a
-//! `trama_settings` o mostra e sem os valores do cofre, e o aviso diz se a mudança foi barrada.
+//! Uma mudança nos hooks, no `disableAllHooks` ou nos servidores de `mcp.servers` (o `mcpServers`,
+//! nos arquivos do Claude Code) vira também um aviso, no transcript e para quem acompanha o turno,
+//! com o valor novo de cada evento, da chave e de cada servidor, para a pessoa ver o comando que
+//! vai rodar. O valor sai redigido como a `trama_settings` o mostra e sem os valores do cofre, e o
+//! aviso diz se a mudança foi barrada.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -20,11 +24,12 @@ use serde_json::{Map, Value};
 use trama_core::{
     ChangedSetting, ContentBlock, HookEvent, Role, SettingsChange, SettingsChangeScope,
 };
+use trama_extensions::ClaudeFile;
 use trama_hooks::{Firing, Outcome};
 
 use crate::hooks::{self, DISABLE_ALL_HOOKS_SETTING, HOOKS_SETTING, Hooks};
 use crate::round::TurnContext;
-use crate::settings::{Changed, Scope};
+use crate::settings::{Changed, Scope, Source};
 use crate::tools::redacted;
 use crate::turn_end::{self, declares};
 use crate::{RuntimeError, Settings, TurnEvent};
@@ -37,7 +42,7 @@ pub async fn perceive(
     changed: Vec<Changed>,
 ) -> Result<Settings, RuntimeError> {
     let before = changed.iter().fold(settings.clone(), |before, change| {
-        before.replacing(&change.file, &change.previous)
+        before.replacing(&change.source, &change.file, &change.previous)
     });
     let hooks = deciding(context, &before).await?;
     for change in changed {
@@ -48,11 +53,8 @@ pub async fn perceive(
         let barred = outcome.refusal.is_some();
         if barred {
             tracing::warn!(file = %change.file.display(), "a ConfigChange hook barred a settings change; keeping the previous version");
-            context
-                .inner
-                .live
-                .revert(&change.file, change.previous.clone());
-            settings = settings.replacing(&change.file, &change.previous);
+            context.inner.live.revert(&change);
+            settings = settings.replacing(&change.source, &change.file, &change.previous);
             context.notify(TurnEvent::SettingsRejected {
                 problems: vec![format!(
                     "um hook ConfigChange barrou a mudança em {}",
@@ -107,7 +109,7 @@ async fn deciding(context: &TurnContext, before: &Settings) -> Result<Option<Hoo
 /// quando nenhum deles mudou.
 fn notice(context: &TurnContext, change: &Changed, barred: bool) -> Option<SettingsChange> {
     let mut keys = Vec::new();
-    members(&mut keys, &[HOOKS_SETTING], change);
+    members(&mut keys, &[HOOKS_SETTING], &[], change);
     let flag = |values: &Map<String, Value>| values.get(DISABLE_ALL_HOOKS_SETTING).cloned();
     let disabled = flag(&change.current);
     if flag(&change.previous) != disabled {
@@ -116,25 +118,43 @@ fn notice(context: &TurnContext, change: &Changed, barred: bool) -> Option<Setti
             value: disabled,
         });
     }
-    members(&mut keys, &["mcp", "servers"], change);
+    members(&mut keys, &["mcp", "servers"], &[], change);
+    members(&mut keys, &[MCP_SERVERS], &["mcp", "servers"], change);
     if keys.is_empty() {
         return None;
     }
-    let scope = match change.scope {
-        Scope::Instance => SettingsChangeScope::Instance,
-        Scope::Workspace => SettingsChangeScope::Workspace,
-    };
     let notice = SettingsChange {
         file: change.file.clone(),
-        scope,
+        scope: scope(&change.source),
         keys,
         barred,
     };
     Some(context.inner.secrets.redactions().settings_change(notice))
 }
 
-/// Acrescenta cada membro do objeto em `at` que mudou no arquivo, pelo nome, com o valor novo.
-fn members(keys: &mut Vec<ChangedSetting>, at: &[&str], change: &Changed) {
+/// O escopo do arquivo no aviso.
+const fn scope(source: &Source) -> SettingsChangeScope {
+    match source {
+        Source::Trama(Scope::Instance) => SettingsChangeScope::Instance,
+        Source::Trama(Scope::Workspace) => SettingsChangeScope::Workspace,
+        Source::Claude(ClaudeFile::User(_) | ClaudeFile::McpUser(_)) => {
+            SettingsChangeScope::ClaudeUser
+        }
+        Source::Claude(ClaudeFile::Project(_) | ClaudeFile::McpProject(_)) => {
+            SettingsChangeScope::ClaudeProject
+        }
+        Source::Claude(ClaudeFile::Local(_) | ClaudeFile::McpLocal { .. }) => {
+            SettingsChangeScope::ClaudeLocal
+        }
+    }
+}
+
+/// A chave dos servidores nos arquivos do Claude Code.
+const MCP_SERVERS: &str = trama_extensions::mcp::MCP_SERVERS;
+
+/// Acrescenta cada membro do objeto em `at` que mudou no arquivo, pelo nome, com o valor novo,
+/// redigido como o valor de `redact_as` nas settings do Trama, quando ele não é vazio.
+fn members(keys: &mut Vec<ChangedSetting>, at: &[&str], redact_as: &[&str], change: &Changed) {
     let empty = Map::new();
     let object = |values| object(values, at).unwrap_or(&empty);
     let (before, after) = (object(&change.previous), object(&change.current));
@@ -144,14 +164,16 @@ fn members(keys: &mut Vec<ChangedSetting>, at: &[&str], change: &Changed) {
         if before.get(name) == value {
             continue;
         }
-        let path: Vec<String> = at
-            .iter()
-            .map(|part| (*part).to_owned())
-            .chain(std::iter::once(name.clone()))
-            .collect();
+        let path = |at: &[&str]| -> Vec<String> {
+            at.iter()
+                .map(|part| (*part).to_owned())
+                .chain(std::iter::once(name.clone()))
+                .collect()
+        };
+        let redact = path(if redact_as.is_empty() { at } else { redact_as });
         keys.push(ChangedSetting {
-            key: path.join("."),
-            value: value.map(|value| redacted(&path, value.clone())),
+            key: path(at).join("."),
+            value: value.map(|value| redacted(&redact, value.clone())),
         });
     }
 }
@@ -164,9 +186,10 @@ fn object<'a>(values: &'a Map<String, Value>, at: &[&str]) -> Option<&'a Map<Str
 
 /// O disparo do `ConfigChange` de um arquivo, com o `source` no matcher.
 fn firing(change: &Changed) -> Firing {
-    let source = match change.scope {
-        Scope::Instance => "user_settings",
-        Scope::Workspace => "project_settings",
+    let source = match scope(&change.source) {
+        SettingsChangeScope::Instance | SettingsChangeScope::ClaudeUser => "user_settings",
+        SettingsChangeScope::Workspace | SettingsChangeScope::ClaudeProject => "project_settings",
+        SettingsChangeScope::ClaudeLocal => "local_settings",
     };
     let mut fields = Map::new();
     fields.insert("source".to_owned(), source.into());

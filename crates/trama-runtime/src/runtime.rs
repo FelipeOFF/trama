@@ -75,8 +75,9 @@ pub struct Inner {
     pub temp_dir: PathBuf,
     /// As settings dadas na hora, na frente das dos arquivos.
     pub settings: Vec<(String, Value)>,
-    /// A última versão válida de cada arquivo de settings, que os turnos leem (H53).
-    pub live: LiveSettings,
+    /// A última versão válida de cada arquivo de settings, que os turnos leem (H53), e a parte
+    /// que o Trama lê de cada arquivo do Claude Code.
+    pub live: Arc<LiveSettings>,
     /// Os servidores MCP de cada thread que o runtime executou.
     pub mcp: McpThreads,
     /// O motor dos hooks do processo.
@@ -121,10 +122,11 @@ impl Inner {
 
     /// As settings que valem no processo (H53): as da instância com as do workspace nesta raiz,
     /// cada arquivo na versão atual ou, quando ela não vale, na última versão válida, e as dadas na
-    /// hora na frente delas.
+    /// hora na frente delas. Os arquivos do Claude Code também são lidos pelas versões que valem no
+    /// processo.
     pub fn live_settings(&self, workspace_root: Option<&Path>) -> Result<Settings, RuntimeError> {
         let files = self.live.read(self.settings_files(workspace_root))?;
-        Ok(self.given(files))
+        Ok(self.given(files).live_claude(Arc::clone(&self.live)))
     }
 
     /// As settings dos arquivos com as dadas na hora na frente delas.
@@ -189,7 +191,7 @@ impl Runtime {
                 tools: Arc::new(ToolSet::native()),
                 temp_dir: options.temp_dir,
                 settings: options.settings,
-                live: LiveSettings::default(),
+                live: Arc::default(),
                 mcp: McpThreads::default(),
                 hooks,
                 secrets,

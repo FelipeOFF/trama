@@ -5,6 +5,10 @@
 //! Desses arquivos o Trama só lê o `hooks`, o `disableAllHooks`, o `allowedHttpHookUrls`, o
 //! `httpHookAllowedEnvVars`, o `enabledPlugins`, o `disabledMcpjsonServers` e, no do usuário, o
 //! `pluginConfigs`. O resto deles é do Claude Code e não passa pelo schema das settings do Trama.
+//!
+//! [`ClaudeFile`] diz a parte de cada arquivo do Claude Code que o Trama lê, também dos que trazem
+//! servidores MCP ([`crate::mcp::claude_sources`]), para quem guarda a versão de cada um perceber
+//! só a mudança que o Trama vê (I42 do grill do M4b).
 
 use std::fmt;
 use std::io;
@@ -87,33 +91,180 @@ impl fmt::Display for ClaudeProblem {
     }
 }
 
+/// Um arquivo do Claude Code de onde o Trama lê hooks, plugins ou servidores MCP, com a parte dele
+/// que o Trama lê.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum ClaudeFile {
+    /// O `.claude/settings.local.json` do checkout.
+    Local(PathBuf),
+    /// O `.claude/settings.json` do checkout.
+    Project(PathBuf),
+    /// O `~/.claude/settings.json`.
+    User(PathBuf),
+    /// O `projects["<checkout>"].mcpServers` do `~/.claude.json`, o escopo local do MCP.
+    McpLocal { file: PathBuf, checkout: PathBuf },
+    /// O `.mcp.json` da raiz do checkout, o escopo de projeto do MCP.
+    McpProject(PathBuf),
+    /// O `mcpServers` do topo do `~/.claude.json`, o escopo de usuário do MCP.
+    McpUser(PathBuf),
+}
+
+/// As chaves que o Trama lê dos arquivos de settings do Claude Code; o do usuário também tem o
+/// [`PLUGIN_CONFIGS`].
+const READ_KEYS: [&str; 6] = [
+    HOOKS,
+    DISABLE_ALL_HOOKS,
+    ALLOWED_HTTP_HOOK_URLS,
+    HTTP_HOOK_ALLOWED_ENV_VARS,
+    ENABLED_PLUGINS,
+    DISABLED_MCPJSON_SERVERS,
+];
+
+impl ClaudeFile {
+    /// Os arquivos de settings do checkout em `checkout`, quando há um, e, com as pastas pessoais,
+    /// o do usuário, do que vale mais para o que vale menos, como no Claude Code.
+    pub fn settings(homes: Option<&Homes>, checkout: Option<&Path>) -> Vec<Self> {
+        let project = checkout.map(|checkout| checkout.join(".claude"));
+        [
+            project
+                .as_ref()
+                .map(|project| Self::Local(project.join("settings.local.json"))),
+            project
+                .as_ref()
+                .map(|project| Self::Project(project.join("settings.json"))),
+            homes.map(|homes| Self::User(homes.claude_settings())),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
+    }
+
+    /// As fontes MCP do checkout, da mais próxima para a mais distante: o escopo local, o
+    /// `.mcp.json` e o escopo de usuário. Sem checkout, só o escopo de usuário; sem as pastas
+    /// pessoais, só o `.mcp.json`.
+    pub fn mcp(homes: Option<&Homes>, checkout: Option<&Path>) -> Vec<Self> {
+        let json = homes.map(Homes::claude_json);
+        [
+            json.clone()
+                .zip(checkout)
+                .map(|(file, checkout)| Self::McpLocal {
+                    file,
+                    checkout: checkout.to_path_buf(),
+                }),
+            checkout.map(|checkout| Self::McpProject(checkout.join(crate::mcp::PROJECT_FILE))),
+            json.map(Self::McpUser),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
+    }
+
+    /// Os arquivos de settings e depois as fontes MCP.
+    pub fn all(homes: Option<&Homes>, checkout: Option<&Path>) -> Vec<Self> {
+        let mut files = Self::settings(homes, checkout);
+        files.extend(Self::mcp(homes, checkout));
+        files
+    }
+
+    /// O caminho do arquivo.
+    pub fn file(&self) -> &Path {
+        match self {
+            Self::Local(file)
+            | Self::Project(file)
+            | Self::User(file)
+            | Self::McpLocal { file, .. }
+            | Self::McpProject(file)
+            | Self::McpUser(file) => file,
+        }
+    }
+
+    /// O que o Trama lê do que a leitura achou no arquivo: só as chaves dele, nenhuma num
+    /// arquivo que não existe, ou por que o arquivo não vale.
+    pub fn load(&self, read: io::Result<Vec<u8>>) -> ClaudeRead {
+        let bytes = match read {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Map::new()),
+            Err(error) => return Err(format!("não foi possível ler: {error}")),
+        };
+        let text = std::str::from_utf8(&bytes)
+            .map_err(|error| format!("não foi possível ler: {error}"))?;
+        parse(text).map(|values| self.view(values))
+    }
+
+    /// A parte das settings do arquivo que o Trama lê.
+    fn view(&self, mut values: Map<String, Value>) -> Map<String, Value> {
+        let keep = |values: &mut Map<String, Value>, keys: &[&str]| {
+            values.retain(|key, _| keys.contains(&key.as_str()));
+        };
+        match self {
+            Self::Local(_) | Self::Project(_) => keep(&mut values, &READ_KEYS),
+            Self::User(_) => keep(&mut values, &[&READ_KEYS[..], &[PLUGIN_CONFIGS]].concat()),
+            Self::McpProject(_) | Self::McpUser(_) => keep(&mut values, &[crate::mcp::MCP_SERVERS]),
+            Self::McpLocal { checkout, .. } => {
+                values = crate::mcp::local(&values, checkout)
+                    .and_then(|project| project.get(crate::mcp::MCP_SERVERS))
+                    .map(|servers| {
+                        Map::from_iter([(crate::mcp::MCP_SERVERS.to_owned(), servers.clone())])
+                    })
+                    .unwrap_or_default();
+            }
+        }
+        values
+    }
+}
+
+/// A parte que o Trama lê de um arquivo do Claude Code, vazia num arquivo que não existe, ou por
+/// que ele não vale.
+pub type ClaudeRead = Result<Map<String, Value>, String>;
+
+/// Os arquivos do Claude Code de um checkout como uma leitura os achou.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ClaudeFiles {
+    pub files: Vec<(ClaudeFile, ClaudeRead)>,
+}
+
+impl ClaudeFiles {
+    /// Lê agora os arquivos.
+    pub fn read(files: Vec<ClaudeFile>) -> Self {
+        let files = files
+            .into_iter()
+            .map(|file| {
+                let read = file.load(std::fs::read(file.file()));
+                (file, read)
+            })
+            .collect();
+        Self { files }
+    }
+}
+
 impl ClaudeSettings {
     /// Os arquivos do Claude Code do checkout em `checkout`, quando há um, e, com as pastas
-    /// pessoais, o do usuário. Um arquivo que não existe não tem nada; um que não pôde ser lido ou
-    /// não é um objeto JSON fica de fora, com um problema.
+    /// pessoais, o do usuário, lidos agora. Um arquivo que não existe não tem nada; um que não pôde
+    /// ser lido ou não é um objeto JSON fica de fora, com um problema.
     pub fn read(homes: Option<&Homes>, checkout: Option<&Path>) -> Self {
-        let project = checkout.map(|checkout| checkout.join(".claude"));
-        let origins = [
-            project
-                .as_ref()
-                .map(|project| HookOrigin::ClaudeLocal(project.join("settings.local.json"))),
-            project
-                .as_ref()
-                .map(|project| HookOrigin::ClaudeProject(project.join("settings.json"))),
-            homes.map(|homes| HookOrigin::ClaudeUser(homes.claude_settings())),
-        ];
+        Self::of(&ClaudeFiles::read(ClaudeFile::settings(homes, checkout)))
+    }
+
+    /// Os arquivos de settings do Claude Code entre os já lidos.
+    pub fn of(files: &ClaudeFiles) -> Self {
         let mut settings = Self::default();
-        for origin in origins.into_iter().flatten() {
-            let file = origin.file().clone();
-            match read(&file) {
-                Ok(Some(mut values)) => {
-                    settings.problems.extend(repair(&mut values, &file));
+        for (file, read) in &files.files {
+            let origin = match file {
+                ClaudeFile::Local(file) => HookOrigin::ClaudeLocal(file.clone()),
+                ClaudeFile::Project(file) => HookOrigin::ClaudeProject(file.clone()),
+                ClaudeFile::User(file) => HookOrigin::ClaudeUser(file.clone()),
+                _ => continue,
+            };
+            match read {
+                Ok(values) => {
+                    let mut values = values.clone();
+                    settings.problems.extend(repair(&mut values, file.file()));
                     settings.files.push((origin, values));
                 }
-                Ok(None) => {}
-                Err(message) => settings
-                    .problems
-                    .push(ClaudeProblem::File { file, message }),
+                Err(message) => settings.problems.push(ClaudeProblem::File {
+                    file: file.file().to_path_buf(),
+                    message: message.clone(),
+                }),
             }
         }
         settings
@@ -246,8 +397,13 @@ pub(crate) fn read(file: &Path) -> Result<Option<Map<String, Value>>, String> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(format!("não foi possível ler: {error}")),
     };
-    match serde_json::from_str::<Value>(&text) {
-        Ok(Value::Object(values)) => Ok(Some(values)),
+    parse(&text).map(Some)
+}
+
+/// O objeto JSON do texto, ou por que ele não vale.
+fn parse(text: &str) -> Result<Map<String, Value>, String> {
+    match serde_json::from_str::<Value>(text) {
+        Ok(Value::Object(values)) => Ok(values),
         Ok(_) => Err("o arquivo precisa ser um objeto JSON".to_owned()),
         Err(error) => Err(format!("não é um JSON válido: {error}")),
     }

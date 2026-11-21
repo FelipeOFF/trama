@@ -10,7 +10,7 @@ pub mod mcp;
 pub mod plugins;
 pub mod tool_names;
 
-pub use claude_code::{ClaudeProblem, ClaudeSettings};
+pub use claude_code::{ClaudeFile, ClaudeFiles, ClaudeProblem, ClaudeRead, ClaudeSettings};
 pub use homes::Homes;
 pub use hooks::{HookCatalog, HookOrigin, HookProblem, SourcedHook};
 pub use managed::Managed;

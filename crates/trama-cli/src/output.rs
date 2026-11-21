@@ -564,6 +564,9 @@ pub fn settings_change(change: &SettingsChange) -> Vec<String> {
     let scope = match change.scope {
         SettingsChangeScope::Instance => "da instância",
         SettingsChangeScope::Workspace => "do workspace",
+        SettingsChangeScope::ClaudeUser => "do usuário no Claude Code",
+        SettingsChangeScope::ClaudeProject => "do projeto no Claude Code",
+        SettingsChangeScope::ClaudeLocal => "local do Claude Code",
     };
     let barred = if change.barred {
         ", e um hook ConfigChange barrou a mudança"

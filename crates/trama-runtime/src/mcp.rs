@@ -15,9 +15,10 @@ use std::time::Duration;
 
 use serde_json::Value;
 use trama_core::ThreadId;
-use trama_extensions::mcp::claude_sources as mcp_sources;
+use trama_extensions::mcp::claude_sources_of as mcp_sources;
 use trama_extensions::{
-    ClaudeSettings, Homes, McpCatalog, McpEndpoint, McpOrigin, McpRefusal, McpServer, McpSource,
+    ClaudeFile, ClaudeSettings, Homes, McpCatalog, McpEndpoint, McpOrigin, McpRefusal, McpServer,
+    McpSource,
 };
 use trama_llm::credentials::credential_env_vars;
 use trama_mcp::{Launch, ServerConfig, Servers, Timeouts, Transport};
@@ -26,6 +27,7 @@ use crate::hook_mcp::HookMcp;
 use crate::plugins::PluginSettings;
 use crate::runtime::Inner;
 use crate::secrets::{self, Expanded, Reach, SecretName, Secrets, Workspace, expansion};
+use crate::settings::ClaudeReader;
 use crate::tools::{self, ToolSet};
 use crate::{Runtime, RuntimeError, Settings, SettingsError, SettingsScope};
 
@@ -37,7 +39,7 @@ pub const DISABLED_MCPJSON_SERVERS_SETTING: &str =
     trama_extensions::claude_code::DISABLED_MCPJSON_SERVERS;
 
 /// O que as settings decidem do MCP de um turno.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct McpSettings {
     /// O `mcp.enabled`.
     pub enabled: bool,
@@ -54,6 +56,8 @@ pub struct McpSettings {
     /// O que as settings decidem dos plugins; `None` com as fontes do Claude Code desligadas, em
     /// que só valem os servidores das settings do Trama.
     plugins: Option<PluginSettings>,
+    /// De onde as settings leem os arquivos do Claude Code.
+    claude: ClaudeReader,
 }
 
 impl Default for McpSettings {
@@ -66,6 +70,7 @@ impl Default for McpSettings {
             left_out: Vec::new(),
             disabled: Vec::new(),
             plugins: None,
+            claude: ClaudeReader::default(),
         }
     }
 }
@@ -122,6 +127,7 @@ impl McpSettings {
                 .map(str::to_owned)
                 .collect(),
             plugins: PluginSettings::read(settings),
+            claude: settings.claude().clone(),
             ..Self::default()
         };
         for name in settings.keys(&format!("{SECTION}.servers")) {
@@ -170,8 +176,9 @@ impl McpSettings {
     }
 
     /// Os servidores que valem num checkout em `checkout`, ou fora de um, com o HOME em `home`.
-    /// Com as fontes do Claude Code ligadas, os arquivos delas e os plugins são lidos agora. Os
-    /// `${NOME}` das declarações expandem antes de os endpoints serem comparados.
+    /// Com as fontes do Claude Code ligadas, os arquivos delas são lidos pelas settings, e os
+    /// plugins, agora. Os `${NOME}` das declarações expandem antes de os endpoints serem
+    /// comparados.
     pub async fn resolve(
         &self,
         expansion: &Expansion<'_>,
@@ -185,10 +192,11 @@ impl McpSettings {
         }
         if let Some(plugins) = &self.plugins {
             let homes = home.map(Homes::new);
-            let claude = ClaudeSettings::read(homes.as_ref(), checkout);
+            let files = self.claude.read(ClaudeFile::all(homes.as_ref(), checkout));
+            let claude = ClaudeSettings::of(&files);
             let mut disabled = self.disabled.clone();
             disabled.extend(claude.disabled_mcpjson_servers());
-            let (sources, unread) = mcp_sources(homes.as_ref(), checkout);
+            let (sources, unread) = mcp_sources(&files);
             problems.extend(unread.iter().map(ToString::to_string));
             for source in &sources {
                 let project = matches!(source.origin, McpOrigin::ClaudeProject(_));

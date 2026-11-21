@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
 
-use super::{Changed, LiveSettings};
+use super::{Changed, LiveSettings, Source};
 use crate::settings::Scope;
 
 /// Um arquivo da instância numa pasta temporária.
@@ -42,7 +42,7 @@ fn values(value: &Value) -> Map<String, Value> {
 
 fn change(file: &Path, previous: &Value, current: &Value) -> Changed {
     Changed {
-        scope: Scope::Instance,
+        source: Source::Trama(Scope::Instance),
         file: file.to_path_buf(),
         previous: values(previous),
         current: values(current),
@@ -61,14 +61,14 @@ fn several_versions_before_the_round_are_one_change_from_the_first_to_the_last()
     assert_eq!(auto_resume(&live, &file), Some(false));
 
     assert_eq!(
-        live.take_changed(&file.files()),
+        live.take_changed(&file.files(), &[]),
         [change(
             &file.path,
             &json!({ "auto_resume": true }),
             &json!({ "auto_resume": false, "hooks": {} })
         )]
     );
-    assert!(live.take_changed(&file.files()).is_empty());
+    assert!(live.take_changed(&file.files(), &[]).is_empty());
 }
 
 #[test]
@@ -82,7 +82,7 @@ fn a_file_that_comes_back_before_the_round_or_only_changes_its_spaces_did_not_ch
 
     assert_eq!(auto_resume(&live, &file), Some(true));
 
-    assert!(live.take_changed(&file.files()).is_empty());
+    assert!(live.take_changed(&file.files(), &[]).is_empty());
 }
 
 #[test]
@@ -92,16 +92,16 @@ fn a_reverted_file_keeps_the_previous_version_until_it_changes_again() {
     auto_resume(&live, &file);
     file.write(r#"{"auto_resume": false}"#);
     auto_resume(&live, &file);
-    let [taken] = <[Changed; 1]>::try_from(live.take_changed(&file.files())).unwrap();
+    let [taken] = <[Changed; 1]>::try_from(live.take_changed(&file.files(), &[])).unwrap();
 
-    live.revert(&file.path, taken.previous);
+    live.revert(&taken);
 
     assert_eq!(auto_resume(&live, &file), Some(true));
-    assert!(live.take_changed(&file.files()).is_empty());
+    assert!(live.take_changed(&file.files(), &[]).is_empty());
     file.write("{}");
     assert_eq!(auto_resume(&live, &file), None);
     assert_eq!(
-        live.take_changed(&file.files()),
+        live.take_changed(&file.files(), &[]),
         [change(
             &file.path,
             &json!({ "auto_resume": true }),
@@ -122,11 +122,11 @@ fn a_round_takes_only_the_changes_of_its_own_files() {
     }
 
     let taken: Vec<PathBuf> = live
-        .take_changed(&mine.files())
+        .take_changed(&mine.files(), &[])
         .into_iter()
         .map(|change| change.file)
         .collect();
 
     assert_eq!(taken, [mine.path]);
-    assert_eq!(live.take_changed(&other.files()).len(), 1);
+    assert_eq!(live.take_changed(&other.files(), &[]).len(), 1);
 }

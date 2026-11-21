@@ -15,6 +15,11 @@
 //! rodada disparar o `ConfigChange` dela (I42 do grill do M4b). Se um hook barra a mudança, o
 //! processo volta à versão anterior do arquivo ([`LiveSettings::revert`]) e segue nela até o
 //! arquivo mudar de novo.
+//!
+//! Os arquivos do Claude Code de onde vêm hooks, plugins e servidores MCP passam pelo mesmo
+//! caminho ([`LiveSettings::claude`]), só na parte que o Trama lê de cada um: uma mudança no resto,
+//! como nas permissões ou no que o Claude Code grava no `~/.claude.json`, não conta. Um arquivo
+//! desses que não vale fica de fora, com o problema, como na leitura direta.
 
 use std::collections::HashMap;
 use std::io;
@@ -22,6 +27,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use serde_json::{Map, Value};
+
+use trama_extensions::{ClaudeFile, ClaudeFiles, ClaudeRead};
 
 use super::{Scope, Settings, SettingsError, SettingsSchema, parse, problems};
 use crate::regular_file;
@@ -35,6 +42,8 @@ pub struct LiveSettings {
 #[derive(Debug, Default)]
 struct State {
     files: HashMap<PathBuf, Kept>,
+    /// A parte que o Trama lê de cada arquivo do Claude Code.
+    claude: HashMap<ClaudeFile, ClaudeKept>,
     /// As versões que não valem, na ordem em que as leituras as acharam, ainda sem aviso.
     rejected: Vec<Rejected>,
     /// Os arquivos que mudaram para outra versão que vale, na ordem em que as leituras os acharam,
@@ -49,6 +58,22 @@ struct Kept {
     seen: Seen,
     /// As settings da última versão do arquivo que valeu.
     valid: Map<String, Value>,
+}
+
+/// O que o processo guarda da parte de um arquivo do Claude Code que o Trama lê.
+#[derive(Debug)]
+struct ClaudeKept {
+    kept: Kept,
+    /// Por que a versão que a última leitura achou não vale; ela fica de fora até o arquivo mudar.
+    problem: Option<String>,
+}
+
+/// Um arquivo de settings que o processo lê: um do Trama, inteiro, ou a parte de um arquivo do
+/// Claude Code que o Trama lê.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Source {
+    Trama(Scope),
+    Claude(ClaudeFile),
 }
 
 /// O que uma leitura achou no arquivo, para perceber a mudança.
@@ -74,7 +99,7 @@ pub struct Rejected {
 /// versão à última.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Changed {
-    pub scope: Scope,
+    pub source: Source,
     pub file: PathBuf,
     /// As settings da versão que valia antes.
     pub previous: Map<String, Value>,
@@ -129,23 +154,46 @@ impl LiveSettings {
         std::mem::take(&mut self.lock().rejected)
     }
 
-    /// As mudanças destes arquivos que as leituras acharam desde a última vez, para o
-    /// `ConfigChange`; as dos outros arquivos ficam para quem os lê.
-    pub fn take_changed(&self, files: &[(Scope, PathBuf)]) -> Vec<Changed> {
+    /// A parte que o Trama lê de cada arquivo do Claude Code, na versão que vale no processo, ou
+    /// por que o arquivo não vale.
+    pub fn claude(&self, files: Vec<ClaudeFile>) -> ClaudeFiles {
+        let mut state = self.lock();
+        let files = files
+            .into_iter()
+            .map(|file| {
+                let read = state.claude(&file);
+                (file, read)
+            })
+            .collect();
+        ClaudeFiles { files }
+    }
+
+    /// As mudanças destes arquivos do Trama e do Claude Code que as leituras acharam desde a
+    /// última vez, para o `ConfigChange`; as dos outros arquivos ficam para quem os lê.
+    pub fn take_changed(&self, files: &[(Scope, PathBuf)], claude: &[ClaudeFile]) -> Vec<Changed> {
         let mut state = self.lock();
         let (taken, left) = std::mem::take(&mut state.changed)
             .into_iter()
-            .partition(|change| files.iter().any(|(_, file)| *file == change.file));
+            .partition(|change| match &change.source {
+                Source::Trama(_) => files.iter().any(|(_, file)| *file == change.file),
+                Source::Claude(file) => claude.contains(file),
+            });
         state.changed = left;
         taken
     }
 
-    /// Volta o arquivo às settings `previous`, como se a última versão dele não valesse: o
-    /// processo segue nelas até o arquivo mudar de novo.
-    pub fn revert(&self, file: &Path, previous: Map<String, Value>) {
-        if let Some(kept) = self.lock().files.get_mut(file) {
-            kept.valid = previous;
+    /// Volta o arquivo às settings de antes da mudança, como se a última versão dele não valesse:
+    /// o processo segue nelas até o arquivo mudar de novo.
+    pub fn revert(&self, change: &Changed) {
+        let mut state = self.lock();
+        let kept = match &change.source {
+            Source::Trama(_) => state.files.get_mut(&change.file),
+            Source::Claude(file) => state.claude.get_mut(file).map(|claude| &mut claude.kept),
+        };
+        if let Some(kept) = kept {
+            change.previous.clone_into(&mut kept.valid);
         }
+        drop(state);
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -171,7 +219,8 @@ impl State {
         let values = match checked(schema, scope, &file, read) {
             Ok(values) => {
                 if let Some(kept) = self.files.get(&file) {
-                    self.change(scope, &file, &kept.valid.clone(), &values);
+                    let previous = kept.valid.clone();
+                    self.change(Source::Trama(scope), &file, &previous, &values);
                 }
                 let valid = values.clone();
                 self.files.insert(file.clone(), Kept { seen, valid });
@@ -194,22 +243,57 @@ impl State {
         Ok((scope, file, values))
     }
 
+    /// A parte que o Trama lê do arquivo do Claude Code na versão que vale, ou por que a versão
+    /// que a leitura achou não vale. A comparação segue com a última versão que valeu.
+    fn claude(&mut self, file: &ClaudeFile) -> ClaudeRead {
+        let read = regular_file::read(file.file());
+        let seen = Seen::of(&read);
+        if let Some(kept) = self.claude.get(file)
+            && kept.kept.seen == seen
+        {
+            return kept
+                .problem
+                .clone()
+                .map_or_else(|| Ok(kept.kept.valid.clone()), Err);
+        }
+        let loaded = file.load(read);
+        let previous = self.claude.get(file).map(|kept| kept.kept.valid.clone());
+        let (valid, problem) = match &loaded {
+            Ok(values) => {
+                if let Some(previous) = &previous {
+                    let source = Source::Claude(file.clone());
+                    self.change(source, file.file(), previous, values);
+                }
+                (values.clone(), None)
+            }
+            Err(problem) => (previous.unwrap_or_default(), Some(problem.clone())),
+        };
+        let kept = Kept { seen, valid };
+        self.claude
+            .insert(file.clone(), ClaudeKept { kept, problem });
+        loaded
+    }
+
     /// Guarda a mudança do arquivo de `previous` para `current`, somada à que ainda espera o
     /// `ConfigChange`; uma volta às settings de antes desfaz a mudança.
     fn change(
         &mut self,
-        scope: Scope,
+        source: Source,
         file: &Path,
         previous: &Map<String, Value>,
         current: &Map<String, Value>,
     ) {
-        match self.changed.iter().position(|change| change.file == file) {
+        let found = self
+            .changed
+            .iter()
+            .position(|change| change.source == source && change.file == file);
+        match found {
             Some(index) if self.changed[index].previous == *current => {
                 self.changed.remove(index);
             }
             Some(index) => current.clone_into(&mut self.changed[index].current),
             None if previous != current => self.changed.push(Changed {
-                scope,
+                source,
                 file: file.to_path_buf(),
                 previous: previous.clone(),
                 current: current.clone(),

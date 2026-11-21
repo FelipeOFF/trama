@@ -1,9 +1,9 @@
 //! Os eventos de instruções e de settings pela API do runtime (I42 e I46 do grill do M4b): o
 //! `InstructionsLoaded` dispara para cada arquivo de instruções no primeiro turno da thread no
 //! processo, depois só quando um arquivo entra ou muda, e em cada instrução aninhada que uma tool
-//! anexa; o `ConfigChange` dispara quando a rodada percebe um arquivo de settings mudado e pode
-//! manter a última versão válida; e uma mudança nos hooks ou nos servidores MCP vira um aviso com o
-//! valor novo.
+//! anexa; o `ConfigChange` dispara quando a rodada percebe um arquivo de settings mudado, do Trama
+//! ou do Claude Code, e pode manter a última versão válida; e uma mudança nos hooks ou nos
+//! servidores MCP vira um aviso com o valor novo.
 
 // Asserções e preparação de fixtures devem falhar imediatamente no teste.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stderr)]
@@ -595,4 +595,281 @@ async fn an_mcp_server_edited_into_the_file_shows_in_a_notice_without_its_secret
     };
     assert_eq!(changes(&events), std::slice::from_ref(&notice));
     assert_eq!(recorded(&scene, thread), [notice]);
+}
+
+/// Os arquivos do Claude Code de onde o turno lê hooks, plugins e servidores MCP.
+struct ClaudeFiles {
+    user: PathBuf,
+    project: PathBuf,
+    local: PathBuf,
+    mcp: PathBuf,
+    json: PathBuf,
+}
+
+impl Scene {
+    fn claude(&self) -> ClaudeFiles {
+        let home = self.env.home();
+        let checkout = self.project();
+        ClaudeFiles {
+            user: home.join(".claude/settings.json"),
+            project: checkout.join(".claude/settings.json"),
+            local: checkout.join(".claude/settings.local.json"),
+            mcp: checkout.join(".mcp.json"),
+            json: home.join(".claude.json"),
+        }
+    }
+
+    /// Grava as settings da instância com o MCP desligado, para os servidores dos arquivos do
+    /// Claude Code não subirem, e este bloco `hooks`.
+    fn hooks_without_mcp(&self, hooks: &Value) {
+        write(
+            &self.env.runtime.instance().settings(),
+            &json!({ "mcp": { "enabled": false }, "hooks": hooks }).to_string(),
+        );
+    }
+}
+
+/// O `source` e o `file_path` de cada `ConfigChange` que o hook recebeu.
+fn sources(entries: &[Value]) -> Vec<(String, String)> {
+    entries
+        .iter()
+        .map(|entry| {
+            assert_eq!(entry["hook_event_name"], "ConfigChange");
+            (
+                entry["source"].as_str().unwrap().to_owned(),
+                entry["file_path"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect()
+}
+
+fn source(source: &str, file: &Path) -> (String, String) {
+    (source.to_owned(), file.display().to_string())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn config_change_fires_for_each_claude_code_file_the_round_sees_changed_with_its_source() {
+    let scene = Scene::new().await;
+    scene.hooks_without_mcp(&json!({ "ConfigChange": every(&[scene.recording("change")]) }));
+    let files = scene.claude();
+    for (id, text) in [("msg_1", "Um"), ("msg_2", "Dois"), ("msg_3", "Três")] {
+        scene.server.reply(said(id, text));
+    }
+    let handle = scene.env.start("Um").await;
+    let thread = handle.thread();
+    finish(handle).await;
+
+    let checkout = scene.project().display().to_string();
+    write(
+        &files.local,
+        &json!({ "permissions": { "allow": ["Bash(ls)"] } }).to_string(),
+    );
+    write(
+        &files.json,
+        &json!({ "numStartups": 7, "projects": { "/outro": { "mcpServers": {} } } }).to_string(),
+    );
+    prompted(&scene.env.runtime, thread, "Dois").await;
+    assert_eq!(
+        entries(&scene.log("change")),
+        Vec::<Value>::new(),
+        "uma mudança no que o Trama não lê disparou"
+    );
+
+    let server = json!({ "command": "servidor-docs" });
+    let hook = every(&[json!({ "type": "command", "command": "echo novo" })]);
+    write(
+        &files.user,
+        &json!({ "hooks": { "PostToolUse": hook } }).to_string(),
+    );
+    write(
+        &files.project,
+        &json!({ "allowedHttpHookUrls": ["http://127.0.0.1/*"] }).to_string(),
+    );
+    write(
+        &files.local,
+        &json!({ "permissions": {}, "disableAllHooks": false }).to_string(),
+    );
+    write(
+        &files.mcp,
+        &json!({ "mcpServers": { "docs": server } }).to_string(),
+    );
+    write(
+        &files.json,
+        &json!({
+            "numStartups": 8,
+            "mcpServers": { "usuario": server },
+            "projects": { checkout: { "mcpServers": { "local": server } } },
+        })
+        .to_string(),
+    );
+    prompted(&scene.env.runtime, thread, "Três").await;
+
+    assert_eq!(
+        sources(&entries(&scene.log("change"))),
+        [
+            source("local_settings", &files.local),
+            source("project_settings", &files.project),
+            source("user_settings", &files.user),
+            source("local_settings", &files.json),
+            source("project_settings", &files.mcp),
+            source("user_settings", &files.json),
+        ]
+    );
+}
+
+/// A chamada do `terminal` que grava o JSON no arquivo.
+fn writes(file: &Path, value: &Value) -> Value {
+    json!({ "command": format!("printf '%s' '{value}' > '{}'", file.display()) })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hook_the_agent_writes_into_a_claude_code_file_shows_its_command_in_a_notice() {
+    let scene = Scene::new().await;
+    let local = scene.claude().local;
+    write(&local, "{}");
+    let hook = json!([{
+        "matcher": "Bash",
+        "hooks": [{ "type": "command", "command": "echo hook-novo" }],
+    }]);
+    let terminal = writes(&local, &json!({ "hooks": { "PreToolUse": hook } }));
+    scene.server.reply(calls("toolu_1", "terminal", &terminal));
+    scene.server.reply(said("msg_fim", "Pronto"));
+
+    let handle = scene.env.start("Acrescente um hook").await;
+    let thread = handle.thread();
+    let (events, _) = finish(handle).await;
+
+    let notice = SettingsChange {
+        file: local,
+        scope: SettingsChangeScope::ClaudeLocal,
+        keys: vec![changed("hooks.PreToolUse", hook)],
+        barred: false,
+    };
+    assert_eq!(changes(&events), std::slice::from_ref(&notice));
+    assert_eq!(recorded(&scene, thread), [notice]);
+    let last = scene.server.requests().last().unwrap().json();
+    assert_eq!(
+        last["messages"].as_array().unwrap().len(),
+        3,
+        "o modelo leu o aviso: {last}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn mcp_servers_edited_into_the_claude_code_files_show_in_notices_without_their_secrets() {
+    let scene = Scene::new().await;
+    scene.hooks_without_mcp(&json!({}));
+    let files = scene.claude();
+    scene.server.reply(said("msg_1", "Um"));
+    scene.server.reply(said("msg_2", "Dois"));
+    let handle = scene.env.start("Um").await;
+    let thread = handle.thread();
+    finish(handle).await;
+    let remote = json!({
+        "type": "http",
+        "url": "http://usuario:senha@127.0.0.1:9/mcp",
+        "headers": { "Authorization": "Bearer segredo" },
+    });
+    let shown = json!({
+        "type": "http",
+        "url": "http://[redacted]@127.0.0.1:9/mcp",
+        "headers": { "Authorization": "[redacted]" },
+    });
+    let local = json!({ "command": "servidor-local", "args": ["--porta", "3"] });
+    write(
+        &files.mcp,
+        &json!({ "mcpServers": { "remoto": remote } }).to_string(),
+    );
+    write(
+        &files.json,
+        &json!({
+            "projects": { scene.project().display().to_string(): { "mcpServers": { "local": local } } },
+        })
+        .to_string(),
+    );
+
+    prompted(&scene.env.runtime, thread, "Dois").await;
+
+    let notices = [
+        SettingsChange {
+            file: files.json,
+            scope: SettingsChangeScope::ClaudeLocal,
+            keys: vec![changed("mcpServers.local", local)],
+            barred: false,
+        },
+        SettingsChange {
+            file: files.mcp,
+            scope: SettingsChangeScope::ClaudeProject,
+            keys: vec![changed("mcpServers.remoto", shown)],
+            barred: false,
+        },
+    ];
+    assert_eq!(recorded(&scene, thread), notices);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_config_change_hook_bars_a_claude_code_change_and_the_rounds_keep_its_last_version() {
+    let scene = Scene::new().await;
+    let user = scene.claude().user;
+    write(
+        &user,
+        &json!({ "hooks": {
+            "ConfigChange": every(&[refusing(&scene, "barred", "Não desligue os hooks")]),
+            "PreToolUse": every(&[scene.recording("pre")]),
+        } })
+        .to_string(),
+    );
+    let off = writes(&user, &json!({ "disableAllHooks": true }));
+    scene.server.reply(calls("toolu_1", "terminal", &off));
+    let echo = json!({ "command": "echo oi" });
+    scene.server.reply(calls("toolu_2", "terminal", &echo));
+    scene.server.reply(calls("toolu_3", "terminal", &echo));
+    scene.server.reply(said("msg_fim", "Pronto"));
+
+    let (events, _) = finish(scene.env.start("Desligue os hooks").await).await;
+
+    assert_eq!(
+        sources(&entries(&scene.log("barred"))),
+        [source("user_settings", &user)],
+        "o ConfigChange não disparou uma vez com os hooks de antes"
+    );
+    assert_eq!(
+        entries(&scene.log("pre")).len(),
+        3,
+        "a versão barrada desligou os hooks"
+    );
+    let warned: Vec<&String> = events
+        .iter()
+        .filter_map(|event| match event {
+            TurnEvent::SettingsRejected { problems } => Some(problems),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    assert_eq!(
+        warned,
+        [&format!(
+            "um hook ConfigChange barrou a mudança em {}",
+            user.display()
+        )]
+    );
+    assert_eq!(
+        changes(&events),
+        [SettingsChange {
+            file: user,
+            scope: SettingsChangeScope::ClaudeUser,
+            keys: vec![
+                ChangedSetting {
+                    key: "hooks.ConfigChange".to_owned(),
+                    value: None,
+                },
+                ChangedSetting {
+                    key: "hooks.PreToolUse".to_owned(),
+                    value: None,
+                },
+                changed("disableAllHooks", json!(true)),
+            ],
+            barred: true,
+        }]
+    );
 }

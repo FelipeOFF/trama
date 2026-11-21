@@ -27,7 +27,7 @@ use serde_json::Value;
 use tokio::sync::mpsc;
 use trama_core::{ContentBlock, HookEvent, HookNoticeKind, Role, ThreadId, WorkspaceId};
 use trama_db::SkillInvocation;
-use trama_extensions::{ClaudeSettings, Homes, HookCatalog, HookOrigin, SourcedHook};
+use trama_extensions::{ClaudeFile, ClaudeSettings, Homes, HookCatalog, HookOrigin, SourcedHook};
 use trama_hooks::{
     Engine, Firing, Handler, HttpPolicy, Later, Outcome, SecretRequest, SecretSource, Session,
 };
@@ -248,14 +248,17 @@ fn latest(skills: &[SkillInvocation]) -> Vec<&SkillInvocation> {
     latest
 }
 
-/// Os arquivos do Claude Code do checkout, lidos quando [`CLAUDE_CODE_SETTING`] está ligada.
+/// Os arquivos do Claude Code do checkout, lidos pelas settings quando [`CLAUDE_CODE_SETTING`]
+/// está ligada.
 pub fn claude_settings(
     settings: &Settings,
     home: Option<&Path>,
     checkout: Option<&Path>,
 ) -> Option<ClaudeSettings> {
-    plugins::claude_code_enabled(settings)
-        .then(|| ClaudeSettings::read(home.map(Homes::new).as_ref(), checkout))
+    plugins::claude_code_enabled(settings).then(|| {
+        let files = ClaudeFile::settings(home.map(Homes::new).as_ref(), checkout);
+        ClaudeSettings::of(&settings.claude().read(files))
+    })
 }
 
 /// Os avisos da conferência nos arquivos do Claude Code e nos plugins habilitados, valendo ou não
