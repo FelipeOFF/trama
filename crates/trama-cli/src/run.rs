@@ -59,7 +59,9 @@ impl RunError {
     const fn status(&self) -> u8 {
         match self {
             Self::EmptyPrompt => output::USAGE,
-            Self::Runtime(RuntimeError::PromptBlocked { .. }) => output::BLOCKED,
+            Self::Runtime(
+                RuntimeError::PromptBlocked { .. } | RuntimeError::ExpansionRefused { .. },
+            ) => output::BLOCKED,
             Self::Runtime(error) if error.is_usage() => output::USAGE,
             Self::Abandoned => output::CANCELLED,
             Self::Stdin(_)

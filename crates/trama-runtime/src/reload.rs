@@ -45,8 +45,9 @@ impl Reload {
         }
     }
 
-    /// Relê as settings para a rodada que começa e avisa das mudanças que não valem.
-    pub fn round(
+    /// Relê as settings e as skills invocadas na thread para a rodada que começa e avisa das
+    /// mudanças que não valem.
+    pub async fn round(
         &mut self,
         context: &mut TurnContext,
         model: &mut TurnModel,
@@ -73,11 +74,18 @@ impl Reload {
         )
         .0;
         context.tools = context.skills.tools(tools);
-        let hooks = hooks::list(
+        let thread = context.turn.thread_id;
+        let skills = context
+            .inner
+            .db
+            .run(move |db| db.skill_invocations(thread))
+            .await?;
+        let mut hooks = hooks::list(
             &settings,
             context.inner.home.as_deref(),
             Some(&context.root),
         );
+        hooks::add_skills(&mut hooks, &skills);
         for problem in hooks.problems {
             if self.warned.insert(problem.clone()) {
                 tracing::warn!(%problem, "hook left out of the round");

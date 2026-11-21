@@ -26,6 +26,7 @@ use crate::providers::Providers;
 use crate::references;
 use crate::secrets::Secrets;
 use crate::settings::{self, LiveSettings};
+use crate::skill_command::{self, Target};
 use crate::thread_title::{SentModel, Titles};
 use crate::tools::ToolSet;
 use crate::turn::Cancel;
@@ -299,9 +300,11 @@ impl Runtime {
         let thread = ThreadId::new();
         let events = mpsc::unbounded_channel();
         let provider = matches!(prepared, Prepared::Provider(..));
-        let content = self
-            .submitting(thread, &place, provider, content, &events.0)
+        let target = Target { thread, checkout };
+        let expanded = self
+            .incoming(target, &place, provider, content, &events.0)
             .await?;
+        let content = expanded.content;
         let turn = self
             .inner
             .db
@@ -315,11 +318,49 @@ impl Runtime {
             // Uma thread que acabou de nascer não tem turno aberto para o prompt entrar na fila.
             .ok_or(RuntimeError::Stopped)?
             .0;
+        expanded
+            .invocation
+            .record(&self.inner, turn.thread_id)
+            .await?;
         if let Some(servers) = servers {
             self.inner.mcp.adopt(turn.thread_id, servers);
         }
         self.sent(turn.thread_id, turn.model.clone(), Some(&prepared));
         Ok(self.spawn_with(turn, prepared, events))
+    }
+
+    /// O modelo do prompt a uma thread que já existe: o do turno aberto, que lê a fila sem preparar
+    /// nada, ou o que este runtime escolhe e prepara (H17).
+    async fn prompt_model(
+        &self,
+        found: &Found,
+        thread: ThreadId,
+        requested: Option<ModelSpec>,
+    ) -> Result<(ModelRef, Option<Prepared>), RuntimeError> {
+        if let Some(open) = &found.open {
+            return Ok((open.model.clone(), None));
+        }
+        let thread_model = self.inner.thread_model(thread).await?;
+        let (model, prepared) = self
+            .prepare(found.place.clone(), thread_model, requested)
+            .await?;
+        Ok((model, Some(prepared)))
+    }
+
+    /// O prompt que a thread vai receber depois dos hooks do envio: o `UserPromptSubmit`, com o
+    /// prompt como a pessoa o escreveu, e a expansão do `/nome` do começo dele (I11, I24).
+    async fn incoming(
+        &self,
+        target: Target,
+        place: &(PathBuf, Option<PathBuf>),
+        provider: bool,
+        content: Vec<ContentBlock>,
+        events: &mpsc::UnboundedSender<crate::TurnEvent>,
+    ) -> Result<skill_command::Expanded, RuntimeError> {
+        let content = self
+            .submitting(target.thread, place, provider, content, events)
+            .await?;
+        skill_command::expand(&self.inner, target, provider, content, events).await
     }
 
     /// Dispara o `UserPromptSubmit` do prompt que a thread vai receber, num turno de provider, e
@@ -485,23 +526,18 @@ impl Runtime {
             content,
         ))
         .await?;
-        let (model, prepared) = if let Some(open) = &found.open {
-            (open.model.clone(), None)
-        } else {
-            let thread_model = self.inner.thread_model(thread).await?;
-            let (model, prepared) = self
-                .prepare(found.place.clone(), thread_model, requested)
-                .await?;
-            (model, Some(prepared))
-        };
+        let (model, prepared) = self.prompt_model(&found, thread, requested).await?;
         let provider = self.on_provider(&found, prepared.as_ref())?;
-        let content = self
-            .submitting(thread, &found.place, provider, content, &events.0)
+        let target = Target {
+            thread,
+            checkout: found.checkout,
+        };
+        let expanded = self
+            .incoming(target, &found.place, provider, content, &events.0)
             .await?;
-        let turn = match (
-            self.submit(thread, content, model.clone()).await?,
-            found.adopted,
-        ) {
+        let submitted = self.submit(thread, expanded.content, model.clone()).await?;
+        expanded.invocation.record(&self.inner, thread).await?;
+        let turn = match (submitted, found.adopted) {
             (Submitted::Started { turn, .. }, _) => *turn,
             (Submitted::Queued(_), Some(adopted)) => adopted,
             (Submitted::Queued(queued), None) => {
@@ -553,14 +589,18 @@ impl Runtime {
             .await?;
         let events = mpsc::unbounded_channel();
         let provider = matches!(prepared, Prepared::Provider(..));
-        let content = self
-            .submitting(thread, &found.place, provider, content, &events.0)
+        let target = Target {
+            thread,
+            checkout: found.checkout,
+        };
+        let expanded = self
+            .incoming(target, &found.place, provider, content, &events.0)
             .await?;
         let request = Arc::new(SendNowRequest {
             turn: TurnId::new(),
             owner: self.inner.owner,
             model,
-            content,
+            content: expanded.content,
         });
         let turn = loop {
             let request = Arc::clone(&request);
@@ -576,6 +616,7 @@ impl Runtime {
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         };
+        expanded.invocation.record(&self.inner, thread).await?;
         self.sent(thread, turn.model.clone(), Some(&prepared));
         Ok(self.spawn_with(turn, prepared, events))
     }
@@ -613,6 +654,7 @@ impl Runtime {
                     _ => None,
                 };
                 let found = Found {
+                    checkout: checkout.id,
                     place: (checkout.root, root),
                     open,
                     adopted,
@@ -680,6 +722,8 @@ type Channel = (
 /// acabou de assumi-lo, o turno que a fila de um processo que parou abriu, e o turno de reserva
 /// vencida que este runtime encerrou.
 struct Found {
+    /// O checkout da thread.
+    checkout: CheckoutId,
     place: (PathBuf, Option<PathBuf>),
     open: Option<Turn>,
     adopted: Option<Turn>,

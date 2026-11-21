@@ -38,7 +38,8 @@ fn upgrading_from_version_eleven_to_twelve_keeps_data_and_adds_readable_output_p
     let before = env.db.load_transcript(thread.id).unwrap();
     let conn = rusqlite::Connection::open(env.db_path()).unwrap();
     conn.execute_batch(
-        "DROP TABLE skill_invocations;
+        "DROP TABLE skill_hooks_spent;
+         DROP TABLE skill_invocations;
          DROP TABLE thread_metadata;
          DROP TABLE thread_children;
          DROP TABLE send_now_requests;

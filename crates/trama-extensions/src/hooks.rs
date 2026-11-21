@@ -1,7 +1,8 @@
-//! As fontes dos hooks (I05 do grill do M4b).
+//! As fontes dos hooks (I05, I13 do grill do M4b).
 //!
-//! O bloco `hooks` de cada arquivo de settings do Trama, da instância e do workspace, e dos
-//! arquivos de settings do Claude Code ([`crate::claude_code`]). Os hooks das fontes se somam: uma
+//! O bloco `hooks` de cada arquivo de settings do Trama, da instância e do workspace, dos
+//! arquivos de settings do Claude Code ([`crate::claude_code`]) e do frontmatter de cada skill
+//! invocada na thread. Os hooks das fontes se somam: uma
 //! fonte acrescenta hooks aos das outras, em vez de substituí-los, como no Claude Code.
 
 use std::fmt;
@@ -23,6 +24,9 @@ pub enum HookOrigin {
     ClaudeProject(PathBuf),
     /// O `.claude/settings.local.json` do checkout.
     ClaudeLocal(PathBuf),
+    /// O frontmatter de uma skill invocada na thread: o `SKILL.md` e a invocação que registrou
+    /// os hooks dele.
+    Skill { file: PathBuf, invocation: i64 },
 }
 
 impl HookOrigin {
@@ -33,12 +37,13 @@ impl HookOrigin {
             | Self::Workspace(file)
             | Self::ClaudeUser(file)
             | Self::ClaudeProject(file)
-            | Self::ClaudeLocal(file) => file,
+            | Self::ClaudeLocal(file)
+            | Self::Skill { file, .. } => file,
         }
     }
 
-    /// O nome estável da fonte: `instance`, `workspace`, `claude_user`, `claude_project` ou
-    /// `claude_local`.
+    /// O nome estável da fonte: `instance`, `workspace`, `claude_user`, `claude_project`,
+    /// `claude_local` ou `skill`.
     pub const fn as_str(&self) -> &'static str {
         match self {
             Self::Instance(_) => "instance",
@@ -46,6 +51,7 @@ impl HookOrigin {
             Self::ClaudeUser(_) => "claude_user",
             Self::ClaudeProject(_) => "claude_project",
             Self::ClaudeLocal(_) => "claude_local",
+            Self::Skill { .. } => "skill",
         }
     }
 }
@@ -55,6 +61,9 @@ impl HookOrigin {
 pub struct SourcedHook {
     pub hook: Hook,
     pub origin: HookOrigin,
+    /// A posição do hook entre os que valem no bloco `hooks` de onde ele veio, na ordem do
+    /// bloco: o que um hook `once` gasto grava.
+    pub position: usize,
 }
 
 /// Um hook de uma fonte que não vale e ficou de fora.
@@ -85,12 +94,30 @@ pub struct HookCatalog {
 impl HookCatalog {
     /// Soma os hooks do bloco `hooks` de uma fonte e devolve os problemas do que ficou de fora.
     pub fn add(&mut self, origin: &HookOrigin, hooks: &Value) -> Vec<HookProblem> {
+        self.add_except(origin, hooks, &[])
+    }
+
+    /// Soma os hooks do bloco `hooks` de uma fonte, menos os das posições `spent`, como os hooks
+    /// `once` de uma skill que já saíram, e devolve os problemas do que ficou de fora.
+    pub fn add_except(
+        &mut self,
+        origin: &HookOrigin,
+        hooks: &Value,
+        spent: &[usize],
+    ) -> Vec<HookProblem> {
         let parsed = trama_hooks::parse(hooks);
-        self.hooks
-            .extend(parsed.hooks.into_iter().map(|hook| SourcedHook {
-                hook,
-                origin: origin.clone(),
-            }));
+        self.hooks.extend(
+            parsed
+                .hooks
+                .into_iter()
+                .enumerate()
+                .filter(|(position, _)| !spent.contains(position))
+                .map(|(position, hook)| SourcedHook {
+                    hook,
+                    origin: origin.clone(),
+                    position,
+                }),
+        );
         parsed
             .problems
             .into_iter()

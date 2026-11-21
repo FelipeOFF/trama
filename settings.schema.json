@@ -55,7 +55,7 @@
       "type": ["object", "null"],
       "x-scope": "instance_and_workspace",
       "additionalProperties": false,
-      "description": "As skills que o modelo vê no prompt de sistema e carrega pela tool `skill`.",
+      "description": "As skills que o modelo vê no prompt de sistema e carrega pela tool `skill`, e que a pessoa invoca com `/nome args` no começo do prompt, com os argumentos no lugar de `$ARGUMENTS`, `$ARGUMENTS[N]`, `$N` e dos nomes de `arguments`.",
       "properties": {
         "directories": {
           "type": ["array", "null"],
@@ -178,7 +178,7 @@
         },
         "UserPromptExpansion": {
           "$ref": "#/$defs/hook_event",
-          "description": "Aceito; ainda não dispara."
+          "description": "Antes de expandir o `/nome` de uma skill no começo de um prompt para um provider, depois do `UserPromptSubmit`, no processo que recebe o prompt e antes de gravá-lo. O matcher casa o nome do comando. Recusa o prompt sem gravar nada, com `decision: \"block\"`, exit 2 ou `continue: false`, e o `trama run` sai com 3; ou acrescenta contexto ao prompt, também com texto puro no stdout."
         },
         "SessionStart": {
           "$ref": "#/$defs/hook_event",

@@ -162,12 +162,15 @@ pub(crate) struct Heard<'a> {
 }
 
 impl Outcome {
-    /// Junta a resposta de um hook ao que os hooks anteriores do disparo decidiram.
-    pub(crate) fn absorb(&mut self, reply: Reply, heard: Heard<'_>) {
+    /// Junta a resposta de um hook ao que os hooks anteriores do disparo decidiram e devolve se
+    /// ele rodou bem: saiu com um código que não é o 2, sem falha.
+    pub(crate) fn absorb(&mut self, reply: Reply, heard: Heard<'_>) -> bool {
+        let exited = matches!(reply, Reply::Exited { code, .. } if code != 2);
         let mut hook = Answering {
             outcome: self,
             heard,
             event: heard.firing.event,
+            failed: false,
         };
         match reply {
             Reply::Exited {
@@ -197,6 +200,7 @@ impl Outcome {
                 ),
             ),
         }
+        exited && !hook.failed
     }
 
     /// Fecha o disparo: nos eventos em que o `continue: false` vence o bloqueio de outro hook, a
@@ -213,6 +217,8 @@ struct Answering<'a, 'b> {
     outcome: &'a mut Outcome,
     heard: Heard<'b>,
     event: HookEvent,
+    /// Se a resposta contou como falha do hook.
+    failed: bool,
 }
 
 impl Answering<'_, '_> {
@@ -257,6 +263,7 @@ impl Answering<'_, '_> {
     }
 
     fn failure(&mut self, reason: &str) {
+        self.failed = true;
         self.notice(HookNoticeKind::Failed, reason);
         if self.failure_blocks() {
             self.exit_two_effect(reason);

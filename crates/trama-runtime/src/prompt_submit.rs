@@ -28,7 +28,7 @@ pub async fn submit(
     mut content: Vec<ContentBlock>,
     events: mpsc::UnboundedSender<TurnEvent>,
 ) -> Result<Vec<ContentBlock>, RuntimeError> {
-    let Some(hooks) = thread_hooks(inner, thread, (root, workspace_root), events)? else {
+    let Some(hooks) = thread_hooks(inner, thread, (root, workspace_root), events).await? else {
         return Ok(content);
     };
     let mut fields = Map::new();

@@ -1,6 +1,7 @@
 //! As skills invocadas em cada thread (I13 do grill do M4b): o turno aberto grava cada invocação,
-//! a thread as lê na ordem, e a contagem por nome, somada em todas as threads, é o que a listagem
-//! das skills usa para cortar as descrições (I53).
+//! com o bloco `hooks` do frontmatter, a thread as lê na ordem, com os hooks `once` que já saíram,
+//! e a contagem por nome, somada em todas as threads, é o que a listagem das skills usa para cortar
+//! as descrições (I53).
 
 // Asserções e preparação de fixtures devem falhar imediatamente no teste.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stderr)]
@@ -11,6 +12,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use common::{START, env};
+use serde_json::json;
 use trama_core::{StopReason, ThreadId, TurnState};
 use trama_db::{DbError, SkillInvocation};
 
@@ -24,32 +26,38 @@ fn the_open_turn_records_each_invocation_and_the_thread_reads_them_in_order() {
 
     let first = env
         .db
-        .record_skill_invocation(turn.id, "pdf", pdf, env.version(&thread))
+        .record_skill_invocation(turn.id, "pdf", pdf, None, env.version(&thread))
         .unwrap();
     env.db
-        .record_skill_invocation(turn.id, "doc", doc, env.version(&thread))
+        .record_skill_invocation(turn.id, "doc", doc, None, env.version(&thread))
         .unwrap();
     env.db
-        .record_skill_invocation(turn.id, "pdf", pdf, env.version(&thread))
+        .record_skill_invocation(turn.id, "pdf", pdf, None, env.version(&thread))
         .unwrap();
     env.reopen();
 
-    let invocation = |name: &str, path: &Path| SkillInvocation {
+    let invocation = |id: i64, name: &str, path: &Path| SkillInvocation {
+        id,
         thread_id: thread.id,
         turn_id: turn.id,
         name: name.to_owned(),
         path: path.to_path_buf(),
+        hooks: None,
+        spent: Vec::new(),
         invoked_at: START,
     };
-    assert_eq!(first, invocation("pdf", pdf));
+    assert_eq!(first, invocation(first.id, "pdf", pdf));
+    let read = env.db.skill_invocations(thread.id).unwrap();
+    let ids: Vec<i64> = read.iter().map(|invocation| invocation.id).collect();
     assert_eq!(
-        env.db.skill_invocations(thread.id).unwrap(),
+        read,
         [
-            invocation("pdf", pdf),
-            invocation("doc", doc),
-            invocation("pdf", pdf)
+            invocation(first.id, "pdf", pdf),
+            invocation(ids[1], "doc", doc),
+            invocation(ids[2], "pdf", pdf)
         ]
     );
+    assert!(ids.windows(2).all(|pair| pair[0] < pair[1]), "{ids:?}");
     assert_eq!(env.version(&thread), before.next().next().next());
 }
 
@@ -65,7 +73,7 @@ fn the_counts_add_up_the_invocations_of_every_thread_by_name() {
         (&other, &second, "doc"),
     ] {
         env.db
-            .record_skill_invocation(turn.id, name, &file, env.version(thread))
+            .record_skill_invocation(turn.id, name, &file, None, env.version(thread))
             .unwrap();
     }
 
@@ -92,10 +100,12 @@ fn a_closed_turn_or_a_stale_version_records_nothing() {
     let file = Path::new("/skills/pdf/SKILL.md");
     let stale = env.version(&thread);
     env.db
-        .record_skill_invocation(turn.id, "pdf", file, stale)
+        .record_skill_invocation(turn.id, "pdf", file, None, stale)
         .unwrap();
 
-    let conflict = env.db.record_skill_invocation(turn.id, "pdf", file, stale);
+    let conflict = env
+        .db
+        .record_skill_invocation(turn.id, "pdf", file, None, stale);
     env.db
         .advance_turn(
             turn.id,
@@ -108,7 +118,7 @@ fn a_closed_turn_or_a_stale_version_records_nothing() {
         .unwrap();
     let closed = env
         .db
-        .record_skill_invocation(turn.id, "pdf", file, env.version(&thread));
+        .record_skill_invocation(turn.id, "pdf", file, None, env.version(&thread));
 
     assert!(
         matches!(conflict, Err(DbError::Conflict { .. })),
@@ -140,7 +150,8 @@ fn upgrading_from_version_seventeen_keeps_the_threads_and_starts_without_invocat
     let before = env.db.load_transcript(thread.id).unwrap();
     let conn = rusqlite::Connection::open(env.db_path()).unwrap();
     conn.execute_batch(
-        "DROP TABLE skill_invocations;
+        "DROP TABLE skill_hooks_spent;
+         DROP TABLE skill_invocations;
          DELETE FROM schema_migrations WHERE version > 17;
          PRAGMA user_version = 17;",
     )
@@ -159,6 +170,7 @@ fn upgrading_from_version_seventeen_keeps_the_threads_and_starts_without_invocat
             turn.id,
             "pdf",
             Path::new("/skills/pdf/SKILL.md"),
+            None,
             env.version(&thread),
         )
         .unwrap();
@@ -166,4 +178,147 @@ fn upgrading_from_version_seventeen_keeps_the_threads_and_starts_without_invocat
         env.db.skill_invocation_counts().unwrap(),
         HashMap::from([("pdf".to_owned(), 1)])
     );
+}
+
+#[test]
+fn an_invocation_keeps_the_hooks_of_the_skill_and_the_once_hooks_that_left() {
+    let mut env = env();
+    let (thread, turn) = env.streaming();
+    let (other, other_turn) = env.streaming();
+    let hooks = json!({ "PreToolUse": [{ "matcher": "Bash", "hooks": [
+        { "type": "command", "command": "um", "once": true },
+        { "type": "command", "command": "dois", "once": true },
+    ] }] });
+    let file = Path::new("/skills/guarda/SKILL.md");
+    let invoked = env
+        .db
+        .record_skill_invocation(turn.id, "guarda", file, Some(&hooks), env.version(&thread))
+        .unwrap();
+    let elsewhere = env
+        .db
+        .record_skill_invocation(
+            other_turn.id,
+            "guarda",
+            file,
+            Some(&hooks),
+            env.version(&other),
+        )
+        .unwrap();
+    let before = env.version(&thread);
+
+    env.db
+        .spend_skill_hook(invoked.id, 1, env.version(&thread))
+        .unwrap();
+    env.db
+        .spend_skill_hook(invoked.id, 1, env.version(&thread))
+        .unwrap();
+    env.reopen();
+
+    let read = env.db.skill_invocations(thread.id).unwrap();
+    assert_eq!(read.len(), 1);
+    assert_eq!(read[0].hooks, Some(hooks.clone()));
+    assert_eq!(read[0].spent, [1]);
+    assert_eq!(env.version(&thread), before.next().next());
+    let untouched = env.db.skill_invocations(other.id).unwrap();
+    assert_eq!(untouched[0].id, elsewhere.id);
+    assert_eq!(untouched[0].spent, Vec::<usize>::new());
+}
+
+#[test]
+fn spending_needs_an_invocation_that_exists_and_the_current_version() {
+    let mut env = env();
+    let (thread, turn) = env.streaming();
+    let invoked = env
+        .db
+        .record_skill_invocation(
+            turn.id,
+            "guarda",
+            Path::new("/skills/guarda/SKILL.md"),
+            None,
+            env.version(&thread),
+        )
+        .unwrap();
+    let stale = env.version(&thread);
+    env.db.spend_skill_hook(invoked.id, 0, stale).unwrap();
+
+    let conflict = env.db.spend_skill_hook(invoked.id, 1, stale);
+    let missing = env
+        .db
+        .spend_skill_hook(invoked.id + 1, 0, env.version(&thread));
+
+    assert!(
+        matches!(conflict, Err(DbError::Conflict { .. })),
+        "{conflict:?}"
+    );
+    assert!(
+        matches!(missing, Err(DbError::NotFound { .. })),
+        "{missing:?}"
+    );
+    assert_eq!(env.db.skill_invocations(thread.id).unwrap()[0].spent, [0]);
+}
+
+#[test]
+fn hooks_that_are_no_json_are_an_unknown_value() {
+    let mut env = env();
+    let (thread, turn) = env.streaming();
+    env.db
+        .record_skill_invocation(
+            turn.id,
+            "guarda",
+            Path::new("/skills/guarda/SKILL.md"),
+            None,
+            env.version(&thread),
+        )
+        .unwrap();
+    let conn = rusqlite::Connection::open(env.db_path()).unwrap();
+    conn.execute("UPDATE skill_invocations SET hooks = '{quebrado'", [])
+        .unwrap();
+
+    let read = env.db.skill_invocations(thread.id);
+
+    assert!(
+        matches!(
+            read,
+            Err(DbError::UnknownValue {
+                column: "skill_invocations.hooks",
+                ..
+            })
+        ),
+        "{read:?}"
+    );
+}
+
+#[test]
+fn upgrading_from_version_eighteen_keeps_the_invocations_without_hooks() {
+    let mut env = env();
+    let (thread, turn) = env.streaming();
+    let file = Path::new("/skills/pdf/SKILL.md");
+    env.db
+        .record_skill_invocation(turn.id, "pdf", file, None, env.version(&thread))
+        .unwrap();
+    let conn = rusqlite::Connection::open(env.db_path()).unwrap();
+    conn.execute_batch(
+        "DROP TABLE skill_hooks_spent;
+         ALTER TABLE skill_invocations DROP COLUMN hooks;
+         DELETE FROM schema_migrations WHERE version > 18;
+         PRAGMA user_version = 18;",
+    )
+    .unwrap();
+
+    env.reopen();
+
+    assert_eq!(
+        env.db.info().unwrap().schema_version,
+        trama_db::SCHEMA_VERSION
+    );
+    let read = env.db.skill_invocations(thread.id).unwrap();
+    assert_eq!(read.len(), 1);
+    assert_eq!(
+        (read[0].name.as_str(), read[0].hooks.as_ref()),
+        ("pdf", None)
+    );
+    env.db
+        .spend_skill_hook(read[0].id, 0, env.version(&thread))
+        .unwrap();
+    assert_eq!(env.db.skill_invocations(thread.id).unwrap()[0].spent, [0]);
 }

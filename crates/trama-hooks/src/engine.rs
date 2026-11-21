@@ -24,6 +24,9 @@ use crate::outcome::{Heard, Outcome, Reply};
 use crate::process::{self, Launch};
 use crate::rule::Place;
 
+/// Um hook do disparo com a posição dele entre os hooks dados.
+type Placed<'a> = (usize, &'a Hook);
+
 /// O que substitui um segredo nos textos que um hook devolve.
 pub const REDACTED: &str = "[redacted]";
 
@@ -48,6 +51,17 @@ impl fmt::Debug for Engine {
             .field("secrets", &self.secrets.len())
             .finish_non_exhaustive()
     }
+}
+
+/// Um disparo e os hooks dele que rodaram bem.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Tracked {
+    /// O que os hooks do disparo decidiram juntos.
+    pub outcome: Outcome,
+    /// As posições, entre os hooks dados ao disparo, dos que o disparo esperou e que rodaram bem:
+    /// saíram com um código que não é o 2 e sem falha. Como no Claude Code, uma falha, o exit 2 e
+    /// o fim do prazo não contam, nem um hook que não roda ou que roda em segundo plano.
+    pub succeeded: Vec<usize>,
 }
 
 /// Quem vê o `statusMessage` de cada hook quando ele começa a rodar.
@@ -137,42 +151,58 @@ impl Engine {
         firing: &Firing,
         cancel: &CancellationToken,
     ) -> Outcome {
+        self.fire_tracked(hooks, session, firing, cancel)
+            .await
+            .outcome
+    }
+
+    /// O [`Engine::fire`] que diz também quais hooks rodaram bem, o que tira um hook `once`.
+    pub async fn fire_tracked<'a>(
+        &self,
+        hooks: impl IntoIterator<Item = &'a Hook>,
+        session: &Session,
+        firing: &Firing,
+        cancel: &CancellationToken,
+    ) -> Tracked {
         let home = self.variable("HOME").map(PathBuf::from);
         let place = Place {
             root: &session.root,
             home: home.as_deref(),
         };
         let mut seen = HashSet::new();
-        let matched: Vec<&Hook> = hooks
+        let matched: Vec<Placed<'_>> = hooks
             .into_iter()
-            .filter(|hook| hook.event == firing.event)
-            .filter(|hook| {
+            .enumerate()
+            .filter(|(_, hook)| hook.event == firing.event)
+            .filter(|(_, hook)| {
                 firing
                     .subject
                     .as_deref()
                     .is_none_or(|subject| hook.matcher.matches(subject))
             })
-            .filter(|hook| holds(hook, firing, place))
-            .filter(|hook| seen.insert(&hook.identity))
+            .filter(|(_, hook)| holds(hook, firing, place))
+            .filter(|(_, hook)| seen.insert(&hook.identity))
             .collect();
         if matched.is_empty() {
-            return Outcome::default();
+            return Tracked::default();
         }
         let input = input(session, firing);
         let environment = self.environment_of(session);
-        let (waited, background): (Vec<&Hook>, Vec<&Hook>) =
-            matched.into_iter().partition(|hook| !hook.in_background());
-        for hook in background {
+        let (waited, background): (Vec<Placed<'_>>, Vec<Placed<'_>>) = matched
+            .into_iter()
+            .partition(|(_, hook)| !hook.in_background());
+        for (_, hook) in background {
             self.start_background(hook, session, firing, &environment, &input);
         }
-        let budget = (firing.event == HookEvent::SessionEnd).then(|| session_end_budget(&waited));
+        let budget = (firing.event == HookEvent::SessionEnd)
+            .then(|| session_end_budget(waited.iter().map(|&(_, hook)| hook)));
         let launch = Launch {
             environment: &environment,
             dir: &session.root,
             groups: None,
         };
         let input = &input;
-        let replies = join_all(waited.iter().map(|&hook| async move {
+        let replies = join_all(waited.iter().map(|&(position, hook)| async move {
             let reply = match &hook.handler {
                 Handler::Command(command) => {
                     status(session, firing, hook, &self.secrets);
@@ -181,24 +211,25 @@ impl Engine {
                 }
                 Handler::NotRun(_) => Reply::Skipped,
             };
-            (hook, reply)
+            (position, hook, reply)
         }))
         .await;
         let redact = |text: &str| redact(&self.secrets, text);
         let mut outcome = Outcome::default();
-        for (hook, reply) in replies {
-            outcome.absorb(
-                reply,
-                Heard {
-                    firing,
-                    hook,
-                    redact: &redact,
-                    outputs: session.outputs.as_deref(),
-                },
-            );
+        let mut succeeded = Vec::new();
+        for (position, hook, reply) in replies {
+            let heard = Heard {
+                firing,
+                hook,
+                redact: &redact,
+                outputs: session.outputs.as_deref(),
+            };
+            if outcome.absorb(reply, heard) {
+                succeeded.push(position);
+            }
         }
         outcome.settle(firing.event);
-        outcome
+        Tracked { outcome, succeeded }
     }
 
     /// Tira o que os hooks em segundo plano da sessão deixaram ao terminar, desde a última vez.
@@ -286,9 +317,8 @@ fn holds(hook: &Hook, firing: &Firing, place: Place<'_>) -> bool {
 
 /// O orçamento dos hooks de um `SessionEnd`, todos juntos: 1,5 s, ou o maior `timeout` declarado,
 /// até 60 s.
-fn session_end_budget(hooks: &[&Hook]) -> Duration {
+fn session_end_budget<'a>(hooks: impl Iterator<Item = &'a Hook>) -> Duration {
     hooks
-        .iter()
         .filter_map(|hook| hook.timeout)
         .fold(SESSION_END_BUDGET, Duration::max)
         .min(SESSION_END_MAX)

@@ -130,6 +130,7 @@ mod runtime;
 pub mod secrets;
 mod settings;
 mod settings_check;
+mod skill_command;
 mod skills;
 mod stop_hook;
 mod system_prompt;

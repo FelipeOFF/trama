@@ -107,6 +107,7 @@ const fn origin_name(origin: &HookOrigin) -> &'static str {
         HookOrigin::ClaudeUser(_) => "usuário do Claude Code",
         HookOrigin::ClaudeProject(_) => "projeto do Claude Code",
         HookOrigin::ClaudeLocal(_) => "local do Claude Code",
+        HookOrigin::Skill { .. } => "frontmatter da skill",
     }
 }
 

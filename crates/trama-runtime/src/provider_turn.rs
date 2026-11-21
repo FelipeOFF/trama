@@ -144,7 +144,7 @@ async fn follow_rounds(
     let mut warning = None;
     let mut stops = Stops::default();
     loop {
-        reload.round(&mut context, &mut model)?;
+        reload.round(&mut context, &mut model).await?;
         hooks::deliver_later(&context).await?;
         let (context, model) = (&context, &model);
         let jev = reload

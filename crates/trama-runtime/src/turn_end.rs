@@ -14,6 +14,7 @@ use tokio::sync::mpsc;
 use trama_core::{
     ContentBlock, HookEvent, Role, StopFailureError, ThreadId, Turn, TurnEndHook, TurnId, TurnState,
 };
+use trama_db::DbError;
 use trama_extensions::HookCatalog;
 use trama_hooks::Firing;
 use trama_llm::CancellationToken;
@@ -27,26 +28,35 @@ use crate::{RuntimeError, TurnEvent};
 /// O começo do texto de uma falha do provider, antes do status e da mensagem dele.
 const API_ERROR: &str = "API Error: ";
 
-/// Os hooks da thread fora de uma rodada, das settings do workspace em `workspace_root`, com o
-/// checkout em `root`; `None` sem nenhum hook. Os avisos saem em `events`.
-pub fn thread_hooks(
+/// Os hooks da thread fora de uma rodada, das settings do workspace em `workspace_root` e das
+/// skills já invocadas nela, nenhuma numa thread que ainda vai nascer, com o checkout em `root`;
+/// `None` sem nenhum hook. Os avisos saem em `events`.
+pub async fn thread_hooks(
     inner: &Inner,
     thread: ThreadId,
     (root, workspace_root): (PathBuf, Option<&Path>),
     events: mpsc::UnboundedSender<TurnEvent>,
 ) -> Result<Option<Hooks>, RuntimeError> {
     let settings = inner.live_settings(workspace_root)?;
-    let list = hooks::list(&settings, inner.home.as_deref(), Some(&root));
+    let skills = inner
+        .db
+        .run(move |db| match db.skill_invocations(thread) {
+            Err(DbError::NotFound { .. }) => Ok(Vec::new()),
+            skills => skills,
+        })
+        .await?;
+    let mut list = hooks::list(&settings, inner.home.as_deref(), Some(&root));
+    hooks::add_skills(&mut list, &skills);
     for problem in list.problems {
         tracing::debug!(%problem, "hook left out outside the turn");
     }
     Ok(Hooks::new(
-        Arc::clone(&inner.hooks),
+        inner,
         Arc::new(list.catalog),
-        hooks::session(inner, thread, root),
+        thread,
+        root,
         events,
         hooks::Warned::default(),
-        inner.secrets.clone(),
     ))
 }
 
@@ -91,7 +101,7 @@ async fn fire_stop_failure(
     };
     let (root, workspace_root) = workspace_root(inner, turn.thread_id).await?;
     let place = (root, workspace_root.as_deref());
-    let Some(hooks) = thread_hooks(inner, turn.thread_id, place, events)? else {
+    let Some(hooks) = thread_hooks(inner, turn.thread_id, place, events).await? else {
         return Ok(());
     };
     let (details, last) = match &turn.state {
