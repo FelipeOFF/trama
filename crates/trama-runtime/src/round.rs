@@ -70,15 +70,20 @@ impl TurnContext {
                 self.settings_root.clone(),
             )),
             skills: Some(self.skills.clone()),
-            hooks: Hooks::new(
-                &self.inner,
-                Arc::clone(&self.hooks),
-                self.turn.thread_id,
-                self.root.clone(),
-                self.events.clone(),
-                Arc::clone(&self.hook_warnings),
-            ),
+            hooks: self.turn_hooks(),
         }
+    }
+
+    /// Os hooks que valem na rodada, na sessão da thread; `None` sem nenhum hook.
+    pub fn turn_hooks(&self) -> Option<Hooks> {
+        Hooks::new(
+            &self.inner,
+            Arc::clone(&self.hooks),
+            self.turn.thread_id,
+            self.root.clone(),
+            self.events.clone(),
+            Arc::clone(&self.hook_warnings),
+        )
     }
 
     /// Manda o evento a quem acompanha o turno. Quem consome pode ter parado de ler; o turno

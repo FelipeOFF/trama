@@ -23,8 +23,11 @@ use crate::repeat_guard::{self, RepeatGuard, Verdict};
 use crate::round::{self, Round, RoundEnd, TurnContext};
 use crate::runtime::Inner;
 use crate::skills::{self, SkillSettings};
+use crate::stop_hook::{Ending, MAX_STOP_CONTINUATIONS, MAX_STOP_CONTINUATIONS_SETTING, Stops};
 use crate::system_prompt;
+use crate::tool_batch;
 use crate::tools::{self, TerminalSettings};
+use crate::turn_end;
 use crate::{RuntimeError, Settings, SettingsError, TurnEvent, TurnOutcome};
 use crate::{disk_state, lease};
 
@@ -45,6 +48,9 @@ pub struct TurnSettings {
     pub terminal: TerminalSettings,
     /// As do MCP, divididas entre os turnos que a fila abre.
     pub mcp: Arc<McpSettings>,
+    /// O limite de vezes seguidas que o `Stop` continua o turno, a
+    /// [`MAX_STOP_CONTINUATIONS_SETTING`]; 0 tira o limite.
+    pub max_stop_continuations: u32,
 }
 
 impl TurnSettings {
@@ -55,13 +61,19 @@ impl TurnSettings {
             compaction: CompactionSettings::read(settings)?,
             terminal: TerminalSettings::read(settings)?,
             mcp: Arc::new(McpSettings::read(settings)?),
+            max_stop_continuations: settings
+                .get(MAX_STOP_CONTINUATIONS_SETTING)?
+                .unwrap_or(MAX_STOP_CONTINUATIONS),
         })
     }
 }
 
 /// Reserva o turno e o executa. Sem o modelo pronto, como quando o catálogo do provider falhou,
 /// o turno termina com a falha. Se outro processo o encerrou porque a reserva venceu, vale o que
-/// ele gravou.
+/// ele gravou, e o `StopFailure` é dele.
+///
+/// O `StopFailure` do turno que este runtime fecha dispara depois que a reserva sai: a renovação
+/// de um turno fechado cancelaria o turno, e com ele os hooks.
 pub async fn run(
     inner: Arc<Inner>,
     turn: Turn,
@@ -70,13 +82,25 @@ pub async fn run(
     cancel: CancellationToken,
     events: mpsc::UnboundedSender<TurnEvent>,
 ) -> Result<TurnOutcome, RuntimeError> {
-    lease::run(
-        &inner,
-        turn.id,
+    let mut closed_here = false;
+    let ran = rounds(
+        Arc::clone(&inner),
+        turn.clone(),
+        model,
+        settings,
         cancel.clone(),
-        rounds(Arc::clone(&inner), turn, model, settings, cancel, events),
-    )
-    .await
+        events.clone(),
+    );
+    let outcome = lease::run(&inner, turn.id, cancel.clone(), async {
+        let outcome = ran.await?;
+        closed_here = true;
+        Ok(outcome)
+    })
+    .await?;
+    if closed_here {
+        turn_end::closed(&inner, &outcome.turn, events, &cancel).await;
+    }
+    Ok(outcome)
 }
 
 async fn rounds(
@@ -118,6 +142,7 @@ async fn follow_rounds(
     let mut guard = RepeatGuard::default();
     let mut disk = None;
     let mut warning = None;
+    let mut stops = Stops::default();
     loop {
         reload.round(&mut context, &mut model).await?;
         hooks::deliver_later(&context).await?;
@@ -153,15 +178,20 @@ async fn follow_rounds(
         usage = added(usage, round.usage());
         let end = end?;
         Compactor::finish_round(context, round.take_compacted(), prepared.through, &end).await?;
-        if let Some(state) = brake(context, &mut guard, &mut disk, &mut warning, &end).await? {
-            return close(&context.inner, &context.turn, None, state, usage).await;
+        stops.round(&end);
+        let (reply, state) =
+            if let Some(state) = brake(context, &mut guard, &mut disk, &mut warning, &end).await? {
+                (None, state)
+            } else {
+                match after_round(context, end, usage, &mut retry_attempts).await? {
+                    ControlFlow::Continue(()) => continue,
+                    ControlFlow::Break(closing) => closing,
+                }
+            };
+        let limit = reload.settings.max_stop_continuations;
+        if let Ending::Close(reply) = stops.stop(context, reply, &state, limit).await? {
+            return close(&context.inner, &context.turn, reply, state, usage).await;
         }
-        let ControlFlow::Break((reply, state)) =
-            after_round(context, end, usage, &mut retry_attempts).await?
-        else {
-            continue;
-        };
-        return close(&context.inner, &context.turn, reply, state, usage).await;
     }
 }
 
@@ -299,6 +329,8 @@ async fn brake(
     Ok(end)
 }
 
+/// O que o turno faz depois da rodada: mais uma, depois de uma rodada com tools que o
+/// `PostToolBatch` não encerrou, de um retry ou da volta do limite de uso, ou fechar.
 async fn after_round(
     context: &TurnContext,
     end: RoundEnd,
@@ -308,7 +340,10 @@ async fn after_round(
     let closing = match end {
         RoundEnd::Tools => {
             *retry_attempts = 0;
-            return Ok(ControlFlow::Continue(()));
+            return Ok(match tool_batch::fire(context).await? {
+                Some(state) => ControlFlow::Break((None, state)),
+                None => ControlFlow::Continue(()),
+            });
         }
         RoundEnd::Retry { attempt, wait } => {
             *retry_attempts = attempt;

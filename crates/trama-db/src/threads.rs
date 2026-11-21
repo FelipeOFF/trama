@@ -119,8 +119,8 @@ impl Db {
         self.create_thread_as(ThreadId::new(), checkout, title)
     }
 
-    /// Cria a thread `id` no checkout dado, como [`Db::create_thread`]: o id já existe antes da
-    /// thread, como o `session_id` dos hooks que rodam antes de ela nascer.
+    /// Como [`Db::create_thread`], com o id dado: quem manda o prompt de uma thread nova conhece o
+    /// id dela antes de gravá-la, como os hooks que recebem o prompt com o `session_id`.
     pub fn create_thread_as(
         &mut self,
         id: ThreadId,

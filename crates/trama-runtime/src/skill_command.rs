@@ -14,22 +14,21 @@
 //! A invocação fica gravada no turno aberto da thread depois do envio: o turno que o prompt abriu,
 //! ou o que lê a fila.
 
-use std::path::PathBuf;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
 use tokio::sync::mpsc;
-use trama_core::{CheckoutId, ContentBlock, HookEvent, HookNotice, ModelRef, ThreadId};
-use trama_db::{DbError, ListedRepository, SkillInvocation};
-use trama_extensions::{HookCatalog, Skill};
+use trama_core::{CheckoutId, ContentBlock, HookEvent, ThreadId};
+use trama_db::ListedRepository;
+use trama_extensions::Skill;
 use trama_hooks::{Firing, Outcome};
 use trama_llm::CancellationToken;
 
-use crate::RuntimeError;
-use crate::agents;
-use crate::hooks::{self, Hooks, Warned};
+use crate::hooks;
 use crate::runtime::Inner;
 use crate::skills::{self, SkillSettings};
+use crate::turn_end::thread_hooks;
+use crate::{RuntimeError, TurnEvent};
 
 /// Onde o prompt vai: a thread, que ainda pode nascer com este id, e o checkout dela.
 #[derive(Debug, Clone, Copy)]
@@ -38,12 +37,11 @@ pub struct Target {
     pub checkout: CheckoutId,
 }
 
-/// O prompt depois da expansão, a skill que ele invocou e os avisos dos hooks da expansão.
+/// O prompt depois da expansão e a skill que ele invocou.
 #[derive(Debug)]
 pub struct Expanded {
     pub content: Vec<ContentBlock>,
     pub invocation: Invocation,
-    pub notices: Vec<HookNotice>,
 }
 
 /// A skill que um prompt invocou, se invocou uma, para gravar depois do envio.
@@ -98,48 +96,37 @@ impl Command {
     }
 }
 
-/// Onde o checkout fica, a raiz dele, a do workspace e os repositórios do workspace, e as skills
-/// já invocadas na thread, nenhuma numa thread que ainda vai nascer.
-type Place = (
-    PathBuf,
-    Option<PathBuf>,
-    Vec<ListedRepository>,
-    Vec<SkillInvocation>,
-);
+/// Onde o checkout fica: a raiz dele, a do workspace e os repositórios do workspace.
+type Place = (PathBuf, Option<PathBuf>, Vec<ListedRepository>);
 
-/// Expande o `/nome` do começo do prompt que vai à thread no modelo `model`. Um hook que recusa a
-/// expansão recusa o prompt.
+/// Expande o `/nome` do começo do prompt que vai à thread, quando ele vai a um turno de provider
+/// (`provider`). Os avisos dos hooks da expansão saem em `events`, e um hook que recusa a expansão
+/// recusa o prompt.
 pub async fn expand(
     inner: &Inner,
     target: Target,
-    model: &ModelRef,
+    provider: bool,
     content: Vec<ContentBlock>,
+    events: &mpsc::UnboundedSender<TurnEvent>,
 ) -> Result<Expanded, RuntimeError> {
-    let Some(command) = Command::of(&content) else {
-        return Ok(Expanded::literal(content));
+    let command = match Command::of(&content) {
+        Some(command) if provider => command,
+        _ => return Ok(Expanded::literal(content)),
     };
     let Target { thread, checkout } = target;
-    let (root, workspace_root, repositories, invoked): Place = inner
+    let (root, workspace_root, repositories): Place = inner
         .db
         .run(move |db| {
             let checkout = db.checkout(checkout)?;
             let workspace = checkout.workspace_id;
-            let invoked = match db.skill_invocations(thread) {
-                Err(DbError::NotFound { .. }) => Vec::new(),
-                invoked => invoked?,
-            };
             Ok((
                 checkout.root,
                 db.workspace_root(workspace)?,
                 db.repositories(workspace)?,
-                invoked,
             ))
         })
         .await?;
     let settings = inner.live_settings(workspace_root.as_deref())?;
-    if agents::external(&settings, &model.provider_id)? {
-        return Ok(Expanded::literal(content));
-    }
     let roots = skills::roots(&root, workspace_root.as_deref(), &repositories);
     let catalog = skills::load(inner, &SkillSettings::read(&settings)?, roots).await?;
     let Some(skill) = catalog
@@ -148,8 +135,8 @@ pub async fn expand(
     else {
         return Ok(Expanded::literal(content));
     };
-    let hooks = hooks::catalog(&settings, &invoked).0;
-    let mut outcome = fire(inner, hooks, thread, root, &command.firing(skill)).await;
+    let place = (root, workspace_root.as_deref());
+    let mut outcome = fire(inner, thread, place, events, &command.firing(skill)).await?;
     let refused = outcome.refusal.take().map(|refusal| refusal.reason);
     if let Some(reason) = refused.or_else(|| outcome.halt.take()) {
         return Err(RuntimeError::ExpansionRefused {
@@ -163,25 +150,15 @@ pub async fn expand(
 /// Dispara o `UserPromptExpansion` com os hooks da thread, antes de existir um turno.
 async fn fire(
     inner: &Inner,
-    catalog: HookCatalog,
     thread: ThreadId,
-    root: PathBuf,
+    place: (PathBuf, Option<&Path>),
+    events: &mpsc::UnboundedSender<TurnEvent>,
     firing: &Firing,
-) -> Outcome {
-    // Fora do turno, ninguém lê os eventos: os avisos voltam no `Outcome`.
-    let (events, _) = mpsc::unbounded_channel();
-    let hooks = Hooks::new(
-        inner,
-        Arc::new(catalog),
-        thread,
-        root,
-        events,
-        Warned::default(),
-    );
-    match hooks {
-        Some(hooks) => hooks.fire(firing, &CancellationToken::new()).await,
-        None => Outcome::default(),
-    }
+) -> Result<Outcome, RuntimeError> {
+    let Some(hooks) = thread_hooks(inner, thread, place, events.clone()).await? else {
+        return Ok(Outcome::default());
+    };
+    Ok(hooks.fire(firing, &CancellationToken::new()).await)
 }
 
 impl Expanded {
@@ -190,7 +167,6 @@ impl Expanded {
         Self {
             content,
             invocation: Invocation::default(),
-            notices: Vec::new(),
         }
     }
 
@@ -212,7 +188,7 @@ impl Expanded {
         content.extend(outcome.context.iter().map(|context| ContentBlock::Text {
             text: hooks::reminder(HookEvent::UserPromptExpansion, context),
         }));
-        content.extend(outcome.notices.iter().cloned().map(ContentBlock::Hook));
+        content.extend(outcome.notices.into_iter().map(ContentBlock::Hook));
         Self {
             content,
             invocation: Invocation(Some(Invoked {
@@ -220,7 +196,6 @@ impl Expanded {
                 file: skill.file.clone(),
                 hooks: skill.hooks.clone(),
             })),
-            notices: outcome.notices,
         }
     }
 }

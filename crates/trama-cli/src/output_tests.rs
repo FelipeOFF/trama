@@ -6,9 +6,8 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use trama_core::{
-    CompactionMethod, ContentBlock, FailureCategory, HookEvent, HookNotice, HookNoticeKind,
-    ModelRef, QueuedId, QueuedMessage, RunnerId, StopReason, ThreadId, Timestamp, TokenUsage, Turn,
-    TurnId, TurnState,
+    CompactionMethod, FailureCategory, HookEvent, HookNotice, HookNoticeKind, ModelRef, RunnerId,
+    StopReason, ThreadId, Timestamp, TokenUsage, Turn, TurnId, TurnState,
 };
 
 use trama_core::CheckoutId;
@@ -193,6 +192,12 @@ fn each_hook_notice_gets_a_line_on_stderr_with_the_event_the_tool_and_what_the_h
             HookNoticeKind::Failed,
             " \n",
         ),
+        notice(
+            HookEvent::Stop,
+            None,
+            HookNoticeKind::Ignored,
+            "o turno já continuou 8 vezes seguidas",
+        ),
     ] {
         output.event(&event);
     }
@@ -205,7 +210,8 @@ fn each_hook_notice_gets_a_line_on_stderr_with_the_event_the_tool_and_what_the_h
              · hook PreToolUse em Bash `./hook.sh` avisou: cuidado\n\
              · hook PreToolUse em Read `./hook.sh` reescreveu o input: {}\n\
              · hook PostToolUse em Read `./hook.sh` trocou o resultado: curto\n\
-             · hook PostToolUseFailure `./hook.sh` falhou, e o turno seguiu\n"
+             · hook PostToolUseFailure `./hook.sh` falhou, e o turno seguiu\n\
+             · hook Stop `./hook.sh` foi ignorado: o turno já continuou 8 vezes seguidas\n"
                 .to_owned()
         )
     );
@@ -480,23 +486,23 @@ fn the_repeat_guard_notices_go_to_stderr_after_the_open_line() {
 }
 
 #[test]
-fn a_message_that_entered_the_queue_shows_the_notices_of_its_hooks_before_saying_so() {
+fn a_queued_message_shows_what_the_prompt_hooks_did_before_the_queue_note() {
     let mut output = output(false);
     let thread = ThreadId::new();
-    let queued = QueuedMessage {
-        id: QueuedId::new(),
+    let queued = trama_core::QueuedMessage {
+        id: trama_core::QueuedId::new(),
         thread_id: thread,
         seq: 0,
         content: vec![
-            ContentBlock::Text {
-                text: "/deploy prod".to_owned(),
+            trama_core::ContentBlock::Text {
+                text: "Na fila".to_owned(),
             },
-            ContentBlock::Hook(HookNotice {
-                event: HookEvent::UserPromptExpansion,
-                subject: Some("deploy".to_owned()),
+            trama_core::ContentBlock::Hook(HookNotice {
+                event: HookEvent::UserPromptSubmit,
+                subject: None,
                 hook: "./hook.sh".to_owned(),
                 kind: HookNoticeKind::Context,
-                text: "siga o checklist".to_owned(),
+                text: "hoje é sexta".to_owned(),
             }),
         ],
         created_at: Timestamp::from_millis(0),
@@ -513,9 +519,9 @@ fn a_message_that_entered_the_queue_shows_the_notices_of_its_hooks_before_saying
     assert_eq!(
         shown(&output).1,
         format!(
-            "· hook UserPromptExpansion em deploy `./hook.sh` acrescentou contexto: siga o \
-             checklist\n· a thread {thread} tem um turno aberto: a mensagem ficou na fila, e quem \
-             executa o turno a lê na próxima pausa\n"
+            "· hook UserPromptSubmit `./hook.sh` acrescentou contexto: hoje é sexta\n\
+             · a thread {thread} tem um turno aberto: a mensagem ficou na fila, e quem executa o \
+             turno a lê na próxima pausa\n"
         )
     );
 }

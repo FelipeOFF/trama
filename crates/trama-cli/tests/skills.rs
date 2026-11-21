@@ -316,7 +316,7 @@ async fn run_fails_with_the_reason_when_the_expansion_hook_blocks() {
 
     let run = output(cli.trama(&server).args(["run", "/deploy prod"])).await;
 
-    assert_eq!(run.status.code(), Some(1), "{}", stderr(&run));
+    assert_eq!(run.status.code(), Some(3), "{}", stderr(&run));
     assert_eq!(stdout(&run), "");
     assert!(
         stderr(&run).contains(
