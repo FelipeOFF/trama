@@ -3,7 +3,8 @@
 //! O runtime monta um [`Engine`] por processo: os hooks começam com o ambiente do processo, sem as
 //! variáveis que guardam credenciais de provider, e os valores dessas variáveis somem dos textos
 //! que um hook devolve. Cada rodada relê os hooks (H53): o bloco `hooks` de cada arquivo de
-//! settings do Trama e do Claude Code, somados, ou nenhum com `disableAllHooks`.
+//! settings do Trama e do Claude Code, somados, ou nenhum com `disableAllHooks`, e as listas que
+//! limitam os hooks `http` (`allowedHttpHookUrls` e `httpHookAllowedEnvVars`), também somadas.
 //!
 //! Os hooks do frontmatter das skills invocadas na thread entram depois dos das settings, com o
 //! bloco gravado na invocação, e valem até o fim da thread (I13). Invocar a skill de novo registra
@@ -22,11 +23,12 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use serde_json::Value;
 use tokio::sync::mpsc;
 use trama_core::{ContentBlock, HookEvent, HookNoticeKind, Role, ThreadId, WorkspaceId};
 use trama_db::SkillInvocation;
 use trama_extensions::{ClaudeSettings, Homes, HookCatalog, HookOrigin, SourcedHook};
-use trama_hooks::{Engine, Firing, Handler, Later, Outcome, Session};
+use trama_hooks::{Engine, Firing, Handler, HttpPolicy, Later, Outcome, Session};
 use trama_llm::{CancellationToken, credentials};
 
 use crate::bridge::Bridge;
@@ -43,6 +45,12 @@ pub const HOOKS_SETTING: &str = "hooks";
 
 /// A setting que desliga todos os hooks.
 pub const DISABLE_ALL_HOOKS_SETTING: &str = "disableAllHooks";
+
+/// A setting das URLs que os hooks `http` podem chamar, com `*` como curinga.
+pub const ALLOWED_HTTP_HOOK_URLS_SETTING: &str = "allowedHttpHookUrls";
+
+/// A setting das variáveis que os headers dos hooks `http` podem expandir.
+pub const HTTP_HOOK_ALLOWED_ENV_VARS_SETTING: &str = "httpHookAllowedEnvVars";
 
 /// A setting que liga as fontes do Claude Code: os hooks do `~/.claude/settings.json` e do
 /// `.claude/settings.json` e do `.claude/settings.local.json` do checkout (I05) e os plugins
@@ -148,11 +156,37 @@ pub fn list(settings: &Settings, home: Option<&Path>, checkout: Option<&Path>) -
             &mut catalog,
         ));
     }
+    catalog.restrict_http(http_policy(settings, claude.as_ref()));
     HookList {
         catalog,
         problems,
         ..HookList::default()
     }
+}
+
+/// O que as settings do Trama e, com as fontes do Claude Code ligadas, os arquivos dele deixam os
+/// hooks `http` fazer: as listas de cada arquivo que as define, somadas, como no Claude Code.
+fn http_policy(settings: &Settings, claude: Option<&ClaudeSettings>) -> HttpPolicy {
+    let texts = |value: &Value| -> Vec<String> {
+        value
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect()
+    };
+    let mut policy = HttpPolicy::default();
+    for (_, _, urls) in settings.each_file(ALLOWED_HTTP_HOOK_URLS_SETTING) {
+        policy.allow_urls(texts(urls));
+    }
+    for (_, _, names) in settings.each_file(HTTP_HOOK_ALLOWED_ENV_VARS_SETTING) {
+        policy.allow_env_vars(texts(names));
+    }
+    if let Some(claude) = claude {
+        policy.include(&claude.http_policy());
+    }
+    policy
 }
 
 /// Soma ao catálogo os hooks dos plugins habilitados no checkout e devolve o que ficou de fora
@@ -384,6 +418,7 @@ impl Hooks {
                     let notice = vault.redactions().hook_notice(notice);
                     let _ = status.send(TurnEvent::Hook(notice));
                 })),
+                http: catalog.http_policy().clone(),
                 ..session(inner, thread, root)
             };
             Self {

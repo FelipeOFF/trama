@@ -6,9 +6,11 @@
 //! exit 0 com esse JSON no stdout. Um 2xx com outro corpo, outro status e uma falha de conexão são
 //! falhas do hook. O request não segue redirects: o destino é a URL declarada.
 //!
-//! Os valores dos `headers` expandem `$NOME` e `${NOME}` só das variáveis do `allowedEnvVars`; as
-//! outras viram vazio. O `Content-Length` e o `Transfer-Encoding` dos `headers` ficam de fora, e
-//! as quebras de linha dos valores somem, para uma variável não inventar outro header.
+//! Os valores dos `headers` expandem `$NOME` e `${NOME}` só das variáveis do `allowedEnvVars` que
+//! o `httpHookAllowedEnvVars` deixa; as outras viram vazio. O `Content-Length` e o
+//! `Transfer-Encoding` dos `headers` ficam de fora, e as quebras de linha dos valores somem, para
+//! uma variável não inventar outro header. Uma URL fora do `allowedHttpHookUrls` não recebe nada e
+//! conta como falha do hook.
 
 use std::error::Error as _;
 use std::ffi::OsString;
@@ -22,6 +24,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::hook::Http;
 use crate::outcome::Reply;
+use crate::policy::HttpPolicy;
 
 /// Os headers que o hook não escolhe: quem diz o tamanho do corpo é o cliente.
 const IGNORED: [&str; 2] = ["content-length", "transfer-encoding"];
@@ -48,11 +51,13 @@ impl Lazy {
     }
 }
 
-/// O que um request de hook leva: a entrada e o ambiente de onde vêm as variáveis dos headers.
+/// O que um request de hook leva: a entrada, o ambiente de onde vêm as variáveis dos headers e
+/// o que as settings deixam o hook fazer.
 #[derive(Debug, Clone, Copy)]
 pub struct Call<'a> {
     pub input: &'a [u8],
     pub environment: &'a [(OsString, OsString)],
+    pub policy: &'a HttpPolicy,
 }
 
 /// Manda a entrada ao hook e lê a resposta, até o prazo vencer ou o evento ser cancelado.
@@ -80,11 +85,16 @@ pub async fn run(
 }
 
 async fn send(client: &Lazy, http: &Http, call: Call<'_>) -> Reply {
+    if !call.policy.allows_url(&http.url) {
+        return Reply::Failed(
+            "a URL não casa com nenhum padrão do `allowedHttpHookUrls`".to_owned(),
+        );
+    }
     let client = match client.client() {
         Ok(client) => client,
         Err(error) => return Reply::Failed(format!("o cliente HTTP não começou: {error}")),
     };
-    let headers = match headers(http, call.environment) {
+    let headers = match headers(http, call) {
         Ok(headers) => headers,
         Err(error) => return Reply::Failed(error),
     };
@@ -125,7 +135,7 @@ fn answer(body: String) -> Reply {
 
 /// Os headers do request: o `Content-Type` do JSON e os do hook por cima, com as variáveis
 /// expandidas.
-fn headers(http: &Http, environment: &[(OsString, OsString)]) -> Result<HeaderMap, String> {
+fn headers(http: &Http, call: Call<'_>) -> Result<HeaderMap, String> {
     let mut headers = HeaderMap::new();
     headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
     for (name, value) in &http.headers {
@@ -137,16 +147,16 @@ fn headers(http: &Http, environment: &[(OsString, OsString)]) -> Result<HeaderMa
         }
         let invalid = || format!("o header `{name}` não vale num request HTTP");
         let name = HeaderName::from_bytes(name.as_bytes()).map_err(|_| invalid())?;
-        let value =
-            expand(value, &http.allowed_env_vars, environment).replace(['\r', '\n', '\0'], "");
+        let value = expand(value, http, call).replace(['\r', '\n', '\0'], "");
         let value = HeaderValue::from_str(&value).map_err(|_| invalid())?;
         headers.insert(name, value);
     }
     Ok(headers)
 }
 
-/// O valor com cada variável trocada pelo valor dela, quando o hook a lista, ou por nada.
-fn expand(value: &str, allowed: &[String], environment: &[(OsString, OsString)]) -> String {
+/// O valor com cada variável trocada pelo valor dela, quando o hook a lista e as settings a
+/// deixam, ou por nada.
+fn expand(value: &str, http: &Http, call: Call<'_>) -> String {
     let Some(variable) = VARIABLE.as_ref() else {
         return value.to_owned();
     };
@@ -156,8 +166,9 @@ fn expand(value: &str, allowed: &[String], environment: &[(OsString, OsString)])
                 .get(1)
                 .or_else(|| captures.get(2))
                 .map_or("", |name| name.as_str());
-            if allowed.iter().any(|allowed| allowed == name) {
-                lookup(name, environment).unwrap_or_default()
+            let allowed = http.allowed_env_vars.iter().any(|allowed| allowed == name);
+            if allowed && call.policy.allows_env_var(name) {
+                lookup(name, call.environment).unwrap_or_default()
             } else {
                 String::new()
             }

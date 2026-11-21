@@ -14,6 +14,7 @@ mod http;
 mod limit;
 pub mod matcher;
 pub mod outcome;
+mod policy;
 mod process;
 pub mod rule;
 
@@ -27,4 +28,5 @@ pub use hook::{
 pub use limit::{PREVIEW, TEXT_LIMIT};
 pub use matcher::{InvalidMatcher, Matcher, Syntax};
 pub use outcome::{Decision, Outcome, Refusal};
+pub use policy::HttpPolicy;
 pub use rule::{InvalidRule, Place, Rule};

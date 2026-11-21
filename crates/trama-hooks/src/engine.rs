@@ -23,6 +23,7 @@ use crate::contract;
 use crate::hook::{Handler, Hook, Run, SESSION_END_BUDGET, SESSION_END_MAX};
 use crate::http::{self, Call};
 use crate::outcome::{Heard, Outcome, Reply};
+use crate::policy::HttpPolicy;
 use crate::process::{self, Launch};
 use crate::rule::Place;
 
@@ -86,6 +87,8 @@ pub struct Session {
     pub outputs: Option<PathBuf>,
     /// Quem vê o `statusMessage` enquanto o hook roda.
     pub status: Option<StatusSink>,
+    /// O que as settings deixam os hooks `http` fazer.
+    pub http: HttpPolicy,
 }
 
 impl fmt::Debug for Session {
@@ -97,13 +100,14 @@ impl fmt::Debug for Session {
             .field("transcript", &self.transcript)
             .field("outputs", &self.outputs)
             .field("status", &self.status.is_some())
+            .field("http", &self.http)
             .finish()
     }
 }
 
 impl Session {
     /// A sessão da thread `id`, com o checkout em `root`, sem transcript, sem pasta para os textos
-    /// grandes demais e sem ninguém vendo os hooks rodarem.
+    /// grandes demais, sem ninguém vendo os hooks rodarem e sem limite nos hooks `http`.
     pub fn new(id: impl Into<String>, root: impl Into<PathBuf>) -> Self {
         Self {
             id: id.into(),
@@ -111,6 +115,7 @@ impl Session {
             transcript: None,
             outputs: None,
             status: None,
+            http: HttpPolicy::default(),
         }
     }
 }
@@ -225,6 +230,7 @@ impl Engine {
                     let call = Call {
                         input,
                         environment: &environment,
+                        policy: &session.http,
                     };
                     http::run(&self.http, request, call, limit, cancel).await
                 }

@@ -10,7 +10,7 @@ use std::fmt;
 use std::path::PathBuf;
 
 use serde_json::Value;
-use trama_hooks::Hook;
+use trama_hooks::{Hook, HttpPolicy};
 
 use crate::Plugin;
 
@@ -93,13 +93,25 @@ impl fmt::Display for HookProblem {
     }
 }
 
-/// Os hooks que valem: os de todas as fontes, na ordem em que foram somados.
+/// Os hooks que valem: os de todas as fontes, na ordem em que foram somados, e o que as fontes
+/// deixam os hooks `http` fazer.
 #[derive(Debug, Clone, Default)]
 pub struct HookCatalog {
     hooks: Vec<SourcedHook>,
+    http: HttpPolicy,
 }
 
 impl HookCatalog {
+    /// Limita os hooks `http` do catálogo ao que as fontes deixam.
+    pub fn restrict_http(&mut self, policy: HttpPolicy) {
+        self.http = policy;
+    }
+
+    /// O que as fontes deixam os hooks `http` fazer.
+    pub const fn http_policy(&self) -> &HttpPolicy {
+        &self.http
+    }
+
     /// Soma os hooks do bloco `hooks` de uma fonte e devolve os problemas do que ficou de fora.
     pub fn add(&mut self, origin: &HookOrigin, hooks: &Value) -> Vec<HookProblem> {
         self.add_except(origin, hooks, &[])

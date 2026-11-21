@@ -335,3 +335,53 @@ async fn a_header_value_that_does_not_fit_in_a_request_is_a_failure_before_sendi
     );
     assert!(server.requests().is_empty());
 }
+
+#[tokio::test]
+async fn the_policy_of_the_session_keeps_other_urls_from_running_and_limits_the_variables() {
+    let bench = Bench::new();
+    let server = Server::start().await;
+    let engine = Engine::new([
+        ("TOKEN".into(), "abc-123".into()),
+        ("OTHER".into(), "xyz".into()),
+    ]);
+    let handler = |path: &str| {
+        json!({
+            "type": "http",
+            "url": server.url(path),
+            "headers": { "X-Token": "$TOKEN", "X-Other": "$OTHER" },
+            "allowedEnvVars": ["TOKEN", "OTHER"],
+        })
+    };
+    let hooks = common::hooks_of(&block(
+        HookEvent::Stop,
+        None,
+        &[handler("/permitido"), handler("/fora")],
+    ));
+    let mut session = bench.session();
+    session.http.allow_urls([server.url("/permitido")]);
+    session.http.allow_env_vars(["TOKEN".to_owned()]);
+
+    let outcome = engine
+        .fire(
+            &hooks,
+            &session,
+            &firing(HookEvent::Stop, None),
+            &CancellationToken::new(),
+        )
+        .await;
+
+    let requests = server.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].path, "/permitido");
+    assert_eq!(requests[0].header("x-token"), Some("abc-123"));
+    assert_eq!(requests[0].header("x-other"), Some(""));
+    assert_eq!(
+        outcome.notices,
+        [common::notice(
+            HookEvent::Stop,
+            &server.url("/fora"),
+            HookNoticeKind::Failed,
+            "a URL não casa com nenhum padrão do `allowedHttpHookUrls`"
+        )]
+    );
+}
