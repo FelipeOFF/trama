@@ -356,6 +356,12 @@
           "default": 1800000,
           "description": "Quanto a chamada de uma tool de um servidor stdio espera sem resposta nem progresso, em milissegundos; cada notificação de progresso recomeça a contagem, e a chamada inteira não tem teto. 0 é sem prazo."
         },
+        "http_idle_timeout_ms": {
+          "type": ["integer", "null"],
+          "minimum": 0,
+          "default": 300000,
+          "description": "Quanto a chamada de uma tool de um servidor http espera sem resposta nem progresso, em milissegundos; cada notificação de progresso recomeça a contagem, e a chamada inteira não tem teto. 0 é sem prazo."
+        },
         "max_reconnects": {
           "type": ["integer", "null"],
           "minimum": 0,
@@ -461,17 +467,17 @@
     "mcp_server": {
       "type": ["object", "null"],
       "additionalProperties": false,
-      "description": "Um servidor MCP stdio: o comando que o sobe, os argumentos e o ambiente extra.",
+      "description": "Um servidor MCP, no formato do `mcpServers` do Claude Code: stdio, com o comando que o sobe, os argumentos e o ambiente extra, ou http, com o endereço e os headers.",
       "properties": {
         "type": {
-          "enum": ["stdio", null],
-          "default": "stdio",
-          "description": "O transporte do servidor. `stdio` sobe o comando como um processo local, com cwd na raiz do checkout, fora do sandbox e sem as variáveis das credenciais dos providers, e fala MCP pelo stdin e pelo stdout."
+          "enum": ["stdio", "http", "streamable-http", "sse", "ws", null],
+          "x-default": "`stdio` com `command`, `http` com `url`",
+          "description": "O transporte do servidor. `stdio` sobe o comando como um processo local, com cwd na raiz do checkout, fora do sandbox e sem as variáveis das credenciais dos providers, e fala MCP pelo stdin e pelo stdout. `http`, ou `streamable-http`, fala Streamable HTTP com o `url`, nas revisões 2026-07-28 e 2025-06-18 do protocolo. Um servidor `sse` ou `ws` fica de fora, com um aviso, porque o Trama não fala esses transportes."
         },
         "command": {
           "type": ["string", "null"],
-          "x-default": "nenhum; obrigatório",
-          "description": "O executável do servidor: um caminho, ou um nome procurado no PATH do processo do Trama."
+          "x-default": "nenhum; obrigatório no stdio",
+          "description": "O executável do servidor stdio: um caminho, ou um nome procurado no PATH do processo do Trama."
         },
         "args": {
           "type": ["array", "null"],
@@ -484,7 +490,19 @@
           "x-key": "nome",
           "additionalProperties": { "type": ["string", "null"] },
           "default": {},
-          "description": "As variáveis que entram por cima do ambiente do servidor, que é o do Trama sem as credenciais dos providers, com HOME e CLAUDE_PROJECT_DIR, a raiz do checkout."
+          "description": "As variáveis que entram por cima do ambiente do servidor stdio, que é o do Trama sem as credenciais dos providers, com HOME e CLAUDE_PROJECT_DIR, a raiz do checkout."
+        },
+        "url": {
+          "type": ["string", "null"],
+          "x-default": "nenhum; obrigatório no http",
+          "description": "O endereço do servidor http, como `https://exemplo.com/mcp`. Um servidor que responde 401 sem um `Authorization` nos `headers` pede OAuth, que o Trama ainda não tem (issue #76): ele fica indisponível, e o motivo aponta a issue."
+        },
+        "headers": {
+          "type": ["object", "null"],
+          "x-key": "nome",
+          "additionalProperties": { "type": ["string", "null"] },
+          "default": {},
+          "description": "Os headers de cada request ao servidor http, como `Authorization: Bearer <token>`."
         }
       }
     },

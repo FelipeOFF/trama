@@ -510,6 +510,26 @@ fn a_hook_left_out_says_that_only_it_is_out_and_the_settings_warning_keeps_its_t
 }
 
 #[test]
+fn a_mcp_server_left_out_is_a_warning_on_its_own_line() {
+    let mut output = output(false);
+
+    output.event(&text("Lendo"));
+    output.event(&TurnEvent::McpServersLeftOut {
+        problems: vec![
+            "o servidor MCP `antigo` em /casa/.mcp.json fica de fora: o transporte WebSocket não \
+             é falado pelo Trama"
+                .to_owned(),
+        ],
+    });
+
+    assert_eq!(
+        shown(&output).1,
+        "· aviso: o servidor MCP `antigo` em /casa/.mcp.json fica de fora: o transporte \
+         WebSocket não é falado pelo Trama\n"
+    );
+}
+
+#[test]
 fn a_queued_message_shows_what_the_prompt_hooks_did_before_the_queue_note() {
     let mut output = output(false);
     let thread = ThreadId::new();

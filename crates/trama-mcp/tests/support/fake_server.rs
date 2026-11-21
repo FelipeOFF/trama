@@ -3,6 +3,7 @@
 //!
 //! ```sh
 //! trama-mcp-fake-server <diretório>
+//! trama-mcp-fake-server --http <diretório>
 //! ```
 //!
 //! O diretório traz `server.json`, com as tools que o servidor lista e o que cada uma faz (veja
@@ -10,6 +11,12 @@
 //! trabalho, os argumentos e o ambiente com que subiu, e acrescenta a `calls.jsonl` uma linha com
 //! o nome e os argumentos de cada chamada que recebe, e a `reads.jsonl` o URI de cada resource
 //! que lê. Sai quando o stdin fecha.
+//!
+//! Com `--http`, o servidor fala Streamable HTTP em `127.0.0.1`, numa porta livre que ele grava em
+//! `port`, e acrescenta a `requests.jsonl` o método e os headers de cada request HTTP (veja
+//! [`over_http`]).
+
+mod over_http;
 
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
@@ -20,10 +27,10 @@ use std::time::Duration;
 
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, CancelledNotificationParam,
-    Implementation, InputRequiredResult, ListResourcesResult, ListToolsResult,
-    PaginatedRequestParams, ProgressNotificationParam, ReadResourceRequestParams,
-    ReadResourceResponse, ReadResourceResult, Resource, ResourceContents, ServerCapabilities,
-    ServerConfig, Tool,
+    DiscoverResult, ErrorCode, Implementation, InputRequiredResult, ListResourcesResult,
+    ListToolsResult, PaginatedRequestParams, ProgressNotificationParam, ProtocolVersion,
+    ReadResourceRequestParams, ReadResourceResponse, ReadResourceResult, Resource,
+    ResourceContents, ServerCapabilities, ServerConfig, Tool,
 };
 use rmcp::service::{NotificationContext, RequestContext};
 use rmcp::{ErrorData, RoleServer, ServerHandler, ServiceExt};
@@ -52,6 +59,18 @@ struct Script {
     /// capability `resources`.
     #[serde(default)]
     resources: Option<Vec<ScriptedResource>>,
+    /// O servidor é da era do `initialize`: não conhece o `server/discover` da revisão
+    /// 2026-07-28.
+    #[serde(default)]
+    legacy: bool,
+    /// Por HTTP: os headers, pelo nome em minúsculas, que cada request precisa trazer com este
+    /// valor; sem eles, o servidor responde 401 com um desafio `Bearer`.
+    #[serde(default)]
+    require_headers: BTreeMap<String, String>,
+    /// Por HTTP: o servidor pede OAuth e responde 401, com o desafio que aponta os metadados do
+    /// recurso, a todo request.
+    #[serde(default)]
+    oauth: bool,
 }
 
 /// Um resource do roteiro, com o texto ou o binário em base64 que a leitura devolve.
@@ -115,6 +134,7 @@ fn any_object() -> Map<String, Value> {
     schema
 }
 
+#[derive(Clone)]
 struct Fake {
     dir: PathBuf,
     script: Script,
@@ -133,6 +153,20 @@ impl ServerHandler for Fake {
         let mut info = ServerConfig::new(capabilities);
         info.server_info = Implementation::new("trama-mcp-fake-server", "0.0.0");
         info
+    }
+
+    async fn discover(&self, _: RequestContext<RoleServer>) -> Result<DiscoverResult, ErrorData> {
+        if self.script.legacy {
+            return Err(ErrorData::new(
+                ErrorCode::METHOD_NOT_FOUND,
+                "Method not found",
+                None,
+            ));
+        }
+        Ok(DiscoverResult::from_server_info(
+            ProtocolVersion::KNOWN_VERSIONS.to_vec(),
+            self.get_info(),
+        ))
     }
 
     async fn list_tools(
@@ -307,13 +341,18 @@ fn launch(dir: &Path) {
         "args": std::env::args().collect::<Vec<_>>(),
         "env": env,
     });
-    // Grava com outro nome e renomeia: quem procura `launch-*` nunca acha o arquivo pela metade.
-    let partial = dir.join(format!("partial-launch-{}.json", std::process::id()));
-    if fs::write(&partial, launch.to_string()).is_ok() {
-        let _ = fs::rename(
-            partial,
-            dir.join(format!("launch-{}.json", std::process::id())),
-        );
+    publish(
+        dir,
+        &format!("launch-{}.json", std::process::id()),
+        &launch.to_string(),
+    );
+}
+
+/// Grava o arquivo com outro nome e renomeia: quem procura por ele nunca o acha pela metade.
+fn publish(dir: &Path, name: &str, contents: &str) {
+    let partial = dir.join(format!("partial-{name}"));
+    if fs::write(&partial, contents).is_ok() {
+        let _ = fs::rename(partial, dir.join(name));
     }
 }
 
@@ -333,7 +372,9 @@ async fn serve(dir: PathBuf, script: Script) -> Result<(), String> {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
-    let Some(dir) = std::env::args_os().nth(1).map(PathBuf::from) else {
+    let mut args = std::env::args_os().skip(1).peekable();
+    let http = args.next_if(|arg| arg == "--http").is_some();
+    let Some(dir) = args.next().map(PathBuf::from) else {
         return ExitCode::from(64);
     };
     launch(&dir);
@@ -355,7 +396,12 @@ async fn main() -> ExitCode {
         let _ = writeln!(std::io::stderr(), "{message}");
         return ExitCode::from(code);
     }
-    match serve(dir, script).await {
+    let served = if http {
+        over_http::serve(dir, script).await
+    } else {
+        serve(dir, script).await
+    };
+    match served {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             let _ = writeln!(std::io::stderr(), "fake server: {error}");

@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 use trama_core::WorkspaceId;
 
+use crate::mcp::McpSettings;
 use crate::provider_turn::TurnSettings;
 use crate::runtime::Inner;
 use crate::{
@@ -76,6 +77,9 @@ pub async fn check(inner: &Inner, root: Option<&Path>) -> Result<SettingsCheck, 
         let settings = inner.settings(root)?;
         problems = merged(inner, &settings).await?;
         warnings = hooks::check(&settings).1;
+        if let Ok(mcp) = McpSettings::read(&settings) {
+            warnings.extend(mcp.left_out);
+        }
     }
     Ok(SettingsCheck {
         files: files.into_iter().map(|(_, file)| file).collect(),

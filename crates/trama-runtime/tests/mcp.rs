@@ -8,9 +8,10 @@
 mod common;
 
 use common::anthropic::{message_end, message_start, text_block};
-use common::mcp::{FakeServer, instance_settings};
+use common::mcp::{FakeServer, HttpFakeServer, instance_settings};
 use common::{Env, Reply, TestServer, finish, tool_use_block};
 use serde_json::{Value, json};
+use trama_runtime::TurnEvent;
 
 fn done() -> Reply {
     Reply::sse(
@@ -660,4 +661,83 @@ async fn a_server_name_without_letter_nor_number_refuses_the_prompt_with_the_key
     let message = refused.to_string();
     assert!(message.contains("`mcp.servers.__`"), "{message}");
     assert!(message.contains("letra ou um número ASCII"), "{message}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_over_http_is_called_with_the_declared_headers() {
+    let fake = HttpFakeServer::start(&json!({
+        "tools": [{"name": "echo", "description": "Echoes."}],
+        "require_headers": {"authorization": "Bearer segredo"},
+    }));
+    let server = TestServer::start().await;
+    let input = json!({"tool_id": "remoto__echo", "arguments": {"texto": "oi"}});
+    calls(&server, "invoke_mcp_tool", &input);
+    let env = Env::new(&server).await;
+    instance_settings(
+        &env.instance(),
+        &json!({"mcp": {"servers": {"remoto": {
+            "type": "http",
+            "url": fake.url,
+            "headers": {"Authorization": "Bearer segredo", "X-Time": "trama"},
+        }}}}),
+    );
+
+    finish(env.start("Chame").await).await;
+
+    let (content, is_error) = result(&server, 1);
+    assert!(!is_error, "{content}");
+    assert_eq!(content, "```\n{\"texto\":\"oi\"}\n```");
+    assert!(
+        fake.requests()
+            .iter()
+            .all(|request| request["headers"]["x-time"] == "trama"),
+        "{:?}",
+        fake.requests()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_over_sse_or_websocket_is_left_out_with_a_warning() {
+    let server = TestServer::start().await;
+    server.reply(done());
+    let env = Env::new(&server).await;
+    instance_settings(
+        &env.instance(),
+        &json!({"mcp": {"servers": {
+            "antigo": {"type": "sse", "url": "http://127.0.0.1:9/sse"},
+            "socket": {"type": "ws", "url": "ws://127.0.0.1:9/ws"},
+        }}}),
+    );
+
+    let (events, _) = finish(env.start("Oi").await).await;
+
+    let file = env.instance().join("settings.json");
+    let warned: Vec<String> = events
+        .iter()
+        .filter_map(|event| match event {
+            TurnEvent::McpServersLeftOut { problems } => Some(problems.clone()),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    assert_eq!(
+        warned,
+        [
+            format!(
+                "o servidor MCP `antigo` em {} fica de fora: o transporte SSE, que o MCP deixou \
+                 de usar, não é falado pelo Trama; use `http`",
+                file.display()
+            ),
+            format!(
+                "o servidor MCP `socket` em {} fica de fora: o transporte WebSocket não é falado \
+                 pelo Trama",
+                file.display()
+            ),
+        ]
+    );
+    assert!(
+        !offered(&server, 0).iter().any(|name| name.contains("mcp")),
+        "{:?}",
+        offered(&server, 0)
+    );
 }

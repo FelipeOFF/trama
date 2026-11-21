@@ -26,6 +26,13 @@ fn fake_server() -> PathBuf {
     path
 }
 
+/// Onde o servidor falso grava o perfil de cobertura: na pasta do roteiro, longe dos que entram
+/// na junção. Ele é código de teste e fica fora da medição, e um servidor morto no meio da saída
+/// deixaria um perfil pela metade, que impede a junção dos perfis.
+fn profile(script: &Path) -> PathBuf {
+    script.join("profile-%p.profraw")
+}
+
 /// Se o processo ainda roda: um zumbi conta como morto.
 fn alive(pid: u64) -> bool {
     let output = std::process::Command::new("ps")
@@ -75,6 +82,7 @@ async fn the_server_starts_without_the_provider_keys_and_dies_with_the_trama_pro
         json!({"mcp": {"servers": {"fake": {
             "command": fake_server(),
             "args": [script.path()],
+            "env": {"LLVM_PROFILE_FILE": profile(script.path())},
         }}}})
         .to_string(),
     )
@@ -117,8 +125,12 @@ fn notes(cli: &Cli, script: &Path) {
     fs::create_dir_all(cli.instance()).unwrap();
     fs::write(
         cli.instance().join("settings.json"),
-        json!({"mcp": {"servers": {"fake": {"command": fake_server(), "args": [script]}}}})
-            .to_string(),
+        json!({"mcp": {"servers": {"fake": {
+            "command": fake_server(),
+            "args": [script],
+            "env": {"LLVM_PROFILE_FILE": profile(script)},
+        }}}})
+        .to_string(),
     )
     .unwrap();
 }
@@ -178,4 +190,34 @@ async fn a_resource_that_does_not_exist_refuses_the_prompt_as_a_usage_error() {
         stderr(&run)
     );
     assert!(server.requests().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn settings_check_warns_about_a_server_over_sse_and_still_exits_with_zero() {
+    let cli = Cli::new();
+    fs::create_dir_all(cli.instance()).unwrap();
+    let file = cli.instance().join("settings.json");
+    fs::write(
+        &file,
+        json!({"mcp": {"servers": {"antigo": {"type": "sse", "url": "http://127.0.0.1:9/sse"}}}})
+            .to_string(),
+    )
+    .unwrap();
+
+    let checked = output(
+        cli.bare()
+            .env("TRAMA_HOME", cli.instance())
+            .args(["settings", "check"]),
+    )
+    .await;
+
+    assert_eq!(checked.status.code(), Some(0), "{}", stderr(&checked));
+    assert_eq!(
+        stderr(&checked),
+        format!(
+            "aviso: o servidor MCP `antigo` em {} fica de fora: o transporte SSE, que o MCP \
+             deixou de usar, não é falado pelo Trama; use `http`\n",
+            file.display()
+        )
+    );
 }

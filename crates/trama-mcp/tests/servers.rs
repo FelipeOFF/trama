@@ -12,12 +12,23 @@ use std::path::Path;
 use serde_json::{Value, json};
 use trama_mcp::{Launch, ServerConfig, Servers, Timeouts, Transport};
 
-fn server(dir: &Path, env: BTreeMap<String, String>) -> ServerConfig {
+/// O perfil de cobertura do servidor falso, que é código de teste e fica fora da medição, vai para
+/// a pasta dele: morto no meio da saída, ele deixaria um perfil pela metade, que impede a junção
+/// dos perfis.
+fn profile(dir: &Path) -> (String, String) {
+    (
+        "LLVM_PROFILE_FILE".to_owned(),
+        dir.join("profile-%p.profraw").display().to_string(),
+    )
+}
+
+fn server(dir: &Path, mut env: BTreeMap<String, String>) -> ServerConfig {
     fs::write(
         dir.join("server.json"),
         json!({"tools": [{"name": "echo", "description": "Echoes."}]}).to_string(),
     )
     .unwrap();
+    env.extend([profile(dir)]);
     ServerConfig {
         name: "fake".to_owned(),
         transport: Transport::Stdio {
@@ -60,12 +71,14 @@ async fn the_server_starts_with_only_the_given_environment_and_its_own_on_top() 
 
     assert!(found.contains("### `fake__echo`"), "{found}");
     let launched = launch(script.path());
-    // O runtime da medição de cobertura põe as variáveis dele no processo que sobe.
+    // O runtime da medição de cobertura põe as variáveis dele no processo que sobe, e o macOS põe
+    // o `__CF_USER_TEXT_ENCODING` no de um processo que carrega o CoreFoundation, como o do
+    // cliente HTTP.
     let env: serde_json::Map<String, Value> = launched["env"]
         .as_object()
         .unwrap()
         .iter()
-        .filter(|(name, _)| !name.contains("LLVM_PROFILE"))
+        .filter(|(name, _)| !name.contains("LLVM_PROFILE") && *name != "__CF_USER_TEXT_ENCODING")
         .map(|(name, value)| (name.clone(), value.clone()))
         .collect();
     assert_eq!(
@@ -123,7 +136,7 @@ impl Fake {
             transport: Transport::Stdio {
                 command: env!("CARGO_BIN_EXE_trama-mcp-fake-server").to_owned(),
                 args: vec![self.dir.path().display().to_string()],
-                env: BTreeMap::new(),
+                env: BTreeMap::from([profile(self.dir.path())]),
             },
         }
     }

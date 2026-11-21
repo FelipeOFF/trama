@@ -18,12 +18,18 @@ doc = false
 
 [dependencies]
 base64.workspace = true
+http.workspace = true
+# Só o servidor falso dos testes usa o `http-body-util`, o `hyper` e o `hyper-util`, como o lado
+# servidor do `rmcp`: um binário não tem dependências de dev.
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
 jsonschema.workspace = true
 rmcp.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
-tokio = { workspace = true, features = ["io-util", "macros", "process", "rt", "sync", "time"] }
+tokio = { workspace = true, features = ["io-std", "io-util", "macros", "net", "process", "rt", "sync", "time"] }
 tracing.workspace = true
 
 [dev-dependencies]

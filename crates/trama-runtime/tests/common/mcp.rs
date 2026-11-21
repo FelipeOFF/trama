@@ -28,6 +28,13 @@ pub fn binary() -> PathBuf {
     path
 }
 
+/// Onde o servidor falso grava o perfil de cobertura: na pasta dele, longe dos que entram na
+/// junção. Ele é código de teste e fica fora da medição, e um servidor morto no meio da saída
+/// deixaria um perfil pela metade, que impede a junção dos perfis.
+pub fn profile(dir: &Path) -> PathBuf {
+    dir.join("profile-%p.profraw")
+}
+
 /// Um servidor MCP falso: a pasta do roteiro e do que ele gravou.
 #[derive(Debug)]
 pub struct FakeServer {
@@ -129,6 +136,7 @@ impl FakeServer {
         json!({
             "command": binary(),
             "args": [self.dir.path()],
+            "env": {"LLVM_PROFILE_FILE": profile(self.dir.path())},
         })
     }
 
@@ -208,5 +216,70 @@ pub fn wait_death(pid: u64) {
             "o processo {pid} do servidor MCP continua vivo"
         );
         std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Um servidor MCP falso por Streamable HTTP no ar, em `127.0.0.1`, que sai quando o valor é
+/// largado.
+#[derive(Debug)]
+pub struct HttpFakeServer {
+    dir: TempDir,
+    /// O endereço do servidor.
+    pub url: String,
+    process: std::process::Child,
+}
+
+impl HttpFakeServer {
+    /// Sobe o servidor com o roteiro dado e espera ele escutar.
+    pub fn start(script: &Value) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("server.json"), script.to_string()).unwrap();
+        let process = std::process::Command::new(binary())
+            .arg("--http")
+            .arg(dir.path())
+            .env("LLVM_PROFILE_FILE", profile(dir.path()))
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let started = Instant::now();
+        let port = loop {
+            if let Ok(port) = fs::read_to_string(dir.path().join("port")) {
+                break port.trim().to_owned();
+            }
+            assert!(
+                started.elapsed() < PATIENCE,
+                "o servidor MCP falso por HTTP não passou a escutar"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        Self {
+            dir,
+            url: format!("http://127.0.0.1:{port}/mcp"),
+            process,
+        }
+    }
+
+    /// Os requests HTTP que o servidor recebeu, cada um com o método e os headers.
+    pub fn requests(&self) -> Vec<Value> {
+        fs::read_to_string(self.dir.path().join("requests.jsonl"))
+            .unwrap_or_default()
+            .split_inclusive('\n')
+            .filter(|line| line.ends_with('\n'))
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+}
+
+impl Drop for HttpFakeServer {
+    /// Fecha o stdin e espera o servidor sair sozinho: morto no meio da saída, ele deixaria pela
+    /// metade o perfil da medição de cobertura.
+    fn drop(&mut self) {
+        drop(self.process.stdin.take());
+        let started = Instant::now();
+        while matches!(self.process.try_wait(), Ok(None)) && started.elapsed() < PATIENCE {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let _ = self.process.kill();
+        let _ = self.process.wait();
     }
 }

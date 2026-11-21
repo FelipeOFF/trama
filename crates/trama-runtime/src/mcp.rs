@@ -1,18 +1,20 @@
 //! O MCP do turno de provider (I21, I25, I34, I35): os servidores de `mcp.servers` de cada
-//! thread, que conectam quando o runtime começa a thread, e as tools que o modelo vê.
+//! thread, stdio ou por Streamable HTTP, que conectam quando o runtime começa a thread, e as tools
+//! que o modelo vê.
 //!
 //! Os servidores de uma thread ficam com o runtime enquanto ele vive, para os turnos seguintes
 //! da thread no mesmo processo; cada rodada confere as settings dela e conecta ou derruba o que
 //! mudou (H53). Sem servidor, ou com `mcp.enabled` desligado, o turno não tem as tools MCP.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use serde::Deserialize;
+use serde_json::Value;
 use trama_core::ThreadId;
+use trama_extensions::{McpEndpoint, McpRefusal};
 use trama_llm::credentials::credential_env_vars;
 use trama_mcp::{Launch, ServerConfig, Servers, Timeouts, Transport};
 
@@ -31,6 +33,9 @@ pub struct McpSettings {
     /// Os servidores de `mcp.servers`, em ordem de nome.
     pub servers: Vec<ServerConfig>,
     pub timeouts: Timeouts,
+    /// Os servidores declarados que ficam de fora, como um SSE, cada um com o arquivo e o
+    /// motivo.
+    pub left_out: Vec<String>,
 }
 
 impl Default for McpSettings {
@@ -40,53 +45,68 @@ impl Default for McpSettings {
             enabled: true,
             servers: Vec::new(),
             timeouts: Timeouts::default(),
+            left_out: Vec::new(),
         }
     }
 }
 
-/// Um servidor como as settings o declaram.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Declaration {
-    #[serde(rename = "type", default)]
-    kind: Option<Kind>,
-    command: Option<String>,
-    #[serde(default)]
-    args: Vec<String>,
-    #[serde(default)]
-    env: BTreeMap<String, String>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum Kind {
-    Stdio,
-}
-
 impl McpSettings {
-    /// O MCP das settings; um servidor sem `command` ou com um nome que não dá id de tool é
-    /// recusado com a chave dele.
+    /// O MCP das settings. Um servidor que não vale, ou com um nome que não dá id de tool, é
+    /// recusado com a chave dele; um de um transporte que o Trama não fala fica de fora, com um
+    /// aviso.
     pub fn read(settings: &Settings) -> Result<Self, SettingsError> {
         let defaults = Timeouts::default();
         let timeouts = Timeouts {
             connect: millis(settings, "connect_timeout_ms", defaults.connect)?,
             request: millis(settings, "request_timeout_ms", defaults.request)?,
             stdio_idle: millis(settings, "stdio_idle_timeout_ms", defaults.stdio_idle)?,
+            http_idle: millis(settings, "http_idle_timeout_ms", defaults.http_idle)?,
             max_reconnects: settings
                 .get_at(&[SECTION, "max_reconnects"])?
                 .unwrap_or(defaults.max_reconnects),
         };
-        let servers = settings
-            .keys(&format!("{SECTION}.servers"))
-            .iter()
-            .filter_map(|name| declared(settings, name).transpose())
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(Self {
+        let mut read = Self {
             enabled: settings.get_at(&[SECTION, "enabled"])?.unwrap_or(true),
-            servers,
             timeouts,
-        })
+            ..Self::default()
+        };
+        for name in settings.keys(&format!("{SECTION}.servers")) {
+            let path = [SECTION, "servers", name.as_str()];
+            if let Some(declaration) = settings.get_at::<Value>(&path)? {
+                read.declare(&path, &declaration, settings.origin(&path))?;
+            }
+        }
+        Ok(read)
     }
+
+    /// Acrescenta o servidor da declaração em `path`, que veio de `file`, ou o deixa de fora.
+    fn declare(
+        &mut self,
+        path: &[&str; 3],
+        declaration: &Value,
+        file: Option<&Path>,
+    ) -> Result<(), SettingsError> {
+        let name = path[2];
+        match server(name, declaration) {
+            Ok(server) => self.servers.push(server),
+            Err(McpRefusal::Unsupported(reason)) => {
+                self.left_out.push(left_out(name, file, &reason));
+            }
+            Err(McpRefusal::Invalid(message)) => {
+                return Err(SettingsError::invalid(&path.join("."), file, message));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// O aviso de um servidor que fica de fora.
+fn left_out(name: &str, file: Option<&Path>, reason: &str) -> String {
+    let place = file.map_or_else(
+        || "nos valores dados na hora".to_owned(),
+        |file| format!("em {}", file.display()),
+    );
+    format!("o servidor MCP `{name}` {place} fica de fora: {reason}")
 }
 
 /// O prazo da chave, em milissegundos; 0 é sem prazo.
@@ -102,46 +122,20 @@ fn millis(
     })
 }
 
-fn declared(settings: &Settings, name: &str) -> Result<Option<ServerConfig>, SettingsError> {
-    let path = [SECTION, "servers", name];
-    settings
-        .get_at::<Declaration>(&path)?
-        .map(|declaration| server(settings, &path, declaration))
-        .transpose()
-}
-
-/// O servidor da declaração em `path`, ou o problema dela.
-fn server(
-    settings: &Settings,
-    path: &[&str; 3],
-    declaration: Declaration,
-) -> Result<ServerConfig, SettingsError> {
-    let name = path[2];
-    let key = path.join(".");
-    let invalid = |message: &str| SettingsError::invalid(&key, settings.origin(path), message);
+/// O servidor da declaração, ou por que ela não dá um.
+fn server(name: &str, declaration: &Value) -> Result<ServerConfig, McpRefusal> {
     if trama_mcp::tool_id(name, "tool").is_none() {
-        return Err(invalid(
-            "o nome do servidor MCP precisa ter uma letra ou um número ASCII",
+        return Err(McpRefusal::Invalid(
+            "o nome do servidor MCP precisa ter uma letra ou um número ASCII".to_owned(),
         ));
     }
-    let Some(command) = declaration
-        .command
-        .filter(|command| !command.trim().is_empty())
-    else {
-        return Err(invalid(
-            "o `command` precisa dizer o executável do servidor",
-        ));
+    let transport = match McpEndpoint::parse(declaration)? {
+        McpEndpoint::Stdio { command, args, env } => Transport::Stdio { command, args, env },
+        McpEndpoint::Http { url, headers } => Transport::Http { url, headers },
     };
-    match declaration.kind {
-        None | Some(Kind::Stdio) => {}
-    }
     Ok(ServerConfig {
         name: name.to_owned(),
-        transport: Transport::Stdio {
-            command,
-            args: declaration.args,
-            env: declaration.env,
-        },
+        transport,
     })
 }
 
@@ -253,3 +247,7 @@ fn launch(inner: &Inner, root: &Path) -> Launch {
 fn credential(name: &OsStr) -> bool {
     credential_env_vars().any(|var| name == OsStr::new(var))
 }
+
+#[cfg(test)]
+#[path = "mcp_tests.rs"]
+mod tests;

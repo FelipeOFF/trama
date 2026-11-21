@@ -169,6 +169,12 @@ impl<O: Write, E: Write> Output<O, E> {
                     self.note(format_args!("aviso: {problem}; os outros hooks valem"));
                 }
             }
+            TurnEvent::McpServersLeftOut { problems } => {
+                self.close_line();
+                for problem in problems {
+                    self.note(format_args!("aviso: {problem}"));
+                }
+            }
             _ => self.thread_event(event),
         }
     }

@@ -9,6 +9,7 @@
 //! ([`crate::settings::LiveSettings`]); um valor que o turno não consegue usar mantém o que valia.
 //! Os dois saem em [`TurnEvent::SettingsRejected`], uma vez cada. Um hook que não vale fica de
 //! fora da rodada, e os outros rodam: ele sai em [`TurnEvent::HooksLeftOut`], uma vez por turno.
+//! Um servidor MCP que fica de fora sai em [`TurnEvent::McpServersLeftOut`], também uma vez.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -65,6 +66,14 @@ impl Reload {
         }
         context.auto_resume = self.settings.auto_resume;
         context.terminal = self.settings.terminal;
+        for problem in &self.settings.mcp.left_out {
+            if self.warned.insert(problem.clone()) {
+                tracing::warn!(%problem, "MCP server left out of the turn");
+                context.notify(TurnEvent::McpServersLeftOut {
+                    problems: vec![problem.clone()],
+                });
+            }
+        }
         let tools = mcp::turn_tools(
             &context.inner,
             context.turn.thread_id,
