@@ -163,6 +163,12 @@ impl<O: Write, E: Write> Output<O, E> {
                     ));
                 }
             }
+            TurnEvent::HooksLeftOut { problems } => {
+                self.close_line();
+                for problem in problems {
+                    self.note(format_args!("aviso: {problem}; os outros hooks valem"));
+                }
+            }
             _ => self.thread_event(event),
         }
     }

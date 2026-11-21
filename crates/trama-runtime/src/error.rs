@@ -77,6 +77,17 @@ pub enum RuntimeError {
         /// O motivo do hook; vazio quando ele não disse.
         reason: String,
     },
+    /// O prompt cita um resource MCP (`@servidor:uri`) que não pôde ser lido, e nada foi gravado
+    /// (I39).
+    #[error(
+        "o prompt cita o resource `{uri}` do servidor MCP `{server}`, que não pôde ser anexado: \
+         {reason}"
+    )]
+    ResourceRefused {
+        server: String,
+        uri: String,
+        reason: String,
+    },
 }
 
 /// O motivo depois de dois-pontos, quando há um.
@@ -98,12 +109,14 @@ fn blocked(reason: &str) -> String {
 }
 
 impl RuntimeError {
-    /// Se o erro é de uso: um provider ou um modelo que não existe, ou settings que não valem.
+    /// Se o erro é de uso: um provider, um modelo ou um resource citado que não existe, ou settings
+    /// que não valem.
     pub const fn is_usage(&self) -> bool {
         matches!(
             self,
             Self::UnknownProvider { .. }
                 | Self::UnknownModel { .. }
+                | Self::ResourceRefused { .. }
                 | Self::Settings(SettingsError::Malformed { .. } | SettingsError::Invalid { .. })
         )
     }

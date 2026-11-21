@@ -210,6 +210,18 @@ impl Server {
     }
 }
 
+/// O erro de um servidor pedido pelo nome que não está declarado, com os que estão.
+pub fn unknown_server(name: &str, declared: &[(String, State)]) -> String {
+    let names: Vec<_> = declared
+        .iter()
+        .map(|(name, _)| format!("`{name}`"))
+        .collect();
+    format!(
+        "There is no MCP server named `{name}`. The servers are: {}.",
+        names.join(", ")
+    )
+}
+
 /// A espera antes da reconexão de número `attempt`, contado de 1.
 fn backoff(attempt: u32) -> Duration {
     FIRST_BACKOFF.saturating_mul(1 << attempt.saturating_sub(1).min(5))

@@ -1,13 +1,15 @@
 //! A busca de tools MCP (I26): até 20 resultados em Markdown, agrupados por servidor, com o schema
 //! completo só nos primeiros, como na referência. A busca espera os servidores que ainda
-//! conectam.
+//! conectam. Quando um dos servidores buscados oferece resources, as duas tools de resources
+//! entram na busca, numa seção própria (I45).
 
 use std::fmt::Write;
 use std::sync::Arc;
 
 use crate::connection::{Connection, McpTool};
 use crate::fence::fenced_as;
-use crate::servers::{Servers, State};
+use crate::resources;
+use crate::servers::{Servers, State, unknown_server};
 
 /// O máximo de tools num resultado.
 pub const MAX_RESULTS: usize = 20;
@@ -32,9 +34,9 @@ const FOOTER: &str = "Only the tools shown with a JSON schema are ready for invo
                       guess arguments: search a tool's exact ID to see its schema, or narrow the \
                       query or filter by server.";
 
-/// Uma tool que casou com a busca.
+/// Uma tool que casou com a busca, com o servidor dela, ou `None` numa tool de resources.
 struct Match<'a> {
-    server: &'a str,
+    server: Option<&'a str>,
     tool: &'a McpTool,
     score: u32,
     exact: bool,
@@ -51,14 +53,7 @@ pub async fn search(
     if let Some(name) = server
         && !settled.iter().any(|(declared, _)| declared == name)
     {
-        let names: Vec<_> = settled
-            .iter()
-            .map(|(name, _)| format!("`{name}`"))
-            .collect();
-        return Err(format!(
-            "There is no MCP server named `{name}`. The servers are: {}.",
-            names.join(", ")
-        ));
+        return Err(unknown_server(name, &settled));
     }
     let connected: Vec<(&str, &Arc<Connection>)> = settled
         .iter()
@@ -67,15 +62,21 @@ pub async fn search(
             _ => None,
         })
         .collect();
-    let searched = connected
+    let searched: Vec<_> = connected
         .iter()
-        .filter(|(name, _)| server.is_none_or(|wanted| wanted == *name));
-    let matches = ranked(searched, query);
+        .filter(|(name, _)| server.is_none_or(|wanted| wanted == *name))
+        .collect();
+    let builtins: Vec<McpTool> = if searched.iter().any(|(_, found)| found.resources) {
+        resources::tools().into()
+    } else {
+        Vec::new()
+    };
+    let matches = ranked(searched.into_iter(), &builtins, query);
     let mut output = listing(&matches, query);
     let shown: Vec<&str> = matches
         .iter()
         .take(MAX_RESULTS)
-        .map(|found| found.server)
+        .filter_map(|found| found.server)
         .collect();
     let others: Vec<&str> = connected
         .iter()
@@ -93,9 +94,11 @@ pub async fn search(
     Ok(output)
 }
 
-/// As tools que casam, da que casa mais para a que casa menos, e pelo id no empate.
+/// As tools que casam, dos servidores e as de resources, da que casa mais para a que casa menos,
+/// e pelo id no empate.
 fn ranked<'a>(
     connected: impl Iterator<Item = &'a (&'a str, &'a Arc<Connection>)>,
+    builtins: &'a [McpTool],
     query: &str,
 ) -> Vec<Match<'a>> {
     let query = query.trim();
@@ -108,23 +111,16 @@ fn ranked<'a>(
     let words = &words;
     let mut matches: Vec<Match<'a>> = connected
         .flat_map(|&(server, connection)| {
-            connection.tools.iter().filter_map(move |tool| {
-                let exact = !query.is_empty()
-                    && (tool.id.eq_ignore_ascii_case(query)
-                        || tool.name.eq_ignore_ascii_case(query));
-                let score = if exact {
-                    u32::MAX
-                } else {
-                    score(server, tool, words)?
-                };
-                Some(Match {
-                    server,
-                    tool,
-                    score,
-                    exact,
-                })
-            })
+            connection
+                .tools
+                .iter()
+                .filter_map(move |tool| matched(Some(server), tool, query, words))
         })
+        .chain(
+            builtins
+                .iter()
+                .filter_map(|tool| matched(None, tool, query, words)),
+        )
         .collect();
     matches.sort_by(|a, b| {
         b.score
@@ -132,6 +128,28 @@ fn ranked<'a>(
             .then_with(|| a.tool.id.cmp(&b.tool.id))
     });
     matches
+}
+
+/// A tool, se casa com a consulta: pelo id ou pelo nome exatos, ou pelas palavras.
+fn matched<'a>(
+    server: Option<&'a str>,
+    tool: &'a McpTool,
+    query: &str,
+    words: &[String],
+) -> Option<Match<'a>> {
+    let exact = !query.is_empty()
+        && (tool.id.eq_ignore_ascii_case(query) || tool.name.eq_ignore_ascii_case(query));
+    let score = if exact {
+        u32::MAX
+    } else {
+        score(server.unwrap_or_default(), tool, words)?
+    };
+    Some(Match {
+        server,
+        tool,
+        score,
+        exact,
+    })
 }
 
 /// Quanto a tool casa com as palavras: o nome pesa mais que o servidor, e ele mais que a
@@ -168,10 +186,10 @@ fn listing(matches: &[Match<'_>], query: &str) -> String {
     let mut shown = 0;
     let mut last_server = None;
     for (index, found) in matches.iter().take(MAX_RESULTS).enumerate() {
-        let heading = if last_server == Some(found.server) {
-            String::new()
-        } else {
-            format!("## Server `{}`\n\n", found.server)
+        let heading = match found.server {
+            _ if last_server == Some(found.server) => String::new(),
+            Some(server) => format!("## Server `{server}`\n\n"),
+            None => "## MCP resources\n\n".to_owned(),
         };
         let Some(entry) = entry(found, index, output.len() + heading.len()) else {
             break;

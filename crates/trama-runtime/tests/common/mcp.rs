@@ -68,6 +68,35 @@ impl FakeServer {
         self
     }
 
+    /// Acrescenta um resource de texto, e com ele a capability `resources`.
+    pub fn resource(self, uri: &str, mime_type: &str, text: &str) -> Self {
+        let name = uri.rsplit('/').next().unwrap_or(uri);
+        self.listed(json!({"uri": uri, "name": name, "mime_type": mime_type, "text": text}))
+    }
+
+    /// Acrescenta um resource com este roteiro (`uri`, `name`, `description`, `mime_type`,
+    /// `text`, `blob`).
+    pub fn listed(mut self, resource: Value) -> Self {
+        self.offers_resources();
+        self.script["resources"]
+            .as_array_mut()
+            .unwrap()
+            .push(resource);
+        self
+    }
+
+    /// Declara a capability `resources`, ainda sem nenhum resource.
+    pub fn without_resources(mut self) -> Self {
+        self.offers_resources();
+        self
+    }
+
+    fn offers_resources(&mut self) {
+        if self.script.get("resources").is_none() {
+            self.script["resources"] = json!([]);
+        }
+    }
+
     /// O servidor só responde depois que [`FakeServer::open_gate`] cria o arquivo.
     pub fn gated(mut self) -> Self {
         self.script["gate"] = json!(self.gate());
@@ -134,7 +163,16 @@ impl FakeServer {
 
     /// As chamadas que o servidor recebeu, com o nome e os argumentos.
     pub fn calls(&self) -> Vec<Value> {
-        fs::read_to_string(self.dir.path().join("calls.jsonl"))
+        self.recorded("calls.jsonl")
+    }
+
+    /// Os resources que o servidor leu, com o URI de cada leitura.
+    pub fn reads(&self) -> Vec<Value> {
+        self.recorded("reads.jsonl")
+    }
+
+    fn recorded(&self, file: &str) -> Vec<Value> {
+        fs::read_to_string(self.dir.path().join(file))
             .unwrap_or_default()
             .lines()
             .map(|line| serde_json::from_str(line).unwrap())

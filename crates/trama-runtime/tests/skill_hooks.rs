@@ -1,7 +1,8 @@
 //! Os hooks do frontmatter de uma skill invocada, pela API do runtime (I13 do grill do M4b): eles
 //! passam a valer quando a skill é invocada, pela tool `skill` ou pelo `/nome`, e continuam até o
 //! fim da thread, inclusive num turno de outro processo. O `once` tira o hook depois da primeira
-//! execução bem-sucedida, e isso também fica gravado.
+//! execução bem-sucedida, e isso também fica gravado. Um hook da skill igual a um das settings
+//! roda uma vez (I47).
 
 // Asserções e preparação de fixtures devem falhar imediatamente no teste.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stderr)]
@@ -238,4 +239,25 @@ async fn invoking_the_skill_again_brings_its_once_hook_back_and_its_hooks_run_on
 
     assert_eq!(project.seen("uma-vez"), lines(&["um", "três"]));
     assert_eq!(project.seen("sempre"), lines(&["um", "dois", "três"]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_skill_hook_equal_to_a_settings_hook_runs_once() {
+    let project = Project::new().await;
+    let hook = project.logging("igual", 0, None);
+    project.skill(
+        "guarda",
+        &on_read(&[hook.clone(), project.logging("da-skill", 0, None)]),
+    );
+    fs::write(
+        project.env.runtime.instance().settings(),
+        json!({ "hooks": on_read(&[hook]) }).to_string(),
+    )
+    .unwrap();
+    project.read(&["um"]);
+
+    project.start("/guarda").await;
+
+    assert_eq!(project.seen("da-skill"), lines(&["um"]));
+    assert_eq!(project.seen("igual"), lines(&["um"]));
 }

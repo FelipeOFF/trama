@@ -6,13 +6,15 @@
 //! `UserPromptSubmit` recusa o prompt, que não é gravado (I24).
 //!
 //! Os comandos são `run`, `thread list|show`, `auth login|logout|status` (H09),
-//! `settings check` (H44), `secret set|list|remove|import` (I51) e `skills list` (I44).
+//! `settings check` (H44), `secret set|list|remove|import` (I51), `skills list` e `hooks list`
+//! (I44).
 
 mod args;
 mod auth;
 mod children;
 mod external;
 mod form;
+mod hooks;
 mod interrupts;
 mod keys;
 mod output;
@@ -66,6 +68,7 @@ fn main() -> ExitCode {
             Command::Settings(args) => settings::run(args).await,
             Command::Secret(args) => vault::run(args).await,
             Command::Skills(args) => skills::run(args).await,
+            Command::Hooks(args) => hooks::run(args).await,
         }
     });
     // Uma tool cancelada pode continuar presa numa leitura do disco, que nada interrompe; o

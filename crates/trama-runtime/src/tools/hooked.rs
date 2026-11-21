@@ -69,7 +69,7 @@ impl Call<'_> {
             return hooked(output, before, None);
         }
         let input = match &before.updated_input {
-            Some(updated) => tool_names::tool_input(self.name, updated.clone(), &root),
+            Some(updated) => tool_names::tool_input(self.name, &input, updated.clone(), &root),
             None => input,
         };
         let started = Instant::now();
@@ -112,7 +112,7 @@ impl Call<'_> {
 
     /// O disparo de um evento de tool, com o nome e o input da tool como o hook os vê.
     fn firing(&self, event: HookEvent, input: &Value, extra: Map<String, Value>) -> Firing {
-        let subject = tool_names::hook_name(self.name).to_owned();
+        let subject = tool_names::hook_name(self.name, input).to_owned();
         let mut fields = Map::new();
         fields.insert("tool_name".to_owned(), subject.clone().into());
         fields.insert(

@@ -802,7 +802,9 @@ async fn a_timeout_blocks_the_model_switch_even_without_on_failure() {
 #[tokio::test]
 async fn the_hooks_of_a_session_end_share_a_budget_of_a_second_and_a_half() {
     let bench = Bench::new();
+    // Dois scripts diferentes: o mesmo hook duas vezes rodaria uma vez só (I47).
     let slow = bench.script(&Answer::code(0).sleep(30.0));
+    let other = bench.script(&Answer::code(0).sleep(30.0));
     let started = Instant::now();
 
     let outcome = bench
@@ -810,7 +812,7 @@ async fn the_hooks_of_a_session_end_share_a_budget_of_a_second_and_a_half() {
             &block(
                 HookEvent::SessionEnd,
                 None,
-                &[command(&slow), command(&slow)],
+                &[command(&slow), command(&other)],
             ),
             &firing(HookEvent::SessionEnd, Some("other")),
         )

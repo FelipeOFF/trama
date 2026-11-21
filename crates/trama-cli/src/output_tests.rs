@@ -486,6 +486,30 @@ fn the_repeat_guard_notices_go_to_stderr_after_the_open_line() {
 }
 
 #[test]
+fn a_hook_left_out_says_that_only_it_is_out_and_the_settings_warning_keeps_its_text() {
+    let mut output = output(false);
+
+    output.event(&text("Lendo"));
+    output.event(&TurnEvent::HooksLeftOut {
+        problems: vec![
+            "o hook `hooks.PreToolUse[0]` em /casa/.claude/settings.json não vale e fica de fora: \
+             o matcher \"Bash(\" não é uma regex válida"
+                .to_owned(),
+        ],
+    });
+    output.event(&TurnEvent::SettingsRejected {
+        problems: vec!["a setting `sandbox` não vale".to_owned()],
+    });
+
+    assert_eq!(
+        shown(&output).1,
+        "· aviso: o hook `hooks.PreToolUse[0]` em /casa/.claude/settings.json não vale e fica de \
+         fora: o matcher \"Bash(\" não é uma regex válida; os outros hooks valem\n\
+         · aviso: a setting `sandbox` não vale; o Trama segue com as settings que valiam antes\n"
+    );
+}
+
+#[test]
 fn a_queued_message_shows_what_the_prompt_hooks_did_before_the_queue_note() {
     let mut output = output(false);
     let thread = ThreadId::new();

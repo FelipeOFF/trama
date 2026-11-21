@@ -1,5 +1,6 @@
 //! `search_mcp_tools` e `invoke_mcp_tool` (I26): o modelo acha as tools dos servidores MCP da
-//! thread e chama uma pelo id, sem ver cada tool MCP como uma tool própria.
+//! thread e chama uma pelo id, sem ver cada tool MCP como uma tool própria. As tools de resources
+//! (I45) são achadas e chamadas do mesmo jeito.
 
 use std::path::PathBuf;
 use std::sync::Arc;

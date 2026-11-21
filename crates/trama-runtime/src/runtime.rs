@@ -23,6 +23,7 @@ use crate::owner::{self, Prepared};
 use crate::prompt_submit;
 use crate::provider_turn::TurnSettings;
 use crate::providers::Providers;
+use crate::references;
 use crate::secrets::Secrets;
 use crate::settings::{self, LiveSettings};
 use crate::skill_command::{self, Target};
@@ -293,6 +294,8 @@ impl Runtime {
                 Ok((checkout.root, root))
             })
             .await?;
+        let (content, servers) =
+            Box::pin(references::attached(&self.inner, None, &place, content)).await?;
         let (model, prepared) = self.prepare(place.clone(), None, requested).await?;
         let thread = ThreadId::new();
         let events = mpsc::unbounded_channel();
@@ -319,8 +322,29 @@ impl Runtime {
             .invocation
             .record(&self.inner, turn.thread_id)
             .await?;
+        if let Some(servers) = servers {
+            self.inner.mcp.adopt(turn.thread_id, servers);
+        }
         self.sent(turn.thread_id, turn.model.clone(), Some(&prepared));
         Ok(self.spawn_with(turn, prepared, events))
+    }
+
+    /// O modelo do prompt a uma thread que já existe: o do turno aberto, que lê a fila sem preparar
+    /// nada, ou o que este runtime escolhe e prepara (H17).
+    async fn prompt_model(
+        &self,
+        found: &Found,
+        thread: ThreadId,
+        requested: Option<ModelSpec>,
+    ) -> Result<(ModelRef, Option<Prepared>), RuntimeError> {
+        if let Some(open) = &found.open {
+            return Ok((open.model.clone(), None));
+        }
+        let thread_model = self.inner.thread_model(thread).await?;
+        let (model, prepared) = self
+            .prepare(found.place.clone(), thread_model, requested)
+            .await?;
+        Ok((model, Some(prepared)))
     }
 
     /// O prompt que a thread vai receber depois dos hooks do envio: o `UserPromptSubmit`, com o
@@ -495,15 +519,14 @@ impl Runtime {
         let found = self.find(thread, true).await?;
         let events = mpsc::unbounded_channel();
         self.recovered(&found, &events.0).await;
-        let (model, prepared) = if let Some(open) = &found.open {
-            (open.model.clone(), None)
-        } else {
-            let thread_model = self.inner.thread_model(thread).await?;
-            let (model, prepared) = self
-                .prepare(found.place.clone(), thread_model, requested)
-                .await?;
-            (model, Some(prepared))
-        };
+        let (content, _) = Box::pin(references::attached(
+            &self.inner,
+            Some(thread),
+            &found.place,
+            content,
+        ))
+        .await?;
+        let (model, prepared) = self.prompt_model(&found, thread, requested).await?;
         let provider = self.on_provider(&found, prepared.as_ref())?;
         let target = Target {
             thread,
@@ -553,6 +576,13 @@ impl Runtime {
         let requested = prompt.model().cloned();
         let content = prompt.into_content();
         let found = self.find(thread, false).await?;
+        let (content, _) = Box::pin(references::attached(
+            &self.inner,
+            Some(thread),
+            &found.place,
+            content,
+        ))
+        .await?;
         let thread_model = self.inner.thread_model(thread).await?;
         let (model, prepared) = self
             .prepare(found.place.clone(), thread_model, requested)

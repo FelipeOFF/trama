@@ -206,9 +206,10 @@ pub fn notices(outcome: &Outcome) -> Vec<(HookNoticeKind, String)> {
         .collect()
 }
 
-/// Espera, até alguns segundos, que a condição valha.
+/// Espera que a condição valha. O limite de 30 s só declara a falha: com a máquina carregada, um
+/// hook em segundo plano leva mais que alguns segundos para terminar.
 pub async fn eventually(mut condition: impl FnMut() -> bool) -> bool {
-    for _ in 0..100 {
+    for _ in 0..600 {
         if condition() {
             return true;
         }

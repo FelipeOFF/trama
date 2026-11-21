@@ -45,13 +45,14 @@ pub async fn thread_hooks(
             skills => skills,
         })
         .await?;
-    let (catalog, problems) = hooks::catalog(&settings, &skills);
-    for problem in problems {
+    let mut list = hooks::list(&settings, inner.home.as_deref(), Some(&root));
+    hooks::add_skills(&mut list, &skills);
+    for problem in list.problems {
         tracing::debug!(%problem, "hook left out outside the turn");
     }
     Ok(Hooks::new(
         inner,
-        Arc::new(catalog),
+        Arc::new(list.catalog),
         thread,
         root,
         events,

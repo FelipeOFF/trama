@@ -100,7 +100,7 @@ async fn calls(context: &TurnContext) -> Result<Vec<Value>, RuntimeError> {
         .iter()
         .filter_map(|block| match block {
             ContentBlock::ToolUse { id, name, input } => Some(json!({
-                "tool_name": tool_names::hook_name(name),
+                "tool_name": tool_names::hook_name(name, input),
                 "tool_input": tool_names::hook_input(name, input, &context.root),
                 "tool_use_id": id,
                 "tool_response": results.get(id.as_str()),

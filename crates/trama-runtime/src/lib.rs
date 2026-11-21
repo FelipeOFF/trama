@@ -84,7 +84,11 @@
 //! No turno de provider, os servidores MCP stdio de [`MCP_SETTING`] (`mcp.servers`) conectam em
 //! paralelo quando o runtime começa a thread, sem segurar o primeiro request, e o modelo acha as
 //! tools deles por `search_mcp_tools` e as chama por `invoke_mcp_tool` (I26). Os processos morrem
-//! com o runtime, e as imagens dos resultados ficam em [`Instance::thread_files`].
+//! com o runtime, e as imagens dos resultados ficam em [`Instance::thread_files`]. A mesma busca
+//! acha `list_mcp_resources` e `read_mcp_resource`, com que o modelo lê os resources dos
+//! servidores (I45). Um `@servidor:protocolo://caminho` no prompt, em qualquer thread, anexa o
+//! resource lido do servidor antes de o prompt ser gravado, e um resource que não pôde ser lido
+//! recusa o prompt com [`RuntimeError::ResourceRefused`] (I39).
 //!
 //! O crate é assíncrono, sobre tokio: o runtime precisa ser aberto e usado dentro de um runtime
 //! tokio.
@@ -116,6 +120,7 @@ mod prompt_submit;
 mod provider_turn;
 mod providers;
 mod recorder;
+mod references;
 mod regular_file;
 mod reload;
 mod repeat_guard;
@@ -148,7 +153,7 @@ pub use claude_agent::PROVIDER as CLAUDE_AGENT;
 pub use compaction::{JEV_SETTING, METHOD_SETTING as COMPACTION_METHOD_SETTING};
 pub use credentials::{KEY_FILE_VAR, KeyFile};
 pub use error::RuntimeError;
-pub use hooks::{DISABLE_ALL_HOOKS_SETTING, HOOKS_SETTING};
+pub use hooks::{CLAUDE_CODE_SETTING, DISABLE_ALL_HOOKS_SETTING, HOOKS_SETTING, HookList};
 pub use instance::Instance;
 pub use mcp::SECTION as MCP_SETTING;
 pub use model::{
@@ -176,5 +181,6 @@ pub use trama_acp::{
 pub use trama_core::{CompactionMethod, ThreadMetadata};
 pub use trama_db::{OpenWarning, Opened, SyncWarning, Transcript, TurnRecord};
 pub use trama_extensions::{Catalog as SkillCatalog, Skill, SkillProblem, SkillSource};
+pub use trama_extensions::{HookCatalog, HookOrigin, SourcedHook};
 pub use trama_llm::{CancellationToken, Effort};
 pub use turn::{Prompt, Sent, TurnEvent, TurnHandle, TurnOutcome};

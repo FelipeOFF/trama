@@ -19,7 +19,7 @@ fn tool(id: &str, description: &str, schema: &Value) -> McpTool {
 
 fn found<'a>(server: &'a str, tool: &'a McpTool, exact: bool) -> Match<'a> {
     Match {
-        server,
+        server: Some(server),
         tool,
         score: 0,
         exact,

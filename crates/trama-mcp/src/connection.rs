@@ -1,5 +1,5 @@
 //! Uma conexão com um servidor MCP: o processo stdio no ar, o protocolo aberto nas duas revisões
-//! (I25) e as tools que ele lista.
+//! (I25), as tools que ele lista e os resources que ele lê.
 
 use std::future::Future;
 use std::process::Stdio;
@@ -8,7 +8,8 @@ use std::time::Duration;
 
 use rmcp::model::{
     CallToolRequestParams, CancelledNotificationParam, ClientCapabilities, ClientConfig,
-    ClientRequest, Implementation, JsonObject, ProtocolVersion, Request, RequestId, ServerResult,
+    ClientRequest, Implementation, JsonObject, ProtocolVersion, ReadResourceRequestParams,
+    ReadResourceResult, Request, RequestId, Resource, ServerResult,
 };
 use rmcp::service::{PeerRequestOptions, RunningService};
 use rmcp::transport::TokioChildProcess;
@@ -31,6 +32,10 @@ const STDERR_WAIT: Duration = Duration::from_millis(500);
 pub struct Connection {
     service: RunningService<RoleClient, ClientConfig>,
     pub tools: Vec<McpTool>,
+    /// Se o servidor declarou a capability `resources`.
+    pub resources: bool,
+    /// Quanto cada request que não é a chamada de uma tool espera a resposta.
+    request: Option<Duration>,
 }
 
 /// Uma tool de um servidor conectado.
@@ -158,7 +163,32 @@ impl Connection {
                 ))
             })
             .collect();
-        Ok(Self { service, tools })
+        let resources = service
+            .peer_info()
+            .is_some_and(|info| info.capabilities.resources.is_some());
+        Ok(Self {
+            service,
+            tools,
+            resources,
+            request: timeouts.request,
+        })
+    }
+
+    /// Os resources que o servidor lista, com todas as páginas.
+    pub async fn list_resources(&self) -> Result<Vec<Resource>, String> {
+        within(self.request, self.service.list_all_resources())
+            .await
+            .map_err(|waited| format!("it did not list its resources within {waited}"))?
+            .map_err(|error| format!("it failed to list its resources: {}", reason(error)))
+    }
+
+    /// O conteúdo do resource `uri`.
+    pub async fn read_resource(&self, uri: &str) -> Result<ReadResourceResult, String> {
+        let params = ReadResourceRequestParams::new(uri);
+        within(self.request, self.service.read_resource(params))
+            .await
+            .map_err(|waited| format!("it did not read the resource within {waited}"))?
+            .map_err(reason)
     }
 
     /// Se o processo ou o protocolo caiu.
@@ -196,6 +226,14 @@ impl Connection {
             Err(ServiceError::McpError(error)) => Err(CallError::Rejected(error.message.into())),
             Err(_) => Err(CallError::Closed),
         }
+    }
+}
+
+/// Por que um request falhou: a mensagem do servidor, quando ele recusou.
+fn reason(error: ServiceError) -> String {
+    match error {
+        ServiceError::McpError(error) => error.message.into(),
+        other => other.to_string(),
     }
 }
 
