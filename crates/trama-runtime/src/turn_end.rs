@@ -12,13 +12,15 @@ use std::sync::Arc;
 use serde_json::Map;
 use tokio::sync::mpsc;
 use trama_core::{
-    ContentBlock, HookEvent, Role, StopFailureError, ThreadId, Turn, TurnEndHook, TurnState,
+    ContentBlock, HookEvent, Role, StopFailureError, ThreadId, Turn, TurnEndHook, TurnId, TurnState,
 };
+use trama_extensions::HookCatalog;
 use trama_hooks::Firing;
 use trama_llm::CancellationToken;
 
 use crate::agents;
 use crate::hooks::{self, Hooks};
+use crate::round::TurnContext;
 use crate::runtime::Inner;
 use crate::{RuntimeError, TurnEvent};
 
@@ -102,7 +104,7 @@ async fn fire_stop_failure(
             ),
             message.clone(),
         ),
-        _ => (None, last_reply(inner, turn).await?),
+        _ => (None, last_reply(inner, turn.thread_id, turn.id).await?),
     };
     hooks
         .fire(&stop_failure(error, details, last), cancel)
@@ -140,8 +142,11 @@ async fn workspace_root(
 }
 
 /// O texto da última resposta do assistente no turno.
-async fn last_reply(inner: &Inner, turn: &Turn) -> Result<String, RuntimeError> {
-    let (thread, id) = (turn.thread_id, turn.id);
+pub async fn last_reply(
+    inner: &Inner,
+    thread: ThreadId,
+    id: TurnId,
+) -> Result<String, RuntimeError> {
     let transcript = inner.db.run(move |db| db.load_transcript(thread)).await?;
     let reply = transcript
         .turns
@@ -162,4 +167,26 @@ pub fn text(content: &[ContentBlock]) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// Se algum hook do catálogo é do evento.
+pub fn declares(catalog: &HookCatalog, event: HookEvent) -> bool {
+    catalog.hooks().any(|hook| hook.event == event)
+}
+
+/// Grava uma mensagem no fim do turno aberto.
+pub async fn append(
+    context: &TurnContext,
+    role: Role,
+    content: Vec<ContentBlock>,
+) -> Result<(), RuntimeError> {
+    let (thread, turn) = (context.turn.thread_id, context.turn.id);
+    context
+        .inner
+        .db
+        .write(thread, move |db, version| {
+            db.append_message(turn, role, content.clone(), version)
+        })
+        .await?;
+    Ok(())
 }

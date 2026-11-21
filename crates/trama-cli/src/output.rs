@@ -505,6 +505,7 @@ pub fn hook_notice(notice: &HookNotice) -> String {
         HookNoticeKind::Rewrote => "trocou o resultado",
         HookNoticeKind::Failed => "falhou, e o turno seguiu",
         HookNoticeKind::Stopped => "pediu para o agente parar",
+        HookNoticeKind::Ignored => "foi ignorado",
         HookNoticeKind::Skipped => "não rodou",
         HookNoticeKind::Running => "está rodando",
     };

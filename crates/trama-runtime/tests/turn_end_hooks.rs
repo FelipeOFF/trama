@@ -15,10 +15,13 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use common::anthropic::{api_error, block_start, delta, message_end, message_start, text_block};
-use common::{Ending, Env, PATIENCE, Reply, TestServer, finish, next, text_blocks};
+use common::{Ending, Env, PATIENCE, Reply, TestServer, finish, next, text_blocks, tool_use_block};
 use serde_json::{Value, json};
 use tempfile::TempDir;
-use trama_core::{LeaseOwnerId, ModelRef, ThreadId, TurnState};
+use trama_core::{
+    ContentBlock, HookEvent, HookNotice, HookNoticeKind, LeaseOwnerId, ModelRef, Role, StopReason,
+    ThreadId, TurnState,
+};
 use trama_db::{Db, INTERRUPTED};
 
 /// Um turno de provider com hooks declarados nas settings da instância.
@@ -47,9 +50,37 @@ impl Scene {
 
     /// Grava as settings da instância com este bloco `hooks`.
     fn hooks(&self, hooks: &Value) {
+        self.settings(&json!({ "hooks": hooks }));
+    }
+
+    /// Grava as settings da instância.
+    fn settings(&self, settings: &Value) {
         let file = self.env.runtime.instance().settings();
         fs::create_dir_all(file.parent().unwrap()).unwrap();
-        fs::write(file, json!({ "hooks": hooks }).to_string()).unwrap();
+        fs::write(file, settings.to_string()).unwrap();
+    }
+
+    /// Os avisos de hook gravados no transcript da thread.
+    async fn recorded(&self, thread: ThreadId) -> Vec<HookNotice> {
+        let transcript = self.env.runtime.transcript(thread).await.unwrap();
+        transcript
+            .turns
+            .iter()
+            .flat_map(|record| &record.messages)
+            .flat_map(|message| &message.content)
+            .filter_map(|block| match block {
+                ContentBlock::Hook(notice) => Some(notice.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// As mensagens do request `index` ao modelo.
+    fn sent(&self, index: usize) -> Vec<Value> {
+        self.server.requests()[index].json()["messages"]
+            .as_array()
+            .unwrap()
+            .clone()
     }
 
     /// Um script executável na pasta dos scripts, com o corpo em bash.
@@ -86,6 +117,53 @@ fn received(file: &Path) -> Value {
     let text = fs::read_to_string(file)
         .unwrap_or_else(|error| panic!("o hook não gravou {}: {error}", file.display()));
     serde_json::from_str(&text).unwrap()
+}
+
+/// Cada JSON que um hook acrescentou como uma linha de `file`.
+fn lines(file: &Path) -> Vec<Value> {
+    fs::read_to_string(file)
+        .unwrap_or_default()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+/// Uma resposta de texto, com que o modelo para.
+fn said(id: &str, text: &str) -> Reply {
+    Reply::sse(message_start(id, 10) + &text_block(0, &[text]) + &message_end("end_turn", 1))
+}
+
+/// Uma resposta que pede o `terminal` com `echo oi`.
+fn asks_terminal(id: &str, call: &str) -> Reply {
+    Reply::sse(
+        message_start(id, 10)
+            + &tool_use_block(0, call, "terminal", &json!({ "command": "echo oi" }))
+            + &message_end("tool_use", 1),
+    )
+}
+
+/// O texto do último bloco da mensagem.
+fn last_text(message: &Value) -> &str {
+    let content = message["content"].as_array().unwrap();
+    content.last().unwrap()["text"].as_str().unwrap()
+}
+
+/// Um hook `Stop` que acrescenta cada entrada a `file` e bloqueia com o motivo `reason`; com
+/// `once`, só enquanto o `stop_hook_active` é falso.
+fn blocking_stop(scene: &Scene, file: &Path, reason: &str, once: bool) -> Value {
+    let guard = if once {
+        r#"[[ "$input" == *'"stop_hook_active":false'* ]] || exit 0"#
+    } else {
+        ""
+    };
+    let hook = scene.script(
+        "stop.sh",
+        &format!(
+            "input=$(cat); echo \"$input\" >> '{file}'\n{guard}\necho '{reason}' >&2; exit 2",
+            file = file.display()
+        ),
+    );
+    script(&hook)
 }
 
 /// Espera o arquivo aparecer.
@@ -332,4 +410,234 @@ async fn an_expired_turn_of_an_external_agent_leaves_stop_failure_to_the_agent()
 
     assert!(closed.is_some(), "o turno vencido não foi encerrado");
     assert!(!stdin.exists(), "o Trama disparou o StopFailure do agente");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_stop_hook_runs_before_the_turn_closes_with_the_last_reply() {
+    let scene = Scene::new().await;
+    let stdin = scene.scratch("stdin.json");
+    let (started, release) = (scene.scratch("started"), scene.scratch("release"));
+    let hook = scene.script(
+        "stop.sh",
+        &format!(
+            "cat > '{stdin}'; touch '{started}'; while ! test -e '{release}'; do sleep 0.02; done",
+            stdin = stdin.display(),
+            started = started.display(),
+            release = release.display(),
+        ),
+    );
+    scene.hooks(&json!({ "Stop": every(&[script(&hook)]) }));
+    scene.server.reply(said("msg_1", "Pronto."));
+
+    let handle = scene.env.start("Oi").await;
+    let (thread, turn) = (handle.thread(), handle.turn());
+    appears(&started).await;
+    let running = scene.env.other_connection().turn(turn).unwrap();
+    fs::write(&release, "").unwrap();
+    let (_, outcome) = finish(handle).await;
+
+    assert!(running.state.is_open(), "o turno fechou antes do Stop");
+    assert_eq!(
+        outcome.turn.state,
+        TurnState::Completed {
+            stop: StopReason::EndTurn
+        }
+    );
+    assert_eq!(
+        without_cwd(received(&stdin)),
+        json!({
+            "session_id": thread.to_string(),
+            "hook_event_name": "Stop",
+            "stop_hook_active": false,
+            "last_assistant_message": "Pronto.",
+        })
+    );
+    assert!(scene.recorded(thread).await.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_blocked_stop_continues_the_turn_with_the_reason_and_stop_hook_active() {
+    let scene = Scene::new().await;
+    let inputs = scene.scratch("inputs.jsonl");
+    let hook = blocking_stop(&scene, &inputs, "rode os testes", true);
+    scene.hooks(&json!({ "Stop": every(std::slice::from_ref(&hook)) }));
+    scene.server.reply(said("msg_1", "Pronto."));
+    scene.server.reply(said("msg_2", "Agora sim."));
+
+    let handle = scene.env.start("Oi").await;
+    let thread = handle.thread();
+    let (events, outcome) = finish(handle).await;
+
+    assert_eq!(
+        outcome.turn.state,
+        TurnState::Completed {
+            stop: StopReason::EndTurn
+        }
+    );
+    let sent = scene.sent(1);
+    assert_eq!(sent.len(), 3, "{sent:?}");
+    assert_eq!(sent[1]["role"], "assistant");
+    assert_eq!(last_text(&sent[1]), "Pronto.");
+    assert_eq!(sent[2]["role"], "user");
+    assert_eq!(last_text(&sent[2]), "Stop hook feedback:\nrode os testes");
+    let inputs = lines(&inputs);
+    let seen: Vec<(&Value, &Value)> = inputs
+        .iter()
+        .map(|input| (&input["stop_hook_active"], &input["last_assistant_message"]))
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            (&json!(false), &json!("Pronto.")),
+            (&json!(true), &json!("Agora sim.")),
+        ]
+    );
+    let blocked = HookNotice {
+        event: HookEvent::Stop,
+        subject: None,
+        hook: hook["command"].as_str().unwrap().to_owned(),
+        kind: HookNoticeKind::Blocked,
+        text: "rode os testes".to_owned(),
+    };
+    assert!(events.contains(&trama_runtime::TurnEvent::Hook(blocked.clone())));
+    assert_eq!(scene.recorded(thread).await, [blocked]);
+    let transcript = scene.env.runtime.transcript(thread).await.unwrap();
+    let roles: Vec<Role> = transcript.turns[0]
+        .messages
+        .iter()
+        .map(|message| message.role)
+        .collect();
+    assert_eq!(
+        roles,
+        [Role::User, Role::Assistant, Role::User, Role::Assistant]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_context_of_a_stop_hook_also_continues_the_turn() {
+    let scene = Scene::new().await;
+    let hook = scene.script(
+        "stop.sh",
+        r#"input=$(cat)
+[[ "$input" == *'"stop_hook_active":false'* ]] || exit 0
+echo '{"hookSpecificOutput": {"hookEventName": "Stop", "additionalContext": "confira o lint"}}'"#,
+    );
+    scene.hooks(&json!({ "Stop": every(&[script(&hook)]) }));
+    scene.server.reply(said("msg_1", "Pronto."));
+    scene.server.reply(said("msg_2", "Lint ok."));
+
+    let (_, outcome) = finish(scene.env.start("Oi").await).await;
+
+    assert!(matches!(outcome.turn.state, TurnState::Completed { .. }));
+    let sent = scene.sent(1);
+    assert_eq!(
+        last_text(sent.last().unwrap()),
+        "<system-reminder>\nStop hook additional context: confira o lint\n</system-reminder>"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_that_always_blocks_continues_up_to_the_limit_and_a_tool_call_resets_the_count() {
+    let scene = Scene::new().await;
+    let inputs = scene.scratch("inputs.jsonl");
+    let hook = blocking_stop(&scene, &inputs, "de novo", false);
+    scene.settings(&json!({
+        "hooks": { "Stop": every(std::slice::from_ref(&hook)) },
+        "max_stop_hook_continuations": 1,
+    }));
+    scene.server.reply(said("msg_1", "Um."));
+    scene.server.reply(asks_terminal("msg_2", "toolu_1"));
+    scene.server.reply(said("msg_3", "Três."));
+    scene.server.reply(said("msg_4", "Quatro."));
+    scene.server.reply(said("msg_5", "Cinco."));
+
+    let handle = scene.env.start("Oi").await;
+    let thread = handle.thread();
+    let (_, outcome) = finish(handle).await;
+
+    assert_eq!(
+        outcome.turn.state,
+        TurnState::Completed {
+            stop: StopReason::EndTurn
+        }
+    );
+    assert_eq!(scene.server.requests().len(), 4);
+    assert_eq!(lines(&inputs).len(), 3);
+    let ignored = HookNotice {
+        event: HookEvent::Stop,
+        subject: None,
+        hook: hook["command"].as_str().unwrap().to_owned(),
+        kind: HookNoticeKind::Ignored,
+        text: "o turno já continuou 1 vez seguida por um Stop, o limite de \
+               max_stop_hook_continuations"
+            .to_owned(),
+    };
+    assert_eq!(scene.recorded(thread).await.last(), Some(&ignored));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn without_the_setting_the_stop_continues_the_turn_8_times_in_a_row() {
+    let scene = Scene::new().await;
+    let inputs = scene.scratch("inputs.jsonl");
+    let hook = blocking_stop(&scene, &inputs, "de novo", false);
+    scene.hooks(&json!({ "Stop": every(&[hook]) }));
+    for round in 1..=10 {
+        scene
+            .server
+            .reply(said(&format!("msg_{round}"), &format!("Rodada {round}.")));
+    }
+
+    let (_, outcome) = finish(scene.env.start("Oi").await).await;
+
+    assert!(matches!(outcome.turn.state, TurnState::Completed { .. }));
+    assert_eq!(scene.server.requests().len(), 9);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_cannot_continue_a_turn_that_a_hook_already_stopped() {
+    let scene = Scene::new().await;
+    let inputs = scene.scratch("inputs.jsonl");
+    let hook = blocking_stop(&scene, &inputs, "de novo", false);
+    let halt = json!({ "type": "command", "command": r#"echo '{"continue": false}'"# });
+    scene.hooks(&json!({
+        "Stop": every(std::slice::from_ref(&hook)),
+        "PostToolUse": group("Bash", &[halt]),
+    }));
+    scene.server.reply(Reply::sse(
+        message_start("msg_1", 10)
+            + &text_block(0, &["Vou rodar."])
+            + &tool_use_block(1, "toolu_1", "terminal", &json!({ "command": "echo oi" }))
+            + &message_end("tool_use", 1),
+    ));
+    scene.server.reply(said("msg_2", "Não devia chegar aqui."));
+
+    let handle = scene.env.start("Oi").await;
+    let thread = handle.thread();
+    let (_, outcome) = finish(handle).await;
+
+    assert_eq!(
+        outcome.turn.state,
+        TurnState::Completed {
+            stop: StopReason::ToolUse
+        }
+    );
+    assert_eq!(scene.server.requests().len(), 1);
+    let inputs = lines(&inputs);
+    assert_eq!(inputs.len(), 1);
+    assert_eq!(inputs[0]["last_assistant_message"], "Vou rodar.");
+    let recorded = scene.recorded(thread).await;
+    let ignored: Vec<&HookNotice> = recorded
+        .iter()
+        .filter(|notice| notice.kind == HookNoticeKind::Ignored)
+        .collect();
+    assert_eq!(
+        ignored,
+        [&HookNotice {
+            event: HookEvent::Stop,
+            subject: None,
+            hook: hook["command"].as_str().unwrap().to_owned(),
+            kind: HookNoticeKind::Ignored,
+            text: "o turno já tinha parado pelo freio de repetição ou por um hook".to_owned(),
+        }]
+    );
 }

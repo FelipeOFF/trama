@@ -23,6 +23,7 @@ use crate::repeat_guard::{self, RepeatGuard, Verdict};
 use crate::round::{self, Round, RoundEnd, TurnContext};
 use crate::runtime::Inner;
 use crate::skills::{self, SkillSettings};
+use crate::stop_hook::{Ending, MAX_STOP_CONTINUATIONS, MAX_STOP_CONTINUATIONS_SETTING, Stops};
 use crate::system_prompt;
 use crate::tools::{self, TerminalSettings};
 use crate::turn_end;
@@ -46,6 +47,9 @@ pub struct TurnSettings {
     pub terminal: TerminalSettings,
     /// As do MCP, divididas entre os turnos que a fila abre.
     pub mcp: Arc<McpSettings>,
+    /// O limite de vezes seguidas que o `Stop` continua o turno, a
+    /// [`MAX_STOP_CONTINUATIONS_SETTING`]; 0 tira o limite.
+    pub max_stop_continuations: u32,
 }
 
 impl TurnSettings {
@@ -56,6 +60,9 @@ impl TurnSettings {
             compaction: CompactionSettings::read(settings)?,
             terminal: TerminalSettings::read(settings)?,
             mcp: Arc::new(McpSettings::read(settings)?),
+            max_stop_continuations: settings
+                .get(MAX_STOP_CONTINUATIONS_SETTING)?
+                .unwrap_or(MAX_STOP_CONTINUATIONS),
         })
     }
 }
@@ -134,6 +141,7 @@ async fn follow_rounds(
     let mut guard = RepeatGuard::default();
     let mut disk = None;
     let mut warning = None;
+    let mut stops = Stops::default();
     loop {
         reload.round(&mut context, &mut model)?;
         hooks::deliver_later(&context).await?;
@@ -169,15 +177,20 @@ async fn follow_rounds(
         usage = added(usage, round.usage());
         let end = end?;
         Compactor::finish_round(context, round.take_compacted(), prepared.through, &end).await?;
-        if let Some(state) = brake(context, &mut guard, &mut disk, &mut warning, &end).await? {
-            return close(&context.inner, &context.turn, None, state, usage).await;
+        stops.round(&end);
+        let (reply, state) =
+            if let Some(state) = brake(context, &mut guard, &mut disk, &mut warning, &end).await? {
+                (None, state)
+            } else {
+                match after_round(context, end, usage, &mut retry_attempts).await? {
+                    ControlFlow::Continue(()) => continue,
+                    ControlFlow::Break(closing) => closing,
+                }
+            };
+        let limit = reload.settings.max_stop_continuations;
+        if let Ending::Close(reply) = stops.stop(context, reply, &state, limit).await? {
+            return close(&context.inner, &context.turn, reply, state, usage).await;
         }
-        let ControlFlow::Break((reply, state)) =
-            after_round(context, end, usage, &mut retry_attempts).await?
-        else {
-            continue;
-        };
-        return close(&context.inner, &context.turn, reply, state, usage).await;
     }
 }
 

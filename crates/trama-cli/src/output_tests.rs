@@ -192,6 +192,12 @@ fn each_hook_notice_gets_a_line_on_stderr_with_the_event_the_tool_and_what_the_h
             HookNoticeKind::Failed,
             " \n",
         ),
+        notice(
+            HookEvent::Stop,
+            None,
+            HookNoticeKind::Ignored,
+            "o turno já continuou 8 vezes seguidas",
+        ),
     ] {
         output.event(&event);
     }
@@ -204,7 +210,8 @@ fn each_hook_notice_gets_a_line_on_stderr_with_the_event_the_tool_and_what_the_h
              · hook PreToolUse em Bash `./hook.sh` avisou: cuidado\n\
              · hook PreToolUse em Read `./hook.sh` reescreveu o input: {}\n\
              · hook PostToolUse em Read `./hook.sh` trocou o resultado: curto\n\
-             · hook PostToolUseFailure `./hook.sh` falhou, e o turno seguiu\n"
+             · hook PostToolUseFailure `./hook.sh` falhou, e o turno seguiu\n\
+             · hook Stop `./hook.sh` foi ignorado: o turno já continuou 8 vezes seguidas\n"
                 .to_owned()
         )
     );

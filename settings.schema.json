@@ -190,7 +190,7 @@
         },
         "Stop": {
           "$ref": "#/$defs/hook_event",
-          "description": "Aceito; ainda não dispara."
+          "description": "Antes de fechar um turno de provider `completed` sem `max_tokens`, com `stop_hook_active` e `last_assistant_message`. Um bloqueio continua o turno com o motivo numa mensagem `user`, e um `additionalContext` também, como lembrete, até `max_stop_hook_continuations` vezes seguidas. Um turno que o freio de repetição ou um hook já parou fecha mesmo com o bloqueio. Um turno cancelado não dispara."
         },
         "StopFailure": {
           "$ref": "#/$defs/hook_event",
@@ -291,6 +291,13 @@
       "x-scope": "instance_and_workspace",
       "default": false,
       "description": "Desliga todos os hooks. Segue a mescla das settings: um `false` no workspace vence um `true` da instância."
+    },
+    "max_stop_hook_continuations": {
+      "type": ["integer", "null"],
+      "x-scope": "instance_and_workspace",
+      "minimum": 0,
+      "default": 8,
+      "description": "Quantas vezes seguidas um hook `Stop` continua o turno de provider, contadas desde a última rodada com tools. Na seguinte, o turno fecha mesmo com o bloqueio, e o stderr avisa. 0 tira o limite; o freio de repetição continua valendo."
     },
     "mcp": {
       "type": ["object", "null"],
