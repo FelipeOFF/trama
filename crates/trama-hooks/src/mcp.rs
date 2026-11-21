@@ -19,6 +19,7 @@ use regex::{Captures, Regex};
 use serde_json::{Map, Value};
 use tokio_util::sync::CancellationToken;
 
+use crate::deadline;
 use crate::hook::McpTool;
 use crate::outcome::Reply;
 
@@ -73,20 +74,8 @@ pub async fn run(
             .map(|(key, value)| (key.clone(), interpolated(value, input)))
             .collect(),
     };
-    let deadline = async {
-        match limit {
-            Some(limit) => tokio::time::sleep(limit).await,
-            None => std::future::pending().await,
-        }
-    };
-    tokio::select! {
-        answer = source(request) => reply(answer),
-        () = deadline => Reply::TimedOut(format!(
-            "passou de {} s e foi cancelado",
-            limit.unwrap_or_default().as_secs_f64()
-        )),
-        () = cancel.cancelled() => Reply::Interrupted,
-    }
+    let answer = source(request);
+    deadline::reply_within(async { reply(answer.await) }, limit, cancel).await
 }
 
 /// A resposta da tool como a de um `command`: o texto é o stdout do exit 0, e o erro é uma falha.
