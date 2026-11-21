@@ -5,38 +5,25 @@ use std::fmt::Write as _;
 use std::io::{self, Write};
 
 use serde_json::{Value, json};
-use trama_runtime::{Instance, Runtime, RuntimeError, Skill, SkillCatalog, SkillSource};
+use trama_runtime::{Skill, SkillCatalog, SkillSource};
 
 use crate::args::{SkillsArgs, SkillsCommand};
+use crate::extensions::{self, OpenError};
 use crate::output;
-
-/// Por que o `trama skills list` não listou as skills.
-#[derive(Debug, thiserror::Error)]
-enum SkillsError {
-    #[error("não foi possível ler o diretório atual: {0}")]
-    CurrentDir(io::Error),
-    #[error(transparent)]
-    Runtime(#[from] RuntimeError),
-}
 
 /// Roda o comando e devolve o código de saída do processo.
 pub async fn run(args: SkillsArgs) -> u8 {
     let SkillsCommand::List { json } = args.command;
     match catalog().await {
         Ok(catalog) => {
-            let mut err = io::stderr().lock();
-            for problem in catalog.problems() {
-                let _ = writeln!(err, "aviso: skill em {problem}");
-            }
+            let problems = catalog.problems().iter();
+            extensions::warn(problems.map(|problem| format!("skill em {problem}")));
             let shown = if json {
                 format!("{}\n", list_json(catalog.skills()))
             } else {
                 list_text(catalog.skills())
             };
-            let mut out = io::stdout().lock();
-            // Um stdout fechado, como num pipe, não muda o desfecho.
-            let _ = out.write_all(shown.as_bytes());
-            let _ = out.flush();
+            extensions::print(&shown);
             output::COMPLETED
         }
         Err(error) => {
@@ -46,9 +33,8 @@ pub async fn run(args: SkillsArgs) -> u8 {
     }
 }
 
-async fn catalog() -> Result<SkillCatalog, SkillsError> {
-    let runtime = Runtime::open(Instance::from_env()?).await?;
-    let dir = std::env::current_dir().map_err(SkillsError::CurrentDir)?;
+async fn catalog() -> Result<SkillCatalog, OpenError> {
+    let (runtime, dir) = extensions::open().await?;
     Ok(runtime.skills(dir).await?)
 }
 

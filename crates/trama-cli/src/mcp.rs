@@ -5,31 +5,35 @@
 
 use std::fmt::Write as _;
 use std::io::{self, Write};
-use std::path::PathBuf;
 
 use serde_json::{Map, Value, json};
-use trama_runtime::{Instance, McpEndpoint, McpList, McpServer, McpTest, Runtime, RuntimeError};
+use trama_runtime::{McpEndpoint, McpList, McpServer, McpTest, RuntimeError};
 
 use crate::args::{McpAddArgs, McpArgs, McpCommand};
+use crate::extensions::{self, OpenError};
 use crate::output;
 
 /// Por que o comando não terminou.
 #[derive(Debug, thiserror::Error)]
 enum McpError {
-    #[error("não foi possível ler o diretório atual: {0}")]
-    CurrentDir(io::Error),
     #[error(transparent)]
-    Runtime(#[from] RuntimeError),
+    Open(#[from] OpenError),
     #[error("{0}")]
     Usage(String),
+}
+
+impl From<RuntimeError> for McpError {
+    fn from(error: RuntimeError) -> Self {
+        Self::Open(error.into())
+    }
 }
 
 impl McpError {
     const fn status(&self) -> u8 {
         match self {
             Self::Usage(_) => output::USAGE,
-            Self::Runtime(error) if error.is_usage() => output::USAGE,
-            Self::CurrentDir(_) | Self::Runtime(_) => output::FAILED,
+            Self::Open(OpenError::Runtime(error)) if error.is_usage() => output::USAGE,
+            Self::Open(_) => output::FAILED,
         }
     }
 }
@@ -51,14 +55,8 @@ pub async fn run(args: McpArgs) -> u8 {
     }
 }
 
-async fn runtime() -> Result<(Runtime, PathBuf), McpError> {
-    let runtime = Runtime::open(Instance::from_env()?).await?;
-    let dir = std::env::current_dir().map_err(McpError::CurrentDir)?;
-    Ok((runtime, dir))
-}
-
 async fn list(json: bool) -> Result<u8, McpError> {
-    let (runtime, dir) = runtime().await?;
+    let (runtime, dir) = extensions::open().await?;
     let list = runtime.mcp_servers(dir).await?;
     warn(&list);
     let redact = |text: String| runtime.secrets().redact(&text);
@@ -67,29 +65,16 @@ async fn list(json: bool) -> Result<u8, McpError> {
     } else {
         list_text(&list.servers, &redact)
     };
-    print(&shown);
+    extensions::print(&shown);
     Ok(output::COMPLETED)
 }
 
 /// Os avisos da lista no stderr.
 fn warn(list: &McpList) {
-    let mut err = io::stderr().lock();
     if !list.enabled {
-        let _ = writeln!(
-            err,
-            "aviso: a `mcp.enabled` desligada não deixa nenhum servidor conectar"
-        );
+        extensions::warn(["a `mcp.enabled` desligada não deixa nenhum servidor conectar"]);
     }
-    for problem in &list.problems {
-        let _ = writeln!(err, "aviso: {problem}");
-    }
-}
-
-fn print(text: &str) {
-    let mut out = io::stdout().lock();
-    // Um stdout fechado, como num pipe, não muda o desfecho.
-    let _ = out.write_all(text.as_bytes());
-    let _ = out.flush();
+    extensions::warn(&list.problems);
 }
 
 /// Uma linha por servidor, com o nome, o transporte, o endereço e o arquivo de onde ele vem, e
@@ -157,11 +142,11 @@ fn list_json(servers: &[McpServer], redact: &dyn Fn(String) -> String) -> Value 
 
 async fn added(args: McpAddArgs) -> Result<u8, McpError> {
     let declaration = declaration(&args)?;
-    let (runtime, dir) = runtime().await?;
+    let (runtime, dir) = extensions::open().await?;
     let file = runtime
         .add_mcp_server(dir, args.workspace, &args.name, declaration)
         .await?;
-    print(&format!(
+    extensions::print(&format!(
         "ok: o servidor MCP `{}` está em {}\n",
         args.name,
         file.display()
@@ -212,9 +197,9 @@ fn pairs(
 }
 
 async fn removed(name: &str, workspace: bool) -> Result<u8, McpError> {
-    let (runtime, dir) = runtime().await?;
+    let (runtime, dir) = extensions::open().await?;
     let file = runtime.remove_mcp_server(dir, workspace, name).await?;
-    print(&format!(
+    extensions::print(&format!(
         "ok: o servidor MCP `{name}` saiu de {}\n",
         file.display()
     ));
@@ -222,7 +207,7 @@ async fn removed(name: &str, workspace: bool) -> Result<u8, McpError> {
 }
 
 async fn tested(name: &str) -> Result<u8, McpError> {
-    let (runtime, dir) = runtime().await?;
+    let (runtime, dir) = extensions::open().await?;
     match runtime.test_mcp_server(dir, name).await? {
         McpTest::Connected { tools } => {
             let _ = writeln!(
@@ -234,7 +219,7 @@ async fn tested(name: &str) -> Result<u8, McpError> {
             if !listed.is_empty() {
                 listed.push('\n');
             }
-            print(&listed);
+            extensions::print(&listed);
             Ok(output::COMPLETED)
         }
         McpTest::Unavailable { reason } => {

@@ -5,46 +5,31 @@ use std::fmt::Write as _;
 use std::io::{self, Write};
 
 use serde_json::{Value, json};
-use trama_runtime::{Instance, Plugin, Plugins, Runtime, RuntimeError};
+use trama_runtime::{Plugin, Plugins};
 
 use crate::args::{PluginsArgs, PluginsCommand};
+use crate::extensions::{self, OpenError};
 use crate::output;
-
-/// Por que o `trama plugins list` não listou os plugins.
-#[derive(Debug, thiserror::Error)]
-enum PluginsError {
-    #[error("não foi possível ler o diretório atual: {0}")]
-    CurrentDir(io::Error),
-    #[error(transparent)]
-    Runtime(#[from] RuntimeError),
-}
 
 /// Roda o comando e devolve o código de saída do processo.
 pub async fn run(args: PluginsArgs) -> u8 {
     let PluginsCommand::List { json } = args.command;
     match list().await {
         Ok(plugins) => {
-            let mut err = io::stderr().lock();
             let plugins = plugins.unwrap_or_else(|| {
-                let _ = writeln!(
-                    err,
-                    "aviso: a `claude_code.enabled` desligada deixa de fora as fontes do Claude \
-                     Code, e nenhum plugin carrega"
-                );
+                extensions::warn([
+                    "a `claude_code.enabled` desligada deixa de fora as fontes do Claude Code, e \
+                     nenhum plugin carrega",
+                ]);
                 Plugins::default()
             });
-            for problem in problems(&plugins) {
-                let _ = writeln!(err, "aviso: {problem}");
-            }
+            extensions::warn(problems(&plugins));
             let shown = if json {
                 format!("{}\n", list_json(plugins.all()))
             } else {
                 list_text(plugins.all())
             };
-            let mut out = io::stdout().lock();
-            // Um stdout fechado, como num pipe, não muda o desfecho.
-            let _ = out.write_all(shown.as_bytes());
-            let _ = out.flush();
+            extensions::print(&shown);
             output::COMPLETED
         }
         Err(error) => {
@@ -54,9 +39,8 @@ pub async fn run(args: PluginsArgs) -> u8 {
     }
 }
 
-async fn list() -> Result<Option<Plugins>, PluginsError> {
-    let runtime = Runtime::open(Instance::from_env()?).await?;
-    let dir = std::env::current_dir().map_err(PluginsError::CurrentDir)?;
+async fn list() -> Result<Option<Plugins>, OpenError> {
+    let (runtime, dir) = extensions::open().await?;
     Ok(runtime.plugins(dir).await?)
 }
 
