@@ -641,3 +641,111 @@ async fn a_stop_cannot_continue_a_turn_that_a_hook_already_stopped() {
         }]
     );
 }
+
+/// Uma rodada em que o modelo pede duas vezes o `terminal`, e depois a resposta que fecha.
+fn two_calls_then(scene: &Scene, closing: &str) {
+    scene.server.reply(Reply::sse(
+        message_start("msg_1", 10)
+            + &tool_use_block(0, "toolu_1", "terminal", &json!({ "command": "echo um" }))
+            + &tool_use_block(1, "toolu_2", "terminal", &json!({ "command": "echo dois" }))
+            + &message_end("tool_use", 1),
+    ));
+    scene.server.reply(said("msg_2", closing));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn post_tool_batch_fires_once_per_round_with_each_call_and_its_result() {
+    let scene = Scene::new().await;
+    let inputs = scene.scratch("inputs.jsonl");
+    let hook = json!({
+        "type": "command",
+        "command": format!("cat >> '{}'; echo >> '{}'", inputs.display(), inputs.display()),
+    });
+    scene.hooks(&json!({ "PostToolBatch": every(&[hook]) }));
+    two_calls_then(&scene, "Pronto.");
+
+    let handle = scene.env.start("Rode").await;
+    let thread = handle.thread();
+    let (_, outcome) = finish(handle).await;
+
+    assert_eq!(
+        outcome.turn.state,
+        TurnState::Completed {
+            stop: StopReason::EndTurn
+        }
+    );
+    let inputs = lines(&inputs);
+    assert_eq!(inputs.len(), 1, "{inputs:?}");
+    assert_eq!(
+        without_cwd(inputs[0].clone()),
+        json!({
+            "session_id": thread.to_string(),
+            "hook_event_name": "PostToolBatch",
+            "tool_calls": [
+                {
+                    "tool_name": "Bash",
+                    "tool_input": { "command": "echo um" },
+                    "tool_use_id": "toolu_1",
+                    "tool_response": "um\nProcess exited with code 0",
+                },
+                {
+                    "tool_name": "Bash",
+                    "tool_input": { "command": "echo dois" },
+                    "tool_use_id": "toolu_2",
+                    "tool_response": "dois\nProcess exited with code 0",
+                },
+            ],
+        })
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_context_of_post_tool_batch_reaches_the_model_before_the_next_request() {
+    let scene = Scene::new().await;
+    let hook = json!({
+        "type": "command",
+        "command": r#"echo '{"hookSpecificOutput": {"hookEventName": "PostToolBatch", "additionalContext": "rode o lint"}}'"#,
+    });
+    scene.hooks(&json!({ "PostToolBatch": every(&[hook]) }));
+    two_calls_then(&scene, "Pronto.");
+
+    let (_, outcome) = finish(scene.env.start("Rode").await).await;
+
+    assert!(matches!(outcome.turn.state, TurnState::Completed { .. }));
+    let sent = scene.sent(1);
+    let last = sent.last().unwrap();
+    assert_eq!(last["role"], "user");
+    assert_eq!(
+        last_text(last),
+        "<system-reminder>\nPostToolBatch hook additional context: rode o lint\n</system-reminder>"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_blocking_post_tool_batch_ends_the_turn_without_another_request() {
+    let scene = Scene::new().await;
+    let hook = json!({ "type": "command", "command": "echo 'chega por hoje' >&2; exit 2" });
+    scene.hooks(&json!({ "PostToolBatch": every(std::slice::from_ref(&hook)) }));
+    two_calls_then(&scene, "Não devia chegar aqui.");
+
+    let handle = scene.env.start("Rode").await;
+    let thread = handle.thread();
+    let (events, outcome) = finish(handle).await;
+
+    assert_eq!(
+        outcome.turn.state,
+        TurnState::Completed {
+            stop: StopReason::ToolUse
+        }
+    );
+    assert_eq!(scene.server.requests().len(), 1);
+    let blocked = HookNotice {
+        event: HookEvent::PostToolBatch,
+        subject: None,
+        hook: hook["command"].as_str().unwrap().to_owned(),
+        kind: HookNoticeKind::Blocked,
+        text: "chega por hoje".to_owned(),
+    };
+    assert!(events.contains(&trama_runtime::TurnEvent::Hook(blocked.clone())));
+    assert_eq!(scene.recorded(thread).await, [blocked]);
+}

@@ -166,7 +166,7 @@
         },
         "PostToolBatch": {
           "$ref": "#/$defs/hook_event",
-          "description": "Aceito; ainda não dispara."
+          "description": "Uma vez por rodada com tools de um turno de provider, depois que todas terminam e antes do request seguinte, com o `tool_name`, o `tool_input`, o `tool_use_id` e o `tool_response` de cada chamada em `tool_calls`. Um bloqueio encerra o turno sem outro request, e o `additionalContext` chega ao modelo antes do request."
         },
         "Notification": {
           "$ref": "#/$defs/hook_event",

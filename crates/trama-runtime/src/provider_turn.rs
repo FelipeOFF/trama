@@ -25,6 +25,7 @@ use crate::runtime::Inner;
 use crate::skills::{self, SkillSettings};
 use crate::stop_hook::{Ending, MAX_STOP_CONTINUATIONS, MAX_STOP_CONTINUATIONS_SETTING, Stops};
 use crate::system_prompt;
+use crate::tool_batch;
 use crate::tools::{self, TerminalSettings};
 use crate::turn_end;
 use crate::{RuntimeError, Settings, SettingsError, TurnEvent, TurnOutcome};
@@ -328,6 +329,8 @@ async fn brake(
     Ok(end)
 }
 
+/// O que o turno faz depois da rodada: mais uma, depois de uma rodada com tools que o
+/// `PostToolBatch` não encerrou, de um retry ou da volta do limite de uso, ou fechar.
 async fn after_round(
     context: &TurnContext,
     end: RoundEnd,
@@ -337,7 +340,10 @@ async fn after_round(
     let closing = match end {
         RoundEnd::Tools => {
             *retry_attempts = 0;
-            return Ok(ControlFlow::Continue(()));
+            return Ok(match tool_batch::fire(context).await? {
+                Some(state) => ControlFlow::Break((None, state)),
+                None => ControlFlow::Continue(()),
+            });
         }
         RoundEnd::Retry { attempt, wait } => {
             *retry_attempts = attempt;

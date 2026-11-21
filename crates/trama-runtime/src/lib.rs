@@ -129,6 +129,7 @@ mod stop_hook;
 mod system_prompt;
 mod thread_title;
 mod threads;
+mod tool_batch;
 mod tools;
 mod turn;
 mod turn_end;
