@@ -509,6 +509,9 @@ pub fn hook_notice(notice: &HookNotice) -> String {
         HookNoticeKind::Rewrote if notice.event == HookEvent::PreToolUse => "reescreveu o input",
         HookNoticeKind::Rewrote => "trocou o resultado",
         HookNoticeKind::Failed => "falhou, e o turno seguiu",
+        HookNoticeKind::Stopped => "pediu para o agente parar",
+        HookNoticeKind::Skipped => "não rodou",
+        HookNoticeKind::Running => "está rodando",
     };
     let text = notice.text.trim();
     let text = if text.is_empty() {

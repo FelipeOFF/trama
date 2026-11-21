@@ -24,7 +24,7 @@ use trama_hooks::{Firing, Outcome};
 use trama_llm::CancellationToken;
 
 use crate::agents;
-use crate::hooks::{self, Hooks};
+use crate::hooks::{self, Hooks, Warned};
 use crate::runtime::Inner;
 use crate::skills::{self, SkillSettings};
 use crate::{RuntimeError, Settings};
@@ -161,7 +161,15 @@ async fn fire(
     let (catalog, _) = hooks::catalog(settings);
     // Fora do turno, ninguém lê os eventos: os avisos voltam no `Outcome`.
     let (events, _) = mpsc::unbounded_channel();
-    match Hooks::new(inner, Arc::new(catalog), thread, root, events) {
+    let hooks = Hooks::new(
+        Arc::clone(&inner.hooks),
+        Arc::new(catalog),
+        hooks::session(inner, thread, root),
+        events,
+        Warned::default(),
+        inner.secrets.clone(),
+    );
+    match hooks {
         Some(hooks) => hooks.fire(firing, &CancellationToken::new()).await,
         None => Outcome::default(),
     }

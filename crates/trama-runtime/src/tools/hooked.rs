@@ -140,6 +140,7 @@ fn hooked(
             .hook_context
             .extend(outcome.context.iter().map(|text| reminder(event, text)));
         output.hook_notices.extend(outcome.notices);
+        output.hook_halted |= outcome.halt.is_some();
     }
     output
 }

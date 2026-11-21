@@ -74,8 +74,8 @@ impl Instance {
         self.dir.join(AGENTS)
     }
 
-    /// Onde ficam os arquivos da thread, como as imagens que um servidor MCP devolveu (I33):
-    /// `files/<thread>` no diretório da instância.
+    /// Onde ficam os arquivos da thread, como as imagens que um servidor MCP devolveu (I33) e
+    /// os textos de hook acima do limite: `files/<thread>` no diretório da instância.
     pub fn thread_files(&self, thread: ThreadId) -> PathBuf {
         self.dir.join(THREAD_FILES).join(thread.to_string())
     }

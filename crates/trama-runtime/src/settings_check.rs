@@ -9,8 +9,8 @@ use trama_core::WorkspaceId;
 use crate::provider_turn::TurnSettings;
 use crate::runtime::Inner;
 use crate::{
-    MODEL_SETTING, Runtime, RuntimeError, Settings, SettingsError, SkillProblem, agents, model,
-    providers, skills,
+    MODEL_SETTING, Runtime, RuntimeError, Settings, SettingsError, SkillProblem, agents, hooks,
+    model, providers, skills,
 };
 
 /// O que a conferência das settings achou.
@@ -22,6 +22,8 @@ pub struct SettingsCheck {
     /// Os problemas, na ordem dos arquivos. Cada um diz a chave e, quando ela vem de um arquivo
     /// que o schema recusa, o arquivo.
     pub problems: Vec<RuntimeError>,
+    /// O que vale e merece aviso, como um hook de um tipo que o Trama ainda não roda.
+    pub warnings: Vec<String>,
     /// O que está errado nas pastas de skills e nos `SKILL.md` do workspace, conferido só quando
     /// as settings valem. Não impede as settings de valer.
     pub skill_problems: Vec<SkillProblem>,
@@ -61,6 +63,7 @@ impl Runtime {
 pub async fn check(inner: &Inner, root: Option<&Path>) -> Result<SettingsCheck, RuntimeError> {
     let files = inner.settings_files(root);
     let mut problems = Vec::new();
+    let mut warnings = Vec::new();
     for (scope, file) in &files {
         let found = Settings::check_file(file, *scope)?;
         problems.extend(found.into_iter().map(RuntimeError::from));
@@ -68,10 +71,12 @@ pub async fn check(inner: &Inner, root: Option<&Path>) -> Result<SettingsCheck, 
     if problems.is_empty() {
         let settings = inner.settings(root)?;
         problems = merged(inner, &settings).await?;
+        warnings = hooks::check(&settings).1;
     }
     Ok(SettingsCheck {
         files: files.into_iter().map(|(_, file)| file).collect(),
         problems,
+        warnings,
         skill_problems: Vec::new(),
     })
 }
@@ -105,6 +110,7 @@ pub async fn merged(inner: &Inner, settings: &Settings) -> Result<Vec<RuntimeErr
                 .map_err(|error| with_origin_at(settings, &[providers::SECTION, &id], error)),
         )?;
     }
+    found.extend(hooks::check(settings).0.into_iter().map(RuntimeError::from));
     for id in settings.keys(agents::SECTION) {
         let declared = agents::declared(settings, &id);
         keep(

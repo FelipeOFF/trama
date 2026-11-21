@@ -39,6 +39,13 @@ pub enum HookNoticeKind {
     Rewrote,
     /// Falhou ou passou do tempo, e a ação seguiu.
     Failed,
+    /// Pediu para o agente parar (`continue: false`).
+    Stopped,
+    /// Não rodou, por ser de um tipo que o Trama aceita e ainda não roda.
+    Skipped,
+    /// Começou a rodar, com o `statusMessage` dele. Só sai para quem acompanha o turno, enquanto o
+    /// hook roda; o transcript não o guarda.
+    Running,
 }
 
 #[allow(
