@@ -116,6 +116,7 @@ mod nested;
 mod options;
 mod owner;
 mod projection;
+mod prompt_submit;
 mod provider_turn;
 mod providers;
 mod recorder;
@@ -130,11 +131,14 @@ pub mod secrets;
 mod settings;
 mod settings_check;
 mod skills;
+mod stop_hook;
 mod system_prompt;
 mod thread_title;
 mod threads;
+mod tool_batch;
 mod tools;
 mod turn;
+mod turn_end;
 
 #[cfg(test)]
 extern crate self as trama_runtime;
@@ -148,7 +152,7 @@ pub use claude_agent::PROVIDER as CLAUDE_AGENT;
 pub use compaction::{JEV_SETTING, METHOD_SETTING as COMPACTION_METHOD_SETTING};
 pub use credentials::{KEY_FILE_VAR, KeyFile};
 pub use error::RuntimeError;
-pub use hooks::{DISABLE_ALL_HOOKS_SETTING, HOOKS_SETTING};
+pub use hooks::{CLAUDE_CODE_SETTING, DISABLE_ALL_HOOKS_SETTING, HOOKS_SETTING, HookList};
 pub use instance::Instance;
 pub use mcp::SECTION as MCP_SETTING;
 pub use model::{
@@ -166,6 +170,7 @@ pub use skills::{
     DIRECTORIES_SETTING as SKILL_DIRECTORIES_SETTING,
     LISTING_BUDGET_SETTING as SKILL_LISTING_BUDGET_SETTING,
 };
+pub use stop_hook::MAX_STOP_CONTINUATIONS_SETTING;
 pub use threads::{ThreadSummary, ThreadTree};
 pub use tools::{MAX_TERMINAL_TIMEOUT_SETTING, SANDBOX_SETTING};
 pub use trama_acp::{
@@ -175,5 +180,6 @@ pub use trama_acp::{
 pub use trama_core::{CompactionMethod, ThreadMetadata};
 pub use trama_db::{OpenWarning, Opened, SyncWarning, Transcript, TurnRecord};
 pub use trama_extensions::{Catalog as SkillCatalog, Skill, SkillProblem, SkillSource};
+pub use trama_extensions::{HookCatalog, HookOrigin, SourcedHook};
 pub use trama_llm::{CancellationToken, Effort};
 pub use turn::{Prompt, Sent, TurnEvent, TurnHandle, TurnOutcome};

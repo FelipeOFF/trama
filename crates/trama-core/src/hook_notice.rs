@@ -41,6 +41,9 @@ pub enum HookNoticeKind {
     Failed,
     /// Pediu para o agente parar (`continue: false`).
     Stopped,
+    /// Pediu mais trabalho, e o Trama fechou o turno mesmo assim, como no `Stop` que chegou ao
+    /// limite de continuações seguidas.
+    Ignored,
     /// Não rodou, por ser de um tipo que o Trama aceita e ainda não roda.
     Skipped,
     /// Começou a rodar, com o `statusMessage` dele. Só sai para quem acompanha o turno, enquanto o

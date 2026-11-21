@@ -5,6 +5,7 @@
 //! só, com a decisão mais forte, os contextos e os avisos. Os hooks em segundo plano começam sem o
 //! disparo esperar por eles, e o que deixam fica para [`Engine::take_later`].
 
+use std::collections::HashSet;
 use std::ffi::OsString;
 use std::fmt;
 use std::path::PathBuf;
@@ -127,7 +128,8 @@ impl Engine {
     }
 
     /// Roda os hooks do evento que casam, todos ao mesmo tempo e até o fim, e junta as respostas.
-    /// Os hooks em segundo plano só começam. O cancelamento mata os que o disparo espera.
+    /// Entre os que casam, os de mesma chave ([`crate::Identity`]) rodam uma vez, com o primeiro
+    /// deles. Os hooks em segundo plano só começam. O cancelamento mata os que o disparo espera.
     pub async fn fire<'a>(
         &self,
         hooks: impl IntoIterator<Item = &'a Hook>,
@@ -140,6 +142,7 @@ impl Engine {
             root: &session.root,
             home: home.as_deref(),
         };
+        let mut seen = HashSet::new();
         let matched: Vec<&Hook> = hooks
             .into_iter()
             .filter(|hook| hook.event == firing.event)
@@ -150,6 +153,7 @@ impl Engine {
                     .is_none_or(|subject| hook.matcher.matches(subject))
             })
             .filter(|hook| holds(hook, firing, place))
+            .filter(|hook| seen.insert(&hook.identity))
             .collect();
         if matched.is_empty() {
             return Outcome::default();

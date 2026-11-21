@@ -140,3 +140,52 @@ fn what_does_not_hold_is_left_out_with_where_it_is_and_why() {
         [problem("hooks", "precisa ser um objeto com os eventos")]
     );
 }
+
+#[test]
+fn two_hooks_are_the_same_hook_by_the_key_of_the_claude_code() {
+    let parsed = parse(&json!({
+        "PreToolUse": [{ "matcher": "Bash", "hooks": [
+            { "type": "command", "command": "fmt" },
+            { "type": "command", "command": "fmt", "shell": "bash", "timeout": 5, "async": true },
+            { "type": "command", "command": "fmt", "shell": "powershell" },
+            { "type": "command", "command": "fmt", "args": [] },
+            { "type": "command", "command": "fmt", "if": "Bash(git *)" },
+            { "type": "http", "url": "http://a", "headers": { "X": "1" } },
+            { "type": "http", "url": "http://a", "timeout": 3 },
+            { "type": "http", "url": "http://b" },
+            { "type": "mcp_tool", "server": "s", "tool": "t" },
+            { "type": "mcp_tool", "server": "s", "tool": "t", "input": {} },
+            { "type": "mcp_tool", "server": "s", "tool": "t", "input": { "a": 1 } },
+            { "type": "mcp_tool", "server": "s", "tool": "u" },
+            { "type": "prompt", "prompt": "Pode?", "model": "haiku" },
+            { "type": "prompt", "prompt": "Pode?" },
+            { "type": "agent", "prompt": "Pode?" },
+        ] }],
+        "Stop": [{ "hooks": [{ "type": "command", "command": "fmt" }] }],
+    }));
+
+    assert!(parsed.problems.is_empty(), "{:?}", parsed.problems);
+    let same: [&[usize]; 11] = [
+        &[0, 1, 15],
+        &[2],
+        &[3],
+        &[4],
+        &[5, 6],
+        &[7],
+        &[8, 9],
+        &[10],
+        &[11],
+        &[12, 13],
+        &[14],
+    ];
+    let class = |index: usize| same.iter().position(|class| class.contains(&index));
+    for (a, first) in parsed.hooks.iter().enumerate() {
+        for (b, second) in parsed.hooks.iter().enumerate() {
+            assert_eq!(
+                first.identity == second.identity,
+                class(a) == class(b),
+                "os hooks {a} e {b}"
+            );
+        }
+    }
+}

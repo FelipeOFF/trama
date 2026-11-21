@@ -901,10 +901,7 @@ async fn the_check_refuses_a_hook_that_does_not_hold_and_warns_a_type_that_does_
     assert_eq!(
         problems,
         [
-            (
-                "hooks.PreToolUse[0].matcher".to_owned(),
-                Some(instance.as_path())
-            ),
+            ("hooks.PreToolUse[0]".to_owned(), Some(instance.as_path())),
             (
                 "hooks.Stop[0].hooks[2]".to_owned(),
                 Some(instance.as_path())

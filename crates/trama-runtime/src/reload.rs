@@ -7,7 +7,8 @@
 //!
 //! Um arquivo que mudou para uma versão que não vale fica na última versão válida
 //! ([`crate::settings::LiveSettings`]); um valor que o turno não consegue usar mantém o que valia.
-//! Os dois saem em [`TurnEvent::SettingsRejected`], uma vez cada.
+//! Os dois saem em [`TurnEvent::SettingsRejected`], uma vez cada. Um hook que não vale fica de
+//! fora da rodada, e os outros rodam: ele sai em [`TurnEvent::HooksLeftOut`], uma vez por turno.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -72,11 +73,20 @@ impl Reload {
         )
         .0;
         context.tools = context.skills.tools(tools);
-        let (hooks, problems) = hooks::catalog(&settings);
-        for problem in problems {
-            self.warn(context, problem);
+        let hooks = hooks::list(
+            &settings,
+            context.inner.home.as_deref(),
+            Some(&context.root),
+        );
+        for problem in hooks.problems {
+            if self.warned.insert(problem.clone()) {
+                tracing::warn!(%problem, "hook left out of the round");
+                context.notify(TurnEvent::HooksLeftOut {
+                    problems: vec![problem],
+                });
+            }
         }
-        context.hooks = Arc::new(hooks);
+        context.hooks = Arc::new(hooks.catalog);
         let id = context.turn.model.provider_id.clone();
         let section = settings
             .get_at::<Value>(&[providers::SECTION, &id])

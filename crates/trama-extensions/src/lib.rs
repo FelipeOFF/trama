@@ -2,10 +2,12 @@
 //! Claude Code, os plugins habilitados e as skills, juntadas e sem repetição (I05, I47 do grill do
 //! M4b). O crate só lê e junta; quem roda é o `trama-hooks`, o `trama-mcp` e o runtime.
 
+pub mod claude_code;
 pub mod homes;
 pub mod hooks;
 pub mod tool_names;
 
+pub use claude_code::{ClaudeProblem, ClaudeSettings};
 pub use homes::Homes;
 pub use hooks::{HookCatalog, HookOrigin, HookProblem, SourcedHook};
 

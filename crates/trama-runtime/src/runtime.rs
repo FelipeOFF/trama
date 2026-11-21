@@ -20,6 +20,7 @@ use crate::mcp::McpThreads;
 use crate::model;
 use crate::options::LeaseTiming;
 use crate::owner::{self, Prepared};
+use crate::prompt_submit;
 use crate::provider_turn::TurnSettings;
 use crate::providers::Providers;
 use crate::references;
@@ -28,6 +29,7 @@ use crate::settings::{self, LiveSettings};
 use crate::thread_title::{SentModel, Titles};
 use crate::tools::ToolSet;
 use crate::turn::Cancel;
+use crate::turn_end;
 use crate::{
     CancellationToken, ChosenModel, Instance, ModelSpec, Options, Prompt, RuntimeError, Sent,
     Settings, SettingsScope, TurnHandle,
@@ -208,11 +210,18 @@ impl Runtime {
     /// encerra o turno vencido antes de mandar o prompt e assume o turno da fila, para a thread não
     /// ficar presa num turno sem dono. Um enviar agora pendente termina o turno como `cancelled`
     /// e mantém o substituto reservado para quem pediu o envio.
+    ///
+    /// O `StopFailure` do turno encerrado dispara aqui, no processo que o encerra.
     pub async fn close_expired_turn(&self, thread: ThreadId) -> Result<Option<Turn>, RuntimeError> {
-        self.inner
+        let closed = self
+            .inner
             .db
             .run(move |db| db.close_expired_turn(thread))
-            .await
+            .await?;
+        if let Some(turn) = &closed {
+            turn_end::expired(&self.inner, turn, mpsc::unbounded_channel().0).await;
+        }
+        Ok(closed)
     }
 
     /// O workspace do diretório (H29): o do marcador do diretório ou o que o contém. Sem nenhum,
@@ -286,12 +295,18 @@ impl Runtime {
             .await?;
         let (content, servers) =
             Box::pin(references::attached(&self.inner, None, &place, content)).await?;
-        let (model, prepared) = self.prepare(place, None, requested).await?;
+        let (model, prepared) = self.prepare(place.clone(), None, requested).await?;
+        let thread = ThreadId::new();
+        let events = mpsc::unbounded_channel();
+        let provider = matches!(prepared, Prepared::Provider(..));
+        let content = self
+            .submitting(thread, &place, provider, content, &events.0)
+            .await?;
         let turn = self
             .inner
             .db
             .run(move |db| {
-                let thread = db.create_thread(checkout, None)?;
+                let thread = db.create_thread_as(thread, checkout, None)?;
                 let submitted =
                     db.submit_prompt(thread.id, content, model, thread.mutation_version)?;
                 Ok(submitted.turn())
@@ -304,7 +319,52 @@ impl Runtime {
             self.inner.mcp.adopt(turn.thread_id, servers);
         }
         self.sent(turn.thread_id, turn.model.clone(), Some(&prepared));
-        Ok(self.spawn(turn, prepared))
+        Ok(self.spawn_with(turn, prepared, events))
+    }
+
+    /// Dispara o `UserPromptSubmit` do prompt que a thread vai receber, num turno de provider, e
+    /// devolve o prompt com o que os hooks acrescentaram (I24). Os avisos saem em `events`, que o
+    /// turno aberto pelo prompt herda. Numa thread de agente externo, o hook é do agente.
+    async fn submitting(
+        &self,
+        thread: ThreadId,
+        (root, workspace_root): &(PathBuf, Option<PathBuf>),
+        provider: bool,
+        content: Vec<ContentBlock>,
+        events: &mpsc::UnboundedSender<crate::TurnEvent>,
+    ) -> Result<Vec<ContentBlock>, RuntimeError> {
+        if !provider {
+            return Ok(content);
+        }
+        let place = (root.clone(), workspace_root.as_deref());
+        prompt_submit::submit(&self.inner, thread, place, content, events.clone()).await
+    }
+
+    /// Dispara o `StopFailure` do turno de reserva vencida que a procura da thread encerrou.
+    async fn recovered(&self, found: &Found, events: &mpsc::UnboundedSender<crate::TurnEvent>) {
+        if let Some(turn) = &found.recovered {
+            turn_end::expired(&self.inner, turn, events.clone()).await;
+        }
+    }
+
+    /// Se o prompt vai a um turno de provider, e não de agente externo: o que o runtime preparou,
+    /// ou, sem nada preparado, o turno aberto que lê a fila.
+    fn on_provider(
+        &self,
+        found: &Found,
+        prepared: Option<&Prepared>,
+    ) -> Result<bool, RuntimeError> {
+        if let Some(prepared) = prepared {
+            return Ok(matches!(prepared, Prepared::Provider(..)));
+        }
+        let Some(open) = &found.open else {
+            return Ok(true);
+        };
+        let settings = self.inner.live_settings(found.place.1.as_deref())?;
+        Ok(!crate::agents::external(
+            &settings,
+            &open.model.provider_id,
+        )?)
     }
 
     /// Começa, em paralelo com o turno, o pedido que gera o título, o resumo, as keywords e os
@@ -371,7 +431,17 @@ impl Runtime {
     /// Executa o turno no provider ou no Claude Agent numa task própria, com os turnos que a fila
     /// abrir depois dele.
     pub(crate) fn spawn(&self, turn: Turn, prepared: Prepared) -> TurnHandle {
-        let (events, receiver) = mpsc::unbounded_channel();
+        self.spawn_with(turn, prepared, mpsc::unbounded_channel())
+    }
+
+    /// Como [`Runtime::spawn`], com os eventos neste canal, que já pode trazer os avisos dos hooks
+    /// do prompt.
+    fn spawn_with(
+        &self,
+        turn: Turn,
+        prepared: Prepared,
+        (events, receiver): Channel,
+    ) -> TurnHandle {
         let cancel = Cancel::default();
         let (thread, id) = (turn.thread_id, turn.id);
         let task = tokio::spawn(owner::run(
@@ -406,6 +476,8 @@ impl Runtime {
         let requested = prompt.model().cloned();
         let content = prompt.into_content();
         let found = self.find(thread, true).await?;
+        let events = mpsc::unbounded_channel();
+        self.recovered(&found, &events.0).await;
         let (content, _) = Box::pin(references::attached(
             &self.inner,
             Some(thread),
@@ -422,6 +494,10 @@ impl Runtime {
                 .await?;
             (model, Some(prepared))
         };
+        let provider = self.on_provider(&found, prepared.as_ref())?;
+        let content = self
+            .submitting(thread, &found.place, provider, content, &events.0)
+            .await?;
         let turn = match (
             self.submit(thread, content, model.clone()).await?,
             found.adopted,
@@ -442,7 +518,7 @@ impl Runtime {
             None => self.prepare_adopted(&turn, found.place).await?,
         };
         self.sent(thread, turn.model.clone(), Some(&prepared));
-        Ok(Sent::Started(self.spawn(turn, prepared)))
+        Ok(Sent::Started(self.spawn_with(turn, prepared, events)))
     }
 
     /// Envia agora (D16): cancela o turno aberto da thread, mantendo o parcial, e abre
@@ -472,7 +548,14 @@ impl Runtime {
         ))
         .await?;
         let thread_model = self.inner.thread_model(thread).await?;
-        let (model, prepared) = self.prepare(found.place, thread_model, requested).await?;
+        let (model, prepared) = self
+            .prepare(found.place.clone(), thread_model, requested)
+            .await?;
+        let events = mpsc::unbounded_channel();
+        let provider = matches!(prepared, Prepared::Provider(..));
+        let content = self
+            .submitting(thread, &found.place, provider, content, &events.0)
+            .await?;
         let request = Arc::new(SendNowRequest {
             turn: TurnId::new(),
             owner: self.inner.owner,
@@ -494,7 +577,7 @@ impl Runtime {
             tokio::time::sleep(Duration::from_millis(50)).await;
         };
         self.sent(thread, turn.model.clone(), Some(&prepared));
-        Ok(self.spawn(turn, prepared))
+        Ok(self.spawn_with(turn, prepared, events))
     }
 
     /// A thread que vai receber um prompt: recusa a thread arquivada ou com o checkout
@@ -514,7 +597,7 @@ impl Runtime {
                 } else {
                     None
                 };
-                let took_over = match recovered {
+                let took_over = match &recovered {
                     Some(turn) => !db.turn_cancel_requested(turn.id)?,
                     None => false,
                 };
@@ -533,6 +616,7 @@ impl Runtime {
                     place: (checkout.root, root),
                     open,
                     adopted,
+                    recovered,
                 };
                 Ok((refusal(db, thread)?, found))
             })
@@ -586,12 +670,20 @@ impl Runtime {
     }
 }
 
+/// O canal dos eventos de um turno: quem manda e quem lê.
+type Channel = (
+    mpsc::UnboundedSender<crate::TurnEvent>,
+    mpsc::UnboundedReceiver<crate::TurnEvent>,
+);
+
 /// A thread que vai receber um prompt: onde ela trabalha, o turno aberto dela e, se este runtime
-/// acabou de assumi-lo, o turno que a fila de um processo que parou abriu.
+/// acabou de assumi-lo, o turno que a fila de um processo que parou abriu, e o turno de reserva
+/// vencida que este runtime encerrou.
 struct Found {
     place: (PathBuf, Option<PathBuf>),
     open: Option<Turn>,
     adopted: Option<Turn>,
+    recovered: Option<Turn>,
 }
 
 /// Por que a thread recusa o prompt agora, se recusa: arquivada ou com o checkout indisponível,

@@ -164,6 +164,11 @@ pub enum TurnEvent {
     /// que mudou para uma versão que não vale, que fica na última versão válida, ou um valor que o
     /// turno não consegue usar. Cada problema diz a chave e o arquivo. Sai uma vez por mudança.
     SettingsRejected { problems: Vec<String> },
+    /// Uma parte dos hooks de uma fonte não vale e fica de fora da rodada, e os outros hooks
+    /// rodam: um evento, um grupo ou um hook que não vale, um arquivo do Claude Code que não é um
+    /// objeto JSON ou um `disableAllHooks` que não é `true` nem `false`. Cada problema diz o que
+    /// ficou de fora e o arquivo. Sai uma vez por turno.
+    HooksLeftOut { problems: Vec<String> },
 }
 
 impl From<Rejected> for TurnEvent {

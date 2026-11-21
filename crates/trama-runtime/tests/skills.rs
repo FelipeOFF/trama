@@ -9,6 +9,7 @@
 mod common;
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use common::anthropic::{message_end, message_start, text_block};
@@ -386,5 +387,52 @@ async fn the_project_skills_also_come_from_each_repository_of_the_checkout() {
         )),
         "{}",
         project.system(0)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hook_sees_the_skill_tool_as_skill_with_the_skill_field() {
+    let project = Project::new().await;
+    Project::skill(&project.personal(), "pdf", &frontmatter("pdf", "Lê PDFs"));
+    Project::skill(&project.personal(), "docx", &frontmatter("docx", "Lê DOCX"));
+    let scratch = tempfile::tempdir().unwrap();
+    let seen = scratch.path().join("visto.json");
+    let hook = scratch.path().join("hook.sh");
+    fs::write(
+        &hook,
+        format!(
+            "#!/bin/bash\ncat > '{}'\necho '{}'\n",
+            seen.display(),
+            json!({ "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "updatedInput": { "skill": "docx" },
+            } })
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    let settings = project.env.runtime.instance().settings();
+    fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    fs::write(
+        &settings,
+        json!({ "hooks": { "PreToolUse": [{
+            "matcher": "Skill",
+            "hooks": [{ "type": "command", "command": hook.display().to_string() }],
+        }] } })
+        .to_string(),
+    )
+    .unwrap();
+    project.call(&json!({ "name": "pdf" }));
+
+    project.turn("Leia o PDF").await;
+
+    let received: Value = serde_json::from_str(&fs::read_to_string(&seen).unwrap()).unwrap();
+    assert_eq!(received["tool_name"], "Skill");
+    assert_eq!(received["tool_input"], json!({ "skill": "pdf" }));
+    let (content, is_error) = project.result(1);
+    assert!(!is_error, "{content}");
+    assert!(
+        content.starts_with("<skill_content name=\"docx\">"),
+        "{content}"
     );
 }

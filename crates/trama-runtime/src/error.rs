@@ -56,6 +56,13 @@ pub enum RuntimeError {
          settings ou um agente declarado em `agents.<id>`"
     )]
     UnknownProvider { provider: String },
+    /// Um hook `UserPromptSubmit` recusou o prompt, que não foi gravado nem entrou na fila
+    /// (I24 do grill do M4b).
+    #[error("{}", blocked(reason))]
+    PromptBlocked {
+        /// O motivo dos hooks que recusaram, um por linha; vazio quando nenhum disse por quê.
+        reason: String,
+    },
     /// O modelo não está no catálogo do provider.
     #[error("o modelo `{model}` não está no catálogo do provider `{provider}`")]
     UnknownModel { provider: String, model: String },
@@ -70,6 +77,15 @@ pub enum RuntimeError {
         uri: String,
         reason: String,
     },
+}
+
+/// A mensagem de um prompt recusado por um hook.
+fn blocked(reason: &str) -> String {
+    const REFUSED: &str = "um hook UserPromptSubmit recusou o prompt, que não foi enviado";
+    match reason.trim() {
+        "" => REFUSED.to_owned(),
+        reason => format!("{REFUSED}: {reason}"),
+    }
 }
 
 impl RuntimeError {

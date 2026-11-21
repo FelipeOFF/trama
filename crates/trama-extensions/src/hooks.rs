@@ -1,8 +1,8 @@
 //! As fontes dos hooks (I05 do grill do M4b).
 //!
-//! Por enquanto, o bloco `hooks` de cada arquivo de settings do Trama, da instância e do
-//! workspace. Os hooks das fontes se somam: o workspace acrescenta hooks aos da instância, em vez
-//! de substituí-los, como no Claude Code.
+//! O bloco `hooks` de cada arquivo de settings do Trama, da instância e do workspace, e dos
+//! arquivos de settings do Claude Code ([`crate::claude_code`]). Os hooks das fontes se somam: uma
+//! fonte acrescenta hooks aos das outras, em vez de substituí-los, como no Claude Code.
 
 use std::fmt;
 use std::path::PathBuf;
@@ -17,13 +17,35 @@ pub enum HookOrigin {
     Instance(PathBuf),
     /// O `.trama/settings.json` do workspace.
     Workspace(PathBuf),
+    /// O `~/.claude/settings.json` da pessoa.
+    ClaudeUser(PathBuf),
+    /// O `.claude/settings.json` do checkout.
+    ClaudeProject(PathBuf),
+    /// O `.claude/settings.local.json` do checkout.
+    ClaudeLocal(PathBuf),
 }
 
 impl HookOrigin {
     /// O arquivo de onde o hook veio.
     pub const fn file(&self) -> &PathBuf {
         match self {
-            Self::Instance(file) | Self::Workspace(file) => file,
+            Self::Instance(file)
+            | Self::Workspace(file)
+            | Self::ClaudeUser(file)
+            | Self::ClaudeProject(file)
+            | Self::ClaudeLocal(file) => file,
+        }
+    }
+
+    /// O nome estável da fonte: `instance`, `workspace`, `claude_user`, `claude_project` ou
+    /// `claude_local`.
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::Instance(_) => "instance",
+            Self::Workspace(_) => "workspace",
+            Self::ClaudeUser(_) => "claude_user",
+            Self::ClaudeProject(_) => "claude_project",
+            Self::ClaudeLocal(_) => "claude_local",
         }
     }
 }
@@ -46,7 +68,7 @@ impl fmt::Display for HookProblem {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             formatter,
-            "o hook `{}` em {} não vale: {}",
+            "o hook `{}` em {} não vale e fica de fora: {}",
             self.problem.at,
             self.origin.file().display(),
             self.problem.message
@@ -82,6 +104,16 @@ impl HookCatalog {
     /// Os hooks, com a fonte de cada um.
     pub fn sourced(&self) -> &[SourcedHook] {
         &self.hooks
+    }
+
+    /// O hook de que o hook na posição `index` é cópia: o primeiro antes dele com o mesmo evento e
+    /// a mesma chave, com quem ele roda uma vez quando os dois casam. `None` quando ele é o
+    /// primeiro.
+    pub fn original(&self, index: usize) -> Option<&SourcedHook> {
+        let hook = &self.hooks.get(index)?.hook;
+        self.hooks[..index].iter().find(|earlier| {
+            earlier.hook.event == hook.event && earlier.hook.identity == hook.identity
+        })
     }
 
     /// Os hooks, sem a fonte.

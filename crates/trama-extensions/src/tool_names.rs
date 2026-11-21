@@ -1,10 +1,10 @@
-//! Os nomes das tools nativas nos hooks (I04 do grill do M4b).
+//! Os nomes das tools nativas nos hooks (I04 e I10 do grill do M4b).
 //!
-//! `terminal` vira `Bash`, `read_file` vira `Read`, `edit_file` vira `Edit`, `grep` vira `Grep` e
-//! `fetch` vira `WebFetch`, com os campos principais do Claude Code no `tool_input`: `command`,
-//! `file_path`, `pattern` e `url`. O `file_path` vai absoluto, como no Claude Code. O `updatedInput` de um hook
-//! volta pelos mesmos campos. O `apply_patch` e as tools sem equivalente seguem com o nome do
-//! Trama e o input como está.
+//! `terminal` vira `Bash`, `read_file` vira `Read`, `edit_file` vira `Edit`, `grep` vira `Grep`,
+//! `fetch` vira `WebFetch` e `skill` vira `Skill`, com os campos principais do Claude Code no
+//! `tool_input`: `command`, `file_path`, `pattern`, `url` e `skill`. O `file_path` vai absoluto,
+//! como no Claude Code. O `updatedInput` de um hook volta pelos mesmos campos. O `apply_patch` e as
+//! tools sem equivalente seguem com o nome do Trama e o input como está.
 //!
 //! As tools de resources MCP, que o modelo chama pelo `invoke_mcp_tool` (I45), aparecem com os
 //! nomes de resource do Claude Code, `ListMcpResourcesTool` e `ReadMcpResourceTool`, e com os
@@ -14,18 +14,65 @@ use std::path::Path;
 
 use serde_json::{Map, Value};
 
-/// As tools com nome no Claude Code: o nome do Trama, o do Claude Code e o campo de caminho que
-/// vira `file_path`.
-const NAMES: [(&str, &str, Option<&str>); 5] = [
-    ("terminal", "Bash", None),
-    ("read_file", "Read", Some("path")),
-    ("edit_file", "Edit", Some("path")),
-    ("grep", "Grep", None),
-    ("fetch", "WebFetch", None),
-];
+/// Uma tool nativa com nome no Claude Code.
+struct Named {
+    trama: &'static str,
+    claude: &'static str,
+    /// O campo do input que tem outro nome no Claude Code.
+    field: Option<Field>,
+}
 
-/// O campo de caminho no Claude Code.
-const FILE_PATH: &str = "file_path";
+/// Um campo do input com outro nome no Claude Code.
+struct Field {
+    trama: &'static str,
+    claude: &'static str,
+    /// Se o campo é um caminho do checkout, que vai absoluto ao hook e volta relativo.
+    path: bool,
+}
+
+/// O caminho de uma tool de arquivo, que vira o `file_path` do Claude Code.
+const FILE_PATH: Field = Field {
+    trama: "path",
+    claude: "file_path",
+    path: true,
+};
+
+static NAMES: [Named; 6] = [
+    Named {
+        trama: "terminal",
+        claude: "Bash",
+        field: None,
+    },
+    Named {
+        trama: "read_file",
+        claude: "Read",
+        field: Some(FILE_PATH),
+    },
+    Named {
+        trama: "edit_file",
+        claude: "Edit",
+        field: Some(FILE_PATH),
+    },
+    Named {
+        trama: "grep",
+        claude: "Grep",
+        field: None,
+    },
+    Named {
+        trama: "fetch",
+        claude: "WebFetch",
+        field: None,
+    },
+    Named {
+        trama: "skill",
+        claude: "Skill",
+        field: Some(Field {
+            trama: "name",
+            claude: "skill",
+            path: false,
+        }),
+    },
+];
 
 /// A tool que chama as tools MCP pelo id.
 const INVOKE_MCP_TOOL: &str = "invoke_mcp_tool";
@@ -41,10 +88,7 @@ pub fn hook_name<'a>(tool: &'a str, input: &Value) -> &'a str {
     if let Some((_, claude)) = resource_tool(tool, input) {
         return claude;
     }
-    NAMES
-        .iter()
-        .find(|(trama, _, _)| *trama == tool)
-        .map_or(tool, |(_, claude, _)| claude)
+    named(tool).map_or(tool, |named| named.claude)
 }
 
 /// O input da chamada como um hook o vê, numa tool do checkout em `root`.
@@ -55,16 +99,16 @@ pub fn hook_input(tool: &str, input: &Value, root: &Path) -> Value {
             _ => Value::Object(Map::new()),
         };
     }
-    let (Some(field), Some(members)) = (path_field(tool), input.as_object()) else {
+    let (Some(field), Some(members)) = (field(tool), input.as_object()) else {
         return input.clone();
     };
     let mut members = members.clone();
-    if let Some(path) = members.remove(field) {
-        let path = match path.as_str() {
-            Some(path) => Value::String(root.join(path).display().to_string()),
-            None => path,
+    if let Some(value) = members.remove(field.trama) {
+        let value = match value.as_str() {
+            Some(path) if field.path => Value::String(root.join(path).display().to_string()),
+            _ => value,
         };
-        members.insert(FILE_PATH.to_owned(), path);
+        members.insert(field.claude.to_owned(), value);
     }
     Value::Object(members)
 }
@@ -83,17 +127,19 @@ pub fn tool_input(
         call.insert("arguments".to_owned(), Value::Object(input));
         return Value::Object(call);
     }
-    if let Some(field) = path_field(tool)
-        && let Some(path) = input.remove(FILE_PATH)
+    if let Some(field) = field(tool)
+        && let Some(value) = input.remove(field.claude)
     {
-        let path = match path.as_str().map(Path::new) {
-            Some(path) => match path.strip_prefix(root) {
-                Ok(inside) => Value::String(inside.display().to_string()),
-                Err(_) => Value::String(path.display().to_string()),
-            },
-            None => path,
+        let value = match value.as_str().map(Path::new) {
+            Some(path) if field.path => Value::String(
+                path.strip_prefix(root)
+                    .unwrap_or(path)
+                    .display()
+                    .to_string(),
+            ),
+            _ => value,
         };
-        input.insert(field.to_owned(), path);
+        input.insert(field.trama.to_owned(), value);
     }
     Value::Object(input)
 }
@@ -104,9 +150,10 @@ fn resource_tool(tool: &str, input: &Value) -> Option<&'static (&'static str, &'
     RESOURCE_TOOLS.iter().find(|(trama, _)| *trama == id)
 }
 
-fn path_field(tool: &str) -> Option<&'static str> {
-    NAMES
-        .iter()
-        .find(|(trama, _, _)| *trama == tool)
-        .and_then(|(_, _, field)| *field)
+fn named(tool: &str) -> Option<&'static Named> {
+    NAMES.iter().find(|named| named.trama == tool)
+}
+
+fn field(tool: &str) -> Option<&'static Field> {
+    named(tool).and_then(|named| named.field.as_ref())
 }
