@@ -10,9 +10,13 @@ pub const DID_NOT_COMPLETE: &str = "Tool call did not complete.";
 /// As mensagens do transcript, em ordem, para o request.
 ///
 /// A mensagem seguinte a uma resposta com tool calls traz primeiro os resultados delas, na ordem
-/// das calls; uma call sem resultado gravado vira [`DID_NOT_COMPLETE`].
+/// das calls; uma call sem resultado gravado vira [`DID_NOT_COMPLETE`]. A mensagem que só guarda
+/// avisos de hook fica de fora: o modelo não lê os avisos, e o provider recusaria a mensagem vazia.
 pub fn messages(messages: Vec<Message>, compacted_calls: &[String]) -> Vec<Message> {
-    let mut messages = messages.into_iter().peekable();
+    let mut messages = messages
+        .into_iter()
+        .filter(|message| !only_notices(message))
+        .peekable();
     let mut projected = Vec::new();
     while let Some(message) = messages.next() {
         let calls = tool_calls(&message);
@@ -26,6 +30,15 @@ pub fn messages(messages: Vec<Message>, compacted_calls: &[String]) -> Vec<Messa
         projected.push(answer);
     }
     projected
+}
+
+/// Se a mensagem só guarda avisos de hook.
+fn only_notices(message: &Message) -> bool {
+    !message.content.is_empty()
+        && message
+            .content
+            .iter()
+            .all(|block| matches!(block, ContentBlock::Hook(_)))
 }
 
 /// Os ids das tool calls de uma resposta do assistente, em ordem.

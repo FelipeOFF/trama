@@ -9,6 +9,7 @@
 //! quando ele não compacta. Os requests seguintes partem do último marcador que o provider sabe
 //! ler; o transcript guardado fica inteiro.
 
+mod hooks;
 mod jev;
 mod summary;
 mod trigger;
@@ -18,7 +19,8 @@ use std::future::Future;
 use std::pin::Pin;
 
 use trama_core::{
-    Compaction, CompactionContent, Message, MessageId, Role, TokenUsage, Turn, TurnState,
+    Compaction, CompactionContent, CompactionMethod, Message, MessageId, Role, TokenUsage, Turn,
+    TurnState,
 };
 use trama_db::Transcript;
 use trama_llm::{CancellationToken, Model, Request};
@@ -69,6 +71,9 @@ pub type Pending<'a> = Pin<Box<dyn Future<Output = Compacted> + Send + 'a>>;
 /// Um jeito de compactar a thread antes do request, quando o provider não compacta dentro dele:
 /// o resumo ([`Summary`]) e o fast-jev-compaction ([`Jev`]).
 pub trait Method: Send + Sync {
+    /// Como o marcador do método é chamado.
+    fn method(&self) -> CompactionMethod;
+
     /// Compacta as mensagens do job.
     fn compact<'a>(&'a self, job: Job<'a>) -> Pending<'a>;
 }
@@ -83,6 +88,8 @@ pub struct Job<'a> {
     pub messages: &'a [Message],
     /// O cancelamento do turno.
     pub cancel: &'a CancellationToken,
+    /// As instruções dos hooks `PreCompact` para o resumo.
+    pub instructions: Option<&'a str>,
 }
 
 /// Como uma compactação terminou.
@@ -246,8 +253,10 @@ impl Compactor {
         }
     }
 
-    /// Compacta com o método as mensagens até o corte, grava o marcador, dispara o `SessionStart`
-    /// com `compact` e monta o request de novo a partir do marcador, com o contexto dos hooks.
+    /// Compacta com o método as mensagens até o corte, grava o marcador e monta o request de novo
+    /// a partir dele, com o contexto dos hooks. O `PreCompact` dispara antes e pode adiar a
+    /// compactação, salvo quando a thread não cabe na janela; o `PostCompact` e o `SessionStart`
+    /// com `compact` disparam depois.
     async fn run(
         &self,
         context: &TurnContext,
@@ -266,15 +275,22 @@ impl Compactor {
             // O último marcador já cobre tudo até o corte.
             return Ok(Ran::Skipped);
         }
+        let must = !pass.size.fits(self.usable);
+        let before = hooks::before(context, method.method(), must).await?;
+        if before.postponed {
+            return Ok(Ran::Skipped);
+        }
         let job = Job {
             model,
             turn: &context.turn,
             messages: &compacted.messages,
             cancel: &context.cancel,
+            instructions: before.instructions.as_deref(),
         };
         let (ran, usage) = match method.compact(job).await {
             Compacted::Done { content, usage } => {
                 let marker = record(context, through, content).await?;
+                hooks::after(context, &marker).await?;
                 pass.messages
                     .extend(session::after_compaction(context).await?);
                 pass.add(marker, self.native, build);
@@ -288,7 +304,8 @@ impl Compactor {
     }
 
     /// Grava o marcador da compactação nativa que a rodada recebeu, se ela terminou bem: com as
-    /// tools pedidas ou o turno concluído, e deixa o `SessionStart` dela para a rodada seguinte.
+    /// tools pedidas ou o turno concluído, dispara o `PreCompact` e o `PostCompact` dela e deixa o
+    /// `SessionStart` dela para a rodada seguinte.
     /// Numa rodada refeita, cancelada ou com falha, a compactação inacabada fica de fora.
     pub async fn finish_round(
         context: &TurnContext,
@@ -308,7 +325,8 @@ impl Compactor {
                 }
         );
         if finished {
-            record(context, through, content).await?;
+            let marker = record(context, through, content).await?;
+            hooks::native(context, &marker).await?;
             context
                 .inner
                 .sessions
@@ -333,7 +351,8 @@ enum Plan {
 /// O que uma compactação antes do request fez.
 enum Ran {
     Compacted,
-    /// Nada a compactar: a thread não tem o que trocar, ou o último marcador já cobre o corte.
+    /// Nada a compactar: a thread não tem o que trocar, o último marcador já cobre o corte, ou um
+    /// `PreCompact` adiou a compactação para a rodada seguinte.
     Skipped,
     Failed(String),
     Cancelled,
