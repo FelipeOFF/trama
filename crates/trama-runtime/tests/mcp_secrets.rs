@@ -451,3 +451,77 @@ async fn a_1password_reference_is_read_once_until_the_vault_refreshes_its_values
         "op://Dev/Servidor/token\nop://Dev/Servidor/token\n"
     );
 }
+
+/// Uma pasta de `PATH` com um `op` que falha com este stderr, ou sem `op` nenhum.
+fn op_bin(failure: Option<&str>) -> tempfile::TempDir {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = tempfile::tempdir().unwrap();
+    if let Some(stderr) = failure {
+        let script = bin.path().join("op");
+        fs::write(&script, format!("#!/bin/sh\necho '{stderr}' >&2\nexit 1\n")).unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    bin
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_secret_the_vault_cannot_read_leaves_the_name_empty_with_the_reason_even_with_a_default()
+{
+    for (failure, reason) in [
+        (
+            None,
+            "o segredo OP_TOKEN aponta para o 1Password, mas o `op` não está no PATH: instale o \
+             1Password CLI ou guarde o valor com `trama secret set OP_TOKEN`",
+        ),
+        (
+            Some("conta bloqueada"),
+            "o `op read` do segredo OP_TOKEN falhou: saiu com 1: conta bloqueada",
+        ),
+    ] {
+        let server = TestServer::start().await;
+        let bin = op_bin(failure);
+        let path = bin.path().display().to_string();
+        let env = with_env(&server, &[("PATH", &path)]).await;
+        keep(&env, "OP_TOKEN", "op://Dev/Servidor/token").await;
+        instance_settings(
+            &env.instance(),
+            &json!({"mcp": {"servers": {
+                "remoto": {
+                    "url": "https://mcp.example/mcp",
+                    "headers": {
+                        "Authorization": "Bearer ${OP_TOKEN}",
+                        "X-Padrao": "${OP_TOKEN:-anonimo}",
+                    },
+                },
+                "local": {"command": "mcp", "env": {"TOKEN": "${OP_TOKEN:-anonimo}"}},
+            }}}),
+        );
+
+        let list = listed(&env).await;
+
+        assert_eq!(
+            endpoint(&list, "remoto"),
+            http(
+                "https://mcp.example/mcp",
+                &[("Authorization", "Bearer "), ("X-Padrao", "")]
+            )
+        );
+        assert_eq!(
+            endpoint(&list, "local"),
+            stdio("mcp", &[], &[("TOKEN", "")])
+        );
+        let settings = env.instance().join("settings.json");
+        let problems: Vec<String> = ["local", "remoto"]
+            .iter()
+            .map(|server| {
+                format!(
+                    "o `${{OP_TOKEN}}` do servidor MCP `{server}` em {} ficou vazio: {reason}",
+                    settings.display()
+                )
+            })
+            .collect();
+        let mut listed_problems = list.problems.clone();
+        listed_problems.sort();
+        assert_eq!(listed_problems, problems);
+    }
+}

@@ -292,7 +292,7 @@ impl<'a> Expansion<'a> {
         } else {
             Reach::Personal
         };
-        let mut values: HashMap<String, Expanded> = HashMap::new();
+        let mut values: HashMap<String, Result<Expanded, String>> = HashMap::new();
         let mut warned = HashSet::new();
         for text in texts(&endpoint) {
             for (variable, defaulted) in expansion::names(text) {
@@ -300,17 +300,25 @@ impl<'a> Expansion<'a> {
                     continue;
                 };
                 if !values.contains_key(variable) {
-                    let value = self.value(&secret, &reach).await;
-                    values.insert(variable.to_owned(), value);
+                    let value = self.secrets.expand(&secret, &reach).await;
+                    values.insert(
+                        variable.to_owned(),
+                        value.map_err(|error| error.to_string()),
+                    );
                 }
+                let place = || format!("do servidor MCP `{name}` {}", file_place(origin.file()));
                 let problem = match values.get(variable) {
-                    Some(Expanded::Absent) if !defaulted => {
+                    Some(Ok(Expanded::Absent)) if !defaulted => {
                         Some(unexpanded(&secret, name, origin.file()))
                     }
-                    Some(Expanded::Withheld) => Some(secrets::withheld(
+                    Some(Ok(Expanded::Withheld)) => Some(secrets::withheld(
                         &secret,
                         self.workspace.as_ref(),
-                        &format!("do servidor MCP `{name}` {}", file_place(origin.file())),
+                        &place(),
+                    )),
+                    Some(Err(error)) => Some(format!(
+                        "o `${{{secret}}}` {} ficou vazio: {error}",
+                        place()
                     )),
                     _ => None,
                 };
@@ -319,15 +327,14 @@ impl<'a> Expansion<'a> {
                 }
             }
         }
-        let value = |variable: &str| values.get(variable).cloned().unwrap_or(Expanded::Absent);
+        // Um segredo que o cofre não pôde ler fica vazio, como o que a fonte não pode ler: nem o
+        // `${NOME}` nem o padrão vão ao servidor no lugar dele.
+        let value = |variable: &str| match values.get(variable) {
+            Some(Ok(value)) => value.clone(),
+            Some(Err(_)) => Expanded::Withheld,
+            None => Expanded::Absent,
+        };
         map_texts(endpoint, |text| expansion::substitute(text, value))
-    }
-
-    async fn value(&self, name: &SecretName, reach: &Reach) -> Expanded {
-        self.secrets
-            .expand(name, reach)
-            .await
-            .unwrap_or(Expanded::Absent)
     }
 }
 
