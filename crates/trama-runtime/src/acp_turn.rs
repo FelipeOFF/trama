@@ -25,7 +25,8 @@ use trama_llm::CancellationToken;
 
 use crate::agents;
 use crate::children::Children;
-use crate::claude_agent::model_option;
+use crate::claude_agent::{self, model_option};
+use crate::claude_overlay;
 use crate::lease;
 use crate::owner;
 use crate::reply::Reply;
@@ -103,7 +104,8 @@ impl AcpTurn {
         };
         let thread = self.turn.thread_id;
         owner::read_queue(&self.inner, &self.turn, &self.events).await?;
-        let (transcript, place) = self.start().await?;
+        let (transcript, mut place) = self.start().await?;
+        let left_out = self.overlay(&mut place).await?;
         self.children.restore().await?;
         let opened = self
             .cancel
@@ -114,6 +116,7 @@ impl AcpTurn {
             Some(Err(failure)) => return self.finish(Outcome::Failed(failure)).await,
             None => return self.finish(Outcome::Cancelled).await,
         };
+        self.servers_left_out(left_out, &session);
         self.bind(&session).await?;
         self.watch_title(&session);
         let configured = self
@@ -185,6 +188,40 @@ impl AcpTurn {
                 ))
             })
             .await
+    }
+
+    /// Põe na sessão do Claude Agent o que o Trama sobrepõe a ele (I48, I49, I58, I60) e avisa
+    /// das settings que ficaram de fora. Devolve os servidores MCP que ficaram de fora. Os outros
+    /// agentes não recebem nada.
+    async fn overlay(&self, place: &mut Place) -> Result<Vec<String>, RuntimeError> {
+        if self.provider() != claude_agent::PROVIDER {
+            return Ok(Vec::new());
+        }
+        let overlay = claude_overlay::prepare(&self.inner, self.turn.thread_id).await?;
+        if !overlay.rejected.is_empty() {
+            let _ = self.events.send(TurnEvent::SettingsRejected {
+                problems: overlay.rejected,
+            });
+        }
+        place.setup = std::mem::replace(
+            &mut place.setup,
+            SessionSetup::new(self.turn.thread_id, &place.checkout_root),
+        )
+        .mcp_servers(overlay.servers)
+        .claude(overlay.claude);
+        Ok(overlay.left_out)
+    }
+
+    /// Avisa, uma vez no turno, dos servidores MCP que ficaram fora da sessão.
+    fn servers_left_out(&self, mut problems: Vec<String>, session: &Session) {
+        problems.extend(session.mcp_left_out().iter().map(ToString::to_string));
+        if problems.is_empty() {
+            return;
+        }
+        for problem in &problems {
+            tracing::warn!(%problem, "MCP server left out of the Claude Agent session");
+        }
+        let _ = self.events.send(TurnEvent::McpServersLeftOut { problems });
     }
 
     /// Fecha o turno antes de o agente receber o prompt.

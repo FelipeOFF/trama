@@ -16,9 +16,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+use indexmap::IndexMap;
 use serde_json::{Map, Value};
 
 use crate::{ClaudeProblem, Homes, Plugin, PluginProblem, claude_code};
+
+/// Os headers de um servidor http, na ordem da declaração: o Claude Code chaveia o login OAuth
+/// de um servidor pelo JSON deles nessa ordem. Dois mapas com os mesmos headers em outra ordem
+/// são iguais.
+pub type Headers = IndexMap<String, String>;
 
 /// Como o Trama fala com um servidor declarado.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,10 +36,7 @@ pub enum McpEndpoint {
         env: BTreeMap<String, String>,
     },
     /// Um servidor remoto que fala Streamable HTTP.
-    Http {
-        url: String,
-        headers: BTreeMap<String, String>,
-    },
+    Http { url: String, headers: Headers },
 }
 
 /// Por que uma declaração não dá um servidor.
@@ -163,11 +166,15 @@ fn strings(fields: &Map<String, Value>, key: &str) -> Result<Vec<String>, McpRef
     }
 }
 
-/// O mapa de nome para texto da chave, vazio sem ela; um nome com `null` fica de fora.
-fn texts(fields: &Map<String, Value>, key: &str) -> Result<BTreeMap<String, String>, McpRefusal> {
+/// O mapa de nome para texto da chave, na ordem dela, vazio sem ela; um nome com `null` fica de
+/// fora.
+fn texts<T: FromIterator<(String, String)>>(
+    fields: &Map<String, Value>,
+    key: &str,
+) -> Result<T, McpRefusal> {
     let refusal = || McpRefusal::Invalid(format!("o `{key}` precisa ser um objeto de textos"));
     match fields.get(key) {
-        None | Some(Value::Null) => Ok(BTreeMap::new()),
+        None | Some(Value::Null) => Ok(std::iter::empty().collect()),
         Some(Value::Object(entries)) => entries
             .iter()
             .filter(|(_, value)| !value.is_null())

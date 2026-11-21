@@ -7,7 +7,7 @@
 //! da thread no mesmo processo; cada rodada confere as settings dela e conecta ou derruba o que
 //! mudou (H53). Sem servidor, ou com `mcp.enabled` desligado, o turno não tem as tools MCP.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -368,26 +368,31 @@ fn texts(endpoint: &McpEndpoint) -> Vec<&str> {
 
 /// A declaração com cada texto de [`texts`] trocado por `map`.
 fn map_texts(endpoint: McpEndpoint, map: impl Fn(&str) -> String) -> McpEndpoint {
-    let each = |values: BTreeMap<String, String>| {
-        values
-            .into_iter()
-            .map(|(key, value)| {
-                let value = map(&value);
-                (key, value)
-            })
-            .collect()
-    };
     match endpoint {
         McpEndpoint::Stdio { command, args, env } => McpEndpoint::Stdio {
             command: map(&command),
             args: args.iter().map(|arg| map(arg)).collect(),
-            env: each(env),
+            env: map_values(env, &map),
         },
         McpEndpoint::Http { url, headers } => McpEndpoint::Http {
             url: map(&url),
-            headers: each(headers),
+            headers: map_values(headers, &map),
         },
     }
+}
+
+/// Os pares com cada valor trocado por `map`, na mesma ordem.
+fn map_values<T>(values: T, map: &impl Fn(&str) -> String) -> T
+where
+    T: IntoIterator<Item = (String, String)> + FromIterator<(String, String)>,
+{
+    values
+        .into_iter()
+        .map(|(key, value)| {
+            let value = map(&value);
+            (key, value)
+        })
+        .collect()
 }
 
 /// Os servidores sem dois com o mesmo id de tool depois de saneados, como `a.b` e `a_b`: vale o
@@ -454,7 +459,10 @@ pub fn endpoint(name: &str, declaration: &Value) -> Result<McpEndpoint, McpRefus
 pub fn config(server: &McpServer) -> ServerConfig {
     let transport = match server.endpoint.clone() {
         McpEndpoint::Stdio { command, args, env } => Transport::Stdio { command, args, env },
-        McpEndpoint::Http { url, headers } => Transport::Http { url, headers },
+        McpEndpoint::Http { url, headers } => Transport::Http {
+            url,
+            headers: headers.into_iter().collect(),
+        },
     };
     ServerConfig {
         name: server.name.clone(),

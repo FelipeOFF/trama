@@ -170,7 +170,7 @@ async fn a_repeated_name_keeps_the_whole_entry_of_the_closest_source() {
         list.servers[1].endpoint,
         McpEndpoint::Http {
             url: "https://local.example/mcp".to_owned(),
-            headers: std::collections::BTreeMap::new(),
+            headers: trama_runtime::McpHeaders::new(),
         }
     );
 }
@@ -489,7 +489,7 @@ async fn the_plugin_folders_go_into_every_text_of_the_declaration_of_its_servers
         list.servers[1].endpoint,
         McpEndpoint::Http {
             url: format!("http://127.0.0.1:9/{}", data.display()),
-            headers: std::collections::BTreeMap::new(),
+            headers: trama_runtime::McpHeaders::new(),
         }
     );
 }

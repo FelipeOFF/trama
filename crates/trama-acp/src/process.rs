@@ -226,7 +226,7 @@ pub struct Process {
     /// Por que este processo subiu.
     pub(crate) reason: StartReason,
     /// A resposta do `initialize`: versão, capabilities e métodos de login do agente. No ACP v1,
-    /// só a versão do agente, sem capabilities do v2 nem métodos de login.
+    /// só a versão do agente e os transportes MCP que ele anuncia, como `session.mcp` do v2.
     pub(crate) init: schema::InitializeResponse,
     ending: watch::Sender<Option<Ending>>,
     group: Group,

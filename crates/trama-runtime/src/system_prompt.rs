@@ -36,7 +36,7 @@ const SETTINGS: &str = "When the person asks to see or change a setting, use the
 pub struct Place {
     pub root: PathBuf,
     pub repositories: Vec<PathBuf>,
-    workspace_root: Option<PathBuf>,
+    pub workspace_root: Option<PathBuf>,
 }
 
 /// O prompt de sistema do turno e os arquivos aninhados que as tools podem anexar, sem os que o

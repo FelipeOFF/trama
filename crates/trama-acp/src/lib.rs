@@ -32,6 +32,7 @@ mod command;
 mod config;
 mod error;
 pub mod install;
+mod mcp;
 mod meta;
 mod notifications;
 mod process;
@@ -51,6 +52,8 @@ pub use auth::{Account, AuthMethod, AuthMethodKind, AuthState, AuthStatus, Login
 pub use command::{API_KEY_ENV, AgentCommand, EXECUTABLE_ENV, RelativeExecutable};
 pub use config::ConfigSetting;
 pub use error::Error;
+pub use mcp::{McpLeftOut, McpServer};
+pub use meta::ClaudeOverlay;
 pub use process::{Protocol, StartReason};
 pub use prompt::Prompt;
 pub use requests::{

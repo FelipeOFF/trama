@@ -17,7 +17,7 @@ use common::mcp::instance_settings;
 use common::{Env, TestServer, without_agent};
 use serde_json::{Value, json};
 use trama_runtime::secrets::SecretName;
-use trama_runtime::{McpEndpoint, McpList};
+use trama_runtime::{McpEndpoint, McpHeaders, McpList};
 
 fn write(file: &Path, contents: &Value) {
     fs::create_dir_all(file.parent().unwrap()).unwrap();
@@ -89,7 +89,10 @@ fn stdio(command: &str, args: &[&str], env: &[(&str, &str)]) -> McpEndpoint {
 fn http(url: &str, headers: &[(&str, &str)]) -> McpEndpoint {
     McpEndpoint::Http {
         url: url.to_owned(),
-        headers: texts(headers),
+        headers: headers
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+            .collect::<McpHeaders>(),
     }
 }
 
@@ -160,7 +163,7 @@ async fn a_name_without_a_value_stays_as_it_is_and_a_provider_key_never_comes_fr
         endpoint(&list, "remoto"),
         http(
             "https://mcp.example/mcp",
-            &[("X-Falta", "a${FALTA}b"), ("X-Key", "${ANTHROPIC_API_KEY}")]
+            &[("X-Key", "${ANTHROPIC_API_KEY}"), ("X-Falta", "a${FALTA}b")]
         )
     );
     let settings = env.instance().join("settings.json");
@@ -168,14 +171,14 @@ async fn a_name_without_a_value_stays_as_it_is_and_a_provider_key_never_comes_fr
         list.problems,
         [
             format!(
-                "o `${{FALTA}}` do servidor MCP `remoto` em {} fica como está: `FALTA` não está \
-                 no ambiente nem no cofre",
-                settings.display()
-            ),
-            format!(
                 "o `${{ANTHROPIC_API_KEY}}` do servidor MCP `remoto` em {} fica como está: \
                  `ANTHROPIC_API_KEY` guarda a credencial de um provider, que um servidor MCP só \
                  recebe do cofre",
+                settings.display()
+            ),
+            format!(
+                "o `${{FALTA}}` do servidor MCP `remoto` em {} fica como está: `FALTA` não está \
+                 no ambiente nem no cofre",
                 settings.display()
             ),
         ]
