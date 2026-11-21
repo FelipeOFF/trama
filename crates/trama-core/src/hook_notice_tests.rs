@@ -32,7 +32,7 @@ fn a_hook_notice_keeps_its_event_tool_hook_and_text_through_storage() {
     })
     .unwrap();
 
-    assert_eq!(version, 5);
+    assert_eq!(version, 6);
     let stored: serde_json::Value = serde_json::from_str(&stored).unwrap();
     assert_eq!(
         stored["blocks"][1],

@@ -8,8 +8,8 @@ use tokio::task::JoinHandle;
 use trama_acp::RequestId;
 use trama_core::external::ExternalEvent;
 use trama_core::{
-    CompactionMethod, ContentBlock, FailureCategory, HookNotice, Message, QueuedMessage, ThreadId,
-    Timestamp, Turn, TurnId,
+    CompactionMethod, ContentBlock, FailureCategory, HookNotice, Message, QueuedMessage,
+    SettingsChange, ThreadId, Timestamp, Turn, TurnId,
 };
 use trama_db::{SyncWarning, TurnRecord};
 use trama_llm::CancellationToken;
@@ -164,6 +164,10 @@ pub enum TurnEvent {
     /// que mudou para uma versão que não vale, que fica na última versão válida, ou um valor que o
     /// turno não consegue usar. Cada problema diz a chave e o arquivo. Sai uma vez por mudança.
     SettingsRejected { problems: Vec<String> },
+    /// Um arquivo de settings da thread mudou os hooks, o `disableAllHooks` ou os servidores MCP
+    /// (I46): o aviso traz o valor novo de cada chave, sem o que pode trazer um token, e se um hook
+    /// `ConfigChange` barrou a mudança. Ele também fica no transcript. Sai uma vez por mudança.
+    SettingsChanged(SettingsChange),
     /// Uma parte dos hooks de uma fonte não vale e fica de fora da rodada, e os outros hooks
     /// rodam: um evento, um grupo ou um hook que não vale, um arquivo do Claude Code que não é um
     /// objeto JSON ou um `disableAllHooks` que não é `true` nem `false`. Cada problema diz o que

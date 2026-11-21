@@ -5,7 +5,10 @@ use serde_json::json;
 
 use super::{MIN_LENGTH, Redactions};
 use crate::external::{ExternalBlock, ExternalContent, ExternalMessage, MessageKind};
-use crate::{ContentBlock, HookEvent, HookNotice, HookNoticeKind, Reasoning};
+use crate::{
+    ChangedSetting, ContentBlock, HookEvent, HookNotice, HookNoticeKind, Reasoning, SettingsChange,
+    SettingsChangeScope,
+};
 
 fn redactions(secrets: &[(&str, &str)]) -> Redactions {
     let redactions = Redactions::new();
@@ -205,4 +208,31 @@ fn a_hook_notice_has_the_values_redacted_in_the_hook_the_subject_and_the_text() 
         ..redacted
     };
     assert_eq!(redactions.hook_notice(silent.clone()), silent);
+}
+
+#[test]
+fn a_settings_change_has_the_values_redacted_in_each_new_value() {
+    let redactions = redactions(&[("TOKEN", "tok-secreto-42")]);
+    let change = SettingsChange {
+        file: "/ws/.trama/settings.json".into(),
+        scope: SettingsChangeScope::Workspace,
+        keys: vec![
+            ChangedSetting {
+                key: "hooks.Stop".to_owned(),
+                value: Some(json!([{ "hooks": [{ "command": "avisa tok-secreto-42" }] }])),
+            },
+            ChangedSetting {
+                key: "mcp.servers.docs".to_owned(),
+                value: None,
+            },
+        ],
+        barred: false,
+    };
+
+    let blocks = redactions.blocks(vec![ContentBlock::Settings(change.clone())]);
+
+    let mut redacted = change.clone();
+    redacted.keys[0].value = Some(json!([{ "hooks": [{ "command": "avisa [redacted:TOKEN]" }] }]));
+    assert_eq!(blocks, [ContentBlock::Settings(redacted.clone())]);
+    assert_eq!(redactions.settings_change(change), redacted);
 }

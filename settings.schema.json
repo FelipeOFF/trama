@@ -254,7 +254,7 @@
         },
         "ConfigChange": {
           "$ref": "#/$defs/hook_event",
-          "description": "Aceito; ainda não dispara."
+          "description": "Quando uma rodada de um turno de provider percebe que o arquivo de settings da instância ou o do workspace da thread mudou para outra versão que vale, pela `trama_settings`, por uma edição do agente ou da pessoa, com o `source`, que o matcher casa (`user_settings` no arquivo da instância e `project_settings` no do workspace), e o `file_path`. Decidem os hooks da versão de antes da mudança. Um bloqueio mantém a versão anterior do arquivo, com um aviso no stderr, até o arquivo mudar de novo. Os arquivos do Claude Code não disparam."
         },
         "WorktreeCreate": {
           "$ref": "#/$defs/hook_event",

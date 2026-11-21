@@ -115,6 +115,7 @@ mod children;
 mod claude_agent;
 mod claude_overlay;
 mod compaction;
+mod config_change;
 mod credentials;
 mod disk_state;
 mod draft;

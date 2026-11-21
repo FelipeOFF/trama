@@ -160,11 +160,14 @@ fn call_of(block: &ContentBlock) -> Option<&str> {
 }
 
 /// Se o bloco é conteúdo para a lib: texto não vazio, tool ou conteúdo externo. O raciocínio e os
-/// avisos de hook sozinhos não seguram a mensagem.
+/// avisos sozinhos não seguram a mensagem.
 fn carries_content(block: &ContentBlock) -> bool {
     match block {
         ContentBlock::Text { text } => !text.trim().is_empty(),
-        other => !matches!(other, ContentBlock::Thinking(_) | ContentBlock::Hook(_)),
+        other => !matches!(
+            other,
+            ContentBlock::Thinking(_) | ContentBlock::Hook(_) | ContentBlock::Settings(_)
+        ),
     }
 }
 

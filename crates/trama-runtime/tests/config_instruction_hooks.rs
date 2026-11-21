@@ -1,6 +1,9 @@
-//! O `InstructionsLoaded` pela API do runtime (I42 do grill do M4b): o evento dispara para cada
-//! arquivo de instruções no primeiro turno da thread no processo, depois só quando um arquivo entra
-//! ou muda, e em cada instrução aninhada que uma tool anexa.
+//! Os eventos de instruções e de settings pela API do runtime (I42 e I46 do grill do M4b): o
+//! `InstructionsLoaded` dispara para cada arquivo de instruções no primeiro turno da thread no
+//! processo, depois só quando um arquivo entra ou muda, e em cada instrução aninhada que uma tool
+//! anexa; o `ConfigChange` dispara quando a rodada percebe um arquivo de settings mudado e pode
+//! manter a última versão válida; e uma mudança nos hooks ou nos servidores MCP vira um aviso com o
+//! valor novo.
 
 // Asserções e preparação de fixtures devem falhar imediatamente no teste.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stderr)]
@@ -15,7 +18,10 @@ use common::anthropic::{message_end, message_start, text_block};
 use common::{Env, Reply, TestServer, finish};
 use serde_json::{Value, json};
 use tempfile::TempDir;
-use trama_core::{ContentBlock, HookEvent, HookNotice, HookNoticeKind, ThreadId, TurnState};
+use trama_core::{
+    ChangedSetting, ContentBlock, HookEvent, HookNotice, HookNoticeKind, SettingsChange,
+    SettingsChangeScope, ThreadId, TurnState,
+};
 use trama_runtime::{Prompt, Runtime, Sent, TurnEvent};
 
 /// Um turno de provider com hooks nas settings da instância.
@@ -279,4 +285,314 @@ async fn instructions_loaded_fires_for_each_nested_file_a_tool_attaches_with_the
         entries[0]["trigger_file_path"],
         project.join("src/main.rs").display().to_string()
     );
+}
+
+/// Um hook que recusa o que vê, com o motivo no stderr, e acrescenta cada entrada a `<name>.jsonl`.
+fn refusing(scene: &Scene, name: &str, reason: &str) -> Value {
+    let path = scene.scratch(&format!("{name}.sh"));
+    fs::write(
+        &path,
+        format!(
+            "#!/bin/bash\ninput=$(cat); printf '%s\\n' \"$input\" >> '{}'; echo '{reason}' >&2; \
+             exit 2\n",
+            scene.log(name).display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    json!({ "type": "command", "command": format!("'{}'", path.display()) })
+}
+
+/// A chamada da `trama_settings` que grava `value` em `path` no arquivo do escopo.
+fn set(path: &str, value: &Value, scope: &str) -> Value {
+    json!({ "op": "set", "path": path, "value": value, "scope": scope })
+}
+
+/// O resultado da chamada `id` no request `index`: o texto e se ela falhou.
+fn result(scene: &Scene, index: usize, id: &str) -> (String, bool) {
+    let body = scene.server.requests()[index].json();
+    let found = body["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|message| message["content"].as_array().cloned().unwrap_or_default())
+        .find(|block| block["type"] == "tool_result" && block["tool_use_id"] == id)
+        .unwrap_or_else(|| panic!("o request não leva o resultado de {id}: {body}"));
+    (
+        found["content"].as_str().unwrap().to_owned(),
+        found["is_error"].as_bool().unwrap(),
+    )
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn config_change_fires_when_the_round_sees_a_settings_file_changed_with_its_source() {
+    let scene = Scene::new().await;
+    scene.hooks(&json!({ "ConfigChange": every(&[scene.recording("change")]) }));
+    let limit = |millis: u64, scope: &str| set("/terminal/max_timeout_ms", &json!(millis), scope);
+    scene.server.reply(calls(
+        "toolu_1",
+        "trama_settings",
+        &limit(90_000, "workspace"),
+    ));
+    scene.server.reply(calls(
+        "toolu_2",
+        "trama_settings",
+        &limit(80_000, "instance"),
+    ));
+    scene.server.reply(said("msg_fim", "Pronto"));
+
+    let handle = scene.env.start("Mude o limite").await;
+    let thread = handle.thread();
+    finish(handle).await;
+
+    let entries = entries(&scene.log("change"));
+    let seen: Vec<(&Value, &Value, &Value)> = entries
+        .iter()
+        .map(|entry| {
+            (
+                &entry["hook_event_name"],
+                &entry["source"],
+                &entry["file_path"],
+            )
+        })
+        .collect();
+    let workspace = scene.project().join(".trama/settings.json");
+    let instance = scene.env.runtime.instance().settings();
+    assert_eq!(
+        seen,
+        [
+            (
+                &json!("ConfigChange"),
+                &json!("project_settings"),
+                &json!(workspace.display().to_string())
+            ),
+            (
+                &json!("ConfigChange"),
+                &json!("user_settings"),
+                &json!(instance.display().to_string())
+            ),
+        ]
+    );
+    assert_eq!(entries[0]["session_id"], thread.to_string());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_config_change_hook_that_blocks_keeps_the_last_valid_version_with_a_warning() {
+    let scene = Scene::new().await;
+    write(
+        &scene.env.runtime.instance().settings(),
+        &json!({
+            "terminal": { "max_timeout_ms": 120_000 },
+            "hooks": { "ConfigChange": every(&[refusing(&scene, "barred", "Mudança não aprovada")]) },
+        })
+        .to_string(),
+    );
+    let limit = set("/terminal/max_timeout_ms", &json!(300), "instance");
+    scene
+        .server
+        .reply(calls("toolu_1", "trama_settings", &limit));
+    let slow = json!({ "command": "sleep 2" });
+    scene.server.reply(calls("toolu_2", "terminal", &slow));
+    scene.server.reply(calls("toolu_3", "terminal", &slow));
+    scene.server.reply(said("msg_fim", "Pronto"));
+
+    let (events, _) = finish(scene.env.start("Limite o terminal").await).await;
+
+    let ran = "Process exited with code 0".to_owned();
+    assert_eq!(result(&scene, 2, "toolu_2"), (ran.clone(), false));
+    assert_eq!(result(&scene, 3, "toolu_3"), (ran, false));
+    assert_eq!(
+        entries(&scene.log("barred")).len(),
+        1,
+        "o bloqueio disparou de novo"
+    );
+    let instance = scene.env.runtime.instance().settings();
+    let warned: Vec<&String> = events
+        .iter()
+        .filter_map(|event| match event {
+            TurnEvent::SettingsRejected { problems } => Some(problems),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    assert_eq!(
+        warned,
+        [&format!(
+            "um hook ConfigChange barrou a mudança em {}",
+            instance.display()
+        )]
+    );
+    let blocked = events.iter().any(|event| {
+        matches!(event, TurnEvent::Hook(notice)
+            if notice.event == HookEvent::ConfigChange
+                && notice.kind == HookNoticeKind::Blocked
+                && notice.text == "Mudança não aprovada")
+    });
+    assert!(blocked, "o bloqueio não avisou: {events:#?}");
+}
+
+/// Os avisos de mudança nas settings, na ordem dos eventos.
+fn changes(events: &[TurnEvent]) -> Vec<SettingsChange> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            TurnEvent::SettingsChanged(change) => Some(change.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Os avisos de mudança nas settings que o transcript da thread guarda.
+fn recorded(scene: &Scene, thread: ThreadId) -> Vec<SettingsChange> {
+    let transcript = scene
+        .env
+        .other_connection()
+        .load_transcript(thread)
+        .unwrap();
+    transcript
+        .turns
+        .iter()
+        .flat_map(|record| &record.messages)
+        .flat_map(|message| &message.content)
+        .filter_map(|block| match block {
+            ContentBlock::Settings(change) => Some(change.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn changed(key: &str, value: Value) -> ChangedSetting {
+    ChangedSetting {
+        key: key.to_owned(),
+        value: Some(value),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hook_the_agent_adds_by_trama_settings_shows_its_command_in_a_notice() {
+    let scene = Scene::new().await;
+    let hook = json!([{
+        "matcher": "Bash",
+        "hooks": [{ "type": "command", "command": "echo hook-novo" }],
+    }]);
+    scene.server.reply(calls(
+        "toolu_1",
+        "trama_settings",
+        &set("/hooks/PreToolUse", &hook, "workspace"),
+    ));
+    scene.server.reply(said("msg_fim", "Pronto"));
+
+    let handle = scene.env.start("Acrescente um hook").await;
+    let thread = handle.thread();
+    let (events, _) = finish(handle).await;
+
+    let notice = SettingsChange {
+        file: scene.project().join(".trama/settings.json"),
+        scope: SettingsChangeScope::Workspace,
+        keys: vec![changed("hooks.PreToolUse", hook)],
+        barred: false,
+    };
+    assert_eq!(changes(&events), std::slice::from_ref(&notice));
+    assert_eq!(recorded(&scene, thread), [notice]);
+    let last = scene.server.requests().last().unwrap().json();
+    assert_eq!(
+        last["messages"].as_array().unwrap().len(),
+        3,
+        "o modelo leu o aviso: {last}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_config_change_hook_from_before_bars_turning_all_hooks_off() {
+    let scene = Scene::new().await;
+    scene.hooks(&json!({
+        "ConfigChange": every(&[refusing(&scene, "barred", "Não desligue os hooks")]),
+        "PreToolUse": every(&[scene.recording("pre")]),
+    }));
+    scene.server.reply(calls(
+        "toolu_1",
+        "trama_settings",
+        &set("/disableAllHooks", &json!(true), "workspace"),
+    ));
+    scene.server.reply(calls(
+        "toolu_2",
+        "terminal",
+        &json!({ "command": "echo oi" }),
+    ));
+    scene.server.reply(said("msg_fim", "Pronto"));
+
+    let (events, _) = finish(scene.env.start("Desligue os hooks").await).await;
+
+    assert_eq!(
+        changes(&events),
+        [SettingsChange {
+            file: scene.project().join(".trama/settings.json"),
+            scope: SettingsChangeScope::Workspace,
+            keys: vec![changed("disableAllHooks", json!(true))],
+            barred: true,
+        }]
+    );
+    let pre: Vec<Value> = entries(&scene.log("pre"))
+        .into_iter()
+        .map(|entry| entry["tool_name"].clone())
+        .collect();
+    assert_eq!(
+        pre,
+        [json!("trama_settings"), json!("Bash")],
+        "o disableAllHooks barrado desligou os hooks"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_mcp_server_edited_into_the_file_shows_in_a_notice_without_its_secrets() {
+    let scene = Scene::new().await;
+    scene.server.reply(said("msg_1", "Um"));
+    scene.server.reply(said("msg_2", "Dois"));
+    let handle = scene.env.start("Um").await;
+    let thread = handle.thread();
+    finish(handle).await;
+    let file = scene.project().join(".trama/settings.json");
+    write(
+        &file,
+        &json!({ "mcp": { "enabled": false, "servers": {
+            "remoto": {
+                "url": "http://usuario:senha@127.0.0.1:9/mcp",
+                "headers": { "Authorization": "Bearer segredo" },
+            },
+            "local": { "command": "servidor-docs", "args": ["--porta", "3"] },
+        } } })
+        .to_string(),
+    );
+
+    let Sent::Started(handle) = scene
+        .env
+        .runtime
+        .prompt_thread(thread, Prompt::text("Dois"))
+        .await
+        .unwrap()
+    else {
+        panic!("o prompt entrou na fila");
+    };
+    let (events, _) = finish(handle).await;
+
+    let notice = SettingsChange {
+        file,
+        scope: SettingsChangeScope::Workspace,
+        keys: vec![
+            changed(
+                "mcp.servers.local",
+                json!({ "command": "servidor-docs", "args": ["--porta", "3"] }),
+            ),
+            changed(
+                "mcp.servers.remoto",
+                json!({
+                    "url": "http://[redacted]@127.0.0.1:9/mcp",
+                    "headers": { "Authorization": "[redacted]" },
+                }),
+            ),
+        ],
+        barred: false,
+    };
+    assert_eq!(changes(&events), std::slice::from_ref(&notice));
+    assert_eq!(recorded(&scene, thread), [notice]);
 }

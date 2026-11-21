@@ -163,7 +163,10 @@ fn transcript_text(messages: &[Message]) -> String {
                     };
                     let _ = write!(text, "[{label}]\n{content}\n\n");
                 }
-                ContentBlock::Thinking(_) | ContentBlock::External(_) | ContentBlock::Hook(_) => {}
+                ContentBlock::Thinking(_)
+                | ContentBlock::External(_)
+                | ContentBlock::Hook(_)
+                | ContentBlock::Settings(_) => {}
             }
         }
     }

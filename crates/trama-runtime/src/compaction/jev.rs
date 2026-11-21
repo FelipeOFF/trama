@@ -253,7 +253,10 @@ fn to_jev(message: &Message) -> trama_jev::Message {
                 text: content.clone(),
                 is_error: is_error.then_some(true),
             }),
-            ContentBlock::Thinking(_) | ContentBlock::External(_) | ContentBlock::Hook(_) => {}
+            ContentBlock::Thinking(_)
+            | ContentBlock::External(_)
+            | ContentBlock::Hook(_)
+            | ContentBlock::Settings(_) => {}
         }
     }
     let role = if message.role == Role::Assistant {

@@ -14,7 +14,7 @@ use std::sync::{Arc, PoisonError, RwLock};
 
 use serde_json::Value;
 
-use crate::{ContentBlock, HookNotice, Reasoning};
+use crate::{ChangedSetting, ContentBlock, HookNotice, Reasoning, SettingsChange};
 
 /// O menor valor, em caracteres, que a redação troca.
 pub const MIN_LENGTH: usize = 8;
@@ -83,8 +83,13 @@ impl Redactions {
         self.snapshot().hook_notice(notice)
     }
 
+    /// O aviso de mudança nas settings com os valores trocados nos valores novos.
+    pub fn settings_change(&self, change: SettingsChange) -> SettingsChange {
+        self.snapshot().settings_change(change)
+    }
+
     /// Os blocos com os valores trocados no texto, no raciocínio sem assinatura, no input das
-    /// tool calls, nos resultados, no conteúdo externo e nos avisos de hook. O raciocínio assinado
+    /// tool calls, nos resultados, no conteúdo externo e nos avisos. O raciocínio assinado
     /// ou cifrado fica como veio: o provider recusa um raciocínio mudado.
     pub fn blocks(&self, blocks: Vec<ContentBlock>) -> Vec<ContentBlock> {
         let snapshot = self.snapshot();
@@ -191,6 +196,7 @@ impl Snapshot {
                 ContentBlock::External(redacted.unwrap_or(external))
             }
             ContentBlock::Hook(notice) => ContentBlock::Hook(self.hook_notice(notice)),
+            ContentBlock::Settings(change) => ContentBlock::Settings(self.settings_change(change)),
             signed @ ContentBlock::Thinking(_) => signed,
         }
     }
@@ -202,6 +208,18 @@ impl Snapshot {
             text: self.owned(notice.text),
             ..notice
         }
+    }
+
+    fn settings_change(&self, change: SettingsChange) -> SettingsChange {
+        let keys = change
+            .keys
+            .into_iter()
+            .map(|changed| ChangedSetting {
+                value: changed.value.map(|value| self.value(value).0),
+                ..changed
+            })
+            .collect();
+        SettingsChange { keys, ..change }
     }
 
     /// O JSON com os valores trocados em cada texto, e se algum mudou. Os nomes dos campos ficam.

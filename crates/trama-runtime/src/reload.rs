@@ -5,8 +5,10 @@
 //! dela. O provider do turno é montado de novo quando a seção `providers.<id>` dele muda, e o
 //! request da rodada já sai por ele. O modelo do turno não muda.
 //!
-//! Um arquivo que mudou para uma versão que não vale fica na última versão válida
-//! ([`crate::settings::LiveSettings`]); um valor que o turno não consegue usar mantém o que valia.
+//! Um arquivo que mudou para outra versão que vale dispara o `ConfigChange` antes de a rodada usá-la
+//! ([`crate::config_change`]), e um bloqueio mantém a versão anterior. Um arquivo que mudou para
+//! uma versão que não vale fica na última versão válida ([`crate::settings::LiveSettings`]); um
+//! valor que o turno não consegue usar mantém o que valia.
 //! Os dois saem em [`TurnEvent::SettingsRejected`], uma vez cada. Um hook que não vale fica de
 //! fora da rodada, e os outros rodam: ele sai em [`TurnEvent::HooksLeftOut`], uma vez por turno.
 //! Um servidor MCP que fica de fora sai em [`TurnEvent::McpServersLeftOut`], também uma vez.
@@ -16,6 +18,7 @@ use std::sync::Arc;
 
 use serde_json::Value;
 
+use crate::config_change;
 use crate::hooks;
 use crate::mcp;
 use crate::model::TurnModel;
@@ -56,6 +59,15 @@ impl Reload {
         let settings = context
             .inner
             .live_settings(context.settings_root.as_deref())?;
+        let files = context
+            .inner
+            .settings_files(context.settings_root.as_deref());
+        let changed = context.inner.live.take_changed(&files);
+        let settings = if changed.is_empty() {
+            settings
+        } else {
+            config_change::perceive(context, settings, changed).await?
+        };
         for rejected in context.inner.live.take_rejected() {
             tracing::warn!(file = %rejected.file.display(), "settings file rejected; keeping its last valid version");
             context.notify(rejected.into());

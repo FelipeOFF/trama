@@ -59,7 +59,9 @@ impl From<Request> for ApiRequest {
                     content: trama_core::external::as_text(&message.content)
                         .into_owned()
                         .into_iter()
-                        .filter(|block| !matches!(block, ContentBlock::Hook(_)))
+                        .filter(|block| {
+                            !matches!(block, ContentBlock::Hook(_) | ContentBlock::Settings(_))
+                        })
                         .map(ApiBlock::from)
                         .collect(),
                 })
@@ -81,7 +83,9 @@ impl From<ContentBlock> for ApiBlock {
         match block {
             ContentBlock::Text { text } => Self::Text { text },
             ContentBlock::External(_) => unreachable!("a projeção já converteu o conteúdo externo"),
-            ContentBlock::Hook(_) => unreachable!("a projeção já tirou os avisos de hook"),
+            ContentBlock::Hook(_) | ContentBlock::Settings(_) => {
+                unreachable!("a projeção já tirou os avisos")
+            }
             ContentBlock::Thinking(thinking) => Self::Thinking(thinking),
             ContentBlock::ToolUse { id, name, input } => Self::ToolUse { id, name, input },
             ContentBlock::ToolResult {
