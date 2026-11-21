@@ -71,16 +71,7 @@ struct HeaderVault<'a> {
 impl HeaderVault<'_> {
     /// Os hooks `http` do bloco com os segredos do cofre nos headers.
     async fn block(&mut self, block: &mut Value, reach: &Reach) {
-        let handlers: Vec<&mut Map<String, Value>> = block
-            .as_object_mut()
-            .into_iter()
-            .flat_map(|events| events.values_mut())
-            .filter_map(Value::as_array_mut)
-            .flatten()
-            .filter_map(|group| group.get_mut("hooks"))
-            .filter_map(Value::as_array_mut)
-            .flatten()
-            .filter_map(Value::as_object_mut)
+        let handlers: Vec<&mut Map<String, Value>> = trama_hooks::block::handlers_mut(block)
             .filter(|handler| handler.get("type").and_then(Value::as_str) == Some("http"))
             .collect();
         for handler in handlers {

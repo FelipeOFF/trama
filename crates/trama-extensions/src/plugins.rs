@@ -350,17 +350,7 @@ impl Plugin {
     /// as opções só nos `args`, onde nenhum shell lê o valor, como os do frontmatter de uma skill
     /// do plugin.
     pub fn expand_hooks(&self, mut hooks: Value) -> Value {
-        let handlers = hooks
-            .as_object_mut()
-            .into_iter()
-            .flat_map(|events| events.values_mut())
-            .filter_map(Value::as_array_mut)
-            .flatten()
-            .filter_map(|group| group.get_mut("hooks"))
-            .filter_map(Value::as_array_mut)
-            .flatten()
-            .filter_map(Value::as_object_mut);
-        for handler in handlers {
+        for handler in trama_hooks::block::handlers_mut(&mut hooks) {
             if let Some(Value::String(command)) = handler.get_mut("command") {
                 *command = self.with_paths(command);
             }

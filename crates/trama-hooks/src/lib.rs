@@ -7,6 +7,7 @@
 //! segundo plano deixam o que responderem para [`Engine::take_later`].
 
 mod background;
+pub mod block;
 mod contract;
 mod deadline;
 pub mod engine;

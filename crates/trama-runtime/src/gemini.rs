@@ -93,16 +93,11 @@ struct OwnHook {
 }
 
 fn own_hooks(file: &Map<String, Value>) -> Vec<OwnHook> {
-    let mut own = Vec::new();
-    let events = file.get("hooks").and_then(Value::as_object).into_iter();
-    for (event, groups) in events.flatten() {
-        let handlers = groups
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|group| group.get("hooks")?.as_array())
-            .flatten();
-        own.extend(handlers.filter_map(|handler| {
+    let Some(block) = file.get("hooks") else {
+        return Vec::new();
+    };
+    trama_hooks::block::handlers(block)
+        .filter_map(|(event, handler)| {
             Some(OwnHook {
                 event: event.clone(),
                 command: handler.get("command")?.as_str()?.to_owned(),
@@ -111,9 +106,8 @@ fn own_hooks(file: &Map<String, Value>) -> Vec<OwnHook> {
                     .and_then(Value::as_str)
                     .map(str::to_owned),
             })
-        }));
-    }
-    own
+        })
+        .collect()
 }
 
 /// Os grupos do Gemini CLI com os hooks do catálogo, cada um uma vez, e os avisos do que ficou de
