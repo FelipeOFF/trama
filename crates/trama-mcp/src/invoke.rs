@@ -42,7 +42,8 @@ pub async fn invoke(servers: &Servers, tool_id: &str, arguments: Value, images: 
     }
     let name = &server.config.name;
     let timeouts = servers.timeouts();
-    match connection.call(tool, arguments, timeouts.stdio_idle).await {
+    let idle = timeouts.idle(&server.config.transport);
+    match connection.call(tool, arguments, idle).await {
         Ok(result) => {
             let images = images.to_path_buf();
             tokio::task::spawn_blocking(move || render(result, &images))

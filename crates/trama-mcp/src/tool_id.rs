@@ -4,6 +4,9 @@
 /// O separador entre o servidor e a tool no id.
 const SEPARATOR: &str = "__";
 
+/// O id mais longo de uma tool que o modelo vê: uma mais longa fica de fora, como no Claude Code.
+pub const MAX_LEN: usize = 128;
+
 /// O id da tool `tool` do servidor `server`, ou `None` quando uma das partes não tem letra nem
 /// número ASCII.
 pub fn tool_id(server: &str, tool: &str) -> Option<String> {

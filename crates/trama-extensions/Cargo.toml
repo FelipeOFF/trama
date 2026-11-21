@@ -12,6 +12,8 @@ publish.workspace = true
 serde_json.workspace = true
 serde_yaml_ng.workspace = true
 trama-hooks.workspace = true
+# Compara as URLs de dois servidores MCP como o Claude Code (I47).
+url.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

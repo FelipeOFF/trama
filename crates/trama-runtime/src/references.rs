@@ -89,21 +89,19 @@ pub async fn attached(
         return Ok((content, None));
     }
     let settings = McpSettings::read(&inner.live_settings(workspace_root.as_deref())?)?;
-    cited.retain(|mention| {
-        settings.enabled
-            && settings
-                .servers
-                .iter()
-                .any(|server| server.name == mention.server)
-    });
+    let list = settings.resolve(inner.home.as_deref(), Some(checkout_root));
+    cited.retain(|mention| list.enabled && list.named(&mention.server).is_some());
     let Some(servers) = (!cited.is_empty())
-        .then(|| mcp::prompt_servers(inner, thread, checkout_root, &settings))
+        .then(|| mcp::prompt_servers(inner, thread, checkout_root, (&list, settings.timeouts)))
         .flatten()
     else {
         return Ok((content, None));
     };
     for Mention { server, uri } in cited {
-        match trama_mcp::attach(&servers, &server, &uri).await {
+        let connected = list
+            .named(&server)
+            .map_or(server.as_str(), |found| &found.name);
+        match trama_mcp::attach(&servers, connected, &uri).await {
             Ok(text) => content.push(ContentBlock::Text { text }),
             Err(reason) => {
                 return Err(RuntimeError::ResourceRefused {

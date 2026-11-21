@@ -242,7 +242,7 @@ async fn start(
         .await?;
     let workspace_root = settings_root.clone().unwrap_or_else(|| root.clone());
     owner::read_queue(&inner, &turn, &events).await?;
-    let (tools, servers) = mcp::turn_tools(
+    let mcp::TurnMcp { tools, servers, .. } = mcp::turn_tools(
         &inner,
         thread,
         &root,

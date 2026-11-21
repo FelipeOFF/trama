@@ -1,5 +1,5 @@
-//! A declaração de um servidor MCP, de onde os servidores de uma thread sobem e os tempos das
-//! conexões (I34).
+//! A declaração de um servidor MCP, de onde os servidores stdio de uma thread sobem e os tempos
+//! das conexões (I34).
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -24,6 +24,12 @@ pub enum Transport {
         /// As variáveis que entram por cima do ambiente de [`Launch`].
         env: BTreeMap<String, String>,
     },
+    /// Um servidor remoto que fala Streamable HTTP (I25).
+    Http {
+        url: String,
+        /// Os headers de cada request, como o `Authorization` de um bearer (I29).
+        headers: BTreeMap<String, String>,
+    },
 }
 
 /// De onde os servidores stdio de uma thread sobem: o diretório de trabalho, que é a raiz do
@@ -45,6 +51,8 @@ pub struct Timeouts {
     /// Quanto a chamada de uma tool de um servidor stdio espera sem resposta nem progresso. A
     /// chamada inteira não tem teto.
     pub stdio_idle: Option<Duration>,
+    /// O mesmo prazo, para a chamada de uma tool de um servidor por HTTP.
+    pub http_idle: Option<Duration>,
     /// Quantas vezes seguidas o Trama tenta reconectar um servidor que caiu.
     pub max_reconnects: u32,
 }
@@ -55,7 +63,18 @@ impl Default for Timeouts {
             connect: Some(Duration::from_secs(30)),
             request: Some(Duration::from_secs(60)),
             stdio_idle: Some(Duration::from_secs(30 * 60)),
+            http_idle: Some(Duration::from_secs(5 * 60)),
             max_reconnects: 5,
+        }
+    }
+}
+
+impl Timeouts {
+    /// Quanto a chamada de uma tool espera sem resposta nem progresso, pelo transporte.
+    pub const fn idle(&self, transport: &Transport) -> Option<Duration> {
+        match transport {
+            Transport::Stdio { .. } => self.stdio_idle,
+            Transport::Http { .. } => self.http_idle,
         }
     }
 }

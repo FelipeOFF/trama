@@ -169,6 +169,10 @@ pub enum TurnEvent {
     /// objeto JSON ou um `disableAllHooks` que não é `true` nem `false`. Cada problema diz o que
     /// ficou de fora e o arquivo. Sai uma vez por turno.
     HooksLeftOut { problems: Vec<String> },
+    /// Um servidor MCP declarado fica de fora do turno, e os outros conectam: um de um transporte
+    /// que o Trama não fala, como SSE ou WebSocket. Cada problema diz o servidor, o arquivo e o
+    /// motivo. Sai uma vez por turno.
+    McpServersLeftOut { problems: Vec<String> },
 }
 
 impl From<Rejected> for TurnEvent {

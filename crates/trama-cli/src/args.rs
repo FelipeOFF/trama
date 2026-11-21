@@ -35,6 +35,8 @@ pub enum Command {
     Hooks(HooksArgs),
     /// Mostra os plugins que o Claude Code instalou, se estão ligados e o que cada um traz.
     Plugins(PluginsArgs),
+    /// Mostra, grava e testa os servidores MCP que um turno no diretório atual usaria.
+    Mcp(McpArgs),
 }
 
 #[derive(Debug, Args)]
@@ -153,6 +155,71 @@ pub enum PluginsCommand {
         #[arg(long)]
         json: bool,
     },
+}
+
+#[derive(Debug, Args)]
+pub struct McpArgs {
+    #[command(subcommand)]
+    pub command: McpCommand,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum McpCommand {
+    /// Os servidores MCP que um turno de provider no diretório atual usaria, da fonte mais
+    /// próxima para a mais distante: as settings do Trama, o `~/.claude.json`, o `.mcp.json` e os
+    /// plugins habilitados. Cada linha traz o nome, o transporte, o endereço e o arquivo de onde
+    /// o servidor vem, e uma linha recuada traz os outros nomes do mesmo endpoint, que conecta uma
+    /// vez. O que ficou de fora sai no stderr. Só lê, e não conecta.
+    List {
+        /// Imprime a lista em JSON, com os nomes das variáveis e dos headers, sem os valores.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Grava um servidor em `mcp.servers` das settings da instância, ou nas do workspace com
+    /// --workspace: um servidor http com --url, ou um stdio com o comando e os argumentos depois
+    /// de `--`. Um nome que já está no arquivo é recusado.
+    Add(McpAddArgs),
+    /// Tira um servidor de `mcp.servers` das settings da instância, ou das do workspace com
+    /// --workspace. Os servidores dos arquivos do Claude Code e dos plugins não mudam.
+    Remove {
+        /// O nome do servidor.
+        #[arg(value_name = "NOME")]
+        name: String,
+        /// Tira das settings do workspace do diretório atual.
+        #[arg(long)]
+        workspace: bool,
+    },
+    /// Conecta ao servidor como um turno no diretório atual, mesmo com `mcp.enabled` desligado,
+    /// e lista as tools dele, pelo id que o modelo cita. Sai com 1 quando ele não conecta.
+    Test {
+        /// O nome do servidor, ou outro nome do mesmo endpoint.
+        #[arg(value_name = "NOME")]
+        name: String,
+    },
+}
+
+#[derive(Debug, Args)]
+#[command(group(ArgGroup::new("endpoint").required(true).args(["url", "command"])))]
+pub struct McpAddArgs {
+    /// O nome do servidor, que entra no id das tools.
+    #[arg(value_name = "NOME")]
+    pub name: String,
+    /// O endereço de um servidor que fala Streamable HTTP.
+    #[arg(long, value_name = "URL")]
+    pub url: Option<String>,
+    /// Um header de cada request ao servidor http, `Nome: valor`, como `Authorization: Bearer
+    /// ${TOKEN}`. Repita para mais de um.
+    #[arg(long = "header", value_name = "NOME: VALOR", requires = "url")]
+    pub headers: Vec<String>,
+    /// Uma variável do ambiente do servidor stdio, `NOME=valor`. Repita para mais de uma.
+    #[arg(long = "env", value_name = "NOME=VALOR", conflicts_with = "url")]
+    pub env: Vec<String>,
+    /// Grava nas settings do workspace do diretório atual.
+    #[arg(long)]
+    pub workspace: bool,
+    /// O comando de um servidor stdio e os argumentos dele, depois de `--`.
+    #[arg(last = true, value_name = "COMANDO")]
+    pub command: Vec<String>,
 }
 
 #[derive(Debug, Args)]

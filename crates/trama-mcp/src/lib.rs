@@ -3,8 +3,9 @@
 //! como o modelo o lê (I33), os resources que a pessoa anexa e o modelo lê (I45) e a seção do
 //! prompt de sistema com os servidores.
 //!
-//! Por enquanto só há servidores stdio: um processo local que sobe no checkout, com o ambiente
-//! que quem declara os servidores dá, e morre quando os servidores são largados.
+//! Um servidor stdio é um processo local que sobe no checkout, com o ambiente que quem declara os
+//! servidores dá, e morre quando os servidores são largados. Um servidor por Streamable HTTP
+//! recebe os headers declarados em cada request; um que pede OAuth fica indisponível (I29).
 
 mod config;
 mod connection;

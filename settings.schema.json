@@ -292,6 +292,13 @@
       "default": false,
       "description": "Desliga todos os hooks, os do Trama e os do Claude Code. Segue a precedência do Claude Code, com as settings do Trama na frente dos arquivos dele: vale o da primeira fonte que o define, na ordem workspace, instância, `.claude/settings.local.json`, `.claude/settings.json` e `~/.claude/settings.json`. Um `false` no workspace vence um `true` da instância, e um `false` do Trama vence um `true` do Claude Code."
     },
+    "disabledMcpjsonServers": {
+      "type": ["array", "null"],
+      "x-scope": "instance_and_workspace",
+      "items": { "type": "string" },
+      "default": [],
+      "description": "Os servidores do `.mcp.json` do checkout que ficam de fora, pelo nome, como no Claude Code. Os nomes de todos os arquivos se somam, os das settings do Trama e os do `disabledMcpjsonServers` dos arquivos do Claude Code, e a recusa de qualquer um vale. Só tira servidores do `.mcp.json`: um servidor de mesmo nome de outra fonte continua valendo."
+    },
     "allowedHttpHookUrls": {
       "type": ["array", "null"],
       "items": { "type": "string" },
@@ -315,7 +322,7 @@
         "enabled": {
           "type": ["boolean", "null"],
           "default": true,
-          "description": "Lê as fontes do Claude Code: os hooks, o `disableAllHooks`, o `allowedHttpHookUrls` e o `httpHookAllowedEnvVars` do `~/.claude/settings.json` e do `.claude/settings.json` e do `.claude/settings.local.json` do checkout, que se somam aos das settings do Trama e são relidos a cada rodada, e os plugins que o Claude Code instalou e habilitou. Desses arquivos o Trama só lê essas chaves, o `enabledPlugins` e o `pluginConfigs`, sem conferir o resto contra este schema. Desligada, o Trama não lê esses arquivos nem carrega plugin nenhum."
+          "description": "Lê as fontes do Claude Code: os hooks, o `disableAllHooks`, o `allowedHttpHookUrls` e o `httpHookAllowedEnvVars` do `~/.claude/settings.json` e do `.claude/settings.json` e do `.claude/settings.local.json` do checkout, que se somam aos das settings do Trama e são relidos a cada rodada, os servidores MCP do `mcpServers` do `~/.claude.json`, de usuário e local do checkout, e do `.mcp.json` do checkout, e os plugins que o Claude Code instalou e habilitou. Desses arquivos o Trama só lê essas chaves, o `enabledPlugins`, o `disabledMcpjsonServers` e o `pluginConfigs`, sem conferir o resto contra este schema. Desligada, o Trama não lê esses arquivos nem carrega plugin nenhum, e só valem os servidores de `mcp.servers`."
         }
       }
     },
@@ -350,7 +357,7 @@
           "x-key": "id",
           "additionalProperties": { "$ref": "#/$defs/mcp_server" },
           "default": {},
-          "description": "Os servidores MCP, pelo nome. Cada um conecta em paralelo quando o runtime começa a thread, sem segurar o primeiro request, e morre quando o processo do Trama sai. O nome entra no id das tools, `<nome>__<tool>`, e precisa ter uma letra ou um número ASCII."
+          "description": "Os servidores MCP, pelo nome. Cada um conecta em paralelo quando o runtime começa a thread, sem segurar o primeiro request, e morre quando o processo do Trama sai. O nome entra no id das tools, `<nome>__<tool>`, e precisa ter uma letra ou um número ASCII. Num nome que o workspace e a instância declaram, vale inteira a entrada do workspace, sem mesclar campos."
         },
         "connect_timeout_ms": {
           "type": ["integer", "null"],
@@ -369,6 +376,12 @@
           "minimum": 0,
           "default": 1800000,
           "description": "Quanto a chamada de uma tool de um servidor stdio espera sem resposta nem progresso, em milissegundos; cada notificação de progresso recomeça a contagem, e a chamada inteira não tem teto. 0 é sem prazo."
+        },
+        "http_idle_timeout_ms": {
+          "type": ["integer", "null"],
+          "minimum": 0,
+          "default": 300000,
+          "description": "Quanto a chamada de uma tool de um servidor http espera sem resposta nem progresso, em milissegundos; cada notificação de progresso recomeça a contagem, e a chamada inteira não tem teto. 0 é sem prazo."
         },
         "max_reconnects": {
           "type": ["integer", "null"],
@@ -475,17 +488,17 @@
     "mcp_server": {
       "type": ["object", "null"],
       "additionalProperties": false,
-      "description": "Um servidor MCP stdio: o comando que o sobe, os argumentos e o ambiente extra.",
+      "description": "Um servidor MCP, no formato do `mcpServers` do Claude Code: stdio, com o comando que o sobe, os argumentos e o ambiente extra, ou http, com o endereço e os headers.",
       "properties": {
         "type": {
-          "enum": ["stdio", null],
-          "default": "stdio",
-          "description": "O transporte do servidor. `stdio` sobe o comando como um processo local, com cwd na raiz do checkout, fora do sandbox e sem as variáveis das credenciais dos providers, e fala MCP pelo stdin e pelo stdout."
+          "enum": ["stdio", "http", "streamable-http", "sse", "ws", null],
+          "x-default": "`stdio` com `command`, `http` com `url`",
+          "description": "O transporte do servidor. `stdio` sobe o comando como um processo local, com cwd na raiz do checkout, fora do sandbox e sem as variáveis das credenciais dos providers, e fala MCP pelo stdin e pelo stdout. `http`, ou `streamable-http`, fala Streamable HTTP com o `url`, nas revisões 2026-07-28 e 2025-06-18 do protocolo. Um servidor `sse` ou `ws` fica de fora, com um aviso, porque o Trama não fala esses transportes."
         },
         "command": {
           "type": ["string", "null"],
-          "x-default": "nenhum; obrigatório",
-          "description": "O executável do servidor: um caminho, ou um nome procurado no PATH do processo do Trama."
+          "x-default": "nenhum; obrigatório no stdio",
+          "description": "O executável do servidor stdio: um caminho, ou um nome procurado no PATH do processo do Trama."
         },
         "args": {
           "type": ["array", "null"],
@@ -498,7 +511,19 @@
           "x-key": "nome",
           "additionalProperties": { "type": ["string", "null"] },
           "default": {},
-          "description": "As variáveis que entram por cima do ambiente do servidor, que é o do Trama sem as credenciais dos providers, com HOME e CLAUDE_PROJECT_DIR, a raiz do checkout."
+          "description": "As variáveis que entram por cima do ambiente do servidor stdio, que é o do Trama sem as credenciais dos providers, com HOME e CLAUDE_PROJECT_DIR, a raiz do checkout."
+        },
+        "url": {
+          "type": ["string", "null"],
+          "x-default": "nenhum; obrigatório no http",
+          "description": "O endereço do servidor http, como `https://exemplo.com/mcp`. Um servidor que responde 401 sem um `Authorization` nos `headers` pede OAuth, que o Trama ainda não tem (issue #76): ele fica indisponível, e o motivo aponta a issue."
+        },
+        "headers": {
+          "type": ["object", "null"],
+          "x-key": "nome",
+          "additionalProperties": { "type": ["string", "null"] },
+          "default": {},
+          "description": "Os headers de cada request ao servidor http, como `Authorization: Bearer <token>`."
         }
       }
     },

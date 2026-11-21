@@ -231,6 +231,29 @@ impl Settings {
             .collect()
     }
 
+    /// O valor inteiro do caminho na camada mais forte que o define, sem mesclar com os das
+    /// camadas de baixo, com o escopo e o arquivo dessa camada, para as entradas que valem
+    /// inteiras, como as de `mcp.servers` (I27 do grill do M4b). `None` sem camada que o defina ou
+    /// quando a mais forte o apaga com `null`; o escopo e o arquivo são `None` num valor dado na
+    /// hora.
+    pub(crate) fn strongest_at(
+        &self,
+        path: &[&str],
+    ) -> Option<(&Value, Option<Scope>, Option<&Path>)> {
+        #[cfg(debug_assertions)]
+        assert_described::<Value>(path);
+        for layer in self.layers.iter().rev() {
+            match lookup(&layer.values, path) {
+                Lookup::Found(value) if !value.is_null() => {
+                    return Some((value, layer.scope, layer.file.as_deref()));
+                }
+                Lookup::Found(_) | Lookup::Replaced => return None,
+                Lookup::Absent => {}
+            }
+        }
+        None
+    }
+
     /// O arquivo da camada mais forte que define o caminho; `None` num valor dado na hora ou
     /// sem camada que o defina.
     pub(crate) fn origin(&self, path: &[&str]) -> Option<&Path> {
@@ -434,3 +457,7 @@ fn merge(below: Value, above: Value) -> Value {
         (_, above) => above,
     }
 }
+
+#[cfg(test)]
+#[path = "settings_tests.rs"]
+mod tests;

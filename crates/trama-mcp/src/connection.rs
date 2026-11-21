@@ -1,25 +1,29 @@
-//! Uma conexão com um servidor MCP: o processo stdio no ar, o protocolo aberto nas duas revisões
-//! (I25), as tools que ele lista e os resources que ele lê.
+//! Uma conexão com um servidor MCP: o processo stdio no ar, ou o servidor remoto por Streamable
+//! HTTP, o protocolo aberto nas duas revisões (I25), as tools que ele lista e os resources que ele
+//! lê.
 
+use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
+use http::header::{AUTHORIZATION, HeaderName, HeaderValue};
 use rmcp::model::{
     CallToolRequestParams, CancelledNotificationParam, ClientCapabilities, ClientConfig,
     ClientRequest, Implementation, JsonObject, ProtocolVersion, ReadResourceRequestParams,
     ReadResourceResult, Request, RequestId, Resource, ServerResult,
 };
 use rmcp::service::{PeerRequestOptions, RunningService};
-use rmcp::transport::TokioChildProcess;
+use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
+use rmcp::transport::{StreamableHttpClientTransport, TokioChildProcess};
 use rmcp::{ClientLifecycleMode, ClientServiceExt, Peer, RoleClient, ServiceError};
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
 use tokio::task::JoinHandle;
 
 use crate::config::{Launch, ServerConfig, Timeouts, Transport};
-use crate::tool_id::tool_id;
+use crate::tool_id::{self, tool_id};
 
 /// Quantos bytes do fim do stderr do servidor entram no motivo de uma falha.
 const STDERR_TAIL: usize = 2048;
@@ -27,10 +31,13 @@ const STDERR_TAIL: usize = 2048;
 /// Quanto uma falha ao conectar espera o stderr do servidor fechar.
 const STDERR_WAIT: Duration = Duration::from_millis(500);
 
+/// O débito técnico do OAuth dos servidores MCP (I29).
+const OAUTH_ISSUE: &str = "https://github.com/FelipeOFF/trama/issues/76";
+
 /// Uma conexão aberta, com as tools que o servidor listou ao conectar.
 #[derive(Debug)]
 pub struct Connection {
-    service: RunningService<RoleClient, ClientConfig>,
+    service: Service,
     pub tools: Vec<McpTool>,
     /// Se o servidor declarou a capability `resources`.
     pub resources: bool,
@@ -106,47 +113,18 @@ pub enum CallError {
 }
 
 impl Connection {
-    /// Sobe o servidor e abre o protocolo: a revisão 2026-07-28 primeiro, e o `initialize` da
-    /// 2025-06-18 quando o servidor é antigo. Lista as tools no fim.
+    /// Sobe o servidor, ou chega a ele por HTTP, e abre o protocolo: a revisão 2026-07-28
+    /// primeiro, e o `initialize` da 2025-06-18 quando o servidor é antigo. Lista as tools no fim.
     pub async fn open(
         server: &ServerConfig,
         launch: &Launch,
         timeouts: Timeouts,
     ) -> Result<Self, String> {
-        let Transport::Stdio { command, args, env } = &server.transport;
-        let mut process = tokio::process::Command::new(command);
-        process
-            .args(args)
-            .current_dir(&launch.cwd)
-            .env_clear()
-            .envs(launch.env.iter().cloned())
-            .envs(env)
-            .kill_on_drop(true);
-        let (transport, stderr) = TokioChildProcess::builder(process)
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|error| format!("the command `{command}` could not start: {error}"))?;
-        let tail = Tail::default();
-        let follow = stderr.map(|stderr| tokio::spawn(tail.clone().follow(stderr)));
-        let lifecycle = ClientLifecycleMode::Auto {
-            preferred_versions: vec![ProtocolVersion::V_2026_07_28],
-            legacy_version: Some(ProtocolVersion::V_2025_06_18),
-        };
-        let connected = within(
-            timeouts.connect,
-            client().serve_with_lifecycle(transport, lifecycle),
-        )
-        .await;
-        let service = match connected {
-            Ok(Ok(service)) => service,
-            Ok(Err(error)) => {
-                let reason = format!("it failed to connect: {error}");
-                return Err(tail.explained(follow, reason).await);
+        let service = match &server.transport {
+            Transport::Stdio { command, args, env } => {
+                Box::pin(stdio(command, args, env, launch, timeouts)).await?
             }
-            Err(waited) => {
-                let reason = format!("it did not connect within {waited}");
-                return Err(tail.explained(follow, reason).await);
-            }
+            Transport::Http { url, headers } => Box::pin(http(url, headers, timeouts)).await?,
         };
         let listed = within(timeouts.request, service.list_all_tools())
             .await
@@ -156,7 +134,7 @@ impl Connection {
             .into_iter()
             .filter_map(|tool| {
                 Some(McpTool::new(
-                    tool_id(&server.name, &tool.name)?,
+                    tool_id(&server.name, &tool.name).filter(|id| id.len() <= tool_id::MAX_LEN)?,
                     tool.name.into_owned(),
                     tool.description.map(String::from).unwrap_or_default(),
                     tool.input_schema,
@@ -226,6 +204,96 @@ impl Connection {
             Err(ServiceError::McpError(error)) => Err(CallError::Rejected(error.message.into())),
             Err(_) => Err(CallError::Closed),
         }
+    }
+}
+
+/// O serviço aberto com o servidor.
+type Service = RunningService<RoleClient, ClientConfig>;
+
+/// Sobe o processo do servidor e abre o protocolo pelo stdin e pelo stdout.
+async fn stdio(
+    command: &str,
+    args: &[String],
+    env: &BTreeMap<String, String>,
+    launch: &Launch,
+    timeouts: Timeouts,
+) -> Result<Service, String> {
+    let mut process = tokio::process::Command::new(command);
+    process
+        .args(args)
+        .current_dir(&launch.cwd)
+        .env_clear()
+        .envs(launch.env.iter().cloned())
+        .envs(env)
+        .kill_on_drop(true);
+    let (transport, stderr) = TokioChildProcess::builder(process)
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| format!("the command `{command}` could not start: {error}"))?;
+    let tail = Tail::default();
+    let follow = stderr.map(|stderr| tokio::spawn(tail.clone().follow(stderr)));
+    match within(
+        timeouts.connect,
+        Box::pin(client().serve_with_lifecycle(transport, lifecycle())),
+    )
+    .await
+    {
+        Ok(Ok(service)) => Ok(service),
+        Ok(Err(error)) => {
+            let reason = format!("it failed to connect: {error}");
+            Err(tail.explained(follow, reason).await)
+        }
+        Err(waited) => {
+            let reason = format!("it did not connect within {waited}");
+            Err(tail.explained(follow, reason).await)
+        }
+    }
+}
+
+/// Abre o protocolo com o servidor em `url`, com os headers em cada request. Um servidor que
+/// recusa sem um `Authorization` declarado pede OAuth, que o Trama ainda não tem (I29).
+async fn http(
+    url: &str,
+    headers: &BTreeMap<String, String>,
+    timeouts: Timeouts,
+) -> Result<Service, String> {
+    let mut sent = HashMap::with_capacity(headers.len());
+    for (name, value) in headers {
+        let header = HeaderName::from_bytes(name.as_bytes())
+            .map_err(|_| format!("its header name `{name}` is not valid in HTTP"))?;
+        let value = HeaderValue::from_str(value)
+            .map_err(|_| format!("its header `{name}` has a value that HTTP does not allow"))?;
+        sent.insert(header, value);
+    }
+    let authorized = sent.contains_key(&AUTHORIZATION);
+    let config = StreamableHttpClientTransportConfig::with_uri(url).custom_headers(sent);
+    let transport = StreamableHttpClientTransport::from_config(config);
+    match within(
+        timeouts.connect,
+        Box::pin(client().serve_with_lifecycle(transport, lifecycle())),
+    )
+    .await
+    {
+        Ok(Ok(service)) => Ok(service),
+        Ok(Err(error)) if error.auth_challenge().is_some() || error.is_authorization_required() => {
+            Err(if authorized {
+                "it refused the credentials of the `Authorization` header (HTTP 401)".to_owned()
+            } else {
+                format!(
+                    "it requires an OAuth sign-in, which Trama does not support yet ({OAUTH_ISSUE})"
+                )
+            })
+        }
+        Ok(Err(error)) => Err(format!("it failed to connect: {error}")),
+        Err(waited) => Err(format!("it did not connect within {waited}")),
+    }
+}
+
+/// As duas revisões do protocolo, a nova primeiro (I25).
+fn lifecycle() -> ClientLifecycleMode {
+    ClientLifecycleMode::Auto {
+        preferred_versions: vec![ProtocolVersion::V_2026_07_28],
+        legacy_version: Some(ProtocolVersion::V_2025_06_18),
     }
 }
 

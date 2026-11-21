@@ -81,9 +81,12 @@
 //! chega em [`TurnEvent::Child`] e fica gravado no transcript da filha, e
 //! [`Runtime::thread_tree`] mostra a árvore de threads mãe e filhas.
 //!
-//! No turno de provider, os servidores MCP stdio de [`MCP_SETTING`] (`mcp.servers`) conectam em
-//! paralelo quando o runtime começa a thread, sem segurar o primeiro request, e o modelo acha as
-//! tools deles por `search_mcp_tools` e as chama por `invoke_mcp_tool` (I26). Os processos morrem
+//! No turno de provider, os servidores MCP de [`MCP_SETTING`] (`mcp.servers`), stdio ou por
+//! Streamable HTTP, e, com as fontes do Claude Code ligadas, os do `~/.claude.json`, do `.mcp.json`
+//! e dos plugins habilitados conectam em paralelo quando o runtime começa a thread, sem segurar o
+//! primeiro request, e o modelo acha as tools deles por `search_mcp_tools` e as chama por
+//! `invoke_mcp_tool` (I26, I27). [`Runtime::mcp_servers`] mostra os que valem num diretório, com a
+//! fonte de cada um. Os processos morrem
 //! com o runtime, e as imagens dos resultados ficam em [`Instance::thread_files`]. A mesma busca
 //! acha `list_mcp_resources` e `read_mcp_resource`, com que o modelo lê os resources dos
 //! servidores (I45). Um `@servidor:protocolo://caminho` no prompt, em qualquer thread, anexa o
@@ -119,6 +122,7 @@ mod instance;
 mod instructions;
 mod lease;
 mod mcp;
+mod mcp_servers;
 mod model;
 mod model_switch;
 mod nested;
@@ -170,7 +174,8 @@ pub use hooks::{
     HTTP_HOOK_ALLOWED_ENV_VARS_SETTING, HookList,
 };
 pub use instance::Instance;
-pub use mcp::SECTION as MCP_SETTING;
+pub use mcp::{DISABLED_MCPJSON_SERVERS_SETTING, McpList, SECTION as MCP_SETTING};
+pub use mcp_servers::McpTest;
 pub use model::{
     ChosenModel, DEFAULT_MODEL, DEFAULT_PROVIDER, MODEL_SETTING, ModelSource, ModelSpec,
     ModelSpecError,
@@ -198,7 +203,8 @@ pub use trama_core::{CompactionMethod, ThreadMetadata};
 pub use trama_db::{OpenWarning, Opened, SyncWarning, Transcript, TurnRecord};
 pub use trama_extensions::{Catalog as SkillCatalog, Skill, SkillProblem, SkillSource};
 pub use trama_extensions::{
-    HookCatalog, HookOrigin, Plugin, PluginOption, PluginProblem, Plugins, SourcedHook,
+    HookCatalog, HookOrigin, McpEndpoint, McpOrigin, McpServer, Plugin, PluginOption,
+    PluginProblem, Plugins, SourcedHook,
 };
 pub use trama_llm::{CancellationToken, Effort};
 pub use turn::{Prompt, Sent, TurnEvent, TurnHandle, TurnOutcome};
