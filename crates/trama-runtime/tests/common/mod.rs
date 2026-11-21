@@ -50,8 +50,9 @@ pub use keys::MemoryKey;
 pub use server::{Ending, Piece, Recorded, Reply, TestServer};
 pub use websocket::{Heard, WsReply};
 
-/// Quanto um teste espera por um evento ou por uma gravação antes de desistir.
-pub const PATIENCE: Duration = Duration::from_secs(10);
+/// Quanto um teste espera por um evento ou por uma gravação antes de desistir. Folgado para a
+/// máquina carregada: o prazo só declara a falha.
+pub const PATIENCE: Duration = Duration::from_secs(60);
 
 pub const START: Timestamp = Timestamp::from_millis(1_763_312_400_000);
 

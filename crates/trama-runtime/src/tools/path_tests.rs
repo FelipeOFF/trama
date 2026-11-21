@@ -109,7 +109,8 @@ fn reading_a_fifo_returns_an_error_without_waiting_for_a_writer() {
     let reader = std::thread::spawn(move || {
         sent.send(checked.read(&checked.real)).unwrap();
     });
-    let result = received.recv_timeout(Duration::from_secs(1));
+    // Folgado para a máquina carregada: só a leitura presa num escritor passa disso.
+    let result = received.recv_timeout(Duration::from_secs(60));
     // Solta a implementação antiga antes de falhar, para não deixar a thread presa no teste.
     if result.is_err() {
         let mut writer = fs::OpenOptions::new()

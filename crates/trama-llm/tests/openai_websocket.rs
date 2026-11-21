@@ -532,7 +532,7 @@ async fn the_expired_connection_of_a_thread_that_went_quiet_is_closed_by_the_nex
     collect(ask_in(&provider, ThreadId::new(), "Oi")).await;
 
     let closed = || server.heard().contains(&(0, Heard::Closed));
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(common::PATIENCE, async {
         while !closed() {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
@@ -544,7 +544,7 @@ async fn the_expired_connection_of_a_thread_that_went_quiet_is_closed_by_the_nex
 /// Espera, no tempo real, o servidor ouvir o heartbeat.
 async fn heartbeat_heard(server: &TestServer) {
     let pinged = || server.heard().contains(&(0, Heard::Ping));
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(common::PATIENCE, async {
         while !pinged() {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
@@ -624,11 +624,7 @@ async fn a_websocket_that_does_not_connect_in_time_falls_back_to_sse() {
         .with_websocket_url(format!("ws://{}/responses", unopened.addr))
         .with_env(|_| None);
 
-    let events = collect_within(
-        ask_in(&provider, ThreadId::new(), "Oi"),
-        Duration::from_secs(3),
-    )
-    .await;
+    let events = collect_within(ask_in(&provider, ThreadId::new(), "Oi"), common::PATIENCE).await;
 
     assert_eq!(events, short_events("resp_1", "Oi!"));
     assert_eq!(transports(&server), (0, 1));

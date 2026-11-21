@@ -156,10 +156,8 @@ async fn the_status_message_shows_on_stderr_and_the_async_hooks_still_running_di
             .unwrap()
             .success()
     };
-    for _ in 0..50 {
-        if !alive() {
-            break;
-        }
+    let started = std::time::Instant::now();
+    while alive() && started.elapsed() < common::PATIENCE {
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
     assert!(

@@ -287,7 +287,7 @@ async fn a_catalog_that_takes_5_seconds_is_left_out() {
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert!(!listing.is_finished(), "desistiu do catálogo antes de 5 s");
     pass(Duration::from_millis(100)).await;
-    let models = tokio::time::timeout(Duration::from_secs(10), listing)
+    let models = tokio::time::timeout(common::PATIENCE, listing)
         .await
         .expect("a listagem não terminou depois de 5 s")
         .unwrap();
