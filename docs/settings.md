@@ -25,7 +25,7 @@ O schema das settings é o [`settings.schema.json`](../settings.schema.json) da 
 
 Ao ler as settings, o Trama recusa o arquivo inteiro quando acha:
 
-- uma chave que o schema não descreve, como um erro de digitação;
+- uma chave que o schema não descreve, como um erro de digitação, menos dentro de `hooks` (veja [Hooks](#hooks));
 - um valor fora do schema, como um texto onde a chave pede `true` ou `false`;
 - no arquivo do workspace, uma chave que só vale na instância (H46), como a `secrets`. As de aparência, atalhos e notificações, que vêm nos marcos seguintes, também serão;
 - num provider da M3a, como `providers.anthropic`, a `api`, o `preset` ou os `headers`, que só valem num provider custom (H49).
@@ -83,7 +83,7 @@ A chave `hooks` usa o schema dos hooks do Claude Code, com os nomes dele em came
 }
 ```
 
-Os hooks do arquivo da instância e os do arquivo do workspace se somam: o workspace acrescenta hooks, em vez de substituir os da instância. Como as outras settings, os hooks são relidos no começo de cada rodada. Um grupo com um matcher que não é uma regex válida, ou um hook `command` sem `command`, ou com um `if` que não é uma regra de permissão, fica de fora com um aviso no stderr, e o resto vale; o `trama settings check` aponta cada um como erro.
+Os hooks do arquivo da instância e os do arquivo do workspace se somam: o workspace acrescenta hooks, em vez de substituir os da instância. Como as outras settings, os hooks são relidos no começo de cada rodada. Um grupo com um matcher que não é uma regex válida, ou um hook `command` sem `command`, ou com um `if` que não é uma regra de permissão, fica de fora com um aviso no stderr, e o resto vale; o `trama settings check` aponta cada um como erro. Um evento, um grupo ou um hook com uma chave que o schema não descreve, como os de um Claude Code mais novo, não recusa o arquivo: só esse bloco fica de fora, com um aviso no stderr do turno e no `trama settings check`, e o resto do arquivo vale.
 
 - **Fontes do Claude Code:** com `claude_code.enabled` ligada, o padrão, os hooks do `~/.claude/settings.json` e do `.claude/settings.json` e do `.claude/settings.local.json` da raiz do checkout se somam aos do Trama, relidos a cada rodada como eles. Desses arquivos o Trama só lê o `hooks`, o `disableAllHooks`, o `allowedHttpHookUrls` e o `httpHookAllowedEnvVars`; o resto é do Claude Code e não passa pelo schema do Trama. Uma mudança no que o Trama lê deles dispara o `ConfigChange`, como a dos arquivos do Trama. Um arquivo do Claude Code que não é um objeto JSON fica de fora com um aviso, e os outros valem.
 - **Plugins:** com `claude_code.enabled` ligada, os hooks dos plugins habilitados do Claude Code também se somam, depois dos arquivos do Claude Code (veja [Plugins](#plugins)).

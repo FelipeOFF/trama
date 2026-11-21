@@ -971,37 +971,93 @@ async fn a_group_with_a_broken_matcher_is_left_out_with_a_warning() {
     );
 }
 
+/// Um bloco `hooks` com um evento, uma chave de grupo e uma chave de hook que o Trama não conhece,
+/// como os de um Claude Code mais novo, e um hook que vale, que cria `ran`.
+fn unknown_blocks(ran: &Path) -> Value {
+    json!({
+        "PreToolUze": group("Bash", &[shell("true")]),
+        "PreToolUse": [
+            { "matcher": "Bash", "hooks": [shell("true")], "priority": 1 },
+            { "matcher": "Bash", "hooks": [
+                { "type": "command", "comand": "true" },
+                shell(&format!("touch '{}'", ran.display())),
+            ] },
+        ],
+    })
+}
+
+/// Os avisos dos blocos de [`unknown_blocks`] no arquivo.
+fn unknown_warnings(file: &Path) -> Vec<String> {
+    let file = file.display();
+    vec![
+        format!(
+            "o hook `hooks.PreToolUse[0]` em {file} não vale e fica de fora: a chave `priority` \
+             não existe"
+        ),
+        format!(
+            "o hook `hooks.PreToolUse[1].hooks[0]` em {file} não vale e fica de fora: a chave \
+             `comand` não existe"
+        ),
+        format!(
+            "o hook `hooks.PreToolUze` em {file} não vale e fica de fora: o evento não existe no \
+             Claude Code"
+        ),
+    ]
+}
+
 #[test]
-fn a_hooks_block_with_an_unknown_event_or_field_is_refused() {
+fn a_hooks_block_with_an_unknown_event_or_field_does_not_refuse_the_file() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("settings.json");
-    let check = |value: Value| {
-        write(&file, &value);
-        Settings::check_file(&file, SettingsScope::Workspace)
-            .unwrap()
-            .into_iter()
-            .map(|problem| problem.to_string())
-            .collect::<Vec<_>>()
-    };
+    write(
+        &file,
+        &json!({ "auto_resume": false, "hooks": unknown_blocks(&dir.path().join("ran")) }),
+    );
 
-    assert_eq!(
-        check(json!({ "hooks": { "PreToolUse": group("Bash", &[shell("true")]) } })),
-        Vec::<String>::new()
+    let problems = Settings::check_file(&file, SettingsScope::Workspace).unwrap();
+
+    assert!(problems.is_empty(), "{problems:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unknown_hooks_block_is_left_out_of_the_turn_with_a_warning_and_the_rest_holds() {
+    let scene = Scene::new().await;
+    let ran = scene.scratch("ran");
+    let file = scene.env.runtime.instance().settings();
+    write(&file, &json!({ "hooks": unknown_blocks(&ran) }));
+
+    let turned = scene.terminal("true").await;
+
+    assert!(ran.exists(), "o hook que vale não rodou");
+    let mut warned: Vec<String> = turned
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            TurnEvent::HooksLeftOut { problems } => Some(problems),
+            _ => None,
+        })
+        .flatten()
+        .cloned()
+        .collect();
+    warned.sort();
+    assert_eq!(warned, unknown_warnings(&file));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn settings_check_warns_about_an_unknown_hooks_block_and_passes() {
+    let scene = Scene::new().await;
+    let file = scene.env.runtime.instance().settings();
+    write(
+        &file,
+        &json!({ "hooks": unknown_blocks(&scene.scratch("ran")) }),
     );
-    let typo = check(json!({ "hooks": { "PreToolUze": [] } }));
-    assert_eq!(typo.len(), 1, "{typo:?}");
-    assert!(
-        typo[0].contains("a chave `PreToolUze` não existe"),
-        "{typo:?}"
-    );
-    let field = check(json!({ "hooks": { "PreToolUse": group("Bash", &[json!({
-        "type": "command", "comand": "true",
-    })]) } }));
-    assert_eq!(field.len(), 1, "{field:?}");
-    assert!(
-        field[0].contains("a chave `comand` não existe"),
-        "{field:?}"
-    );
+
+    let check = scene.env.runtime.check_settings(None).await.unwrap();
+
+    assert!(check.problems.is_empty(), "{:?}", check.problems);
+    let mut warnings = check.warnings;
+    warnings.sort();
+    assert_eq!(warnings, unknown_warnings(&file));
 }
 
 #[tokio::test(flavor = "multi_thread")]

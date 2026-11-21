@@ -23,7 +23,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use serde_json::Value;
+use serde_json::{Map, Value};
 use tokio::sync::mpsc;
 use trama_core::{ContentBlock, HookEvent, HookNoticeKind, Role, ThreadId, WorkspaceId};
 use trama_db::SkillInvocation;
@@ -42,7 +42,8 @@ use crate::round::TurnContext;
 use crate::runtime::Inner;
 use crate::secrets::{self, Reach, SecretName, Secrets};
 use crate::{
-    Runtime, RuntimeError, Settings, SettingsError, SettingsScope, TurnEvent, plugins, skills,
+    Runtime, RuntimeError, Settings, SettingsError, SettingsSchema, SettingsScope, TurnEvent,
+    plugins, skills,
 };
 
 /// A setting dos hooks, no schema do Claude Code (I17).
@@ -144,7 +145,9 @@ pub fn list(settings: &Settings, home: Option<&Path>, checkout: Option<&Path>) -
             SettingsScope::Instance => HookOrigin::Instance(file.to_path_buf()),
             SettingsScope::Workspace => HookOrigin::Workspace(file.to_path_buf()),
         };
-        problems.extend(catalog.add(&origin, hooks).iter().map(ToString::to_string));
+        let (hooks, unknown) = described(file, hooks);
+        problems.extend(unknown);
+        problems.extend(catalog.add(&origin, &hooks).iter().map(ToString::to_string));
     }
     if let Some(claude) = &claude {
         problems.extend(claude.problems().iter().map(ToString::to_string));
@@ -373,7 +376,9 @@ pub fn check(settings: &Settings) -> (Vec<SettingsError>, Vec<String>) {
     let mut problems = Vec::new();
     let mut warnings = Vec::new();
     for (_, file, hooks) in settings.each_file(HOOKS_SETTING) {
-        let parsed = trama_hooks::parse(hooks);
+        let (hooks, unknown) = described(file, hooks);
+        warnings.extend(unknown);
+        let parsed = trama_hooks::parse(&hooks);
         problems.extend(
             parsed
                 .problems
@@ -390,6 +395,84 @@ pub fn check(settings: &Settings) -> (Vec<SettingsError>, Vec<String>) {
         }
     }
     (problems, warnings)
+}
+
+/// O bloco `hooks` de um arquivo de settings do Trama sem os eventos, os grupos e os hooks com uma
+/// chave que o schema não descreve, como os de um Claude Code mais novo, e o aviso de cada um (I68
+/// do grill do M4b). O resto do bloco vale. Um grupo que fica de fora vira um grupo vazio, para os
+/// problemas dos outros grupos apontarem o lugar deles no arquivo.
+fn described(file: &Path, hooks: &Value) -> (Value, Vec<String>) {
+    let (Ok(schema), Value::Object(events)) = (SettingsSchema::trama(), hooks) else {
+        return (hooks.clone(), Vec::new());
+    };
+    let left_out = |at: &str, message: &str| {
+        format!(
+            "o hook `{at}` em {} não vale e fica de fora: {message}",
+            file.display()
+        )
+    };
+    let mut warnings = Vec::new();
+    let mut kept = Map::new();
+    for (event, groups) in events {
+        let at = format!("{HOOKS_SETTING}.{event}");
+        if !schema.describes(&[HOOKS_SETTING, event]) {
+            warnings.push(left_out(&at, "o evento não existe no Claude Code"));
+            continue;
+        }
+        let groups = match groups {
+            Value::Array(groups) => groups
+                .iter()
+                .enumerate()
+                .map(|(index, group)| {
+                    let at = format!("{at}[{index}]");
+                    let path = [HOOKS_SETTING, event, "0"];
+                    described_group(schema, &path, group, &at, &mut |at, key| {
+                        warnings.push(left_out(at, &format!("a chave `{key}` não existe")));
+                    })
+                })
+                .collect(),
+            other => other.clone(),
+        };
+        kept.insert(event.clone(), groups);
+    }
+    (Value::Object(kept), warnings)
+}
+
+/// O grupo sem os hooks com uma chave que o schema não descreve, ou um grupo vazio quando a chave
+/// é do próprio grupo.
+fn described_group(
+    schema: &SettingsSchema,
+    path: &[&str; 3],
+    group: &Value,
+    at: &str,
+    warn: &mut impl FnMut(&str, &str),
+) -> Value {
+    let Value::Object(members) = group else {
+        return group.clone();
+    };
+    if let Some(key) = schema.unknown_in(path, members) {
+        warn(at, key);
+        return Value::Object(Map::from_iter([(
+            HOOKS_SETTING.to_owned(),
+            Value::Array(Vec::new()),
+        )]));
+    }
+    let mut group = members.clone();
+    if let Some(Value::Array(handlers)) = group.get_mut(HOOKS_SETTING) {
+        let handler_path = [path[0], path[1], path[2], HOOKS_SETTING, "0"];
+        let mut index = 0;
+        handlers.retain(|handler| {
+            let unknown = handler
+                .as_object()
+                .and_then(|handler| schema.unknown_in(&handler_path, handler));
+            if let Some(key) = unknown {
+                warn(&format!("{at}.{HOOKS_SETTING}[{index}]"), key);
+            }
+            index += 1;
+            unknown.is_none()
+        });
+    }
+    Value::Object(group)
 }
 
 /// Os hooks de um turno numa thread: o motor do processo, os hooks que valem na rodada, para
