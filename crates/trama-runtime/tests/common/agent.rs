@@ -159,6 +159,11 @@ impl Script {
         self.step(json!({"exit": code}))
     }
 
+    /// Segue `then` se o processo subiu com o argumento `arg`, senão `otherwise`.
+    pub fn if_arg(self, arg: &str, then: Self, otherwise: Self) -> Self {
+        self.step(json!({"if_arg": {"arg": arg, "then": then.steps, "otherwise": otherwise.steps}}))
+    }
+
     fn step(mut self, step: Value) -> Self {
         self.steps.push(step);
         self

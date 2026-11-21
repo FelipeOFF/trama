@@ -13,7 +13,8 @@
 //! reconhece o Gemini CLI e o Antigravity pelo nome do arquivo do comando (`gemini` e `agy`), para
 //! saber o que cada um carrega sozinho ([`Kind`]). O Gemini CLI sobe com o arquivo de settings de
 //! sistema do Trama, numa pasta própria do agente dentro das instalações, gravado antes de o
-//! processo subir com os hooks do checkout do turno (I49, I61).
+//! processo subir com os hooks do checkout do turno (I49, I61). O Antigravity sobe sempre com
+//! `--process-per-session`, que faz ele aceitar servidores MCP http (I66).
 
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::{OsStr, OsString};
@@ -58,7 +59,8 @@ const GEMINI_PROGRAM: &str = "gemini";
 /// O nome do arquivo do comando do Antigravity CLI.
 const ANTIGRAVITY_PROGRAM: &str = "agy";
 
-/// O argumento com que o Antigravity sobe um processo por sessão e aceita servidores MCP http.
+/// O argumento com que o Antigravity sobe um processo por sessão e anuncia o transporte MCP http
+/// (I66).
 const PROCESS_PER_SESSION: &str = "--process-per-session";
 
 /// O arquivo de settings de sistema que o Trama grava para o Gemini CLI, na pasta do agente.
@@ -72,32 +74,22 @@ pub enum Kind {
     ClaudeAgent,
     /// O Gemini CLI, com o arquivo de settings de sistema que ele leria sem o Trama.
     Gemini { system_settings: PathBuf },
-    /// O Antigravity CLI; com `--process-per-session`, ele aceita servidores http.
-    Antigravity { process_per_session: bool },
+    /// O Antigravity CLI, que sobe sempre com `--process-per-session`.
+    Antigravity,
     /// Outro agente ACP declarado.
     Other,
 }
 
 impl Kind {
     /// O agente declarado com o executável `program` e o ambiente `environment` com que ele sobe.
-    fn of(
-        program: &Path,
-        declaration: &Declaration,
-        environment: &BTreeMap<OsString, OsString>,
-        system: &Path,
-    ) -> Self {
+    fn of(program: &Path, environment: &BTreeMap<OsString, OsString>, system: &Path) -> Self {
         match program.file_name().and_then(OsStr::to_str) {
             Some(GEMINI_PROGRAM) => Self::Gemini {
                 system_settings: environment
                     .get(OsStr::new(GEMINI_SETTINGS_ENV))
                     .map_or_else(|| gemini_system_settings(system), PathBuf::from),
             },
-            Some(ANTIGRAVITY_PROGRAM) => Self::Antigravity {
-                process_per_session: declaration
-                    .args
-                    .iter()
-                    .any(|arg| arg == PROCESS_PER_SESSION),
-            },
+            Some(ANTIGRAVITY_PROGRAM) => Self::Antigravity,
             _ => Self::Other,
         }
     }
@@ -357,7 +349,7 @@ impl Agents {
                 .map(|(name, value)| (OsString::from(name), OsString::from(value))),
         );
         let program = resolve(id, &declaration, &environment)?;
-        let kind = Kind::of(&program, &declaration, &environment, &self.system);
+        let kind = Kind::of(&program, &environment, &self.system);
         let mut command = declaration
             .args
             .iter()
@@ -369,7 +361,17 @@ impl Agents {
                 command = command.gemini_cli(file);
                 Some(dir)
             }
-            _ => None,
+            Kind::Antigravity => {
+                if !declaration
+                    .args
+                    .iter()
+                    .any(|arg| arg == PROCESS_PER_SESSION)
+                {
+                    command = command.arg(PROCESS_PER_SESSION);
+                }
+                None
+            }
+            Kind::ClaudeAgent | Kind::Other => None,
         };
         let agent = Agent::start(command)
             .await

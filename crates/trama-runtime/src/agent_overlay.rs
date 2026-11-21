@@ -1,13 +1,13 @@
-//! O Trama por cima dos agentes ACP (I48, I49, I52, I61 a I63, ADR 0006): o que a sessão da thread
+//! O Trama por cima dos agentes ACP (I48, I49, I52, I61 a I63, I66, ADR 0006): o que a sessão da thread
 //! leva para o agente valer o conjunto de hooks e de servidores MCP que o Trama calcula, sem nada
 //! conectar duas vezes. O Claude Agent tem a sobreposição dele, em [`crate::claude_overlay`].
 //!
 //! - **Gemini CLI:** os hooks traduzidos no arquivo de settings de sistema ([`crate::gemini`]) e
 //!   os servidores do conjunto que ele não conecta sozinho, pelo nome ou pelo endpoint, lendo as
 //!   settings de sistema, as da pessoa e as do workspace dele (I62).
-//! - **Antigravity:** só os servidores stdio que ele não conecta sozinho, lendo o `mcp_config`
-//!   global e o do workspace (I63). Um servidor http pede o `--process-per-session`; sem ele nos
-//!   `args` do agente, fica de fora, com um aviso.
+//! - **Antigravity:** os servidores stdio e http que ele não conecta sozinho, pelo nome ou pelo
+//!   endpoint, lendo o `mcp_config` global e o do workspace (I63, I66). Ele sobe sempre com o
+//!   `--process-per-session` ([`crate::agents`]), que faz ele anunciar o transporte http.
 //! - **Outros agentes:** todos os servidores do conjunto, os de plugin inclusive, sem hooks.
 
 use std::collections::HashSet;
@@ -117,7 +117,7 @@ impl Assembly {
                 overlay.hooks_left_out = translated.left_out;
                 translated.servers
             }
-            Kind::Antigravity { .. } => {
+            Kind::Antigravity => {
                 let mut known = KnownServers::default();
                 let global = self
                     .home
@@ -134,37 +134,24 @@ impl Assembly {
             Kind::ClaudeAgent | Kind::Other => KnownServers::default(),
         };
         if let Some(list) = &self.servers {
-            self.servers(list, &known, &mut overlay);
+            servers(list, &known, &mut overlay);
         }
         overlay
     }
+}
 
-    /// Os servidores do conjunto que vão no `session/new`: os que o agente não conecta sozinho.
-    fn servers(&self, list: &McpList, known: &KnownServers, overlay: &mut Overlay) {
-        overlay.left_out.clone_from(&list.problems);
-        if !list.enabled {
-            return;
-        }
-        for server in list.servers.iter().filter(|server| !known.has(server)) {
-            if let (
-                Kind::Antigravity {
-                    process_per_session: false,
-                },
-                McpEndpoint::Http { .. },
-            ) = (&self.kind, &server.endpoint)
-            {
-                overlay.left_out.push(format!(
-                    "o servidor MCP `{}` fica fora do Antigravity, que só aceita um servidor http \
-                     com o `--process-per-session` nos `args` do agente",
-                    server.name
-                ));
-                continue;
-            }
-            overlay
-                .servers
-                .push(acp_server(&server.name, &server.endpoint));
-        }
+/// Os servidores do conjunto que vão no `session/new`: os que o agente não conecta sozinho.
+fn servers(list: &McpList, known: &KnownServers, overlay: &mut Overlay) {
+    overlay.left_out.clone_from(&list.problems);
+    if !list.enabled {
+        return;
     }
+    overlay.servers.extend(
+        list.servers
+            .iter()
+            .filter(|server| !known.has(server))
+            .map(|server| acp_server(&server.name, &server.endpoint)),
+    );
 }
 
 /// Os servidores MCP que um agente conecta sozinho, das settings dele: os nomes e os endpoints.

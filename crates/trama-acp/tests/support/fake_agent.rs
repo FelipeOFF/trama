@@ -83,6 +83,14 @@ enum Step {
     Response(Value),
     /// Sai na hora com este código, sem responder nada, como um processo que morre.
     Exit(u8),
+    /// Segue os passos de `then` se o processo subiu com o argumento `arg`, senão os de
+    /// `otherwise`, como um agente que muda o que anuncia por uma flag.
+    IfArg {
+        arg: String,
+        then: Vec<Self>,
+        #[serde(default)]
+        otherwise: Vec<Self>,
+    },
 }
 
 fn main() -> ExitCode {
@@ -216,6 +224,18 @@ impl FakeAgent {
             }
             Step::Response(id) => return self.response(&id),
             Step::Exit(code) => return Ok(Some(ExitCode::from(code))),
+            Step::IfArg {
+                arg,
+                then,
+                otherwise,
+            } => {
+                let launched_with = std::env::args_os().skip(2).any(|given| given == *arg);
+                for step in if launched_with { then } else { otherwise } {
+                    if let Some(code) = self.run(step)? {
+                        return Ok(Some(code));
+                    }
+                }
+            }
         }
         Ok(None)
     }
