@@ -27,7 +27,7 @@ use serde_json::{Map, Value};
 
 use crate::{providers, regular_file};
 
-pub use live::{LiveSettings, Rejected};
+pub use live::{Changed, LiveSettings, Rejected};
 pub use schema::{SCHEMA, Scope, SettingsSchema};
 
 /// O nome do arquivo de settings, no diretório da instância e no `.trama` do workspace.
@@ -171,6 +171,17 @@ impl Settings {
             (Some(scope), Some(file)) => Origin::File(scope, file.clone()),
             _ => Origin::Given,
         })
+    }
+
+    /// As settings com a camada do arquivo `file` trocada por `values`.
+    #[must_use]
+    pub(crate) fn replacing(mut self, file: &Path, values: &Map<String, Value>) -> Self {
+        for layer in &mut self.layers {
+            if layer.file.as_deref() == Some(file) {
+                values.clone_into(&mut layer.values);
+            }
+        }
+        self
     }
 
     /// As settings com `value` na chave, na frente dos arquivos, como uma flag do CLI.

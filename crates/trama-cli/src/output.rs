@@ -10,7 +10,8 @@ use serde_json::{Value, json};
 use trama_core::external::ExternalEvent;
 use trama_core::{
     CompactionMethod, ContentBlock, HookEvent, HookNotice, HookNoticeKind, Message, QueuedMessage,
-    Role, StopReason, ThreadId, Timestamp, TokenUsage, Turn, TurnState,
+    Role, SettingsChange, SettingsChangeScope, StopReason, ThreadId, Timestamp, TokenUsage, Turn,
+    TurnState,
 };
 use trama_runtime::{OpenWarning, SyncWarning, TurnEvent, WorkspaceOpened};
 
@@ -177,6 +178,12 @@ impl<O: Write, E: Write> Output<O, E> {
                     self.note(format_args!(
                         "aviso: {problem}; o Trama segue com as settings que valiam antes"
                     ));
+                }
+            }
+            TurnEvent::SettingsChanged(change) => {
+                self.close_line();
+                for line in settings_change(change) {
+                    self.note(line);
                 }
             }
             TurnEvent::HooksLeftOut { problems } => {
@@ -558,6 +565,35 @@ pub fn hook_notice(notice: &HookNotice) -> String {
         "hook {}{subject} `{}` {done}{text}",
         notice.event, notice.hook
     )
+}
+
+/// O aviso de uma mudança nos hooks ou nos servidores MCP (I46), uma linha por chave, com o valor
+/// novo, que mostra o comando que vai rodar.
+pub fn settings_change(change: &SettingsChange) -> Vec<String> {
+    let scope = match change.scope {
+        SettingsChangeScope::Instance => "da instância",
+        SettingsChangeScope::Workspace => "do workspace",
+    };
+    let barred = if change.barred {
+        ", e um hook ConfigChange barrou a mudança"
+    } else {
+        ""
+    };
+    let file = change.file.display();
+    change
+        .keys
+        .iter()
+        .map(|changed| match &changed.value {
+            Some(value) => format!(
+                "settings: {} mudou no arquivo {scope} {file}{barred}: {value}",
+                changed.key
+            ),
+            None => format!(
+                "settings: {} saiu do arquivo {scope} {file}{barred}",
+                changed.key
+            ),
+        })
+        .collect()
 }
 
 /// Como a thread foi compactada, em poucas palavras.

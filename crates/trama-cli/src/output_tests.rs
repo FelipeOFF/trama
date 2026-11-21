@@ -6,8 +6,9 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use trama_core::{
-    CompactionMethod, FailureCategory, HookEvent, HookNotice, HookNoticeKind, ModelRef, RunnerId,
-    StopReason, ThreadId, Timestamp, TokenUsage, Turn, TurnId, TurnState,
+    ChangedSetting, CompactionMethod, FailureCategory, HookEvent, HookNotice, HookNoticeKind,
+    ModelRef, RunnerId, SettingsChange, SettingsChangeScope, StopReason, ThreadId, Timestamp,
+    TokenUsage, Turn, TurnId, TurnState,
 };
 
 use trama_core::CheckoutId;
@@ -567,5 +568,50 @@ fn a_queued_message_shows_what_the_prompt_hooks_did_before_the_queue_note() {
              · a thread {thread} tem um turno aberto: a mensagem ficou na fila, e quem executa o \
              turno a lê na próxima pausa\n"
         )
+    );
+}
+
+/// Uma mudança nos hooks e nos servidores MCP do arquivo do workspace.
+fn settings_change(barred: bool) -> SettingsChange {
+    SettingsChange {
+        file: PathBuf::from("/ws/.trama/settings.json"),
+        scope: SettingsChangeScope::Workspace,
+        keys: vec![
+            ChangedSetting {
+                key: "hooks.PreToolUse".to_owned(),
+                value: Some(json!([{ "hooks": [{ "type": "command", "command": "./x.sh" }] }])),
+            },
+            ChangedSetting {
+                key: "mcp.servers.docs".to_owned(),
+                value: None,
+            },
+        ],
+        barred,
+    }
+}
+
+#[test]
+fn a_settings_change_shows_each_key_with_the_new_command_on_its_own_line() {
+    let mut output = output(false);
+
+    output.event(&text("Lendo"));
+    output.event(&TurnEvent::SettingsChanged(settings_change(false)));
+    output.event(&TurnEvent::SettingsChanged(SettingsChange {
+        file: PathBuf::from("/inst/settings.json"),
+        scope: SettingsChangeScope::Instance,
+        keys: vec![ChangedSetting {
+            key: "disableAllHooks".to_owned(),
+            value: Some(json!(true)),
+        }],
+        barred: true,
+    }));
+
+    assert_eq!(
+        shown(&output).1,
+        "· settings: hooks.PreToolUse mudou no arquivo do workspace /ws/.trama/settings.json: \
+         [{\"hooks\":[{\"type\":\"command\",\"command\":\"./x.sh\"}]}]\n\
+         · settings: mcp.servers.docs saiu do arquivo do workspace /ws/.trama/settings.json\n\
+         · settings: disableAllHooks mudou no arquivo da instância /inst/settings.json, e um hook \
+         ConfigChange barrou a mudança: true\n"
     );
 }

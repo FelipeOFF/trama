@@ -487,7 +487,7 @@ fn sensitive(names: &[String]) -> bool {
 }
 
 /// O valor do caminho `at` com os valores que podem trazer um token trocados por [`REDACTED`].
-fn redacted(at: &[String], value: Value) -> Value {
+pub fn redacted(at: &[String], value: Value) -> Value {
     let inner = |name: &str| [at, &[name.to_owned()]].concat();
     match value {
         Value::String(_) if sensitive(at) => Value::String(REDACTED.to_owned()),

@@ -398,6 +398,11 @@ fn block_text(block: &ContentBlock) -> Option<String> {
             format!("[{label}] {}", content.trim_end_matches('\n'))
         }
         ContentBlock::Hook(notice) => format!("[{}]", crate::output::hook_notice(notice)),
+        ContentBlock::Settings(change) => crate::output::settings_change(change)
+            .iter()
+            .map(|line| format!("[{line}]"))
+            .collect::<Vec<_>>()
+            .join("\n"),
         ContentBlock::External(_) => return None,
     };
     Some(text)

@@ -25,6 +25,7 @@ use trama_hooks::Firing;
 use trama_llm::CancellationToken;
 
 use crate::hooks::reminder;
+use crate::instruction_hooks;
 use crate::round::TurnContext;
 use crate::runtime::Inner;
 use crate::transcript;
@@ -35,12 +36,13 @@ use crate::{Runtime, RuntimeError};
 /// interativo.
 const END_REASON: &str = "other";
 
-/// As threads que este processo começou a executar, com o lugar de cada uma, e as que esperam o
-/// `SessionStart` de uma compactação nativa.
+/// As threads que este processo começou a executar, com o lugar de cada uma, as que esperam o
+/// `SessionStart` de uma compactação nativa e os arquivos de instruções que cada uma leu.
 #[derive(Debug, Default)]
 pub struct Sessions {
     started: Mutex<HashMap<ThreadId, Place>>,
     compacted: Mutex<HashSet<ThreadId>>,
+    instructions: Mutex<HashMap<ThreadId, instruction_hooks::Seen>>,
 }
 
 /// Onde a thread começou: o checkout dela e a raiz do workspace de onde vêm as settings.
@@ -71,13 +73,37 @@ impl Sessions {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .retain(|thread| !threads.contains(thread));
+        self.instructions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|thread, _| !threads.contains(thread));
     }
 
-    /// Esquece as threads começadas e devolve cada uma com o lugar dela.
+    /// Esquece as threads começadas, com os arquivos de instruções que elas leram, e devolve cada
+    /// uma com o lugar dela.
     fn end(&self) -> Vec<(ThreadId, Place)> {
+        self.instructions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
         std::mem::take(&mut *self.started.lock().unwrap_or_else(PoisonError::into_inner))
             .into_iter()
             .collect()
+    }
+
+    /// Os arquivos de instruções do turno que entraram ou mudaram desde o último turno da thread
+    /// no processo; todos no primeiro.
+    pub fn fresh_instructions(
+        &self,
+        thread: ThreadId,
+        files: Vec<instruction_hooks::Loaded>,
+    ) -> Vec<instruction_hooks::Loaded> {
+        self.instructions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(thread)
+            .or_default()
+            .fresh(files)
     }
 
     /// Marca que a thread teve uma compactação nativa, cujo `SessionStart` vem na rodada seguinte.

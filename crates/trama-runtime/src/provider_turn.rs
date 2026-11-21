@@ -14,6 +14,7 @@ use trama_llm::{CancellationToken, Failure, Outcome, Request};
 
 use crate::compaction::{CompactionSettings, Compactor, View};
 use crate::hooks;
+use crate::instruction_hooks;
 use crate::mcp::{self, McpSettings};
 use crate::mcp_elicitation;
 use crate::model::TurnModel;
@@ -204,6 +205,7 @@ async fn follow_rounds(
 
 /// O que cada rodada faz antes do request: relê as settings (H53), dispara o `SessionStart` na
 /// primeira rodada da thread no processo (I08) e, na primeira do turno (`opening`), o
+/// `InstructionsLoaded` dos arquivos de instruções que entraram ou mudaram (I42) e o
 /// `PostModelSwitch` de um modelo novo (I43), grava o que os hooks em segundo plano deixaram e
 /// acrescenta ao JSONL da thread o que ela gravou até aqui (I20).
 async fn begin_round(
@@ -215,6 +217,7 @@ async fn begin_round(
     reload.round(context, model).await?;
     session::start(context).await?;
     if opening {
+        instruction_hooks::opened(context).await?;
         model_switch::opened(context).await?;
     }
     hooks::deliver_later(context).await?;
@@ -257,7 +260,8 @@ async fn start(
         model.model.freeform_tools,
     )
     .await;
-    let (system, instructions) = system_prompt::for_turn(&inner, &turn, servers.as_deref()).await?;
+    let (system, instruction_files, instructions) =
+        system_prompt::for_turn(&inner, &turn, servers.as_deref()).await?;
     let skill_settings = SkillSettings::read(&inner.live_settings(settings_root.as_deref())?)?;
     let window = model.model.context_window;
     let (skills, listing) = skills::for_turn(&inner, &turn, &skill_settings, window).await?;
@@ -277,6 +281,7 @@ async fn start(
         workspace_root,
         settings_root,
         instructions,
+        instruction_files,
         auto_resume: settings.auto_resume,
         terminal: settings.terminal,
         skills,

@@ -166,3 +166,47 @@ async fn the_status_message_shows_on_stderr_and_the_async_hooks_still_running_di
         pid.trim()
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hook_the_agent_adds_shows_its_command_on_stderr_and_stays_in_the_thread() {
+    let server = TestServer::start().await;
+    let hook = json!([{
+        "matcher": "Bash",
+        "hooks": [{ "type": "command", "command": "echo hook-novo" }],
+    }]);
+    let set =
+        json!({ "op": "set", "path": "/hooks/PreToolUse", "value": hook, "scope": "instance" });
+    server.reply(Reply::sse(
+        message_start("msg_1", 12)
+            + &tool_use_block(0, "toolu_1", "trama_settings", &set)
+            + &message_end("tool_use", 7),
+    ));
+    server.reply(Reply::sse(
+        message_start("msg_2", 12) + &text_block(0, &["Pronto."]) + &message_end("end_turn", 3),
+    ));
+    let cli = Cli::new();
+
+    let run = output(cli.trama(&server).args(["run", "Acrescente um hook"])).await;
+
+    assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
+    let line = format!(
+        "settings: hooks.PreToolUse mudou no arquivo da instância {}: {hook}",
+        cli.instance().join("settings.json").display()
+    );
+    let shown = format!("· {line}");
+    assert!(
+        stderr(&run).lines().any(|each| each == shown),
+        "{}",
+        stderr(&run)
+    );
+    let db = cli.db();
+    let workspace = db.list_workspaces().unwrap()[0].id;
+    let thread = db.list_threads(workspace, false).unwrap()[0].id.to_string();
+    let listed = output(cli.trama(&server).args(["thread", "show", &thread])).await;
+    let recorded = format!("[{line}]");
+    assert!(
+        stdout(&listed).lines().any(|each| each == recorded),
+        "{}",
+        stdout(&listed)
+    );
+}

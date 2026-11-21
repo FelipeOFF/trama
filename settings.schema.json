@@ -254,7 +254,7 @@
         },
         "ConfigChange": {
           "$ref": "#/$defs/hook_event",
-          "description": "Aceito; ainda não dispara."
+          "description": "Quando uma rodada de um turno de provider percebe que o arquivo de settings da instância ou o do workspace da thread mudou para outra versão que vale, pela `trama_settings`, por uma edição do agente ou da pessoa, com o `source`, que o matcher casa (`user_settings` no arquivo da instância e `project_settings` no do workspace), e o `file_path`. Decidem os hooks da versão de antes da mudança. Um bloqueio mantém a versão anterior do arquivo, com um aviso no stderr, até o arquivo mudar de novo. Os arquivos do Claude Code não disparam."
         },
         "WorktreeCreate": {
           "$ref": "#/$defs/hook_event",
@@ -266,7 +266,7 @@
         },
         "InstructionsLoaded": {
           "$ref": "#/$defs/hook_event",
-          "description": "Aceito; ainda não dispara."
+          "description": "No primeiro turno de provider da thread no processo, para cada arquivo de instruções que o prompt de sistema leva, com `load_reason` `session_start`; nos turnos seguintes, que releem os arquivos, só para o que entrou ou cujo texto mudou, com o mesmo motivo. Também para cada instrução aninhada que uma tool anexa ao resultado, com `nested_traversal` e o arquivo tocado em `trigger_file_path`. O matcher casa o `load_reason`. Leva o `file_path` e o `memory_type`: `User` nos arquivos pessoais e `Project` nos do projeto e nos aninhados. Só observa: o que o hook responde não muda nada."
         },
         "CwdChanged": {
           "$ref": "#/$defs/hook_event",

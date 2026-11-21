@@ -6,9 +6,10 @@ use trama_core::external::{
     ExternalBlock, ExternalContent, ExternalMessage, MessageKind, Notice, NoticeSeverity,
 };
 use trama_core::{
-    CheckoutId, Compaction, CompactionContent, CompactionId, ContentBlock, FailureCategory,
-    Message, MessageId, ModelRef, MutationVersion, NativeCompaction, Reasoning, RemovedCall, Role,
-    RunnerId, Thread, ThreadId, Timestamp, TruncatedCall, Turn, TurnId, TurnState, WorkspaceId,
+    ChangedSetting, CheckoutId, Compaction, CompactionContent, CompactionId, ContentBlock,
+    FailureCategory, Message, MessageId, ModelRef, MutationVersion, NativeCompaction, Reasoning,
+    RemovedCall, Role, RunnerId, SettingsChange, SettingsChangeScope, Thread, ThreadId, Timestamp,
+    TruncatedCall, Turn, TurnId, TurnState, WorkspaceId,
 };
 use trama_runtime::{Transcript, TurnRecord};
 
@@ -373,4 +374,35 @@ fn a_marker_over_an_earlier_turn_opens_its_turn_and_a_cipher_is_not_shown() {
     assert_eq!(compactions[1]["removed"], json!([]));
     assert_eq!(compactions[1]["truncated"], json!([]));
     assert_eq!(json["turns"][0]["compactions"], json!([]));
+}
+
+#[test]
+fn a_settings_change_shows_one_labelled_line_per_key() {
+    let change = ContentBlock::Settings(SettingsChange {
+        file: "/ws/.trama/settings.json".into(),
+        scope: SettingsChangeScope::Workspace,
+        keys: vec![
+            ChangedSetting {
+                key: "hooks.Stop".to_owned(),
+                value: Some(json!([{ "hooks": [{ "type": "command", "command": "./x.sh" }] }])),
+            },
+            ChangedSetting {
+                key: "disableAllHooks".to_owned(),
+                value: None,
+            },
+        ],
+        barred: false,
+    });
+    let shown = transcript(TurnState::Streaming, vec![(Role::User, vec![change])]);
+
+    let text = transcript_text(&shown, None);
+
+    assert!(
+        text.ends_with(
+            "pessoa:\n[settings: hooks.Stop mudou no arquivo do workspace \
+             /ws/.trama/settings.json: [{\"hooks\":[{\"type\":\"command\",\"command\":\"./x.sh\"}]}]]\n\
+             [settings: disableAllHooks saiu do arquivo do workspace /ws/.trama/settings.json]\n"
+        ),
+        "{text}"
+    );
 }

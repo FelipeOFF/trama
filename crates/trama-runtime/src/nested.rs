@@ -41,6 +41,17 @@ pub struct Found {
     real: PathBuf,
     shown: String,
     text: String,
+    /// Onde ele está e o arquivo tocado que o trouxe.
+    attached: Attached,
+}
+
+/// Uma instrução aninhada que entrou no resultado de uma tool.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Attached {
+    /// O arquivo, na pasta em que foi achado.
+    pub path: PathBuf,
+    /// O arquivo que a tool tocou, numa pasta abaixo da dele.
+    pub trigger: PathBuf,
 }
 
 impl NestedInstructions {
@@ -73,17 +84,18 @@ impl NestedInstructions {
             .map_or_else(Vec::new, |shared| shared.candidates(touched))
     }
 
-    /// Anexa os candidatos quando o executor aceita o resultado da tool.
-    pub(crate) fn attach(&self, output: String, candidates: Vec<Found>) -> String {
+    /// Anexa os candidatos quando o executor aceita o resultado da tool e devolve o resultado com
+    /// eles e os que entraram.
+    pub(crate) fn attach(&self, output: String, candidates: Vec<Found>) -> (String, Vec<Attached>) {
         let Some(shared) = &self.0 else {
-            return output;
+            return (output, Vec::new());
         };
         let found = shared.delivered(candidates);
         if found.is_empty() {
-            return output;
+            return (output, Vec::new());
         }
         let mut attached = format!("{output}\n\n<nested-instructions>\n{INTRO}\n");
-        for file in found {
+        for file in &found {
             let _ = write!(
                 attached,
                 "\n<instructions path=\"{}\">\n{}\n</instructions>\n",
@@ -91,7 +103,10 @@ impl NestedInstructions {
             );
         }
         attached.push_str("</nested-instructions>");
-        attached
+        (
+            attached,
+            found.into_iter().map(|file| file.attached).collect(),
+        )
     }
 }
 
@@ -110,15 +125,16 @@ impl Shared {
             folders.reverse();
             for dir in folders {
                 if seen.insert(dir.to_path_buf()) {
-                    found.extend(self.first_in(dir));
+                    found.extend(self.first_in(dir, file));
                 }
             }
         }
         found
     }
 
-    /// O primeiro arquivo não vazio confinado ao repositório da pasta, ou ao checkout.
-    fn first_in(&self, dir: &Path) -> Option<Found> {
+    /// O primeiro arquivo não vazio confinado ao repositório da pasta, ou ao checkout, que o
+    /// arquivo tocado `trigger` trouxe.
+    fn first_in(&self, dir: &Path, trigger: &Path) -> Option<Found> {
         let boundary = dir
             .ancestors()
             .find(|ancestor| self.project_roots.contains(*ancestor))?;
@@ -133,6 +149,10 @@ impl Shared {
                 real: file.real,
                 shown: shown.display().to_string(),
                 text,
+                attached: Attached {
+                    path: dir.join(name),
+                    trigger: trigger.to_path_buf(),
+                },
             })
         })
     }
