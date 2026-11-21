@@ -30,7 +30,8 @@ pub const SECTION: &str = "mcp";
 pub struct McpSettings {
     /// O `mcp.enabled`.
     pub enabled: bool,
-    /// Os servidores de `mcp.servers`, em ordem de nome.
+    /// Os servidores de `mcp.servers`, em ordem de nome, cada um com a entrada inteira do arquivo
+    /// mais forte que o declara, sem mesclar campos com a dos outros arquivos (I27).
     pub servers: Vec<ServerConfig>,
     pub timeouts: Timeouts,
     /// Os servidores declarados que ficam de fora, como um SSE, cada um com o arquivo e o
@@ -72,8 +73,8 @@ impl McpSettings {
         };
         for name in settings.keys(&format!("{SECTION}.servers")) {
             let path = [SECTION, "servers", name.as_str()];
-            if let Some(declaration) = settings.get_at::<Value>(&path)? {
-                read.declare(&path, &declaration, settings.origin(&path))?;
+            if let Some((declaration, file)) = settings.strongest_at(&path) {
+                read.declare(&path, declaration, file)?;
             }
         }
         Ok(read)

@@ -132,7 +132,7 @@ Os servidores de `mcp.servers` valem no turno de provider, no formato do `mcpSer
 - **SSE e WebSocket:** um servidor `sse` ou `ws` fica de fora, e o `trama run` e o `trama settings check` avisam. O transporte SSE antigo saiu do MCP; troque por `http` quando o servidor também fala Streamable HTTP.
 - **OAuth:** um servidor que responde 401 sem um `Authorization` nos `headers` pede OAuth, que o Trama ainda não tem (issue #76). Ele fica indisponível, e o motivo, que o modelo vê na busca, aponta a issue. Um 401 com o `Authorization` declarado quer dizer que o servidor recusou o token.
 
-Como o resto das settings, `mcp.servers.<id>` no arquivo do workspace se mescla campo a campo com o mesmo id da instância, e `null` tira o servidor. O `trama run` confia no workspace, como o `claude -p`: os servidores do arquivo do workspace sobem sem pergunta.
+Diferente do resto das settings, `mcp.servers.<id>` não se mescla campo a campo: num nome que os dois arquivos declaram, vale inteira a entrada do workspace, como no Claude Code, e nenhum campo da entrada da instância passa para ela. Um `null` no workspace tira o servidor. O `trama run` confia no workspace, como o `claude -p`: os servidores do arquivo do workspace sobem sem pergunta.
 
 ## Chaves
 
@@ -206,7 +206,7 @@ Escopo **instância** quer dizer que a chave só vale no arquivo da instância; 
 | `mcp.http_idle_timeout_ms` | inteiro ≥ 0 | `300000` | instância e workspace | Quanto a chamada de uma tool de um servidor http espera sem resposta nem progresso, em milissegundos; cada notificação de progresso recomeça a contagem, e a chamada inteira não tem teto. 0 é sem prazo. |
 | `mcp.max_reconnects` | inteiro ≥ 0 | `5` | instância e workspace | Quantas vezes seguidas o Trama tenta reconectar um servidor que caiu depois de conectar, com espera de 1 s, que dobra a cada tentativa. 0 não reconecta. |
 | `mcp.request_timeout_ms` | inteiro ≥ 0 | `60000` | instância e workspace | Quanto cada request ao servidor que não é a chamada de uma tool, como a listagem das tools, espera a resposta, em milissegundos. 0 é sem prazo. |
-| `mcp.servers` | objeto: `<id>` → objeto | `{}` | instância e workspace | Os servidores MCP, pelo nome. Cada um conecta em paralelo quando o runtime começa a thread, sem segurar o primeiro request, e morre quando o processo do Trama sai. O nome entra no id das tools, `<nome>__<tool>`, e precisa ter uma letra ou um número ASCII. |
+| `mcp.servers` | objeto: `<id>` → objeto | `{}` | instância e workspace | Os servidores MCP, pelo nome. Cada um conecta em paralelo quando o runtime começa a thread, sem segurar o primeiro request, e morre quando o processo do Trama sai. O nome entra no id das tools, `<nome>__<tool>`, e precisa ter uma letra ou um número ASCII. Num nome que o workspace e a instância declaram, vale inteira a entrada do workspace, sem mesclar campos. |
 | `mcp.servers.<id>` | objeto | — | instância e workspace | Um servidor MCP, no formato do `mcpServers` do Claude Code: stdio, com o comando que o sobe, os argumentos e o ambiente extra, ou http, com o endereço e os headers. |
 | `mcp.servers.<id>.args` | lista de texto | `[]` | instância e workspace | Os argumentos do comando. |
 | `mcp.servers.<id>.command` | texto | nenhum; obrigatório no stdio | instância e workspace | O executável do servidor stdio: um caminho, ou um nome procurado no PATH do processo do Trama. |

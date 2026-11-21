@@ -7,6 +7,8 @@
 
 mod common;
 
+use std::fs;
+
 use common::anthropic::{message_end, message_start, text_block};
 use common::mcp::{FakeServer, HttpFakeServer, instance_settings};
 use common::{Env, Reply, TestServer, finish, tool_use_block};
@@ -740,4 +742,35 @@ async fn a_server_over_sse_or_websocket_is_left_out_with_a_warning() {
         "{:?}",
         offered(&server, 0)
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_of_the_workspace_replaces_the_whole_entry_of_the_instance_with_its_name() {
+    let server = TestServer::start().await;
+    calls(&server, "search_mcp_tools", &json!({"query": ""}));
+    let env = Env::new(&server).await;
+    let fake = FakeServer::new().tool("echo", "Echoes.", json!({"type": "object"}));
+    instance_settings(
+        &env.instance(),
+        &json!({"mcp": {"servers": {"fake": {
+            "type": "http",
+            "url": "http://127.0.0.1:9/mcp",
+            "env": {"DA_INSTANCIA": "sim"},
+        }}}}),
+    );
+    let workspace = env.project().join(".trama");
+    fs::create_dir_all(&workspace).unwrap();
+    fs::write(
+        workspace.join("settings.json"),
+        json!({"mcp": {"servers": {"fake": fake.entry()}}}).to_string(),
+    )
+    .unwrap();
+
+    finish(env.start("Busque").await).await;
+
+    let (content, is_error) = result(&server, 1);
+    assert!(!is_error, "{content}");
+    assert!(content.contains("### `fake__echo`"), "{content}");
+    let launched = &fake.launches()[0];
+    assert!(launched["env"].get("DA_INSTANCIA").is_none(), "{launched}");
 }

@@ -336,7 +336,7 @@
           "x-key": "id",
           "additionalProperties": { "$ref": "#/$defs/mcp_server" },
           "default": {},
-          "description": "Os servidores MCP, pelo nome. Cada um conecta em paralelo quando o runtime começa a thread, sem segurar o primeiro request, e morre quando o processo do Trama sai. O nome entra no id das tools, `<nome>__<tool>`, e precisa ter uma letra ou um número ASCII."
+          "description": "Os servidores MCP, pelo nome. Cada um conecta em paralelo quando o runtime começa a thread, sem segurar o primeiro request, e morre quando o processo do Trama sai. O nome entra no id das tools, `<nome>__<tool>`, e precisa ter uma letra ou um número ASCII. Num nome que o workspace e a instância declaram, vale inteira a entrada do workspace, sem mesclar campos."
         },
         "connect_timeout_ms": {
           "type": ["integer", "null"],
