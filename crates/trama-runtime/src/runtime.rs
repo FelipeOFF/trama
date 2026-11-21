@@ -25,10 +25,12 @@ use crate::provider_turn::TurnSettings;
 use crate::providers::Providers;
 use crate::references;
 use crate::secrets::Secrets;
+use crate::session::Sessions;
 use crate::settings::{self, LiveSettings};
 use crate::skill_command::{self, Target};
 use crate::thread_title::{SentModel, Titles};
 use crate::tools::ToolSet;
+use crate::transcript::Transcripts;
 use crate::turn::Cancel;
 use crate::turn_end;
 use crate::{
@@ -77,6 +79,10 @@ pub struct Inner {
     pub hooks: Arc<trama_hooks::Engine>,
     /// O cofre de segredos e o conjunto de redação que o banco aplica.
     pub secrets: Secrets,
+    /// O que o JSONL de cada thread já tem (I20).
+    pub transcripts: Transcripts,
+    /// As threads que o processo começou a executar, as sessões dos hooks (I08).
+    pub sessions: Sessions,
 }
 
 /// O workspace aberto num diretório.
@@ -182,6 +188,8 @@ impl Runtime {
                 mcp: McpThreads::default(),
                 hooks,
                 secrets,
+                transcripts: Transcripts::default(),
+                sessions: Sessions::default(),
             }),
         })
     }

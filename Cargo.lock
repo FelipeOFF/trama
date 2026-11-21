@@ -3448,6 +3448,7 @@ version = "0.1.0"
 dependencies = [
  "futures-util",
  "regex",
+ "reqwest",
  "rustix",
  "serde",
  "serde_json",
@@ -3525,6 +3526,7 @@ dependencies = [
  "base64",
  "futures-util",
  "ignore",
+ "jiff",
  "pty-process",
  "regex",
  "reqwest",

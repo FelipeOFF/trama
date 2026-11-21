@@ -97,7 +97,7 @@ async fn hooks_list_shows_each_hook_with_the_event_the_matcher_the_type_and_the_
              Stop\t*\tcommand `avisa`\tprojeto do Claude Code\t{project}\t\
              (igual ao do workspace: roda uma vez)\n\
              PostToolUse\tEdit|Write\tcommand `prettier --write`\tusuário do Claude Code\t{user}\n\
-             PostToolUse\tEdit|Write\thttp\tusuário do Claude Code\t{user}\n",
+             PostToolUse\tEdit|Write\thttp `http://127.0.0.1:1/x`\tusuário do Claude Code\t{user}\n",
             workspace = workspace.display(),
             instance = instance.display(),
             local = local.display(),

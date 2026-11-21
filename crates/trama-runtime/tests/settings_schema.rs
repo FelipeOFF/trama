@@ -74,7 +74,8 @@ async fn a_key_the_schema_does_not_describe_refuses_the_file_with_the_key_and_th
         (
             json!({ "modelo": "anthropic/x" }),
             "modelo",
-            "a chave não existe; as que valem são `$schema`, `agents`, `auto_resume`",
+            "a chave não existe; as que valem são `$schema`, `agents`, `allowedHttpHookUrls`, \
+             `auto_resume`",
         ),
         (
             json!({ "sandbox": { "enabled": true, "paths": ["/tmp"] } }),

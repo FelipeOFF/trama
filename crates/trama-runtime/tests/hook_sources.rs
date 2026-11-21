@@ -15,7 +15,7 @@ use common::anthropic::{message_end, message_start, text_block};
 use common::{Env, Reply, TestServer, finish, tool_use_block};
 use serde_json::{Value, json};
 use tempfile::TempDir;
-use trama_core::{StopReason, TurnState};
+use trama_core::{HookNoticeKind, StopReason, TurnState};
 use trama_runtime::TurnEvent;
 
 /// Um checkout com as settings do Trama e os arquivos do Claude Code, e um modelo que chama o
@@ -377,4 +377,104 @@ async fn the_same_hook_in_several_sources_runs_once() {
         .collect();
     ran.sort();
     assert_eq!(ran, ["exec", "shell", "shell"]);
+}
+
+/// Um hook `http` no servidor, que manda o HOME e o PATH nos headers.
+fn http(endpoint: &TestServer, path: &str) -> Value {
+    json!({
+        "type": "http",
+        "url": format!("{}{path}", endpoint.base_url()),
+        "headers": { "X-Home": "$HOME", "X-Path": "$PATH" },
+        "allowedEnvVars": ["HOME", "PATH"],
+    })
+}
+
+/// Os avisos de falha de hook que o turno mandou, com o hook e o texto.
+fn failures(events: &[TurnEvent]) -> Vec<(String, String)> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            TurnEvent::Hook(notice) if notice.kind == HookNoticeKind::Failed => {
+                Some((notice.hook.clone(), notice.text.clone()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_http_hook_lists_of_the_trama_and_of_the_claude_code_add_up_and_restrict_the_hooks() {
+    let scene = Scene::new().await;
+    let endpoint = TestServer::start().await;
+    endpoint.reply(Reply::text(200, ""));
+    endpoint.reply(Reply::text(200, ""));
+    let hooks = on_bash(&[
+        http(&endpoint, "/instancia"),
+        http(&endpoint, "/claude"),
+        http(&endpoint, "/fora"),
+    ]);
+    write(
+        &scene.instance(),
+        &json!({
+            "hooks": hooks,
+            "allowedHttpHookUrls": [format!("{}/instancia", endpoint.base_url())],
+        }),
+    );
+    write(
+        &scene.workspace(),
+        &json!({ "httpHookAllowedEnvVars": ["HOME"] }),
+    );
+    write(
+        &scene.user(),
+        &json!({ "allowedHttpHookUrls": ["HTTP://127.0.0.1:*/claude"] }),
+    );
+
+    let events = scene.terminal(&["true"]).await;
+
+    let mut paths: Vec<String> = endpoint
+        .requests()
+        .iter()
+        .map(|request| request.path.clone())
+        .collect();
+    paths.sort_unstable();
+    assert_eq!(paths, ["/claude", "/instancia"]);
+    let home = scene.env.home().display().to_string();
+    for request in endpoint.requests() {
+        assert_eq!(request.header("x-home"), Some(home.as_str()));
+        assert_eq!(request.header("x-path"), Some(""));
+    }
+    assert_eq!(
+        failures(&events),
+        [(
+            format!("{}/fora", endpoint.base_url()),
+            "a URL não casa com nenhum padrão do `allowedHttpHookUrls`".to_owned()
+        )]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_list_of_the_claude_code_that_is_not_a_list_of_texts_warns_and_counts_as_empty() {
+    let scene = Scene::new().await;
+    let endpoint = TestServer::start().await;
+    write(
+        &scene.instance(),
+        &json!({ "hooks": on_bash(&[http(&endpoint, "/hook")]) }),
+    );
+    write(
+        &scene.user(),
+        &json!({ "allowedHttpHookUrls": "http://127.0.0.1:*/*" }),
+    );
+
+    let events = scene.terminal(&["true"]).await;
+
+    assert!(endpoint.requests().is_empty());
+    assert_eq!(
+        left_out(&events),
+        [format!(
+            "o `allowedHttpHookUrls` em {} não vale: precisa ser uma lista de textos, e conta \
+             como uma lista vazia",
+            scene.user().display()
+        )]
+    );
+    assert_eq!(failures(&events).len(), 1, "{events:?}");
 }

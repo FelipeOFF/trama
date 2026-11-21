@@ -1,8 +1,10 @@
 //! As threads que já existem: o workspace de um diretório sem criar outro, a última thread do
-//! checkout, a lista do workspace e o transcript.
+//! checkout, a lista do workspace, o transcript e a remoção da thread.
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
 
 use trama_core::{Checkout, Thread, ThreadId, ThreadMetadata, ThreadStatus, WorkspaceId};
 use trama_db::{Db, DbError, Opened, Transcript, WorkspaceAvailability};
@@ -198,5 +200,38 @@ impl Runtime {
             .db
             .run(move |db| db.load_transcript(thread))
             .await
+    }
+
+    /// Apaga a thread com tudo o que é dela, e as filhas dela do mesmo jeito (H11): o transcript
+    /// no banco, o JSONL do `transcript_path` e a pasta dos arquivos da thread, com os textos de
+    /// hook acima do limite e as imagens dos servidores MCP (I20, I33 e I53 do grill do M4b). Uma
+    /// thread com um turno aberto, ou com uma filha com turno aberto, é recusada, e nada é
+    /// apagado. A sessão dos hooks da thread acaba sem o `SessionEnd`, e um arquivo que não sai
+    /// fica no disco, com um aviso no log.
+    pub async fn delete_thread(&self, thread: ThreadId) -> Result<(), RuntimeError> {
+        let deleted = self
+            .inner
+            .db
+            .run(move |db| db.delete_thread(thread))
+            .await?;
+        self.inner.sessions.forget(&deleted);
+        self.inner.transcripts.forget(&deleted).await;
+        for thread in deleted {
+            let transcript = self.inner.instance.transcript(thread);
+            removed(&transcript, fs::remove_file(&transcript));
+            let files = self.inner.instance.thread_files(thread);
+            removed(&files, fs::remove_dir_all(&files));
+        }
+        Ok(())
+    }
+}
+
+/// Avisa no log o arquivo ou a pasta da thread apagada que não saiu; o que já não existia não é
+/// um problema.
+fn removed(path: &Path, result: io::Result<()>) {
+    if let Err(error) = result
+        && error.kind() != io::ErrorKind::NotFound
+    {
+        tracing::warn!(%error, path = %path.display(), "a deleted thread left a file behind");
     }
 }

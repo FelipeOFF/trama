@@ -63,8 +63,8 @@ async fn list() -> Result<HookList, HooksError> {
     Ok(runtime.hooks(dir).await?)
 }
 
-/// Uma linha por hook: o evento, o matcher, o tipo, com o comando de um `command`, a origem e o
-/// arquivo, e de que hook ele é cópia, quando é.
+/// Uma linha por hook: o evento, o matcher, o tipo, com o comando de um `command` ou a URL de um
+/// `http`, a origem e o arquivo, e de que hook ele é cópia, quando é.
 fn list_text(list: &HookList) -> String {
     let mut text = String::new();
     for (index, sourced) in list.catalog.sourced().iter().enumerate() {
@@ -90,11 +90,11 @@ fn list_text(list: &HookList) -> String {
     text
 }
 
-/// O tipo do hook, com o comando de um `command`.
+/// O tipo do hook, com o comando de um `command` e a URL de um `http`.
 fn kind(sourced: &SourcedHook) -> String {
     let handler = &sourced.hook.handler;
     match handler.kind() {
-        "command" => format!("command `{}`", handler.label()),
+        kind @ ("command" | "http") => format!("{kind} `{}`", handler.label()),
         other => other.to_owned(),
     }
 }

@@ -299,6 +299,20 @@
       "default": [],
       "description": "Os servidores do `.mcp.json` do checkout que ficam de fora, pelo nome, como no Claude Code. Os nomes de todos os arquivos se somam, os das settings do Trama e os do `disabledMcpjsonServers` dos arquivos do Claude Code, e a recusa de qualquer um vale. Só tira servidores do `.mcp.json`: um servidor de mesmo nome de outra fonte continua valendo."
     },
+    "allowedHttpHookUrls": {
+      "type": ["array", "null"],
+      "items": { "type": "string" },
+      "x-scope": "instance_and_workspace",
+      "x-default": "nenhuma: qualquer URL roda",
+      "description": "Os padrões de URL dos hooks `http` que podem rodar, com `*` como curinga, que casa qualquer trecho, inclusive vazio e com `/` ou `:`. O padrão casa a URL inteira, como foi declarada no hook; o esquema e o host não diferenciam maiúsculas, e o ponto final do host (`example.com.`) não conta. Definida, só roda o hook `http` cuja URL casa um padrão: o outro não recebe nada e conta como uma falha dele, que deixa a ação seguir, salvo `onFailure: \"block\"`. As listas da instância, do workspace e, com `claude_code.enabled` ligada, as do `~/.claude/settings.json`, do `.claude/settings.json` e do `.claude/settings.local.json` se somam, e uma lista vazia sem padrão em outra fonte não deixa nenhum hook `http` rodar. Sem a chave em nenhuma fonte, qualquer URL roda."
+    },
+    "httpHookAllowedEnvVars": {
+      "type": ["array", "null"],
+      "items": { "type": "string" },
+      "x-scope": "instance_and_workspace",
+      "x-default": "nenhuma: vale o `allowedEnvVars` de cada hook",
+      "description": "As variáveis de ambiente que os `headers` dos hooks `http` podem expandir. Definida, um hook só expande a variável que está no `allowedEnvVars` dele e nesta lista, e as outras viram vazio. As listas da instância, do workspace e, com `claude_code.enabled` ligada, as dos arquivos do Claude Code se somam. Sem a chave em nenhuma fonte, vale o `allowedEnvVars` de cada hook."
+    },
     "claude_code": {
       "type": ["object", "null"],
       "x-scope": "instance_and_workspace",
@@ -308,7 +322,7 @@
         "enabled": {
           "type": ["boolean", "null"],
           "default": true,
-          "description": "Lê as fontes do Claude Code: os hooks e o `disableAllHooks` do `~/.claude/settings.json` e do `.claude/settings.json` e do `.claude/settings.local.json` do checkout, que se somam aos das settings do Trama e são relidos a cada rodada, os servidores MCP do `mcpServers` do `~/.claude.json`, de usuário e local do checkout, e do `.mcp.json` do checkout, e os plugins que o Claude Code instalou e habilitou. Desses arquivos o Trama só lê essas chaves, o `enabledPlugins`, o `disabledMcpjsonServers` e o `pluginConfigs`, sem conferir o resto contra este schema. Desligada, o Trama não lê esses arquivos nem carrega plugin nenhum, e só valem os servidores de `mcp.servers`."
+          "description": "Lê as fontes do Claude Code: os hooks, o `disableAllHooks`, o `allowedHttpHookUrls` e o `httpHookAllowedEnvVars` do `~/.claude/settings.json` e do `.claude/settings.json` e do `.claude/settings.local.json` do checkout, que se somam aos das settings do Trama e são relidos a cada rodada, os servidores MCP do `mcpServers` do `~/.claude.json`, de usuário e local do checkout, e do `.mcp.json` do checkout, e os plugins que o Claude Code instalou e habilitou. Desses arquivos o Trama só lê essas chaves, o `enabledPlugins`, o `disabledMcpjsonServers` e o `pluginConfigs`, sem conferir o resto contra este schema. Desligada, o Trama não lê esses arquivos nem carrega plugin nenhum, e só valem os servidores de `mcp.servers`."
         }
       }
     },
@@ -589,7 +603,7 @@
         },
         "onFailure": {
           "enum": ["continue", "block"],
-          "description": "O que uma falha do hook (não começar, outro código sem JSON, sinal, fim do prazo, saída inválida) faz: `continue` deixa seguir; `block` vale como o exit 2 do evento, menos no `Stop` e nos hooks em segundo plano."
+          "description": "O que uma falha do hook (não começar, outro código sem JSON, sinal, fim do prazo, saída inválida e, no `http`, outro status que não 2xx, falha de conexão ou URL fora do `allowedHttpHookUrls`) faz: `continue` deixa seguir; `block` vale como o exit 2 do evento, menos no `Stop` e nos hooks em segundo plano."
         },
         "timeout": {
           "type": "number",
@@ -610,17 +624,17 @@
         },
         "url": {
           "type": "string",
-          "description": "No `http`, o endereço que recebe a entrada por POST."
+          "description": "No `http`, a URL http ou https que recebe a entrada em JSON por POST, sem seguir redirects. Obrigatório no `http`."
         },
         "headers": {
           "type": "object",
           "additionalProperties": { "type": "string" },
-          "description": "No `http`, os headers do POST."
+          "description": "No `http`, os headers do POST. Os valores expandem `$NOME` e `${NOME}` das variáveis do `allowedEnvVars` que o `httpHookAllowedEnvVars` deixa, e as outras viram vazio. O `Content-Length` e o `Transfer-Encoding` são ignorados."
         },
         "allowedEnvVars": {
           "type": "array",
           "items": { "type": "string" },
-          "description": "No `http`, as variáveis que os headers podem citar."
+          "description": "No `http`, as variáveis de ambiente que os valores dos headers podem expandir. Elas vêm do ambiente do hook, sem as credenciais dos providers."
         },
         "server": {
           "type": "string",

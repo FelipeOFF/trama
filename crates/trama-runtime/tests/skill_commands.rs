@@ -370,6 +370,13 @@ async fn the_expansion_hook_sees_the_command_and_its_context_goes_with_the_promp
         received,
         json!({
             "session_id": thread.to_string(),
+            "transcript_path": project
+                .env
+                .instance()
+                .join("transcripts")
+                .join(format!("{thread}.jsonl"))
+                .display()
+                .to_string(),
             "cwd": fs::canonicalize(project.env.project()).unwrap().display().to_string(),
             "hook_event_name": "UserPromptExpansion",
             "expansion_type": "slash_command",

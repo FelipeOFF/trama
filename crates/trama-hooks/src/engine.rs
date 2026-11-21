@@ -21,7 +21,9 @@ use trama_core::{HookEvent, HookNotice, HookNoticeKind};
 use crate::background::{Background, Job, Later};
 use crate::contract;
 use crate::hook::{Handler, Hook, Run, SESSION_END_BUDGET, SESSION_END_MAX};
+use crate::http::{self, Call};
 use crate::outcome::{Heard, Outcome, Reply};
+use crate::policy::HttpPolicy;
 use crate::process::{self, Launch};
 use crate::rule::Place;
 
@@ -41,6 +43,7 @@ pub struct Engine {
     environment: Vec<(OsString, OsString)>,
     secrets: Vec<String>,
     background: Arc<Background>,
+    http: Arc<http::Lazy>,
 }
 
 // O ambiente e os segredos ficam de fora: o `Debug` do runtime aparece em logs e erros.
@@ -68,19 +71,24 @@ pub struct Tracked {
 /// Quem vê o `statusMessage` de cada hook quando ele começa a rodar.
 pub type StatusSink = Arc<dyn Fn(HookNotice) + Send + Sync>;
 
-/// A sessão em que um evento dispara: a thread, o checkout dela, a pasta dos textos grandes
-/// demais e quem vê os hooks rodando.
+/// A sessão em que um evento dispara: a thread, o checkout dela, o transcript, a pasta dos textos
+/// grandes demais e quem vê os hooks rodando.
 #[derive(Clone)]
 pub struct Session {
     /// O `session_id` dos hooks: o id da thread (I08).
     pub id: String,
     /// A raiz do checkout: o cwd do hook e o `CLAUDE_PROJECT_DIR`.
     pub root: PathBuf,
+    /// O JSONL da conversa, o `transcript_path` dos hooks (I20); sem ele, a entrada não tem o
+    /// campo.
+    pub transcript: Option<PathBuf>,
     /// A pasta da sessão, onde fica cada texto de hook acima do limite; sem ela, o texto é
     /// cortado.
     pub outputs: Option<PathBuf>,
     /// Quem vê o `statusMessage` enquanto o hook roda.
     pub status: Option<StatusSink>,
+    /// O que as settings deixam os hooks `http` fazer.
+    pub http: HttpPolicy,
 }
 
 impl fmt::Debug for Session {
@@ -89,21 +97,25 @@ impl fmt::Debug for Session {
             .debug_struct("Session")
             .field("id", &self.id)
             .field("root", &self.root)
+            .field("transcript", &self.transcript)
             .field("outputs", &self.outputs)
             .field("status", &self.status.is_some())
+            .field("http", &self.http)
             .finish()
     }
 }
 
 impl Session {
-    /// A sessão da thread `id`, com o checkout em `root`, sem pasta para os textos grandes demais
-    /// e sem ninguém vendo os hooks rodarem.
+    /// A sessão da thread `id`, com o checkout em `root`, sem transcript, sem pasta para os textos
+    /// grandes demais, sem ninguém vendo os hooks rodarem e sem limite nos hooks `http`.
     pub fn new(id: impl Into<String>, root: impl Into<PathBuf>) -> Self {
         Self {
             id: id.into(),
             root: root.into(),
+            transcript: None,
             outputs: None,
             status: None,
+            http: HttpPolicy::default(),
         }
     }
 }
@@ -210,6 +222,17 @@ impl Engine {
                         groups: None,
                     };
                     Reply::of(process::run(command, launch, input.clone(), limit, cancel).await)
+                }
+                Handler::Http(request) => {
+                    status(session, firing, hook, &self.secrets);
+                    let limit = budget.or_else(|| hook.timeout());
+                    let environment = of_hook(environment, hook);
+                    let call = Call {
+                        input,
+                        environment: &environment,
+                        policy: &session.http,
+                    };
+                    http::run(&self.http, request, call, limit, cancel).await
                 }
                 Handler::NotRun(_) => Reply::Skipped,
             };
@@ -366,6 +389,12 @@ fn status(session: &Session, firing: &Firing, hook: &Hook, secrets: &[String]) {
 fn input(session: &Session, firing: &Firing) -> Vec<u8> {
     let mut input = Map::new();
     input.insert("session_id".to_owned(), session.id.clone().into());
+    if let Some(transcript) = &session.transcript {
+        input.insert(
+            "transcript_path".to_owned(),
+            transcript.display().to_string().into(),
+        );
+    }
     input.insert("cwd".to_owned(), session.root.display().to_string().into());
     input.insert("hook_event_name".to_owned(), firing.event.as_str().into());
     input.extend(firing.fields.clone());

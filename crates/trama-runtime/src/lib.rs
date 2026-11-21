@@ -93,6 +93,14 @@
 //! resource lido do servidor antes de o prompt ser gravado, e um resource que não pôde ser lido
 //! recusa o prompt com [`RuntimeError::ResourceRefused`] (I39).
 //!
+//! A thread é a sessão dos hooks: o `session_id` é o id dela, e o `transcript_path` aponta para
+//! [`Instance::transcript`], um JSONL no formato do Claude Code que o processo que executa a thread
+//! acrescenta com as mensagens gravadas (I08, I20). No turno de provider, o `SessionStart`
+//! dispara quando o processo começa a executar a thread e depois de cada compactação, e o
+//! contexto dos hooks entra no request seguinte (I40). [`Runtime::close`] fecha o runtime com o
+//! `SessionEnd` de cada thread que ele executou, e [`Runtime::delete_thread`] apaga a thread com o
+//! JSONL e os arquivos dela.
+//!
 //! O crate é assíncrono, sobre tokio: o runtime precisa ser aberto e usado dentro de um runtime
 //! tokio.
 
@@ -133,6 +141,7 @@ mod reply;
 mod round;
 mod runtime;
 pub mod secrets;
+mod session;
 mod settings;
 mod settings_check;
 mod skill_command;
@@ -143,6 +152,7 @@ mod thread_title;
 mod threads;
 mod tool_batch;
 mod tools;
+mod transcript;
 mod turn;
 mod turn_end;
 
@@ -158,7 +168,10 @@ pub use claude_agent::PROVIDER as CLAUDE_AGENT;
 pub use compaction::{JEV_SETTING, METHOD_SETTING as COMPACTION_METHOD_SETTING};
 pub use credentials::{KEY_FILE_VAR, KeyFile};
 pub use error::RuntimeError;
-pub use hooks::{CLAUDE_CODE_SETTING, DISABLE_ALL_HOOKS_SETTING, HOOKS_SETTING, HookList};
+pub use hooks::{
+    ALLOWED_HTTP_HOOK_URLS_SETTING, CLAUDE_CODE_SETTING, DISABLE_ALL_HOOKS_SETTING, HOOKS_SETTING,
+    HTTP_HOOK_ALLOWED_ENV_VARS_SETTING, HookList,
+};
 pub use instance::Instance;
 pub use mcp::{DISABLED_MCPJSON_SERVERS_SETTING, McpList, SECTION as MCP_SETTING};
 pub use mcp_servers::McpTest;

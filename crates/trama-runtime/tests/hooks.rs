@@ -309,6 +309,64 @@ async fn a_deny_keeps_the_tool_from_running_and_the_model_gets_the_reason() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_http_hook_gets_the_call_by_post_and_its_json_denies_the_tool() {
+    let scene = Scene::new().await;
+    let endpoint = TestServer::start().await;
+    endpoint.reply(Reply::json(
+        200,
+        json!({ "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny",
+            "permissionDecisionReason": "rm é proibido",
+        } }),
+    ));
+    let url = format!("{}/hooks/pre", endpoint.base_url());
+    let ran = scene.scratch("ran");
+    scene.instance_hooks(&json!({ "PreToolUse": group("Bash", &[json!({
+        "type": "http",
+        "url": url,
+        "headers": { "X-Home": "$HOME", "X-Path": "$PATH" },
+        "allowedEnvVars": ["HOME"],
+    })]) }));
+
+    let command = format!("touch '{}'", ran.display());
+    let turned = scene.terminal(&command).await;
+
+    assert!(!ran.exists(), "a tool rodou");
+    assert_eq!(
+        turned.answer("toolu_1"),
+        Answer {
+            content: "A PreToolUse hook denied this tool call, so it did not run.\nReason: rm é \
+                      proibido"
+                .to_owned(),
+            is_error: true,
+        }
+    );
+    let requests = endpoint.requests();
+    assert_eq!(requests.len(), 1);
+    let request = &requests[0];
+    assert_eq!(
+        (request.method.as_str(), request.path.as_str()),
+        ("POST", "/hooks/pre")
+    );
+    let input = request.json();
+    assert_eq!(input["session_id"], turned.thread.to_string());
+    assert_eq!(input["tool_name"], "Bash");
+    assert_eq!(input["tool_input"], json!({ "command": command }));
+    let home = scene.env.home().display().to_string();
+    assert_eq!(request.header("x-home"), Some(home.as_str()));
+    assert_eq!(request.header("x-path"), Some(""));
+    let blocked = HookNotice {
+        event: HookEvent::PreToolUse,
+        subject: Some("Bash".to_owned()),
+        hook: url,
+        kind: HookNoticeKind::Blocked,
+        text: "rm é proibido".to_owned(),
+    };
+    assert_eq!(scene.recorded(turned.thread).await, [blocked]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn exit_2_denies_with_the_stderr_as_the_reason() {
     let scene = Scene::new().await;
     let ran = scene.scratch("ran");
@@ -1005,7 +1063,6 @@ async fn the_handlers_that_do_not_run_yet_warn_once_per_turn_and_a_command_witho
     let ran = scene.scratch("ran");
     scene.instance_hooks(&json!({
         "PreToolUse": group("Bash", &[
-            json!({ "type": "http", "url": "http://127.0.0.1:1/hook" }),
             json!({ "type": "prompt", "prompt": "Pode?" }),
             json!({ "type": "mcp_tool", "server": "s", "tool": "t" }),
             json!({ "type": "agent", "prompt": "Confira" }),
@@ -1038,10 +1095,6 @@ async fn the_handlers_that_do_not_run_yet_warn_once_per_turn_and_a_command_witho
         skipped,
         [
             (
-                "http",
-                "o Trama aceita hooks do tipo `http` e ainda não os roda"
-            ),
-            (
                 "prompt",
                 "o Trama aceita hooks do tipo `prompt` e ainda não os roda"
             ),
@@ -1056,7 +1109,7 @@ async fn the_handlers_that_do_not_run_yet_warn_once_per_turn_and_a_command_witho
         ],
         "cada tipo avisa uma vez no turno, mesmo com duas chamadas"
     );
-    assert_eq!(scene.recorded(turned.thread).await.len(), 4);
+    assert_eq!(scene.recorded(turned.thread).await.len(), 3);
     let warned: Vec<&String> = turned
         .events
         .iter()
@@ -1069,7 +1122,7 @@ async fn the_handlers_that_do_not_run_yet_warn_once_per_turn_and_a_command_witho
     assert_eq!(
         warned,
         [&format!(
-            "o hook `hooks.PreToolUse[0].hooks[4]` em {} não vale e fica de fora: o hook \
+            "o hook `hooks.PreToolUse[0].hooks[3]` em {} não vale e fica de fora: o hook \
              `command` precisa de `command`",
             scene.env.runtime.instance().settings().display()
         )]

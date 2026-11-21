@@ -26,6 +26,7 @@ use trama_llm::{CancellationToken, Model, Request};
 use crate::model::TurnModel;
 use crate::provider_turn::added;
 use crate::round::{RoundEnd, TurnContext};
+use crate::session;
 use crate::{RuntimeError, TurnEvent};
 
 pub use jev::{CompactionSettings, JEV_SETTING, Jev, METHOD_SETTING};
@@ -245,8 +246,8 @@ impl Compactor {
         }
     }
 
-    /// Compacta com o método as mensagens até o corte, grava o marcador e monta o request de novo
-    /// a partir dele.
+    /// Compacta com o método as mensagens até o corte, grava o marcador, dispara o `SessionStart`
+    /// com `compact` e monta o request de novo a partir do marcador, com o contexto dos hooks.
     async fn run(
         &self,
         context: &TurnContext,
@@ -274,6 +275,8 @@ impl Compactor {
         let (ran, usage) = match method.compact(job).await {
             Compacted::Done { content, usage } => {
                 let marker = record(context, through, content).await?;
+                pass.messages
+                    .extend(session::after_compaction(context).await?);
                 pass.add(marker, self.native, build);
                 (Ran::Compacted, usage)
             }
@@ -285,8 +288,8 @@ impl Compactor {
     }
 
     /// Grava o marcador da compactação nativa que a rodada recebeu, se ela terminou bem: com as
-    /// tools pedidas ou o turno concluído. Numa rodada refeita, cancelada ou com falha, a
-    /// compactação inacabada fica de fora.
+    /// tools pedidas ou o turno concluído, e deixa o `SessionStart` dela para a rodada seguinte.
+    /// Numa rodada refeita, cancelada ou com falha, a compactação inacabada fica de fora.
     pub async fn finish_round(
         context: &TurnContext,
         compacted: Option<CompactionContent>,
@@ -306,6 +309,10 @@ impl Compactor {
         );
         if finished {
             record(context, through, content).await?;
+            context
+                .inner
+                .sessions
+                .mark_compacted(context.turn.thread_id);
         }
         Ok(())
     }

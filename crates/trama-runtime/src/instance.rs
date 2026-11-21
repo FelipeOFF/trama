@@ -24,6 +24,10 @@ const AGENTS: &str = "agents";
 /// O diretório dos arquivos das threads dentro do diretório da instância.
 const THREAD_FILES: &str = "files";
 
+/// O diretório dos transcripts das threads, no formato do Claude Code, dentro do diretório da
+/// instância.
+const TRANSCRIPTS: &str = "transcripts";
+
 /// Uma instalação do Trama com o seu próprio banco: o diretório onde ela guarda tudo.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Instance {
@@ -78,6 +82,12 @@ impl Instance {
     /// os textos de hook acima do limite: `files/<thread>` no diretório da instância.
     pub fn thread_files(&self, thread: ThreadId) -> PathBuf {
         self.dir.join(THREAD_FILES).join(thread.to_string())
+    }
+
+    /// O JSONL da thread no formato do Claude Code, o `transcript_path` dos hooks (I20):
+    /// `transcripts/<thread>.jsonl` no diretório da instância.
+    pub fn transcript(&self, thread: ThreadId) -> PathBuf {
+        self.dir.join(TRANSCRIPTS).join(format!("{thread}.jsonl"))
     }
 
     /// Cria o diretório da instância, se falta, só com permissão do dono: as credenciais ficam
