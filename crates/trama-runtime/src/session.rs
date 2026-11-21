@@ -9,35 +9,63 @@
 //! e o `SessionStart` dela espera o começo da rodada seguinte da thread no processo, para o
 //! contexto não ficar no meio da resposta. Numa thread de agente externo, os hooks são do agente
 //! (I49).
+//!
+//! O `SessionEnd` dispara no fechamento do runtime ([`Runtime::close`]), com o `reason` `other`,
+//! para cada thread em que o processo disparou o `SessionStart`, com o orçamento curto do Claude
+//! Code.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::{Mutex, PoisonError};
 
 use serde_json::Map;
-use trama_core::{ContentBlock, HookEvent, Message, Role, ThreadId};
+use tokio::sync::mpsc;
+use trama_core::{ContentBlock, HookEvent, HookNotice, Message, Role, ThreadId};
 use trama_hooks::Firing;
+use trama_llm::CancellationToken;
 
-use crate::RuntimeError;
 use crate::hooks::reminder;
 use crate::round::TurnContext;
+use crate::runtime::Inner;
 use crate::transcript;
-use crate::turn_end::declares;
+use crate::turn_end::{declares, thread_hooks};
+use crate::{Runtime, RuntimeError};
 
-/// As threads que este processo começou a executar, e as que esperam o `SessionStart` de uma
-/// compactação nativa.
+/// O `reason` do `SessionEnd` no fechamento do runtime: o do Claude Code fora da saída pelo prompt
+/// interativo.
+const END_REASON: &str = "other";
+
+/// As threads que este processo começou a executar, com o lugar de cada uma, e as que esperam o
+/// `SessionStart` de uma compactação nativa.
 #[derive(Debug, Default)]
 pub struct Sessions {
-    started: Mutex<HashSet<ThreadId>>,
+    started: Mutex<HashMap<ThreadId, Place>>,
     compacted: Mutex<HashSet<ThreadId>>,
+}
+
+/// Onde a thread começou: o checkout dela e a raiz do workspace de onde vêm as settings.
+#[derive(Debug, Clone)]
+struct Place {
+    root: PathBuf,
+    settings_root: Option<PathBuf>,
 }
 
 impl Sessions {
     /// Marca a thread como começada e diz se ela ainda não tinha começado no processo.
-    fn begin(&self, thread: ThreadId) -> bool {
-        self.started
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(thread)
+    fn begin(&self, thread: ThreadId, place: Place) -> bool {
+        let mut started = self.started.lock().unwrap_or_else(PoisonError::into_inner);
+        if started.contains_key(&thread) {
+            return false;
+        }
+        started.insert(thread, place);
+        true
+    }
+
+    /// Esquece as threads começadas e devolve cada uma com o lugar dela.
+    fn end(&self) -> Vec<(ThreadId, Place)> {
+        std::mem::take(&mut *self.started.lock().unwrap_or_else(PoisonError::into_inner))
+            .into_iter()
+            .collect()
     }
 
     /// Marca que a thread teve uma compactação nativa, cujo `SessionStart` vem na rodada seguinte.
@@ -63,7 +91,11 @@ impl Sessions {
 /// turno.
 pub async fn start(context: &TurnContext) -> Result<(), RuntimeError> {
     let thread = context.turn.thread_id;
-    if context.inner.sessions.begin(thread) {
+    let place = Place {
+        root: context.root.clone(),
+        settings_root: context.settings_root.clone(),
+    };
+    if context.inner.sessions.begin(thread, place) {
         let source = if context.turn.index == 0 {
             "startup"
         } else {
@@ -129,4 +161,42 @@ async fn fire(context: &TurnContext, source: &str) -> Result<Option<Message>, Ru
         })
         .await?;
     Ok(Some(message))
+}
+
+impl Runtime {
+    /// Fecha o runtime (I08): dispara o `SessionEnd` de cada thread que ele começou a executar,
+    /// com o `reason` `other` e o orçamento curto do Claude Code, e devolve os avisos dos hooks.
+    /// Cada thread fecha uma vez: o runtime esquece as threads que fechou, e uma que ele executar
+    /// depois começa outra sessão.
+    pub async fn close(&self) -> Vec<HookNotice> {
+        let mut notices = Vec::new();
+        for (thread, place) in self.inner.sessions.end() {
+            match end(&self.inner, thread, place).await {
+                Ok(more) => notices.extend(more),
+                Err(error) => tracing::warn!(%error, %thread, "the SessionEnd hooks did not run"),
+            }
+        }
+        notices
+    }
+}
+
+/// Dispara o `SessionEnd` da thread com os hooks que as settings dela têm agora.
+async fn end(
+    inner: &Inner,
+    thread: ThreadId,
+    place: Place,
+) -> Result<Vec<HookNotice>, RuntimeError> {
+    let workspace = (place.root, place.settings_root.as_deref());
+    let silent = mpsc::unbounded_channel().0;
+    let Some(hooks) = thread_hooks(inner, thread, workspace, silent).await? else {
+        return Ok(Vec::new());
+    };
+    let mut fields = Map::new();
+    fields.insert("reason".to_owned(), END_REASON.into());
+    let firing = Firing {
+        event: HookEvent::SessionEnd,
+        subject: Some(END_REASON.to_owned()),
+        fields,
+    };
+    Ok(hooks.fire(&firing, &CancellationToken::new()).await.notices)
 }

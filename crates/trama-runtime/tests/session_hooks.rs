@@ -20,7 +20,7 @@ use common::anthropic::{
 use common::{Env, Reply, TestServer, finish, tool_use_block};
 use serde_json::{Value, json};
 use tempfile::TempDir;
-use trama_core::{ContentBlock, Role, ThreadId};
+use trama_core::{ContentBlock, HookEvent, HookNotice, HookNoticeKind, Role, ThreadId};
 use trama_runtime::{ModelSpec, Prompt, Runtime, Sent};
 
 /// Um turno de provider com hooks declarados nas settings da instância.
@@ -571,5 +571,61 @@ async fn after_a_native_compaction_in_the_last_round_the_context_reaches_the_nex
                 { "type": "text", "text": session_reminder("Releia o plano") },
             ] }),
         ]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn closing_the_runtime_fires_session_end_once_for_each_thread_it_ran() {
+    let scene = Scene::new().await;
+    let inputs = scene.scratch("end.jsonl");
+    let recording = scene.script(
+        "end.sh",
+        &format!("input=$(cat); echo \"$input\" >> '{}'", inputs.display()),
+    );
+    scene.hooks(&json!({ "SessionEnd": every(&[
+        json!({ "type": "command", "command": format!("'{}'", recording.display()) }),
+        json!({ "type": "command", "command": "echo 'sem rede' >&2; exit 1" }),
+    ]) }));
+    scene.server.reply(said("msg_1", "Um"));
+    scene.server.reply(said("msg_2", "Dois"));
+    let first = scene.env.start("Um").await;
+    let second = scene.env.start("Dois").await;
+    let threads = [first.thread(), second.thread()];
+    finish(first).await;
+    finish(second).await;
+    assert!(
+        !inputs.exists(),
+        "o SessionEnd disparou antes do fechamento"
+    );
+
+    let notices = scene.env.runtime.close().await;
+    scene.env.runtime.close().await;
+
+    let mut ended: Vec<(String, String)> = lines(&inputs)
+        .into_iter()
+        .map(|input| {
+            assert_eq!(input["hook_event_name"], "SessionEnd");
+            (
+                input["session_id"].as_str().unwrap().to_owned(),
+                input["reason"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    ended.sort();
+    let mut expected: Vec<(String, String)> = threads
+        .iter()
+        .map(|thread| (thread.to_string(), "other".to_owned()))
+        .collect();
+    expected.sort();
+    assert_eq!(ended, expected);
+    let failed: Vec<&HookNotice> = notices
+        .iter()
+        .filter(|notice| notice.kind == HookNoticeKind::Failed)
+        .collect();
+    assert_eq!(failed.len(), 2, "{notices:?}");
+    assert!(
+        failed
+            .iter()
+            .all(|notice| notice.event == HookEvent::SessionEnd)
     );
 }

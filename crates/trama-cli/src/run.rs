@@ -14,6 +14,10 @@
 //! Depois de mostrar o desfecho do turno, ou a mensagem que entrou na fila, o processo espera o
 //! pedido do título da thread, que roda em paralelo com o turno (H19). Um Ctrl-C durante essa
 //! espera sai na hora, com o código do turno ou da fila.
+//!
+//! Ao sair, inclusive depois do Ctrl-C, o processo fecha o runtime, e o `SessionEnd` dispara para
+//! a thread que ele executou (I08), com os avisos dos hooks no stderr. Um Ctrl-C durante o
+//! fechamento sai sem esperar os hooks.
 
 use std::future::Future;
 use std::io;
@@ -120,10 +124,32 @@ async fn execute(
     }
     let runtime = Runtime::open_with(Instance::from_env()?, options).await?;
     let mut interrupts = Interrupts::listen().map_err(RunError::Interrupts)?;
-    let ran = drive(&runtime, &args, prompt, &mut interrupts, output).await?;
-    let status = shown(output, ran, flags);
-    wait_titles(&runtime, &mut interrupts).await;
-    Ok(status)
+    let status = match drive(&runtime, &args, prompt, &mut interrupts, output).await {
+        Ok(ran) => {
+            let status = shown(output, ran, flags);
+            wait_titles(&runtime, &mut interrupts).await;
+            Ok(status)
+        }
+        Err(error) => Err(error),
+    };
+    close(&runtime, &mut interrupts, output).await;
+    status
+}
+
+/// Fecha o runtime, com o `SessionEnd` da thread que o processo executou (I08), e mostra os avisos
+/// dos hooks. Um Ctrl-C sai sem esperar os hooks.
+async fn close(
+    runtime: &Runtime,
+    interrupts: &mut Interrupts,
+    output: &mut Output<io::Stdout, io::Stderr>,
+) {
+    let notices = tokio::select! {
+        notices = runtime.close() => notices,
+        () = interrupts.next() => return,
+    };
+    for notice in notices {
+        output.event(&TurnEvent::Hook(notice));
+    }
 }
 
 /// Mostra o que o `trama run` fez com o prompt e devolve o código de saída. `flags` diz o que a

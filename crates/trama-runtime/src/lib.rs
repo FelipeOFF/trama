@@ -94,7 +94,8 @@
 //! [`Instance::transcript`], um JSONL no formato do Claude Code que o processo que executa a thread
 //! acrescenta com as mensagens gravadas (I08, I20). No turno de provider, o `SessionStart`
 //! dispara quando o processo começa a executar a thread e depois de cada compactação, e o
-//! contexto dos hooks entra no request seguinte (I40).
+//! contexto dos hooks entra no request seguinte (I40). [`Runtime::close`] fecha o runtime com o
+//! `SessionEnd` de cada thread que ele executou.
 //!
 //! O crate é assíncrono, sobre tokio: o runtime precisa ser aberto e usado dentro de um runtime
 //! tokio.
