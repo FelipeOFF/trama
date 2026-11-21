@@ -170,7 +170,7 @@
         },
         "Notification": {
           "$ref": "#/$defs/hook_event",
-          "description": "Quando a pergunta de um servidor MCP aparece para quem acompanha o turno, junto com ela, com `notification_type` `elicitation_dialog`, `message` (a pergunta) e `title`. O Trama não tem as outras notificações do Claude Code. O matcher casa o `notification_type`. Só observa."
+          "description": "Quando a pergunta de um servidor MCP aparece para quem acompanha o turno, junto com ela, com `notification_type` `elicitation_dialog` num formulário e `elicitation_url_dialog` numa página, `message` (a pergunta) e `title`. O Trama não tem as outras notificações do Claude Code. O matcher casa o `notification_type`. Só observa."
         },
         "UserPromptSubmit": {
           "$ref": "#/$defs/hook_event",

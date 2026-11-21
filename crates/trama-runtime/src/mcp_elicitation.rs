@@ -7,7 +7,8 @@
 //!    da pessoa (`accept`, com o `content`, ou `cancel`) ou recusar (`decline`, `decision:
 //!    "block"` ou exit 2); a recusa de um hook vence a resposta de outro;
 //! 2. sem resposta dos hooks, a pergunta chega a quem lê o turno em
-//!    [`TurnEvent::McpElicitation`], e o `Notification` dispara junto, com `elicitation_dialog`;
+//!    [`TurnEvent::McpElicitation`], e o `Notification` dispara junto, com `elicitation_dialog`
+//!    num formulário e `elicitation_url_dialog` numa página, como no Claude Code (I67);
 //!    uma pergunta que ninguém responde vai ao servidor como `decline` quando o último clone dela
 //!    sai de cena, e o cancelamento do turno responde `cancel`;
 //! 3. o `ElicitationResult` dispara com a resposta da pessoa e pode trocá-la, como o
@@ -30,8 +31,11 @@ use crate::hook_mcp::HookMcp;
 use crate::hooks::Hooks;
 use crate::round::TurnContext;
 
-/// O `notification_type` do `Notification` de uma elicitation (I37).
+/// O `notification_type` do `Notification` de uma elicitation de formulário (I37).
 const DIALOG: &str = "elicitation_dialog";
+
+/// O `notification_type` do `Notification` de uma elicitation por página (I67).
+const URL_DIALOG: &str = "elicitation_url_dialog";
 
 /// Uma pergunta de um servidor MCP no meio do turno, à espera da resposta de quem lê o turno.
 #[derive(Debug, Clone)]
@@ -180,10 +184,14 @@ impl Asking {
             "title".to_owned(),
             format!("O servidor MCP `{}` pede uma resposta", elicitation.server).into(),
         );
-        fields.insert("notification_type".to_owned(), DIALOG.into());
+        let dialog = match elicitation.kind {
+            ElicitationKind::Form { .. } => DIALOG,
+            ElicitationKind::Url { .. } => URL_DIALOG,
+        };
+        fields.insert("notification_type".to_owned(), dialog.into());
         let firing = Firing {
             event: HookEvent::Notification,
-            subject: Some(DIALOG.to_owned()),
+            subject: Some(dialog.to_owned()),
             aliases: Vec::new(),
             fields,
         };

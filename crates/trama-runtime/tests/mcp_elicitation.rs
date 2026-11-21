@@ -391,3 +391,41 @@ async fn the_result_hook_sees_a_cancel_of_the_person_and_turns_it_into_a_decline
         [json!({"answer": {"action": "decline"}, "elicitation": capability()})]
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_notification_of_a_link_question_is_an_elicitation_url_dialog() {
+    let scene = Scene::new().await;
+    let fake = asking(&json!({
+        "mode": "url",
+        "message": "Entre na conta",
+        "url": "https://example.com/entrar",
+        "elicitationId": "login-1",
+    }));
+    let (link, form) = (scene.scratch("link.json"), scene.scratch("form.json"));
+    let dir = scene.scratch.path();
+    scene.settings(
+        &[("fake", &fake)],
+        &json!({
+            "Notification": [
+                {"matcher": "elicitation_url_dialog", "hooks": [recording(dir, &link, "")]},
+                {"matcher": "elicitation_dialog", "hooks": [recording(dir, &form, "")]},
+            ],
+        }),
+    );
+
+    scene.turn(&["fake"], |_| None).await;
+
+    assert_eq!(
+        received(&link),
+        json!({
+            "hook_event_name": "Notification",
+            "message": "Entre na conta",
+            "title": "O servidor MCP `fake` pede uma resposta",
+            "notification_type": "elicitation_url_dialog",
+        })
+    );
+    assert!(
+        !form.exists(),
+        "o Notification de formulário disparou na página"
+    );
+}
