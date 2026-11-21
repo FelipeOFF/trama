@@ -37,7 +37,21 @@ O hook está versionado, mas sua ativação é manual. **Só ative depois que to
 git config core.hooksPath .githooks
 ```
 
-O modo `commit` verifica formatação, clippy em todos os targets, complexidade e testes instrumentados pelo `cargo llvm-cov`. A suíte roda uma vez. Tanto as linhas executáveis de produção do workspace quanto as linhas adicionadas/alteradas no diff do staged precisam de **90%**, sem arredondamento para aprovar. Linhas removidas, comentários e linhas sem instrumentação não entram no denominador do diff; diff sem linhas executáveis é informado como tal. A medição vale para a plataforma e as features compiladas nesta execução.
+O modo `commit` verifica formatação, clippy em todos os targets, complexidade e testes instrumentados pelo `cargo llvm-cov`. A suíte roda uma vez. Tanto as linhas executáveis de produção dos crates do escopo (abaixo) quanto as linhas adicionadas/alteradas no diff do staged precisam de **90%**, sem arredondamento para aprovar. Linhas removidas, comentários e linhas sem instrumentação não entram no denominador do diff; diff sem linhas executáveis é informado como tal. A medição vale para a plataforma e as features compiladas nesta execução.
+
+**Escopo do `commit`.** O `commit` valida só os crates que o staged afeta (`git diff --cached --name-only`; no commit de um merge, a diferença para o primeiro pai). Logo no começo, o portão mostra quais crates vai validar e por quê, e grava o escopo em `resultado.json` e `resultado.md`.
+
+| Arquivo no staged | Efeito |
+|---|---|
+| `crates/<nome>/…` | `<nome>` entra como **tocado**. |
+| Arquivo que um crate embute ou lê: `include_str!`, `include_bytes!`, `#[path]`, string que começa por `../` (os testes rodam no diretório do crate) ou caminho montado a partir do `CARGO_MANIFEST_DIR` | O crate que o embute entra por **arquivo embutido**, por exemplo o `trama-runtime` com `settings.schema.json` e `docs/settings.md`. |
+| `scripts/` e `.githooks/` | Nenhum crate. Os testes Python do portão rodam em todo commit. |
+| `docs/` e qualquer `.md` que nenhum crate embute | Nenhum crate. |
+| `Cargo.toml` e `Cargo.lock` da raiz, `rust-toolchain*`, `.cargo/`, `clippy.toml`, `rustfmt.toml`, diretório de `crates/` fora do workspace e qualquer outro arquivo | **Workspace inteiro**, mesmo que algum crate leia o arquivo. |
+
+Cada crate tocado ou com arquivo embutido leva junto os **dependentes** do workspace, diretos e transitivos, por dependência normal, de build ou de dev: um teste do crate X que usa o Y roda quando o Y muda. O grafo sai do `cargo metadata`. Clippy e `cargo llvm-cov` rodam com um `-p` por crate do escopo e as mesmas flags. Sem crate afetado, os dois ficam de fora; formatação, complexidade de todo o workspace, testes Python e a recusa de mudanças fora do staged continuam.
+
+Os vínculos de arquivo embutido saem, a cada execução, de uma varredura das strings do código Rust de cada crate (comentários não contam), e não de uma lista fixa. Um arquivo lido por um caminho calculado de outro jeito escapa da varredura; nesse caso, ou na dúvida, `QUALITY_SCOPE=workspace python3 scripts/quality.py commit` força o workspace inteiro. O modo `full` valida sempre o workspace inteiro.
 
 Testes ignorados nunca são habilitados. O código de teste fica em `tests/` ou em arquivos `*_tests.rs`, excluídos da cobertura. Preserve essa organização ao criar testes unitários; o corpo de um teste ignorado também fica fora da conta. Código de produção usado apenas por testes ignorados continua no denominador.
 
@@ -48,7 +62,7 @@ Testes ignorados nunca são habilitados. O código de teste fica em `tests/` ou 
 | Cognitiva | 20: limita o custo de acompanhar decisões aninhadas. |
 | Tamanho | 100 linhas: permite um fluxo completo, mas exige separar suas fases maiores. |
 | Argumentos | 7: acima disso, um tipo deve dar nome aos dados da operação. |
-| Cobertura | Pelo menos 90% no workspace e no staged; exige exercício dos caminhos, mas não prova a qualidade das asserções. |
+| Cobertura | Pelo menos 90% no staged e nos crates validados (no `full`, o workspace); exige exercício dos caminhos, mas não prova a qualidade das asserções. |
 | Mutação | Zero sobreviventes no código alterado. Timeouts e execução incompleta também reprovam. Mutantes equivalentes exigem justificativa específica, nunca exclusão genérica do módulo. |
 
 Os mesmos lints e limites do clippy valem no comando manual:

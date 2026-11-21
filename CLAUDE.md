@@ -8,6 +8,23 @@ Ao concluir cada marco (M1, M2, …), mostre ao Felipe uma tabela com os marcos 
 
 Até o Felipe pedir para voltar ao esquema de PR, toda tarefa termina com merge direto na `main`: o trabalho segue numa branch própria, os checks (`cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`) passam, a branch é mergeada na `main` e a `main` vai para o GitHub com push normal, nunca force. Não abra PR.
 
+## Builds e portão
+
+A máquina tem 8 núcleos, 16 GB de RAM e pouco disco. Estas regras valem para quem implementa e para quem orquestra:
+
+- **Portão por crate afetado.** No modo `commit`, o `scripts/quality.py` valida só os crates afetados pelo staged. Entram:
+  - os crates tocados;
+  - os crates que dependem deles, de forma direta ou transitiva (dependências normais, de build e de dev);
+  - os crates que embutem ou leem um arquivo tocado, como o `settings.schema.json` e o `docs/settings.md`.
+
+  Um commit só de documentação ou de `scripts/` não compila nada. O `Cargo.toml` e o `Cargo.lock` da raiz, o `.cargo/`, os configs de lint e fmt e qualquer arquivo não classificado validam o workspace inteiro. O modo `full` e `QUALITY_SCOPE=workspace` validam sempre o workspace inteiro. Os checks do workspace inteiro da seção Integração continuam valendo antes de cada merge na `main`. A regra completa está no `README.md`.
+- **`sccache`.** As worktrees em `~/Projects/trama-wt/` usam o `~/Projects/trama-wt/.cargo/config.toml`, que fica fora do git e vale para todas elas. Ele desliga o cache incremental, usa `debug = "line-tables-only"` e põe o `sccache` como `rustc-wrapper`. O cache fica em `~/Projects/trama-wt/.sccache`, limitado a 6 GiB. Não suba o servidor do `sccache` à mão: um `sccache --show-stats` sem as variáveis sobe o servidor com a pasta e o limite padrão. Para ver as estatísticas, rode `SCCACHE_DIR=~/Projects/trama-wt/.sccache sccache --show-stats`.
+- **Disco e frentes paralelas.** O portão recusa commit com menos de 20 GiB livres.
+  - No máximo 4 worktrees compilam ao mesmo tempo.
+  - Um ticket novo reaproveita uma worktree com build pronto: crie a branch dele a partir da ponta da integração na mesma worktree, em vez de abrir uma nova. Uma worktree sem build e sem uso é removida.
+  - Com menos de 25 GiB livres, apague o `target/llvm-cov-target` da sua worktree antes do próximo commit.
+- **Testes sem prazo curto fixo.** Um teste espera uma condição observável, como um evento, um arquivo ou uma linha completa. O prazo serve só de limite para declarar falha e precisa ser folgado o bastante para a máquina carregada. Um teste que falha sob carga e passa quando roda sozinho é um defeito do teste: corrija o teste, em vez de repetir o commit até passar.
+
 ## App de referência
 
 O decompilado em `~/Projects/delta/decompiled/` é só referência de comportamento (ADR 0001). Para achar quem chama uma função, use o grafo de chamadas, só leitura:

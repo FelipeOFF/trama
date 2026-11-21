@@ -6,6 +6,7 @@ import collections
 import json
 import os
 from pathlib import Path
+import posixpath
 import re
 import shutil
 import signal
@@ -20,6 +21,25 @@ CRATES = PRIORITY_CRATES
 MIN_COVERAGE = 90
 MAX_CYCLOMATIC = 15
 MIN_FREE = 20 * 1024**3
+# Configurações que o Cargo, o rustc, o clippy e o rustfmt leem sozinhos: valem para todos os crates.
+WORKSPACE_FILES = {"Cargo.toml", "Cargo.lock", "rust-toolchain", "rust-toolchain.toml",
+                   "clippy.toml", ".clippy.toml", "rustfmt.toml", ".rustfmt.toml"}
+WORKSPACE_DIRS = (".cargo/",)
+GATE_DIRS = ("scripts/", ".githooks/")
+DOCUMENTATION_DIRS = ("docs/",)
+SCOPE_REASONS = ("tocado", "arquivo embutido", "dependente de")
+# Comentários, strings (comuns, de bytes e cruas) e chars do Rust, nesta ordem de preferência.
+RUST_TOKEN = re.compile(r"""
+    //[^\n]*
+  | /\*.*?\*/
+  | b?r(?P<hashes>\#*)"(?P<raw>.*?)"(?P=hashes)
+  | b?"(?P<text>(?:[^"\\]|\\.)*)"
+  | b?'(?:[^'\\\n]|\\u\{[0-9a-fA-F]+\}|\\.)'
+""", re.S | re.X)
+# A string seguinte é um caminho relativo ao arquivo-fonte.
+EMBED_CONTEXT = re.compile(r"(?:\binclude(?:_str|_bytes)?!\s*\(|#\s*\[\s*path\s*=)\s*$")
+MANIFEST_JOIN = re.compile(r"^\s*\)\s*\)?\s*\.join\(\s*$")
+MANIFEST_CONCAT = re.compile(r"^\s*\)\s*,\s*$")
 
 
 class GateError(Exception):
@@ -44,22 +64,211 @@ def capture(*args):
     return subprocess.check_output(args, cwd=ROOT, text=True, env=command_env(args)).strip()
 
 
-def workspace_crates():
-    metadata = json.loads(capture("cargo", "metadata", "--no-deps", "--format-version=1", "--locked"))
+def workspace_metadata():
+    return json.loads(capture("cargo", "metadata", "--no-deps", "--format-version=1", "--locked"))
+
+
+def workspace_graph(metadata):
+    """Cada crate do workspace com os crates do workspace de que depende (normal, build ou dev)."""
     members = set(metadata["workspace_members"])
-    names = set()
-    for package in metadata["packages"]:
-        if package["id"] not in members:
-            continue
+    packages = [package for package in metadata["packages"] if package["id"] in members]
+    directories = {}
+    for package in packages:
         name = package["name"]
         directory = Path(package["manifest_path"]).resolve().parent
         if directory != ROOT / "crates" / name:
             raise GateError(f"Crate {name}: o portão espera o código em crates/{name}.")
-        names.add(name)
-    if not names:
+        directories[directory] = name
+    if not directories:
         raise GateError("O workspace não contém crates para validar.")
+    graph = {}
+    for package in packages:
+        paths = (Path(dependency["path"]).resolve()
+                 for dependency in package.get("dependencies", []) if dependency.get("path"))
+        graph[package["name"]] = {directories[path] for path in paths
+                                  if path in directories} - {package["name"]}
+    return graph
+
+
+def ordered(names):
+    names = set(names)
     return (tuple(name for name in PRIORITY_CRATES if name in names)
             + tuple(sorted(names - set(PRIORITY_CRATES))))
+
+
+def dependents(graph, crates):
+    """Os crates dados e os que dependem deles, direta ou transitivamente."""
+    users = collections.defaultdict(set)
+    for crate, dependencies in graph.items():
+        for dependency in dependencies:
+            users[dependency].add(crate)
+    found, pending = set(crates), list(crates)
+    while pending:
+        for user in users[pending.pop()] - found:
+            found.add(user)
+            pending.append(user)
+    return found
+
+
+def rust_strings(text):
+    """As strings de um arquivo Rust, fora de comentários, com o código entre cada uma e a anterior."""
+    result = []
+    end = 0
+    for match in RUST_TOKEN.finditer(text):
+        value = match["raw"] if match["raw"] is not None else match["text"]
+        if value is not None:
+            result.append((text[end:match.start()], value))
+        end = match.end()
+    return result
+
+
+def resolve(base, value):
+    """O caminho relativo à raiz do repositório, ou None se ele sai do repositório ou é a raiz."""
+    if not value or value.startswith("/") or "\n" in value:
+        return None
+    path = posixpath.normpath(posixpath.join(base, value))
+    if path in (".", "..") or path.startswith("../"):
+        return None
+    return path
+
+
+def source_links(crate_dir, path, text):
+    """Arquivos e diretórios fora do crate que este arquivo-fonte embute ou lê."""
+    strings = rust_strings(text)
+    found = set()
+    anchors = []
+    for index, (before, value) in enumerate(strings):
+        if EMBED_CONTEXT.search(before):
+            found.add(resolve(posixpath.dirname(path), value))
+            continue
+        # O Cargo roda testes e build scripts no diretório do crate: "../" sai dele.
+        if value.startswith("../"):
+            found.add(resolve(crate_dir, value))
+        if value != "CARGO_MANIFEST_DIR" or index + 1 == len(strings):
+            continue
+        between, following = strings[index + 1]
+        anchor = posixpath.normpath(posixpath.join(crate_dir, following))
+        if MANIFEST_JOIN.match(between) and not (anchor == ".." or anchor.startswith("../")):
+            anchors.append(anchor)
+        elif MANIFEST_CONCAT.match(between):
+            found.add(resolve(crate_dir, following.lstrip("/")))
+    if any(value == "CARGO_MANIFEST_DIR" for _, value in strings):
+        # Num arquivo que monta caminhos a partir do manifest, qualquer string pode ser um deles.
+        for anchor in [crate_dir, *anchors]:
+            found.update(resolve(anchor, value) for _, value in strings
+                         if value != "CARGO_MANIFEST_DIR")
+    return {link for link in found if link and link != crate_dir
+            and not link.startswith(crate_dir + "/") and not crate_dir.startswith(link + "/")}
+
+
+def embedded_links(sources):
+    """Para cada arquivo ou diretório fora de um crate, os crates que o embutem ou leem."""
+    links = collections.defaultdict(set)
+    for crate, crate_dir, path, text in sources:
+        for link in source_links(crate_dir, path, text):
+            links[link].add(crate)
+    return dict(links)
+
+
+def crate_sources(crates):
+    for crate in crates:
+        for file in sorted((ROOT / "crates" / crate).rglob("*.rs")):
+            yield (crate, f"crates/{crate}", file.relative_to(ROOT).as_posix(),
+                   file.read_text(errors="replace"))
+
+
+def staged_files():
+    # No commit de um merge, o índice é comparado ao HEAD, o primeiro pai.
+    output = capture("git", "-c", "core.quotePath=false", "diff", "--cached", "--name-only",
+                     "--no-renames", "-z")
+    return [path for path in output.split("\0") if path]
+
+
+def classify(path, graph, links):
+    """O motivo de um arquivo do staged e os crates que ele toca ou que o embutem."""
+    users = {crate for link, crates in links.items()
+             if path == link or path.startswith(link + "/") for crate in crates}
+    parts = path.split("/")
+    if parts[0] == "crates":
+        if len(parts) > 2 and parts[1] in graph:
+            return "tocado", {parts[1]}, users
+        return "workspace", set(), set()
+    if path in WORKSPACE_FILES or path.startswith(WORKSPACE_DIRS):
+        return "workspace", set(), set()
+    if users:
+        return "arquivo embutido", set(), users
+    if path.startswith(GATE_DIRS):
+        return "portão", set(), set()
+    if path.startswith(DOCUMENTATION_DIRS) or path.endswith(".md"):
+        return "documentação", set(), set()
+    return "workspace", set(), set()
+
+
+def validation_scope(staged, graph, links, force=None):
+    """Os crates que o commit valida e por quê; qualquer item em "workspace" valida todos."""
+    scope = {"workspace": [force] if force else [], "documentação": [], "portão": [], "crates": {}}
+    reasons = collections.defaultdict(lambda: collections.defaultdict(list))
+    for path in staged:
+        kind, touched, users = classify(path, graph, links)
+        if kind in scope:
+            scope[kind].append(path)
+        for crate in touched:
+            reasons[crate]["tocado"].append(path)
+        for crate in users:
+            reasons[crate]["arquivo embutido"].append(path)
+    affected = dependents(graph, set(reasons))
+    for crate in ordered(affected):
+        through = graph[crate] & affected
+        if through:
+            reasons[crate]["dependente de"] = list(ordered(through))
+        scope["crates"][crate] = {kind: reasons[crate][kind]
+                                  for kind in SCOPE_REASONS if reasons[crate][kind]}
+    return scope
+
+
+def scope_for(mode, graph, environ=os.environ):
+    choice = environ.get("QUALITY_SCOPE", "")
+    if choice not in ("", "workspace"):
+        raise GateError(f"QUALITY_SCOPE={choice}: o único valor aceito é workspace.")
+    if mode == "full":
+        return validation_scope([], graph, {}, "modo full")
+    if choice:
+        return validation_scope([], graph, {}, "QUALITY_SCOPE=workspace")
+    return validation_scope(staged_files(), graph, embedded_links(crate_sources(graph)))
+
+
+def scope_targets(scope):
+    """None valida o workspace inteiro; uma tupla vazia, nenhum crate."""
+    return None if scope["workspace"] else ordered(scope["crates"])
+
+
+def listing(items, limit=5):
+    shown = ", ".join(items[:limit])
+    return shown + (f" e mais {len(items) - limit}" if len(items) > limit else "")
+
+
+def scope_lines(scope):
+    if scope["workspace"]:
+        return [f"Escopo: workspace inteiro ({listing(scope['workspace'])})."]
+    crates = ordered(scope["crates"])
+    if not crates:
+        lines = ["Escopo: nenhum crate afetado; clippy e llvm-cov ficam de fora."]
+    else:
+        lines = [f"Escopo: {len(crates)} crate{'s' if len(crates) > 1 else ''}."]
+    for crate in crates:
+        lines.append(f"  {crate}: " + "; ".join(
+            f"{kind} {listing(items)}" for kind, items in scope["crates"][crate].items()))
+    if scope["documentação"]:
+        lines.append(f"  Só documentação: {listing(scope['documentação'])}")
+    if scope["portão"]:
+        lines.append(f"  Portão (testes Python): {listing(scope['portão'])}")
+    return lines
+
+
+def package_args(targets):
+    if targets is None:
+        return ["--workspace"]
+    return [argument for crate in targets for argument in ("-p", crate)]
 
 
 def disk_check():
@@ -143,10 +352,13 @@ def ratio(covered, total):
     return 100.0 * covered / total if total else None
 
 
-def coverage_stats(lines, changed=None):
-    stats = {crate: [0, 0] for crate in CRATES}
+def coverage_stats(lines, changed=None, crates=None):
+    """Linhas cobertas e executáveis por crate; com `crates`, só as desses crates entram."""
+    stats = {crate: [0, 0] for crate in (CRATES if crates is None else crates)}
     missing = []
     for path, counts in lines.items():
+        if crates is not None and Path(path).parts[1] not in crates:
+            continue
         for number, count in counts.items():
             if changed is not None and number not in changed.get(path, set()):
                 continue
@@ -259,12 +471,59 @@ def nightly_check(out):
     return {"estado": "Miri em trama-core; FFI/rede fora do escopo", "saída": code}
 
 
+def coverage_check(out, diff, report, targets):
+    """Testes instrumentados pelo llvm-cov e cobertura mínima nos crates do escopo."""
+    crates = CRATES if targets is None else targets
+    tests = run(["cargo", "llvm-cov", *package_args(targets), "--locked", "--lcov",
+                 "--output-path", str(out / "coverage.lcov")], out / "testes.log", heavy=True)
+    log = (out / "testes.log").read_text()
+    report["testes"] = {"aprovados": sum(map(int, re.findall(r"test result: ok\. (\d+) passed", log))),
+                        "ignorados": sum(map(int, re.findall(r"; (\d+) ignored;", log))), "saída": tests}
+    if tests:
+        report["falhas"].append("testes/cobertura")
+    if (out / "coverage.lcov").exists():
+        lines = lcov_lines((out / "coverage.lcov").read_text())
+        if not lines or any(not any(f"/{crate}/" in path for path in lines) for crate in crates):
+            raise GateError("Relatório de cobertura vazio ou sem algum crate.")
+        stats, missing = coverage_stats(lines, crates=crates)
+        changed, diff_missing = coverage_stats(lines, changed_lines(diff.read_text()), crates)
+        report["cobertura"], report["cobertura_diff"] = stats, changed
+        (out / "linhas-sem-cobertura.txt").write_text("\n".join(missing))
+        (out / "diff-sem-cobertura.txt").write_text("\n".join(diff_missing))
+        scope = "workspace" if targets is None else "dos crates afetados"
+        for name, values in ((scope, stats), ("staged", changed)):
+            hit, total = map(sum, zip(*values.values()))
+            say(f"Cobertura {name}: {hit}/{total}" + (f" ({ratio(hit, total):.2f}%)." if total else " (sem linhas executáveis)."))
+            if (total and hit * 100 < total * MIN_COVERAGE) or (name == scope and not total):
+                report["falhas"].append(f"cobertura {name} < 90%")
+    return tests
+
+
+def crate_checks(mode, out, diff, report, targets):
+    """Clippy e testes nos crates do escopo; devolve a saída dos testes, ou None sem crate."""
+    if targets == ():
+        say("Clippy e llvm-cov pulados: nenhum crate afetado.")
+        report["testes"] = "não executados: nenhum crate afetado"
+        return None
+    command = ["cargo", "clippy", *package_args(targets), "--all-targets", "--locked",
+               "--message-format=json", "--", "-D", "warnings"]
+    if mode == "full":
+        command += ["--cap-lints", "warn"]
+    clippy = run(command, out / "clippy.jsonl", heavy=True)
+    report["lints"] = diagnostics(out / "clippy.jsonl")
+    if clippy or report["lints"]:
+        report["falhas"].append("clippy")
+    return coverage_check(out, diff, report, targets)
+
+
 def summary(report, out, path):
     rows = ["# Primeiro resultado do portão de qualidade", "",
             f"Commit de referência: `{report['referência']}`.",
-            f"Modo: `{report['modo']}`. Relatórios: `{out.relative_to(ROOT)}`.", "",
-            "| Crate | Lints | Funções > 15 | Linhas cobertas | Mutação |",
-            "|---|---:|---:|---:|---|"]
+            f"Modo: `{report['modo']}`. Relatórios: `{out.relative_to(ROOT)}`.", ""]
+    first, *details = scope_lines(report["escopo"])
+    rows += [first, "", *(f"- {line.strip()}" for line in details), *([""] if details else []),
+             "| Crate | Lints | Funções > 15 | Linhas cobertas | Mutação |",
+             "|---|---:|---:|---:|---|"]
     for crate in CRATES:
         lint = sum(f"/{crate}/" in d["arquivo"] for d in report["lints"])
         complexity_count = sum(f"/{crate}/" in d["arquivo"] for d in report["complexidade"])
@@ -313,7 +572,11 @@ def main():
         os.environ.pop(key, None)
     os.environ["CARGO_TERM_COLOR"] = "never"
     os.environ.setdefault("CARGO_BUILD_JOBS", "4")
-    CRATES = workspace_crates()
+    graph = workspace_graph(workspace_metadata())
+    CRATES = ordered(graph)
+    scope = scope_for(args.mode, graph)
+    for line in scope_lines(scope):
+        say(line)
     out = ROOT / "target/quality" / time.strftime("%Y%m%d-%H%M%S")
     out.mkdir(parents=True)
     diff = out / "staged.diff"
@@ -322,21 +585,14 @@ def main():
          "--no-renames", "--unified=0"], cwd=ROOT, text=True))
     staged_tree = capture("git", "write-tree")
     report = {"modo": args.mode, "referência": capture("git", "rev-parse", "HEAD"),
-              "staged": staged_tree, "falhas": [], "lints": [], "complexidade": []}
+              "staged": staged_tree, "escopo": scope, "falhas": [], "lints": [],
+              "complexidade": []}
     if run([sys.executable, "-m", "unittest", "discover", "-s", "scripts", "-p", "test_*.py"],
            out / "script-testes.log"):
         report["falhas"].append("regressões do script")
     fmt = run(["cargo", "fmt", "--all", "--check"], out / "fmt.log")
     if fmt:
         report["falhas"].append("formatação")
-    command = ["cargo", "clippy", "--workspace", "--all-targets", "--locked",
-               "--message-format=json", "--", "-D", "warnings"]
-    if args.mode == "full":
-        command += ["--cap-lints", "warn"]
-    clippy = run(command, out / "clippy.jsonl", heavy=True)
-    report["lints"] = diagnostics(out / "clippy.jsonl")
-    if clippy or report["lints"]:
-        report["falhas"].append("clippy")
     metrics = out / "metrics"
     metrics.mkdir()
     code = run(["rust-code-analysis-cli", "-m", "-O", "json", "-p", "crates", "-o", str(metrics)],
@@ -346,27 +602,7 @@ def main():
     report["complexidade"] = complexity(metrics)
     if report["complexidade"]:
         report["falhas"].append("complexidade")
-    tests = run(["cargo", "llvm-cov", "--workspace", "--locked", "--lcov",
-                 "--output-path", str(out / "coverage.lcov")], out / "testes.log", heavy=True)
-    log = (out / "testes.log").read_text()
-    report["testes"] = {"aprovados": sum(map(int, re.findall(r"test result: ok\. (\d+) passed", log))),
-                        "ignorados": sum(map(int, re.findall(r"; (\d+) ignored;", log))), "saída": tests}
-    if tests:
-        report["falhas"].append("testes/cobertura")
-    if (out / "coverage.lcov").exists():
-        lines = lcov_lines((out / "coverage.lcov").read_text())
-        if not lines or any(not any(f"/{crate}/" in path for path in lines) for crate in CRATES):
-            raise GateError("Relatório de cobertura vazio ou sem algum crate.")
-        stats, missing = coverage_stats(lines)
-        changed, diff_missing = coverage_stats(lines, changed_lines(diff.read_text()))
-        report["cobertura"], report["cobertura_diff"] = stats, changed
-        (out / "linhas-sem-cobertura.txt").write_text("\n".join(missing))
-        (out / "diff-sem-cobertura.txt").write_text("\n".join(diff_missing))
-        for name, values in (("workspace", stats), ("staged", changed)):
-            hit, total = map(sum, zip(*values.values()))
-            say(f"Cobertura {name}: {hit}/{total}" + (f" ({ratio(hit, total):.2f}%)." if total else " (sem linhas executáveis)."))
-            if (total and hit * 100 < total * MIN_COVERAGE) or (name == "workspace" and not total):
-                report["falhas"].append(f"cobertura {name} < 90%")
+    tests = crate_checks(args.mode, out, diff, report, scope_targets(scope))
     if args.mode == "full":
         if tests == 0:
             report["mutação"] = mutations(args, out, diff)
