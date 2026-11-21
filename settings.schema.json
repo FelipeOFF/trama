@@ -174,7 +174,7 @@
         },
         "UserPromptSubmit": {
           "$ref": "#/$defs/hook_event",
-          "description": "Aceito; ainda não dispara."
+          "description": "No processo que recebe o prompt de um turno de provider, antes de gravá-lo ou de pô-lo na fila: na thread nova, na ociosa, na fila e no `--now`, com o `prompt` em texto. Um bloqueio, ou um `continue: false`, recusa o envio com o motivo, e o `trama run` sai com 3 sem gravar nada. O `additionalContext` e o texto puro com exit 0 ficam gravados com o prompt, e a mensagem que sai da fila não dispara de novo."
         },
         "UserPromptExpansion": {
           "$ref": "#/$defs/hook_event",

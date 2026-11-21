@@ -112,6 +112,7 @@ mod nested;
 mod options;
 mod owner;
 mod projection;
+mod prompt_submit;
 mod provider_turn;
 mod providers;
 mod recorder;

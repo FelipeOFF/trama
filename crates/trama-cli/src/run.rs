@@ -55,10 +55,11 @@ enum RunError {
 
 impl RunError {
     /// O código de saída: o prompt vazio, um provider ou modelo que não existe e settings que não
-    /// valem são erros de uso.
+    /// valem são erros de uso, e um prompt que um hook recusou tem o código próprio.
     const fn status(&self) -> u8 {
         match self {
             Self::EmptyPrompt => output::USAGE,
+            Self::Runtime(RuntimeError::PromptBlocked { .. }) => output::BLOCKED,
             Self::Runtime(error) if error.is_usage() => output::USAGE,
             Self::Abandoned => output::CANCELLED,
             Self::Stdin(_)
