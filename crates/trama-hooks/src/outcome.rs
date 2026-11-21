@@ -54,8 +54,10 @@ pub struct Outcome {
 /// O que um hook respondeu.
 #[derive(Debug)]
 pub enum Reply {
-    /// Saiu com 0: o objeto JSON do stdout, se ele era um.
+    /// Saiu com 0: o objeto JSON do stdout, se ele era um, ou nada.
     Spoke(Option<Map<String, Value>>),
+    /// Saiu com 0 com texto puro no stdout.
+    Said(String),
     /// Saiu com 2, com o stderr.
     Blocked(String),
     /// Falhou: o motivo, para a pessoa.
@@ -92,11 +94,14 @@ impl Reply {
 }
 
 /// A resposta de um hook que saiu com 0: o JSON, quando o stdout é um objeto só com espaço em
-/// volta; texto puro, que os eventos de tool não leem, no resto.
+/// volta; texto puro, que só alguns eventos leem, no resto.
 fn spoke(stdout: &str) -> Reply {
     let trimmed = stdout.trim();
-    if !(trimmed.starts_with('{') && trimmed.ends_with('}')) {
+    if trimmed.is_empty() {
         return Reply::Spoke(None);
+    }
+    if !(trimmed.starts_with('{') && trimmed.ends_with('}')) {
+        return Reply::Said(trimmed.to_owned());
     }
     match serde_json::from_str::<Map<String, Value>>(trimmed) {
         Ok(json) => Reply::Spoke(Some(json)),
@@ -124,10 +129,15 @@ enum ExitTwo {
 
 const fn exit_two(event: HookEvent) -> ExitTwo {
     match event {
-        HookEvent::PreToolUse => ExitTwo::Blocks,
+        HookEvent::PreToolUse | HookEvent::UserPromptExpansion => ExitTwo::Blocks,
         HookEvent::PostToolUse | HookEvent::PostToolUseFailure => ExitTwo::Feedback,
         _ => ExitTwo::Ignored,
     }
+}
+
+/// Se o texto puro do stdout de um hook que saiu com 0 vai ao modelo como contexto no evento.
+const fn plain_text_is_context(event: HookEvent) -> bool {
+    matches!(event, HookEvent::UserPromptExpansion)
 }
 
 /// Como um texto do hook fica antes de ir à pessoa ou ao modelo: sem os segredos.
@@ -144,7 +154,8 @@ impl Outcome {
         };
         match reply {
             Reply::Spoke(Some(json)) => hook.json(&json),
-            Reply::Spoke(None) | Reply::Silent => {}
+            Reply::Said(text) if plain_text_is_context(firing.event) => hook.context(&text),
+            Reply::Spoke(None) | Reply::Said(_) | Reply::Silent => {}
             Reply::Blocked(stderr) => match exit_two(firing.event) {
                 ExitTwo::Blocks => hook.refuse(Decision::Deny, &stderr),
                 ExitTwo::Feedback => hook.context(&stderr),
@@ -183,6 +194,7 @@ impl Answering<'_, '_> {
         match event {
             HookEvent::PreToolUse => self.permission(json, specific),
             HookEvent::PostToolUse | HookEvent::PostToolUseFailure => self.result(json, specific),
+            HookEvent::UserPromptExpansion => self.blocked(json),
             _ => {}
         }
         if let Some(context) = text(specific, "additionalContext") {
@@ -203,6 +215,16 @@ impl Answering<'_, '_> {
         {
             self.notice(HookNoticeKind::Rewrote, output);
             self.outcome.updated_output = Some(output.to_owned());
+        }
+    }
+
+    /// O `decision: "block"` de um evento que recusa pelo topo do JSON, com o `reason`.
+    fn blocked(&mut self, json: &Map<String, Value>) {
+        if text(Some(json), "decision") == Some("block") {
+            self.refuse(
+                Decision::Deny,
+                text(Some(json), "reason").unwrap_or_default(),
+            );
         }
     }
 

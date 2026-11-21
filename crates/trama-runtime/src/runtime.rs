@@ -7,8 +7,8 @@ use std::time::Duration;
 use serde_json::Value;
 use tokio::sync::mpsc;
 use trama_core::{
-    Availability, CheckoutId, Clock, ContentBlock, LeaseOwnerId, ModelRef, ThreadId, Turn, TurnId,
-    WorkspaceId,
+    Availability, CheckoutId, Clock, ContentBlock, HookNotice, LeaseOwnerId, ModelRef, ThreadId,
+    Turn, TurnId, WorkspaceId,
 };
 use trama_db::{Db, DbError, Opened, SendNowRequest, Submitted, WorkspaceAvailability};
 
@@ -24,7 +24,7 @@ use crate::provider_turn::TurnSettings;
 use crate::providers::Providers;
 use crate::secrets::Secrets;
 use crate::settings::{self, LiveSettings};
-use crate::skill_command;
+use crate::skill_command::{self, Target};
 use crate::thread_title::{SentModel, Titles};
 use crate::tools::ToolSet;
 use crate::turn::Cancel;
@@ -285,13 +285,17 @@ impl Runtime {
             })
             .await?;
         let (model, prepared) = self.prepare(place, None, requested).await?;
-        let expanded = skill_command::expand(&self.inner, checkout, &model, content).await?;
+        let target = Target {
+            thread: ThreadId::new(),
+            checkout,
+        };
+        let expanded = skill_command::expand(&self.inner, target, &model, content).await?;
         let content = expanded.content;
         let turn = self
             .inner
             .db
             .run(move |db| {
-                let thread = db.create_thread(checkout, None)?;
+                let thread = db.create_thread_as(target.thread, checkout, None)?;
                 let submitted =
                     db.submit_prompt(thread.id, content, model, thread.mutation_version)?;
                 Ok(submitted.turn())
@@ -305,7 +309,7 @@ impl Runtime {
             .record(&self.inner, turn.thread_id)
             .await?;
         self.sent(turn.thread_id, turn.model.clone(), Some(&prepared));
-        Ok(self.spawn(turn, prepared))
+        Ok(self.spawn(turn, prepared, expanded.notices))
     }
 
     /// Começa, em paralelo com o turno, o pedido que gera o título, o resumo, as keywords e os
@@ -370,9 +374,18 @@ impl Runtime {
     }
 
     /// Executa o turno no provider ou no Claude Agent numa task própria, com os turnos que a fila
-    /// abrir depois dele.
-    pub(crate) fn spawn(&self, turn: Turn, prepared: Prepared) -> TurnHandle {
+    /// abrir depois dele. Os avisos dos hooks que rodaram antes do turno, na expansão do prompt,
+    /// saem primeiro nos eventos dele.
+    pub(crate) fn spawn(
+        &self,
+        turn: Turn,
+        prepared: Prepared,
+        notices: Vec<HookNotice>,
+    ) -> TurnHandle {
         let (events, receiver) = mpsc::unbounded_channel();
+        for notice in notices {
+            let _ = events.send(crate::TurnEvent::Hook(notice));
+        }
         let cancel = Cancel::default();
         let (thread, id) = (turn.thread_id, turn.id);
         let task = tokio::spawn(owner::run(
@@ -416,8 +429,11 @@ impl Runtime {
                 .await?;
             (model, Some(prepared))
         };
-        let checkout = found.checkout;
-        let expanded = skill_command::expand(&self.inner, checkout, &model, content).await?;
+        let target = Target {
+            thread,
+            checkout: found.checkout,
+        };
+        let expanded = skill_command::expand(&self.inner, target, &model, content).await?;
         let submitted = self.submit(thread, expanded.content, model.clone()).await?;
         expanded.invocation.record(&self.inner, thread).await?;
         let turn = match (submitted, found.adopted) {
@@ -437,7 +453,7 @@ impl Runtime {
             None => self.prepare_adopted(&turn, found.place).await?,
         };
         self.sent(thread, turn.model.clone(), Some(&prepared));
-        Ok(Sent::Started(self.spawn(turn, prepared)))
+        Ok(Sent::Started(self.spawn(turn, prepared, expanded.notices)))
     }
 
     /// Envia agora (D16): cancela o turno aberto da thread, mantendo o parcial, e abre
@@ -461,7 +477,11 @@ impl Runtime {
         let found = self.find(thread, false).await?;
         let thread_model = self.inner.thread_model(thread).await?;
         let (model, prepared) = self.prepare(found.place, thread_model, requested).await?;
-        let expanded = skill_command::expand(&self.inner, found.checkout, &model, content).await?;
+        let target = Target {
+            thread,
+            checkout: found.checkout,
+        };
+        let expanded = skill_command::expand(&self.inner, target, &model, content).await?;
         let request = Arc::new(SendNowRequest {
             turn: TurnId::new(),
             owner: self.inner.owner,
@@ -484,7 +504,7 @@ impl Runtime {
         };
         expanded.invocation.record(&self.inner, thread).await?;
         self.sent(thread, turn.model.clone(), Some(&prepared));
-        Ok(self.spawn(turn, prepared))
+        Ok(self.spawn(turn, prepared, expanded.notices))
     }
 
     /// A thread que vai receber um prompt: recusa a thread arquivada ou com o checkout

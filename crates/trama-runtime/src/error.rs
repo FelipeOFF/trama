@@ -59,6 +59,25 @@ pub enum RuntimeError {
     /// O modelo não está no catálogo do provider.
     #[error("o modelo `{model}` não está no catálogo do provider `{provider}`")]
     UnknownModel { provider: String, model: String },
+    /// Um hook `UserPromptExpansion` recusou expandir o `/nome` do prompt, e nada foi gravado.
+    #[error(
+        "um hook UserPromptExpansion recusou o `/{command}`, e o prompt não foi enviado{}",
+        because(.reason)
+    )]
+    ExpansionRefused {
+        command: String,
+        /// O motivo do hook; vazio quando ele não disse.
+        reason: String,
+    },
+}
+
+/// O motivo depois de dois-pontos, quando há um.
+fn because(reason: &str) -> String {
+    if reason.is_empty() {
+        String::new()
+    } else {
+        format!(": {reason}")
+    }
 }
 
 impl RuntimeError {

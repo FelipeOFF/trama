@@ -15,12 +15,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use tokio::sync::mpsc;
-use trama_core::ThreadId;
+use trama_core::{HookEvent, ThreadId};
 use trama_extensions::{HookCatalog, HookOrigin};
 use trama_hooks::{Engine, Firing, Outcome, Session};
 use trama_llm::{CancellationToken, credentials};
 
 use crate::options::EnvLookup;
+use crate::runtime::Inner;
 use crate::secrets::Secrets;
 use crate::{Settings, SettingsScope, TurnEvent};
 
@@ -92,25 +93,24 @@ pub struct Hooks {
 }
 
 impl Hooks {
-    /// Os hooks da thread `thread`, cujo checkout está em `root`, ou `None` sem nenhum hook. Os
-    /// avisos saem sem os valores de `secrets` com a redação ligada.
+    /// Os hooks da thread `thread`, cujo checkout está em `root`, com o motor do processo, ou
+    /// `None` sem nenhum hook. Os avisos saem sem os valores do cofre com a redação ligada.
     pub fn new(
-        engine: Arc<Engine>,
+        inner: &Inner,
         catalog: Arc<HookCatalog>,
         thread: ThreadId,
         root: PathBuf,
         events: mpsc::UnboundedSender<TurnEvent>,
-        secrets: Secrets,
     ) -> Option<Self> {
         (!catalog.is_empty()).then(|| Self {
-            engine,
+            engine: Arc::clone(&inner.hooks),
             catalog,
             session: Session {
                 id: thread.to_string(),
                 root,
             },
             events,
-            secrets,
+            secrets: inner.secrets.clone(),
         })
     }
 
@@ -136,6 +136,15 @@ impl Hooks {
         }
         outcome
     }
+}
+
+/// O contexto de um hook como o modelo o lê: um lembrete de sistema, com as tags de lembrete do
+/// texto escapadas, como no Claude Code.
+pub fn reminder(event: HookEvent, text: &str) -> String {
+    let text = text
+        .replace("<system-reminder", "&lt;system-reminder")
+        .replace("</system-reminder", "&lt;/system-reminder");
+    format!("<system-reminder>\n{event} hook additional context: {text}\n</system-reminder>")
 }
 
 #[cfg(test)]

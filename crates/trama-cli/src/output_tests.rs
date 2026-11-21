@@ -6,15 +6,16 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use trama_core::{
-    CompactionMethod, FailureCategory, HookEvent, HookNotice, HookNoticeKind, ModelRef, RunnerId,
-    StopReason, ThreadId, Timestamp, TokenUsage, Turn, TurnId, TurnState,
+    CompactionMethod, ContentBlock, FailureCategory, HookEvent, HookNotice, HookNoticeKind,
+    ModelRef, QueuedId, QueuedMessage, RunnerId, StopReason, ThreadId, Timestamp, TokenUsage, Turn,
+    TurnId, TurnState,
 };
 
 use trama_core::CheckoutId;
 use trama_core::external::{ExternalContent, ExternalEvent, MessageKind, Patch, ToolCallPatch};
 use trama_runtime::{SyncWarning, TurnEvent};
 
-use super::{CANCELLED, COMPLETED, FAILED, Output, status};
+use super::{CANCELLED, COMPLETED, FAILED, Output, QueuedFlags, status};
 
 fn output(json: bool) -> Output<Vec<u8>, Vec<u8>> {
     Output::new(Vec::new(), Vec::new(), json)
@@ -475,5 +476,46 @@ fn the_repeat_guard_notices_go_to_stderr_after_the_open_line() {
         "· aviso: `read_file` rodou com a mesma entrada em 3 rodadas seguidas, sem mudança no \
          disco\n\
          · o turno parou: depois do aviso sobre `read_file`, 2 rodadas passaram sem edição\n"
+    );
+}
+
+#[test]
+fn a_message_that_entered_the_queue_shows_the_notices_of_its_hooks_before_saying_so() {
+    let mut output = output(false);
+    let thread = ThreadId::new();
+    let queued = QueuedMessage {
+        id: QueuedId::new(),
+        thread_id: thread,
+        seq: 0,
+        content: vec![
+            ContentBlock::Text {
+                text: "/deploy prod".to_owned(),
+            },
+            ContentBlock::Hook(HookNotice {
+                event: HookEvent::UserPromptExpansion,
+                subject: Some("deploy".to_owned()),
+                hook: "./hook.sh".to_owned(),
+                kind: HookNoticeKind::Context,
+                text: "siga o checklist".to_owned(),
+            }),
+        ],
+        created_at: Timestamp::from_millis(0),
+    };
+
+    output.queued(
+        &queued,
+        QueuedFlags {
+            model: false,
+            sandbox: false,
+        },
+    );
+
+    assert_eq!(
+        shown(&output).1,
+        format!(
+            "· hook UserPromptExpansion em deploy `./hook.sh` acrescentou contexto: siga o \
+             checklist\n· a thread {thread} tem um turno aberto: a mensagem ficou na fila, e quem \
+             executa o turno a lê na próxima pausa\n"
+        )
     );
 }

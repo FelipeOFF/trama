@@ -1,6 +1,7 @@
-//! As skills no `trama` de ponta a ponta (I44, I53 do grill do M4b): o `trama skills list` mostra
-//! as skills do diretório atual com a origem, e o `trama settings check` avisa o que está errado
-//! nos `SKILL.md`.
+//! As skills no `trama` de ponta a ponta (I11, I44, I53 do grill do M4b): o `trama skills list`
+//! mostra as skills do diretório atual com a origem, o `trama settings check` avisa o que está
+//! errado nos `SKILL.md`, e o `trama run "/nome args"` invoca a skill, com os avisos do
+//! `UserPromptExpansion` no stderr.
 
 // Asserções e preparação de fixtures devem falhar imediatamente no teste.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stderr)]
@@ -8,9 +9,11 @@
 mod common;
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-use common::{Cli, output, stderr, stdout};
+use common::anthropic::{message_end, message_start, text_block};
+use common::{Cli, Reply, TestServer, output, stderr, stdout};
 use serde_json::{Value, json};
 use trama_core::SystemClock;
 use trama_db::Db;
@@ -248,4 +251,80 @@ async fn settings_check_outside_a_workspace_warns_about_the_personal_skills() {
         "{}",
         stderr(&checked)
     );
+}
+
+/// As settings da instância com um hook `UserPromptExpansion` do `deploy` que roda `body` em bash.
+fn expansion_hook(cli: &Cli, body: &str) -> PathBuf {
+    let hook = cli.dir.path().join("expansao.sh");
+    fs::write(&hook, format!("#!/bin/bash\n{body}\n")).unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::create_dir_all(cli.instance()).unwrap();
+    fs::write(
+        cli.instance().join("settings.json"),
+        json!({ "hooks": { "UserPromptExpansion": [{
+            "matcher": "deploy",
+            "hooks": [{ "type": "command", "command": hook.display().to_string() }],
+        }] } })
+        .to_string(),
+    )
+    .unwrap();
+    hook
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn run_with_a_skill_name_sends_the_body_and_shows_the_expansion_hook_on_stderr() {
+    let server = TestServer::start().await;
+    server.reply(Reply::sse(
+        message_start("msg_1", 12) + &text_block(0, &["Publicado."]) + &message_end("end_turn", 3),
+    ));
+    let cli = Cli::new();
+    skill(
+        &cli.home().join(".agents/skills"),
+        "deploy",
+        "---\ndescription: Publica\n---\nPublique em $0.",
+    );
+    let hook = expansion_hook(&cli, "echo 'Siga o checklist.'");
+
+    let run = output(cli.trama(&server).args(["run", "/deploy prod"])).await;
+
+    assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
+    assert_eq!(stdout(&run), "Publicado.\n");
+    let line = format!(
+        "· hook UserPromptExpansion em deploy `{}` acrescentou contexto: Siga o checklist.",
+        hook.display()
+    );
+    assert!(
+        stderr(&run).lines().any(|shown| shown == line),
+        "{}",
+        stderr(&run)
+    );
+    let request = server.requests()[0].json().to_string();
+    assert!(request.contains("Publique em prod."), "{request}");
+    assert!(request.contains("Siga o checklist."), "{request}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn run_fails_with_the_reason_when_the_expansion_hook_blocks() {
+    let server = TestServer::start().await;
+    let cli = Cli::new();
+    skill(
+        &cli.home().join(".agents/skills"),
+        "deploy",
+        "---\ndescription: Publica\n---\nPublique.",
+    );
+    expansion_hook(&cli, "echo 'sem aprovação' >&2\nexit 2");
+
+    let run = output(cli.trama(&server).args(["run", "/deploy prod"])).await;
+
+    assert_eq!(run.status.code(), Some(1), "{}", stderr(&run));
+    assert_eq!(stdout(&run), "");
+    assert!(
+        stderr(&run).contains(
+            "um hook UserPromptExpansion recusou o `/deploy`, e o prompt não foi enviado: sem \
+             aprovação"
+        ),
+        "{}",
+        stderr(&run)
+    );
+    assert_eq!(server.requests().len(), 0);
 }

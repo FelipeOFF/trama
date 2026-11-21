@@ -19,7 +19,7 @@ use trama_hooks::{Decision, Firing, Outcome};
 use trama_llm::CancellationToken;
 
 use super::{INTERRUPTED, Tool, ToolContext, ToolFuture, ToolOutput};
-use crate::hooks::Hooks;
+use crate::hooks::{Hooks, reminder};
 
 /// Quanto os hooks de uma chamada interrompida têm para rodar depois do cancelamento, como no
 /// Claude Code.
@@ -142,15 +142,6 @@ fn hooked(
         output.hook_notices.extend(outcome.notices);
     }
     output
-}
-
-/// O contexto de um hook como o modelo o lê: um lembrete de sistema, com as tags de lembrete do
-/// texto escapadas, como no Claude Code.
-fn reminder(event: HookEvent, text: &str) -> String {
-    let text = text
-        .replace("<system-reminder", "&lt;system-reminder")
-        .replace("</system-reminder", "&lt;/system-reminder");
-    format!("<system-reminder>\n{event} hook additional context: {text}\n</system-reminder>")
 }
 
 /// O que o modelo lê de uma chamada que um `PreToolUse` recusou. O Trama não pede confirmação, então

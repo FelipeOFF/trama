@@ -277,7 +277,7 @@ impl Children {
         };
         match self.prepare_successor(&next).await {
             Ok(prepared) => {
-                let handle = self.runtime.spawn(next, prepared);
+                let handle = self.runtime.spawn(next, prepared, Vec::new());
                 self.successors.push(tokio::spawn(async move {
                     drop(handle.outcome().await);
                 }));

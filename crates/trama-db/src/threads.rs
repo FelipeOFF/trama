@@ -116,6 +116,17 @@ impl Db {
         checkout: CheckoutId,
         title: Option<&str>,
     ) -> Result<Thread, DbError> {
+        self.create_thread_as(ThreadId::new(), checkout, title)
+    }
+
+    /// Cria a thread `id` no checkout dado, como [`Db::create_thread`]: o id já existe antes da
+    /// thread, como o `session_id` dos hooks que rodam antes de ela nascer.
+    pub fn create_thread_as(
+        &mut self,
+        id: ThreadId,
+        checkout: CheckoutId,
+        title: Option<&str>,
+    ) -> Result<Thread, DbError> {
         let title = clean_title(title);
         let id = self.write(|tx, clock| {
             let workspace: Option<Vec<u8>> = tx
@@ -129,7 +140,6 @@ impl Db {
                 entity: "checkout",
                 id: checkout.to_string(),
             })?;
-            let id = ThreadId::new();
             let now = clock.now().as_millis();
             tx.execute(
                 "INSERT INTO threads (id, workspace_id, checkout_id, title, archived,

@@ -1,6 +1,7 @@
 //! A skill que a pessoa invoca com `/nome args` no começo do prompt, pela API do runtime (I11 e I13
 //! do grill do M4b): o corpo entra no prompt com os argumentos trocados, e um `/nome` que não é
-//! skill segue literal.
+//! skill segue literal. Antes, o `UserPromptExpansion` vê o comando e pode recusar o prompt ou
+//! acrescentar contexto.
 
 // Asserções e preparação de fixtures devem falhar imediatamente no teste.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stderr)]
@@ -8,14 +9,15 @@
 mod common;
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use common::agent::{FakeAgent, Script};
 use common::anthropic::{block_start, delta, message_end, message_start, text_block};
 use common::{Ending, Env, Reply, TestServer, finish, next};
 use serde_json::{Value, json};
-use trama_core::{ContentBlock, ThreadId, TurnState};
-use trama_runtime::{ModelSpec, Prompt, Sent};
+use trama_core::{ContentBlock, HookNoticeKind, ThreadId, TurnState};
+use trama_runtime::{ModelSpec, Prompt, RuntimeError, Sent, TurnEvent};
 
 /// Um projeto aberto como workspace, com a pasta home e um modelo roteirizado.
 struct Project {
@@ -296,4 +298,222 @@ async fn an_external_agent_gets_the_command_as_typed_and_expands_its_own() {
     assert_eq!(prompt, &json!([{ "type": "text", "text": "/deploy prod" }]));
     let invocations = env.other_connection().skill_invocations(thread).unwrap();
     assert_eq!(invocations, []);
+}
+
+/// Grava as settings da instância com este bloco `hooks`.
+fn instance_hooks(env: &Env, hooks: &Value) {
+    let file = env.runtime.instance().settings();
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(file, json!({ "hooks": hooks }).to_string()).unwrap();
+}
+
+/// Um script executável em `dir`, com o corpo em bash, e o hook `command` que o roda.
+fn script(dir: &Path, name: &str, body: &str) -> Value {
+    let path = dir.join(name);
+    fs::write(&path, format!("#!/bin/bash\n{body}\n")).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    json!({ "type": "command", "command": format!("'{}'", path.display()) })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_expansion_hook_sees_the_command_and_its_context_goes_with_the_prompt() {
+    let project = Project::new().await;
+    let file = project.skill("deploy", DEPLOY);
+    let scratch = tempfile::tempdir().unwrap();
+    let stdin = scratch.path().join("stdin.json");
+    let other = scratch.path().join("outra");
+    let json_hook = script(
+        scratch.path(),
+        "json.sh",
+        &format!(
+            "cat > '{}'\necho '{{\"hookSpecificOutput\": {{\"hookEventName\": \
+             \"UserPromptExpansion\", \"additionalContext\": \"Siga o checklist.\"}}}}'",
+            stdin.display()
+        ),
+    );
+    let text_hook = script(scratch.path(), "texto.sh", "echo 'Avise o time.'");
+    let unmatched = script(
+        scratch.path(),
+        "outra.sh",
+        &format!("touch '{}'", other.display()),
+    );
+    instance_hooks(
+        &project.env,
+        &json!({ "UserPromptExpansion": [
+            { "matcher": "deploy", "hooks": [json_hook, text_hook] },
+            { "matcher": "revisa", "hooks": [unmatched] },
+        ] }),
+    );
+    project.answer();
+
+    let handle = project.env.start("/deploy prod").await;
+    let thread = handle.thread();
+    let (events, _) = finish(handle).await;
+
+    let reminder = |text: &str| {
+        format!(
+            "<system-reminder>\nUserPromptExpansion hook additional context: {text}\n\
+             </system-reminder>"
+        )
+    };
+    assert_eq!(
+        project.prompt(0),
+        [
+            "/deploy prod".to_owned(),
+            invoked("deploy", &file, "Publique em prod."),
+            reminder("Siga o checklist."),
+            reminder("Avise o time."),
+        ]
+    );
+    let received: Value = serde_json::from_str(&fs::read_to_string(&stdin).unwrap()).unwrap();
+    assert_eq!(
+        received,
+        json!({
+            "session_id": thread.to_string(),
+            "cwd": fs::canonicalize(project.env.project()).unwrap().display().to_string(),
+            "hook_event_name": "UserPromptExpansion",
+            "expansion_type": "slash_command",
+            "command_name": "deploy",
+            "command_args": "prod",
+            "command_source": "personal",
+            "prompt": "/deploy prod",
+        })
+    );
+    assert!(!other.exists(), "o hook de outro comando rodou");
+    let notices: Vec<(HookNoticeKind, String)> = events
+        .iter()
+        .filter_map(|event| match event {
+            TurnEvent::Hook(notice) => Some((notice.kind, notice.text.clone())),
+            _ => None,
+        })
+        .collect();
+    let expected = [
+        (HookNoticeKind::Context, "Siga o checklist.".to_owned()),
+        (HookNoticeKind::Context, "Avise o time.".to_owned()),
+    ];
+    assert_eq!(notices, expected);
+    let transcript = project.env.runtime.transcript(thread).await.unwrap();
+    let recorded: Vec<(HookNoticeKind, String)> = transcript.turns[0].messages[0]
+        .content
+        .iter()
+        .filter_map(|block| match block {
+            ContentBlock::Hook(notice) => Some((notice.kind, notice.text.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(recorded, expected);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_expansion_hook_that_blocks_refuses_the_prompt_and_nothing_is_recorded() {
+    let project = Project::new().await;
+    project.skill("deploy", DEPLOY);
+    let scratch = tempfile::tempdir().unwrap();
+    let exit_two = script(
+        scratch.path(),
+        "exit2.sh",
+        "echo 'sem aprovação' >&2\nexit 2",
+    );
+    instance_hooks(
+        &project.env,
+        &json!({ "UserPromptExpansion": [{ "matcher": "deploy", "hooks": [exit_two] }] }),
+    );
+    let opened = project
+        .env
+        .runtime
+        .open_workspace(project.env.project())
+        .await
+        .unwrap();
+
+    let refused = project
+        .env
+        .runtime
+        .start_thread(opened.opened.checkout.id, Prompt::text("/deploy prod"))
+        .await;
+
+    let Err(error) = refused else {
+        panic!("o prompt foi enviado");
+    };
+    assert!(
+        matches!(&error, RuntimeError::ExpansionRefused { command, reason }
+            if command == "deploy" && reason == "sem aprovação"),
+        "{error:?}"
+    );
+    assert_eq!(
+        error.to_string(),
+        "um hook UserPromptExpansion recusou o `/deploy`, e o prompt não foi enviado: sem aprovação"
+    );
+    let threads = project
+        .env
+        .other_connection()
+        .list_threads(opened.opened.workspace.id, true)
+        .unwrap();
+    assert_eq!(threads, []);
+    assert_eq!(project.server.requests().len(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_block_decision_refuses_the_prompt_to_a_thread_that_exists() {
+    let project = Project::new().await;
+    project.skill("deploy", DEPLOY);
+    let thread = project.turn("Oi").await;
+    let scratch = tempfile::tempdir().unwrap();
+    let block = script(
+        scratch.path(),
+        "bloqueia.sh",
+        "echo '{\"decision\": \"block\"}'",
+    );
+    instance_hooks(
+        &project.env,
+        &json!({ "UserPromptExpansion": [{ "hooks": [block] }] }),
+    );
+    let before = project.env.runtime.transcript(thread).await.unwrap();
+
+    let refused = project
+        .env
+        .runtime
+        .prompt_thread(thread, Prompt::text("/deploy prod"))
+        .await;
+
+    let Err(error) = refused else {
+        panic!("o prompt foi enviado");
+    };
+    assert_eq!(
+        error.to_string(),
+        "um hook UserPromptExpansion recusou o `/deploy`, e o prompt não foi enviado"
+    );
+    assert_eq!(
+        project.env.runtime.transcript(thread).await.unwrap(),
+        before
+    );
+    assert_eq!(project.invocations(thread), []);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_expansion_hook_that_fails_lets_the_skill_expand_with_a_notice() {
+    let project = Project::new().await;
+    let file = project.skill("deploy", DEPLOY);
+    let scratch = tempfile::tempdir().unwrap();
+    let broken = script(scratch.path(), "quebra.sh", "echo 'quebrei' >&2\nexit 1");
+    instance_hooks(
+        &project.env,
+        &json!({ "UserPromptExpansion": [{ "matcher": "deploy", "hooks": [broken] }] }),
+    );
+    project.answer();
+
+    let handle = project.env.start("/deploy prod").await;
+    let (events, _) = finish(handle).await;
+
+    assert_eq!(
+        project.prompt(0),
+        [
+            "/deploy prod".to_owned(),
+            invoked("deploy", &file, "Publique em prod.")
+        ]
+    );
+    let failed = events.iter().any(|event| {
+        matches!(event, TurnEvent::Hook(notice)
+            if notice.kind == HookNoticeKind::Failed && notice.text == "saiu com o código 1: quebrei")
+    });
+    assert!(failed, "{events:?}");
 }

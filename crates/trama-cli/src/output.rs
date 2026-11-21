@@ -220,6 +220,11 @@ impl<O: Write, E: Write> Output<O, E> {
             let result = json!({ "thread": thread.to_string(), "queued": queued.id.to_string() });
             let _ = writeln!(self.out, "{result}");
         }
+        for block in &queued.content {
+            if let ContentBlock::Hook(notice) = block {
+                self.note(hook_notice(notice));
+            }
+        }
         self.note(format_args!(
             "a thread {thread} tem um turno aberto: a mensagem ficou na fila, e quem executa o \
              turno a lê na próxima pausa"
