@@ -35,8 +35,9 @@ impl Runtime {
     /// Cada arquivo é conferido contra o schema, com todos os problemas dele. Quando os arquivos
     /// valem, as settings mescladas são lidas como um turno as leria: as do turno, o modelo, cada
     /// provider e cada agente declarado. Com as settings valendo, as skills pessoais e as da raiz e
-    /// dos repositórios do workspace são lidas, e o que está errado nelas vira um aviso. Um arquivo
-    /// que não pôde ser lido é um erro.
+    /// dos repositórios do workspace são lidas, e o que está errado nelas vira um aviso, como os
+    /// hooks dos arquivos do Claude Code dessas raízes, que não passam pelo schema do Trama. Um
+    /// arquivo de settings do Trama que não pôde ser lido é um erro.
     pub async fn check_settings(
         &self,
         workspace: Option<WorkspaceId>,
@@ -54,6 +55,9 @@ impl Runtime {
         if check.problems.is_empty() {
             let settings = self.inner.settings(root.as_deref())?;
             check.skill_problems = skills::problems(&self.inner, &settings, workspace).await?;
+            check
+                .warnings
+                .extend(hooks::check_claude(&self.inner, &settings, workspace).await?);
         }
         Ok(check)
     }

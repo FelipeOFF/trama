@@ -226,25 +226,31 @@ pub async fn problems(
     workspace: Option<WorkspaceId>,
 ) -> Result<Vec<SkillProblem>, RuntimeError> {
     let read = SkillSettings::read(settings)?;
-    let roots = match workspace {
-        Some(workspace) => {
-            inner
-                .db
-                .run(move |db| {
-                    let root = db.workspace_root(workspace)?;
-                    let repositories = db.repositories(workspace)?;
-                    Ok(root
-                        .map(|root| {
-                            let inside = repositories
-                                .iter()
-                                .map(|listed| root.join(&listed.repository.path));
-                            std::iter::once(root.clone()).chain(inside).collect()
-                        })
-                        .unwrap_or_default())
-                })
-                .await?
-        }
-        None => Vec::new(),
-    };
+    let roots = workspace_roots(inner, workspace).await?;
     Ok(load(inner, &read, roots).await?.problems().to_vec())
+}
+
+/// A raiz do workspace e a de cada repositório dele; nenhuma fora de um workspace.
+pub async fn workspace_roots(
+    inner: &Inner,
+    workspace: Option<WorkspaceId>,
+) -> Result<Vec<PathBuf>, RuntimeError> {
+    let Some(workspace) = workspace else {
+        return Ok(Vec::new());
+    };
+    inner
+        .db
+        .run(move |db| {
+            let root = db.workspace_root(workspace)?;
+            let repositories = db.repositories(workspace)?;
+            Ok(root
+                .map(|root| {
+                    let inside = repositories
+                        .iter()
+                        .map(|listed| root.join(&listed.repository.path));
+                    std::iter::once(root.clone()).chain(inside).collect()
+                })
+                .unwrap_or_default())
+        })
+        .await
 }

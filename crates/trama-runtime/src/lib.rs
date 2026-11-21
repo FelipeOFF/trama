@@ -143,7 +143,7 @@ pub use claude_agent::PROVIDER as CLAUDE_AGENT;
 pub use compaction::{JEV_SETTING, METHOD_SETTING as COMPACTION_METHOD_SETTING};
 pub use credentials::{KEY_FILE_VAR, KeyFile};
 pub use error::RuntimeError;
-pub use hooks::{CLAUDE_CODE_SETTING, DISABLE_ALL_HOOKS_SETTING, HOOKS_SETTING};
+pub use hooks::{CLAUDE_CODE_SETTING, DISABLE_ALL_HOOKS_SETTING, HOOKS_SETTING, HookList};
 pub use instance::Instance;
 pub use mcp::SECTION as MCP_SETTING;
 pub use model::{
@@ -170,5 +170,6 @@ pub use trama_acp::{
 pub use trama_core::{CompactionMethod, ThreadMetadata};
 pub use trama_db::{OpenWarning, Opened, SyncWarning, Transcript, TurnRecord};
 pub use trama_extensions::{Catalog as SkillCatalog, Skill, SkillProblem, SkillSource};
+pub use trama_extensions::{HookCatalog, HookOrigin, SourcedHook};
 pub use trama_llm::{CancellationToken, Effort};
 pub use turn::{Prompt, Sent, TurnEvent, TurnHandle, TurnOutcome};

@@ -3,6 +3,8 @@
 //! `*` ou vazio casam tudo. Um texto só com letras, dígitos e alguns separadores é um nome exato ou
 //! uma lista de nomes, e qualquer outro texto é uma regex sem âncora.
 
+use std::fmt;
+
 use regex::Regex;
 
 /// Que caracteres deixam o matcher ser uma lista de nomes exatos.
@@ -65,6 +67,17 @@ impl Matcher {
             Self::All => true,
             Self::Names(names) => names.iter().any(|name| name == value),
             Self::Pattern(regex) => regex.is_match(value),
+        }
+    }
+}
+
+/// O matcher como a pessoa o lê: `*` para tudo, os nomes separados por `|` ou a regex.
+impl fmt::Display for Matcher {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::All => formatter.write_str("*"),
+            Self::Names(names) => formatter.write_str(&names.join("|")),
+            Self::Pattern(regex) => formatter.write_str(regex.as_str()),
         }
     }
 }

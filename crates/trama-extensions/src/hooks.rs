@@ -36,6 +36,18 @@ impl HookOrigin {
             | Self::ClaudeLocal(file) => file,
         }
     }
+
+    /// O nome estável da fonte: `instance`, `workspace`, `claude_user`, `claude_project` ou
+    /// `claude_local`.
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::Instance(_) => "instance",
+            Self::Workspace(_) => "workspace",
+            Self::ClaudeUser(_) => "claude_user",
+            Self::ClaudeProject(_) => "claude_project",
+            Self::ClaudeLocal(_) => "claude_local",
+        }
+    }
 }
 
 /// Um hook com a fonte de onde ele veio.
@@ -92,6 +104,16 @@ impl HookCatalog {
     /// Os hooks, com a fonte de cada um.
     pub fn sourced(&self) -> &[SourcedHook] {
         &self.hooks
+    }
+
+    /// O hook de que o hook na posição `index` é cópia: o primeiro antes dele com o mesmo evento e
+    /// a mesma chave, com quem ele roda uma vez quando os dois casam. `None` quando ele é o
+    /// primeiro.
+    pub fn original(&self, index: usize) -> Option<&SourcedHook> {
+        let hook = &self.hooks.get(index)?.hook;
+        self.hooks[..index].iter().find(|earlier| {
+            earlier.hook.event == hook.event && earlier.hook.identity == hook.identity
+        })
     }
 
     /// Os hooks, sem a fonte.

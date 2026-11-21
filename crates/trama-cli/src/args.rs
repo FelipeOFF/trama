@@ -31,6 +31,8 @@ pub enum Command {
     Secret(SecretArgs),
     /// Mostra as skills que o modelo e a pessoa podem invocar no diretório atual.
     Skills(SkillsArgs),
+    /// Mostra os hooks que um turno no diretório atual rodaria, com a origem de cada um.
+    Hooks(HooksArgs),
 }
 
 #[derive(Debug, Args)]
@@ -111,6 +113,25 @@ pub enum SettingsCommand {
     /// atual contra o schema e, se eles valem, as settings mescladas como um turno as leria. Sai
     /// com 0 quando elas valem e com 2 apontando cada problema.
     Check,
+}
+
+#[derive(Debug, Args)]
+pub struct HooksArgs {
+    #[command(subcommand)]
+    pub command: HooksCommand,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum HooksCommand {
+    /// Os hooks das settings do Trama e dos arquivos do Claude Code que um turno de provider no
+    /// diretório atual rodaria, da fonte que vale mais para a que vale menos, com o evento, o
+    /// matcher, o tipo e a origem de cada um. Um hook igual a outro anterior roda uma vez com ele.
+    /// O que ficou de fora sai no stderr. Só lê.
+    List {
+        /// Imprime a lista em JSON.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Debug, Args)]

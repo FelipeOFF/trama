@@ -54,14 +54,18 @@ impl fmt::Display for ClaudeProblem {
 }
 
 impl ClaudeSettings {
-    /// Os arquivos do Claude Code do checkout em `checkout` e, com as pastas pessoais, o do
-    /// usuário. Um arquivo que não existe não tem nada; um que não pôde ser lido ou não é um objeto
-    /// JSON fica de fora, com um problema.
-    pub fn read(homes: Option<&Homes>, checkout: &Path) -> Self {
-        let project = checkout.join(".claude");
+    /// Os arquivos do Claude Code do checkout em `checkout`, quando há um, e, com as pastas
+    /// pessoais, o do usuário. Um arquivo que não existe não tem nada; um que não pôde ser lido ou
+    /// não é um objeto JSON fica de fora, com um problema.
+    pub fn read(homes: Option<&Homes>, checkout: Option<&Path>) -> Self {
+        let project = checkout.map(|checkout| checkout.join(".claude"));
         let origins = [
-            Some(HookOrigin::ClaudeLocal(project.join("settings.local.json"))),
-            Some(HookOrigin::ClaudeProject(project.join("settings.json"))),
+            project
+                .as_ref()
+                .map(|project| HookOrigin::ClaudeLocal(project.join("settings.local.json"))),
+            project
+                .as_ref()
+                .map(|project| HookOrigin::ClaudeProject(project.join("settings.json"))),
             homes.map(|homes| HookOrigin::ClaudeUser(homes.claude_settings())),
         ];
         let mut settings = Self::default();

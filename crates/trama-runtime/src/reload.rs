@@ -73,9 +73,12 @@ impl Reload {
         )
         .0;
         context.tools = context.skills.tools(tools);
-        let (hooks, problems) =
-            hooks::catalog(&settings, context.inner.home.as_deref(), &context.root);
-        for problem in problems {
+        let hooks = hooks::list(
+            &settings,
+            context.inner.home.as_deref(),
+            Some(&context.root),
+        );
+        for problem in hooks.problems {
             if self.warned.insert(problem.clone()) {
                 tracing::warn!(%problem, "hook left out of the round");
                 context.notify(TurnEvent::HooksLeftOut {
@@ -83,7 +86,7 @@ impl Reload {
                 });
             }
         }
-        context.hooks = Arc::new(hooks);
+        context.hooks = Arc::new(hooks.catalog);
         let id = context.turn.model.provider_id.clone();
         let section = settings
             .get_at::<Value>(&[providers::SECTION, &id])

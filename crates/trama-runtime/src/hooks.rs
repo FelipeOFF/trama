@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use tokio::sync::mpsc;
-use trama_core::{ContentBlock, HookEvent, HookNoticeKind, Role, ThreadId};
+use trama_core::{ContentBlock, HookEvent, HookNoticeKind, Role, ThreadId, WorkspaceId};
 use trama_extensions::{ClaudeSettings, Homes, HookCatalog, HookOrigin};
 use trama_hooks::{Engine, Firing, Handler, Outcome, Session};
 use trama_llm::{CancellationToken, credentials};
@@ -26,7 +26,7 @@ use crate::options::EnvLookup;
 use crate::round::TurnContext;
 use crate::runtime::Inner;
 use crate::secrets::Secrets;
-use crate::{RuntimeError, Settings, SettingsError, SettingsScope, TurnEvent};
+use crate::{Runtime, RuntimeError, Settings, SettingsError, SettingsScope, TurnEvent, skills};
 
 /// A setting dos hooks, no schema do Claude Code (I17).
 pub const HOOKS_SETTING: &str = "hooks";
@@ -64,39 +64,56 @@ fn is_credential(name: &OsString) -> bool {
     credentials::credential_env_vars().any(|var| name == var)
 }
 
+/// Os hooks que valem num checkout e o que ficou de fora deles.
+#[derive(Debug, Clone, Default)]
+#[non_exhaustive]
+pub struct HookList {
+    /// Os hooks, da fonte que vale mais para a que vale menos; nenhum quando o `disableAllHooks`
+    /// desliga todos.
+    pub catalog: HookCatalog,
+    /// O que ficou de fora, cada problema com o arquivo; nenhum quando o `disableAllHooks` desliga
+    /// todos os hooks.
+    pub problems: Vec<String>,
+    /// Se o `disableAllHooks` desliga todos os hooks.
+    pub disabled: bool,
+    /// O arquivo do `disableAllHooks: true` que desliga todos os hooks; `None` sem ele ou num
+    /// valor dado na hora.
+    pub disabled_in: Option<PathBuf>,
+}
+
 /// Os hooks que valem num checkout: os das settings do Trama e, com [`CLAUDE_CODE_SETTING`]
 /// ligada, os dos arquivos do Claude Code, somados da fonte que vale mais para a que vale menos, e
-/// o que ficou de fora deles. Com o `disableAllHooks`, nenhum.
+/// o que ficou de fora deles. Com o `disableAllHooks`, nenhum. Sem checkout, os arquivos do
+/// Claude Code são só o `~/.claude/settings.json`.
 ///
 /// O `disableAllHooks` segue a precedência do Claude Code, com as settings do Trama na frente dos
 /// arquivos dele, como a camada de flag: o workspace, a instância, o `.claude/settings.local.json`,
 /// o `.claude/settings.json` e o `~/.claude/settings.json`. Vale o da primeira fonte que o define.
-pub fn catalog(
-    settings: &Settings,
-    home: Option<&Path>,
-    checkout: &Path,
-) -> (HookCatalog, Vec<String>) {
-    let claude = settings
-        .get::<bool>(CLAUDE_CODE_SETTING)
-        .ok()
-        .flatten()
-        .unwrap_or(true)
-        .then(|| ClaudeSettings::read(home.map(Homes::new).as_ref(), checkout));
+pub fn list(settings: &Settings, home: Option<&Path>, checkout: Option<&Path>) -> HookList {
+    let claude = claude_settings(settings, home, checkout);
     let disabled = match settings
         .get::<bool>(DISABLE_ALL_HOOKS_SETTING)
         .ok()
         .flatten()
     {
-        Some(disabled) => disabled,
+        Some(disabled) => disabled.then(|| {
+            settings
+                .origin(&[DISABLE_ALL_HOOKS_SETTING])
+                .map(Path::to_path_buf)
+        }),
         None => claude
             .as_ref()
             .and_then(ClaudeSettings::disable_all_hooks)
-            .is_some_and(|(disabled, _)| disabled),
+            .and_then(|(disabled, file)| disabled.then(|| Some(file.to_path_buf()))),
     };
-    let mut catalog = HookCatalog::default();
-    if disabled {
-        return (catalog, Vec::new());
+    if let Some(file) = disabled {
+        return HookList {
+            disabled: true,
+            disabled_in: file,
+            ..HookList::default()
+        };
     }
+    let mut catalog = HookCatalog::default();
     let mut problems = Vec::new();
     for (scope, file, hooks) in settings.each_file(HOOKS_SETTING).into_iter().rev() {
         let origin = match scope {
@@ -114,7 +131,112 @@ pub fn catalog(
                 .map(ToString::to_string),
         );
     }
-    (catalog, problems)
+    HookList {
+        catalog,
+        problems,
+        ..HookList::default()
+    }
+}
+
+/// Os arquivos do Claude Code do checkout, lidos quando [`CLAUDE_CODE_SETTING`] está ligada.
+fn claude_settings(
+    settings: &Settings,
+    home: Option<&Path>,
+    checkout: Option<&Path>,
+) -> Option<ClaudeSettings> {
+    settings
+        .get::<bool>(CLAUDE_CODE_SETTING)
+        .ok()
+        .flatten()
+        .unwrap_or(true)
+        .then(|| ClaudeSettings::read(home.map(Homes::new).as_ref(), checkout))
+}
+
+/// Os avisos da conferência nos arquivos do Claude Code, valendo ou não o `disableAllHooks`: o
+/// arquivo que não vale, os hooks que ficam de fora e os de um tipo que o Trama ainda não roda.
+/// Os arquivos do Claude Code não passam pelo schema do Trama, então nada disso é erro das
+/// settings.
+fn claude_warnings(
+    settings: &Settings,
+    home: Option<&Path>,
+    checkout: Option<&Path>,
+) -> Vec<String> {
+    let Some(claude) = claude_settings(settings, home, checkout) else {
+        return Vec::new();
+    };
+    let mut catalog = HookCatalog::default();
+    let mut warnings: Vec<String> = claude.problems().iter().map(ToString::to_string).collect();
+    warnings.extend(
+        claude
+            .add_hooks(&mut catalog)
+            .iter()
+            .map(ToString::to_string),
+    );
+    for sourced in catalog.sourced() {
+        if let Handler::NotRun(kind) = &sourced.hook.handler {
+            warnings.push(not_run(kind, sourced.hook.event, sourced.origin.file()));
+        }
+    }
+    warnings
+}
+
+/// O aviso de um hook de um tipo que o Trama aceita e ainda não roda.
+fn not_run(kind: &str, event: HookEvent, file: &Path) -> String {
+    format!(
+        "o hook `{kind}` do {event} em {} é aceito e ainda não roda no Trama",
+        file.display()
+    )
+}
+
+/// Os avisos dos hooks do Claude Code em cada checkout do workspace, a raiz e os repositórios, ou
+/// só os do `~/.claude/settings.json` fora de um workspace. Cada aviso aparece uma vez.
+pub async fn check_claude(
+    inner: &Inner,
+    settings: &Settings,
+    workspace: Option<WorkspaceId>,
+) -> Result<Vec<String>, RuntimeError> {
+    let roots = skills::workspace_roots(inner, workspace).await?;
+    let checkouts: Vec<Option<&Path>> = if roots.is_empty() {
+        vec![None]
+    } else {
+        roots.iter().map(|root| Some(root.as_path())).collect()
+    };
+    let mut warnings: Vec<String> = Vec::new();
+    for checkout in checkouts {
+        for warning in claude_warnings(settings, inner.home.as_deref(), checkout) {
+            if !warnings.contains(&warning) {
+                warnings.push(warning);
+            }
+        }
+    }
+    Ok(warnings)
+}
+
+impl Runtime {
+    /// Os hooks que um turno de provider num checkout deste diretório rodaria (I44): os das
+    /// settings do Trama e os dos arquivos do Claude Code do checkout, com as settings do
+    /// workspace quando o diretório está num. Fora de um workspace, só os da instância e os do
+    /// `~/.claude/settings.json`.
+    pub async fn hooks(&self, dir: impl Into<PathBuf>) -> Result<HookList, RuntimeError> {
+        let (settings_root, checkout) = match self.existing_workspace(dir).await? {
+            Some(opened) => {
+                let workspace = opened.workspace.id;
+                let root = self
+                    .inner
+                    .db
+                    .run(move |db| db.workspace_root(workspace))
+                    .await?;
+                (root, Some(opened.checkout.root))
+            }
+            None => (None, None),
+        };
+        let settings = self.inner.settings(settings_root.as_deref())?;
+        Ok(list(
+            &settings,
+            self.inner.home.as_deref(),
+            checkout.as_deref(),
+        ))
+    }
 }
 
 /// Os tipos de handler sem suporte já avisados num turno: cada um avisa uma vez por turno.
@@ -136,11 +258,7 @@ pub fn check(settings: &Settings) -> (Vec<SettingsError>, Vec<String>) {
         );
         for hook in &parsed.hooks {
             if let Handler::NotRun(kind) = &hook.handler {
-                let warning = format!(
-                    "o hook `{kind}` do {} em {} é aceito e ainda não roda no Trama",
-                    hook.event,
-                    file.display()
-                );
+                let warning = not_run(kind, hook.event, file);
                 if !warnings.contains(&warning) {
                     warnings.push(warning);
                 }
