@@ -62,6 +62,12 @@ enum Step {
         path: PathBuf,
         content: String,
     },
+    /// Copia para `to` o arquivo que a variável de ambiente `var` aponta, como ele está agora. Sem
+    /// a variável ou sem o arquivo, não copia nada.
+    CopyEnvFile {
+        var: String,
+        to: PathBuf,
+    },
     /// Espera tantos milissegundos.
     SleepMs(u64),
     /// Espera o teste liberar esta etapa criando o arquivo.
@@ -200,6 +206,7 @@ impl FakeAgent {
             Step::Stderr(text) => std::io::stderr().write_all(text.as_bytes())?,
             Step::Spawn(command) => return self.spawn(&command).map(|()| None),
             Step::WriteFile { path, content } => std::fs::write(path, content)?,
+            Step::CopyEnvFile { var, to } => copy_env_file(&var, &to)?,
             Step::SleepMs(millis) => std::thread::sleep(Duration::from_millis(millis)),
             Step::WaitForFile(path) => wait_for_file(&path)?,
             Step::Request { id, method, params } => {
@@ -291,6 +298,16 @@ impl FakeAgent {
     fn write(&mut self, message: &Value) -> std::io::Result<()> {
         writeln!(self.output, "{message}")?;
         self.output.flush()
+    }
+}
+
+fn copy_env_file(var: &str, to: &Path) -> std::io::Result<()> {
+    let Some(from) = std::env::var_os(var) else {
+        return Ok(());
+    };
+    match std::fs::copy(from, to) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
     }
 }
 

@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use trama_core::ThreadId;
 pub use trama_core::external::SessionBinding;
 
-use crate::{ClaudeOverlay, ConfigSetting, McpServer};
+use crate::{ClaudeOverlay, ConfigSetting, GeminiOverlay, McpServer};
 
 /// A sessão que uma thread pede ao agente: de quem é, em que checkout ela trabalha e a config que
 /// a thread quer nela.
@@ -18,6 +18,7 @@ pub struct SessionSetup {
     pub(crate) config: Vec<(String, ConfigSetting)>,
     pub(crate) mcp_servers: Vec<McpServer>,
     pub(crate) claude: ClaudeOverlay,
+    pub(crate) gemini: GeminiOverlay,
 }
 
 impl SessionSetup {
@@ -32,6 +33,7 @@ impl SessionSetup {
             config: Vec::new(),
             mcp_servers: Vec::new(),
             claude: ClaudeOverlay::default(),
+            gemini: GeminiOverlay::default(),
         }
     }
 
@@ -71,6 +73,15 @@ impl SessionSetup {
     #[must_use]
     pub fn claude(mut self, overlay: ClaudeOverlay) -> Self {
         self.claude = overlay;
+        self
+    }
+
+    /// O arquivo de settings de sistema que a sessão grava para o Gemini CLI antes de abrir (I49,
+    /// I61). Só o agente marcado com [`AgentCommand::gemini_cli`](crate::AgentCommand::gemini_cli)
+    /// o recebe.
+    #[must_use]
+    pub fn gemini(mut self, overlay: GeminiOverlay) -> Self {
+        self.gemini = overlay;
         self
     }
 

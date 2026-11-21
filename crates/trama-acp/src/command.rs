@@ -11,6 +11,14 @@ pub const EXECUTABLE_ENV: &str = "TRAMA_CLAUDE_ACP_EXECUTABLE";
 /// assinatura Claude da pessoa (G06).
 pub const API_KEY_ENV: &str = "ANTHROPIC_API_KEY";
 
+/// A variável com que o Gemini CLI acha o arquivo de settings de sistema, a camada de settings dele
+/// que fica acima da pessoa e do workspace.
+pub const GEMINI_SETTINGS_ENV: &str = "GEMINI_CLI_SYSTEM_SETTINGS_PATH";
+
+/// O argumento que faz o Gemini CLI confiar na pasta: sem ele, nenhum hook roda e nenhum servidor
+/// MCP conecta numa pasta que a pessoa não marcou como confiável (I62).
+const GEMINI_TRUST_ARG: &str = "--skip-trust";
+
 /// O programa do agente, os argumentos e o ambiente com que ele sobe.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentCommand {
@@ -23,6 +31,8 @@ pub struct AgentCommand {
     pub(crate) verify_version: bool,
     /// Se o agente é o Claude Agent, cujas sessões levam o `_meta.claudeCode` (G10, G16).
     pub(crate) claude_code: bool,
+    /// O arquivo de settings de sistema do Gemini CLI, que cada sessão grava antes de abrir.
+    pub(crate) gemini_settings: Option<PathBuf>,
 }
 
 impl AgentCommand {
@@ -34,6 +44,7 @@ impl AgentCommand {
             env: BTreeMap::new(),
             verify_version: false,
             claude_code: false,
+            gemini_settings: None,
         }
     }
 
@@ -44,6 +55,20 @@ impl AgentCommand {
     pub const fn claude_agent(mut self) -> Self {
         self.claude_code = true;
         self
+    }
+
+    /// Marca o comando como o do Gemini CLI (I49, I61, I62): o processo sobe com `--skip-trust`,
+    /// que confia na pasta como o `trama run` (I07), e com [`GEMINI_SETTINGS_ENV`] apontando
+    /// `settings`. Antes de cada `session/new`, em que o Gemini CLI lê as settings de novo, a
+    /// sessão grava ali o [`GeminiOverlay`](crate::GeminiOverlay) dela.
+    #[must_use]
+    pub fn gemini_cli(mut self, settings: impl Into<PathBuf>) -> Self {
+        let settings = settings.into();
+        if !self.args.iter().any(|arg| arg == GEMINI_TRUST_ARG) {
+            self.args.push(GEMINI_TRUST_ARG.into());
+        }
+        self.gemini_settings = Some(settings.clone());
+        self.env(GEMINI_SETTINGS_ENV, settings)
     }
 
     /// Mais um argumento no fim.
