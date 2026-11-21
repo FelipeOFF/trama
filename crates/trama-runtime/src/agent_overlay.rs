@@ -11,20 +11,21 @@
 //! - **Outros agentes:** todos os servidores do conjunto, os de plugin inclusive, sem hooks.
 
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
 use trama_acp::{ClaudeOverlay, GeminiOverlay};
 use trama_core::ThreadId;
 use trama_db::SkillInvocation;
-use trama_extensions::mcp::MCP_SERVERS;
-use trama_extensions::{McpEndpoint, McpServer};
+use trama_extensions::mcp::{MCP_SERVERS, claude_sources};
+use trama_extensions::{Homes, McpEndpoint, McpOrigin, McpServer};
 
 use crate::agents::Kind;
 use crate::gemini;
 use crate::mcp::{McpList, McpSettings};
 use crate::runtime::Inner;
-use crate::{RuntimeError, Settings, system_prompt};
+use crate::system_prompt::{self, Place};
+use crate::{RuntimeError, Settings};
 
 /// O `mcp_config` global do Antigravity, a partir do HOME, e o do workspace, a partir da raiz do
 /// checkout.
@@ -57,20 +58,10 @@ pub async fn prepare(
     thread: ThreadId,
     kind: &Kind,
 ) -> Result<Overlay, RuntimeError> {
-    let place = inner
-        .db
-        .run(move |db| system_prompt::place(db, thread))
-        .await?;
-    let settings = inner.live_settings(place.workspace_root.as_deref())?;
+    let (place, settings) = thread_settings(inner, thread).await?;
     let skills = inner.db.run(move |db| db.skill_invocations(thread)).await?;
     let mut rejected = Vec::new();
-    let servers = match McpSettings::read(&settings) {
-        Ok(mcp) => Some(mcp.resolve(inner, Some(&place.root)).await),
-        Err(error) => {
-            rejected.push(error.to_string());
-            None
-        }
-    };
+    let servers = trama_servers(inner, &settings, &place.root, &mut rejected).await;
     let assembly = Assembly {
         settings,
         servers,
@@ -79,10 +70,49 @@ pub async fn prepare(
         kind: kind.clone(),
         skills,
     };
-    let mut overlay = tokio::task::spawn_blocking(move || assembly.overlay())
+    assemble(move || assembly.overlay(), rejected).await
+}
+
+/// O lugar da thread e as settings dele, lidos agora.
+pub async fn thread_settings(
+    inner: &Inner,
+    thread: ThreadId,
+) -> Result<(Place, Settings), RuntimeError> {
+    let place = inner
+        .db
+        .run(move |db| system_prompt::place(db, thread))
+        .await?;
+    let settings = inner.live_settings(place.workspace_root.as_deref())?;
+    Ok((place, settings))
+}
+
+/// Os servidores MCP do conjunto do Trama num checkout em `root`, com os `${NOME}` expandidos;
+/// `None` quando as settings do MCP não valem, com o erro em `rejected`.
+pub async fn trama_servers(
+    inner: &Inner,
+    settings: &Settings,
+    root: &Path,
+    rejected: &mut Vec<String>,
+) -> Option<McpList> {
+    match McpSettings::read(settings) {
+        Ok(mcp) => Some(mcp.resolve(inner, Some(root)).await),
+        Err(error) => {
+            rejected.push(error.to_string());
+            None
+        }
+    }
+}
+
+/// A sobreposição que `build` monta fora do runtime async, com as settings que ficaram de fora
+/// antes de montar na frente das outras.
+pub async fn assemble(
+    build: impl FnOnce() -> Overlay + Send + 'static,
+    rejected: Vec<String>,
+) -> Result<Overlay, RuntimeError> {
+    let mut overlay = tokio::task::spawn_blocking(build)
         .await
         .map_err(|_| RuntimeError::Stopped)?;
-    overlay.rejected = rejected;
+    overlay.rejected.splice(0..0, rejected);
     Ok(overlay)
 }
 
@@ -114,7 +144,7 @@ impl Assembly {
                 translated.servers
             }
             Kind::Antigravity => {
-                let mut known = KnownServers::default();
+                let mut known = AgentServers::default();
                 let global = self
                     .home
                     .as_deref()
@@ -127,7 +157,7 @@ impl Assembly {
                 }
                 known
             }
-            Kind::ClaudeAgent | Kind::Other => KnownServers::default(),
+            Kind::ClaudeAgent | Kind::Other => AgentServers::default(),
         };
         if let Some(list) = &self.servers {
             servers(list, &known, &mut overlay);
@@ -137,7 +167,7 @@ impl Assembly {
 }
 
 /// Os servidores do conjunto que vão no `session/new`: os que o agente não conecta sozinho.
-fn servers(list: &McpList, known: &KnownServers, overlay: &mut Overlay) {
+fn servers(list: &McpList, known: &AgentServers, overlay: &mut Overlay) {
     overlay.left_out.clone_from(&list.problems);
     if !list.enabled {
         return;
@@ -150,28 +180,114 @@ fn servers(list: &McpList, known: &KnownServers, overlay: &mut Overlay) {
     );
 }
 
-/// Os servidores MCP que um agente conecta sozinho, das settings dele: os nomes e os endpoints.
+/// Os servidores MCP que um agente conecta sozinho, dos arquivos de settings dele, da fonte mais
+/// próxima para a mais distante.
 #[derive(Debug, Default)]
-pub struct KnownServers {
-    names: HashSet<String>,
-    endpoints: HashSet<String>,
+pub struct AgentServers {
+    entries: Vec<AgentServer>,
 }
 
-impl KnownServers {
-    /// Soma os servidores do `mcpServers` de um arquivo de settings do agente.
+/// Um servidor dos arquivos do agente: o nome, a fonte, quando ela é um arquivo do Claude Code que
+/// o Trama também lê, e o endpoint, quando a declaração dá um.
+#[derive(Debug)]
+struct AgentServer {
+    name: String,
+    origin: Option<McpOrigin>,
+    endpoint: Option<McpEndpoint>,
+}
+
+impl AgentServers {
+    /// Os que o Claude Agent leria sozinho dos arquivos dele: o escopo local do `~/.claude.json`,
+    /// o `.mcp.json` do checkout e o escopo de usuário.
+    pub fn claude(homes: Option<&Homes>, root: &Path) -> Self {
+        let (sources, _) = claude_sources(homes, Some(root));
+        let entries = sources
+            .into_iter()
+            .flat_map(|source| {
+                let origin = source.origin;
+                source
+                    .servers
+                    .into_iter()
+                    .map(move |(name, declaration)| AgentServer {
+                        name,
+                        origin: Some(origin.clone()),
+                        endpoint: McpEndpoint::parse(&declaration).ok(),
+                    })
+            })
+            .collect();
+        Self { entries }
+    }
+
+    /// Soma os servidores do `mcpServers` de um arquivo de settings do Gemini CLI ou do
+    /// Antigravity.
     pub fn add(&mut self, file: &Map<String, Value>) {
         let servers = file.get(MCP_SERVERS).and_then(Value::as_object);
         for (name, declaration) in servers.into_iter().flatten() {
-            self.names.insert(name.clone());
-            if let Some(endpoint) = endpoint(declaration) {
-                self.endpoints.insert(endpoint.key());
-            }
+            self.entries.push(AgentServer {
+                name: name.clone(),
+                origin: None,
+                endpoint: endpoint(declaration),
+            });
         }
     }
 
     /// Se o agente já conecta um servidor com o nome ou com o endpoint deste.
     fn has(&self, server: &McpServer) -> bool {
-        self.names.contains(&server.name) || self.endpoints.contains(&server.endpoint.key())
+        let key = server.endpoint.key();
+        self.entries.iter().any(|known| {
+            known.name == server.name
+                || known
+                    .endpoint
+                    .as_ref()
+                    .is_some_and(|endpoint| endpoint.key() == key)
+        })
+    }
+
+    /// A entrada que vale para o agente com este nome.
+    fn first(&self, name: &str) -> Option<&AgentServer> {
+        self.entries.iter().find(|known| known.name == name)
+    }
+
+    /// O nome que o agente dá ao endpoint do servidor: o do servidor ou um dos outros nomes dele
+    /// que o agente usa para o mesmo endpoint; sem nenhum, o do servidor.
+    pub fn name_for<'a>(&self, server: &'a McpServer) -> &'a str {
+        let key = server.endpoint.key();
+        std::iter::once(&server.name)
+            .chain(&server.aliases)
+            .find(|name| {
+                self.first(name)
+                    .and_then(|known| known.endpoint.as_ref())
+                    .is_some_and(|endpoint| endpoint.key() == key)
+            })
+            .unwrap_or(&server.name)
+    }
+
+    /// Se o agente carrega este servidor sozinho, com este nome, da mesma fonte e do mesmo jeito.
+    pub fn loads(&self, name: &str, server: &McpServer) -> bool {
+        self.first(name).is_some_and(|known| {
+            known.origin.as_ref() == Some(&server.origin)
+                && known.endpoint.as_ref() == Some(&server.endpoint)
+        })
+    }
+
+    /// Os nomes dos arquivos do agente que ficam de fora do conjunto do Trama: os do `.mcp.json`
+    /// para o `disabledMcpjsonServers` e os outros para o `deniedMcpServers`.
+    pub fn unwanted(&self, kept: &HashSet<String>) -> (Vec<String>, Vec<String>) {
+        let mut denied: Vec<String> = Vec::new();
+        let mut disabled: Vec<String> = Vec::new();
+        for known in &self.entries {
+            if kept.contains(&known.name) {
+                continue;
+            }
+            let list = match known.origin {
+                Some(McpOrigin::ClaudeProject(_)) => &mut disabled,
+                _ => &mut denied,
+            };
+            if !list.contains(&known.name) {
+                list.push(known.name.clone());
+            }
+        }
+        (denied, disabled)
     }
 }
 

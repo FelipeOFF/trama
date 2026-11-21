@@ -23,7 +23,7 @@ use trama_db::SkillInvocation;
 use trama_extensions::HookCatalog;
 use trama_hooks::{Command, Handler, Hook, Matcher, Shell};
 
-use crate::agent_overlay::KnownServers;
+use crate::agent_overlay::AgentServers;
 use crate::{Settings, hooks};
 
 /// Os eventos do Gemini CLI que têm equivalente no Claude Code e disparam no modo ACP (I61).
@@ -39,7 +39,7 @@ pub struct Translated {
     /// Os hooks que ficaram de fora, para o aviso do turno.
     pub left_out: Vec<String>,
     /// Os servidores MCP que o Gemini CLI conecta sozinho.
-    pub servers: KnownServers,
+    pub servers: AgentServers,
 }
 
 /// O arquivo de settings de sistema do Gemini CLI para uma sessão num checkout em `root`: o de
@@ -60,7 +60,7 @@ pub fn translate(
         .map(|file| object(&file))
         .collect();
     let own: Vec<OwnHook> = files.iter().flat_map(own_hooks).collect();
-    let mut servers = KnownServers::default();
+    let mut servers = AgentServers::default();
     for file in &files {
         servers.add(file);
     }

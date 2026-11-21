@@ -29,23 +29,23 @@ use std::path::{Path, PathBuf};
 use serde_json::{Map, Value, json};
 use trama_acp::ClaudeOverlay;
 use trama_core::ThreadId;
-use trama_extensions::mcp::claude_sources;
 use trama_extensions::plugins::MANIFEST;
 use trama_extensions::{
-    Catalog, ClaudeSettings, Homes, Managed, McpEndpoint, McpOrigin, McpServer, Plugins, Skill,
-    SkillSource,
+    Catalog, ClaudeSettings, Homes, Managed, McpOrigin, Plugins, Skill, SkillSource,
 };
 
-use crate::agent_overlay::{Overlay, acp_server};
+use crate::agent_overlay::{
+    AgentServers, Overlay, acp_server, assemble, thread_settings, trama_servers,
+};
 use crate::hook_secrets;
 use crate::hooks::{
     ALLOWED_HTTP_HOOK_URLS_SETTING, DISABLE_ALL_HOOKS_SETTING, HTTP_HOOK_ALLOWED_ENV_VARS_SETTING,
 };
-use crate::mcp::{McpList, McpSettings};
+use crate::mcp::McpList;
 use crate::plugins::{self, PluginSettings};
 use crate::runtime::Inner;
 use crate::skills::{self, SkillSettings};
-use crate::{RuntimeError, Settings, system_prompt};
+use crate::{RuntimeError, Settings};
 
 /// A pasta do plugin do turno, dentro da pasta dos arquivos da thread.
 const PLUGIN_DIR: &str = "claude-plugin";
@@ -56,11 +56,7 @@ const PLUGIN_NAME: &str = "trama";
 /// A sobreposição para a sessão da thread, com as settings, os arquivos do Claude Code e as skills
 /// lidos agora.
 pub async fn prepare(inner: &Inner, thread: ThreadId) -> Result<Overlay, RuntimeError> {
-    let place = inner
-        .db
-        .run(move |db| system_prompt::place(db, thread))
-        .await?;
-    let settings = inner.live_settings(place.workspace_root.as_deref())?;
+    let (place, settings) = thread_settings(inner, thread).await?;
     let mut rejected = Vec::new();
     let catalog = match SkillSettings::read(&settings) {
         Ok(read) => {
@@ -74,13 +70,7 @@ pub async fn prepare(inner: &Inner, thread: ThreadId) -> Result<Overlay, Runtime
             None
         }
     };
-    let servers = match McpSettings::read(&settings) {
-        Ok(mcp) => Some(mcp.resolve(inner, Some(&place.root)).await),
-        Err(error) => {
-            rejected.push(error.to_string());
-            None
-        }
-    };
+    let servers = trama_servers(inner, &settings, &place.root, &mut rejected).await;
     let (blocks, withheld) = hook_secrets::flag_blocks(inner, &settings, &place.root).await;
     let assembly = Assembly {
         settings,
@@ -92,10 +82,7 @@ pub async fn prepare(inner: &Inner, thread: ThreadId) -> Result<Overlay, Runtime
         plugin_dir: inner.instance.thread_files(thread).join(PLUGIN_DIR),
         catalog,
     };
-    let mut overlay = tokio::task::spawn_blocking(move || assembly.overlay())
-        .await
-        .map_err(|_| RuntimeError::Stopped)?;
-    overlay.rejected.splice(0..0, rejected);
+    let mut overlay = assemble(move || assembly.overlay(), rejected).await?;
     overlay.withheld = withheld;
     Ok(overlay)
 }
@@ -134,7 +121,7 @@ impl Assembly {
         overlay.left_out.clone_from(&list.problems);
         overlay.claude.mcp_lock = true;
         let managed = Managed::read(&self.system, homes);
-        let agent = AgentServers::read(homes, &self.root);
+        let agent = AgentServers::claude(homes, &self.root);
         let lock_holds = managed.drops_parent.is_empty();
         let mut kept = HashSet::new();
         let wanted = list
@@ -223,75 +210,6 @@ impl Assembly {
 /// Se o servidor vem de um arquivo, e não de um plugin: os que o Trama manda ao agente.
 const fn from_file(origin: &McpOrigin) -> bool {
     !matches!(origin, McpOrigin::Plugin { .. })
-}
-
-/// Os servidores que o agente leria sozinho dos arquivos dele, da fonte mais próxima para a mais
-/// distante: o escopo local do `~/.claude.json`, o `.mcp.json` do checkout e o escopo de usuário.
-struct AgentServers {
-    entries: Vec<(String, McpOrigin, Option<McpEndpoint>)>,
-}
-
-impl AgentServers {
-    fn read(homes: Option<&Homes>, root: &Path) -> Self {
-        let (sources, _) = claude_sources(homes, Some(root));
-        let entries = sources
-            .into_iter()
-            .flat_map(|source| {
-                let origin = source.origin;
-                source.servers.into_iter().map(move |(name, declaration)| {
-                    let endpoint = McpEndpoint::parse(&declaration).ok();
-                    (name, origin.clone(), endpoint)
-                })
-            })
-            .collect();
-        Self { entries }
-    }
-
-    /// A entrada que vale para o agente com este nome.
-    fn first(&self, name: &str) -> Option<&(String, McpOrigin, Option<McpEndpoint>)> {
-        self.entries.iter().find(|(known, ..)| known == name)
-    }
-
-    /// O nome que o agente dá ao endpoint do servidor: o do servidor ou um dos outros nomes dele
-    /// que o agente usa para o mesmo endpoint; sem nenhum, o do servidor.
-    fn name_for<'a>(&self, server: &'a McpServer) -> &'a str {
-        let key = server.endpoint.key();
-        std::iter::once(&server.name)
-            .chain(&server.aliases)
-            .find(|name| {
-                self.first(name)
-                    .and_then(|(_, _, endpoint)| endpoint.as_ref())
-                    .is_some_and(|endpoint| endpoint.key() == key)
-            })
-            .unwrap_or(&server.name)
-    }
-
-    /// Se o agente carrega este servidor sozinho, com este nome, da mesma fonte e do mesmo jeito.
-    fn loads(&self, name: &str, server: &McpServer) -> bool {
-        self.first(name).is_some_and(|(_, origin, endpoint)| {
-            *origin == server.origin && endpoint.as_ref() == Some(&server.endpoint)
-        })
-    }
-
-    /// Os nomes dos arquivos do agente que ficam de fora do conjunto do Trama: os do `.mcp.json`
-    /// para o `disabledMcpjsonServers` e os outros para o `deniedMcpServers`.
-    fn unwanted(&self, kept: &HashSet<String>) -> (Vec<String>, Vec<String>) {
-        let mut denied: Vec<String> = Vec::new();
-        let mut disabled: Vec<String> = Vec::new();
-        for (name, origin, _) in &self.entries {
-            if kept.contains(name) {
-                continue;
-            }
-            let list = match origin {
-                McpOrigin::ClaudeProject(_) => &mut disabled,
-                _ => &mut denied,
-            };
-            if !list.contains(name) {
-                list.push(name.clone());
-            }
-        }
-        (denied, disabled)
-    }
 }
 
 /// Os blocos `hooks` das settings do Trama juntados por evento, do arquivo que vale mais para o
