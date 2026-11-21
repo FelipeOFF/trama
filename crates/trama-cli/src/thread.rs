@@ -15,6 +15,7 @@ use trama_runtime::{
 };
 
 use crate::args::{ThreadArgs, ThreadCommand};
+use crate::extensions::{self, CurrentDirError};
 use crate::output;
 
 /// Por que o `trama thread` não mostrou o que foi pedido.
@@ -22,8 +23,8 @@ use crate::output;
 enum ThreadError {
     #[error("{} não está em nenhum workspace do Trama", .0.display())]
     NoWorkspace(PathBuf),
-    #[error("não foi possível ler o diretório atual: {0}")]
-    CurrentDir(io::Error),
+    #[error(transparent)]
+    CurrentDir(#[from] CurrentDirError),
     #[error(transparent)]
     Runtime(#[from] RuntimeError),
 }
@@ -32,10 +33,7 @@ enum ThreadError {
 pub async fn run(args: ThreadArgs) -> u8 {
     match execute(args.command).await {
         Ok(shown) => {
-            let mut out = io::stdout().lock();
-            // Um stdout fechado, como num pipe, não muda o desfecho.
-            let _ = out.write_all(shown.as_bytes());
-            let _ = out.flush();
+            extensions::print(&shown);
             output::COMPLETED
         }
         Err(error) => {
@@ -49,7 +47,7 @@ async fn execute(command: ThreadCommand) -> Result<String, ThreadError> {
     let runtime = Runtime::open(Instance::from_env()?).await?;
     match command {
         ThreadCommand::List { json } => {
-            let dir = std::env::current_dir().map_err(ThreadError::CurrentDir)?;
+            let dir = extensions::current_dir()?;
             let opened = runtime
                 .existing_workspace(&dir)
                 .await?

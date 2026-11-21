@@ -9,6 +9,7 @@ use trama_runtime::secrets::{Kept, SecretEntry, SecretError, SecretName, Secrets
 use trama_runtime::{Instance, Options, Runtime, RuntimeError};
 
 use crate::args::{SecretArgs, SecretCommand};
+use crate::extensions::{self, CurrentDirError};
 use crate::{output, secret};
 
 /// Por que o `trama secret` não terminou.
@@ -22,8 +23,8 @@ enum VaultError {
     Secret(#[from] SecretError),
     #[error(transparent)]
     Runtime(#[from] RuntimeError),
-    #[error("não foi possível ler o diretório atual: {0}")]
-    CurrentDir(io::Error),
+    #[error(transparent)]
+    CurrentDir(#[from] CurrentDirError),
 }
 
 impl VaultError {
@@ -52,9 +53,7 @@ pub async fn run(args: SecretArgs) -> u8 {
     };
     match result {
         Ok(shown) => {
-            let mut out = io::stdout().lock();
-            let _ = out.write_all(shown.as_bytes());
-            let _ = out.flush();
+            extensions::print(&shown);
             output::COMPLETED
         }
         Err(error) => failed(&error),
@@ -111,7 +110,7 @@ async fn import(secrets: &Secrets, file: &Path) -> Result<String, VaultError> {
 
 async fn allow(name: &SecretName) -> Result<String, VaultError> {
     let runtime = Runtime::open(Instance::from_env()?).await?;
-    let dir = std::env::current_dir().map_err(VaultError::CurrentDir)?;
+    let dir = extensions::current_dir()?;
     let root = runtime.allow_secret(dir, name).await?;
     Ok(format!(
         "{name}: segredo liberado para o workspace em {}.\n",

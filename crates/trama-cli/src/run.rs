@@ -30,6 +30,7 @@ use trama_runtime::{
 };
 
 use crate::args::RunArgs;
+use crate::extensions::{self, CurrentDirError};
 use crate::interrupts::Interrupts;
 use crate::output::{self, Output, QueuedFlags};
 use crate::requests::{self, Asker};
@@ -41,8 +42,8 @@ enum RunError {
     EmptyPrompt,
     #[error("não foi possível ler o prompt do stdin: {0}")]
     Stdin(io::Error),
-    #[error("não foi possível ler o diretório atual: {0}")]
-    CurrentDir(io::Error),
+    #[error(transparent)]
+    CurrentDir(#[from] CurrentDirError),
     #[error(
         "nenhuma thread para continuar em {}: rode o trama run sem --continue para abrir uma",
         .0.display()
@@ -253,7 +254,7 @@ async fn start(
         (Some(thread), _) => thread,
         (None, true) => last_thread(runtime).await?,
         (None, false) => {
-            let dir = std::env::current_dir().map_err(RunError::CurrentDir)?;
+            let dir = extensions::current_dir()?;
             let opened = runtime.open_workspace(dir).await?;
             let turn = runtime
                 .start_thread(opened.opened.checkout.id, prompt)
@@ -271,7 +272,7 @@ async fn start(
 
 /// A última thread do checkout do diretório atual, sem abrir workspace.
 async fn last_thread(runtime: &Runtime) -> Result<ThreadId, RunError> {
-    let dir = std::env::current_dir().map_err(RunError::CurrentDir)?;
+    let dir = extensions::current_dir()?;
     let Some(opened) = runtime.existing_workspace(&dir).await? else {
         return Err(RunError::NothingToContinue(dir));
     };

@@ -3,27 +3,18 @@
 
 use std::io::{self, Write};
 
-use trama_runtime::{Instance, Runtime, RuntimeError, SettingsCheck};
+use trama_runtime::SettingsCheck;
 
 use crate::args::{SettingsArgs, SettingsCommand};
+use crate::extensions::{self, OpenError};
 use crate::output;
 
-/// Por que o `trama settings check` não conferiu as settings.
-#[derive(Debug, thiserror::Error)]
-enum CheckError {
-    #[error("não foi possível ler o diretório atual: {0}")]
-    CurrentDir(io::Error),
-    #[error(transparent)]
-    Runtime(#[from] RuntimeError),
-}
-
-impl CheckError {
-    /// O código de saída: settings que não valem são erro de uso.
-    const fn status(&self) -> u8 {
-        match self {
-            Self::Runtime(error) if error.is_usage() => output::USAGE,
-            Self::CurrentDir(_) | Self::Runtime(_) => output::FAILED,
-        }
+/// O código de saída de quando o `trama settings check` não conferiu as settings: settings que não
+/// valem são erro de uso.
+const fn status(error: &OpenError) -> u8 {
+    match error {
+        OpenError::Runtime(error) if error.is_usage() => output::USAGE,
+        OpenError::CurrentDir(_) | OpenError::Runtime(_) => output::FAILED,
     }
 }
 
@@ -34,15 +25,14 @@ pub async fn run(args: SettingsArgs) -> u8 {
         Ok(check) => report(&check, &mut io::stdout().lock(), &mut io::stderr().lock()),
         Err(error) => {
             let _ = writeln!(io::stderr(), "erro: {error}");
-            error.status()
+            status(&error)
         }
     }
 }
 
 /// Confere as settings da instância e as do workspace do diretório atual, quando ele está num.
-async fn check() -> Result<SettingsCheck, CheckError> {
-    let runtime = Runtime::open(Instance::from_env()?).await?;
-    let dir = std::env::current_dir().map_err(CheckError::CurrentDir)?;
+async fn check() -> Result<SettingsCheck, OpenError> {
+    let (runtime, dir) = extensions::open().await?;
     let workspace = runtime.existing_workspace(&dir).await?;
     let workspace = workspace.map(|opened| opened.workspace.id);
     Ok(runtime.check_settings(workspace).await?)
