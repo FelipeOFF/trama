@@ -13,6 +13,7 @@ use trama_db::TurnReply;
 use trama_llm::{CancellationToken, Failure, Outcome, Request};
 
 use crate::compaction::{CompactionSettings, Compactor, View};
+use crate::hooks;
 use crate::mcp::{self, McpSettings};
 use crate::model::TurnModel;
 use crate::owner;
@@ -119,6 +120,7 @@ async fn follow_rounds(
     let mut warning = None;
     loop {
         reload.round(&mut context, &mut model)?;
+        hooks::deliver_later(&context).await?;
         let (context, model) = (&context, &model);
         let jev = reload
             .settings
@@ -216,6 +218,7 @@ async fn start(
         terminal: settings.terminal,
         skills,
         hooks: Arc::default(),
+        hook_warnings: Arc::default(),
     };
     Ok((context, system))
 }

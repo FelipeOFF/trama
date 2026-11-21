@@ -5,7 +5,7 @@
 //! 130 em `cancelled` ou no segundo Ctrl-C e 2 num erro de uso (H22).
 //!
 //! Os comandos são `run`, `thread list|show`, `auth login|logout|status` (H09),
-//! `settings check` (H44) e `skills list` (I44).
+//! `settings check` (H44), `secret set|list|remove|import` (I51) e `skills list` (I44).
 
 mod args;
 mod auth;
@@ -23,6 +23,7 @@ mod settings;
 mod skills;
 mod terminal;
 mod thread;
+mod vault;
 
 use std::io::{self, Write};
 use std::process::ExitCode;
@@ -62,6 +63,7 @@ fn main() -> ExitCode {
             Command::Thread(args) => thread::run(args).await,
             Command::Auth(args) => auth::run(args).await,
             Command::Settings(args) => settings::run(args).await,
+            Command::Secret(args) => vault::run(args).await,
             Command::Skills(args) => skills::run(args).await,
         }
     });

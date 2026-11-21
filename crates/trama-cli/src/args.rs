@@ -1,9 +1,12 @@
 //! Os argumentos do `trama`.
 
+use std::path::PathBuf;
+
 use clap::{ArgGroup, Args, Parser, Subcommand};
 use trama_core::ThreadId;
 use trama_runtime::ModelSpec;
 use trama_runtime::auth::{AuthTarget, CLAUDE_AGENT, PROVIDERS, provider_name};
+use trama_runtime::secrets::SecretName;
 
 /// Harness local de agentes de codificação.
 #[derive(Debug, Parser)]
@@ -24,6 +27,8 @@ pub enum Command {
     Auth(AuthArgs),
     /// Confere os arquivos de settings da instância e do workspace atual.
     Settings(SettingsArgs),
+    /// Guarda, lista e apaga os segredos do cofre, que as settings citam por `${NOME}`.
+    Secret(SecretArgs),
     /// Mostra as skills que o modelo e a pessoa podem invocar no diretório atual.
     Skills(SkillsArgs),
 }
@@ -159,4 +164,41 @@ fn target(name: &str) -> Result<AuthTarget, String> {
             known.join(", ")
         )
     })
+}
+
+#[derive(Debug, Args)]
+pub struct SecretArgs {
+    #[command(subcommand)]
+    pub command: SecretCommand,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum SecretCommand {
+    /// Guarda o valor do segredo no cofre, no lugar do que houver, lido sem eco num terminal ou da
+    /// primeira linha do stdin. Um valor que começa por `op://`, como `op://Dev/GitHub/token`, é
+    /// uma referência do 1Password, resolvida pelo `op read` na hora do uso. O valor nunca é
+    /// mostrado.
+    Set {
+        /// O nome, com letras, dígitos e `_`, começando por letra ou `_`.
+        #[arg(value_name = "NOME")]
+        name: SecretName,
+    },
+    /// Mostra os segredos do cofre e os declarados em `secrets.<NOME>` nas settings da instância,
+    /// com a descrição e os pendentes, sem os valores.
+    List,
+    /// Apaga o valor do segredo do cofre. As opções em `secrets.<NOME>` ficam, e o segredo
+    /// declarado nelas fica pendente.
+    Remove {
+        /// O nome do segredo.
+        #[arg(value_name = "NOME")]
+        name: SecretName,
+    },
+    /// Guarda no cofre as variáveis de um arquivo `.env`, cada uma no lugar do segredo de mesmo
+    /// nome. As variáveis sem valor ficam de fora, e um arquivo com uma linha que não vale não
+    /// guarda nada.
+    Import {
+        /// O arquivo `.env`.
+        #[arg(value_name = "ARQUIVO")]
+        file: PathBuf,
+    },
 }

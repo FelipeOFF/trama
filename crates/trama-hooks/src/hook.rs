@@ -1,11 +1,12 @@
 //! Os hooks declarados, no schema do Claude Code.
 //!
 //! Cada evento leva uma lista de grupos `{matcher, hooks}`, e cada hook do grupo tem o tipo do
-//! handler e os campos dele, em camelCase.
+//! handler, os campos comuns (`if`, `timeout`, `statusMessage`, `once`) e os campos do tipo, em
+//! camelCase.
 //!
 //! [`parse`] lê o bloco `hooks` de um arquivo e devolve cada hook com o evento e o matcher do
 //! grupo. Um evento, um matcher ou um hook que não vale fica de fora com um problema, e o resto do
-//! bloco vale.
+//! bloco vale. Num evento sem matcher, o matcher do grupo é ignorado, como no Claude Code.
 
 use std::time::Duration;
 
@@ -14,11 +15,29 @@ use serde_json::Value;
 use trama_core::HookEvent;
 
 use crate::matcher::{Matcher, Syntax};
+use crate::rule::Rule;
 
-/// O tempo máximo padrão de um hook `command`, como no Claude Code.
+/// O tempo máximo padrão de um hook `command`, `http` ou `mcp_tool`, como no Claude Code.
 pub const COMMAND_TIMEOUT: Duration = Duration::from_secs(600);
 
-/// Um hook de um evento: o matcher do grupo dele, o handler e a chave que o identifica.
+/// O tempo máximo padrão de um `command`, `http` ou `mcp_tool` no `UserPromptSubmit`, no
+/// `PreModelSwitch` e no `PostModelSwitch`, e de um hook `prompt`.
+pub const SHORT_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// O tempo máximo padrão de um `command`, `http` ou `mcp_tool` no `MessageDisplay`.
+pub const DISPLAY_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// O tempo máximo padrão de um hook `agent`.
+pub const AGENT_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// O orçamento padrão dos hooks do `SessionEnd`, todos juntos.
+pub const SESSION_END_BUDGET: Duration = Duration::from_millis(1500);
+
+/// O maior orçamento do `SessionEnd`, quando um hook declara um `timeout` maior.
+pub const SESSION_END_MAX: Duration = Duration::from_secs(60);
+
+/// Um hook de um evento: o matcher do grupo dele, o handler, os campos comuns e a chave que o
+/// identifica.
 #[derive(Debug, Clone)]
 pub struct Hook {
     /// O evento em que o hook roda.
@@ -27,8 +46,28 @@ pub struct Hook {
     pub matcher: Matcher,
     /// O que o hook roda.
     pub handler: Handler,
+    /// O `if`: a regra de permissão que a chamada de tool precisa casar para o hook rodar.
+    pub condition: Option<Rule>,
+    /// O tempo máximo, quando o hook declara um.
+    pub timeout: Option<Duration>,
+    /// O texto mostrado enquanto o hook roda.
+    pub status_message: Option<String>,
+    /// O que uma falha do hook faz.
+    pub on_failure: OnFailure,
+    /// Se o hook sai depois da primeira execução bem-sucedida; só vale no frontmatter de skill.
+    pub once: bool,
     /// A chave do hook: dois hooks com a mesma chave são o mesmo hook e rodam uma vez num disparo.
     pub identity: Identity,
+}
+
+/// O que uma falha do hook (não começar, outro código, fim do prazo, saída inválida) faz.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum OnFailure {
+    /// Deixa a ação seguir.
+    #[default]
+    Continue,
+    /// Vale como o exit 2 do evento.
+    Block,
 }
 
 /// A chave com que o Claude Code reconhece o mesmo hook em duas fontes (I47 do grill do M4b).
@@ -92,22 +131,47 @@ pub enum Handler {
 /// Um hook `command`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Command {
-    /// O comando de shell, rodado com `bash -c`, ou, com `args`, o executável.
+    /// O comando de shell, ou, com `args`, o executável.
     pub command: String,
     /// Os argumentos da forma exec, que roda o executável sem shell.
     pub args: Option<Vec<String>>,
-    /// O tempo máximo, quando o hook declara um.
-    pub timeout: Option<Duration>,
+    /// O shell da forma shell.
+    pub shell: Shell,
+    /// Se o hook roda em segundo plano.
+    pub run: Run,
 }
 
-impl Command {
-    /// O tempo máximo do hook: o declarado ou [`COMMAND_TIMEOUT`].
-    pub fn timeout(&self) -> Duration {
-        self.timeout.unwrap_or(COMMAND_TIMEOUT)
-    }
+/// O shell da forma shell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Shell {
+    /// `bash -c`, o padrão.
+    #[default]
+    Bash,
+    /// `pwsh -Command`.
+    PowerShell,
+}
+
+/// Como o evento espera um hook `command`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Run {
+    /// O evento espera o hook e lê a resposta dele.
+    #[default]
+    Wait,
+    /// Em segundo plano, sem prazo e sem decidir nada (`async`): o contexto chega depois.
+    Background,
+    /// Em segundo plano, com prazo, e o exit 2 acorda o modelo (`asyncRewake`).
+    Rewake,
 }
 
 impl Handler {
+    /// O tipo do handler, como no Claude Code.
+    pub fn kind(&self) -> &str {
+        match self {
+            Self::Command(_) => "command",
+            Self::NotRun(kind) => kind,
+        }
+    }
+
     /// O hook como a pessoa o declarou, para os avisos: o comando seguido dos argumentos, ou o
     /// tipo de um handler que não roda.
     pub fn label(&self) -> String {
@@ -122,6 +186,37 @@ impl Handler {
                 .join(" "),
             Self::Command(command) => command.command.clone(),
             Self::NotRun(kind) => kind.clone(),
+        }
+    }
+}
+
+impl Hook {
+    /// Se o hook roda em segundo plano, sem o evento esperar por ele.
+    pub fn in_background(&self) -> bool {
+        matches!(&self.handler, Handler::Command(command) if command.run != Run::Wait)
+    }
+
+    /// O tempo máximo do hook: o declarado ou o padrão do Claude Code para o tipo e o evento.
+    /// `None` num hook `async`, que roda sem prazo.
+    pub fn timeout(&self) -> Option<Duration> {
+        if matches!(&self.handler, Handler::Command(command) if command.run == Run::Background) {
+            return None;
+        }
+        Some(self.timeout.unwrap_or_else(|| self.default_timeout()))
+    }
+
+    fn default_timeout(&self) -> Duration {
+        match self.handler.kind() {
+            "prompt" => SHORT_TIMEOUT,
+            "agent" => AGENT_TIMEOUT,
+            _ => match self.event {
+                HookEvent::UserPromptSubmit
+                | HookEvent::PreModelSwitch
+                | HookEvent::PostModelSwitch => SHORT_TIMEOUT,
+                HookEvent::MessageDisplay => DISPLAY_TIMEOUT,
+                HookEvent::SessionEnd => SESSION_END_BUDGET,
+                _ => COMMAND_TIMEOUT,
+            },
         }
     }
 }
@@ -191,7 +286,11 @@ fn event_groups(event: HookEvent, groups: &Value, at: &str, parsed: &mut Parsed)
 
 /// Os hooks de um grupo lido, com a chave de cada um tirada do grupo como está no arquivo.
 fn group_hooks(event: HookEvent, group: Group, raw: &Value, at: &str, parsed: &mut Parsed) {
-    let matcher = match Matcher::parse(group.matcher.as_deref(), syntax(event)) {
+    let pattern = group
+        .matcher
+        .as_deref()
+        .filter(|_| event.matcher_field().is_some());
+    let matcher = match Matcher::parse(pattern, syntax(event)) {
         Ok(matcher) => matcher,
         // O grupo inteiro fica de fora, então o problema aponta o grupo.
         Err(error) => {
@@ -202,13 +301,8 @@ fn group_hooks(event: HookEvent, group: Group, raw: &Value, at: &str, parsed: &m
     let raw = raw.get("hooks").and_then(Value::as_array);
     for (index, handler) in group.hooks.into_iter().enumerate() {
         let identity = Identity::of(raw.and_then(|raw| raw.get(index)).unwrap_or(&Value::Null));
-        match handler.into_handler() {
-            Ok(handler) => parsed.hooks.push(Hook {
-                event,
-                matcher: matcher.clone(),
-                handler,
-                identity,
-            }),
+        match handler.into_hook(event, &matcher, identity) {
+            Ok(hook) => parsed.hooks.push(hook),
             Err(problem) => parsed
                 .problems
                 .push(Problem::new(format!("{at}.hooks[{index}]"), problem)),
@@ -244,10 +338,66 @@ struct RawHandler {
     #[serde(default)]
     args: Option<Vec<String>>,
     #[serde(default)]
+    shell: Option<String>,
+    #[serde(default, rename = "async")]
+    background: bool,
+    #[serde(default)]
+    async_rewake: bool,
+    #[serde(default)]
     timeout: Option<f64>,
+    #[serde(default, rename = "if")]
+    condition: Option<String>,
+    #[serde(default)]
+    status_message: Option<String>,
+    #[serde(default)]
+    on_failure: Option<String>,
+    #[serde(default)]
+    once: bool,
 }
 
 impl RawHandler {
+    fn into_hook(
+        self,
+        event: HookEvent,
+        matcher: &Matcher,
+        identity: Identity,
+    ) -> Result<Hook, String> {
+        let timeout = self
+            .timeout
+            .map(Duration::try_from_secs_f64)
+            .transpose()
+            .map_err(|_| "o `timeout` precisa ser um número de segundos ≥ 0")?;
+        let condition = self
+            .condition
+            .as_deref()
+            .map(Rule::parse)
+            .transpose()
+            .map_err(|error| error.to_string())?;
+        let on_failure = match self.on_failure.as_deref() {
+            None | Some("continue") => OnFailure::Continue,
+            Some("block") => OnFailure::Block,
+            Some(other) => {
+                return Err(format!(
+                    "o `onFailure` `{other}` não é `continue` nem `block`"
+                ));
+            }
+        };
+        Ok(Hook {
+            event,
+            matcher: matcher.clone(),
+            condition,
+            timeout,
+            status_message: self
+                .status_message
+                .clone()
+                .filter(|text| !text.trim().is_empty()),
+            on_failure,
+            once: self.once,
+            identity,
+            handler: self.into_handler()?,
+        })
+    }
+
     fn into_handler(self) -> Result<Handler, String> {
         match self.kind.as_str() {
             "command" => {
@@ -255,15 +405,25 @@ impl RawHandler {
                     .command
                     .filter(|command| !command.trim().is_empty())
                     .ok_or("o hook `command` precisa de `command`")?;
-                let timeout = self
-                    .timeout
-                    .map(Duration::try_from_secs_f64)
-                    .transpose()
-                    .map_err(|_| "o `timeout` precisa ser um número de segundos ≥ 0")?;
+                let shell = match self.shell.as_deref() {
+                    None | Some("bash") => Shell::Bash,
+                    Some("powershell") => Shell::PowerShell,
+                    Some(other) => {
+                        return Err(format!("o `shell` `{other}` não é `bash` nem `powershell`"));
+                    }
+                };
+                let run = if self.async_rewake {
+                    Run::Rewake
+                } else if self.background {
+                    Run::Background
+                } else {
+                    Run::Wait
+                };
                 Ok(Handler::Command(Command {
                     command,
                     args: self.args,
-                    timeout,
+                    shell,
+                    run,
                 }))
             }
             "http" | "mcp_tool" | "prompt" | "agent" => Ok(Handler::NotRun(self.kind)),

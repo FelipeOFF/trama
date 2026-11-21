@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, mpsc};
 
 use tokio::sync::oneshot;
-use trama_core::{Clock, MutationVersion, ThreadId};
+use trama_core::{Clock, MutationVersion, Redactions, ThreadId};
 use trama_db::{Db, DbError};
 
 use crate::RuntimeError;
@@ -25,15 +25,21 @@ pub struct Bridge {
 }
 
 impl Bridge {
-    /// Abre o banco em `path` numa thread própria e volta quando ele está aberto e migrado.
-    pub async fn open(path: PathBuf, clock: Arc<dyn Clock>) -> Result<Self, RuntimeError> {
+    /// Abre o banco em `path` numa thread própria e volta quando ele está aberto e migrado. O
+    /// conteúdo que ele grava sai sem os valores de `redactions`.
+    pub async fn open(
+        path: PathBuf,
+        clock: Arc<dyn Clock>,
+        redactions: Redactions,
+    ) -> Result<Self, RuntimeError> {
         let (jobs, queue) = mpsc::channel::<Job>();
         let (opened, open_result) = oneshot::channel();
         std::thread::Builder::new()
             .name("trama-db".to_owned())
             .spawn(move || {
                 let mut db = match Db::open(&path, clock) {
-                    Ok(db) => {
+                    Ok(mut db) => {
+                        db.redact_with(redactions);
                         let _ = opened.send(Ok(()));
                         db
                     }

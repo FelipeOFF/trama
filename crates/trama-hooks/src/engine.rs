@@ -1,22 +1,28 @@
 //! O disparo de um evento (I09, I17 do grill do M4b).
 //!
-//! Os hooks do evento cujo matcher casa rodam todos ao mesmo tempo, cada um com a entrada JSON no
-//! stdin, e as respostas viram um [`Outcome`] só, com a decisão mais forte, os contextos e os
-//! avisos.
+//! Os hooks do evento cujo matcher casa, e cujo `if` casa a chamada nos eventos de tool, rodam
+//! todos ao mesmo tempo, cada um com a entrada JSON no stdin, e as respostas viram um [`Outcome`]
+//! só, com a decisão mais forte, os contextos e os avisos. Os hooks em segundo plano começam sem o
+//! disparo esperar por eles, e o que deixam fica para [`Engine::take_later`].
 
 use std::collections::HashSet;
 use std::ffi::OsString;
 use std::fmt;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
 
 use futures_util::future::join_all;
 use serde_json::{Map, Value};
 use tokio_util::sync::CancellationToken;
-use trama_core::HookEvent;
+use trama_core::{HookEvent, HookNotice, HookNoticeKind};
 
-use crate::hook::{Handler, Hook};
-use crate::outcome::{Outcome, Reply};
+use crate::background::{Background, Job, Later};
+use crate::contract;
+use crate::hook::{Handler, Hook, Run, SESSION_END_BUDGET, SESSION_END_MAX};
+use crate::outcome::{Heard, Outcome, Reply};
 use crate::process::{self, Launch};
+use crate::rule::Place;
 
 /// O que substitui um segredo nos textos que um hook devolve.
 pub const REDACTED: &str = "[redacted]";
@@ -24,12 +30,13 @@ pub const REDACTED: &str = "[redacted]";
 /// O menor segredo que a redação procura: um texto mais curto apareceria em qualquer lugar.
 const SHORTEST_SECRET: usize = 8;
 
-/// O motor de hooks de um processo: o ambiente com que cada hook começa e os segredos que somem
-/// dos textos dos hooks.
+/// O motor de hooks de um processo: o ambiente com que cada hook começa, os segredos que somem
+/// dos textos dos hooks e os hooks em segundo plano, que morrem com o motor.
 #[derive(Clone, Default)]
 pub struct Engine {
     environment: Vec<(OsString, OsString)>,
     secrets: Vec<String>,
+    background: Arc<Background>,
 }
 
 // O ambiente e os segredos ficam de fora: o `Debug` do runtime aparece em logs e erros.
@@ -39,17 +46,51 @@ impl fmt::Debug for Engine {
             .debug_struct("Engine")
             .field("variables", &self.environment.len())
             .field("secrets", &self.secrets.len())
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
-/// A sessão em que um evento dispara: a thread e o checkout dela.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Quem vê o `statusMessage` de cada hook quando ele começa a rodar.
+pub type StatusSink = Arc<dyn Fn(HookNotice) + Send + Sync>;
+
+/// A sessão em que um evento dispara: a thread, o checkout dela, a pasta dos textos grandes
+/// demais e quem vê os hooks rodando.
+#[derive(Clone)]
 pub struct Session {
     /// O `session_id` dos hooks: o id da thread (I08).
     pub id: String,
     /// A raiz do checkout: o cwd do hook e o `CLAUDE_PROJECT_DIR`.
     pub root: PathBuf,
+    /// A pasta da sessão, onde fica cada texto de hook acima do limite; sem ela, o texto é
+    /// cortado.
+    pub outputs: Option<PathBuf>,
+    /// Quem vê o `statusMessage` enquanto o hook roda.
+    pub status: Option<StatusSink>,
+}
+
+impl fmt::Debug for Session {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Session")
+            .field("id", &self.id)
+            .field("root", &self.root)
+            .field("outputs", &self.outputs)
+            .field("status", &self.status.is_some())
+            .finish()
+    }
+}
+
+impl Session {
+    /// A sessão da thread `id`, com o checkout em `root`, sem pasta para os textos grandes demais
+    /// e sem ninguém vendo os hooks rodarem.
+    pub fn new(id: impl Into<String>, root: impl Into<PathBuf>) -> Self {
+        Self {
+            id: id.into(),
+            root: root.into(),
+            outputs: None,
+            status: None,
+        }
+    }
 }
 
 /// Um disparo de um evento: o evento, o valor que o matcher dele vê e os campos próprios dele na
@@ -58,7 +99,7 @@ pub struct Session {
 pub struct Firing {
     pub event: HookEvent,
     /// O valor do matcher, como o nome da tool no `PreToolUse`; `None` num evento sem matcher,
-    /// em que todo grupo casa.
+    /// ou quando o valor não é conhecido, em que todo grupo casa.
     pub subject: Option<String>,
     /// Os campos da entrada além dos comuns, como `tool_name` e `tool_input`.
     pub fields: Map<String, Value>,
@@ -70,7 +111,7 @@ impl Engine {
     pub fn new(environment: impl IntoIterator<Item = (OsString, OsString)>) -> Self {
         Self {
             environment: environment.into_iter().collect(),
-            secrets: Vec::new(),
+            ..Self::default()
         }
     }
 
@@ -86,9 +127,9 @@ impl Engine {
         self
     }
 
-    /// Roda os hooks do evento cujo matcher casa, todos ao mesmo tempo e até o fim, e junta as
-    /// respostas. Entre os que casam, os de mesma chave ([`crate::Identity`]) rodam uma vez, com
-    /// o primeiro deles. O cancelamento mata os que ainda rodam.
+    /// Roda os hooks do evento que casam, todos ao mesmo tempo e até o fim, e junta as respostas.
+    /// Entre os que casam, os de mesma chave ([`crate::Identity`]) rodam uma vez, com o primeiro
+    /// deles. Os hooks em segundo plano só começam. O cancelamento mata os que o disparo espera.
     pub async fn fire<'a>(
         &self,
         hooks: impl IntoIterator<Item = &'a Hook>,
@@ -96,6 +137,11 @@ impl Engine {
         firing: &Firing,
         cancel: &CancellationToken,
     ) -> Outcome {
+        let home = self.variable("HOME").map(PathBuf::from);
+        let place = Place {
+            root: &session.root,
+            home: home.as_deref(),
+        };
         let mut seen = HashSet::new();
         let matched: Vec<&Hook> = hooks
             .into_iter()
@@ -106,6 +152,7 @@ impl Engine {
                     .as_deref()
                     .is_none_or(|subject| hook.matcher.matches(subject))
             })
+            .filter(|hook| holds(hook, firing, place))
             .filter(|hook| seen.insert(&hook.identity))
             .collect();
         if matched.is_empty() {
@@ -113,28 +160,85 @@ impl Engine {
         }
         let input = input(session, firing);
         let environment = self.environment_of(session);
+        let (waited, background): (Vec<&Hook>, Vec<&Hook>) =
+            matched.into_iter().partition(|hook| !hook.in_background());
+        for hook in background {
+            self.start_background(hook, session, firing, &environment, &input);
+        }
+        let budget = (firing.event == HookEvent::SessionEnd).then(|| session_end_budget(&waited));
         let launch = Launch {
             environment: &environment,
             dir: &session.root,
+            groups: None,
         };
         let input = &input;
-        let replies = join_all(matched.iter().map(|&hook| async move {
+        let replies = join_all(waited.iter().map(|&hook| async move {
             let reply = match &hook.handler {
                 Handler::Command(command) => {
-                    Reply::of(process::run(command, launch, input.clone(), cancel).await)
+                    status(session, firing, hook, &self.secrets);
+                    let limit = budget.or_else(|| hook.timeout());
+                    Reply::of(process::run(command, launch, input.clone(), limit, cancel).await)
                 }
-                Handler::NotRun(_) => Reply::Silent,
+                Handler::NotRun(_) => Reply::Skipped,
             };
             (hook, reply)
         }))
         .await;
+        let redact = |text: &str| redact(&self.secrets, text);
         let mut outcome = Outcome::default();
         for (hook, reply) in replies {
-            outcome.absorb(firing, &hook.handler.label(), reply, &|text| {
-                self.redacted(text)
-            });
+            outcome.absorb(
+                reply,
+                Heard {
+                    firing,
+                    hook,
+                    redact: &redact,
+                    outputs: session.outputs.as_deref(),
+                },
+            );
         }
+        outcome.settle(firing.event);
         outcome
+    }
+
+    /// Tira o que os hooks em segundo plano da sessão deixaram ao terminar, desde a última vez.
+    pub fn take_later(&self, session: &str) -> Later {
+        self.background.take(session)
+    }
+
+    fn start_background(
+        &self,
+        hook: &Hook,
+        session: &Session,
+        firing: &Firing,
+        environment: &[(OsString, OsString)],
+        input: &[u8],
+    ) {
+        let Handler::Command(command) = &hook.handler else {
+            return;
+        };
+        self.background.spawn(Job {
+            command: command.clone(),
+            environment: environment.to_vec(),
+            dir: session.root.clone(),
+            input: input.to_vec(),
+            limit: hook.timeout(),
+            rewake: command.run == Run::Rewake,
+            session: session.id.clone(),
+            event: firing.event,
+            subject: firing.subject.clone(),
+            label: hook.handler.label(),
+            secrets: self.secrets.clone(),
+            outputs: session.outputs.clone(),
+        });
+    }
+
+    fn variable(&self, name: &str) -> Option<&OsString> {
+        self.environment
+            .iter()
+            .rev()
+            .find(|(variable, _)| variable == name)
+            .map(|(_, value)| value)
     }
 
     /// O ambiente de um hook da sessão: o do motor com o `CLAUDE_PROJECT_DIR` e o
@@ -152,11 +256,54 @@ impl Engine {
         }
         environment
     }
+}
 
-    fn redacted(&self, text: &str) -> String {
-        self.secrets.iter().fold(text.to_owned(), |text, secret| {
-            text.replace(secret, REDACTED)
-        })
+/// O texto com cada segredo trocado por [`REDACTED`].
+pub fn redact(secrets: &[String], text: &str) -> String {
+    secrets.iter().fold(text.to_owned(), |text, secret| {
+        text.replace(secret, REDACTED)
+    })
+}
+
+/// Se o `if` do hook deixa ele rodar: sem `if`, sempre; com `if`, só nos eventos de tool e quando
+/// a chamada casa a regra.
+fn holds(hook: &Hook, firing: &Firing, place: Place<'_>) -> bool {
+    let Some(rule) = &hook.condition else {
+        return true;
+    };
+    if !contract::checks_condition(firing.event) {
+        return false;
+    }
+    let tool = firing
+        .fields
+        .get("tool_name")
+        .and_then(Value::as_str)
+        .or(firing.subject.as_deref())
+        .unwrap_or_default();
+    let input = firing.fields.get("tool_input").unwrap_or(&Value::Null);
+    rule.matches(tool, input, place)
+}
+
+/// O orçamento dos hooks de um `SessionEnd`, todos juntos: 1,5 s, ou o maior `timeout` declarado,
+/// até 60 s.
+fn session_end_budget(hooks: &[&Hook]) -> Duration {
+    hooks
+        .iter()
+        .filter_map(|hook| hook.timeout)
+        .fold(SESSION_END_BUDGET, Duration::max)
+        .min(SESSION_END_MAX)
+}
+
+/// Avisa quem acompanha a sessão que o hook começou, com o `statusMessage` dele.
+fn status(session: &Session, firing: &Firing, hook: &Hook, secrets: &[String]) {
+    if let (Some(sink), Some(message)) = (&session.status, &hook.status_message) {
+        sink(HookNotice {
+            event: firing.event,
+            subject: firing.subject.clone(),
+            hook: redact(secrets, &hook.handler.label()),
+            kind: HookNoticeKind::Running,
+            text: redact(secrets, message),
+        });
     }
 }
 

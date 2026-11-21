@@ -196,3 +196,74 @@ fn an_unknown_name_is_refused_with_a_typed_error() {
     );
     assert!("".parse::<HookEvent>().is_err());
 }
+
+#[test]
+fn the_matcher_of_each_event_sees_the_field_of_the_claude_code() {
+    let fields: Vec<(&str, Option<&str>)> = [
+        HookEvent::PreToolUse,
+        HookEvent::PermissionDenied,
+        HookEvent::SessionStart,
+        HookEvent::DirectoryAdded,
+        HookEvent::Setup,
+        HookEvent::PreCompact,
+        HookEvent::InstructionsLoaded,
+        HookEvent::UserPromptExpansion,
+        HookEvent::Notification,
+        HookEvent::SubagentStop,
+        HookEvent::StopFailure,
+        HookEvent::FileChanged,
+        HookEvent::PostModelSwitch,
+        HookEvent::ElicitationResult,
+        HookEvent::SessionEnd,
+        HookEvent::UserPromptSubmit,
+        HookEvent::Stop,
+        HookEvent::WorktreeRemove,
+    ]
+    .into_iter()
+    .map(|event| (event.as_str(), event.matcher_field()))
+    .collect();
+
+    assert_eq!(
+        fields,
+        [
+            ("PreToolUse", Some("tool_name")),
+            ("PermissionDenied", Some("tool_name")),
+            ("SessionStart", Some("source")),
+            ("DirectoryAdded", Some("source")),
+            ("Setup", Some("trigger")),
+            ("PreCompact", Some("trigger")),
+            ("InstructionsLoaded", Some("load_reason")),
+            ("UserPromptExpansion", Some("command_name")),
+            ("Notification", Some("notification_type")),
+            ("SubagentStop", Some("agent_type")),
+            ("StopFailure", Some("error")),
+            ("FileChanged", Some("file_path")),
+            ("PostModelSwitch", Some("to_model")),
+            ("ElicitationResult", Some("mcp_server_name")),
+            ("SessionEnd", Some("reason")),
+            ("UserPromptSubmit", None),
+            ("Stop", None),
+            ("WorktreeRemove", None),
+        ]
+    );
+    let without: Vec<&str> = HookEvent::ALL
+        .into_iter()
+        .filter(|event| event.matcher_field().is_none())
+        .map(HookEvent::as_str)
+        .collect();
+    assert_eq!(
+        without,
+        [
+            "PostToolBatch",
+            "UserPromptSubmit",
+            "Stop",
+            "TeammateIdle",
+            "TaskCreated",
+            "TaskCompleted",
+            "WorktreeCreate",
+            "WorktreeRemove",
+            "CwdChanged",
+            "MessageDisplay",
+        ]
+    );
+}

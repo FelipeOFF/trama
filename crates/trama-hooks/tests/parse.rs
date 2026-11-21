@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use serde_json::json;
 use trama_core::HookEvent;
-use trama_hooks::{COMMAND_TIMEOUT, Command, Handler, Problem, parse};
+use trama_hooks::{Command, Handler, Problem, Run, Shell, parse};
 
 fn problem(at: &str, message: &str) -> Problem {
     Problem {
@@ -38,6 +38,7 @@ fn each_hook_of_a_group_comes_with_the_event_and_the_matcher_of_the_group() {
                 hook.event,
                 hook.handler.clone(),
                 hook.matcher.matches("Write"),
+                hook.timeout,
             )
         })
         .collect();
@@ -49,40 +50,33 @@ fn each_hook_of_a_group_comes_with_the_event_and_the_matcher_of_the_group() {
                 Handler::Command(Command {
                     command: "prettier --write".to_owned(),
                     args: None,
-                    timeout: Some(Duration::from_secs(30)),
+                    shell: Shell::Bash,
+                    run: Run::Wait,
                 }),
                 true,
+                Some(Duration::from_secs(30)),
             ),
             (
                 HookEvent::PostToolUse,
                 Handler::Command(Command {
                     command: "lint".to_owned(),
                     args: Some(vec!["--fix".to_owned(), ".".to_owned()]),
-                    timeout: None,
+                    shell: Shell::Bash,
+                    run: Run::Wait,
                 }),
                 true,
+                None,
             ),
             (
                 HookEvent::StopFailure,
                 Handler::NotRun("http".to_owned()),
-                false
+                false,
+                None,
             ),
         ]
     );
     assert_eq!(parsed.hooks[1].handler.label(), "lint --fix .");
     assert_eq!(parsed.hooks[2].handler.label(), "http");
-}
-
-#[test]
-fn a_command_without_a_timeout_has_the_ten_minutes_of_the_claude_code() {
-    let command = Command {
-        command: "true".to_owned(),
-        args: None,
-        timeout: None,
-    };
-
-    assert_eq!(COMMAND_TIMEOUT, Duration::from_secs(600));
-    assert_eq!(command.timeout(), COMMAND_TIMEOUT);
 }
 
 #[test]

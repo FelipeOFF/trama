@@ -659,10 +659,13 @@ fn every_key_of_the_schema_takes_null_has_an_effect_and_a_scope() {
         for name in path.iter().rev() {
             nulled = json!({ *name: nulled });
         }
-        let problems =
-            SettingsSchema::trama()
-                .unwrap()
-                .check(&object(nulled), SettingsScope::Workspace, file);
+        let scope = match schema["properties"][path[0]]["x-scope"].as_str() {
+            Some("instance") => SettingsScope::Instance,
+            _ => SettingsScope::Workspace,
+        };
+        let problems = SettingsSchema::trama()
+            .unwrap()
+            .check(&object(nulled), scope, file);
         assert!(problems.is_empty(), "`{key}` não aceita null: {problems:?}");
         let described =
             node["description"].is_string() || resolve(schema, &node)["description"].is_string();
@@ -863,4 +866,54 @@ fn giving_a_key_the_schema_does_not_describe_stops_a_debug_build() {
 #[should_panic(expected = "a chave `sandbox.paths` não está no settings.schema.json")]
 fn listing_a_key_the_schema_does_not_describe_stops_a_debug_build() {
     let _ = Settings::default().keys("sandbox.paths");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_check_refuses_a_hook_that_does_not_hold_and_warns_a_type_that_does_not_run_yet() {
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    let workspace = workspace(&env).await;
+    let instance = env.runtime.instance().settings();
+    write(
+        &instance,
+        &json!({ "hooks": {
+            "PreToolUse": [{ "matcher": "Edit(", "hooks": [{ "type": "command", "command": "x" }] }],
+            "Stop": [{ "hooks": [
+                { "type": "agent", "prompt": "Pode parar?" },
+                { "type": "agent", "prompt": "De novo?" },
+                { "type": "command", "command": "x", "if": "Bash(" },
+            ] }],
+        } }),
+    );
+
+    let check = env.runtime.check_settings(Some(workspace)).await.unwrap();
+
+    let problems: Vec<(String, Option<&Path>)> = check
+        .problems
+        .iter()
+        .map(|problem| match problem {
+            RuntimeError::Settings(SettingsError::Invalid { key, file, .. }) => {
+                (key.clone(), file.as_deref())
+            }
+            other => panic!("não é um valor inválido: {other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        problems,
+        [
+            ("hooks.PreToolUse[0]".to_owned(), Some(instance.as_path())),
+            (
+                "hooks.Stop[0].hooks[2]".to_owned(),
+                Some(instance.as_path())
+            ),
+        ]
+    );
+    assert!(check.problems.iter().all(RuntimeError::is_usage));
+    assert_eq!(
+        check.warnings,
+        [format!(
+            "o hook `agent` do Stop em {} é aceito e ainda não roda no Trama",
+            instance.display()
+        )]
+    );
 }

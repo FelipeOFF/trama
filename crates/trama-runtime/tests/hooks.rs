@@ -1000,7 +1000,8 @@ async fn a_turn_of_the_claude_agent_does_not_run_the_trama_hooks() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_handlers_that_do_not_run_yet_are_accepted_and_a_command_without_command_is_left_out() {
+async fn the_handlers_that_do_not_run_yet_warn_once_per_turn_and_a_command_without_command_is_left_out()
+ {
     let scene = Scene::new().await;
     let ran = scene.scratch("ran");
     scene.instance_hooks(&json!({
@@ -1014,14 +1015,49 @@ async fn the_handlers_that_do_not_run_yet_are_accepted_and_a_command_without_com
         ]),
     }));
 
-    let turned = scene.terminal("echo oi").await;
+    let turned = scene
+        .turn(&[
+            ("toolu_1", "terminal", json!({ "command": "echo oi" })),
+            ("toolu_2", "terminal", json!({ "command": "echo de novo" })),
+        ])
+        .await;
 
     assert_eq!(
         turned.answer("toolu_1").content,
         "oi\nProcess exited with code 0"
     );
     assert!(ran.exists(), "o hook command não rodou");
-    assert!(turned.notices().is_empty(), "{:?}", turned.notices());
+    let skipped: Vec<(&str, &str)> = turned
+        .notices()
+        .into_iter()
+        .map(|notice| {
+            assert_eq!(notice.kind, HookNoticeKind::Skipped);
+            (notice.hook.as_str(), notice.text.as_str())
+        })
+        .collect();
+    assert_eq!(
+        skipped,
+        [
+            (
+                "http",
+                "o Trama aceita hooks do tipo `http` e ainda não os roda"
+            ),
+            (
+                "prompt",
+                "o Trama aceita hooks do tipo `prompt` e ainda não os roda"
+            ),
+            (
+                "mcp_tool",
+                "o Trama aceita hooks do tipo `mcp_tool` e ainda não os roda"
+            ),
+            (
+                "agent",
+                "o Trama aceita hooks do tipo `agent` e ainda não os roda"
+            ),
+        ],
+        "cada tipo avisa uma vez no turno, mesmo com duas chamadas"
+    );
+    assert_eq!(scene.recorded(turned.thread).await.len(), 4);
     let warned: Vec<&String> = turned
         .events
         .iter()
@@ -1037,6 +1073,183 @@ async fn the_handlers_that_do_not_run_yet_are_accepted_and_a_command_without_com
             "o hook `hooks.PreToolUse[0].hooks[4]` em {} não vale e fica de fora: o hook \
              `command` precisa de `command`",
             scene.env.runtime.instance().settings().display()
+        )]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_status_message_shows_while_the_hook_runs_and_stays_out_of_the_transcript() {
+    let scene = Scene::new().await;
+    let hook = scene.script("confere.sh", "sleep 0.2");
+    scene.instance_hooks(&json!({
+        "PreToolUse": group("Bash", &[json!({
+            "type": "command",
+            "command": format!("'{}'", hook.display()),
+            "statusMessage": "Conferindo o comando",
+        })]),
+    }));
+
+    let turned = scene.terminal("echo oi").await;
+
+    assert_eq!(
+        turned.notices(),
+        [&notice(
+            HookEvent::PreToolUse,
+            "Bash",
+            &hook,
+            HookNoticeKind::Running,
+            "Conferindo o comando",
+        )]
+    );
+    let started = turned
+        .events
+        .iter()
+        .position(|event| matches!(event, TurnEvent::ToolStarted { .. }))
+        .unwrap();
+    let running = turned
+        .events
+        .iter()
+        .position(|event| matches!(event, TurnEvent::Hook(_)))
+        .unwrap();
+    assert!(started < running, "{:?}", turned.events);
+    assert!(scene.recorded(turned.thread).await.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_context_of_an_async_hook_reaches_the_model_in_the_next_request() {
+    let scene = Scene::new().await;
+    let pid = scene.scratch("pid");
+    let background = scene.script(
+        "testes.sh",
+        &format!(
+            r#"echo $$ > '{}'; echo '{{"hookSpecificOutput": {{"hookEventName": "PostToolUse", "additionalContext": "os testes passaram"}}}}'"#,
+            pid.display()
+        ),
+    );
+    // A segunda chamada só roda depois que o hook em segundo plano saiu e o motor leu a resposta.
+    let waits = scene.script(
+        "espera.sh",
+        &format!(
+            "while [ ! -s '{pid}' ] || kill -0 \"$(cat '{pid}')\" 2>/dev/null; do sleep 0.05; done; \
+             sleep 0.5",
+            pid = pid.display()
+        ),
+    );
+    scene.instance_hooks(&json!({
+        "PostToolUse": group("Bash", &[json!({
+            "type": "command",
+            "command": format!("'{}'", background.display()),
+            "async": true,
+            "if": "Bash(echo primeira*)",
+        })]),
+        "PreToolUse": group("Bash", &[json!({
+            "type": "command",
+            "command": format!("'{}'", waits.display()),
+            "if": "Bash(echo segunda*)",
+        })]),
+    }));
+    for (id, command) in [("toolu_1", "echo primeira"), ("toolu_2", "echo segunda")] {
+        let index = usize::from(id == "toolu_2");
+        scene.server.reply(Reply::sse(
+            message_start(&format!("msg_{index}"), 10)
+                + &tool_use_block(0, id, "terminal", &json!({ "command": command }))
+                + &message_end("tool_use", 5),
+        ));
+    }
+    scene.server.reply(Reply::sse(
+        message_start("msg_3", 10) + &text_block(0, &["Pronto."]) + &message_end("end_turn", 1),
+    ));
+
+    let handle = scene.env.start("Rode as tools").await;
+    let thread = handle.thread();
+    let (events, outcome) = finish(handle).await;
+
+    assert!(
+        matches!(outcome.turn.state, TurnState::Completed { .. }),
+        "{:?}",
+        outcome.turn.state
+    );
+    let requests = scene.server.requests();
+    let texts = |request: &Value| -> Vec<String> {
+        request["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|message| message["content"].as_array().cloned().unwrap_or_default())
+            .filter_map(|block| block["text"].as_str().map(str::to_owned))
+            .collect()
+    };
+    let reminder = "<system-reminder>\nPostToolUse hook additional context: os testes \
+                    passaram\n</system-reminder>";
+    assert!(
+        !texts(&requests[1].json())
+            .iter()
+            .any(|text| text == reminder),
+        "o contexto chegou cedo demais"
+    );
+    assert!(
+        texts(&requests[2].json())
+            .iter()
+            .any(|text| text == reminder),
+        "{}",
+        requests[2].json()
+    );
+    let context = HookNotice {
+        event: HookEvent::PostToolUse,
+        subject: Some("Bash".to_owned()),
+        hook: format!("'{}'", background.display()),
+        kind: HookNoticeKind::Context,
+        text: "os testes passaram".to_owned(),
+    };
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, TurnEvent::Hook(notice) if *notice == context)),
+        "{events:?}"
+    );
+    assert_eq!(scene.recorded(thread).await, [context]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn continue_false_stops_the_turn_after_the_tools_without_denying_them() {
+    let scene = Scene::new().await;
+    let ran = scene.scratch("ran");
+    let hook = scene.script(
+        "para.sh",
+        r#"echo '{"continue": false, "stopReason": "chega por hoje"}'"#,
+    );
+    scene.instance_hooks(&json!({ "PreToolUse": group("Bash", &[script(&hook)]) }));
+
+    let handle = scene
+        .start(&[(
+            "toolu_1",
+            "terminal",
+            json!({ "command": format!("touch '{}'", ran.display()) }),
+        )])
+        .await;
+    let thread = handle.thread();
+    let (_, outcome) = finish(handle).await;
+
+    assert!(ran.exists(), "o continue: false negou a tool");
+    assert_eq!(
+        outcome.turn.state,
+        TurnState::Completed {
+            stop: StopReason::ToolUse
+        }
+    );
+    assert_eq!(
+        scene.server.requests().len(),
+        1,
+        "o turno mandou outro request"
+    );
+    assert_eq!(
+        scene.recorded(thread).await,
+        [notice(
+            HookEvent::PreToolUse,
+            "Bash",
+            &hook,
+            HookNoticeKind::Stopped,
+            "chega por hoje",
         )]
     );
 }

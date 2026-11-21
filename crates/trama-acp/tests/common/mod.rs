@@ -20,8 +20,10 @@ use trama_core::external::{
 
 pub use fake::{FakeAgent, Launch, Script};
 
-/// Quanto um teste espera antes de desistir, para um defeito não travar a suíte.
-pub const PATIENCE: Duration = Duration::from_secs(10);
+/// Quanto um teste espera antes de desistir, para um defeito não travar a suíte. O limite só
+/// declara a falha e é folgado para a máquina carregada, em que subir um agente pelo login shell
+/// passa de 10 s.
+pub const PATIENCE: Duration = Duration::from_secs(60);
 
 /// O checkout dos testes que não olham o disco: o agente falso não abre o diretório.
 pub const CHECKOUT: &str = "/trama-test/workspace/repo";

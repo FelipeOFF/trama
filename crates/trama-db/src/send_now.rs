@@ -137,6 +137,12 @@ impl Db {
         request: &SendNowRequest,
         expected: MutationVersion,
     ) -> Result<Option<Turn>, DbError> {
+        let request = &SendNowRequest {
+            turn: request.turn,
+            owner: request.owner,
+            model: request.model.clone(),
+            content: self.redacted(request.content.clone()),
+        };
         self.write(|tx, clock| {
             if let Some(turn) = find_turn(tx, request.turn)? {
                 return Ok(Some(turn));
