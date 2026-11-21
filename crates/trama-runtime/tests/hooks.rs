@@ -1251,6 +1251,84 @@ async fn the_context_of_an_async_hook_reaches_the_model_in_the_next_request() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_async_rewake_that_exits_2_after_the_last_request_wakes_the_model_in_the_same_turn() {
+    let scene = Scene::new().await;
+    let (gate, pid) = (scene.scratch("gate"), scene.scratch("pid"));
+    let rewake = scene.script(
+        "testes.sh",
+        &format!(
+            "echo $$ > '{pid}'; while [ ! -e '{gate}' ]; do sleep 0.05; done; \
+             echo 'os testes falharam' >&2; exit 2",
+            pid = pid.display(),
+            gate = gate.display()
+        ),
+    );
+    // O `Stop` só sai depois que o hook em segundo plano saiu: o bloqueio dele chega depois do
+    // último request e antes de o turno fechar.
+    let stop = scene.script(
+        "espera.sh",
+        &format!(
+            "touch '{gate}'; \
+             while [ ! -s '{pid}' ] || kill -0 \"$(cat '{pid}')\" 2>/dev/null; do sleep 0.05; done",
+            pid = pid.display(),
+            gate = gate.display()
+        ),
+    );
+    scene.instance_hooks(&json!({
+        "PostToolUse": group("Bash", &[json!({
+            "type": "command",
+            "command": format!("'{}'", rewake.display()),
+            "asyncRewake": true,
+        })]),
+        "Stop": [{ "hooks": [script(&stop)] }],
+    }));
+    scene.server.reply(Reply::sse(
+        message_start("msg_1", 10)
+            + &tool_use_block(0, "toolu_1", "terminal", &json!({ "command": "echo oi" }))
+            + &message_end("tool_use", 5),
+    ));
+    for (id, text) in [("msg_2", "Pronto."), ("msg_3", "Corrigido.")] {
+        scene.server.reply(Reply::sse(
+            message_start(id, 10) + &text_block(0, &[text]) + &message_end("end_turn", 1),
+        ));
+    }
+
+    let (events, outcome) = finish(scene.env.start("Rode os testes").await).await;
+
+    assert!(
+        matches!(outcome.turn.state, TurnState::Completed { .. }),
+        "{:?}",
+        outcome.turn.state
+    );
+    let requests = scene.server.requests();
+    assert_eq!(requests.len(), 3, "o turno fechou sem acordar o modelo");
+    let reminder = "<system-reminder>\nPostToolUse hook additional context: os testes \
+                    falharam\n</system-reminder>";
+    let texts: Vec<String> = requests[2].json()["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|message| message["content"].as_array().cloned().unwrap_or_default())
+        .filter_map(|block| block["text"].as_str().map(str::to_owned))
+        .collect();
+    assert!(texts.iter().any(|text| text == reminder), "{texts:?}");
+    assert!(texts.iter().any(|text| text == "Pronto."), "{texts:?}");
+    let context = HookNotice {
+        event: HookEvent::PostToolUse,
+        subject: Some("Bash".to_owned()),
+        hook: format!("'{}'", rewake.display()),
+        kind: HookNoticeKind::Context,
+        text: "os testes falharam".to_owned(),
+    };
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, TurnEvent::Hook(notice) if *notice == context)),
+        "{events:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn continue_false_stops_the_turn_after_the_tools_without_denying_them() {
     let scene = Scene::new().await;
     let ran = scene.scratch("ran");

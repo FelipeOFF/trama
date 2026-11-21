@@ -645,8 +645,8 @@ pub fn reminder(event: HookEvent, text: &str) -> String {
 /// Grava, antes do request da rodada, o que os hooks em segundo plano da thread deixaram desde a
 /// última vez: os contextos numa mensagem `user` que o modelo lê, com os avisos deles, e os avisos
 /// em [`TurnEvent::Hook`], sem os valores do cofre com a redação ligada. Sem contexto, os avisos só
-/// saem em eventos.
-pub async fn deliver_later(context: &TurnContext) -> Result<(), RuntimeError> {
+/// saem em eventos. Diz se gravou a mensagem.
+pub async fn deliver_later(context: &TurnContext) -> Result<bool, RuntimeError> {
     let mut later = context
         .inner
         .hooks
@@ -661,7 +661,7 @@ pub async fn deliver_later(context: &TurnContext) -> Result<(), RuntimeError> {
         context.notify(TurnEvent::Hook(notice.clone()));
     }
     if later.context.is_empty() {
-        return Ok(());
+        return Ok(false);
     }
     let text = later
         .context
@@ -680,7 +680,7 @@ pub async fn deliver_later(context: &TurnContext) -> Result<(), RuntimeError> {
             db.append_message(turn, Role::User, content.clone(), version)
         })
         .await?;
-    Ok(())
+    Ok(true)
 }
 
 /// Tira do que os hooks em segundo plano deixaram o contexto de um `SessionStart` que a thread já

@@ -112,6 +112,17 @@ impl Background {
         });
     }
 
+    /// Se um `asyncRewake` da sessão saiu com 2 desde a última vez que alguém tirou o que eles
+    /// deixaram, sem tirar nada.
+    pub fn wakes(&self, session: &str) -> bool {
+        self.shared
+            .later
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(session)
+            .is_some_and(|later| later.rewake)
+    }
+
     /// Tira o que os hooks da sessão deixaram desde a última vez.
     pub fn take(&self, session: &str) -> Later {
         self.shared

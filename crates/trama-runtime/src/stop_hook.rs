@@ -137,6 +137,32 @@ impl Stops {
     }
 }
 
+/// Acorda o turno que ia fechar quando um hook `asyncRewake` da thread saiu com 2 enquanto ele
+/// estava aberto, como no Claude Code (§5.5 de `docs/research/m4b-claude-code-hooks.md`): a
+/// resposta fica gravada, o que os hooks em segundo plano deixaram vira a mensagem que o modelo
+/// lê, e o turno faz mais uma rodada. Só um turno `completed` que o modelo fechou acorda, como o
+/// que o `Stop` continua; um `asyncRewake` que sai depois que o turno fechou não acorda nada.
+pub async fn rewake(
+    context: &TurnContext,
+    reply: Option<TurnReply>,
+    state: &TurnState,
+) -> Result<Ending, RuntimeError> {
+    let session = context.turn.thread_id.to_string();
+    if reply.is_none()
+        || TurnEndHook::for_state(state) != Some(TurnEndHook::Stop)
+        || context.cancel.is_cancelled()
+        || !context.inner.hooks.wakes(&session)
+    {
+        return Ok(Ending::Close(reply));
+    }
+    let reply = settle(context, reply).await?;
+    if crate::hooks::deliver_later(context).await? {
+        transcript::sync(&context.inner, context.turn.thread_id).await;
+        return Ok(Ending::Continue);
+    }
+    Ok(Ending::Close(reply))
+}
+
 /// O que o modelo lê de um `Stop` que pede mais trabalho: o motivo do bloqueio e os contextos.
 /// `None` quando nenhum hook pede, ou quando um pede para o agente parar.
 fn feedback(outcome: &Outcome) -> Option<String> {

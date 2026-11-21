@@ -361,6 +361,12 @@ impl Engine {
         self.background.take(session)
     }
 
+    /// Se um `asyncRewake` da sessão saiu com 2 e pede para acordar o modelo, sem tirar o que os
+    /// hooks em segundo plano deixaram.
+    pub fn wakes(&self, session: &str) -> bool {
+        self.background.wakes(session)
+    }
+
     fn start_background(
         &self,
         hook: &Hook,

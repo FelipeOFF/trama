@@ -27,7 +27,9 @@ use crate::round::{self, Round, RoundEnd, TurnContext};
 use crate::runtime::Inner;
 use crate::session;
 use crate::skills::{self, SkillSettings};
-use crate::stop_hook::{Ending, MAX_STOP_CONTINUATIONS, MAX_STOP_CONTINUATIONS_SETTING, Stops};
+use crate::stop_hook::{
+    self, Ending, MAX_STOP_CONTINUATIONS, MAX_STOP_CONTINUATIONS_SETTING, Stops,
+};
 use crate::system_prompt;
 use crate::tool_batch;
 use crate::tools::{self, TerminalSettings};
@@ -197,9 +199,24 @@ async fn follow_rounds(
                 }
             };
         let limit = reload.settings.max_stop_continuations;
-        if let Ending::Close(reply) = stops.stop(context, reply, &state, limit).await? {
+        if let Ending::Close(reply) = ending(context, &mut stops, reply, &state, limit).await? {
             return close(&context.inner, &context.turn, reply, state, usage).await;
         }
+    }
+}
+
+/// O que fazer com o turno que ia fechar em `state`: o `Stop` pode continuá-lo, e depois um
+/// `asyncRewake` que saiu com 2 o acorda.
+async fn ending(
+    context: &TurnContext,
+    stops: &mut Stops,
+    reply: Option<TurnReply>,
+    state: &TurnState,
+    limit: u32,
+) -> Result<Ending, RuntimeError> {
+    match stops.stop(context, reply, state, limit).await? {
+        Ending::Close(reply) => stop_hook::rewake(context, reply, state).await,
+        Ending::Continue => Ok(Ending::Continue),
     }
 }
 
