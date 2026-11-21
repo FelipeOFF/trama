@@ -9,6 +9,7 @@ use trama_core::ThreadId;
 use trama_core::external::ConfigOption;
 
 use crate::auth::AuthUpdates;
+use crate::gemini::SettingsFile;
 use crate::mcp::{self, Lookup, Transports};
 use crate::process::{Ending, Process, StartReason, StderrTail};
 use crate::session::Session;
@@ -59,6 +60,8 @@ pub struct Inner {
     /// O último estado do login que o agente informou (G11), de um processo ao outro.
     pub(crate) auth: AuthUpdates,
     installation: Option<crate::install::Installation>,
+    /// O arquivo de settings de sistema do Gemini CLI, quando o agente é ele.
+    gemini: Option<SettingsFile>,
 }
 
 impl Agent {
@@ -106,6 +109,7 @@ impl Agent {
             None,
         )
         .await?;
+        let gemini = command.gemini_settings.as_deref().map(SettingsFile::new);
         Ok(Self {
             inner: Arc::new(Inner {
                 command,
@@ -115,6 +119,7 @@ impl Agent {
                 stderr,
                 auth,
                 installation,
+                gemini,
             }),
         })
     }
@@ -145,6 +150,7 @@ impl Agent {
     pub async fn open_session(&self, setup: &SessionSetup) -> Result<Session, Error> {
         let setup = setup.canonicalized();
         let process = self.process().await?;
+        let _settings = self.gemini_settings(&setup).await?;
         if process.v1().is_some() {
             return self.open_v1_session(process, &setup).await;
         }
@@ -252,6 +258,18 @@ impl Agent {
         Ok(session)
     }
 
+    /// Grava as settings da sessão no arquivo do Gemini CLI, quando o agente é ele, e segura o
+    /// arquivo até a guarda sair, depois da resposta à abertura da sessão.
+    async fn gemini_settings(
+        &self,
+        setup: &SessionSetup,
+    ) -> Result<Option<tokio::sync::MutexGuard<'_, ()>>, Error> {
+        match &self.inner.gemini {
+            Some(file) => file.write(&setup.gemini).await.map(Some),
+            None => Ok(None),
+        }
+    }
+
     /// O `_meta` da sessão: o do Claude Agent, só para ele (G10, G16).
     fn meta(&self, setup: &SessionSetup) -> Option<serde_json::Map<String, serde_json::Value>> {
         self.inner.command.claude_code.then(|| meta::session(setup))
@@ -279,13 +297,14 @@ impl Agent {
         }
         let process = self.process().await?;
         if process.v1().is_some() {
-            return self.open_v1_session(process, &setup).await;
+            return self.open_session(&setup).await;
         }
         let (servers, left_out) = self.v2_servers(&process, &setup);
         let request =
             schema::ResumeSessionRequest::new(binding.session_id.as_str(), setup.checkout.clone())
                 .mcp_servers(servers)
                 .meta(self.meta(&setup));
+        let settings = self.gemini_settings(&setup).await?;
         let owner = process.clone();
         let cwd = setup.checkout.clone();
         let session_id = schema::SessionId::new(binding.session_id.as_str());
@@ -301,6 +320,7 @@ impl Agent {
                 )
             })
             .await;
+        drop(settings);
         match resumed {
             Ok(mut session) => {
                 session.mcp_left_out = Arc::new(left_out);

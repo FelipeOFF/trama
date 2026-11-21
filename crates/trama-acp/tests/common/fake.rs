@@ -102,6 +102,12 @@ impl Script {
         self.step(json!({"spawn": command}))
     }
 
+    /// Copia para `to` o arquivo que a variável `var` do ambiente do agente aponta, como ele está
+    /// agora.
+    pub fn copy_env_file(self, var: &str, to: &std::path::Path) -> Self {
+        self.step(json!({"copy_env_file": {"var": var, "to": to}}))
+    }
+
     /// Responde ao `initialize` corrente com o ACP v2 e só as sessões básicas.
     pub fn initialized(self) -> Self {
         self.initialized_with(json!({"session": {}}))

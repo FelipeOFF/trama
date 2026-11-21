@@ -109,6 +109,7 @@
 //! tokio.
 
 mod acp_turn;
+mod agent_overlay;
 mod agent_requests;
 mod agent_title;
 mod agents;
@@ -122,6 +123,7 @@ mod credentials;
 mod disk_state;
 mod draft;
 mod error;
+mod gemini;
 mod hook_mcp;
 mod hook_secrets;
 mod hooks;

@@ -75,6 +75,16 @@ pub enum Error {
     /// O canal da sessão já foi entregue a um consumidor.
     #[error("o canal de eventos desta sessão já foi entregue")]
     SessionEventsTaken,
+    /// O arquivo de settings da sessão do Gemini CLI não foi gravado.
+    #[error(
+        "não deu para gravar as settings da sessão do Gemini CLI em {}: {source}",
+        .path.display()
+    )]
+    SessionSettings {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
     /// O agente não permite sair da conta.
     #[error("o agente não permite sair da conta")]
     SignOutUnavailable,

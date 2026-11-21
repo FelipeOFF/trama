@@ -35,6 +35,7 @@ use trama_extensions::{
     SkillSource,
 };
 
+use crate::agent_overlay::{Overlay, acp_server};
 use crate::hook_secrets;
 use crate::hooks::{
     ALLOWED_HTTP_HOOK_URLS_SETTING, DISABLE_ALL_HOOKS_SETTING, HTTP_HOOK_ALLOWED_ENV_VARS_SETTING,
@@ -50,19 +51,6 @@ const PLUGIN_DIR: &str = "claude-plugin";
 
 /// O nome do plugin do turno, que o agente põe na frente das skills dele.
 const PLUGIN_NAME: &str = "trama";
-
-/// O que a sessão do Claude Agent recebe do Trama, e o que ficou de fora.
-#[derive(Debug, Default)]
-pub struct Overlay {
-    pub servers: Vec<trama_acp::McpServer>,
-    pub claude: ClaudeOverlay,
-    /// Os servidores MCP que ficaram de fora, para o aviso do turno.
-    pub left_out: Vec<String>,
-    /// As settings que não valem, que ficaram de fora da sobreposição.
-    pub rejected: Vec<String>,
-    /// Os segredos do cofre que ficaram vazios nos headers dos hooks da camada de flag.
-    pub withheld: Vec<String>,
-}
 
 /// A sobreposição para a sessão da thread, com as settings, os arquivos do Claude Code e as skills
 /// lidos agora.
@@ -238,27 +226,6 @@ impl Assembly {
 /// Se o servidor vem de um arquivo, e não de um plugin: os que o Trama manda ao agente.
 const fn from_file(origin: &McpOrigin) -> bool {
     !matches!(origin, McpOrigin::Plugin { .. })
-}
-
-/// O servidor como ele vai no `session/new`, com o nome que o agente usa.
-fn acp_server(name: &str, endpoint: &McpEndpoint) -> trama_acp::McpServer {
-    let pairs = |map: &mut dyn Iterator<Item = (&String, &String)>| {
-        map.map(|(key, value)| (key.clone(), value.clone()))
-            .collect()
-    };
-    match endpoint {
-        McpEndpoint::Stdio { command, args, env } => trama_acp::McpServer::Stdio {
-            name: name.to_owned(),
-            command: command.clone(),
-            args: args.clone(),
-            env: pairs(&mut env.iter()),
-        },
-        McpEndpoint::Http { url, headers } => trama_acp::McpServer::Http {
-            name: name.to_owned(),
-            url: url.clone(),
-            headers: pairs(&mut headers.iter()),
-        },
-    }
 }
 
 /// Os servidores que o agente leria sozinho dos arquivos dele, da fonte mais próxima para a mais

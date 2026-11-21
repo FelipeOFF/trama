@@ -38,17 +38,21 @@ impl Prepared {
             return Ok(self);
         };
         let thread = turn.thread_id;
-        let root = inner
+        let (root, checkout) = inner
             .db
             .run(move |db| {
-                let workspace = db.thread(thread)?.workspace_id;
-                db.workspace_root(workspace)
+                let record = db.thread(thread)?;
+                let root = db.workspace_root(record.workspace_id)?;
+                Ok((root, db.checkout(record.checkout_id)?.root))
             })
             .await?;
         let settings = inner.live_settings(root.as_deref())?;
         let provider = &turn.model.provider_id;
         Ok(Self::Agent(
-            inner.agents.reload(provider, agent, &settings).await,
+            inner
+                .agents
+                .reload(provider, agent, (&settings, &checkout))
+                .await,
         ))
     }
 }
