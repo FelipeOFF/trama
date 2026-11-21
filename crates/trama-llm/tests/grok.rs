@@ -372,7 +372,7 @@ async fn a_listing_that_does_not_answer_in_30_seconds_fails_as_timeout() {
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert!(!listing.is_finished(), "desistiu da listagem antes de 30 s");
     pass(Duration::from_millis(100)).await;
-    let failure = tokio::time::timeout(Duration::from_secs(10), listing)
+    let failure = tokio::time::timeout(common::PATIENCE, listing)
         .await
         .expect("a listagem não terminou depois de 30 s")
         .unwrap()

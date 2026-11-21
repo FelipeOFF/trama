@@ -134,10 +134,12 @@ impl Fake {
     }
 
     /// As linhas que o servidor gravou no arquivo.
+    /// As linhas completas: uma linha sem o fim ainda está sendo gravada pelo servidor.
     fn recorded(&self, file: &str) -> Vec<Value> {
         fs::read_to_string(self.dir.path().join(file))
             .unwrap_or_default()
-            .lines()
+            .split_inclusive('\n')
+            .filter(|line| line.ends_with('\n'))
             .map(|line| serde_json::from_str(line).unwrap())
             .collect()
     }
@@ -315,7 +317,7 @@ async fn without_a_connect_timeout_the_server_still_connects() {
 async fn a_call_dropped_midway_tells_the_server_it_was_cancelled() {
     let fake = Fake::new(
         "fake",
-        &json!({"tools": [{"name": "lento", "reply": {"sleep_ms": 10_000}}]}),
+        &json!({"tools": [{"name": "lento", "reply": {"sleep_ms": 600_000}}]}),
     );
     let (servers, checkout) = servers(&[&fake], Timeouts::default());
     let servers = std::sync::Arc::new(servers);
@@ -337,9 +339,12 @@ async fn a_call_dropped_midway_tells_the_server_it_was_cancelled() {
     );
 }
 
-/// Espera a condição valer, sem passar de 10 s.
+/// Quanto um teste espera uma condição antes de desistir: folga para a máquina carregada.
+const PATIENCE: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Espera a condição valer, sem passar da [`PATIENCE`].
 async fn wait_until(done: impl Fn() -> bool + Send + Sync) {
-    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+    tokio::time::timeout(PATIENCE, async {
         while !done() {
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }

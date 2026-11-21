@@ -120,7 +120,8 @@ fn execute() -> Result<ExitCode, Box<dyn std::error::Error>> {
 }
 
 /// Toma o próximo número de processo, criando `launch-<n>.json` com o que este processo recebeu
-/// ao subir.
+/// ao subir. O número sai de `launch-<n>.claim`, e o registro é gravado com outro nome e
+/// renomeado: o teste que lê `launch-<n>.json` nunca o acha pela metade.
 fn claim_launch(dir: &Path) -> std::io::Result<usize> {
     let pid = std::process::id();
     let pgid = rustix::process::getpgid(None)?.as_raw_pid();
@@ -138,10 +139,12 @@ fn claim_launch(dir: &Path) -> std::io::Result<usize> {
         .collect();
     let launch = json!({"pid": pid, "pgid": pgid, "args": args, "env": env});
     for n in 0.. {
-        let path = dir.join(format!("launch-{n}.json"));
-        match OpenOptions::new().write(true).create_new(true).open(&path) {
-            Ok(mut file) => {
-                writeln!(file, "{launch}")?;
+        let claim = dir.join(format!("launch-{n}.claim"));
+        match OpenOptions::new().write(true).create_new(true).open(&claim) {
+            Ok(_) => {
+                let partial = dir.join(format!("launch-{n}.partial"));
+                std::fs::write(&partial, format!("{launch}\n"))?;
+                std::fs::rename(partial, dir.join(format!("launch-{n}.json")))?;
                 return Ok(n);
             }
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}

@@ -90,6 +90,46 @@ def workspace_graph(metadata):
     return graph
 
 
+def workspace_binaries(metadata):
+    """Cada binário dos crates do workspace com o crate dono, e o primeiro teste de integração de
+    cada crate: compilar um teste de integração compila também os binários do crate."""
+    members = set(metadata["workspace_members"])
+    binaries, tests = {}, {}
+    for package in metadata["packages"]:
+        if package["id"] not in members:
+            continue
+        for target in package.get("targets", []):
+            if "bin" in target["kind"]:
+                binaries[target["name"]] = package["name"]
+            elif "test" in target["kind"]:
+                tests[package["name"]] = min(tests.get(package["name"], target["name"]),
+                                             target["name"])
+    return binaries, tests
+
+
+def test_source(path):
+    parts = Path(path).parts
+    return "tests" in parts[2:] or Path(path).stem.endswith("_tests")
+
+
+def helper_binaries(targets, binaries, sources):
+    """Os binários de crates fora do escopo que os testes do escopo sobem, por crate dono.
+
+    Os testes acham esses binários pelo nome, ao lado do próprio executável, e o `cargo test -p`
+    só compila os binários dos crates escolhidos."""
+    if targets is None:
+        return {}
+    needed = collections.defaultdict(set)
+    for crate, _, path, text in sources:
+        if not test_source(path):
+            continue
+        for _, value in rust_strings(text):
+            owner = binaries.get(value)
+            if owner and owner != crate and owner not in targets:
+                needed[owner].add(value)
+    return {owner: sorted(names) for owner, names in sorted(needed.items())}
+
+
 def ordered(names):
     names = set(names)
     return (tuple(name for name in PRIORITY_CRATES if name in names)
@@ -471,9 +511,28 @@ def nightly_check(out):
     return {"estado": "Miri em trama-core; FFI/rede fora do escopo", "saída": code}
 
 
-def coverage_check(out, diff, report, targets):
+def helper_builds(out, report, helpers, integration_tests):
+    """Compila no build instrumentado os binários de fora do escopo que os testes sobem, pelo
+    primeiro teste de integração do crate dono, só listado: nenhum teste desse crate roda. O
+    `--no-report` não aceita `--no-clean`; o `cargo llvm-cov` do escopo limpa só os crates
+    dele, e os binários ficam."""
+    for owner, names in helpers.items():
+        say(f"Binários de teste de {owner} para o escopo: {', '.join(names)}.")
+        code = run(["cargo", "llvm-cov", "--no-report", "-p", owner,
+                    "--test", integration_tests[owner], "--locked", "--", "--list"],
+                   out / f"binarios-{owner}.log", heavy=True)
+        if code:
+            report["falhas"].append(f"binários de teste de {owner}")
+            return code
+    return 0
+
+
+def coverage_check(out, diff, report, targets, helpers=None, integration_tests=None):
     """Testes instrumentados pelo llvm-cov e cobertura mínima nos crates do escopo."""
     crates = CRATES if targets is None else targets
+    if helpers and helper_builds(out, report, helpers, integration_tests):
+        report["testes"] = "não executados: os binários de teste de outro crate não compilaram"
+        return 1
     tests = run(["cargo", "llvm-cov", *package_args(targets), "--locked", "--lcov",
                  "--output-path", str(out / "coverage.lcov")], out / "testes.log", heavy=True)
     log = (out / "testes.log").read_text()
@@ -499,8 +558,10 @@ def coverage_check(out, diff, report, targets):
     return tests
 
 
-def crate_checks(mode, out, diff, report, targets):
-    """Clippy e testes nos crates do escopo; devolve a saída dos testes, ou None sem crate."""
+def crate_checks(mode, out, diff, report, targets, helpers=None, integration_tests=None):
+    """Clippy e testes nos crates do escopo; devolve a saída dos testes, ou None sem crate.
+    `helpers` são os binários de outros crates que os testes do escopo sobem, e
+    `integration_tests`, o teste de integração que os compila em cada crate dono."""
     if targets == ():
         say("Clippy e llvm-cov pulados: nenhum crate afetado.")
         report["testes"] = "não executados: nenhum crate afetado"
@@ -513,7 +574,7 @@ def crate_checks(mode, out, diff, report, targets):
     report["lints"] = diagnostics(out / "clippy.jsonl")
     if clippy or report["lints"]:
         report["falhas"].append("clippy")
-    return coverage_check(out, diff, report, targets)
+    return coverage_check(out, diff, report, targets, helpers, integration_tests)
 
 
 def summary(report, out, path):
@@ -572,9 +633,13 @@ def main():
         os.environ.pop(key, None)
     os.environ["CARGO_TERM_COLOR"] = "never"
     os.environ.setdefault("CARGO_BUILD_JOBS", "4")
-    graph = workspace_graph(workspace_metadata())
+    metadata = workspace_metadata()
+    graph = workspace_graph(metadata)
     CRATES = ordered(graph)
     scope = scope_for(args.mode, graph)
+    targets = scope_targets(scope)
+    binaries, integration_tests = workspace_binaries(metadata)
+    helpers = helper_binaries(targets, binaries, crate_sources(targets or ()))
     for line in scope_lines(scope):
         say(line)
     out = ROOT / "target/quality" / time.strftime("%Y%m%d-%H%M%S")
@@ -586,7 +651,7 @@ def main():
     staged_tree = capture("git", "write-tree")
     report = {"modo": args.mode, "referência": capture("git", "rev-parse", "HEAD"),
               "staged": staged_tree, "escopo": scope, "falhas": [], "lints": [],
-              "complexidade": []}
+              "complexidade": [], "binários": helpers}
     if run([sys.executable, "-m", "unittest", "discover", "-s", "scripts", "-p", "test_*.py"],
            out / "script-testes.log"):
         report["falhas"].append("regressões do script")
@@ -602,7 +667,7 @@ def main():
     report["complexidade"] = complexity(metrics)
     if report["complexidade"]:
         report["falhas"].append("complexidade")
-    tests = crate_checks(args.mode, out, diff, report, scope_targets(scope))
+    tests = crate_checks(args.mode, out, diff, report, targets, helpers, integration_tests)
     if args.mode == "full":
         if tests == 0:
             report["mutação"] = mutations(args, out, diff)

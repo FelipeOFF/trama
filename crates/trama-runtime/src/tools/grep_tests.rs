@@ -113,7 +113,8 @@ fn grep_expansion_does_not_wait_for_a_matched_file_replaced_with_a_fifo() {
     let reader = std::thread::spawn(move || {
         sent.send(found.shown(&target, "needle")).unwrap();
     });
-    let result = received.recv_timeout(Duration::from_secs(1));
+    // Folgado para a máquina carregada: só a leitura presa num escritor passa disso.
+    let result = received.recv_timeout(Duration::from_secs(60));
     // Release a blocked reader before failing the assertion.
     if result.is_err() {
         let mut writer = fs::OpenOptions::new()

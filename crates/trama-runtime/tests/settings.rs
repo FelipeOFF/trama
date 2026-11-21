@@ -182,7 +182,7 @@ fn a_settings_fifo_is_refused_without_waiting_for_a_writer() {
             .unwrap();
     });
 
-    let result = received.recv_timeout(std::time::Duration::from_secs(1));
+    let result = received.recv_timeout(common::PATIENCE);
     drop(fifo);
     reader.join().unwrap();
 

@@ -186,10 +186,10 @@ async fn timeout_ms_kills_the_command_and_keeps_what_it_showed() {
     let mut session = Session::new().await;
 
     let answer = session
-        .terminal(json!({ "command": "echo antes; sleep 30; echo depois", "timeout_ms": 300 }))
+        .terminal(json!({ "command": "echo antes; sleep 600; echo depois", "timeout_ms": 3_000 }))
         .await;
 
-    assert_eq!(answer, timed_out("antes\n", 300));
+    assert_eq!(answer, timed_out("antes\n", 3_000));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -212,6 +212,12 @@ async fn the_maximum_timeout_setting_caps_every_command() {
     let shorter = session
         .terminal(json!({ "command": "sleep 30", "timeout_ms": 200 }))
         .await;
+    // O comando rápido não pode depender de subir o shell em 300 ms na máquina carregada.
+    fs::write(
+        session.env.runtime.instance().settings(),
+        json!({ "terminal": { "max_timeout_ms": 60_000 } }).to_string(),
+    )
+    .unwrap();
     let quick = session.terminal(json!({ "command": "echo rápido" })).await;
 
     assert_eq!(longer, timed_out("", 300));

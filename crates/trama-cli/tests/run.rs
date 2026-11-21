@@ -6,8 +6,6 @@
 
 mod common;
 
-use std::time::Duration;
-
 use common::anthropic::{
     api_error, block_start, block_stop, delta, message_end, message_start, text_block,
 };
@@ -117,13 +115,14 @@ fn hello() -> Reply {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_text_reaches_stdout_while_the_reply_is_still_arriving() {
     let server = TestServer::start().await;
+    let rest = std::sync::Arc::new(tokio::sync::Notify::new());
     server.reply(
         Reply::sse(
             message_start("msg_1", 12)
                 + &block_start(0, json!({ "type": "text", "text": "" }))
                 + &delta(0, json!({ "type": "text_delta", "text": "Olá" })),
         )
-        .then(Piece::Pause(Duration::from_secs(2)))
+        .then(Piece::Wait(std::sync::Arc::clone(&rest)))
         .then(Piece::Bytes(
             (delta(0, json!({ "type": "text_delta", "text": ", mundo" }))
                 + &block_stop(0)
@@ -146,12 +145,13 @@ async fn the_text_reaches_stdout_while_the_reply_is_still_arriving() {
     })
     .await
     .expect("o texto não chegou ao stdout");
-    let mut rest = Vec::new();
-    out.read_to_end(&mut rest).await.unwrap();
+    rest.notify_one();
+    let mut later = Vec::new();
+    out.read_to_end(&mut later).await.unwrap();
     let status = child.wait().await.unwrap();
 
     assert_eq!(String::from_utf8(early).unwrap(), "Olá");
-    assert_eq!(String::from_utf8(rest).unwrap(), ", mundo\n");
+    assert_eq!(String::from_utf8(later).unwrap(), ", mundo\n");
     assert_eq!(status.code(), Some(0));
 }
 

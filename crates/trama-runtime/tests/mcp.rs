@@ -491,11 +491,13 @@ async fn the_request_timeout_bounds_the_listing_of_the_tools() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_call_without_response_nor_progress_times_out_and_progress_keeps_it_alive() {
+    // O calado só acaba pelo prazo; o falante passa do dobro do prazo, com folga de sobra entre
+    // um progresso e outro para a máquina carregada.
     let fake = FakeServer::new()
-        .tool_replying("calado", json!({"sleep_ms": 3_000}))
+        .tool_replying("calado", json!({"sleep_ms": 600_000}))
         .tool_replying(
             "falante",
-            json!({"sleep_ms": 900, "progress_every_ms": 100, "result": {
+            json!({"sleep_ms": 4_000, "progress_every_ms": 100, "result": {
                 "content": [{"type": "text", "text": "terminei"}],
             }}),
         );
@@ -510,7 +512,7 @@ async fn a_call_without_response_nor_progress_times_out_and_progress_keeps_it_al
         "invoke_mcp_tool",
         &json!({"tool_id": "fake__falante", "arguments": {}}),
     );
-    let env = declared(&server, &fake, json!({"stdio_idle_timeout_ms": 400})).await;
+    let env = declared(&server, &fake, json!({"stdio_idle_timeout_ms": 2_000})).await;
 
     let handle = env.start("Chame").await;
     let thread = handle.thread();
@@ -528,7 +530,7 @@ async fn a_call_without_response_nor_progress_times_out_and_progress_keeps_it_al
         result(&server, 1),
         (
             "MCP tool fake__calado timed out: the server sent no response nor progress for \
-             400 ms."
+             2 s."
                 .to_owned(),
             true
         )

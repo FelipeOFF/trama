@@ -9,7 +9,6 @@ mod common;
 
 use std::fs;
 use std::sync::Arc;
-use std::time::Duration;
 
 use crate::TurnEvent;
 use crate::tools::{Tool, ToolContext, ToolFuture, ToolOutput, ToolSet};
@@ -227,13 +226,14 @@ impl Tool for SlowRead {
 #[tokio::test(flavor = "multi_thread")]
 async fn tools_start_during_the_stream_in_parallel_and_answer_in_tool_use_order() {
     let server = TestServer::start().await;
+    let rest = Arc::new(tokio::sync::Notify::new());
     server.reply(
         Reply::sse(
             message_start("msg_1", 20)
                 + &tool_use_block(0, "toolu_1", "read_file", &json!({ "path": "fila" }))
                 + &tool_use_block(1, "toolu_2", "read_file", &json!({ "path": "a.txt" })),
         )
-        .then(Piece::Pause(Duration::from_secs(3)))
+        .then(Piece::Wait(Arc::clone(&rest)))
         .then(Piece::Bytes(
             (text_block(2, &["pronto"]) + &message_end("tool_use", 9)).into_bytes(),
         )),
@@ -258,6 +258,7 @@ async fn tools_start_during_the_stream_in_parallel_and_answer_in_tool_use_order(
     let both = eventually(&other, thread, |transcript| {
         results(transcript).is_some_and(|results| results.len() == 2)
     });
+    rest.notify_one();
     let (_, outcome) = finish(handle).await;
 
     assert!(streaming(&first), "a tool só começou no fim do stream");
@@ -291,6 +292,7 @@ async fn tools_start_during_the_stream_in_parallel_and_answer_in_tool_use_order(
 #[tokio::test(flavor = "multi_thread")]
 async fn a_retry_cancels_running_tools_keeps_finished_ones_and_restarts_from_the_transcript() {
     let server = TestServer::start().await;
+    let cut = Arc::new(tokio::sync::Notify::new());
     server.reply(
         Reply::sse(
             message_start("msg_1", 20)
@@ -299,7 +301,7 @@ async fn a_retry_cancels_running_tools_keeps_finished_ones_and_restarts_from_the
                 + &tool_use_block(2, "toolu_1", "read_file", &json!({ "path": "fila" }))
                 + &tool_use_block(3, "toolu_2", "read_file", &json!({ "path": "a.txt" })),
         )
-        .then(Piece::Pause(Duration::from_millis(600)))
+        .then(Piece::Wait(Arc::clone(&cut)))
         .ending(Ending::Cut),
     );
     server.reply(Reply::sse(
@@ -319,9 +321,15 @@ async fn a_retry_cancels_running_tools_keeps_finished_ones_and_restarts_from_the
         tool_use("toolu_2", "read_file", json!({ "path": "a.txt" })),
     ];
     let from_file = tool_result("toolu_2", "     1\ta\n", false);
+    let other = env.other_connection();
 
     let handle = env.start("Leia os dois").await;
     let thread = handle.thread();
+    // O stream cai só depois de a tool rápida terminar; a da fila ainda roda.
+    eventually(&other, thread, |transcript| {
+        results(transcript) == Some([from_file.clone()].as_slice())
+    });
+    cut.notify_one();
     let (events, outcome) = finish(handle).await;
 
     assert!(

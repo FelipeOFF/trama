@@ -230,10 +230,18 @@ async fn slow_down_adds_five_seconds_to_the_interval_and_cancelling_stops_the_wa
         async move { login.sign_in(|_: &DeviceCode| {}, cancel).await }
     });
 
-    tokio::time::sleep(Duration::from_millis(2500)).await;
+    // O primeiro poll volta com `slow_down`: o próximo, que viria 1 s depois, fica para 6 s.
+    tokio::time::timeout(common::PATIENCE, async {
+        while server.requests().len() < 2 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("o primeiro poll não chegou");
+    tokio::time::sleep(Duration::from_millis(1500)).await;
     let polls_while_waiting = server.requests().len();
     cancel.cancel();
-    let cancelled = tokio::time::timeout(Duration::from_secs(1), signing_in)
+    let cancelled = tokio::time::timeout(common::PATIENCE, signing_in)
         .await
         .expect("o cancelamento não parou a espera")
         .unwrap()

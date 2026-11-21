@@ -27,7 +27,8 @@ pub use server::{Ending, Piece, Recorded, Reply, TestServer};
 pub use websocket::{Heard, WsEnding, WsFrame, WsReply};
 
 /// Quanto um teste espera pelo stream antes de desistir, para um defeito não travar a suíte.
-pub const PATIENCE: Duration = Duration::from_secs(10);
+/// Folgado para a máquina carregada: o prazo só declara a falha.
+pub const PATIENCE: Duration = Duration::from_secs(60);
 
 /// Uma mensagem do transcript com um bloco de texto.
 pub fn message(role: Role, text: &str) -> Message {
@@ -101,7 +102,8 @@ impl Unopened {
         // Enche a fila; o tamanho dela depende do sistema.
         for _ in 0..64 {
             let connect = tokio::net::TcpStream::connect(addr);
-            match tokio::time::timeout(Duration::from_millis(200), connect).await {
+            // Uma conexão que não abre em 1 s ficou na fila cheia; abaixo disso, pode ser só a carga.
+            match tokio::time::timeout(Duration::from_secs(1), connect).await {
                 Ok(stream) => queued.push(stream.unwrap()),
                 Err(_) => {
                     return Self {

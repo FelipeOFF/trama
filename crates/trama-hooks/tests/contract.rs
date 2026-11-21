@@ -10,7 +10,7 @@ mod common;
 
 use std::time::{Duration, Instant};
 
-use common::{Answer, Bench, block, command, command_with, firing, notices, tool};
+use common::{Answer, Bench, block, command, command_with, firing, notices, tool, within};
 use serde_json::{Value, json};
 use trama_core::{HookEvent, HookNoticeKind};
 use trama_hooks::{Decision, Outcome, Refusal, parse};
@@ -740,35 +740,28 @@ async fn on_failure_block_does_not_hold_the_agent_in_the_stop_events() {
 #[tokio::test]
 async fn a_timeout_kills_the_hook_and_lets_the_action_go_unless_the_failure_blocks() {
     let bench = Bench::new();
-    let stuck = bench.script(&Answer::code(2).stderr("tarde demais").sleep(30.0));
+    // O hook dormiria 10 min: o disparo só volta dentro da paciência se o prazo o matar.
+    let stuck = bench.script(&Answer::code(2).stderr("tarde demais").sleep(600.0));
     let quick = json!({ "timeout": 0.3 });
-    let started = Instant::now();
 
-    let continued = bench
-        .fire(
-            &block(HookEvent::PreToolUse, None, &[command_with(&stuck, &quick)]),
-            &bash("ls"),
-        )
-        .await;
-    let blocked = bench
-        .fire(
-            &block(
-                HookEvent::PreToolUse,
-                None,
-                &[command_with(
-                    &stuck,
-                    &json!({ "timeout": 0.3, "onFailure": "block" }),
-                )],
-            ),
-            &bash("ls"),
-        )
-        .await;
+    let continued = within(bench.fire(
+        &block(HookEvent::PreToolUse, None, &[command_with(&stuck, &quick)]),
+        &bash("ls"),
+    ))
+    .await;
+    let blocked = within(bench.fire(
+        &block(
+            HookEvent::PreToolUse,
+            None,
+            &[command_with(
+                &stuck,
+                &json!({ "timeout": 0.3, "onFailure": "block" }),
+            )],
+        ),
+        &bash("ls"),
+    ))
+    .await;
 
-    assert!(
-        started.elapsed() < Duration::from_secs(10),
-        "{:?}",
-        started.elapsed()
-    );
     assert_eq!(continued.refusal, None);
     assert_eq!(
         notices(&continued),
@@ -783,18 +776,17 @@ async fn a_timeout_kills_the_hook_and_lets_the_action_go_unless_the_failure_bloc
 #[tokio::test]
 async fn a_timeout_blocks_the_model_switch_even_without_on_failure() {
     let bench = Bench::new();
-    let stuck = bench.script(&Answer::code(0).sleep(30.0));
+    let stuck = bench.script(&Answer::code(0).sleep(600.0));
 
-    let outcome = bench
-        .fire(
-            &block(
-                HookEvent::PreModelSwitch,
-                None,
-                &[command_with(&stuck, &json!({ "timeout": 0.2 }))],
-            ),
-            &firing(HookEvent::PreModelSwitch, Some("claude-opus-5-5")),
-        )
-        .await;
+    let outcome = within(bench.fire(
+        &block(
+            HookEvent::PreModelSwitch,
+            None,
+            &[command_with(&stuck, &json!({ "timeout": 0.2 }))],
+        ),
+        &firing(HookEvent::PreModelSwitch, Some("claude-opus-5-5")),
+    ))
+    .await;
 
     assert_eq!(outcome.refusal, deny("passou de 0.2 s e foi morto"));
 }
@@ -802,25 +794,24 @@ async fn a_timeout_blocks_the_model_switch_even_without_on_failure() {
 #[tokio::test]
 async fn the_hooks_of_a_session_end_share_a_budget_of_a_second_and_a_half() {
     let bench = Bench::new();
-    // Dois scripts diferentes: o mesmo hook duas vezes rodaria uma vez só (I47).
-    let slow = bench.script(&Answer::code(0).sleep(30.0));
-    let other = bench.script(&Answer::code(0).sleep(30.0));
+    // Dois scripts diferentes: o mesmo hook duas vezes rodaria uma vez só (I47). Eles dormiriam
+    // 10 min: o disparo só volta dentro da paciência se o orçamento os matar.
+    let slow = bench.script(&Answer::code(0).sleep(600.0));
+    let other = bench.script(&Answer::code(0).sleep(600.0));
     let started = Instant::now();
 
-    let outcome = bench
-        .fire(
-            &block(
-                HookEvent::SessionEnd,
-                None,
-                &[command(&slow), command(&other)],
-            ),
-            &firing(HookEvent::SessionEnd, Some("other")),
-        )
-        .await;
+    let outcome = within(bench.fire(
+        &block(
+            HookEvent::SessionEnd,
+            None,
+            &[command(&slow), command(&other)],
+        ),
+        &firing(HookEvent::SessionEnd, Some("other")),
+    ))
+    .await;
 
     let elapsed = started.elapsed();
     assert!(elapsed >= Duration::from_millis(1400), "{elapsed:?}");
-    assert!(elapsed < Duration::from_secs(10), "{elapsed:?}");
     assert_eq!(
         notices(&outcome),
         [
@@ -849,7 +840,7 @@ async fn a_longer_timeout_raises_the_budget_of_the_session_end_up_to_a_minute() 
                 None,
                 &[
                     command(&takes_two),
-                    command_with(&quick, &json!({ "timeout": 20 })),
+                    command_with(&quick, &json!({ "timeout": 60 })),
                 ],
             ),
             &firing(HookEvent::SessionEnd, None),

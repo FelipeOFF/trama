@@ -169,11 +169,7 @@ async fn a_529_is_overloaded_without_reading_the_body() {
     // O corpo nunca termina: se o adapter o lesse, o stream não acabaria.
     server.reply(api_error(529, "authentication_error", "chave inválida").ending(Ending::Hang));
 
-    let events = collect_within(
-        common::anthropic::ask(&server, "Oi"),
-        Duration::from_secs(2),
-    )
-    .await;
+    let events = collect_within(common::anthropic::ask(&server, "Oi"), common::PATIENCE).await;
 
     let (failure, _) = failed(&events);
     assert_eq!(failure.category, FailureCategory::Overloaded);
@@ -223,7 +219,7 @@ async fn a_connection_that_does_not_open_in_time_is_a_network_error() {
 
     let events = collect_within(
         provider.stream(request, CancellationToken::new()),
-        Duration::from_secs(5),
+        common::PATIENCE,
     )
     .await;
 
