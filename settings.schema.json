@@ -154,7 +154,7 @@
       "properties": {
         "PreToolUse": {
           "$ref": "#/$defs/hook_event",
-          "description": "Antes de cada tool nativa de um turno de provider, na task da chamada. O matcher casa o nome da tool como o Claude Code a vê (`Bash`, `Read`, `Edit`, `Grep`, `WebFetch`, `Skill`) ou o nome do Trama das outras. Nega a chamada, reescreve o input ou acrescenta contexto ao resultado."
+          "description": "Antes de cada tool nativa de um turno de provider, na task da chamada. O matcher casa o nome da tool como o Claude Code a vê (`Bash`, `Read`, `Edit`, `Grep`, `WebFetch`, `Skill` e, numa chamada a `invoke_mcp_tool`, `mcp__<servidor>__<tool>`) ou o nome do Trama das outras. Nega a chamada, reescreve o input ou acrescenta contexto ao resultado."
         },
         "PostToolUse": {
           "$ref": "#/$defs/hook_event",
@@ -182,11 +182,11 @@
         },
         "SessionStart": {
           "$ref": "#/$defs/hook_event",
-          "description": "Aceito; ainda não dispara."
+          "description": "Quando o processo começa a executar uma thread num turno de provider, uma vez por thread em cada processo, com o `source`, que o matcher casa (`startup` no primeiro turno da thread e `resume` nos outros), e o `model`; e depois de cada compactação da thread, com `compact`. O `additionalContext` e o texto puro com exit 0 entram numa mensagem `user` que o request seguinte leva: no começo do turno, logo depois do marcador da compactação ou, na compactação nativa, no começo da rodada seguinte. O contexto de um hook em segundo plano que a thread já tem não entra de novo. Numa thread de agente externo, os hooks são do agente."
         },
         "SessionEnd": {
           "$ref": "#/$defs/hook_event",
-          "description": "Aceito; ainda não dispara."
+          "description": "No fechamento do runtime, como na saída do `trama run`, também depois de um Ctrl-C, para cada thread em que o processo disparou o `SessionStart`, com o `reason` `other`, que o matcher casa. Os hooks dividem o prazo curto do `SessionEnd` (veja Prazos), e os avisos saem no stderr. Só observa."
         },
         "Stop": {
           "$ref": "#/$defs/hook_event",
