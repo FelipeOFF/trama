@@ -26,7 +26,7 @@ use std::str::FromStr;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use serde::Deserialize;
-use trama_core::{Redactions, WorkspaceId};
+use trama_core::{Redactions, SettingsChange, WorkspaceId};
 use trama_db::WorkspaceAvailability;
 use trama_llm::credentials::{CredentialError, StoredSecret, Vault, credential_env_vars};
 
@@ -330,6 +330,17 @@ impl Secrets {
     /// O texto sem os valores com a redação ligada, como o de um aviso de hook.
     pub fn redact(&self, text: &str) -> String {
         self.shared.redactions.text(text).into_owned()
+    }
+
+    /// O aviso de mudança nas settings sem os valores com a redação ligada e sem as credenciais
+    /// dos providers que o ambiente dá, cada uma como `[redacted:VARIÁVEL]` (I72).
+    pub fn settings_change(&self, change: SettingsChange) -> SettingsChange {
+        let credentials = Redactions::new();
+        credentials.replace(credential_env_vars().filter_map(|variable| {
+            let value = (self.shared.env)(variable)?;
+            Some((variable.to_owned(), value.trim().to_owned()))
+        }));
+        credentials.settings_change(self.shared.redactions.settings_change(change))
     }
 
     /// A pasta home onde o `~/` de `secrets.<NOME>.workspaces` começa.

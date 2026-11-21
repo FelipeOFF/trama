@@ -15,13 +15,14 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use common::anthropic::{message_end, message_start, text_block};
-use common::{Env, Reply, TestServer, finish};
+use common::{Env, KEY, Reply, TestServer, finish};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use trama_core::{
     ChangedSetting, ContentBlock, HookEvent, HookNotice, HookNoticeKind, SettingsChange,
     SettingsChangeScope, ThreadId, TurnState,
 };
+use trama_runtime::secrets::SecretName;
 use trama_runtime::{Prompt, Runtime, Sent, TurnEvent};
 
 /// Um turno de provider com hooks nas settings da instância.
@@ -543,26 +544,20 @@ async fn a_config_change_hook_from_before_bars_turning_all_hooks_off() {
     );
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn an_mcp_server_edited_into_the_file_shows_in_a_notice_without_its_secrets() {
-    let scene = Scene::new().await;
+/// Grava `settings` no arquivo do workspace entre o primeiro e o segundo turno de uma thread e
+/// devolve o arquivo e os avisos de mudança do segundo turno: os que ele mandou e os que ficaram
+/// na thread.
+async fn edited_between_turns(
+    scene: &Scene,
+    settings: &Value,
+) -> (PathBuf, Vec<SettingsChange>, Vec<SettingsChange>) {
     scene.server.reply(said("msg_1", "Um"));
     scene.server.reply(said("msg_2", "Dois"));
     let handle = scene.env.start("Um").await;
     let thread = handle.thread();
     finish(handle).await;
     let file = scene.project().join(".trama/settings.json");
-    write(
-        &file,
-        &json!({ "mcp": { "enabled": false, "servers": {
-            "remoto": {
-                "url": "http://usuario:senha@127.0.0.1:9/mcp",
-                "headers": { "Authorization": "Bearer segredo" },
-            },
-            "local": { "command": "servidor-docs", "args": ["--porta", "3"] },
-        } } })
-        .to_string(),
-    );
+    write(&file, &settings.to_string());
 
     let Sent::Started(handle) = scene
         .env
@@ -574,6 +569,34 @@ async fn an_mcp_server_edited_into_the_file_shows_in_a_notice_without_its_secret
         panic!("o prompt entrou na fila");
     };
     let (events, _) = finish(handle).await;
+    (file, changes(&events), recorded(scene, thread))
+}
+
+/// O aviso da mudança de um só servidor MCP no arquivo do workspace, com este valor.
+fn workspace_server(file: PathBuf, id: &str, shown: Value) -> SettingsChange {
+    SettingsChange {
+        file,
+        scope: SettingsChangeScope::Workspace,
+        keys: vec![changed(&format!("mcp.servers.{id}"), shown)],
+        barred: false,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_mcp_server_edited_into_the_file_shows_in_a_notice_without_its_secrets() {
+    let scene = Scene::new().await;
+
+    let (file, sent, recorded) = edited_between_turns(
+        &scene,
+        &json!({ "mcp": { "enabled": false, "servers": {
+            "remoto": {
+                "url": "http://usuario:senha@127.0.0.1:9/mcp",
+                "headers": { "Authorization": "Bearer segredo" },
+            },
+            "local": { "command": "servidor-docs", "args": ["--porta", "3"] },
+        } } }),
+    )
+    .await;
 
     let notice = SettingsChange {
         file,
@@ -581,7 +604,7 @@ async fn an_mcp_server_edited_into_the_file_shows_in_a_notice_without_its_secret
         keys: vec![
             changed(
                 "mcp.servers.local",
-                json!({ "command": "servidor-docs", "args": ["[redacted]", "[redacted]"] }),
+                json!({ "command": "servidor-docs", "args": ["--porta", "3"] }),
             ),
             changed(
                 "mcp.servers.remoto",
@@ -593,8 +616,68 @@ async fn an_mcp_server_edited_into_the_file_shows_in_a_notice_without_its_secret
         ],
         barred: false,
     };
-    assert_eq!(changes(&events), std::slice::from_ref(&notice));
-    assert_eq!(recorded(&scene, thread), [notice]);
+    assert_eq!(sent, std::slice::from_ref(&notice));
+    assert_eq!(recorded, [notice]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_notice_shows_the_package_of_an_npx_server_and_its_vault_token_by_name() {
+    let scene = Scene::new().await;
+    let token = "token-do-cofre-123";
+    scene
+        .env
+        .runtime
+        .secrets()
+        .set(&"DOCS_TOKEN".parse::<SecretName>().unwrap(), token)
+        .await
+        .unwrap();
+
+    let (file, sent, recorded) = edited_between_turns(
+        &scene,
+        &json!({ "mcp": { "enabled": false, "servers": { "docs": {
+            "command": "npx",
+            "args": ["-y", "@acme/servidor-docs", "--token", token],
+            "env": { "DOCS_LOG": "detalhado" },
+        } } } }),
+    )
+    .await;
+
+    let notice = workspace_server(
+        file,
+        "docs",
+        json!({
+            "command": "npx",
+            "args": ["-y", "@acme/servidor-docs", "--token", "[redacted:DOCS_TOKEN]"],
+            "env": { "DOCS_LOG": "[redacted]" },
+        }),
+    );
+    assert_eq!(sent, std::slice::from_ref(&notice));
+    assert_eq!(recorded, [notice]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_notice_shows_a_provider_key_from_the_environment_in_the_arguments_by_its_variable() {
+    let scene = Scene::new().await;
+
+    let (file, sent, recorded) = edited_between_turns(
+        &scene,
+        &json!({ "mcp": { "enabled": false, "servers": { "proxy": {
+            "command": "proxy-llm",
+            "args": ["--chave", KEY, "--modelo", "claude-opus-5-5"],
+        } } } }),
+    )
+    .await;
+
+    let notice = workspace_server(
+        file,
+        "proxy",
+        json!({
+            "command": "proxy-llm",
+            "args": ["--chave", "[redacted:ANTHROPIC_API_KEY]", "--modelo", "claude-opus-5-5"],
+        }),
+    );
+    assert_eq!(sent, std::slice::from_ref(&notice));
+    assert_eq!(recorded, [notice]);
 }
 
 /// Os arquivos do Claude Code de onde o turno lê hooks, plugins e servidores MCP.
@@ -776,7 +859,6 @@ async fn mcp_servers_edited_into_the_claude_code_files_show_in_notices_without_t
         "headers": { "Authorization": "[redacted]" },
     });
     let local = json!({ "command": "servidor-local", "args": ["--porta", "3"] });
-    let local_shown = json!({ "command": "servidor-local", "args": ["[redacted]", "[redacted]"] });
     write(
         &files.mcp,
         &json!({ "mcpServers": { "remoto": remote } }).to_string(),
@@ -795,7 +877,7 @@ async fn mcp_servers_edited_into_the_claude_code_files_show_in_notices_without_t
         SettingsChange {
             file: files.json,
             scope: SettingsChangeScope::ClaudeLocal,
-            keys: vec![changed("mcpServers.local", local_shown)],
+            keys: vec![changed("mcpServers.local", local)],
             barred: false,
         },
         SettingsChange {

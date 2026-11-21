@@ -417,7 +417,7 @@
         "redact": {
           "type": ["boolean", "null"],
           "default": true,
-          "description": "Troca o valor por `[redacted:NOME]` no conteúdo da thread, que fica gravado e que o modelo lê, e nos avisos de hook. Um valor com menos de 8 caracteres não é redigido, para não trocar palavras comuns da thread."
+          "description": "Troca o valor por `[redacted:NOME]` no conteúdo da thread, que fica gravado e que o modelo lê, nos avisos de hook e nos avisos de mudança nas settings. Um valor com menos de 8 caracteres não é redigido, para não trocar palavras comuns da thread."
         },
         "workspaces": {
           "type": ["array", "null"],
