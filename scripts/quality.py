@@ -514,10 +514,11 @@ def nightly_check(out):
 def helper_builds(out, report, helpers, integration_tests):
     """Compila no build instrumentado os binários de fora do escopo que os testes sobem, pelo
     primeiro teste de integração do crate dono, só listado: nenhum teste desse crate roda. O
-    `cargo llvm-cov` do escopo limpa só os crates dele, e os binários ficam."""
+    `--no-report` não aceita `--no-clean`; o `cargo llvm-cov` do escopo limpa só os crates
+    dele, e os binários ficam."""
     for owner, names in helpers.items():
         say(f"Binários de teste de {owner} para o escopo: {', '.join(names)}.")
-        code = run(["cargo", "llvm-cov", "--no-report", "--no-clean", "-p", owner,
+        code = run(["cargo", "llvm-cov", "--no-report", "-p", owner,
                     "--test", integration_tests[owner], "--locked", "--", "--list"],
                    out / f"binarios-{owner}.log", heavy=True)
         if code:

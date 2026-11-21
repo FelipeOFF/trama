@@ -466,10 +466,10 @@ fn f<'a>(x: &'a str) -> &'a str { x }
                 {"trama-acp": "agent", "trama-mcp": "servers"}), 0)
         self.assertEqual(commands[0][:5], ["cargo", "clippy", "-p", "trama-db", "--all-targets"])
         self.assertEqual(commands[1:3], [
-            ["cargo", "llvm-cov", "--no-report", "--no-clean", "-p", "trama-acp", "--test",
-             "agent", "--locked", "--", "--list"],
-            ["cargo", "llvm-cov", "--no-report", "--no-clean", "-p", "trama-mcp", "--test",
-             "servers", "--locked", "--", "--list"],
+            ["cargo", "llvm-cov", "--no-report", "-p", "trama-acp", "--test", "agent",
+             "--locked", "--", "--list"],
+            ["cargo", "llvm-cov", "--no-report", "-p", "trama-mcp", "--test", "servers",
+             "--locked", "--", "--list"],
         ])
         self.assertEqual(commands[3][:4], ["cargo", "llvm-cov", "-p", "trama-db"])
         self.assertNotIn("trama-acp", commands[3])
