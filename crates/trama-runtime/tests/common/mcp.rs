@@ -171,10 +171,12 @@ impl FakeServer {
         self.recorded("reads.jsonl")
     }
 
+    /// As linhas completas: uma linha sem o fim ainda está sendo gravada pelo servidor.
     fn recorded(&self, file: &str) -> Vec<Value> {
         fs::read_to_string(self.dir.path().join(file))
             .unwrap_or_default()
-            .lines()
+            .split_inclusive('\n')
+            .filter(|line| line.ends_with('\n'))
             .map(|line| serde_json::from_str(line).unwrap())
             .collect()
     }

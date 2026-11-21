@@ -291,9 +291,11 @@ async fn wait(reply: &Reply, context: &RequestContext<RoleServer>) {
     }
 }
 
+/// Acrescenta a linha num `write` só: o `writeln!` de um `Value` escreve aos pedaços, e um teste que
+/// lê o arquivo no meio veria meia linha.
 fn record(path: &Path, line: &Value) {
     if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) {
-        let _ = writeln!(file, "{line}");
+        let _ = file.write_all(format!("{line}\n").as_bytes());
     }
 }
 
@@ -305,8 +307,14 @@ fn launch(dir: &Path) {
         "args": std::env::args().collect::<Vec<_>>(),
         "env": env,
     });
-    let path = dir.join(format!("launch-{}.json", std::process::id()));
-    let _ = fs::write(path, launch.to_string());
+    // Grava com outro nome e renomeia: quem procura `launch-*` nunca acha o arquivo pela metade.
+    let partial = dir.join(format!("partial-launch-{}.json", std::process::id()));
+    if fs::write(&partial, launch.to_string()).is_ok() {
+        let _ = fs::rename(
+            partial,
+            dir.join(format!("launch-{}.json", std::process::id())),
+        );
+    }
 }
 
 async fn serve(dir: PathBuf, script: Script) -> Result<(), String> {
