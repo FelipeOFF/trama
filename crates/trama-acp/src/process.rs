@@ -726,8 +726,10 @@ struct Driver {
     ending: watch::Sender<Option<Ending>>,
 }
 
-/// Roda a conexão até o processo sair ou o agente fechar o stdout. Então mata o que sobrou do
-/// grupo, guarda como o processo acabou e derruba as rotas: os turnos abertos terminam.
+/// Roda a conexão até o processo sair ou o agente fechar o stdout. Guarda como o processo acabou
+/// logo que o recolhe, antes de qualquer espera: quem vê que ele saiu já o acha encerrado, e o
+/// próximo uso do agente sobe outro. Então espera o resto da saída, mata o que sobrou do grupo e
+/// derruba as rotas: os turnos abertos terminam.
 async fn drive(driver: Driver) {
     let Driver {
         mut connection,
@@ -746,17 +748,11 @@ async fn drive(driver: Driver) {
         }
         status = child.wait() => Some(status),
     };
+    let drained = exited.is_none();
     let status = match exited {
         None => time::timeout(GRACE, child.wait()).await.ok(),
-        // O que o agente escreveu antes de sair ainda pode estar no pipe.
-        Some(status) => {
-            let _ = time::timeout(GRACE, &mut connection).await;
-            Some(status)
-        }
+        Some(status) => Some(status),
     };
-    group.kill();
-    // O stderr fecha quando o último processo do grupo sai.
-    let _ = time::timeout(GRACE, stderr).await;
     let observed = match status {
         Some(Ok(status)) => Ending::Exited(status),
         Some(Err(error)) => {
@@ -766,5 +762,12 @@ async fn drive(driver: Driver) {
         None => Ending::ConnectionEnded,
     };
     record(&ending, observed);
+    if !drained {
+        // O que o agente escreveu antes de sair ainda pode estar no pipe.
+        let _ = time::timeout(GRACE, &mut connection).await;
+    }
+    group.kill();
+    // O stderr fecha quando o último processo do grupo sai.
+    let _ = time::timeout(GRACE, stderr).await;
     routes.disconnect();
 }

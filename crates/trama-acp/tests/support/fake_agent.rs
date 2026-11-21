@@ -58,6 +58,9 @@ enum Step {
     Stderr(String),
     /// Sobe este comando como filho, sem stdio, e anota o pid dele em `spawned`.
     Spawn(Vec<String>),
+    /// Como `spawn`, com o stdout e o stderr do agente: o filho segura a saída do agente depois
+    /// de ele sair.
+    SpawnHoldingOutput(Vec<String>),
     WriteFile {
         path: PathBuf,
         content: String,
@@ -212,7 +215,8 @@ impl FakeAgent {
                 self.write(&json!({"jsonrpc": "2.0", "method": method, "params": params}))?;
             }
             Step::Stderr(text) => std::io::stderr().write_all(text.as_bytes())?,
-            Step::Spawn(command) => return self.spawn(&command).map(|()| None),
+            Step::Spawn(command) => return self.spawn(&command, false).map(|()| None),
+            Step::SpawnHoldingOutput(command) => return self.spawn(&command, true).map(|()| None),
             Step::WriteFile { path, content } => std::fs::write(path, content)?,
             Step::CopyEnvFile { var, to } => copy_env_file(&var, &to)?,
             Step::SleepMs(millis) => std::thread::sleep(Duration::from_millis(millis)),
@@ -288,15 +292,22 @@ impl FakeAgent {
         }
     }
 
-    fn spawn(&self, command: &[String]) -> std::io::Result<()> {
+    fn spawn(&self, command: &[String], holding_output: bool) -> std::io::Result<()> {
         let (program, args) = command
             .split_first()
             .ok_or_else(|| std::io::Error::other("spawn requires a program"))?;
+        let output = || {
+            if holding_output {
+                Stdio::inherit()
+            } else {
+                Stdio::null()
+            }
+        };
         let child = Command::new(program)
             .args(args)
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stdout(output())
+            .stderr(output())
             .spawn()?;
         let mut spawned = OpenOptions::new()
             .create(true)
