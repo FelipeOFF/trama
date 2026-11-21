@@ -25,6 +25,7 @@ use crate::runtime::Inner;
 use crate::skills::{self, SkillSettings};
 use crate::system_prompt;
 use crate::tools::{self, TerminalSettings};
+use crate::turn_end;
 use crate::{RuntimeError, Settings, SettingsError, TurnEvent, TurnOutcome};
 use crate::{disk_state, lease};
 
@@ -61,7 +62,10 @@ impl TurnSettings {
 
 /// Reserva o turno e o executa. Sem o modelo pronto, como quando o catálogo do provider falhou,
 /// o turno termina com a falha. Se outro processo o encerrou porque a reserva venceu, vale o que
-/// ele gravou.
+/// ele gravou, e o `StopFailure` é dele.
+///
+/// O `StopFailure` do turno que este runtime fecha dispara depois que a reserva sai: a renovação
+/// de um turno fechado cancelaria o turno, e com ele os hooks.
 pub async fn run(
     inner: Arc<Inner>,
     turn: Turn,
@@ -70,13 +74,25 @@ pub async fn run(
     cancel: CancellationToken,
     events: mpsc::UnboundedSender<TurnEvent>,
 ) -> Result<TurnOutcome, RuntimeError> {
-    lease::run(
-        &inner,
-        turn.id,
+    let mut closed_here = false;
+    let ran = rounds(
+        Arc::clone(&inner),
+        turn.clone(),
+        model,
+        settings,
         cancel.clone(),
-        rounds(Arc::clone(&inner), turn, model, settings, cancel, events),
-    )
-    .await
+        events.clone(),
+    );
+    let outcome = lease::run(&inner, turn.id, cancel.clone(), async {
+        let outcome = ran.await?;
+        closed_here = true;
+        Ok(outcome)
+    })
+    .await?;
+    if closed_here {
+        turn_end::closed(&inner, &outcome.turn, events, &cancel).await;
+    }
+    Ok(outcome)
 }
 
 async fn rounds(

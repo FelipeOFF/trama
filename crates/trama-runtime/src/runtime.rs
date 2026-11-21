@@ -27,6 +27,7 @@ use crate::settings::{self, LiveSettings};
 use crate::thread_title::{SentModel, Titles};
 use crate::tools::ToolSet;
 use crate::turn::Cancel;
+use crate::turn_end;
 use crate::{
     CancellationToken, ChosenModel, Instance, ModelSpec, Options, Prompt, RuntimeError, Sent,
     Settings, SettingsScope, TurnHandle,
@@ -207,11 +208,18 @@ impl Runtime {
     /// encerra o turno vencido antes de mandar o prompt e assume o turno da fila, para a thread não
     /// ficar presa num turno sem dono. Um enviar agora pendente termina o turno como `cancelled`
     /// e mantém o substituto reservado para quem pediu o envio.
+    ///
+    /// O `StopFailure` do turno encerrado dispara aqui, no processo que o encerra.
     pub async fn close_expired_turn(&self, thread: ThreadId) -> Result<Option<Turn>, RuntimeError> {
-        self.inner
+        let closed = self
+            .inner
             .db
             .run(move |db| db.close_expired_turn(thread))
-            .await
+            .await?;
+        if let Some(turn) = &closed {
+            turn_end::expired(&self.inner, turn, mpsc::unbounded_channel().0).await;
+        }
+        Ok(closed)
     }
 
     /// O workspace do diretório (H29): o do marcador do diretório ou o que o contém. Sem nenhum,
@@ -400,6 +408,9 @@ impl Runtime {
         let requested = prompt.model().cloned();
         let content = prompt.into_content();
         let found = self.find(thread, true).await?;
+        if let Some(recovered) = &found.recovered {
+            turn_end::expired(&self.inner, recovered, mpsc::unbounded_channel().0).await;
+        }
         let (model, prepared) = if let Some(open) = &found.open {
             (open.model.clone(), None)
         } else {
@@ -494,7 +505,7 @@ impl Runtime {
                 } else {
                     None
                 };
-                let took_over = match recovered {
+                let took_over = match &recovered {
                     Some(turn) => !db.turn_cancel_requested(turn.id)?,
                     None => false,
                 };
@@ -513,6 +524,7 @@ impl Runtime {
                     place: (checkout.root, root),
                     open,
                     adopted,
+                    recovered,
                 };
                 Ok((refusal(db, thread)?, found))
             })
@@ -567,11 +579,13 @@ impl Runtime {
 }
 
 /// A thread que vai receber um prompt: onde ela trabalha, o turno aberto dela e, se este runtime
-/// acabou de assumi-lo, o turno que a fila de um processo que parou abriu.
+/// acabou de assumi-lo, o turno que a fila de um processo que parou abriu, e o turno de reserva
+/// vencida que este runtime encerrou.
 struct Found {
     place: (PathBuf, Option<PathBuf>),
     open: Option<Turn>,
     adopted: Option<Turn>,
+    recovered: Option<Turn>,
 }
 
 /// Por que a thread recusa o prompt agora, se recusa: arquivada ou com o checkout indisponível,

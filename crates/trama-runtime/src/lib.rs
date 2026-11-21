@@ -130,6 +130,7 @@ mod thread_title;
 mod threads;
 mod tools;
 mod turn;
+mod turn_end;
 
 #[cfg(test)]
 extern crate self as trama_runtime;
