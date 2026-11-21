@@ -59,7 +59,8 @@ pub enum RuntimeError {
     /// O modelo não está no catálogo do provider.
     #[error("o modelo `{model}` não está no catálogo do provider `{provider}`")]
     UnknownModel { provider: String, model: String },
-    /// Um hook `UserPromptExpansion` recusou expandir o `/nome` do prompt, e nada foi gravado.
+    /// Um hook `UserPromptExpansion` recusou expandir o `/nome` do prompt, ou pediu para parar,
+    /// e nada foi gravado.
     #[error(
         "um hook UserPromptExpansion recusou o `/{command}`, e o prompt não foi enviado{}",
         because(.reason)

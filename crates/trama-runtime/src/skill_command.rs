@@ -7,8 +7,9 @@
 //! literal. Num agente externo, o prompt vai como está, e o agente expande os comandos dele.
 //!
 //! Antes de expandir, dispara o `UserPromptExpansion`, com o nome do comando no matcher, no
-//! processo que recebe o prompt e antes de gravar ou enfileirar: uma recusa devolve o motivo sem
-//! gravar nada, e o contexto dos hooks entra no prompt depois da skill, junto com os avisos.
+//! processo que recebe o prompt e antes de gravar ou enfileirar: uma recusa, ou um hook que pede
+//! para parar (`continue: false`), devolve o motivo sem gravar nada, e o contexto dos hooks entra
+//! no prompt depois da skill, junto com os avisos.
 //!
 //! A invocação fica gravada no turno aberto da thread depois do envio: o turno que o prompt abriu,
 //! ou o que lê a fila.
@@ -148,11 +149,12 @@ pub async fn expand(
         return Ok(Expanded::literal(content));
     };
     let hooks = hooks::catalog(&settings, &invoked).0;
-    let outcome = fire(inner, hooks, thread, root, &command.firing(skill)).await;
-    if let Some(refusal) = outcome.refusal {
+    let mut outcome = fire(inner, hooks, thread, root, &command.firing(skill)).await;
+    let refused = outcome.refusal.take().map(|refusal| refusal.reason);
+    if let Some(reason) = refused.or_else(|| outcome.halt.take()) {
         return Err(RuntimeError::ExpansionRefused {
             command: command.name,
-            reason: refusal.reason,
+            reason,
         });
     }
     Ok(Expanded::invoking(content, skill, &command, outcome))

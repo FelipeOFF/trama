@@ -490,6 +490,44 @@ async fn a_block_decision_refuses_the_prompt_to_a_thread_that_exists() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_expansion_hook_that_asks_to_stop_refuses_the_prompt_with_its_reason() {
+    let project = Project::new().await;
+    project.skill("deploy", DEPLOY);
+    let scratch = tempfile::tempdir().unwrap();
+    let stop = script(
+        scratch.path(),
+        "para.sh",
+        "echo '{\"continue\": false, \"stopReason\": \"fora do horário\"}'",
+    );
+    instance_hooks(
+        &project.env,
+        &json!({ "UserPromptExpansion": [{ "matcher": "deploy", "hooks": [stop] }] }),
+    );
+    let opened = project
+        .env
+        .runtime
+        .open_workspace(project.env.project())
+        .await
+        .unwrap();
+
+    let refused = project
+        .env
+        .runtime
+        .start_thread(opened.opened.checkout.id, Prompt::text("/deploy prod"))
+        .await;
+
+    let Err(error) = refused else {
+        panic!("o prompt foi enviado");
+    };
+    assert_eq!(
+        error.to_string(),
+        "um hook UserPromptExpansion recusou o `/deploy`, e o prompt não foi enviado: fora do \
+         horário"
+    );
+    assert_eq!(project.server.requests().len(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_expansion_hook_that_fails_lets_the_skill_expand_with_a_notice() {
     let project = Project::new().await;
     let file = project.skill("deploy", DEPLOY);
