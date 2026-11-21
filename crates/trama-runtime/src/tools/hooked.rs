@@ -112,7 +112,7 @@ impl Call<'_> {
 
     /// O disparo de um evento de tool, com o nome e o input da tool como o hook os vê.
     fn firing(&self, event: HookEvent, input: &Value, extra: Map<String, Value>) -> Firing {
-        let subject = tool_names::hook_name(self.name, input).to_owned();
+        let subject = tool_names::hook_name(self.name, input).into_owned();
         let mut fields = Map::new();
         fields.insert("tool_name".to_owned(), subject.clone().into());
         fields.insert(
@@ -123,6 +123,7 @@ impl Call<'_> {
         fields.extend(extra);
         Firing {
             event,
+            aliases: self.hooks.aliases(&subject),
             subject: Some(subject),
             fields,
         }

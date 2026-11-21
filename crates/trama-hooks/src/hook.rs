@@ -135,8 +135,21 @@ pub enum Handler {
     Command(Command),
     /// Um POST com a entrada em JSON.
     Http(Http),
-    /// Um tipo que o motor aceita e não roda, com o nome dele: `mcp_tool`, `prompt` ou `agent`.
+    /// A chamada de uma tool de um servidor MCP.
+    McpTool(McpTool),
+    /// Um tipo que o motor aceita e não roda, com o nome dele: `prompt` ou `agent`.
     NotRun(String),
+}
+
+/// Um hook `mcp_tool`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct McpTool {
+    /// O servidor, pelo nome com que ele foi declarado.
+    pub server: String,
+    /// A tool, pelo nome no servidor.
+    pub tool: String,
+    /// Os argumentos, com os `${caminho}` ainda por trocar.
+    pub input: Map<String, Value>,
 }
 
 /// Um hook `http`.
@@ -191,12 +204,14 @@ impl Handler {
         match self {
             Self::Command(_) => "command",
             Self::Http(_) => "http",
+            Self::McpTool(_) => "mcp_tool",
             Self::NotRun(kind) => kind,
         }
     }
 
     /// O hook como a pessoa o declarou, para os avisos: o comando seguido dos argumentos, a URL
-    /// de um `http` ou o tipo de um handler que não roda.
+    /// de um `http`, o servidor e a tool de um `mcp_tool` (`servidor/tool`) ou o tipo de um
+    /// handler que não roda.
     pub fn label(&self) -> String {
         match self {
             Self::Command(Command {
@@ -209,6 +224,7 @@ impl Handler {
                 .join(" "),
             Self::Command(command) => command.command.clone(),
             Self::Http(http) => http.url.clone(),
+            Self::McpTool(call) => format!("{}/{}", call.server, call.tool),
             Self::NotRun(kind) => kind.clone(),
         }
     }
@@ -383,6 +399,13 @@ struct RawHandler {
     headers: Option<Map<String, Value>>,
     #[serde(default)]
     allowed_env_vars: Vec<String>,
+    #[serde(default)]
+    server: Option<String>,
+    #[serde(default)]
+    tool: Option<String>,
+    /// Lido como valor, para um `input` que não é objeto deixar de fora só o hook, e não o grupo.
+    #[serde(default)]
+    input: Option<Value>,
 }
 
 impl RawHandler {
@@ -459,9 +482,28 @@ impl RawHandler {
                 }))
             }
             "http" => self.into_http().map(Handler::Http),
-            "mcp_tool" | "prompt" | "agent" => Ok(Handler::NotRun(self.kind)),
+            "mcp_tool" => self.into_mcp_tool().map(Handler::McpTool),
+            "prompt" | "agent" => Ok(Handler::NotRun(self.kind)),
             other => Err(format!("o tipo `{other}` não existe no Claude Code")),
         }
+    }
+
+    fn into_mcp_tool(self) -> Result<McpTool, String> {
+        let filled = |field: Option<String>, name: &str| {
+            field
+                .filter(|value| !value.trim().is_empty())
+                .ok_or_else(|| format!("o hook `mcp_tool` precisa de `{name}`"))
+        };
+        let input = match self.input {
+            None | Some(Value::Null) => Map::new(),
+            Some(Value::Object(input)) => input,
+            Some(_) => return Err("o `input` do hook `mcp_tool` precisa ser um objeto".to_owned()),
+        };
+        Ok(McpTool {
+            server: filled(self.server, "server")?,
+            tool: filled(self.tool, "tool")?,
+            input,
+        })
     }
 
     fn into_http(self) -> Result<Http, String> {

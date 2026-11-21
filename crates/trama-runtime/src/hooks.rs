@@ -34,6 +34,7 @@ use trama_hooks::{
 use trama_llm::{CancellationToken, credentials};
 
 use crate::bridge::Bridge;
+use crate::hook_mcp::HookMcp;
 use crate::hook_secrets;
 use crate::options::EnvLookup;
 use crate::round::TurnContext;
@@ -403,6 +404,8 @@ pub struct Hooks {
     thread: ThreadId,
     /// Os hooks `once` que saíram desde que o catálogo foi lido, pela invocação e pela posição.
     spent: Arc<Mutex<HashSet<(i64, usize)>>>,
+    /// O MCP da thread que os hooks veem.
+    mcp: HookMcp,
 }
 
 impl Hooks {
@@ -441,8 +444,23 @@ impl Hooks {
                 db: inner.db.clone(),
                 thread,
                 spent: Arc::default(),
+                mcp: HookMcp::default(),
             }
         })
+    }
+
+    /// Os mesmos hooks, com o MCP da thread, que os hooks `mcp_tool` chamam.
+    #[must_use]
+    pub fn with_mcp(mut self, mcp: HookMcp) -> Self {
+        self.session.mcp = Some(mcp.source());
+        self.mcp = mcp;
+        self
+    }
+
+    /// Os outros nomes de uma tool como o hook a vê, que também casam nos matchers: os de uma tool
+    /// MCP pelos outros nomes do servidor dela (I47).
+    pub fn aliases(&self, tool: &str) -> Vec<String> {
+        self.mcp.aliases(tool)
     }
 
     /// A raiz do checkout da thread.

@@ -14,6 +14,7 @@ use trama_db::TurnReply;
 use trama_extensions::HookCatalog;
 use trama_llm::{CancellationToken, EventStream, Failure, Outcome, StreamEnd, StreamEvent};
 
+use crate::hook_mcp::HookMcp;
 use crate::hooks::{self, Hooks};
 use crate::instruction_hooks::Loaded;
 use crate::recorder::Recorder;
@@ -52,6 +53,8 @@ pub struct TurnContext {
     pub hooks: Arc<HookCatalog>,
     /// Os tipos de hook sem suporte que o turno já avisou.
     pub hook_warnings: hooks::Warned,
+    /// O MCP que os hooks veem, relido com as settings a cada rodada.
+    pub mcp: HookMcp,
 }
 
 impl TurnContext {
@@ -88,6 +91,7 @@ impl TurnContext {
             self.events.clone(),
             Arc::clone(&self.hook_warnings),
         )
+        .map(|hooks| hooks.with_mcp(self.mcp.clone()))
     }
 
     /// Manda o evento a quem acompanha o turno. Quem consome pode ter parado de ler; o turno

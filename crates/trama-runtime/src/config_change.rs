@@ -78,7 +78,8 @@ pub async fn perceive(
 }
 
 /// Os hooks das settings de antes da mudança que decidem o `ConfigChange`, com os das skills
-/// invocadas na thread; `None` sem nenhum hook do evento.
+/// invocadas na thread e o MCP da thread, para um hook `mcp_tool`; `None` sem nenhum hook do
+/// evento.
 async fn deciding(context: &TurnContext, before: &Settings) -> Result<Option<Hooks>, RuntimeError> {
     let thread = context.turn.thread_id;
     let skills = context
@@ -91,14 +92,15 @@ async fn deciding(context: &TurnContext, before: &Settings) -> Result<Option<Hoo
     if !declares(&list.catalog, HookEvent::ConfigChange) {
         return Ok(None);
     }
-    Ok(Hooks::new(
+    let hooks = Hooks::new(
         &context.inner,
         Arc::new(list.catalog),
         thread,
         context.root.clone(),
         context.events.clone(),
         Arc::clone(&context.hook_warnings),
-    ))
+    );
+    Ok(hooks.map(|hooks| hooks.with_mcp(context.mcp.clone())))
 }
 
 /// O aviso da mudança nos hooks, no `disableAllHooks` e nos servidores MCP do arquivo; `None`
@@ -175,6 +177,7 @@ fn firing(change: &Changed) -> Firing {
     Firing {
         event: HookEvent::ConfigChange,
         subject: Some(source.to_owned()),
+        aliases: Vec::new(),
         fields,
     }
 }

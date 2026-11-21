@@ -172,6 +172,7 @@ async fn fire(context: &TurnContext, source: &str) -> Result<Option<Message>, Ru
     let firing = Firing {
         event: HookEvent::SessionStart,
         subject: Some(source.to_owned()),
+        aliases: Vec::new(),
         fields,
     };
     let outcome = hooks.fire(&firing, &context.cancel).await;
@@ -234,6 +235,7 @@ async fn end(
     let firing = Firing {
         event: HookEvent::SessionEnd,
         subject: Some(END_REASON.to_owned()),
+        aliases: Vec::new(),
         fields,
     };
     Ok(hooks.fire(&firing, &CancellationToken::new()).await.notices)

@@ -95,6 +95,7 @@ impl Reload {
             }
         }
         context.tools = context.skills.tools(mcp.tools);
+        context.mcp = mcp.hooks;
         let thread = context.turn.thread_id;
         let skills = context
             .inner

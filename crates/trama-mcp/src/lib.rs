@@ -3,10 +3,13 @@
 //! como o modelo o lê (I33), os resources que a pessoa anexa e o modelo lê (I45) e a seção do
 //! prompt de sistema com os servidores.
 //!
+//! Um hook `mcp_tool` chama uma tool pelo nome do servidor e da tool, com a resposta em texto.
+//!
 //! Um servidor stdio é um processo local que sobe no checkout, com o ambiente que quem declara os
 //! servidores dá, e morre quando os servidores são largados. Um servidor por Streamable HTTP
 //! recebe os headers declarados em cada request; um que pede OAuth fica indisponível (I29).
 
+mod call;
 mod config;
 mod connection;
 pub mod fence;
@@ -18,6 +21,7 @@ mod search;
 mod servers;
 mod tool_id;
 
+pub use call::{Called, call};
 pub use config::{Launch, ServerConfig, Timeouts, Transport};
 pub use fence::{fenced, fenced_as};
 pub use invoke::invoke;

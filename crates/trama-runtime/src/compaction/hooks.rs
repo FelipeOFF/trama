@@ -120,6 +120,7 @@ async fn fire(
     let firing = Firing {
         event,
         subject: Some(TRIGGER.to_owned()),
+        aliases: Vec::new(),
         fields,
     };
     Some(hooks.fire(&firing, &context.cancel).await)

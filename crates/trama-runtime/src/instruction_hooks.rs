@@ -148,6 +148,7 @@ fn firing(path: &Path, memory: &str, reason: &str, trigger: Option<&Path>) -> Fi
     Firing {
         event: HookEvent::InstructionsLoaded,
         subject: Some(reason.to_owned()),
+        aliases: Vec::new(),
         fields,
     }
 }

@@ -34,6 +34,7 @@ pub async fn fire(context: &TurnContext) -> Result<Option<TurnState>, RuntimeErr
     let firing = Firing {
         event: HookEvent::PostToolBatch,
         subject: None,
+        aliases: Vec::new(),
         fields,
     };
     let outcome = hooks.fire(&firing, &context.cancel).await;

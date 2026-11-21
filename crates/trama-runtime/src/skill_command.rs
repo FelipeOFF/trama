@@ -91,6 +91,7 @@ impl Command {
         Firing {
             event: HookEvent::UserPromptExpansion,
             subject: Some(self.name.clone()),
+            aliases: Vec::new(),
             fields,
         }
     }

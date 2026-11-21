@@ -288,3 +288,33 @@ fn a_rule_without_parentheses_or_with_empty_ones_names_only_the_tool() {
         place
     ));
 }
+
+#[tokio::test]
+async fn an_alias_of_the_tool_matches_the_matcher_and_the_rule_like_its_name() {
+    let bench = Bench::new();
+    let mut call = tool(
+        HookEvent::PreToolUse,
+        "mcp__perto__echo",
+        &json!({ "text": "oi" }),
+    );
+    call.aliases = vec!["mcp__longe__echo".to_owned()];
+    let script = bench.script(&Answer::code(2).stderr("rodou"));
+    let matched = |matcher: &str| {
+        block(
+            HookEvent::PreToolUse,
+            Some(matcher),
+            &[command_with(&script, &json!({}))],
+        )
+    };
+
+    let by_alias = bench.fire(&matched("mcp__longe__.*"), &call).await;
+    let by_other = bench.fire(&matched("mcp__outro__.*"), &call).await;
+
+    assert!(
+        by_alias.refusal.is_some(),
+        "o matcher não casou o outro nome"
+    );
+    assert_eq!(by_other.refusal, None);
+    assert!(runs(&bench, "mcp__longe", &call).await);
+    assert!(!runs(&bench, "mcp__outro", &call).await);
+}

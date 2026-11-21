@@ -159,6 +159,7 @@ fn firing(event: HookEvent, from: &ModelRef, to: &ModelSpec) -> Firing {
     Firing {
         event,
         subject: Some(to.model.clone()),
+        aliases: Vec::new(),
         fields,
     }
 }

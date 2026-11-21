@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use serde_json::json;
 use trama_core::HookEvent;
-use trama_hooks::{Command, Handler, Http, Problem, Run, Shell, parse};
+use trama_hooks::{Command, Handler, Http, McpTool, Problem, Run, Shell, parse};
 
 fn problem(at: &str, message: &str) -> Problem {
     Problem {
@@ -244,4 +244,38 @@ fn an_http_hook_needs_an_http_url_and_text_headers_with_valid_names() {
             ),
         ]
     );
+}
+
+#[test]
+fn a_mcp_tool_hook_needs_a_server_a_tool_and_an_object_as_input() {
+    let parsed = parse(&json!({ "PreToolUse": [{ "hooks": [
+        { "type": "mcp_tool", "tool": "t" },
+        { "type": "mcp_tool", "server": "s", "tool": " " },
+        { "type": "mcp_tool", "server": "s", "tool": "t", "input": ["a"] },
+        { "type": "mcp_tool", "server": "s", "tool": "t", "input": null },
+    ] }] }));
+
+    let messages: Vec<&str> = parsed
+        .problems
+        .iter()
+        .map(|problem| problem.message.as_str())
+        .collect();
+    assert_eq!(
+        messages,
+        [
+            "o hook `mcp_tool` precisa de `server`",
+            "o hook `mcp_tool` precisa de `tool`",
+            "o `input` do hook `mcp_tool` precisa ser um objeto",
+        ]
+    );
+    assert_eq!(parsed.hooks.len(), 1);
+    assert_eq!(
+        parsed.hooks[0].handler,
+        Handler::McpTool(McpTool {
+            server: "s".to_owned(),
+            tool: "t".to_owned(),
+            input: serde_json::Map::new(),
+        })
+    );
+    assert_eq!(parsed.hooks[0].handler.label(), "s/t");
 }
