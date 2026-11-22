@@ -35,6 +35,7 @@ use crate::tool_batch;
 use crate::tools::{self, TerminalSettings};
 use crate::transcript;
 use crate::turn_end;
+use crate::usage;
 use crate::{RuntimeError, Settings, SettingsError, TurnEvent, TurnOutcome};
 use crate::{disk_state, lease};
 
@@ -146,6 +147,7 @@ async fn follow_rounds(
 ) -> Result<TurnOutcome, RuntimeError> {
     let thread = context.turn.thread_id;
     let mut usage = None;
+    let mut round_index = 0;
     let mut retry_attempts = 0;
     let mut guard = RepeatGuard::default();
     let mut disk = None;
@@ -169,7 +171,7 @@ async fn follow_rounds(
             .await?;
         let build = |view| request(context, model, view, system, warning.as_ref());
         let prepared = compactor.prepare(context, model, transcript, build).await?;
-        usage = added(usage, prepared.usage);
+        usage = added(usage, prepared.usage.map(usage::resolved));
         let Some(mut request) = prepared.request else {
             return close(
                 &context.inner,
@@ -181,11 +183,15 @@ async fn follow_rounds(
             .await;
         };
         request.retry_attempts = retry_attempts;
+        let requested_at = context.inner.clock.now();
         let mut round = Round::new(context);
         let end = round
             .run(model.provider.stream(request, context.cancel.clone()))
             .await;
-        usage = added(usage, round.usage());
+        // O uso medido fica gravado mesmo quando a rodada falhou no meio (J26).
+        let measured = usage::record_round(context, round_index, requested_at, round.attempts());
+        usage = added(usage, measured.await?);
+        round_index += 1;
         let end = end?;
         Compactor::finish_round(context, round.take_compacted(), prepared.through, &end).await?;
         stops.round(&end);
@@ -521,12 +527,7 @@ async fn close(
 /// A soma do uso de duas rodadas, campo a campo.
 pub const fn added(a: Option<TokenUsage>, b: Option<TokenUsage>) -> Option<TokenUsage> {
     match (a, b) {
-        (Some(a), Some(b)) => Some(TokenUsage {
-            input: a.input.saturating_add(b.input),
-            output: a.output.saturating_add(b.output),
-            cache_read: a.cache_read.saturating_add(b.cache_read),
-            cache_write: a.cache_write.saturating_add(b.cache_write),
-        }),
+        (Some(a), Some(b)) => Some(a.plus(b)),
         (Some(usage), None) | (None, Some(usage)) => Some(usage),
         (None, None) => None,
     }

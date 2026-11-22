@@ -86,6 +86,7 @@ async fn a_404_from_openai_is_temporary_and_the_request_is_redone() {
                 Some(404),
                 "The model does not exist"
             ),
+            usage: None,
         }
     );
     let Some(StreamEvent::End(end)) = events.last() else {
@@ -174,6 +175,7 @@ async fn a_failure_mid_stream_redoes_the_request_and_discards_the_partial() {
             attempt: 1,
             wait: Duration::from_millis(5),
             failure: Failure::new(FailureCategory::ServerError, None, "quebrou"),
+            usage: None,
         }),
         "{events:?}"
     );
@@ -210,6 +212,7 @@ async fn cancelling_while_waiting_for_a_retry_ends_at_once_without_the_discarded
             outcome: Outcome::Cancelled,
             content: vec![],
             usage: None,
+            attempts: vec![],
         }))
     );
     assert_eq!(server.requests().len(), 1);

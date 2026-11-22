@@ -84,6 +84,7 @@ async fn a_function_call_streams_the_repaired_input_and_ends_with_tool_use() {
                     }
                 ],
                 usage: Some(usage(20, 8, 0)),
+                attempts: vec![usage(20, 8, 0)],
             }),
         ]
     );

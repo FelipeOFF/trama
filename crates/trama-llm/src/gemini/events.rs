@@ -194,6 +194,7 @@ impl UsageMetadata {
             output: self.candidates_token_count.unwrap_or(0),
             cache_read: cached,
             cache_write: 0,
+            cache_write_split: None,
         })
     }
 }

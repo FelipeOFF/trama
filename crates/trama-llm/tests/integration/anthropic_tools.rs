@@ -182,6 +182,7 @@ async fn a_tool_use_opens_shows_its_input_repaired_at_each_piece_and_closes_with
                 },
                 content: vec![tool_use("toolu_1", "read_file", final_input)],
                 usage: Some(usage(20, 15)),
+                attempts: vec![usage(20, 15)],
             }),
         ]
     );
@@ -455,6 +456,7 @@ async fn tool_uses_between_texts_keep_their_order_and_each_its_own_input() {
                     tool_use("toolu_3", "list_dir", json!({})),
                 ],
                 usage: Some(usage(20, 30)),
+                attempts: vec![usage(20, 30)],
             }),
         ]
     );
@@ -566,6 +568,7 @@ async fn cancelling_with_tool_uses_open_lists_those_calls_in_the_cancelled_end()
                 tool_use("toolu_3", "list_dir", json!({})),
             ],
             usage: Some(usage(20, 1)),
+            attempts: vec![usage(20, 1)],
         }))
     );
     assert_eq!(next(&mut stream).await, None);

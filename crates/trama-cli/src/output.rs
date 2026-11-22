@@ -658,13 +658,17 @@ pub fn ending(state: &TurnState) -> (Option<&'static str>, Option<Value>) {
     }
 }
 
-/// O uso de tokens em JSON.
+/// O uso de tokens em JSON, com as duas parcelas da gravação de cache ao lado do total; num turno
+/// gravado antes delas, as parcelas saem `null`.
 pub fn usage(usage: TokenUsage) -> Value {
+    let split = usage.cache_write_split;
     json!({
         "input": usage.input,
         "output": usage.output,
         "cache_read": usage.cache_read,
         "cache_write": usage.cache_write,
+        "cache_write_5m": split.map(|split| split.five_minutes),
+        "cache_write_1h": split.map(|split| split.one_hour),
     })
 }
 

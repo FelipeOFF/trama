@@ -60,7 +60,7 @@ impl Db {
                  ON CONFLICT (singleton) DO NOTHING",
                 params![DatabaseId::new().as_bytes(), clock.now().as_millis()],
             )?;
-            Ok(())
+            crate::usage::start_tracking(tx, clock.now())
         })?;
         Ok(db)
     }

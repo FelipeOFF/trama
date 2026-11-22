@@ -55,3 +55,4 @@ pub use retry::RetryPolicy;
 pub use stream::EventStream;
 /// O sinal de cancelamento que [`Provider::stream`] recebe.
 pub use tokio_util::sync::CancellationToken;
+pub use trama_core::Purpose;

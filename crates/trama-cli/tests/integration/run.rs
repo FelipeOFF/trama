@@ -216,7 +216,10 @@ async fn json_prints_only_the_result_of_the_turn_at_the_end() {
             "state": "completed",
             "stop_reason": "end_turn",
             "failure": null,
-            "usage": { "input": 12, "output": 7, "cache_read": 0, "cache_write": 0 },
+            "usage": {
+                "input": 12, "output": 7, "cache_read": 0, "cache_write": 0,
+                "cache_write_5m": 0, "cache_write_1h": 0,
+            },
         })
     );
 }

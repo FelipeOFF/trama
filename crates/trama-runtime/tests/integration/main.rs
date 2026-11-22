@@ -67,4 +67,5 @@ mod threads;
 mod token_redaction;
 mod tool_outputs;
 mod turn_end_hooks;
+mod usage_records;
 mod waiting;

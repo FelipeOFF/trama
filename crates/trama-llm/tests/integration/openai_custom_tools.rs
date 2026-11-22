@@ -80,6 +80,7 @@ async fn a_custom_tool_call_streams_its_text_input_and_ends_with_tool_use() {
                 },
                 content: vec![call],
                 usage: Some(usage(20, 8, 0)),
+                attempts: vec![usage(20, 8, 0)],
             }),
         ]
     );

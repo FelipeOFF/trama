@@ -173,11 +173,12 @@ where
         };
         retries += 1;
         // A resposta da próxima tentativa substitui o parcial desta (F21); o uso fica (F32).
-        partial.discard();
+        let usage = partial.discard();
         let notice = StreamEvent::Retrying {
             attempt: retries,
             wait,
             failure,
+            usage,
         };
         deliver(sender, notice).await;
         tokio::time::sleep(wait).await;

@@ -72,6 +72,8 @@ pub struct Inner {
     pub lease: LeaseTiming,
     /// O relógio do banco, que diz quando um turno em `waiting` volta.
     pub clock: Arc<dyn Clock>,
+    /// O fuso do dia local do registro de uso (J20).
+    pub time_zone: jiff::tz::TimeZone,
     pub resume_check: Duration,
     pub tools: Arc<ToolSet>,
     /// A pasta temporária dos comandos do terminal.
@@ -199,6 +201,7 @@ impl Runtime {
                 owner: LeaseOwnerId::new(),
                 lease: options.lease,
                 clock: options.clock,
+                time_zone: options.time_zone,
                 resume_check: options.resume_check,
                 tools: Arc::new(ToolSet::native()),
                 temp_dir: options.temp_dir,

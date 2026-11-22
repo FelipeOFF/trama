@@ -4,9 +4,9 @@ use std::collections::HashMap;
 
 use rusqlite::{OptionalExtension, Transaction, params};
 use trama_core::{
-    Availability, Compaction, ContentBlock, Decoded, Message, MessageId, ModelRef, MutationVersion,
-    QueuedMessage, Role, Runner, RunnerId, RunnerKind, Thread, ThreadId, ThreadStatus, Timestamp,
-    TokenUsage, Turn, TurnId, TurnState,
+    Availability, CacheWriteSplit, Compaction, ContentBlock, Decoded, Message, MessageId, ModelRef,
+    MutationVersion, QueuedMessage, Role, Runner, RunnerId, RunnerKind, Thread, ThreadId,
+    ThreadStatus, Timestamp, TokenUsage, Turn, TurnId, TurnState,
 };
 
 use crate::compactions::{self, load_compactions};
@@ -21,7 +21,8 @@ use crate::{Db, DbError};
 pub const TURN_COLUMNS: &str = "id, thread_id, turn_index, runner_id, provider_id, model_id, state, \
                             stop_reason, failure_category, failure_message, resume_at, \
                             input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, \
-                            started_at, finished_at, model_effort";
+                            started_at, finished_at, model_effort, cache_write_5m_tokens, \
+                            cache_write_1h_tokens";
 const MESSAGE_COLUMNS: &str =
     "id, thread_id, turn_id, seq, role, content_json, content_version, created_at";
 
@@ -127,6 +128,8 @@ struct RawUsage {
     output: i64,
     cache_read: i64,
     cache_write: i64,
+    /// As parcelas da gravação, de 5 min e de 1 h; vazias num turno gravado antes delas.
+    split: Option<(i64, i64)>,
 }
 
 impl RawUsage {
@@ -136,6 +139,15 @@ impl RawUsage {
             output: non_negative("turns.output_tokens", self.output)?,
             cache_read: non_negative("turns.cache_read_tokens", self.cache_read)?,
             cache_write: non_negative("turns.cache_write_tokens", self.cache_write)?,
+            cache_write_split: self
+                .split
+                .map(|(five_minutes, one_hour)| {
+                    Ok::<_, DbError>(CacheWriteSplit {
+                        five_minutes: non_negative("turns.cache_write_5m_tokens", five_minutes)?,
+                        one_hour: non_negative("turns.cache_write_1h_tokens", one_hour)?,
+                    })
+                })
+                .transpose()?,
         })
     }
 }
@@ -166,6 +178,10 @@ fn read_usage(row: &rusqlite::Row<'_>) -> rusqlite::Result<Option<RawUsage>> {
             output: row.get(12)?,
             cache_read: row.get(13)?,
             cache_write: row.get(14)?,
+            split: match (row.get(18)?, row.get(19)?) {
+                (Some(five_minutes), Some(one_hour)) => Some((five_minutes, one_hour)),
+                _ => None,
+            },
         }),
         None => None,
     })
@@ -640,6 +656,9 @@ pub fn set_turn_state(
         output: saturated(usage.output),
         cache_read: saturated(usage.cache_read),
         cache_write: saturated(usage.cache_write),
+        split: usage
+            .cache_write_split
+            .map(|split| (saturated(split.five_minutes), saturated(split.one_hour))),
     });
     tx.execute(
         "UPDATE turns SET state = ?2, stop_reason = ?3, failure_category = ?4,
@@ -647,7 +666,9 @@ pub fn set_turn_state(
          input_tokens = COALESCE(?8, input_tokens),
          output_tokens = COALESCE(?9, output_tokens),
          cache_read_tokens = COALESCE(?10, cache_read_tokens),
-         cache_write_tokens = COALESCE(?11, cache_write_tokens)
+         cache_write_tokens = COALESCE(?11, cache_write_tokens),
+         cache_write_5m_tokens = COALESCE(?12, cache_write_5m_tokens),
+         cache_write_1h_tokens = COALESCE(?13, cache_write_1h_tokens)
          WHERE id = ?1",
         params![
             turn.as_bytes(),
@@ -660,7 +681,15 @@ pub fn set_turn_state(
             usage.as_ref().map(|usage| usage.input),
             usage.as_ref().map(|usage| usage.output),
             usage.as_ref().map(|usage| usage.cache_read),
-            usage.as_ref().map(|usage| usage.cache_write)
+            usage.as_ref().map(|usage| usage.cache_write),
+            usage
+                .as_ref()
+                .and_then(|usage| usage.split)
+                .map(|split| split.0),
+            usage
+                .as_ref()
+                .and_then(|usage| usage.split)
+                .map(|split| split.1)
         ],
     )?;
     Ok(())

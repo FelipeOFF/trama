@@ -196,6 +196,7 @@ async fn the_usage_of_a_reply_with_iterations_is_the_saturating_sum_over_them() 
             output: 407,
             cache_read: 8005,
             cache_write: 100,
+            cache_write_split: None,
         })
     );
 }

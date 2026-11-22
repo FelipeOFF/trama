@@ -150,8 +150,8 @@ pub struct Round<'a> {
     context: &'a TurnContext,
     recorder: Recorder,
     calls: Calls,
-    /// O uso do stream até aqui, com o das tentativas descartadas dentro dele.
-    usage: Option<TokenUsage>,
+    /// O uso de cada tentativa que o provider mediu até aqui, na ordem.
+    attempts: Vec<TokenUsage>,
     /// A compactação nativa que a tentativa em curso recebeu.
     compacted: Option<CompactionContent>,
 }
@@ -162,7 +162,7 @@ impl<'a> Round<'a> {
             context,
             recorder: Recorder::new(context.inner.db.clone(), &context.turn),
             calls: Calls::new(Arc::clone(&context.tools), context.tool_context()),
-            usage: None,
+            attempts: Vec::new(),
             compacted: None,
         }
     }
@@ -172,9 +172,10 @@ impl<'a> Round<'a> {
         self.compacted.take()
     }
 
-    /// O uso de tokens da rodada.
-    pub const fn usage(&self) -> Option<TokenUsage> {
-        self.usage
+    /// O uso de cada tentativa da rodada que o provider mediu, na ordem: o que o fim do stream
+    /// informou ou, sem fim, o das tentativas descartadas até ali.
+    pub fn attempts(&self) -> &[TokenUsage] {
+        &self.attempts
     }
 
     /// Segue o stream da rodada até o fim e espera as tools que ele pediu.
@@ -195,7 +196,7 @@ impl<'a> Round<'a> {
                 return Ok(RoundEnd::Retry { attempt, wait });
             }
         };
-        self.usage = end.usage;
+        self.attempts.clone_from(&end.attempts);
         if matches!(end.outcome, Outcome::Completed { .. }) && !self.calls.is_empty() {
             self.recorder.finish_reply(end.content).await?;
             return self.wait_tools().await;
@@ -235,14 +236,15 @@ impl<'a> Round<'a> {
             tokio::select! {
                 event = stream.next() => match event {
                     Some(StreamEvent::End(end)) => return Ok(Followed::End(end)),
-                    Some(StreamEvent::Retrying { attempt, wait, failure })
+                    Some(StreamEvent::Retrying { attempt, wait, failure, usage })
                         if !self.calls.is_empty() =>
                     {
+                        self.attempts.extend(usage);
                         self.context.notify(retrying(attempt, wait, failure));
                         return Ok(Followed::Retry { attempt, wait });
                     }
                     Some(event) => self.apply(event).await?,
-                    None => return Ok(Followed::End(lost_end())),
+                    None => return Ok(Followed::End(lost_end(self.attempts.clone()))),
                 },
                 finished = self.calls.next(), if self.calls.is_running() => {
                     self.calls.keep(finished).await;
@@ -278,7 +280,9 @@ impl<'a> Round<'a> {
                 attempt,
                 wait,
                 failure,
+                usage,
             } => {
+                self.attempts.extend(usage);
                 self.compacted = None;
                 self.context.notify(retrying(attempt, wait, failure));
             }
@@ -288,7 +292,6 @@ impl<'a> Round<'a> {
                     response_prefix: self.recorder.prefix_len(index),
                 });
             }
-            StreamEvent::Usage(usage) => self.usage = Some(usage),
             _ => {}
         }
         Ok(())
@@ -344,13 +347,15 @@ fn retrying(attempt: u32, wait: Duration, failure: Failure) -> TurnEvent {
     }
 }
 
-/// O fim de um stream que acabou sem o fim, como o de uma task do provider que caiu.
-fn lost_end() -> StreamEnd {
+/// O fim de um stream que acabou sem o fim, como o de uma task do provider que caiu, com o uso das
+/// tentativas que já tinham terminado.
+fn lost_end(attempts: Vec<TokenUsage>) -> StreamEnd {
     let failure = Failure::new(FailureCategory::Internal, None, "o stream parou sem o fim");
     StreamEnd {
         outcome: Outcome::Failed(failure),
         content: Vec::new(),
-        usage: None,
+        usage: attempts.iter().copied().reduce(TokenUsage::plus),
+        attempts,
     }
 }
 

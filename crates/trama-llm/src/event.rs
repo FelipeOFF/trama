@@ -64,6 +64,9 @@ pub enum StreamEvent {
         wait: Duration,
         /// A falha da tentativa que vai ser descartada.
         failure: Failure,
+        /// O uso que o provider informou na tentativa descartada, só dela, se ele chegou a
+        /// informar.
+        usage: Option<TokenUsage>,
     },
     /// O fim do stream. É sempre o último evento.
     End(StreamEnd),
@@ -80,6 +83,9 @@ pub struct StreamEnd {
     /// O uso do turno: o das tentativas descartadas mais o último que o provider informou na
     /// tentativa em curso, se algum foi informado.
     pub usage: Option<TokenUsage>,
+    /// O uso de cada tentativa que o provider mediu, na ordem: as descartadas e a última. Uma
+    /// tentativa que falhou antes de o provider informar uso fica de fora. A soma é o `usage`.
+    pub attempts: Vec<TokenUsage>,
 }
 
 /// Um dos três fins do stream.

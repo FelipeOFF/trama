@@ -594,6 +594,7 @@ async fn cancelling_while_the_catalog_loads_ends_the_stream_cancelled() {
             outcome: Outcome::Cancelled,
             content: vec![],
             usage: None,
+            attempts: vec![],
         })]
     );
 }

@@ -42,7 +42,7 @@ async fn repeated_stream_failures_after_tools_exhaust_the_network_retry_budget()
         }
     ));
     assert_eq!(server.requests().len(), 6);
-    assert_eq!(outcome.turn.usage, Some(usage(60, 6)));
+    assert_eq!(outcome.turn.usage, Some(usage(60, 6).resolved(None)));
     assert_eq!(attempts(&events), [1, 2, 3, 4, 5]);
 }
 
@@ -80,6 +80,6 @@ async fn a_successful_tool_round_gives_the_next_round_its_own_retry_budget() {
         }
     );
     assert_eq!(server.requests().len(), 8);
-    assert_eq!(outcome.turn.usage, Some(usage(80, 10)));
+    assert_eq!(outcome.turn.usage, Some(usage(80, 10).resolved(None)));
     assert_eq!(attempts(&events), [1, 2, 3, 1, 2, 3]);
 }

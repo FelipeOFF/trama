@@ -20,6 +20,7 @@ pub mod thread;
 pub mod time;
 pub mod tree;
 pub mod turn;
+pub mod usage;
 pub mod workspace;
 
 pub use compaction::{
@@ -45,7 +46,7 @@ pub use time::FixedClock;
 pub use time::{Clock, SystemClock, Timestamp};
 pub use tree::{FileKind, Timeline, Tree};
 pub use turn::{
-    FailureCategory, InvalidTransition, ModelRef, StopReason, TokenUsage, Turn, TurnLease,
-    TurnState,
+    FailureCategory, InvalidTransition, ModelRef, StopReason, Turn, TurnLease, TurnState,
 };
+pub use usage::{CacheTtl, CacheWriteSplit, PricingTier, Purpose, TokenUsage};
 pub use workspace::{Availability, Checkout, Identity, NotInCheckout, Repository, Vcs, Workspace};

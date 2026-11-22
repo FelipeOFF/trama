@@ -111,7 +111,7 @@ async fn a_tool_call_runs_and_the_next_round_sends_the_result_until_the_model_st
             stop: StopReason::EndTurn
         }
     );
-    assert_eq!(outcome.turn.usage, Some(usage(60, 12)));
+    assert_eq!(outcome.turn.usage, Some(usage(60, 12).resolved(None)));
     let numbered = "     1\toi\n     2\ttchau\n";
     let requests = server.requests();
     assert_eq!(requests.len(), 2);
@@ -349,7 +349,7 @@ async fn a_retry_cancels_running_tools_keeps_finished_ones_and_restarts_from_the
             stop: StopReason::EndTurn
         }
     );
-    assert_eq!(outcome.turn.usage, Some(usage(60, 3)));
+    assert_eq!(outcome.turn.usage, Some(usage(60, 3).resolved(None)));
     let requests = server.requests();
     assert_eq!(requests.len(), 2);
     assert_eq!(
@@ -410,7 +410,7 @@ async fn cancelling_while_a_tool_runs_records_the_interrupted_output_and_ends_ca
     let (_, outcome) = finish(handle).await;
 
     assert_eq!(outcome.turn.state, TurnState::Cancelled);
-    assert_eq!(outcome.turn.usage, Some(usage(20, 9)));
+    assert_eq!(outcome.turn.usage, Some(usage(20, 9).resolved(None)));
     assert_eq!(server.requests().len(), 1);
     let transcript = env.other_connection().load_transcript(thread).unwrap();
     let messages: Vec<_> = transcript.turns[0]

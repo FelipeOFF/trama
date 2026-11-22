@@ -177,6 +177,8 @@ impl Usage {
             output: self.output_tokens,
             cache_read,
             cache_write,
+            // Sem o detalhe por TTL: o runtime atribui ao TTL pedido (J41).
+            cache_write_split: None,
         }
     }
 }

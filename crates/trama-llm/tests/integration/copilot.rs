@@ -325,6 +325,7 @@ async fn a_chat_completions_model_answers_on_the_copilot_endpoint_with_the_login
                 text: "olá".to_owned()
             }],
             usage: None,
+            attempts: vec![],
         }))
     );
     let requests = server.requests();

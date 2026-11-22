@@ -32,4 +32,5 @@ mod settings;
 mod skills;
 mod thread_title;
 mod threads;
+mod usage_json;
 mod waiting;
