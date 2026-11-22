@@ -634,19 +634,16 @@ fn the_published_schema_is_the_one_the_trama_checks_with() {
 }
 
 /// Cada membro de um objeto do schema, com o caminho até ele, o schema dele e se ele é uma
-/// propriedade nomeada, que diz o próprio efeito, ou uma entrada de um mapa.
+/// propriedade nomeada, que diz o próprio efeito, ou uma entrada de um mapa, com o nome `id`, que os
+/// mapas com `propertyNames` aceitam.
 fn members(schema: &Value) -> Vec<(String, Value, bool)> {
     fn walk(schema: &Value, node: &Value, key: &str, found: &mut Vec<(String, Value, bool)>) {
         let node = resolve(schema, node);
         let properties = node["properties"].as_object().into_iter().flatten();
         let named = properties.map(|(name, child)| (name.clone(), child.clone(), true));
-        let extra = node["additionalProperties"].is_object().then(|| {
-            (
-                "<id>".to_owned(),
-                node["additionalProperties"].clone(),
-                false,
-            )
-        });
+        let extra = node["additionalProperties"]
+            .is_object()
+            .then(|| ("id".to_owned(), node["additionalProperties"].clone(), false));
         for (name, child, named) in named.chain(extra) {
             let key = if key.is_empty() {
                 name

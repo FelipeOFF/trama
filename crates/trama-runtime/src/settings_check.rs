@@ -9,9 +9,10 @@ use trama_core::WorkspaceId;
 use crate::mcp::McpSettings;
 use crate::provider_turn::TurnSettings;
 use crate::runtime::Inner;
+use crate::secrets::Workspace;
 use crate::{
-    MODEL_SETTING, Runtime, RuntimeError, Settings, SettingsError, SkillProblem, agents, hooks,
-    model, providers, skills,
+    MODEL_SETTING, Runtime, RuntimeError, Settings, SettingsError, SkillProblem, agents,
+    environments, hooks, model, providers, skills,
 };
 
 /// O que a conferência das settings achou.
@@ -35,10 +36,11 @@ impl Runtime {
     ///
     /// Cada arquivo é conferido contra o schema, com todos os problemas dele. Quando os arquivos
     /// valem, as settings mescladas são lidas como um turno as leria: as do turno, o modelo, cada
-    /// provider e cada agente declarado. Com as settings valendo, as skills pessoais e as da raiz e
-    /// dos repositórios do workspace são lidas, e o que está errado nelas vira um aviso, como os
-    /// hooks dos arquivos do Claude Code dessas raízes, que não passam pelo schema do Trama. Um
-    /// arquivo de settings do Trama que não pôde ser lido é um erro.
+    /// provider, cada agente declarado e cada ambiente. Com as settings valendo, as skills pessoais
+    /// e as da raiz e dos repositórios do workspace são lidas, e o que está errado nelas vira um
+    /// aviso, como os hooks dos arquivos do Claude Code dessas raízes, que não passam pelo schema
+    /// do Trama, um ambiente `wsl` fora do Windows e um `${NOME}` do `env` de um ambiente que ficou
+    /// vazio. Um arquivo de settings do Trama que não pôde ser lido é um erro.
     pub async fn check_settings(
         &self,
         workspace: Option<WorkspaceId>,
@@ -62,6 +64,9 @@ impl Runtime {
             check
                 .warnings
                 .extend(mcp_warnings(&self.inner, &settings, workspace).await?);
+            let place = workspace.zip(root).map(|(id, root)| Workspace { id, root });
+            let found = environments::environments(&self.inner, &settings, place.as_ref()).await?;
+            check.warnings.extend(found.warnings);
         }
         Ok(check)
     }
@@ -145,6 +150,11 @@ pub async fn merged(inner: &Inner, settings: &Settings) -> Result<Vec<RuntimeErr
         )?;
     }
     found.extend(hooks::check(settings).0.into_iter().map(RuntimeError::from));
+    found.extend(
+        environments::problems(settings)
+            .into_iter()
+            .map(RuntimeError::from),
+    );
     for id in settings.keys(agents::SECTION) {
         let declared = agents::declared(settings, &id);
         keep(

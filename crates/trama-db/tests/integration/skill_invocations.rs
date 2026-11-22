@@ -158,6 +158,7 @@ fn upgrading_from_version_seventeen_keeps_the_threads_and_starts_without_invocat
          DROP TABLE thread_settings;
          DROP TABLE skill_hooks_spent;
          DROP TABLE skill_invocations;
+         DROP TABLE environment_state;
          DELETE FROM schema_migrations WHERE version > 17;
          PRAGMA user_version = 17;",
     )
@@ -312,6 +313,7 @@ fn upgrading_from_version_eighteen_keeps_the_invocations_without_hooks() {
          DROP TABLE thread_settings;
          DROP TABLE skill_hooks_spent;
          ALTER TABLE skill_invocations DROP COLUMN hooks;
+         DROP TABLE environment_state;
          DELETE FROM schema_migrations WHERE version > 18;
          PRAGMA user_version = 18;",
     )

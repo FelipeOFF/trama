@@ -11,6 +11,7 @@ mod compaction;
 mod compactions;
 mod content;
 mod db;
+mod environments;
 mod error;
 mod git;
 mod leases;
@@ -43,6 +44,7 @@ pub use compaction::{
     ArchiveAvailability, ArchiveUnavailable, CompactAvailability, CompactUnavailable,
 };
 pub use db::{ConnectionSettings, DatabaseInfo, Db};
+pub use environments::EnvironmentState;
 pub use error::DbError;
 pub use leases::{INTERRUPTED, UNCLAIMED_LEASE};
 pub use merge::{MergeAvailability, MergeUnavailable, MergeWarning, Merged};

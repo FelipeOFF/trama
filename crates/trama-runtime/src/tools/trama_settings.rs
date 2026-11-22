@@ -65,7 +65,7 @@ does not have or a key only the instance file takes is refused. Secrets never go
 settings: API keys and logins are stored with `trama auth login`, and the other secrets with \
 `trama secret set NAME`; `/secrets/NAME` only holds the description, the redaction and the \
 released workspaces of each one. Provider and MCP server header values, the environment \
-variables and each argument of an agent or of an MCP server come back as `[redacted]`, and so \
+variables (also those of a remote environment) and each argument of an agent or of an MCP server come back as `[redacted]`, and so \
 does the \
 `user:password` part of any URL, with the rest of the URL shown; set each one by its own path, \
 with the real value. A change takes effect right away, from the next round of this turn. Do not \
@@ -473,12 +473,13 @@ fn refused(problems: impl Iterator<Item = String>) -> String {
 }
 
 /// Se o caminho é de um valor que pode trazer um token: o de um header de provider, o de uma
-/// variável de ambiente ou de um argumento de agente, e os mesmos de um servidor MCP (H55).
+/// variável de ambiente de um agente ou de um ambiente remoto, o de um argumento de agente, e os
+/// mesmos de um servidor MCP (H55).
 fn sensitive(names: &[String]) -> bool {
     match names {
         [section, _, field, _] => matches!(
             (section.as_str(), field.as_str()),
-            ("providers", "headers") | ("agents", "env" | "args")
+            ("providers", "headers") | ("agents" | "environments", "env") | ("agents", "args")
         ),
         [section, servers, _, field, _] => matches!(
             (section.as_str(), servers.as_str(), field.as_str()),

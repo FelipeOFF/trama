@@ -3,8 +3,8 @@
 //! confere cada arquivo de settings contra ele ao ler.
 //!
 //! O schema é um JSON Schema 2020-12 restrito às palavras que o Trama confere: `type`, `enum`,
-//! `properties`, `additionalProperties`, `required`, `items`, `minimum`, `pattern`, `format` só
-//! com `regex` e `$ref` para `#/$defs/<nome>`, mais as anotações. O `pattern` usa a sintaxe do
+//! `properties`, `additionalProperties`, `propertyNames`, `required`, `items`, `minimum`,
+//! `pattern`, `format` só com `regex`, `not` e `$ref` para `#/$defs/<nome>`, mais as anotações. O `pattern` usa a sintaxe do
 //! crate `regex` do Rust, e a anotação `x-form` diz em palavras a forma que ele pede. Um schema com outra palavra é recusado, para a conferência do Trama não divergir
 //! da de um editor. Cada objeto declara `additionalProperties`, e as chaves de primeiro nível
 //! declaram o escopo em `x-scope`: `instance`, só no arquivo da instância (H46), ou
@@ -237,6 +237,11 @@ fn mismatch(node: &Value, value: &Value) -> Option<String> {
     {
         return Some(format!("precisa ser no mínimo {}", text(&node["minimum"])));
     }
+    if let Some(refused) = node.get("not")
+        && mismatch(refused, value).is_none()
+    {
+        return Some(refusal(refused));
+    }
     if let Some(text) = value.as_str() {
         return text_mismatch(node, text);
     }
@@ -248,6 +253,27 @@ fn mismatch(node: &Value, value: &Value) -> Option<String> {
             .map(|name| format!("falta a chave `{name}`"));
     }
     None
+}
+
+/// Por que um valor que o schema do `not` aceita não serve: os valores do `enum` dele são
+/// reservados.
+fn refusal(refused: &Value) -> String {
+    match refused.get("enum").and_then(Value::as_array) {
+        Some(values) => {
+            let names: Vec<String> = values
+                .iter()
+                .filter(|value| !value.is_null())
+                .map(|value| format!("`{}`", text(value)))
+                .collect();
+            let listed = match names.split_last() {
+                Some((last, [])) => last.clone(),
+                Some((last, rest)) => format!("{} ou {last}", rest.join(", ")),
+                None => String::new(),
+            };
+            format!("não pode ser {listed}, que são reservados")
+        }
+        None => "não vale".to_owned(),
+    }
 }
 
 /// Por que o texto não serve ao `pattern` ou ao `format` do nó, se não serve.
@@ -344,6 +370,15 @@ impl Check<'_> {
 
     fn members(&mut self, node: &Value, members: &Map<String, Value>) {
         for (name, value) in members {
+            if let Some(message) = node
+                .get("propertyNames")
+                .and_then(|names| mismatch(names, &Value::String(name.clone())))
+            {
+                self.path.push(name.clone());
+                self.problem(format!("o nome {message}"));
+                self.path.pop();
+                continue;
+            }
             let Some(child) = member(node, name) else {
                 if !blocks(node) {
                     self.unknown(node, name);
@@ -432,7 +467,9 @@ impl Lint<'_> {
         match keyword {
             "$ref" => self.reference(value, at),
             "additionalProperties" if value == &Value::Bool(false) => Ok(()),
-            "items" | "additionalProperties" => self.node(value, at, false),
+            "items" | "additionalProperties" | "propertyNames" | "not" => {
+                self.node(value, at, false)
+            }
             "properties" => self.properties(value, at),
             _ => match leaf(keyword, value) {
                 Some(true) => Ok(()),

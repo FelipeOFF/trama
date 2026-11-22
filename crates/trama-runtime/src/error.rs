@@ -104,6 +104,13 @@ pub enum RuntimeError {
     /// settings da instância não valem ou não puderam ser gravadas.
     #[error("{0}")]
     SecretRelease(String),
+    /// O `trama env` não gravou o ambiente: o diretório não está num workspace, ou o arquivo não
+    /// vale ou não pôde ser gravado.
+    #[error("{0}")]
+    Environments(String),
+    /// As settings do diretório não declaram um ambiente com o nome.
+    #[error("não há ambiente `{name}` nas settings do diretório atual; veja `trama env list`")]
+    UnknownEnvironment { name: String },
 }
 
 /// O motivo depois de dois-pontos, quando há um.
@@ -137,6 +144,8 @@ impl RuntimeError {
                 | Self::McpServers(_)
                 | Self::UnknownMcpServer { .. }
                 | Self::SecretRelease(_)
+                | Self::Environments(_)
+                | Self::UnknownEnvironment { .. }
                 | Self::Settings(SettingsError::Malformed { .. } | SettingsError::Invalid { .. })
         )
     }
