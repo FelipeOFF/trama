@@ -17,6 +17,7 @@ reqwest.workspace = true
 rustix = { workspace = true, features = ["fs", "process", "termios"] }
 serde.workspace = true
 serde_json.workspace = true
+serde_yaml_ng.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "process", "rt", "sync", "time"] }

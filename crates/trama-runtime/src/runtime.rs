@@ -863,7 +863,8 @@ fn refusal(db: &Db, id: ThreadId) -> Result<Option<RuntimeError>, DbError> {
 
 /// Refaz o conjunto de redação antes de um envio ou de um turno gravar conteúdo na thread: os
 /// valores do cofre, os dos `.env*` e do `mise.toml` do checkout e dos repositórios dele, as
-/// variáveis do processo com nome de segredo, e as
+/// variáveis do processo com nome de segredo, os campos de segredo dos arquivos de credencial da
+/// pasta home, e as
 /// regras das settings da instância e do workspace do checkout (J16, J18, J39). Um cofre ou
 /// settings que não se leem deixam o que não se leu como estava: o envio segue, e os segredos que
 /// não se leem também não se expandem.
@@ -891,12 +892,18 @@ pub async fn refresh_redaction(inner: &Inner, checkout: CheckoutId) {
     };
     let sources = Arc::clone(&inner.disk_sources);
     let read_checkout = rules.covers(Source::Checkout);
-    let checkout_values = tokio::task::spawn_blocking(move || {
-        if read_checkout {
+    let home = inner
+        .home
+        .clone()
+        .filter(|_| rules.covers(Source::CredentialFiles));
+    let (checkout_values, credentials) = tokio::task::spawn_blocking(move || {
+        let checkout = if read_checkout {
             sources.checkout(&dirs)
         } else {
             Vec::new()
-        }
+        };
+        let credentials = home.map_or_else(Vec::new, |home| sources.credentials(&home));
+        (checkout, credentials)
     })
     .await
     .unwrap_or_default();
@@ -908,6 +915,7 @@ pub async fn refresh_redaction(inner: &Inner, checkout: CheckoutId) {
     let redactions = inner.secrets.redactions();
     redactions.replace_source(Source::Checkout, checkout_values);
     redactions.replace_source(Source::Process, process);
+    redactions.replace_source(Source::CredentialFiles, credentials);
     redactions.set_rules(rules);
 }
 

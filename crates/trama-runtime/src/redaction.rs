@@ -11,6 +11,7 @@
 //! que roda turnos de mais de um workspace, os padrões do workspace de cada um ficam guardados e
 //! valem para todos: um trecho a mais redigido, nunca um a menos.
 
+mod credential_files;
 mod names;
 mod sources;
 
@@ -34,9 +35,13 @@ pub const ALLOW_SETTING: &str = "redaction.allow";
 pub const BUILTIN_PATTERNS_SETTING: &str = "redaction.sources.patterns";
 
 /// O liga e desliga de cada fonte de valores com nome, pela chave.
-const SOURCE_SETTINGS: [(&str, Source); 2] = [
+const SOURCE_SETTINGS: [(&str, Source); 3] = [
     ("redaction.sources.checkout_files", Source::Checkout),
     ("redaction.sources.process_env", Source::Process),
+    (
+        "redaction.sources.credential_files",
+        Source::CredentialFiles,
+    ),
 ];
 
 /// As variáveis com nome de segredo, das que o seam de ambiente enumera (J16 d).

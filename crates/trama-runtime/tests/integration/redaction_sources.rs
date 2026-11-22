@@ -342,3 +342,178 @@ async fn without_the_process_env_source_or_with_the_name_allowed_the_variable_st
     );
     assert!(kept.contains(&format!("terceiro {both}")), "{kept}");
 }
+
+const AWS_CREDENTIALS: &str = "\
+[default]
+aws_access_key_id = id-de-acesso-publico
+aws_secret_access_key = segredo-aws-do-default
+; comentário
+[trabalho]
+aws_secret_access_key=segredo-aws-do-trabalho
+aws_session_token = sessao-aws-do-trabalho
+region = regiao-comprida-1
+";
+
+const DOCKER_CONFIG: &str = r#"{
+  "auths": {
+    "registry.example.com": { "auth": "YXV0aC1kby1kb2NrZXI=", "email": "pessoa@example.com" },
+    "other.example.com": { "identitytoken": "token-de-identidade-docker" }
+  },
+  "credsStore": "armazem-de-credenciais"
+}"#;
+
+const GH_HOSTS: &str = "\
+github.com:
+    user: usuaria-do-github
+    oauth_token: oauth-do-github-com
+    git_protocol: https
+ghe.example.com:
+    oauth_token: oauth-do-ghe-example
+";
+
+const NPMRC: &str = "\
+registry=https://registro.example.com/
+//registro.example.com/:_authToken=\"token-do-npm-escopo\"
+_authToken=token-do-npm-global
+//outro.example.com/:_password=senha-base64-do-npm
+//outro.example.com/:username=usuaria-do-npm
+# _authToken=comentado-no-npmrc
+";
+
+const NETRC: &str = "\
+machine api.example.com login usuaria-netrc password senha-da-api-netrc
+# comentário
+machine git.example.com
+  login outra-usuaria
+  password senha-do-git-netrc
+macdef init
+  password senha-dentro-do-macdef
+
+default login anonimo password senha-do-default-netrc
+";
+
+/// Os arquivos de credencial falsos na pasta home temporária.
+fn credential_files(home: &Path) {
+    write(&home.join(".aws/credentials"), AWS_CREDENTIALS);
+    write(&home.join(".docker/config.json"), DOCKER_CONFIG);
+    write(&home.join(".config/gh/hosts.yml"), GH_HOSTS);
+    write(&home.join(".npmrc"), NPMRC);
+    write(&home.join(".netrc"), NETRC);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_the_secret_fields_of_the_credential_files_of_the_home_leave_the_thread() {
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    let home = env.home();
+    credential_files(&home);
+    let files = [
+        ".aws/credentials",
+        ".docker/config.json",
+        ".config/gh/hosts.yml",
+        ".npmrc",
+        ".netrc",
+    ]
+    .map(|file| home.join(file).display().to_string())
+    .join(" ");
+    server.reply(terminal(&format!("cat {files}")));
+    server.reply(answer("Lido."));
+
+    let (_, outcome) = finish(env.start("Leia as credenciais").await).await;
+
+    let gone = [
+        "segredo-aws-do-default",
+        "segredo-aws-do-trabalho",
+        "sessao-aws-do-trabalho",
+        "YXV0aC1kby1kb2NrZXI=",
+        "token-de-identidade-docker",
+        "oauth-do-github-com",
+        "oauth-do-ghe-example",
+        "token-do-npm-escopo",
+        "token-do-npm-global",
+        "senha-base64-do-npm",
+        "senha-da-api-netrc",
+        "senha-do-git-netrc",
+        "senha-do-default-netrc",
+    ];
+    let markers = [
+        "aws_secret_access_key = [redacted:aws_secret_access_key]",
+        "aws_session_token = [redacted:aws_session_token]",
+        "[redacted:auth]",
+        "[redacted:identitytoken]",
+        "oauth_token: [redacted:oauth_token]",
+        "_authToken=\\\"[redacted:_authToken]\\\"",
+        "_password=[redacted:_password]",
+        "password [redacted:password]",
+    ];
+    let kept = [
+        "id-de-acesso-publico",
+        "regiao-comprida-1",
+        "pessoa@example.com",
+        "armazem-de-credenciais",
+        "usuaria-do-github",
+        "usuaria-do-npm",
+        "comentado-no-npmrc",
+        "usuaria-netrc",
+        "senha-dentro-do-macdef",
+    ];
+    let thread = transcript(&env, outcome.turn.thread_id);
+    assert_redacted(&thread, &gone, &markers, &kept);
+    assert_redacted(&sent(&server), &gone, &markers, &kept);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_missing_or_broken_credential_file_does_not_stop_the_turn_nor_the_others() {
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    let home = env.home();
+    write(&home.join(".docker/config.json"), "{ quebrado");
+    write(&home.join(".config/gh/hosts.yml"), "github.com: [quebrado");
+    write(&home.join(".npmrc"), "_authToken=token-do-npm-que-vale\n");
+    fs::create_dir_all(home.join(".netrc")).unwrap();
+    server.reply(answer("Visto."));
+
+    let (_, outcome) = finish(env.start("token-do-npm-que-vale").await).await;
+
+    assert_eq!(
+        outcome.turn.state,
+        TurnState::Completed {
+            stop: StopReason::EndTurn
+        }
+    );
+    let kept = transcript(&env, outcome.turn.thread_id);
+    assert!(kept.contains("[redacted:_authToken]"), "{kept}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn without_the_credential_files_source_or_with_the_field_allowed_the_value_stays() {
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    credential_files(&env.home());
+    for _ in 0..3 {
+        server.reply(answer("Visto."));
+    }
+    let both = "oauth-do-github-com senha-do-git-netrc";
+
+    let first = env.start(&format!("primeiro {both}")).await;
+    let thread = first.thread();
+    finish(first).await;
+    instance_settings(&env, &json!({ "redaction": { "allow": ["env:password"] } }));
+    prompt(&env, thread, &format!("segundo {both}")).await;
+    instance_settings(
+        &env,
+        &json!({ "redaction": { "sources": { "credential_files": false } } }),
+    );
+    prompt(&env, thread, &format!("terceiro {both}")).await;
+
+    let kept = transcript(&env, thread);
+    assert!(
+        kept.contains("primeiro [redacted:oauth_token] [redacted:password]"),
+        "{kept}"
+    );
+    assert!(
+        kept.contains("segundo [redacted:oauth_token] senha-do-git-netrc"),
+        "{kept}"
+    );
+    assert!(kept.contains(&format!("terceiro {both}")), "{kept}");
+}

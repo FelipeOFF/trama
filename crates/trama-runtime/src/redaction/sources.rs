@@ -1,5 +1,5 @@
 //! As fontes de valores com nome da redação que vêm do disco (J16 c, e): os `.env*` e o
-//! `mise.toml` do checkout e de cada repositório dele.
+//! `mise.toml` do checkout e de cada repositório dele, e os arquivos de credencial da pasta home.
 //!
 //! Cada arquivo é relido só quando a data de modificação ou o tamanho mudam, no começo de cada
 //! turno e de cada envio. Um arquivo apagado sai do conjunto; um que não se lê não derruba nada.
@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 use std::time::SystemTime;
 
+use super::credential_files;
 use super::names::is_secret_name;
 use crate::secrets::dotenv;
 
@@ -40,8 +41,8 @@ struct Read {
 /// A data de modificação e o tamanho de um arquivo.
 type Version = (SystemTime, u64);
 
-/// Os valores com nome do texto de um arquivo, ou `None` quando o arquivo não se lê.
-type Parse = fn(&Path, &str) -> Option<Vec<(String, String)>>;
+/// Os valores com nome do texto de um arquivo; um texto que não se lê não dá nada.
+pub type Parse = fn(&Path, &str) -> Vec<(String, String)>;
 
 impl DiskSources {
     /// Os valores com nome de segredo dos `.env*` e do `[env]` do `mise.toml` das pastas dadas e
@@ -69,6 +70,18 @@ impl DiskSources {
     }
 }
 
+impl DiskSources {
+    /// Os campos de segredo dos arquivos de credencial da pasta home, cada um como
+    /// `(campo, valor)`. Um arquivo ausente ou que não se lê não dá nada e não impede os outros.
+    pub fn credentials(&self, home: &Path) -> Vec<(String, String)> {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        credential_files::FILES
+            .iter()
+            .flat_map(|(file, parse)| state.values(&home.join(file), *parse).to_vec())
+            .collect()
+    }
+}
+
 impl State {
     /// Os valores do arquivo: os da última leitura, se ele não mudou, ou os de uma leitura nova.
     /// Um arquivo que sumiu ou que não se lê não dá nada.
@@ -83,8 +96,7 @@ impl State {
             .is_some_and(|read| read.version == version);
         if !fresh {
             let values = fs::read_to_string(file)
-                .ok()
-                .and_then(|text| parse(file, &text))
+                .map(|text| parse(file, &text))
                 .unwrap_or_default();
             self.files
                 .insert(file.to_path_buf(), Read { version, values });
@@ -123,18 +135,16 @@ fn is_checkout_file(path: &Path) -> bool {
 
 /// Os valores com nome de segredo do arquivo do checkout. Um `mise.toml` que não se lê fica de
 /// fora inteiro; de um `.env`, entram as linhas que se leem.
-fn parse_checkout_file(file: &Path, text: &str) -> Option<Vec<(String, String)>> {
+fn parse_checkout_file(file: &Path, text: &str) -> Vec<(String, String)> {
     let values = if file.file_name().is_some_and(|name| name == MISE) {
-        mise_env(text)?
+        mise_env(text).unwrap_or_default()
     } else {
         dotenv::readable(text)
     };
-    Some(
-        values
-            .into_iter()
-            .filter(|(name, _)| is_secret_name(name))
-            .collect(),
-    )
+    values
+        .into_iter()
+        .filter(|(name, _)| is_secret_name(name))
+        .collect()
 }
 
 /// Os textos da tabela `[env]` do `mise.toml`, pelo nome da variável.
