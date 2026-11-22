@@ -51,16 +51,19 @@ struct Read {
 /// A data de modificação e o tamanho de um arquivo.
 type Version = (SystemTime, u64);
 
+/// Os valores com nome de um arquivo, cada um como `(nome, valor)`.
+pub type Values = Vec<(String, String)>;
+
 /// Os valores com nome do texto de um arquivo; um texto que não se lê não dá nada.
-pub type Parse = fn(&Path, &str) -> Vec<(String, String)>;
+pub type Parse = fn(&Path, &str) -> Values;
 
 impl DiskSources {
     /// Os valores com nome de segredo dos `.env*` e do `[env]` do `mise.toml` das pastas dadas e
-    /// das que o processo já viu, cada um como `(nome, valor)`.
+    /// das que o processo já viu, de cada arquivo, cada um como `(nome, valor)`.
     ///
     /// Um processo que roda turnos em mais de um checkout redige com os valores de todos eles:
     /// um trecho a mais redigido, nunca um a menos.
-    pub fn checkout(&self, dirs: &[PathBuf]) -> Vec<(String, String)> {
+    pub fn checkout(&self, dirs: &[PathBuf]) -> Vec<(PathBuf, Values)> {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         state.dirs.extend(dirs.iter().cloned());
         let files: Vec<PathBuf> = state
@@ -70,7 +73,10 @@ impl DiskSources {
             .collect();
         let values = files
             .iter()
-            .flat_map(|file| state.values(file, parse_checkout_file).to_vec())
+            .map(|file| {
+                let values = state.values(file, parse_checkout_file).to_vec();
+                (file.clone(), values)
+            })
             .collect();
         let kept: BTreeSet<&PathBuf> = files.iter().collect();
         state
@@ -81,13 +87,18 @@ impl DiskSources {
 }
 
 impl DiskSources {
-    /// Os campos de segredo dos arquivos de credencial da pasta home, cada um como
-    /// `(campo, valor)`. Um arquivo ausente ou que não se lê não dá nada e não impede os outros.
-    pub fn credentials(&self, home: &Path) -> Vec<(String, String)> {
+    /// Os campos de segredo dos arquivos de credencial da pasta home, de cada arquivo, cada um
+    /// como `(campo, valor)`. Um arquivo ausente ou que não se lê não dá nada e não impede os
+    /// outros.
+    pub fn credentials(&self, home: &Path) -> Vec<(PathBuf, Values)> {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         credential_files::FILES
             .iter()
-            .flat_map(|(file, parse)| state.values(&home.join(file), *parse).to_vec())
+            .map(|(file, parse)| {
+                let file = home.join(file);
+                let values = state.values(&file, *parse).to_vec();
+                (file, values)
+            })
             .collect()
     }
 }

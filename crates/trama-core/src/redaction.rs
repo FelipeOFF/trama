@@ -11,16 +11,19 @@
 //! padrões não dependem desse mínimo.
 
 mod patterns;
+mod restore;
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::ops::Range;
+use std::path::PathBuf;
 use std::sync::{Arc, PoisonError, RwLock};
 
 use serde_json::Value;
 
 pub use patterns::{Allowed, InvalidAllowed, Pattern, PatternError, Rules, builtin_types};
+pub use restore::{Reading, Restorer, Unmatched, has_marker};
 
 use crate::{ChangedSetting, ContentBlock, HookNotice, Reasoning, SettingsChange};
 
@@ -54,8 +57,27 @@ pub struct Redactions {
 #[derive(Default)]
 struct State {
     /// O nome de cada valor, pelo valor, de cada fonte.
-    sources: BTreeMap<Source, BTreeMap<String, String>>,
+    sources: BTreeMap<Source, BTreeMap<String, Named>>,
     rules: Arc<Rules>,
+}
+
+/// O nome de um valor e o arquivo de onde ele veio, quando veio de um.
+struct Named {
+    name: String,
+    file: Option<PathBuf>,
+}
+
+/// De onde vem o que um marcador esconde, para o erro de um marcador sem correspondência dizer
+/// como um comando obtém o valor sozinho (J51).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Origin {
+    /// Um valor com nome: a fonte e o arquivo de onde ele veio, quando veio de um.
+    Named {
+        source: Source,
+        file: Option<PathBuf>,
+    },
+    /// Um trecho que um padrão de token achou.
+    Pattern,
 }
 
 impl fmt::Debug for Redactions {
@@ -113,7 +135,27 @@ impl Redactions {
         let values = values
             .into_iter()
             .filter(|(_, value)| long_enough(value))
-            .map(|(name, value)| (value, name))
+            .map(|(name, value)| (value, Named { name, file: None }))
+            .collect();
+        self.write().sources.insert(source, values);
+    }
+
+    /// Como [`Redactions::replace_source`], com os valores de cada arquivo, que o conjunto
+    /// lembra para dizer de onde o valor veio.
+    pub fn replace_source_files(
+        &self,
+        source: Source,
+        files: impl IntoIterator<Item = (PathBuf, Vec<(String, String)>)>,
+    ) {
+        let values = files
+            .into_iter()
+            .flat_map(|(file, values)| {
+                values.into_iter().map(move |(name, value)| {
+                    let file = Some(file.clone());
+                    (value, Named { name, file })
+                })
+            })
+            .filter(|(value, _)| long_enough(value))
             .collect();
         self.write().sources.insert(source, values);
     }
@@ -125,7 +167,13 @@ impl Redactions {
                 .sources
                 .entry(Source::Vault)
                 .or_default()
-                .insert(value.to_owned(), name.to_owned());
+                .insert(
+                    value.to_owned(),
+                    Named {
+                        name: name.to_owned(),
+                        file: None,
+                    },
+                );
         }
     }
 
@@ -158,6 +206,35 @@ impl Redactions {
             text: redacted.into_owned(),
             spans,
         }
+    }
+
+    /// A leitura redigida do texto como as tools de arquivo a usam: cada marcador que ela mostra,
+    /// com o que ele esconde (J38).
+    pub fn reading(&self, text: &str) -> Reading {
+        Reading::new(text, &self.redact(text))
+    }
+
+    /// De onde vem o que o marcador com o rótulo esconde agora: o valor com esse nome que redige,
+    /// pela ordem das fontes, ou o padrão desse tipo que vale. `None` para um rótulo que o
+    /// conjunto não conhece.
+    pub fn origin(&self, label: &str) -> Option<Origin> {
+        let state = self.read();
+        let named = state
+            .sources
+            .iter()
+            .flat_map(|(source, values)| values.values().map(move |named| (*source, named)))
+            .find(|(source, named)| named.name == label && !state.rules.frees(*source, label));
+        if let Some((source, named)) = named {
+            return Some(Origin::Named {
+                source,
+                file: named.file.clone(),
+            });
+        }
+        state
+            .rules
+            .active()
+            .any(|pattern| pattern.kind() == label)
+            .then_some(Origin::Pattern)
     }
 
     /// O aviso de hook com os valores trocados no hook, no que o matcher viu e no texto.
@@ -202,8 +279,8 @@ impl Redactions {
             .sources
             .iter()
             .flat_map(|(source, values)| values.iter().map(move |entry| (*source, entry)))
-            .filter(|(source, (_, name))| !rules.frees(*source, name))
-            .map(|(_, (value, name))| (value.clone(), name.clone()))
+            .filter(|(source, (_, named))| !rules.frees(*source, &named.name))
+            .map(|(_, (value, named))| (value.clone(), named.name.clone()))
             .collect();
         drop(state);
         Snapshot { values, rules }
