@@ -1,0 +1,35 @@
+//! Os testes de integração do `trama-cli` num binário só: um módulo por arquivo desta
+//! pasta. Os módulos de apoio ficam em `tests/<nome>/` e entram uma vez, aqui.
+
+// Os módulos de apoio falham na hora, como os testes que os usam.
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+#[path = "../common/mod.rs"]
+mod common;
+
+mod anthropic_real;
+mod antigravity_real;
+mod auth;
+mod claude_agent;
+mod claude_agent_children;
+mod claude_agent_real;
+mod claude_agent_requests;
+mod declared_agent;
+mod hook_sources;
+mod hooks;
+mod interrupt;
+mod mcp;
+mod mcp_cli;
+mod mcp_elicitation;
+mod model;
+mod plugins;
+mod prompt_hooks;
+mod queue;
+mod run;
+mod sandbox;
+mod secret;
+mod session_hooks;
+mod settings;
+mod skills;
+mod thread_title;
+mod threads;
+mod waiting;

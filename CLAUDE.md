@@ -24,6 +24,7 @@ A máquina tem 8 núcleos, 16 GB de RAM e pouco disco. Estas regras valem para q
   - No máximo 2 worktrees compilam ao mesmo tempo. Com 4, o load chegou perto de 50 nos 8 núcleos e o swap encheu (22,7 de 23,5 GB), e cada commit passou a levar de 30 a 50 minutos. Dois portões com 4 jobs cada usam os núcleos sem disputar a RAM.
   - Um ticket novo reaproveita uma worktree com build pronto: crie a branch dele a partir da ponta da integração na mesma worktree, em vez de abrir uma nova. Uma worktree sem build e sem uso é removida.
   - Com menos de 25 GiB livres, apague o `target/llvm-cov-target` da sua worktree antes do próximo commit.
+- **Um binário de testes por crate.** Os testes de integração de cada crate formam um binário só, `tests/integration/main.rs`, e rodam pelo `cargo nextest`, um processo por teste. Um arquivo de teste novo entra em `tests/integration/` com um `mod` no `main.rs`; não crie arquivo solto em `tests/`, que vira outro binário. A regra completa está no `README.md`.
 - **Testes sem prazo curto fixo.** Um teste espera uma condição observável, como um evento, um arquivo ou uma linha completa. O prazo serve só de limite para declarar falha e precisa ser folgado o bastante para a máquina carregada. Um teste que falha sob carga e passa quando roda sozinho é um defeito do teste: corrija o teste, em vez de repetir o commit até passar.
 
 ## App de referência

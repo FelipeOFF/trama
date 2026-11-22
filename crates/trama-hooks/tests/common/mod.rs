@@ -133,7 +133,10 @@ impl Bench {
         )
         .unwrap();
         fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
-        script.display().to_string()
+        // O bash lê o script em vez de executá-lo: no macOS, a primeira execução de um arquivo
+        // novo espera a varredura do XProtect, que sob carga passa do prazo de 10 s de alguns
+        // eventos.
+        format!("bash '{}'", script.display())
     }
 
     /// O stdin que o script de número `number` recebeu, se ele rodou.

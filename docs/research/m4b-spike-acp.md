@@ -191,7 +191,7 @@ Em `crates/trama-acp/tests/`, com o apoio em `tests/spike/` (o laboratório, o c
 
 ```sh
 TRAMA_SPIKE_CLAUDE_ACP=/abs/claude-agent-acp/dist/index.js TRAMA_SPIKE_NODE=/abs/node \
-    cargo test -p trama-acp --test spike_claude -- --ignored --test-threads 2
+    cargo test -p trama-acp --test integration -- --ignored --test-threads 2 spike_claude::
 ```
 
 Os 22 testes passaram nesta máquina com as versões acima: 12 do Claude Agent, 6 do Gemini CLI e 4 do Antigravity. O plugin instalado de marketplace (§2, `plugI`, e o `enabledPlugins` na flag) e as skills do plugin do turno (I58) ficaram só na execução manual: o teste precisaria rodar `claude plugin install` dentro do laboratório.

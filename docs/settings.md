@@ -182,7 +182,7 @@ Um agente declarado em `agents.<id>` roda o turno inteiro, e o Trama manda a ele
 Escopo **instância** quer dizer que a chave só vale no arquivo da instância; **instância e workspace**, que vale nos dois, com o workspace na frente. Em `<id>` entra o id do provider, do agente ou do servidor MCP, e em `<nome>`, o nome do header ou da variável.
 
 <!-- A tabela abaixo é conferida contra o settings.schema.json pelos testes do trama-runtime
-     (tests/settings_schema.rs). Mude o schema e copie a tabela que o teste mostra. -->
+     (tests/integration/settings_schema.rs). Mude o schema e copie a tabela que o teste mostra. -->
 <!-- chaves:início -->
 | Chave | Tipo | Padrão | Escopo | Efeito |
 |---|---|---|---|---|

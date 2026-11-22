@@ -73,6 +73,8 @@ git merge --no-ff --no-commit feat/<integração>
 QUALITY_COVERAGE_BASE=feat/<integração> git commit
 ```
 
+**Um binário de testes de integração por crate.** Os testes de integração de cada crate formam um binário só, `tests/integration/main.rs`, com um `mod` por arquivo de `tests/integration/`. Os módulos de apoio (`tests/common/`, `tests/spike/`, `tests/server/`, `tests/replay/`) entram uma vez, no `main.rs`, por `#[path]`; os arquivos de teste os usam com `use crate::common;`. Um arquivo de teste novo entra em `tests/integration/` com o seu `mod` no `main.rs`. Os binários auxiliares (`trama-acp-fake-agent`, `trama-mcp-fake-server`) continuam em `tests/support/`, declarados no `Cargo.toml` do crate. Um binário por crate linka o crate uma vez, em vez de uma vez por arquivo. O nome de um teste ganha o arquivo como prefixo: `cargo nextest run -p trama-db -E 'test(/^threads::/)'` roda os de `threads.rs`, e um teste ignorado roda com `cargo test -p <crate> --test integration -- --ignored <arquivo>::`.
+
 Testes ignorados nunca são habilitados. O código de teste fica em `tests/` ou em arquivos `*_tests.rs`, excluídos da cobertura. Preserve essa organização ao criar testes unitários; o corpo de um teste ignorado também fica fora da conta. Código de produção usado apenas por testes ignorados continua no denominador.
 
 | Check | Limite e motivo |
