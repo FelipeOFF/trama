@@ -48,6 +48,7 @@ mod openai_websocket;
 mod opencode;
 mod opencode_real;
 mod openrouter;
+mod openrouter_cache;
 mod openrouter_real;
 mod prompt_cache;
 mod prompt_cache_key;

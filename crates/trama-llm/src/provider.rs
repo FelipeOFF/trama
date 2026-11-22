@@ -4,7 +4,7 @@ use std::fmt;
 use std::str::FromStr;
 
 use serde::{Serialize, Serializer};
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 use trama_core::{CacheTtl, ContentBlock, Message, NativeCompaction, Purpose, ThreadId};
 
@@ -128,6 +128,17 @@ pub struct PromptCache {
     pub ttl: CacheTtl,
     /// Onde vão os marcadores.
     pub mode: CacheMode,
+}
+
+impl PromptCache {
+    /// O `cache_control` com o TTL, o mesmo na Messages e no `OpenRouter`: o de 5 min vai sem
+    /// `ttl`, o padrão da API, para os serviços compatíveis que não conhecem o campo.
+    pub(crate) fn marker(self) -> Value {
+        match self.ttl {
+            CacheTtl::FiveMinutes => json!({ "type": "ephemeral" }),
+            CacheTtl::OneHour => json!({ "type": "ephemeral", "ttl": self.ttl.as_str() }),
+        }
+    }
 }
 
 /// Onde os marcadores de cache vão no request.

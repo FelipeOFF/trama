@@ -11,8 +11,9 @@ use crate::Thinking;
 /// O system prompt e as mensagens de sistema do transcript vão numa mensagem `system` no começo,
 /// nessa ordem. O raciocínio não volta: os serviços compatíveis não têm um formato comum para ele.
 /// Com `thinking_budget`, o orçamento de raciocínio do request vai em `thinking_budget`, como no
-/// Copilot.
-pub(super) fn body(request: &ApiRequest, thinking_budget: bool) -> Value {
+/// Copilot. Com `cache_markers`, a política de cache do request põe os marcadores
+/// ([`mark_cache`]).
+pub(super) fn body(request: &ApiRequest, thinking_budget: bool, cache_markers: bool) -> Value {
     let mut system: Vec<&str> = request.system.iter().map(String::as_str).collect();
     let mut messages = Vec::new();
     for message in &request.messages {
@@ -27,6 +28,9 @@ pub(super) fn body(request: &ApiRequest, thinking_budget: bool) -> Value {
             0,
             json!({ "role": "system", "content": system.join("\n\n") }),
         );
+    }
+    if cache_markers && let Some(cache) = request.prompt_cache {
+        mark_cache(&mut messages, &cache.marker());
     }
     let mut body = json!({
         "model": request.model,
@@ -58,6 +62,24 @@ pub(super) fn body(request: &ApiRequest, thinking_budget: bool) -> Value {
         body["tool_choice"] = Value::String(request.tool_choice.as_str().to_owned());
     }
     body
+}
+
+/// Põe o `cache_control` no system e na última mensagem com texto, como o `OpenRouter` aceita
+/// (J14): o texto vira uma parte de conteúdo com o marcador. O system guarda o prefixo que não
+/// muda, e a última mensagem, o da conversa inteira.
+fn mark_cache(messages: &mut [Value], marker: &Value) {
+    let system = match messages.first() {
+        Some(first) if first["role"] == "system" => Some(0),
+        _ => None,
+    };
+    let last = messages
+        .iter()
+        .rposition(|message| message["role"] != "system" && message["content"].is_string());
+    for index in system.into_iter().chain(last) {
+        let content = &mut messages[index]["content"];
+        let text = content.take();
+        *content = json!([{ "type": "text", "text": text, "cache_control": marker }]);
+    }
 }
 
 /// Uma mensagem da pessoa: os tool results primeiro, cada um numa mensagem `tool`, porque eles

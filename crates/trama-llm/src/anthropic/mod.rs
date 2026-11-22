@@ -24,7 +24,6 @@ use crate::{
     CacheMode, EventStream, Failure, Model, ModelsFuture, PromptCache, Provider, Request,
     RetryPolicy, Thinking, failure,
 };
-use trama_core::CacheTtl;
 
 pub use workspace::{Workspace, needs_workspace};
 
@@ -396,22 +395,26 @@ async fn error_response(response: reqwest::Response) -> Failure {
 /// em que aparecem. A política de cache põe os marcadores ([`PromptCache`]).
 fn body(request: &ApiRequest) -> Value {
     let top = match request.prompt_cache {
-        Some(PromptCache {
-            ttl,
-            mode: CacheMode::Top,
-        }) => Some(marker(ttl)),
+        Some(
+            cache @ PromptCache {
+                mode: CacheMode::Top,
+                ..
+            },
+        ) => Some(cache.marker()),
         _ => None,
     };
     let (system, mut messages) = conversation(request);
     if let Some(NativeCompaction::Anthropic { content }) = &request.compacted {
         open_with_compaction(&mut messages, content);
     }
-    if let Some(PromptCache {
-        ttl,
-        mode: CacheMode::Explicit,
-    }) = request.prompt_cache
+    if let Some(
+        cache @ PromptCache {
+            mode: CacheMode::Explicit,
+            ..
+        },
+    ) = request.prompt_cache
     {
-        mark_last_block(&mut messages, marker(ttl));
+        mark_last_block(&mut messages, cache.marker());
     }
     let mut body = json!({
         "model": request.model,
@@ -500,15 +503,6 @@ fn tools(request: &ApiRequest, top: Option<&Value>) -> Vec<Value> {
         last["cache_control"] = marker.clone();
     }
     tools
-}
-
-/// O marcador de cache com o TTL: o de 5 min vai sem `ttl`, o padrão da API, para os serviços
-/// compatíveis que não conhecem o campo.
-fn marker(ttl: CacheTtl) -> Value {
-    match ttl {
-        CacheTtl::FiveMinutes => json!({ "type": "ephemeral" }),
-        CacheTtl::OneHour => json!({ "type": "ephemeral", "ttl": ttl.as_str() }),
-    }
 }
 
 /// Põe o marcador explícito no último bloco da última mensagem que aceita um: a API não aceita
