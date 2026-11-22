@@ -11,6 +11,8 @@ members = [
     "crates/trama-jev",
     "crates/trama-llm",
     "crates/trama-mcp",
+    "crates/trama-remote",
+    "crates/trama-remote-protocol",
     "crates/trama-runtime",
     "crates/trama-sync",
     "crates/trama-tools",
@@ -34,6 +36,7 @@ trama-hooks = { path = "crates/trama-hooks" }
 trama-jev = { path = "crates/trama-jev" }
 trama-llm = { path = "crates/trama-llm" }
 trama-mcp = { path = "crates/trama-mcp" }
+trama-remote-protocol = { path = "crates/trama-remote-protocol" }
 trama-runtime = { path = "crates/trama-runtime" }
 trama-sync = { path = "crates/trama-sync" }
 trama-tools = { path = "crates/trama-tools" }

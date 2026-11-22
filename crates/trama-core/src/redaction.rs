@@ -15,7 +15,7 @@ mod restore;
 mod stream;
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::ops::Range;
 use std::path::PathBuf;
@@ -67,6 +67,9 @@ pub struct Redactions {
 struct State {
     /// O nome de cada valor, pelo valor, de cada fonte.
     sources: BTreeMap<Source, BTreeMap<String, Named>>,
+    /// Os nomes de valores que o conjunto não tem, de cada fonte, como os segredos do cofre que o
+    /// cliente remoto não recebe: não redigem nada, e só dizem de onde vem um marcador.
+    names: BTreeMap<Source, BTreeSet<String>>,
     rules: Arc<Rules>,
 }
 
@@ -169,6 +172,16 @@ impl Redactions {
         self.write().sources.insert(source, values);
     }
 
+    /// Troca os nomes sem valor da fonte pelos dados: o conjunto não redige nada com eles, mas
+    /// sabe de onde vem o marcador de um deles, para o erro de um marcador sem correspondência
+    /// dizer como um comando obtém o valor (J51). Um valor com o mesmo nome, de qualquer fonte,
+    /// vence o nome sem valor.
+    pub fn replace_names(&self, source: Source, names: impl IntoIterator<Item = String>) {
+        self.write()
+            .names
+            .insert(source, names.into_iter().collect());
+    }
+
     /// Acrescenta um segredo do cofre, como o valor que o 1Password resolveu na hora do uso.
     pub fn add(&self, name: &str, value: &str) {
         if long_enough(value) {
@@ -258,6 +271,16 @@ impl Redactions {
             return Some(Origin::Named {
                 source,
                 file: named.file.clone(),
+            });
+        }
+        let unvalued = state
+            .names
+            .iter()
+            .find(|(source, names)| names.contains(label) && !state.rules.frees(**source, label));
+        if let Some((source, _)) = unvalued {
+            return Some(Origin::Named {
+                source: *source,
+                file: None,
             });
         }
         state

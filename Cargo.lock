@@ -3564,6 +3564,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "trama-remote"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tokio",
+ "toml",
+ "trama-core",
+ "trama-fuzzy",
+ "trama-remote-protocol",
+ "trama-tools",
+]
+
+[[package]]
+name = "trama-remote-protocol"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "trama-runtime"
 version = "0.1.0"
 dependencies = [

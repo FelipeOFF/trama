@@ -1,0 +1,301 @@
+//! A sessão depois do `initialize`: o checkout remoto, o ambiente dos comandos e o conjunto de
+//! redação que o cliente monta na memória (J28, J29).
+//!
+//! O conjunto tem os `.env*` e o `[env]` do `mise.toml` da raiz e de cada repositório, relidos
+//! quando mudam, antes de cada pedido; as variáveis da sessão e do ambiente dos comandos com nome de
+//! segredo; os campos de segredo dos arquivos de credencial do home remoto; os valores de
+//! `environments.<nome>.env` com o nome da variável; e os padrões de token. Só entram as fontes
+//! que o `initialize` ligou. Os valores de `environments.<nome>.env` entram sempre, como variáveis
+//! dos comandos: o `env:NOME` do `redaction.allow` os libera, como libera uma variável local.
+
+use std::ffi::OsString;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use serde::Serialize;
+use serde_json::Value;
+use trama_core::Redactions;
+use trama_core::redaction::{Allowed, Pattern, Rules, Source};
+use trama_remote_protocol::{
+    CancelParams, Error, GitStatusParams, GitStatusResult, InitializeParams, InitializeResult,
+    PROTOCOL_VERSION, RedactionSources, SearchParams, ToolParams, ToolResult, code, method,
+};
+use trama_tools::sources::{DiskSources, is_secret_name};
+use trama_tools::terminal::{self, Shell};
+use trama_tools::{CancellationToken, Context, Output};
+
+use crate::environment::{self, lookup};
+use crate::rpc::{self, internal, invalid_params};
+use crate::{executable, git, search};
+
+/// Os métodos que só valem depois do `initialize`.
+pub const METHODS: [&str; 8] = [
+    method::GIT_STATUS,
+    method::FILES_READ,
+    method::FILES_LIST,
+    method::FILES_GREP,
+    method::FILES_EDIT,
+    method::FILES_PATCH,
+    method::FILES_SEARCH,
+    method::TERMINAL_RUN,
+];
+
+/// O checkout remoto, o ambiente dos comandos e a redação de uma sessão.
+#[derive(Debug)]
+pub struct Session {
+    root: PathBuf,
+    dirs: Vec<PathBuf>,
+    home: Option<PathBuf>,
+    env: Vec<(OsString, OsString)>,
+    sources: RedactionSources,
+    redactions: Redactions,
+    disk: DiskSources,
+}
+
+impl Session {
+    /// A sessão dos parâmetros do `initialize` e a resposta dele.
+    pub async fn start(params: Value) -> Result<(Self, InitializeResult), Error> {
+        let params: InitializeParams = rpc::params(method::INITIALIZE, params)?;
+        if params.protocol_version != PROTOCOL_VERSION {
+            return Err(Error::new(
+                code::PROTOCOL_MISMATCH,
+                format!(
+                    "o Trama local fala a versão {} do protocolo, e o cliente remoto {} fala a \
+                     versão {PROTOCOL_VERSION}",
+                    params.protocol_version,
+                    env!("CARGO_PKG_VERSION"),
+                ),
+            ));
+        }
+        let rules = rules(&params)?;
+        let session_env: Vec<(OsString, OsString)> = std::env::vars_os().collect();
+        let resolved = environment::resolve(params.kind, &session_env, &params.env).await;
+        let home = lookup(&resolved.vars, "HOME")
+            .or_else(|| lookup(&session_env, "HOME"))
+            .map(PathBuf::from);
+        // Um caminho relativo parte de onde a sessão começa: o home numa sessão SSH.
+        let root = std::env::current_dir()
+            .map_or_else(|_| params.root.clone(), |dir| dir.join(&params.root));
+        let mut dirs = vec![root.clone()];
+        dirs.extend(params.repositories.iter().map(|repo| root.join(repo)));
+        let redactions = Redactions::new();
+        redactions.set_rules(rules);
+        redactions.replace_names(Source::Vault, params.redaction.vault_names.clone());
+        let mut process: Vec<(String, String)> = params.env.clone().into_iter().collect();
+        if params.redaction.sources.process_env {
+            process.extend(secret_vars(&session_env));
+            process.extend(secret_vars(&resolved.vars));
+        }
+        redactions.replace_source(Source::Process, process);
+        let sha256 = tokio::task::spawn_blocking(executable::sha256)
+            .await
+            .map_err(|error| internal(error.to_string()))?
+            .map_err(|error| internal(format!("o executável do cliente não se leu: {error}")))?;
+        let result = InitializeResult {
+            version: env!("CARGO_PKG_VERSION").to_owned(),
+            sha256,
+            environment: resolved.source,
+            warning: resolved.warning,
+        };
+        let session = Self {
+            root,
+            dirs,
+            home,
+            env: resolved.vars,
+            sources: params.redaction.sources,
+            redactions,
+            disk: DiskSources::default(),
+        };
+        Ok((session, result))
+    }
+
+    /// Atende um pedido da sessão. O resultado e o texto do erro saem redigidos.
+    pub async fn call(
+        self: Arc<Self>,
+        method: &str,
+        params: Value,
+        cancel: CancellationToken,
+    ) -> Result<Value, Error> {
+        let session = Arc::clone(&self);
+        tokio::task::spawn_blocking(move || session.refresh())
+            .await
+            .map_err(|error| internal(error.to_string()))?;
+        let result = Arc::clone(&self).dispatch(method, params, cancel).await;
+        match result {
+            Ok(value) => Ok(self.redactions.value(value)),
+            Err(error) => Err(Error::new(
+                error.code,
+                self.redactions.text(&error.message).into_owned(),
+            )),
+        }
+    }
+
+    /// O texto redigido, como toda resposta sai.
+    pub fn redacted(&self, value: Value) -> Value {
+        self.redactions.value(value)
+    }
+
+    async fn dispatch(
+        self: Arc<Self>,
+        method: &str,
+        params: Value,
+        cancel: CancellationToken,
+    ) -> Result<Value, Error> {
+        match method {
+            method::FILES_READ => {
+                self.file(method, params, cancel, trama_tools::read_file::run)
+                    .await
+            }
+            method::FILES_LIST => {
+                self.file(method, params, cancel, trama_tools::list_directory::run)
+                    .await
+            }
+            method::FILES_GREP => {
+                self.file(method, params, cancel, trama_tools::grep::run)
+                    .await
+            }
+            method::FILES_EDIT => {
+                self.file(method, params, cancel, trama_tools::edit_file::run)
+                    .await
+            }
+            method::FILES_PATCH => {
+                self.file(method, params, cancel, trama_tools::apply_patch::run)
+                    .await
+            }
+            method::TERMINAL_RUN => self.terminal(params, cancel).await,
+            method::FILES_SEARCH => self.search(params).await,
+            method::GIT_STATUS => self.git_status(params).await,
+            _ => Err(Error::new(
+                code::METHOD_NOT_FOUND,
+                format!("o método `{method}` não existe"),
+            )),
+        }
+    }
+
+    /// Relê os arquivos do checkout e do home que mudaram desde o último pedido.
+    fn refresh(&self) {
+        let checkout = if self.sources.checkout_files {
+            self.disk.checkout(&self.dirs)
+        } else {
+            Vec::new()
+        };
+        let credentials = match (&self.home, self.sources.credential_files) {
+            (Some(home), true) => self.disk.credentials(home),
+            _ => Vec::new(),
+        };
+        self.redactions
+            .replace_source_files(Source::Checkout, checkout);
+        self.redactions
+            .replace_source_files(Source::CredentialFiles, credentials);
+    }
+
+    fn context(&self, cancel: CancellationToken) -> Context {
+        Context {
+            workspace_root: self.root.clone(),
+            root: self.root.clone(),
+            redactions: self.redactions.clone(),
+            cancel,
+        }
+    }
+
+    /// Uma tool de arquivo com o input dos parâmetros, numa thread que pode bloquear.
+    async fn file(
+        &self,
+        method: &str,
+        params: Value,
+        cancel: CancellationToken,
+        run: fn(Value, &Context) -> Output,
+    ) -> Result<Value, Error> {
+        let params: ToolParams = rpc::params(method, params)?;
+        let context = self.context(cancel);
+        let output = tokio::task::spawn_blocking(move || run(params.input, &context))
+            .await
+            .map_err(|error| internal(error.to_string()))?;
+        to_value(&result(output))
+    }
+
+    /// O terminal sem sandbox, no ambiente dos comandos.
+    async fn terminal(&self, params: Value, cancel: CancellationToken) -> Result<Value, Error> {
+        let params: ToolParams = rpc::params(method::TERMINAL_RUN, params)?;
+        let shell = Shell {
+            home: self.home.clone(),
+            env: self.env.clone(),
+            max_timeout: None,
+        };
+        let output = terminal::run(params.input, &self.context(cancel), shell, Ok).await;
+        to_value(&result(output))
+    }
+
+    async fn search(&self, params: Value) -> Result<Value, Error> {
+        let params: SearchParams = rpc::params(method::FILES_SEARCH, params)?;
+        let root = self.root.clone();
+        let found = tokio::task::spawn_blocking(move || search::search(&root, &params))
+            .await
+            .map_err(|error| internal(error.to_string()))?
+            .map_err(|error| internal(format!("o checkout não se leu: {error}")))?;
+        to_value(&found)
+    }
+
+    async fn git_status(&self, params: Value) -> Result<Value, Error> {
+        let params: GitStatusParams = rpc::params(method::GIT_STATUS, params)?;
+        let mut repositories = Vec::new();
+        for path in &params.repositories {
+            repositories.push(git::status(&self.root, path, &self.env).await?);
+        }
+        to_value(&GitStatusResult { repositories })
+    }
+}
+
+/// O `id` do pedido que a notificação de cancelamento cancela.
+pub fn cancelled(params: Value) -> Result<Value, Error> {
+    rpc::params::<CancelParams>(method::CANCEL, params).map(|params| params.id)
+}
+
+/// As regras da redação dos parâmetros: os padrões embutidos ligados ou não, os da pessoa e o
+/// `redaction.allow`.
+fn rules(params: &InitializeParams) -> Result<Rules, Error> {
+    let redaction = &params.redaction;
+    let patterns = redaction
+        .patterns
+        .iter()
+        .map(|pattern| {
+            Pattern::new(&pattern.kind, &pattern.regex).map_err(|error| {
+                invalid_params(format!("o padrão `{}` não vale: {error}", pattern.kind))
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let allowed = redaction
+        .allow
+        .iter()
+        .map(|entry| {
+            entry
+                .parse::<Allowed>()
+                .map_err(|error| invalid_params(error.to_string()))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(Rules::new()
+        .with_builtin(redaction.sources.patterns)
+        .with_patterns(patterns)
+        .allowing(allowed))
+}
+
+/// As variáveis com nome de segredo, como texto.
+fn secret_vars(vars: &[(OsString, OsString)]) -> Vec<(String, String)> {
+    vars.iter()
+        .filter_map(|(name, value)| Some((name.to_str()?, value.to_str()?)))
+        .filter(|(name, _)| is_secret_name(name))
+        .map(|(name, value)| (name.to_owned(), value.to_owned()))
+        .collect()
+}
+
+fn result(output: Output) -> ToolResult {
+    ToolResult {
+        content: output.content,
+        is_error: output.is_error,
+        touched: output.touched,
+    }
+}
+
+fn to_value(value: &impl Serialize) -> Result<Value, Error> {
+    serde_json::to_value(value).map_err(|error| internal(error.to_string()))
+}
