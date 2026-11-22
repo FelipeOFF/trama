@@ -6,6 +6,7 @@
 //! O cancelamento do turno dá a cada chamada que roda a saída de
 //! cancelamento (H22); o de uma tentativa refeita as derruba sem saída.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -53,7 +54,12 @@ impl Calls {
     pub fn start(&mut self, index: usize, id: &str, name: &str, input: Value) -> TurnEvent {
         let (summary, run, paging, edits_files): (String, ToolFuture, Option<bool>, bool) =
             if let Some(tool) = self.tools.get(name) {
-                let summary = tool.summary(&input);
+                // O resumo, como o comando do terminal, sai redigido no evento e no stderr.
+                let summary = self
+                    .context
+                    .redactions
+                    .text(&tool.summary(&input))
+                    .into_owned();
                 let run = match self.context.hooks.clone() {
                     Some(hooks) => hooked::call(
                         hooks,
@@ -200,14 +206,25 @@ impl Calls {
     }
 }
 
+/// A chamada da tool, com a saída e o `error` redigidos uma vez, logo que ela termina (J40): antes
+/// da paginação, dos anexos e dos hooks, para os hooks, o modelo, o banco e o stdout verem o mesmo
+/// texto. Vale para toda tool do conjunto, nativa ou MCP.
 pub(super) fn execution(tool: &dyn Tool, input: Value, context: ToolContext) -> ToolFuture {
     let cancel = context.cancel.clone();
+    let redactions = context.redactions.clone();
     let run = tool.run(input, context);
-    if tool.records_cancellation() || tool.edits_files() {
+    let run = if tool.records_cancellation() || tool.edits_files() {
         run
     } else {
         interruptible(run, cancel)
-    }
+    };
+    Box::pin(async move {
+        let mut output = run.await;
+        if let Cow::Owned(redacted) = redactions.text(&output.content) {
+            output.content = redacted;
+        }
+        output
+    })
 }
 
 impl Drop for Calls {
