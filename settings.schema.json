@@ -618,8 +618,8 @@
           "properties": {
             "ttl": {
               "enum": ["5m", "1h", "off", null],
-              "x-default": "`\"1h\"` na Anthropic e nos modelos Claude do OpenCode; `\"off\"` no Copilot e nos providers custom em `messages`",
-              "description": "Quanto dura o cache do prompt que os requests da Messages API gravam: `\"5m\"`, `\"1h\"` ou `\"off\"`, que tira os marcadores. Na Anthropic, no OpenCode e no Copilot, o marcador vai no topo do request, no system e na última tool; num provider custom em `messages`, `\"5m\"` marca só o último bloco da última mensagem e `\"1h\"` vai no topo. Os outros providers e APIs aceitam a chave sem mudar o request. O `models.<id>.prompt_cache.ttl` do modelo vence. Vale no próximo request."
+              "x-default": "`\"1h\"` na Anthropic, na OpenAI, no ChatGPT, no OpenRouter e nos modelos Claude e GPT do OpenCode; `\"off\"` no Grok, no Copilot na Messages e nos providers custom em `messages`; ignorada no Copilot fora da Messages, no Google, nos outros modelos do OpenCode e nos outros custom",
+              "description": "Quanto dura o cache do prompt que os requests de conversa gravam: `\"5m\"`, `\"1h\"` ou `\"off\"`, que tira os marcadores e a chave. Na Anthropic, no OpenCode e no Copilot na Messages, o marcador vai no topo do request, no system e na última tool; num provider custom em `messages`, `\"5m\"` marca só o último bloco da última mensagem e `\"1h\"` vai no topo. Na Responses da OpenAI, do ChatGPT, do OpenCode e do Grok, vai a `prompt_cache_key` da thread e do modelo, a mesma em `\"5m\"` e `\"1h\"`. No OpenRouter, o system e a última mensagem vão em partes com o `cache_control`. O Copilot fora da Messages, o Google, os outros modelos do OpenCode e os outros providers custom aceitam a chave sem mudar o request. O `models.<id>.prompt_cache.ttl` do modelo vence. Vale no próximo request."
             }
           }
         },

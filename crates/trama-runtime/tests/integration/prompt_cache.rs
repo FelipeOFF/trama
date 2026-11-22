@@ -14,7 +14,7 @@ use common::anthropic::{
     api_error, cache_usage, listed, listed_thinking, listing, message_end, message_start,
     message_start_with, text_block,
 };
-use common::{Env, Reply, TestServer, copilot, finish, openai, opencode, tool_use_block};
+use common::{Env, Reply, TestServer, copilot, finish, opencode, tool_use_block};
 use serde_json::{Value, json};
 use trama_core::{CacheTtl, CacheWriteSplit, FailureCategory, StopReason, ThreadId, TurnState};
 use trama_runtime::{Prompt, RuntimeError, SettingsError, TurnOutcome};
@@ -379,34 +379,17 @@ async fn a_custom_messages_provider_marks_the_last_block_for_five_minutes_and_th
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_other_apis_take_the_key_without_changing_what_they_send() {
+async fn gemini_and_a_custom_on_the_chat_completions_take_the_key_without_changing_what_they_send()
+{
     let server = TestServer::start().await;
     let on = json!({ "ttl": "1h" });
     let settings = json!({ "providers": {
-        "openai": { "base_url": server.base_url(), "catalog_url": server.base_url(), "prompt_cache": on },
-        "openrouter": { "base_url": server.base_url(), "prompt_cache": on },
         "google": { "base_url": server.base_url(), "prompt_cache": on },
         "local": { "api": "chat_completions", "base_url": server.base_url(), "prompt_cache": on },
     } });
-    let variables = [
-        ("OPENAI_API_KEY", "k"),
-        ("OPENROUTER_API_KEY", "k"),
-        ("GEMINI_API_KEY", "k"),
-        ("TRAMA_DISABLE_OPENAI_WEBSOCKET", "1"),
-    ];
-    let env = env_with(&server, &variables, &settings).await;
+    let env = env_with(&server, &[("GEMINI_API_KEY", "k")], &settings).await;
     let refused = || Reply::json(400, json!({ "error": { "message": "não" } }));
 
-    server.reply(openai::listing(&["gpt-5.5"]));
-    server.reply(openai::catalog(vec![]));
-    server.reply(refused());
-    turn(&env, "openai/gpt-5.5").await;
-    server.reply(Reply::json(
-        200,
-        json!({ "data": [{ "id": "anthropic/claude-opus-5.5" }] }),
-    ));
-    server.reply(refused());
-    turn(&env, "openrouter/anthropic/claude-opus-5.5").await;
     server.reply(Reply::json(
         200,
         json!({ "models": [{
@@ -428,16 +411,14 @@ async fn the_other_apis_take_the_key_without_changing_what_they_send() {
         .collect();
     assert_eq!(
         sent.len(),
-        4,
+        2,
         "{:?}",
         sent.iter().map(|r| &r.path).collect::<Vec<_>>()
     );
     for request in sent {
-        assert!(
-            !request.json().to_string().contains("cache_control"),
-            "{}",
-            request.path
-        );
+        let body = request.json().to_string();
+        assert!(!body.contains("cache_control"), "{}", request.path);
+        assert!(!body.contains("prompt_cache_key"), "{}", request.path);
     }
 }
 
