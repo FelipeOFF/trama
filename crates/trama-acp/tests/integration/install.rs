@@ -9,9 +9,10 @@ use std::path::Path;
 use std::time::Duration;
 
 use common::install::{
-    REGISTRY, RELEASES, binary, executable, lines, node, npm, npx, registry, sha256, tar_gz, zip,
+    REGISTRY, RELEASES, binary, lines, node, npm, npx, registry, sha256, tar_gz, zip,
 };
 use common::server::{Reply, TestServer};
+use common::xprotect::known_executable;
 use common::{FakeAgent, Script, within};
 use serde_json::{Value, json};
 use trama_acp::install::{Distribution, Installation, Installer};
@@ -636,11 +637,8 @@ async fn an_override_must_report_at_least_the_minimum_version_when_it_starts() {
     };
     let old = FakeAgent::new(initialize("0.99.0"));
     let recent = FakeAgent::new(initialize("0.100.0"));
-    let tools = tempfile::tempdir().unwrap();
-    let old_path = tools.path().join("old/claude-agent-acp");
-    let recent_path = tools.path().join("recent/claude-agent-acp");
-    executable(&old_path, &old.launcher());
-    executable(&recent_path, &recent.launcher());
+    let old_path = old.known_launcher();
+    let recent_path = recent.known_launcher();
 
     let refused = within(
         Installation::from_override(old_path.as_os_str())
@@ -831,7 +829,7 @@ async fn npm_failure_keeps_only_the_utf8_tail_and_does_not_publish_an_installati
     let tools = tempfile::tempdir().unwrap();
     let node = node(tools.path(), "v22.0.0");
     let stderr = format!("{}!", "é".repeat(1_001));
-    executable(
+    known_executable(
         &tools.path().join("npm"),
         &format!("#!/bin/sh\nprintf '%s' '{stderr}' >&2\nexit 17\n"),
     );

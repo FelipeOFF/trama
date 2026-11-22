@@ -2,11 +2,12 @@
 //! e o npm.
 
 use std::io::Write;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+
+use super::xprotect::known_executable;
 
 /// O caminho das releases no servidor de teste, que faz as vezes do GitHub.
 pub const RELEASES: &str = "/agentclientprotocol/claude-agent-acp/releases/download/";
@@ -80,21 +81,14 @@ pub fn npx(version: &str) -> Value {
     json!({"package": format!("@agentclientprotocol/claude-agent-acp@{version}")})
 }
 
-/// Escreve um executável.
-pub fn executable(path: &Path, text: &str) {
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(path, text).unwrap();
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
-}
-
-/// Um Node.js falso em `bin/node`: informa `version` no `--version` e, com um script, o roda
-/// como executável.
+/// Um Node.js falso em `bin/node`: informa `version` no `--version` e, com um script, o lê pelo
+/// `sh`, como o Node.js lê o script em JavaScript.
 pub fn node(bin: &Path, version: &str) -> PathBuf {
     let node = bin.join("node");
-    executable(
+    known_executable(
         &node,
         &format!(
-            "#!/bin/sh\nif [ \"$1\" = --version ]; then echo {version}; exit 0; fi\nexec \"$@\"\n"
+            "#!/bin/sh\nif [ \"$1\" = --version ]; then echo {version}; exit 0; fi\nexec /bin/sh \"$@\"\n"
         ),
     );
     node
@@ -102,16 +96,19 @@ pub fn node(bin: &Path, version: &str) -> PathBuf {
 
 /// Um npm falso em `bin/npm`. Grava os argumentos, um por linha, em `bin/npm.args` e o ambiente
 /// em `bin/npm.env`, e instala no `--prefix` um pacote do Claude Agent cujo executável roda
-/// `launcher`.
+/// `launcher`, que fica em `bin/npm.launcher`.
 pub fn npm(bin: &Path, launcher: &str) -> PathBuf {
     let npm = bin.join("npm");
+    std::fs::create_dir_all(bin).unwrap();
+    std::fs::write(bin.join("npm.launcher"), launcher).unwrap();
     let package = "\"$prefix/node_modules/@agentclientprotocol/claude-agent-acp\"";
-    executable(
+    known_executable(
         &npm,
         &format!(
             r#"#!/bin/sh
-printf '%s\n' "$@" > '{bin}/npm.args'
-env > '{bin}/npm.env'
+bin="$(dirname "$0")"
+printf '%s\n' "$@" > "$bin/npm.args"
+env > "$bin/npm.env"
 prefix=''
 while [ $# -gt 0 ]; do
   if [ "$1" = --prefix ]; then prefix="$2"; fi
@@ -119,11 +116,9 @@ while [ $# -gt 0 ]; do
 done
 mkdir -p {package}/dist
 printf '%s' '{{"name":"@agentclientprotocol/claude-agent-acp","bin":{{"claude-agent-acp":"dist/index.js"}}}}' > {package}/package.json
-cat > {package}/dist/index.js <<'LAUNCHER'
-{launcher}LAUNCHER
+cp "$bin/npm.launcher" {package}/dist/index.js
 chmod 755 {package}/dist/index.js
 "#,
-            bin = bin.display(),
         ),
     );
     npm

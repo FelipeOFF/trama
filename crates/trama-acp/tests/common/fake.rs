@@ -2,6 +2,7 @@
 //! mensagens que ele recebeu.
 
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -227,6 +228,15 @@ impl FakeAgent {
             env!("CARGO_BIN_EXE_trama-acp-fake-agent"),
             self.dir.path().display(),
         )
+    }
+
+    /// Um executável que sobe o agente falso com estes roteiros, sem esperar a varredura do
+    /// `XProtect`: um symlink na pasta dos roteiros para o lançador conhecido.
+    pub fn known_launcher(&self) -> PathBuf {
+        let launcher = self.dir.path().join("claude-agent-acp");
+        let binary = Path::new(env!("CARGO_BIN_EXE_trama-acp-fake-agent"));
+        super::xprotect::known_executable(&launcher, &super::xprotect::fake_agent_launcher(binary));
+        launcher
     }
 
     /// Os processos que subiram até agora, em ordem.

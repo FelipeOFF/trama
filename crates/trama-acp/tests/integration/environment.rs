@@ -7,10 +7,10 @@ use crate::common;
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use common::within;
+use common::xprotect::known_executable;
 use tempfile::TempDir;
 use trama_acp::login_shell_environment;
 
@@ -18,13 +18,8 @@ use trama_acp::login_shell_environment;
 /// num ambiente conhecido, como o login shell da pessoa montaria.
 fn fake_shell(dir: &TempDir, body: &str) -> PathBuf {
     let path = dir.path().join("shell");
-    let args = dir.path().join("args");
-    let script = format!(
-        "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n{body}\n",
-        args.display()
-    );
-    std::fs::write(&path, script).unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let script = format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$(dirname \"$0\")/args\"\n{body}\n");
+    known_executable(&path, &script);
     path
 }
 

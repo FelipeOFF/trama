@@ -10,6 +10,7 @@ use crate::common;
 use std::fs;
 
 use common::anthropic::{message_end, message_start, text_block};
+use common::xprotect;
 use common::{Env, KEY, Reply, TestServer, finish, tool_use_block, without_agent};
 use serde_json::{Value, json};
 use trama_core::{ContentBlock, HookNoticeKind, StopReason, ThreadId, TurnState};
@@ -151,11 +152,7 @@ async fn a_hook_notice_shows_and_keeps_no_vault_value() {
         ),
     )
     .unwrap();
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
-    }
-    let command = format!("'{}'", hook.display());
+    let command = xprotect::bash(&hook);
     settings(
         &env,
         &json!({ "hooks": { "PreToolUse": [{
@@ -306,12 +303,10 @@ async fn a_secret_set_by_another_process_is_redacted_from_the_next_prompt() {
 async fn a_value_from_1password_or_from_the_environment_is_redacted_once_resolved() {
     let server = TestServer::start().await;
     let dir = tempfile::tempdir().unwrap();
-    let op = dir.path().join("op");
-    fs::write(&op, "#!/bin/sh\nprintf 'ghp_do_1password_123'\n").unwrap();
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&op, fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    xprotect::known_executable(
+        &dir.path().join("op"),
+        "#!/bin/sh\nprintf 'ghp_do_1password_123'\n",
+    );
     let base_url = server.base_url();
     let path = dir.path().display().to_string();
     let env = Env::with(&server, move |options| {

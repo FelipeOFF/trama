@@ -14,6 +14,7 @@ use std::fs;
 use std::path::Path;
 
 use common::mcp::instance_settings;
+use common::xprotect;
 use common::{Env, TestServer, without_agent};
 use serde_json::{Value, json};
 use trama_runtime::secrets::SecretName;
@@ -404,16 +405,10 @@ async fn allowing_a_secret_outside_a_workspace_is_refused() {
 async fn a_1password_reference_is_read_once_until_the_vault_refreshes_its_values() {
     let server = TestServer::start().await;
     let bin = tempfile::tempdir().unwrap();
-    let script = bin.path().join("op");
-    fs::write(
-        &script,
+    xprotect::known_executable(
+        &bin.path().join("op"),
         "#!/bin/sh\necho \"$3\" >> \"$(dirname \"$0\")/calls\"\nprintf 'do-1password-123'\n",
-    )
-    .unwrap();
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    );
     let path = bin.path().display().to_string();
     let env = with_env(&server, &[("PATH", &path)]).await;
     keep(&env, "OP_TOKEN", "op://Dev/Servidor/token").await;
@@ -454,12 +449,12 @@ async fn a_1password_reference_is_read_once_until_the_vault_refreshes_its_values
 
 /// Uma pasta de `PATH` com um `op` que falha com este stderr, ou sem `op` nenhum.
 fn op_bin(failure: Option<&str>) -> tempfile::TempDir {
-    use std::os::unix::fs::PermissionsExt;
     let bin = tempfile::tempdir().unwrap();
     if let Some(stderr) = failure {
-        let script = bin.path().join("op");
-        fs::write(&script, format!("#!/bin/sh\necho '{stderr}' >&2\nexit 1\n")).unwrap();
-        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        xprotect::known_executable(
+            &bin.path().join("op"),
+            &format!("#!/bin/sh\necho '{stderr}' >&2\nexit 1\n"),
+        );
     }
     bin
 }

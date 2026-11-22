@@ -12,6 +12,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use common::MemoryKey;
+use common::xprotect;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use trama_core::WorkspaceId;
@@ -68,9 +69,8 @@ impl Vault {
     /// por sinal, e as outras falham como um item que não existe.
     fn fake_op(&self) {
         let bin = self.dir.path().join("bin");
-        let script = bin.join("op");
-        fs::write(
-            &script,
+        xprotect::known_executable(
+            &bin.join("op"),
             "#!/bin/sh\n\
              printf '%s\\n' \"$@\" > \"$(dirname \"$0\")/args\"\n\
              case \"$3\" in\n\
@@ -81,20 +81,13 @@ impl Vault {
                op://Erros/Sinal/token) kill -9 $$ ;;\n\
                *) echo \"[ERROR] \\\"$3\\\" isn't an item.\" >&2; exit 1 ;;\n\
              esac\n",
-        )
-        .unwrap();
-        make_executable(&script);
+        );
     }
 
     /// Os argumentos que o `op` falso recebeu.
     fn op_args(&self) -> String {
         fs::read_to_string(self.dir.path().join("bin").join("args")).unwrap()
     }
-}
-
-fn make_executable(path: &Path) {
-    use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
 }
 
 fn name(text: &str) -> SecretName {
@@ -467,7 +460,9 @@ async fn without_op_or_with_op_failing_the_error_says_what_to_do() {
     let quiet = secrets.resolve(&name("CALADO")).await.unwrap_err();
     let binary = secrets.resolve(&name("BINARIO")).await.unwrap_err();
     let killed = secrets.resolve(&name("SINAL")).await.unwrap_err();
-    fs::write(vault.dir.path().join("bin").join("op"), "#!/nao/existe\n").unwrap();
+    let op = vault.dir.path().join("bin").join("op");
+    fs::remove_file(&op).unwrap();
+    xprotect::known_executable(&op, "#!/nao/existe\n");
     let broken = secrets.resolve(&name("OUTRO")).await.unwrap_err();
 
     assert!(
