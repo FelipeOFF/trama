@@ -5,13 +5,15 @@
 //! `ChatGPT` e os providers custom, usa o modelo padrão: o da setting `model`, se o provider dele
 //! aceita, senão o do catálogo do primeiro provider com credencial que aceita.
 
-use trama_core::{ContentBlock, ModelRef, StopReason};
+use trama_core::{ContentBlock, ModelRef, StopReason, ThreadId};
+use trama_db::RequestRound;
 use trama_llm::{Outcome, Request, StreamEvent};
 
 use crate::Settings;
 use crate::model::{self, MODEL_SETTING, ModelSpec, TurnModel};
 use crate::providers::{self, DefaultModel};
 use crate::runtime::Inner;
+use crate::usage::{self, Requested};
 use crate::{RuntimeError, thread_title::SentModel};
 
 /// O modelo do pedido auxiliar de uma thread no modelo `sent`: o dela, se o provider dele aceita
@@ -71,18 +73,51 @@ pub async fn prepared(
         .map_err(|failure| failure.api_error()))
 }
 
+/// De onde sai um pedido auxiliar, para o registro de uso: a thread e, quando ele sai de um
+/// turno, a rodada.
+#[derive(Debug, Clone, Copy)]
+pub struct Origin {
+    pub thread: Option<ThreadId>,
+    pub round: Option<RequestRound>,
+}
+
 /// Manda o pedido e devolve os blocos da resposta, que precisa terminar por conta própria; senão,
-/// o motivo.
-pub async fn answer(model: &TurnModel, request: Request) -> Result<Vec<ContentBlock>, String> {
+/// o motivo. Cada tentativa que o provider mediu fica no registro de uso com o `purpose` do
+/// pedido, também quando ele falha depois de o provider informar o uso (J24, J26).
+pub async fn answer(
+    inner: &Inner,
+    origin: Origin,
+    model: &TurnModel,
+    request: Request,
+) -> Result<Vec<ContentBlock>, String> {
+    let requested = Requested {
+        thread: origin.thread,
+        round: origin.round,
+        purpose: request.purpose,
+        access_provider: model.provider_id.to_string(),
+        model_provider: None,
+        model: request.model.clone(),
+        requested_ttl: request.prompt_cache.map(|cache| cache.ttl),
+        requested_at: inner.clock.now(),
+    };
     let mut stream = model
         .provider
         .stream(request, trama_llm::CancellationToken::new());
+    let mut attempts = Vec::new();
     let mut end = None;
     while let Some(event) = stream.next().await {
-        if let StreamEvent::End(last) = event {
-            end = Some(last);
+        match event {
+            StreamEvent::Retrying { usage, .. } => attempts.extend(usage),
+            StreamEvent::End(last) => {
+                attempts.clone_from(&last.attempts);
+                end = Some(last);
+            }
+            _ => {}
         }
     }
+    usage::record(inner, requested, &attempts)
+        .await
+        .map_err(|error| format!("não foi possível gravar o uso do pedido: {error}"))?;
     let end = end.ok_or_else(|| "o stream parou sem o fim".to_owned())?;
     match end.outcome {
         Outcome::Completed {

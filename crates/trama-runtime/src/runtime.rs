@@ -536,13 +536,15 @@ impl Runtime {
         } else {
             let turn_settings = TurnSettings::read(&settings)?;
             Prepared::Provider(
-                model::prepare(
-                    &self.inner.providers,
-                    &settings,
-                    &chosen.spec,
-                    chosen.listed.clone(),
-                )
-                .await?,
+                Box::new(
+                    model::prepare(
+                        &self.inner.providers,
+                        &settings,
+                        &chosen.spec,
+                        chosen.listed.clone(),
+                    )
+                    .await?,
+                ),
                 turn_settings,
             )
         };
@@ -831,8 +833,10 @@ type PromptModel = (ModelRef, Option<Prepared>, Vec<ContentBlock>);
 fn sent_model(prepared: Option<&Prepared>) -> Option<SentModel> {
     match prepared {
         Some(Prepared::Agent(_)) => None,
-        Some(Prepared::Provider(Ok(ready), _)) => Some(SentModel::Ready(ready.clone())),
-        Some(Prepared::Provider(Err(_), _)) => Some(SentModel::Unusable),
+        Some(Prepared::Provider(model, _)) => Some(match model.as_ref() {
+            Ok(ready) => SentModel::Ready(ready.clone()),
+            Err(_) => SentModel::Unusable,
+        }),
         // Sem o modelo pronto, o pedido confere nas settings se a thread é de um agente.
         None => Some(SentModel::Unprepared),
     }

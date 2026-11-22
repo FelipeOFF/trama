@@ -9,12 +9,14 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
-use trama_core::{ContentBlock, Message, MessageId, ModelRef, Role, ThreadId, TurnId};
+use trama_core::{ContentBlock, Message, MessageId, ModelRef, Purpose, Role, ThreadId, TurnId};
+use trama_db::RequestRound;
 use trama_hooks::{PromptRequest, PromptSource};
 use trama_llm::{Intent, Request};
 
-use crate::auxiliary;
+use crate::auxiliary::{self, Origin};
 use crate::model::{ModelSpec, TurnModel};
 use crate::runtime::Inner;
 use crate::thread_title::SentModel;
@@ -40,6 +42,9 @@ pub struct HookModel {
     model: ModelRef,
     /// O que o turno ou o envio já prepararam dele.
     known: SentModel,
+    /// O turno que dispara os hooks e a rodada em curso dele; nenhum antes de o turno existir, como
+    /// no `UserPromptSubmit`.
+    turn: Option<(TurnId, Arc<AtomicU32>)>,
 }
 
 impl std::fmt::Debug for HookModel {
@@ -68,7 +73,15 @@ impl HookModel {
             thread,
             model,
             known,
+            turn: None,
         }
+    }
+
+    /// O mesmo modelo, para os hooks do turno `turn`, que está na rodada de `round`.
+    #[must_use]
+    pub fn in_turn(mut self, turn: TurnId, round: Arc<AtomicU32>) -> Self {
+        self.turn = Some((turn, round));
+        self
     }
 
     /// A interface com que os hooks `prompt` pedem a decisão ao modelo.
@@ -104,8 +117,16 @@ impl HookModel {
         asked.system = Some(request.system);
         asked.thinking = model.model.thinking_off();
         asked.intent = Intent::Summary;
+        asked.purpose = Purpose::HookPrompt;
         asked.thread = Some(self.thread);
-        let content = auxiliary::answer(&model, asked).await?;
+        let origin = Origin {
+            thread: Some(self.thread),
+            round: self.turn.as_ref().map(|(turn, round)| RequestRound {
+                turn: *turn,
+                index: round.load(Ordering::Relaxed),
+            }),
+        };
+        let content = auxiliary::answer(&self.inner, origin, &model, asked).await?;
         Ok(auxiliary::text(&content))
     }
 

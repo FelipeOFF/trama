@@ -3,6 +3,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use tokio::sync::mpsc;
@@ -10,7 +11,7 @@ use tokio::time::MissedTickBehavior;
 use trama_core::{
     CompactionContent, FailureCategory, StopReason, Timestamp, TokenUsage, Turn, TurnState,
 };
-use trama_db::TurnReply;
+use trama_db::{RequestRound, TurnReply};
 use trama_extensions::HookCatalog;
 use trama_llm::{
     CancellationToken, EventStream, Failure, Outcome, PromptCache, StreamEnd, StreamEvent,
@@ -65,6 +66,9 @@ pub struct TurnContext {
     pub model: TurnModel,
     /// O cache do prompt dos requests de conversa, relido das settings a cada rodada (J13, J34).
     pub prompt_cache: Option<PromptCache>,
+    /// A rodada em curso, a partir de 0, ou a última depois dela: o registro de uso dos pedidos que
+    /// saem durante o turno, como os dos hooks `prompt`, leva essa rodada.
+    pub round: Arc<AtomicU32>,
 }
 
 impl TurnContext {
@@ -100,7 +104,8 @@ impl TurnContext {
             self.turn.thread_id,
             self.turn.model.clone(),
             SentModel::Ready(self.model.clone()),
-        );
+        )
+        .in_turn(self.turn.id, Arc::clone(&self.round));
         Hooks::new(
             &self.inner,
             Arc::clone(&self.hooks),
@@ -110,6 +115,14 @@ impl TurnContext {
             Arc::clone(&self.hook_warnings),
         )
         .map(|hooks| hooks.with_mcp(self.mcp.clone()).with_model(&model))
+    }
+
+    /// A rodada em curso no registro de uso.
+    pub fn request_round(&self) -> RequestRound {
+        RequestRound {
+            turn: self.turn.id,
+            index: self.round.load(Ordering::Relaxed),
+        }
     }
 
     /// Manda o evento a quem acompanha o turno. Quem consome pode ter parado de ler; o turno

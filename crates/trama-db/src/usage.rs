@@ -85,6 +85,8 @@ pub fn start_tracking(tx: &Transaction<'_>, now: Timestamp) -> Result<(), DbErro
     Ok(())
 }
 
+/// Grava o request e o soma no dia. Um request de uma thread que ainda não nasceu, como o do hook
+/// `prompt` do primeiro prompt, fica sem a thread.
 fn record(tx: &Transaction<'_>, request: &RequestUsage) -> Result<(), DbError> {
     let usage = request.usage.resolved(request.requested_ttl);
     let split = usage.cache_write_split.unwrap_or_default();
@@ -100,7 +102,8 @@ fn record(tx: &Transaction<'_>, request: &RequestUsage) -> Result<(), DbError> {
          model_provider, model, input_tokens, output_tokens, cache_read_tokens,
          cache_write_5m_tokens, cache_write_1h_tokens, pricing_tier, requested_ttl, requested_at,
          local_day)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+         VALUES ((SELECT id FROM threads WHERE id = ?1), ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11,
+                 ?12, ?13, ?14, ?15, ?16, ?17)",
         params![
             request.thread.map(|thread| thread.as_bytes().to_vec()),
             request.round.map(|round| round.turn.as_bytes().to_vec()),

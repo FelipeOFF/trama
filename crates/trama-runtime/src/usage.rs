@@ -1,61 +1,97 @@
-//! O registro de uso dos requests de um turno de provider (J19, J20, J26, J41): cada tentativa
-//! que o provider mediu vira um registro, somado na tabela diária, no dia local do request.
+//! O registro de uso dos requests ao modelo (J19, J20, J24, J26, J41): cada tentativa que o
+//! provider mediu vira um registro, somado na tabela diária, no dia local do request. As rodadas
+//! da conversa e os pedidos auxiliares gravam pelo mesmo caminho, cada um com o seu `purpose`.
 
 use jiff::tz::TimeZone;
-use trama_core::{PricingTier, Purpose, Timestamp, TokenUsage};
+use trama_core::{CacheTtl, PricingTier, Purpose, ThreadId, Timestamp, TokenUsage};
 use trama_db::{RequestRound, RequestUsage};
 
 use crate::RuntimeError;
 use crate::round::TurnContext;
+use crate::runtime::Inner;
 
-/// Grava no registro as tentativas medidas de uma rodada que saiu em `requested_at` e devolve o
-/// uso delas somado, com as parcelas, para o uso do turno. Sem tentativa medida, não grava nada.
-pub async fn record_round(
-    context: &TurnContext,
-    round: u32,
-    requested_at: Timestamp,
+/// Quem fez um request medido e para quê: a thread e a rodada, quando há, o `purpose` e o
+/// provider e o modelo por onde ele saiu.
+#[derive(Debug, Clone)]
+pub struct Requested {
+    pub thread: Option<ThreadId>,
+    pub round: Option<RequestRound>,
+    pub purpose: Purpose,
+    /// O provider pelo qual o request saiu.
+    pub access_provider: String,
+    /// O vendor do modelo; sem ele, o dono pelo nome do modelo.
+    pub model_provider: Option<String>,
+    /// O id do modelo, com ou sem o sufixo `[...]`.
+    pub model: String,
+    /// O TTL de cache que o request pediu.
+    pub requested_ttl: Option<CacheTtl>,
+    /// Quando o request saiu.
+    pub requested_at: Timestamp,
+}
+
+/// Grava no registro as tentativas medidas de um request e devolve o uso delas somado, com as
+/// parcelas. Sem tentativa medida, não grava nada.
+pub async fn record(
+    inner: &Inner,
+    requested: Requested,
     attempts: &[TokenUsage],
 ) -> Result<Option<TokenUsage>, RuntimeError> {
     // Sem o detalhe do provider, a gravação conta no TTL que o request pediu (J41).
-    let requested_ttl = context.prompt_cache.map(|cache| cache.ttl);
     let attempts: Vec<_> = attempts
         .iter()
-        .map(|usage| usage.resolved(requested_ttl))
+        .map(|usage| usage.resolved(requested.requested_ttl))
         .collect();
     let Some(total) = attempts.iter().copied().reduce(TokenUsage::plus) else {
         return Ok(None);
     };
-    let turn = &context.turn;
-    let model = bare_model(&turn.model.model_id).to_owned();
-    let access = turn.model.provider_id.clone();
-    let vendor = model_vendor(&access, &model);
-    let local_day = local_day(requested_at, &context.inner.time_zone);
+    let model = bare_model(&requested.model).to_owned();
+    let vendor = requested
+        .model_provider
+        .unwrap_or_else(|| model_vendor(&requested.access_provider, &model));
+    let local_day = local_day(requested.requested_at, &inner.time_zone);
     let requests: Vec<_> = (0_u32..)
         .zip(attempts)
         .map(|(attempt, usage)| RequestUsage {
-            thread: Some(turn.thread_id),
-            round: Some(RequestRound {
-                turn: turn.id,
-                index: round,
-            }),
+            thread: requested.thread,
+            round: requested.round,
             attempt,
-            purpose: Purpose::Conversation,
-            access_provider: access.clone(),
+            purpose: requested.purpose,
+            access_provider: requested.access_provider.clone(),
             model_provider: vendor.clone(),
             model: model.clone(),
             usage,
             pricing_tier: PricingTier::Standard,
-            requested_ttl,
-            requested_at,
+            requested_ttl: requested.requested_ttl,
+            requested_at: requested.requested_at,
             local_day: local_day.clone(),
         })
         .collect();
-    context
-        .inner
+    inner
         .db
         .run(move |db| db.record_requests(&requests))
         .await?;
     Ok(Some(total))
+}
+
+/// Grava as tentativas medidas da rodada em curso da conversa, que saiu em `requested_at`, e
+/// devolve o uso delas somado, para o uso do turno.
+pub async fn record_round(
+    context: &TurnContext,
+    requested_at: Timestamp,
+    attempts: &[TokenUsage],
+) -> Result<Option<TokenUsage>, RuntimeError> {
+    let turn = &context.turn;
+    let requested = Requested {
+        thread: Some(turn.thread_id),
+        round: Some(context.request_round()),
+        purpose: Purpose::Conversation,
+        access_provider: turn.model.provider_id.clone(),
+        model_provider: None,
+        model: turn.model.model_id.clone(),
+        requested_ttl: context.prompt_cache.map(|cache| cache.ttl),
+        requested_at,
+    };
+    record(&context.inner, requested, attempts).await
 }
 
 /// A data de `at` no fuso `zone`, `AAAA-MM-DD` (J20).

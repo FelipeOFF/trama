@@ -14,14 +14,14 @@ use serde::Deserialize;
 use tokio::task::JoinSet;
 use trama_core::external::{ExternalBlock, ExternalContent, MessageKind};
 use trama_core::{
-    ContentBlock, Message, MessageId, ModelRef, QueuedMessage, Role, ThreadId, ThreadMetadata,
-    TurnId,
+    ContentBlock, Message, MessageId, ModelRef, Purpose, QueuedMessage, Role, ThreadId,
+    ThreadMetadata, TurnId,
 };
 use trama_db::{Db, DbError, Transcript};
 use trama_llm::{Intent, Request};
 
 use crate::agents;
-use crate::auxiliary;
+use crate::auxiliary::{self, Origin};
 use crate::compaction;
 use crate::model::TurnModel;
 use crate::runtime::Inner;
@@ -277,8 +277,13 @@ async fn ask(
     request.system = Some(INSTRUCTIONS.trim_end().to_owned());
     request.thinking = model.model.thinking_off();
     request.intent = Intent::Summary;
+    request.purpose = Purpose::Title;
     request.thread = Some(thread);
-    let content = auxiliary::answer(model, request)
+    let origin = Origin {
+        thread: Some(thread),
+        round: None,
+    };
+    let content = auxiliary::answer(inner, origin, model, request)
         .await
         .map_err(Failed::Request)?;
     parse(&content).ok_or(Failed::Reply)
