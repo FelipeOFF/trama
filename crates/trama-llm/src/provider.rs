@@ -118,8 +118,10 @@ impl Request {
     }
 }
 
-/// O cache do prompt que um request pede (J13, J34): o TTL e onde vão os marcadores. Só a
-/// família Messages o lê; os outros adapters ignoram a política.
+/// O cache do prompt que um request pede (J13, J14, J34): o TTL e onde vão os marcadores.
+///
+/// A família Messages põe os marcadores pelo modo; a Responses manda a `prompt_cache_key` da thread
+/// e do modelo, menos no Copilot. Os outros adapters ignoram a política.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct PromptCache {
     /// Quanto o cache gravado dura.

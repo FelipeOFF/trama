@@ -1,9 +1,11 @@
 //! O corpo do request na Responses API, o mesmo no SSE e no WebSocket (F23).
 
 use std::collections::HashSet;
+use std::fmt::Write as _;
 
 use crate::api_request::{ApiBlock as ContentBlock, ApiRequest};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use trama_core::{NativeCompaction, Reasoning, Role};
 
 use crate::{Effort, Thinking};
@@ -102,6 +104,9 @@ pub(super) fn body(request: &ApiRequest, dialect: Dialect) -> Value {
         body["tools"] = Value::Array(tools);
         body["tool_choice"] = Value::String(request.tool_choice.as_str().to_owned());
     }
+    if let Some(key) = prompt_cache_key(request, dialect) {
+        body["prompt_cache_key"] = Value::String(key);
+    }
     if let Some(tokens) = request.compact_at {
         body["context_management"] = json!([{
             "type": "compaction",
@@ -109,6 +114,33 @@ pub(super) fn body(request: &ApiRequest, dialect: Dialect) -> Value {
         }]);
     }
     body
+}
+
+/// O maior `prompt_cache_key` que a Responses aceita, em caracteres.
+const MAX_CACHE_KEY: usize = 64;
+
+/// A chave que roteia o request para o cache do prompt da thread no modelo (J14): o id da thread e
+/// o do modelo, para cada modelo ter o seu cache. O TTL não vai: a API não o recebe. Sem política,
+/// sem thread ou no Copilot, que fica sem cache (J34), não há chave.
+fn prompt_cache_key(request: &ApiRequest, dialect: Dialect) -> Option<String> {
+    let (Some(_), Some(thread)) = (request.prompt_cache, request.thread) else {
+        return None;
+    };
+    if dialect == Dialect::Copilot {
+        return None;
+    }
+    let key = format!("{thread}/{}", request.model);
+    if key.len() <= MAX_CACHE_KEY {
+        return Some(key);
+    }
+    // Um id de modelo longo passaria do limite: no lugar dele vai o começo do hash, que continua um
+    // por modelo.
+    let digest = Sha256::digest(request.model.as_bytes());
+    let hash = digest.iter().take(8).fold(String::new(), |mut hash, byte| {
+        let _ = write!(hash, "{byte:02x}");
+        hash
+    });
+    Some(format!("{thread}/{hash}"))
 }
 
 /// O item `compaction` que abre o `input`, quando o começo da conversa já foi compactado pela
