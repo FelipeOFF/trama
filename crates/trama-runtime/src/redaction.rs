@@ -1,5 +1,6 @@
-//! As regras da redação que vêm das settings (J16 b, J18, J39): os padrões da pessoa em
-//! `redaction.patterns`, o `redaction.allow` e o `redaction.sources.patterns`.
+//! As regras da redação que vêm das settings (J16, J18, J39): os padrões da pessoa em
+//! `redaction.patterns`, o `redaction.allow` e o liga e desliga das fontes em
+//! `redaction.sources.*`.
 //!
 //! O `redaction.allow` e o `redaction.sources.*` só valem na instância: o schema recusa o arquivo
 //! do workspace que os traz. O `redaction.patterns` vale nos dois arquivos, e a leitura soma as
@@ -10,13 +11,18 @@
 //! que roda turnos de mais de um workspace, os padrões do workspace de cada um ficam guardados e
 //! valem para todos: um trecho a mais redigido, nunca um a menos.
 
+mod names;
+mod sources;
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
 use serde::Deserialize;
 use serde_json::Value;
-use trama_core::redaction::{Allowed, Pattern, Rules};
+use trama_core::redaction::{Allowed, Pattern, Rules, Source};
+
+pub use sources::DiskSources;
 
 use crate::{Settings, SettingsError, SettingsScope};
 
@@ -26,6 +32,10 @@ pub const PATTERNS_SETTING: &str = "redaction.patterns";
 pub const ALLOW_SETTING: &str = "redaction.allow";
 /// O liga e desliga dos padrões embutidos (`redaction.sources.patterns`).
 pub const BUILTIN_PATTERNS_SETTING: &str = "redaction.sources.patterns";
+
+/// O liga e desliga de cada fonte de valores com nome, pela chave.
+const SOURCE_SETTINGS: [(&str, Source); 1] =
+    [("redaction.sources.checkout_files", Source::Checkout)];
 
 /// Um padrão de `redaction.patterns`, como está no arquivo.
 #[derive(Debug, Deserialize)]
@@ -59,6 +69,12 @@ impl WorkspacePatterns {
         let builtin = settings
             .get::<bool>(BUILTIN_PATTERNS_SETTING)?
             .unwrap_or(true);
+        let mut off = Vec::new();
+        for (key, source) in SOURCE_SETTINGS {
+            if !settings.get::<bool>(key)?.unwrap_or(true) {
+                off.push(source);
+            }
+        }
         let mut instance = Vec::new();
         let mut workspace = Vec::new();
         for (scope, file, value) in settings.each_file(PATTERNS_SETTING) {
@@ -78,7 +94,8 @@ impl WorkspacePatterns {
             .with_builtin(builtin)
             .with_patterns(instance)
             .with_patterns(workspaces)
-            .allowing(allowed))
+            .allowing(allowed)
+            .without_sources(off))
     }
 }
 

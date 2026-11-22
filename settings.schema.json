@@ -430,6 +430,11 @@
           "additionalProperties": false,
           "description": "O liga e desliga das fontes da redação.",
           "properties": {
+            "checkout_files": {
+              "type": ["boolean", "null"],
+              "default": true,
+              "description": "Redige os valores dos arquivos do checkout cujo nome é de segredo, cada um como `[redacted:NOME]`, com o nome da variável. Entram o `.env` e os `.env.<qualquer coisa>` (como `.env.local` e `.env.production`) e a tabela `[env]` do `mise.toml`, da raiz do checkout e da raiz de cada repositório que a thread enxerga; as outras tabelas do `mise.toml` ficam de fora. Um nome é de segredo quando, separado em palavras (snake_case, kebab-case ou camelCase, sem diferenciar maiúsculas), tem `key`, `keys`, `token`, `tokens`, `secret`, `secrets`, `password`, `passwd`, `auth`, `authorization`, `credential`, `credentials`, `private` ou `access`: `GITHUB_TOKEN`, `AWS_SECRET_ACCESS_KEY` e `DB_PASSWORD` entram; `PORT`, `DEBUG` e `NODE_ENV` não. Um valor com menos de 8 caracteres não é redigido. Os arquivos são relidos pela data de modificação no começo de cada turno e de cada envio: um valor novo vale dali em diante, e um valor ou um arquivo apagado sai. Uma linha do `.env` que não se lê fica de fora, e as outras entram; um `mise.toml` que não se lê fica de fora inteiro."
+            },
             "patterns": {
               "type": ["boolean", "null"],
               "default": true,

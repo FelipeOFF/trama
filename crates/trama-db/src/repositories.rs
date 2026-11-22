@@ -311,23 +311,34 @@ impl Db {
     pub fn thread_scope(&self, thread: ThreadId) -> Result<ThreadScope, DbError> {
         self.read(|tx| {
             let thread = load_thread(tx, thread)?;
-            let (root, workspace_root, repository): (String, bool, Option<Vec<u8>>) = tx
-                .query_row(
-                    "SELECT root_path, workspace_root, repository_id FROM checkouts WHERE id = ?1",
-                    [thread.checkout_id.as_bytes()],
-                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-                )?;
-            let repository = repository
-                .map(|bytes| RepositoryId::from_bytes(&bytes))
-                .transpose()?;
-            let repositories = listed(tx, thread.workspace_id)?
-                .into_iter()
-                .filter(|listed| workspace_root || Some(listed.repository.id) == repository)
-                .collect();
-            Ok(ThreadScope {
-                root: PathBuf::from(root),
-                repositories,
-            })
+            scope(tx, thread.checkout_id)
         })
     }
+
+    /// O escopo de uma thread no checkout, como em [`Db::thread_scope`].
+    pub fn checkout_scope(&self, checkout: CheckoutId) -> Result<ThreadScope, DbError> {
+        self.read(|tx| scope(tx, checkout))
+    }
+}
+
+/// O que uma thread no checkout enxerga.
+fn scope(tx: &Transaction<'_>, checkout: CheckoutId) -> Result<ThreadScope, DbError> {
+    let (root, workspace_root, repository, workspace): (String, bool, Option<Vec<u8>>, Vec<u8>) =
+        tx.query_row(
+            "SELECT root_path, workspace_root, repository_id, workspace_id FROM checkouts \
+             WHERE id = ?1",
+            [checkout.as_bytes()],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )?;
+    let repository = repository
+        .map(|bytes| RepositoryId::from_bytes(&bytes))
+        .transpose()?;
+    let repositories = listed(tx, WorkspaceId::from_bytes(&workspace)?)?
+        .into_iter()
+        .filter(|listed| workspace_root || Some(listed.repository.id) == repository)
+        .collect();
+    Ok(ThreadScope {
+        root: PathBuf::from(root),
+        repositories,
+    })
 }

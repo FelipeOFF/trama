@@ -39,6 +39,32 @@ pub(super) fn parse(text: &str) -> Result<Vec<Assignment>, Invalid> {
     }
 }
 
+/// As atribuições que se leem, em ordem, como em [`parse`]: uma linha que não se lê fica de fora,
+/// e a leitura segue na linha seguinte. É a leitura da redação dos `.env*` do checkout (J16 c).
+pub fn readable(text: &str) -> Vec<(String, String)> {
+    let mut cursor = Cursor {
+        rest: text.strip_prefix('\u{feff}').unwrap_or(text),
+        line: 1,
+    };
+    let mut assignments = Vec::new();
+    loop {
+        cursor.skip_while(char::is_whitespace);
+        match cursor.peek() {
+            None => return assignments,
+            Some('#') => cursor.skip_line(),
+            Some(_) => {
+                let before = cursor;
+                if let Ok(read) = assignment(&mut cursor) {
+                    assignments.push((read.name.as_str().to_owned(), read.value));
+                } else {
+                    cursor = before;
+                    cursor.skip_line();
+                }
+            }
+        }
+    }
+}
+
 fn assignment(cursor: &mut Cursor<'_>) -> Result<Assignment, Invalid> {
     let line = cursor.line;
     let invalid = |message: String| Invalid { line, message };
@@ -127,6 +153,7 @@ const fn inline_space(character: char) -> bool {
 }
 
 /// O que falta ler do arquivo e a linha onde ele começa.
+#[derive(Clone, Copy)]
 struct Cursor<'a> {
     rest: &'a str,
     line: usize,

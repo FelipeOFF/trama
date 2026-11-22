@@ -9,6 +9,8 @@ use std::sync::{Arc, LazyLock};
 
 use regex::Regex;
 
+use super::Source;
+
 /// Um padrão de token: o tipo, que vira o `<tipo>` de `[redacted:<tipo>]`, e a regex. Cada trecho
 /// que a regex casa é redigido inteiro.
 #[derive(Clone)]
@@ -170,6 +172,8 @@ pub struct Rules {
     builtin: bool,
     patterns: Vec<Pattern>,
     allowed: BTreeSet<Allowed>,
+    /// As fontes de valores com nome desligadas (`redaction.sources.*`).
+    off: BTreeSet<Source>,
 }
 
 impl Default for Rules {
@@ -178,6 +182,7 @@ impl Default for Rules {
             builtin: true,
             patterns: Vec::new(),
             allowed: BTreeSet::new(),
+            off: BTreeSet::new(),
         }
     }
 }
@@ -209,9 +214,24 @@ impl Rules {
         self
     }
 
-    /// Se o valor com nome de uma fonte fora do cofre deixa de ser redigido.
-    pub(super) fn frees_name(&self, name: &str) -> bool {
-        self.allowed.contains(&Allowed::Name(name.to_owned()))
+    /// As regras com os valores destas fontes fora da redação, além das que já estão
+    /// (`redaction.sources.*`).
+    #[must_use]
+    pub fn without_sources(mut self, sources: impl IntoIterator<Item = Source>) -> Self {
+        self.off.extend(sources);
+        self
+    }
+
+    /// Se os valores da fonte são redigidos.
+    pub fn covers(&self, source: Source) -> bool {
+        !self.off.contains(&source)
+    }
+
+    /// Se o valor com nome da fonte deixa de ser redigido: a fonte desligada ou, fora do cofre,
+    /// o nome liberado.
+    pub(super) fn frees(&self, source: Source, name: &str) -> bool {
+        !self.covers(source)
+            || (source != Source::Vault && self.allowed.contains(&Allowed::Name(name.to_owned())))
     }
 
     /// Os padrões que valem, na ordem de conferência: os embutidos e depois os da pessoa, sem os

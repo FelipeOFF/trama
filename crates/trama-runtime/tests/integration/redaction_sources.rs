@@ -1,0 +1,276 @@
+//! As fontes de valores com nome da redação pela API do runtime (J16 c a e, J39): os `.env*` e o
+//! `mise.toml` do checkout e dos repositórios dele, as variáveis do ambiente do processo dadas pelo
+//! seam de ambiente e os arquivos de credencial da pasta home temporária. Cada valor sai como
+//! `[redacted:NOME]` do transcript e do request ao modelo, e cada fonte se desliga nas settings
+//! da instância.
+//!
+//! Os valores são falsos e não casam com os padrões de token embutidos.
+
+// Asserções e preparação de fixtures devem falhar imediatamente no teste.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stderr)]
+
+use crate::common;
+
+use std::fs;
+use std::path::Path;
+
+use common::anthropic::{message_end, message_start, text_block};
+use common::{Env, Reply, TestServer, finish, tool_use_block};
+use serde_json::{Value, json};
+use trama_core::{StopReason, ThreadId, TurnState};
+use trama_runtime::{Prompt, TurnHandle};
+
+fn answer(text: &str) -> Reply {
+    Reply::sse(message_start("msg_1", 10) + &text_block(0, &[text]) + &message_end("end_turn", 1))
+}
+
+fn tool_call(name: &str, input: &Value) -> Reply {
+    Reply::sse(
+        message_start("msg_1", 10)
+            + &tool_use_block(0, "toolu_1", name, input)
+            + &message_end("tool_use", 5),
+    )
+}
+
+/// Um comando do terminal que mostra o que o modelo vê.
+fn terminal(command: &str) -> Reply {
+    tool_call("terminal", &json!({ "command": command }))
+}
+
+/// O transcript da thread, como outro processo o leria, num texto só.
+fn transcript(env: &Env, thread: ThreadId) -> String {
+    format!(
+        "{:?}",
+        env.other_connection().load_transcript(thread).unwrap()
+    )
+}
+
+/// Todos os requests que o provider recebeu, num texto só.
+fn sent(server: &TestServer) -> String {
+    server
+        .requests()
+        .iter()
+        .map(|request| String::from_utf8_lossy(&request.body).into_owned())
+        .collect()
+}
+
+fn write(path: &Path, text: &str) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, text).unwrap();
+}
+
+fn instance_settings(env: &Env, settings: &Value) {
+    fs::write(env.runtime.instance().settings(), settings.to_string()).unwrap();
+}
+
+/// Uma pasta com `.git` direto nela, que o Trama reconhece como repositório.
+fn repository(dir: &Path) {
+    fs::create_dir_all(dir.join(".git")).unwrap();
+}
+
+/// Confere que cada valor saiu do texto, que cada marcador entrou e que cada texto que fica
+/// continua.
+fn assert_redacted(text: &str, gone: &[&str], markers: &[&str], kept: &[&str]) {
+    for value in gone {
+        assert!(!text.contains(value), "{value} vazou: {text}");
+    }
+    for marker in markers {
+        assert!(text.contains(marker), "falta {marker}: {text}");
+    }
+    for value in kept {
+        assert!(text.contains(value), "{value} sumiu: {text}");
+    }
+}
+
+/// Manda o prompt à thread e espera o turno acabar.
+async fn prompt(env: &Env, thread: ThreadId, text: &str) {
+    let handle: TurnHandle = env
+        .runtime
+        .prompt_thread(thread, Prompt::text(text))
+        .await
+        .unwrap()
+        .started()
+        .unwrap();
+    finish(handle).await;
+}
+
+const ROOT_ENV: &str = "\
+# o .env da raiz
+GITHUB_TOKEN=valor-do-token-raiz
+DB_PASSWORD=\"senha-do-banco-raiz\"
+PORT=porta-comprida-3000
+NODE_ENV=producao-comprida
+SHORT_KEY=curta
+esta linha não se lê
+export stripeApiKey='chave-camel-da-raiz'
+";
+
+const API_ENV: &str = "AWS_SECRET_ACCESS_KEY=segredo-aws-da-api\nDEBUG=depuracao-comprida\n";
+
+const WEB_MISE: &str = r#"
+[env]
+SENTRY_AUTH_TOKEN = "token-do-sentry-web"
+sentry-private-dsn = "dsn-privado-do-web"
+DEBUG = "depuracao-do-mise"
+
+[settings]
+api_key = "fora-da-tabela-env"
+"#;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_secret_values_of_the_env_files_and_mise_toml_of_each_repository_leave_the_thread() {
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    let dir = env.project();
+    write(&dir.join(".env"), ROOT_ENV);
+    repository(&dir.join("api"));
+    write(&dir.join("api/.env.local"), API_ENV);
+    repository(&dir.join("web"));
+    write(&dir.join("web/mise.toml"), WEB_MISE);
+    server.reply(terminal("cat .env api/.env.local web/mise.toml"));
+    server.reply(answer("Lido."));
+
+    let (_, outcome) = finish(env.start("Leia os arquivos").await).await;
+
+    assert_eq!(
+        outcome.turn.state,
+        TurnState::Completed {
+            stop: StopReason::EndTurn
+        }
+    );
+    let gone = [
+        "valor-do-token-raiz",
+        "senha-do-banco-raiz",
+        "chave-camel-da-raiz",
+        "segredo-aws-da-api",
+        "token-do-sentry-web",
+        "dsn-privado-do-web",
+    ];
+    let markers = [
+        "GITHUB_TOKEN=[redacted:GITHUB_TOKEN]",
+        "DB_PASSWORD=\\\"[redacted:DB_PASSWORD]\\\"",
+        "[redacted:stripeApiKey]",
+        "AWS_SECRET_ACCESS_KEY=[redacted:AWS_SECRET_ACCESS_KEY]",
+        "[redacted:SENTRY_AUTH_TOKEN]",
+        "[redacted:sentry-private-dsn]",
+    ];
+    let kept = [
+        "porta-comprida-3000",
+        "producao-comprida",
+        "SHORT_KEY=curta",
+        "depuracao-comprida",
+        "depuracao-do-mise",
+        "fora-da-tabela-env",
+    ];
+    let thread = transcript(&env, outcome.turn.thread_id);
+    assert_redacted(&thread, &gone, &markers, &kept);
+    assert_redacted(&sent(&server), &gone, &markers, &kept);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_to_the_env_file_counts_from_the_next_turn_and_a_removed_value_leaves_the_set() {
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    let file = env.project().join(".env");
+    write(&file, "API_TOKEN=valor-antigo-do-token\n");
+    for _ in 0..3 {
+        server.reply(answer("Visto."));
+    }
+
+    let first = env.start("primeiro valor-antigo-do-token").await;
+    let thread = first.thread();
+    finish(first).await;
+    write(
+        &file,
+        "API_TOKEN=valor-novo-e-mais-comprido\nOTHER_SECRET=outro-segredo-novo\n",
+    );
+    prompt(
+        &env,
+        thread,
+        "segundo valor-antigo-do-token valor-novo-e-mais-comprido outro-segredo-novo",
+    )
+    .await;
+    fs::remove_file(&file).unwrap();
+    prompt(&env, thread, "terceiro valor-novo-e-mais-comprido").await;
+
+    let kept = transcript(&env, thread);
+    assert!(kept.contains("primeiro [redacted:API_TOKEN]"), "{kept}");
+    assert!(
+        kept.contains("segundo valor-antigo-do-token [redacted:API_TOKEN] [redacted:OTHER_SECRET]"),
+        "{kept}"
+    );
+    assert!(
+        kept.contains("terceiro valor-novo-e-mais-comprido"),
+        "{kept}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_mise_toml_that_does_not_parse_stays_out_and_the_env_file_still_counts() {
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    let dir = env.project();
+    write(&dir.join(".env"), "API_TOKEN=valor-do-env-valido\n");
+    write(
+        &dir.join("mise.toml"),
+        "[env]\nMISE_TOKEN = \"valor-do-mise-quebrado\"\n[env\n",
+    );
+    server.reply(answer("Visto."));
+
+    let (_, outcome) = finish(
+        env.start("valor-do-env-valido valor-do-mise-quebrado")
+            .await,
+    )
+    .await;
+
+    assert_eq!(
+        outcome.turn.state,
+        TurnState::Completed {
+            stop: StopReason::EndTurn
+        }
+    );
+    let kept = transcript(&env, outcome.turn.thread_id);
+    assert!(
+        kept.contains("[redacted:API_TOKEN] valor-do-mise-quebrado"),
+        "{kept}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn without_the_checkout_files_source_or_with_the_name_allowed_the_value_stays() {
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    write(
+        &env.project().join(".env"),
+        "API_TOKEN=valor-do-token-livre\nDEBUG_TOKEN=valor-do-token-de-debug\n",
+    );
+    for _ in 0..3 {
+        server.reply(answer("Visto."));
+    }
+    let both = "valor-do-token-livre valor-do-token-de-debug";
+
+    let first = env.start(&format!("primeiro {both}")).await;
+    let thread = first.thread();
+    finish(first).await;
+    instance_settings(
+        &env,
+        &json!({ "redaction": { "allow": ["env:DEBUG_TOKEN"] } }),
+    );
+    prompt(&env, thread, &format!("segundo {both}")).await;
+    instance_settings(
+        &env,
+        &json!({ "redaction": { "sources": { "checkout_files": false } } }),
+    );
+    prompt(&env, thread, &format!("terceiro {both}")).await;
+
+    let kept = transcript(&env, thread);
+    assert!(
+        kept.contains("primeiro [redacted:API_TOKEN] [redacted:DEBUG_TOKEN]"),
+        "{kept}"
+    );
+    assert!(
+        kept.contains("segundo [redacted:API_TOKEN] valor-do-token-de-debug"),
+        "{kept}"
+    );
+    assert!(kept.contains(&format!("terceiro {both}")), "{kept}");
+}

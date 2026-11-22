@@ -13,7 +13,7 @@
 //! cada envio e antes de cada turno; um valor que o 1Password ou o ambiente dão entra nele na
 //! hora.
 
-mod dotenv;
+pub(crate) mod dotenv;
 pub mod expansion;
 mod onepassword;
 mod release;
