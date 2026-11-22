@@ -5,9 +5,9 @@
 //! `ChatGPT` e os providers custom, usa o modelo padrão: o da setting `model`, se o provider dele
 //! aceita, senão o do catálogo do primeiro provider com credencial que aceita.
 
-use trama_core::{ContentBlock, ModelRef, StopReason, ThreadId};
+use trama_core::{ContentBlock, ModelRef, StopReason, ThreadId, TokenUsage};
 use trama_db::RequestRound;
-use trama_llm::{Outcome, Request, StreamEvent};
+use trama_llm::{EventStream, Outcome, Request, StreamEnd, StreamEvent};
 
 use crate::Settings;
 use crate::model::{self, MODEL_SETTING, ModelSpec, TurnModel};
@@ -100,9 +100,26 @@ pub async fn answer(
         requested_ttl: request.prompt_cache.map(|cache| cache.ttl),
         requested_at: inner.clock.now(),
     };
-    let mut stream = model
+    let stream = model
         .provider
         .stream(request, trama_llm::CancellationToken::new());
+    let (end, attempts) = drain(stream).await;
+    usage::record(inner, requested, &attempts)
+        .await
+        .map_err(|error| format!("não foi possível gravar o uso do pedido: {error}"))?;
+    let end = end.ok_or_else(|| "o stream parou sem o fim".to_owned())?;
+    match end.outcome {
+        Outcome::Completed {
+            stop: StopReason::EndTurn | StopReason::StopSequence,
+        } => Ok(end.content),
+        Outcome::Failed(failure) => Err(failure.api_error()),
+        unfinished => Err(format!("o pedido terminou como {unfinished:?}")),
+    }
+}
+
+/// Lê o stream até o fim e devolve o fim, se ele veio, e o uso de cada tentativa que o provider
+/// mediu: o que o fim informou ou, sem fim, o das tentativas descartadas até ali.
+pub async fn drain(mut stream: EventStream) -> (Option<StreamEnd>, Vec<TokenUsage>) {
     let mut attempts = Vec::new();
     let mut end = None;
     while let Some(event) = stream.next().await {
@@ -115,17 +132,7 @@ pub async fn answer(
             _ => {}
         }
     }
-    usage::record(inner, requested, &attempts)
-        .await
-        .map_err(|error| format!("não foi possível gravar o uso do pedido: {error}"))?;
-    let end = end.ok_or_else(|| "o stream parou sem o fim".to_owned())?;
-    match end.outcome {
-        Outcome::Completed {
-            stop: StopReason::EndTurn | StopReason::StopSequence,
-        } => Ok(end.content),
-        Outcome::Failed(failure) => Err(failure.api_error()),
-        unfinished => Err(format!("o pedido terminou como {unfinished:?}")),
-    }
+    (end, attempts)
 }
 
 /// O texto dos blocos de texto da resposta, juntos.

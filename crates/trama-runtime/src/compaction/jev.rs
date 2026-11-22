@@ -15,14 +15,15 @@ use std::time::Duration;
 use serde::Deserialize;
 use trama_core::external;
 use trama_core::{
-    CompactionContent, CompactionMethod, ContentBlock, Message, RemovedCall, Role, TruncatedCall,
+    CompactionContent, CompactionMethod, ContentBlock, Message, Purpose, RemovedCall, Role,
+    TruncatedCall, Turn,
 };
 use trama_jev::{
     CallAction, CompactOptions, CompactResult, HttpTransport, JevClientOptions, JevError,
 };
 use trama_llm::credentials::{Credential, Credentials, ProviderId, Resolved};
 
-use super::{Compacted, Job, Method, Pending};
+use super::{Billed, Compacted, Job, Method, Pending};
 use crate::{Settings, SettingsError};
 
 /// A setting do método da compactação da thread: `reference`, o padrão, ou `jev`.
@@ -45,6 +46,9 @@ pub const JEV_SETTING: &str = "compaction.jev";
 
 /// A setting do prazo da resposta do System One, dentro de [`JEV_SETTING`].
 const TIMEOUT_SETTING: &str = "compaction.jev.timeout_secs";
+
+/// O provider de acesso e do modelo do Jev no registro de uso.
+const TYPESAFE: &str = "typesafe";
 
 /// A menor fração dos caracteres da thread que o Jev precisa tirar para a compactação dele valer.
 const MIN_REDUCTION: f64 = 0.25;
@@ -122,6 +126,20 @@ impl Method for Jev {
         CompactionMethod::Jev
     }
 
+    fn billed(&self, _turn: &Turn) -> Billed {
+        Billed {
+            purpose: Purpose::Jev,
+            access_provider: TYPESAFE.to_owned(),
+            model_provider: Some(TYPESAFE.to_owned()),
+            model: self
+                .settings
+                .model
+                .clone()
+                .unwrap_or_else(|| trama_jev::DEFAULT_MODEL.to_owned()),
+            in_turn: false,
+        }
+    }
+
     fn compact<'a>(&'a self, job: Job<'a>) -> Pending<'a> {
         Box::pin(self.run(job))
     }
@@ -162,7 +180,7 @@ impl Jev {
             trama_jev::compact_messages(&messages, client, &options, HttpTransport::default());
         let result = tokio::select! {
             result = answered(self.timeout(), compacting) => result,
-            () = job.cancel.cancelled() => return Compacted::Cancelled { usage: None },
+            () = job.cancel.cancelled() => return Compacted::Cancelled { attempts: Vec::new() },
         };
         let result = match result {
             Ok(result) => result,
@@ -175,7 +193,7 @@ impl Jev {
         match result {
             Ok(result) if result.reduction_ratio() >= MIN_REDUCTION => Compacted::Done {
                 content: marker(&messages, &result, &options),
-                usage: None,
+                attempts: Vec::new(),
             },
             Ok(result) => failed(format!(
                 "o Jev tiraria {:.0}% da thread, menos que os 25% que valem a compactação",
@@ -189,7 +207,7 @@ impl Jev {
 const fn failed(message: String) -> Compacted {
     Compacted::Failed {
         message,
-        usage: None,
+        attempts: Vec::new(),
     }
 }
 

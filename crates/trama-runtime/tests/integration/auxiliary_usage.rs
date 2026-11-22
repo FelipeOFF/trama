@@ -9,12 +9,15 @@ use crate::common;
 
 use std::fs;
 
-use common::anthropic::{block_start, delta, error_event, message_end, message_start, text_block};
+use common::anthropic::{
+    block_start, delta, error_event, listed, listing, message_end, message_start, text_block,
+};
 use common::{Ending, Env, Reply, START, TestServer, finish, tool_use_block};
 use jiff::tz::{TimeZone, offset};
 use serde_json::{Value, json};
-use trama_core::{CacheWriteSplit, HookEvent, PricingTier, Purpose, ThreadId, TokenUsage};
+use trama_core::{CacheWriteSplit, HookEvent, PricingTier, Purpose, ThreadId, TokenUsage, TurnId};
 use trama_db::{DailyUsage, RequestRound, RequestUsage};
+use trama_runtime::{Prompt, Sent, TurnOutcome};
 
 /// O uso sem cache, com a gravação vazia já dividida, como o registro o guarda.
 const fn plain(input: u64, output: u64) -> TokenUsage {
@@ -335,4 +338,134 @@ async fn the_prompt_hook_of_the_first_prompt_records_before_the_thread_is_born()
     assert_eq!(of(&records(&env, thread), Purpose::HookPrompt), []);
     let day = &daily(&env, Purpose::HookPrompt)[0];
     assert_eq!((day.request_count, day.usage), (1, plain(20, 2)));
+}
+
+/// Um modelo da listagem da Anthropic com esta janela de entrada.
+fn with_window(id: &str, window: u64) -> Value {
+    let mut model = listed(id, 32_000);
+    model["max_input_tokens"] = json!(window);
+    model
+}
+
+/// Roda o primeiro turno da thread no modelo com uma resposta longa, que leva o segundo turno a
+/// compactar por resumo antes do request, e devolve a thread.
+async fn long_thread(server: &TestServer, env: &Env, model: &str) -> ThreadId {
+    server.reply(answer(&"palavra ".repeat(100_000 / 8)));
+    let opened = env.runtime.open_workspace(env.project()).await.unwrap();
+    let prompt = Prompt::text("Escreva bastante").with_model(model.parse().unwrap());
+    let handle = env
+        .runtime
+        .start_thread(opened.opened.checkout.id, prompt)
+        .await
+        .unwrap();
+    let thread = handle.thread();
+    finish(handle).await;
+    thread
+}
+
+/// Manda o prompt à thread, no modelo pedido, e espera o turno terminar.
+async fn prompt(env: &Env, thread: ThreadId, model: Option<&str>) -> TurnOutcome {
+    let mut prompt = Prompt::text("Continue");
+    if let Some(model) = model {
+        prompt = prompt.with_model(model.parse().unwrap());
+    }
+    let Sent::Started(handle) = env.runtime.prompt_thread(thread, prompt).await.unwrap() else {
+        panic!("o prompt não abriu um turno");
+    };
+    finish(handle).await.1
+}
+
+/// Os registros do turno, com o `purpose`, a rodada e o uso de cada um.
+fn of_turn(records: &[RequestUsage], turn: TurnId) -> Vec<(Purpose, Option<u32>, TokenUsage)> {
+    records
+        .iter()
+        .filter(|record| record.round.is_some_and(|round| round.turn == turn))
+        .map(|record| {
+            (
+                record.purpose,
+                record.round.map(|round| round.index),
+                record.usage,
+            )
+        })
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_thread_summary_records_as_compaction_summary_and_stays_in_the_turn_usage() {
+    let server = TestServer::start().await;
+    let env = env(&server).await;
+    let model = "anthropic/claude-haiku-4-5";
+    server.always(
+        "GET",
+        "/v1/models",
+        listing(vec![with_window("claude-haiku-4-5", 20_000)]),
+    );
+    let thread = long_thread(&server, &env, model).await;
+    server.reply(Reply::sse(
+        message_start("msg_s", 300)
+            + &text_block(0, &["<summary>Resumo.</summary>"])
+            + &message_end("end_turn", 40),
+    ));
+    server.reply(answer("Continuando."));
+
+    let outcome = prompt(&env, thread, None).await;
+
+    let turn = outcome.turn.id;
+    let records = records(&env, thread);
+    assert_eq!(
+        of_turn(&records, turn),
+        [
+            (Purpose::CompactionSummary, Some(0), plain(300, 40)),
+            (Purpose::Conversation, Some(0), plain(12, 3)),
+        ]
+    );
+    let summary = of(&records, Purpose::CompactionSummary);
+    assert_eq!(
+        (
+            summary[0].access_provider.as_str(),
+            summary[0].model.as_str(),
+            summary[0].requested_ttl
+        ),
+        ("anthropic", "claude-haiku-4-5", None)
+    );
+    assert_eq!(
+        outcome.turn.usage,
+        Some(plain(312, 43)),
+        "o resumo segue no uso do turno, uma vez só"
+    );
+    let day = &daily(&env, Purpose::CompactionSummary)[0];
+    assert_eq!((day.request_count, day.usage), (1, plain(300, 40)));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_summary_before_the_request_on_a_native_provider_records_as_compaction_summary() {
+    let server = TestServer::start().await;
+    let env = env(&server).await;
+    server.always(
+        "GET",
+        "/v1/models",
+        listing(vec![
+            listed("claude-opus-5-5", 32_000),
+            with_window("claude-sonnet-5-5", 20_000),
+        ]),
+    );
+    let thread = long_thread(&server, &env, "anthropic/claude-opus-5-5").await;
+    server.reply(Reply::sse(
+        message_start("msg_s", 300)
+            + &text_block(0, &["<summary>Resumo.</summary>"])
+            + &message_end("end_turn", 40),
+    ));
+    server.reply(answer("Continuando."));
+
+    // A troca para um modelo de janela menor resume antes do request, num request à parte.
+    let outcome = prompt(&env, thread, Some("anthropic/claude-sonnet-5-5")).await;
+
+    assert_eq!(
+        of_turn(&records(&env, thread), outcome.turn.id),
+        [
+            (Purpose::CompactionSummary, Some(0), plain(300, 40)),
+            (Purpose::Conversation, Some(0), plain(12, 3)),
+        ]
+    );
+    assert_eq!(outcome.turn.usage, Some(plain(312, 43)));
 }

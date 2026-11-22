@@ -5,12 +5,14 @@ use std::fmt::Write as _;
 
 use trama_core::external;
 use trama_core::{
-    CompactionContent, CompactionMethod, ContentBlock, Message, MessageId, Role, StopReason,
+    CompactionContent, CompactionMethod, ContentBlock, Message, MessageId, Purpose, Role,
+    StopReason, Turn,
 };
-use trama_llm::{Intent, Model, Outcome, Request, StreamEvent};
+use trama_llm::{Intent, Model, Outcome, Request};
 
 use super::trigger::REQUEST_LIMIT_BYTES;
-use super::{Compacted, Job, Method, Pending};
+use super::{Billed, Compacted, Job, Method, Pending};
+use crate::auxiliary;
 
 /// O tamanho máximo do resumo.
 pub const SUMMARY_LIMIT_BYTES: usize = 64 * 1024;
@@ -41,6 +43,16 @@ impl Method for Summary {
         CompactionMethod::Summary
     }
 
+    fn billed(&self, turn: &Turn) -> Billed {
+        Billed {
+            purpose: Purpose::CompactionSummary,
+            access_provider: turn.model.provider_id.clone(),
+            model_provider: None,
+            model: turn.model.model_id.clone(),
+            in_turn: true,
+        }
+    }
+
     fn compact<'a>(&'a self, job: Job<'a>) -> Pending<'a> {
         Box::pin(summarize(job))
     }
@@ -57,7 +69,7 @@ async fn summarize(job: Job<'_>) -> Compacted {
     if transcript.is_empty() {
         return Compacted::Failed {
             message: "a janela do modelo não comporta a conversa no pedido de resumo".to_owned(),
-            usage: None,
+            attempts: Vec::new(),
         };
     }
     let mut prompt = format!(
@@ -79,18 +91,14 @@ async fn summarize(job: Job<'_>) -> Compacted {
     let mut request = Request::new(&job.turn.model.model_id, vec![message], output);
     request.thinking = job.model.model.thinking_off();
     request.intent = Intent::Summary;
+    request.purpose = Purpose::CompactionSummary;
     request.thread = Some(job.turn.thread_id);
-    let mut stream = job.model.provider.stream(request, job.cancel.clone());
-    let mut end = None;
-    while let Some(event) = stream.next().await {
-        if let StreamEvent::End(last) = event {
-            end = Some(last);
-        }
-    }
+    let stream = job.model.provider.stream(request, job.cancel.clone());
+    let (end, attempts) = auxiliary::drain(stream).await;
     let Some(end) = end else {
         return Compacted::Failed {
             message: "o pedido de resumo parou sem o fim".to_owned(),
-            usage: None,
+            attempts,
         };
     };
     match end.outcome {
@@ -98,22 +106,22 @@ async fn summarize(job: Job<'_>) -> Compacted {
             stop: StopReason::Refusal | StopReason::MaxTokens | StopReason::ToolUse,
         } => Compacted::Failed {
             message: "o modelo não concluiu o resumo".to_owned(),
-            usage: end.usage,
+            attempts,
         },
         Outcome::Completed { .. } => match summary(&end.content) {
             Some(text) => Compacted::Done {
                 content: CompactionContent::Summary { text },
-                usage: end.usage,
+                attempts,
             },
             None => Compacted::Failed {
                 message: "o modelo não escreveu o resumo".to_owned(),
-                usage: end.usage,
+                attempts,
             },
         },
-        Outcome::Cancelled => Compacted::Cancelled { usage: end.usage },
+        Outcome::Cancelled => Compacted::Cancelled { attempts },
         Outcome::Failed(failure) => Compacted::Failed {
             message: failure.api_error(),
-            usage: end.usage,
+            attempts,
         },
     }
 }

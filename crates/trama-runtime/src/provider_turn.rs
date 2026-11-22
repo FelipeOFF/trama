@@ -173,7 +173,7 @@ async fn follow_rounds(
             .await?;
         let build = |view| request(context, model, view, system, warning.as_ref());
         let prepared = compactor.prepare(context, model, transcript, build).await?;
-        usage = added(usage, prepared.usage.map(|used| used.resolved(None)));
+        usage = added(usage, prepared.usage);
         let Some(mut request) = prepared.request else {
             return close(
                 &context.inner,
