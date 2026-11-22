@@ -83,6 +83,7 @@ impl TurnContext {
             )),
             skills: Some(self.skills.clone()),
             hooks: self.turn_hooks(),
+            redactions: self.inner.secrets.redactions().clone(),
         }
     }
 

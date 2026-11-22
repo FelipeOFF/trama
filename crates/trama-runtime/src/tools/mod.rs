@@ -20,6 +20,7 @@ mod hooked;
 mod html;
 mod list_directory;
 mod markdown;
+mod markers;
 mod mcp;
 mod mutation;
 mod pages;
@@ -131,6 +132,9 @@ pub struct ToolContext {
     pub skills: Option<TurnSkills>,
     /// Os hooks que rodam em volta de cada chamada; `None` sem nenhum hook.
     pub hooks: Option<crate::hooks::Hooks>,
+    /// O conjunto de redação do momento, com que as tools de arquivo leem o arquivo redigido
+    /// para trocar os marcadores do modelo pelo valor (J38).
+    pub redactions: trama_core::Redactions,
 }
 
 /// O que a tool devolve ao modelo.

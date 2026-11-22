@@ -2,7 +2,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use super::{Chunk, Section, added, apply, parse};
+use super::{Chunk, Kind, Section, added, apply, parse};
 
 fn update(chunks: &str) -> Vec<Chunk> {
     let patch = format!("*** Begin Patch\n*** Update File: a.txt\n{chunks}*** End Patch");
@@ -76,6 +76,7 @@ fn a_chunk_without_a_header_and_an_empty_line_count_as_context() {
             old: vec!["a".to_owned(), String::new(), "b".to_owned()],
             new: vec!["a".to_owned(), String::new(), "c".to_owned()],
             at_end: false,
+            kinds: vec![Kind::Context, Kind::Context, Kind::Removed, Kind::Added],
         }]
     );
     assert_eq!(apply("a.txt", "a\n\nb\n", &chunks).unwrap(), "a\n\nc\n");

@@ -50,6 +50,62 @@ pub struct Chunk {
     pub new: Vec<String>,
     /// Se o trecho termina no fim do arquivo.
     pub at_end: bool,
+    /// O tipo de cada linha do trecho, na ordem do patch.
+    pub kinds: Vec<Kind>,
+}
+
+/// O tipo de uma linha de um trecho.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// Uma linha de contexto, que fica: está no `old` e no `new`.
+    Context,
+    /// Uma linha que sai: está só no `old`.
+    Removed,
+    /// Uma linha que entra: está só no `new`.
+    Added,
+}
+
+impl Chunk {
+    /// O trecho com o texto de cada linha trocado: o `@@` e as linhas de contexto e as que saem
+    /// por `old`, nessa ordem, e as que entram por `new`. Uma linha trocada por um texto com
+    /// quebras vira várias linhas do mesmo tipo.
+    pub fn mapped<E>(
+        &self,
+        mut old: impl FnMut(&str) -> Result<String, E>,
+        mut new: impl FnMut(&str) -> Result<String, E>,
+    ) -> Result<Self, E> {
+        let anchor = self.anchor.as_deref().map(&mut old).transpose()?;
+        let mut mapped = Self {
+            anchor,
+            at_end: self.at_end,
+            ..Self::default()
+        };
+        let (mut removed, mut added) = (self.old.iter(), self.new.iter());
+        for &kind in &self.kinds {
+            let text = match kind {
+                Kind::Context => {
+                    added.next();
+                    old(removed.next().map_or("", String::as_str))?
+                }
+                Kind::Removed => old(removed.next().map_or("", String::as_str))?,
+                Kind::Added => new(added.next().map_or("", String::as_str))?,
+            };
+            for line in text.split('\n') {
+                mapped.push(kind, line.strip_suffix('\r').unwrap_or(line));
+            }
+        }
+        Ok(mapped)
+    }
+
+    fn push(&mut self, kind: Kind, line: &str) {
+        if kind != Kind::Added {
+            self.old.push(line.to_owned());
+        }
+        if kind != Kind::Removed {
+            self.new.push(line.to_owned());
+        }
+        self.kinds.push(kind);
+    }
 }
 
 /// Lê o patch inteiro. O erro explica ao modelo o que veio errado.
@@ -181,12 +237,9 @@ fn change(path: &str, line: &str, chunks: &mut Vec<Chunk>) -> Result<(), String>
     }
     let (kind, text) = line.split_at(line.chars().next().map_or(0, char::len_utf8));
     match kind {
-        " " | "" => {
-            chunk.old.push(text.to_owned());
-            chunk.new.push(text.to_owned());
-        }
-        "-" => chunk.old.push(text.to_owned()),
-        "+" => chunk.new.push(text.to_owned()),
+        " " | "" => chunk.push(Kind::Context, text),
+        "-" => chunk.push(Kind::Removed, text),
+        "+" => chunk.push(Kind::Added, text),
         _ => {
             return Err(format!(
                 "In `{UPDATE}{path}`, `{line}` is not a change line; each starts with a space \

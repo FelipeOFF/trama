@@ -47,6 +47,7 @@ mod provider_turn;
 mod providers;
 mod queue;
 mod read_tools;
+mod redacted_markers;
 mod redaction_sources;
 mod repeat_tools;
 mod retry_tools;
