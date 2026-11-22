@@ -1,4 +1,6 @@
-use trama_core::ContentBlock;
+use std::path::Path;
+
+use trama_core::{CheckoutId, ContentBlock};
 
 use super::*;
 
@@ -104,4 +106,43 @@ fn o_servidor_e_o_nome_conhecido_mais_longo_antes_do_uri() {
         cited_of("@plugin:file:///b.md @outro:file:///c.md", &servers),
         [("plugin".to_owned(), "file:///b.md".to_owned())]
     );
+}
+
+#[test]
+fn o_link_de_um_arquivo_escapa_o_rotulo_e_codifica_o_destino() {
+    let checkout = CheckoutId::new();
+    assert_eq!(
+        file_link(checkout, "docs/[v1] (rascunho) 100%.md"),
+        format!(
+            "[docs/\\[v1\\] (rascunho) 100%.md](worktree://{checkout}/docs/%5Bv1%5D%20%28rascunho%29%20100%25.md)"
+        )
+    );
+}
+
+#[test]
+fn os_links_do_checkout_viram_resource_links_sem_repeticao() {
+    let checkout = CheckoutId::new();
+    let other = CheckoutId::new();
+    let text = format!(
+        "{} e {} de novo, {}, [x](worktree://{checkout}/../fora.md), \
+         [y](worktree://{checkout}/a%ZZ) e {}",
+        file_link(checkout, "docs/a b.md"),
+        file_link(checkout, "docs/a b.md"),
+        file_link(other, "outro.md"),
+        file_link(checkout, "src/(x).rs"),
+    );
+
+    let links = resource_links(&text, checkout, Path::new("/projeto"));
+
+    let names: Vec<&str> = links.iter().map(|link| link.name.as_str()).collect();
+    assert_eq!(names, ["docs/a b.md", "src/(x).rs"]);
+    assert_eq!(links[0].uri, "file:///projeto/docs/a%20b.md");
+}
+
+#[test]
+fn o_texto_do_destino_volta_sem_os_codigos() {
+    assert_eq!(decoded("a%20b%C3%A7").as_deref(), Some("a bç"));
+    assert_eq!(decoded("a%2"), None);
+    assert_eq!(decoded("a%FF"), None);
+    assert_eq!(encoded("ç d"), "ç%20d");
 }

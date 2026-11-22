@@ -31,7 +31,7 @@ pub use trama_llm::credentials::EnvironmentSecret;
 pub const SECTION: &str = "environments";
 
 /// Os nomes que não valem para um ambiente: os tipos da referência `@` (R13, J49).
-pub const RESERVED: [&str; 3] = ["localmachine", "env", "file"];
+pub const RESERVED: [&str; 3] = [LOCAL_MACHINE, "env", "file"];
 
 /// O campo com o caminho do checkout de cada workspace, que só vale na instância (J46).
 const PATHS: &str = "paths";
@@ -192,6 +192,34 @@ impl Environments {
         self.environments
             .iter()
             .find(|environment| environment.name.as_str() == name)
+    }
+}
+
+/// O nome do ambiente da máquina local, que vale sem cadastro (R09).
+pub const LOCAL_MACHINE: &str = "localmachine";
+
+/// Um ambiente onde as tools de um turno podem rodar: a máquina local ou um ambiente cadastrado.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum TurnEnvironment {
+    /// O `@localmachine`, a máquina onde o Trama roda.
+    Local,
+    /// Um ambiente cadastrado nas settings.
+    Named(EnvironmentName),
+}
+
+impl TurnEnvironment {
+    /// O nome do ambiente, como na referência `@`.
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Local => LOCAL_MACHINE,
+            Self::Named(name) => name.as_str(),
+        }
+    }
+}
+
+impl fmt::Display for TurnEnvironment {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name())
     }
 }
 

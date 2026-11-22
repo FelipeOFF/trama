@@ -28,6 +28,7 @@ use crate::children::Children;
 use crate::claude_agent::model_option;
 use crate::lease;
 use crate::owner;
+use crate::references;
 use crate::reply::Reply;
 use crate::runtime::{Inner, Runtime};
 use crate::{ElicitationPrompt, PermissionPrompt, RuntimeError, TurnEvent, TurnOutcome};
@@ -136,7 +137,7 @@ impl AcpTurn {
         }
         let prompted = self
             .cancel
-            .run_until_cancelled(self.prompt(&agent, &place.setup, session, &transcript))
+            .run_until_cancelled(self.prompt(&agent, &place, session, &transcript))
             .await;
         let Some((session, stream)) = prompted else {
             return self.finish(Outcome::Cancelled).await;
@@ -276,17 +277,24 @@ impl AcpTurn {
             .await
     }
 
-    /// Manda o prompt do turno, com o transcript que a sessão ainda não viu antes dele. Uma sessão
-    /// cujo processo acabou é retomada no processo novo do agente antes do envio (G06).
+    /// Manda o prompt do turno, com o transcript que a sessão ainda não viu antes dele e um
+    /// `resource_link` por arquivo do checkout que ele cita (R19). Uma sessão cujo processo acabou
+    /// é retomada no processo novo do agente antes do envio (G06).
     async fn prompt(
         &self,
         agent: &Agent,
-        setup: &SessionSetup,
+        place: &Place,
         session: Session,
         transcript: &Transcript,
     ) -> (Session, Result<TurnStream, Failure>) {
+        let setup = &place.setup;
         let (earlier, text) = split(transcript, self.turn.id);
-        let prompt = || Prompt::new(text.clone()).in_turn(self.turn.id, &earlier);
+        let links = references::resource_links(&text, place.checkout_id, &place.checkout_root);
+        let prompt = || {
+            Prompt::new(text.clone())
+                .in_turn(self.turn.id, &earlier)
+                .with_links(links.clone())
+        };
         match session.prompt(prompt(), self.cancel.clone()) {
             Ok(stream) => return (session, Ok(stream)),
             Err(PromptRefusal::Ended) => {}

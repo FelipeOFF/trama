@@ -3586,6 +3586,7 @@ dependencies = [
  "trama-core",
  "trama-db",
  "trama-extensions",
+ "trama-fuzzy",
  "trama-hooks",
  "trama-jev",
  "trama-llm",

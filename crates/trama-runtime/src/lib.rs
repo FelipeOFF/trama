@@ -112,6 +112,17 @@
 //!
 //! O crate é assíncrono, sobre tokio: o runtime precisa ser aberto e usado dentro de um runtime
 //! tokio.
+//!
+//! O `@` do prompt também cita ambientes e arquivos (J04, J30, J32). O nome exato de um ambiente
+//! cadastrado, ou o `@localmachine`, vira o link `trama://env/<nome>`; um caminho exato do checkout,
+//! ou o final de caminho de um arquivo só, vira o link `worktree://<id>/<caminho>`, que o modelo
+//! recebe sem o conteúdo e o agente ACP recebe também como `resource_link`; `@env:` e `@file:`
+//! forçam o tipo. Um `@x` ambíguo recusa o prompt com [`RuntimeError::AmbiguousReference`], e um
+//! forçado sem correspondência, com [`RuntimeError::UnknownEnvironmentReference`] ou
+//! [`RuntimeError::UnmatchedFileReference`]. O índice dos caminhos de cada checkout fica em memória
+//! no processo, respeita o `.gitignore` e é montado em segundo plano, sem segurar um prompt que não
+//! cita arquivo. [`Runtime::resolve_references`] resolve um prompt sem enviá-lo, e
+//! [`Runtime::search_files`] é a busca fuzzy do seletor do `@`.
 
 mod acp_turn;
 mod agent_overlay;
@@ -131,6 +142,7 @@ mod disk_state;
 mod draft;
 pub mod environments;
 mod error;
+mod file_index;
 mod gemini;
 mod hook_mcp;
 mod hook_model;
@@ -208,6 +220,7 @@ pub use model::{
 pub use options::Options;
 pub use plugins::ENABLED_PLUGINS_SETTING;
 pub use provider_turn::AUTO_RESUME_SETTING;
+pub use references::References;
 pub use runtime::{Runtime, WorkspaceOpened};
 pub use settings::{
     SCHEMA as SETTINGS_SCHEMA, Scope as SettingsScope, Settings, SettingsError, SettingsSchema,
@@ -231,5 +244,6 @@ pub use trama_extensions::{
     Headers as McpHeaders, HookCatalog, HookOrigin, McpEndpoint, McpOrigin, McpServer, Plugin,
     PluginOption, PluginProblem, Plugins, SourcedHook,
 };
+pub use trama_fuzzy::{Match as FileMatch, PathIndex};
 pub use trama_llm::{CancellationToken, Effort};
 pub use turn::{Prompt, Sent, TurnEvent, TurnHandle, TurnOutcome};
