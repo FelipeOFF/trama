@@ -86,15 +86,6 @@ impl ExternalRedaction {
         }
     }
 
-    /// Um evento redigido sozinho, sem o texto que outros pedaços seguram, como o de uma thread
-    /// filha.
-    pub fn alone(redactions: &Redactions, event: ExternalEvent) -> Vec<ExternalEvent> {
-        let mut redaction = Self::new(redactions.clone());
-        let mut events = redaction.apply(event);
-        events.extend(redaction.finish(false));
-        events
-    }
-
     /// O fim do turno: solta o que cada pedaço e cada terminal seguravam. No cancelamento e na
     /// falha, o começo de um valor que ficou preso vira o marcador dele.
     pub fn finish(&mut self, aborted: bool) -> Vec<ExternalEvent> {

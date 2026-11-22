@@ -13,7 +13,7 @@ use common::agent::{FakeAgent, Script, model_option};
 use common::anthropic::{block_start, block_stop, delta, error_event, message_end, message_start};
 use common::{Ending, Env, Reply, TestServer, finish, next, reply, streamed_text};
 use serde_json::json;
-use trama_core::external::{ExternalEvent, ToolCallSection};
+use trama_core::external::{ExternalContent, ExternalEvent, ToolCallSection};
 use trama_core::{ContentBlock, ThreadId, TurnState};
 use trama_runtime::secrets::SecretName;
 use trama_runtime::{ModelSpec, Prompt, TurnEvent, TurnHandle};
@@ -309,4 +309,67 @@ async fn an_acp_agent_shows_and_keeps_its_messages_and_tool_cards_redacted() {
         "{kept}"
     );
     assert!(kept.contains(&format!("token={MARKER}")), "{kept}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_subagent_message_split_between_two_notifications_comes_out_as_one_marker() {
+    let server = TestServer::start().await;
+    let (head, tail) = VALUE.split_at(9);
+    let fake = FakeAgent::new([Script::handshake()
+        .new_session("sess-1", &[model_option("default")])
+        .accept_prompt()
+        .update(
+            "sess-1",
+            json!({
+                "sessionUpdate": "subagent_update",
+                "sessionId": "child-1",
+                "title": "Filho",
+                "state": { "state": "running" },
+            }),
+        )
+        .chunk("child-1", "msg-9", &format!("Vi {head}"))
+        .chunk("child-1", "msg-9", &format!("{tail} aqui"))
+        .update(
+            "sess-1",
+            json!({
+                "sessionUpdate": "subagent_update",
+                "sessionId": "child-1",
+                "state": { "state": "idle", "stopReason": "end_turn" },
+            }),
+        )
+        .chunk("sess-1", "msg-1", "Pronto")
+        .idle("sess-1", "end_turn")]);
+    let env = Env::with_agent(&server, &fake).await;
+    keep(&env).await;
+
+    let (events, _outcome) = finish(start_agent(&env, "Leia").await).await;
+
+    for event in &events {
+        assert!(!leaks(&format!("{event:?}")), "{event:?}");
+    }
+    let child = events
+        .iter()
+        .find_map(|event| match event {
+            TurnEvent::ChildStarted { thread, .. } => Some(*thread),
+            _ => None,
+        })
+        .unwrap();
+    let message: String = events
+        .iter()
+        .filter_map(|event| match event {
+            TurnEvent::Child {
+                thread,
+                event:
+                    ExternalEvent::MessageChunk {
+                        content: ExternalContent::Text { text },
+                        ..
+                    },
+            } if *thread == child => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(message, format!("Vi {MARKER} aqui"));
+    let kept = transcript(&env, child);
+    assert!(!leaks(&kept), "{kept}");
+    assert!(kept.contains(&format!("Vi {MARKER} aqui")), "{kept}");
 }

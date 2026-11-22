@@ -240,7 +240,7 @@ fn the_events_that_come_whole_have_each_text_redacted() {
     ];
 
     for event in events {
-        let redacted = ExternalRedaction::alone(&redactions, event.clone());
+        let redacted = ExternalRedaction::new(redactions.clone()).apply(event.clone());
         let shown = format!("{redacted:?}");
         assert!(!shown.contains(VALUE), "{shown}");
         if !matches!(event, ExternalEvent::PlanRemoved { .. }) {
