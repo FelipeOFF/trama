@@ -1,8 +1,8 @@
 //! As fontes de valores com nome da redação pela API do runtime (J16 c a e, J39): os `.env*` e o
 //! `mise.toml` do checkout e dos repositórios dele, as variáveis do ambiente do processo dadas pelo
 //! seam de ambiente e os arquivos de credencial da pasta home temporária. Cada valor sai como
-//! `[redacted:NOME]` do transcript e do request ao modelo, e cada fonte se desliga nas settings
-//! da instância.
+//! `[redacted:NOME]` do transcript e do request ao modelo, e cada fonte, a do cofre inclusive, se
+//! desliga nas settings da instância.
 //!
 //! Os valores são falsos e não casam com os padrões de token embutidos.
 
@@ -15,10 +15,11 @@ use std::fs;
 use std::path::Path;
 
 use common::anthropic::{message_end, message_start, text_block};
-use common::{Env, Reply, TestServer, finish, tool_use_block};
+use common::xprotect;
+use common::{Env, KEY, Reply, TestServer, finish, tool_use_block};
 use serde_json::{Value, json};
 use trama_core::{StopReason, ThreadId, TurnState};
-use trama_runtime::{Prompt, TurnHandle};
+use trama_runtime::{Prompt, RuntimeError, SettingsError, TurnEvent, TurnHandle};
 
 fn answer(text: &str) -> Reply {
     Reply::sse(message_start("msg_1", 10) + &text_block(0, &[text]) + &message_end("end_turn", 1))
@@ -516,4 +517,142 @@ async fn without_the_credential_files_source_or_with_the_field_allowed_the_value
         "{kept}"
     );
     assert!(kept.contains(&format!("terceiro {both}")), "{kept}");
+}
+
+const VAULT_VALUE: &str = "valor-do-segredo-do-cofre";
+
+/// Um hook `PreToolUse` do `Bash` que avisa a credencial do provider e o valor do cofre.
+fn credential_hook(dir: &Path) -> Value {
+    let hook = dir.join("hook.sh");
+    write(
+        &hook,
+        &format!(
+            "#!/bin/sh\necho '{{\"systemMessage\": \"a chave é {KEY} e o cofre {VAULT_VALUE}\"}}'\n"
+        ),
+    );
+    json!({ "PreToolUse": [{
+        "matcher": "Bash",
+        "hooks": [{ "type": "command", "command": xprotect::bash(&hook) }]
+    }] })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn without_the_vault_source_its_values_stay_and_the_provider_credential_is_still_redacted() {
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    env.runtime
+        .secrets()
+        .set(&"COFRE_TOKEN".parse().unwrap(), VAULT_VALUE)
+        .await
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let hooks = credential_hook(dir.path());
+    for (vault, prompt_text) in [(false, "desligado"), (true, "ligado")] {
+        instance_settings(
+            &env,
+            &json!({ "hooks": hooks, "redaction": { "sources": { "vault": vault } } }),
+        );
+        server.reply(terminal(&format!("echo {prompt_text} {VAULT_VALUE}")));
+        server.reply(answer("Pronto."));
+
+        let (events, outcome) =
+            finish(env.start(&format!("{prompt_text} {VAULT_VALUE}")).await).await;
+
+        let notices: Vec<String> = events
+            .iter()
+            .filter_map(|event| match event {
+                TurnEvent::Hook(notice) => Some(notice.text.clone()),
+                _ => None,
+            })
+            .collect();
+        let kept = transcript(&env, outcome.turn.thread_id);
+        if vault {
+            assert_eq!(
+                notices,
+                ["a chave é [redacted] e o cofre [redacted:COFRE_TOKEN]"]
+            );
+            assert!(!kept.contains(VAULT_VALUE), "{kept}");
+            assert!(kept.contains("ligado [redacted:COFRE_TOKEN]"), "{kept}");
+        } else {
+            assert_eq!(
+                notices,
+                [format!("a chave é [redacted] e o cofre {VAULT_VALUE}")]
+            );
+            assert!(kept.contains(&format!("desligado {VAULT_VALUE}")), "{kept}");
+        }
+        assert!(!kept.contains(KEY), "{kept}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_workspace_file_is_refused_with_any_source_switch_and_trama_settings_keeps_the_scope() {
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    let opened = env.runtime.open_workspace(env.project()).await.unwrap();
+    let workspace = opened.opened.workspace.id;
+    let file = env.project().join(".trama").join("settings.json");
+    for source in ["vault", "checkout_files", "process_env", "credential_files"] {
+        write(
+            &file,
+            &json!({ "redaction": { "sources": { source: false } } }).to_string(),
+        );
+        let error = env.runtime.settings(workspace).await.unwrap_err();
+        let RuntimeError::Settings(SettingsError::Invalid { key, message, .. }) = &error else {
+            panic!("não é uma chave recusada: {error:?}");
+        };
+        assert_eq!(key, "redaction.sources", "{source}");
+        assert!(
+            message.contains("só vale nas settings da instância"),
+            "{message}"
+        );
+    }
+    fs::remove_file(&file).unwrap();
+
+    let set = |scope: &str, source: &str| json!({ "op": "set", "scope": scope, "path": format!("/redaction/sources/{source}"), "value": false });
+    let changes = [
+        set("instance", "vault"),
+        set("instance", "checkout_files"),
+        set("instance", "process_env"),
+        set("instance", "credential_files"),
+        set("workspace", "process_env"),
+    ];
+    for change in &changes {
+        server.reply(tool_call("trama_settings", change));
+    }
+    server.reply(tool_call(
+        "trama_settings",
+        &json!({ "op": "get", "scope": "instance", "path": "/redaction/sources" }),
+    ));
+    server.reply(answer("Pronto."));
+    finish(env.start("Mude as settings").await).await;
+
+    let results: Vec<(String, bool)> = server
+        .requests()
+        .iter()
+        .filter_map(|request| {
+            let request = request.json();
+            let messages = request["messages"].as_array().filter(|m| m.len() >= 3)?;
+            let result = &messages[messages.len() - 1]["content"][0];
+            Some((
+                result["content"].as_str().unwrap_or_default().to_owned(),
+                result["is_error"].as_bool().unwrap_or(false),
+            ))
+        })
+        .collect();
+    let failed: Vec<bool> = results.iter().map(|(_, failed)| *failed).collect();
+    assert_eq!(
+        failed,
+        [false, false, false, false, true, false],
+        "{results:?}"
+    );
+    assert!(results[4].0.contains("redaction.sources"), "{results:?}");
+    let instance: Value =
+        serde_json::from_str(&fs::read_to_string(env.runtime.instance().settings()).unwrap())
+            .unwrap();
+    assert_eq!(
+        instance["redaction"]["sources"],
+        json!({ "vault": false, "checkout_files": false, "process_env": false, "credential_files": false })
+    );
+    assert!(results[5].0.contains("credential_files"), "{results:?}");
+    assert!(!file.exists() || !fs::read_to_string(&file).unwrap().contains("process_env"));
 }

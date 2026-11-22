@@ -35,7 +35,8 @@ pub const ALLOW_SETTING: &str = "redaction.allow";
 pub const BUILTIN_PATTERNS_SETTING: &str = "redaction.sources.patterns";
 
 /// O liga e desliga de cada fonte de valores com nome, pela chave.
-const SOURCE_SETTINGS: [(&str, Source); 3] = [
+const SOURCE_SETTINGS: [(&str, Source); 4] = [
+    ("redaction.sources.vault", Source::Vault),
     ("redaction.sources.checkout_files", Source::Checkout),
     ("redaction.sources.process_env", Source::Process),
     (
