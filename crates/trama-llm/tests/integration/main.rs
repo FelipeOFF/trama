@@ -49,6 +49,7 @@ mod opencode;
 mod opencode_real;
 mod openrouter;
 mod openrouter_real;
+mod prompt_cache;
 mod resumed_retry;
 mod subscription_real;
 mod usage_attempts;

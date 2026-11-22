@@ -3,7 +3,7 @@
 use serde_json::Value;
 use trama_core::{ContentBlock, NativeCompaction, Reasoning, Role, ThreadId};
 
-use crate::{Intent, Request, Thinking, ToolChoice, ToolDefinition};
+use crate::{Intent, PromptCache, Request, Thinking, ToolChoice, ToolDefinition};
 
 #[derive(Debug)]
 pub struct ApiRequest {
@@ -16,6 +16,7 @@ pub struct ApiRequest {
     pub thinking: Thinking,
     pub thread: Option<ThreadId>,
     pub intent: Intent,
+    pub prompt_cache: Option<PromptCache>,
     pub compacted: Option<NativeCompaction>,
     pub compact_at: Option<u64>,
 }
@@ -72,6 +73,7 @@ impl From<Request> for ApiRequest {
             thinking: request.thinking,
             thread: request.thread,
             intent: request.intent,
+            prompt_cache: request.prompt_cache,
             compacted: request.compacted,
             compact_at: request.compact_at,
         }
