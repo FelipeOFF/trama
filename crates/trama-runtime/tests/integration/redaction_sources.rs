@@ -274,3 +274,71 @@ async fn without_the_checkout_files_source_or_with_the_name_allowed_the_value_st
     );
     assert!(kept.contains(&format!("terceiro {both}")), "{kept}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_process_variables_with_a_secret_name_leave_the_thread_through_the_environment_seam() {
+    let server = TestServer::start().await;
+    let env = Env::with(&server, |options| {
+        options.with_env_vars([
+            ("GITHUB_TOKEN", "token-do-processo-1"),
+            ("npm-auth-key", "chave-kebab-do-processo"),
+            ("PORT", "porta-do-processo-comprida"),
+            ("SHORT_SECRET", "curto"),
+        ])
+    })
+    .await;
+    server.reply(terminal(
+        "echo token-do-processo-1 chave-kebab-do-processo porta-do-processo-comprida curto",
+    ));
+    server.reply(answer("Visto."));
+
+    let (_, outcome) = finish(env.start("Mostre o ambiente").await).await;
+
+    let gone = ["token-do-processo-1", "chave-kebab-do-processo"];
+    let markers =
+        ["[redacted:GITHUB_TOKEN] [redacted:npm-auth-key] porta-do-processo-comprida curto"];
+    let thread = transcript(&env, outcome.turn.thread_id);
+    assert_redacted(&thread, &gone, &markers, &[]);
+    assert_redacted(&sent(&server), &gone, &markers, &[]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn without_the_process_env_source_or_with_the_name_allowed_the_variable_stays() {
+    let server = TestServer::start().await;
+    let env = Env::with(&server, |options| {
+        options.with_env_vars([
+            ("API_TOKEN", "token-do-processo-livre"),
+            ("DEBUG_TOKEN", "token-do-processo-debug"),
+        ])
+    })
+    .await;
+    for _ in 0..3 {
+        server.reply(answer("Visto."));
+    }
+    let both = "token-do-processo-livre token-do-processo-debug";
+
+    let first = env.start(&format!("primeiro {both}")).await;
+    let thread = first.thread();
+    finish(first).await;
+    instance_settings(
+        &env,
+        &json!({ "redaction": { "allow": ["env:DEBUG_TOKEN"] } }),
+    );
+    prompt(&env, thread, &format!("segundo {both}")).await;
+    instance_settings(
+        &env,
+        &json!({ "redaction": { "sources": { "process_env": false } } }),
+    );
+    prompt(&env, thread, &format!("terceiro {both}")).await;
+
+    let kept = transcript(&env, thread);
+    assert!(
+        kept.contains("primeiro [redacted:API_TOKEN] [redacted:DEBUG_TOKEN]"),
+        "{kept}"
+    );
+    assert!(
+        kept.contains("segundo [redacted:API_TOKEN] token-do-processo-debug"),
+        "{kept}"
+    );
+    assert!(kept.contains(&format!("terceiro {both}")), "{kept}");
+}

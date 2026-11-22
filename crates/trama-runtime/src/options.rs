@@ -18,6 +18,28 @@ use crate::credentials;
 /// Lê uma variável de ambiente.
 pub type EnvLookup = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 
+/// Lista as variáveis de ambiente, cada uma como `(nome, valor)`.
+#[derive(Clone)]
+pub struct EnvVars(Arc<dyn Fn() -> Vec<(String, String)> + Send + Sync>);
+
+impl EnvVars {
+    fn new(list: impl Fn() -> Vec<(String, String)> + Send + Sync + 'static) -> Self {
+        Self(Arc::new(list))
+    }
+
+    /// As variáveis agora.
+    pub fn list(&self) -> Vec<(String, String)> {
+        (self.0)()
+    }
+}
+
+impl fmt::Debug for EnvVars {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Os valores podem ser segredos: nada aparece.
+        f.debug_struct("EnvVars").finish_non_exhaustive()
+    }
+}
+
 /// Quanto o parcial da resposta espera entre uma gravação e outra (H20).
 const FLUSH_INTERVAL: Duration = Duration::from_millis(250);
 
@@ -48,6 +70,7 @@ pub struct LeaseTiming {
 pub struct Options {
     pub(crate) clock: Arc<dyn Clock>,
     pub(crate) env: EnvLookup,
+    pub(crate) env_vars: EnvVars,
     pub(crate) home: Option<PathBuf>,
     pub(crate) keys: SharedKeys,
     pub(crate) flush_interval: Duration,
@@ -68,6 +91,7 @@ impl Default for Options {
         Self {
             clock: Arc::new(SystemClock),
             env: Arc::new(|name| std::env::var(name).ok()),
+            env_vars: EnvVars::new(process_vars),
             home: std::env::home_dir(),
             keys: credentials::process_keys(),
             flush_interval: FLUSH_INTERVAL,
@@ -107,12 +131,40 @@ impl Options {
 
     /// Lê as variáveis de ambiente com `lookup`, no lugar das do processo: as chaves dos
     /// providers e o endereço da Anthropic (`ANTHROPIC_BASE_URL`).
+    ///
+    /// Um ambiente dado por busca não se enumera: a redação das variáveis do processo (J16 d)
+    /// deixa de ver qualquer variável, até [`Options::with_env_vars`] dar a lista.
     #[must_use]
     pub fn with_env(
         mut self,
         lookup: impl Fn(&str) -> Option<String> + Send + Sync + 'static,
     ) -> Self {
         self.env = Arc::new(lookup);
+        self.env_vars = EnvVars::new(Vec::new);
+        self
+    }
+
+    /// Acrescenta ao ambiente estas variáveis, que a busca por nome acha antes das que já havia e
+    /// que são as únicas que o runtime enumera, como na redação das variáveis do processo (J16 d).
+    #[must_use]
+    pub fn with_env_vars<K, V>(mut self, vars: impl IntoIterator<Item = (K, V)>) -> Self
+    where
+        K: Into<String>,
+        V: Into<String>,
+    {
+        let vars: Arc<BTreeMap<String, String>> = Arc::new(
+            vars.into_iter()
+                .map(|(name, value)| (name.into(), value.into()))
+                .collect(),
+        );
+        let before = Arc::clone(&self.env);
+        let listed = Arc::clone(&vars);
+        self.env = Arc::new(move |name| listed.get(name).cloned().or_else(|| before(name)));
+        self.env_vars = EnvVars::new(move || {
+            vars.iter()
+                .map(|(name, value)| (name.clone(), value.clone()))
+                .collect()
+        });
         self
     }
 
@@ -200,6 +252,13 @@ impl Options {
         );
         self
     }
+}
+
+/// As variáveis do processo com nome e valor em UTF-8; as outras ficam de fora.
+fn process_vars() -> Vec<(String, String)> {
+    std::env::vars_os()
+        .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
+        .collect()
 }
 
 /// A fonte da chave das credenciais, dividida entre os clones das opções.

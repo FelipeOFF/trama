@@ -34,8 +34,17 @@ pub const ALLOW_SETTING: &str = "redaction.allow";
 pub const BUILTIN_PATTERNS_SETTING: &str = "redaction.sources.patterns";
 
 /// O liga e desliga de cada fonte de valores com nome, pela chave.
-const SOURCE_SETTINGS: [(&str, Source); 1] =
-    [("redaction.sources.checkout_files", Source::Checkout)];
+const SOURCE_SETTINGS: [(&str, Source); 2] = [
+    ("redaction.sources.checkout_files", Source::Checkout),
+    ("redaction.sources.process_env", Source::Process),
+];
+
+/// As variáveis com nome de segredo, das que o seam de ambiente enumera (J16 d).
+pub fn secret_vars(vars: Vec<(String, String)>) -> Vec<(String, String)> {
+    vars.into_iter()
+        .filter(|(name, _)| names::is_secret_name(name))
+        .collect()
+}
 
 /// Um padrão de `redaction.patterns`, como está no arquivo.
 #[derive(Debug, Deserialize)]

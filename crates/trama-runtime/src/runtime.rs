@@ -21,7 +21,7 @@ use crate::lease::Lease;
 use crate::mcp::McpThreads;
 use crate::model;
 use crate::model_switch::{self, Switch};
-use crate::options::LeaseTiming;
+use crate::options::{EnvVars, LeaseTiming};
 use crate::owner::{self, Prepared};
 use crate::prompt_submit;
 use crate::provider_turn::TurnSettings;
@@ -95,6 +95,8 @@ pub struct Inner {
     pub redaction: WorkspacePatterns,
     /// Os valores com nome que a redação lê do disco, como os `.env*` do checkout.
     pub disk_sources: Arc<DiskSources>,
+    /// As variáveis do ambiente do processo, pelo seam de ambiente, para a redação (J16 d).
+    pub env_vars: EnvVars,
     /// O que o JSONL de cada thread já tem (I20).
     pub transcripts: Transcripts,
     /// As threads que o processo começou a executar, as sessões dos hooks (I08).
@@ -209,6 +211,7 @@ impl Runtime {
                 secrets,
                 redaction: WorkspacePatterns::default(),
                 disk_sources: Arc::default(),
+                env_vars: options.env_vars,
                 transcripts: Transcripts::default(),
                 sessions: Sessions::default(),
             }),
@@ -859,7 +862,8 @@ fn refusal(db: &Db, id: ThreadId) -> Result<Option<RuntimeError>, DbError> {
 }
 
 /// Refaz o conjunto de redação antes de um envio ou de um turno gravar conteúdo na thread: os
-/// valores do cofre, os dos `.env*` e do `mise.toml` do checkout e dos repositórios dele, e as
+/// valores do cofre, os dos `.env*` e do `mise.toml` do checkout e dos repositórios dele, as
+/// variáveis do processo com nome de segredo, e as
 /// regras das settings da instância e do workspace do checkout (J16, J18, J39). Um cofre ou
 /// settings que não se leem deixam o que não se leu como estava: o envio segue, e os segredos que
 /// não se leem também não se expandem.
@@ -896,8 +900,14 @@ pub async fn refresh_redaction(inner: &Inner, checkout: CheckoutId) {
     })
     .await
     .unwrap_or_default();
+    let process = if rules.covers(Source::Process) {
+        crate::redaction::secret_vars(inner.env_vars.list())
+    } else {
+        Vec::new()
+    };
     let redactions = inner.secrets.redactions();
     redactions.replace_source(Source::Checkout, checkout_values);
+    redactions.replace_source(Source::Process, process);
     redactions.set_rules(rules);
 }
 
