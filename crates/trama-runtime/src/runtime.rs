@@ -928,9 +928,9 @@ pub async fn refresh_redaction(inner: &Inner, checkout: CheckoutId) {
         Vec::new()
     };
     let redactions = inner.secrets.redactions();
-    redactions.replace_source(Source::Checkout, checkout_values);
+    redactions.replace_source_files(Source::Checkout, checkout_values);
     redactions.replace_source(Source::Process, process);
-    redactions.replace_source(Source::CredentialFiles, credentials);
+    redactions.replace_source_files(Source::CredentialFiles, credentials);
     redactions.set_rules(rules);
 }
 

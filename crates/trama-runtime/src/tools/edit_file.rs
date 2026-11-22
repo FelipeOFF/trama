@@ -9,6 +9,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use trama_llm::ToolDefinition;
 
+use super::markers::Markers;
 use super::path::{self, Resolved};
 use super::{INTERRUPTED, NO_EDITS, Tool, ToolContext, ToolFuture, ToolOutput, mutation};
 
@@ -46,7 +47,10 @@ impl Tool for EditFile {
                           The edits apply in order and all together: if one fails, the file is \
                           left as it was. To create a file, give an empty `old_string` in the \
                           first edit and the whole content as its `new_string`. Prefer small \
-                          edits to rewriting a whole file."
+                          edits to rewriting a whole file.\n\n\
+                          A `[redacted:...]` marker that a read of the file showed stands for the \
+                          value the file has there: copy it as is, and the edit keeps the value. \
+                          A marker the file does not have fails the edit."
                     .to_owned(),
             input_schema: json!({
                 "type": "object",
@@ -108,10 +112,18 @@ fn edit(input: Value, context: &ToolContext) -> Result<ToolOutput, String> {
     };
     let file = path::writable(&context.root, &input.path)?;
     let creating = first.old_string.is_empty();
-    let mut text = starting_text(&file, &input.path, first)?;
+    let current = current_text(&file, &input.path)?;
+    let markers = Markers::new(&context.redactions, current.as_deref().unwrap_or_default());
+    let edits = input
+        .edits
+        .iter()
+        .enumerate()
+        .map(|(number, edit)| restored(&markers, edit, number + 1))
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut text = starting_text(current, &input.path, &edits[0])?;
     let original = text.clone();
     let skipped = usize::from(creating);
-    for (number, edit) in input.edits.iter().enumerate().skip(skipped) {
+    for (number, edit) in edits.iter().enumerate().skip(skipped) {
         text = replaced(&text, edit, number + 1)?;
     }
     if !creating && text == original {
@@ -131,11 +143,25 @@ fn edit(input: Value, context: &ToolContext) -> Result<ToolOutput, String> {
     Ok(ToolOutput::ok(done).with_instructions(&context.instructions, &[file.real]))
 }
 
+/// A edição com os marcadores trocados pelos valores que eles escondem no arquivo (J38): os do
+/// `old_string` e os do `new_string`, cada um numerado do primeiro.
+fn restored(markers: &Markers<'_>, edit: &Edit, number: usize) -> Result<Edit, String> {
+    let place = |field: &'static str| move || format!("the `{field}` of edit {number}");
+    Ok(Edit {
+        old_string: markers
+            .side()
+            .restore(&edit.old_string, place("old_string"))?,
+        new_string: markers
+            .side()
+            .restore(&edit.new_string, place("new_string"))?,
+    })
+}
+
 /// O texto em que as edições começam: o do arquivo, ou o da primeira edição, que cria o arquivo
 /// quando o `old_string` dela é vazio.
-fn starting_text(file: &Resolved, path: &str, first: &Edit) -> Result<String, String> {
+fn starting_text(current: Option<String>, path: &str, first: &Edit) -> Result<String, String> {
     let creating = first.old_string.is_empty();
-    match (current_text(file, path)?, creating) {
+    match (current, creating) {
         (Some(text), false) => Ok(text),
         (None, true) => Ok(first.new_string.clone()),
         (Some(_), true) => Err(format!(

@@ -13,7 +13,8 @@ use std::path::PathBuf;
 use serde_json::Value;
 use trama_llm::ToolDefinition;
 
-use super::patch::{self, Section};
+use super::markers::Markers;
+use super::patch::{self, Chunk, Section};
 use super::path::{self, Resolved};
 use super::{INTERRUPTED, NO_EDITS, Tool, ToolContext, ToolFuture, ToolOutput, mutation};
 
@@ -54,7 +55,10 @@ Example:
 For a pure rename, use an Update File section with `*** Move to:` and no chunks. Paths are \
 relative to the checkout root. The whole patch is checked against the files as they are now \
 before anything is written: a chunk whose lines are not in the file is stale and refuses the \
-patch, so read the file again and make a new patch instead of retrying the same one.";
+patch, so read the file again and make a new patch instead of retrying the same one.
+
+A `[redacted:...]` marker that a read of the file showed stands for the value the file has there: \
+copy it as is, and the patch keeps the value. A marker the file does not have fails the patch.";
 
 pub struct ApplyPatch;
 
@@ -170,14 +174,7 @@ fn plan(text: &str, context: &ToolContext) -> Result<Vec<Change>, String> {
 
 fn change(section: Section, context: &ToolContext) -> Result<Change, String> {
     match section {
-        Section::Add { path, lines } => {
-            let file = absent(context, &path)?;
-            Ok(Change::Write {
-                file,
-                text: patch::added(&lines),
-                new: true,
-            })
-        }
+        Section::Add { path, lines } => added(context, &path, &lines),
         Section::Delete { path } => {
             let file = path::writable(&context.root, &path)?;
             read(&file, &path)?;
@@ -186,6 +183,7 @@ fn change(section: Section, context: &ToolContext) -> Result<Change, String> {
         Section::Update { path, to, chunks } => {
             let file = path::writable(&context.root, &path)?;
             let current = read(&file, &path)?;
+            let chunks = restored(&Markers::new(&context.redactions, &current), &path, &chunks)?;
             let text = patch::apply(&path, &current, &chunks)?;
             if to.is_none() && text == current {
                 return Err(format!("The patch leaves `{path}` unchanged."));
@@ -204,6 +202,41 @@ fn change(section: Section, context: &ToolContext) -> Result<Change, String> {
             }
         }
     }
+}
+
+/// O arquivo novo de um `*** Add File`. Como o arquivo ainda não existe, um marcador nas linhas
+/// dele não tem correspondência e recusa o patch (J38).
+fn added(context: &ToolContext, path: &str, lines: &[String]) -> Result<Change, String> {
+    let file = absent(context, path)?;
+    let markers = Markers::new(&context.redactions, "");
+    let mut side = markers.side();
+    let lines = lines
+        .iter()
+        .map(|line| side.restore(line, || format!("`*** Add File: {path}`")))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(Change::Write {
+        file,
+        text: patch::added(&lines),
+        new: true,
+    })
+}
+
+/// Os trechos com os marcadores trocados pelos valores que eles escondem no arquivo (J38): o `@@`
+/// e as linhas de contexto e as que saem como o trecho antigo, e as que entram como o texto novo,
+/// cada lado de cada trecho numerado do primeiro.
+fn restored(markers: &Markers<'_>, path: &str, chunks: &[Chunk]) -> Result<Vec<Chunk>, String> {
+    chunks
+        .iter()
+        .enumerate()
+        .map(|(index, chunk)| {
+            let place = || format!("chunk {} of `{path}`", index + 1);
+            let (mut old, mut new) = (markers.side(), markers.side());
+            chunk.mapped(
+                |line| old.restore(line, place),
+                |line| new.restore(line, place),
+            )
+        })
+        .collect()
 }
 
 /// Um caminho para um arquivo novo, que ainda não pode existir.
