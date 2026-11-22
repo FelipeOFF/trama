@@ -6,6 +6,7 @@ members = [
     "crates/trama-core",
     "crates/trama-db",
     "crates/trama-extensions",
+    "crates/trama-fuzzy",
     "crates/trama-hooks",
     "crates/trama-jev",
     "crates/trama-llm",
@@ -27,6 +28,7 @@ trama-acp = { path = "crates/trama-acp" }
 trama-core = { path = "crates/trama-core" }
 trama-db = { path = "crates/trama-db" }
 trama-extensions = { path = "crates/trama-extensions" }
+trama-fuzzy = { path = "crates/trama-fuzzy" }
 trama-hooks = { path = "crates/trama-hooks" }
 trama-jev = { path = "crates/trama-jev" }
 trama-llm = { path = "crates/trama-llm" }
