@@ -118,12 +118,24 @@ impl SecretOptions {
     /// `workspaces` com o id, ou com a raiz, em caminho absoluto ou começando por `~/`, que vem de
     /// `home`.
     pub fn released_for(&self, workspace: WorkspaceId, root: &Path, home: Option<&Path>) -> bool {
-        let id = workspace.to_string();
-        let root = canonical(root);
-        self.workspaces.iter().any(|released| {
-            released == &id || expanded(released, home).is_some_and(|path| canonical(&path) == root)
-        })
+        self.workspaces
+            .iter()
+            .any(|released| names_workspace(released, workspace, root, home))
     }
+}
+
+/// Se o texto cita o workspace com este id e esta raiz.
+///
+/// O texto é um item de `secrets.<NOME>.workspaces` ou uma chave de `environments.<nome>.paths`:
+/// o id, ou a raiz em caminho absoluto ou começando por `~/`, que vem de `home`.
+pub fn names_workspace(
+    text: &str,
+    workspace: WorkspaceId,
+    root: &Path,
+    home: Option<&Path>,
+) -> bool {
+    text == workspace.to_string()
+        || expanded(text, home).is_some_and(|path| canonical(&path) == canonical(root))
 }
 
 /// Um workspace, pelo id e pela raiz, como `secrets.<NOME>.workspaces` o cita.

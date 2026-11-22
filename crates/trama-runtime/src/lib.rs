@@ -129,6 +129,7 @@ mod config_change;
 mod credentials;
 mod disk_state;
 mod draft;
+pub mod environments;
 mod error;
 mod gemini;
 mod hook_mcp;
