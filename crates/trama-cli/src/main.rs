@@ -7,11 +7,12 @@
 //!
 //! Os comandos são `run`, `thread list|show`, `auth login|logout|status` (H09),
 //! `settings check` (H44), `secret set|list|remove|import` (I51), `skills list`, `hooks list`,
-//! `plugins list` e `mcp list|add|remove|test` (I44).
+//! `plugins list`, `mcp list|add|remove|test` (I44) e `env add|list|path|remove` (R21).
 
 mod args;
 mod auth;
 mod children;
+mod env;
 mod extensions;
 mod external;
 mod form;
@@ -74,6 +75,7 @@ fn main() -> ExitCode {
             Command::Hooks(args) => hooks::run(args).await,
             Command::Plugins(args) => plugins::run(args).await,
             Command::Mcp(args) => mcp::run(args).await,
+            Command::Env(args) => env::run(args).await,
         }
     });
     // Uma tool cancelada pode continuar presa numa leitura do disco, que nada interrompe; o

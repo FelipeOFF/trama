@@ -1,16 +1,20 @@
 //! O `trama auth`: as chaves de API, os logins por assinatura e o login do Claude Agent (H09).
 
 use std::fmt::Write as _;
-use std::io::{self, IsTerminal, Write};
+use std::io::{self, IsTerminal, Read, Write};
+use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 
 use trama_runtime::auth::{
     AgentError, Auth, AuthMethodKind, AuthState, AuthStatus, AuthTarget, CLAUDE_AGENT, DeviceCode,
     Found, LoginCommand, LoginError, LoginKind, ProviderId, SignIn, login_kind, provider_name,
 };
+use trama_runtime::environments::{EnvironmentName, EnvironmentSecret};
+use trama_runtime::secrets::{EnvironmentCredential, Secrets};
 use trama_runtime::{CancellationToken, Instance, Options, RuntimeError};
 
 use crate::args::{AuthArgs, AuthCommand};
+use crate::extensions::{self, OpenError};
 use crate::{output, secret};
 
 /// Por que o `trama auth` não terminou.
@@ -38,12 +42,32 @@ enum AuthError {
     Agent(#[from] AgentError),
     #[error(transparent)]
     Runtime(#[from] RuntimeError),
+    #[error(transparent)]
+    Open(#[from] OpenError),
+    #[error("a senha está vazia: digite a senha ou passe-a pelo stdin")]
+    EmptyPassword,
+    #[error("não foi possível ler a chave privada de {}: {source}", path.display())]
+    KeyFile { path: PathBuf, source: io::Error },
+    #[error(
+        "{0} não é uma chave privada: passe o arquivo da chave, como o `~/.ssh/id_ed25519`, com \
+         as linhas BEGIN e END"
+    )]
+    NotAKey(String),
+    #[error("o --private-key só vale num env:<nome>")]
+    KeyForProvider,
 }
 
 impl AuthError {
     const fn status(&self) -> u8 {
         match self {
-            Self::EmptyKey => output::USAGE,
+            Self::EmptyKey
+            | Self::EmptyPassword
+            | Self::KeyFile { .. }
+            | Self::NotAKey(_)
+            | Self::KeyForProvider => output::USAGE,
+            Self::Runtime(error) | Self::Open(OpenError::Runtime(error)) if error.is_usage() => {
+                output::USAGE
+            }
             Self::Interrupted => output::CANCELLED,
             _ => output::FAILED,
         }
@@ -52,14 +76,33 @@ impl AuthError {
 
 /// Roda o comando e devolve o código de saída do processo.
 pub async fn run(args: AuthArgs) -> u8 {
-    let auth = match Instance::from_env() {
-        Ok(instance) => Auth::new(instance, &Options::default()),
+    let instance = match Instance::from_env() {
+        Ok(instance) => instance,
         Err(error) => return failed(&AuthError::Runtime(error)),
     };
+    let auth = Auth::new(instance.clone(), &Options::default());
     let result = match args.command {
-        AuthCommand::Login { target } => login(&auth, target).await,
+        AuthCommand::Login {
+            target: AuthTarget::Environment(name),
+            private_key,
+        } => environment_login(&name, private_key.as_deref()).await,
+        AuthCommand::Login {
+            private_key: Some(_),
+            ..
+        } => Err(AuthError::KeyForProvider),
+        AuthCommand::Login {
+            target: AuthTarget::ClaudeAgent,
+            ..
+        } => claude_login(&auth).await,
+        AuthCommand::Login {
+            target: AuthTarget::Provider(provider),
+            ..
+        } => login(&auth, provider).await,
+        AuthCommand::Logout {
+            target: AuthTarget::Environment(name),
+        } => environment_logout(&name).await,
         AuthCommand::Logout { target } => logout(&auth, target).await,
-        AuthCommand::Status => status(&auth).await,
+        AuthCommand::Status => status(&auth, &Secrets::new(instance, &Options::default())).await,
     };
     match result {
         Ok(shown) => {
@@ -85,11 +128,79 @@ fn note(line: impl std::fmt::Display) {
     let _ = writeln!(io::stderr(), "· {line}");
 }
 
-async fn login(auth: &Auth, target: AuthTarget) -> Result<String, AuthError> {
-    let provider = match target {
-        AuthTarget::ClaudeAgent => return claude_login(auth).await,
-        AuthTarget::Provider(provider) => provider,
+/// Guarda a senha do ambiente, ou a chave privada do arquivo, depois de conferir que as settings
+/// do diretório atual declaram o ambiente.
+async fn environment_login(
+    name: &EnvironmentName,
+    private_key: Option<&Path>,
+) -> Result<String, AuthError> {
+    let (runtime, dir) = extensions::open().await?;
+    runtime.require_environment(dir.clone(), name).await?;
+    let (secret, kept) = if let Some(path) = private_key {
+        let key = read_key(path)?;
+        (
+            EnvironmentSecret::PrivateKey { key },
+            "chave privada guardada",
+        )
+    } else {
+        (
+            EnvironmentSecret::Password {
+                password: read_password(name).await?,
+            },
+            "senha guardada",
+        )
     };
+    runtime
+        .store_environment_credential(dir, name, secret)
+        .await?;
+    Ok(format!("env:{name}: {kept}.\n"))
+}
+
+/// A senha do ambiente, sem eco num terminal ou da primeira linha do stdin.
+async fn read_password(name: &EnvironmentName) -> Result<String, AuthError> {
+    let password = secret::read(&format!("Senha de env:{name}"))
+        .await
+        .map_err(AuthError::Stdin)?
+        .ok_or(AuthError::Interrupted)?;
+    if password.is_empty() {
+        return Err(AuthError::EmptyPassword);
+    }
+    Ok(password)
+}
+
+/// A chave privada do arquivo, ou do stdin com `-`, conferida pelas linhas BEGIN e END.
+fn read_key(path: &Path) -> Result<String, AuthError> {
+    let read = if path == Path::new("-") {
+        let mut key = String::new();
+        io::stdin().read_to_string(&mut key).map(|_| key)
+    } else {
+        std::fs::read_to_string(path)
+    };
+    let key = read.map_err(|source| AuthError::KeyFile {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    let trimmed = key.trim();
+    let framed = trimmed.starts_with("-----BEGIN ")
+        && trimmed.ends_with("PRIVATE KEY-----")
+        && trimmed.contains("PRIVATE KEY-----\n");
+    if framed {
+        Ok(format!("{trimmed}\n"))
+    } else {
+        Err(AuthError::NotAKey(path.display().to_string()))
+    }
+}
+
+async fn environment_logout(name: &EnvironmentName) -> Result<String, AuthError> {
+    let (runtime, dir) = extensions::open().await?;
+    Ok(if runtime.remove_environment_credential(dir, name).await? {
+        format!("env:{name}: credencial removida.\n")
+    } else {
+        format!("env:{name}: nenhuma credencial guardada.\n")
+    })
+}
+
+async fn login(auth: &Auth, provider: ProviderId) -> Result<String, AuthError> {
     let signed_in = match login_kind(&provider) {
         LoginKind::ApiKey => return store_key(auth, &provider).await,
         LoginKind::Browser => {
@@ -180,6 +291,7 @@ async fn logout(auth: &Auth, target: AuthTarget) -> Result<String, AuthError> {
             let status = agent.logout().await?;
             return Ok(format!("{CLAUDE_AGENT}  {}", agent_status(&status)));
         }
+        AuthTarget::Environment(name) => return environment_logout(&name).await,
         AuthTarget::Provider(provider) => provider,
     };
     let removed = auth.remove(&provider).await?;
@@ -235,7 +347,7 @@ async fn in_terminal(command: LoginCommand) -> Result<ExitStatus, AuthError> {
     }
 }
 
-async fn status(auth: &Auth) -> Result<String, AuthError> {
+async fn status(auth: &Auth, secrets: &Secrets) -> Result<String, AuthError> {
     let mut text = String::new();
     for entry in auth.status().await {
         let _ = writeln!(
@@ -244,6 +356,20 @@ async fn status(auth: &Auth) -> Result<String, AuthError> {
             provider_name(&entry.provider),
             describe(&entry.found)
         );
+    }
+    match secrets.environment_credentials().await {
+        Ok(environments) => {
+            for (name, kept) in environments {
+                let kept = match kept {
+                    EnvironmentCredential::Password => "senha guardada",
+                    EnvironmentCredential::PrivateKey => "chave privada guardada",
+                };
+                let _ = writeln!(text, "{:<13} {kept}", format!("env:{name}"));
+            }
+        }
+        Err(error) => {
+            let _ = writeln!(text, "{:<13} erro: {error}", "env:*");
+        }
     }
     let agent = match auth.claude_agent(false).await {
         Ok(None) => "não instalado\n".to_owned(),

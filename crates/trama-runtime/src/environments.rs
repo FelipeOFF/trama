@@ -9,6 +9,8 @@
 //!
 //! Nada aqui conecta ao ambiente: a definição é só lida e gravada.
 
+mod files;
+
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -21,6 +23,9 @@ use trama_core::Timestamp;
 use crate::runtime::Inner;
 use crate::secrets::{self, Expanded, Reach, SecretName, Workspace, expansion};
 use crate::{Runtime, RuntimeError, Settings, SettingsError, SettingsScope};
+
+pub use files::RemovedEnvironment;
+pub use trama_llm::credentials::EnvironmentSecret;
 
 /// A seção das settings com os ambientes, `environments.<nome>`.
 pub const SECTION: &str = "environments";

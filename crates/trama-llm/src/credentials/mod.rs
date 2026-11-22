@@ -7,8 +7,10 @@
 //! provider, a credencial guardada e, no `OpenCode`, a chave que o CLI dele guardou no `auth.json`.
 //!
 //! O cofre de segredos com nome ([`Vault`]) fica no mesmo esquema, num arquivo irmão,
-//! `secrets.enc`, cifrado com a mesma chave (I54).
+//! `secrets.enc`, cifrado com a mesma chave (I54), e as credenciais dos ambientes remotos
+//! ([`EnvironmentCredentials`]), em `environments.enc` (R08).
 
+mod environments;
 mod file;
 mod key;
 mod opencode;
@@ -27,6 +29,7 @@ use trama_core::{FailureCategory, Timestamp};
 
 use crate::Failure;
 
+pub use environments::{EnvironmentCredentials, EnvironmentSecret};
 pub use key::{CipherKey, KeyError, KeySource, Keychain};
 use store::Store;
 pub use vault::{StoredSecret, Vault};
@@ -38,6 +41,8 @@ pub enum EncryptedFile {
     Credentials,
     /// O cofre de segredos com nome, em `secrets.enc`.
     Secrets,
+    /// As senhas e as chaves próprias dos ambientes remotos, em `environments.enc`.
+    Environments,
 }
 
 impl EncryptedFile {
@@ -46,6 +51,7 @@ impl EncryptedFile {
         match self {
             Self::Credentials => "credentials.enc",
             Self::Secrets => "secrets.enc",
+            Self::Environments => "environments.enc",
         }
     }
 
@@ -54,6 +60,7 @@ impl EncryptedFile {
         match self {
             Self::Credentials => "credentials.lock",
             Self::Secrets => "secrets.lock",
+            Self::Environments => "environments.lock",
         }
     }
 
@@ -62,6 +69,7 @@ impl EncryptedFile {
         match self {
             Self::Credentials => b"trama/credentials/v1",
             Self::Secrets => b"trama/secrets/v1",
+            Self::Environments => b"trama/environments/v1",
         }
     }
 
@@ -70,6 +78,7 @@ impl EncryptedFile {
         match self {
             Self::Credentials => "de credenciais",
             Self::Secrets => "do cofre de segredos",
+            Self::Environments => "das credenciais dos ambientes",
         }
     }
 
@@ -78,6 +87,7 @@ impl EncryptedFile {
         match self {
             Self::Credentials => "as credenciais",
             Self::Secrets => "os segredos",
+            Self::Environments => "as credenciais dos ambientes",
         }
     }
 }

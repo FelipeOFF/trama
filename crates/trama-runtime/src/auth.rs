@@ -19,6 +19,7 @@ pub use trama_llm::credentials::ProviderId;
 pub use trama_llm::grok::GrokLogin;
 pub use trama_llm::login::{DeviceCode, DevicePolling, LoginError, SignIn};
 
+use crate::environments::EnvironmentName;
 use crate::options::EnvLookup;
 use crate::{Instance, Options, RuntimeError, credentials};
 
@@ -40,6 +41,9 @@ pub const PROVIDERS: [ProviderId; 10] = [
 /// O nome do Claude Agent nos comandos.
 pub const CLAUDE_AGENT: &str = "claude-agent";
 
+/// O prefixo do alvo de um ambiente remoto, `env:<nome>`.
+pub const ENVIRONMENT_PREFIX: &str = "env:";
+
 /// A variável que troca o emissor do login do `ChatGPT`, como um proxy ou o servidor local dos
 /// testes.
 pub const CHATGPT_ISSUER_VAR: &str = "TRAMA_CHATGPT_ISSUER";
@@ -53,17 +57,22 @@ pub const GITHUB_URL_VAR: &str = "TRAMA_GITHUB_URL";
 /// site.
 pub const GITHUB_API_URL_VAR: &str = "TRAMA_GITHUB_API_URL";
 
-/// O que um comando de login trata: a credencial de um provider ou o Claude Agent.
+/// O que um comando de login trata: a credencial de um provider, o Claude Agent ou a senha ou a
+/// chave própria de um ambiente remoto (R08).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AuthTarget {
     Provider(ProviderId),
     ClaudeAgent,
+    Environment(EnvironmentName),
 }
 
 impl AuthTarget {
-    /// O alvo pelo nome que a pessoa usa: o do provider, `custom:<id>` para um provider custom ou
-    /// `claude-agent`.
+    /// O alvo pelo nome que a pessoa usa: o do provider, `custom:<id>` para um provider custom,
+    /// `claude-agent` ou `env:<nome>` para um ambiente, com um nome que vale.
     pub fn parse(name: &str) -> Option<Self> {
+        if let Some(environment) = name.strip_prefix(ENVIRONMENT_PREFIX) {
+            return environment.parse().ok().map(Self::Environment);
+        }
         if name == CLAUDE_AGENT {
             return Some(Self::ClaudeAgent);
         }

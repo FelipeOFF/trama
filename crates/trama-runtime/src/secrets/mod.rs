@@ -31,9 +31,13 @@ use trama_core::{Redactions, SettingsChange, WorkspaceId};
 use trama_db::WorkspaceAvailability;
 use trama_extensions::Homes;
 use trama_hooks::Provenance;
-use trama_llm::credentials::{CredentialError, StoredSecret, Vault, credential_env_vars};
+use trama_llm::credentials::{
+    CredentialError, EnvironmentCredentials, EnvironmentSecret, StoredSecret, Vault,
+    credential_env_vars,
+};
 
 use crate::bridge::Bridge;
+use crate::environments::EnvironmentName;
 use crate::options::EnvLookup;
 use crate::{Instance, Options, Settings, SettingsError, SettingsScope};
 pub use expansion::Expanded;
@@ -136,6 +140,24 @@ pub fn names_workspace(
 ) -> bool {
     text == workspace.to_string()
         || expanded(text, home).is_some_and(|path| canonical(&path) == canonical(root))
+}
+
+/// O que está guardado de um ambiente remoto, sem o valor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EnvironmentCredential {
+    /// A senha do SSH.
+    Password,
+    /// Uma chave privada própria.
+    PrivateKey,
+}
+
+impl EnvironmentCredential {
+    const fn of(secret: &EnvironmentSecret) -> Self {
+        match secret {
+            EnvironmentSecret::Password { .. } => Self::Password,
+            EnvironmentSecret::PrivateKey { .. } => Self::PrivateKey,
+        }
+    }
 }
 
 /// Um workspace, pelo id e pela raiz, como `secrets.<NOME>.workspaces` o cita.
@@ -309,6 +331,8 @@ pub struct Secrets {
 }
 
 struct Shared {
+    /// As senhas e as chaves próprias dos ambientes remotos (R08).
+    environments: EnvironmentCredentials,
     instance: Instance,
     vault: Vault,
     env: EnvLookup,
@@ -338,6 +362,7 @@ impl Secrets {
         Self {
             shared: Arc::new(Shared {
                 vault: Vault::new(instance.dir(), options.keys.clone()),
+                environments: EnvironmentCredentials::new(instance.dir(), options.keys.clone()),
                 instance,
                 env: options.env.clone(),
                 home: options.home.clone(),
@@ -418,6 +443,42 @@ impl Secrets {
                 .await?;
         }
         Ok(imported)
+    }
+
+    /// O que está guardado de cada ambiente com credencial, pelo nome, sem o valor.
+    pub async fn environment_credentials(
+        &self,
+    ) -> Result<Vec<(String, EnvironmentCredential)>, SecretError> {
+        self.blocking(|shared| {
+            Ok(shared
+                .environments
+                .all()?
+                .into_iter()
+                .map(|(name, secret)| (name, EnvironmentCredential::of(&secret)))
+                .collect())
+        })
+        .await
+    }
+
+    /// Guarda a senha ou a chave própria do ambiente, no lugar da que houver.
+    pub async fn set_environment_credential(
+        &self,
+        name: &EnvironmentName,
+        secret: EnvironmentSecret,
+    ) -> Result<(), SecretError> {
+        let name = name.to_string();
+        self.blocking(move |shared| Ok(shared.environments.set(&name, secret)?))
+            .await
+    }
+
+    /// Apaga a credencial do ambiente e diz se havia uma.
+    pub async fn remove_environment_credential(
+        &self,
+        name: &EnvironmentName,
+    ) -> Result<bool, SecretError> {
+        let name = name.to_string();
+        self.blocking(move |shared| Ok(shared.environments.remove(&name)?))
+            .await
     }
 
     /// Apaga o valor do segredo e diz se havia um. As opções nas settings ficam, e o segredo

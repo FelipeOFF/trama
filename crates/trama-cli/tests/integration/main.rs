@@ -14,6 +14,7 @@ mod claude_agent_children;
 mod claude_agent_real;
 mod claude_agent_requests;
 mod declared_agent;
+mod environments;
 mod hook_sources;
 mod hooks;
 mod interrupt;
