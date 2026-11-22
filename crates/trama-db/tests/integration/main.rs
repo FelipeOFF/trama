@@ -7,6 +7,7 @@
 mod common;
 
 mod archive_compact;
+mod environments;
 mod evolution;
 mod git_revision;
 mod instances;
