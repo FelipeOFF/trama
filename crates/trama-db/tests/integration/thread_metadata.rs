@@ -185,6 +185,7 @@ fn upgrading_from_version_sixteen_keeps_the_titles_and_starts_without_metadata()
          DROP TABLE skill_hooks_spent;
          DROP TABLE skill_invocations;
          DROP TABLE thread_metadata;
+         ALTER TABLE thread_compactions DROP COLUMN without_usage;
          DELETE FROM schema_migrations WHERE version > 16;
          PRAGMA user_version = 16;",
     )

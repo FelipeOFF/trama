@@ -9,6 +9,7 @@ use trama_core::{
     TurnId,
 };
 
+use crate::stored::non_negative;
 use crate::threads::claim_version;
 use crate::turns::load_open_turn;
 use crate::{Db, DbError};
@@ -22,6 +23,39 @@ impl Db {
         turn: TurnId,
         through: MessageId,
         content: CompactionContent,
+        expected: MutationVersion,
+    ) -> Result<Compaction, DbError> {
+        self.insert_compaction(turn, through, content, false, expected)
+    }
+
+    /// Como [`Db::record_compaction`], com o marcador de uma compactação cujo pedido voltou sem
+    /// uso, como uma resposta do Jev sem `usage` (J24).
+    pub fn record_compaction_without_usage(
+        &mut self,
+        turn: TurnId,
+        through: MessageId,
+        content: CompactionContent,
+        expected: MutationVersion,
+    ) -> Result<Compaction, DbError> {
+        self.insert_compaction(turn, through, content, true, expected)
+    }
+
+    /// Quantas compactações gravadas a partir de `since` ficaram sem uso.
+    pub fn compactions_without_usage(&self, since: Timestamp) -> Result<u64, DbError> {
+        let count: i64 = self.conn.query_row(
+            "SELECT count(*) FROM thread_compactions WHERE without_usage = 1 AND created_at >= ?1",
+            [since.as_millis()],
+            |row| row.get(0),
+        )?;
+        non_negative("thread_compactions.without_usage", count)
+    }
+
+    fn insert_compaction(
+        &mut self,
+        turn: TurnId,
+        through: MessageId,
+        content: CompactionContent,
+        without_usage: bool,
         expected: MutationVersion,
     ) -> Result<Compaction, DbError> {
         let (version, json) = evolution::encode(&content)?;
@@ -38,8 +72,9 @@ impl Db {
             let id = CompactionId::new();
             tx.execute(
                 "INSERT INTO thread_compactions
-                 (id, thread_id, turn_id, through, content_json, content_version, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                 (id, thread_id, turn_id, through, content_json, content_version, created_at,
+                  without_usage)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                 params![
                     id.as_bytes(),
                     current.thread_id.as_bytes(),
@@ -48,6 +83,7 @@ impl Db {
                     json,
                     version,
                     now.as_millis(),
+                    without_usage,
                 ],
             )?;
             Ok(Compaction {

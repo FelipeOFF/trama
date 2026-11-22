@@ -9,17 +9,18 @@
 
 use std::collections::HashMap;
 use std::future::Future;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use serde::Deserialize;
 use trama_core::external;
 use trama_core::{
     CompactionContent, CompactionMethod, ContentBlock, Message, Purpose, RemovedCall, Role,
-    TruncatedCall, Turn,
+    TokenUsage, TruncatedCall, Turn,
 };
 use trama_jev::{
-    CallAction, CompactOptions, CompactResult, HttpTransport, JevClientOptions, JevError,
+    CallAction, CompactOptions, CompactResult, CompactionState, HttpTransport, JevAsker, JevClient,
+    JevClientOptions, JevError, JevQuestions, JevResponse,
 };
 use trama_llm::credentials::{Credential, Credentials, ProviderId, Resolved};
 
@@ -167,7 +168,7 @@ impl Jev {
     async fn run(&self, job: Job<'_>) -> Compacted {
         let api_key = match typesafe_key(Arc::clone(&self.credentials)).await {
             Ok(key) => key,
-            Err(message) => return failed(message),
+            Err(message) => return failed(message, Vec::new()),
         };
         let messages: Vec<trama_jev::Message> = job.messages.iter().map(to_jev).collect();
         let client = JevClientOptions {
@@ -176,39 +177,103 @@ impl Jev {
             base_url: self.settings.url.clone(),
         };
         let options = self.options();
-        let compacting =
-            trama_jev::compact_messages(&messages, client, &options, HttpTransport::default());
+        let metered = Metered::new(JevClient::new(client, HttpTransport::default()));
+        let compacting = trama_jev::compact(&messages, &metered, &options);
         let result = tokio::select! {
             result = answered(self.timeout(), compacting) => result,
-            () = job.cancel.cancelled() => return Compacted::Cancelled { attempts: Vec::new() },
+            () = job.cancel.cancelled() => {
+                return Compacted::Cancelled { attempts: metered.spent().measured };
+            }
         };
+        let spent = metered.spent();
         let result = match result {
             Ok(result) => result,
             Err(seconds) => {
-                return failed(format!(
-                    "o Jev não respondeu em {seconds} s (compaction.jev.timeout_secs)"
-                ));
+                return failed(
+                    format!("o Jev não respondeu em {seconds} s (compaction.jev.timeout_secs)"),
+                    spent.measured,
+                );
             }
         };
         match result {
             Ok(result) if result.reduction_ratio() >= MIN_REDUCTION => Compacted::Done {
                 content: marker(&messages, &result, &options),
-                attempts: Vec::new(),
+                attempts: spent.measured,
+                unmeasured: spent.unmeasured,
             },
-            Ok(result) => failed(format!(
-                "o Jev tiraria {:.0}% da thread, menos que os 25% que valem a compactação",
-                result.reduction_ratio() * 100.0
-            )),
-            Err(error) => failed(error.to_string()),
+            Ok(result) => failed(
+                format!(
+                    "o Jev tiraria {:.0}% da thread, menos que os 25% que valem a compactação",
+                    result.reduction_ratio() * 100.0
+                ),
+                spent.measured,
+            ),
+            Err(error) => failed(error.to_string(), spent.measured),
         }
     }
 }
 
-const fn failed(message: String) -> Compacted {
-    Compacted::Failed {
-        message,
-        attempts: Vec::new(),
+/// O que o System One informou de uso nas respostas de uma compactação.
+#[derive(Debug, Default)]
+struct Spent {
+    /// O uso de cada resposta que o trouxe, na ordem de chegada.
+    measured: Vec<TokenUsage>,
+    /// Se alguma resposta veio sem uso.
+    unmeasured: bool,
+}
+
+/// O cliente do Jev que guarda o uso de cada resposta do System One (J24).
+struct Metered {
+    client: JevClient<HttpTransport>,
+    spent: Mutex<Spent>,
+}
+
+impl Metered {
+    fn new(client: JevClient<HttpTransport>) -> Self {
+        Self {
+            client,
+            spent: Mutex::default(),
+        }
     }
+
+    /// O uso das respostas que chegaram até aqui.
+    fn spent(&self) -> Spent {
+        std::mem::take(&mut *self.spent.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+}
+
+impl JevAsker for Metered {
+    async fn ask(
+        &self,
+        state: &CompactionState,
+        questions: &JevQuestions,
+    ) -> Result<JevResponse, JevError> {
+        let response = self.client.ask(state, questions).await?;
+        let usage = reported(response.as_map().get("usage"));
+        let mut spent = self.spent.lock().unwrap_or_else(PoisonError::into_inner);
+        match usage {
+            Some(usage) => spent.measured.push(usage),
+            None => spent.unmeasured = true,
+        }
+        drop(spent);
+        Ok(response)
+    }
+}
+
+/// O uso que uma resposta do System One traz em `usage`, com `input_tokens` e `output_tokens`;
+/// `None` sem um dos dois como número.
+fn reported(usage: Option<&serde_json::Value>) -> Option<TokenUsage> {
+    let usage = usage?;
+    let tokens = |name: &str| usage.get(name).and_then(serde_json::Value::as_u64);
+    Some(TokenUsage {
+        input: tokens("input_tokens")?,
+        output: tokens("output_tokens")?,
+        ..TokenUsage::default()
+    })
+}
+
+const fn failed(message: String, attempts: Vec<TokenUsage>) -> Compacted {
+    Compacted::Failed { message, attempts }
 }
 
 /// O resultado da compactação, ou os segundos do prazo que venceu sem resposta do System One.

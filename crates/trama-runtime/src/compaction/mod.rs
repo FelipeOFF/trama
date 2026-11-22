@@ -110,10 +110,12 @@ pub struct Billed {
 
 /// Como uma compactação terminou. Cada variante traz o uso de cada request que o provider mediu.
 pub enum Compacted {
-    /// O conteúdo do marcador.
+    /// O conteúdo do marcador e se um request voltou sem uso, como uma resposta do Jev sem
+    /// `usage`.
     Done {
         content: CompactionContent,
         attempts: Vec<TokenUsage>,
+        unmeasured: bool,
     },
     /// A compactação não aconteceu: falhou ou, no Jev, não valeu.
     Failed {
@@ -305,8 +307,12 @@ impl Compactor {
         };
         let requested_at = context.inner.clock.now();
         let (ran, attempts) = match method.compact(job).await {
-            Compacted::Done { content, attempts } => {
-                let marker = record(context, through, content).await?;
+            Compacted::Done {
+                content,
+                attempts,
+                unmeasured,
+            } => {
+                let marker = record(context, through, content, unmeasured).await?;
                 hooks::after(context, &marker).await?;
                 pass.messages
                     .extend(session::after_compaction(context).await?);
@@ -356,7 +362,7 @@ impl Compactor {
                 }
         );
         if finished {
-            let marker = record(context, through, content).await?;
+            let marker = record(context, through, content, false).await?;
             hooks::native(context, &marker).await?;
             context
                 .inner
@@ -492,11 +498,13 @@ fn cut(messages: &[Message]) -> Option<usize> {
     messages.len().checked_sub(literal + 1)
 }
 
-/// Grava o marcador no turno e avisa quem acompanha o turno.
+/// Grava o marcador no turno, marcado sem uso quando um request da compactação voltou sem ele, e
+/// avisa quem acompanha o turno.
 async fn record(
     context: &TurnContext,
     through: MessageId,
     content: CompactionContent,
+    unmeasured: bool,
 ) -> Result<Compaction, RuntimeError> {
     let turn = context.turn.id;
     let method = content.method();
@@ -504,7 +512,11 @@ async fn record(
         .inner
         .db
         .write(context.turn.thread_id, move |db, version| {
-            db.record_compaction(turn, through, content.clone(), version)
+            if unmeasured {
+                db.record_compaction_without_usage(turn, through, content.clone(), version)
+            } else {
+                db.record_compaction(turn, through, content.clone(), version)
+            }
         })
         .await?;
     context.notify(TurnEvent::Compacted { method });

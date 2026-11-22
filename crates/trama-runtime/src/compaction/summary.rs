@@ -112,6 +112,7 @@ async fn summarize(job: Job<'_>) -> Compacted {
             Some(text) => Compacted::Done {
                 content: CompactionContent::Summary { text },
                 attempts,
+                unmeasured: false,
             },
             None => Compacted::Failed {
                 message: "o modelo não escreveu o resumo".to_owned(),

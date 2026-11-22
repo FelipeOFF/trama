@@ -1300,20 +1300,26 @@ async fn a_status_message_shows_while_the_hook_runs_and_stays_out_of_the_transcr
 async fn the_context_of_an_async_hook_reaches_the_model_in_the_next_request() {
     let scene = Scene::new().await;
     let pid = scene.scratch("pid");
+    let second = scene.scratch("segunda");
+    // O hook em segundo plano só responde depois de a segunda chamada começar, quando o request
+    // dela já saiu: sob carga, ele não chega antes desse request.
     let background = scene.script(
         "testes.sh",
         &format!(
-            r#"echo $$ > '{}'; echo '{{"hookSpecificOutput": {{"hookEventName": "PostToolUse", "additionalContext": "os testes passaram"}}}}'"#,
-            pid.display()
+            r#"echo $$ > '{pid}'; while [ ! -e '{second}' ]; do sleep 0.05; done; echo '{{"hookSpecificOutput": {{"hookEventName": "PostToolUse", "additionalContext": "os testes passaram"}}}}'"#,
+            pid = pid.display(),
+            second = second.display()
         ),
     );
     // A segunda chamada só roda depois que o hook em segundo plano saiu e o motor leu a resposta.
     let waits = scene.script(
         "espera.sh",
         &format!(
-            "while [ ! -s '{pid}' ] || kill -0 \"$(cat '{pid}')\" 2>/dev/null; do sleep 0.05; done; \
+            "touch '{second}'; \
+             while [ ! -s '{pid}' ] || kill -0 \"$(cat '{pid}')\" 2>/dev/null; do sleep 0.05; done; \
              sleep 0.5",
-            pid = pid.display()
+            pid = pid.display(),
+            second = second.display()
         ),
     );
     scene.instance_hooks(&json!({

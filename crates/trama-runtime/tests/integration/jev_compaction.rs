@@ -782,3 +782,167 @@ async fn a_method_or_a_jev_parameter_that_does_not_exist_refuses_the_turn() {
         );
     }
 }
+
+/// Responde com estas probabilidades `noul` e com o uso que o System One informa.
+fn answer_with_usage(system_one: &SystemOne, answers: Value, usage: &Value) {
+    system_one.reply(Reply::json(
+        200,
+        json!({ "answers": answers, "model": "jev-latest", "usage": usage }),
+    ));
+}
+
+/// Os parâmetros do Jev com o modelo e só as duas mensagens mais novas fixas.
+fn recent_two(model: &str) -> Value {
+    json!({ "model": model, "preserve_recent_messages": 2, "truncate_head_chars": 100 })
+}
+
+/// Os registros de uso da thread com o `purpose` do Jev.
+fn jev_records(env: &Env, thread: ThreadId) -> Vec<trama_db::RequestUsage> {
+    env.other_connection()
+        .request_usage(thread)
+        .unwrap()
+        .into_iter()
+        .filter(|record| record.purpose == trama_core::Purpose::Jev)
+        .collect()
+}
+
+/// As linhas da tabela diária do Jev.
+fn jev_days(env: &Env) -> Vec<trama_db::DailyUsage> {
+    env.other_connection()
+        .daily_usage()
+        .unwrap()
+        .into_iter()
+        .filter(|row| row.purpose == trama_core::Purpose::Jev)
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_jev_compaction_records_the_usage_its_reply_brings_outside_the_turn_usage() {
+    let server = TestServer::start().await;
+    let system_one = SystemOne::start().await;
+    let env = env(&server, Some(JEV_KEY)).await;
+    use_jev(&env, &system_one, recent_two("jev-teste"));
+    answer_with_usage(
+        &system_one,
+        answers(10, &[1, 2, 3, 4], &[5]),
+        &json!({ "input_tokens": 900, "output_tokens": 4 }),
+    );
+    script_reads(&server, &env);
+    server.reply(answer("Li tudo."));
+
+    let (thread, events, outcome) = run(&env, NATIVE).await;
+
+    assert_completed(&outcome);
+    assert_eq!(compactions(&events), [CompactionMethod::Jev]);
+    let used = trama_core::TokenUsage {
+        input: 900,
+        output: 4,
+        cache_read: 0,
+        cache_write: 0,
+        cache_write_split: Some(trama_core::CacheWriteSplit::default()),
+    };
+    let records = jev_records(&env, thread);
+    assert_eq!(records.len(), 1, "{records:?}");
+    let record = &records[0];
+    assert_eq!(
+        (
+            record.access_provider.as_str(),
+            record.model_provider.as_str(),
+            record.model.as_str(),
+            record.usage,
+            record.pricing_tier,
+        ),
+        (
+            "typesafe",
+            "typesafe",
+            "jev-teste",
+            used,
+            trama_core::PricingTier::Standard
+        )
+    );
+    assert_eq!(
+        record.round,
+        Some(trama_db::RequestRound {
+            turn: outcome.turn.id,
+            index: 3
+        }),
+        "o Jev compacta antes do request da quarta rodada"
+    );
+    let days = jev_days(&env);
+    assert_eq!(
+        (
+            days.len(),
+            days[0].request_count,
+            days[0].usage,
+            days[0].currency.as_str()
+        ),
+        (1, 1, used, "")
+    );
+    let conversation: Option<trama_core::TokenUsage> = env
+        .other_connection()
+        .request_usage(thread)
+        .unwrap()
+        .into_iter()
+        .filter(|record| record.purpose == trama_core::Purpose::Conversation)
+        .map(|record| record.usage)
+        .reduce(trama_core::TokenUsage::plus);
+    assert_eq!(
+        outcome.turn.usage, conversation,
+        "o uso do Jev fica fora do uso do turno, como antes"
+    );
+    assert_eq!(env.runtime.usage_gaps(30).await.unwrap().jev_compactions, 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_jev_reply_without_usage_records_nothing_and_counts_the_compaction_as_without_usage() {
+    let server = TestServer::start().await;
+    let system_one = SystemOne::start().await;
+    let env = env(&server, Some(JEV_KEY)).await;
+    use_jev(&env, &system_one, recent_two("jev-latest"));
+    system_one.answer(answers(10, &[1, 2, 3, 4], &[5]));
+    script_reads(&server, &env);
+    server.reply(answer("Li tudo."));
+
+    let (thread, events, outcome) = run(&env, NATIVE).await;
+
+    assert_completed(&outcome);
+    assert_eq!(compactions(&events), [CompactionMethod::Jev]);
+    assert_eq!(jev_records(&env, thread), []);
+    assert_eq!(jev_days(&env), []);
+    assert_eq!(env.runtime.usage_gaps(1).await.unwrap().jev_compactions, 1);
+
+    // Dois dias depois, a compactação fica fora do período de um dia e dentro do de três.
+    env.clock.advance(2 * 24 * 60 * 60 * 1_000);
+    assert_eq!(env.runtime.usage_gaps(1).await.unwrap().jev_compactions, 0);
+    assert_eq!(env.runtime.usage_gaps(3).await.unwrap().jev_compactions, 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_jev_reply_with_usage_that_does_not_compact_still_records_the_paid_request() {
+    let server = TestServer::start().await;
+    let system_one = SystemOne::start().await;
+    let env = env(&server, Some(JEV_KEY)).await;
+    use_jev(&env, &system_one, recent_two("jev-teste"));
+    // Tudo fica: a redução não chega a 25%, e a referência compacta no lugar do Jev.
+    answer_with_usage(
+        &system_one,
+        answers(10, &[], &[]),
+        &json!({ "input_tokens": 900, "output_tokens": 4 }),
+    );
+    script_reads(&server, &env);
+    server.reply(answer("Li tudo."));
+
+    let (thread, events, outcome) = run(&env, NATIVE).await;
+
+    assert_completed(&outcome);
+    assert_eq!(fallbacks(&events).len(), 1);
+    let records = jev_records(&env, thread);
+    assert_eq!(
+        records
+            .iter()
+            .map(|record| (record.usage.input, record.usage.output))
+            .collect::<Vec<_>>(),
+        [(900, 4)]
+    );
+    assert_eq!(env.runtime.usage_gaps(1).await.unwrap().jev_compactions, 0);
+}

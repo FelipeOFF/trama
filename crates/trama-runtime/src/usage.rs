@@ -8,7 +8,7 @@ use trama_db::{RequestRound, RequestUsage};
 
 use crate::RuntimeError;
 use crate::round::TurnContext;
-use crate::runtime::Inner;
+use crate::runtime::{Inner, Runtime};
 
 /// Quem fez um request medido e para quê: a thread e a rodada, quando há, o `purpose` e o
 /// provider e o modelo por onde ele saiu.
@@ -92,6 +92,43 @@ pub async fn record_round(
         requested_at,
     };
     record(&context.inner, requested, attempts).await
+}
+
+/// O uso que ficou fora do registro num período (J24).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct UsageGaps {
+    /// As compactações pelo Jev cuja resposta veio sem uso.
+    pub jev_compactions: u64,
+}
+
+impl Runtime {
+    /// O uso que ficou fora do registro nos últimos `days` dias locais, contando hoje: o período
+    /// começa à meia-noite do primeiro deles, no fuso do runtime. Com 0 dias, conta só hoje.
+    pub async fn usage_gaps(&self, days: u32) -> Result<UsageGaps, RuntimeError> {
+        let since = period_start(self.inner.clock.now(), &self.inner.time_zone, days);
+        let jev_compactions = self
+            .inner
+            .db
+            .run(move |db| db.compactions_without_usage(since))
+            .await?;
+        Ok(UsageGaps { jev_compactions })
+    }
+}
+
+/// A meia-noite local do primeiro dos últimos `days` dias até `now`, contando o de `now`.
+fn period_start(now: Timestamp, zone: &TimeZone, days: u32) -> Timestamp {
+    let Ok(now) = jiff::Timestamp::from_millisecond(now.as_millis()) else {
+        return Timestamp::from_millis(0);
+    };
+    let back = i64::from(days.saturating_sub(1));
+    now.to_zoned(zone.clone())
+        .date()
+        .checked_sub(jiff::Span::new().days(back))
+        .and_then(|first| first.to_zoned(zone.clone()))
+        .map_or(Timestamp::from_millis(0), |start| {
+            Timestamp::from_millis(start.timestamp().as_millisecond())
+        })
 }
 
 /// A data de `at` no fuso `zone`, `AAAA-MM-DD` (J20).
