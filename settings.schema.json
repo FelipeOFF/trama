@@ -392,6 +392,19 @@
         }
       }
     },
+    "environments": {
+      "type": ["object", "null"],
+      "x-scope": "instance_and_workspace",
+      "x-key": "nome",
+      "propertyNames": {
+        "pattern": "^[A-Za-z0-9_-]+$",
+        "x-form": "só letras, dígitos, `_` e `-`",
+        "not": { "enum": ["localmachine", "env", "file"] }
+      },
+      "additionalProperties": { "$ref": "#/$defs/environment" },
+      "default": {},
+      "description": "Os ambientes remotos, pelo nome, onde as tools de um turno podem rodar: uma VPS ou VM por SSH, um container que já está rodando ou um devcontainer. O nome tem só letras, dígitos, `_` e `-`, e `localmachine`, `env` e `file` são reservados. O arquivo do workspace e o da instância se mesclam campo a campo, e os campos obrigatórios de cada tipo são conferidos nas settings mescladas: um ambiente declarado no workspace pode ter só o `paths` no arquivo da instância. Uma entrada só com o `paths` não declara um ambiente. Mudar um ambiente vale na próxima conferência dele."
+    },
     "secrets": {
       "type": ["object", "null"],
       "x-scope": "instance",
@@ -464,6 +477,60 @@
           "items": { "type": "string" },
           "default": [],
           "description": "Os workspaces para os quais o segredo está liberado, pelo id ou pela raiz, em caminho absoluto ou começando por `~/`. Nas fontes de um workspace e do projeto (o `.trama/settings.json`, o `.claude/` e o `.mcp.json`), só um segredo liberado para ele expande; sem liberação, o `${NOME}` fica vazio, com um aviso. O `trama secret allow NOME` libera o segredo para o workspace do diretório atual."
+        }
+      }
+    },
+    "environment": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "description": "Um ambiente remoto: o tipo, onde ele fica, as variáveis, o caminho do checkout de cada workspace e quanto a conexão fica aberta. O `trama env add` grava a definição, e a senha ou a chave própria ficam cifradas nas credenciais, por `trama auth login env:<nome>`.",
+      "properties": {
+        "kind": {
+          "enum": ["ssh", "docker", "devcontainer", "wsl", null],
+          "x-default": "obrigatório",
+          "description": "O tipo do ambiente: `ssh` (uma VPS, ou uma VM local pelo IP ou pelo nome), `docker` (um container que já está rodando), `devcontainer` ou `wsl`. O `wsl` fica registrado para quando o Trama rodar no Windows: fora dele, o `trama settings check` avisa que ele não vale, e usar o ambiente é recusado."
+        },
+        "destination": {
+          "type": ["string", "null"],
+          "x-default": "obrigatório no `ssh`",
+          "description": "O destino SSH, como `usuario@host` ou um alias do `~/.ssh/config`, que o `ssh` do sistema lê com o `ssh-agent` e o ProxyJump da pessoa."
+        },
+        "container": {
+          "type": ["string", "null"],
+          "x-default": "obrigatório no `docker`",
+          "description": "O nome do container que já está rodando. O Trama não sobe nem para o container."
+        },
+        "docker_command": {
+          "type": ["string", "null"],
+          "default": "docker",
+          "description": "A CLI compatível com o Docker que alcança o container, como a do Podman ou a do OrbStack."
+        },
+        "devcontainer_path": {
+          "type": ["string", "null"],
+          "x-default": "obrigatório no `devcontainer`",
+          "description": "A pasta do devcontainer, para o `devcontainer exec`."
+        },
+        "env": {
+          "type": ["object", "null"],
+          "x-key": "NOME",
+          "additionalProperties": { "type": ["string", "null"] },
+          "default": {},
+          "description": "As variáveis do ambiente, por cima do ambiente de login dele. Ao contrário das outras fontes, um `${NOME}` aqui resolve só no cofre, sem olhar o ambiente do processo do Trama, mesmo quando ele tem uma variável com o nome, porque o valor vai para outra máquina: é uma exceção à ordem do ambiente antes do cofre. No arquivo do workspace, o segredo só resolve se estiver liberado para o workspace em `secrets.<NOME>.workspaces`. Um nome que não está no cofre, ou que não está liberado, fica vazio, com um aviso no `trama settings check`. A `trama_settings` mostra os valores como `[redacted]`."
+        },
+        "paths": {
+          "type": ["object", "null"],
+          "x-scope": "instance",
+          "x-key": "raiz",
+          "additionalProperties": { "type": ["string", "null"] },
+          "default": {},
+          "description": "O caminho do checkout de cada workspace no ambiente: a raiz do workspace local, pelo id ou pela raiz em caminho absoluto ou começando por `~/`, como os `workspaces` de um segredo, para o caminho remoto. O `trama env path <nome> <caminho>`, rodado no workspace, grava a raiz dele. Só vale no arquivo da instância, mesmo para um ambiente declarado no workspace, para um repositório não apontar o caminho da pessoa."
+        },
+        "connection_persist": {
+          "type": ["string", "null"],
+          "pattern": "^(0|([0-9]+[smhdw])+)$",
+          "x-form": "uma duração como `10m`, `1h30m` ou `0`, com as unidades `s`, `m`, `h`, `d` e `w`",
+          "default": "10m",
+          "description": "Quanto a conexão mestra do ambiente fica aberta depois do último uso; `0` fecha a conexão a cada uso."
         }
       }
     },
