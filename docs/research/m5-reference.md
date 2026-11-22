@@ -229,3 +229,18 @@ Caminhos da referência relativos a `~/Projects/delta/decompiled/`. Os do Trama 
 - [F] Perdem o uso:
   - o título e o modelo de hook: `auxiliary::answer` descarta `end.usage` (`crates/trama-runtime/src/auxiliary.rs:76-94`; chamado em `thread_title.rs:281` e `hook_model.rs:102`);
   - o turno ACP, que fecha sem uso (`acp_turn.rs:238-240`, `reply.rs:88`).
+
+## 7. Settings em disco e ida e volta do segredo (complemento da spec)
+
+### 7.1 Onde a referência guarda settings e estado
+
+- [F] As settings são um documento JSON da conta, com chaves snake_case em todos os níveis (`code_font_size_px`, `native.prevent_system_sleep`), cifrado na nuvem, com cache local em `~/Library/Application Support/delta/user_<id>/settings.json` (bloco `boot` em claro e `secure` cifrado, `CachedSettingsDocument`). O `settings.json` da raiz é o legado, migrado na carga. Não há arquivo de settings editável: o agente edita pela tool de settings, e o prompt diz "Do not read or edit settings through terminal commands or file tools".
+- [F] O estado fica no SQLite `user_<id>/data.sqlite` (TramaDB, tabelas snake_case), e há arquivos de estado como `window_bounds.json` e `installation_record.json`. Setting e estado ficam separados.
+- [F] O `delta.log` é só o log de diagnóstico da sessão: `SessionLog::rotate` troca para `delta.log.old` a cada abertura e acima de 64 MiB (`_misc/rotate_001df1dc.c:34-110`, `_misc/write_001f7654.c:15-24`). O plist do app não guarda setting do app (`will_finish_launching_0196e898.c:18-55`).
+- Só os nomes dos arquivos em `~/Library` foram listados; o conteúdo não foi lido.
+
+### 7.2 O que o modelo recebe no lugar do segredo
+
+- [F] O segredo vira o literal `[REDACTED]` no texto do buffer da thread, com os `\n` de dentro mantidos (`SecretSet::redact_matches`, closure 4, `RedactionMatch______07229574.c:96-127`), e o `RedactionStub` aponta para esse trecho sem guardar o valor. Só `unredact_values`, a pill da UI e o terminal inline leem o valor (`SecretSet::value`); nenhum código de request lê. [I média-alta] O modelo recebe `[REDACTED]`.
+- [F] Não há reexpansão nem erro quando o modelo devolve `[REDACTED]` numa tool: a constante só aparece na tool de settings (`contains_redaction_marker`), no terminal inline e no `unredact_values`. O marcador passa literal.
+- [I média] A estratégia é dar a credencial ao processo por fora do contexto: o env dos runners ("Redact in Threads", só Cloud Runner), a `api_key` e os headers postos no request pelo app, o bearer de MCP no relay e os arquivos de credencial que as CLIs leem sozinhas. O marcador é anônimo, então o modelo não tem como citar um segredo. Não achei instrução ao modelo sobre `[REDACTED]` ou `$VAR`.
