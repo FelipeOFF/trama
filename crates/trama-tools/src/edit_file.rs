@@ -7,16 +7,13 @@ use std::io;
 
 use serde::Deserialize;
 use serde_json::{Value, json};
-use trama_llm::ToolDefinition;
 
-use super::markers::Markers;
-use super::path::{self, Resolved};
-use super::{INTERRUPTED, NO_EDITS, Tool, ToolContext, ToolFuture, ToolOutput, mutation};
+use crate::markers::Markers;
+use crate::path::{self, Resolved};
+use crate::{Context, Definition, INTERRUPTED, NO_EDITS, Output, mutation};
 
 /// O nome da tool.
 pub const NAME: &str = "edit_file";
-
-pub struct EditFile;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -32,12 +29,12 @@ struct Edit {
     new_string: String,
 }
 
-impl Tool for EditFile {
-    fn definition(&self) -> ToolDefinition {
-        ToolDefinition {
-            name: NAME.to_owned(),
-            description:
-                "Replaces exact snippets of a file in the checkout, or creates a new file.\n\n\
+/// O nome, a descrição e o schema da tool.
+pub fn definition() -> Definition {
+    Definition {
+        name: NAME.to_owned(),
+        description:
+            "Replaces exact snippets of a file in the checkout, or creates a new file.\n\n\
                           Read the file before editing it. Each `old_string` must match the file \
                           exactly, whitespace and indentation included, and appear exactly once; \
                           when it matches nowhere or in several places, the edit fails, and more \
@@ -51,60 +48,57 @@ impl Tool for EditFile {
                           A `[redacted:...]` marker that a read of the file showed stands for the \
                           value the file has there: copy it as is, and the edit keeps the value. \
                           A marker the file does not have fails the edit."
-                    .to_owned(),
-            input_schema: json!({
-                "type": "object",
-                "properties": {
-                    "path": {
-                        "type": "string",
-                        "description": "The file, relative to the checkout root.",
-                    },
-                    "edits": {
-                        "type": "array",
-                        "minItems": 1,
-                        "description": "The edits, applied in order.",
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "old_string": {
-                                    "type": "string",
-                                    "description": "The exact text to replace, found exactly \
-                                                    once in the file. Empty in the first edit \
-                                                    to create a new file.",
-                                },
-                                "new_string": {
-                                    "type": "string",
-                                    "description": "The text that takes its place; different \
-                                                    from `old_string`.",
-                                },
+                .to_owned(),
+        input_schema: json!({
+            "type": "object",
+            "properties": {
+                "path": {
+                    "type": "string",
+                    "description": "The file, relative to the checkout root.",
+                },
+                "edits": {
+                    "type": "array",
+                    "minItems": 1,
+                    "description": "The edits, applied in order.",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "old_string": {
+                                "type": "string",
+                                "description": "The exact text to replace, found exactly \
+                                                once in the file. Empty in the first edit \
+                                                to create a new file.",
                             },
-                            "required": ["old_string", "new_string"],
-                            "additionalProperties": false,
+                            "new_string": {
+                                "type": "string",
+                                "description": "The text that takes its place; different \
+                                                from `old_string`.",
+                            },
                         },
+                        "required": ["old_string", "new_string"],
+                        "additionalProperties": false,
                     },
                 },
-                "required": ["path", "edits"],
-                "additionalProperties": false,
-            }),
-        }
-    }
-
-    fn summary(&self, input: &Value) -> String {
-        input["path"].as_str().unwrap_or_default().to_owned()
-    }
-
-    fn edits_files(&self) -> bool {
-        true
-    }
-
-    fn run(&self, input: Value, context: ToolContext) -> ToolFuture {
-        mutation::run(context, move |context| {
-            edit(input, context).map_err(|reason| format!("{reason} {NO_EDITS}"))
-        })
+            },
+            "required": ["path", "edits"],
+            "additionalProperties": false,
+        }),
     }
 }
 
-fn edit(input: Value, context: &ToolContext) -> Result<ToolOutput, String> {
+/// Uma descrição curta da chamada: o caminho editado.
+pub fn summary(input: &Value) -> String {
+    input["path"].as_str().unwrap_or_default().to_owned()
+}
+
+/// Aplica as edições com o checkout reservado, de forma síncrona.
+pub fn run(input: Value, context: &Context) -> Output {
+    mutation::run(context, move |context| {
+        edit(input, context).map_err(|reason| format!("{reason} {NO_EDITS}"))
+    })
+}
+
+fn edit(input: Value, context: &Context) -> Result<Output, String> {
     let input: Input = serde_json::from_value(input)
         .map_err(|error| format!("The edit_file input is incomplete or malformed: {error}."))?;
     let Some(first) = input.edits.first() else {
@@ -140,7 +134,7 @@ fn edit(input: Value, context: &ToolContext) -> Result<ToolOutput, String> {
     } else {
         format!("Edited `{shown}` with {} edits.", input.edits.len())
     };
-    Ok(ToolOutput::ok(done).with_instructions(&context.instructions, &[file.real]))
+    Ok(Output::ok(done).touching(vec![file.real]))
 }
 
 /// A edição com os marcadores trocados pelos valores que eles escondem no arquivo (J38): os do

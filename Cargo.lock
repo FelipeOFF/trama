@@ -3558,20 +3558,16 @@ version = "0.1.0"
 dependencies = [
  "base64",
  "futures-util",
- "ignore",
  "jiff",
- "pty-process",
  "regex",
  "reqwest",
  "rustix",
  "serde",
  "serde_json",
- "serde_yaml_ng",
  "tempfile",
  "thiserror",
  "tokio",
  "tokio-tungstenite",
- "toml",
  "tracing",
  "trama-acp",
  "trama-core",
@@ -3581,6 +3577,7 @@ dependencies = [
  "trama-jev",
  "trama-llm",
  "trama-mcp",
+ "trama-tools",
  "url",
 ]
 
@@ -3595,6 +3592,25 @@ dependencies = [
  "thiserror",
  "trama-core",
  "uuid",
+]
+
+[[package]]
+name = "trama-tools"
+version = "0.1.0"
+dependencies = [
+ "ignore",
+ "pty-process",
+ "regex",
+ "rustix",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tokio-util",
+ "toml",
+ "trama-core",
 ]
 
 [[package]]

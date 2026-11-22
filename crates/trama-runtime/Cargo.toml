@@ -9,19 +9,15 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-ignore.workspace = true
 jiff.workspace = true
-pty-process.workspace = true
 regex.workspace = true
 reqwest.workspace = true
-rustix = { workspace = true, features = ["fs", "process", "termios"] }
+rustix = { workspace = true, features = ["fs"] }
 serde.workspace = true
 serde_json.workspace = true
-serde_yaml_ng.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "process", "rt", "sync", "time"] }
-toml.workspace = true
 tracing.workspace = true
 trama-acp.workspace = true
 trama-core.workspace = true
@@ -31,6 +27,7 @@ trama-hooks.workspace = true
 trama-jev.workspace = true
 trama-llm.workspace = true
 trama-mcp.workspace = true
+trama-tools.workspace = true
 
 [dev-dependencies]
 # O servidor local roteirizado e os emissores dos logins vêm dos testes do trama-llm, incluídos

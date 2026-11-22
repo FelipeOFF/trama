@@ -1,0 +1,30 @@
+[package]
+name = "trama-tools"
+description = "As tools de arquivo, de busca e do terminal e as fontes de redação do disco, sem banco, LLM nem chaves."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+ignore.workspace = true
+pty-process.workspace = true
+regex.workspace = true
+rustix = { workspace = true, features = ["fs", "process", "termios"] }
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml_ng.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "process", "rt", "time"] }
+tokio-util.workspace = true
+toml.workspace = true
+trama-core.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "process", "rt", "rt-multi-thread", "time"] }
+
+[lints]
+workspace = true

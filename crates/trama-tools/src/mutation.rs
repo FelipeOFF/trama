@@ -5,13 +5,19 @@ use std::io;
 use std::thread;
 use std::time::Duration;
 
-use super::{INTERRUPTED, NO_EDITS, ToolContext, ToolFuture, ToolOutput, blocking, path};
+use crate::{Context, INTERRUPTED, NO_EDITS, Output, path};
 
-pub fn run(
-    context: ToolContext,
-    work: impl FnOnce(&ToolContext) -> Result<ToolOutput, String> + Send + 'static,
-) -> ToolFuture {
-    blocking(move || {
+/// Roda `work` com o checkout reservado, de forma síncrona: a espera pela reserva bloqueia a
+/// thread até a reserva vagar ou a chamada ser cancelada.
+pub fn run(context: &Context, work: impl FnOnce(&Context) -> Result<Output, String>) -> Output {
+    reserved(context, work).into()
+}
+
+fn reserved(
+    context: &Context,
+    work: impl FnOnce(&Context) -> Result<Output, String>,
+) -> Result<Output, String> {
+    {
         // Um checkout montado fora da raiz continua disponível se a raiz do workspace sumiu.
         let shared = if context.workspace_root.is_dir() {
             &context.workspace_root
@@ -39,10 +45,10 @@ pub fn run(
         if context.cancel.is_cancelled() {
             return Err(INTERRUPTED.to_owned());
         }
-        let result = work(&context);
+        let result = work(context);
         drop(reservation);
         result
-    })
+    }
 }
 
 struct Reservation(path::Resolved);
@@ -53,3 +59,7 @@ impl Drop for Reservation {
         let _ = self.0.unlock();
     }
 }
+
+#[cfg(test)]
+#[path = "mutation_tests.rs"]
+mod tests;

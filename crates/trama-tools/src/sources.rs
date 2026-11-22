@@ -11,9 +11,12 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 use std::time::SystemTime;
 
-use super::credential_files;
-use super::names::is_secret_name;
-use crate::secrets::dotenv;
+use crate::dotenv;
+
+mod credential_files;
+mod names;
+
+pub use names::is_secret_name;
 
 /// O nome do arquivo do mise de onde vem a tabela `[env]`.
 const MISE: &str = "mise.toml";

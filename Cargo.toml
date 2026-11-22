@@ -12,6 +12,7 @@ members = [
     "crates/trama-mcp",
     "crates/trama-runtime",
     "crates/trama-sync",
+    "crates/trama-tools",
 ]
 
 [workspace.package]
@@ -33,6 +34,7 @@ trama-llm = { path = "crates/trama-llm" }
 trama-mcp = { path = "crates/trama-mcp" }
 trama-runtime = { path = "crates/trama-runtime" }
 trama-sync = { path = "crates/trama-sync" }
+trama-tools = { path = "crates/trama-tools" }
 # O ACP v2 fica atrás de um feature instável, que pode mudar numa versão minor, como o status
 # de login, o `plan_removed`, o `session/options` e a config inicial da sessão (G10). Os
 # subagentes do ACP v1 também (H35).

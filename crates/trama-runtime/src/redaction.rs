@@ -11,10 +11,6 @@
 //! que roda turnos de mais de um workspace, os padrões do workspace de cada um ficam guardados e
 //! valem para todos: um trecho a mais redigido, nunca um a menos.
 
-mod credential_files;
-mod names;
-mod sources;
-
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
@@ -23,7 +19,8 @@ use serde::Deserialize;
 use serde_json::Value;
 use trama_core::redaction::{Allowed, Pattern, Rules, Source};
 
-pub use sources::DiskSources;
+pub use trama_tools::sources::DiskSources;
+use trama_tools::sources::is_secret_name;
 
 use crate::{Settings, SettingsError, SettingsScope};
 
@@ -48,7 +45,7 @@ const SOURCE_SETTINGS: [(&str, Source); 4] = [
 /// As variáveis com nome de segredo, das que o seam de ambiente enumera (J16 d).
 pub fn secret_vars(vars: Vec<(String, String)>) -> Vec<(String, String)> {
     vars.into_iter()
-        .filter(|(name, _)| names::is_secret_name(name))
+        .filter(|(name, _)| is_secret_name(name))
         .collect()
 }
 

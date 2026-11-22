@@ -10,13 +10,12 @@ use std::fmt::Write;
 use std::io;
 use std::path::PathBuf;
 
-use serde_json::Value;
-use trama_llm::ToolDefinition;
+use serde_json::{Value, json};
 
-use super::markers::Markers;
-use super::patch::{self, Chunk, Section};
-use super::path::{self, Resolved};
-use super::{INTERRUPTED, NO_EDITS, Tool, ToolContext, ToolFuture, ToolOutput, mutation};
+use crate::markers::Markers;
+use crate::patch::{self, Chunk, Section};
+use crate::path::{self, Resolved};
+use crate::{Context, Definition, INTERRUPTED, NO_EDITS, Output, mutation};
 
 /// O nome da tool.
 pub const NAME: &str = "apply_patch";
@@ -60,30 +59,29 @@ patch, so read the file again and make a new patch instead of retrying the same 
 A `[redacted:...]` marker that a read of the file showed stands for the value the file has there: \
 copy it as is, and the patch keeps the value. A marker the file does not have fails the patch.";
 
-pub struct ApplyPatch;
-
-impl Tool for ApplyPatch {
-    fn definition(&self) -> ToolDefinition {
-        ToolDefinition::freeform(NAME, DESCRIPTION)
+/// O nome, a descrição e o schema da tool, de input livre: o modelo manda o patch como texto.
+pub fn definition() -> Definition {
+    Definition {
+        name: NAME.to_owned(),
+        description: DESCRIPTION.to_owned(),
+        input_schema: json!({ "type": "string" }),
     }
+}
 
-    fn summary(&self, input: &Value) -> String {
-        let sections = input.as_str().and_then(|text| patch::parse(text).ok());
-        sections
-            .unwrap_or_default()
-            .iter()
-            .map(Section::path)
-            .collect::<Vec<_>>()
-            .join(", ")
-    }
+/// Uma descrição curta da chamada: os caminhos que o patch muda.
+pub fn summary(input: &Value) -> String {
+    let sections = input.as_str().and_then(|text| patch::parse(text).ok());
+    sections
+        .unwrap_or_default()
+        .iter()
+        .map(Section::path)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
 
-    fn edits_files(&self) -> bool {
-        true
-    }
-
-    fn run(&self, input: Value, context: ToolContext) -> ToolFuture {
-        mutation::run(context, move |context| apply(input, context))
-    }
+/// Aplica o patch com o checkout reservado, de forma síncrona.
+pub fn run(input: Value, context: &Context) -> Output {
+    mutation::run(context, move |context| apply(input, context))
 }
 
 /// O que um patch conferido faz com um arquivo.
@@ -105,7 +103,7 @@ enum Change {
     },
 }
 
-fn apply(input: Value, context: &ToolContext) -> Result<ToolOutput, String> {
+fn apply(input: Value, context: &Context) -> Result<Output, String> {
     let Value::String(text) = input else {
         return Err(format!(
             "apply_patch takes the patch as plain text, not as JSON. {NO_EDITS}"
@@ -127,13 +125,11 @@ fn apply(input: Value, context: &ToolContext) -> Result<ToolOutput, String> {
                 line(change),
                 rest.join("\n")
             );
-            return Ok(ToolOutput::error(message)
-                .with_instructions(&context.instructions, &touched(&changes[..=done])));
+            return Ok(Output::error(message).touching(touched(&changes[..=done])));
         }
         let _ = writeln!(applied, "{}", line(change));
     }
-    Ok(ToolOutput::ok(format!("Applied the patch:\n{applied}"))
-        .with_instructions(&context.instructions, &touched(&changes)))
+    Ok(Output::ok(format!("Applied the patch:\n{applied}")).touching(touched(&changes)))
 }
 
 /// Os caminhos reais que o patch tocou: os arquivos e, num movimento, também o destino.
@@ -148,7 +144,7 @@ fn touched(changes: &[Change]) -> Vec<PathBuf> {
 }
 
 /// As mudanças do patch, conferidas contra os arquivos como estão agora, sem gravar nada.
-fn plan(text: &str, context: &ToolContext) -> Result<Vec<Change>, String> {
+fn plan(text: &str, context: &Context) -> Result<Vec<Change>, String> {
     let sections = patch::parse(text)?;
     let mut touched = HashSet::new();
     let mut changes = Vec::new();
@@ -172,7 +168,7 @@ fn plan(text: &str, context: &ToolContext) -> Result<Vec<Change>, String> {
     Ok(changes)
 }
 
-fn change(section: Section, context: &ToolContext) -> Result<Change, String> {
+fn change(section: Section, context: &Context) -> Result<Change, String> {
     match section {
         Section::Add { path, lines } => added(context, &path, &lines),
         Section::Delete { path } => {
@@ -206,7 +202,7 @@ fn change(section: Section, context: &ToolContext) -> Result<Change, String> {
 
 /// O arquivo novo de um `*** Add File`. Como o arquivo ainda não existe, um marcador nas linhas
 /// dele não tem correspondência e recusa o patch (J38).
-fn added(context: &ToolContext, path: &str, lines: &[String]) -> Result<Change, String> {
+fn added(context: &Context, path: &str, lines: &[String]) -> Result<Change, String> {
     let file = absent(context, path)?;
     let markers = Markers::new(&context.redactions, "");
     let mut side = markers.side();
@@ -240,7 +236,7 @@ fn restored(markers: &Markers<'_>, path: &str, chunks: &[Chunk]) -> Result<Vec<C
 }
 
 /// Um caminho para um arquivo novo, que ainda não pode existir.
-fn absent(context: &ToolContext, path: &str) -> Result<Resolved, String> {
+fn absent(context: &Context, path: &str) -> Result<Resolved, String> {
     let file = path::writable(&context.root, path)?;
     if std::fs::symlink_metadata(&file.real).is_ok() {
         return Err(format!(

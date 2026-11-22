@@ -9,35 +9,21 @@
 //! [`INTERRUPTED`]. O que a tool devolve vai ao modelo, então as descrições, os
 //! resultados e os erros das tools ficam em inglês, como os textos da referência que o modelo lê.
 
-mod apply_patch;
-mod braces;
 mod calls;
-mod edit_file;
-mod expanded;
+mod checkout;
 mod fetch;
-mod grep;
 mod hooked;
 mod html;
-mod list_directory;
 mod markdown;
-mod markers;
 mod mcp;
-mod mutation;
 mod pages;
-mod patch;
-pub mod path;
 mod pointer;
-mod pty;
-mod read_file;
 mod read_tool_output;
 mod sandbox;
 pub mod settings_file;
 pub mod skill;
-mod symbols;
 mod terminal;
 mod trama_settings;
-mod walk;
-mod write_file;
 
 use std::fmt;
 use std::future::Future;
@@ -45,9 +31,9 @@ use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use serde::de::DeserializeOwned;
 use serde_json::Value;
 use trama_llm::{CancellationToken, ToolDefinition};
+pub use trama_tools::{INTERRUPTED, parse, path};
 
 pub use crate::nested::NestedInstructions;
 pub use calls::Calls;
@@ -61,13 +47,6 @@ pub use trama_settings::SettingsAccess;
 pub use trama_settings::noticed;
 
 use crate::skills::TurnSkills;
-
-/// O fim do erro de uma tool de edição que não gravou nada.
-pub const NO_EDITS: &str = "No edits were made.";
-
-/// A saída de uma chamada que o cancelamento do turno interrompeu, numa tool que não grava a
-/// própria saída de cancelamento.
-pub const INTERRUPTED: &str = "Tool call was interrupted by the user.";
 
 /// A execução de uma chamada, que termina com a saída da tool.
 pub type ToolFuture = Pin<Box<dyn Future<Output = ToolOutput> + Send>>;
@@ -137,6 +116,19 @@ pub struct ToolContext {
     pub redactions: trama_core::Redactions,
 }
 
+impl ToolContext {
+    /// O que as tools do `trama-tools` enxergam da chamada: o checkout, a redação e o
+    /// cancelamento.
+    pub(crate) fn checkout(&self) -> trama_tools::Context {
+        trama_tools::Context {
+            workspace_root: self.workspace_root.clone(),
+            root: self.root.clone(),
+            redactions: self.redactions.clone(),
+            cancel: self.cancel.clone(),
+        }
+    }
+}
+
 /// O que a tool devolve ao modelo.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolOutput {
@@ -178,6 +170,17 @@ impl ToolOutput {
             hook_notices: Vec::new(),
             hook_halted: false,
         }
+    }
+
+    /// A saída de uma tool do `trama-tools`, com os arquivos de instrução aninhados dos caminhos
+    /// que ela tocou.
+    pub(crate) fn of(output: trama_tools::Output, instructions: &NestedInstructions) -> Self {
+        let shown = if output.is_error {
+            Self::error(output.content)
+        } else {
+            Self::ok(output.content)
+        };
+        shown.with_instructions(instructions, &output.touched)
     }
 
     pub(crate) fn with_instructions(
@@ -225,13 +228,13 @@ impl ToolSet {
     /// do modelo.
     pub fn native() -> Self {
         Self::new(vec![
-            Arc::new(read_file::ReadFile),
-            Arc::new(list_directory::ListDirectory),
-            Arc::new(grep::Grep),
+            Arc::new(checkout::ReadFile),
+            Arc::new(checkout::ListDirectory),
+            Arc::new(checkout::Grep),
             Arc::new(read_tool_output::ReadToolOutput),
             Arc::new(fetch::Fetch),
-            Arc::new(edit_file::EditFile),
-            Arc::new(apply_patch::ApplyPatch),
+            Arc::new(checkout::EditFile),
+            Arc::new(checkout::ApplyPatch),
             Arc::new(terminal::Terminal),
             Arc::new(trama_settings::TramaSettings),
             Arc::new(skill::LoadSkill),
@@ -256,9 +259,9 @@ impl ToolSet {
     #[must_use]
     pub fn for_model(&self, freeform: bool) -> Self {
         let left_out = if freeform {
-            edit_file::NAME
+            trama_tools::edit_file::NAME
         } else {
-            apply_patch::NAME
+            trama_tools::apply_patch::NAME
         };
         Self {
             tools: self
@@ -299,11 +302,6 @@ impl ToolSet {
             .find(|(tool, _)| tool.name == name)
             .map(|(_, tool)| tool)
     }
-}
-
-/// O input da chamada no formato da tool, ou o erro que explica ao modelo o que veio errado.
-pub fn parse<T: DeserializeOwned>(input: Value) -> Result<T, String> {
-    serde_json::from_value(input).map_err(|error| format!("Invalid input: {error}"))
 }
 
 /// Roda `work` numa thread de bloqueio: as tools de arquivo leem o disco de forma síncrona.
