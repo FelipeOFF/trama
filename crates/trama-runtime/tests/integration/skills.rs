@@ -9,10 +9,10 @@
 use crate::common;
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use common::anthropic::{message_end, message_start, text_block};
+use common::xprotect;
 use common::{Env, Reply, TestServer, finish, tool_use_block};
 use serde_json::{Value, json};
 use trama_core::{ThreadId, TurnState};
@@ -411,14 +411,13 @@ async fn a_hook_sees_the_skill_tool_as_skill_with_the_skill_field() {
         ),
     )
     .unwrap();
-    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
     let settings = project.env.runtime.instance().settings();
     fs::create_dir_all(settings.parent().unwrap()).unwrap();
     fs::write(
         &settings,
         json!({ "hooks": { "PreToolUse": [{
             "matcher": "Skill",
-            "hooks": [{ "type": "command", "command": hook.display().to_string() }],
+            "hooks": [{ "type": "command", "command": xprotect::bash(&hook) }],
         }] } })
         .to_string(),
     )

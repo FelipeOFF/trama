@@ -9,12 +9,12 @@
 use crate::common;
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use common::agent::{FakeAgent, Script, model_option};
 use common::anthropic::{message_end, message_start, text_block};
+use common::xprotect;
 use common::{Env, KEY, PATIENCE, Reply, TestServer, finish, tool_use_block};
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -102,11 +102,10 @@ impl Scene {
         );
     }
 
-    /// Um script executável na pasta dos scripts, com o corpo em bash.
+    /// Um script na pasta dos scripts, com o corpo em bash, para rodar com [`xprotect::bash`].
     fn script(&self, name: &str, body: &str) -> PathBuf {
         let path = self.scratch(name);
         fs::write(&path, format!("#!/bin/bash\n{body}\n")).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
         path
     }
 
@@ -184,7 +183,7 @@ fn shell(command: &str) -> Value {
 
 /// Um hook `command` que roda o script.
 fn script(path: &Path) -> Value {
-    shell(&format!("'{}'", path.display()))
+    shell(&xprotect::bash(path))
 }
 
 /// O JSON que um hook gravou em `file` a partir do stdin.
@@ -205,7 +204,7 @@ fn notice(
     HookNotice {
         event,
         subject: Some(subject.to_owned()),
-        hook: format!("'{}'", hook.display()),
+        hook: xprotect::bash(hook),
         kind,
         text: text.to_owned(),
     }
@@ -804,12 +803,13 @@ async fn post_tool_use_failure_runs_when_the_turn_interrupts_the_tool() {
 async fn the_exec_form_runs_the_program_with_its_arguments_and_no_shell() {
     let scene = Scene::new().await;
     let out = scene.scratch("exec.txt");
-    let program = scene.script(
-        "exec.sh",
-        &format!(
-            r#"{{ printf '%s\n' "$@"; pwd -P; echo "$CLAUDE_PROJECT_DIR"; echo "$TRAMA_PROJECT_DIR"; test -t 0 || echo sem-tty; }} > '{}'"#,
-            out.display()
-        ),
+    // O hook executa o programa: o script se acha pelo `$0` e grava ao lado de si.
+    let program = scene.scratch("exec.sh");
+    xprotect::known_executable(
+        &program,
+        r#"#!/bin/bash
+{ printf '%s\n' "$@"; pwd -P; echo "$CLAUDE_PROJECT_DIR"; echo "$TRAMA_PROJECT_DIR"; test -t 0 || echo sem-tty; } > "$(dirname "$0")/exec.txt"
+"#,
     );
     scene.instance_hooks(&json!({
         "PreToolUse": group("Bash", &[json!({
@@ -874,7 +874,7 @@ async fn a_failing_or_slow_hook_lets_the_tool_run_and_leaves_a_notice() {
     scene.instance_hooks(&json!({
         "PreToolUse": group("Bash", &[
             script(&failing),
-            json!({ "type": "command", "command": format!("'{}'", slow.display()), "timeout": 0.5 }),
+            json!({ "type": "command", "command": xprotect::bash(&slow), "timeout": 0.5 }),
             script(&invalid),
             script(&killed),
             json!({ "type": "command", "command": missing.display().to_string(), "args": [] }),
@@ -900,7 +900,7 @@ async fn a_failing_or_slow_hook_lets_the_tool_run_and_leaves_a_notice() {
     assert_eq!(
         failed[0],
         (
-            format!("'{}'", failing.display()),
+            xprotect::bash(&failing),
             "saiu com o código 1: deu ruim".to_owned()
         )
     );
@@ -1265,7 +1265,7 @@ async fn a_status_message_shows_while_the_hook_runs_and_stays_out_of_the_transcr
     scene.instance_hooks(&json!({
         "PreToolUse": group("Bash", &[json!({
             "type": "command",
-            "command": format!("'{}'", hook.display()),
+            "command": xprotect::bash(&hook),
             "statusMessage": "Conferindo o comando",
         })]),
     }));
@@ -1319,13 +1319,13 @@ async fn the_context_of_an_async_hook_reaches_the_model_in_the_next_request() {
     scene.instance_hooks(&json!({
         "PostToolUse": group("Bash", &[json!({
             "type": "command",
-            "command": format!("'{}'", background.display()),
+            "command": xprotect::bash(&background),
             "async": true,
             "if": "Bash(echo primeira*)",
         })]),
         "PreToolUse": group("Bash", &[json!({
             "type": "command",
-            "command": format!("'{}'", waits.display()),
+            "command": xprotect::bash(&waits),
             "if": "Bash(echo segunda*)",
         })]),
     }));
@@ -1378,7 +1378,7 @@ async fn the_context_of_an_async_hook_reaches_the_model_in_the_next_request() {
     let context = HookNotice {
         event: HookEvent::PostToolUse,
         subject: Some("Bash".to_owned()),
-        hook: format!("'{}'", background.display()),
+        hook: xprotect::bash(&background),
         kind: HookNoticeKind::Context,
         text: "os testes passaram".to_owned(),
     };
@@ -1418,7 +1418,7 @@ async fn an_async_rewake_that_exits_2_after_the_last_request_wakes_the_model_in_
     scene.instance_hooks(&json!({
         "PostToolUse": group("Bash", &[json!({
             "type": "command",
-            "command": format!("'{}'", rewake.display()),
+            "command": xprotect::bash(&rewake),
             "asyncRewake": true,
         })]),
         "Stop": [{ "hooks": [script(&stop)] }],
@@ -1457,7 +1457,7 @@ async fn an_async_rewake_that_exits_2_after_the_last_request_wakes_the_model_in_
     let context = HookNotice {
         event: HookEvent::PostToolUse,
         subject: Some("Bash".to_owned()),
-        hook: format!("'{}'", rewake.display()),
+        hook: xprotect::bash(&rewake),
         kind: HookNoticeKind::Context,
         text: "os testes falharam".to_owned(),
     };

@@ -10,13 +10,13 @@
 use crate::common;
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use common::agent::{FakeAgent, Script};
 use common::anthropic::{
     compaction_block, listed, listing, message_end, message_start, text_block,
 };
+use common::xprotect;
 use common::{Env, KEY, Reply, TestServer, finish};
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -84,8 +84,7 @@ impl Scene {
             ),
         )
         .unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
-        json!({ "type": "command", "command": format!("'{}'", path.display()) })
+        json!({ "type": "command", "command": xprotect::bash(&path) })
     }
 
     /// O arquivo com as entradas do hook [`Scene::recording`] `name`.

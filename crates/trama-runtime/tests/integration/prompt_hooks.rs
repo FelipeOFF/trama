@@ -9,12 +9,12 @@
 use crate::common;
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use common::agent::{FakeAgent, Script};
 use common::anthropic::{block_start, delta, message_end, message_start, text_block};
+use common::xprotect;
 use common::{Ending, Env, PATIENCE, Reply, TestServer, finish, next};
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -61,8 +61,7 @@ impl Scene {
     fn hook(&self, name: &str, body: &str) -> Value {
         let path = self.scratch(name);
         fs::write(&path, format!("#!/bin/bash\n{body}\n")).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
-        json!({ "type": "command", "command": format!("'{}'", path.display()) })
+        json!({ "type": "command", "command": xprotect::bash(&path) })
     }
 
     /// Um hook que acrescenta cada entrada como uma linha de `file`.

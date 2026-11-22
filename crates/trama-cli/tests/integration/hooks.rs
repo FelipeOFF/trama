@@ -8,9 +8,9 @@
 use crate::common;
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 
 use common::anthropic::{message_end, message_start, text_block};
+use common::xprotect;
 use common::{Cli, Reply, TestServer, output, stderr, stdout, tool_use_block};
 use serde_json::json;
 
@@ -44,13 +44,12 @@ async fn a_hook_that_blocks_the_terminal_shows_on_stderr_and_stays_in_the_thread
         ),
     )
     .unwrap();
-    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
     fs::create_dir_all(cli.instance()).unwrap();
     fs::write(
         cli.instance().join("settings.json"),
         json!({ "hooks": { "PreToolUse": [{
             "matcher": "Bash",
-            "hooks": [{ "type": "command", "command": hook.display().to_string() }],
+            "hooks": [{ "type": "command", "command": xprotect::bash(&hook) }],
         }] } })
         .to_string(),
     )
@@ -62,7 +61,7 @@ async fn a_hook_that_blocks_the_terminal_shows_on_stderr_and_stays_in_the_thread
     assert_eq!(stdout(&run), "Não apaguei.\n");
     let line = format!(
         "· hook PreToolUse em Bash `{}` bloqueou: rm é proibido",
-        hook.display()
+        xprotect::bash(&hook)
     );
     assert!(
         stderr(&run).lines().any(|shown| shown == line),
@@ -80,7 +79,7 @@ async fn a_hook_that_blocks_the_terminal_shows_on_stderr_and_stays_in_the_thread
     assert_eq!(shown.status.code(), Some(0), "{}", stderr(&shown));
     let recorded = format!(
         "[hook PreToolUse em Bash `{}` bloqueou: rm é proibido]",
-        hook.display()
+        xprotect::bash(&hook)
     );
     assert!(
         stdout(&shown).lines().any(|shown| shown == recorded),

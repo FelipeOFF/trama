@@ -9,6 +9,7 @@ use crate::common;
 
 use common::anthropic::{message_end, message_start, text_block};
 use common::mcp::{FakeServer, instance_settings};
+use common::xprotect;
 use common::{Env, Reply, TestServer, finish, tool_use_block};
 use serde_json::{Value, json};
 use trama_runtime::Prompt;
@@ -496,13 +497,11 @@ async fn an_attached_binary_resource_is_left_out_with_a_note_and_send_now_attach
     );
 }
 
-/// Um script de hook executável em `dir`, com o corpo em bash.
+/// Um script de hook em `dir`, com o corpo em bash.
 fn hook_script(dir: &std::path::Path, name: &str, body: &str) -> Value {
-    use std::os::unix::fs::PermissionsExt;
     let path = dir.join(name);
     std::fs::write(&path, format!("#!/bin/bash\n{body}\n")).unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-    json!({"type": "command", "command": format!("'{}'", path.display())})
+    json!({"type": "command", "command": xprotect::bash(&path)})
 }
 
 /// O resultado da chamada `id` no último request.

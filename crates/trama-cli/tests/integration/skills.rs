@@ -9,10 +9,10 @@
 use crate::common;
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use common::anthropic::{message_end, message_start, text_block};
+use common::xprotect;
 use common::{Cli, Reply, TestServer, output, stderr, stdout};
 use serde_json::{Value, json};
 use trama_core::SystemClock;
@@ -257,13 +257,12 @@ async fn settings_check_outside_a_workspace_warns_about_the_personal_skills() {
 fn expansion_hook(cli: &Cli, body: &str) -> PathBuf {
     let hook = cli.dir.path().join("expansao.sh");
     fs::write(&hook, format!("#!/bin/bash\n{body}\n")).unwrap();
-    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
     fs::create_dir_all(cli.instance()).unwrap();
     fs::write(
         cli.instance().join("settings.json"),
         json!({ "hooks": { "UserPromptExpansion": [{
             "matcher": "deploy",
-            "hooks": [{ "type": "command", "command": hook.display().to_string() }],
+            "hooks": [{ "type": "command", "command": xprotect::bash(&hook) }],
         }] } })
         .to_string(),
     )
@@ -291,7 +290,7 @@ async fn run_with_a_skill_name_sends_the_body_and_shows_the_expansion_hook_on_st
     assert_eq!(stdout(&run), "Publicado.\n");
     let line = format!(
         "· hook UserPromptExpansion em deploy `{}` acrescentou contexto: Siga o checklist.",
-        hook.display()
+        xprotect::bash(&hook)
     );
     assert!(
         stderr(&run).lines().any(|shown| shown == line),

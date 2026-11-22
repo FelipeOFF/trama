@@ -9,7 +9,6 @@
 use crate::common;
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -18,6 +17,7 @@ use common::anthropic::{
     block_start, block_stop, compaction_block, delta, listed, listing, message_end, message_start,
     text_block,
 };
+use common::xprotect;
 use common::{Ending, Env, PATIENCE, Reply, TestServer, finish, next, tool_use_block};
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -57,11 +57,10 @@ impl Scene {
         fs::write(file, json!({ "hooks": hooks }).to_string()).unwrap();
     }
 
-    /// Um script executável na pasta dos scripts, com o corpo em bash.
+    /// Um script na pasta dos scripts, com o corpo em bash.
     fn script(&self, name: &str, body: &str) -> PathBuf {
         let path = self.scratch(name);
         fs::write(&path, format!("#!/bin/bash\n{body}\n")).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
         path
     }
 
@@ -78,7 +77,7 @@ impl Scene {
                 copy = self.copy(name).display(),
             ),
         );
-        json!({ "type": "command", "command": format!("'{}'", hook.display()) })
+        json!({ "type": "command", "command": xprotect::bash(&hook) })
     }
 
     /// O stdin que o hook [`Scene::copying`] `name` recebeu.
@@ -375,7 +374,7 @@ fn recording_with(scene: &Scene, file: &Path, context: &str) -> Value {
             file = file.display()
         ),
     );
-    json!({ "type": "command", "command": format!("'{}'", hook.display()) })
+    json!({ "type": "command", "command": xprotect::bash(&hook) })
 }
 
 /// O lembrete que o modelo lê com o contexto de um hook `SessionStart`.
@@ -590,7 +589,7 @@ async fn closing_the_runtime_fires_session_end_once_for_each_thread_it_ran() {
     scene.hooks(&json!({ "SessionEnd": every(&[
         json!({
             "type": "command",
-            "command": format!("'{}'", recording.display()),
+            "command": xprotect::bash(&recording),
             "timeout": 60,
         }),
         json!({ "type": "command", "command": "echo 'sem rede' >&2; exit 1" }),
@@ -679,7 +678,7 @@ async fn an_async_session_start_does_not_repeat_the_same_context_in_each_process
     );
     scene.hooks(&json!({ "SessionStart": every(&[json!({
         "type": "command",
-        "command": format!("'{}'", hook.display()),
+        "command": xprotect::bash(&hook),
         "async": true,
     })]) }));
     scene

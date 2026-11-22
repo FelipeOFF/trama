@@ -10,11 +10,11 @@
 use crate::common;
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::time::Duration;
 
 use common::anthropic::{message_end, message_start, text_block};
+use common::xprotect;
 use common::{Env, Reply, TestServer, tool_use_block};
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -69,8 +69,7 @@ impl Project {
             ),
         )
         .unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
-        let mut hook = json!({ "type": "command", "command": format!("'{}'", path.display()) });
+        let mut hook = json!({ "type": "command", "command": xprotect::bash(&path) });
         if let Some(once) = once {
             hook["once"] = once.into();
         }

@@ -9,12 +9,12 @@
 use crate::common;
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use common::anthropic::{api_error, block_start, delta, message_end, message_start, text_block};
+use common::xprotect;
 use common::{Ending, Env, PATIENCE, Reply, TestServer, finish, next, text_blocks, tool_use_block};
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -83,11 +83,10 @@ impl Scene {
             .clone()
     }
 
-    /// Um script executável na pasta dos scripts, com o corpo em bash.
+    /// Um script na pasta dos scripts, com o corpo em bash.
     fn script(&self, name: &str, body: &str) -> PathBuf {
         let path = self.scratch(name);
         fs::write(&path, format!("#!/bin/bash\n{body}\n")).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
         path
     }
 }
@@ -104,7 +103,7 @@ fn every(hooks: &[Value]) -> Value {
 
 /// Um hook `command` que roda o script.
 fn script(path: &Path) -> Value {
-    json!({ "type": "command", "command": format!("'{}'", path.display()) })
+    json!({ "type": "command", "command": xprotect::bash(path) })
 }
 
 /// Um hook `command` que grava o stdin no arquivo.

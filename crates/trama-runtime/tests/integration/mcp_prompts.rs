@@ -9,11 +9,11 @@
 use crate::common;
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use common::anthropic::{message_end, message_start, text_block};
 use common::mcp::{FakeServer, instance_settings};
+use common::xprotect;
 use common::{Env, Reply, TestServer, finish};
 use serde_json::{Value, json};
 use trama_core::{ThreadId, TurnState};
@@ -119,12 +119,11 @@ fn invoked(name: &str, messages: &str) -> String {
     )
 }
 
-/// Um script executável em `dir`, com o corpo em bash, e o hook `command` que o roda.
+/// Um script em `dir`, com o corpo em bash, e o hook `command` que o roda pelo bash.
 fn script(dir: &Path, name: &str, body: &str) -> Value {
     let path = dir.join(name);
     fs::write(&path, format!("#!/bin/bash\n{body}\n")).unwrap();
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
-    json!({ "type": "command", "command": format!("'{}'", path.display()) })
+    json!({ "type": "command", "command": xprotect::bash(&path) })
 }
 
 #[tokio::test(flavor = "multi_thread")]
