@@ -29,6 +29,8 @@ pub mod opencode;
 pub mod server;
 #[path = "../../../trama-llm/tests/common/websocket.rs"]
 pub mod websocket;
+#[path = "../../../trama-acp/tests/common/xprotect.rs"]
+pub mod xprotect;
 
 pub mod fifo;
 pub mod mcp;

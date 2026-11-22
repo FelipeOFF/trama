@@ -199,19 +199,10 @@ impl FakeAgent {
             dir: tempfile::tempdir().unwrap(),
         };
         fake.script(launches);
-        let launcher = fake.executable();
-        fs::write(
-            &launcher,
-            format!(
-                "#!/bin/sh\nexec '{}' '{}' \"$@\"\n",
-                binary().display(),
-                fake.dir.path().display()
-            ),
-        )
-        .unwrap();
-        let mut permissions = fs::metadata(&launcher).unwrap().permissions();
-        std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, 0o755);
-        fs::set_permissions(&launcher, permissions).unwrap();
+        super::xprotect::known_executable(
+            &fake.executable(),
+            &super::xprotect::fake_agent_launcher(&binary()),
+        );
         fake
     }
 

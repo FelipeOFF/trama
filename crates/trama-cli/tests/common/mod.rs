@@ -22,6 +22,8 @@ pub mod pty;
 pub mod server;
 #[path = "../../../trama-llm/tests/common/websocket.rs"]
 pub mod websocket;
+#[path = "../../../trama-acp/tests/common/xprotect.rs"]
+pub mod xprotect;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -252,19 +254,8 @@ impl FakeAgent {
     pub fn new(launches: Value) -> Self {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("script.json"), launches.to_string()).unwrap();
-        let launcher = dir.path().join("claude-agent-acp");
-        fs::write(
-            &launcher,
-            format!(
-                "#!/bin/sh\nexec '{}' '{}' \"$@\"\n",
-                fake_agent_binary().display(),
-                dir.path().display()
-            ),
-        )
-        .unwrap();
-        let mut permissions = fs::metadata(&launcher).unwrap().permissions();
-        std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, 0o755);
-        fs::set_permissions(&launcher, permissions).unwrap();
+        let launcher = xprotect::fake_agent_launcher(&fake_agent_binary());
+        xprotect::known_executable(&dir.path().join("claude-agent-acp"), &launcher);
         Self { dir }
     }
 

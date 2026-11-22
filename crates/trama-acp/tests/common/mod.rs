@@ -7,6 +7,7 @@
 pub mod fake;
 pub mod install;
 pub mod server;
+pub mod xprotect;
 
 use std::time::Duration;
 

@@ -29,19 +29,8 @@ impl ClaudeAgent {
     pub fn new(launches: &Value) -> Self {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("script.json"), launches.to_string()).unwrap();
-        let launcher = dir.path().join("claude-agent-acp");
-        fs::write(
-            &launcher,
-            format!(
-                "#!/bin/sh\nexec '{}' '{}' \"$@\"\n",
-                binary().display(),
-                dir.path().display()
-            ),
-        )
-        .unwrap();
-        let mut permissions = fs::metadata(&launcher).unwrap().permissions();
-        std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, 0o755);
-        fs::set_permissions(&launcher, permissions).unwrap();
+        let launcher = super::xprotect::fake_agent_launcher(&binary());
+        super::xprotect::known_executable(&dir.path().join("claude-agent-acp"), &launcher);
         Self { dir }
     }
 
