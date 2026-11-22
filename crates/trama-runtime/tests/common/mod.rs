@@ -90,6 +90,22 @@ pub fn tool_use_block(index: usize, id: &str, name: &str, input: &Value) -> Stri
     ) + &anthropic::block_stop(index)
 }
 
+/// O texto do `system` de um corpo da Messages API, em texto ou em blocos, como com o cache do
+/// prompt.
+pub fn system_text(body: &Value) -> Option<String> {
+    match &body["system"] {
+        Value::String(text) => Some(text.clone()),
+        Value::Array(blocks) => Some(
+            blocks
+                .iter()
+                .filter_map(|block| block["text"].as_str())
+                .collect::<Vec<_>>()
+                .join("\n\n"),
+        ),
+        _ => None,
+    }
+}
+
 pub fn text_blocks(text: &str) -> Vec<ContentBlock> {
     vec![ContentBlock::Text {
         text: text.to_owned(),

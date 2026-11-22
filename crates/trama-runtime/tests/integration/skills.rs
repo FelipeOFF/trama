@@ -87,7 +87,7 @@ impl Project {
 
     /// O `system` do request.
     fn system(&self, index: usize) -> String {
-        self.request(index)["system"].as_str().unwrap().to_owned()
+        common::system_text(&self.request(index)).unwrap()
     }
 
     fn tools(&self, index: usize) -> Vec<String> {

@@ -2,19 +2,11 @@
 //! que o provider mediu vira um registro, somado na tabela diária, no dia local do request.
 
 use jiff::tz::TimeZone;
-use trama_core::{CacheTtl, PricingTier, Purpose, Timestamp, TokenUsage};
+use trama_core::{PricingTier, Purpose, Timestamp, TokenUsage};
 use trama_db::{RequestRound, RequestUsage};
 
 use crate::RuntimeError;
 use crate::round::TurnContext;
-
-/// O TTL de cache que os requests de hoje pedem: nenhum, até o cache do prompt chegar (J13).
-const REQUESTED_TTL: Option<CacheTtl> = None;
-
-/// O uso com a gravação dividida por TTL, pelo TTL que o request pediu (J41).
-pub const fn resolved(usage: TokenUsage) -> TokenUsage {
-    usage.resolved(REQUESTED_TTL)
-}
 
 /// Grava no registro as tentativas medidas de uma rodada que saiu em `requested_at` e devolve o
 /// uso delas somado, com as parcelas, para o uso do turno. Sem tentativa medida, não grava nada.
@@ -24,7 +16,12 @@ pub async fn record_round(
     requested_at: Timestamp,
     attempts: &[TokenUsage],
 ) -> Result<Option<TokenUsage>, RuntimeError> {
-    let attempts: Vec<_> = attempts.iter().copied().map(resolved).collect();
+    // Sem o detalhe do provider, a gravação conta no TTL que o request pediu (J41).
+    let requested_ttl = context.prompt_cache.map(|cache| cache.ttl);
+    let attempts: Vec<_> = attempts
+        .iter()
+        .map(|usage| usage.resolved(requested_ttl))
+        .collect();
     let Some(total) = attempts.iter().copied().reduce(TokenUsage::plus) else {
         return Ok(None);
     };
@@ -48,7 +45,7 @@ pub async fn record_round(
             model: model.clone(),
             usage,
             pricing_tier: PricingTier::Standard,
-            requested_ttl: REQUESTED_TTL,
+            requested_ttl,
             requested_at,
             local_day: local_day.clone(),
         })

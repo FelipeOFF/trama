@@ -171,7 +171,7 @@ async fn follow_rounds(
             .await?;
         let build = |view| request(context, model, view, system, warning.as_ref());
         let prepared = compactor.prepare(context, model, transcript, build).await?;
-        usage = added(usage, prepared.usage.map(usage::resolved));
+        usage = added(usage, prepared.usage.map(|used| used.resolved(None)));
         let Some(mut request) = prepared.request else {
             return close(
                 &context.inner,
@@ -312,6 +312,7 @@ async fn start(
         hook_warnings: Arc::default(),
         mcp,
         model: model.clone(),
+        prompt_cache: None,
     };
     Ok((context, system))
 }
@@ -499,6 +500,7 @@ fn request(
     request.thinking = model.thinking();
     request.system = Some(system.to_owned());
     request.thread = Some(turn.thread_id);
+    request.prompt_cache = context.prompt_cache;
     request.tools = context.tools.definitions();
     if context.terminal.sandbox {
         tools::describe_sandbox(&mut request.tools);

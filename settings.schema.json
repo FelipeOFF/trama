@@ -132,6 +132,13 @@
         }
       }
     },
+    "models": {
+      "type": ["object", "null"],
+      "x-scope": "instance_and_workspace",
+      "x-key": "id",
+      "additionalProperties": { "$ref": "#/$defs/model" },
+      "description": "As opções de cada modelo, pelo id `provider/model-id` sem o `[effort=…]`, como `anthropic/claude-opus-5-5`."
+    },
     "providers": {
       "type": ["object", "null"],
       "x-scope": "instance_and_workspace",
@@ -604,12 +611,43 @@
           "x-default": "https://api.github.com",
           "description": "O endereço da API do GitHub do login do copilot."
         },
+        "prompt_cache": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "description": "O cache do prompt nos requests do provider.",
+          "properties": {
+            "ttl": {
+              "enum": ["5m", "1h", "off", null],
+              "x-default": "`\"1h\"` na Anthropic e nos modelos Claude do OpenCode; `\"off\"` no Copilot e nos providers custom em `messages`",
+              "description": "Quanto dura o cache do prompt que os requests da Messages API gravam: `\"5m\"`, `\"1h\"` ou `\"off\"`, que tira os marcadores. Na Anthropic, no OpenCode e no Copilot, o marcador vai no topo do request, no system e na última tool; num provider custom em `messages`, `\"5m\"` marca só o último bloco da última mensagem e `\"1h\"` vai no topo. Os outros providers e APIs aceitam a chave sem mudar o request. O `models.<id>.prompt_cache.ttl` do modelo vence. Vale no próximo request."
+            }
+          }
+        },
         "headers": {
           "type": ["object", "null"],
           "x-key": "nome",
           "additionalProperties": { "type": ["string", "null"] },
           "default": {},
           "description": "Os headers de cada request de um provider custom, pelo nome. Um segredo vai nas credenciais (`trama auth login custom:<id>`), não aqui. Recusados num provider da M3a."
+        }
+      }
+    },
+    "model": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "description": "Um modelo: o cache do prompt dele.",
+      "properties": {
+        "prompt_cache": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "description": "O cache do prompt nos requests do modelo.",
+          "properties": {
+            "ttl": {
+              "enum": ["5m", "1h", "off", null],
+              "x-default": "o de `providers.<id>.prompt_cache.ttl`",
+              "description": "O TTL do cache do prompt do modelo, que vence o do provider: `\"5m\"`, `\"1h\"` ou `\"off\"`. O id é o do provider de acesso, sem o fallback do modelo do vendor: `openrouter/anthropic/claude-opus-5.5` não herda de `anthropic/claude-opus-5.5`. Vale no próximo request."
+            }
+          }
         }
       }
     },
