@@ -274,3 +274,48 @@ fn a_json_value_has_each_text_redacted_and_keeps_the_field_names() {
         })
     );
 }
+
+#[test]
+fn a_name_known_without_its_value_says_where_it_comes_from_and_redacts_nothing() {
+    use super::{Origin, Source};
+
+    let redactions = Redactions::new();
+    redactions.replace_names(Source::Vault, ["DEPLOY_KEY".to_owned()]);
+
+    assert_eq!(
+        redactions.origin("DEPLOY_KEY"),
+        Some(Origin::Named {
+            source: Source::Vault,
+            file: None,
+        })
+    );
+    assert_eq!(redactions.origin("OTHER_KEY"), None);
+    assert_eq!(
+        redactions.text("DEPLOY_KEY fica no texto"),
+        "DEPLOY_KEY fica no texto"
+    );
+    assert!(redactions.is_empty());
+
+    redactions.replace_names(Source::Vault, Vec::new());
+    assert_eq!(redactions.origin("DEPLOY_KEY"), None);
+}
+
+#[test]
+fn a_known_value_says_its_origin_before_a_name_without_value() {
+    use super::{Origin, Source};
+
+    let redactions = Redactions::new();
+    redactions.replace_names(Source::Vault, ["API_TOKEN".to_owned()]);
+    redactions.replace_source(
+        Source::Process,
+        [("API_TOKEN".to_owned(), "valor-do-processo".to_owned())],
+    );
+
+    assert_eq!(
+        redactions.origin("API_TOKEN"),
+        Some(Origin::Named {
+            source: Source::Process,
+            file: None,
+        })
+    );
+}

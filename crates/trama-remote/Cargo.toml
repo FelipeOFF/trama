@@ -1,0 +1,30 @@
+[package]
+name = "trama-remote"
+description = "O cliente remoto do Trama: roda as tools num ambiente remoto por JSON-RPC na entrada e na saída padrão, sem banco, LLM nem chaves."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+# O hash do próprio executável, que o `initialize` devolve para o Trama conferir o binário (J12).
+sha2.workspace = true
+tokio = { workspace = true, features = ["io-std", "io-util", "macros", "process", "rt-multi-thread", "sync", "time"] }
+trama-core.workspace = true
+trama-fuzzy.workspace = true
+trama-remote-protocol.workspace = true
+trama-tools.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "process", "rt-multi-thread", "time"] }
+# O `Cargo.lock` do workspace, de onde o teste tira a árvore de dependências do binário.
+toml.workspace = true
+
+[lints]
+workspace = true
