@@ -9,8 +9,8 @@ use common::{CHECKOUT, FakeAgent, SHORT, Script, collect, eventually, next, star
 use serde_json::{Value, json};
 use trama_acp::{
     Agent, CancellationToken, ConfigSetting, ElicitationAnswer, ElicitationMode, Error, Outcome,
-    PermissionAnswer, PermissionKind, PermissionOption, PermissionSubject, Protocol, RequestId,
-    Session, SessionBinding, SessionSetup, TurnEnd, TurnEvent,
+    PermissionAnswer, PermissionKind, PermissionOption, PermissionSubject, Prompt, Protocol,
+    RequestId, ResourceLink, Session, SessionBinding, SessionSetup, TurnEnd, TurnEvent,
 };
 use trama_core::external::{
     Command, ConfigCategory, ConfigChoice, ConfigChoices, ConfigGroup, ConfigOption, ConfigValue,
@@ -246,6 +246,26 @@ async fn a_v1_turn_ends_with_the_prompt_response_and_joins_the_chunks_without_me
                 message(MessageKind::Agent, "v1-message-2", "Olá, mundo"),
             ],
         }
+    );
+}
+
+#[tokio::test]
+async fn a_v1_prompt_sends_each_cited_file_as_a_resource_link_after_the_text() {
+    let fake = FakeAgent::v1(prompted().stop("end_turn"));
+    let (_agent, session) = v1_session(&fake).await;
+    let prompt = Prompt::new("Leia [a.md](worktree://c/a.md)").with_links(vec![ResourceLink {
+        name: "a.md".to_owned(),
+        uri: "file:///projeto/a.md".to_owned(),
+    }]);
+
+    collect(session.prompt(prompt, CancellationToken::new()).unwrap()).await;
+
+    assert_eq!(
+        fake.params("session/prompt"),
+        [json!({"sessionId": "s1", "prompt": [
+            {"type": "text", "text": "Leia [a.md](worktree://c/a.md)"},
+            {"type": "resource_link", "name": "a.md", "uri": "file:///projeto/a.md"},
+        ]})]
     );
 }
 

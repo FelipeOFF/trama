@@ -59,7 +59,7 @@ pub use gemini::GeminiOverlay;
 pub use mcp::{McpLeftOut, McpServer};
 pub use meta::ClaudeOverlay;
 pub use process::{Protocol, StartReason};
-pub use prompt::Prompt;
+pub use prompt::{Prompt, ResourceLink};
 pub use requests::{
     ElicitationAnswer, ElicitationMode, ElicitationRequest, PermissionAnswer, PermissionKind,
     PermissionOption, PermissionRequest, PermissionSubject, Replies, ReplyError, RequestId,

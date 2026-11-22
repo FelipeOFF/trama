@@ -5,6 +5,8 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fmt;
+use std::io;
+use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -12,9 +14,11 @@ use std::time::Duration;
 use jiff::tz::TimeZone;
 use serde_json::Value;
 use trama_core::{Clock, SystemClock};
+use trama_fuzzy::PathIndex;
 use trama_llm::credentials::{CipherKey, KeyError, KeySource};
 
 use crate::credentials;
+use crate::file_index::BuildIndex;
 
 /// Lê uma variável de ambiente.
 pub type EnvLookup = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
@@ -87,6 +91,8 @@ pub struct Options {
     pub(crate) settings: Vec<(String, Value)>,
     /// O fuso do dia local do registro de uso (J20).
     pub(crate) time_zone: TimeZone,
+    /// Monta o índice dos caminhos de um checkout (J30).
+    pub(crate) file_index: BuildIndex,
 }
 
 impl Default for Options {
@@ -105,6 +111,7 @@ impl Default for Options {
             system_root: PathBuf::from("/"),
             settings: Vec::new(),
             time_zone: TimeZone::system(),
+            file_index: Arc::new(PathIndex::build),
         }
     }
 }
@@ -243,6 +250,18 @@ impl Options {
     #[must_use]
     pub fn with_setting(mut self, key: &str, value: impl Into<Value>) -> Self {
         self.settings.push((key.to_owned(), value.into()));
+        self
+    }
+
+    /// Troca a montagem do índice dos caminhos de um checkout, que as referências `@` a arquivo
+    /// e a busca fuzzy usam (J30). O padrão percorre o checkout respeitando o `.gitignore`; os
+    /// testes seguram a montagem para conferir que um prompt sem `@` de arquivo não espera por ela.
+    #[must_use]
+    pub fn with_file_index(
+        mut self,
+        build: impl Fn(&Path) -> io::Result<PathIndex> + Send + Sync + 'static,
+    ) -> Self {
+        self.file_index = Arc::new(build);
         self
     }
 

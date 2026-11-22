@@ -16,6 +16,7 @@ use trama_db::{Db, DbError, Opened, SendNowRequest, Submitted, WorkspaceAvailabi
 use crate::agents::Agents;
 use crate::bridge::Bridge;
 use crate::claude_agent;
+use crate::file_index::FileIndexes;
 use crate::hook_model::HookModel;
 use crate::lease::Lease;
 use crate::mcp::McpThreads;
@@ -103,6 +104,8 @@ pub struct Inner {
     pub transcripts: Transcripts,
     /// As threads que o processo começou a executar, as sessões dos hooks (I08).
     pub sessions: Sessions,
+    /// O índice dos caminhos de cada checkout que os prompts do processo citaram (J30).
+    pub files: FileIndexes,
 }
 
 /// O workspace aberto num diretório.
@@ -217,6 +220,7 @@ impl Runtime {
                 env_vars: options.env_vars,
                 transcripts: Transcripts::default(),
                 sessions: Sessions::default(),
+                files: FileIndexes::new(options.file_index),
             }),
         })
     }
@@ -329,8 +333,14 @@ impl Runtime {
             })
             .await?;
         refresh_redaction(&self.inner, checkout).await;
-        let (attached, servers) =
-            Box::pin(references::attached(&self.inner, None, &place, content)).await?;
+        let (attached, servers) = Box::pin(references::attached(
+            &self.inner,
+            None,
+            checkout,
+            &place,
+            content,
+        ))
+        .await?;
         let (model, prepared) = self.prepare(place.clone(), None, requested).await?;
         let thread = ThreadId::new();
         let events = mpsc::unbounded_channel();
@@ -592,6 +602,7 @@ impl Runtime {
         let (attached, _) = Box::pin(references::attached(
             &self.inner,
             Some(thread),
+            found.checkout,
             &found.place,
             content,
         ))
@@ -660,6 +671,7 @@ impl Runtime {
         let (attached, _) = Box::pin(references::attached(
             &self.inner,
             Some(thread),
+            found.checkout,
             &found.place,
             content,
         ))

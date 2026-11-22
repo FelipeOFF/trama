@@ -25,6 +25,7 @@ mod model;
 mod plugins;
 mod prompt_hooks;
 mod queue;
+mod references;
 mod run;
 mod sandbox;
 mod secret;

@@ -225,14 +225,21 @@ impl Session {
             // No v1, a resposta é o fim do turno, e o pedido fica aberto até lá: cancelar é só o
             // `session/cancel`.
             translator.begin_prompt(&self.id);
-            let request = crate::v1::prompt(&self.id, texts);
+            let request = crate::v1::prompt(&self.id, texts, &prompt.links);
             self.process
                 .send_ordered(request, move |response| {
                     accept(response.map(|response| Some(crate::v1::outcome(response.stop_reason))));
                 })
                 .map(|_| None)
         } else {
-            let blocks = texts.into_iter().map(schema::ContentBlock::from).collect();
+            let links = prompt.links.iter().map(|link| {
+                schema::ContentBlock::ResourceLink(schema::ResourceLink::new(&link.name, &link.uri))
+            });
+            let blocks = texts
+                .into_iter()
+                .map(schema::ContentBlock::from)
+                .chain(links)
+                .collect();
             let request = schema::PromptRequest::new(self.id.clone(), blocks);
             self.process
                 .send_ordered(request, move |response| accept(response.map(|_| None)))

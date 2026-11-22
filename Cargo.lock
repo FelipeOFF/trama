@@ -3476,6 +3476,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "trama-fuzzy"
+version = "0.1.0"
+dependencies = [
+ "ignore",
+ "tempfile",
+ "toml",
+]
+
+[[package]]
 name = "trama-hooks"
 version = "0.1.0"
 dependencies = [
@@ -3573,6 +3582,7 @@ dependencies = [
  "trama-core",
  "trama-db",
  "trama-extensions",
+ "trama-fuzzy",
  "trama-hooks",
  "trama-jev",
  "trama-llm",

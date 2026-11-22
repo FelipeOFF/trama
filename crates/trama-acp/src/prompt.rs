@@ -5,11 +5,23 @@ use std::fmt::Write as _;
 use trama_core::external;
 use trama_core::{ContentBlock, Message, Role, TurnId};
 
-/// O que vai num prompt: o texto da pessoa e, num turno da thread, o transcript antes dele.
+/// O que vai num prompt: o texto da pessoa, os arquivos que ele cita e, num turno da thread, o
+/// transcript antes dele.
 #[derive(Debug, Clone)]
 pub struct Prompt<'a> {
     pub(crate) text: String,
+    pub(crate) links: Vec<ResourceLink>,
     pub(crate) turn: Option<(TurnId, &'a [Message])>,
+}
+
+/// Um arquivo citado no prompt, que o agente recebe como um bloco `resource_link`, sem o
+/// conteúdo, para ler pelas tools dele (R19).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResourceLink {
+    /// O nome que o agente mostra, como o caminho relativo ao checkout.
+    pub name: String,
+    /// O `file://` absoluto do arquivo.
+    pub uri: String,
 }
 
 impl<'a> Prompt<'a> {
@@ -17,8 +29,16 @@ impl<'a> Prompt<'a> {
     pub fn new(text: impl Into<String>) -> Self {
         Prompt {
             text: text.into(),
+            links: Vec::new(),
             turn: None,
         }
+    }
+
+    /// Os arquivos citados vão como blocos `resource_link`, depois do texto.
+    #[must_use]
+    pub fn with_links(mut self, links: Vec<ResourceLink>) -> Self {
+        self.links = links;
+        self
     }
 
     /// O prompt abre `turn` da thread, depois de `transcript`.
