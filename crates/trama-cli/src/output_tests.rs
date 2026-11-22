@@ -279,7 +279,10 @@ fn json_holds_only_the_result_with_the_failure_and_its_resume_time() {
                 "message": "API Error: 429 devagar",
                 "resume_at": 1_763_316_000_000_i64,
             },
-            "usage": { "input": 3, "output": 0, "cache_read": 1, "cache_write": 2 },
+            "usage": {
+                "input": 3, "output": 0, "cache_read": 1, "cache_write": 2,
+                "cache_write_5m": null, "cache_write_1h": null,
+            },
         })
     );
     assert_eq!(out.lines().count(), 1);
