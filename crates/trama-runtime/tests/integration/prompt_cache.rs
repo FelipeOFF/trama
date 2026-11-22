@@ -246,14 +246,15 @@ fn opencode_settings(server: &TestServer) -> Value {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn opencode_gives_a_claude_model_the_body_of_anthropic_for_one_hour() {
+async fn opencode_gives_a_claude_model_the_body_of_anthropic_for_one_hour_but_not_its_auxiliaries()
+{
     let (anthropic, server) = (TestServer::start().await, TestServer::start().await);
-    let env = env_with(
-        &anthropic,
-        &[("OPENCODE_GO_API_KEY", "sk-go")],
-        &opencode_settings(&server),
-    )
-    .await;
+    let mut settings = opencode_settings(&server);
+    settings["hooks"] = json!({ "Stop": [{
+        "matcher": "",
+        "hooks": [{ "type": "prompt", "prompt": "Pode parar?" }],
+    }] });
+    let env = env_with(&anthropic, &[("OPENCODE_GO_API_KEY", "sk-go")], &settings).await;
     server.reply(opencode::usage_ok());
     server.reply(opencode::listing(&["claude-opus-4-7"]));
     server.reply(opencode::catalog(
@@ -262,8 +263,10 @@ async fn opencode_gives_a_claude_model_the_body_of_anthropic_for_one_hour() {
         json!({ "claude-opus-4-7": opencode::catalog_model("claude-opus-4-7", "Claude") }),
     ));
     server.reply(answer("Oi"));
+    server.reply(answer(&json!({ "ok": true }).to_string()));
 
     let (_, outcome) = turn(&env, "opencode-go/claude-opus-4-7").await;
+    env.runtime.wait_titles().await;
 
     assert_eq!(
         outcome.turn.state,
@@ -271,7 +274,14 @@ async fn opencode_gives_a_claude_model_the_body_of_anthropic_for_one_hour() {
             stop: StopReason::EndTurn
         }
     );
-    assert_top(&conversations(&server)[0], "1h");
+    let sent = conversations(&server);
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    assert_top(&sent[0], "1h");
+    assert_eq!(sent[1]["system"], trama_hooks::PROMPT_SYSTEM);
+    assert_unmarked(&sent[1]);
+    let titles = server.side_requests();
+    assert_eq!(titles.len(), 1, "o título vai ao modelo da thread");
+    assert_unmarked(&titles[0].json());
 }
 
 /// Roda um turno no modelo Claude do Copilot na Messages, com estas settings além das do Copilot,
