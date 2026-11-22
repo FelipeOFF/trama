@@ -49,7 +49,8 @@ pub use openai::OpenAi;
 pub use opencode::OpenCode;
 pub use openrouter::OpenRouter;
 pub use provider::{
-    Intent, Provider, Request, Thinking, ToolChoice, ToolDefinition, UnsupportedToolChoice,
+    CacheMode, Intent, PromptCache, Provider, Request, Thinking, ToolChoice, ToolDefinition,
+    UnsupportedToolChoice,
 };
 pub use retry::RetryPolicy;
 pub use stream::EventStream;

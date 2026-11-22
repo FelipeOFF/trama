@@ -427,7 +427,8 @@ async fn the_system_prompt_takes_the_personal_rules_from_trama_home_and_home_bef
 
     assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
     let body = server.requests()[0].json();
-    let system = body["system"].as_str().unwrap();
+    // Com o cache do prompt da Anthropic, o system vai num bloco só, com o marcador.
+    let system = body["system"][0]["text"].as_str().unwrap();
     let position = |text: &str| {
         system
             .find(text)

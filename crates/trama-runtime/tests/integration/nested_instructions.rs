@@ -73,10 +73,7 @@ impl Project {
 
     /// O `system` do primeiro request.
     fn system(&self) -> String {
-        self.server.requests()[0].json()["system"]
-            .as_str()
-            .unwrap()
-            .to_owned()
+        common::system_text(&self.server.requests()[0].json()).unwrap()
     }
 }
 

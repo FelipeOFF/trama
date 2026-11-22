@@ -21,8 +21,10 @@ use crate::http::{self, Service};
 use crate::request_credential::RequestCredential;
 use crate::stream::{self, SseAttempt};
 use crate::{
-    EventStream, Failure, Model, ModelsFuture, Provider, Request, RetryPolicy, Thinking, failure,
+    CacheMode, EventStream, Failure, Model, ModelsFuture, PromptCache, Provider, Request,
+    RetryPolicy, Thinking, failure,
 };
+use trama_core::CacheTtl;
 
 pub use workspace::{Workspace, needs_workspace};
 
@@ -391,8 +393,57 @@ async fn error_response(response: reqwest::Response) -> Failure {
 /// O corpo do request na Messages API.
 ///
 /// As mensagens de sistema do transcript entram no `system`, depois do system prompt e na ordem
-/// em que aparecem.
+/// em que aparecem. A política de cache põe os marcadores ([`PromptCache`]).
 fn body(request: &ApiRequest) -> Value {
+    let top = match request.prompt_cache {
+        Some(PromptCache {
+            ttl,
+            mode: CacheMode::Top,
+        }) => Some(marker(ttl)),
+        _ => None,
+    };
+    let (system, mut messages) = conversation(request);
+    if let Some(NativeCompaction::Anthropic { content }) = &request.compacted {
+        open_with_compaction(&mut messages, content);
+    }
+    if let Some(PromptCache {
+        ttl,
+        mode: CacheMode::Explicit,
+    }) = request.prompt_cache
+    {
+        mark_last_block(&mut messages, marker(ttl));
+    }
+    let mut body = json!({
+        "model": request.model,
+        "max_tokens": request.max_output_tokens,
+        "stream": true,
+        "messages": messages,
+    });
+    if !system.is_empty() {
+        let text = system.join("\n\n");
+        body["system"] = match &top {
+            Some(marker) => json!([{ "type": "text", "text": text, "cache_control": marker }]),
+            None => Value::String(text),
+        };
+    }
+    add_thinking(&mut body, request.thinking);
+    // A API recusa `tool_choice` sem tools.
+    if !request.tools.is_empty() {
+        body["tools"] = Value::Array(tools(request, top.as_ref()));
+        body["tool_choice"] = json!({ "type": request.tool_choice.as_str() });
+    }
+    if let Some(tokens) = request.compact_at {
+        body["context_management"] = context_management(tokens);
+    }
+    if let Some(marker) = top {
+        body["cache_control"] = marker;
+    }
+    body
+}
+
+/// Os textos do `system` (o system prompt e as mensagens de sistema do transcript) e as outras
+/// mensagens no formato da API.
+fn conversation(request: &ApiRequest) -> (Vec<&str>, Vec<Value>) {
     let mut system: Vec<&str> = request.system.iter().map(String::as_str).collect();
     let mut messages = Vec::new();
     for message in &request.messages {
@@ -410,20 +461,13 @@ fn body(request: &ApiRequest) -> Value {
         let content: Vec<Value> = message.content.iter().filter_map(block).collect();
         messages.push(json!({ "role": role, "content": content }));
     }
-    if let Some(NativeCompaction::Anthropic { content }) = &request.compacted {
-        open_with_compaction(&mut messages, content);
-    }
-    let mut body = json!({
-        "model": request.model,
-        "max_tokens": request.max_output_tokens,
-        "stream": true,
-        "messages": messages,
-    });
-    if !system.is_empty() {
-        body["system"] = Value::String(system.join("\n\n"));
-    }
-    // O thinking pede o resumo: nos Claude 5, sem `display`, o raciocínio chega vazio (F27).
-    match request.thinking {
+    (system, messages)
+}
+
+/// O raciocínio que o request pede. O thinking pede o resumo: nos Claude 5, sem `display`, o
+/// raciocínio chega vazio (F27).
+fn add_thinking(body: &mut Value, thinking: Thinking) {
+    match thinking {
         Thinking::Unrequested | Thinking::Disabled => {}
         Thinking::Budget { tokens } => {
             body["thinking"] =
@@ -436,26 +480,54 @@ fn body(request: &ApiRequest) -> Value {
             }
         }
     }
-    // A API recusa `tool_choice` sem tools. `eager_input_streaming` fica de fora (F14).
-    if !request.tools.is_empty() {
-        let tools: Vec<Value> = request
-            .tools
-            .iter()
-            .map(|tool| {
-                json!({
-                    "name": tool.name,
-                    "description": tool.description,
-                    "input_schema": tool.input_schema,
-                })
+}
+
+/// As definições das tools, com o marcador de topo na última. `eager_input_streaming` fica de
+/// fora (F14).
+fn tools(request: &ApiRequest, top: Option<&Value>) -> Vec<Value> {
+    let mut tools: Vec<Value> = request
+        .tools
+        .iter()
+        .map(|tool| {
+            json!({
+                "name": tool.name,
+                "description": tool.description,
+                "input_schema": tool.input_schema,
             })
-            .collect();
-        body["tools"] = Value::Array(tools);
-        body["tool_choice"] = json!({ "type": request.tool_choice.as_str() });
+        })
+        .collect();
+    if let (Some(marker), Some(last)) = (top, tools.last_mut()) {
+        last["cache_control"] = marker.clone();
     }
-    if let Some(tokens) = request.compact_at {
-        body["context_management"] = context_management(tokens);
+    tools
+}
+
+/// O marcador de cache com o TTL: o de 5 min vai sem `ttl`, o padrão da API, para os serviços
+/// compatíveis que não conhecem o campo.
+fn marker(ttl: CacheTtl) -> Value {
+    match ttl {
+        CacheTtl::FiveMinutes => json!({ "type": "ephemeral" }),
+        CacheTtl::OneHour => json!({ "type": "ephemeral", "ttl": ttl.as_str() }),
     }
-    body
+}
+
+/// Põe o marcador explícito no último bloco da última mensagem que aceita um: a API não aceita
+/// marcador num bloco de raciocínio.
+fn mark_last_block(messages: &mut [Value], marker: Value) {
+    let last = messages
+        .last_mut()
+        .and_then(|message| message["content"].as_array_mut())
+        .and_then(|content| {
+            content.iter_mut().rfind(|block| {
+                !matches!(
+                    block["type"].as_str(),
+                    Some("thinking" | "redacted_thinking")
+                )
+            })
+        });
+    if let Some(block) = last {
+        block["cache_control"] = marker;
+    }
 }
 
 /// Põe o bloco `compaction` no começo das mensagens: no começo da resposta que veio depois dele,

@@ -6,7 +6,7 @@ use std::str::FromStr;
 use serde::{Serialize, Serializer};
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
-use trama_core::{ContentBlock, Message, NativeCompaction, Purpose, ThreadId};
+use trama_core::{CacheTtl, ContentBlock, Message, NativeCompaction, Purpose, ThreadId};
 
 use crate::{Effort, EventStream, ModelsFuture};
 
@@ -72,6 +72,10 @@ pub struct Request {
     /// Para que serve o request no registro de uso (J19, J24).
     #[serde(skip)]
     pub purpose: Purpose,
+    /// O cache do prompt que o request pede; sem política, o corpo sai sem marcador de cache.
+    /// Fica fora do JSON da estimativa: o marcador não muda o que o modelo lê.
+    #[serde(skip)]
+    pub prompt_cache: Option<PromptCache>,
     /// As repetições já consumidas pela rodada, quando o runtime reconstrói o request depois
     /// de executar tools. Uma rodada nova começa em zero.
     #[serde(skip)]
@@ -99,6 +103,7 @@ impl Request {
             thread: None,
             intent: Intent::default(),
             purpose: Purpose::default(),
+            prompt_cache: None,
             retry_attempts: 0,
             compacted: None,
             compact_at: None,
@@ -111,6 +116,27 @@ impl Request {
         let bytes = serde_json::to_vec(self).map_or(0, |json| json.len());
         (bytes as u64).div_ceil(4)
     }
+}
+
+/// O cache do prompt que um request pede (J13, J34): o TTL e onde vão os marcadores. Só a
+/// família Messages o lê; os outros adapters ignoram a política.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct PromptCache {
+    /// Quanto o cache gravado dura.
+    pub ttl: CacheTtl,
+    /// Onde vão os marcadores.
+    pub mode: CacheMode,
+}
+
+/// Onde os marcadores de cache vão no request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CacheMode {
+    /// O cache automático da Anthropic: o marcador no topo do request, no system e na última
+    /// tool.
+    Top,
+    /// O marcador explícito só no último bloco da última mensagem, como os providers custom que
+    /// não têm o cache automático.
+    Explicit,
 }
 
 /// As mensagens no JSON do request: o papel e os blocos de cada uma.

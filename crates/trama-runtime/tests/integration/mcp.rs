@@ -292,10 +292,7 @@ async fn a_long_text_is_retained_in_pages_of_read_tool_output() {
 
 /// A seção dos servidores MCP no `system` do request de número `index`.
 fn mcp_section(server: &TestServer, index: usize) -> String {
-    let system = server.requests()[index].json()["system"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let system = common::system_text(&server.requests()[index].json()).unwrap();
     let start = system
         .find("## MCP servers\n")
         .expect("o system não tem a seção do MCP");
@@ -425,10 +422,7 @@ async fn with_mcp_disabled_no_server_connects_and_the_model_has_no_mcp_tool() {
     finish(env.start("Oi").await).await;
 
     assert!(!offered(&server, 0).iter().any(|name| name.contains("mcp")));
-    let system = server.requests()[0].json()["system"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let system = common::system_text(&server.requests()[0].json()).unwrap();
     assert!(!system.contains("## MCP servers"), "{system}");
     assert_eq!(fake.launches(), Vec::<Value>::new());
 }

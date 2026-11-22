@@ -63,6 +63,7 @@ Uma mudança nos arquivos vale na hora no processo que está rodando, venha ela 
 - `model`: nas threads novas; o turno e as threads que já existem seguem com o modelo delas;
 - `auto_resume`, `sandbox.enabled`, `terminal.max_timeout_ms` e `compaction.*`: na próxima rodada, com o terminal nas chamadas que começam nela;
 - `providers.<id>`: no próximo request, com o provider montado de novo;
+- `providers.<id>.prompt_cache.ttl` e `models.<id>.prompt_cache.ttl`: no próximo request, mesmo entre duas rodadas do mesmo turno;
 - `agents.<id>`: no próximo turno do agente, que sobe de novo; o turno em andamento termina no processo antigo;
 - `skills.*`: no próximo turno, que lê as pastas de skills de novo;
 - `hooks`, `disableAllHooks`, `allowedHttpHookUrls`, `httpHookAllowedEnvVars`, `claude_code.enabled` e `enabledPlugins`: na próxima rodada, que lê de novo os hooks do Trama, os dos arquivos do Claude Code e os dos plugins;
@@ -206,6 +207,19 @@ Um agente declarado em `agents.<id>` roda o turno inteiro, e o Trama manda a ele
 - **Antigravity:** sobe sempre com o `--process-per-session`, que o Trama põe no fim dos `args` quando eles ainda não o têm, porque só nesse modo ele anuncia o transporte http. Recebe os servidores stdio e http do conjunto que ele não conecta sozinho, pelo nome ou pelo endpoint, lendo o `~/.gemini/config/mcp_config.json` e o `.agents/mcp_config.json` do checkout, e nenhum hook.
 - **Outros agentes:** recebem todos os servidores do conjunto do Trama, os de plugin inclusive, com o nome que o Trama usa, e nenhum hook.
 
+## Cache do prompt
+
+Os requests de conversa da Messages API levam o cache automático do prompt: o modelo lê do cache o começo do request que já viu, a cerca de 10% do preço da entrada. O `providers.<id>.prompt_cache.ttl` diz quanto o cache gravado dura, `"5m"` ou `"1h"`, ou o desliga, com `"off"`. O `models.<id>.prompt_cache.ttl` vence o do provider para um modelo, pelo id `provider/model-id` sem o `[effort=…]`; o id é o do provider de acesso, sem o fallback do modelo do vendor, porque o cache é de cada provider. Sem nenhuma das duas, vale o padrão do provider:
+
+| Provider | Padrão | O que vai no request |
+|---|---|---|
+| Anthropic (chave) | `"1h"` | o `cache_control` no topo, o `system` em blocos com o marcador e o marcador na última tool |
+| OpenCode e OpenCode Go, modelos Claude | `"1h"` | o mesmo da Anthropic |
+| Copilot, modelos na Messages | `"off"` | nada; ligado, o mesmo da Anthropic |
+| Custom em `messages` | `"off"` | `"5m"`: o marcador só no último bloco da última mensagem de cada request; `"1h"`: o mesmo da Anthropic |
+
+O marcador de 5 min vai sem `ttl`, o padrão da API; o de 1 h leva `"ttl": "1h"`. Os outros providers e APIs aceitam a chave sem mudar o request. Um provider que recusa o marcador falha como qualquer outro erro, sem uma nova tentativa sem cache: desligue o cache dele com `"off"`. O título da thread, o modelo dos hooks `prompt` e o resumo da compactação vão sem marcador, porque ninguém lê de novo o cache que eles gravariam. A estimativa de tokens que decide a compactação não muda com o cache. A gravação de cache do request entra no uso com a parcela do TTL pedido quando o provider não diz o TTL.
+
 ## Redaction
 
 O Trama redige os segredos antes de eles chegarem ao modelo, ao banco, aos hooks e à saída do `trama run` (veja [Onde a redação vale](#onde-a-redação-vale)): no conteúdo da thread, que fica gravado e que o modelo lê, nos avisos de hook e nos avisos de mudança nas settings. Num passo só:
@@ -348,6 +362,10 @@ Escopo **instância** quer dizer que a chave só vale no arquivo da instância; 
 | `mcp.servers.<id>.url` | texto | nenhum; obrigatório no http | instância e workspace | O endereço do servidor http, como `https://exemplo.com/mcp`. Um servidor que responde 401 sem um `Authorization` nos `headers` pede OAuth, que o Trama ainda não tem (issue #76): ele fica indisponível, e o motivo aponta a issue. |
 | `mcp.stdio_idle_timeout_ms` | inteiro ≥ 0 | `1800000` | instância e workspace | Quanto a chamada de uma tool de um servidor stdio espera sem resposta nem progresso, em milissegundos; cada notificação de progresso recomeça a contagem, e a chamada inteira não tem teto. 0 é sem prazo. |
 | `model` | texto | o padrão do catálogo do primeiro provider com credencial, ou o da tabela local quando o catálogo falha ou vem vazio; sem nenhum provider com credencial, `anthropic/claude-opus-5-5` | instância e workspace | O modelo das threads novas, `provider/model-id` ou `provider/model-id[effort=LEVEL]`, com LEVEL entre minimal, low, medium, high, xhigh e max. O `--model` do `trama run` passa na frente, e o modelo de uma thread vale para os turnos seguintes dela. |
+| `models` | objeto: `<id>` → objeto | — | instância e workspace | As opções de cada modelo, pelo id `provider/model-id` sem o `[effort=…]`, como `anthropic/claude-opus-5-5`. |
+| `models.<id>` | objeto | — | instância e workspace | Um modelo: o cache do prompt dele. |
+| `models.<id>.prompt_cache` | objeto | — | instância e workspace | O cache do prompt nos requests do modelo. |
+| `models.<id>.prompt_cache.ttl` | `5m` \| `1h` \| `off` | o de `providers.<id>.prompt_cache.ttl` | instância e workspace | O TTL do cache do prompt do modelo, que vence o do provider: `"5m"`, `"1h"` ou `"off"`. O id é o do provider de acesso, sem o fallback do modelo do vendor: `openrouter/anthropic/claude-opus-5.5` não herda de `anthropic/claude-opus-5.5`. Vale no próximo request. |
 | `providers` | objeto: `<id>` → objeto | — | instância e workspace | A configuração de cada provider, pelo id. Um id da M3a (anthropic, openai, chatgpt, google, grok, copilot, openrouter, opencode-go, opencode) só troca os endereços dele e recusa `api`, `preset` e `headers`. Qualquer outro id declara um provider custom, que precisa de `preset`, ou de `api` com `base_url`, e é usado como `<id>/<modelo>`. |
 | `providers.<id>` | objeto | — | instância e workspace | Um provider: os endereços de um da M3a, ou a API, o preset, o endereço e os headers de um custom. |
 | `providers.<id>.api` | `chat_completions` \| `responses` \| `messages` | nenhuma | instância e workspace | A API de um provider custom sem `preset`, que também precisa de `base_url`. Recusada num provider da M3a. |
@@ -358,6 +376,8 @@ Escopo **instância** quer dizer que a chave só vale no arquivo da instância; 
 | `providers.<id>.headers` | objeto: `<nome>` → texto | `{}` | instância e workspace | Os headers de cada request de um provider custom, pelo nome. Um segredo vai nas credenciais (`trama auth login custom:<id>`), não aqui. Recusados num provider da M3a. |
 | `providers.<id>.issuer` | texto | o do provider | instância e workspace | O emissor do login por assinatura. Vale no chatgpt e no grok. |
 | `providers.<id>.preset` | `ollama` \| `lm_studio` \| `litellm` \| `deepseek` \| `mistral` \| `zai` \| `xai` \| `baseten` | nenhum | instância e workspace | O preset de um provider custom, com a API e o endereço do serviço. Passa na frente de `api`. Recusado num provider da M3a. |
+| `providers.<id>.prompt_cache` | objeto | — | instância e workspace | O cache do prompt nos requests do provider. |
+| `providers.<id>.prompt_cache.ttl` | `5m` \| `1h` \| `off` | `"1h"` na Anthropic e nos modelos Claude do OpenCode; `"off"` no Copilot e nos providers custom em `messages` | instância e workspace | Quanto dura o cache do prompt que os requests da Messages API gravam: `"5m"`, `"1h"` ou `"off"`, que tira os marcadores. Na Anthropic, no OpenCode e no Copilot, o marcador vai no topo do request, no system e na última tool; num provider custom em `messages`, `"5m"` marca só o último bloco da última mensagem e `"1h"` vai no topo. Os outros providers e APIs aceitam a chave sem mudar o request. O `models.<id>.prompt_cache.ttl` do modelo vence. Vale no próximo request. |
 | `providers.<id>.usage_url` | texto | o do provider | instância e workspace | O endereço do uso do plano. Vale no opencode e no opencode-go. |
 | `providers.<id>.websocket_url` | texto | o do provider | instância e workspace | O endereço do WebSocket da Responses API. Vale no openai e no chatgpt. |
 | `redaction` | objeto | — | instância e workspace | A redação dos segredos no conteúdo da thread, que fica gravado e que o modelo lê, nos avisos de hook e nos avisos de mudança nas settings: um valor do cofre vira `[redacted:NOME]`, um trecho achado por um padrão de token vira `[redacted:<tipo>]` e a credencial de um provider vira `[redacted]`. Num trecho que duas regras pegam, vale o que começa antes e, entre os que começam juntos, o mais longo; num empate, o valor com nome vence o padrão. O valor nunca é gravado, e o transcript já gravado não é redigido de novo nem volta ao valor. |
@@ -395,8 +415,12 @@ Um arquivo da instância:
   "sandbox": { "enabled": true },
   "compaction": { "method": "jev", "jev": { "preserve_recent_messages": 8 } },
   "providers": {
+    "anthropic": { "prompt_cache": { "ttl": "5m" } },
     "ollama-local": { "preset": "ollama" },
     "gateway": { "api": "chat_completions", "base_url": "https://llm.example.com/v1" }
+  },
+  "models": {
+    "anthropic/claude-opus-5-5": { "prompt_cache": { "ttl": "1h" } }
   },
   "agents": {
     "antigravity": { "command": "agy", "args": ["acp"] }

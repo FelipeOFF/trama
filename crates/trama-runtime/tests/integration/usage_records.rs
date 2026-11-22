@@ -18,7 +18,9 @@ use common::{
 };
 use jiff::tz::{TimeZone, offset};
 use serde_json::{Value, json};
-use trama_core::{CacheWriteSplit, PricingTier, Purpose, ThreadId, TokenUsage, TurnState};
+use trama_core::{
+    CacheTtl, CacheWriteSplit, PricingTier, Purpose, ThreadId, TokenUsage, TurnState,
+};
 use trama_db::{DailyUsage, RequestRound, RequestUsage};
 use trama_runtime::{Prompt, Sent, TurnEvent};
 
@@ -97,7 +99,8 @@ async fn a_round_records_its_request_with_the_two_parcels_and_adds_it_to_the_day
             model: "claude-opus-5-5".to_owned(),
             usage: used,
             pricing_tier: PricingTier::Standard,
-            requested_ttl: None,
+            // O cache do prompt da Anthropic pede 1 h por padrão.
+            requested_ttl: Some(CacheTtl::OneHour),
             requested_at: START,
             // 17h UTC são 14h em São Paulo, no mesmo dia.
             local_day: "2025-11-16".to_owned(),
@@ -132,6 +135,8 @@ async fn without_the_detail_and_without_a_requested_ttl_the_write_counts_as_five
             + &message_end("end_turn", 7),
     ));
     let env = env(&server).await;
+    let off = json!({ "providers": { "anthropic": { "prompt_cache": { "ttl": "off" } } } });
+    fs::write(env.runtime.instance().settings(), off.to_string()).unwrap();
 
     let handle = env.start("Oi").await;
     let thread = handle.thread();

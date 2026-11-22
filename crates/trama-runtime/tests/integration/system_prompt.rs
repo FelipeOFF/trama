@@ -20,10 +20,7 @@ fn answer() -> Reply {
 /// O `system` do request de número `index` que o servidor recebeu.
 fn system(server: &TestServer, index: usize) -> String {
     let body = server.requests()[index].json();
-    body["system"]
-        .as_str()
-        .expect("o request não levou o system")
-        .to_owned()
+    common::system_text(&body).expect("o request não levou o system")
 }
 
 fn canonical(path: &Path) -> String {

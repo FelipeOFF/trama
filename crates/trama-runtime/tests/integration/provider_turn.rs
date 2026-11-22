@@ -77,9 +77,15 @@ async fn a_prompt_in_a_new_thread_streams_the_reply_and_records_the_completed_tu
     // `rounds.rs`, e o pedido de compactação, em `compaction.rs`.
     let mut body = requests[0].json();
     let sent = body.as_object_mut().unwrap();
+    // O cache do prompt de 1 h da Anthropic: o system em blocos e o marcador no topo; os pontos
+    // do marcador são conferidos em `prompt_cache.rs`.
     assert!(
         sent.remove("system")
-            .is_some_and(|system| system.is_string())
+            .is_some_and(|system| system.is_array())
+    );
+    assert_eq!(
+        sent.remove("cache_control"),
+        Some(json!({ "type": "ephemeral", "ttl": "1h" }))
     );
     assert!(sent.remove("tools").is_some());
     assert_eq!(sent.remove("tool_choice"), Some(json!({ "type": "auto" })));

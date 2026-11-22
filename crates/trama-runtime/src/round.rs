@@ -12,7 +12,9 @@ use trama_core::{
 };
 use trama_db::TurnReply;
 use trama_extensions::HookCatalog;
-use trama_llm::{CancellationToken, EventStream, Failure, Outcome, StreamEnd, StreamEvent};
+use trama_llm::{
+    CancellationToken, EventStream, Failure, Outcome, PromptCache, StreamEnd, StreamEvent,
+};
 
 use crate::hook_mcp::HookMcp;
 use crate::hook_model::HookModel;
@@ -61,6 +63,8 @@ pub struct TurnContext {
     pub mcp: HookMcp,
     /// O modelo pronto do turno, que responde aos hooks `prompt` sem `model` (I16).
     pub model: TurnModel,
+    /// O cache do prompt dos requests de conversa, relido das settings a cada rodada (J13, J34).
+    pub prompt_cache: Option<PromptCache>,
 }
 
 impl TurnContext {

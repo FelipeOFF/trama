@@ -13,6 +13,7 @@ use std::sync::Arc;
 
 use serde::Deserialize;
 use serde_json::{Map, Value};
+use trama_core::CacheTtl;
 use trama_llm::chatgpt::ChatGptLogin;
 use trama_llm::copilot::{GitHub, Login};
 use trama_llm::credentials::{Credentials, ProviderId};
@@ -20,7 +21,8 @@ use trama_llm::custom::{CustomApi, CustomProvider, Preset};
 use trama_llm::grok::GrokLogin;
 use trama_llm::opencode::Plan;
 use trama_llm::{
-    Anthropic, Copilot, Gemini, Model, OpenAi, OpenCode, OpenRouter, Provider, anthropic,
+    Anthropic, Api, CacheMode, Copilot, Gemini, Model, OpenAi, OpenCode, OpenRouter, PromptCache,
+    Provider, anthropic,
 };
 
 use crate::model::{DEFAULT_MODEL, DEFAULT_PROVIDER, ModelSpec};
@@ -287,7 +289,39 @@ struct Section {
     github_api_url: Option<String>,
     #[serde(default)]
     headers: BTreeMap<String, String>,
+    prompt_cache: Option<PromptCacheSection>,
 }
+
+/// O cache do prompt de um provider ou de um modelo nas settings.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PromptCacheSection {
+    ttl: Option<Ttl>,
+}
+
+/// O TTL do cache do prompt nas settings; `off` desliga.
+#[derive(Debug, Clone, Copy, Deserialize)]
+enum Ttl {
+    #[serde(rename = "5m")]
+    FiveMinutes,
+    #[serde(rename = "1h")]
+    OneHour,
+    #[serde(rename = "off")]
+    Off,
+}
+
+impl Ttl {
+    const fn cache(self) -> Option<CacheTtl> {
+        match self {
+            Self::FiveMinutes => Some(CacheTtl::FiveMinutes),
+            Self::OneHour => Some(CacheTtl::OneHour),
+            Self::Off => None,
+        }
+    }
+}
+
+/// A seção das settings com as opções de cada modelo, por `provider/model-id`.
+pub const MODELS_SECTION: &str = "models";
 
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -621,6 +655,46 @@ impl Providers {
         }
         Ok(Arc::new(custom))
     }
+}
+
+/// O cache do prompt dos requests de conversa do `model` no provider `id` (J13, J34), pelas
+/// settings: o TTL de `models.<id>.prompt_cache`, senão o de `providers.<id>.prompt_cache`, senão o
+/// padrão do provider. Só a Messages API leva marcador: a Anthropic e os modelos Claude do
+/// `OpenCode` com `1h` por padrão, o Copilot e os custom em `messages` desligados. Num custom, o
+/// `5m` vai como marcador explícito na última mensagem. Fora da Messages, nenhum.
+pub fn prompt_cache(
+    id: &str,
+    model: &Model,
+    settings: &Settings,
+) -> Result<Option<PromptCache>, RuntimeError> {
+    let section: Section = settings.get_at(&[SECTION, id])?.unwrap_or_default();
+    let messages = model.api == Some(Api::Messages);
+    let (default, custom) = match Builtin::from_id(id) {
+        Some(Builtin::Anthropic) => (Some(CacheTtl::OneHour), false),
+        Some(Builtin::OpenCodeGo | Builtin::OpenCodeZen) if messages => {
+            (Some(CacheTtl::OneHour), false)
+        }
+        Some(Builtin::Copilot) if messages => (None, false),
+        None if section.preset.is_none() && matches!(section.api, Some(ApiName::Messages)) => {
+            (None, true)
+        }
+        _ => return Ok(None),
+    };
+    let key = format!("{id}/{}", model.id);
+    let of_model: Option<PromptCacheSection> =
+        settings.get_at(&[MODELS_SECTION, &key, "prompt_cache"])?;
+    let ttl = of_model
+        .and_then(|cache| cache.ttl)
+        .or_else(|| section.prompt_cache.and_then(|cache| cache.ttl))
+        .map_or(default, Ttl::cache);
+    Ok(ttl.map(|ttl| PromptCache {
+        ttl,
+        mode: if custom && ttl == CacheTtl::FiveMinutes {
+            CacheMode::Explicit
+        } else {
+            CacheMode::Top
+        },
+    }))
 }
 
 const fn custom_api(api: ApiName) -> CustomApi {
