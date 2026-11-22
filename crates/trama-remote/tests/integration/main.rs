@@ -9,6 +9,8 @@ mod environment;
 mod files;
 mod git;
 mod lifecycle;
+mod markers;
 mod protocol;
+mod redaction;
 mod search;
 mod terminal;
