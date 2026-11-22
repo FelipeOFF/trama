@@ -198,7 +198,7 @@ extern crate self as trama_runtime;
 #[cfg(test)]
 mod round_tests;
 
-use trama_tools::regular_file;
+pub(crate) use trama_tools::regular_file;
 
 pub use agent_requests::{ElicitationPrompt, PermissionPrompt};
 pub use agents::SECTION as AGENTS_SETTING;

@@ -2,13 +2,17 @@
 
 use std::ffi::OsString;
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::json;
 use trama_core::Redactions;
 
 use super::{Command, Shell, run};
 use crate::{CancellationToken, Context, Output};
+
+/// O limite para declarar falha numa espera por uma condição observável, folgado para a máquina
+/// carregada.
+const PATIENCE: Duration = Duration::from_secs(60);
 
 fn context(root: &Path) -> Context {
     Context {
@@ -181,7 +185,13 @@ async fn a_cancelled_call_kills_the_command_and_keeps_what_it_showed() {
         tokio::spawn(
             async move { run(json!({ "command": command }), &context, shell(&[]), Ok).await },
         );
+    let started = Instant::now();
     while !marker.exists() {
+        assert!(
+            started.elapsed() < PATIENCE,
+            "{} não apareceu",
+            marker.display()
+        );
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 
