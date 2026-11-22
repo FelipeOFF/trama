@@ -26,18 +26,21 @@ pub fn parse(line: &str) -> Result<Incoming, Box<Response>> {
         ))
     })?;
     let Value::Object(mut object) = value else {
-        return Err(invalid(
+        return Err(Box::new(invalid(
             Value::Null,
             "a mensagem precisa ser um objeto JSON",
-        ));
+        )));
     };
     let id = object.remove("id");
     let reply_id = id.clone().unwrap_or(Value::Null);
     if object.get("jsonrpc").and_then(Value::as_str) != Some(JSONRPC) {
-        return Err(invalid(reply_id, "o campo `jsonrpc` precisa ser \"2.0\""));
+        return Err(Box::new(invalid(
+            reply_id,
+            "o campo `jsonrpc` precisa ser \"2.0\"",
+        )));
     }
     let Some(Value::String(method)) = object.remove("method") else {
-        return Err(invalid(reply_id, "falta o `method` do pedido"));
+        return Err(Box::new(invalid(reply_id, "falta o `method` do pedido")));
     };
     let params = object.remove("params").unwrap_or(Value::Null);
     Ok(match id {
@@ -46,11 +49,8 @@ pub fn parse(line: &str) -> Result<Incoming, Box<Response>> {
     })
 }
 
-fn invalid(id: Value, message: &str) -> Box<Response> {
-    Box::new(Response::error(
-        id,
-        Error::new(code::INVALID_REQUEST, message),
-    ))
+fn invalid(id: Value, message: &str) -> Response {
+    Response::error(id, Error::new(code::INVALID_REQUEST, message))
 }
 
 /// Os parâmetros no formato do método, ou o erro que diz o que veio errado.

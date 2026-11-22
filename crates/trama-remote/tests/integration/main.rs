@@ -6,6 +6,9 @@
 mod common;
 mod dependencies;
 mod environment;
+mod files;
+mod git;
 mod lifecycle;
 mod protocol;
+mod search;
 mod terminal;
