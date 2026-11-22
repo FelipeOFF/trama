@@ -279,3 +279,7 @@ fn exit_line(status: ExitStatus) -> String {
         (None, None) => "Process ended without an exit status".to_owned(),
     }
 }
+
+#[cfg(test)]
+#[path = "terminal_tests.rs"]
+mod tests;

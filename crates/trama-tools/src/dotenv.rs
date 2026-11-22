@@ -221,3 +221,7 @@ impl<'a> Cursor<'a> {
         while self.take().is_some_and(|character| character != '\n') {}
     }
 }
+
+#[cfg(test)]
+#[path = "dotenv_tests.rs"]
+mod tests;

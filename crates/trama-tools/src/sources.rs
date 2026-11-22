@@ -183,3 +183,7 @@ fn mise_env(text: &str) -> Option<Vec<(String, String)>> {
             .collect(),
     )
 }
+
+#[cfg(test)]
+#[path = "sources_tests.rs"]
+mod tests;
