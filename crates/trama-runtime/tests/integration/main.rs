@@ -45,6 +45,7 @@ mod model_input_redaction;
 mod nested_instructions;
 mod plugins;
 mod prompt_cache;
+mod prompt_cache_providers;
 mod prompt_handler;
 mod prompt_hooks;
 mod provider_turn;

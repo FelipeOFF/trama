@@ -4,7 +4,7 @@ use std::fmt;
 use std::str::FromStr;
 
 use serde::{Serialize, Serializer};
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 use trama_core::{CacheTtl, ContentBlock, Message, NativeCompaction, Purpose, ThreadId};
 
@@ -118,14 +118,27 @@ impl Request {
     }
 }
 
-/// O cache do prompt que um request pede (J13, J34): o TTL e onde vão os marcadores. Só a
-/// família Messages o lê; os outros adapters ignoram a política.
+/// O cache do prompt que um request pede (J13, J14, J34): o TTL e onde vão os marcadores.
+///
+/// A família Messages põe os marcadores pelo modo; a Responses manda a `prompt_cache_key` da thread
+/// e do modelo, menos no Copilot. Os outros adapters ignoram a política.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct PromptCache {
     /// Quanto o cache gravado dura.
     pub ttl: CacheTtl,
     /// Onde vão os marcadores.
     pub mode: CacheMode,
+}
+
+impl PromptCache {
+    /// O `cache_control` com o TTL, o mesmo na Messages e no `OpenRouter`: o de 5 min vai sem
+    /// `ttl`, o padrão da API, para os serviços compatíveis que não conhecem o campo.
+    pub(crate) fn marker(self) -> Value {
+        match self.ttl {
+            CacheTtl::FiveMinutes => json!({ "type": "ephemeral" }),
+            CacheTtl::OneHour => json!({ "type": "ephemeral", "ttl": self.ttl.as_str() }),
+        }
+    }
 }
 
 /// Onde os marcadores de cache vão no request.

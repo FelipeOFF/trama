@@ -657,11 +657,15 @@ impl Providers {
     }
 }
 
-/// O cache do prompt dos requests de conversa do `model` no provider `id` (J13, J34), pelas
+/// O cache do prompt dos requests de conversa do `model` no provider `id` (J13, J14, J34), pelas
 /// settings: o TTL de `models.<id>.prompt_cache`, senão o de `providers.<id>.prompt_cache`, senão o
-/// padrão do provider. Só a Messages API leva marcador: a Anthropic e os modelos Claude do
-/// `OpenCode` com `1h` por padrão, o Copilot e os custom em `messages` desligados. Num custom, o
-/// `5m` vai como marcador explícito na última mensagem. Fora da Messages, nenhum.
+/// padrão do provider.
+///
+/// Na Messages API, a Anthropic e os modelos Claude do `OpenCode` têm `1h` por padrão, e o Copilot
+/// e os custom em `messages` vêm desligados; num custom, o `5m` vai como marcador explícito na
+/// última mensagem. Na Responses, a `OpenAI`, o `ChatGPT` e os modelos GPT do `OpenCode` têm `1h`, e
+/// o Grok vem desligado. O `OpenRouter` tem `1h`. O Copilot fora da Messages, o Gemini e os outros
+/// custom ficam sem cache, com a setting ignorada.
 pub fn prompt_cache(
     id: &str,
     model: &Model,
@@ -670,10 +674,15 @@ pub fn prompt_cache(
     let section: Section = settings.get_at(&[SECTION, id])?.unwrap_or_default();
     let messages = model.api == Some(Api::Messages);
     let (default, custom) = match Builtin::from_id(id) {
-        Some(Builtin::Anthropic) => (Some(CacheTtl::OneHour), false),
-        Some(Builtin::OpenCodeGo | Builtin::OpenCodeZen) if messages => {
+        Some(Builtin::Anthropic | Builtin::OpenAi | Builtin::ChatGpt | Builtin::OpenRouter) => {
             (Some(CacheTtl::OneHour), false)
         }
+        Some(Builtin::OpenCodeGo | Builtin::OpenCodeZen)
+            if matches!(model.api, Some(Api::Messages | Api::Responses)) =>
+        {
+            (Some(CacheTtl::OneHour), false)
+        }
+        Some(Builtin::Grok) => (None, false),
         Some(Builtin::Copilot) if messages => (None, false),
         None if section.preset.is_none() && matches!(section.api, Some(ApiName::Messages)) => {
             (None, true)

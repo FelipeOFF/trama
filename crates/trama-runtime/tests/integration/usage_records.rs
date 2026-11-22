@@ -186,7 +186,7 @@ async fn turn(env: &Env, model: &str) -> (ThreadId, Option<TokenUsage>) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_responses_write_without_detail_counts_as_five_minutes() {
+async fn the_responses_write_without_detail_counts_in_the_requested_ttl_of_one_hour() {
     let server = TestServer::start().await;
     let settings = json!({ "providers": { "openai": {
         "base_url": server.base_url(),
@@ -216,11 +216,13 @@ async fn the_responses_write_without_detail_counts_as_five_minutes() {
 
     let (thread, used) = turn(&env, "openai/gpt-5.5[effort=high]").await;
 
-    // A entrada da Responses inclui a leitura e a gravação de cache; o Trama guarda o líquido.
-    let expected = tokens(50, 7, 30, 20, 0);
+    // A entrada da Responses inclui a leitura e a gravação de cache; o Trama guarda o líquido. Sem
+    // o detalhe, a gravação conta no TTL pedido, o de 1 h da `OpenAI` (J41).
+    let expected = tokens(50, 7, 30, 0, 20);
     assert_eq!(used, Some(expected));
     let records = records(&env, thread);
     assert_eq!(usages(&records), [expected]);
+    assert_eq!(records[0].requested_ttl, Some(CacheTtl::OneHour));
     assert_eq!(
         (
             records[0].access_provider.as_str(),

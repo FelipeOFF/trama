@@ -34,8 +34,12 @@ async fn keep(env: &Env) {
         .unwrap();
 }
 
-/// Se o texto traz algum pedaço de quatro caracteres do valor ou do token.
+/// Se o texto traz algum pedaço de quatro caracteres do valor ou do token. Os ids, UUIDs
+/// aleatórios, saem antes da busca: um deles pode trazer `1234` ou `e-01` por acaso.
 fn leaks(text: &str) -> bool {
+    let uuid =
+        regex::Regex::new("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}").unwrap();
+    let text = uuid.replace_all(text, "<id>");
     let token = github();
     [VALUE, token.as_str()].iter().any(|secret| {
         secret

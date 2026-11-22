@@ -227,9 +227,7 @@ async fn without_and_with<P: Provider>(
 }
 
 #[tokio::test]
-async fn the_responses_the_chat_completions_and_gemini_ignore_the_policy() {
-    let (without, with) = without_and_with(common::openai::provider, common::openai::MODEL).await;
-    assert_eq!(with, without);
+async fn the_chat_completions_of_a_custom_and_gemini_ignore_the_policy() {
     let (without, with) = without_and_with(common::chat::provider, common::chat::MODEL).await;
     assert_eq!(with, without);
     let (without, with) = without_and_with(common::gemini::provider, common::gemini::MODEL).await;
