@@ -65,4 +65,5 @@ mod thread_title;
 mod threads;
 mod tool_outputs;
 mod turn_end_hooks;
+mod usage_records;
 mod waiting;

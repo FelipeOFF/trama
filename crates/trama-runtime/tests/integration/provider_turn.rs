@@ -52,7 +52,7 @@ async fn a_prompt_in_a_new_thread_streams_the_reply_and_records_the_completed_tu
             stop: StopReason::EndTurn
         }
     );
-    assert_eq!(outcome.turn.usage, Some(usage(12, 7)));
+    assert_eq!(outcome.turn.usage, Some(usage(12, 7).resolved(None)));
     let transcript = env.other_connection().load_transcript(thread).unwrap();
     assert_eq!(transcript.turns.len(), 1);
     let record = &transcript.turns[0];
@@ -361,7 +361,7 @@ async fn a_cancelled_turn_keeps_the_partial_and_ends_cancelled() {
 
     assert_eq!(events, []);
     assert_eq!(outcome.turn.state, TurnState::Cancelled);
-    assert_eq!(outcome.turn.usage, Some(usage(12, 1)));
+    assert_eq!(outcome.turn.usage, Some(usage(12, 1).resolved(None)));
     let transcript = env.other_connection().load_transcript(thread).unwrap();
     assert_eq!(transcript.turns[0].turn, outcome.turn);
     assert_eq!(reply(&transcript), Some(text_blocks("Olá").as_slice()));

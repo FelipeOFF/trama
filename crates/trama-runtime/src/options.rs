@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use jiff::tz::TimeZone;
 use serde_json::Value;
 use trama_core::{Clock, SystemClock};
 use trama_llm::credentials::{CipherKey, KeyError, KeySource};
@@ -61,6 +62,8 @@ pub struct Options {
     pub(crate) system_root: PathBuf,
     /// As settings dadas na hora, como as flags do CLI, na ordem em que foram dadas.
     pub(crate) settings: Vec<(String, Value)>,
+    /// O fuso do dia local do registro de uso (J20).
+    pub(crate) time_zone: TimeZone,
 }
 
 impl Default for Options {
@@ -77,6 +80,7 @@ impl Default for Options {
             temp_dir: std::env::temp_dir(),
             system_root: PathBuf::from("/"),
             settings: Vec::new(),
+            time_zone: TimeZone::system(),
         }
     }
 }
@@ -93,6 +97,7 @@ impl fmt::Debug for Options {
             .field("temp_dir", &self.temp_dir)
             .field("system_root", &self.system_root)
             .field("settings", &self.settings)
+            .field("time_zone", &self.time_zone)
             .finish_non_exhaustive()
     }
 }
@@ -170,6 +175,14 @@ impl Options {
     #[must_use]
     pub fn with_system_root(mut self, root: impl Into<PathBuf>) -> Self {
         self.system_root = root.into();
+        self
+    }
+
+    /// Troca o fuso em que o registro de uso calcula o dia local de cada request (J20). O padrão é
+    /// o fuso do sistema, o do `TZ` quando ele vem.
+    #[must_use]
+    pub fn with_time_zone(mut self, zone: TimeZone) -> Self {
+        self.time_zone = zone;
         self
     }
 

@@ -177,6 +177,7 @@ mod tools;
 mod transcript;
 mod turn;
 mod turn_end;
+mod usage;
 
 #[cfg(test)]
 extern crate self as trama_runtime;
