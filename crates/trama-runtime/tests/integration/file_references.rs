@@ -17,7 +17,7 @@ use std::time::Instant;
 use common::agent::{FakeAgent, Script, model_option};
 use common::anthropic::{message_end, message_start, text_block};
 use common::mcp::instance_settings;
-use common::{Env, PATIENCE, Reply, TestServer, finish, text_blocks};
+use common::{Env, PATIENCE, Reply, TestServer, finish, text_blocks, xprotect};
 use serde_json::{Value, json};
 use trama_core::{CheckoutId, ContentBlock, Role, ThreadId};
 use trama_runtime::environments::TurnEnvironment;
@@ -448,4 +448,42 @@ async fn the_fuzzy_search_of_the_checkout_is_in_the_runtime_api() {
         .map(|found| Value::from(found.path))
         .collect();
     assert_eq!(paths, [json!("src/main.rs"), json!("crates/a/src/main.rs")]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn user_prompt_submit_sees_the_prompt_as_typed_without_the_links() {
+    let server = TestServer::start().await;
+    server.reply(done());
+    let env = Env::new(&server).await;
+    files(&env);
+    let scratch = tempfile::tempdir().unwrap();
+    let seen = scratch.path().join("prompt.json");
+    let script = scratch.path().join("prompt.sh");
+    fs::write(
+        &script,
+        format!("#!/bin/bash\ncat > '{}'\n", seen.display()),
+    )
+    .unwrap();
+    instance_settings(
+        &env.instance(),
+        &json!({
+            "environments": { "minha_vps": { "kind": "ssh", "destination": "ana@vps" } },
+            "hooks": { "UserPromptSubmit": [{ "hooks": [
+                { "type": "command", "command": xprotect::bash(&script) },
+            ] }] },
+        }),
+    );
+
+    let (_, outcome) = finish(env.start("Leia @guia.md em @minha_vps").await).await;
+
+    let input: Value = serde_json::from_slice(&fs::read(&seen).unwrap()).unwrap();
+    assert_eq!(input["prompt"], "Leia @guia.md em @minha_vps");
+    let (checkout, _) = checkout(&env).await;
+    assert_eq!(
+        recorded_prompt(&env, outcome.turn.thread_id),
+        format!(
+            "Leia [docs/guia.md](worktree://{checkout}/docs/guia.md) em \
+             [@minha_vps](trama://env/minha_vps)"
+        )
+    );
 }

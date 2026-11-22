@@ -374,25 +374,20 @@ pub fn resource_links(
     links
 }
 
-/// O prompt com os resources citados anexados: os blocos que a pessoa escreveu, seguidos de um
-/// por resource.
+/// O prompt com as referências trocadas pelos links e os resources citados anexados: os blocos
+/// que a pessoa escreveu, seguidos de um por resource.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Attached {
     pub content: Vec<ContentBlock>,
-    /// Quantos blocos do começo de `content` a pessoa escreveu.
-    written: usize,
+    /// Os blocos como a pessoa os escreveu, antes dos links.
+    typed: Vec<ContentBlock>,
 }
 
 impl Attached {
-    /// O prompt sem resources anexados.
-    pub const fn plain(content: Vec<ContentBlock>) -> Self {
-        let written = content.len();
-        Self { content, written }
-    }
-
-    /// Os blocos que a pessoa escreveu, sem os resources anexados (I24).
+    /// Os blocos como a pessoa os escreveu, sem os links das referências e sem os resources
+    /// anexados (I24).
     pub fn written(&self) -> &[ContentBlock] {
-        &self.content[..self.written]
+        &self.typed
     }
 }
 
@@ -408,8 +403,12 @@ pub async fn attached(
     content: Vec<ContentBlock>,
 ) -> Result<(Attached, Option<Arc<Servers>>), RuntimeError> {
     let place = (places.0.as_path(), places.1.as_deref());
+    let typed = content.clone();
     let references = resolve(inner, checkout, place, content).await?;
-    let mut prompt = Attached::plain(references.content);
+    let mut prompt = Attached {
+        content: references.content,
+        typed,
+    };
     let servers = Box::pin(attach(inner, thread, places, &mut prompt.content)).await?;
     Ok((prompt, servers))
 }
