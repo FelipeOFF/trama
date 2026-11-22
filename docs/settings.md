@@ -27,8 +27,9 @@ Ao ler as settings, o Trama recusa o arquivo inteiro quando acha:
 
 - uma chave que o schema não descreve, como um erro de digitação, menos dentro de `hooks` (veja [Hooks](#hooks));
 - um valor fora do schema, como um texto onde a chave pede `true` ou `false`;
-- no arquivo do workspace, uma chave que só vale na instância (H46), como a `secrets`. As de aparência, atalhos e notificações, que vêm nos marcos seguintes, também serão;
+- no arquivo do workspace, uma chave que só vale na instância (H46), como a `secrets`, o `redaction.allow` e o `redaction.sources`. As de aparência, atalhos e notificações, que vêm nos marcos seguintes, também serão;
 - num provider da M3a, como `providers.anthropic`, a `api`, o `preset` ou os `headers`, que só valem num provider custom (H49).
+- em `redaction.patterns`, uma `regex` que não compila, um `type` fora da forma dos tipos embutidos ou um padrão sem um dos dois campos; em `redaction.allow`, uma entrada sem `env:` nem `pattern:`.
 
 O comando sai com 2 e diz a chave e o arquivo. Uma chave que não existe aparece no objeto que não a tem, como em:
 
@@ -66,6 +67,7 @@ Uma mudança nos arquivos vale na hora no processo que está rodando, venha ela 
 - `hooks`, `disableAllHooks`, `allowedHttpHookUrls`, `httpHookAllowedEnvVars`, `claude_code.enabled` e `enabledPlugins`: na próxima rodada, que lê de novo os hooks do Trama, os dos arquivos do Claude Code e os dos plugins;
 - `mcp.*`: na próxima rodada: um servidor novo ou com a declaração mudada conecta, um que saiu da lista cai, e os tempos valem nas chamadas seguintes;
 - `secrets.<NOME>`: a redação, no próximo turno, junto com os valores que o `trama secret` guardou em outro processo.
+- `redaction.*`: no próximo turno e no próximo envio, sem mudar o transcript já gravado.
 
 Quem executa o turno também vê a mudança que chega com uma mensagem na fila. Um arquivo que muda para uma versão que não vale (JSON quebrado, chave desconhecida, valor fora do schema ou chave só da instância no workspace) não derruba o turno: o processo segue com a última versão válida dele e avisa uma vez no stderr, com a chave e o arquivo. Um valor que o turno não consegue usar, como um provider custom sem `api`, mantém o que valia, também com aviso. Sem versão válida anterior, o comando sai com 2.
 
@@ -177,6 +179,32 @@ Um agente declarado em `agents.<id>` roda o turno inteiro, e o Trama manda a ele
 - **Antigravity:** sobe sempre com o `--process-per-session`, que o Trama põe no fim dos `args` quando eles ainda não o têm, porque só nesse modo ele anuncia o transporte http. Recebe os servidores stdio e http do conjunto que ele não conecta sozinho, pelo nome ou pelo endpoint, lendo o `~/.gemini/config/mcp_config.json` e o `.agents/mcp_config.json` do checkout, e nenhum hook.
 - **Outros agentes:** recebem todos os servidores do conjunto do Trama, os de plugin inclusive, com o nome que o Trama usa, e nenhum hook.
 
+## Redaction
+
+O Trama redige os segredos no conteúdo da thread, que fica gravado e que o modelo lê, nos avisos de hook e nos avisos de mudança nas settings. Como o modelo lê o transcript do banco, o request ao provider já sai com os marcadores. Num passo só:
+
+- um valor do cofre vira `[redacted:NOME]`, salvo com `secrets.<NOME>.redact` desligada; um valor com menos de 8 caracteres não é redigido;
+- um trecho achado por um padrão de token vira `[redacted:<tipo>]`, sem cadastro e sem o mínimo de 8 caracteres;
+- a credencial de um provider vira `[redacted]`.
+
+Os 8 tipos embutidos são `aws-key` (`AKIA…`), `github-token` (`ghp_…` e `github_pat_…`), `anthropic-key` (`sk-ant-…`), `openai-key` (`sk-…` e `sk-proj-…`), `slack-token` (`xox…`), `google-api-key` (`AIza…`), `stripe-key` (`sk_live_…`) e `private-key`, o bloco PEM de uma chave privada inteiro, do `BEGIN` ao `END`. Um `sk-ant-…` é sempre `anthropic-key`. Um prefixo sem o corpo do token, como `ghp_` sozinho, e um bloco PEM de chave pública ou de certificado não são redigidos. `redaction.sources.patterns` desliga os embutidos.
+
+Num trecho que duas regras pegam, vale o que começa antes e, entre os que começam juntos, o mais longo; num empate, o valor com nome vence o padrão, e o marcador diz o nome.
+
+A pessoa acrescenta padrões em `redaction.patterns`, cada um com o `type` do marcador e a `regex`, na sintaxe do crate `regex` do Rust:
+
+```json
+{
+  "redaction": {
+    "patterns": [{ "type": "acme-token", "regex": "acme_[0-9a-f]{32}" }]
+  }
+}
+```
+
+O `redaction.patterns` é uma exceção à mesclagem das settings: a leitura soma os dois arquivos, e os padrões do workspace se acrescentam aos da instância. Um `[]` ou um `null` no workspace não apaga os da instância. Um processo que roda turnos em mais de um workspace redige com os padrões de todos eles.
+
+O `redaction.allow`, como `["pattern:acme-token", "env:DEBUG_TOKEN"]`, libera, dali em diante, um tipo (`pattern:<tipo>`, embutido ou da pessoa) ou um nome (`env:NOME`, para os valores do checkout, do ambiente do processo e dos arquivos de credencial; um segredo do cofre continua com o `secrets.<NOME>.redact`). Não há como desfazer a redação: o valor nunca é gravado, e o transcript já gravado não muda. O `redaction.allow` e o `redaction.sources.*` só valem na instância, para um repositório não desligar a redação da pessoa: o arquivo do workspace que os traz é recusado.
+
 ## Chaves
 
 Escopo **instância** quer dizer que a chave só vale no arquivo da instância; **instância e workspace**, que vale nos dois, com o workspace na frente. Em `<id>` entra o id do provider, do agente ou do servidor MCP, e em `<nome>`, o nome do header ou da variável.
@@ -274,6 +302,11 @@ Escopo **instância** quer dizer que a chave só vale no arquivo da instância; 
 | `providers.<id>.preset` | `ollama` \| `lm_studio` \| `litellm` \| `deepseek` \| `mistral` \| `zai` \| `xai` \| `baseten` | nenhum | instância e workspace | O preset de um provider custom, com a API e o endereço do serviço. Passa na frente de `api`. Recusado num provider da M3a. |
 | `providers.<id>.usage_url` | texto | o do provider | instância e workspace | O endereço do uso do plano. Vale no opencode e no opencode-go. |
 | `providers.<id>.websocket_url` | texto | o do provider | instância e workspace | O endereço do WebSocket da Responses API. Vale no openai e no chatgpt. |
+| `redaction` | objeto | — | instância e workspace | A redação dos segredos no conteúdo da thread, que fica gravado e que o modelo lê, nos avisos de hook e nos avisos de mudança nas settings: um valor do cofre vira `[redacted:NOME]`, um trecho achado por um padrão de token vira `[redacted:<tipo>]` e a credencial de um provider vira `[redacted]`. Num trecho que duas regras pegam, vale o que começa antes e, entre os que começam juntos, o mais longo; num empate, o valor com nome vence o padrão. O valor nunca é gravado, e o transcript já gravado não é redigido de novo nem volta ao valor. |
+| `redaction.allow` | lista de texto | `[]` | instância | O que deixa de ser redigido dali em diante, cada entrada como `env:NOME` ou `pattern:<tipo>`. O `pattern:<tipo>` libera os trechos de um tipo, embutido ou de `redaction.patterns`. O `env:NOME` libera o valor com esse nome que vem do checkout, do ambiente do processo ou de um arquivo de credencial; um segredo do cofre continua com o `secrets.<NOME>.redact`. O transcript já gravado não muda. |
+| `redaction.patterns` | lista de objeto | `[]` | instância e workspace | Os padrões de token da pessoa, além dos embutidos: cada trecho que a `regex` casa vira `[redacted:<type>]`, inteiro, sem o mínimo de 8 caracteres dos valores com nome. Ao contrário das outras listas, a leitura soma os dois arquivos: os padrões do workspace se acrescentam aos da instância, e um `[]` ou um `null` no workspace não apaga os da instância. Um padrão sem `type` ou sem `regex`, um `type` fora da forma ou uma `regex` que não compila recusam o arquivo. |
+| `redaction.sources` | objeto | — | instância | O liga e desliga das fontes da redação. |
+| `redaction.sources.patterns` | bool | `true` | instância | Redige os 8 tipos embutidos de token sem cadastro: `aws-key` (`AKIA…`), `github-token` (`ghp_…` e `github_pat_…`), `anthropic-key` (`sk-ant-…`), `openai-key` (`sk-…` e `sk-proj-…`), `slack-token` (`xox…`), `google-api-key` (`AIza…`), `stripe-key` (`sk_live_…`) e `private-key`, o bloco PEM de uma chave privada inteiro, do `BEGIN` ao `END`. Um prefixo sem o corpo do token e um bloco PEM de chave pública ou de certificado não são redigidos. Desligada, os padrões de `redaction.patterns` continuam. |
 | `sandbox` | objeto | — | instância e workspace | O sandbox da tool `terminal`. |
 | `sandbox.enabled` | bool | `false` | instância e workspace | Roda cada comando da tool `terminal` no sandbox do macOS: o comando lê tudo e usa a rede, mas só escreve no checkout, na pasta temporária e nos caches de pacote, e a config, os hooks e os attributes do git ficam só leitura. Onde não há sandbox, o terminal recusa rodar. O `--sandbox` do `trama run` liga o sandbox no processo. |
 | `secrets` | objeto: `<NOME>` → objeto | — | instância | As opções de cada segredo do cofre, pelo nome, com letras, dígitos e `_`, começando por letra ou `_`. O valor, ou a referência `op://cofre/item/campo` do 1Password, fica só no cofre cifrado da instância (`trama secret set NOME`), nunca aqui. Um segredo declarado aqui sem valor no cofre fica pendente no `trama secret list`. |

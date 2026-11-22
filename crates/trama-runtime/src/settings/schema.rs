@@ -3,8 +3,9 @@
 //! confere cada arquivo de settings contra ele ao ler.
 //!
 //! O schema é um JSON Schema 2020-12 restrito às palavras que o Trama confere: `type`, `enum`,
-//! `properties`, `additionalProperties`, `items`, `minimum` e `$ref` para `#/$defs/<nome>`, mais
-//! as anotações. Um schema com outra palavra é recusado, para a conferência do Trama não divergir
+//! `properties`, `additionalProperties`, `required`, `items`, `minimum`, `pattern`, `format` só
+//! com `regex` e `$ref` para `#/$defs/<nome>`, mais as anotações. O `pattern` usa a sintaxe do
+//! crate `regex` do Rust, e a anotação `x-form` diz em palavras a forma que ele pede. Um schema com outra palavra é recusado, para a conferência do Trama não divergir
 //! da de um editor. Cada objeto declara `additionalProperties`, e as chaves de primeiro nível
 //! declaram o escopo em `x-scope`: `instance`, só no arquivo da instância (H46), ou
 //! `instance_and_workspace`. Um objeto com `x-unknown: "block"`, como os eventos, os grupos e os
@@ -17,7 +18,9 @@
 use std::path::Path;
 use std::sync::LazyLock;
 
+use regex::Regex;
 use serde_json::{Map, Value};
+use trama_core::redaction::Pattern;
 use trama_hooks::Provenance;
 
 use super::SettingsError;
@@ -26,16 +29,20 @@ use super::SettingsError;
 pub const SCHEMA: &str = include_str!("../../../../settings.schema.json");
 
 /// As palavras que só anotam o schema, sem conferir nada.
-const ANNOTATIONS: [&str; 8] = [
+const ANNOTATIONS: [&str; 9] = [
     "$schema",
     "$id",
     "title",
     "description",
     "default",
     "x-default",
+    "x-form",
     "x-key",
     "x-unknown",
 ];
+
+/// O único `format` que o Trama confere: uma expressão regular que compila.
+const REGEX_FORMAT: &str = "regex";
 
 /// Os tipos do JSON Schema.
 const TYPES: [&str; 7] = [
@@ -225,12 +232,41 @@ fn mismatch(node: &Value, value: &Value) -> Option<String> {
         return Some(format!("precisa ser {}", names.join(" ou ")));
     }
     let minimum = node.get("minimum").and_then(Value::as_f64);
-    match (minimum, value.as_f64()) {
-        (Some(minimum), Some(number)) if number < minimum => {
-            Some(format!("precisa ser no mínimo {}", text(&node["minimum"])))
-        }
-        _ => None,
+    if let (Some(minimum), Some(number)) = (minimum, value.as_f64())
+        && number < minimum
+    {
+        return Some(format!("precisa ser no mínimo {}", text(&node["minimum"])));
     }
+    if let Some(text) = value.as_str() {
+        return text_mismatch(node, text);
+    }
+    if let (Some(Value::Array(required)), Value::Object(members)) = (node.get("required"), value) {
+        return required
+            .iter()
+            .filter_map(Value::as_str)
+            .find(|name| !members.contains_key(*name))
+            .map(|name| format!("falta a chave `{name}`"));
+    }
+    None
+}
+
+/// Por que o texto não serve ao `pattern` ou ao `format` do nó, se não serve.
+fn text_mismatch(node: &Value, text: &str) -> Option<String> {
+    if let Some(pattern) = node.get("pattern").and_then(Value::as_str)
+        && !Regex::new(pattern).is_ok_and(|regex| regex.is_match(text))
+    {
+        let form = node.get("x-form").and_then(Value::as_str).map_or_else(
+            || format!("casar com `{pattern}`"),
+            |form| format!("ser {form}"),
+        );
+        return Some(format!("precisa {form}"));
+    }
+    if node.get("format").and_then(Value::as_str) == Some(REGEX_FORMAT) {
+        return Pattern::check_regex(text)
+            .err()
+            .map(|error| error.to_string());
+    }
+    None
 }
 
 fn types_of(types: &Value) -> impl Iterator<Item = &str> {
@@ -434,6 +470,17 @@ fn leaf(keyword: &str, value: &Value) -> Option<bool> {
         "type" => Some(types_of(value).all(|name| TYPES.contains(&name))),
         "enum" => Some(value.is_array()),
         "minimum" => Some(value.is_number()),
+        "pattern" => Some(
+            value
+                .as_str()
+                .is_some_and(|pattern| Regex::new(pattern).is_ok()),
+        ),
+        "format" => Some(value.as_str() == Some(REGEX_FORMAT)),
+        "required" => Some(
+            value
+                .as_array()
+                .is_some_and(|names| names.iter().all(Value::is_string)),
+        ),
         "x-scope" => Some([INSTANCE, INSTANCE_AND_WORKSPACE].contains(&text(value).as_str())),
         _ => None,
     }

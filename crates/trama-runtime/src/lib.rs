@@ -154,6 +154,7 @@ mod prompt_submit;
 mod provider_turn;
 mod providers;
 mod recorder;
+mod redaction;
 mod references;
 mod regular_file;
 mod reload;

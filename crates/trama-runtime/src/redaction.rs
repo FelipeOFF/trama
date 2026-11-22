@@ -1,0 +1,96 @@
+//! As regras da redação que vêm das settings (J16 b, J18, J39): os padrões da pessoa em
+//! `redaction.patterns`, o `redaction.allow` e o `redaction.sources.patterns`.
+//!
+//! O `redaction.allow` e o `redaction.sources.*` só valem na instância: o schema recusa o arquivo
+//! do workspace que os traz. O `redaction.patterns` vale nos dois arquivos, e a leitura soma as
+//! camadas em vez de mesclá-las: os padrões do workspace se acrescentam aos da instância, e um `[]`
+//! ou um `null` no workspace não apaga os da instância.
+//!
+//! O conjunto de redação é um só no processo, e o banco o aplica a toda gravação. Num processo
+//! que roda turnos de mais de um workspace, os padrões do workspace de cada um ficam guardados e
+//! valem para todos: um trecho a mais redigido, nunca um a menos.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
+
+use serde::Deserialize;
+use serde_json::Value;
+use trama_core::redaction::{Allowed, Pattern, Rules};
+
+use crate::{Settings, SettingsError, SettingsScope};
+
+/// Os padrões da pessoa (`redaction.patterns`).
+pub const PATTERNS_SETTING: &str = "redaction.patterns";
+/// Os nomes e os tipos que deixam de ser redigidos (`redaction.allow`).
+pub const ALLOW_SETTING: &str = "redaction.allow";
+/// O liga e desliga dos padrões embutidos (`redaction.sources.patterns`).
+pub const BUILTIN_PATTERNS_SETTING: &str = "redaction.sources.patterns";
+
+/// Um padrão de `redaction.patterns`, como está no arquivo.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PatternSetting {
+    #[serde(rename = "type")]
+    kind: String,
+    regex: String,
+}
+
+/// Os padrões do workspace de cada raiz cujos turnos o processo rodou.
+#[derive(Debug, Default)]
+pub struct WorkspacePatterns {
+    by_root: Mutex<BTreeMap<PathBuf, Vec<Pattern>>>,
+}
+
+impl WorkspacePatterns {
+    /// As regras das settings, com os padrões do workspace desta raiz no lugar dos que ela tinha e
+    /// os das outras raízes que o processo já viu.
+    pub fn rules(&self, settings: &Settings, root: Option<&Path>) -> Result<Rules, SettingsError> {
+        let allowed = settings
+            .get::<Vec<String>>(ALLOW_SETTING)?
+            .unwrap_or_default()
+            .iter()
+            .map(|entry| {
+                entry
+                    .parse::<Allowed>()
+                    .map_err(|error| SettingsError::invalid(ALLOW_SETTING, None, error.to_string()))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let builtin = settings
+            .get::<bool>(BUILTIN_PATTERNS_SETTING)?
+            .unwrap_or(true);
+        let mut instance = Vec::new();
+        let mut workspace = Vec::new();
+        for (scope, file, value) in settings.each_file(PATTERNS_SETTING) {
+            let patterns = patterns(file, value)?;
+            match scope {
+                SettingsScope::Instance => instance.extend(patterns),
+                SettingsScope::Workspace => workspace.extend(patterns),
+            }
+        }
+        let mut by_root = self.by_root.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(root) = root {
+            by_root.insert(root.to_path_buf(), workspace);
+        }
+        let workspaces: Vec<Pattern> = by_root.values().flatten().cloned().collect();
+        drop(by_root);
+        Ok(Rules::new()
+            .with_builtin(builtin)
+            .with_patterns(instance)
+            .with_patterns(workspaces)
+            .allowing(allowed))
+    }
+}
+
+/// Os padrões de um arquivo de settings.
+fn patterns(file: &Path, value: &Value) -> Result<Vec<Pattern>, SettingsError> {
+    let invalid = |message: String| SettingsError::invalid(PATTERNS_SETTING, Some(file), message);
+    let settings: Vec<PatternSetting> =
+        serde_json::from_value(value.clone()).map_err(|error| invalid(error.to_string()))?;
+    settings
+        .into_iter()
+        .map(|setting| {
+            Pattern::new(&setting.kind, &setting.regex).map_err(|error| invalid(error.to_string()))
+        })
+        .collect()
+}
