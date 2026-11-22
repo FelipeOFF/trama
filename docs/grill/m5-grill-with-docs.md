@@ -116,3 +116,9 @@ A checagem de completude (20 pontos abertos, juntados em 17 perguntas) abriu est
 | J49 `environment-link` | O link de um ambiente usa o nome (`trama://env/minha_vps`), porque o nome é a única identidade dele nas settings. Renomear um ambiente quebra os links antigos, que só deixam de abrir. Ajusta o `<id>` da R13. |
 | J50 `snake-case-keys` | Todas as chaves novas do M5 usam snake_case, como as settings que já existem: `prompt_cache.ttl`, `usage.retention_days`, `connection_persist`, `cache_read`, `cache_write_5m` e `cache_write_1h`. Os hooks continuam com a grafia do Claude Code, que é contrato. Vale sobre a grafia das decisões anteriores. |
 | J51 `marker-error-hint` | O erro de um marcador sem correspondência diz como o comando obtém o valor sozinho: um valor de arquivo (`.env*`, `mise.toml`, credencial) diz o arquivo e manda carregar ou ler pelo comando (`source .env`, ou a CLI que já lê o arquivo); um valor do cofre diz que ele não está no terminal; uma variável do processo ou de `environments.<nome>.env` manda usar `$NOME`. A referência não tem esse erro (o marcador dela é anônimo e passa literal) e evita o caso dando a credencial ao processo por fora da conversa (`docs/research/m5-reference.md` §7.2); o erro segue essa estratégia. Pôr os segredos do cofre no ambiente do terminal fica para depois do M5. |
+
+## Rodada 13 (implementação)
+
+| Id | Decisão |
+|---|---|
+| J52 `acp-request-redaction` | Os pedidos de permissão e de elicitation de um agente ACP (título, descrição, comando e campos) são redigidos com o mesmo conjunto antes da tela e do banco, como o `redact_plan` e o `redact_notice` do harness ACP da referência (`docs/research/m5-reference.md` §2.2). A resposta da pessoa vai ao agente como ela escreveu. Complementa a J17. |
