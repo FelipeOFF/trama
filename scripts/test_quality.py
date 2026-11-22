@@ -357,13 +357,14 @@ fn f<'a>(x: &'a str) -> &'a str { x }
             if any(owner in command for owner in failing):
                 log.write_text("error: could not compile\n")
                 return 101
-            if command[1] == "llvm-cov" and "--output-path" in command:
+            summary = "     Summary [   1.000s] 3 tests run: 3 passed, 1 skipped\n"
+            if command[1:3] == ["llvm-cov", "nextest"] and "--output-path" in command:
                 output = Path(command[command.index("--output-path") + 1])
                 output.write_text("SF:crates/trama-db/src/a.rs\nDA:1,1\nDA:2,1\n"
                                   "SF:crates/trama-core/src/b.rs\nDA:1,0\n")
-                log.write_text("test result: ok. 3 passed; 0 failed; 1 ignored;\n")
-            elif command[1] == "test" and "--list" not in command:
-                log.write_text("test result: ok. 3 passed; 0 failed; 1 ignored;\n")
+                log.write_text(summary)
+            elif command[1:3] == ["nextest", "run"]:
+                log.write_text(summary)
             else:
                 log.write_text("")
             return 0
@@ -379,7 +380,7 @@ fn f<'a>(x: &'a str) -> &'a str { x }
             report = {"falhas": [], "lints": []}
             self.assertEqual(quality.crate_checks("commit", out, diff, report, ("trama-db",)), 0)
         self.assertEqual(commands[0][:5], ["cargo", "clippy", "-p", "trama-db", "--all-targets"])
-        self.assertEqual(commands[1][:4], ["cargo", "llvm-cov", "-p", "trama-db"])
+        self.assertEqual(commands[1][:5], ["cargo", "llvm-cov", "nextest", "-p", "trama-db"])
         self.assertFalse(any("--workspace" in command for command in commands))
         self.assertEqual(report["cobertura"], {"trama-db": [2, 2]})
         self.assertEqual(report["cobertura_diff"], {"trama-db": [2, 2]})
@@ -395,8 +396,8 @@ fn f<'a>(x: &'a str) -> &'a str { x }
             diff.write_text("")
             report = {"falhas": [], "lints": []}
             quality.crate_checks("commit", out, diff, report, ("trama-db", "trama-core"))
-        self.assertEqual(commands[1][:6],
-                         ["cargo", "llvm-cov", "-p", "trama-db", "-p", "trama-core"])
+        self.assertEqual(commands[1][:7],
+                         ["cargo", "llvm-cov", "nextest", "-p", "trama-db", "-p", "trama-core"])
         self.assertEqual(report["cobertura"], {"trama-db": [2, 2], "trama-core": [0, 1]})
         self.assertEqual(report["falhas"], ["cobertura dos crates afetados < 90%"])
 
@@ -411,7 +412,7 @@ fn f<'a>(x: &'a str) -> &'a str { x }
             quality.crate_checks("commit", out, diff, report, ("trama-db", "trama-core"), None,
                                  None, {"estado": "medida", "base": "feat/integracao",
                                         "merge-base": "abc123", "com": ["HEAD"]})
-        self.assertEqual(commands[1][:2], ["cargo", "llvm-cov"])
+        self.assertEqual(commands[1][:3], ["cargo", "llvm-cov", "nextest"])
         self.assertEqual(report["cobertura_diff"], {"trama-db": [0, 0], "trama-core": [0, 1]})
         self.assertEqual(report["falhas"], ["cobertura dos crates afetados < 90%",
                                             "cobertura desde feat/integracao < 90%"])
@@ -429,7 +430,8 @@ fn f<'a>(x: &'a str) -> &'a str { x }
         self.assertEqual(commands[0], ["cargo", "clippy", "--workspace", "--all-targets", "--locked",
                                        "--message-format=json", "--", "-D", "warnings",
                                        "--cap-lints", "warn"])
-        self.assertEqual(commands[1], ["cargo", "llvm-cov", "--workspace", "--locked", "--lcov",
+        self.assertEqual(commands[1], ["cargo", "llvm-cov", "nextest", "--workspace", "--locked",
+                                       "--no-fail-fast", "--no-tests=warn", "--lcov",
                                        "--output-path", str(out / "coverage.lcov")])
         self.assertEqual(report["falhas"], ["cobertura workspace < 90%"])
 
@@ -489,7 +491,7 @@ fn f<'a>(x: &'a str) -> &'a str { x }
             ["cargo", "llvm-cov", "--no-report", "-p", "trama-mcp", "--test", "servers",
              "--locked", "--", "--list"],
         ])
-        self.assertEqual(commands[3][:4], ["cargo", "llvm-cov", "-p", "trama-db"])
+        self.assertEqual(commands[3][:5], ["cargo", "llvm-cov", "nextest", "-p", "trama-db"])
         self.assertNotIn("trama-acp", commands[3])
         self.assertNotIn("--no-clean", commands[3])
         self.assertEqual(report["falhas"], [])
@@ -524,7 +526,8 @@ fn f<'a>(x: &'a str) -> &'a str { x }
                 self.assertEqual(commands[1:], [
                     ["cargo", "test", "-p", "trama-acp", "--test", "agent", "--locked", "--",
                      "--list"],
-                    ["cargo", "test", *selection, "--locked", "--tests"],
+                    ["cargo", "nextest", "run", *selection, "--locked", "--no-fail-fast",
+                     "--no-tests=warn"],
                 ])
                 self.assertFalse(any("llvm-cov" in command for command in commands))
                 self.assertEqual(report["testes"], {"aprovados": 3, "ignorados": 1, "saída": 0})
@@ -534,7 +537,7 @@ fn f<'a>(x: &'a str) -> &'a str { x }
     def test_cobertura_adiada_reprova_teste_ou_binario_auxiliar_que_falha(self):
         cases = [
             # O fake reprova o comando que contém um destes argumentos.
-            (("--tests",), 101, ["testes"], 3),
+            (("--no-fail-fast",), 101, ["testes"], 3),
             (("trama-acp",), 1, ["binários de teste de trama-acp"], 2),
         ]
         for failing, code, failures, runs in cases:
@@ -549,6 +552,34 @@ fn f<'a>(x: &'a str) -> &'a str { x }
                     {"estado": "adiada"}), code)
                 self.assertEqual(report["falhas"], failures)
                 self.assertEqual(len(commands), runs)
+
+    def test_resultado_da_suite_vem_do_resumo_do_nextest(self):
+        cases = [
+            ("     Summary [  12.345s] 2202 tests run: 2202 passed, 45 skipped\n", 2202, 45),
+            ("     Summary [  60.001s] 12 tests run: 10 passed (1 slow), 2 failed, 3 skipped\n",
+             10, 3),
+            ("     Summary [   0.010s] 1 test run: 1 passed, 0 skipped\n", 1, 0),
+            ("     Summary [   0.000s] 0 tests run: 0 passed, 4 skipped\n", 0, 4),
+            # Um build que falha não chega ao resumo.
+            ("error: could not compile `trama-db`\n", 0, 0),
+        ]
+        for text, passed, ignored in cases:
+            with self.subTest(text=text), tempfile.TemporaryDirectory() as directory:
+                log = Path(directory) / "testes.log"
+                log.write_text("        PASS [   0.004s] trama-db::integration a::b\n" + text)
+                self.assertEqual(quality.suite_results(log, 7),
+                                 {"aprovados": passed, "ignorados": ignored, "saída": 7})
+
+    def test_mutantes_rodam_os_testes_do_workspace_pelo_nextest(self):
+        source, destination, diff = Path("/f"), Path("/o/trama-db"), Path("/o/staged.diff")
+        command = quality.mutation_command(source, "trama-db", destination, diff, everything=False)
+        self.assertEqual(command, [
+            "cargo", "mutants", "--dir", "/f", "-p", "trama-db", "--test-workspace", "true",
+            "--test-tool", "nextest", "--baseline", "skip", "--timeout", "120",
+            "--build-timeout", "600", "--jobs", "2", "--output", "/o/trama-db",
+            "--colors", "never", "--exclude", "**/*_tests.rs", "--in-diff", "/o/staged.diff"])
+        self.assertNotIn("--in-diff", quality.mutation_command(source, "trama-db", destination,
+                                                               diff, everything=True))
 
     def test_sem_crate_afetado_pula_clippy_e_cobertura(self):
         commands = []

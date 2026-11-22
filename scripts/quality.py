@@ -536,6 +536,16 @@ def complexity(directory):
     return violations
 
 
+def mutation_command(source, crate, destination, diff, *, everything):
+    """O cargo-mutants de um crate. Cada mutante roda os testes do workspace pelo nextest, com
+    um processo por teste, como o portão; sem `everything`, só nas linhas do diff."""
+    command = ["cargo", "mutants", "--dir", str(source), "-p", crate, "--test-workspace", "true",
+               "--test-tool", "nextest", "--baseline", "skip", "--timeout", "120",
+               "--build-timeout", "600", "--jobs", "2", "--output", str(destination),
+               "--colors", "never", "--exclude", "**/*_tests.rs"]
+    return command if everything else [*command, "--in-diff", str(diff)]
+
+
 def mutations(args, out, diff):
     results = {}
     # Congela código e testes antes das cópias por crate, sem tocar no índice/worktree.
@@ -555,12 +565,7 @@ def mutations(args, out, diff):
     for crate in CRATES:
         destination = out / crate
         destination.mkdir()
-        command = ["cargo", "mutants", "--dir", str(source), "-p", crate, "--test-workspace", "true",
-                   "--baseline", "skip", "--timeout", "120", "--build-timeout", "600",
-                   "--jobs", "2", "--output", str(destination), "--colors", "never",
-                   "--exclude", "**/*_tests.rs"]
-        if not args.all:
-            command += ["--in-diff", str(diff)]
+        command = mutation_command(source, crate, destination, diff, everything=args.all)
         with tempfile.TemporaryDirectory(prefix="mutants-", dir=out) as scratch:
             env = os.environ | {"TMPDIR": scratch}
             code = run(command, destination / "execução.log", timeout=args.mutation_budget,
@@ -590,6 +595,10 @@ def nightly_check(out):
 
 INSTRUMENTED = ("cargo", "llvm-cov", "--no-report")
 PLAIN = ("cargo", "test")
+# Um processo por teste (#101): um teste não vaza estado para outro no binário único do crate. O
+# `--no-fail-fast` lista todas as falhas numa execução, e um escopo sem testes passa, como no
+# `cargo test`.
+NEXTEST_FLAGS = ("--locked", "--no-fail-fast", "--no-tests=warn")
 
 
 def helper_builds(out, report, helpers, integration_tests, build=INSTRUMENTED):
@@ -608,20 +617,27 @@ def helper_builds(out, report, helpers, integration_tests, build=INSTRUMENTED):
     return 0
 
 
+# O resumo do nextest: "Summary [ 1.2s] 12 tests run: 10 passed (1 slow), 2 failed, 3 skipped".
+NEXTEST_SUMMARY = re.compile(r"^\s*Summary \[.*?\] \d+ tests? run: (?P<counts>.*)$", re.M)
+
+
 def suite_results(log, code):
-    text = log.read_text()
-    return {"aprovados": sum(map(int, re.findall(r"test result: ok\. (\d+) passed", text))),
-            "ignorados": sum(map(int, re.findall(r"; (\d+) ignored;", text))), "saída": code}
+    """Aprovados e ignorados no resumo do nextest; o nextest conta os ignorados como skipped."""
+    counts = {"passed": 0, "skipped": 0}
+    for summary in NEXTEST_SUMMARY.finditer(log.read_text()):
+        for number, kind in re.findall(r"(\d+) (passed|skipped)", summary["counts"]):
+            counts[kind] += int(number)
+    return {"aprovados": counts["passed"], "ignorados": counts["skipped"], "saída": code}
 
 
 def plain_tests(out, report, targets, helpers=None, integration_tests=None):
-    """Os testes do escopo sem instrumentação, com a cobertura adiada para o fim do ticket. O
-    `--tests` repete a seleção de alvos que o `cargo llvm-cov` faz sozinho: sem doctests."""
+    """Os testes do escopo sem instrumentação, com a cobertura adiada para o fim do ticket, pelo
+    `cargo nextest run`, que não roda doctests, como o `cargo llvm-cov nextest`."""
     if helpers and helper_builds(out, report, helpers, integration_tests, PLAIN):
         report["testes"] = "não executados: os binários de teste de outro crate não compilaram"
         return 1
-    tests = run([*PLAIN, *package_args(targets), "--locked", "--tests"], out / "testes.log",
-                heavy=True)
+    tests = run(["cargo", "nextest", "run", *package_args(targets), *NEXTEST_FLAGS],
+                out / "testes.log", heavy=True)
     report["testes"] = suite_results(out / "testes.log", tests)
     if tests:
         report["falhas"].append("testes")
@@ -636,8 +652,9 @@ def coverage_check(out, diff, report, targets, helpers=None, integration_tests=N
     if helpers and helper_builds(out, report, helpers, integration_tests):
         report["testes"] = "não executados: os binários de teste de outro crate não compilaram"
         return 1
-    tests = run(["cargo", "llvm-cov", *package_args(targets), "--locked", "--lcov",
-                 "--output-path", str(out / "coverage.lcov")], out / "testes.log", heavy=True)
+    tests = run(["cargo", "llvm-cov", "nextest", *package_args(targets), *NEXTEST_FLAGS,
+                 "--lcov", "--output-path", str(out / "coverage.lcov")], out / "testes.log",
+                heavy=True)
     report["testes"] = suite_results(out / "testes.log", tests)
     if tests:
         report["falhas"].append("testes/cobertura")
@@ -747,7 +764,7 @@ def main():
             raise GateError("Há mudanças fora do staged. Prepare os arquivos antes de validar o commit.")
         if capture("git", "ls-files", "--others", "--exclude-standard"):
             raise GateError("Há arquivos não rastreados. Adicione ou ignore os arquivos antes de validar.")
-    for tool in ("cargo", "rustup", "rust-code-analysis-cli"):
+    for tool in ("cargo", "rustup", "rust-code-analysis-cli", "cargo-nextest"):
         if not shutil.which(tool):
             raise GateError(f"Falta {tool}; veja a instalação no README.md.")
     # Evita que flags externas suprimam lints ou alterem a instrumentação.
