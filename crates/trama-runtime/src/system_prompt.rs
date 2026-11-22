@@ -4,6 +4,7 @@
 //! data, sistema operacional nem estado do git. A listagem das skills, quando há, vem depois, do
 //! [`crate::skills`].
 
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
 use trama_core::{ModelRef, ThreadId, Turn};
@@ -54,6 +55,7 @@ pub async fn for_turn(
     let model = turn.model.clone();
     let instance = inner.instance.dir().to_path_buf();
     let home = inner.home.clone();
+    let redactions = inner.secrets.redactions().clone();
     tokio::task::spawn_blocking(move || {
         // Um repositório cuja pasta sumiu não entra no prompt.
         place.repositories.retain(|dir| dir.is_dir());
@@ -61,7 +63,17 @@ pub async fn for_turn(
             .chain(&place.repositories)
             .map(PathBuf::as_path)
             .collect();
-        let instructions = Instructions::load(&instance, home.as_deref(), &roots);
+        let mut instructions = Instructions::load(&instance, home.as_deref(), &roots);
+        // As instruções chegam ao modelo pelo prompt de sistema, fora do transcript redigido.
+        for instruction in instructions
+            .personal
+            .iter_mut()
+            .chain(&mut instructions.project)
+        {
+            if let Cow::Owned(text) = redactions.text(&instruction.text) {
+                instruction.text = text;
+            }
+        }
         let nested = NestedInstructions::new(
             &place.root,
             &place.repositories,
