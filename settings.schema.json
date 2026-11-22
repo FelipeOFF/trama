@@ -398,6 +398,46 @@
       "x-key": "NOME",
       "additionalProperties": { "$ref": "#/$defs/secret" },
       "description": "As opções de cada segredo do cofre, pelo nome, com letras, dígitos e `_`, começando por letra ou `_`. O valor, ou a referência `op://cofre/item/campo` do 1Password, fica só no cofre cifrado da instância (`trama secret set NOME`), nunca aqui. Um segredo declarado aqui sem valor no cofre fica pendente no `trama secret list`."
+    },
+    "redaction": {
+      "type": ["object", "null"],
+      "x-scope": "instance_and_workspace",
+      "additionalProperties": false,
+      "description": "A redação dos segredos no conteúdo da thread, que fica gravado e que o modelo lê, nos avisos de hook e nos avisos de mudança nas settings: um valor do cofre vira `[redacted:NOME]`, um trecho achado por um padrão de token vira `[redacted:<tipo>]` e a credencial de um provider vira `[redacted]`. Num trecho que duas regras pegam, vale o que começa antes e, entre os que começam juntos, o mais longo; num empate, o valor com nome vence o padrão. O valor nunca é gravado, e o transcript já gravado não é redigido de novo nem volta ao valor.",
+      "properties": {
+        "allow": {
+          "type": ["array", "null"],
+          "x-scope": "instance",
+          "default": [],
+          "items": {
+            "type": "string",
+            "pattern": "^(env:[A-Za-z_][A-Za-z0-9_]*|pattern:[a-z0-9]+(-[a-z0-9]+)*)$",
+            "x-form": "`env:NOME` ou `pattern:<tipo>`"
+          },
+          "description": "O que deixa de ser redigido dali em diante, cada entrada como `env:NOME` ou `pattern:<tipo>`. O `pattern:<tipo>` libera os trechos de um tipo, embutido ou de `redaction.patterns`. O `env:NOME` libera o valor com esse nome que vem do checkout, do ambiente do processo ou de um arquivo de credencial; um segredo do cofre continua com o `secrets.<NOME>.redact`. O transcript já gravado não muda."
+        },
+        "patterns": {
+          "type": ["array", "null"],
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/redaction_pattern"
+          },
+          "description": "Os padrões de token da pessoa, além dos embutidos: cada trecho que a `regex` casa vira `[redacted:<type>]`, inteiro, sem o mínimo de 8 caracteres dos valores com nome. Ao contrário das outras listas, a leitura soma os dois arquivos: os padrões do workspace se acrescentam aos da instância, e um `[]` ou um `null` no workspace não apaga os da instância. Um padrão sem `type` ou sem `regex`, um `type` fora da forma ou uma `regex` que não compila recusam o arquivo."
+        },
+        "sources": {
+          "type": ["object", "null"],
+          "x-scope": "instance",
+          "additionalProperties": false,
+          "description": "O liga e desliga das fontes da redação.",
+          "properties": {
+            "patterns": {
+              "type": ["boolean", "null"],
+              "default": true,
+              "description": "Redige os 8 tipos embutidos de token sem cadastro: `aws-key` (`AKIA…`), `github-token` (`ghp_…` e `github_pat_…`), `anthropic-key` (`sk-ant-…`), `openai-key` (`sk-…` e `sk-proj-…`), `slack-token` (`xox…`), `google-api-key` (`AIza…`), `stripe-key` (`sk_live_…`) e `private-key`, o bloco PEM de uma chave privada inteiro, do `BEGIN` ao `END`. Um prefixo sem o corpo do token e um bloco PEM de chave pública ou de certificado não são redigidos. Desligada, os padrões de `redaction.patterns` continuam."
+            }
+          }
+        }
+      }
     }
   },
   "$defs": {
@@ -663,6 +703,25 @@
         "continueOnBlock": {
           "type": "boolean",
           "description": "No `prompt`, devolve o motivo ao modelo e continua, em vez de encerrar o turno."
+        }
+      }
+    },
+    "redaction_pattern": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "regex"],
+      "description": "Um padrão de token da pessoa.",
+      "properties": {
+        "type": {
+          "type": "string",
+          "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+          "x-form": "um tipo com letras minúsculas e dígitos, com hífens entre eles, como `aws-key`",
+          "description": "O tipo, que vira o `<tipo>` do marcador e o de `pattern:<tipo>` em `redaction.allow`."
+        },
+        "regex": {
+          "type": "string",
+          "format": "regex",
+          "description": "A expressão regular, na sintaxe do crate `regex` do Rust."
         }
       }
     }
