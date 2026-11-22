@@ -22,6 +22,7 @@ use crate::model::TurnModel;
 use crate::recorder::Recorder;
 use crate::runtime::Inner;
 use crate::skills::TurnSkills;
+use crate::stream_redaction::{self, StreamRedaction};
 use crate::thread_title::SentModel;
 use crate::tools::{
     Calls, NestedInstructions, Pages, SettingsAccess, TerminalContext, TerminalSettings,
@@ -155,6 +156,8 @@ pub struct Round<'a> {
     attempts: Vec<TokenUsage>,
     /// A compactação nativa que a tentativa em curso recebeu.
     compacted: Option<CompactionContent>,
+    /// O redator do texto do stream, antes do evento ao consumidor e da resposta gravada.
+    redaction: StreamRedaction,
 }
 
 impl<'a> Round<'a> {
@@ -165,6 +168,7 @@ impl<'a> Round<'a> {
             calls: Calls::new(Arc::clone(&context.tools), context.tool_context()),
             attempts: Vec::new(),
             compacted: None,
+            redaction: StreamRedaction::new(context.inner.secrets.redactions().clone()),
         }
     }
 
@@ -207,6 +211,7 @@ impl<'a> Round<'a> {
         } else {
             self.stop_tools().await?;
         }
+        let completed = matches!(end.outcome, Outcome::Completed { .. });
         let state = end_state(end.outcome, self.context.auto_resume);
         if let TurnState::Waiting { resume_at } = state {
             let kept = if self.calls.is_empty() {
@@ -217,9 +222,15 @@ impl<'a> Round<'a> {
             let reply = self.recorder.closing(kept);
             return Ok(RoundEnd::Wait { resume_at, reply });
         }
+        let content = if completed {
+            end.content
+        } else {
+            // O parcial não guarda o começo de um segredo que o stream não chegou a mostrar.
+            stream_redaction::partial(self.context.inner.secrets.redactions(), end.content)
+        };
         Ok(RoundEnd::Close {
             state,
-            reply: Some(self.recorder.closing(end.content)),
+            reply: Some(self.recorder.closing(content)),
         })
     }
 
@@ -235,23 +246,42 @@ impl<'a> Round<'a> {
         batch.reset();
         loop {
             tokio::select! {
-                event = stream.next() => match event {
-                    Some(StreamEvent::End(end)) => return Ok(Followed::End(end)),
-                    Some(StreamEvent::Retrying { attempt, wait, failure, usage })
-                        if !self.calls.is_empty() =>
-                    {
-                        self.attempts.extend(usage);
-                        self.context.notify(retrying(attempt, wait, failure));
-                        return Ok(Followed::Retry { attempt, wait });
+                event = stream.next() => {
+                    let event = event
+                        .unwrap_or_else(|| StreamEvent::End(lost_end(self.attempts.clone())));
+                    for event in self.redaction.apply(event) {
+                        if let Some(followed) = self.receive(event).await? {
+                            return Ok(followed);
+                        }
                     }
-                    Some(event) => self.apply(event).await?,
-                    None => return Ok(Followed::End(lost_end(self.attempts.clone()))),
-                },
+                }
                 finished = self.calls.next(), if self.calls.is_running() => {
                     self.calls.keep(finished).await;
                     self.recorder.results(self.calls.results()).await?;
                 }
                 _ = batch.tick() => self.recorder.flush().await?,
+            }
+        }
+    }
+
+    /// Segue um evento já redigido do stream: o fim e a nova tentativa depois de pedir tools
+    /// param de seguir.
+    async fn receive(&mut self, event: StreamEvent) -> Result<Option<Followed>, RuntimeError> {
+        match event {
+            StreamEvent::End(end) => Ok(Some(Followed::End(end))),
+            StreamEvent::Retrying {
+                attempt,
+                wait,
+                failure,
+                usage,
+            } if !self.calls.is_empty() => {
+                self.attempts.extend(usage);
+                self.context.notify(retrying(attempt, wait, failure));
+                Ok(Some(Followed::Retry { attempt, wait }))
+            }
+            event => {
+                self.apply(event).await?;
+                Ok(None)
             }
         }
     }

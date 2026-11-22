@@ -15,7 +15,7 @@ use trama_acp::{
     Agent, ConfigSetting, Failure, Outcome, Prompt, PromptRefusal, Replies, Session, SessionSetup,
     TurnEnd, TurnStream,
 };
-use trama_core::external::{ConfigValue, SessionBinding};
+use trama_core::external::{ConfigValue, ExternalEvent, SessionBinding};
 use trama_core::{
     CheckoutId, ContentBlock, FailureCategory, Message, ModelRef, Role, ThreadId, Turn, TurnId,
     TurnState,
@@ -26,6 +26,7 @@ use trama_llm::CancellationToken;
 use crate::agents::{self, Kind};
 use crate::children::Children;
 use crate::claude_agent::model_option;
+use crate::external_redaction::ExternalRedaction;
 use crate::lease;
 use crate::owner;
 use crate::references;
@@ -46,6 +47,7 @@ pub async fn run(
     let inner = Arc::clone(&runtime.inner);
     let reply = Reply::new(inner.db.clone(), &turn);
     let children = Children::new(runtime, &turn, events.clone());
+    let redaction = ExternalRedaction::new(inner.secrets.redactions().clone());
     Box::pin(
         AcpTurn {
             inner,
@@ -54,6 +56,7 @@ pub async fn run(
             events,
             reply,
             children,
+            redaction,
         }
         .run(agent),
     )
@@ -77,6 +80,8 @@ struct AcpTurn {
     reply: Reply,
     /// As threads filhas dos subagentes que o turno anuncia (H11).
     children: Children,
+    /// O redator do conteúdo externo, antes do evento ao consumidor e da resposta gravada.
+    redaction: ExternalRedaction,
 }
 
 impl AcpTurn {
@@ -159,6 +164,11 @@ impl AcpTurn {
         };
         let closed = async {
             let end = end?;
+            let aborted =
+                self.cancel.is_cancelled() || !matches!(end.outcome, Outcome::Completed { .. });
+            for event in self.redaction.finish(aborted) {
+                self.external(event).await;
+            }
             self.bind(&session).await?;
             crate::agent_title::sync(&self.inner.db, self.turn.thread_id, &session).await?;
             self.inner
@@ -169,7 +179,8 @@ impl AcpTurn {
             } else {
                 final_state(end.outcome)
             };
-            self.reply.close(end.content, state).await
+            // A resposta gravada é a que o turno mostrou, já redigida, e não a crua do agente.
+            self.reply.close(self.reply.content().to_vec(), state).await
         }
         .await;
         self.sync(checkout).await;
@@ -337,7 +348,7 @@ impl AcpTurn {
                 event = stream.next_with_replies() => match event {
                     Some((trama_acp::TurnEvent::End(end), _)) => return Ok(end),
                     Some((event, replies)) => self.receive(event, &replies).await?,
-                    None => return Ok(lost_end(self.reply.take_content())),
+                    None => return Ok(lost_end(self.reply.content().to_vec())),
                 },
                 _ = batch.tick() => {
                     self.reply.flush().await?;
@@ -355,12 +366,15 @@ impl AcpTurn {
         use trama_acp::TurnEvent as Acp;
         let event = match event {
             Acp::External(event) => {
-                self.children.parent_event(&event).await;
-                self.reply.apply(event.clone());
-                TurnEvent::External(event)
+                for event in self.redaction.apply(event) {
+                    self.external(event).await;
+                }
+                return Ok(());
             }
             Acp::Child { session_id, event } => {
-                self.children.child_event(session_id, event).await;
+                for event in ExternalRedaction::alone(self.inner.secrets.redactions(), event) {
+                    self.children.child_event(session_id.clone(), event).await;
+                }
                 return Ok(());
             }
             Acp::Permission(request) => {
@@ -379,6 +393,13 @@ impl AcpTurn {
         // como `cancelled`.
         let _ = self.events.send(event);
         Ok(())
+    }
+
+    /// Aplica um evento externo já redigido às threads filhas e à resposta, e o repassa.
+    async fn external(&mut self, event: ExternalEvent) {
+        self.children.parent_event(&event).await;
+        self.reply.apply(event.clone());
+        let _ = self.events.send(TurnEvent::External(event));
     }
 
     /// O agente do turno: o provider do modelo dele.

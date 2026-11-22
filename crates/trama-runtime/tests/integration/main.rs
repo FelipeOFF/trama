@@ -63,6 +63,7 @@ mod settings_tool;
 mod skill_commands;
 mod skill_hooks;
 mod skills;
+mod stream_redaction;
 mod system_prompt;
 mod terminal;
 mod thread_title;
