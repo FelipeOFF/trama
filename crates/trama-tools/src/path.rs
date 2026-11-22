@@ -215,9 +215,11 @@ pub fn resolve(root: &Path, path: &str) -> Result<Resolved, String> {
     })
 }
 
-/// Resolve um caminho que uma tool de edição vai gravar: o arquivo pode ainda não existir, nem a
-/// pasta dele. A parte que existe é resolvida como em [`resolve`]; a que falta fica como foi
-/// pedida. Um caminho com `.git` ou `.jj`, no pedido ou no real, é recusado.
+/// Resolve um caminho que uma tool de edição vai gravar.
+///
+/// O arquivo pode ainda não existir, nem a pasta dele. A parte que existe é resolvida como em
+/// [`resolve`]; a que falta fica como foi pedida. Um caminho com `.git` ou `.jj`, no pedido ou no
+/// real, é recusado.
 pub fn writable(root: &Path, path: &str) -> Result<Resolved, String> {
     let resolved_root = resolve(root, ".")?;
     let root = resolved_root.root;

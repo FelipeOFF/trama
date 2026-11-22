@@ -1,29 +1,48 @@
-//! O `.env` que o `trama secret import` lê: uma atribuição `NOME=valor` por linha, como o
-//! `dotenv` e o `op run --env-file` leem.
+//! O `.env` que o `trama secret import` e a redação dos `.env*` do checkout leem: uma atribuição
+//! `NOME=valor` por linha, como o `dotenv` e o `op run --env-file` leem.
 //!
 //! Linhas vazias e as que começam por `#` ficam de fora, e um `export ` antes do nome é aceito. O
 //! valor sem aspas vai até o fim da linha, sem os espaços das pontas e sem o comentário que começa
 //! num `#` depois de um espaço. Entre aspas simples o valor é literal; entre aspas duplas, `\n`,
 //! `\r`, `\t`, `\"` e `\\` viram o caractere. Os dois tipos de aspas podem atravessar linhas.
 
-use super::SecretName;
-
-/// Uma atribuição do arquivo.
+/// Uma atribuição do arquivo, com um nome que passa por [`check_name`].
 #[derive(Debug, PartialEq, Eq)]
-pub(super) struct Assignment {
-    pub name: SecretName,
+pub struct Assignment {
+    pub name: String,
     pub value: String,
 }
 
 /// Por que o arquivo não vale, com a linha, a partir de 1.
 #[derive(Debug, PartialEq, Eq)]
-pub(super) struct Invalid {
+pub struct Invalid {
     pub line: usize,
     pub message: String,
 }
 
+/// Um nome que não vale para um segredo.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "o nome `{0}` não vale para um segredo: use letras, dígitos e `_`, começando por letra ou `_`"
+)]
+pub struct InvalidName(String);
+
+/// Se o nome vale para um segredo: letras ASCII, dígitos e `_`, começando por letra ou `_`, como o
+/// de uma variável de ambiente.
+pub fn check_name(name: &str) -> Result<(), InvalidName> {
+    let mut characters = name.chars();
+    let starts = characters
+        .next()
+        .is_some_and(|first| first.is_ascii_alphabetic() || first == '_');
+    if starts && characters.all(|rest| rest.is_ascii_alphanumeric() || rest == '_') {
+        Ok(())
+    } else {
+        Err(InvalidName(name.to_owned()))
+    }
+}
+
 /// As atribuições do arquivo, em ordem.
-pub(super) fn parse(text: &str) -> Result<Vec<Assignment>, Invalid> {
+pub fn parse(text: &str) -> Result<Vec<Assignment>, Invalid> {
     let mut cursor = Cursor {
         rest: text.strip_prefix('\u{feff}').unwrap_or(text),
         line: 1,
@@ -55,7 +74,7 @@ pub fn readable(text: &str) -> Vec<(String, String)> {
             Some(_) => {
                 let before = cursor;
                 if let Ok(read) = assignment(&mut cursor) {
-                    assignments.push((read.name.as_str().to_owned(), read.value));
+                    assignments.push((read.name, read.value));
                 } else {
                     cursor = before;
                     cursor.skip_line();
@@ -77,11 +96,12 @@ fn assignment(cursor: &mut Cursor<'_>) -> Result<Assignment, Invalid> {
     if cursor.take() != Some('=') {
         return Err(invalid("falta o `=` de `NOME=valor`".to_owned()));
     }
-    let name: SecretName = name
-        .parse()
-        .map_err(|error: super::InvalidName| invalid(error.to_string()))?;
+    check_name(name).map_err(|error| invalid(error.to_string()))?;
     let value = value(cursor, line)?;
-    Ok(Assignment { name, value })
+    Ok(Assignment {
+        name: name.to_owned(),
+        value,
+    })
 }
 
 /// O valor depois do `=`, até o fim da linha ou da aspa que fecha.
@@ -201,3 +221,7 @@ impl<'a> Cursor<'a> {
         while self.take().is_some_and(|character| character != '\n') {}
     }
 }
+
+#[cfg(test)]
+#[path = "dotenv_tests.rs"]
+mod tests;

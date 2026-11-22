@@ -1,20 +1,20 @@
-//! `read_file`: as linhas de um arquivo do checkout, numeradas, inteiras ou num intervalo, com os
-//! arquivos de instrução aninhados da pasta dele (H16). Um arquivo maior que uma página, lido sem
-//! intervalo, vem como outline: os símbolos e as linhas de cada um (H12). Sem símbolos, ele vem
-//! inteiro, em páginas.
+//! `read_file`: as linhas de um arquivo do checkout, numeradas, inteiras ou num intervalo.
+//!
+//! Quem chama anexa os arquivos de instrução aninhados da pasta dele (H16). Um arquivo maior que
+//! uma página, lido sem intervalo, vem como outline: os símbolos e as linhas de cada um (H12). Sem
+//! símbolos, ele vem inteiro, em páginas.
 
 use std::fmt::Write;
 use std::io;
 
 use serde::Deserialize;
 use serde_json::{Value, json};
-use trama_llm::ToolDefinition;
 
-use super::pages::PAGE_SIZE;
-use super::symbols::{self, Symbol};
-use super::{Tool, ToolContext, ToolFuture, ToolOutput, blocking, parse, path};
+use crate::symbols::{self, Symbol};
+use crate::{Context, Definition, Output, PAGE_SIZE, parse, path};
 
-pub struct ReadFile;
+/// O nome da tool.
+pub const NAME: &str = "read_file";
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -24,63 +24,64 @@ struct Input {
     end_line: Option<usize>,
 }
 
-impl Tool for ReadFile {
-    fn definition(&self) -> ToolDefinition {
-        ToolDefinition {
-            name: "read_file".to_owned(),
-            description: "Reads a text file from the checkout. Each line comes prefixed with its \
+/// O nome, a descrição e o schema da tool.
+pub fn definition() -> Definition {
+    Definition {
+        name: NAME.to_owned(),
+        description: "Reads a text file from the checkout. Each line comes prefixed with its \
                           number, so later calls can ask for a line range.\n\nFor large files, \
                           this tool returns a file outline with symbol names and line numbers \
                           instead of the full content. This outline IS a successful response: \
                           use the line numbers to read specific sections with start_line and \
                           end_line. Do NOT retry reading the same file without line numbers if \
                           you receive an outline."
-                .to_owned(),
-            input_schema: json!({
-                "type": "object",
-                "properties": {
-                    "path": {
-                        "type": "string",
-                        "description": "The file, relative to the checkout root.",
-                    },
-                    "start_line": {
-                        "type": "integer",
-                        "minimum": 1,
-                        "description": "The first line to read, counting from 1. Defaults to the \
-                                        first line.",
-                    },
-                    "end_line": {
-                        "type": "integer",
-                        "minimum": 1,
-                        "description": "The last line to read, inclusive. Defaults to the last \
-                                        line.",
-                    },
+            .to_owned(),
+        input_schema: json!({
+            "type": "object",
+            "properties": {
+                "path": {
+                    "type": "string",
+                    "description": "The file, relative to the checkout root.",
                 },
-                "required": ["path"],
-                "additionalProperties": false,
-            }),
-        }
-    }
-
-    fn summary(&self, input: &Value) -> String {
-        input["path"].as_str().unwrap_or_default().to_owned()
-    }
-
-    fn run(&self, input: Value, context: ToolContext) -> ToolFuture {
-        blocking(move || {
-            let file = input["path"]
-                .as_str()
-                .and_then(|shown| path::resolve(&context.root, shown).ok());
-            let shown = read(input, &context)?;
-            let touched: Vec<_> = file.into_iter().map(|file| file.real).collect();
-            Ok::<_, String>(
-                ToolOutput::ok(shown).with_instructions(&context.instructions, &touched),
-            )
-        })
+                "start_line": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "The first line to read, counting from 1. Defaults to the \
+                                    first line.",
+                },
+                "end_line": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "The last line to read, inclusive. Defaults to the last \
+                                    line.",
+                },
+            },
+            "required": ["path"],
+            "additionalProperties": false,
+        }),
     }
 }
 
-fn read(input: Value, context: &ToolContext) -> Result<String, String> {
+/// Uma descrição curta da chamada: o caminho lido.
+pub fn summary(input: &Value) -> String {
+    input["path"].as_str().unwrap_or_default().to_owned()
+}
+
+/// Lê o arquivo, de forma síncrona.
+pub fn run(input: Value, context: &Context) -> Output {
+    let file = input["path"]
+        .as_str()
+        .and_then(|shown| path::resolve(&context.root, shown).ok());
+    match read(input, context) {
+        Ok(shown) => {
+            let touched = file.into_iter().map(|file| file.real).collect();
+            Output::ok(shown).touching(touched)
+        }
+        Err(error) => Output::error(error),
+    }
+}
+
+fn read(input: Value, context: &Context) -> Result<String, String> {
     let input: Input = parse(input)?;
     let file = path::resolve(&context.root, &input.path)?;
     let bytes = file.read(&file.real).map_err(|error| match error.kind() {

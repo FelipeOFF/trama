@@ -255,3 +255,31 @@ fn bytes_that_are_not_text_pass_through() {
 
     assert_eq!(out, b"a\xff[redacted:API_TOKEN]\xfe\xe2\x82");
 }
+
+#[test]
+fn a_pattern_with_groups_and_alternatives_is_held_until_it_is_decided() {
+    let redactions = Redactions::new();
+    redactions.set_rules(
+        Rules::new().with_patterns([Pattern::new("interno", r"(int|ext)_(?:[a-z]{10})").unwrap()]),
+    );
+    let text = "use ext_abcdefghij agora";
+
+    for halves in halves(text) {
+        assert_eq!(
+            streamed(&redactions, &<[&str; 2]>::from(halves)).concat(),
+            "use [redacted:interno] agora",
+        );
+    }
+}
+
+#[test]
+fn the_debug_of_a_stream_shows_only_how_much_it_holds() {
+    let redactions = redactions(&[("API_TOKEN", VALUE)]);
+    let mut stream = redactions.stream();
+    stream.push("valor-do");
+
+    let shown = format!("{stream:?}");
+
+    assert!(shown.contains("held: 8"), "{shown}");
+    assert!(!shown.contains("valor"), "{shown}");
+}

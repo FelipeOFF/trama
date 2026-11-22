@@ -301,3 +301,7 @@ impl Piece {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "external_redaction_tests.rs"]
+mod tests;

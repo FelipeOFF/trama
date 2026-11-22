@@ -1,0 +1,132 @@
+[
+  {
+    "type": "function",
+    "name": "read_file",
+    "description": "Reads a text file from the checkout. Each line comes prefixed with its number, so later calls can ask for a line range.\n\nFor large files, this tool returns a file outline with symbol names and line numbers instead of the full content. This outline IS a successful response: use the line numbers to read specific sections with start_line and end_line. Do NOT retry reading the same file without line numbers if you receive an outline.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "The file, relative to the checkout root."
+        },
+        "start_line": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "The first line to read, counting from 1. Defaults to the first line."
+        },
+        "end_line": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "The last line to read, inclusive. Defaults to the last line."
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "additionalProperties": false
+    },
+    "strict": false
+  },
+  {
+    "type": "function",
+    "name": "list_directory",
+    "description": "Lists the files and folders directly inside a folder of the checkout, without going into subfolders. Each entry comes as a path from the checkout root, and folders end with `/`.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "The folder, relative to the checkout root. Defaults to the root."
+        }
+      },
+      "additionalProperties": false
+    },
+    "strict": false
+  },
+  {
+    "type": "function",
+    "name": "grep",
+    "description": "Searches the files of the checkout for a regular expression (Rust regex syntax), skipping what .gitignore ignores. Each match comes as `path:line:text`, or only the paths with output_mode `files`. When a search finds 5 or fewer matches, each match is shown under a heading naming its enclosing symbols (e.g. `impl Foo › fn bar`) and expanded to the first lines of its enclosing symbol, with `12:` on the matching line and `13-` on the others.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "pattern": {
+          "type": "string",
+          "description": "The regular expression, or plain text with `literal`."
+        },
+        "globs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Only search files that match one of these globs, such as `*.rs`; a glob that starts with `!` skips the files it matches."
+        },
+        "path": {
+          "type": "string",
+          "description": "A folder or file to search, relative to the checkout root. Defaults to the whole checkout."
+        },
+        "max_matches": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200,
+          "description": "How many matches to show: 50 by default, at most 200."
+        },
+        "output_mode": {
+          "type": "string",
+          "enum": [
+            "lines",
+            "files"
+          ],
+          "description": "`lines` shows each matching line; `files` only the paths of the files with a match."
+        },
+        "case_sensitive": {
+          "type": "boolean",
+          "description": "Whether letter case must match. Defaults to true."
+        },
+        "literal": {
+          "type": "boolean",
+          "description": "Search the pattern as plain text, not as a regular expression."
+        }
+      },
+      "required": [
+        "pattern"
+      ],
+      "additionalProperties": false
+    },
+    "strict": false
+  },
+  {
+    "type": "custom",
+    "name": "apply_patch",
+    "description": "Edits files in the checkout with a patch. This is a FREEFORM tool: send the patch itself as plain text, never wrapped in JSON.\n\nThe patch starts with `*** Begin Patch`, ends with `*** End Patch`, and has one section per file in between. Each section starts with one of these headers:\n\n*** Add File: <path> - creates a file; every line after it starts with `+` and is a line of the new file.\n*** Delete File: <path> - deletes a file; nothing follows it.\n*** Update File: <path> - changes a file in place; a `*** Move to: <new path>` line right after it also renames the file.\n\nAn update has one or more chunks. A chunk shows the lines it changes, each prefixed with `-` (removed) or `+` (added), with 3 lines of unchanged context before and after, each prefixed with a space. Start each chunk with `@@`; when the context alone could match more than one place, put the line just before the chunk after it, as in `@@ def greet():`, so the chunk matches once. A chunk that ends the file can close with `*** End of File`.\n\nExample:\n\n*** Begin Patch\n*** Add File: hello.txt\n+Hello world\n*** Update File: src/app.py\n*** Move to: src/main.py\n@@ def greet():\n-print(\"Hi\")\n+print(\"Hello, world!\")\n*** Delete File: obsolete.txt\n*** End Patch\n\nFor a pure rename, use an Update File section with `*** Move to:` and no chunks. Paths are relative to the checkout root. The whole patch is checked against the files as they are now before anything is written: a chunk whose lines are not in the file is stale and refuses the patch, so read the file again and make a new patch instead of retrying the same one.\n\nA `[redacted:...]` marker that a read of the file showed stands for the value the file has there: copy it as is, and the patch keeps the value. A marker the file does not have fails the patch."
+  },
+  {
+    "type": "function",
+    "name": "terminal",
+    "description": "Runs a shell command and returns what it printed, stdout and stderr interleaved in the order they were written, followed by how it ended.\n\n- Each call starts a new `/bin/sh` in a new interactive terminal (a PTY), in the checkout root unless `home` is set, so nothing carries over between calls: chain dependent steps with `&&`.\n- The call returns only when the command exits; nothing keeps running after it. Don't start servers or watchers that never exit, and bound commands that follow or stream (`--watch`, `-f`) with `timeout_ms`.\n- A command that waits for input hangs until it times out or the user interrupts it. Pagers are already disabled; prepend `GIT_EDITOR=true ` to Git commands that may open an editor, set `EDITOR=true` for other commands, and pass non-interactive or assume-yes flags instead of answering prompts.\n- Long output is retained in pages, and the latest page comes first; read the earlier ones with read_tool_output. Don't trim output with `head`, `tail` or similar filters: paging already bounds what you receive, and trimming only loses information. Narrow the command itself instead.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "command": {
+          "type": "string",
+          "description": "The command, run with /bin/sh -c."
+        },
+        "home": {
+          "type": "boolean",
+          "description": "Run in the user's home directory instead of the checkout. Set this only when the request is about something outside the project."
+        },
+        "timeout_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "The longest the command may run, in milliseconds; past it the command is killed and the output so far is returned. The user's maximum terminal timeout caps it. Omitted or 0, only that maximum applies, if set."
+        }
+      },
+      "required": [
+        "command"
+      ],
+      "additionalProperties": false
+    },
+    "strict": false
+  }
+]

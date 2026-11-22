@@ -7,11 +7,11 @@ use rustix::fs::FileType;
 
 use serde::Deserialize;
 use serde_json::{Value, json};
-use trama_llm::ToolDefinition;
 
-use super::{Tool, ToolContext, ToolFuture, blocking, parse, path};
+use crate::{Context, Definition, Output, parse, path};
 
-pub struct ListDirectory;
+/// O nome da tool.
+pub const NAME: &str = "list_directory";
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -24,38 +24,39 @@ fn root() -> String {
     ".".to_owned()
 }
 
-impl Tool for ListDirectory {
-    fn definition(&self) -> ToolDefinition {
-        ToolDefinition {
-            name: "list_directory".to_owned(),
-            description: "Lists the files and folders directly inside a folder of the checkout, \
+/// O nome, a descrição e o schema da tool.
+pub fn definition() -> Definition {
+    Definition {
+        name: NAME.to_owned(),
+        description: "Lists the files and folders directly inside a folder of the checkout, \
                           without going into subfolders. Each entry comes as a path from the \
                           checkout root, and folders end with `/`."
-                .to_owned(),
-            input_schema: json!({
-                "type": "object",
-                "properties": {
-                    "path": {
-                        "type": "string",
-                        "description": "The folder, relative to the checkout root. Defaults to \
-                                        the root.",
-                    },
+            .to_owned(),
+        input_schema: json!({
+            "type": "object",
+            "properties": {
+                "path": {
+                    "type": "string",
+                    "description": "The folder, relative to the checkout root. Defaults to \
+                                    the root.",
                 },
-                "additionalProperties": false,
-            }),
-        }
-    }
-
-    fn summary(&self, input: &Value) -> String {
-        input["path"].as_str().unwrap_or(".").to_owned()
-    }
-
-    fn run(&self, input: Value, context: ToolContext) -> ToolFuture {
-        blocking(move || list(input, &context))
+            },
+            "additionalProperties": false,
+        }),
     }
 }
 
-fn list(input: Value, context: &ToolContext) -> Result<String, String> {
+/// Uma descrição curta da chamada: a pasta listada.
+pub fn summary(input: &Value) -> String {
+    input["path"].as_str().unwrap_or(".").to_owned()
+}
+
+/// Lista a pasta, de forma síncrona.
+pub fn run(input: Value, context: &Context) -> Output {
+    list(input, context).into()
+}
+
+fn list(input: Value, context: &Context) -> Result<String, String> {
     let input: Input = parse(input)?;
     let folder = path::resolve(&context.root, &input.path)?;
     let children = folder.entries(&folder.real).map_err(|error| {

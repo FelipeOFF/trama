@@ -13,7 +13,6 @@
 //! cada envio e antes de cada turno; um valor que o 1Password ou o ambiente dão entra nele na
 //! hora.
 
-pub(crate) mod dotenv;
 pub mod expansion;
 mod onepassword;
 mod release;
@@ -35,6 +34,8 @@ use trama_llm::credentials::{
     CredentialError, EnvironmentCredentials, EnvironmentSecret, StoredSecret, Vault,
     credential_env_vars,
 };
+use trama_tools::dotenv;
+pub use trama_tools::dotenv::InvalidName;
 
 use crate::bridge::Bridge;
 use crate::environments::EnvironmentName;
@@ -50,26 +51,11 @@ pub const SECTION: &str = "secrets";
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SecretName(String);
 
-/// Um nome que não vale para um segredo.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error(
-    "o nome `{0}` não vale para um segredo: use letras, dígitos e `_`, começando por letra ou `_`"
-)]
-pub struct InvalidName(String);
-
 impl FromStr for SecretName {
     type Err = InvalidName;
 
     fn from_str(name: &str) -> Result<Self, Self::Err> {
-        let mut characters = name.chars();
-        let starts = characters
-            .next()
-            .is_some_and(|first| first.is_ascii_alphabetic() || first == '_');
-        if starts && characters.all(|rest| rest.is_ascii_alphanumeric() || rest == '_') {
-            Ok(Self(name.to_owned()))
-        } else {
-            Err(InvalidName(name.to_owned()))
-        }
+        dotenv::check_name(name).map(|()| Self(name.to_owned()))
     }
 }
 
@@ -430,13 +416,15 @@ impl Secrets {
         let mut imported = Imported::default();
         let mut entries = BTreeMap::new();
         for assignment in assignments {
+            // O nome já passou pela mesma regra do `SecretName`.
+            let name = SecretName(assignment.name);
             if assignment.value.is_empty() {
-                imported.empty.push(assignment.name);
+                imported.empty.push(name);
                 continue;
             }
-            let stored = stored(&assignment.name, &assignment.value)?;
-            imported.kept.push((assignment.name.clone(), kept(&stored)));
-            entries.insert(assignment.name.0, stored);
+            let stored = stored(&name, &assignment.value)?;
+            imported.kept.push((name.clone(), kept(&stored)));
+            entries.insert(name.0, stored);
         }
         if !entries.is_empty() {
             self.blocking(move |shared| Ok(shared.vault.set(entries)?))

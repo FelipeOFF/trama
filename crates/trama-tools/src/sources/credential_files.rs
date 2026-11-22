@@ -5,7 +5,7 @@ use std::path::Path;
 
 use serde_json::Value;
 
-use super::sources::Parse;
+use super::Parse;
 
 /// Cada arquivo, pelo caminho a partir da pasta home, com a leitura dos campos dele.
 pub const FILES: [(&str, Parse); 5] = [

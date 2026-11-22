@@ -170,7 +170,6 @@ mod providers;
 mod recorder;
 mod redaction;
 mod references;
-mod regular_file;
 mod reload;
 mod repeat_guard;
 mod reply;
@@ -200,6 +199,8 @@ extern crate self as trama_runtime;
 
 #[cfg(test)]
 mod round_tests;
+
+pub(crate) use trama_tools::regular_file;
 
 pub use agent_requests::{ElicitationPrompt, PermissionPrompt};
 pub use agents::SECTION as AGENTS_SETTING;

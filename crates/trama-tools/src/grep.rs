@@ -1,6 +1,8 @@
-//! `grep`: busca uma regex nos arquivos do checkout, com globs, um caminho, um limite de
-//! resultados (50 por padrão, até 200) e a saída por linhas ou por arquivos (H12). Uma busca com
-//! até 5 resultados mostra o símbolo que envolve cada um ([`super::expanded`]).
+//! `grep`: busca uma regex nos arquivos do checkout.
+//!
+//! A busca aceita globs, um caminho, um limite de resultados (50 por padrão, até 200) e a saída
+//! por linhas ou por arquivos (H12). Uma busca com até 5 resultados mostra o símbolo que envolve
+//! cada um, como em `expanded`.
 
 use std::fmt::Write;
 use std::path::Path;
@@ -8,20 +10,20 @@ use std::path::Path;
 use regex::{Regex, RegexBuilder};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use trama_llm::ToolDefinition;
 
-use super::expanded::{EXPANDED_MATCHES, Hit, expanded};
-use super::path::Resolved;
-use super::walk::Walk;
-use super::{Tool, ToolContext, ToolFuture, blocking, parse, path};
+use crate::expanded::{EXPANDED_MATCHES, Hit, expanded};
+use crate::path::Resolved;
+use crate::walk::Walk;
+use crate::{Context, Definition, Output, parse, path};
+
+/// O nome da tool.
+pub const NAME: &str = "grep";
 
 /// Quantos resultados a busca mostra quando o modelo não diz.
 const DEFAULT_MATCHES: usize = 50;
 
 /// O máximo de resultados que uma busca mostra.
 const MAX_MATCHES: usize = 200;
-
-pub struct Grep;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -59,79 +61,80 @@ enum OutputMode {
     Files,
 }
 
-impl Tool for Grep {
-    fn definition(&self) -> ToolDefinition {
-        ToolDefinition {
-            name: "grep".to_owned(),
-            description: "Searches the files of the checkout for a regular expression (Rust regex \
+/// O nome, a descrição e o schema da tool.
+pub fn definition() -> Definition {
+    Definition {
+        name: NAME.to_owned(),
+        description: "Searches the files of the checkout for a regular expression (Rust regex \
                           syntax), skipping what .gitignore ignores. Each match comes as \
                           `path:line:text`, or only the paths with output_mode `files`. When a \
                           search finds 5 or fewer matches, each match is shown under a heading \
                           naming its enclosing symbols (e.g. `impl Foo › fn bar`) and expanded \
                           to the first lines of its enclosing symbol, with `12:` on the matching \
                           line and `13-` on the others."
-                .to_owned(),
-            input_schema: json!({
-                "type": "object",
-                "properties": {
-                    "pattern": {
-                        "type": "string",
-                        "description": "The regular expression, or plain text with `literal`.",
-                    },
-                    "globs": {
-                        "type": "array",
-                        "items": { "type": "string" },
-                        "description": "Only search files that match one of these globs, such \
-                                        as `*.rs`; a glob that starts with `!` skips the files \
-                                        it matches.",
-                    },
-                    "path": {
-                        "type": "string",
-                        "description": "A folder or file to search, relative to the checkout \
-                                        root. Defaults to the whole checkout.",
-                    },
-                    "max_matches": {
-                        "type": "integer",
-                        "minimum": 1,
-                        "maximum": MAX_MATCHES,
-                        "description": "How many matches to show: 50 by default, at most 200.",
-                    },
-                    "output_mode": {
-                        "type": "string",
-                        "enum": ["lines", "files"],
-                        "description": "`lines` shows each matching line; `files` only the \
-                                        paths of the files with a match.",
-                    },
-                    "case_sensitive": {
-                        "type": "boolean",
-                        "description": "Whether letter case must match. Defaults to true.",
-                    },
-                    "literal": {
-                        "type": "boolean",
-                        "description": "Search the pattern as plain text, not as a regular \
-                                        expression.",
-                    },
+            .to_owned(),
+        input_schema: json!({
+            "type": "object",
+            "properties": {
+                "pattern": {
+                    "type": "string",
+                    "description": "The regular expression, or plain text with `literal`.",
                 },
-                "required": ["pattern"],
-                "additionalProperties": false,
-            }),
-        }
-    }
-
-    fn summary(&self, input: &Value) -> String {
-        let pattern = input["pattern"].as_str().unwrap_or_default();
-        match input["path"].as_str() {
-            Some(path) => format!("{pattern} in {path}"),
-            None => pattern.to_owned(),
-        }
-    }
-
-    fn run(&self, input: Value, context: ToolContext) -> ToolFuture {
-        blocking(move || search(input, &context))
+                "globs": {
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "description": "Only search files that match one of these globs, such \
+                                    as `*.rs`; a glob that starts with `!` skips the files \
+                                    it matches.",
+                },
+                "path": {
+                    "type": "string",
+                    "description": "A folder or file to search, relative to the checkout \
+                                    root. Defaults to the whole checkout.",
+                },
+                "max_matches": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": MAX_MATCHES,
+                    "description": "How many matches to show: 50 by default, at most 200.",
+                },
+                "output_mode": {
+                    "type": "string",
+                    "enum": ["lines", "files"],
+                    "description": "`lines` shows each matching line; `files` only the \
+                                    paths of the files with a match.",
+                },
+                "case_sensitive": {
+                    "type": "boolean",
+                    "description": "Whether letter case must match. Defaults to true.",
+                },
+                "literal": {
+                    "type": "boolean",
+                    "description": "Search the pattern as plain text, not as a regular \
+                                    expression.",
+                },
+            },
+            "required": ["pattern"],
+            "additionalProperties": false,
+        }),
     }
 }
 
-fn search(input: Value, context: &ToolContext) -> Result<String, String> {
+/// Uma descrição curta da chamada: o padrão e, quando há, o caminho.
+pub fn summary(input: &Value) -> String {
+    let pattern = input["pattern"].as_str().unwrap_or_default();
+    match input["path"].as_str() {
+        Some(path) => format!("{pattern} in {path}"),
+        None => pattern.to_owned(),
+    }
+}
+
+/// Faz a busca, de forma síncrona.
+pub fn run(input: Value, context: &Context) -> Output {
+    search(input, context).into()
+}
+
+fn search(input: Value, context: &Context) -> Result<String, String> {
     let input: Input = parse(input)?;
     let target = path::resolve(&context.root, &input.path)?;
     let regex = regex(&input)?;

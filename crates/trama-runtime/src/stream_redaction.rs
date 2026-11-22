@@ -124,3 +124,7 @@ pub fn partial(redactions: &Redactions, content: Vec<ContentBlock>) -> Vec<Conte
         })
         .collect()
 }
+
+#[cfg(test)]
+#[path = "stream_redaction_tests.rs"]
+mod tests;

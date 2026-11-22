@@ -9,7 +9,7 @@ use ignore::WalkBuilder;
 use ignore::overrides::OverrideBuilder;
 
 use super::Walk;
-use crate::tools::path::{Resolved, resolve};
+use crate::path::{Resolved, resolve};
 
 fn previous_walk(target: &Resolved, globs: &[String]) -> Vec<PathBuf> {
     let mut overrides = OverrideBuilder::new(&target.root);

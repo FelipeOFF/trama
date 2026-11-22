@@ -244,7 +244,7 @@ async fn an_acp_agent_shows_and_keeps_its_messages_and_tool_cards_redacted() {
         .new_session("sess-1", &[model_option("default")])
         .accept_prompt()
         .chunk("sess-1", "msg-1", &format!("Vi {head}"))
-        .chunk("sess-1", "msg-1", &format!("{tail} no arquivo."))
+        .chunk("sess-1", "msg-1", &format!("{tail} no arquivo -"))
         .update(
             "sess-1",
             json!({
@@ -285,7 +285,7 @@ async fn an_acp_agent_shows_and_keeps_its_messages_and_tool_cards_redacted() {
             _ => None,
         })
         .collect();
-    assert_eq!(message, format!("Vi {MARKER} no arquivo."));
+    assert_eq!(message, format!("Vi {MARKER} no arquivo -"));
     let card = events
         .iter()
         .find_map(|event| match event {
@@ -304,6 +304,9 @@ async fn an_acp_agent_shows_and_keeps_its_messages_and_tool_cards_redacted() {
     ));
     let kept = transcript(&env, outcome.turn.thread_id);
     assert!(!leaks(&kept), "{kept}");
-    assert!(kept.contains(&format!("Vi {MARKER} no arquivo.")), "{kept}");
+    assert!(
+        kept.contains(&format!("Vi {MARKER} no arquivo -")),
+        "{kept}"
+    );
     assert!(kept.contains(&format!("token={MARKER}")), "{kept}");
 }
