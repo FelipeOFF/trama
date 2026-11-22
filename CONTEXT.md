@@ -20,6 +20,10 @@ _Avoid_: Worktree (fora do sentido git), pasta
 Um lugar nomeado onde as tools de um turno rodam: a própria máquina (`@localmachine`) ou uma máquina, container ou VM que a pessoa cadastrou. O turno continua sendo executado na instância local.
 _Avoid_: Máquina, host, remoto, runner
 
+**Cliente remoto**:
+O pequeno programa que o Trama leva a um ambiente remoto para rodar as tools de lá. Não guarda chaves nem conversa, e vive só enquanto a conexão do Trama com o ambiente está aberta.
+_Avoid_: Agente remoto, servidor, daemon
+
 **Checkout indisponível**:
 Um checkout cujo caminho registrado não existe mais. Suas threads continuam visíveis, mas não aceitam prompt até a pessoa abrir o checkout no caminho novo.
 
@@ -100,6 +104,25 @@ _Avoid_: Backend, LLM
 **Credencial**:
 A chave de API ou os tokens de um login por assinatura com que o Trama fala com um provider em nome da pessoa. Fica guardada cifrada no computador dela; a variável de ambiente do provider passa na frente.
 _Avoid_: Segredo, auth
+
+**Cache do prompt**:
+O começo de uma conversa que o provider guarda por um tempo, para o request seguinte da mesma thread e do mesmo modelo pagar menos por ele.
+_Avoid_: Contexto, memória
+
+**Quebra de cache**:
+Um request que deveria reaproveitar o cache do prompt e não reaproveitou nada, porque o começo da conversa mudou ou o tempo do cache passou. Trocar de modelo não é quebra.
+
+**Redaction**:
+A troca de um segredo por um marcador (`[redacted:NOME]`) antes de o texto chegar ao modelo, ao transcript ou à tela. O valor redigido não é guardado.
+_Avoid_: Mascaramento, censura
+
+**Uso diário**:
+Quanto a pessoa gastou com cada modelo em cada dia do fuso dela: requests, tokens e leituras do cache, de turnos e de pedidos auxiliares.
+_Avoid_: Billing, fatura
+
+**Faixa de preço**:
+O preço que um request paga, decidido quando ele é gravado: o normal, o de contexto longo (a entrada passou do limiar do modelo) ou o do modo rápido.
+_Avoid_: Tier, plano
 
 **Categoria de falha**:
 O motivo, entre os que o provider sabe distinguir, pelo qual um turno terminou em `failed`, como limite de uso, sobrecarga ou credencial recusada.

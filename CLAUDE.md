@@ -38,6 +38,11 @@ sqlite3 -readonly ~/Projects/delta/.code-review-graph/graph.db \
 
 Use igualdade exata no nome: `LIKE '%…'` varre o banco inteiro (~36 s). O grafo guarda só o último trecho do nome de cada chamada, então nomes genéricos como `drop` trazem milhares de callers.
 
+<important if="you are about to ask Felipe a grill question (grill-with-docs, grilling) or propose a recommended answer for one">
+
+Antes de cada pergunta de grill, confira como o app de referência faz: as notas de `docs/research/` e, se elas não cobrirem, o decompilado e o grafo de chamadas, com um subagente quando a busca for longa. A pergunta diz o que a referência faz, com a fonte, e onde a proposta diverge dela. Se a referência não tiver o comportamento, diga que não achou.
+</important>
+
 ## Settings
 
 Toda configuração do Trama, a que existe e a que vier, fica nos arquivos JSON de settings (da instância e do workspace), para que o agente possa ler e editar o Trama pela pessoa. Nenhuma configuração mora só no banco, numa variável de ambiente ou numa constante. Uma setting nova entra documentada no mesmo commit: chave, tipo, padrão, escopo e efeito. A lista de configurações da referência sai do decompilado, onde elas ficam dentro do programa e não num arquivo.
