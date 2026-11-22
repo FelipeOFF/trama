@@ -3443,6 +3443,8 @@ version = "0.1.0"
 dependencies = [
  "base64",
  "regex",
+ "regex-automata",
+ "regex-syntax",
  "serde",
  "serde_json",
  "thiserror",

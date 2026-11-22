@@ -418,6 +418,23 @@ pub enum TurnReply {
 
 impl Db {
     /// A resposta sem os segredos do conjunto de redação.
+    /// O estado com a mensagem de uma falha redigida: a do provider pode citar o que o request
+    /// levou.
+    fn redacted_state(&self, state: TurnState) -> TurnState {
+        match state {
+            TurnState::Failed {
+                category,
+                message,
+                resume_at,
+            } => TurnState::Failed {
+                category,
+                message: self.redacted_text(&message),
+                resume_at,
+            },
+            other => other,
+        }
+    }
+
     pub(crate) fn redacted_reply(&self, reply: TurnReply) -> TurnReply {
         match reply {
             TurnReply::Append(content) => TurnReply::Append(self.redacted(content)),
@@ -764,6 +781,7 @@ impl Db {
         usage: Option<TokenUsage>,
         expected: MutationVersion,
     ) -> Result<Turn, DbError> {
+        let next = self.redacted_state(next);
         self.write(|tx, clock| advance_in(tx, turn, &next, usage, expected, clock.now()))
     }
 
@@ -788,6 +806,7 @@ impl Db {
             });
         }
         let reply = reply.map(|reply| self.redacted_reply(reply));
+        let next = self.redacted_state(next);
         self.write(|tx, clock| {
             let now = clock.now();
             let current = load_open_turn(tx, turn)?;

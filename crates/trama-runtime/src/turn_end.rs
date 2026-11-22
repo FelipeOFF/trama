@@ -165,6 +165,10 @@ async fn fire_stop_failure(
         ),
         _ => (None, last_reply(inner, turn.thread_id, turn.id).await?),
     };
+    // A mensagem do provider pode citar o que o request levou: o hook a recebe redigida.
+    let redactions = inner.secrets.redactions();
+    let details = details.map(|details| redactions.text(&details).into_owned());
+    let last = redactions.text(&last).into_owned();
     hooks
         .fire(&stop_failure(error, details, last), cancel)
         .await;

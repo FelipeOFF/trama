@@ -12,6 +12,7 @@
 
 mod patterns;
 mod restore;
+mod stream;
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -24,6 +25,7 @@ use serde_json::Value;
 
 pub use patterns::{Allowed, InvalidAllowed, Pattern, PatternError, Rules, builtin_types};
 pub use restore::{Reading, Restorer, Unmatched, has_marker};
+pub use stream::{ByteStream, Stream};
 
 use crate::{ChangedSetting, ContentBlock, HookNotice, Reasoning, SettingsChange};
 
@@ -32,6 +34,13 @@ pub const MIN_LENGTH: usize = 8;
 
 /// O que substitui um valor sem nome.
 pub const REDACTED: &str = "[redacted]";
+
+/// Quanto o redator incremental segura, no máximo, de um trecho que pode virar um token de padrão.
+pub const TOKEN_HOLD: usize = 512;
+
+/// Quanto o redator incremental segura, no máximo, de um bloco de chave privada que ainda não
+/// chegou à linha `END`: o teto do bloco PEM.
+pub const PEM_HOLD: usize = 16 * 1024;
 
 /// De onde vem um valor com nome. O `env:NOME` de `redaction.allow` libera os valores de todas as
 /// fontes menos o cofre, que continua com o `secrets.<NOME>.redact`.
@@ -208,6 +217,27 @@ impl Redactions {
         }
     }
 
+    /// Um redator incremental com os valores e as regras de agora, para um texto que chega aos
+    /// pedaços.
+    pub fn stream(&self) -> Stream {
+        Stream::new(self.snapshot())
+    }
+
+    /// Como [`Redactions::stream`], para bytes que chegam aos pedaços, como a saída de um
+    /// terminal.
+    pub fn byte_stream(&self) -> ByteStream {
+        ByteStream::new(self.stream())
+    }
+
+    /// O parcial de um texto que parou no meio, como o de um turno cancelado: redigido, com o
+    /// começo de um valor que ficou no fim trocado pelo marcador dele.
+    pub fn partial(&self, text: &str) -> String {
+        let mut stream = self.stream();
+        let mut out = stream.push(text);
+        out.push_str(&stream.abort());
+        out
+    }
+
     /// A leitura redigida do texto como as tools de arquivo a usam: cada marcador que ela mostra,
     /// com o que ele esconde (J38).
     pub fn reading(&self, text: &str) -> Reading {
@@ -235,6 +265,11 @@ impl Redactions {
             .active()
             .any(|pattern| pattern.kind() == label)
             .then_some(Origin::Pattern)
+    }
+
+    /// O JSON com os valores trocados em cada texto. Os nomes dos campos ficam.
+    pub fn value(&self, value: Value) -> Value {
+        self.snapshot().value(value).0
     }
 
     /// O aviso de hook com os valores trocados no hook, no que o matcher viu e no texto.
@@ -371,6 +406,27 @@ fn ordered(mut found: Vec<Found<'_>>) -> Vec<Found<'_>> {
 /// O texto com os trechos trocados pelos marcadores, pulando os que começam dentro de um trecho já
 /// trocado, e o mapa de posições dos trechos com rótulo.
 fn written<'t>(text: &'t str, found: &[Found<'_>]) -> (Cow<'t, str>, Vec<Span>) {
+    write(text, &selected(found.to_vec()))
+}
+
+/// Os trechos que a troca usa, na ordem: sem os que começam dentro de um trecho anterior.
+fn selected(found: Vec<Found<'_>>) -> Vec<Found<'_>> {
+    let mut cursor = 0;
+    found
+        .into_iter()
+        .filter(|&(start, end, _)| {
+            let kept = start >= cursor;
+            if kept {
+                cursor = end;
+            }
+            kept
+        })
+        .collect()
+}
+
+/// O texto com os trechos, que não se sobrepõem, trocados pelos marcadores, e o mapa de posições
+/// dos trechos com rótulo.
+fn write<'t>(text: &'t str, found: &[Found<'_>]) -> (Cow<'t, str>, Vec<Span>) {
     if found.is_empty() {
         return (Cow::Borrowed(text), Vec::new());
     }
@@ -378,9 +434,6 @@ fn written<'t>(text: &'t str, found: &[Found<'_>]) -> (Cow<'t, str>, Vec<Span>) 
     let mut spans = Vec::new();
     let mut cursor = 0;
     for &(start, end, marker) in found {
-        if start < cursor {
-            continue;
-        }
         redacted.push_str(&text[cursor..start]);
         let at = redacted.len();
         let label = match marker {
@@ -418,6 +471,15 @@ struct Snapshot {
 impl Snapshot {
     fn is_empty(&self) -> bool {
         self.values.is_empty() && self.rules.is_empty()
+    }
+
+    /// O comprimento, em bytes, do maior valor com nome.
+    fn longest(&self) -> usize {
+        self.values
+            .iter()
+            .map(|(value, _)| value.len())
+            .max()
+            .unwrap_or(0)
     }
 
     /// Os trechos do texto que a troca considera, na ordem dela.
@@ -547,3 +609,7 @@ mod tests;
 #[cfg(test)]
 #[path = "redaction_pattern_tests.rs"]
 mod pattern_tests;
+
+#[cfg(test)]
+#[path = "redaction_stream_tests.rs"]
+mod stream_tests;

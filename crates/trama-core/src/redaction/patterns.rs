@@ -5,11 +5,16 @@
 use std::collections::BTreeSet;
 use std::fmt;
 use std::str::FromStr;
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, LazyLock, OnceLock};
 
 use regex::Regex;
+use regex_automata::hybrid::dfa::{Cache, DFA};
+use regex_automata::nfa::thompson;
+use regex_automata::util::start;
+use regex_automata::{Anchored, MatchKind};
+use regex_syntax::hir::{Hir, HirKind, Look, Repetition};
 
-use super::Source;
+use super::{PEM_HOLD, Source, TOKEN_HOLD};
 
 /// Um padrão de token: o tipo, que vira o `<tipo>` de `[redacted:<tipo>]`, e a regex. Cada trecho
 /// que a regex casa é redigido inteiro.
@@ -17,6 +22,17 @@ use super::Source;
 pub struct Pattern {
     kind: Arc<str>,
     regex: Regex,
+    /// Quanto o redator incremental segura, no máximo, de um trecho que pode virar um do padrão.
+    hold: usize,
+    /// O que diz se um texto pode ser o começo de um trecho do padrão, montado no primeiro uso.
+    starts: Arc<OnceLock<Option<Starts>>>,
+}
+
+/// A DFA da regex sem as asserções, ancorada no começo, e se todo trecho do padrão começa num
+/// `\b`, que a DFA não confere.
+struct Starts {
+    dfa: DFA,
+    word_start: bool,
 }
 
 impl fmt::Debug for Pattern {
@@ -49,7 +65,58 @@ impl Pattern {
         Ok(Self {
             kind: Arc::from(kind),
             regex: compile(regex)?,
+            hold: TOKEN_HOLD,
+            starts: Arc::new(OnceLock::new()),
         })
+    }
+
+    /// O padrão com outro limite do redator incremental.
+    #[must_use]
+    const fn holding(mut self, hold: usize) -> Self {
+        self.hold = hold;
+        self
+    }
+
+    /// Quanto o redator incremental segura, no máximo, de um trecho que pode virar um do padrão.
+    pub(super) const fn hold(&self) -> usize {
+        self.hold
+    }
+
+    /// Se `text`, depois de `before`, pode ser o começo de um trecho do padrão, com o texto que
+    /// ainda vai chegar. Das asserções, a conferência só olha o `\b` do começo, e por isso erra só
+    /// para o lado de segurar: um texto que ela recusa nunca começa um trecho.
+    pub(super) fn may_start(
+        &self,
+        text: &str,
+        before: Option<char>,
+        cache: &mut Option<Cache>,
+    ) -> bool {
+        let Some(Starts { dfa, word_start }) =
+            self.starts.get_or_init(|| starts(self.regex.as_str()))
+        else {
+            return true;
+        };
+        if *word_start {
+            // O `\b` do começo vale onde um lado é de palavra e o outro não.
+            let boundary = before.is_some_and(is_word) != text.chars().next().is_some_and(is_word);
+            if !boundary {
+                return false;
+            }
+        }
+        let cache = cache.get_or_insert_with(|| dfa.create_cache());
+        let config = start::Config::new().anchored(Anchored::Yes);
+        let Ok(mut state) = dfa.start_state(cache, &config) else {
+            return true;
+        };
+        for &byte in text.as_bytes() {
+            match dfa.next_state(cache, state, byte) {
+                Ok(next) if next.is_dead() => return false,
+                Ok(next) if next.is_quit() => return true,
+                Ok(next) => state = next,
+                Err(_) => return true,
+            }
+        }
+        !state.is_dead()
     }
 
     /// O tipo do padrão.
@@ -79,6 +146,55 @@ impl Pattern {
             .find_iter(text)
             .filter(|found| !found.is_empty())
             .map(|found| (found.start(), found.end()))
+    }
+}
+
+/// A DFA preguiçosa da regex sem as asserções, ancorada no começo. `None` quando ela não monta, e o
+/// redator incremental trata todo texto como um começo possível.
+fn starts(regex: &str) -> Option<Starts> {
+    let hir = regex_syntax::Parser::new().parse(regex).ok()?;
+    let nfa = thompson::Compiler::new()
+        .build_from_hir(&without_looks(&hir))
+        .ok()?;
+    let dfa = DFA::builder()
+        .configure(DFA::config().match_kind(MatchKind::LeftmostFirst))
+        .build_from_nfa(nfa)
+        .ok()?;
+    Some(Starts {
+        dfa,
+        word_start: word_start(&hir),
+    })
+}
+
+/// Se todo trecho que a expressão casa começa num `\b`.
+fn word_start(hir: &Hir) -> bool {
+    match hir.kind() {
+        HirKind::Look(look) => matches!(look, Look::WordUnicode | Look::WordAscii),
+        HirKind::Capture(capture) => word_start(&capture.sub),
+        HirKind::Concat(parts) => parts.first().is_some_and(word_start),
+        HirKind::Alternation(parts) => parts.iter().all(word_start),
+        _ => false,
+    }
+}
+
+/// Se o caractere é de palavra para o `\b` do crate `regex`.
+fn is_word(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+/// A expressão com cada asserção (`\b`, `^`, `$`) trocada pelo vazio, que casa tudo o que a
+/// original casa e mais.
+fn without_looks(hir: &Hir) -> Hir {
+    match hir.kind() {
+        HirKind::Look(_) => Hir::empty(),
+        HirKind::Repetition(repetition) => Hir::repetition(Repetition {
+            sub: Box::new(without_looks(&repetition.sub)),
+            ..repetition.clone()
+        }),
+        HirKind::Capture(capture) => without_looks(&capture.sub),
+        HirKind::Concat(parts) => Hir::concat(parts.iter().map(without_looks).collect()),
+        HirKind::Alternation(parts) => Hir::alternation(parts.iter().map(without_looks).collect()),
+        HirKind::Empty | HirKind::Literal(_) | HirKind::Class(_) => hir.clone(),
     }
 }
 
@@ -120,6 +236,13 @@ static BUILTIN_PATTERNS: LazyLock<Vec<Pattern>> = LazyLock::new(|| {
     BUILTIN
         .iter()
         .filter_map(|(kind, regex)| Pattern::new(kind, regex).ok())
+        .map(|pattern| {
+            if pattern.kind() == "private-key" {
+                pattern.holding(PEM_HOLD)
+            } else {
+                pattern
+            }
+        })
         .collect()
 });
 

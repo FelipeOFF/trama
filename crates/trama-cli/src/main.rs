@@ -23,6 +23,7 @@ mod mcp;
 mod output;
 mod plugins;
 mod questions;
+mod redacting;
 mod requests;
 mod run;
 mod secret;

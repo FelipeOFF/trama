@@ -258,3 +258,19 @@ fn where_two_unnamed_values_overlap_the_longer_one_goes_whole() {
     assert_eq!(unnamed.text("x abcdefghij y"), format!("x {REDACTED} y"));
     assert_eq!(unnamed.text("nada aqui"), "nada aqui");
 }
+
+#[test]
+fn a_json_value_has_each_text_redacted_and_keeps_the_field_names() {
+    let redactions = redactions(&[("GITHUB_TOKEN", "ghp_abc123xyz")]);
+
+    let value = redactions.value(json!({
+        "ghp_abc123xyz": ["token ghp_abc123xyz", 3, { "dentro": "ghp_abc123xyz" }],
+    }));
+
+    assert_eq!(
+        value,
+        json!({
+            "ghp_abc123xyz": ["token [redacted:GITHUB_TOKEN]", 3, { "dentro": "[redacted:GITHUB_TOKEN]" }],
+        })
+    );
+}
