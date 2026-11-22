@@ -235,7 +235,7 @@ impl<'a> Round<'a> {
             tokio::select! {
                 event = stream.next() => match event {
                     Some(StreamEvent::End(end)) => return Ok(Followed::End(end)),
-                    Some(StreamEvent::Retrying { attempt, wait, failure })
+                    Some(StreamEvent::Retrying { attempt, wait, failure, .. })
                         if !self.calls.is_empty() =>
                     {
                         self.context.notify(retrying(attempt, wait, failure));
@@ -278,6 +278,7 @@ impl<'a> Round<'a> {
                 attempt,
                 wait,
                 failure,
+                ..
             } => {
                 self.compacted = None;
                 self.context.notify(retrying(attempt, wait, failure));
@@ -351,6 +352,7 @@ fn lost_end() -> StreamEnd {
         outcome: Outcome::Failed(failure),
         content: Vec::new(),
         usage: None,
+        attempts: Vec::new(),
     }
 }
 

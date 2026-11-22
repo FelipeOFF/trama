@@ -242,6 +242,7 @@ fn a_turn_keeps_its_position_model_token_usage_and_start_and_finish_instants() {
         output: 340,
         cache_read: 900,
         cache_write: 300,
+        cache_write_split: None,
     };
     for index in 0..2u32 {
         let version = env.version(&thread);

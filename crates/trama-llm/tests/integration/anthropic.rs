@@ -48,6 +48,7 @@ async fn a_text_reply_arrives_in_pieces_and_completes_with_the_stop_reason_and_u
                 },
                 content: vec![text("Olá, mundo")],
                 usage: Some(usage(12, 7)),
+                attempts: vec![usage(12, 7)],
             }),
         ]
     );
@@ -187,6 +188,7 @@ async fn thinking_arrives_in_pieces_and_closes_with_its_signature() {
                     ContentBlock::Thinking(signed("", "assinatura-2")),
                 ],
                 usage: Some(usage(30, 40)),
+                attempts: vec![usage(30, 40)],
             }),
         ]
     );
@@ -240,6 +242,7 @@ async fn events_cut_into_network_pieces_of_any_size_arrive_whole_and_pings_are_s
                     },
                     content: vec![text("Fio 🧵 da meada, ação")],
                     usage: Some(usage(5, 3)),
+                    attempts: vec![usage(5, 3)],
                 }),
             ],
             "{pieces} pedaços"
@@ -318,6 +321,7 @@ async fn usage_fills_the_four_fields_and_each_new_value_replaces_the_previous_on
         output,
         cache_read,
         cache_write,
+        cache_write_split: None,
     };
     let updates: Vec<_> = events
         .iter()
@@ -368,6 +372,7 @@ async fn cancelling_mid_stream_ends_at_once_as_cancelled_with_what_arrived() {
             outcome: Outcome::Cancelled,
             content: vec![text("Começo")],
             usage: Some(usage(9, 1)),
+            attempts: vec![usage(9, 1)],
         }))
     );
     assert_eq!(next(&mut stream).await, None);

@@ -521,12 +521,7 @@ async fn close(
 /// A soma do uso de duas rodadas, campo a campo.
 pub const fn added(a: Option<TokenUsage>, b: Option<TokenUsage>) -> Option<TokenUsage> {
     match (a, b) {
-        (Some(a), Some(b)) => Some(TokenUsage {
-            input: a.input.saturating_add(b.input),
-            output: a.output.saturating_add(b.output),
-            cache_read: a.cache_read.saturating_add(b.cache_read),
-            cache_write: a.cache_write.saturating_add(b.cache_write),
-        }),
+        (Some(a), Some(b)) => Some(a.plus(b)),
         (Some(usage), None) | (None, Some(usage)) => Some(usage),
         (None, None) => None,
     }

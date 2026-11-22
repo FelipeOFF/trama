@@ -59,6 +59,7 @@ fn short_events(id: &str, answer: &str) -> Vec<StreamEvent> {
             },
             content: vec![text(answer)],
             usage: Some(usage(3, 2, 0)),
+            attempts: vec![usage(3, 2, 0)],
         }),
     ]
 }

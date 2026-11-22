@@ -274,6 +274,7 @@ pub const fn usage(input: u64, output: u64, cache_read: u64) -> TokenUsage {
         output,
         cache_read,
         cache_write: 0,
+        cache_write_split: None,
     }
 }
 

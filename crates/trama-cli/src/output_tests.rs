@@ -258,6 +258,7 @@ fn json_holds_only_the_result_with_the_failure_and_its_resume_time() {
             output: 0,
             cache_read: 1,
             cache_write: 2,
+            cache_write_split: None,
         }),
     );
 

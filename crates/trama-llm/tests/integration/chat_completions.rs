@@ -56,6 +56,7 @@ async fn a_text_turn_streams_the_pieces_and_ends_with_the_usage() {
                 },
                 content: vec![text("Olá, mundo")],
                 usage: Some(usage(10, 5, 2)),
+                attempts: vec![usage(10, 5, 2)],
             }),
         ]
     );
@@ -151,6 +152,7 @@ async fn parallel_tool_calls_are_assembled_by_their_index_and_end_with_tool_use(
                     },
                 ],
                 usage: Some(usage(20, 9, 0)),
+                attempts: vec![usage(20, 9, 0)],
             }),
         ]
     );
@@ -254,6 +256,7 @@ async fn a_tool_call_left_open_by_a_stop_ends_with_its_final_input() {
                     input: readme
                 }],
                 usage: None,
+                attempts: vec![],
             }),
         ]
     );

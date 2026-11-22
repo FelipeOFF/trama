@@ -136,6 +136,7 @@ impl RawUsage {
             output: non_negative("turns.output_tokens", self.output)?,
             cache_read: non_negative("turns.cache_read_tokens", self.cache_read)?,
             cache_write: non_negative("turns.cache_write_tokens", self.cache_write)?,
+            cache_write_split: None,
         })
     }
 }

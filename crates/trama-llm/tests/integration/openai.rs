@@ -57,6 +57,7 @@ async fn a_text_turn_streams_the_pieces_and_ends_with_the_usage() {
                 },
                 content: vec![text("Olá, mundo")],
                 usage: Some(usage(10, 5, 2)),
+                attempts: vec![usage(10, 5, 2)],
             }),
         ]
     );
@@ -152,6 +153,7 @@ async fn the_reasoning_summary_streams_as_thinking_and_ends_with_the_encrypted_r
                 },
                 content: vec![ContentBlock::Thinking(reasoning), text("Oi!")],
                 usage: Some(usage(3, 9, 0)),
+                attempts: vec![usage(3, 9, 0)],
             }),
         ]
     );

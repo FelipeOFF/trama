@@ -29,6 +29,7 @@ impl Env {
             output: 20,
             cache_read: 30,
             cache_write: 40,
+            cache_write_split: None,
         };
         self.db
             .advance_turn(

@@ -13,13 +13,15 @@ use crate::{Outcome, StreamEnd, StreamEvent};
 /// troca pelo raciocínio com o dado do provider. Uma tool use aberta fica com o último input
 /// parcial, para o fim cancelado listar a chamada.
 ///
-/// O uso soma o das tentativas descartadas ao último que a tentativa em curso informou (F32).
+/// O uso soma o das tentativas descartadas ao último que a tentativa em curso informou (F32), e
+/// cada tentativa medida fica com o seu.
 #[derive(Debug, Default)]
 pub struct Partial {
     blocks: BTreeMap<usize, ContentBlock>,
-    usage: Option<TokenUsage>,
-    /// O uso das tentativas descartadas.
-    discarded: Option<TokenUsage>,
+    /// O último uso que a tentativa em curso informou, só dela.
+    current: Option<TokenUsage>,
+    /// O uso de cada tentativa descartada que o provider mediu.
+    discarded: Vec<TokenUsage>,
 }
 
 impl Partial {
@@ -27,22 +29,24 @@ impl Partial {
     /// das tentativas descartadas.
     pub(crate) fn apply(&mut self, event: StreamEvent) -> StreamEvent {
         if let StreamEvent::Usage(usage) = event {
-            let total = match self.discarded {
-                Some(discarded) => added(discarded, usage),
-                None => usage,
-            };
-            self.usage = Some(total);
-            return StreamEvent::Usage(total);
+            self.current = Some(usage);
+            return StreamEvent::Usage(
+                self.discarded
+                    .iter()
+                    .fold(usage, |sum, attempt| attempt.plus(sum)),
+            );
         }
         self.add(&event);
         event
     }
 
     /// Descarta a tentativa que falhou: os blocos dela saem, e o uso dela continua no do turno
-    /// (F21, F32).
-    pub(crate) fn discard(&mut self) {
+    /// (F21, F32). Devolve o uso que o provider informou nela.
+    pub(crate) fn discard(&mut self) -> Option<TokenUsage> {
         self.blocks.clear();
-        self.discarded = self.usage;
+        let usage = self.current.take();
+        self.discarded.extend(usage);
+        usage
     }
 
     fn add(&mut self, event: &StreamEvent) {
@@ -109,20 +113,13 @@ impl Partial {
 
     /// O fim do stream com o que chegou.
     pub(crate) fn finish(self, outcome: Outcome) -> StreamEnd {
+        let mut attempts = self.discarded;
+        attempts.extend(self.current);
         StreamEnd {
             outcome,
             content: self.blocks.into_values().collect(),
-            usage: self.usage,
+            usage: attempts.iter().copied().reduce(TokenUsage::plus),
+            attempts,
         }
-    }
-}
-
-/// A soma de dois usos, campo a campo.
-const fn added(a: TokenUsage, b: TokenUsage) -> TokenUsage {
-    TokenUsage {
-        input: a.input.saturating_add(b.input),
-        output: a.output.saturating_add(b.output),
-        cache_read: a.cache_read.saturating_add(b.cache_read),
-        cache_write: a.cache_write.saturating_add(b.cache_write),
     }
 }

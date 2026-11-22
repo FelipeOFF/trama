@@ -6,7 +6,7 @@ use std::str::FromStr;
 use serde::{Serialize, Serializer};
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
-use trama_core::{ContentBlock, Message, NativeCompaction, ThreadId};
+use trama_core::{ContentBlock, Message, NativeCompaction, Purpose, ThreadId};
 
 use crate::{Effort, EventStream, ModelsFuture};
 
@@ -26,7 +26,7 @@ pub trait Provider: Send + Sync {
     fn stream(&self, request: Request, cancel: CancellationToken) -> EventStream;
 }
 
-/// Para que serve um request.
+/// Como o provider trata um request. O propósito no registro de uso é o [`Purpose`].
 ///
 /// Nos providers que têm WebSocket ou headers de intenção, decide se o WebSocket é pulado e o que
 /// vai nesses headers.
@@ -66,9 +66,12 @@ pub struct Request {
     /// A thread do request. Reaproveita a conexão do provider e vai nos headers que pedem thread.
     #[serde(skip)]
     pub thread: Option<ThreadId>,
-    /// Para que serve o request.
+    /// Como o provider trata o request.
     #[serde(skip)]
     pub intent: Intent,
+    /// Para que serve o request no registro de uso (J19, J24).
+    #[serde(skip)]
+    pub purpose: Purpose,
     /// As repetições já consumidas pela rodada, quando o runtime reconstrói o request depois
     /// de executar tools. Uma rodada nova começa em zero.
     #[serde(skip)]
@@ -95,6 +98,7 @@ impl Request {
             thinking: Thinking::Unrequested,
             thread: None,
             intent: Intent::default(),
+            purpose: Purpose::default(),
             retry_attempts: 0,
             compacted: None,
             compact_at: None,

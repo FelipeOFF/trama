@@ -3,7 +3,9 @@
 use std::collections::{HashMap, VecDeque};
 
 use serde::Deserialize;
-use trama_core::{FailureCategory, NativeCompaction, Reasoning, StopReason, TokenUsage};
+use trama_core::{
+    CacheWriteSplit, FailureCategory, NativeCompaction, Reasoning, StopReason, TokenUsage,
+};
 
 use crate::sse::SseEvent;
 use crate::stream::{SseMapper, Step};
@@ -126,21 +128,15 @@ struct MessageDelta {
 /// a da compactação nativa, o total é a soma de cada campo sobre elas.
 #[derive(Debug, Deserialize)]
 struct Usage {
-    #[serde(default)]
-    input_tokens: Option<u64>,
-    #[serde(default)]
-    output_tokens: Option<u64>,
-    #[serde(default)]
-    cache_creation_input_tokens: Option<u64>,
-    #[serde(default)]
-    cache_read_input_tokens: Option<u64>,
+    #[serde(flatten)]
+    fields: Iteration,
     #[serde(default)]
     iterations: Vec<Iteration>,
 }
 
-/// O uso de uma iteração da resposta, como a etapa de compactação: os mesmos campos do uso, cada
-/// um opcional.
-#[derive(Debug, Deserialize)]
+/// O uso de uma iteração da resposta, como a etapa de compactação, ou o da resposta inteira: os
+/// campos, cada um opcional, e o detalhe da gravação por TTL (J41).
+#[derive(Debug, Default, Deserialize)]
 struct Iteration {
     #[serde(default)]
     input_tokens: Option<u64>,
@@ -150,19 +146,49 @@ struct Iteration {
     cache_creation_input_tokens: Option<u64>,
     #[serde(default)]
     cache_read_input_tokens: Option<u64>,
+    #[serde(default)]
+    cache_creation: Option<CacheCreation>,
+}
+
+/// A gravação de cache dividida por TTL.
+#[derive(Debug, Default, Deserialize)]
+struct CacheCreation {
+    #[serde(default)]
+    ephemeral_5m_input_tokens: Option<u64>,
+    #[serde(default)]
+    ephemeral_1h_input_tokens: Option<u64>,
+}
+
+impl Iteration {
+    fn split(&self) -> Option<CacheWriteSplit> {
+        self.cache_creation.as_ref().map(|ttl| CacheWriteSplit {
+            five_minutes: ttl.ephemeral_5m_input_tokens.unwrap_or(0),
+            one_hour: ttl.ephemeral_1h_input_tokens.unwrap_or(0),
+        })
+    }
+}
+
+/// Os campos do uso a aplicar; o que falta fica como estava.
+struct Totals {
+    counts: [Option<u64>; 4],
+    split: Option<CacheWriteSplit>,
 }
 
 impl Usage {
-    /// Os quatro campos a aplicar: os diretos, ou a soma saturada de cada um sobre as iterações
-    /// quando elas vêm. Um campo ausente em todas fica ausente.
-    fn totals(&self) -> [Option<u64>; 4] {
+    /// Os campos a aplicar: os diretos, ou a soma saturada de cada um sobre as iterações quando
+    /// elas vêm. Um campo ausente em todas fica ausente.
+    fn totals(&self) -> Totals {
         if self.iterations.is_empty() {
-            return [
-                self.input_tokens,
-                self.output_tokens,
-                self.cache_read_input_tokens,
-                self.cache_creation_input_tokens,
-            ];
+            let fields = &self.fields;
+            return Totals {
+                counts: [
+                    fields.input_tokens,
+                    fields.output_tokens,
+                    fields.cache_read_input_tokens,
+                    fields.cache_creation_input_tokens,
+                ],
+                split: fields.split(),
+            };
         }
         let sum = |field: fn(&Iteration) -> Option<u64>| {
             self.iterations
@@ -170,12 +196,23 @@ impl Usage {
                 .filter_map(field)
                 .reduce(u64::saturating_add)
         };
-        [
-            sum(|iteration| iteration.input_tokens),
-            sum(|iteration| iteration.output_tokens),
-            sum(|iteration| iteration.cache_read_input_tokens),
-            sum(|iteration| iteration.cache_creation_input_tokens),
-        ]
+        let split = self
+            .iterations
+            .iter()
+            .filter_map(Iteration::split)
+            .reduce(|a, b| CacheWriteSplit {
+                five_minutes: a.five_minutes.saturating_add(b.five_minutes),
+                one_hour: a.one_hour.saturating_add(b.one_hour),
+            });
+        Totals {
+            counts: [
+                sum(|iteration| iteration.input_tokens),
+                sum(|iteration| iteration.output_tokens),
+                sum(|iteration| iteration.cache_read_input_tokens),
+                sum(|iteration| iteration.cache_creation_input_tokens),
+            ],
+            split,
+        }
     }
 }
 
@@ -195,7 +232,11 @@ impl Messages {
     /// Junta o uso que chegou ao anterior. Os valores da API são cumulativos: cada campo que vem
     /// substitui o anterior, e o que falta ou vem `null` fica como estava (F12).
     fn usage(&mut self, usage: Usage, steps: &mut VecDeque<Step>) {
-        let [input, output, cache_read, cache_write] = usage.totals();
+        let Totals { counts, split } = usage.totals();
+        let [input, output, cache_read, cache_write] = counts;
+        if split.is_some() {
+            self.usage.cache_write_split = split;
+        }
         let fields = [
             (input, &mut self.usage.input),
             (output, &mut self.usage.output),

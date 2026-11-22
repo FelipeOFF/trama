@@ -39,6 +39,48 @@ pub fn message_start(id: &str, input_tokens: u64) -> String {
     )
 }
 
+/// O `message_start` com o `usage` dado inteiro, como o de [`cache_usage`].
+pub fn message_start_with(id: &str, usage: Value) -> String {
+    sse(
+        "message_start",
+        json!({
+            "type": "message_start",
+            "message": {
+                "id": id, "type": "message", "role": "assistant", "content": [], "model": MODEL,
+                "stop_reason": null, "stop_sequence": null, "usage": usage
+            }
+        }),
+    )
+}
+
+/// O `usage` da Messages API com a leitura (`cache_read_input_tokens`) e a gravação de cache
+/// (`cache_creation_input_tokens`) e, quando `ttl` vem, o detalhe da gravação em
+/// `cache_creation`: os tokens de 5 min e os de 1 h.
+pub fn cache_usage(
+    input: u64,
+    cache_read: u64,
+    cache_write: u64,
+    ttl: Option<(u64, u64)>,
+) -> Value {
+    let mut usage = json!({
+        "input_tokens": input, "output_tokens": 1,
+        "cache_read_input_tokens": cache_read, "cache_creation_input_tokens": cache_write,
+    });
+    if let Some((five_minutes, one_hour)) = ttl {
+        usage["cache_creation"] = json!({
+            "ephemeral_5m_input_tokens": five_minutes,
+            "ephemeral_1h_input_tokens": one_hour,
+        });
+    }
+    usage
+}
+
+/// O `usage` com as `iterations`, como o da compactação nativa: o total é a soma delas.
+pub fn with_iterations(mut usage: Value, iterations: Vec<Value>) -> Value {
+    usage["iterations"] = Value::Array(iterations);
+    usage
+}
+
 pub fn text_block(index: usize, pieces: &[&str]) -> String {
     let mut body = block_start(index, json!({ "type": "text", "text": "" }));
     for piece in pieces {
