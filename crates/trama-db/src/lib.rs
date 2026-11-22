@@ -35,6 +35,7 @@ mod threads;
 mod tool_outputs;
 mod trees;
 mod turns;
+mod usage;
 mod workspaces;
 
 pub use availability::ActionAvailability;
@@ -56,6 +57,7 @@ pub use tool_outputs::RetainedOutput;
 pub use trama_sync::{Heads, PackError, PostponeReason};
 pub use trees::{FileContent, TimelineFile};
 pub use turns::{Submitted, Transcript, TurnRecord, TurnReply};
+pub use usage::{DailyUsage, RequestRound, RequestUsage, UsageState};
 pub use workspaces::{
     OpenWarning, Opened, RepositorySearch, WorkspaceAvailability, WorkspaceUnavailable,
 };

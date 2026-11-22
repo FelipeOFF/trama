@@ -51,7 +51,12 @@ fn upgrading_from_version_eight_keeps_turns_and_adds_the_pending_migrations() {
     let before = env.db.load_transcript(thread.id).unwrap();
     let conn = rusqlite::Connection::open(env.db_path()).unwrap();
     conn.execute_batch(
-        "DROP TABLE thread_settings;
+        "DROP TABLE usage_daily;
+         DROP TABLE request_usage;
+         DROP TABLE usage_state;
+         ALTER TABLE turns DROP COLUMN cache_write_1h_tokens;
+         ALTER TABLE turns DROP COLUMN cache_write_5m_tokens;
+         DROP TABLE thread_settings;
          DROP TABLE skill_hooks_spent;
          DROP TABLE skill_invocations;
          DROP TABLE thread_metadata;
@@ -105,7 +110,8 @@ fn upgrading_from_version_eight_keeps_turns_and_adds_the_pending_migrations() {
             (17, "thread_metadata".to_owned()),
             (18, "skill_invocations".to_owned()),
             (19, "skill_hooks".to_owned()),
-            (20, "thread_settings".to_owned())
+            (20, "thread_settings".to_owned()),
+            (21, "usage".to_owned())
         ]
     );
 }

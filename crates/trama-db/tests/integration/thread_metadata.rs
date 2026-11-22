@@ -175,7 +175,12 @@ fn upgrading_from_version_sixteen_keeps_the_titles_and_starts_without_metadata()
     let thread = env.thread();
     let conn = rusqlite::Connection::open(env.db_path()).unwrap();
     conn.execute_batch(
-        "DROP TABLE thread_settings;
+        "DROP TABLE usage_daily;
+         DROP TABLE request_usage;
+         DROP TABLE usage_state;
+         ALTER TABLE turns DROP COLUMN cache_write_1h_tokens;
+         ALTER TABLE turns DROP COLUMN cache_write_5m_tokens;
+         DROP TABLE thread_settings;
          DROP TABLE skill_hooks_spent;
          DROP TABLE skill_invocations;
          DROP TABLE thread_metadata;
