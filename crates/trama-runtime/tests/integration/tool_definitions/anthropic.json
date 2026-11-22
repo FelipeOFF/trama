@@ -1,0 +1,160 @@
+[
+  {
+    "name": "read_file",
+    "description": "Reads a text file from the checkout. Each line comes prefixed with its number, so later calls can ask for a line range.\n\nFor large files, this tool returns a file outline with symbol names and line numbers instead of the full content. This outline IS a successful response: use the line numbers to read specific sections with start_line and end_line. Do NOT retry reading the same file without line numbers if you receive an outline.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "The file, relative to the checkout root."
+        },
+        "start_line": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "The first line to read, counting from 1. Defaults to the first line."
+        },
+        "end_line": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "The last line to read, inclusive. Defaults to the last line."
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "list_directory",
+    "description": "Lists the files and folders directly inside a folder of the checkout, without going into subfolders. Each entry comes as a path from the checkout root, and folders end with `/`.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "The folder, relative to the checkout root. Defaults to the root."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "grep",
+    "description": "Searches the files of the checkout for a regular expression (Rust regex syntax), skipping what .gitignore ignores. Each match comes as `path:line:text`, or only the paths with output_mode `files`. When a search finds 5 or fewer matches, each match is shown under a heading naming its enclosing symbols (e.g. `impl Foo › fn bar`) and expanded to the first lines of its enclosing symbol, with `12:` on the matching line and `13-` on the others.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "pattern": {
+          "type": "string",
+          "description": "The regular expression, or plain text with `literal`."
+        },
+        "globs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Only search files that match one of these globs, such as `*.rs`; a glob that starts with `!` skips the files it matches."
+        },
+        "path": {
+          "type": "string",
+          "description": "A folder or file to search, relative to the checkout root. Defaults to the whole checkout."
+        },
+        "max_matches": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200,
+          "description": "How many matches to show: 50 by default, at most 200."
+        },
+        "output_mode": {
+          "type": "string",
+          "enum": [
+            "lines",
+            "files"
+          ],
+          "description": "`lines` shows each matching line; `files` only the paths of the files with a match."
+        },
+        "case_sensitive": {
+          "type": "boolean",
+          "description": "Whether letter case must match. Defaults to true."
+        },
+        "literal": {
+          "type": "boolean",
+          "description": "Search the pattern as plain text, not as a regular expression."
+        }
+      },
+      "required": [
+        "pattern"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "edit_file",
+    "description": "Replaces exact snippets of a file in the checkout, or creates a new file.\n\nRead the file before editing it. Each `old_string` must match the file exactly, whitespace and indentation included, and appear exactly once; when it matches nowhere or in several places, the edit fails, and more surrounding context makes it unique. The line numbers that read_file shows are not part of the file: never put them in `old_string` or `new_string`.\n\nThe edits apply in order and all together: if one fails, the file is left as it was. To create a file, give an empty `old_string` in the first edit and the whole content as its `new_string`. Prefer small edits to rewriting a whole file.\n\nA `[redacted:...]` marker that a read of the file showed stands for the value the file has there: copy it as is, and the edit keeps the value. A marker the file does not have fails the edit.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "The file, relative to the checkout root."
+        },
+        "edits": {
+          "type": "array",
+          "minItems": 1,
+          "description": "The edits, applied in order.",
+          "items": {
+            "type": "object",
+            "properties": {
+              "old_string": {
+                "type": "string",
+                "description": "The exact text to replace, found exactly once in the file. Empty in the first edit to create a new file."
+              },
+              "new_string": {
+                "type": "string",
+                "description": "The text that takes its place; different from `old_string`."
+              }
+            },
+            "required": [
+              "old_string",
+              "new_string"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "path",
+        "edits"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "terminal",
+    "description": "Runs a shell command and returns what it printed, stdout and stderr interleaved in the order they were written, followed by how it ended.\n\n- Each call starts a new `/bin/sh` in a new interactive terminal (a PTY), in the checkout root unless `home` is set, so nothing carries over between calls: chain dependent steps with `&&`.\n- The call returns only when the command exits; nothing keeps running after it. Don't start servers or watchers that never exit, and bound commands that follow or stream (`--watch`, `-f`) with `timeout_ms`.\n- A command that waits for input hangs until it times out or the user interrupts it. Pagers are already disabled; prepend `GIT_EDITOR=true ` to Git commands that may open an editor, set `EDITOR=true` for other commands, and pass non-interactive or assume-yes flags instead of answering prompts.\n- Long output is retained in pages, and the latest page comes first; read the earlier ones with read_tool_output. Don't trim output with `head`, `tail` or similar filters: paging already bounds what you receive, and trimming only loses information. Narrow the command itself instead.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "command": {
+          "type": "string",
+          "description": "The command, run with /bin/sh -c."
+        },
+        "home": {
+          "type": "boolean",
+          "description": "Run in the user's home directory instead of the checkout. Set this only when the request is about something outside the project."
+        },
+        "timeout_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "The longest the command may run, in milliseconds; past it the command is killed and the output so far is returned. The user's maximum terminal timeout caps it. Omitted or 0, only that maximum applies, if set."
+        }
+      },
+      "required": [
+        "command"
+      ],
+      "additionalProperties": false
+    }
+  }
+]

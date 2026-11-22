@@ -67,6 +67,7 @@ mod terminal;
 mod thread_title;
 mod threads;
 mod token_redaction;
+mod tool_definitions;
 mod tool_outputs;
 mod turn_end_hooks;
 mod usage_records;
