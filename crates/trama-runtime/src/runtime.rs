@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 use tokio::sync::mpsc;
+use trama_core::redaction::Source;
 use trama_core::{
     Availability, CheckoutId, Clock, ContentBlock, LeaseOwnerId, ModelRef, ThreadId, Turn, TurnId,
     WorkspaceId,
@@ -20,12 +21,12 @@ use crate::lease::Lease;
 use crate::mcp::McpThreads;
 use crate::model;
 use crate::model_switch::{self, Switch};
-use crate::options::LeaseTiming;
+use crate::options::{EnvVars, LeaseTiming};
 use crate::owner::{self, Prepared};
 use crate::prompt_submit;
 use crate::provider_turn::TurnSettings;
 use crate::providers::Providers;
-use crate::redaction::WorkspacePatterns;
+use crate::redaction::{DiskSources, WorkspacePatterns};
 use crate::references;
 use crate::secrets::Secrets;
 use crate::session::Sessions;
@@ -94,6 +95,10 @@ pub struct Inner {
     pub secrets: Secrets,
     /// Os padrões de redação do workspace de cada raiz cujos turnos o processo rodou.
     pub redaction: WorkspacePatterns,
+    /// Os valores com nome que a redação lê do disco, como os `.env*` do checkout.
+    pub disk_sources: Arc<DiskSources>,
+    /// As variáveis do ambiente do processo, pelo seam de ambiente, para a redação (J16 d).
+    pub env_vars: EnvVars,
     /// O que o JSONL de cada thread já tem (I20).
     pub transcripts: Transcripts,
     /// As threads que o processo começou a executar, as sessões dos hooks (I08).
@@ -208,6 +213,8 @@ impl Runtime {
                 hooks,
                 secrets,
                 redaction: WorkspacePatterns::default(),
+                disk_sources: Arc::default(),
+                env_vars: options.env_vars,
                 transcripts: Transcripts::default(),
                 sessions: Sessions::default(),
             }),
@@ -321,7 +328,7 @@ impl Runtime {
                 Ok((checkout.root, root))
             })
             .await?;
-        refresh_redaction(&self.inner, place.1.as_deref()).await;
+        refresh_redaction(&self.inner, checkout).await;
         let (attached, servers) =
             Box::pin(references::attached(&self.inner, None, &place, content)).await?;
         let (model, prepared) = self.prepare(place.clone(), None, requested).await?;
@@ -579,7 +586,7 @@ impl Runtime {
         let requested = prompt.model().cloned();
         let content = prompt.into_content();
         let found = self.find(thread, true).await?;
-        refresh_redaction(&self.inner, found.place.1.as_deref()).await;
+        refresh_redaction(&self.inner, found.checkout).await;
         let events = mpsc::unbounded_channel();
         self.recovered(&found, &events.0).await;
         let (attached, _) = Box::pin(references::attached(
@@ -649,7 +656,7 @@ impl Runtime {
         let requested = prompt.model().cloned();
         let content = prompt.into_content();
         let found = self.find(thread, false).await?;
-        refresh_redaction(&self.inner, found.place.1.as_deref()).await;
+        refresh_redaction(&self.inner, found.checkout).await;
         let (attached, _) = Box::pin(references::attached(
             &self.inner,
             Some(thread),
@@ -858,18 +865,77 @@ fn refusal(db: &Db, id: ThreadId) -> Result<Option<RuntimeError>, DbError> {
 }
 
 /// Refaz o conjunto de redação antes de um envio ou de um turno gravar conteúdo na thread: os
-/// valores do cofre e as regras das settings da instância e do workspace nesta raiz (J16 b, J18,
-/// J39). Um cofre ou settings que não se leem deixam o que não se leu como estava: o envio segue,
-/// e os segredos que não se leem também não se expandem.
-pub async fn refresh_redaction(inner: &Inner, workspace_root: Option<&Path>) {
+/// valores do cofre, os dos `.env*` e do `mise.toml` do checkout e dos repositórios dele, as
+/// variáveis do processo com nome de segredo, os campos de segredo dos arquivos de credencial da
+/// pasta home, e as
+/// regras das settings da instância e do workspace do checkout (J16, J18, J39). Um cofre ou
+/// settings que não se leem deixam o que não se leu como estava: o envio segue, e os segredos que
+/// não se leem também não se expandem.
+pub async fn refresh_redaction(inner: &Inner, checkout: CheckoutId) {
     if let Err(error) = inner.secrets.refresh().await {
         tracing::warn!(%error, "the secret vault could not be read for redaction");
     }
+    let (dirs, workspace_root) = match inner.db.run(move |db| checkout_place(db, checkout)).await {
+        Ok(place) => place,
+        Err(error) => {
+            tracing::warn!(%error, "the checkout could not be read for redaction");
+            (Vec::new(), None)
+        }
+    };
+    let workspace_root = workspace_root.as_deref();
     let rules = inner
         .live_settings(workspace_root)
         .and_then(|settings| Ok(inner.redaction.rules(&settings, workspace_root)?));
-    match rules {
-        Ok(rules) => inner.secrets.redactions().set_rules(rules),
-        Err(error) => tracing::warn!(%error, "the redaction settings could not be read"),
+    let rules = match rules {
+        Ok(rules) => rules,
+        Err(error) => {
+            tracing::warn!(%error, "the redaction settings could not be read");
+            return;
+        }
+    };
+    let sources = Arc::clone(&inner.disk_sources);
+    let read_checkout = rules.covers(Source::Checkout);
+    let home = inner
+        .home
+        .clone()
+        .filter(|_| rules.covers(Source::CredentialFiles));
+    let (checkout_values, credentials) = tokio::task::spawn_blocking(move || {
+        let checkout = if read_checkout {
+            sources.checkout(&dirs)
+        } else {
+            Vec::new()
+        };
+        let credentials = home.map_or_else(Vec::new, |home| sources.credentials(&home));
+        (checkout, credentials)
+    })
+    .await
+    .unwrap_or_default();
+    let process = if rules.covers(Source::Process) {
+        crate::redaction::secret_vars(inner.env_vars.list())
+    } else {
+        Vec::new()
+    };
+    let redactions = inner.secrets.redactions();
+    redactions.replace_source(Source::Checkout, checkout_values);
+    redactions.replace_source(Source::Process, process);
+    redactions.replace_source(Source::CredentialFiles, credentials);
+    redactions.set_rules(rules);
+}
+
+/// As pastas do checkout cujos arquivos a redação lê, a raiz e a de cada repositório que uma
+/// thread nele enxerga, e a raiz do workspace.
+fn checkout_place(
+    db: &Db,
+    checkout: CheckoutId,
+) -> Result<(Vec<PathBuf>, Option<PathBuf>), DbError> {
+    let record = db.checkout(checkout)?;
+    let scope = db.checkout_scope(checkout)?;
+    let mut dirs = vec![scope.root.clone()];
+    for listed in scope.repositories {
+        if Some(listed.repository.id) != record.repository_id {
+            dirs.push(scope.root.join(&listed.repository.path));
+        }
     }
+    dirs.dedup();
+    Ok((dirs, db.workspace_root(record.workspace_id)?))
 }

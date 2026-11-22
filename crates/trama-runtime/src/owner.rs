@@ -71,14 +71,11 @@ pub async fn run(
     let mut stop = cancel.current();
     loop {
         let thread = turn.thread_id;
-        let root = inner
+        let checkout = inner
             .db
-            .run(move |db| {
-                let record = db.thread(thread)?;
-                db.workspace_root(record.workspace_id)
-            })
+            .run(move |db| Ok(db.thread(thread)?.checkout_id))
             .await?;
-        crate::runtime::refresh_redaction(&inner, root.as_deref()).await;
+        crate::runtime::refresh_redaction(&inner, checkout).await;
         for rejected in inner.live.take_rejected() {
             let _ = events.send(rejected.into());
         }

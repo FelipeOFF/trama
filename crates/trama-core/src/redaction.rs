@@ -193,7 +193,8 @@ impl Redactions {
     }
 
     /// Uma cópia dos valores que redigem e das regras, para a troca não segurar o conjunto
-    /// enquanto anda pelo texto. Um valor fora do cofre com o nome liberado fica de fora.
+    /// enquanto anda pelo texto. Um valor de uma fonte desligada, ou fora do cofre com o nome
+    /// liberado, fica de fora.
     fn snapshot(&self) -> Snapshot {
         let state = self.read();
         let rules = Arc::clone(&state.rules);
@@ -201,7 +202,7 @@ impl Redactions {
             .sources
             .iter()
             .flat_map(|(source, values)| values.iter().map(move |entry| (*source, entry)))
-            .filter(|(source, (_, name))| *source == Source::Vault || !rules.frees_name(name))
+            .filter(|(source, (_, name))| !rules.frees(*source, name))
             .map(|(_, (value, name))| (value.clone(), name.clone()))
             .collect();
         drop(state);
