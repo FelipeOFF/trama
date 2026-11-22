@@ -5,6 +5,7 @@
 //! turno e de cada envio. Um arquivo apagado sai do conjunto; um que não se lê não derruba nada.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
@@ -18,12 +19,22 @@ use crate::secrets::dotenv;
 const MISE: &str = "mise.toml";
 
 /// Os valores lidos de cada arquivo, pelo caminho, e as pastas de checkout já vistas.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct DiskSources {
     state: Mutex<State>,
 }
 
-#[derive(Debug, Default)]
+impl fmt::Debug for DiskSources {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Os valores são segredos: só a quantidade aparece.
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        f.debug_struct("DiskSources")
+            .field("files", &state.files.len())
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Default)]
 struct State {
     /// As pastas cujos `.env*` e `mise.toml` entram: a raiz e os repositórios de cada checkout
     /// cujos turnos o processo rodou.
@@ -32,7 +43,6 @@ struct State {
 }
 
 /// O que um arquivo deu na última leitura e a versão dele naquela hora.
-#[derive(Debug)]
 struct Read {
     version: Version,
     values: Vec<(String, String)>,

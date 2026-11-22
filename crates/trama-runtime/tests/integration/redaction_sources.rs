@@ -519,6 +519,23 @@ async fn without_the_credential_files_source_or_with_the_field_allowed_the_value
     assert!(kept.contains(&format!("terceiro {both}")), "{kept}");
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn the_debug_of_the_runtime_leaves_the_source_values_out() {
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    write(
+        &env.project().join(".env"),
+        "API_TOKEN=valor-que-o-debug-esconde\n",
+    );
+    server.reply(answer("Visto."));
+    finish(env.start("Olá.").await).await;
+
+    let shown = format!("{:?}", env.runtime);
+
+    assert!(!shown.contains("valor-que-o-debug-esconde"), "{shown}");
+    assert!(shown.contains("DiskSources"), "{shown}");
+}
+
 const VAULT_VALUE: &str = "valor-do-segredo-do-cofre";
 
 /// Um hook `PreToolUse` do `Bash` que avisa a credencial do provider e o valor do cofre.
