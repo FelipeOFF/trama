@@ -238,8 +238,7 @@ impl Environments {
     }
 }
 
-/// O nome do ambiente da máquina local, que vale sem cadastro (R09).
-pub const LOCAL_MACHINE: &str = "localmachine";
+pub use trama_core::LOCAL_MACHINE;
 
 /// Um ambiente onde as tools de um turno podem rodar: a máquina local ou um ambiente cadastrado.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

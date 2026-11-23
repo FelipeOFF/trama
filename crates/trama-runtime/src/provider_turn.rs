@@ -22,6 +22,7 @@ use crate::compaction::{CompactionSettings, Compactor, Prepared, View};
 use crate::environments::{self, TurnEnvironments};
 use crate::hooks;
 use crate::instruction_hooks;
+use crate::machine;
 use crate::mcp::{self, McpSettings};
 use crate::mcp_elicitation;
 use crate::model::TurnModel;
@@ -202,14 +203,7 @@ async fn follow_rounds(
         } = prepared;
         usage = added(usage, compact_usage);
         let Some(mut request) = request else {
-            return close(
-                &context.inner,
-                &context.turn,
-                None,
-                TurnState::Cancelled,
-                usage,
-            )
-            .await;
+            return closing(context, None, TurnState::Cancelled, usage).await;
         };
         request.retry_attempts = retry_attempts;
         let Sent {
@@ -233,7 +227,7 @@ async fn follow_rounds(
             };
         let limit = reload.settings.max_stop_continuations;
         if let Ending::Close(reply) = ending(context, &mut stops, reply, &state, limit).await? {
-            return close(&context.inner, &context.turn, reply, state, usage).await;
+            return closing(context, reply, state, usage).await;
         }
     }
 }
@@ -358,6 +352,7 @@ async fn begin_round(
     }
     checkout_threads::round(context, after_compaction && !opening).await?;
     hooks::deliver_later(context).await?;
+    machine::deliver(context).await?;
     transcript::sync(&context.inner, context.turn.thread_id).await;
     Ok(())
 }
@@ -413,7 +408,9 @@ async fn start(
         text: system_prompt::joined(&sections),
         sections: system_prompt::section_hashes(&sections),
     };
+    let watch = machine::watch(&inner, turn.id, root.clone(), events.clone(), true).await;
     let context = TurnContext {
+        machine: Arc::new(watch),
         tools,
         inner,
         turn,
@@ -635,6 +632,18 @@ fn request(
         tools::describe_sandbox(&mut request.tools);
     }
     request
+}
+
+/// Fecha o turno das rodadas, depois de gravar as mudanças do uso da máquina que o transcript
+/// ainda não tem.
+async fn closing(
+    context: &TurnContext,
+    reply: Option<TurnReply>,
+    state: TurnState,
+    usage: Option<TokenUsage>,
+) -> Result<TurnOutcome, RuntimeError> {
+    machine::record(context, None).await?;
+    close(&context.inner, &context.turn, reply, state, usage).await
 }
 
 /// Fecha o turno: a resposta final, o estado e o uso de todas as rodadas numa transação só.

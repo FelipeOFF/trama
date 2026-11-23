@@ -5,11 +5,13 @@
 
 pub mod cache;
 pub mod compaction;
+pub mod environment;
 pub mod evolution;
 pub mod external;
 pub mod hook_notice;
 pub mod hooks;
 pub mod ids;
+pub mod machine;
 pub mod message;
 pub mod model;
 pub mod names;
@@ -32,6 +34,7 @@ pub use cache::{
 pub use compaction::{
     Compaction, CompactionContent, CompactionMethod, NativeCompaction, RemovedCall, TruncatedCall,
 };
+pub use environment::LOCAL_MACHINE;
 pub use evolution::{Decoded, EvolutionError, Evolving, Step};
 pub use hook_notice::{HookNotice, HookNoticeKind};
 pub use hooks::{HookEvent, StopFailureError, TurnEndHook, UnknownHookEvent};
@@ -39,6 +42,7 @@ pub use ids::{
     CheckoutId, CompactionId, DatabaseId, FileId, IdError, LeaseOwnerId, MessageId, QueuedId,
     RepositoryId, RunnerId, ThreadId, TimelineId, TreeId, TurnId, WorkspaceId,
 };
+pub use machine::{LoadLevel, MachineLoad, MachineResource, ResourceLoad};
 pub use message::{ContentBlock, Message, MessageContent, Reasoning, Role};
 pub use model::Effort;
 pub use names::UnknownName;

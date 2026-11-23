@@ -126,6 +126,9 @@ pub struct ToolContext {
     pub redactions: trama_core::Redactions,
     /// Os ambientes do turno, onde as tools com o parâmetro `environment` rodam.
     pub environments: Arc<crate::environments::TurnEnvironments>,
+    /// Os avisos do monitor da máquina para o agente, que entram no próximo resultado de tool
+    /// (K28); `None` fora de um turno de provider.
+    pub machine: Option<Arc<crate::machine::MachineNotices>>,
 }
 
 /// Os membros que as tools enxergam e onde o terminal começa, pelo escopo da thread: nada fora

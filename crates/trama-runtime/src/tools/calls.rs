@@ -240,6 +240,10 @@ impl Calls {
             {
                 output.content = format!("{}\n\n{problems}", output.content);
             }
+            // O aviso do monitor da máquina vai no primeiro resultado que termina depois dele.
+            if let Some(line) = self.context.machine.as_ref().and_then(|m| m.take_line()) {
+                output.content = format!("{}\n\n{line}", output.content);
+            }
             call.output = Some(output);
         }
     }

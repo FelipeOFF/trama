@@ -605,7 +605,9 @@ impl Snapshot {
             ContentBlock::Hook(notice) => ContentBlock::Hook(self.hook_notice(notice)),
             ContentBlock::Settings(change) => ContentBlock::Settings(self.settings_change(change)),
             // O evento de cache só tem nomes de tools e de seções, hashes e contagens.
-            kept @ (ContentBlock::Thinking(_) | ContentBlock::Cache(_)) => kept,
+            kept @ (ContentBlock::Thinking(_)
+            | ContentBlock::Cache(_)
+            | ContentBlock::Machine(_)) => kept,
         }
     }
 

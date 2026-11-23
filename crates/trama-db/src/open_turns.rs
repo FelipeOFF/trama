@@ -14,15 +14,12 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use rusqlite::{OptionalExtension, Transaction, params};
-use trama_core::{CheckoutId, ThreadId, Timestamp, TurnId, TurnState, WorkspaceId};
+use trama_core::{CheckoutId, LOCAL_MACHINE, ThreadId, Timestamp, TurnId, TurnState, WorkspaceId};
 
 use crate::leases::UNCLAIMED_LEASE;
 use crate::stored::unknown;
 use crate::turns::load_turn;
 use crate::{Db, DbError};
-
-/// O nome reservado da máquina local, que não é um ambiente remoto.
-const LOCAL_MACHINE: &str = "localmachine";
 
 /// Um turno aberto com a reserva viva.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -64,6 +61,17 @@ impl Db {
     pub fn live_open_turns(&self, excluding: Option<ThreadId>) -> Result<Vec<LiveTurn>, DbError> {
         let now = self.now();
         self.read(|tx| live_in(tx, now, excluding))
+    }
+
+    /// Quantos dos [turnos abertos com a reserva viva](Db::live_open_turns) estão em `streaming`,
+    /// em qualquer processo: os que gastam a máquina agora (K29 do grill do M5b).
+    pub fn streaming_turns(&self) -> Result<u32, DbError> {
+        let live = self.live_open_turns(None)?;
+        let streaming = live
+            .iter()
+            .filter(|turn| turn.state == TurnState::Streaming)
+            .count();
+        Ok(u32::try_from(streaming).unwrap_or(u32::MAX))
     }
 
     /// As outras famílias de threads com turno aberto e reserva viva no mesmo checkout do turno

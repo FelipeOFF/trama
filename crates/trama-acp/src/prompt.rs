@@ -121,7 +121,8 @@ fn render(message: &Message) -> Option<(bool, String)> {
             | ContentBlock::External(_)
             | ContentBlock::Hook(_)
             | ContentBlock::Settings(_)
-            | ContentBlock::Cache(_) => {
+            | ContentBlock::Cache(_)
+            | ContentBlock::Machine(_) => {
                 continue;
             }
         }

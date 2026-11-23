@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use crate::evolution::{Evolving, Step};
 use crate::external::ExternalBlock;
 use crate::names::{self, UnknownName};
-use crate::{CacheEvent, HookNotice, SettingsChange};
+use crate::{CacheEvent, HookNotice, MachineLoad, SettingsChange};
 use crate::{MessageId, ThreadId, Timestamp, TurnId};
 
 /// Quem fala numa mensagem.
@@ -81,13 +81,17 @@ pub enum ContentBlock {
     /// Um evento do cache do prompt: uma quebra ou uma falta esperada (J15, J36, J42 do grill do
     /// M5). Também é só para a pessoa.
     Cache(CacheEvent),
+    /// Uma mudança no nível de uso da máquina (K28 do grill do M5b): os recursos fora do `ok`,
+    /// ou a volta ao normal. Também é só para a pessoa: o agente recebe a linha `<machine-load>`
+    /// à parte.
+    Machine(MachineLoad),
 }
 
 impl ContentBlock {
     /// Se o bloco chega ao modelo: os avisos de hook, de settings e de cache são só para a pessoa.
     pub const fn reaches_model(&self) -> bool {
         match self {
-            Self::Hook(_) | Self::Settings(_) | Self::Cache(_) => false,
+            Self::Hook(_) | Self::Settings(_) | Self::Cache(_) | Self::Machine(_) => false,
             Self::Text { .. }
             | Self::Thinking(_)
             | Self::ToolUse { .. }
@@ -129,7 +133,8 @@ pub enum Reasoning {
 /// Versões: a v1 era a lista de blocos solta; a v2 põe a lista em `blocks`; a v3 diz em `format`
 /// de que API veio cada raciocínio; a v4 aceita os blocos `external` de um agente externo; a v5
 /// aceita os blocos `hook` dos avisos de hook; a v6 aceita os blocos `settings` dos avisos de
-/// mudança nas settings; a v7 aceita os blocos `cache` dos eventos do cache do prompt.
+/// mudança nas settings; a v7 aceita os blocos `cache` dos eventos do cache do prompt; a v8
+/// aceita os blocos `machine` das mudanças no uso da máquina.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MessageContent {
     /// Os blocos, em ordem.
@@ -138,7 +143,7 @@ pub struct MessageContent {
 
 impl Evolving for MessageContent {
     const KIND: &'static str = "message_content";
-    const CURRENT: u32 = 7;
+    const CURRENT: u32 = 8;
     const STEPS: &'static [Step] = &[
         Step {
             from: 1,
@@ -163,6 +168,10 @@ impl Evolving for MessageContent {
         Step {
             from: 6,
             evolve: admit_cache_blocks,
+        },
+        Step {
+            from: 7,
+            evolve: admit_machine_blocks,
         },
     ];
 }
@@ -230,6 +239,14 @@ fn admit_settings_blocks(value: Value) -> Result<Value, String> {
 fn admit_cache_blocks(value: Value) -> Result<Value, String> {
     if !value.get("blocks").is_some_and(Value::is_array) {
         return Err("a v6 do conteúdo é um objeto com a lista de blocos em blocks".to_owned());
+    }
+    Ok(value)
+}
+
+/// v7 → v8: a forma não muda; a v8 só passa a aceitar os blocos `machine`.
+fn admit_machine_blocks(value: Value) -> Result<Value, String> {
+    if !value.get("blocks").is_some_and(Value::is_array) {
+        return Err("a v7 do conteúdo é um objeto com a lista de blocos em blocks".to_owned());
     }
     Ok(value)
 }

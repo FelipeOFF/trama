@@ -35,6 +35,7 @@ pub mod websocket;
 pub mod xprotect;
 
 pub mod fifo;
+pub mod machine;
 pub mod mcp;
 
 use std::fs;
@@ -213,6 +214,8 @@ fn options(server: &TestServer, dir: &Path, clock: &Arc<FixedClock>, keys: &Memo
         .with_home(dir.join("home"))
         .with_system_root(dir.join("sistema"))
         .with_key_source(keys.clone())
+        // Nenhum teste lê a máquina real: sem amostra escolhida, o monitor não mede nada.
+        .with_machine_sampler(machine::FakeMachine::default())
         .with_agent_environment([
             ("PATH", std::ffi::OsString::from("/usr/bin:/bin")),
             ("HOME", dir.join("home").into_os_string()),

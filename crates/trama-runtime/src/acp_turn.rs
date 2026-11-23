@@ -31,6 +31,7 @@ use crate::children::Children;
 use crate::claude_agent::model_option;
 use crate::external_redaction::ExternalRedaction;
 use crate::lease;
+use crate::machine::MachineNotices;
 use crate::owner;
 use crate::references;
 use crate::reply::Reply;
@@ -64,6 +65,7 @@ pub async fn run(
             redaction,
             child_redactions: HashMap::new(),
             reported: None,
+            machine: None,
         }
         .run(agent),
     )
@@ -109,6 +111,8 @@ struct AcpTurn {
     child_redactions: HashMap<SessionId, ExternalRedaction>,
     /// O uso que o agente informou no turno (J25).
     reported: Option<AgentUsage>,
+    /// Os avisos do monitor da máquina para o turno, depois que ele se registra.
+    machine: Option<Arc<MachineNotices>>,
 }
 
 impl AcpTurn {
@@ -142,6 +146,17 @@ impl AcpTurn {
             left_out,
             wants_server,
         } = self.prepare(&agent).await?;
+        // Num turno ACP, o Trama não monta os resultados das tools do agente: só a pessoa é
+        // avisada do uso da máquina (K28).
+        let machine = crate::machine::watch(
+            &self.inner,
+            self.turn.id,
+            place.checkout_root.clone(),
+            self.events.clone(),
+            false,
+        )
+        .await;
+        self.machine = Some(machine.notices());
         let session = match self.open(&agent, &place, wants_server).await? {
             Ok(session) => session,
             Err(closed) => return Ok(closed),
@@ -312,6 +327,7 @@ impl AcpTurn {
             } else {
                 final_state(end.outcome)
             };
+            self.record_machine().await?;
             // A resposta gravada é a que o turno mostrou, já redigida, e não a crua do agente.
             self.reply.close(self.reply.content().to_vec(), state).await
         }
@@ -395,6 +411,7 @@ impl AcpTurn {
 
     /// Fecha o turno antes de o agente receber o prompt.
     async fn finish(&self, outcome: Outcome) -> Result<TurnOutcome, RuntimeError> {
+        self.record_machine().await?;
         let closed = self.reply.close(Vec::new(), final_state(outcome)).await?;
         Ok(TurnOutcome { turn: closed })
     }
@@ -527,6 +544,7 @@ impl AcpTurn {
                 },
                 _ = batch.tick() => {
                     self.reply.flush().await?;
+                    self.record_machine().await?;
                     self.children.flush().await;
                 }
             }
@@ -605,6 +623,15 @@ impl AcpTurn {
         self.children.parent_event(&event).await;
         self.reply.apply(event.clone());
         let _ = self.events.send(TurnEvent::External(event));
+    }
+
+    /// Grava no transcript as mudanças de nível da máquina que ele ainda não tem, só para a
+    /// pessoa (K28).
+    async fn record_machine(&self) -> Result<(), RuntimeError> {
+        match &self.machine {
+            Some(notices) => crate::machine::save(&self.inner.db, &self.turn, None, notices).await,
+            None => Ok(()),
+        }
     }
 
     /// O agente do turno: o provider do modelo dele.

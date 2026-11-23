@@ -109,6 +109,8 @@ pub struct Inner {
     pub files: FileIndexes,
     /// As conexões do processo com os ambientes remotos e onde achar o que elas usam (J31).
     pub remotes: crate::environments::Remotes,
+    /// O monitor do uso da máquina do processo (K26).
+    pub machine: crate::machine::Machine,
 }
 
 /// O workspace aberto num diretório.
@@ -236,6 +238,7 @@ impl Runtime {
                 sessions: Sessions::default(),
                 files: FileIndexes::new(options.file_index),
                 remotes,
+                machine: crate::machine::Machine::new(options.machine_sampler),
             }),
         })
     }
