@@ -603,6 +603,79 @@ async fn a_live_session_opened_before_the_environments_is_resumed_with_trama_env
     assert!(!error && resumed.starts_with("retomada\n"), "{resumed}");
 }
 
+/// Um valor do `.env` de um repositório do workspace no checkout remoto.
+const REPOSITORY_VALUE: &str = "valor-do-repositorio-api-789";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn trama_env_redacts_the_remote_env_of_each_repository_and_follows_a_new_path() {
+    let scene = Scene::new(vec![], true, json!({})).await;
+    let api = scene.env.project().join("api");
+    fs::create_dir_all(&api).unwrap();
+    let initialized = std::process::Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&api)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .status()
+        .unwrap();
+    assert!(initialized.success());
+    scene
+        .env
+        .runtime
+        .open_workspace(scene.env.project())
+        .await
+        .unwrap();
+    fs::create_dir_all(scene.remote().join("api")).unwrap();
+    fs::write(
+        scene.remote().join("api").join(".env"),
+        format!("STRIPE_KEY={REPOSITORY_VALUE}\n"),
+    )
+    .unwrap();
+    let moved = scene.fakes.remote_home().join("novo");
+    fs::create_dir_all(&moved).unwrap();
+    fs::write(moved.join("onde.txt"), "no caminho novo\n").unwrap();
+    let script = calling(
+        stdio_handshake().new_session("sess-1", &[model_option("default")]),
+        "terminal",
+        json!({"command": "cat api/.env"}),
+        &scene.record(1),
+    );
+    scene.fake.script([calling(
+        script,
+        "terminal",
+        json!({"command": "cat onde.txt"}),
+        &scene.record(2),
+    )]);
+    let thread = scene
+        .completed(scene.start(claude("Rode em @vps")).await)
+        .await;
+    scene
+        .env
+        .runtime
+        .set_environment_path(
+            scene.env.project(),
+            &name("vps"),
+            &moved.display().to_string(),
+        )
+        .await
+        .unwrap();
+
+    scene
+        .completed(scene.again(thread, claude("De novo em @vps")).await)
+        .await;
+
+    let (first, error) = called(&scene.record(1));
+    assert!(!error, "{first}");
+    assert!(
+        first.contains("STRIPE_KEY=[redacted:STRIPE_KEY]"),
+        "{first}"
+    );
+    assert!(!first.contains(REPOSITORY_VALUE), "{first}");
+    assert!(!scene.transcript(thread).contains(REPOSITORY_VALUE));
+    let (second, error) = called(&scene.record(2));
+    assert!(!error && second.starts_with("no caminho novo"), "{second}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn outside_a_cited_turn_a_call_fails_and_an_uncited_environment_lists_the_accepted_ones() {
     let scene = Scene::new(vec![], true, json!({})).await;

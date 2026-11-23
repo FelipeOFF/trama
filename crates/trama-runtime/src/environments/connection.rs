@@ -255,19 +255,47 @@ impl Runtime {
     }
 
     /// A conexão deste processo com o ambiente: a aberta, ou uma nova. Cada processo abre uma
-    /// sessão só com cada ambiente, sobre a conexão mestra.
+    /// sessão só com cada ambiente, sobre a conexão mestra. Num checkout de um workspace, o
+    /// `initialize` leva os repositórios que um turno nele enxerga, como na conferência.
     pub async fn environment_connection(
         &self,
         dir: impl Into<PathBuf>,
         name: &EnvironmentName,
     ) -> Result<Arc<Connection>, RuntimeError> {
-        let (settings, environment) = self.declared_environment(dir, name).await?;
+        let dir = dir.into();
+        let (settings, environment) = self.declared_environment(dir.clone(), name).await?;
+        let repositories = match self.existing_workspace(dir).await? {
+            Some(opened) => self.repository_paths(opened.checkout.id).await?,
+            None => Vec::new(),
+        };
+        self.connection_for(&settings, &environment, repositories)
+            .await
+    }
+
+    /// A conexão deste processo com o ambiente para o `initialize` que as settings dão agora, com
+    /// estes repositórios: a aberta, quando ela foi aberta com o mesmo `initialize`, ou uma nova,
+    /// que substitui a que ficou velha, como depois de um caminho novo, de uma redação nova ou de
+    /// outro checkout. Toda conexão com um ambiente passa por aqui.
+    pub(super) async fn connection_for(
+        &self,
+        settings: &Settings,
+        environment: &Environment,
+        repositories: Vec<String>,
+    ) -> Result<Arc<Connection>, RuntimeError> {
+        let mut params = self.initialize_params(settings, environment).await?;
+        params.repositories = repositories;
+        let name = environment.name.as_str();
         let mut open = self.inner.remotes.open.lock().await;
-        if let Some(connection) = open.get(name.as_str()) {
-            return Ok(Arc::clone(connection));
+        if let Some(connection) = open.get(name) {
+            if *connection.params() == params {
+                return Ok(Arc::clone(connection));
+            }
+            if let Some(stale) = open.remove(name) {
+                stale.shutdown().await;
+            }
         }
-        let connection = Arc::new(self.connect(&settings, &environment).await?);
-        open.insert(name.to_string(), Arc::clone(&connection));
+        let connection = Arc::new(self.connect_with(environment, params).await?);
+        open.insert(name.to_owned(), Arc::clone(&connection));
         drop(open);
         Ok(connection)
     }
@@ -336,19 +364,9 @@ impl Runtime {
         Ok((settings, environment))
     }
 
-    /// Abre o transporte com a credencial do ambiente, envia o binário e começa a sessão.
-    async fn connect(
-        &self,
-        settings: &Settings,
-        environment: &Environment,
-    ) -> Result<Connection, RuntimeError> {
-        let params = self.initialize_params(settings, environment).await?;
-        self.connect_with(environment, params).await
-    }
-
     /// Abre o transporte com a credencial do ambiente, envia o binário e começa a sessão com o
     /// `initialize` em `params`.
-    pub(super) async fn connect_with(
+    async fn connect_with(
         &self,
         environment: &Environment,
         params: InitializeParams,
@@ -469,6 +487,7 @@ impl Runtime {
             },
             // Sem caminho do checkout, o cliente parte do home do lado de lá.
             root: environment.path.clone().unwrap_or_default().into(),
+            // Os repositórios do checkout entram em `connection_for`.
             repositories: Vec::new(),
             redaction,
             env: environment.env.clone(),

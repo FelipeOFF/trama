@@ -389,7 +389,15 @@ impl Runtime {
             .db
             .run(move |db| Ok(db.checkout(checkout)?.root))
             .await?;
-        let connection = self.environment_connection(root, name).await?;
+        let (settings, environment) = self.declared_environment(root, name).await?;
+        // Sem o caminho do checkout, a sessão partiria do home do lado de lá (R07).
+        if environment.path.is_none() {
+            return Err(super::preflight::missing_path(name));
+        }
+        let repositories = self.repository_paths(checkout).await?;
+        let connection = self
+            .connection_for(&settings, &environment, repositories)
+            .await?;
         let found: SearchResult = connection
             .call(
                 method::FILES_SEARCH,
@@ -411,23 +419,41 @@ impl Runtime {
     }
 
     /// Os ambientes do turno, dos que ele gravou: com a conexão deste processo com cada remoto
-    /// citado, a aberta pela conferência ou uma nova. Um turno sem registro, como o que a fila
-    /// abriu, fica só no `@localmachine`.
+    /// citado, a aberta pela conferência ou uma nova, com o `initialize` que as settings e o
+    /// checkout da thread dão agora. Um turno sem registro fica só no `@localmachine`.
     pub(crate) async fn turn_environments(
         &self,
         turn: &Turn,
     ) -> Result<TurnEnvironments, RuntimeError> {
         let (id, thread) = (turn.id, turn.thread_id);
-        let (recorded, root) = self
+        let (recorded, checkout, root) = self
             .inner
             .db
-            .run(move |db| Ok((db.turn_environments(id)?, db.thread_scope(thread)?.root)))
+            .run(move |db| {
+                let checkout = db.thread(thread)?.checkout_id;
+                Ok((
+                    db.turn_environments(id)?,
+                    checkout,
+                    db.thread_scope(thread)?.root,
+                ))
+            })
             .await?;
         let Some(recorded) = recorded else {
             return Ok(TurnEnvironments::default());
         };
         let mut cited = Vec::new();
         let mut connections = HashMap::new();
+        // As settings, os ambientes e os repositórios do checkout são lidos uma vez por turno, e só
+        // quando ele cita um remoto.
+        let declared = if recorded
+            .environments
+            .iter()
+            .any(|name| name != LOCAL_MACHINE)
+        {
+            self.turn_declarations(root, checkout).await
+        } else {
+            Err(String::new())
+        };
         for name in &recorded.environments {
             if name == LOCAL_MACHINE {
                 cited.push(TurnEnvironment::Local);
@@ -436,10 +462,18 @@ impl Runtime {
             let Ok(parsed) = name.parse::<EnvironmentName>() else {
                 continue;
             };
-            let connection = self
-                .environment_connection(root.clone(), &parsed)
-                .await
-                .map_err(|error| error.to_string());
+            let connection = match &declared {
+                Ok((settings, found, repositories)) => match found.named(parsed.as_str()) {
+                    Some(environment) => self
+                        .connection_for(settings, environment, repositories.clone())
+                        .await
+                        .map_err(|error| error.to_string()),
+                    None => {
+                        Err(RuntimeError::UnknownEnvironment { name: name.clone() }.to_string())
+                    }
+                },
+                Err(error) => Err(error.clone()),
+            };
             connections.insert(name.clone(), connection);
             cited.push(TurnEnvironment::Named(parsed));
         }
@@ -448,6 +482,22 @@ impl Runtime {
             recorded.divergences,
             connections,
         ))
+    }
+
+    /// As settings do checkout, os ambientes declarados nelas e os repositórios que o turno
+    /// enxerga, ou o erro de lê-los, como as tools o mostram.
+    async fn turn_declarations(
+        &self,
+        root: std::path::PathBuf,
+        checkout: CheckoutId,
+    ) -> Result<(crate::Settings, super::Environments, Vec<String>), String> {
+        let read = async {
+            let (settings, workspace) = self.environment_settings(root).await?;
+            let found = super::environments(&self.inner, &settings, workspace.as_ref()).await?;
+            let repositories = self.repository_paths(checkout).await?;
+            Ok::<_, RuntimeError>((settings, found, repositories))
+        };
+        read.await.map_err(|error| error.to_string())
     }
 }
 

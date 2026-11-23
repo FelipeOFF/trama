@@ -109,19 +109,13 @@ impl Runtime {
         let name = &environment.name;
         let locals = self.local_repositories(checkout).await?;
         let connection = self
-            .fresh_connection(settings, environment, &locals)
+            .connection_for(settings, environment, relatives(&locals))
             .await?;
         if let Some(warning) = connection.initialized().await.warning {
             seen.warnings.push(login_warning(name, &warning));
         }
         let Some(path) = environment.path.as_deref() else {
-            return Err(check_failed(
-                name,
-                format!(
-                    "o workspace não tem caminho no ambiente; rode `trama env path {name} \
-                     <caminho>` com o caminho do checkout do workspace lá"
-                ),
-            ));
+            return Err(missing_path(name));
         };
         let checked = self
             .check_checkout(&connection, name, path, &locals, seen)
@@ -154,35 +148,13 @@ impl Runtime {
         Ok(())
     }
 
-    /// A conexão deste processo com o ambiente, refeita quando o `initialize` que as settings dão
-    /// agora não é mais o da sessão aberta, como depois de um caminho novo.
-    async fn fresh_connection(
+    /// Os caminhos relativos dos repositórios que um turno no checkout enxerga, fora o da raiz,
+    /// como o `initialize` os leva.
+    pub(super) async fn repository_paths(
         &self,
-        settings: &Settings,
-        environment: &Environment,
-        locals: &[Local],
-    ) -> Result<Arc<Connection>, RuntimeError> {
-        let mut params = self.initialize_params(settings, environment).await?;
-        params.repositories = locals
-            .iter()
-            .map(|local| local.relative.clone())
-            .filter(|relative| !relative.is_empty())
-            .collect();
-        let name = environment.name.as_str();
-        let mut open = self.inner.remotes.open.lock().await;
-        if let Some(connection) = open.get(name) {
-            if *connection.params() == params {
-                return Ok(Arc::clone(connection));
-            }
-            let stale = open.remove(name);
-            if let Some(stale) = stale {
-                stale.shutdown().await;
-            }
-        }
-        let connection = Arc::new(self.connect_with(environment, params).await?);
-        open.insert(name.to_owned(), Arc::clone(&connection));
-        drop(open);
-        Ok(connection)
+        checkout: CheckoutId,
+    ) -> Result<Vec<String>, RuntimeError> {
+        Ok(relatives(&self.local_repositories(checkout).await?))
     }
 
     /// Os repositórios do workspace que um turno no checkout enxerga, com a pasta de cada um no
@@ -219,12 +191,7 @@ impl Runtime {
         seen: &mut Preflight,
     ) -> Result<(), RuntimeError> {
         let mut asked = vec![String::new()];
-        asked.extend(
-            locals
-                .iter()
-                .map(|local| local.relative.clone())
-                .filter(|relative| !relative.is_empty()),
-        );
+        asked.extend(relatives(locals));
         let status: GitStatusResult = connection
             .call(
                 method::GIT_STATUS,
@@ -327,6 +294,26 @@ fn compare(
         ));
     }
     Ok(())
+}
+
+/// Os caminhos relativos dos repositórios, sem o da raiz.
+fn relatives(locals: &[Local]) -> Vec<String> {
+    locals
+        .iter()
+        .map(|local| local.relative.clone())
+        .filter(|relative| !relative.is_empty())
+        .collect()
+}
+
+/// O erro do ambiente sem o caminho do checkout do workspace.
+pub(super) fn missing_path(name: &EnvironmentName) -> RuntimeError {
+    check_failed(
+        name,
+        format!(
+            "o workspace não tem caminho no ambiente; rode `trama env path {name} <caminho>` com o \
+             caminho do checkout do workspace lá"
+        ),
+    )
 }
 
 /// O erro de uma conferência que falhou, com o ambiente.

@@ -809,6 +809,29 @@ async fn the_fuzzy_search_runs_in_an_environment_and_gives_its_links_while_at_st
     assert!(!sent.contains("worktree://"), "{sent}");
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn the_fuzzy_search_in_an_environment_without_the_checkout_path_fails_without_connecting() {
+    let scene = Scene::with(|_| {
+        json!({ "environments": {
+            "vps": { "kind": "ssh", "destination": "ana@vps" },
+            "outra": { "kind": "ssh", "destination": "ana@outra" },
+            "sem": { "kind": "ssh", "destination": "ana@sem" },
+        } })
+    })
+    .await;
+    let before = scene.fakes.calls("ssh").len();
+
+    let error = scene
+        .env
+        .runtime
+        .search_environment_files(scene.checkout, &name("sem"), "id_ed25519", 5)
+        .await
+        .unwrap_err();
+
+    assert!(error.to_string().contains("trama env path sem"), "{error}");
+    assert_eq!(scene.fakes.calls("ssh").len(), before);
+}
+
 /// Um modelo da Anthropic sem o beta de compactação e com a janela pequena: a compactação da
 /// thread nele é por resumo.
 const WITHOUT_NATIVE: &str = "claude-haiku-4-5";
