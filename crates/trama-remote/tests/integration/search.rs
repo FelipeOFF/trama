@@ -3,7 +3,7 @@
 
 use serde_json::json;
 
-use crate::common::Fixture;
+use crate::common::{Fixture, PATIENCE, Remote};
 
 #[tokio::test]
 async fn the_search_ranks_the_files_the_gitignore_does_not_ignore() {
@@ -64,17 +64,66 @@ async fn the_search_resolves_the_query_as_a_reference() {
     assert_eq!(ambiguous["matches"].as_array().unwrap().len(), 2);
 }
 
+/// Os caminhos que a busca acha para a consulta.
+async fn found(remote: &mut Remote, query: &str) -> Vec<String> {
+    let result = remote.call("files/search", json!({"query": query})).await;
+    result["matches"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|found| found["path"].as_str().unwrap().to_owned())
+        .collect()
+}
+
 #[tokio::test]
-async fn a_new_file_shows_in_the_next_search() {
+async fn a_file_the_trama_creates_or_removes_shows_in_the_next_search() {
     let fixture = Fixture::new();
     fixture.write("a.txt", "");
+    fixture.write("velho.txt", "");
     let mut remote = fixture.initialized(fixture.params()).await;
-    remote.call("files/search", json!({"query": "novo"})).await;
+    assert_eq!(found(&mut remote, "novo").await, Vec::<String>::new());
 
-    fixture.write("novo.txt", "");
-    let result = remote.call("files/search", json!({"query": "novo"})).await;
+    let created = remote
+        .tool(
+            "files/edit",
+            json!({"path": "novo.txt", "edits": [{"old_string": "", "new_string": "oi\n"}]}),
+        )
+        .await;
+    let removed = remote
+        .tool(
+            "files/patch",
+            json!("*** Begin Patch\n*** Delete File: velho.txt\n*** End Patch"),
+        )
+        .await;
 
-    assert_eq!(result["matches"][0]["path"], "novo.txt", "{result}");
+    assert_eq!(created["is_error"], false, "{created}");
+    assert_eq!(removed["is_error"], false, "{removed}");
+    assert_eq!(found(&mut remote, "novo").await, ["novo.txt"]);
+    assert_eq!(found(&mut remote, "velho").await, Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn the_index_is_built_once_per_session_and_a_file_written_outside_waits_for_the_refresh() {
+    let fixture = Fixture::new();
+    fixture.write("a.txt", "");
+    let mut lasting = fixture.initialized(fixture.params()).await;
+    let mut params = fixture.params();
+    params["file_index_refresh_secs"] = json!(1);
+    let mut refreshed = fixture.initialized(params).await;
+    assert_eq!(found(&mut lasting, "fora").await, Vec::<String>::new());
+    assert_eq!(found(&mut refreshed, "fora").await, Vec::<String>::new());
+
+    fixture.write("fora.txt", "");
+
+    assert_eq!(found(&mut lasting, "fora").await, Vec::<String>::new());
+    let deadline = tokio::time::Instant::now() + PATIENCE;
+    while found(&mut refreshed, "fora").await.is_empty() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "o índice não foi refeito"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
 }
 
 #[tokio::test]

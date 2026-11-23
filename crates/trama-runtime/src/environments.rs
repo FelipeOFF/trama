@@ -66,6 +66,9 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 /// O padrão de `keepalive_interval`.
 const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(15);
 
+/// O padrão de `file_index_refresh`.
+const FILE_INDEX_REFRESH: Duration = Duration::from_secs(5 * 60);
+
 /// O padrão de `docker_command`.
 const DOCKER_COMMAND: &str = "docker";
 
@@ -184,6 +187,8 @@ pub struct Environment {
     pub connect_timeout: Duration,
     /// De quanto em quanto tempo a mestra SSH confere que o host ainda responde.
     pub keepalive_interval: Duration,
+    /// Por quanto tempo o índice dos caminhos do checkout no ambiente vale antes de ser refeito.
+    pub file_index_refresh: Duration,
     /// O caminho do checkout do workspace atual no ambiente, quando há um.
     pub path: Option<String>,
     /// O arquivo de settings da camada mais forte que declara o ambiente.
@@ -206,6 +211,7 @@ impl fmt::Debug for Environment {
             .field("login_timeout", &self.login_timeout)
             .field("connect_timeout", &self.connect_timeout)
             .field("keepalive_interval", &self.keepalive_interval)
+            .field("file_index_refresh", &self.file_index_refresh)
             .field("path", &self.path)
             .field("file", &self.file)
             .field("host_key", &self.host_key)
@@ -275,6 +281,7 @@ struct Declaration {
     login_timeout: Option<String>,
     connect_timeout: Option<String>,
     keepalive_interval: Option<String>,
+    file_index_refresh: Option<String>,
 }
 
 /// Os nomes dos ambientes que as settings declaram: os que têm algum campo além do `paths`.
@@ -417,6 +424,10 @@ pub(crate) async fn environments(
             keepalive_interval: duration(
                 declaration.keepalive_interval.as_deref(),
                 KEEPALIVE_INTERVAL,
+            ),
+            file_index_refresh: duration(
+                declaration.file_index_refresh.as_deref(),
+                FILE_INDEX_REFRESH,
             ),
             path,
             host_key,

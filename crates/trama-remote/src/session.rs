@@ -27,6 +27,7 @@ use trama_tools::terminal::{self, Shell};
 use trama_tools::{CancellationToken, Context, Output};
 
 use crate::environment::{self, lookup};
+use crate::file_index::{self, FileIndex};
 use crate::rpc::{self, internal, invalid_params};
 use crate::{executable, git, search};
 
@@ -51,6 +52,8 @@ pub struct Session {
     sources: RedactionSources,
     redactions: Redactions,
     disk: DiskSources,
+    /// O índice dos caminhos do checkout, do `files/search`.
+    index: Arc<FileIndex>,
 }
 
 // O ambiente dos comandos guarda os segredos do login: o Debug mostra só os nomes.
@@ -130,6 +133,7 @@ impl Session {
             environment: resolved.source,
             warning: resolved.warning,
         };
+        let root_for_index = root.clone();
         let session = Self {
             root,
             dirs,
@@ -138,6 +142,12 @@ impl Session {
             sources: params.redaction.sources,
             redactions,
             disk: DiskSources::default(),
+            index: FileIndex::start(
+                root_for_index,
+                params
+                    .file_index_refresh_secs
+                    .map_or(file_index::REFRESH, Duration::from_secs),
+            ),
         };
         Ok((session, result))
     }
@@ -193,11 +203,11 @@ impl Session {
                     .await
             }
             method::FILES_EDIT => {
-                self.file(method, params, cancel, trama_tools::edit_file::run)
+                self.edit(method, params, cancel, trama_tools::edit_file::run)
                     .await
             }
             method::FILES_PATCH => {
-                self.file(method, params, cancel, trama_tools::apply_patch::run)
+                self.edit(method, params, cancel, trama_tools::apply_patch::run)
                     .await
             }
             method::TERMINAL_RUN => self.terminal(params, cancel).await,
@@ -244,12 +254,34 @@ impl Session {
         cancel: CancellationToken,
         run: fn(Value, &Context) -> Output,
     ) -> Result<Value, Error> {
+        to_value(&result(self.output(method, params, cancel, run).await?))
+    }
+
+    /// Uma tool que grava arquivos: os que ela criou ou removeu entram ou saem do índice da busca.
+    async fn edit(
+        &self,
+        method: &str,
+        params: Value,
+        cancel: CancellationToken,
+        run: fn(Value, &Context) -> Output,
+    ) -> Result<Value, Error> {
+        let output = self.output(method, params, cancel, run).await?;
+        self.index.touched(&output.touched).await;
+        to_value(&result(output))
+    }
+
+    async fn output(
+        &self,
+        method: &str,
+        params: Value,
+        cancel: CancellationToken,
+        run: fn(Value, &Context) -> Output,
+    ) -> Result<Output, Error> {
         let params: ToolParams = rpc::params(method, params)?;
         let context = self.context(cancel);
-        let output = tokio::task::spawn_blocking(move || run(params.input, &context))
+        tokio::task::spawn_blocking(move || run(params.input, &context))
             .await
-            .map_err(|error| internal(error.to_string()))?;
-        to_value(&result(output))
+            .map_err(|error| internal(error.to_string()))
     }
 
     /// O terminal sem sandbox, no ambiente dos comandos.
@@ -266,12 +298,12 @@ impl Session {
 
     async fn search(&self, params: Value) -> Result<Value, Error> {
         let params: SearchParams = rpc::params(method::FILES_SEARCH, params)?;
-        let root = self.root.clone();
-        let found = tokio::task::spawn_blocking(move || search::search(&root, &params))
+        let index = self
+            .index
+            .get()
             .await
-            .map_err(|error| internal(error.to_string()))?
             .map_err(|error| internal(format!("o checkout não se leu: {error}")))?;
-        to_value(&found)
+        to_value(&search::search(&index, &params))
     }
 
     async fn git_status(&self, params: Value) -> Result<Value, Error> {

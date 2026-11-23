@@ -502,6 +502,7 @@ impl Runtime {
             redaction,
             env: environment.env.clone(),
             login_timeout_secs: Some(environment.login_timeout.as_secs()),
+            file_index_refresh_secs: Some(environment.file_index_refresh.as_secs()),
         })
     }
 }

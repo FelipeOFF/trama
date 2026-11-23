@@ -8,6 +8,7 @@
 
 mod environment;
 mod executable;
+mod file_index;
 mod git;
 mod panics;
 mod rpc;

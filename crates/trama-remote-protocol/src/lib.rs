@@ -165,6 +165,10 @@ pub struct InitializeParams {
     /// (`environments.<nome>.login_timeout`); sem ele, 30.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub login_timeout_secs: Option<u64>,
+    /// Por quantos segundos o índice dos caminhos do `files/search` vale antes de ser refeito
+    /// (`environments.<nome>.file_index_refresh`); sem ele, 300.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_index_refresh_secs: Option<u64>,
 }
 
 // Os valores de `env` vêm do cofre: o Debug mostra só os nomes, e o que o carrega, como o cliente
@@ -181,6 +185,7 @@ impl std::fmt::Debug for InitializeParams {
             .field("redaction", &self.redaction)
             .field("env", &env)
             .field("login_timeout_secs", &self.login_timeout_secs)
+            .field("file_index_refresh_secs", &self.file_index_refresh_secs)
             .finish()
     }
 }
@@ -377,6 +382,7 @@ mod debug_tests {
             redaction: super::RedactionConfig::default(),
             env: [("API_TOKEN".to_owned(), "valor-do-cofre-123".to_owned())].into(),
             login_timeout_secs: None,
+            file_index_refresh_secs: None,
         };
 
         let shown = format!("{params:?}");

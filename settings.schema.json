@@ -597,6 +597,13 @@
           "default": "15s",
           "description": "Em quanto tempo uma conexão SSH com um host que não responde falha, como o `ConnectTimeout` do `ssh`: a conferência antes do turno falha, e uma reconexão no meio do turno desiste. Vale na próxima conexão."
         },
+        "file_index_refresh": {
+          "type": ["string", "null"],
+          "pattern": "^[0-9]*[1-9][0-9]*[smhdw]([0-9]+[smhdw])*$",
+          "x-form": "uma duração maior que zero, como `5m` ou `30s`, com as unidades `s`, `m`, `h`, `d` e `w`",
+          "default": "5m",
+          "description": "Por quanto tempo o índice dos caminhos do checkout no ambiente, o da busca de arquivos do `@`, vale antes de ser refeito. O `trama-remote` monta o índice uma vez por sessão, em segundo plano depois de abrir, e o guarda na memória; um arquivo que o Trama cria ou apaga entra ou sai dele na hora, e o que muda fora do Trama aparece quando o prazo passa. Vale na próxima sessão."
+        },
         "keepalive_interval": {
           "type": ["string", "null"],
           "pattern": "^[0-9]*[1-9][0-9]*[smhdw]([0-9]+[smhdw])*$",

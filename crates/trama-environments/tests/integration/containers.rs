@@ -23,6 +23,7 @@ fn params(home: &str) -> InitializeParams {
         redaction: RedactionConfig::default(),
         env: BTreeMap::default(),
         login_timeout_secs: None,
+        file_index_refresh_secs: None,
     }
 }
 
