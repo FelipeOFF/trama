@@ -25,6 +25,7 @@ mod form;
 mod hooks;
 mod interrupts;
 mod keys;
+mod machine_load;
 mod mcp;
 mod output;
 mod plugins;

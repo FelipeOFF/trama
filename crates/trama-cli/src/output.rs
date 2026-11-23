@@ -205,6 +205,10 @@ impl<O: Write, E: Write> Output<O, E> {
                     crate::cache_event::describe(event)
                 ));
             }
+            TurnEvent::MachineLoad(load) => {
+                self.close_line();
+                self.note(crate::machine_load::describe(load));
+            }
             TurnEvent::SecretWithheld { warning }
             | TurnEvent::EnvironmentNotice { notice: warning } => {
                 self.close_line();
