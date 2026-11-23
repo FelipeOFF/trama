@@ -129,6 +129,17 @@ impl Agent {
         self.current().init.info.version.clone()
     }
 
+    /// Se o processo atual do agente anuncia o transporte stdio do MCP: no v1, todo agente o fala.
+    pub fn announces_mcp_stdio(&self) -> bool {
+        Transports::of(&self.current().init).stdio()
+    }
+
+    /// Se o processo atual do agente retoma uma sessão por `session/resume`: o do ACP v1 não
+    /// retoma, e cada reabertura abre uma sessão nova (H35).
+    pub fn resumes_sessions(&self) -> bool {
+        self.current().v1().is_none()
+    }
+
     /// A versão do ACP que o processo atual do agente negociou (H35).
     pub fn protocol(&self) -> crate::Protocol {
         self.current().protocol()
@@ -208,6 +219,7 @@ impl Agent {
             }
         }
         session.config_rejections = Arc::new(rejections);
+        session.mcp_servers = Arc::new(carried(&setup.mcp_servers, &left_out));
         session.mcp_left_out = Arc::new(left_out);
         Ok(session)
     }
@@ -254,6 +266,7 @@ impl Agent {
             }
         }
         session.config_rejections = Arc::new(rejections);
+        session.mcp_servers = Arc::new(carried(&setup.mcp_servers, &left_out));
         session.mcp_left_out = Arc::new(left_out);
         Ok(session)
     }
@@ -323,6 +336,7 @@ impl Agent {
         drop(settings);
         match resumed {
             Ok(mut session) => {
+                session.mcp_servers = Arc::new(carried(&setup.mcp_servers, &left_out));
                 session.mcp_left_out = Arc::new(left_out);
                 Ok(session)
             }
@@ -448,3 +462,13 @@ fn accepts_initial_config(process: &Process) -> bool {
 
 /// O erro do ACP v2 para uma sessão que o agente não conhece.
 const SESSION_NOT_FOUND: i32 = -32002;
+
+/// Os nomes dos servidores da sessão que foram ao agente: os que não ficaram de fora.
+fn carried(servers: &[crate::McpServer], left_out: &[crate::McpLeftOut]) -> Vec<String> {
+    servers
+        .iter()
+        .map(crate::McpServer::name)
+        .filter(|name| !left_out.iter().any(|out| out.name() == *name))
+        .map(str::to_owned)
+        .collect()
+}

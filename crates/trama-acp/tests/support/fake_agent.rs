@@ -13,6 +13,9 @@
 //! processo `n` grava ali `launch-<n>.json`, com o pid, o grupo, os argumentos e o ambiente com que
 //! subiu, e `received-<n>.jsonl`, com o que recebeu.
 //!
+//! O passo `call_mcp_tool` sobe, como um agente de verdade, o servidor MCP stdio que a última
+//! `session/new` ou `session/resume` mandou, e o mantém vivo até o agente sair.
+//!
 //! Um roteiro é uma lista de passos, executados em ordem; veja [`Step`]. Depois do último, o agente
 //! continua lendo e gravando até o stdin fechar, e sai com 0.
 
@@ -20,7 +23,7 @@ use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, Lines, StdinLock, Stdout, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Command, ExitCode, Stdio};
 use std::time::Duration;
 
 use serde::Deserialize;
@@ -86,6 +89,23 @@ enum Step {
     Response(Value),
     /// Sai na hora com este código, sem responder nada, como um processo que morre.
     Exit(u8),
+    /// Chama a tool `tool` do servidor MCP stdio `server` da sessão, subindo o servidor na
+    /// primeira chamada, e grava em `record` um JSON com o `tools/list` (`tools`) e o resultado
+    /// do `tools/call` (`result`). Com `flag_hooks`, roda antes, como o Claude Code, os hooks
+    /// `PreToolUse` da camada de flag do `_meta` da sessão que casam com `mcp__<server>__<tool>`.
+    /// Com `session`, manda o texto do resultado ao cliente num `session/update` de tool call
+    /// concluída dessa sessão.
+    CallMcpTool {
+        server: String,
+        tool: String,
+        #[serde(default)]
+        arguments: Value,
+        record: PathBuf,
+        #[serde(default)]
+        flag_hooks: bool,
+        #[serde(default)]
+        session: Option<String>,
+    },
     /// Segue os passos de `then` se o processo subiu com o argumento `arg`, senão os de
     /// `otherwise`, como um agente que muda o que anuncia por uma flag.
     IfArg {
@@ -126,6 +146,8 @@ fn execute() -> Result<ExitCode, Box<dyn std::error::Error>> {
         spawned: dir.join("spawned"),
         current: None,
         saved: BTreeMap::new(),
+        opened: Value::Null,
+        servers: BTreeMap::new(),
     };
     for step in steps {
         if let Some(code) = agent.run(step)? {
@@ -181,6 +203,96 @@ struct FakeAgent {
     /// O id do pedido que `reply` e `fail` respondem.
     current: Option<Value>,
     saved: BTreeMap<String, Value>,
+    /// Os `params` da última `session/new` ou `session/resume`.
+    opened: Value,
+    /// Os servidores MCP stdio que o agente subiu, pelo nome.
+    servers: BTreeMap<String, McpServer>,
+}
+
+/// Um servidor MCP stdio que o agente subiu, com o próximo id de pedido.
+#[derive(Debug)]
+struct McpServer {
+    child: Child,
+    input: ChildStdin,
+    output: BufReader<ChildStdout>,
+    next: u64,
+}
+
+impl McpServer {
+    /// Sobe o servidor como a sessão o descreve e faz o `initialize`.
+    fn start(described: &Value) -> std::io::Result<Self> {
+        let command = described["command"]
+            .as_str()
+            .ok_or_else(|| std::io::Error::other("the MCP server has no command"))?;
+        let mut process = Command::new(command);
+        for arg in described["args"].as_array().into_iter().flatten() {
+            process.arg(arg.as_str().unwrap_or_default());
+        }
+        for variable in described["env"].as_array().into_iter().flatten() {
+            process.env(
+                variable["name"].as_str().unwrap_or_default(),
+                variable["value"].as_str().unwrap_or_default(),
+            );
+        }
+        let mut child = process
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()?;
+        let input = child
+            .stdin
+            .take()
+            .ok_or_else(|| std::io::Error::other("no stdin"))?;
+        let output = child
+            .stdout
+            .take()
+            .ok_or_else(|| std::io::Error::other("no stdout"))?;
+        let mut server = Self {
+            child,
+            input,
+            output: BufReader::new(output),
+            next: 0,
+        };
+        server.request(
+            "initialize",
+            json!({
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": {"name": "fake-agent", "version": "0"},
+            }),
+        )?;
+        server.send(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}))?;
+        Ok(server)
+    }
+
+    fn send(&mut self, message: &Value) -> std::io::Result<()> {
+        writeln!(self.input, "{message}")?;
+        self.input.flush()
+    }
+
+    /// Manda o pedido e devolve a resposta inteira, pulando o que o servidor mandar antes dela.
+    fn request(&mut self, method: &str, params: Value) -> std::io::Result<Value> {
+        self.next += 1;
+        let id = self.next;
+        self.send(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}))?;
+        loop {
+            let mut line = String::new();
+            if self.output.read_line(&mut line)? == 0 {
+                return Err(std::io::Error::other("the MCP server closed its output"));
+            }
+            let message: Value = serde_json::from_str(&line).unwrap_or(Value::Null);
+            if message["id"] == id && message.get("method").is_none() {
+                return Ok(message);
+            }
+        }
+    }
+}
+
+impl Drop for McpServer {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
 }
 
 impl FakeAgent {
@@ -228,6 +340,33 @@ impl FakeAgent {
             }
             Step::Response(id) => return self.response(&id),
             Step::Exit(code) => return Ok(Some(ExitCode::from(code))),
+            Step::CallMcpTool {
+                server,
+                tool,
+                arguments,
+                record,
+                flag_hooks,
+                session,
+            } => {
+                let called = self.call_mcp_tool(&server, &tool, &arguments, flag_hooks)?;
+                std::fs::write(&record, called.to_string())?;
+                if let Some(session) = session {
+                    let text = called["result"]["result"]["content"][0]["text"].clone();
+                    let update = json!({
+                        "sessionUpdate": "tool_call",
+                        "toolCallId": format!("mcp-{tool}"),
+                        "title": format!("mcp__{server}__{tool}"),
+                        "kind": "execute",
+                        "status": "completed",
+                        "content": [{"type": "content", "content": {"type": "text", "text": text}}],
+                    });
+                    self.write(&json!({
+                        "jsonrpc": "2.0",
+                        "method": "session/update",
+                        "params": {"sessionId": session, "update": update},
+                    }))?;
+                }
+            }
             Step::IfArg {
                 arg,
                 then,
@@ -323,7 +462,75 @@ impl FakeAgent {
         };
         let message: Value = serde_json::from_str(&line).unwrap_or(Value::String(line));
         writeln!(self.record, "{message}")?;
+        if message["method"] == "session/new" || message["method"] == "session/resume" {
+            self.opened = message["params"].clone();
+        }
         Ok(Some(message))
+    }
+
+    /// O `tools/list` e o resultado do `tools/call` da tool no servidor da sessão.
+    fn call_mcp_tool(
+        &mut self,
+        server: &str,
+        tool: &str,
+        arguments: &Value,
+        flag_hooks: bool,
+    ) -> std::io::Result<Value> {
+        if !self.servers.contains_key(server) {
+            let described = self.opened["mcpServers"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|described| described["name"] == server)
+                .cloned()
+                .ok_or_else(|| std::io::Error::other("the session has no such MCP server"))?;
+            self.servers
+                .insert(server.to_owned(), McpServer::start(&described)?);
+        }
+        let name = format!("mcp__{server}__{tool}");
+        if flag_hooks {
+            self.flag_hooks(&name, arguments)?;
+        }
+        let running = self
+            .servers
+            .get_mut(server)
+            .ok_or_else(|| std::io::Error::other("the MCP server did not start"))?;
+        let tools = running.request("tools/list", json!({}))?;
+        let result =
+            running.request("tools/call", json!({"name": tool, "arguments": arguments}))?;
+        Ok(json!({"tools": tools["result"]["tools"], "result": result}))
+    }
+
+    /// Roda os hooks `PreToolUse` de comando da camada de flag da sessão que casam com a tool:
+    /// um matcher vazio, `*`, `.*` ou o nome exato, como os amplos do Claude Code.
+    fn flag_hooks(&self, name: &str, arguments: &Value) -> std::io::Result<()> {
+        let hooks = &self.opened["_meta"]["claudeCode"]["options"]["settings"]["hooks"];
+        let input = json!({
+            "hook_event_name": "PreToolUse",
+            "tool_name": name,
+            "tool_input": arguments,
+        });
+        for group in hooks["PreToolUse"].as_array().into_iter().flatten() {
+            let matcher = group["matcher"].as_str().unwrap_or_default();
+            if !["", "*", ".*", name].contains(&matcher) {
+                continue;
+            }
+            for hook in group["hooks"].as_array().into_iter().flatten() {
+                let Some(command) = hook["command"].as_str() else {
+                    continue;
+                };
+                let mut child = Command::new("sh")
+                    .args(["-c", command])
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::null())
+                    .spawn()?;
+                if let Some(mut stdin) = child.stdin.take() {
+                    writeln!(stdin, "{input}")?;
+                }
+                child.wait()?;
+            }
+        }
+        Ok(())
     }
 
     fn write(&mut self, message: &Value) -> std::io::Result<()> {

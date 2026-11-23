@@ -35,6 +35,7 @@ pub struct Session {
     mailbox: Arc<crate::session_events::Mailbox>,
     pub(crate) config_rejections: Arc<Vec<Error>>,
     pub(crate) mcp_left_out: Arc<Vec<crate::McpLeftOut>>,
+    pub(crate) mcp_servers: Arc<Vec<String>>,
 }
 
 /// O que muda na sessão enquanto ela vive, compartilhado entre os clones dela.
@@ -62,6 +63,7 @@ impl Session {
             mailbox,
             config_rejections: Arc::new(Vec::new()),
             mcp_left_out: Arc::new(Vec::new()),
+            mcp_servers: Arc::new(Vec::new()),
         }
     }
 
@@ -106,6 +108,12 @@ impl Session {
     /// cada um com o motivo.
     pub fn mcp_left_out(&self) -> &[crate::McpLeftOut] {
         &self.mcp_left_out
+    }
+
+    /// Os nomes dos servidores MCP que a sessão levou ao agente no `session/new` ou no
+    /// `session/resume` que a abriu, na ordem.
+    pub fn mcp_servers(&self) -> &[String] {
+        &self.mcp_servers
     }
 
     /// Muda uma config option da sessão com `session/set_config_option` (G10).
