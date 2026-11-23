@@ -69,8 +69,14 @@ pub struct Context {
     /// Raiz comum de reserva das edições, inclusive entre a thread do workspace e as dos
     /// repositórios internos. Não amplia o acesso a caminhos, limitado por `root`.
     pub workspace_root: PathBuf,
-    /// A raiz do checkout, de onde saem os caminhos relativos.
+    /// A raiz do checkout, de onde saem os caminhos relativos. Num workspace virtual, a pasta
+    /// gerenciada, que só tem os membros.
     pub root: PathBuf,
+    /// Os membros do workspace virtual, numa thread na raiz dele (K33): um caminho começa pelo
+    /// apelido de um membro (`api/src/x.rs`) ou é absoluto dentro de um. Vazio fora dele.
+    pub members: Vec<path::Member>,
+    /// Onde o terminal começa, quando não é a raiz: o membro principal (K34).
+    pub start: Option<PathBuf>,
     /// O conjunto de redação do momento, com que as tools de arquivo leem o arquivo redigido
     /// para trocar os marcadores do modelo pelo valor (J38).
     pub redactions: Redactions,

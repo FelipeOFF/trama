@@ -71,7 +71,7 @@ pub fn summary(input: &Value) -> String {
 pub fn run(input: Value, context: &Context) -> Output {
     let file = input["path"]
         .as_str()
-        .and_then(|shown| path::resolve(&context.root, shown).ok());
+        .and_then(|shown| path::resolve_in(context, shown).ok());
     match read(input, context) {
         Ok(shown) => {
             let touched = file.into_iter().map(|file| file.real).collect();
@@ -83,7 +83,7 @@ pub fn run(input: Value, context: &Context) -> Output {
 
 fn read(input: Value, context: &Context) -> Result<String, String> {
     let input: Input = parse(input)?;
-    let file = path::resolve(&context.root, &input.path)?;
+    let file = path::resolve_in(context, &input.path)?;
     let bytes = file.read(&file.real).map_err(|error| match error.kind() {
         io::ErrorKind::IsADirectory => format!(
             "`{}` is a directory; use list_directory to see what it holds.",

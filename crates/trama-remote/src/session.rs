@@ -259,6 +259,8 @@ impl Session {
         Context {
             workspace_root: self.root.clone(),
             root: self.root.clone(),
+            members: Vec::new(),
+            start: None,
             redactions: self.redactions.clone(),
             cancel,
         }

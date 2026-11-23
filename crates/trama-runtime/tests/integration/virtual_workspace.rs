@@ -10,10 +10,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use common::{Env, TestServer};
+use common::anthropic::{message_end, message_start, text_block};
+use common::{Env, Reply, TestServer, finish, tool_use_block};
 use serde_json::{Value, json};
-use trama_core::WorkspaceKind;
-use trama_runtime::{MemberWarning, VirtualWorkspace};
+use trama_core::{ContentBlock, StopReason, ThreadId, TurnState, WorkspaceKind};
+use trama_runtime::{MemberWarning, Prompt, SANDBOX_SETTING, VirtualWorkspace};
 
 /// Um repositório git com um commit.
 pub fn repo(path: &Path) {
@@ -157,4 +158,207 @@ async fn a_refused_member_comes_back_as_a_warning_with_the_reason() {
         "{:?}",
         created.warnings
     );
+}
+
+/// O resultado gravado de cada chamada da thread, pelo id.
+fn answers(env: &Env, thread: ThreadId) -> Vec<(String, String, bool)> {
+    let transcript = env.other_connection().load_transcript(thread).unwrap();
+    transcript
+        .turns
+        .iter()
+        .flat_map(|record| &record.messages)
+        .flat_map(|message| &message.content)
+        .filter_map(|block| match block {
+            ContentBlock::ToolResult {
+                tool_use_id,
+                content,
+                is_error,
+            } => Some((tool_use_id.clone(), content.clone(), *is_error)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn answer<'a>(answers: &'a [(String, String, bool)], id: &str) -> (&'a str, bool) {
+    answers.iter().find(|(call, _, _)| call == id).map_or_else(
+        || panic!("a chamada {id} não tem resultado: {answers:?}"),
+        |(_, content, error)| (content.as_str(), *error),
+    )
+}
+
+/// Roda um turno numa thread nova na raiz do workspace virtual, com `trama` como principal, em
+/// que o modelo faz as chamadas dadas, `(id, tool, input)`, numa resposta só.
+async fn turn(
+    env: &Env,
+    server: &TestServer,
+    created: &VirtualWorkspace,
+    calls: &[(&str, &str, Value)],
+) -> ThreadId {
+    let blocks: String = calls
+        .iter()
+        .enumerate()
+        .map(|(index, (id, name, input))| tool_use_block(index, id, name, input))
+        .collect();
+    server.reply(Reply::sse(
+        message_start("msg_1", 10) + &blocks + &message_end("tool_use", 5),
+    ));
+    server.reply(Reply::sse(
+        message_start("msg_2", 10) + &text_block(0, &["Pronto."]) + &message_end("end_turn", 1),
+    ));
+    let primary = env
+        .other_connection()
+        .members(created.opened.workspace.id)
+        .unwrap()
+        .into_iter()
+        .find(|member| member.alias == "trama")
+        .unwrap()
+        .checkout;
+    let handle = env
+        .runtime
+        .start_thread_with_primary(
+            created.opened.checkout.id,
+            Some(primary),
+            Prompt::text("Oi"),
+        )
+        .await
+        .unwrap();
+    let thread = handle.thread();
+    let (_, outcome) = finish(handle).await;
+    assert_eq!(
+        outcome.turn.state,
+        TurnState::Completed {
+            stop: StopReason::EndTurn
+        }
+    );
+    thread
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_virtual_thread_reads_edits_lists_and_searches_every_member_by_alias_or_absolute_path() {
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    let members = Members::new(&env);
+    fs::write(members.trama.join("README.md"), "trama agulha\n").unwrap();
+    fs::create_dir_all(members.api.join("src")).unwrap();
+    fs::write(members.api.join("src/x.rs"), "fn agulha() {}\n").unwrap();
+    let outside = fs::canonicalize(env.dir.path()).unwrap().join("fora.txt");
+    fs::write(&outside, "agulha de fora\n").unwrap();
+    let created = create(&env, &members).await;
+
+    let thread = turn(
+        &env,
+        &server,
+        &created,
+        &[
+            ("read", "read_file", json!({ "path": "trama/README.md" })),
+            (
+                "absolute",
+                "read_file",
+                json!({ "path": members.api.join("src/x.rs") }),
+            ),
+            (
+                "edit",
+                "edit_file",
+                json!({ "path": "api/src/x.rs", "edits": [{ "old_string": "fn agulha() {}", "new_string": "fn agulha() { 1 }" }] }),
+            ),
+            ("list", "list_directory", json!({ "path": "." })),
+            ("grep", "grep", json!({ "pattern": "agulha", "output_mode": "files" })),
+            ("outside", "read_file", json!({ "path": outside })),
+            ("escape", "read_file", json!({ "path": "trama/../../fora.txt" })),
+        ],
+    )
+    .await;
+
+    let answers = answers(&env, thread);
+    let (read, failed) = answer(&answers, "read");
+    assert!(!failed && read.contains("trama agulha"), "{read}");
+    let (absolute, failed) = answer(&answers, "absolute");
+    assert!(!failed && absolute.contains("fn agulha"), "{absolute}");
+    let (edit, failed) = answer(&answers, "edit");
+    assert!(!failed, "{edit}");
+    assert_eq!(
+        fs::read_to_string(members.api.join("src/x.rs")).unwrap(),
+        "fn agulha() { 1 }\n"
+    );
+    let (list, failed) = answer(&answers, "list");
+    assert!(!failed, "{list}");
+    assert_eq!(list, "api/\ntrama/\n");
+    let (grep, failed) = answer(&answers, "grep");
+    assert!(!failed, "{grep}");
+    assert!(grep.contains("api/src/x.rs"), "{grep}");
+    assert!(grep.contains("trama/README.md"), "{grep}");
+    assert!(!grep.contains("fora"), "{grep}");
+    for refused in ["outside", "escape"] {
+        let (content, failed) = answer(&answers, refused);
+        assert!(failed, "{content}");
+        assert!(content.contains("outside the members"), "{content}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_terminal_starts_in_the_primary_member_and_reaches_the_others_by_alias() {
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    let members = Members::new(&env);
+    let created = create(&env, &members).await;
+
+    let thread = turn(
+        &env,
+        &server,
+        &created,
+        &[(
+            "pwd",
+            "terminal",
+            json!({ "command": "pwd -P; cd api >/dev/null && pwd -P" }),
+        )],
+    )
+    .await;
+
+    let answers = answers(&env, thread);
+    let (shown, failed) = answer(&answers, "pwd");
+    assert!(!failed, "{shown}");
+    let expected = format!("{}\n{}", members.trama.display(), members.api.display());
+    assert!(shown.contains(&expected), "{shown}");
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread")]
+async fn the_sandbox_writes_in_every_member_and_nowhere_else() {
+    let server = TestServer::start().await;
+    let scratch = tempfile::tempdir().unwrap();
+    let temp = fs::canonicalize(scratch.path()).unwrap();
+    let env = Env::with(&server, move |options| {
+        options
+            .with_temp_dir(temp)
+            .with_setting(SANDBOX_SETTING, json!(true))
+    })
+    .await;
+    let members = Members::new(&env);
+    let outside = fs::canonicalize(env.dir.path()).unwrap().join("fora");
+    fs::create_dir_all(&outside).unwrap();
+    let created = create(&env, &members).await;
+    let command = format!(
+        "echo a > {api}/a.txt; echo b > {trama}/b.txt; echo c > {outside}/c.txt",
+        api = members.api.display(),
+        trama = members.trama.display(),
+        outside = outside.display(),
+    );
+
+    turn(
+        &env,
+        &server,
+        &created,
+        &[("write", "terminal", json!({ "command": command }))],
+    )
+    .await;
+
+    assert_eq!(
+        fs::read_to_string(members.api.join("a.txt")).unwrap(),
+        "a\n"
+    );
+    assert_eq!(
+        fs::read_to_string(members.trama.join("b.txt")).unwrap(),
+        "b\n"
+    );
+    assert!(!outside.join("c.txt").exists());
 }

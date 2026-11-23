@@ -29,6 +29,8 @@ fn local(root: &Path, run: fn(Value, &Context) -> Output, input: Value) -> Outpu
     let context = Context {
         workspace_root: root.to_path_buf(),
         root: root.to_path_buf(),
+        members: Vec::new(),
+        start: None,
         redactions: Redactions::new(),
         cancel: CancellationToken::new(),
     };

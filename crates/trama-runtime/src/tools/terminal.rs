@@ -2,7 +2,7 @@
 //! ambiente do comando, o home, o maior tempo e o sandbox (H13), que só vale aqui.
 
 use std::ffi::{OsStr, OsString};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde_json::Value;
@@ -145,7 +145,17 @@ fn sandboxed(context: &ToolContext, command: Command) -> Result<Command, String>
     if !terminal.settings.sandbox {
         return Ok(command);
     }
-    let (program, args) = Policy::new(&context.root, &terminal.temp, terminal.home.as_deref())
+    // Num workspace virtual, o comando grava em todos os membros e em nada fora deles (K33).
+    let roots: Vec<&Path> = if context.members.is_empty() {
+        vec![context.root.as_path()]
+    } else {
+        context
+            .members
+            .iter()
+            .map(|member| member.root.as_path())
+            .collect()
+    };
+    let (program, args) = Policy::for_roots(&roots, &terminal.temp, terminal.home.as_deref())
         .wrap(
             std::env::consts::OS,
             &command.program,

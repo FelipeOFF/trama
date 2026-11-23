@@ -34,7 +34,10 @@ fn grep_does_not_read_a_walked_file_or_ancestor_replaced_with_an_external_symlin
         let mut found = Found::new(OutputMode::Lines, 50);
         found.search(&target, &file, &regex);
 
-        assert_eq!(found.shown(&target, "secret"), "No matches for `secret`.");
+        assert_eq!(
+            found.shown(std::slice::from_ref(&target), "secret"),
+            "No matches for `secret`."
+        );
     }
 }
 
@@ -65,7 +68,7 @@ fn grep_expansion_does_not_read_a_matched_file_or_ancestor_replaced_with_an_exte
             symlink(outside.join("data.rs"), &target.real).unwrap();
         }
 
-        let shown = found.shown(&target, "needle");
+        let shown = found.shown(std::slice::from_ref(&target), "needle");
         assert!(shown.contains("2:    needle();"), "{shown}");
         assert!(!shown.contains("secret"), "{shown}");
     }
@@ -87,7 +90,7 @@ fn grep_expansion_uses_the_original_checkout_after_its_path_is_replaced() {
     fs::rename(&root, dir.path().join("old-checkout")).unwrap();
     symlink(&outside, &root).unwrap();
 
-    let shown = found.shown(&target, "needle");
+    let shown = found.shown(std::slice::from_ref(&target), "needle");
     assert!(shown.contains("fn original"), "{shown}");
     assert!(shown.contains("2:    needle();"), "{shown}");
     assert!(!shown.contains("secret"), "{shown}");
@@ -111,7 +114,8 @@ fn grep_expansion_does_not_wait_for_a_matched_file_replaced_with_a_fifo() {
     );
     let (sent, received) = mpsc::channel();
     let reader = std::thread::spawn(move || {
-        sent.send(found.shown(&target, "needle")).unwrap();
+        sent.send(found.shown(std::slice::from_ref(&target), "needle"))
+            .unwrap();
     });
     // Folgado para a máquina carregada: só a leitura presa num escritor passa disso.
     let result = received.recv_timeout(Duration::from_secs(60));

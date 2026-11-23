@@ -105,11 +105,11 @@ fn edit(input: Value, context: &Context) -> Result<Output, String> {
     let Some(first) = input.edits.first() else {
         return Err("`edits` is empty; give at least one edit.".to_owned());
     };
-    let file = path::writable(&context.root, &input.path)?;
+    let file = path::writable_in(context, &input.path)?;
     let creating = first.old_string.is_empty();
     let current = current_text(&file, &input.path)?;
     let markers = Markers::new(&context.redactions, current.as_deref().unwrap_or_default())
-        .in_checkout(&context.root);
+        .in_checkout(&file.root);
     let edits = input
         .edits
         .iter()

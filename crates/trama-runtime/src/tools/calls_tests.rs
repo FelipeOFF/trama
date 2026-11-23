@@ -98,6 +98,8 @@ async fn calls() -> (tempfile::TempDir, Calls) {
     let context = ToolContext {
         workspace_root: root.clone(),
         root,
+        members: Vec::new(),
+        start: None,
         pages: Pages::new(db, turn.thread_id, turn.id),
         instructions: NestedInstructions::default(),
         cancel: CancellationToken::new(),

@@ -43,6 +43,10 @@ pub struct TurnContext {
     pub tools: Arc<ToolSet>,
     /// A raiz do checkout da thread.
     pub root: PathBuf,
+    /// Os membros do workspace virtual, numa thread na raiz dele (K33).
+    pub members: Vec<trama_tools::path::Member>,
+    /// Onde o terminal começa: o membro principal, num workspace virtual (K34).
+    pub start: Option<PathBuf>,
     pub workspace_root: PathBuf,
     /// A raiz do workspace de onde vêm as settings da thread, se o banco a tem.
     pub settings_root: Option<PathBuf>,
@@ -81,6 +85,8 @@ impl TurnContext {
         ToolContext {
             workspace_root: self.workspace_root.clone(),
             root: self.root.clone(),
+            members: self.members.clone(),
+            start: self.start.clone(),
             pages: Pages::new(self.inner.db.clone(), self.turn.thread_id, self.turn.id),
             instructions: self.instructions.clone(),
             cancel: CancellationToken::new(),

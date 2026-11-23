@@ -148,7 +148,8 @@ async fn rounds(
         environments: environments.with_events(events.clone()),
         settings,
     };
-    let (context, system, settings) = start(inner, turn, &model, begun, cancel, events).await?;
+    let (context, system, settings) =
+        Box::pin(start(inner, turn, &model, begun, cancel, events)).await?;
     Box::pin(follow_rounds(
         context,
         model,
@@ -375,15 +376,17 @@ async fn start(
     events: mpsc::UnboundedSender<TurnEvent>,
 ) -> Result<(TurnContext, SystemPrompt, TurnSettings), RuntimeError> {
     let (thread, id) = (turn.thread_id, turn.id);
-    let (root, settings_root) = inner
+    let (scope, settings_root) = inner
         .db
         .write(thread, move |db, version| {
             db.advance_turn(id, TurnState::Streaming, None, version)?;
             let workspace = db.thread(thread)?.workspace_id;
-            let root = db.thread_scope(thread)?.root;
-            Ok((root, db.workspace_root(workspace)?))
+            let scope = db.thread_scope(thread)?;
+            Ok((scope, db.workspace_root(workspace)?))
         })
         .await?;
+    let (members, start) = crate::tools::members_of(&scope);
+    let root = scope.root;
     let workspace_root = settings_root.clone().unwrap_or_else(|| root.clone());
     owner::read_queue(&inner, &turn, &events).await?;
     let mcp::TurnMcp {
@@ -417,6 +420,8 @@ async fn start(
         cancel,
         events,
         root,
+        members,
+        start,
         workspace_root,
         settings_root,
         instructions,

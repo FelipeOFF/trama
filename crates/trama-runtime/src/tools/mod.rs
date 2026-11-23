@@ -103,6 +103,10 @@ pub struct ToolContext {
     pub workspace_root: PathBuf,
     /// A raiz do checkout da thread, de onde saem os caminhos relativos.
     pub root: PathBuf,
+    /// Os membros do workspace virtual, numa thread na raiz dele (K33).
+    pub members: Vec<trama_tools::path::Member>,
+    /// Onde o terminal começa: o membro principal, num workspace virtual (K34).
+    pub start: Option<PathBuf>,
     /// Os arquivos de instrução aninhados que as tools anexam ao que leem ou editam (H16).
     pub instructions: NestedInstructions,
     /// As saídas longas guardadas na thread.
@@ -124,6 +128,23 @@ pub struct ToolContext {
     pub environments: Arc<crate::environments::TurnEnvironments>,
 }
 
+/// Os membros que as tools enxergam e onde o terminal começa, pelo escopo da thread: nada fora
+/// de um workspace virtual.
+pub fn members_of(
+    scope: &trama_db::ThreadScope,
+) -> (Vec<trama_tools::path::Member>, Option<PathBuf>) {
+    let members = scope
+        .members
+        .iter()
+        .map(|member| trama_tools::path::Member {
+            alias: member.alias.clone(),
+            root: member.root.clone(),
+        })
+        .collect();
+    let start = scope.primary().map(|member| member.root.clone());
+    (members, start)
+}
+
 impl ToolContext {
     /// O que as tools do `trama-tools` enxergam da chamada: o checkout, a redação e o
     /// cancelamento.
@@ -131,6 +152,8 @@ impl ToolContext {
         trama_tools::Context {
             workspace_root: self.workspace_root.clone(),
             root: self.root.clone(),
+            members: self.members.clone(),
+            start: self.start.clone(),
             redactions: self.redactions.clone(),
             cancel: self.cancel.clone(),
         }

@@ -58,7 +58,13 @@ pub fn run(input: Value, context: &Context) -> Output {
 
 fn list(input: Value, context: &Context) -> Result<String, String> {
     let input: Input = parse(input)?;
-    let folder = path::resolve(&context.root, &input.path)?;
+    if let Some(members) = path::members_at(context, &input.path)? {
+        return Ok(members.iter().fold(String::new(), |mut listed, member| {
+            let _ = writeln!(listed, "{}/", member.shown(&member.root));
+            listed
+        }));
+    }
+    let folder = path::resolve_in(context, &input.path)?;
     let children = folder.entries(&folder.real).map_err(|error| {
         if error.kind() == io::ErrorKind::NotADirectory {
             format!("`{}` is a file; use read_file to read it.", input.path)

@@ -115,15 +115,45 @@ pub async fn sync(
     root: &Path,
 ) -> Result<Vec<MemberWarning>, RuntimeError> {
     let members = members(inner, root)?;
-    inner
+    let (warnings, listed) = inner
         .db
         .run(move |db| {
             if db.workspace(workspace)?.kind != WorkspaceKind::Virtual {
-                return Ok(Vec::new());
+                return Ok((Vec::new(), None));
             }
-            db.set_members(workspace, &members)
+            let warnings = db.set_members(workspace, &members)?;
+            Ok((warnings, Some(db.members(workspace)?)))
         })
-        .await
+        .await?;
+    if let Some(listed) = listed {
+        link(root, &listed);
+    }
+    Ok(warnings)
+}
+
+/// Deixa na pasta gerenciada um link por membro, com o apelido, para o `cd <apelido>` do
+/// terminal chegar a ele pelo `CDPATH`, e tira os links de quem saiu. Um link que não pôde ser
+/// gravado só deixa o `cd` sem atalho.
+fn link(root: &Path, members: &[Member]) {
+    if let Ok(entries) = std::fs::read_dir(root) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let current = std::fs::read_link(&path).ok();
+            let wanted = members
+                .iter()
+                .find(|member| entry.file_name() == member.alias.as_str())
+                .map(|member| &member.root);
+            if current.is_some() && current.as_ref() != wanted {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
+    }
+    for member in members {
+        let path = root.join(&member.alias);
+        if std::fs::read_link(&path).ok().as_ref() != Some(&member.root) {
+            let _ = std::os::unix::fs::symlink(&member.root, &path);
+        }
+    }
 }
 
 /// Os membros que o arquivo de settings da raiz lista, com o `~/` trocado pela pasta home.

@@ -200,6 +200,8 @@ impl Call {
                 .clone()
                 .unwrap_or_else(|| place.root.clone()),
             root: place.root.clone(),
+            members: Vec::new(),
+            start: None,
             instructions: NestedInstructions::default(),
             pages: Pages::new(inner.db.clone(), thread, turn.id),
             cancel: self.cancel.clone(),

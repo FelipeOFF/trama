@@ -156,7 +156,7 @@ fn plan(text: &str, context: &Context) -> Result<Vec<Change>, String> {
             section => vec![section.path().to_owned()],
         };
         for path in paths {
-            let file = path::writable(&context.root, &path)?;
+            let file = path::writable_in(context, &path)?;
             if !touched.insert(file.real) {
                 return Err(format!(
                     "`{path}` appears in more than one section; put all its changes in one."
@@ -172,14 +172,14 @@ fn change(section: Section, context: &Context) -> Result<Change, String> {
     match section {
         Section::Add { path, lines } => added(context, &path, &lines),
         Section::Delete { path } => {
-            let file = path::writable(&context.root, &path)?;
+            let file = path::writable_in(context, &path)?;
             read(&file, &path)?;
             Ok(Change::Remove { file })
         }
         Section::Update { path, to, chunks } => {
-            let file = path::writable(&context.root, &path)?;
+            let file = path::writable_in(context, &path)?;
             let current = read(&file, &path)?;
-            let markers = Markers::new(&context.redactions, &current).in_checkout(&context.root);
+            let markers = Markers::new(&context.redactions, &current).in_checkout(&file.root);
             let chunks = restored(&markers, &path, &chunks)?;
             // Os trechos já trazem os valores no lugar dos marcadores: um erro que cita uma linha
             // deles, como o `@@` que não casa, sai redigido pela própria tool.
@@ -208,7 +208,7 @@ fn change(section: Section, context: &Context) -> Result<Change, String> {
 /// dele não tem correspondência e recusa o patch (J38).
 fn added(context: &Context, path: &str, lines: &[String]) -> Result<Change, String> {
     let file = absent(context, path)?;
-    let markers = Markers::new(&context.redactions, "").in_checkout(&context.root);
+    let markers = Markers::new(&context.redactions, "").in_checkout(&file.root);
     let mut side = markers.side();
     let lines = lines
         .iter()
@@ -258,7 +258,7 @@ fn restored(
 
 /// Um caminho para um arquivo novo, que ainda não pode existir.
 fn absent(context: &Context, path: &str) -> Result<Resolved, String> {
-    let file = path::writable(&context.root, path)?;
+    let file = path::writable_in(context, path)?;
     if std::fs::symlink_metadata(&file.real).is_ok() {
         return Err(format!(
             "`{path}` already exists; change it with `*** Update File:` instead."

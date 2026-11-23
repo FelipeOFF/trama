@@ -158,25 +158,42 @@ pub struct Policy {
 impl Policy {
     /// A política de um comando no checkout `root`, com a pasta temporária `temp` e a pasta home,
     /// se há uma. Os caminhos ficam sem symlinks, como o sandbox os compara.
+    #[cfg(test)]
     pub fn new(root: &Path, temp: &Path, home: Option<&Path>) -> Self {
-        let root = real(root);
+        Self::for_roots(std::slice::from_ref(&root), temp, home)
+    }
+
+    /// Como [`Policy::new`], com a escrita em cada uma das raízes, como os membros de um
+    /// workspace virtual (K33), cada uma com o git dela protegido.
+    pub fn for_roots(roots: &[&Path], temp: &Path, home: Option<&Path>) -> Self {
         let mut policy = Self {
-            writable: vec![root.clone(), real(temp)],
-            protected: git_patterns(&format!("{}/(.*/)?\\.git", escaped(&root))).into(),
+            writable: vec![real(temp)],
+            protected: Vec::new(),
         };
-        let dot_git = root.join(".git");
-        if dot_git.is_dir() {
-            policy.protect_git_dir(&dot_git);
-        }
-        for git_dir in linked_git_dirs(&root) {
-            policy.protected.extend(git_patterns(&escaped(&git_dir)));
-            policy.protect_git_dir(&git_dir);
-            policy.writable.push(git_dir);
+        for root in roots {
+            policy.allow_root(&real(root));
         }
         if let Some(home) = home {
             policy.allow_caches(&real(home));
         }
         policy
+    }
+
+    /// Libera a escrita na raiz e no git real dela, com a config, os hooks e os attributes do git
+    /// protegidos.
+    fn allow_root(&mut self, root: &Path) {
+        self.writable.push(root.to_path_buf());
+        self.protected
+            .extend(git_patterns(&format!("{}/(.*/)?\\.git", escaped(root))));
+        let dot_git = root.join(".git");
+        if dot_git.is_dir() {
+            self.protect_git_dir(&dot_git);
+        }
+        for git_dir in linked_git_dirs(root) {
+            self.protected.extend(git_patterns(&escaped(&git_dir)));
+            self.protect_git_dir(&git_dir);
+            self.writable.push(git_dir);
+        }
     }
 
     /// Protege, num diretório git, o que as expressões por nome não alcançam: os diretórios dos
