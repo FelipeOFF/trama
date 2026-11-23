@@ -14,6 +14,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use serde::de::DeserializeOwned;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use trama_core::machine::{Levels, Thresholds};
@@ -60,29 +61,83 @@ impl Default for MachineSettings {
 }
 
 impl MachineSettings {
-    /// As settings do monitor; um valor do tipo errado é recusado com a chave dele.
-    pub fn read(settings: &Settings) -> Result<Self, SettingsError> {
+    /// As settings do monitor, chave a chave: uma chave ausente fica no padrão, e uma com o
+    /// valor do tipo errado fica no valor de `previous`, a última versão válida dela, com o
+    /// problema na lista. Uma chave que não vale não mexe nas outras.
+    pub fn read(settings: &Settings, previous: &Self) -> (Self, Vec<SettingsError>) {
         let defaults = Self::default();
-        let percent = |key: &str, default: f64| -> Result<f64, SettingsError> {
-            Ok(settings.get::<u32>(key)?.map_or(default, f64::from))
+        let mut keys = Keys {
+            settings,
+            problems: Vec::new(),
         };
-        let interval: Option<u64> = settings.get("machine.interval_ms")?;
-        Ok(Self {
-            monitor: settings.get("machine.monitor")?.unwrap_or(defaults.monitor),
+        let percent = |value: u32| f64::from(value);
+        let read = Self {
+            monitor: keys.get(
+                "machine.monitor",
+                |on: bool| on,
+                defaults.monitor,
+                previous.monitor,
+            ),
             thresholds: Thresholds {
-                limit_percent: percent("machine.limit_percent", defaults.thresholds.limit_percent)?,
-                warn_margin: percent(
+                limit_percent: keys.get(
+                    "machine.limit_percent",
+                    percent,
+                    defaults.thresholds.limit_percent,
+                    previous.thresholds.limit_percent,
+                ),
+                warn_margin: keys.get(
                     "machine.warn_margin_percent",
+                    percent,
                     defaults.thresholds.warn_margin,
-                )?,
-                disk_min_free_gib: percent(
+                    previous.thresholds.warn_margin,
+                ),
+                disk_min_free_gib: keys.get(
                     "machine.disk_min_free_gib",
+                    percent,
                     defaults.thresholds.disk_min_free_gib,
-                )?,
+                    previous.thresholds.disk_min_free_gib,
+                ),
             },
-            measure: settings.get("machine.measure")?.unwrap_or(defaults.measure),
-            interval: interval.map_or(defaults.interval, |ms| Duration::from_millis(ms.max(1))),
-        })
+            measure: keys.get(
+                "machine.measure",
+                |measure: Vec<MachineResource>| measure,
+                defaults.measure,
+                previous.measure.clone(),
+            ),
+            interval: keys.get(
+                "machine.interval_ms",
+                |ms: u64| Duration::from_millis(ms.max(1)),
+                defaults.interval,
+                previous.interval,
+            ),
+        };
+        (read, keys.problems)
+    }
+}
+
+/// A leitura das chaves do monitor, com os problemas das que não valem.
+struct Keys<'a> {
+    settings: &'a Settings,
+    problems: Vec<SettingsError>,
+}
+
+impl Keys<'_> {
+    /// O valor de `key` convertido, `default` sem a chave e `previous` com um valor que não vale.
+    fn get<T: DeserializeOwned, U>(
+        &mut self,
+        key: &str,
+        convert: impl FnOnce(T) -> U,
+        default: U,
+        previous: U,
+    ) -> U {
+        match self.settings.get::<T>(key) {
+            Ok(Some(value)) => convert(value),
+            Ok(None) => default,
+            Err(problem) => {
+                self.problems.push(problem);
+                previous
+            }
+        }
     }
 }
 
@@ -90,6 +145,8 @@ impl MachineSettings {
 pub struct Machine {
     sampler: Arc<dyn MachineSampler>,
     state: Mutex<Watching>,
+    /// A última versão válida de cada setting do monitor no processo.
+    settings: Mutex<MachineSettings>,
 }
 
 impl std::fmt::Debug for Machine {
@@ -119,6 +176,7 @@ impl Machine {
         Self {
             sampler,
             state: Mutex::default(),
+            settings: Mutex::default(),
         }
     }
 
@@ -274,14 +332,7 @@ pub async fn watch(
 /// Mede a máquina a cada intervalo, até o último turno sair.
 async fn monitor(inner: Arc<Inner>) {
     loop {
-        let settings = inner
-            .live_settings(None)
-            .map_err(|error| error.to_string())
-            .and_then(|settings| MachineSettings::read(&settings).map_err(|e| e.to_string()))
-            .unwrap_or_else(|error| {
-                tracing::warn!(%error, "machine monitor settings are invalid; using the defaults");
-                MachineSettings::default()
-            });
+        let settings = machine_settings(&inner);
         if settings.monitor {
             sample(&inner, &settings).await;
         } else {
@@ -292,6 +343,29 @@ async fn monitor(inner: Arc<Inner>) {
         }
         tokio::time::sleep(settings.interval).await;
     }
+}
+
+/// As settings do monitor agora: cada chave que não vale fica na última versão válida dela, e as
+/// outras valem como estão.
+fn machine_settings(inner: &Inner) -> MachineSettings {
+    let mut kept = inner
+        .machine
+        .settings
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    match inner.live_settings(None) {
+        Ok(settings) => {
+            let (read, problems) = MachineSettings::read(&settings, &kept);
+            for problem in problems {
+                tracing::warn!(%problem, "machine monitor setting rejected; keeping its last valid value");
+            }
+            *kept = read;
+        }
+        Err(error) => {
+            tracing::warn!(%error, "machine monitor settings are invalid; keeping the last valid ones");
+        }
+    }
+    kept.clone()
 }
 
 /// Uma amostra: mede, conta nos níveis e, se algum nível mudou, avisa os turnos abertos.

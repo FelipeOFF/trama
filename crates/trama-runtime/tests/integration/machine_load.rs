@@ -337,28 +337,30 @@ async fn a_turn_that_opens_under_load_gets_the_line_in_a_message_before_its_firs
 
 #[tokio::test(flavor = "multi_thread")]
 async fn with_the_monitor_off_nothing_is_measured_and_no_notice_leaves() {
-    let machine = Machine::with(
-        FakeMachine::memory(99.0),
-        &[("machine.monitor", json!(false))],
-    )
-    .await;
-    let releases = machine.script(1);
-    let handle = machine.env.start("Trabalhe").await;
-    machine.requested(0);
-    releases[0].notify_one();
-    machine.requested(1);
-    releases[1].notify_one();
+    // Uma outra chave `machine.*` que não vale fica no padrão dela e não religa o monitor.
+    for invalid in [None, Some(("machine.limit_percent", json!("alto")))] {
+        let settings: Vec<_> = std::iter::once(("machine.monitor", json!(false)))
+            .chain(invalid)
+            .collect();
+        let machine = Machine::with(FakeMachine::memory(99.0), &settings).await;
+        let releases = machine.script(1);
+        let handle = machine.env.start("Trabalhe").await;
+        machine.requested(0);
+        releases[0].notify_one();
+        machine.requested(1);
+        releases[1].notify_one();
 
-    let (events, outcome) = finish(handle).await;
+        let (events, outcome) = finish(handle).await;
 
-    assert_eq!(machine.machine.samples(), 0);
-    assert!(
-        !events
-            .iter()
-            .any(|event| matches!(event, TurnEvent::MachineLoad(_)))
-    );
-    let texts = machine.transcript_texts(outcome.turn.thread_id);
-    assert_eq!(results(&texts), vec!["     1\ta\n"]);
+        assert_eq!(machine.machine.samples(), 0);
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, TurnEvent::MachineLoad(_)))
+        );
+        let texts = machine.transcript_texts(outcome.turn.thread_id);
+        assert_eq!(results(&texts), vec!["     1\ta\n"]);
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
