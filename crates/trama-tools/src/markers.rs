@@ -154,6 +154,11 @@ fn named_hint(name: &str, source: Source, file: Option<&Path>) -> String {
             "`{name}` is a secret of the Trama vault, and it is not in the terminal environment \
              either: ask the person to add it where it is needed."
         ),
+        (Source::Provider, _) => format!(
+            "`{name}` is the credential of a model provider, and it does not reach the terminal \
+             environment: no command gets it on its own, so ask the person to provide it where \
+             it is needed."
+        ),
         (Source::Process, _) => format!(
             "`{name}` is an environment variable of the process: a terminal command gets it as \
              `${name}`."

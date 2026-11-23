@@ -360,10 +360,12 @@ impl Rules {
     }
 
     /// Se o valor com nome da fonte deixa de ser redigido: a fonte desligada ou, fora do cofre,
-    /// o nome liberado.
+    /// o nome liberado. Uma credencial de provider nunca deixa.
     pub(super) fn frees(&self, source: Source, name: &str) -> bool {
-        !self.covers(source)
-            || (source != Source::Vault && self.allowed.contains(&Allowed::Name(name.to_owned())))
+        source != Source::Provider
+            && (!self.covers(source)
+                || (source != Source::Vault
+                    && self.allowed.contains(&Allowed::Name(name.to_owned()))))
     }
 
     /// Os padrões que valem, na ordem de conferência: os embutidos e depois os da pessoa, sem os

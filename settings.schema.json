@@ -433,7 +433,7 @@
       "type": ["object", "null"],
       "x-scope": "instance_and_workspace",
       "additionalProperties": false,
-      "description": "A redação dos segredos no conteúdo da thread, que fica gravado e que o modelo lê, nos avisos de hook e nos avisos de mudança nas settings: um valor do cofre vira `[redacted:NOME]`, um trecho achado por um padrão de token vira `[redacted:<tipo>]` e a credencial de um provider vira `[redacted]`. Num trecho que duas regras pegam, vale o que começa antes e, entre os que começam juntos, o mais longo; num empate, o valor com nome vence o padrão. O valor nunca é gravado, e o transcript já gravado não é redigido de novo nem volta ao valor.",
+      "description": "A redação dos segredos no conteúdo da thread, que fica gravado e que o modelo lê, nos avisos de hook e nos avisos de mudança nas settings: um valor do cofre vira `[redacted:NOME]`, um trecho achado por um padrão de token vira `[redacted:<tipo>]` e a credencial de um provider vira `[redacted:NOME]`, com o nome da variável dela, mesmo com as fontes desligadas. Num trecho que duas regras pegam, vale o que começa antes e, entre os que começam juntos, o mais longo; num empate, o valor com nome vence o padrão. O valor nunca é gravado, e o transcript já gravado não é redigido de novo nem volta ao valor.",
       "properties": {
         "allow": {
           "type": ["array", "null"],
@@ -478,12 +478,12 @@
             "process_env": {
               "type": ["boolean", "null"],
               "default": true,
-              "description": "Redige as variáveis do ambiente do processo do Trama cujo nome é de segredo, pela mesma heurística de `redaction.sources.checkout_files`, cada uma como `[redacted:NOME]`, com o nome da variável: a saída de um `env` no terminal chega ao modelo com o `GITHUB_TOKEN` redigido. Um valor com menos de 8 caracteres não é redigido. As variáveis são lidas de novo no começo de cada turno e de cada envio."
+              "description": "Redige as variáveis do ambiente do processo do Trama cujo nome é de segredo, pela mesma heurística de `redaction.sources.checkout_files`, cada uma como `[redacted:NOME]`, com o nome da variável: a saída de um `env` no terminal chega ao modelo com o `GITHUB_TOKEN` redigido. Um valor com menos de 8 caracteres não é redigido. As variáveis são lidas de novo no começo de cada turno e de cada envio. Desligada, as credenciais de provider continuam redigidas."
             },
             "vault": {
               "type": ["boolean", "null"],
               "default": true,
-              "description": "Redige os valores do cofre, cada um como `[redacted:NOME]`, com o nome do segredo. Ligada, cada segredo continua com o próprio `secrets.<NOME>.redact`; desligada, nenhum valor do cofre é redigido dali em diante. A credencial de um provider continua `[redacted]` nos dois casos. O `env:NOME` de `redaction.allow` não vale para o cofre."
+              "description": "Redige os valores do cofre, cada um como `[redacted:NOME]`, com o nome do segredo. Ligada, cada segredo continua com o próprio `secrets.<NOME>.redact`; desligada, nenhum valor do cofre é redigido dali em diante. A credencial de um provider continua redigida nos dois casos. O `env:NOME` de `redaction.allow` não vale para o cofre."
             }
           }
         }

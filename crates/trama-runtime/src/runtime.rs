@@ -953,14 +953,15 @@ pub async fn refresh_redaction(inner: &Inner, checkout: CheckoutId) {
         .home
         .clone()
         .filter(|_| rules.covers(Source::CredentialFiles));
-    let (checkout_values, credentials) = tokio::task::spawn_blocking(move || {
+    let read_providers = inner.providers.credential_values();
+    let (checkout_values, credentials, provider) = tokio::task::spawn_blocking(move || {
         let checkout = if read_checkout {
             sources.checkout(&dirs)
         } else {
             Vec::new()
         };
         let credentials = home.map_or_else(Vec::new, |home| sources.credentials(&home));
-        (checkout, credentials)
+        (checkout, credentials, read_providers())
     })
     .await
     .unwrap_or_default();
@@ -970,6 +971,7 @@ pub async fn refresh_redaction(inner: &Inner, checkout: CheckoutId) {
         Vec::new()
     };
     let redactions = inner.secrets.redactions();
+    redactions.replace_source(Source::Provider, provider);
     redactions.replace_source_files(Source::Checkout, checkout_values);
     redactions.replace_source(Source::Process, process);
     redactions.replace_source_files(Source::CredentialFiles, credentials);

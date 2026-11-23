@@ -19,7 +19,10 @@ use common::xprotect;
 use common::{Env, KEY, Reply, TestServer, finish, tool_use_block};
 use serde_json::{Value, json};
 use trama_core::{StopReason, ThreadId, TurnState};
-use trama_runtime::{Prompt, RuntimeError, SettingsError, TurnEvent, TurnHandle};
+use trama_runtime::auth::{Auth, ProviderId};
+use trama_runtime::{
+    Instance, Options, Prompt, RuntimeError, SettingsError, TurnEvent, TurnHandle,
+};
 
 fn answer(text: &str) -> Reply {
     Reply::sse(message_start("msg_1", 10) + &text_block(0, &[text]) + &message_end("end_turn", 1))
@@ -621,6 +624,44 @@ async fn without_the_vault_source_its_values_stay_and_the_provider_credential_is
             assert!(kept.contains(&format!("desligado {VAULT_VALUE}")), "{kept}");
         }
         assert!(!kept.contains(KEY), "{kept}");
+    }
+}
+
+/// A chave que o `trama auth login` guardou para o `OpenRouter`, sem casar com os padrões.
+const STORED_KEY: &str = "chave-guardada-do-openrouter";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_provider_credentials_are_always_redacted_by_name_with_every_source_off() {
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    let options = Options::default()
+        .with_key_source(env.keys.clone())
+        .with_env(|_| None);
+    Auth::new(Instance::at(env.instance()), &options)
+        .store_key(&ProviderId::OpenRouter, STORED_KEY)
+        .await
+        .unwrap();
+    instance_settings(
+        &env,
+        &json!({ "redaction": {
+            "sources": {
+                "vault": false, "checkout_files": false, "process_env": false,
+                "credential_files": false, "patterns": false,
+            },
+            "allow": ["env:ANTHROPIC_API_KEY", "env:OPENROUTER_API_KEY"],
+        } }),
+    );
+    server.reply(terminal(&format!("echo {KEY} {STORED_KEY}")));
+    server.reply(answer("Pronto."));
+
+    let (_, outcome) = finish(env.start(&format!("as chaves {KEY} e {STORED_KEY}")).await).await;
+
+    let markers = [
+        "as chaves [redacted:ANTHROPIC_API_KEY] e [redacted:OPENROUTER_API_KEY]",
+        "echo [redacted:ANTHROPIC_API_KEY] [redacted:OPENROUTER_API_KEY]",
+    ];
+    for text in [transcript(&env, outcome.turn.thread_id), sent(&server)] {
+        assert_redacted(&text, &[KEY, STORED_KEY], &markers, &[]);
     }
 }
 

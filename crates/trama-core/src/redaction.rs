@@ -49,6 +49,10 @@ pub const PEM_HOLD: usize = 16 * 1024;
 pub enum Source {
     /// O cofre, com os valores que o 1Password e o ambiente deram aos segredos dele.
     Vault,
+    /// As credenciais dos providers: as variáveis de credencial do ambiente e as chaves que o
+    /// `trama auth login` guardou. Ficam sempre redigidas: nenhuma fonte desligada e nenhum
+    /// `redaction.allow` as libera.
+    Provider,
     /// Os `.env*` e o `mise.toml` do checkout.
     Checkout,
     /// As variáveis de ambiente do processo.

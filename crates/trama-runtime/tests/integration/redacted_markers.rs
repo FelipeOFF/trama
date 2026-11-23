@@ -638,6 +638,14 @@ async fn the_error_says_how_a_command_gets_the_value_from_each_origin() {
             vec!["`$GITHUB_TOKEN`".to_owned()],
         ),
         (
+            "[redacted:ANTHROPIC_API_KEY]",
+            vec![
+                "credential of a model provider".to_owned(),
+                "does not reach the terminal".to_owned(),
+                "ask the person to provide it".to_owned(),
+            ],
+        ),
+        (
             "[redacted:aws-key]",
             vec!["A token pattern redacted it, and its origin is unknown.".to_owned()],
         ),

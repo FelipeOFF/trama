@@ -351,7 +351,8 @@ async fn a_value_from_1password_or_from_the_environment_is_redacted_once_resolve
     let (_, outcome) = finish(env.start("o 1Password deu ghp_do_1password_123").await).await;
     let kept = transcript(&env, outcome.turn.thread_id);
     assert!(kept.contains("deu [redacted:OP_TOKEN]"), "{kept}");
-    assert_eq!(secrets.redactions().len(), 2);
+    // Os dois do cofre e a credencial do provider, que fica sempre no conjunto.
+    assert_eq!(secrets.redactions().len(), 3);
 }
 
 /// Roda um turno em que o modelo chama a `trama_settings` com `input` e devolve o resultado que

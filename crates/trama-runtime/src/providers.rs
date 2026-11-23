@@ -16,7 +16,7 @@ use serde_json::{Map, Value};
 use trama_core::CacheTtl;
 use trama_llm::chatgpt::ChatGptLogin;
 use trama_llm::copilot::{GitHub, Login};
-use trama_llm::credentials::{Credentials, ProviderId};
+use trama_llm::credentials::{Credentials, ProviderId, credential_env_vars};
 use trama_llm::custom::{CustomApi, CustomProvider, Preset};
 use trama_llm::grok::GrokLogin;
 use trama_llm::opencode::Plan;
@@ -588,6 +588,16 @@ impl Providers {
         Arc::clone(&self.credentials)
     }
 
+    /// O que lê os valores das credenciais de provider, cada um com o nome do marcador: as
+    /// variáveis de credencial do ambiente com o nome delas, e os segredos guardados pelo
+    /// `trama auth login` com a variável do provider ou, sem ela, o nome dele. A leitura abre o
+    /// arquivo cifrado, que pode esperar o keychain: roda fora do runtime.
+    pub fn credential_values(&self) -> impl FnOnce() -> Vec<(String, String)> + Send + 'static {
+        let credentials = Arc::clone(&self.credentials);
+        let env = self.env.clone();
+        move || stored_and_environment(&credentials, &env)
+    }
+
     fn anthropic(&self, section: Section) -> Arc<dyn Provider> {
         let base_url = (self.env)(ANTHROPIC_BASE_URL)
             .filter(|url| !url.trim().is_empty())
@@ -762,6 +772,35 @@ const fn custom_api(api: ApiName) -> CustomApi {
         ApiName::Responses => CustomApi::Responses,
         ApiName::Messages => CustomApi::Messages,
     }
+}
+
+/// As variáveis de credencial do ambiente e os segredos guardados, com o nome do marcador.
+fn stored_and_environment(credentials: &Credentials, env: &EnvLookup) -> Vec<(String, String)> {
+    let mut values: Vec<(String, String)> = credential_env_vars()
+        .filter_map(|variable| {
+            let value = env(variable)?;
+            Some((variable.to_owned(), value.trim().to_owned()))
+        })
+        .collect();
+    match credentials.stored_secrets() {
+        Ok(stored) => {
+            for (provider, secrets) in stored {
+                let name = provider
+                    .env_vars()
+                    .first()
+                    .map_or_else(|| provider.name().into_owned(), |var| (*var).to_owned());
+                values.extend(
+                    secrets
+                        .into_iter()
+                        .map(|secret| (name.clone(), secret.trim().to_owned())),
+                );
+            }
+        }
+        Err(error) => {
+            tracing::warn!(%error, "the stored provider credentials could not be read for redaction");
+        }
+    }
+    values
 }
 
 /// `provider` com o valor aplicado por `apply`, quando há um.

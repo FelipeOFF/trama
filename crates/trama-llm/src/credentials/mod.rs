@@ -172,30 +172,43 @@ impl ProviderId {
     }
 }
 
+/// Os providers que não são custom.
+const BUILTIN: [ProviderId; 10] = [
+    ProviderId::Anthropic,
+    ProviderId::OpenAi,
+    ProviderId::Google,
+    ProviderId::OpenRouter,
+    ProviderId::OpenCodeZen,
+    ProviderId::OpenCodeGo,
+    ProviderId::ChatGpt,
+    ProviderId::Grok,
+    ProviderId::Copilot,
+    ProviderId::TypeSafe,
+];
+
+impl ProviderId {
+    /// O provider pelo nome com que a credencial fica guardada, o de [`ProviderId::name`].
+    fn from_name(name: &str) -> Option<Self> {
+        if let Some(id) = name.strip_prefix("custom:").filter(|id| !id.is_empty()) {
+            return Some(Self::Custom(id.to_owned()));
+        }
+        BUILTIN.into_iter().find(|provider| provider.name() == name)
+    }
+}
+
 /// As variáveis de ambiente que guardam credenciais de provider.
 ///
 /// As de cada provider e a chave de cada preset de serviço compatível. Um processo que o Trama
 /// sobe para o modelo, como o terminal, não herda nenhuma delas.
 pub fn credential_env_vars() -> impl Iterator<Item = &'static str> {
-    [
-        ProviderId::Anthropic,
-        ProviderId::OpenAi,
-        ProviderId::Google,
-        ProviderId::OpenRouter,
-        ProviderId::OpenCodeZen,
-        ProviderId::OpenCodeGo,
-        ProviderId::ChatGpt,
-        ProviderId::Grok,
-        ProviderId::Copilot,
-        ProviderId::TypeSafe,
-    ]
-    .into_iter()
-    .flat_map(|provider| provider.env_vars().iter().copied())
-    .chain(
-        crate::custom::Preset::ALL
-            .iter()
-            .map(|preset| preset.env_var()),
-    )
+    BUILTIN
+        .into_iter()
+        .flat_map(|provider| provider.env_vars().iter().copied())
+        .chain(
+            crate::custom::Preset::ALL
+                .iter()
+                .map(|preset| preset.env_var()),
+        )
 }
 
 impl fmt::Display for ProviderId {
@@ -527,6 +540,28 @@ impl Credentials {
     pub fn get(&self, provider: &ProviderId) -> Result<Option<Credential>, CredentialError> {
         let mut document: Document = self.store.read()?;
         Ok(document.credentials.remove(provider.name().as_ref()))
+    }
+
+    /// Os segredos das credenciais guardadas, por provider, numa leitura só do arquivo: a chave de
+    /// API, ou o access token e o refresh token de um login. Serve à redação, que os troca pelo
+    /// marcador.
+    pub fn stored_secrets(&self) -> Result<Vec<(ProviderId, Vec<String>)>, CredentialError> {
+        let document: Document = self.store.read()?;
+        Ok(document
+            .credentials
+            .into_iter()
+            .filter_map(|(slot, credential)| {
+                let secrets = match credential {
+                    Credential::ApiKey { key } => vec![key],
+                    Credential::OAuth(tokens) => tokens
+                        .access_token
+                        .into_iter()
+                        .chain([tokens.refresh_token])
+                        .collect(),
+                };
+                Some((ProviderId::from_name(&slot)?, secrets))
+            })
+            .collect())
     }
 
     /// Os providers custom com credencial guardada, em ordem de id, sem expor as chaves.
