@@ -13,11 +13,12 @@ use std::fs;
 use std::path::PathBuf;
 
 use common::{
-    Env, Recorded, Reply, TestServer, anthropic, chat, copilot, finish, opencode, xprotect,
+    Env, Recorded, Reply, TestServer, anthropic, chat, copilot, fakes, finish, opencode, xprotect,
 };
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use trama_core::{CacheTtl, CompactionMethod, Purpose, StopReason, ThreadId, TurnState};
+use trama_runtime::environments::{EnvironmentName, HostKey};
 use trama_runtime::{Prompt, TurnEvent, TurnOutcome};
 
 /// O modelo do `OpenRouter` dos testes: 80 mil tokens de janela com 8 mil de saída, o que dá a
@@ -705,4 +706,136 @@ async fn avoiding_the_long_context_lowers_the_native_trigger_to_the_builtin_thre
     }
 
     assert_eq!(triggers, [json!(100_000), json!(750_000)]);
+}
+
+/// O começo do bloco de ambientes do turno.
+const BLOCK: &str = "<execution-environment";
+
+/// Quantas vezes o bloco de ambientes aparece no corpo do request.
+fn blocks(body: &Value) -> usize {
+    body.to_string().matches(BLOCK).count()
+}
+
+/// Uma resposta da Chat Completions que diz o texto e pede a página de uma saída de tool que não
+/// existe, recusada pela tool local sem tocar em ambiente remoto; termina pelo motivo.
+fn long_call(text: &str, id: &str) -> Reply {
+    Reply::sse(
+        chat::role()
+            + &chat::content(text)
+            + &chat::call_start(0, id, "read_tool_output")
+            + &chat::call_arguments(0, "{\"output\":\"out_a1b2c3d4e5f6\"}")
+            + &chat::finish("tool_calls")
+            + &chat::data(json!({
+                "id": "chatcmpl-1", "object": "chat.completion.chunk",
+                "created": 1_700_000_000, "model": "small", "choices": [], "usage": small_usage(),
+            }))
+            + &chat::done(),
+    )
+}
+
+/// O bloco de ambientes volta na primeira rodada depois de um resumo no modo `conversation` (J48):
+/// o caminho é o mesmo do transcript, mas o pedido de resumo continua a conversa e sai de um
+/// request clonado da rodada, então o bloco estava nele também.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_block_comes_back_on_the_first_round_after_a_conversation_summary() {
+    let server = TestServer::start().await;
+    server.always(
+        "GET",
+        "/models",
+        Reply::json(200, json!({ "data": [small(80_000)] })),
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let installed = fakes::Fakes::install(dir.path());
+    let path = installed.path().into_string().unwrap();
+    let env = Env::with(&server, move |options| {
+        options
+            .with_env(common::without_agent(move |name| {
+                (name == "OPENROUTER_API_KEY").then(|| "chave-openrouter".to_owned())
+            }))
+            .with_env_vars([("PATH".to_owned(), path)])
+            .with_remote_binaries(fakes::remote_binaries())
+    })
+    .await;
+    let scene = Scene {
+        server,
+        _anthropic: None,
+        env,
+        scratch: tempfile::tempdir().unwrap(),
+    };
+    let mut settings = json!({
+        "providers": { "openrouter": { "base_url": scene.server.base_url() } },
+        "environments": { "vps": { "kind": "ssh", "destination": "ana@vps" } },
+    });
+    settings["hooks"] = scene.pre_compact();
+    scene.write_settings(&settings);
+    let remote = installed.remote_home().join("app");
+    fs::create_dir_all(&remote).unwrap();
+    let opened = scene
+        .env
+        .runtime
+        .open_workspace(scene.env.project())
+        .await
+        .unwrap();
+    let name: EnvironmentName = "vps".parse().unwrap();
+    let key = HostKey::from_line(&format!("x {}", fakes::HOST_KEY)).unwrap();
+    scene
+        .env
+        .runtime
+        .accept_host_key(scene.env.project(), &name, &key)
+        .await
+        .unwrap();
+    scene
+        .env
+        .runtime
+        .set_environment_path(scene.env.project(), &name, &remote.display().to_string())
+        .await
+        .unwrap();
+
+    scene.server.reply(long_call(&long_text(220_000), "call_0"));
+    scene.server.reply(said("<summary>Resumo.</summary>"));
+    scene.server.reply(long_call("De novo.", "call_1"));
+    scene.server.reply(said("Pronto."));
+
+    let prompt = Prompt::text("Decisão: use SQLite em @vps").with_model(MODEL.parse().unwrap());
+    let handle = scene
+        .env
+        .runtime
+        .start_thread(opened.opened.checkout.id, prompt)
+        .await
+        .unwrap();
+    let (events, outcome) = finish(handle).await;
+
+    assert_completed(&outcome);
+    assert_eq!(compactions(&events), [CompactionMethod::Summary]);
+    let sent = scene.chats();
+    assert_eq!(sent.len(), 4, "{sent:?}");
+    assert_eq!(blocks(&sent[0]), 1, "o bloco do turno: {}", sent[0]);
+    assert!(sent[1]["tools"].is_array(), "o resumo continuou a conversa");
+    assert_eq!(
+        blocks(&sent[1]),
+        1,
+        "o resumo que continua a conversa leva o bloco da rodada: {}",
+        sent[1]
+    );
+    let asked = sent[1]["messages"].as_array().unwrap();
+    assert!(
+        text(asked.last().unwrap()).ends_with(&format!(
+            "{}\n\nAdditional instructions:\n{INSTRUCTION}",
+            trama_llm::COMPACTION_PROMPT
+        )),
+        "{}",
+        sent[1]
+    );
+    assert_eq!(
+        blocks(&sent[2]),
+        0,
+        "o marcador do resumo tirou o bloco do contexto: {}",
+        sent[2]
+    );
+    assert_eq!(
+        blocks(&sent[3]),
+        1,
+        "o bloco volta na primeira rodada depois do resumo: {}",
+        sent[3]
+    );
 }
