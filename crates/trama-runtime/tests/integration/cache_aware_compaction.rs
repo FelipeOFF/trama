@@ -708,6 +708,23 @@ async fn avoiding_the_long_context_compacts_before_the_threshold_of_the_price() 
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn avoiding_the_long_context_keeps_the_summary_request_below_the_threshold() {
+    let scene = Scene::openrouter(80_000, &priced(Some(30_000), true)).await;
+
+    // O cache está quente, mas continuar a conversa passaria do limiar: o resumo vai pelo
+    // transcript cortado abaixo dele.
+    let (_, events) = scene
+        .compact(140_000, said("<summary>Resumo.</summary>"))
+        .await;
+
+    assert_eq!(compactions(&events), [CompactionMethod::Summary]);
+    let summary = &scene.chats()[1];
+    assert_transcript(summary);
+    let estimated = summary.to_string().len().div_ceil(4);
+    assert!(estimated <= 30_000, "{estimated} tokens");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn without_the_setting_or_the_threshold_only_the_window_triggers_the_compaction() {
     for extra in [priced(Some(30_000), false), priced(None, true)] {
         let scene = Scene::openrouter(80_000, &extra).await;

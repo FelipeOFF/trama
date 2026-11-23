@@ -109,6 +109,9 @@ pub struct Job<'a> {
     /// O pedido de resumo que continua a conversa da rodada, quando o cache está quente e ela
     /// cabe com o pedido (J35); sem ele, o resumo vai pelo transcript.
     pub conversation: Option<Request>,
+    /// O limiar de contexto longo que o pedido de resumo não passa, com a
+    /// [`settings::AVOID_LONG_CONTEXT_SETTING`] (J42).
+    pub long_context: Option<u64>,
 }
 
 /// Para que serve e por onde sai o que um [`Method`] pede, no registro de uso (J24).
@@ -356,7 +359,15 @@ impl Compactor {
         {
             return None;
         }
-        summary::continued(&pass.request, &context.turn, instructions, self.usable)
+        summary::continued(
+            &pass.request,
+            &context.turn,
+            instructions,
+            summary::Room {
+                usable: self.usable,
+                long_context: self.long_context,
+            },
+        )
     }
 
     /// Compacta com o método as mensagens até o corte, grava o marcador e monta o request de novo
@@ -402,6 +413,7 @@ impl Compactor {
             cancel: &context.cancel,
             instructions: before.instructions.as_deref(),
             conversation,
+            long_context: self.long_context,
         };
         let requested_at = context.inner.clock.now();
         let (ran, attempts) = match method.compact(job).await {

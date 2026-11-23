@@ -62,15 +62,24 @@ impl Method for Summary {
     }
 }
 
+/// Quanto cabe no pedido de resumo: a janela útil do modelo e, com a
+/// [`super::settings::AVOID_LONG_CONTEXT_SETTING`], o limiar de contexto longo do preço (J42).
+#[derive(Debug, Clone, Copy)]
+pub struct Room {
+    pub usable: Option<u64>,
+    pub long_context: Option<u64>,
+}
+
 /// O pedido de resumo que continua a conversa do request da rodada (J35): o mesmo system, as
 /// mesmas tools, as mesmas mensagens, o mesmo raciocínio e o mesmo cache, mais uma mensagem final
-/// com o pedido de resumo e as instruções dos hooks. `None` quando ele não cabe na janela útil ou
-/// passa do limite de tamanho.
+/// com o pedido de resumo e as instruções dos hooks. `None` quando ele não cabe na janela útil,
+/// passa do limite de tamanho ou passaria do limiar de contexto longo, que a compactação existe
+/// para evitar (J42).
 pub fn continued(
     round: &Request,
     turn: &Turn,
     instructions: Option<&str>,
-    usable: Option<u64>,
+    room: Room,
 ) -> Option<Request> {
     let mut request = round.clone();
     request.messages.push(asking(
@@ -81,7 +90,10 @@ pub fn continued(
     request.retry_attempts = 0;
     request.compact_at = None;
     let size = Size::of(&request);
-    (!size.oversized && size.fits(usable)).then_some(request)
+    let below = room
+        .long_context
+        .is_none_or(|threshold| size.tokens <= threshold);
+    (!size.oversized && size.fits(room.usable) && below).then_some(request)
 }
 
 /// O pedido com as instruções dos hooks, quando há.
@@ -114,7 +126,7 @@ fn transcript_request(job: &Job<'_>) -> Option<Request> {
     let instructed = job.instructions.map_or(0, str::len);
     let transcript = fitted(
         &transcript_text(job.messages),
-        budget(&job.model.model, output).saturating_sub(instructed),
+        budget(&job.model.model, output, job.long_context).saturating_sub(instructed),
     );
     if transcript.is_empty() {
         return None;
@@ -173,15 +185,22 @@ async fn summarize(mut job: Job<'_>) -> Compacted {
 }
 
 /// Quantos bytes da conversa cabem no pedido de resumo: a janela útil que sobra depois do resumo,
-/// a 3 bytes por token, e nunca mais que o limite do request.
-fn budget(model: &Model, output: u32) -> usize {
+/// e nunca acima do limiar de contexto longo quando ele vem, a 3 bytes por token, e nunca mais que
+/// o limite do request.
+fn budget(model: &Model, output: u32, long_context: Option<u64>) -> usize {
     let ceiling = REQUEST_LIMIT_BYTES - SUMMARY_LIMIT_BYTES;
-    model.context_window.map_or(ceiling, |window| {
-        let input = if model.output_in_window {
+    let window = model.context_window.map(|window| {
+        if model.output_in_window {
             window.saturating_sub(u64::from(output))
         } else {
             window
-        };
+        }
+    });
+    let input = match (window, long_context) {
+        (Some(window), Some(threshold)) => Some(window.min(threshold)),
+        (window, threshold) => window.or(threshold),
+    };
+    input.map_or(ceiling, |input| {
         let room = input
             .saturating_mul(BYTES_PER_TOKEN)
             .saturating_sub(PROMPT_OVERHEAD);
