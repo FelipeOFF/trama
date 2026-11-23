@@ -7,6 +7,7 @@ use std::io::{self, Write};
 use trama_runtime::{Instance, Runtime};
 
 use crate::args::EnvMcpArgs;
+use crate::output;
 
 /// Serve o `trama-env` e devolve o código de saída.
 pub async fn run(args: EnvMcpArgs) -> u8 {
@@ -15,10 +16,10 @@ pub async fn run(args: EnvMcpArgs) -> u8 {
         runtime.serve_environment_stdio(args.thread).await
     };
     match served.await {
-        Ok(()) => 0,
+        Ok(()) => output::COMPLETED,
         Err(error) => {
             let _ = writeln!(io::stderr(), "erro: {error}");
-            1
+            output::FAILED
         }
     }
 }

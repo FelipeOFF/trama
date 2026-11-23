@@ -361,8 +361,8 @@ impl<'a> Round<'a> {
             .inner
             .db
             .run(move |db| {
-                for (id, environment) in &placed {
-                    db.record_tool_environment(turn, id, environment)?;
+                for call in &placed {
+                    db.record_tool_environment(turn, &call.call_id, &call.environment)?;
                 }
                 Ok(())
             })

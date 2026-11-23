@@ -38,7 +38,7 @@ const SERVER_TOOLS: &str = "`read_file`, `list_directory`, `grep`, `edit_file` a
 
 /// Como quem roda o turno alcança os ambientes dele.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Reach {
+pub enum EnvironmentAccess {
     /// Pelas tools do turno de provider, com o parâmetro `environment`.
     Tools,
     /// Pelas tools do servidor MCP `trama-env`, num turno ACP.
@@ -186,23 +186,23 @@ impl TurnEnvironments {
     /// O bloco do turno: os ambientes, o principal, a falta de sandbox nos remotos e a
     /// divergência de branch da conferência.
     pub fn block(&self) -> String {
-        self.block_by(Reach::Tools)
+        self.block_by(EnvironmentAccess::Tools)
     }
 
     /// O bloco do turno para quem alcança os ambientes por `reach`: o mesmo do turno de provider,
     /// com a frase que diz como cada ambiente é alcançado.
-    pub(crate) fn block_by(&self, reach: Reach) -> String {
+    pub(crate) fn block_by(&self, reach: EnvironmentAccess) -> String {
         let intro = match reach {
-            Reach::Tools => format!(
+            EnvironmentAccess::Tools => format!(
                 "The environments of this turn, which the `{PARAMETER}` parameter of \
                  `read_file`, `list_directory`, `grep`, `edit_file`, `apply_patch` and `terminal` \
                  accepts:"
             ),
-            Reach::Server => format!(
+            EnvironmentAccess::Server => format!(
                 "The environments of this turn, which the `{PARAMETER}` parameter of the \
                  {SERVER_TOOLS} tools of the `{SERVER_NAME}` MCP server accepts:"
             ),
-            Reach::Shell => {
+            EnvironmentAccess::Shell => {
                 "The environments of this turn, which the commands in this turn's prompt reach:"
                     .to_owned()
             }
@@ -225,17 +225,17 @@ impl TurnEnvironments {
         let local = shown(&TurnEnvironment::Local);
         let principal = shown(&self.principal());
         let _ = match reach {
-            Reach::Tools => writeln!(
+            EnvironmentAccess::Tools => writeln!(
                 block,
                 "Without `{PARAMETER}`, a tool runs in {principal}, the main environment. \
                  {LOCAL_TOOLS} always run on {local}.",
             ),
-            Reach::Server => writeln!(
+            EnvironmentAccess::Server => writeln!(
                 block,
                 "Without `{PARAMETER}`, a `{SERVER_NAME}` tool runs in {principal}, the main \
                  environment. Your own tools always run on {local}.",
             ),
-            Reach::Shell => writeln!(block, "Your own tools always run on {local}."),
+            EnvironmentAccess::Shell => writeln!(block, "Your own tools always run on {local}."),
         };
         for divergence in &self.divergences {
             let _ = writeln!(block, "{divergence}");
@@ -555,8 +555,12 @@ pub async fn send_block(
     let baseline = TurnEnvironments::default().block();
     // O bloco só do `@localmachine` muda de frase com quem alcança os ambientes, o provider ou o
     // agente ACP, mas diz o mesmo: trocar um pelo outro não manda bloco.
-    let locals = [Reach::Tools, Reach::Server, Reach::Shell]
-        .map(|reach| TurnEnvironments::default().block_by(reach));
+    let locals = [
+        EnvironmentAccess::Tools,
+        EnvironmentAccess::Server,
+        EnvironmentAccess::Shell,
+    ]
+    .map(|reach| TurnEnvironments::default().block_by(reach));
     let recorded = environments.recorded(Some(block.clone()));
     inner
         .db

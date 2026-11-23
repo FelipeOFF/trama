@@ -47,7 +47,12 @@ impl Remotes {
     /// O askpass é o executável do processo, o `trama`, que serve a senha guardada; os binários
     /// ficam em `binaries` ou na pasta dele.
     pub fn new(binaries: Option<PathBuf>, path: Option<String>) -> Self {
-        let exe = std::env::current_exe().unwrap_or_default();
+        // Sem o executável, o askpass, o `trama-env` e os binários ficam sem caminho, e a falha
+        // apareceria longe da causa: o aviso a diz.
+        let exe = std::env::current_exe().unwrap_or_else(|error| {
+            tracing::warn!(%error, "the trama executable path is unknown; environments will fail");
+            PathBuf::new()
+        });
         Self {
             askpass: exe.clone(),
             server: exe.clone(),

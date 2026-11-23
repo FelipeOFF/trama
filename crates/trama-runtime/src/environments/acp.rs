@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use trama_core::Turn;
 use trama_environments::Target;
 
-use super::turn::{Reach, send_block};
+use super::turn::{EnvironmentAccess, send_block};
 use super::{SERVER_NAME, STATE_DIR, TurnEnvironments};
 use crate::RuntimeError;
 use crate::runtime::Inner;
@@ -45,7 +45,11 @@ pub async fn prompt(
 ) -> Result<AcpEnvironments, RuntimeError> {
     if environments.remotes().next().is_none() {
         // O bloco só do `@localmachine` volta quando o turno anterior citou um remoto (J48).
-        let reach = if server { Reach::Server } else { Reach::Shell };
+        let reach = if server {
+            EnvironmentAccess::Server
+        } else {
+            EnvironmentAccess::Shell
+        };
         let block = environments.block_by(reach);
         let sent = send_block(inner, turn, environments, block.clone()).await?;
         return Ok(AcpEnvironments {
@@ -61,7 +65,7 @@ pub async fn prompt(
              `@{}`. Your own tools reach only `@localmachine`.",
             environments.principal()
         );
-        (Reach::Server, text, None)
+        (EnvironmentAccess::Server, text, None)
     } else {
         let config = TurnSshConfig::write(inner, turn, environments)?;
         let mut text = format!(
@@ -74,7 +78,7 @@ pub async fn prompt(
         text.push_str(
             "Replace `<command>` with the command. These commands work only during this turn.",
         );
-        (Reach::Shell, text, config)
+        (EnvironmentAccess::Shell, text, config)
     };
     let block = environments.block_by(reach);
     if send_block(inner, turn, environments, block.clone()).await? {

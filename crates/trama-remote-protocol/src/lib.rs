@@ -142,7 +142,7 @@ pub enum EnvironmentKind {
 }
 
 /// Os parâmetros do `initialize`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InitializeParams {
     /// A versão do protocolo do Trama local, que precisa ser a do cliente.
     pub protocol_version: u32,
@@ -161,6 +161,23 @@ pub struct InitializeParams {
     /// na redação, com o nome da variável, e ficam só na memória do cliente (J29).
     #[serde(default)]
     pub env: BTreeMap<String, String>,
+}
+
+// Os valores de `env` vêm do cofre: o Debug mostra só os nomes, e o que o carrega, como o cliente
+// dos ambientes, também deixa de mostrá-los.
+impl std::fmt::Debug for InitializeParams {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let env: Vec<&String> = self.env.keys().collect();
+        f.debug_struct("InitializeParams")
+            .field("protocol_version", &self.protocol_version)
+            .field("trama_version", &self.trama_version)
+            .field("kind", &self.kind)
+            .field("root", &self.root)
+            .field("repositories", &self.repositories)
+            .field("redaction", &self.redaction)
+            .field("env", &env)
+            .finish()
+    }
 }
 
 /// A redação que o Trama local manda: só o que não é segredo, mais os valores de
@@ -338,4 +355,27 @@ pub struct GitRepository {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CancelParams {
     pub id: Value,
+}
+
+#[cfg(test)]
+mod debug_tests {
+    use super::{EnvironmentKind, InitializeParams, PROTOCOL_VERSION};
+
+    #[test]
+    fn the_debug_of_the_initialize_shows_the_env_names_without_the_values() {
+        let params = InitializeParams {
+            protocol_version: PROTOCOL_VERSION,
+            trama_version: "0.1.0".to_owned(),
+            kind: EnvironmentKind::Ssh,
+            root: "/srv/app".into(),
+            repositories: Vec::new(),
+            redaction: super::RedactionConfig::default(),
+            env: [("API_TOKEN".to_owned(), "valor-do-cofre-123".to_owned())].into(),
+        };
+
+        let shown = format!("{params:?}");
+
+        assert!(shown.contains("API_TOKEN"), "{shown}");
+        assert!(!shown.contains("valor-do-cofre-123"), "{shown}");
+    }
 }

@@ -17,7 +17,7 @@ use crate::host_key::HostKey;
 use crate::{program, shell, ssh};
 
 /// Quanto do stderr de um comando que falhou entra na mensagem.
-const SHOWN_ERROR: usize = 600;
+pub const SHOWN_ERROR: usize = 600;
 
 /// Onde o ambiente fica e por onde o Trama chega a ele.
 #[derive(Debug, Clone, PartialEq, Eq)]

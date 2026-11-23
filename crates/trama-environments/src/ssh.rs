@@ -20,7 +20,7 @@ use tokio::process::{Child, ChildStdout, Command};
 use crate::error::Error;
 use crate::host_key::{HostKey, KNOWN_HOSTS, alias};
 use crate::shell;
-use crate::transport::{Auth, Target, Transport, private_dir};
+use crate::transport::{Auth, SHOWN_ERROR, Target, Transport, private_dir};
 
 /// A linha que a mestra imprime quando a autenticação termina.
 const READY: &str = "trama-ready";
@@ -427,7 +427,7 @@ impl Transport {
                 detail: if shown.trim().is_empty() {
                     "a conexão terminou sem a chave".to_owned()
                 } else {
-                    shown.trim().chars().take(600).collect()
+                    shown.trim().chars().take(SHOWN_ERROR).collect()
                 },
             }
         })

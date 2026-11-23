@@ -27,8 +27,17 @@ pub struct Calls {
     context: ToolContext,
     running: JoinSet<(usize, ToolOutput)>,
     calls: BTreeMap<usize, Call>,
-    /// O ambiente de cada chamada que começou e ainda não foi gravado, pelo id.
-    placed: Vec<(String, String)>,
+    /// O ambiente de cada chamada que começou e ainda não foi gravado.
+    placed: Vec<Placed>,
+}
+
+/// Em qual ambiente uma chamada roda.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Placed {
+    /// O id da chamada, o do bloco `tool_use`.
+    pub call_id: String,
+    /// O nome do ambiente, como `localmachine` ou `vps`.
+    pub environment: String,
 }
 
 #[derive(Debug)]
@@ -70,8 +79,10 @@ impl Calls {
                     Some(TurnEnvironment::Local)
                 };
                 if let Some(environment) = &environment {
-                    self.placed
-                        .push((id.to_owned(), environment.name().to_owned()));
+                    self.placed.push(Placed {
+                        call_id: id.to_owned(),
+                        environment: environment.name().to_owned(),
+                    });
                 }
                 let remote = environment
                     .filter(|environment| *environment != TurnEnvironment::Local)
@@ -115,7 +126,7 @@ impl Calls {
     /// O ambiente de cada chamada que começou desde a última leitura, pelo id dela (R15): o
     /// `@localmachine` numa tool que roda na instância. Uma chamada com um `environment` fora do
     /// turno não roda e fica de fora.
-    pub fn take_placed(&mut self) -> Vec<(String, String)> {
+    pub fn take_placed(&mut self) -> Vec<Placed> {
         std::mem::take(&mut self.placed)
     }
 

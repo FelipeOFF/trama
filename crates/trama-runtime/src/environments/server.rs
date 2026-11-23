@@ -23,6 +23,7 @@ use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 use trama_core::ThreadId;
 use trama_llm::CancellationToken;
+use trama_remote_protocol::code::{INVALID_PARAMS, METHOD_NOT_FOUND, PARSE_ERROR};
 
 use super::{LOCAL_MACHINE, PARAMETER};
 use crate::runtime::Inner;
@@ -39,15 +40,6 @@ pub const SERVER_SUBCOMMAND: &str = "env-mcp";
 
 /// A versão do MCP que o servidor fala quando o cliente não pede outra.
 const PROTOCOL_VERSION: &str = "2025-06-18";
-
-/// O erro JSON-RPC de um método que o servidor não tem.
-const METHOD_NOT_FOUND: i64 = -32601;
-
-/// O erro JSON-RPC de uma linha que não é JSON.
-const PARSE_ERROR: i64 = -32700;
-
-/// O erro JSON-RPC de parâmetros que não valem.
-const INVALID_PARAMS: i64 = -32602;
 
 /// O que o servidor diz ao agente no `initialize`.
 const INSTRUCTIONS: &str = "Trama's environments: these tools run in the environments that the \

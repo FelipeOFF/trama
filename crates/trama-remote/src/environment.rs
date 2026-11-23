@@ -22,11 +22,22 @@ const LOGIN_TIMEOUT: Duration = Duration::from_secs(30);
 const LOGIN_BASE: [&str; 6] = ["HOME", "USER", "LOGNAME", "SHELL", "PATH", "LANG"];
 
 /// O ambiente inteiro dos comandos, de onde ele veio e o aviso de uma queda no da sessão.
-#[derive(Debug)]
 pub struct Resolved {
     pub vars: Vec<(OsString, OsString)>,
     pub source: CommandEnvironment,
     pub warning: Option<String>,
+}
+
+// As variáveis podem guardar segredos do login: o Debug mostra só os nomes.
+impl std::fmt::Debug for Resolved {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let vars: Vec<&OsString> = self.vars.iter().map(|(name, _)| name).collect();
+        f.debug_struct("Resolved")
+            .field("vars", &vars)
+            .field("source", &self.source)
+            .field("warning", &self.warning)
+            .finish()
+    }
 }
 
 /// O ambiente dos comandos do ambiente desse tipo, com as variáveis de `environments.<nome>.env`

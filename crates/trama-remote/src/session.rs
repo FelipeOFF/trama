@@ -42,7 +42,6 @@ pub const METHODS: [&str; 8] = [
 ];
 
 /// O checkout remoto, o ambiente dos comandos e a redação de uma sessão.
-#[derive(Debug)]
 pub struct Session {
     root: PathBuf,
     dirs: Vec<PathBuf>,
@@ -51,6 +50,18 @@ pub struct Session {
     sources: RedactionSources,
     redactions: Redactions,
     disk: DiskSources,
+}
+
+// O ambiente dos comandos guarda os segredos do login: o Debug mostra só os nomes.
+impl std::fmt::Debug for Session {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let env: Vec<&OsString> = self.env.iter().map(|(name, _)| name).collect();
+        f.debug_struct("Session")
+            .field("root", &self.root)
+            .field("dirs", &self.dirs)
+            .field("env", &env)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Session {
