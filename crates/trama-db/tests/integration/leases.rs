@@ -335,3 +335,36 @@ fn a_thread_without_an_open_turn_has_nothing_to_close() {
         Err(DbError::NotFound { .. })
     ));
 }
+
+#[test]
+fn the_streaming_turns_count_only_those_with_a_live_lease_in_any_process() {
+    let mut env = env();
+    assert_eq!(env.db.streaming_turns().unwrap(), 0);
+    let (_, first) = env.streaming();
+    let (_, second) = env.streaming();
+    let (_, pending) = env.prompted();
+    let (waiting_thread, waiting) = env.streaming();
+    // Um turno em `streaming` sem reserva ainda não conta.
+    assert_eq!(env.db.streaming_turns().unwrap(), 0);
+
+    env.db
+        .claim_turn(first.id, LeaseOwnerId::new(), TTL)
+        .unwrap();
+    env.db
+        .claim_turn(second.id, LeaseOwnerId::new(), Duration::from_secs(10))
+        .unwrap();
+    env.db
+        .claim_turn(pending.id, LeaseOwnerId::new(), TTL)
+        .unwrap();
+    env.db
+        .claim_turn(waiting.id, LeaseOwnerId::new(), TTL)
+        .unwrap();
+    let version = env.version(&waiting_thread);
+    env.db
+        .hit_usage_limit(waiting.id, Some(at(3_600_000)), true, "limite", version)
+        .unwrap();
+    assert_eq!(env.db.streaming_turns().unwrap(), 2);
+
+    env.clock.advance(10_000);
+    assert_eq!(env.db.streaming_turns().unwrap(), 1);
+}
