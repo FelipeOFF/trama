@@ -45,4 +45,5 @@ mod threads;
 mod usage;
 mod usage_json;
 mod usage_threads;
+mod virtual_workspace;
 mod waiting;

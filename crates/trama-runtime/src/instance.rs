@@ -28,6 +28,9 @@ const THREAD_FILES: &str = "files";
 /// instância.
 const TRANSCRIPTS: &str = "transcripts";
 
+/// O diretório das pastas gerenciadas dos workspaces virtuais dentro do diretório da instância.
+const WORKSPACES: &str = "workspaces";
+
 /// Uma instalação do Trama com o seu próprio banco: o diretório onde ela guarda tudo.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Instance {
@@ -71,6 +74,11 @@ impl Instance {
     /// O arquivo das settings da instância, `settings.json`.
     pub fn settings(&self) -> PathBuf {
         self.dir.join(settings::FILE_NAME)
+    }
+
+    /// Onde ficam as pastas gerenciadas dos workspaces virtuais, uma por workspace (K32).
+    pub fn workspaces(&self) -> PathBuf {
+        self.dir.join(WORKSPACES)
     }
 
     /// Onde ficam as instalações dos agentes externos, como a do Claude Agent.

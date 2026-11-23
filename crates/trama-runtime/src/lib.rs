@@ -197,6 +197,7 @@ mod turn;
 mod turn_end;
 mod usage;
 mod usage_report;
+mod virtual_workspace;
 
 #[cfg(test)]
 extern crate self as trama_runtime;
@@ -246,7 +247,10 @@ pub use trama_acp::{
     PermissionOption, PermissionRequest, PermissionSubject, ReplyError, RequestId,
 };
 pub use trama_core::{CompactionMethod, ThreadMetadata};
-pub use trama_db::{CheckoutThread, OpenWarning, Opened, SyncWarning, Transcript, TurnRecord};
+pub use trama_db::{
+    CheckoutThread, Member, MemberRefusal, MemberWarning, OpenWarning, Opened, SyncWarning,
+    Transcript, TurnRecord,
+};
 pub use trama_extensions::{Catalog as SkillCatalog, Skill, SkillProblem, SkillSource};
 pub use trama_extensions::{
     Headers as McpHeaders, HookCatalog, HookOrigin, McpEndpoint, McpOrigin, McpServer, Plugin,
@@ -260,3 +264,4 @@ pub use usage::UsageGaps;
 pub use usage_report::{
     CostQuality, PeriodCost, UsageGroup, UsageGrouping, UsageReport, UsageTotals,
 };
+pub use virtual_workspace::{MEMBERS_SETTING, VirtualWorkspace};

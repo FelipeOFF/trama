@@ -105,6 +105,9 @@ impl<O: Write, E: Write> Output<O, E> {
                 )),
             }
         }
+        for warning in &opened.member_warnings {
+            self.note(format_args!("aviso: {warning}"));
+        }
     }
 
     /// Mostra um evento do turno.

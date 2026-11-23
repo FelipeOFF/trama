@@ -39,6 +39,7 @@ mod terminal;
 mod thread;
 mod usage;
 mod vault;
+mod workspace;
 
 use std::io::{self, Write};
 use std::process::ExitCode;
@@ -96,6 +97,7 @@ async fn dispatch(command: Command) -> u8 {
         Command::Mcp(args) => mcp::run(args).await,
         Command::Env(args) => env::run(args).await,
         Command::Usage(args) => usage::run(args).await,
+        Command::Workspace(args) => workspace::run(args).await,
         Command::EnvMcp(args) => env_mcp::run(args).await,
     }
 }

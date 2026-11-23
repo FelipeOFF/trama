@@ -51,6 +51,29 @@
         }
       }
     },
+    "workspace": {
+      "type": ["object", "null"],
+      "x-scope": "instance_and_workspace",
+      "additionalProperties": false,
+      "description": "O workspace virtual (#131): um workspace sem pasta própria, que só lista os membros. A seção só vale no arquivo de um workspace virtual, na pasta gerenciada `~/.trama/workspaces/<id>/.trama/settings.json`, que é pessoal, não do time.",
+      "properties": {
+        "members": {
+          "type": ["object", "null"],
+          "x-key": "apelido",
+          "propertyNames": {
+            "pattern": "^[A-Za-z0-9_][A-Za-z0-9._-]*$",
+            "x-form": "letras, dígitos, `_`, `.` e `-`, sem começar por `.` nem `-`"
+          },
+          "additionalProperties": {
+            "type": ["string", "null"],
+            "pattern": "^(/|~/)",
+            "x-form": "um caminho absoluto ou que começa por `~/`"
+          },
+          "default": {},
+          "description": "Os membros do workspace virtual, pelo apelido: a pasta de cada um, com ou sem git, num caminho absoluto ou que começa por `~/`. A thread na raiz do workspace trabalha em todos: as tools acham um arquivo pelo apelido (`api/src/x.rs`) ou pelo caminho absoluto, o terminal abre no membro principal e chega aos outros por `cd <apelido>`, e o sandbox grava em todos. A raiz de outro workspace entra inteira, com as threads, e uma pasta de outro workspace que não é a raiz dele fica de fora, com o motivo. A lista vale na próxima abertura do workspace ou de um membro, como no `trama run`."
+        }
+      }
+    },
     "skills": {
       "type": ["object", "null"],
       "x-scope": "instance_and_workspace",

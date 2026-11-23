@@ -17,6 +17,9 @@ pub enum RuntimeError {
     /// O diretório da instância não pôde ser criado.
     #[error("não foi possível criar o diretório da instância {}: {source}", path.display())]
     InstanceDir { path: PathBuf, source: io::Error },
+    /// O arquivo de settings da pasta gerenciada do workspace virtual não pôde ser gravado.
+    #[error("não foi possível gravar as settings do workspace virtual em {}: {source}", path.display())]
+    WorkspaceSettings { path: PathBuf, source: io::Error },
     /// A thread dona do banco não pôde ser iniciada.
     #[error("não foi possível iniciar a thread do banco: {0}")]
     DbThread(io::Error),

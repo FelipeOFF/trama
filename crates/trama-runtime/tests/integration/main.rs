@@ -90,4 +90,5 @@ mod usage_prices;
 mod usage_records;
 mod usage_report;
 mod usage_settings;
+mod virtual_workspace;
 mod waiting;

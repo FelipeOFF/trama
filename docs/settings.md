@@ -508,6 +508,8 @@ Escopo **instância** quer dizer que a chave só vale no arquivo da instância; 
 | `terminal.max_timeout_ms` | inteiro ≥ 0 | `0` | instância e workspace | O maior tempo de cada comando da tool `terminal`, em milissegundos; o `timeout_ms` da chamada só encurta esse limite. 0 é sem limite. |
 | `usage` | objeto | — | instância | O registro do uso dos requests ao modelo, que o `trama usage` mostra. |
 | `usage.retention_days` | inteiro ≥ 0 | `0` | instância | Quantos dias locais o uso fica guardado, contando o de hoje; `0` guarda tudo. Com um valor positivo, a gravação apaga, no máximo uma vez por dia, a tabela diária e os registros por request dos dias anteriores, e o `trama usage` diz que registra desde o primeiro dia que ficou. Vale na próxima gravação. |
+| `workspace` | objeto | — | instância e workspace | O workspace virtual (#131): um workspace sem pasta própria, que só lista os membros. A seção só vale no arquivo de um workspace virtual, na pasta gerenciada `~/.trama/workspaces/<id>/.trama/settings.json`, que é pessoal, não do time. |
+| `workspace.members` | objeto: `<apelido>` → texto | `{}` | instância e workspace | Os membros do workspace virtual, pelo apelido: a pasta de cada um, com ou sem git, num caminho absoluto ou que começa por `~/`. A thread na raiz do workspace trabalha em todos: as tools acham um arquivo pelo apelido (`api/src/x.rs`) ou pelo caminho absoluto, o terminal abre no membro principal e chega aos outros por `cd <apelido>`, e o sandbox grava em todos. A raiz de outro workspace entra inteira, com as threads, e uma pasta de outro workspace que não é a raiz dele fica de fora, com o motivo. A lista vale na próxima abertura do workspace ou de um membro, como no `trama run`. |
 <!-- chaves:fim -->
 
 ## Exemplo

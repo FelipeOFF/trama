@@ -259,13 +259,19 @@ async fn start(
 ) -> Result<(Sent, Option<WorkspaceOpened>), RunError> {
     let thread = match (args.thread, args.resume) {
         (Some(thread), _) => thread,
-        (None, true) => last_thread(runtime).await?,
+        (None, true) => last_thread(runtime, args.only_here).await?,
         (None, false) => {
             let dir = extensions::current_dir()?;
             let opened = runtime.open_workspace(dir).await?;
-            let turn = runtime
-                .start_thread(opened.opened.checkout.id, prompt)
-                .await?;
+            let member = opened.opened.checkout.id;
+            let turn = match opened.virtual_root.filter(|_| !args.only_here) {
+                Some(root) => {
+                    runtime
+                        .start_thread_with_primary(root, Some(member), prompt)
+                        .await?
+                }
+                None => runtime.start_thread(member, prompt).await?,
+            };
             return Ok((Sent::Started(turn), Some(opened)));
         }
     };
@@ -277,13 +283,18 @@ async fn start(
     Ok((sent, None))
 }
 
-/// A última thread do checkout do diretório atual, sem abrir workspace.
-async fn last_thread(runtime: &Runtime) -> Result<ThreadId, RunError> {
+/// A última thread do checkout do diretório atual, sem abrir workspace; num membro de um
+/// workspace virtual, a da raiz dele, salvo com `only_here`.
+async fn last_thread(runtime: &Runtime, only_here: bool) -> Result<ThreadId, RunError> {
     let dir = extensions::current_dir()?;
     let Some(opened) = runtime.existing_workspace(&dir).await? else {
         return Err(RunError::NothingToContinue(dir));
     };
-    let Some(thread) = runtime.last_thread(&opened.checkout).await? else {
+    let checkout = match runtime.virtual_root(&opened).await? {
+        Some(root) if !only_here => root,
+        _ => opened.checkout,
+    };
+    let Some(thread) = runtime.last_thread(&checkout).await? else {
         return Err(RunError::NothingToContinue(dir));
     };
     Ok(thread.id)

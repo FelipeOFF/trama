@@ -9,7 +9,7 @@ use tokio::sync::mpsc;
 use trama_core::redaction::Source;
 use trama_core::{
     Availability, CheckoutId, Clock, ContentBlock, LeaseOwnerId, ModelRef, ThreadId, Turn, TurnId,
-    WorkspaceId,
+    WorkspaceId, WorkspaceKind,
 };
 use trama_db::{Db, DbError, Opened, SendNowRequest, Submitted, WorkspaceAvailability};
 
@@ -54,7 +54,7 @@ pub struct Runtime {
 }
 
 /// A pasta do Trama na raiz do workspace, onde ficam as settings dele.
-const WORKSPACE_DIR: &str = ".trama";
+pub const WORKSPACE_DIR: &str = ".trama";
 
 /// O que os turnos em execução dividem com o runtime.
 #[derive(Debug)]
@@ -119,6 +119,11 @@ pub struct WorkspaceOpened {
     pub opened: Opened,
     /// Se o diretório não pertencia a nenhum workspace e virou um workspace novo (H29).
     pub created: bool,
+    /// O checkout da raiz do workspace virtual, quando o diretório é um membro dele: a thread
+    /// nova trabalha nele, com o membro como principal (K35).
+    pub virtual_root: Option<CheckoutId>,
+    /// O que a pessoa precisa saber dos membros do workspace virtual, relidos na abertura.
+    pub member_warnings: Vec<trama_db::MemberWarning>,
 }
 
 impl Inner {
@@ -281,12 +286,39 @@ impl Runtime {
         dir: impl Into<PathBuf>,
     ) -> Result<WorkspaceOpened, RuntimeError> {
         let dir = dir.into();
-        self.inner
+        let again = dir.clone();
+        let (opened, created, root) = self
+            .inner
             .db
             .run(move |db| {
                 let created = db.workspace_availability(&dir)? == WorkspaceAvailability::Create;
                 let opened = db.open_workspace(&dir)?;
-                Ok(WorkspaceOpened { opened, created })
+                let root = db.workspace_root(opened.workspace.id)?;
+                Ok((opened, created, root))
+            })
+            .await?;
+        if opened.workspace.kind != WorkspaceKind::Virtual {
+            return Ok(WorkspaceOpened {
+                opened,
+                created,
+                virtual_root: None,
+                member_warnings: Vec::new(),
+            });
+        }
+        let root = root.unwrap_or_else(|| opened.checkout.root.clone());
+        let member_warnings =
+            crate::virtual_workspace::sync(&self.inner, opened.workspace.id, &root).await?;
+        self.inner
+            .db
+            .run(move |db| {
+                let opened = db.open_workspace(&again)?;
+                let virtual_root = crate::virtual_workspace::virtual_root(db, &opened)?;
+                Ok(WorkspaceOpened {
+                    opened,
+                    created,
+                    virtual_root,
+                    member_warnings,
+                })
             })
             .await
     }
@@ -331,6 +363,17 @@ impl Runtime {
         checkout: CheckoutId,
         prompt: Prompt,
     ) -> Result<TurnHandle, RuntimeError> {
+        self.start_thread_with_primary(checkout, None, prompt).await
+    }
+
+    /// Como [`Runtime::start_thread`], com o membro principal da thread na raiz de um workspace
+    /// virtual (K34): a pasta inicial do terminal e do agente ACP, que fica fixa.
+    pub async fn start_thread_with_primary(
+        &self,
+        checkout: CheckoutId,
+        primary: Option<CheckoutId>,
+        prompt: Prompt,
+    ) -> Result<TurnHandle, RuntimeError> {
         let requested = prompt.model().cloned();
         let content = prompt.into_content();
         let place = self
@@ -368,7 +411,7 @@ impl Runtime {
             .inner
             .db
             .run(move |db| {
-                let thread = db.create_thread_as(thread, checkout, None)?;
+                let thread = db.create_thread_in(thread, checkout, primary, None)?;
                 let submitted =
                     db.submit_prompt(thread.id, content, model, thread.mutation_version)?;
                 let turn = submitted.turn();

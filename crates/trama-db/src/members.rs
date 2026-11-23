@@ -65,9 +65,9 @@ pub enum MemberWarning {
     /// O caminho do membro não leva a uma pasta.
     #[error("o membro `{alias}` ficou de fora: {path} não é uma pasta")]
     Missing { alias: String, path: PathBuf },
-    /// O marcador do membro não pôde ser gravado.
-    #[error("{0:?}")]
-    Marker(OpenWarning),
+    /// O marcador do membro não pôde ser gravado; ele fica reconhecido pelo caminho.
+    #[error("o marcador do membro não foi gravado em {}: {reason}", dir.display())]
+    Marker { dir: PathBuf, reason: String },
 }
 
 /// Por que uma pasta não entra como membro.
@@ -335,7 +335,9 @@ fn record(
         })
         .collect();
     let marked = workspaces::mark(tx, &marking)?;
-    warnings.extend(marked.into_iter().map(MemberWarning::Marker));
+    warnings.extend(marked.into_iter().map(|warning| match warning {
+        OpenWarning::MarkerNotWritten { dir, reason } => MemberWarning::Marker { dir, reason },
+    }));
     Ok(warnings)
 }
 
