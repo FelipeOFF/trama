@@ -3,8 +3,11 @@
 //! da conversa e os pedidos auxiliares gravam pelo mesmo caminho, cada um com o seu `purpose`.
 
 use jiff::tz::TimeZone;
-use trama_core::{CacheTtl, PricingTier, Purpose, ThreadId, Timestamp, TokenUsage};
-use trama_db::{CacheStamp, RequestRound, RequestUsage};
+use trama_core::{
+    AgentUsage, CacheTtl, PricingTier, Purpose, ThreadId, Timestamp, TokenUsage, Turn,
+};
+use trama_db::{AgentCost, AgentTurnUsage, CacheStamp, RequestRound, RequestUsage};
+use trama_llm::pricing::{canonical_model, catalog_models, prices};
 
 use crate::RuntimeError;
 use crate::pricing;
@@ -88,12 +91,7 @@ async fn record_stamped(
             local_day: local_day.clone(),
         })
         .collect();
-    let retention = settings
-        .get::<u32>(RETENTION_SETTING)
-        .ok()
-        .flatten()
-        .filter(|days| *days > 0)
-        .map(|days| (local_day.clone(), first_kept_day(&local_day, days)));
+    let retention = retention(&settings, &local_day);
     inner
         .db
         .run(move |db| {
@@ -107,6 +105,117 @@ async fn record_stamped(
         })
         .await?;
     Ok(Some(total))
+}
+
+/// O dia de hoje e o primeiro que a retenção guarda, quando há uma.
+fn retention(settings: &crate::settings::Settings, today: &str) -> Option<(String, String)> {
+    settings
+        .get::<u32>(RETENTION_SETTING)
+        .ok()
+        .flatten()
+        .filter(|days| *days > 0)
+        .map(|days| (today.to_owned(), first_kept_day(today, days)))
+}
+
+/// Grava o uso que o agente informou no fim do turno ACP `turn`, na sessão `session_id` (J25,
+/// J43): um request por modelo do `_meta` ou, sem ele, o `usage` do fim do prompt no modelo do
+/// turno, e a diferença do custo acumulado da sessão. Sem nada informado, o turno fica marcado
+/// como sem uso.
+pub async fn record_agent_turn(
+    inner: &Inner,
+    turn: &Turn,
+    session_id: String,
+    reported: AgentUsage,
+) -> Result<(), RuntimeError> {
+    let access = turn.model.provider_id.clone();
+    let model = bare_model(&turn.model.model_id).to_owned();
+    let now = inner.clock.now();
+    let local_day = local_day(now, &inner.time_zone);
+    let settings = inner.live_settings(None).unwrap_or_default();
+    // O `_meta` por modelo vence; o `usage` do fim do prompt conta no modelo do turno.
+    let counted: Vec<(String, TokenUsage)> = if reported.models.is_empty() {
+        reported
+            .turn
+            .map(|usage| (model.clone(), usage))
+            .into_iter()
+            .collect()
+    } else {
+        reported
+            .models
+            .iter()
+            // O `trama-acp` já tirou o sufixo `[...]` do modelo.
+            .map(|count| (count.model.clone(), count.tokens))
+            .collect()
+    };
+    let requests = (0_u32..)
+        .zip(counted)
+        .map(|(attempt, (name, usage))| {
+            // Sem o detalhe do TTL, a gravação conta como 5 min (J41).
+            let usage = usage.resolved(None);
+            let vendor = agent_model_vendor(&access, &name);
+            let price = pricing::lookup(&settings, &access, &vendor, &name, &local_day);
+            RequestUsage {
+                thread: Some(turn.thread_id),
+                round: Some(RequestRound {
+                    turn: turn.id,
+                    index: 0,
+                }),
+                attempt,
+                purpose: Purpose::Conversation,
+                access_provider: access.clone(),
+                model_provider: vendor,
+                model: name,
+                pricing_tier: price
+                    .as_ref()
+                    .map_or(PricingTier::Standard, |price| price.tier_of(&usage)),
+                usage,
+                requested_ttl: None,
+                requested_at: now,
+                local_day: local_day.clone(),
+            }
+        })
+        .collect();
+    let cost = reported.cost.and_then(|cost| {
+        let cumulative = cost.amount.as_f64().filter(|amount| *amount >= 0.0)?;
+        Some(AgentCost {
+            session_id: session_id.clone(),
+            currency: cost.currency,
+            cumulative,
+        })
+    });
+    let usage = AgentTurnUsage {
+        thread: turn.thread_id,
+        turn: turn.id,
+        model_provider: agent_model_vendor(&access, &model),
+        access_provider: access,
+        model,
+        requests,
+        cost,
+        requested_at: now,
+        local_day: local_day.clone(),
+    };
+    let retention = retention(&settings, &local_day);
+    inner
+        .db
+        .run(move |db| {
+            if let Some((today, keep_from)) = retention {
+                db.prune_usage(&today, &keep_from)?;
+            }
+            db.record_agent_turn(&usage).map(drop)
+        })
+        .await?;
+    Ok(())
+}
+
+/// O provider do modelo que um agente informou: o vendor do modelo quando o catálogo embutido o
+/// reconhece, e o próprio agente nos outros casos.
+pub fn agent_model_vendor(agent: &str, model: &str) -> String {
+    let priced = prices().iter().map(|price| (price.vendor, price.model));
+    catalog_models()
+        .into_iter()
+        .chain(priced)
+        .find(|(vendor, id)| canonical_model(vendor, model) == *id)
+        .map_or_else(|| agent.to_owned(), |(vendor, _)| vendor.to_owned())
 }
 
 /// Grava as tentativas medidas da rodada em curso da conversa, que saiu em `requested_at`, com a
@@ -138,19 +247,32 @@ pub async fn record_round(
 pub struct UsageGaps {
     /// As compactações pelo Jev cuja resposta veio sem uso.
     pub jev_compactions: u64,
+    /// Os turnos de agente ACP em que o agente não informou uso nem custo.
+    pub acp_turns: u64,
 }
 
 impl Runtime {
     /// O uso que ficou fora do registro nos últimos `days` dias locais, contando hoje: o período
-    /// começa à meia-noite do primeiro deles, no fuso do runtime. Com 0 dias, conta só hoje.
+    /// começa à meia-noite do primeiro deles, no fuso do runtime, ou no `tracking_since`, se ele
+    /// vem depois (J44). Com 0 dias, conta só hoje.
     pub async fn usage_gaps(&self, days: u32) -> Result<UsageGaps, RuntimeError> {
-        let since = period_start(self.inner.clock.now(), &self.inner.time_zone, days);
-        let jev_compactions = self
+        let start = period_start(self.inner.clock.now(), &self.inner.time_zone, days);
+        let (jev_compactions, acp_turns) = self
             .inner
             .db
-            .run(move |db| db.compactions_without_usage(since))
+            .run(move |db| {
+                // O `trama usage clear` recomeça o registro: o que ficou antes dele não conta.
+                let since = start.max(db.usage_state()?.tracking_since);
+                Ok((
+                    db.compactions_without_usage(since)?,
+                    db.agent_turns_without_usage(since)?,
+                ))
+            })
             .await?;
-        Ok(UsageGaps { jev_compactions })
+        Ok(UsageGaps {
+            jev_compactions,
+            acp_turns,
+        })
     }
 }
 

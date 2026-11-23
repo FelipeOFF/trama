@@ -4,6 +4,7 @@
 //! o journal WAL e as foreign keys, e toda mutação roda numa transação `BEGIN IMMEDIATE`.
 
 mod adoption;
+mod agent_usage;
 mod availability;
 mod batch;
 mod children;
@@ -40,6 +41,7 @@ mod turns;
 mod usage;
 mod workspaces;
 
+pub use agent_usage::{AgentCost, AgentTurnCost, AgentTurnUsage, ThreadUsage};
 pub use availability::ActionAvailability;
 pub use compaction::{
     ArchiveAvailability, ArchiveUnavailable, CompactAvailability, CompactUnavailable,

@@ -61,19 +61,23 @@ pub struct EnvMcpArgs {
 pub struct UsageArgs {
     #[command(subcommand)]
     pub command: Option<UsageCommand>,
-    /// Quantos dias locais mostrar, contando hoje: um inteiro positivo.
+    /// Quantos dias locais mostrar, contando hoje: um inteiro positivo. O padrão é 30; com
+    /// `--thread`, sem ele, a thread aparece desde o primeiro registro.
     #[arg(
         long,
         value_name = "N",
-        default_value_t = 30,
         value_parser = clap::value_parser!(u32).range(1..)
     )]
-    pub days: u32,
+    pub days: Option<u32>,
     /// Como agrupar: `day`, o dia local; `model`, o modelo do vendor, como
     /// `anthropic/claude-opus-5-5`; `provider`, o provider de acesso, com o provider do modelo ao
-    /// lado; ou `purpose`, o propósito do request, como `conversation` ou `title`.
-    #[arg(long, value_enum, value_name = "GRUPO", default_value_t = UsageBy::Model)]
+    /// lado; `purpose`, o propósito do request, como `conversation` ou `title`; ou `thread`, a
+    /// thread, com o custo que o agente ACP informou nas threads de agente.
+    #[arg(long, value_enum, value_name = "GRUPO", default_value_t = UsageBy::Model, conflicts_with = "thread")]
     pub by: UsageBy,
+    /// Abre esta thread por modelo e por propósito, com os pedidos auxiliares dela.
+    #[arg(long, value_name = "ID")]
+    pub thread: Option<ThreadId>,
     /// Imprime o uso em JSON, com as duas parcelas da gravação de cache ao lado do total, o custo
     /// por moeda com a qualidade, o `tracking_since`, o período e as contagens de faixa aproximada
     /// e de sem preço.
@@ -95,6 +99,7 @@ pub enum UsageBy {
     Model,
     Provider,
     Purpose,
+    Thread,
 }
 
 #[derive(Debug, Args)]

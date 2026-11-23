@@ -55,6 +55,9 @@ fn upgrading_from_version_eleven_to_twelve_keeps_data_and_adds_readable_output_p
          DROP TABLE tool_output_pages;
          DROP TABLE tool_outputs;
          DROP TABLE tool_environments;
+         DROP TABLE agent_cost_baselines;
+         DROP TABLE agent_turn_costs;
+         ALTER TABLE turns DROP COLUMN agent_without_usage;
          DROP TABLE turn_environments;
          DROP TABLE environment_state;
          DELETE FROM schema_migrations WHERE version > 11;

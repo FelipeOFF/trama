@@ -159,6 +159,9 @@ fn upgrading_from_version_seventeen_keeps_the_threads_and_starts_without_invocat
          DROP TABLE skill_hooks_spent;
          DROP TABLE skill_invocations;
          DROP TABLE tool_environments;
+         DROP TABLE agent_cost_baselines;
+         DROP TABLE agent_turn_costs;
+         ALTER TABLE turns DROP COLUMN agent_without_usage;
          DROP TABLE turn_environments;
          DROP TABLE environment_state;
          ALTER TABLE thread_compactions DROP COLUMN without_usage;
@@ -317,6 +320,9 @@ fn upgrading_from_version_eighteen_keeps_the_invocations_without_hooks() {
          DROP TABLE skill_hooks_spent;
          ALTER TABLE skill_invocations DROP COLUMN hooks;
          DROP TABLE tool_environments;
+         DROP TABLE agent_cost_baselines;
+         DROP TABLE agent_turn_costs;
+         ALTER TABLE turns DROP COLUMN agent_without_usage;
          DROP TABLE turn_environments;
          DROP TABLE environment_state;
          ALTER TABLE thread_compactions DROP COLUMN without_usage;

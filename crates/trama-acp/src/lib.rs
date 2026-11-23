@@ -46,6 +46,7 @@ mod setup;
 mod shell;
 mod turn;
 mod updates;
+mod usage;
 mod v1;
 
 pub use agent::{Agent, Deadlines};
