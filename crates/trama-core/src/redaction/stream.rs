@@ -7,8 +7,8 @@
 //! limite de cada padrão: [`TOKEN_HOLD`](super::TOKEN_HOLD) num token e
 //! [`PEM_HOLD`](super::PEM_HOLD) num bloco de chave privada, que fica preso até a linha `END`. O
 //! fim do stream solta o resto, redigido; o fim de um stream cancelado ou que falhou troca também
-//! o começo de um valor que ficou preso pelo marcador dele, para o parcial não guardar um prefixo
-//! do segredo.
+//! o começo de um valor ou de um trecho de padrão que ficou preso pelo marcador dele, para o
+//! parcial não guardar um prefixo do segredo.
 
 use std::sync::Arc;
 
@@ -72,20 +72,25 @@ impl Stream {
     }
 
     /// O fim de um stream cancelado ou que falhou: solta o que estava preso, redigido, com o
-    /// começo de um valor que ficou no fim trocado pelo marcador dele.
+    /// começo de um valor ou de um trecho de padrão que ficou no fim trocado pelo marcador dele.
     pub fn abort(&mut self) -> String {
         let snapshot = Arc::clone(&self.snapshot);
         let found = self.found(&snapshot);
-        let start = (0..self.held.len())
-            .filter(|at| self.held.is_char_boundary(*at))
-            .filter(|at| !covered(&found, *at))
-            .find_map(|at| self.prefix_of(&self.held[at..]).map(|name| (at, name)));
-        let Some((at, name)) = start else {
+        let held = std::mem::take(&mut self.held);
+        let start = (0..held.len())
+            .filter(|at| held.is_char_boundary(*at))
+            .filter(|at| !covered(&found, *at) && !found.iter().any(|(start, ..)| start == at))
+            .find_map(|at| {
+                let before = held[..at].chars().next_back().or(self.before);
+                self.started(&held[at..], before).map(|label| (at, label))
+            });
+        self.held = held;
+        let Some((at, label)) = start else {
             return self.release(self.held.len(), &found);
         };
         let mut out = self.release(at, &found);
         out.push_str("[redacted:");
-        out.push_str(&name);
+        out.push_str(&label);
         out.push(']');
         self.held.clear();
         out
@@ -136,16 +141,23 @@ impl Stream {
     /// Se o texto pode ser o começo de um valor ou de um trecho de padrão, dentro do limite de cada
     /// um.
     fn may_start(&mut self, rest: &str, before: Option<char>) -> bool {
-        if self.prefix_of(rest).is_some() {
-            return true;
+        self.started(rest, before).is_some()
+    }
+
+    /// O rótulo do marcador do valor ou do padrão que o texto pode começar, dentro do limite de
+    /// cada um: o nome do valor ou o tipo do padrão.
+    fn started(&mut self, rest: &str, before: Option<char>) -> Option<String> {
+        if let Some(name) = self.prefix_of(rest) {
+            return Some(name);
         }
         let caches = &mut self.caches;
         self.snapshot
             .rules
             .active()
             .zip(caches.iter_mut())
-            .any(|(pattern, cache)| {
-                rest.len() <= pattern.hold() && pattern.may_start(rest, before, cache)
+            .find_map(|(pattern, cache)| {
+                (rest.len() <= pattern.hold() && pattern.may_start(rest, before, cache))
+                    .then(|| pattern.kind().to_owned())
             })
     }
 
@@ -219,6 +231,14 @@ impl ByteStream {
     /// O fim: solta o que estava preso, redigido, e o caractere incompleto como veio.
     pub fn finish(&mut self) -> Vec<u8> {
         let mut out = self.stream.finish().into_bytes();
+        out.append(&mut self.partial);
+        out
+    }
+
+    /// O fim de uma saída cancelada ou que falhou: como [`Stream::abort`], com o caractere
+    /// incompleto como veio.
+    pub fn abort(&mut self) -> Vec<u8> {
+        let mut out = self.stream.abort().into_bytes();
         out.append(&mut self.partial);
         out
     }

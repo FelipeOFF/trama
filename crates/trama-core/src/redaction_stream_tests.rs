@@ -231,6 +231,37 @@ fn an_abort_turns_a_held_start_of_a_value_into_its_marker() {
 }
 
 #[test]
+fn an_abort_turns_a_held_start_of_a_token_or_of_a_private_key_into_its_marker() {
+    let redactions = Redactions::new();
+    let token = &github()[..20];
+    let key = &pem()[..60];
+
+    assert_eq!(
+        redactions.partial(&format!("cortado em {token}")),
+        "cortado em [redacted:github-token]"
+    );
+    assert_eq!(
+        redactions.partial(&format!("a chave:\n{key}")),
+        "a chave:\n[redacted:private-key]"
+    );
+    let mut stream = redactions.byte_stream();
+    let mut out = stream.push(format!("saída {token}").as_bytes());
+    out.extend(stream.abort());
+    assert_eq!(out, b"sa\xc3\xadda [redacted:github-token]");
+}
+
+#[test]
+fn an_abort_keeps_a_whole_token_and_redacts_only_the_start_after_it() {
+    let redactions = redactions(&[("API_TOKEN", VALUE)]);
+    let text = format!("{} e valor-do", github());
+
+    assert_eq!(
+        redactions.partial(&text),
+        "[redacted:github-token] e [redacted:API_TOKEN]"
+    );
+}
+
+#[test]
 fn the_stream_follows_the_rules_of_the_set() {
     let redactions = redactions(&[("API_TOKEN", VALUE)]);
     redactions.set_rules(

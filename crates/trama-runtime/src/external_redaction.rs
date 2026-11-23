@@ -12,14 +12,17 @@
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde_json::Value;
 use trama_acp::{
     ElicitationMode, ElicitationRequest, PermissionOption, PermissionRequest, PermissionSubject,
 };
 use trama_core::Redactions;
 use trama_core::external::{
-    CompactionPatch, ExternalContent, ExternalEvent, MessageKind, Patch, SessionMessagePatch,
-    SubagentPatch, TerminalId, TerminalPatch, ToolCallPatch,
+    Command, CompactionPatch, ConfigOption, ExternalContent, ExternalEvent, MessageKind, Notice,
+    Patch, Plan, PlanContent, SessionMessagePatch, SubagentPatch, TerminalId, TerminalPatch,
+    ToolCallPatch, ToolCallSection,
 };
+use trama_core::redaction::REDACTED;
 use trama_core::redaction::{ByteStream, Stream};
 
 /// O texto que chega aos pedaços, pelo que ele monta.
@@ -102,7 +105,11 @@ impl ExternalRedaction {
             terminals
                 .into_iter()
                 .filter_map(|(terminal_id, mut stream)| {
-                    let data = stream.finish();
+                    let data = if aborted {
+                        stream.abort()
+                    } else {
+                        stream.finish()
+                    };
                     (!data.is_empty())
                         .then_some(ExternalEvent::TerminalOutput { terminal_id, data })
                 }),
@@ -234,7 +241,37 @@ impl ExternalRedaction {
                 })
             }
             ExternalEvent::Title(Some(title)) => ExternalEvent::Title(Some(self.text(&title))),
-            other => other,
+            ExternalEvent::Commands(commands) => ExternalEvent::Commands(
+                commands
+                    .into_iter()
+                    .map(|command| Command {
+                        description: self.text(&command.description),
+                        input_hint: command.input_hint.map(|hint| self.text(&hint)),
+                        ..command
+                    })
+                    .collect(),
+            ),
+            ExternalEvent::ConfigOptions(options) => ExternalEvent::ConfigOptions(
+                options
+                    .into_iter()
+                    .map(|option| ConfigOption {
+                        name: self.text(&option.name),
+                        description: option.description.map(|text| self.text(&text)),
+                        ..option
+                    })
+                    .collect(),
+            ),
+            // Sem texto para a pessoa, só ids e contagens; o texto aos pedaços e os terminais
+            // passam pelo `apply`, antes deste.
+            kept @ (ExternalEvent::Title(None)
+            | ExternalEvent::Usage { .. }
+            | ExternalEvent::PlanRemoved { .. }
+            | ExternalEvent::Background(_)
+            | ExternalEvent::MessageChunk { .. }
+            | ExternalEvent::CompactionSummary { .. }
+            | ExternalEvent::SessionMessageChunk { .. }
+            | ExternalEvent::TerminalOutput { .. }
+            | ExternalEvent::Terminal(_)) => kept,
         }
     }
 
@@ -323,20 +360,86 @@ impl ExternalRedaction {
         }
     }
 
-    fn serialized_patch<T: Serialize + DeserializeOwned>(&self, patch: Patch<T>) -> Patch<T> {
+    fn serialized_patch<T: Serialize + DeserializeOwned + FailClosed>(
+        &self,
+        patch: Patch<T>,
+    ) -> Patch<T> {
         match patch {
             Patch::Set(value) => Patch::Set(self.serialized(value)),
             other => other,
         }
     }
 
-    /// O valor com cada texto do JSON dele redigido. Um valor que não volta do JSON fica como
-    /// veio, e o banco o redige ao gravar.
-    fn serialized<T: Serialize + DeserializeOwned>(&self, value: T) -> T {
+    /// O valor com cada texto do JSON dele redigido. Um valor cujo JSON redigido não volta ao
+    /// tipo, como um marcador numa tag, vira só o marcador: nunca sai como veio.
+    fn serialized<T: Serialize + DeserializeOwned + FailClosed>(&self, value: T) -> T {
         let Ok(json) = serde_json::to_value(&value) else {
-            return value;
+            return value.redacted();
         };
-        serde_json::from_value(self.redactions.value(json)).unwrap_or(value)
+        match serde_json::from_value(self.redactions.value(json)) {
+            Ok(redacted) => redacted,
+            Err(error) => {
+                tracing::warn!(%error, "a redacted value did not parse back and went as the marker");
+                value.redacted()
+            }
+        }
+    }
+}
+
+/// O que um valor vira quando a redação dele não volta ao tipo: o marcador no lugar do texto,
+/// com os ids que o consumidor usa para achar o item.
+trait FailClosed {
+    #[must_use]
+    fn redacted(self) -> Self;
+}
+
+impl FailClosed for ExternalContent {
+    fn redacted(self) -> Self {
+        Self::Text {
+            text: REDACTED.to_owned(),
+        }
+    }
+}
+
+impl FailClosed for ToolCallSection {
+    fn redacted(self) -> Self {
+        Self::Content(ExternalContent::Text {
+            text: REDACTED.to_owned(),
+        })
+    }
+}
+
+impl FailClosed for Plan {
+    fn redacted(self) -> Self {
+        Self {
+            plan_id: self.plan_id,
+            content: PlanContent::Markdown {
+                markdown: REDACTED.to_owned(),
+                path: None,
+            },
+        }
+    }
+}
+
+impl FailClosed for Notice {
+    fn redacted(self) -> Self {
+        Self {
+            title: REDACTED.to_owned(),
+            description: None,
+            ..self
+        }
+    }
+}
+
+impl FailClosed for Value {
+    fn redacted(self) -> Self {
+        Self::String(REDACTED.to_owned())
+    }
+}
+
+impl<T: FailClosed> FailClosed for Vec<T> {
+    fn redacted(self) -> Self {
+        self.into_iter().map(FailClosed::redacted).collect()
     }
 }
 

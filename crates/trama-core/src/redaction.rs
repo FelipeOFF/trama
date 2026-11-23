@@ -27,6 +27,7 @@ pub use patterns::{Allowed, InvalidAllowed, Pattern, PatternError, Rules, builti
 pub use restore::{MAX_PLACEMENTS, Placement, Reading, Restorer, Unmatched, Unplaced, has_marker};
 pub use stream::{ByteStream, Stream};
 
+use crate::external::ExternalBlock;
 use crate::{ChangedSetting, ContentBlock, HookNotice, Reasoning, SettingsChange};
 
 /// O menor valor com nome, em caracteres, que a redação troca.
@@ -554,19 +555,43 @@ impl Snapshot {
                 content: self.owned(content),
                 is_error,
             },
-            ContentBlock::External(external) => {
-                let redacted = serde_json::to_value(&external)
-                    .ok()
-                    .map(|value| self.value(value))
-                    .filter(|(_, changed)| *changed)
-                    .and_then(|(value, _)| serde_json::from_value(value).ok());
-                ContentBlock::External(redacted.unwrap_or(external))
-            }
+            ContentBlock::External(external) => self.external(external),
             ContentBlock::Hook(notice) => ContentBlock::Hook(self.hook_notice(notice)),
             ContentBlock::Settings(change) => ContentBlock::Settings(self.settings_change(change)),
             // O evento de cache só tem nomes de tools e de seções, hashes e contagens.
             kept @ (ContentBlock::Thinking(_) | ContentBlock::Cache(_)) => kept,
         }
+    }
+
+    /// O bloco externo redigido: a saída de um terminal nos bytes dela, e não no base64 em que
+    /// fica gravada, e o resto em cada texto do JSON. Um bloco cujo JSON redigido não volta ao
+    /// tipo, como um marcador numa tag, vira só o marcador: nunca vai como veio.
+    fn external(&self, external: ExternalBlock) -> ContentBlock {
+        let external = match external {
+            ExternalBlock::Terminal(mut terminal) => {
+                if let Cow::Owned(redacted) = self.text(&String::from_utf8_lossy(&terminal.output))
+                {
+                    terminal.output = redacted.into_bytes();
+                }
+                ExternalBlock::Terminal(terminal)
+            }
+            other => other,
+        };
+        let Ok(value) = serde_json::to_value(&external) else {
+            return ContentBlock::Text {
+                text: REDACTED.to_owned(),
+            };
+        };
+        let (value, changed) = self.value(value);
+        if !changed {
+            return ContentBlock::External(external);
+        }
+        serde_json::from_value(value).map_or_else(
+            |_| ContentBlock::Text {
+                text: REDACTED.to_owned(),
+            },
+            ContentBlock::External,
+        )
     }
 
     fn hook_notice(&self, notice: HookNotice) -> HookNotice {

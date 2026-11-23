@@ -4,7 +4,10 @@
 use serde_json::json;
 
 use super::{MIN_LENGTH, REDACTED, Redactions, Unnamed};
-use crate::external::{ExternalBlock, ExternalContent, ExternalMessage, MessageKind};
+use crate::external::{
+    ExternalBlock, ExternalContent, ExternalMessage, ExternalTerminal, ExternalToolCall,
+    MessageKind,
+};
 use crate::{
     ChangedSetting, ContentBlock, HookEvent, HookNotice, HookNoticeKind, Reasoning, SettingsChange,
     SettingsChangeScope,
@@ -155,6 +158,42 @@ fn the_blocks_have_the_values_redacted_where_the_text_goes() {
             },
             ContentBlock::External(redacted_external),
         ]
+    );
+}
+
+#[test]
+fn a_terminal_has_the_values_redacted_in_its_output_bytes_and_not_in_the_base64() {
+    let redactions = redactions(&[("GITHUB_TOKEN", "ghp-valor-do-terminal")]);
+    let mut terminal = ExternalTerminal::new("term-1");
+    terminal.command = Some("env".to_owned());
+    terminal.output = b"GITHUB_TOKEN=ghp-valor-do-terminal\n".to_vec();
+
+    let blocks = redactions.blocks(vec![ContentBlock::External(ExternalBlock::Terminal(
+        terminal,
+    ))]);
+
+    let [ContentBlock::External(ExternalBlock::Terminal(redacted))] = blocks.as_slice() else {
+        panic!("{blocks:?}");
+    };
+    assert_eq!(redacted.output, b"GITHUB_TOKEN=[redacted:GITHUB_TOKEN]\n");
+    assert_eq!(redacted.command.as_deref(), Some("env"));
+}
+
+#[test]
+fn an_external_block_whose_redacted_json_does_not_parse_back_goes_as_the_marker_only() {
+    // O valor é a tag do status: o marcador nela não volta ao tipo.
+    let redactions = redactions(&[("STATUS", "in_progress")]);
+    let mut call = ExternalToolCall::new("call-1");
+    call.status = crate::external::ToolCallStatus::InProgress;
+    call.title = Some("rodando in_progress".to_owned());
+
+    let blocks = redactions.blocks(vec![ContentBlock::External(ExternalBlock::ToolCall(call))]);
+
+    assert_eq!(
+        blocks,
+        vec![ContentBlock::Text {
+            text: REDACTED.to_owned()
+        }]
     );
 }
 

@@ -4,9 +4,10 @@
 use serde_json::json;
 use trama_core::Redactions;
 use trama_core::external::{
-    CompactionPatch, CompactionStatus, ExternalContent, ExternalEvent, MessageKind, Notice,
-    NoticeSeverity, Patch, Plan, PlanContent, SessionMessagePatch, SubagentPatch, TerminalExit,
-    TerminalPatch, ToolCallPatch, ToolCallSection,
+    Command, CompactionPatch, CompactionStatus, ConfigOption, ConfigValue, ExternalContent,
+    ExternalEvent, MessageKind, Notice, NoticeSeverity, Patch, Plan, PlanContent, PlanEntry,
+    PlanPriority, PlanStatus, SessionMessagePatch, SubagentPatch, TerminalExit, TerminalPatch,
+    ToolCallPatch, ToolCallSection,
 };
 
 use super::ExternalRedaction;
@@ -144,7 +145,7 @@ fn a_whole_terminal_output_replaces_what_was_held_and_the_end_lets_go_of_the_res
         terminal_id: "t-2".into(),
         data: b"fim valor-do".to_vec(),
     });
-    let end = redaction.finish(true);
+    let end = redaction.finish(false);
 
     assert_eq!(held, []);
     assert!(
@@ -186,6 +187,88 @@ fn an_aborted_turn_turns_a_held_start_of_a_value_into_its_marker() {
         }]
     );
     assert!(!format!("{shown:?}").contains("valor-do"));
+}
+
+#[test]
+fn an_aborted_turn_turns_a_held_start_of_a_value_in_a_terminal_into_its_marker() {
+    let mut redaction = ExternalRedaction::new(redactions());
+    let shown = redaction.apply(ExternalEvent::TerminalOutput {
+        terminal_id: "t-1".into(),
+        data: b"STRIPE_SECRET=valor-do".to_vec(),
+    });
+    let end = redaction.finish(true);
+
+    assert!(!format!("{shown:?}").contains("valor-do"), "{shown:?}");
+    assert_eq!(
+        end,
+        [ExternalEvent::TerminalOutput {
+            terminal_id: "t-1".into(),
+            data: MARKER.as_bytes().to_vec(),
+        }]
+    );
+}
+
+#[test]
+fn a_value_whose_redaction_does_not_parse_back_goes_as_the_marker_and_never_as_it_came() {
+    // O valor é a tag do status: o marcador nela não volta ao tipo.
+    let redactions = Redactions::new();
+    redactions.replace([("STATUS".to_owned(), "in_progress".to_owned())]);
+    let redaction = ExternalRedaction::new(redactions);
+    let plan = Plan {
+        plan_id: "p-1".to_owned(),
+        content: PlanContent::Items {
+            entries: vec![PlanEntry {
+                content: "segue in_progress".to_owned(),
+                priority: PlanPriority::High,
+                status: PlanStatus::InProgress,
+            }],
+        },
+    };
+
+    let shown = redaction.whole(ExternalEvent::Plan(plan));
+
+    assert_eq!(
+        shown,
+        ExternalEvent::Plan(Plan {
+            plan_id: "p-1".to_owned(),
+            content: PlanContent::Markdown {
+                markdown: "[redacted]".to_owned(),
+                path: None,
+            },
+        })
+    );
+}
+
+#[test]
+fn the_commands_and_the_config_options_have_their_texts_redacted() {
+    let redaction = ExternalRedaction::new(redactions());
+    let secret = format!("usa {VALUE}");
+    let commands = ExternalEvent::Commands(vec![Command {
+        name: "deploy".to_owned(),
+        description: secret.clone(),
+        input_hint: Some(secret.clone()),
+    }]);
+    let options = ExternalEvent::ConfigOptions(vec![ConfigOption {
+        config_id: "modo".to_owned(),
+        name: secret.clone(),
+        description: Some(secret),
+        category: None,
+        value: ConfigValue::Boolean {
+            current_value: true,
+        },
+    }]);
+
+    let shown = format!(
+        "{:?}",
+        [redaction.whole(commands), redaction.whole(options)]
+    );
+
+    assert!(!shown.contains(VALUE), "{shown}");
+    assert_eq!(shown.matches(MARKER).count(), 4, "{shown}");
+    assert!(
+        shown.contains("deploy") && shown.contains("modo"),
+        "{shown}"
+    );
 }
 
 #[test]
