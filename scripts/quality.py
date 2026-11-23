@@ -130,6 +130,34 @@ def helper_binaries(targets, binaries, sources):
     return {owner: sorted(names) for owner, names in sorted(needed.items())}
 
 
+PATH_MODULE = re.compile(r'#\[path\s*=\s*"([^"]+)"\]')
+
+
+def included_modules(sources, root=None):
+    """Os arquivos de teste dados e os que eles trazem de outro lugar por `#[path]`.
+
+    Um teste do escopo pode incluir os fakes de outro crate, e os binários que esses fakes sobem
+    contam como do crate que os inclui."""
+    root = Path(root or ROOT)
+    seen, pending = set(), list(sources)
+    while pending:
+        crate, crate_dir, path, text = pending.pop(0)
+        if path in seen:
+            continue
+        seen.add(path)
+        yield crate, crate_dir, path, text
+        if not test_source(path):
+            continue
+        for match in PATH_MODULE.finditer(text):
+            target = (root / Path(path).parent / match.group(1)).resolve()
+            try:
+                relative = target.relative_to(root.resolve()).as_posix()
+                included = target.read_text(errors="replace")
+            except (ValueError, OSError):
+                continue
+            pending.append((crate, crate_dir, relative, included))
+
+
 def ordered(names):
     names = set(names)
     return (tuple(name for name in PRIORITY_CRATES if name in names)
@@ -780,7 +808,8 @@ def main():
     scope = scope_for(args.mode, graph, base=base)
     targets = scope_targets(scope)
     binaries, integration_tests = workspace_binaries(metadata)
-    helpers = helper_binaries(targets, binaries, crate_sources(targets or ()))
+    helpers = helper_binaries(targets, binaries,
+                             included_modules(crate_sources(targets or ())))
     for line in scope_lines(scope) + coverage_lines(coverage):
         say(line.replace("`", ""))
     out = ROOT / "target/quality" / time.strftime("%Y%m%d-%H%M%S")
