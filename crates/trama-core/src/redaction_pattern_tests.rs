@@ -81,6 +81,18 @@ fn private_key() -> String {
     )
 }
 
+/// Um bloco PGP armado do tipo dado, `PRIVATE` ou `PUBLIC`, com o cabeçalho e o checksum.
+fn pgp(kind: &str) -> String {
+    sample(&[
+        "-----BEGIN PGP ",
+        kind,
+        " KEY BLOCK-----\nComment: sintético\n\nlQOYBGXx9YwBCAC7Ts6Rq5Po4Nm3Lk2Ji1Hg0Fe\n",
+        "Zx9Yw8Vu7Ts6Rq5Po4Nm3Lk2Ji1Hg0FeDcBa\n=Ab3d\n-----END PGP ",
+        kind,
+        " KEY BLOCK-----",
+    ])
+}
+
 fn redactions(secrets: &[(&str, &str)]) -> Redactions {
     let redactions = Redactions::new();
     redactions.replace(
@@ -178,6 +190,29 @@ fn a_private_key_block_becomes_one_marker_from_begin_to_end() {
         redactions.text(&text),
         "chave:\n[redacted:private-key]\nfim\n[redacted:private-key]"
     );
+}
+
+#[test]
+fn a_pgp_private_key_block_becomes_one_marker_and_a_public_one_is_not_redacted() {
+    let redactions = Redactions::new();
+    let public = pgp("PUBLIC");
+    let text = format!("chave:\n{}\nfim\n{public}", pgp("PRIVATE"));
+
+    assert_eq!(
+        redactions.text(&text),
+        format!("chave:\n[redacted:private-key]\nfim\n{public}")
+    );
+}
+
+#[test]
+fn a_pgp_private_key_block_ends_only_at_its_own_end_line() {
+    let redactions = Redactions::new();
+    let unfinished = sample(&[
+        "-----BEGIN PGP PRIVATE KEY BLOCK-----\nlQOYBGXx9YwBCAC7\n",
+        "-----END PGP PUBLIC KEY BLOCK-----",
+    ]);
+
+    assert_eq!(redactions.text(&unfinished), unfinished);
 }
 
 #[test]

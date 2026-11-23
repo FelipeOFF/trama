@@ -38,6 +38,15 @@ fn pem() -> String {
     .concat()
 }
 
+fn pgp() -> String {
+    [
+        "-----BEGIN PGP ",
+        "PRIVATE KEY BLOCK-----\n\nlQOYBGXx9YwBCAC7Ts6Rq5Po4Nm3Lk2Ji1Hg0Fe\n=Ab3d\n",
+        "-----END PGP PRIVATE KEY BLOCK-----",
+    ]
+    .concat()
+}
+
 /// O texto passado aos pedaços, com cada corte, e o que saiu de cada pedaço e do fim.
 fn streamed(redactions: &Redactions, pieces: &[&str]) -> Vec<String> {
     let mut stream = redactions.stream();
@@ -166,6 +175,20 @@ fn a_pem_block_is_held_up_to_its_end_line() {
     out.push_str(&stream.finish());
 
     assert_eq!(out, "chave:\n[redacted:private-key]\ndepois");
+}
+
+#[test]
+fn a_pgp_private_key_block_split_anywhere_comes_out_as_one_marker() {
+    let redactions = Redactions::new();
+    let text = format!("chave:\n{}\ndepois", pgp());
+
+    for (first, second) in halves(&text) {
+        assert_eq!(
+            streamed(&redactions, &[first, second]).concat(),
+            "chave:\n[redacted:private-key]\ndepois",
+            "corte {first:?}"
+        );
+    }
 }
 
 #[test]

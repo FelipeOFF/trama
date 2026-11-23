@@ -226,9 +226,13 @@ const BUILTIN: [(&str, &str); 8] = [
     ("slack-token", r"\bxox[a-z]-[A-Za-z0-9-]{10,}"),
     ("google-api-key", r"\bAIza[0-9A-Za-z_-]{35}"),
     ("stripe-key", r"\bsk_live_[0-9A-Za-z]{16,}"),
+    // O bloco PEM e o bloco PGP armado (J53), cada um até o `END` da própria forma.
     (
         "private-key",
-        r"(?s)-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----.*?-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----",
+        concat!(
+            r"(?s)-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----.*?-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----",
+            r"|-----BEGIN PGP PRIVATE KEY BLOCK-----.*?-----END PGP PRIVATE KEY BLOCK-----",
+        ),
     ),
 ];
 

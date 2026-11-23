@@ -473,7 +473,7 @@
             "patterns": {
               "type": ["boolean", "null"],
               "default": true,
-              "description": "Redige os 8 tipos embutidos de token sem cadastro: `aws-key` (`AKIA…`), `github-token` (`ghp_…` e `github_pat_…`), `anthropic-key` (`sk-ant-…`), `openai-key` (`sk-…` e `sk-proj-…`), `slack-token` (`xox…`), `google-api-key` (`AIza…`), `stripe-key` (`sk_live_…`) e `private-key`, o bloco PEM de uma chave privada inteiro, do `BEGIN` ao `END`. Um prefixo sem o corpo do token e um bloco PEM de chave pública ou de certificado não são redigidos. Desligada, os padrões de `redaction.patterns` continuam."
+              "description": "Redige os 8 tipos embutidos de token sem cadastro: `aws-key` (`AKIA…`), `github-token` (`ghp_…` e `github_pat_…`), `anthropic-key` (`sk-ant-…`), `openai-key` (`sk-…` e `sk-proj-…`), `slack-token` (`xox…`), `google-api-key` (`AIza…`), `stripe-key` (`sk_live_…`) e `private-key`, o bloco PEM ou o bloco PGP armado de uma chave privada inteiro, do `BEGIN` ao `END`. Um prefixo sem o corpo do token e um bloco PEM ou PGP de chave pública ou de certificado não são redigidos. Desligada, os padrões de `redaction.patterns` continuam."
             },
             "process_env": {
               "type": ["boolean", "null"],
