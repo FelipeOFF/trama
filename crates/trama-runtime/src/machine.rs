@@ -1,0 +1,377 @@
+//! O monitor do uso da máquina (K03, K26 a K30 do grill do M5b).
+//!
+//! Cada processo tem um monitor, vivo só enquanto ele executa algum turno: o primeiro turno que
+//! abre começa a tarefa que mede a máquina a cada `machine.interval_ms`, e o último que fecha a
+//! termina. Quando o nível de algum recurso muda, cada turno aberto recebe um
+//! [`TurnEvent::MachineLoad`], para a pessoa, e guarda o aviso para o agente, que entra no
+//! próximo resultado de tool ou, numa rodada sem tool, numa mensagem antes do request.
+//!
+//! O monitor só avisa: a amostra roda numa thread de bloqueio, e nenhum turno espera por ela.
+
+use std::collections::{BTreeMap, VecDeque};
+use std::fmt::Write as _;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use tokio::sync::mpsc;
+use tokio::task::JoinHandle;
+use trama_core::machine::{Levels, Thresholds};
+use trama_core::{ContentBlock, MachineLoad, MachineResource, Role, TurnId};
+
+use crate::machine_sampler::MachineSampler;
+use crate::round::TurnContext;
+use crate::runtime::Inner;
+use crate::{RuntimeError, Settings, SettingsError, TurnEvent};
+
+/// Quantas amostras de CPU entram na média.
+const CPU_SAMPLES: usize = 3;
+
+/// O que as settings `machine.*` decidem.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MachineSettings {
+    /// O `machine.monitor`.
+    pub monitor: bool,
+    pub thresholds: Thresholds,
+    /// O `machine.measure`.
+    pub measure: Vec<MachineResource>,
+    /// O `machine.interval_ms`.
+    pub interval: Duration,
+}
+
+impl Default for MachineSettings {
+    fn default() -> Self {
+        Self {
+            monitor: true,
+            thresholds: Thresholds {
+                limit_percent: 90.0,
+                warn_margin: 5.0,
+                disk_min_free_gib: 20.0,
+            },
+            measure: vec![
+                MachineResource::Cpu,
+                MachineResource::Memory,
+                MachineResource::Disk,
+            ],
+            interval: Duration::from_millis(5_000),
+        }
+    }
+}
+
+impl MachineSettings {
+    /// As settings do monitor; um valor do tipo errado é recusado com a chave dele.
+    pub fn read(settings: &Settings) -> Result<Self, SettingsError> {
+        let defaults = Self::default();
+        let percent = |key: &str, default: f64| -> Result<f64, SettingsError> {
+            Ok(settings.get::<u32>(key)?.map_or(default, f64::from))
+        };
+        let interval: Option<u64> = settings.get("machine.interval_ms")?;
+        Ok(Self {
+            monitor: settings.get("machine.monitor")?.unwrap_or(defaults.monitor),
+            thresholds: Thresholds {
+                limit_percent: percent("machine.limit_percent", defaults.thresholds.limit_percent)?,
+                warn_margin: percent(
+                    "machine.warn_margin_percent",
+                    defaults.thresholds.warn_margin,
+                )?,
+                disk_min_free_gib: percent(
+                    "machine.disk_min_free_gib",
+                    defaults.thresholds.disk_min_free_gib,
+                )?,
+            },
+            measure: settings.get("machine.measure")?.unwrap_or(defaults.measure),
+            interval: interval.map_or(defaults.interval, |ms| Duration::from_millis(ms.max(1))),
+        })
+    }
+}
+
+/// O monitor do processo.
+pub struct Machine {
+    sampler: Arc<dyn MachineSampler>,
+    state: Mutex<Watching>,
+}
+
+impl std::fmt::Debug for Machine {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Machine").finish_non_exhaustive()
+    }
+}
+
+#[derive(Default)]
+struct Watching {
+    turns: BTreeMap<TurnId, Watcher>,
+    task: Option<JoinHandle<()>>,
+    levels: Levels,
+    cpu: VecDeque<f64>,
+    /// O uso da última mudança de nível, enquanto ele não é normal.
+    current: Option<MachineLoad>,
+}
+
+struct Watcher {
+    root: PathBuf,
+    events: mpsc::UnboundedSender<TurnEvent>,
+    notices: Arc<MachineNotices>,
+}
+
+impl Machine {
+    pub fn new(sampler: Arc<dyn MachineSampler>) -> Self {
+        Self {
+            sampler,
+            state: Mutex::default(),
+        }
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, Watching> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Os avisos de um turno: a linha que o agente ainda não recebeu e as mudanças de nível que o
+/// transcript ainda não gravou.
+#[derive(Debug, Default)]
+pub struct MachineNotices {
+    /// Se o agente do turno é avisado: num turno ACP, só a pessoa é.
+    agent: bool,
+    state: Mutex<Notices>,
+}
+
+#[derive(Debug, Default)]
+struct Notices {
+    /// O uso que o agente terá visto quando receber a linha pendente.
+    believed: Option<MachineLoad>,
+    /// Se o agente recebeu alguma linha de uso alto que não foi desfeita.
+    warned: bool,
+    pending: Option<Pending>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Pending {
+    Load(MachineLoad),
+    Normal,
+}
+
+impl MachineNotices {
+    fn state(&self) -> std::sync::MutexGuard<'_, Notices> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Conta uma mudança de nível: o agente recebe a linha quando o uso piorou em relação ao que
+    /// ele sabe, e a volta ao normal quando foi avisado (K28, K30).
+    fn changed(&self, load: &MachineLoad) {
+        if !self.agent {
+            return;
+        }
+        let mut state = self.state();
+        if load.is_normal() {
+            if state.believed.take().is_some() {
+                state.pending = state.warned.then_some(Pending::Normal);
+            }
+        } else if load.is_worse_than(state.believed.as_ref()) {
+            state.believed = Some(load.clone());
+            state.pending = Some(Pending::Load(load.clone()));
+        }
+    }
+
+    /// A linha para o agente, se há uma que ele ainda não recebeu.
+    pub fn take_line(&self) -> Option<String> {
+        let pending = {
+            let mut state = self.state();
+            let pending = state.pending.take()?;
+            state.warned = matches!(pending, Pending::Load(_));
+            pending
+        };
+        Some(agent_line(&pending))
+    }
+}
+
+/// O registro de um turno no monitor, que sai quando o valor cai.
+#[derive(Debug)]
+pub struct MachineWatch {
+    inner: Arc<Inner>,
+    turn: TurnId,
+    notices: Arc<MachineNotices>,
+}
+
+impl MachineWatch {
+    /// Os avisos do turno.
+    pub fn notices(&self) -> Arc<MachineNotices> {
+        Arc::clone(&self.notices)
+    }
+
+    /// A linha para o agente, se há uma que ele ainda não recebeu.
+    pub fn take_line(&self) -> Option<String> {
+        self.notices.take_line()
+    }
+}
+
+impl Drop for MachineWatch {
+    fn drop(&mut self) {
+        let mut state = self.inner.machine.state();
+        state.turns.remove(&self.turn);
+        if state.turns.is_empty() {
+            if let Some(task) = state.task.take() {
+                task.abort();
+            }
+            *state = Watching::default();
+        }
+    }
+}
+
+/// Registra o turno no monitor do processo, com a raiz do checkout dele, e começa a tarefa que
+/// mede a máquina se ele é o primeiro. Com `agent`, o agente do turno também é avisado.
+pub fn watch(
+    inner: &Arc<Inner>,
+    turn: TurnId,
+    root: PathBuf,
+    events: mpsc::UnboundedSender<TurnEvent>,
+    agent: bool,
+) -> MachineWatch {
+    let notices = Arc::new(MachineNotices {
+        agent,
+        state: Mutex::default(),
+    });
+    let mut state = inner.machine.state();
+    if let Some(current) = &state.current {
+        let _ = events.send(TurnEvent::MachineLoad(current.clone()));
+        notices.changed(current);
+    }
+    state.turns.insert(
+        turn,
+        Watcher {
+            root,
+            events,
+            notices: Arc::clone(&notices),
+        },
+    );
+    if state.task.is_none() {
+        state.task = Some(tokio::spawn(monitor(Arc::clone(inner))));
+    }
+    drop(state);
+    MachineWatch {
+        inner: Arc::clone(inner),
+        turn,
+        notices,
+    }
+}
+
+/// Mede a máquina a cada intervalo, até o último turno sair.
+async fn monitor(inner: Arc<Inner>) {
+    loop {
+        let settings = inner
+            .live_settings(None)
+            .map_err(|error| error.to_string())
+            .and_then(|settings| MachineSettings::read(&settings).map_err(|e| e.to_string()))
+            .unwrap_or_else(|error| {
+                tracing::warn!(%error, "machine monitor settings are invalid; using the defaults");
+                MachineSettings::default()
+            });
+        if settings.monitor {
+            sample(&inner, &settings).await;
+        } else {
+            let mut state = inner.machine.state();
+            state.levels = Levels::default();
+            state.cpu.clear();
+            state.current = None;
+        }
+        tokio::time::sleep(settings.interval).await;
+    }
+}
+
+/// Uma amostra: mede, conta nos níveis e, se algum nível mudou, avisa os turnos abertos.
+async fn sample(inner: &Arc<Inner>, settings: &MachineSettings) {
+    let mut folders = vec![inner.instance.dir().to_path_buf()];
+    folders.extend(
+        inner
+            .machine
+            .state()
+            .turns
+            .values()
+            .map(|watcher| watcher.root.clone()),
+    );
+    let sampler = Arc::clone(&inner.machine.sampler);
+    let measure = settings.measure.clone();
+    let Ok(sample) = tokio::task::spawn_blocking(move || sampler.sample(&measure, &folders)).await
+    else {
+        return;
+    };
+    let changed = {
+        let mut state = inner.machine.state();
+        let mut measured = BTreeMap::new();
+        for &resource in &settings.measure {
+            let Some(mut value) = sample.of(resource) else {
+                continue;
+            };
+            if resource == MachineResource::Cpu {
+                state.cpu.push_back(value);
+                while state.cpu.len() > CPU_SAMPLES {
+                    state.cpu.pop_front();
+                }
+                #[allow(
+                    clippy::cast_precision_loss,
+                    reason = "A janela tem no máximo 3 amostras."
+                )]
+                let count = state.cpu.len() as f64;
+                value = state.cpu.iter().sum::<f64>() / count;
+            }
+            measured.insert(resource, value);
+        }
+        state.levels.observe(&measured, &settings.thresholds)
+    };
+    if !changed {
+        return;
+    }
+    let turns_open = inner.db.run(|db| db.streaming_turns()).await.unwrap_or(0);
+    let mut state = inner.machine.state();
+    let load = MachineLoad {
+        resources: state.levels.loads(&settings.thresholds),
+        turns_open,
+        cores: sample.cores,
+    };
+    state.current = (!load.is_normal()).then(|| load.clone());
+    for watcher in state.turns.values() {
+        let _ = watcher.events.send(TurnEvent::MachineLoad(load.clone()));
+        watcher.notices.changed(&load);
+    }
+}
+
+/// Grava, antes do request da rodada, a linha que o agente ainda não recebeu, numa mensagem
+/// `user` no fim do contexto (K28).
+pub async fn deliver(context: &TurnContext) -> Result<(), RuntimeError> {
+    let Some(line) = context.machine.take_line() else {
+        return Ok(());
+    };
+    crate::turn_end::append(context, Role::User, vec![ContentBlock::Text { text: line }]).await
+}
+
+/// A linha `<machine-load>` para o agente.
+fn agent_line(pending: &Pending) -> String {
+    let Pending::Load(load) = pending else {
+        return "<machine-load>Machine load is back to normal.</machine-load>".to_owned();
+    };
+    let mut line = "<machine-load>This machine is under load: ".to_owned();
+    for (index, resource) in load.resources.iter().enumerate() {
+        if index > 0 {
+            line.push_str(", ");
+        }
+        let (value, limit) = (resource.value, resource.limit);
+        let _ = match resource.resource {
+            MachineResource::Cpu => write!(line, "CPU {value}% (limit {limit}%)"),
+            MachineResource::Memory => write!(line, "memory {value}% (limit {limit}%)"),
+            MachineResource::Swap => write!(line, "swap {value}% (limit {limit}%)"),
+            MachineResource::Disk => {
+                write!(line, "disk {value} GiB free (minimum {limit} GiB)")
+            }
+        };
+    }
+    let turns = match load.turns_open {
+        1 => "1 turn open".to_owned(),
+        turns => format!("{turns} turns open"),
+    };
+    let _ = write!(
+        line,
+        ", {turns}, {} cores. Use fewer parallel jobs (for example -j {}).</machine-load>",
+        load.cores,
+        load.jobs()
+    );
+    line
+}

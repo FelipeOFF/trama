@@ -22,6 +22,7 @@ use crate::hook_mcp::HookMcp;
 use crate::hook_model::HookModel;
 use crate::hooks::{self, Hooks};
 use crate::instruction_hooks::Loaded;
+use crate::machine::MachineWatch;
 use crate::model::TurnModel;
 use crate::recorder::Recorder;
 use crate::runtime::Inner;
@@ -72,6 +73,8 @@ pub struct TurnContext {
     /// A rodada em curso, a partir de 0, ou a última depois dela: o registro de uso dos pedidos que
     /// saem durante o turno, como os dos hooks `prompt`, leva essa rodada.
     pub round: Arc<AtomicU32>,
+    /// O registro do turno no monitor da máquina, com o aviso que o agente ainda não recebeu.
+    pub machine: Arc<MachineWatch>,
 }
 
 impl TurnContext {
@@ -97,6 +100,7 @@ impl TurnContext {
             hooks: self.turn_hooks(),
             redactions: self.inner.secrets.redactions().clone(),
             environments: Arc::clone(&self.environments),
+            machine: Some(self.machine.notices()),
         }
     }
 

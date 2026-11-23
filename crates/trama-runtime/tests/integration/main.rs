@@ -42,6 +42,7 @@ mod instance;
 mod jev_compaction;
 mod key_file;
 mod lease;
+mod machine_load;
 mod mcp;
 mod mcp_elicitation;
 mod mcp_hooks;

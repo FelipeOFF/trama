@@ -8,7 +8,7 @@ use tokio::task::JoinHandle;
 use trama_acp::RequestId;
 use trama_core::external::ExternalEvent;
 use trama_core::{
-    CacheEvent, CompactionMethod, ContentBlock, FailureCategory, HookNotice, Message,
+    CacheEvent, CompactionMethod, ContentBlock, FailureCategory, HookNotice, MachineLoad, Message,
     QueuedMessage, SettingsChange, ThreadId, Timestamp, Turn, TurnId,
 };
 use trama_db::{SyncWarning, TurnRecord};
@@ -193,6 +193,10 @@ pub enum TurnEvent {
     /// (J36): o request levava um marcador explícito, o anterior do mesmo modelo leu ou gravou
     /// cache e começou dentro do TTL. O evento também fica no transcript.
     CacheBreak(CacheEvent),
+    /// O nível de uso de algum recurso da máquina mudou (K28 do grill do M5b): os recursos fora
+    /// do `ok`, os turnos abertos e os núcleos. Sem recursos, o uso voltou ao normal. Sai só na
+    /// mudança, nunca a cada amostra.
+    MachineLoad(MachineLoad),
 }
 
 impl From<Rejected> for TurnEvent {

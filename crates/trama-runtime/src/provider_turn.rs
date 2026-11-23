@@ -21,6 +21,7 @@ use crate::compaction::{CompactionSettings, Compactor, Prepared, View};
 use crate::environments::{self, TurnEnvironments};
 use crate::hooks;
 use crate::instruction_hooks;
+use crate::machine;
 use crate::mcp::{self, McpSettings};
 use crate::mcp_elicitation;
 use crate::model::TurnModel;
@@ -355,6 +356,7 @@ async fn begin_round(
         environments::after_compaction(context).await?;
     }
     hooks::deliver_later(context).await?;
+    machine::deliver(context).await?;
     transcript::sync(&context.inner, context.turn.thread_id).await;
     Ok(())
 }
@@ -408,7 +410,9 @@ async fn start(
         text: system_prompt::joined(&sections),
         sections: system_prompt::section_hashes(&sections),
     };
+    let watch = machine::watch(&inner, turn.id, root.clone(), events.clone(), true);
     let context = TurnContext {
+        machine: Arc::new(watch),
         tools,
         inner,
         turn,

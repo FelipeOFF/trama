@@ -89,6 +89,9 @@ serde_json = "1"
 # O frontmatter YAML das skills (I12), com o YAML 1.2 que o Claude Code lê.
 serde_yaml_ng = "0.10"
 sha2 = "0.11"
+# O monitor da máquina (K26 do grill do M5b): a CPU, a memória e o swap. A 0.38 é a última que
+# aceita o MSRV 1.90; o disco sai do `rustix`.
+sysinfo = { version = "0.38", default-features = false, features = ["system"] }
 tar = { version = "0.4", default-features = false }
 tempfile = "3"
 thiserror = "2"

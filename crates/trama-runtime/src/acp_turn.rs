@@ -139,6 +139,15 @@ impl AcpTurn {
             left_out,
             wants_server,
         } = self.prepare(&agent).await?;
+        // Num turno ACP, o Trama não monta os resultados das tools do agente: só a pessoa é
+        // avisada do uso da máquina (K28).
+        let _machine = crate::machine::watch(
+            &self.inner,
+            self.turn.id,
+            place.checkout_root.clone(),
+            self.events.clone(),
+            false,
+        );
         let session = match self.open(&agent, &place, wants_server).await? {
             Ok(session) => session,
             Err(closed) => return Ok(closed),

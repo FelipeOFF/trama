@@ -114,6 +114,11 @@ impl Cli {
         self.dir.path().join("projeto")
     }
 
+    /// O arquivo JSON de onde o `trama` lê as amostras da máquina falsa.
+    pub fn machine_sample(&self) -> PathBuf {
+        self.dir.path().join("maquina.json")
+    }
+
     /// O `trama` no projeto, com `TRAMA_HOME` na instância e a Anthropic no servidor local, que
     /// lista o [`default_catalog`].
     pub fn trama(&self, server: &TestServer) -> Command {
@@ -133,6 +138,8 @@ impl Cli {
             .env_clear()
             .envs(std::env::vars().filter(|(name, _)| inherited(name)))
             .env("HOME", self.home())
+            // Nenhum teste lê a máquina real: sem o arquivo, o monitor não mede nada.
+            .env("TRAMA_MACHINE_SAMPLE_FILE", self.machine_sample())
             .env(
                 "TRAMA_CLAUDE_ACP_EXECUTABLE",
                 self.dir.path().join("agent-not-configured"),

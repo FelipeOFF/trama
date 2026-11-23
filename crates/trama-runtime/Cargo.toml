@@ -22,6 +22,7 @@ reqwest.workspace = true
 rustix = { workspace = true, features = ["fs"] }
 serde.workspace = true
 serde_json.workspace = true
+sysinfo.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
 # O `io-std` é o stdio do servidor MCP `trama-env` (J37).

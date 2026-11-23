@@ -154,6 +154,8 @@ mod instance;
 mod instruction_hooks;
 mod instructions;
 mod lease;
+mod machine;
+mod machine_sampler;
 mod mcp;
 mod mcp_elicitation;
 mod mcp_prompt;
@@ -216,6 +218,9 @@ pub use hooks::{
     HTTP_HOOK_ALLOWED_ENV_VARS_SETTING, HookList,
 };
 pub use instance::Instance;
+pub use machine_sampler::{
+    FileSampler, MACHINE_SAMPLE_FILE_VAR, MachineSample, MachineSampler, SystemSampler,
+};
 pub use mcp::{DISABLED_MCPJSON_SERVERS_SETTING, McpList, SECTION as MCP_SETTING};
 pub use mcp_elicitation::McpElicitationPrompt;
 pub use mcp_servers::McpTest;

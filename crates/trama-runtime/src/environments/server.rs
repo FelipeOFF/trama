@@ -213,6 +213,7 @@ impl Call {
             hooks: hooks(inner, &settings, thread, &place.root),
             redactions: inner.secrets.redactions().clone(),
             environments: Arc::new(environments),
+            machine: None,
         };
         let id = format!("{SERVER_NAME}-{}", id_text(id));
         Ok(crate::tools::call_alone(tool, name, &id, input, context).await)
