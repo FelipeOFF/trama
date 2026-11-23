@@ -1,6 +1,6 @@
 //! O `trama thread`: as threads do workspace atual e o transcript de uma delas (H09).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
 use std::io::{self, Write};
 use std::path::PathBuf;
@@ -63,7 +63,10 @@ async fn execute(command: ThreadCommand) -> Result<String, ThreadError> {
             let transcript = runtime.transcript(thread).await?;
             let tree = runtime.thread_tree(thread).await?;
             Ok(if json {
-                format!("{}\n", show_json(&transcript, &tree))
+                let placed = runtime.tool_environments(thread).await?;
+                let mut shown = show_json(&transcript, &tree);
+                with_environments(&mut shown, &placed);
+                format!("{shown}\n")
             } else {
                 transcript_text(&transcript, Some(&tree))
             })
@@ -179,6 +182,19 @@ fn show_json(transcript: &Transcript, tree: &ThreadTree) -> Value {
     shown["thread"]["parent"] = json!(parent.map(|parent| parent.to_string()));
     shown["tree"] = tree_json(tree);
     shown
+}
+
+/// Põe em cada bloco `tool_use` o ambiente onde a chamada rodou (R15), `null` numa chamada sem
+/// registro, como as de antes dele.
+fn with_environments(shown: &mut Value, placed: &BTreeMap<String, String>) {
+    let turns = shown["turns"].as_array_mut().into_iter().flatten();
+    let messages = turns.flat_map(|turn| turn["messages"].as_array_mut().into_iter().flatten());
+    let blocks =
+        messages.flat_map(|message| message["content"].as_array_mut().into_iter().flatten());
+    for block in blocks.filter(|block| block["type"] == "tool_use") {
+        let environment = block["id"].as_str().and_then(|id| placed.get(id)).cloned();
+        block["environment"] = json!(environment);
+    }
 }
 
 fn tree_json(tree: &ThreadTree) -> Value {
