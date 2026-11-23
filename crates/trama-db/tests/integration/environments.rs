@@ -81,6 +81,8 @@ fn the_migration_runs_on_an_existing_database_and_keeps_its_data() {
     conn.execute_batch(
         "DROP TABLE environment_state;
          ALTER TABLE thread_compactions DROP COLUMN without_usage;
+         ALTER TABLE request_usage DROP COLUMN explicit_cache_marker;
+         ALTER TABLE request_usage DROP COLUMN cache_print;
          DELETE FROM schema_migrations WHERE version > 21;
          PRAGMA user_version = 21;",
     )

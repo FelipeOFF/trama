@@ -8,8 +8,8 @@ use tokio::task::JoinHandle;
 use trama_acp::RequestId;
 use trama_core::external::ExternalEvent;
 use trama_core::{
-    CompactionMethod, ContentBlock, FailureCategory, HookNotice, Message, QueuedMessage,
-    SettingsChange, ThreadId, Timestamp, Turn, TurnId,
+    CacheEvent, CompactionMethod, ContentBlock, FailureCategory, HookNotice, Message,
+    QueuedMessage, SettingsChange, ThreadId, Timestamp, Turn, TurnId,
 };
 use trama_db::{SyncWarning, TurnRecord};
 use trama_llm::CancellationToken;
@@ -189,6 +189,10 @@ pub enum TurnEvent {
     /// lado de lá, o ambiente de login que caiu no da sessão ou uma reconexão. Sai uma vez por
     /// turno.
     EnvironmentNotice { notice: String },
+    /// Um request da conversa que devia ler o cache do prompt não leu nada, e a quebra é certa
+    /// (J36): o request levava um marcador explícito, o anterior do mesmo modelo leu ou gravou
+    /// cache e começou dentro do TTL. O evento também fica no transcript.
+    CacheBreak(CacheEvent),
 }
 
 impl From<Rejected> for TurnEvent {

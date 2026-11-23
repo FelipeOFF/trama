@@ -353,3 +353,31 @@ fn a_model_switch_and_a_compaction_are_expected_misses_without_a_warning() {
     let detected = detect(&request(compacted, 1, usage(10, 0, 9)), &parent).unwrap();
     assert_eq!(detected.event.kind, CacheEventKind::Break);
 }
+
+#[test]
+fn with_a_marker_a_request_or_a_predecessor_that_cached_nothing_has_no_event() {
+    let nothing = request(print("m"), 0, usage(10, 0, 0));
+    let previous = request(print("m"), 0, usage(10, 0, 500));
+    assert_eq!(detect(&nothing, &history(Some(previous))), None);
+    let now = request(print("m"), 1, usage(10, 0, 500));
+    assert_eq!(detect(&now, &history(Some(nothing))), None);
+}
+
+#[test]
+fn without_a_marker_a_predecessor_that_only_reported_input_is_an_inferred_baseline() {
+    let mut previous = request(print("m"), 0, usage(400, 0, 0));
+    previous.explicit_marker = false;
+    let mut now = request(print("m"), 1, usage(420, 0, 0));
+    now.explicit_marker = false;
+
+    let detected = detect(&now, &history(Some(previous))).unwrap();
+
+    assert_eq!(
+        detected.event.baseline,
+        Some(CacheBaseline {
+            kind: CacheBaselineKind::InferredFromPromptTokens,
+            input_tokens: 400,
+        })
+    );
+    assert!(!detected.warn);
+}

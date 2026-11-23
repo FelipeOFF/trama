@@ -59,7 +59,7 @@ pub use tool_outputs::RetainedOutput;
 pub use trama_sync::{Heads, PackError, PostponeReason};
 pub use trees::{FileContent, TimelineFile};
 pub use turns::{Submitted, Transcript, TurnRecord, TurnReply};
-pub use usage::{DailyUsage, RequestRound, RequestUsage, UsageState};
+pub use usage::{CacheStamp, DailyUsage, RequestRound, RequestUsage, UsageState};
 pub use workspaces::{
     OpenWarning, Opened, RepositorySearch, WorkspaceAvailability, WorkspaceUnavailable,
 };

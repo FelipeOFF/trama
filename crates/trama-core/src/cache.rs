@@ -210,9 +210,11 @@ pub struct Detected {
 /// O evento do request `current`, comparado com o histórico.
 ///
 /// Sem evento quando o request leu o cache, quando não pediu cache ou quando não há anterior; sem
-/// anterior do mesmo modelo, depois de outro modelo, é a falta esperada da troca de modelo.
+/// anterior do mesmo modelo, depois de outro modelo, é a falta esperada da troca de modelo. Com o
+/// marcador explícito, o provider informa a gravação: um request que não leu nem gravou nada não
+/// tinha começo que coubesse no cache, e um anterior assim não deixou cache para ler.
 pub fn detect(current: &CacheRequest, history: &CacheHistory) -> Option<Detected> {
-    if current.usage.cache_read > 0 {
+    if current.usage.cache_read > 0 || uncached(current) {
         return None;
     }
     let requested = current.ttl?;
@@ -235,6 +237,9 @@ pub fn detect(current: &CacheRequest, history: &CacheHistory) -> Option<Detected
             warn: false,
         });
     };
+    if uncached(previous) {
+        return None;
+    }
     let baseline = Some(baseline(&previous.usage));
     if history.relationship == CacheRelationship::SameThread
         && current.print.compactions > previous.print.compactions
@@ -281,6 +286,11 @@ pub fn detect(current: &CacheRequest, history: &CacheHistory) -> Option<Detected
         event: event(CacheEventKind::Break, reasons, baseline),
         warn: current.explicit_marker && observed && !expired,
     })
+}
+
+/// Se o request levava o marcador explícito e o provider não informou leitura nem gravação.
+const fn uncached(request: &CacheRequest) -> bool {
+    request.explicit_marker && request.usage.cache_read == 0 && request.usage.cache_write == 0
 }
 
 const fn ttl_millis(ttl: CacheTtl) -> u64 {

@@ -4,7 +4,7 @@
 
 use jiff::tz::TimeZone;
 use trama_core::{CacheTtl, PricingTier, Purpose, ThreadId, Timestamp, TokenUsage};
-use trama_db::{RequestRound, RequestUsage};
+use trama_db::{CacheStamp, RequestRound, RequestUsage};
 
 use crate::RuntimeError;
 use crate::pricing;
@@ -36,6 +36,16 @@ pub async fn record(
     inner: &Inner,
     requested: Requested,
     attempts: &[TokenUsage],
+) -> Result<Option<TokenUsage>, RuntimeError> {
+    record_stamped(inner, requested, attempts, None).await
+}
+
+/// Como [`record`], com a impressão de cache do request de conversa na tentativa que valeu.
+async fn record_stamped(
+    inner: &Inner,
+    requested: Requested,
+    attempts: &[TokenUsage],
+    stamp: Option<CacheStamp>,
 ) -> Result<Option<TokenUsage>, RuntimeError> {
     // Sem o detalhe do provider, a gravação conta no TTL que o request pediu (J41).
     let attempts: Vec<_> = attempts
@@ -90,18 +100,23 @@ pub async fn record(
             if let Some((today, keep_from)) = retention {
                 db.prune_usage(&today, &keep_from)?;
             }
-            db.record_requests(&requests)
+            match &stamp {
+                Some(stamp) => db.record_stamped_requests(&requests, stamp),
+                None => db.record_requests(&requests),
+            }
         })
         .await?;
     Ok(Some(total))
 }
 
-/// Grava as tentativas medidas da rodada em curso da conversa, que saiu em `requested_at`, e
-/// devolve o uso delas somado, para o uso do turno.
+/// Grava as tentativas medidas da rodada em curso da conversa, que saiu em `requested_at`, com a
+/// impressão de cache do request quando uma tentativa valeu, e devolve o uso delas somado, para o
+/// uso do turno.
 pub async fn record_round(
     context: &TurnContext,
     requested_at: Timestamp,
     attempts: &[TokenUsage],
+    stamp: Option<CacheStamp>,
 ) -> Result<Option<TokenUsage>, RuntimeError> {
     let turn = &context.turn;
     let requested = Requested {
@@ -114,7 +129,7 @@ pub async fn record_round(
         requested_ttl: context.prompt_cache.map(|cache| cache.ttl),
         requested_at,
     };
-    record(&context.inner, requested, attempts).await
+    record_stamped(&context.inner, requested, attempts, stamp).await
 }
 
 /// O uso que ficou fora do registro num período (J24).

@@ -7,10 +7,10 @@
 use crate::common::{START, env, text};
 
 use trama_core::{
-    CacheTtl, CacheWriteSplit, PricingTier, Purpose, StopReason, Thread, Timestamp, TokenUsage,
-    Turn, TurnState,
+    CacheParameters, CachePrint, CacheTtl, CacheWriteSplit, PricingTier, Purpose, StopReason,
+    Thread, Timestamp, TokenUsage, Turn, TurnState,
 };
-use trama_db::{DailyUsage, DbError, RequestRound, RequestUsage, TurnReply};
+use trama_db::{CacheStamp, DailyUsage, DbError, RequestRound, RequestUsage, TurnReply};
 
 const fn tokens(input: u64, output: u64, cache_read: u64, five: u64, hour: u64) -> TokenUsage {
     TokenUsage {
@@ -295,4 +295,74 @@ fn a_request_of_a_thread_not_yet_born_is_recorded_without_the_thread() {
             tokens(4, 2, 0, 0, 0)
         )]
     );
+}
+
+#[test]
+fn upgrading_from_version_twenty_three_keeps_the_records_without_a_cache_print() {
+    let mut env = env();
+    let (thread, turn) = env.streaming();
+    env.db
+        .record_requests(&[request(&thread, &turn, 0, tokens(10, 2, 0, 5, 0))])
+        .unwrap();
+    let conn = rusqlite::Connection::open(env.db_path()).unwrap();
+    conn.execute_batch(
+        "ALTER TABLE request_usage DROP COLUMN explicit_cache_marker;
+         ALTER TABLE request_usage DROP COLUMN cache_print;
+         DELETE FROM schema_migrations WHERE version > 23;
+         PRAGMA user_version = 23;",
+    )
+    .unwrap();
+
+    env.reopen();
+
+    assert_eq!(
+        env.db.info().unwrap().schema_version,
+        trama_db::SCHEMA_VERSION
+    );
+    assert_eq!(env.db.request_usage(thread.id).unwrap().len(), 1);
+    assert_eq!(env.db.cache_stamps(thread.id).unwrap(), [None]);
+    assert_eq!(
+        env.db
+            .cache_history(thread.id, "opencode", "claude-sonnet-5")
+            .unwrap(),
+        None
+    );
+    let stamp = CacheStamp {
+        print: CachePrint {
+            tools: Vec::new(),
+            system: Vec::new(),
+            parameters: CacheParameters {
+                model: "claude-sonnet-5".to_owned(),
+                effort: None,
+                thinking: "\"unrequested\"".to_owned(),
+                ttl: None,
+            },
+            messages: vec!["aa".to_owned()],
+            compactions: 0,
+        },
+        explicit_marker: false,
+    };
+    let retried = [
+        request(&thread, &turn, 0, tokens(1, 0, 0, 0, 0)),
+        request(&thread, &turn, 1, tokens(2, 0, 0, 0, 0)),
+    ];
+    env.db.record_stamped_requests(&retried, &stamp).unwrap();
+    assert_eq!(
+        env.db.cache_stamps(thread.id).unwrap(),
+        [None, None, Some(stamp.clone())]
+    );
+    let history = env
+        .db
+        .cache_history(thread.id, "opencode", "claude-sonnet-5")
+        .unwrap()
+        .unwrap();
+    let previous = history.same_model.unwrap();
+    assert_eq!(previous.print, stamp.print);
+    assert_eq!(previous.usage.input, 2, "a tentativa que valeu é a última");
+    // Uma impressão sem o marcador é recusada pelo schema.
+    let refused = conn.execute(
+        "UPDATE request_usage SET explicit_cache_marker = NULL WHERE cache_print IS NOT NULL",
+        [],
+    );
+    assert!(refused.is_err());
 }

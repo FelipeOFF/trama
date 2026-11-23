@@ -198,6 +198,13 @@ impl<O: Write, E: Write> Output<O, E> {
                     self.note(format_args!("aviso: {problem}"));
                 }
             }
+            TurnEvent::CacheBreak(event) => {
+                self.close_line();
+                self.note(format_args!(
+                    "aviso: {}",
+                    crate::cache_event::describe(event)
+                ));
+            }
             TurnEvent::SecretWithheld { warning }
             | TurnEvent::EnvironmentNotice { notice: warning } => {
                 self.close_line();

@@ -144,6 +144,8 @@ pub struct Prepared {
     pub through: Option<MessageId>,
     /// O uso da compactação feita antes do request.
     pub usage: Option<TokenUsage>,
+    /// Quantos marcadores de compactação a thread tem, com os desta rodada.
+    pub compactions: u32,
 }
 
 impl Compactor {
@@ -431,6 +433,7 @@ impl Pass {
 
     fn prepared(self, through: Option<MessageId>) -> Prepared {
         Prepared {
+            compactions: self.count(),
             request: Some(self.request),
             through,
             usage: self.usage,
@@ -439,10 +442,15 @@ impl Pass {
 
     fn cancelled(self, through: Option<MessageId>) -> Prepared {
         Prepared {
+            compactions: self.count(),
             request: None,
             through,
             usage: self.usage,
         }
+    }
+
+    fn count(&self) -> u32 {
+        u32::try_from(self.compactions.len()).unwrap_or(u32::MAX)
     }
 }
 

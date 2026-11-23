@@ -114,7 +114,8 @@ fn upgrading_from_version_eight_keeps_turns_and_adds_the_pending_migrations() {
             (20, "thread_settings".to_owned()),
             (21, "usage".to_owned()),
             (22, "environment_state".to_owned()),
-            (23, "compaction_usage".to_owned())
+            (23, "compaction_usage".to_owned()),
+            (24, "cache_prints".to_owned()),
         ]
     );
 }

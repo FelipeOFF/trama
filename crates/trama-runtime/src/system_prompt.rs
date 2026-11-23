@@ -11,7 +11,7 @@
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
-use trama_core::{ModelRef, ThreadId, Turn};
+use trama_core::{ModelRef, NamedHash, ThreadId, Turn};
 use trama_db::{Db, DbError};
 use trama_mcp::Servers;
 
@@ -45,13 +45,13 @@ pub struct Place {
     pub workspace_root: Option<PathBuf>,
 }
 
-/// O prompt de sistema do turno, os arquivos de instruções que ele leva e os aninhados que as
-/// tools podem anexar, sem os que o prompt já leva.
+/// O prompt de sistema do turno, nas seções, os arquivos de instruções que ele leva e os aninhados
+/// que as tools podem anexar, sem os que o prompt já leva.
 pub async fn for_turn(
     inner: &Inner,
     turn: &Turn,
     mcp: Option<&Servers>,
-) -> Result<(String, Vec<Loaded>, NestedInstructions), RuntimeError> {
+) -> Result<(Vec<String>, Vec<Loaded>, NestedInstructions), RuntimeError> {
     let thread = turn.thread_id;
     let mcp = mcp.map(|servers| trama_mcp::prompt_section(&servers.names()));
     let mut place = inner.db.run(move |db| place(db, thread)).await?;
@@ -119,14 +119,38 @@ pub fn place(db: &Db, thread: ThreadId) -> Result<Place, DbError> {
     })
 }
 
-/// O prompt, com a seção dos servidores MCP quando a thread tem servidores.
+/// O prompt montado das seções, uma depois da outra.
+pub fn joined(sections: &[String]) -> String {
+    sections.join("\n\n")
+}
+
+/// O nome de cada seção do prompt e o hash dela, para a impressão de cache: o título da seção, e
+/// `base` na primeira, a escrita pelo Trama.
+pub fn section_hashes(sections: &[String]) -> Vec<NamedHash> {
+    sections
+        .iter()
+        .enumerate()
+        .map(|(index, section)| NamedHash {
+            name: section
+                .lines()
+                .next()
+                .and_then(|line| line.strip_prefix("## "))
+                .filter(|_| index > 0)
+                .unwrap_or("base")
+                .to_owned(),
+            hash: trama_llm::text_hash(section),
+        })
+        .collect()
+}
+
+/// As seções do prompt, com a dos servidores MCP quando a thread tem servidores.
 fn assemble(
     model: &ModelRef,
     place: &Place,
     settings: &[(SettingsScope, PathBuf)],
     instructions: &Instructions,
     mcp: Option<String>,
-) -> String {
+) -> Vec<String> {
     let sections = [
         Some(BASE.trim_end().to_owned()),
         Some(model_section(model)),
@@ -136,11 +160,7 @@ fn assemble(
         mcp,
         Some(format!("## Environment\n\n{ENVIRONMENT}")),
     ];
-    sections
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>()
-        .join("\n\n")
+    sections.into_iter().flatten().collect()
 }
 
 fn model_section(model: &ModelRef) -> String {
