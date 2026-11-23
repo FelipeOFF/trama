@@ -27,8 +27,18 @@ const BASE: &str = include_str!("system_prompt/base.md");
 const RULES_INTRO: &str = "Follow these instruction files. The person's own files come first and \
                            the project's after them; where they disagree, the project's file wins.";
 
-const ENVIRONMENT: &str = "This session runs locally, on the person's computer. Commands and \
-                           file edits take effect there directly.";
+/// O texto fixo da seção `## Environment` (J48): o `@localmachine` e a regra do marcador num
+/// comando. Os ambientes que o turno cita vão no bloco do turno, para a lista mudar sem mudar os
+/// bytes do system prompt e sem quebrar o cache (J33).
+const ENVIRONMENT: &str = "This session runs on the person's computer, `@localmachine`, where \
+                           commands and file edits take effect directly. A prompt can cite other \
+                           environments with `@name`: a notice in the turn then lists them, and \
+                           the `environment` parameter of the file tools, `grep` and `terminal` \
+                           runs a call in one of them. A `[redacted:NAME]` marker in a tool \
+                           result stands for a secret value that Trama keeps from you; in a \
+                           command, get the value the way the command itself would, with \
+                           `$NAME`, `source .env` or the CLI that reads the file, instead of \
+                           typing the marker.";
 
 const SETTINGS: &str = "When the person asks to see or change a setting, use the \
                         `trama_settings` tool, not the file tools or the terminal: it checks each \

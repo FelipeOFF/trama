@@ -202,6 +202,19 @@ impl Runtime {
             .await
     }
 
+    /// Em qual ambiente cada tool call da thread rodou, pelo `tool_use_id` (R15): o nome do
+    /// ambiente, sem o `@`, ou `localmachine` numa tool local. Uma chamada com um `environment`
+    /// fora do turno, que não rodou, e as chamadas de antes do registro ficam de fora.
+    pub async fn tool_environments(
+        &self,
+        thread: ThreadId,
+    ) -> Result<std::collections::BTreeMap<String, String>, RuntimeError> {
+        self.inner
+            .db
+            .run(move |db| db.tool_environments(thread))
+            .await
+    }
+
     /// Apaga a thread com tudo o que é dela, e as filhas dela do mesmo jeito (H11): o transcript
     /// no banco, o JSONL do `transcript_path` e a pasta dos arquivos da thread, com os textos de
     /// hook acima do limite e as imagens dos servidores MCP (I20, I33 e I53 do grill do M4b). Uma

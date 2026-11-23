@@ -12,6 +12,7 @@
 mod connection;
 mod files;
 mod preflight;
+mod turn;
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
@@ -34,6 +35,10 @@ pub use files::RemovedEnvironment;
 pub use preflight::Preflight;
 pub use trama_environments::{HostKey, Platform};
 pub use trama_llm::credentials::EnvironmentSecret;
+pub use turn::{
+    EnvironmentFileMatch, PARAMETER, PATCH_LINE, Placement, TurnEnvironments, without_environment,
+};
+pub(crate) use turn::{after_compaction, opened, record};
 
 /// A seção das settings com os ambientes, `environments.<nome>`.
 pub const SECTION: &str = "environments";

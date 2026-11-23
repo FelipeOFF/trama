@@ -141,6 +141,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "cache_prints",
         sql: include_str!("../migrations/0024_cache_prints.sql"),
     },
+    Migration {
+        version: 25,
+        name: "turn_environments",
+        sql: include_str!("../migrations/0025_turn_environments.sql"),
+    },
 ];
 
 /// A versão de schema mais nova que este binário conhece.

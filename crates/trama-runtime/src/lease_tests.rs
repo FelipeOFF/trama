@@ -73,7 +73,7 @@ async fn a_recovered_pending_turn_returns_its_outcome_before_either_runner_can_c
             )
             .await
         } else {
-            provider_turn::run(
+            Box::pin(provider_turn::run(
                 inner,
                 turn,
                 Err(trama_llm::Failure::new(
@@ -81,16 +81,19 @@ async fn a_recovered_pending_turn_returns_its_outcome_before_either_runner_can_c
                     None,
                     "unused",
                 )),
-                provider_turn::TurnSettings {
-                    auto_resume: true,
-                    compaction: crate::compaction::CompactionSettings::default(),
-                    terminal: TerminalSettings::default(),
-                    mcp: std::sync::Arc::default(),
-                    max_stop_continuations: crate::stop_hook::MAX_STOP_CONTINUATIONS,
-                },
+                (
+                    provider_turn::TurnSettings {
+                        auto_resume: true,
+                        compaction: crate::compaction::CompactionSettings::default(),
+                        terminal: TerminalSettings::default(),
+                        mcp: std::sync::Arc::default(),
+                        max_stop_continuations: crate::stop_hook::MAX_STOP_CONTINUATIONS,
+                    },
+                    crate::environments::TurnEnvironments::default(),
+                ),
                 cancel,
                 events,
-            )
+            ))
             .await
         }
         .unwrap();

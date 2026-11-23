@@ -19,6 +19,10 @@
           "type": "integer",
           "minimum": 1,
           "description": "The last line to read, inclusive. Defaults to the last line."
+        },
+        "environment": {
+          "type": "string",
+          "description": "Where the call runs: `@localmachine` or an environment the turn's prompt cites, like `@my_vps`. Defaults to the turn's main environment."
         }
       },
       "required": [
@@ -38,6 +42,10 @@
         "path": {
           "type": "string",
           "description": "The folder, relative to the checkout root. Defaults to the root."
+        },
+        "environment": {
+          "type": "string",
+          "description": "Where the call runs: `@localmachine` or an environment the turn's prompt cites, like `@my_vps`. Defaults to the turn's main environment."
         }
       },
       "additionalProperties": false
@@ -87,6 +95,10 @@
         "literal": {
           "type": "boolean",
           "description": "Search the pattern as plain text, not as a regular expression."
+        },
+        "environment": {
+          "type": "string",
+          "description": "Where the call runs: `@localmachine` or an environment the turn's prompt cites, like `@my_vps`. Defaults to the turn's main environment."
         }
       },
       "required": [
@@ -99,7 +111,7 @@
   {
     "type": "custom",
     "name": "apply_patch",
-    "description": "Edits files in the checkout with a patch. This is a FREEFORM tool: send the patch itself as plain text, never wrapped in JSON.\n\nThe patch starts with `*** Begin Patch`, ends with `*** End Patch`, and has one section per file in between. Each section starts with one of these headers:\n\n*** Add File: <path> - creates a file; every line after it starts with `+` and is a line of the new file.\n*** Delete File: <path> - deletes a file; nothing follows it.\n*** Update File: <path> - changes a file in place; a `*** Move to: <new path>` line right after it also renames the file.\n\nAn update has one or more chunks. A chunk shows the lines it changes, each prefixed with `-` (removed) or `+` (added), with 3 lines of unchanged context before and after, each prefixed with a space. Start each chunk with `@@`; when the context alone could match more than one place, put the line just before the chunk after it, as in `@@ def greet():`, so the chunk matches once. A chunk that ends the file can close with `*** End of File`.\n\nExample:\n\n*** Begin Patch\n*** Add File: hello.txt\n+Hello world\n*** Update File: src/app.py\n*** Move to: src/main.py\n@@ def greet():\n-print(\"Hi\")\n+print(\"Hello, world!\")\n*** Delete File: obsolete.txt\n*** End Patch\n\nFor a pure rename, use an Update File section with `*** Move to:` and no chunks. Paths are relative to the checkout root. The whole patch is checked against the files as they are now before anything is written: a chunk whose lines are not in the file is stale and refuses the patch, so read the file again and make a new patch instead of retrying the same one.\n\nA `[redacted:...]` marker that a read of the file showed stands for the value the file has there: copy it as is, and the patch keeps the value. A marker the file does not have fails the patch."
+    "description": "Edits files in the checkout with a patch. This is a FREEFORM tool: send the patch itself as plain text, never wrapped in JSON.\n\nThe patch starts with `*** Begin Patch`, ends with `*** End Patch`, and has one section per file in between. Each section starts with one of these headers:\n\n*** Add File: <path> - creates a file; every line after it starts with `+` and is a line of the new file.\n*** Delete File: <path> - deletes a file; nothing follows it.\n*** Update File: <path> - changes a file in place; a `*** Move to: <new path>` line right after it also renames the file.\n\nAn update has one or more chunks. A chunk shows the lines it changes, each prefixed with `-` (removed) or `+` (added), with 3 lines of unchanged context before and after, each prefixed with a space. Start each chunk with `@@`; when the context alone could match more than one place, put the line just before the chunk after it, as in `@@ def greet():`, so the chunk matches once. A chunk that ends the file can close with `*** End of File`.\n\nExample:\n\n*** Begin Patch\n*** Add File: hello.txt\n+Hello world\n*** Update File: src/app.py\n*** Move to: src/main.py\n@@ def greet():\n-print(\"Hi\")\n+print(\"Hello, world!\")\n*** Delete File: obsolete.txt\n*** End Patch\n\nFor a pure rename, use an Update File section with `*** Move to:` and no chunks. Paths are relative to the checkout root. The whole patch is checked against the files as they are now before anything is written: a chunk whose lines are not in the file is stale and refuses the patch, so read the file again and make a new patch instead of retrying the same one.\n\nA `[redacted:...]` marker that a read of the file showed stands for the value the file has there: copy it as is, and the patch keeps the value. A marker the file does not have fails the patch.\n\nTo apply the patch in another environment of this turn, put `*** Environment: @<name>` on the line right after `*** Begin Patch`, with `@localmachine` or an environment the turn's prompt cites. Without it, the patch applies in the turn's main environment."
   },
   {
     "type": "function",
@@ -120,6 +132,10 @@
           "type": "integer",
           "minimum": 0,
           "description": "The longest the command may run, in milliseconds; past it the command is killed and the output so far is returned. The user's maximum terminal timeout caps it. Omitted or 0, only that maximum applies, if set."
+        },
+        "environment": {
+          "type": "string",
+          "description": "Where the call runs: `@localmachine` or an environment the turn's prompt cites, like `@my_vps`. Defaults to the turn's main environment."
         }
       },
       "required": [

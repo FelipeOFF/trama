@@ -287,6 +287,11 @@ fn environment_link(environment: &TurnEnvironment) -> String {
     format!("[@{name}]({ENVIRONMENT_LINK}{name})")
 }
 
+/// O link de um arquivo do checkout remoto de um ambiente, `trama://env/<nome>/<caminho>`.
+pub fn environment_file_link(name: &str, path: &str) -> String {
+    format!("{ENVIRONMENT_LINK}{name}/{}", encoded(path))
+}
+
 /// O link de um arquivo do checkout, com o caminho no rótulo.
 fn file_link(checkout: CheckoutId, path: &str) -> String {
     let mut label = String::with_capacity(path.len());

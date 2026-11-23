@@ -164,6 +164,9 @@ pub struct Prepared {
     pub through: Option<MessageId>,
     /// O uso da compactação feita antes do request.
     pub usage: Option<TokenUsage>,
+    /// Se uma compactação (resumo ou Jev) rodou antes do request nesta rodada: o que o modelo vê
+    /// mudou, e o turno reenvia o que depende dele, como o bloco de ambientes (J48).
+    pub compacted: bool,
     /// Quantos marcadores de compactação a thread tem, com os desta rodada.
     pub compactions: u32,
 }
@@ -410,6 +413,7 @@ impl Compactor {
                 pass.messages
                     .extend(session::after_compaction(context).await?);
                 pass.add(marker, self.native, build);
+                pass.compacted = true;
                 (Ran::Compacted, attempts)
             }
             Compacted::Failed { message, attempts } => (Ran::Failed(message), attempts),
@@ -435,16 +439,17 @@ impl Compactor {
 
     /// Grava o marcador da compactação nativa que a rodada recebeu, se ela terminou bem: com as
     /// tools pedidas ou o turno concluído, dispara o `PreCompact` e o `PostCompact` dela e deixa o
-    /// `SessionStart` dela para a rodada seguinte.
+    /// `SessionStart` dela para a rodada seguinte. Devolve se gravou um marcador: o que o modelo
+    /// vê mudou, e o turno reenvia o que depende dele, como o bloco de ambientes (J48).
     /// Numa rodada refeita, cancelada ou com falha, a compactação inacabada fica de fora.
     pub async fn finish_round(
         context: &TurnContext,
         compacted: Option<CompactionContent>,
         through: Option<MessageId>,
         end: &RoundEnd,
-    ) -> Result<(), RuntimeError> {
+    ) -> Result<bool, RuntimeError> {
         let (Some(content), Some(through)) = (compacted, through) else {
-            return Ok(());
+            return Ok(false);
         };
         let finished = matches!(
             end,
@@ -461,8 +466,10 @@ impl Compactor {
                 .inner
                 .sessions
                 .mark_compacted(context.turn.thread_id);
+            Ok(true)
+        } else {
+            Ok(false)
         }
-        Ok(())
     }
 }
 
@@ -496,6 +503,8 @@ struct Pass {
     request: Request,
     size: Size,
     usage: Option<TokenUsage>,
+    /// Se uma compactação rodou nesta passada.
+    compacted: bool,
 }
 
 impl Pass {
@@ -512,6 +521,7 @@ impl Pass {
             compactions,
             request,
             usage: None,
+            compacted: false,
         }
     }
 
@@ -528,6 +538,7 @@ impl Pass {
             request: Some(self.request),
             through,
             usage: self.usage,
+            compacted: self.compacted,
         }
     }
 
@@ -537,6 +548,7 @@ impl Pass {
             request: None,
             through,
             usage: self.usage,
+            compacted: self.compacted,
         }
     }
 

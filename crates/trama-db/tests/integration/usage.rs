@@ -237,6 +237,8 @@ fn upgrading_from_version_twenty_starts_the_tracking_empty_and_keeps_the_old_usa
          DROP TABLE usage_state;
          ALTER TABLE turns DROP COLUMN cache_write_1h_tokens;
          ALTER TABLE turns DROP COLUMN cache_write_5m_tokens;
+         DROP TABLE tool_environments;
+         DROP TABLE turn_environments;
          DROP TABLE environment_state;
          ALTER TABLE thread_compactions DROP COLUMN without_usage;
          DELETE FROM schema_migrations WHERE version > 20;
@@ -306,7 +308,9 @@ fn upgrading_from_version_twenty_three_keeps_the_records_without_a_cache_print()
         .unwrap();
     let conn = rusqlite::Connection::open(env.db_path()).unwrap();
     conn.execute_batch(
-        "ALTER TABLE request_usage DROP COLUMN explicit_cache_marker;
+        "DROP TABLE tool_environments;
+         DROP TABLE turn_environments;
+         ALTER TABLE request_usage DROP COLUMN explicit_cache_marker;
          ALTER TABLE request_usage DROP COLUMN cache_print;
          DELETE FROM schema_migrations WHERE version > 23;
          PRAGMA user_version = 23;",

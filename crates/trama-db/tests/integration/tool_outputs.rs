@@ -54,6 +54,8 @@ fn upgrading_from_version_eleven_to_twelve_keeps_data_and_adds_readable_output_p
          DROP INDEX messages_id_thread;
          DROP TABLE tool_output_pages;
          DROP TABLE tool_outputs;
+         DROP TABLE tool_environments;
+         DROP TABLE turn_environments;
          DROP TABLE environment_state;
          DELETE FROM schema_migrations WHERE version > 11;
          PRAGMA user_version = 11;",

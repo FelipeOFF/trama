@@ -16,6 +16,7 @@ use trama_core::ContentBlock;
 use trama_llm::CancellationToken;
 
 use super::{INTERRUPTED, Tool, ToolContext, ToolFuture, ToolOutput, ToolSet, hooked};
+use crate::environments::TurnEnvironment;
 use crate::{TurnEvent, instruction_hooks};
 
 /// As chamadas de uma tentativa, pelo índice do bloco `tool_use` na resposta.
@@ -26,6 +27,8 @@ pub struct Calls {
     context: ToolContext,
     running: JoinSet<(usize, ToolOutput)>,
     calls: BTreeMap<usize, Call>,
+    /// O ambiente de cada chamada que começou e ainda não foi gravado, pelo id.
+    placed: Vec<(String, String)>,
 }
 
 #[derive(Debug)]
@@ -47,6 +50,7 @@ impl Calls {
             context,
             running: JoinSet::new(),
             calls: BTreeMap::new(),
+            placed: Vec::new(),
         }
     }
 
@@ -60,12 +64,27 @@ impl Calls {
                     .redactions
                     .text(&tool.summary(&input))
                     .into_owned();
+                let environment = if tool.runs_in_environments() {
+                    self.context.environments.resolve(&input).ok()
+                } else {
+                    Some(TurnEnvironment::Local)
+                };
+                if let Some(environment) = &environment {
+                    self.placed
+                        .push((id.to_owned(), environment.name().to_owned()));
+                }
+                let remote = environment
+                    .filter(|environment| *environment != TurnEnvironment::Local)
+                    .map(|environment| environment.name().to_owned());
                 let run = match self.context.hooks.clone() {
                     Some(hooks) => hooked::call(
                         hooks,
                         Arc::clone(tool),
-                        name.to_owned(),
-                        id.to_owned(),
+                        hooked::Called {
+                            name: name.to_owned(),
+                            id: id.to_owned(),
+                            environment: remote,
+                        },
                         input,
                         self.context.clone(),
                     ),
@@ -91,6 +110,13 @@ impl Calls {
             name: name.to_owned(),
             summary,
         }
+    }
+
+    /// O ambiente de cada chamada que começou desde a última leitura, pelo id dela (R15): o
+    /// `@localmachine` numa tool que roda na instância. Uma chamada com um `environment` fora do
+    /// turno não roda e fica de fora.
+    pub fn take_placed(&mut self) -> Vec<(String, String)> {
+        std::mem::take(&mut self.placed)
     }
 
     /// Se a tentativa pediu alguma tool.

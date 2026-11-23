@@ -7,6 +7,7 @@
 //! sessão nova. Se a reconexão também falha, a chamada volta como [`Error::Unavailable`], sem uma
 //! segunda tentativa naquela chamada. Cada reconexão deixa um aviso em [`Client::take_notices`].
 
+use std::future::Future;
 use std::path::Path;
 use std::sync::{Arc, Mutex as StdMutex, PoisonError};
 
@@ -96,8 +97,20 @@ impl Client {
         method: &str,
         params: impl Serialize,
     ) -> Result<R, Error> {
+        self.call_until(method, params, std::future::pending())
+            .await
+    }
+
+    /// Como [`Client::call`], e, quando `cancelled` termina antes da resposta, o pedido recebe o
+    /// cancelamento do protocolo, e a espera segue pela resposta do cancelamento.
+    pub async fn call_until<R: DeserializeOwned>(
+        &self,
+        method: &str,
+        params: impl Serialize,
+        cancelled: impl Future<Output = ()>,
+    ) -> Result<R, Error> {
         let session = self.session(method).await?;
-        match session.request(method, params).await {
+        match session.request_until(method, params, cancelled).await {
             Err(Error::Session { .. }) if session.is_closed() => {
                 Err(match self.reconnect(&session).await {
                     Ok(()) => Error::Dropped {

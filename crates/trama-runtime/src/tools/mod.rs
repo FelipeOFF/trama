@@ -82,6 +82,12 @@ pub trait Tool: Send + Sync {
         false
     }
 
+    /// Se a tool tem o parâmetro `environment` e roda no ambiente que ele pede, ou no principal do
+    /// turno (R05, J47). As outras rodam sempre na instância.
+    fn runs_in_environments(&self) -> bool {
+        false
+    }
+
     /// Se a chamada que dá certo muda arquivos do checkout, como as tools de edição: o freio de
     /// repetição conta a rodada com ela como mudança no disco (H15).
     fn edits_files(&self) -> bool {
@@ -114,6 +120,8 @@ pub struct ToolContext {
     /// O conjunto de redação do momento, com que as tools de arquivo leem o arquivo redigido
     /// para trocar os marcadores do modelo pelo valor (J38).
     pub redactions: trama_core::Redactions,
+    /// Os ambientes do turno, onde as tools com o parâmetro `environment` rodam.
+    pub environments: Arc<crate::environments::TurnEnvironments>,
 }
 
 impl ToolContext {

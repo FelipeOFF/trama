@@ -18,6 +18,10 @@
           "type": "integer",
           "minimum": 1,
           "description": "The last line to read, inclusive. Defaults to the last line."
+        },
+        "environment": {
+          "type": "string",
+          "description": "Where the call runs: `@localmachine` or an environment the turn's prompt cites, like `@my_vps`. Defaults to the turn's main environment."
         }
       },
       "required": [
@@ -35,6 +39,10 @@
         "path": {
           "type": "string",
           "description": "The folder, relative to the checkout root. Defaults to the root."
+        },
+        "environment": {
+          "type": "string",
+          "description": "Where the call runs: `@localmachine` or an environment the turn's prompt cites, like `@my_vps`. Defaults to the turn's main environment."
         }
       },
       "additionalProperties": false
@@ -82,6 +90,10 @@
         "literal": {
           "type": "boolean",
           "description": "Search the pattern as plain text, not as a regular expression."
+        },
+        "environment": {
+          "type": "string",
+          "description": "Where the call runs: `@localmachine` or an environment the turn's prompt cites, like `@my_vps`. Defaults to the turn's main environment."
         }
       },
       "required": [
@@ -122,6 +134,10 @@
             ],
             "additionalProperties": false
           }
+        },
+        "environment": {
+          "type": "string",
+          "description": "Where the call runs: `@localmachine` or an environment the turn's prompt cites, like `@my_vps`. Defaults to the turn's main environment."
         }
       },
       "required": [
@@ -149,6 +165,10 @@
           "type": "integer",
           "minimum": 0,
           "description": "The longest the command may run, in milliseconds; past it the command is killed and the output so far is returned. The user's maximum terminal timeout caps it. Omitted or 0, only that maximum applies, if set."
+        },
+        "environment": {
+          "type": "string",
+          "description": "Where the call runs: `@localmachine` or an environment the turn's prompt cites, like `@my_vps`. Defaults to the turn's main environment."
         }
       },
       "required": [

@@ -144,6 +144,8 @@ fn upgrading_from_version_ten_keeps_the_session_and_adds_turn_leases() {
          DROP TABLE tool_outputs;
          ALTER TABLE turns DROP COLUMN lease_expires_at;
          ALTER TABLE turns DROP COLUMN lease_owner;
+         DROP TABLE tool_environments;
+         DROP TABLE turn_environments;
          DROP TABLE environment_state;
          DELETE FROM schema_migrations WHERE version > 10;
          PRAGMA user_version = 10;",

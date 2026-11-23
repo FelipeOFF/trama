@@ -3,6 +3,7 @@
 //! mesmo `id`, e os pedidos podem andar ao mesmo tempo.
 
 use std::collections::HashMap;
+use std::future::Future;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, PoisonError};
 
@@ -13,7 +14,7 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin};
 use tokio::sync::{Mutex, oneshot};
 use trama_remote_protocol::{
-    InitializeParams, InitializeResult, JSONRPC, Request, Response, method,
+    CancelParams, InitializeParams, InitializeResult, JSONRPC, Request, Response, method,
 };
 
 use crate::error::Error;
@@ -123,6 +124,19 @@ impl Session {
         name: &str,
         params: impl Serialize,
     ) -> Result<R, Error> {
+        self.request_until(name, params, std::future::pending())
+            .await
+    }
+
+    /// Manda o pedido e espera a resposta dele. Quando `cancelled` termina antes, o pedido recebe
+    /// o [`method::CANCEL`] e a espera continua pela resposta, que é a do cancelamento: o
+    /// terminal devolve a saída até ali.
+    pub async fn request_until<R: DeserializeOwned>(
+        &self,
+        name: &str,
+        params: impl Serialize,
+        cancelled: impl Future<Output = ()>,
+    ) -> Result<R, Error> {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let params =
             serde_json::to_value(params).map_err(|error| self.broken(&error.to_string()))?;
@@ -155,7 +169,15 @@ impl Session {
                 .remove(&id);
             return Err(self.ended());
         }
-        let response = receiver.await.map_err(|_| self.ended())?;
+        let mut receiver = receiver;
+        let response = tokio::select! {
+            response = &mut receiver => response,
+            () = cancelled => {
+                self.cancel(id).await;
+                receiver.await
+            }
+        }
+        .map_err(|_| self.ended())?;
         if let Some(error) = response.error {
             return Err(Error::Remote {
                 name: self.name.clone(),
@@ -166,6 +188,29 @@ impl Session {
         }
         serde_json::from_value(response.result.unwrap_or(Value::Null))
             .map_err(|error| self.broken(&format!("a resposta de `{name}` não se lê: {error}")))
+    }
+
+    /// Manda a notificação que cancela o pedido `id`. Uma entrada que já fechou não tem a quem
+    /// avisar: a resposta que falta chega como o fim da sessão.
+    async fn cancel(&self, id: u64) {
+        let notification = Request {
+            jsonrpc: JSONRPC.to_owned(),
+            id: None,
+            method: method::CANCEL.to_owned(),
+            params: serde_json::to_value(CancelParams {
+                id: Value::from(id),
+            })
+            .ok(),
+        };
+        let Ok(mut line) = serde_json::to_vec(&notification) else {
+            return;
+        };
+        line.push(b'\n');
+        let mut stdin = self.stdin.lock().await;
+        if let Some(stdin) = stdin.as_mut() {
+            let _ = stdin.write_all(&line).await;
+            let _ = stdin.flush().await;
+        }
     }
 
     /// Se a sessão fechou: a saída do lado de lá acabou, ou a entrada não aceitou um pedido.
