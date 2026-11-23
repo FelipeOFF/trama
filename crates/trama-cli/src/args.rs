@@ -350,7 +350,8 @@ pub enum EnvCommand {
     /// arquivo é recusado. Nada conecta ao ambiente.
     Add(EnvAddArgs),
     /// Mostra cada ambiente com o tipo, o destino ou o container, o último teste, se a chave do
-    /// host foi aceita e o caminho do checkout no workspace atual.
+    /// host foi aceita, o caminho do checkout no workspace atual e se a conexão mestra está
+    /// aberta.
     List,
     /// Grava o caminho do checkout do workspace atual no ambiente, em
     /// `environments.<nome>.paths` das settings da instância.
@@ -362,8 +363,22 @@ pub enum EnvCommand {
         #[arg(value_name = "CAMINHO")]
         path: String,
     },
-    /// Tira o ambiente das settings de onde ele vem, o caminho dele na instância, o estado dele
-    /// no banco e a credencial env:<nome>.
+    /// Conecta ao ambiente: num ambiente ssh, mostra a impressão digital da chave do host e pede a
+    /// confirmação num terminal; depois envia o trama-remote quando falta e mostra a versão e a
+    /// plataforma dele. Sem terminal, nenhuma chave é aceita.
+    Test {
+        /// O nome do ambiente.
+        #[arg(value_name = "NOME")]
+        name: EnvironmentName,
+    },
+    /// Manda a conexão mestra do ambiente sair.
+    Disconnect {
+        /// O nome do ambiente.
+        #[arg(value_name = "NOME")]
+        name: EnvironmentName,
+    },
+    /// Fecha a conexão do ambiente e o tira das settings de onde ele vem, o caminho dele na
+    /// instância, o estado dele no banco e a credencial env:<nome>.
     Remove {
         /// O nome do ambiente.
         #[arg(value_name = "NOME")]

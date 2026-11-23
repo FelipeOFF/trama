@@ -252,8 +252,8 @@ async fn path_maps_the_workspace_root_in_the_instance_even_for_an_environment_of
     ok(&list);
     assert_eq!(
         stdout(&list),
-        "NOME  TIPO  DESTINO  ÚLTIMO TESTE  CHAVE DO HOST  CAMINHO\n\
-         vps   ssh   ana@vps                não aceita     /srv/app\n"
+        "NOME  TIPO  DESTINO  ÚLTIMO TESTE  CHAVE DO HOST  CAMINHO   CONEXÃO\n\
+         vps   ssh   ana@vps                não aceita     /srv/app  fechada\n"
     );
 }
 
@@ -284,17 +284,20 @@ async fn list_shows_each_environment_with_its_state_and_an_empty_list_says_so() 
     assert_eq!(lines.len(), 4, "{shown}");
     assert_eq!(
         lines[0],
-        "NOME  TIPO    DESTINO  ÚLTIMO TESTE      CHAVE DO HOST  CAMINHO"
+        "NOME  TIPO    DESTINO  ÚLTIMO TESTE      CHAVE DO HOST  CAMINHO  CONEXÃO"
     );
     assert_eq!(
         lines[1],
-        "app   docker  app-1                      não aceita"
+        "app   docker  app-1                      não aceita              -"
     );
     assert!(lines[2].starts_with("vps   ssh     ana@vps  20"), "{shown}");
-    assert!(lines[2].ends_with("  aceita"), "{shown}");
+    assert!(
+        lines[2].ends_with("  aceita                  fechada"),
+        "{shown}"
+    );
     assert_eq!(
         lines[3],
-        "win   wsl                                não aceita"
+        "win   wsl                                não aceita              -"
     );
     assert_eq!(
         stderr(&list),

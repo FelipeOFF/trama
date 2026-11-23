@@ -27,6 +27,7 @@ use crate::{Runtime, RuntimeError, Settings, SettingsError, SettingsScope};
 
 pub use connection::{
     ASKPASS_VAR, Acceptance, Connection, HostKeyCheck, REMOTE_VERSION, Remotes, STATE_DIR, Tested,
+    stored_password,
 };
 pub use files::RemovedEnvironment;
 pub use trama_environments::{HostKey, Platform};

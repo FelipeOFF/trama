@@ -23,7 +23,7 @@ use trama_remote_protocol::{
 
 use super::{Environment, EnvironmentName, EnvironmentSecret, Location, environments};
 use crate::instance::HOME_VAR;
-use crate::{Runtime, RuntimeError, Settings};
+use crate::{Instance, Runtime, RuntimeError, Settings};
 
 /// A pasta da instância com os sockets das conexões mestras e o `known_hosts` dos ambientes.
 pub const STATE_DIR: &str = "ssh";
@@ -109,6 +109,25 @@ pub struct Tested {
     pub uploaded: bool,
     /// Por que o ambiente de login não se leu, quando os comandos caíram no da sessão.
     pub warning: Option<String>,
+}
+
+/// A senha guardada do ambiente, que o `trama` serve como askpass ao `ssh` da conexão mestra
+/// (J07), lida das credenciais cifradas da instância com a chave do processo.
+pub fn stored_password(instance: &Instance, name: &str) -> Result<String, RuntimeError> {
+    let credentials = trama_llm::credentials::EnvironmentCredentials::new(
+        instance.dir(),
+        crate::credentials::process_keys(),
+    );
+    let stored = credentials
+        .all()
+        .map_err(|error| RuntimeError::Environments(error.to_string()))?
+        .remove(name);
+    match stored {
+        Some(EnvironmentSecret::Password { password }) => Ok(password),
+        _ => Err(RuntimeError::Environments(format!(
+            "o ambiente `{name}` não tem senha guardada; guarde-a com `trama auth login env:{name}`"
+        ))),
+    }
 }
 
 impl Runtime {
