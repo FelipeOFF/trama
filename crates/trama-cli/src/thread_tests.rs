@@ -406,3 +406,25 @@ fn a_settings_change_shows_one_labelled_line_per_key() {
         "{text}"
     );
 }
+
+#[test]
+fn a_cache_event_shows_in_one_labelled_line() {
+    let event = ContentBlock::Cache(trama_core::CacheEvent {
+        kind: trama_core::CacheEventKind::ExpectedMiss,
+        reasons: vec![trama_core::CacheReason::Compaction],
+        predecessor: None,
+        baseline: None,
+        cache_read: 0,
+        cache_write: 30,
+    });
+    let shown = transcript(TurnState::Streaming, vec![(Role::User, vec![event])]);
+
+    let text = transcript_text(&shown, None);
+
+    assert!(
+        text.ends_with(
+            "pessoa:\n[falta esperada de cache: compactação da thread (lidos 0, gravados 30)]\n"
+        ),
+        "{text}"
+    );
+}

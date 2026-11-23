@@ -339,7 +339,8 @@ fn to_jev(message: &Message) -> trama_jev::Message {
             ContentBlock::Thinking(_)
             | ContentBlock::External(_)
             | ContentBlock::Hook(_)
-            | ContentBlock::Settings(_) => {}
+            | ContentBlock::Settings(_)
+            | ContentBlock::Cache(_) => {}
         }
     }
     let role = if message.role == Role::Assistant {

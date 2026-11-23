@@ -3,6 +3,7 @@
 //! O `trama-core` não lê disco nem rede: quem persiste é o `trama-db`. O único contato com o
 //! ambiente é o relógio do sistema, isolado atrás de [`Clock`] para os testes poderem trocá-lo.
 
+pub mod cache;
 pub mod compaction;
 pub mod evolution;
 pub mod external;
@@ -23,6 +24,11 @@ pub mod turn;
 pub mod usage;
 pub mod workspace;
 
+pub use cache::{
+    CacheBaseline, CacheBaselineKind, CacheEvent, CacheEventKind, CacheHistory, CacheParameter,
+    CacheParameters, CachePrint, CacheReason, CacheRelationship, CacheRequest, MessageChange,
+    NamedHash,
+};
 pub use compaction::{
     Compaction, CompactionContent, CompactionMethod, NativeCompaction, RemovedCall, TruncatedCall,
 };

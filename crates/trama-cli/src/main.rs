@@ -14,6 +14,7 @@
 mod args;
 mod askpass;
 mod auth;
+mod cache_event;
 mod children;
 mod env;
 mod extensions;

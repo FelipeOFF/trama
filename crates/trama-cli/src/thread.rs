@@ -401,6 +401,7 @@ fn block_text(block: &ContentBlock) -> Option<String> {
             .map(|line| format!("[{line}]"))
             .collect::<Vec<_>>()
             .join("\n"),
+        ContentBlock::Cache(event) => format!("[{}]", crate::cache_event::describe(event)),
         ContentBlock::External(_) => return None,
     };
     Some(text)

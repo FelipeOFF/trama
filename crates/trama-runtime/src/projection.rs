@@ -36,10 +36,12 @@ pub fn messages(messages: Vec<Message>, compacted_calls: &[String]) -> Vec<Messa
 /// Se a mensagem só guarda avisos.
 fn only_notices(message: &Message) -> bool {
     !message.content.is_empty()
-        && message
-            .content
-            .iter()
-            .all(|block| matches!(block, ContentBlock::Hook(_) | ContentBlock::Settings(_)))
+        && message.content.iter().all(|block| {
+            matches!(
+                block,
+                ContentBlock::Hook(_) | ContentBlock::Settings(_) | ContentBlock::Cache(_)
+            )
+        })
 }
 
 /// Os ids das tool calls de uma resposta do assistente, em ordem.

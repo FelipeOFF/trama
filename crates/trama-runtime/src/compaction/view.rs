@@ -166,7 +166,10 @@ fn carries_content(block: &ContentBlock) -> bool {
         ContentBlock::Text { text } => !text.trim().is_empty(),
         other => !matches!(
             other,
-            ContentBlock::Thinking(_) | ContentBlock::Hook(_) | ContentBlock::Settings(_)
+            ContentBlock::Thinking(_)
+                | ContentBlock::Hook(_)
+                | ContentBlock::Settings(_)
+                | ContentBlock::Cache(_)
         ),
     }
 }

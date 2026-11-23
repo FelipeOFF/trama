@@ -120,7 +120,8 @@ fn render(message: &Message) -> Option<(bool, String)> {
             ContentBlock::Thinking(_)
             | ContentBlock::External(_)
             | ContentBlock::Hook(_)
-            | ContentBlock::Settings(_) => {
+            | ContentBlock::Settings(_)
+            | ContentBlock::Cache(_) => {
                 continue;
             }
         }

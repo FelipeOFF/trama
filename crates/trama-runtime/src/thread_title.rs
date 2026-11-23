@@ -213,7 +213,8 @@ fn said(text: &mut String, speaker: &str, content: &[ContentBlock]) {
             ContentBlock::ToolResult { .. }
             | ContentBlock::Thinking(_)
             | ContentBlock::Hook(_)
-            | ContentBlock::Settings(_) => {}
+            | ContentBlock::Settings(_)
+            | ContentBlock::Cache(_) => {}
         }
     }
 }
