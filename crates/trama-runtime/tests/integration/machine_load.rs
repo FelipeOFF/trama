@@ -10,6 +10,7 @@ use crate::common;
 
 use std::sync::Arc;
 
+use common::agent::{FakeAgent, Script, model_option};
 use common::anthropic::{message_end, message_start, text_block};
 use common::machine::FakeMachine;
 use common::{Env, Piece, Reply, TestServer, finish, next, tool_use_block};
@@ -18,7 +19,7 @@ use tokio::sync::Notify;
 use trama_core::{
     ContentBlock, LoadLevel, MachineLoad, MachineResource, ResourceLoad, Role, ThreadId,
 };
-use trama_runtime::{MachineSample, TurnEvent, TurnHandle};
+use trama_runtime::{MachineSample, ModelSpec, Prompt, TurnEvent, TurnHandle};
 
 const UNDER_LOAD: &str = "<machine-load>This machine is under load: memory 91% (limit 90%), 1 \
                           turn open, 8 cores. Use fewer parallel jobs (for example -j \
@@ -465,4 +466,59 @@ async fn the_person_sets_the_limit_and_the_margin_and_an_invalid_value_keeps_the
     releases[0].notify_one();
     finish(handle).await;
     assert_eq!(load, memory(LoadLevel::Above, 91));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_acp_turn_keeps_each_level_change_in_its_transcript_and_the_agent_gets_nothing() {
+    let server = TestServer::start().await;
+    let fake = FakeAgent::new([Script::handshake()
+        .new_session("sess-1", &[model_option("default")])
+        .accept_prompt()
+        .chunk("sess-1", "msg-1", "Trabalhando")
+        .expect("session/cancel")
+        .idle("sess-1", "cancelled")]);
+    let executable = fake.executable().display().to_string();
+    let env = Env::with(&server, move |options| {
+        options
+            .with_env(move |name| {
+                (name == "TRAMA_CLAUDE_ACP_EXECUTABLE").then(|| executable.clone())
+            })
+            .with_machine_sampler(FakeMachine::memory(95.0))
+            .with_setting("machine.interval_ms", 5)
+    })
+    .await;
+    let opened = env.runtime.open_workspace(env.project()).await.unwrap();
+    let mut handle = env
+        .runtime
+        .start_thread(
+            opened.opened.checkout.id,
+            Prompt::text("Trabalhe").with_model(ModelSpec::new("claude-agent", "default")),
+        )
+        .await
+        .unwrap();
+    let load = machine_event(&mut handle).await;
+    assert_eq!(load.resources[0].level, LoadLevel::Above);
+    fake.wait_for("session/prompt").await;
+    handle.cancel();
+    let (_, outcome) = finish(handle).await;
+
+    let transcript = env
+        .other_connection()
+        .load_transcript(outcome.turn.thread_id)
+        .unwrap();
+    let records: Vec<MachineLoad> = transcript
+        .turns
+        .iter()
+        .flat_map(|record| &record.messages)
+        .flat_map(|message| &message.content)
+        .filter_map(|block| match block {
+            ContentBlock::Machine(load) => Some(load.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(records, vec![load]);
+    // O agente ACP recebe só o prompt da pessoa, sem a linha do monitor.
+    let prompts = fake.params("session/prompt");
+    assert_eq!(prompts.len(), 1);
+    assert!(!prompts[0].to_string().contains("machine-load"));
 }

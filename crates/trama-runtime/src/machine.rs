@@ -17,8 +17,9 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use trama_core::machine::{Levels, Thresholds};
-use trama_core::{ContentBlock, MachineLoad, MachineResource, Role, TurnId};
+use trama_core::{ContentBlock, MachineLoad, MachineResource, Role, Turn, TurnId};
 
+use crate::bridge::Bridge;
 use crate::machine_sampler::MachineSampler;
 use crate::round::TurnContext;
 use crate::runtime::Inner;
@@ -160,11 +161,11 @@ impl MachineNotices {
     /// Conta uma mudança de nível: o agente recebe a linha quando o uso piorou em relação ao que
     /// ele sabe, e a volta ao normal quando foi avisado (K28, K30).
     fn changed(&self, load: &MachineLoad) {
+        let mut state = self.state();
+        state.records.push(load.clone());
         if !self.agent {
             return;
         }
-        let mut state = self.state();
-        state.records.push(load.clone());
         if load.is_normal() {
             if state.believed.take().is_some() {
                 state.pending = state.warned.then_some(Pending::Normal);
@@ -360,13 +361,29 @@ pub async fn deliver(context: &TurnContext) -> Result<(), RuntimeError> {
 
 /// Grava no transcript as mudanças de nível que ele ainda não tem, depois de `line`, se há uma.
 pub async fn record(context: &TurnContext, line: Option<String>) -> Result<(), RuntimeError> {
+    save(
+        &context.inner.db,
+        &context.turn,
+        line,
+        &context.machine.notices,
+    )
+    .await
+}
+
+/// Grava no transcript do turno as mudanças de nível que ele ainda não tem, numa mensagem `user`
+/// em blocos que o modelo não lê, depois de `line`, se há uma. Num turno ACP, `line` é sempre
+/// `None`: o bloco fica só para a pessoa (K28).
+pub async fn save(
+    db: &Bridge,
+    turn: &Turn,
+    line: Option<String>,
+    notices: &MachineNotices,
+) -> Result<(), RuntimeError> {
     let content: Vec<ContentBlock> = line
         .map(|text| ContentBlock::Text { text })
         .into_iter()
         .chain(
-            context
-                .machine
-                .notices
+            notices
                 .take_records()
                 .into_iter()
                 .map(ContentBlock::Machine),
@@ -375,7 +392,12 @@ pub async fn record(context: &TurnContext, line: Option<String>) -> Result<(), R
     if content.is_empty() {
         return Ok(());
     }
-    crate::turn_end::append(context, Role::User, content).await
+    let (thread, id) = (turn.thread_id, turn.id);
+    db.write(thread, move |db, version| {
+        db.append_message(id, Role::User, content.clone(), version)
+    })
+    .await?;
+    Ok(())
 }
 
 /// A linha `<machine-load>` para o agente.
