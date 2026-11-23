@@ -82,6 +82,30 @@ impl Builtin {
         Self::ALL.into_iter().find(|builtin| builtin.id() == id)
     }
 
+    /// O vendor dos modelos do provider, quando ele só serve os do próprio dono; `None` nos que
+    /// revendem modelos de outros, como o `OpenCode`, o Copilot e o `OpenRouter`.
+    const fn vendor(self) -> Option<&'static str> {
+        match self {
+            Self::Anthropic => Some("anthropic"),
+            Self::OpenAi | Self::ChatGpt => Some("openai"),
+            Self::Google => Some("google"),
+            Self::Grok => Some("xai"),
+            Self::Copilot | Self::OpenRouter | Self::OpenCodeGo | Self::OpenCodeZen => None,
+        }
+    }
+
+    /// Se o acesso é por assinatura, em que o custo é o equivalente em API (J22).
+    const fn is_subscription(self) -> bool {
+        match self {
+            Self::ChatGpt | Self::Copilot | Self::Grok | Self::OpenCodeGo => true,
+            Self::Anthropic
+            | Self::OpenAi
+            | Self::Google
+            | Self::OpenRouter
+            | Self::OpenCodeZen => false,
+        }
+    }
+
     /// Se o provider aceita um pedido auxiliar, como o do título da thread (H19): todos menos a
     /// assinatura do `ChatGPT`.
     const fn accepts_auxiliary(self) -> bool {
@@ -318,6 +342,16 @@ impl Ttl {
             Self::Off => None,
         }
     }
+}
+
+/// O vendor dos modelos do provider embutido `id`, quando ele só serve os do próprio dono.
+pub fn own_vendor(id: &str) -> Option<&'static str> {
+    Builtin::from_id(id).and_then(Builtin::vendor)
+}
+
+/// Se o provider `id` é um embutido de acesso por assinatura (J22).
+pub fn is_subscription(id: &str) -> bool {
+    Builtin::from_id(id).is_some_and(Builtin::is_subscription)
 }
 
 /// A seção das settings com as opções de cada modelo, por `provider/model-id`.

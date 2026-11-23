@@ -399,14 +399,7 @@ pub fn bare_model(id: &str) -> &str {
 /// revendem modelos de outros (`OpenCode`, Copilot, `OpenRouter` e os custom), o dono pelo nome do
 /// modelo, como o `vendor_identity` da referência. Sem um dono conhecido, o provider de acesso.
 pub fn model_vendor(access: &str, model: &str) -> String {
-    let own = match access {
-        "anthropic" => Some("anthropic"),
-        "openai" | "chatgpt" => Some("openai"),
-        "google" => Some("google"),
-        "grok" => Some("xai"),
-        _ => None,
-    };
-    if let Some(own) = own {
+    if let Some(own) = crate::providers::own_vendor(access) {
         return own.to_owned();
     }
     let (prefix, name) = match model.split_once('/') {

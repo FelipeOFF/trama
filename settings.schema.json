@@ -909,7 +909,7 @@
         "fast": {
           "$ref": "#/$defs/pricing_rates",
           "x-default": "o da faixa `standard`, e o request conta como faixa aproximada",
-          "description": "O preço dos requests na faixa `fast`, do fast mode."
+          "description": "O preço dos requests na faixa `fast`, do fast mode. A faixa fica reservada: o Trama ainda não pede o fast mode, e este preço não muda nenhum custo por enquanto."
         },
         "currency": {
           "type": ["string", "null"],

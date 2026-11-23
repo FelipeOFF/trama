@@ -389,10 +389,22 @@ async fn tokens_without_a_reported_cost_are_priced_as_an_estimate_and_a_reported
             .map(|cost| (cost.amount, cost.qualities.iter().copied().collect()))
             .collect()
     };
-    assert_eq!(costs(&estimated), [(4.0, vec![CostQuality::Estimate])]);
+    // Os tokens do agente são uma estimativa, sem o equivalente em API de uma assinatura, e o
+    // override sem `since` marca o preço das settings.
+    assert_eq!(
+        costs(&estimated),
+        [(4.0, vec![CostQuality::Estimate, CostQuality::SettingsPrice])]
+    );
     assert_eq!(
         costs(&reported),
-        [(6.0, vec![CostQuality::Estimate, CostQuality::AgentReported])]
+        [(
+            6.0,
+            vec![
+                CostQuality::Estimate,
+                CostQuality::SettingsPrice,
+                CostQuality::AgentReported
+            ]
+        )]
     );
 }
 

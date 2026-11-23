@@ -118,7 +118,11 @@ async fn each_row_takes_the_price_of_its_tier_and_the_quality_of_its_price() {
     assert_eq!(opus.costs[0].amount, 6.0);
     assert_eq!(
         opus.costs[0].qualities,
-        BTreeSet::from([CostQuality::Estimate, CostQuality::SettingsPrice])
+        BTreeSet::from([
+            CostQuality::ApiEquivalent,
+            CostQuality::Estimate,
+            CostQuality::SettingsPrice
+        ])
     );
     assert_eq!(opus.approximate_tier_requests, 1);
     assert_eq!(opus.unpriced_requests, 0);
@@ -130,7 +134,12 @@ async fn each_row_takes_the_price_of_its_tier_and_the_quality_of_its_price() {
     assert_eq!(report.total.unpriced_requests, 1);
     assert_eq!(report.total.approximate_tier_requests, 1);
     assert_eq!(report.total.usage.input, 5 * million);
+    assert_providers(&env).await;
+}
 
+/// O custo por provider de acesso das linhas do teste anterior: os providers do modelo de cada um
+/// e as qualidades, com o preço das settings também na assinatura (J45).
+async fn assert_providers(env: &Env) {
     let by_provider = env
         .runtime
         .usage_report(30, UsageGrouping::Provider)
@@ -149,8 +158,16 @@ async fn each_row_takes_the_price_of_its_tier_and_the_quality_of_its_price() {
         ]
     );
     assert_eq!(
+        by_provider.groups[0].totals.costs[0].qualities,
+        BTreeSet::from([CostQuality::SettingsPrice])
+    );
+    assert_eq!(
         by_provider.groups[1].totals.costs[0].qualities,
-        BTreeSet::from([CostQuality::Estimate])
+        BTreeSet::from([
+            CostQuality::ApiEquivalent,
+            CostQuality::Estimate,
+            CostQuality::SettingsPrice
+        ])
     );
 }
 
