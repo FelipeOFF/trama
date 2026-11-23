@@ -10,7 +10,7 @@ use trama_core::external::{
     ToolCallPatch, ToolCallSection,
 };
 
-use super::ExternalRedaction;
+use super::{ExternalRedaction, FailClosed};
 
 const VALUE: &str = "valor-do-cofre-0123456789";
 const MARKER: &str = "[redacted:API_TOKEN]";
@@ -331,4 +331,29 @@ fn the_events_that_come_whole_have_each_text_redacted() {
         }
         assert_eq!(redacted.len(), 1, "{shown}");
     }
+}
+
+#[test]
+fn each_value_that_fails_closed_keeps_its_ids_and_loses_its_text() {
+    let marker = || text("[redacted]");
+    assert_eq!(text(VALUE).redacted(), marker());
+    assert_eq!(
+        vec![ToolCallSection::Content(text(VALUE))].redacted(),
+        [ToolCallSection::Content(marker())]
+    );
+    let notice = Notice {
+        severity: NoticeSeverity::Warning,
+        title: VALUE.to_owned(),
+        description: Some(VALUE.to_owned()),
+    }
+    .redacted();
+    assert_eq!(
+        notice,
+        Notice {
+            severity: NoticeSeverity::Warning,
+            title: "[redacted]".to_owned(),
+            description: None,
+        }
+    );
+    assert_eq!(json!({ "stdout": VALUE }).redacted(), json!("[redacted]"));
 }

@@ -168,3 +168,22 @@ fn assignment(line: &[u8]) -> Option<(&[u8], &[u8])> {
             .all(|byte| byte.is_ascii_alphanumeric() || *byte == b'_');
     valid.then_some((name, value))
 }
+
+#[cfg(test)]
+mod debug_tests {
+    use super::Resolved;
+
+    #[test]
+    fn the_debug_of_the_command_environment_shows_the_names_without_the_values() {
+        let resolved = Resolved {
+            vars: vec![("API_TOKEN".into(), "valor-do-login-123".into())],
+            source: trama_remote_protocol::CommandEnvironment::Login,
+            warning: None,
+        };
+
+        let shown = format!("{resolved:?}");
+
+        assert!(shown.contains("API_TOKEN"), "{shown}");
+        assert!(!shown.contains("valor-do-login-123"), "{shown}");
+    }
+}
