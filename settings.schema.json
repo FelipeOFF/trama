@@ -371,7 +371,7 @@
           "type": ["integer", "null"],
           "minimum": 0,
           "default": 30000,
-          "description": "Quanto um servidor tem para subir e abrir o protocolo, em milissegundos. Vencido, o servidor fica indisponível. 0 é sem prazo."
+          "description": "Quanto um servidor tem para subir e abrir o protocolo, em milissegundos. Vencido, o servidor fica indisponível. A busca e a chamada esperam um servidor que reconecta por no máximo esse prazo e, passado ele, dizem que o servidor ainda está conectando. 0 é sem prazo."
         },
         "request_timeout_ms": {
           "type": ["integer", "null"],

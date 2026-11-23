@@ -1,5 +1,7 @@
 //! Os servidores MCP de uma thread (I34): cada um conecta numa task própria assim que é
 //! declarado, sem segurar quem o declarou, e quem precisa das tools espera os que ainda conectam.
+//! A primeira conexão já tem o prazo de conexão dos [`Timeouts`]; a espera por um servidor que
+//! reconecta para nesse mesmo prazo, e ele segue conectando (J33).
 //!
 //! Um servidor que caiu depois de conectar reconecta sozinho, com espera crescente a partir de
 //! 1 s, até o número de reconexões dos [`Timeouts`]. Um que nem conectou fica indisponível, com o
@@ -7,11 +9,13 @@
 //! processos.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use tokio::sync::watch;
 use tokio::task::AbortHandle;
+use tokio::time::Instant;
 
 use crate::config::{Launch, ServerConfig, Timeouts};
 use crate::connection::Connection;
@@ -46,6 +50,8 @@ pub struct Server {
     pub config: ServerConfig,
     answerers: Answerers,
     state: watch::Sender<State>,
+    /// Se o servidor já conectou alguma vez: daí em diante, conectar é reconectar.
+    connected_once: AtomicBool,
     task: Mutex<Option<AbortHandle>>,
 }
 
@@ -123,12 +129,15 @@ impl Servers {
     }
 
     /// Cada servidor com o estado dele depois de terminar de conectar, em ordem de nome. Um que
-    /// caiu começa a reconectar, e a espera inclui a reconexão.
+    /// caiu começa a reconectar. A espera pelos que reconectam, todos juntos, vai até o prazo de
+    /// conexão; o que ainda reconecta quando ela acaba volta [`State::Connecting`].
     pub async fn settled(&self) -> Vec<(String, State)> {
+        let timeouts = self.timeouts();
+        let deadline = deadline(timeouts);
         let servers = self.servers();
         let mut settled = Vec::with_capacity(servers.len());
         for server in servers {
-            let state = self.settle(&server).await;
+            let state = server.settled(&self.launch, timeouts, deadline).await;
             settled.push((server.config.name.clone(), state));
         }
         settled
@@ -136,7 +145,10 @@ impl Servers {
 
     /// O estado do servidor depois de terminar de conectar, como em [`Servers::settled`].
     pub async fn settle(&self, server: &Arc<Server>) -> State {
-        server.settled(&self.launch, self.timeouts()).await
+        let timeouts = self.timeouts();
+        server
+            .settled(&self.launch, timeouts, deadline(timeouts))
+            .await
     }
 
     /// A conexão do servidor caiu: ela passa a reconectar.
@@ -160,18 +172,35 @@ impl Server {
             config,
             answerers,
             state: watch::Sender::new(State::Connecting),
+            connected_once: AtomicBool::new(false),
             task: Mutex::new(None),
         }
     }
 
-    /// O estado depois de terminar de conectar. Uma conexão que caiu começa a reconectar.
-    async fn settled(self: &Arc<Self>, launch: &Launch, timeouts: Timeouts) -> State {
+    /// O estado depois de terminar de conectar, ou [`State::Connecting`] se ele ainda reconecta no
+    /// `deadline`. Uma conexão que caiu começa a reconectar. A primeira conexão não olha o
+    /// `deadline`: ela tem o próprio prazo, e os dois disputariam o motivo da falha.
+    async fn settled(
+        self: &Arc<Self>,
+        launch: &Launch,
+        timeouts: Timeouts,
+        deadline: Option<Instant>,
+    ) -> State {
         self.notice_loss(launch, timeouts);
         let mut receiver = self.state.subscribe();
-        let state = receiver
-            .wait_for(|state| !matches!(state, State::Connecting))
-            .await
-            .map(|state| state.clone());
+        let wait = async {
+            receiver
+                .wait_for(|state| !matches!(state, State::Connecting))
+                .await
+                .map(|state| state.clone())
+        };
+        let state = match deadline.filter(|_| self.connected_once.load(Ordering::SeqCst)) {
+            Some(deadline) => match tokio::time::timeout_at(deadline, wait).await {
+                Ok(state) => state,
+                Err(_) => return State::Connecting,
+            },
+            None => wait.await,
+        };
         state.unwrap_or_else(|_| State::Failed("the server was removed".to_owned()))
     }
 
@@ -222,6 +251,9 @@ impl Server {
                 }
             };
             if let Some(server) = server.upgrade() {
+                if matches!(state, State::Ready(_)) {
+                    server.connected_once.store(true, Ordering::SeqCst);
+                }
                 server.state.send_replace(state);
             }
         });
@@ -243,8 +275,14 @@ pub async fn connected(
         State::Failed(reason) => Err(format!(
             "o servidor MCP `{name}` não está conectado: {reason}"
         )),
-        State::Connecting => Err(format!("o servidor MCP `{name}` não está conectado")),
+        State::Connecting => Err(format!("o servidor MCP `{name}` ainda está conectando")),
     }
+}
+
+/// Até quando quem precisa das tools espera os servidores que ainda conectam: o prazo de conexão
+/// a partir de agora, ou sem fim.
+fn deadline(timeouts: Timeouts) -> Option<Instant> {
+    timeouts.connect.map(|limit| Instant::now() + limit)
 }
 
 /// O erro de um servidor pedido pelo nome que não está declarado, com os que estão.

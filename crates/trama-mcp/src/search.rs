@@ -1,6 +1,6 @@
 //! A busca de tools MCP (I26): até 20 resultados em Markdown, agrupados por servidor, com o schema
 //! completo só nos primeiros, como na referência. A busca espera os servidores que ainda
-//! conectam. Quando um dos servidores buscados oferece resources, as duas tools de resources
+//! conectam, até o prazo de conexão, e diz quais ainda conectavam e quais ficaram indisponíveis. Quando um dos servidores buscados oferece resources, as duas tools de resources
 //! entram na busca, numa seção própria (I45).
 
 use std::fmt::Write;
@@ -87,8 +87,18 @@ pub async fn search(
         let _ = write!(output, "\n\nOther connected servers: {}.", named(&others));
     }
     for (name, state) in &settled {
-        if let State::Failed(reason) = state {
-            let _ = write!(output, "\n\nServer `{name}` is unavailable: {reason}.");
+        match state {
+            State::Connecting => {
+                let _ = write!(
+                    output,
+                    "\n\nServer `{name}` is still connecting: search again in a moment to see its \
+                     tools."
+                );
+            }
+            State::Failed(reason) => {
+                let _ = write!(output, "\n\nServer `{name}` is unavailable: {reason}.");
+            }
+            State::Ready(_) => {}
         }
     }
     Ok(output)

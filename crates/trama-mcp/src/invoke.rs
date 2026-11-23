@@ -1,6 +1,6 @@
 //! A chamada de uma tool MCP pelo id que a busca deu (I26, I33): os argumentos são conferidos
-//! contra o schema antes, e a chamada espera o servidor da tool, se ele ainda conecta. Os ids das
-//! tools de resources chamam as do Trama (I45).
+//! contra o schema antes, e a chamada espera o servidor da tool, se ele ainda conecta, até o prazo
+//! de conexão. Os ids das tools de resources chamam as do Trama (I45).
 
 use std::path::Path;
 use std::sync::Arc;
@@ -91,7 +91,10 @@ async fn connection(
             "MCP server {} is not connected: {reason}",
             server.config.name
         )),
-        State::Connecting => Err(unknown(tool_id)),
+        State::Connecting => Err(format!(
+            "MCP server {} is still connecting; call the tool again in a moment.",
+            server.config.name
+        )),
     }
 }
 

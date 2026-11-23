@@ -433,6 +433,99 @@ async fn the_system_prompt_ignores_the_clock_and_the_state_of_the_servers() {
     assert_eq!(raw_system(&server, 0), raw_system(&server, 3));
 }
 
+/// O modelo chama a tool `name` com `input`, sem terminar depois.
+fn asks(server: &TestServer, name: &str, input: &Value) {
+    server.reply(Reply::sse(
+        message_start("msg_1", 10)
+            + &tool_use_block(0, "toolu_1", name, input)
+            + &message_end("tool_use", 5),
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_search_and_the_call_say_which_servers_still_connect_and_which_are_unavailable() {
+    let server = TestServer::start().await;
+    calls(&server, "search_mcp_tools", &json!({"query": ""}));
+    asks(
+        &server,
+        "invoke_mcp_tool",
+        &json!({"tool_id": "cai__morre", "arguments": {}}),
+    );
+    asks(&server, "search_mcp_tools", &json!({"query": ""}));
+    asks(
+        &server,
+        "invoke_mcp_tool",
+        &json!({"tool_id": "cai__echo", "arguments": {"text": "oi"}}),
+    );
+    calls(
+        &server,
+        "invoke_mcp_tool",
+        &json!({"tool_id": "fora__echo", "arguments": {"text": "oi"}}),
+    );
+    let reconnecting = FakeServer::new()
+        .tool_replying("morre", json!({"exit": 1}))
+        .tool("echo", "Echoes the text.", echo_schema())
+        .gated();
+    reconnecting.open_gate();
+    let down = FakeServer::new().exiting_at_start(3);
+    let env = Env::new(&server).await;
+    let servers = json!({"cai": reconnecting.entry(), "fora": down.entry()});
+    instance_settings(&env.instance(), &json!({"mcp": {"servers": servers}}));
+
+    let handle = env.start("Busque").await;
+    let thread = handle.thread();
+    finish(handle).await;
+    // A reconexão do `cai` fica presa no portão, e cada tentativa desiste depois de 1 s: a busca
+    // e a chamada esperam esse prazo e o acham ainda conectando.
+    reconnecting.close_gate();
+    instance_settings(
+        &env.instance(),
+        &json!({"mcp": {"servers": servers, "connect_timeout_ms": 1_000, "max_reconnects": 50}}),
+    );
+    let second = env
+        .runtime
+        .prompt_thread(thread, trama_runtime::Prompt::text("De novo"))
+        .await
+        .unwrap()
+        .started()
+        .unwrap();
+    finish(second).await;
+
+    let (first, _) = result(&server, 1);
+    assert!(first.contains("### `cai__echo`"), "{first}");
+    let (lost, _) = result(&server, 3);
+    assert!(
+        lost.starts_with("MCP server cai closed the connection"),
+        "{lost}"
+    );
+    let (search, is_error) = result(&server, 4);
+    assert!(!is_error);
+    assert!(
+        search.starts_with(
+            "No MCP tools are available.\n\nServer `cai` is still connecting: search again in a \
+             moment to see its tools.\n\nServer `fora` is unavailable: it failed to connect: "
+        ),
+        "{search}"
+    );
+    assert_eq!(
+        result(&server, 5),
+        (
+            "MCP server cai is still connecting; call the tool again in a moment.".to_owned(),
+            true
+        )
+    );
+    let (unavailable, is_error) = result(&server, 6);
+    assert!(is_error);
+    assert!(
+        unavailable.starts_with("MCP server fora is not connected: it failed to connect: "),
+        "{unavailable}"
+    );
+    assert!(
+        unavailable.contains("fake server exits at start"),
+        "{unavailable}"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_server_runs_in_the_checkout_with_the_project_dir_and_dies_with_the_runtime() {
     let server = TestServer::start().await;
