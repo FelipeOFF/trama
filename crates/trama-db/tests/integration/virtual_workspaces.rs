@@ -315,3 +315,60 @@ fn the_sync_of_the_virtual_root_syncs_each_member_and_leaves_the_alias_links_out
         "{api_files:?}"
     );
 }
+
+#[test]
+fn a_thread_at_the_virtual_root_shares_the_checkout_with_a_thread_in_any_member() {
+    let mut env = env();
+    let trama = env.repo("Projects/trama");
+    let api = env.folder("work/api");
+    let opened = env.virtual_workspace();
+    env.members(&opened, &[("trama", &trama), ("api", &api)]);
+    let members = env.db.members(opened.workspace.id).unwrap();
+    let whole = env
+        .db
+        .create_thread_with_primary(opened.checkout.id, Some(members[1].checkout))
+        .unwrap();
+    let in_trama = env
+        .db
+        .create_thread(members[1].checkout, Some("trama"))
+        .unwrap();
+    let in_api = env
+        .db
+        .create_thread(members[0].checkout, Some("api"))
+        .unwrap();
+    let mut turns = Vec::new();
+    for thread in [&whole, &in_trama, &in_api] {
+        let (turn, _) = env
+            .db
+            .submit_prompt(
+                thread.id,
+                common::text("oi"),
+                common::model(),
+                thread.mutation_version,
+            )
+            .unwrap()
+            .turn()
+            .unwrap();
+        env.db
+            .claim_turn(
+                turn.id,
+                trama_core::LeaseOwnerId::new(),
+                std::time::Duration::from_secs(3_600),
+            )
+            .unwrap();
+        turns.push(turn.id);
+    }
+
+    let seen = |env: &Env, turn| -> Vec<trama_core::ThreadId> {
+        env.db
+            .checkout_threads(turn)
+            .unwrap()
+            .into_iter()
+            .map(|other| other.thread)
+            .collect()
+    };
+
+    assert_eq!(seen(&env, turns[0]), [in_trama.id, in_api.id]);
+    assert_eq!(seen(&env, turns[1]), [whole.id]);
+    assert_eq!(seen(&env, turns[2]), [whole.id]);
+}

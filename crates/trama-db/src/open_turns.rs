@@ -81,11 +81,16 @@ impl Db {
                 .collect();
             let mut found: Vec<CheckoutThread> = Vec::new();
             let mut positions: HashMap<ThreadId, usize> = HashMap::new();
+            let folders = Folders::of(tx, workspace)?;
+            let own = folders.of_root(&root);
             for live in live_in(tx, now, Some(thread))? {
                 if live.workspace != workspace {
                     continue;
                 }
-                let same_folder = overlaps(&root, &live.root);
+                let theirs = folders.of_root(&live.root);
+                let same_folder = own
+                    .iter()
+                    .any(|one| theirs.iter().any(|other| overlaps(one, other)));
                 let shared: Vec<String> = remotes
                     .iter()
                     .filter(|name| live.environments.contains(name))
@@ -118,6 +123,38 @@ impl Db {
             }
             Ok(found)
         })
+    }
+}
+
+/// As pastas em que as threads de um workspace trabalham: a raiz do checkout ou, na raiz de um
+/// workspace virtual, cada membro (K38).
+struct Folders {
+    /// A raiz do workspace, quando ele é virtual.
+    virtual_root: Option<PathBuf>,
+    members: Vec<PathBuf>,
+}
+
+impl Folders {
+    fn of(tx: &Transaction<'_>, workspace: WorkspaceId) -> Result<Self, DbError> {
+        let members = crate::members::members_of(tx, workspace)?;
+        let virtual_root = (crate::members::kind_of(tx, workspace)?
+            == trama_core::WorkspaceKind::Virtual)
+            .then(|| crate::repositories::workspace_root(tx, workspace))
+            .transpose()?
+            .flatten();
+        Ok(Self {
+            virtual_root,
+            members: members.into_iter().map(|member| member.root).collect(),
+        })
+    }
+
+    /// As pastas de uma thread no checkout com a raiz em `root`.
+    fn of_root(&self, root: &Path) -> Vec<PathBuf> {
+        if self.virtual_root.as_deref() == Some(root) {
+            self.members.clone()
+        } else {
+            vec![root.to_path_buf()]
+        }
     }
 }
 
