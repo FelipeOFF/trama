@@ -108,7 +108,8 @@ fn edit(input: Value, context: &Context) -> Result<Output, String> {
     let file = path::writable(&context.root, &input.path)?;
     let creating = first.old_string.is_empty();
     let current = current_text(&file, &input.path)?;
-    let markers = Markers::new(&context.redactions, current.as_deref().unwrap_or_default());
+    let markers = Markers::new(&context.redactions, current.as_deref().unwrap_or_default())
+        .in_checkout(&context.root);
     let edits = input
         .edits
         .iter()

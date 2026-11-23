@@ -179,7 +179,8 @@ fn change(section: Section, context: &Context) -> Result<Change, String> {
         Section::Update { path, to, chunks } => {
             let file = path::writable(&context.root, &path)?;
             let current = read(&file, &path)?;
-            let chunks = restored(&Markers::new(&context.redactions, &current), &path, &chunks)?;
+            let markers = Markers::new(&context.redactions, &current).in_checkout(&context.root);
+            let chunks = restored(&markers, &path, &chunks)?;
             // Os trechos já trazem os valores no lugar dos marcadores: um erro que cita uma linha
             // deles, como o `@@` que não casa, sai redigido pela própria tool.
             let text = patch::apply_choosing(&path, &current, &chunks)
@@ -207,7 +208,7 @@ fn change(section: Section, context: &Context) -> Result<Change, String> {
 /// dele não tem correspondência e recusa o patch (J38).
 fn added(context: &Context, path: &str, lines: &[String]) -> Result<Change, String> {
     let file = absent(context, path)?;
-    let markers = Markers::new(&context.redactions, "");
+    let markers = Markers::new(&context.redactions, "").in_checkout(&context.root);
     let mut side = markers.side();
     let lines = lines
         .iter()

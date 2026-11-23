@@ -19,6 +19,8 @@ use trama_core::redaction::{
 pub struct Markers<'a> {
     redactions: &'a Redactions,
     original: &'a str,
+    /// A raiz do checkout da edição, cujo arquivo o erro de um marcador aponta primeiro.
+    root: Option<&'a Path>,
     reading: OnceCell<Reading>,
 }
 
@@ -28,8 +30,17 @@ impl<'a> Markers<'a> {
         Self {
             redactions,
             original,
+            root: None,
             reading: OnceCell::new(),
         }
+    }
+
+    /// O arquivo no checkout em `root`: o erro de um marcador aponta o arquivo dele que tem o
+    /// valor, antes do de outro checkout que o processo já viu.
+    #[must_use]
+    pub const fn in_checkout(mut self, root: &'a Path) -> Self {
+        self.root = Some(root);
+        self
     }
 
     /// Um lado de uma edição, cujos marcadores são numerados do primeiro, na ordem do arquivo.
@@ -49,7 +60,7 @@ impl<'a> Markers<'a> {
         }
         let placements = self.reading().placements(old).map_err(|unplaced| match unplaced {
             Unplaced::Unmatched(unmatched) => {
-                unmatched_error(self.redactions, &unmatched, &place())
+                unmatched_error(self, &unmatched, &place())
             }
             Unplaced::TooMany => format!(
                 "The markers in {} can stand for more than {MAX_PLACEMENTS} combinations of the \
@@ -119,14 +130,18 @@ impl Side<'_, '_> {
             .get_or_insert_with(|| markers.reading().restorer_at(placement.clone()));
         restorer
             .restore(text)
-            .map_err(|unmatched| unmatched_error(markers.redactions, &unmatched, &place()))
+            .map_err(|unmatched| unmatched_error(markers, &unmatched, &place()))
     }
 }
 
 /// O erro de um marcador sem correspondência: o que ele é e como um comando obtém o valor.
-fn unmatched_error(redactions: &Redactions, unmatched: &Unmatched, place: &str) -> String {
+fn unmatched_error(markers: &Markers<'_>, unmatched: &Unmatched, place: &str) -> String {
     let marker = &unmatched.marker;
-    let origin = unmatched.label().and_then(|label| redactions.origin(label));
+    let redactions = markers.redactions;
+    let origin = unmatched.label().and_then(|label| match markers.root {
+        Some(root) => redactions.origin_in(label, root),
+        None => redactions.origin(label),
+    });
     let hint = match (unmatched.label(), origin) {
         (Some(name), Some(Origin::Named { source, file })) => {
             named_hint(name, source, file.as_deref())

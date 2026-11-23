@@ -696,6 +696,38 @@ async fn the_error_says_how_a_command_gets_the_value_from_each_origin() {
     assert!(!project.exists("novo.txt"));
 }
 
+/// Um processo que já rodou um turno noutro checkout redige com os `.env*` dos dois (J54), e o erro
+/// de um marcador aponta o arquivo do checkout do turno, que também tem o nome.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_error_points_to_the_file_of_the_turn_checkout_over_another_checkout_seen() {
+    let project = Project::new().await;
+    let other = project.env.dir.path().join("outro");
+    write(&other.join(".env"), "API_TOKEN=valor-do-outro-checkout\n");
+    let opened = project.env.runtime.open_workspace(&other).await.unwrap();
+    project.server.reply(Reply::sse(
+        message_start("msg_1", 10) + &text_block(0, &["Pronto."]) + &message_end("end_turn", 1),
+    ));
+    let handle = project
+        .env
+        .runtime
+        .start_thread(
+            opened.opened.checkout.id,
+            Prompt::text("Oi").with_model(CLAUDE.parse().unwrap()),
+        )
+        .await
+        .unwrap();
+    finish(handle).await;
+
+    let answer = project
+        .edit(json!({ "path": "novo.txt", "edits": [edit("", "x: [redacted:API_TOKEN]\n")] }))
+        .await;
+
+    let dir = fs::canonicalize(project.env.project()).unwrap();
+    let local = dir.join(".env.local").display().to_string();
+    answer.assert_unmatched("[redacted:API_TOKEN]", &[&format!("comes from `{local}`")]);
+    assert!(!answer.content.contains("outro"), "{answer:?}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_terminal_runs_the_command_with_the_marker_as_literal_text() {
     let project = Project::new().await;

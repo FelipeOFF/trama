@@ -18,7 +18,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::ops::Range;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, PoisonError, RwLock};
 
 use serde_json::Value;
@@ -265,6 +265,33 @@ impl Redactions {
     /// com o que ele esconde (J38).
     pub fn reading(&self, text: &str) -> Reading {
         Reading::new(text, &self.redact(text))
+    }
+
+    /// Como [`Redactions::origin`], com o arquivo de dentro de `root` na frente: num processo que
+    /// redige com os `.env*` de mais de um checkout, a origem é o arquivo do checkout da edição
+    /// quando ele tem um valor com esse nome.
+    pub fn origin_in(&self, label: &str, root: &Path) -> Option<Origin> {
+        let canonical = root.canonicalize().ok();
+        let inside = |file: &Path| {
+            file.starts_with(root)
+                || canonical
+                    .as_deref()
+                    .is_some_and(|root| file.starts_with(root))
+        };
+        let state = self.read();
+        let near = state.sources.iter().find_map(|(source, values)| {
+            values.values().find_map(|named| {
+                let file = named.file.as_deref()?;
+                (named.name == label && !state.rules.frees(*source, label) && inside(file)).then(
+                    || Origin::Named {
+                        source: *source,
+                        file: Some(file.to_path_buf()),
+                    },
+                )
+            })
+        });
+        drop(state);
+        near.or_else(|| self.origin(label))
     }
 
     /// De onde vem o que o marcador com o rótulo esconde agora: o valor com esse nome que redige,
