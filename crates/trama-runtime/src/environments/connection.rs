@@ -14,12 +14,9 @@ use std::sync::Arc;
 
 use tokio::sync::Mutex;
 use trama_environments::{
-    Auth, HostKey, Installed, Platform, Session, Target, Transport, TransportSettings, install,
-    write_known_hosts,
+    Auth, Client, HostKey, Platform, Target, Transport, TransportSettings, write_known_hosts,
 };
-use trama_remote_protocol::{
-    EnvironmentKind as RemoteKind, InitializeParams, InitializeResult, PROTOCOL_VERSION,
-};
+use trama_remote_protocol::{EnvironmentKind as RemoteKind, InitializeParams, PROTOCOL_VERSION};
 
 use super::{Environment, EnvironmentName, EnvironmentSecret, Location, environments};
 use crate::instance::HOME_VAR;
@@ -68,16 +65,9 @@ impl std::fmt::Debug for Remotes {
     }
 }
 
-/// A conexão de um processo com um ambiente: o transporte, o `trama-remote` instalado e a sessão
-/// com ele, já com o `initialize`.
-#[derive(Debug)]
-#[non_exhaustive]
-pub struct Connection {
-    pub transport: Transport,
-    pub installed: Installed,
-    pub session: Session,
-    pub initialized: InitializeResult,
-}
+/// A conexão de um processo com um ambiente: o cliente dos ambientes, com o transporte, o
+/// `trama-remote` instalado e a sessão com ele, já com o `initialize`, que se refaz quando cai.
+pub type Connection = Client;
 
 /// A chave que o host de um ambiente SSH mostra, comparada com a aceita.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -192,11 +182,12 @@ impl Runtime {
             .db
             .run(move |db| db.record_environment_test(&owned))
             .await?;
+        let initialized = connection.initialized().await;
         Ok(Tested {
-            version: connection.initialized.version.clone(),
-            platform: connection.installed.platform.clone(),
-            uploaded: connection.installed.uploaded,
-            warning: connection.initialized.warning.clone(),
+            version: initialized.version,
+            platform: connection.installed().platform.clone(),
+            uploaded: connection.installed().uploaded,
+            warning: initialized.warning,
         })
     }
 
@@ -254,10 +245,10 @@ impl Runtime {
             .await
             .remove(environment.name.as_str());
         if let Some(connection) = &ours {
-            connection.session.shutdown().await;
+            connection.shutdown().await;
         }
         let closed = if let Some(connection) = &ours {
-            connection.transport.disconnect().await?
+            connection.transport().disconnect().await?
         } else if let Ok(transport) = self.transport(environment, Auth::Default) {
             transport.disconnect().await?
         } else {
@@ -291,30 +282,14 @@ impl Runtime {
         let auth = self.auth(&environment.name).await?;
         self.write_known_hosts().await?;
         let transport = self.transport(environment, auth)?;
-        let installed = install(&transport, &self.inner.remotes.binaries, REMOTE_VERSION).await?;
-        let session = Session::open(&transport, &installed).await?;
-        let params = self
-            .initialize_params(settings, environment, &installed)
-            .await?;
-        let initialized = session.initialize(&params).await?;
-        if initialized.sha256 != installed.sha256 {
-            session.shutdown().await;
-            return Err(RuntimeError::Connection(
-                trama_environments::Error::Session {
-                    name: environment.name.to_string(),
-                    detail: format!(
-                        "o trama-remote que respondeu tem o SHA-256 {}, e o enviado {}",
-                        initialized.sha256, installed.sha256
-                    ),
-                },
-            ));
-        }
-        Ok(Connection {
+        let params = self.initialize_params(settings, environment).await?;
+        Ok(Client::connect(
             transport,
-            installed,
-            session,
-            initialized,
-        })
+            &self.inner.remotes.binaries,
+            REMOTE_VERSION,
+            params,
+        )
+        .await?)
     }
 
     /// O transporte até o ambiente. O `wsl` só vale com o Trama no Windows (R10).
@@ -394,7 +369,6 @@ impl Runtime {
         &self,
         settings: &Settings,
         environment: &Environment,
-        installed: &Installed,
     ) -> Result<InitializeParams, RuntimeError> {
         let mut redaction = crate::redaction::remote(settings)?;
         redaction.vault_names = self
@@ -416,11 +390,8 @@ impl Runtime {
                 Location::Ssh { .. } => RemoteKind::Ssh,
                 _ => RemoteKind::Container,
             },
-            root: environment
-                .path
-                .clone()
-                .unwrap_or_else(|| installed.home.clone())
-                .into(),
+            // Sem caminho do checkout, o cliente parte do home do lado de lá.
+            root: environment.path.clone().unwrap_or_default().into(),
             repositories: Vec::new(),
             redaction,
             env: environment.env.clone(),

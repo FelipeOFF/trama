@@ -8,7 +8,9 @@
 //!   ele), confere a chave do host do arquivo `host-key` no `UserKnownHostsFile` pelo
 //!   `HostKeyAlias`, grava a chave na conexão sem autenticação, pede a senha ao `SSH_ASKPASS` e
 //!   confere a chave carregada no agente. Uma chamada sem mestra falha, como um `BatchMode` sem
-//!   credencial. A entrada de uma sessão (um comando com `exec `) fica em `stdin` da chamada.
+//!   credencial. A entrada de uma sessão (um comando com `exec `) fica em `stdin` da chamada, e a
+//!   saída dela passa por um repasse que derruba a sessão, sem entregar a resposta, na primeira
+//!   linha depois de [`Fakes::drop_session`].
 //! - O `docker` (e o `podman`) faz o `cp` como uma cópia local e o `exec` no container de
 //!   `container`; o `devcontainer` faz o `exec` na pasta de `devcontainer-folder`.
 //! - O `ssh-agent` cria o socket e fica vivo até ser morto; o `ssh-add` confere a chave da
@@ -53,9 +55,19 @@ run() {
   if [ -f "$dir/noisy" ]; then printf '%s\n' 'Darwin bogus' '/home/ruido' 'Bem-vindo ao servidor'; fi
   env -i HOME="$remote" PATH="$dir/remote-bin:/usr/bin:/bin" SHELL=/bin/sh ${LLVM_PROFILE_FILE:+LLVM_PROFILE_FILE="$LLVM_PROFILE_FILE"} "$@"
 }
+relay() {
+  while IFS= read -r line; do
+    if [ -f "$dir/drop-session" ]; then rm -f "$dir/drop-session"; exit 0; fi
+    printf '%s\n' "$line"
+  done
+}
 session() {
   case "$*" in
-    *"exec "*) tee "$call/stdin" | run "$@" ;;
+    *"exec "*)
+      exec 3>&1 4<&0 1>/dev/null 0</dev/null
+      tee "$call/stdin" <&4 3>&- 4<&- | run "$@" 3>&- 4<&- | relay >&3 3>&- 4<&- &
+      exec 3>&- 4<&-
+      wait ;;
     *) run "$@" ;;
   esac
 }
@@ -109,6 +121,7 @@ if [ -n "$master" ]; then
     echo "$dest: Permission denied (publickey)." >&2
     exit 255
   fi
+  printf '%s\n' "$$" >> "$dir/masters"
   if [ "$persist" = no ]; then
     printf '%s' "$$" > "$control"
   else
@@ -269,6 +282,35 @@ impl Fakes {
     /// `~/.ssh/rc` ou um login que escreve no stdout.
     pub fn noisy(&self) {
         fs::write(self.bin().join("noisy"), "").unwrap();
+    }
+
+    /// A próxima resposta de uma sessão não chega: a sessão cai antes dela, como uma conexão que
+    /// cai no meio de uma chamada.
+    pub fn drop_session(&self) {
+        fs::write(self.bin().join("drop-session"), "").unwrap();
+    }
+
+    /// Se a sessão já caiu desde o [`Fakes::drop_session`].
+    pub fn session_dropped(&self) -> bool {
+        !self.bin().join("drop-session").exists()
+    }
+
+    /// As conexões mestras caem: os processos delas acabam, como quando a rede cai.
+    pub fn kill_masters(&self) {
+        let masters = fs::read_to_string(self.bin().join("masters")).unwrap_or_default();
+        for pid in masters.lines().filter(|pid| !pid.trim().is_empty()) {
+            let _ = std::process::Command::new("kill").arg(pid.trim()).status();
+        }
+    }
+
+    /// Quantas vezes as sessões receberam um pedido do método.
+    pub fn received(&self, method: &str) -> usize {
+        self.calls("ssh")
+            .iter()
+            .chain(&self.calls("docker"))
+            .flat_map(Call::requests)
+            .filter(|request| request["method"] == method)
+            .count()
     }
 
     /// O host passa a recusar a conexão.
