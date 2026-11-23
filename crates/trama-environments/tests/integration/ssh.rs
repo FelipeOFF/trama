@@ -34,6 +34,9 @@ async fn every_connection_uses_the_system_ssh_without_a_config_file_and_with_the
         assert!(call.has("ana@vps"), "{:?}", call.args);
         assert_eq!(call.option("StrictHostKeyChecking").as_deref(), Some("yes"));
         assert_eq!(call.option("HostKeyAlias").as_deref(), Some("trama-vps"));
+        assert_eq!(call.option("ConnectTimeout").as_deref(), Some("15"));
+        assert_eq!(call.option("ServerAliveInterval").as_deref(), Some("15"));
+        assert_eq!(call.option("ServerAliveCountMax").as_deref(), Some("3"));
         assert_eq!(
             call.option("GlobalKnownHostsFile").as_deref(),
             Some("/dev/null")

@@ -28,6 +28,23 @@ const READY: &str = "trama-ready";
 /// O comando da mestra: diz que está pronta e espera a entrada fechar.
 const WATCHDOG: &str = "echo trama-ready && exec cat >/dev/null";
 
+/// Em quantos segundos uma conexão com um host que não responde falha.
+const CONNECT_TIMEOUT: u32 = 15;
+
+/// De quantos em quantos segundos a mestra confere que o host ainda responde.
+const ALIVE_INTERVAL: u32 = 15;
+
+/// Quantas conferências sem resposta derrubam a mestra.
+const ALIVE_COUNT: u32 = 3;
+
+/// As variáveis de locale entre estas, que o `SendEnv LANG LC_*` dos `ssh_config` do sistema
+/// mandaria.
+fn locale_vars(names: impl Iterator<Item = std::ffi::OsString>) -> Vec<std::ffi::OsString> {
+    names
+        .filter(|name| name == "LANG" || name.as_encoded_bytes().starts_with(b"LC_"))
+        .collect()
+}
+
 /// A mestra que este processo abriu: o `ssh` com o comando que espera a entrada fechar.
 #[derive(Debug)]
 pub struct Master {
@@ -66,10 +83,23 @@ impl Transport {
     }
 
     /// O `ssh` do sistema na pasta dos ambientes, sem `-F`, com o socket da mestra e o
-    /// `known_hosts` da instância, com conferência estrita pelo apelido do ambiente.
+    /// `known_hosts` da instância, com conferência estrita pelo apelido do ambiente. Um host que
+    /// não responde falha a conexão depois de [`CONNECT_TIMEOUT`] segundos, e uma mestra que deixa
+    /// de ouvir o host cai depois de [`ALIVE_INTERVAL`] vezes [`ALIVE_COUNT`] segundos, o que
+    /// fecha as sessões dela e leva à reconexão (R20). As variáveis de locale do processo ficam
+    /// de fora, para o `SendEnv` do `ssh_config` do sistema não as mandar ao remoto (J29).
     fn ssh(&self) -> Command {
         let mut command = self.program("ssh");
+        for name in locale_vars(std::env::vars_os().map(|(name, _)| name)) {
+            command.env_remove(name);
+        }
         command.current_dir(&self.settings.state_dir).args([
+            "-o".to_owned(),
+            format!("ConnectTimeout={CONNECT_TIMEOUT}"),
+            "-o".to_owned(),
+            format!("ServerAliveInterval={ALIVE_INTERVAL}"),
+            "-o".to_owned(),
+            format!("ServerAliveCountMax={ALIVE_COUNT}"),
             "-o".to_owned(),
             format!("ControlPath={}", self.control_path()),
             "-o".to_owned(),
@@ -424,4 +454,28 @@ async fn read_all(pipe: Option<impl AsyncRead + Unpin>) -> Vec<u8> {
         let _ = pipe.read_to_end(&mut read).await;
     }
     read
+}
+
+#[cfg(test)]
+mod tests {
+    use super::locale_vars;
+
+    #[test]
+    fn only_the_locale_variables_are_left_out_of_the_ssh_environment() {
+        let names = [
+            "LANG",
+            "LC_ALL",
+            "LC_CTYPE",
+            "PATH",
+            "HOME",
+            "SSH_AUTH_SOCK",
+            "CLANG",
+        ]
+        .map(std::ffi::OsString::from);
+
+        assert_eq!(
+            locale_vars(names.into_iter()),
+            ["LANG", "LC_ALL", "LC_CTYPE"].map(std::ffi::OsString::from)
+        );
+    }
 }
