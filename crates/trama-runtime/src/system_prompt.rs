@@ -255,12 +255,11 @@ fn members_section(place: &Place) -> String {
         .collect();
     let primary = &place.members[0].alias;
     format!(
-        "## Checkout
-
-You work in a virtual workspace that joins folders from different places.          Its members, by alias, are:
-{}
-
-In the file tools, a path starts with a member alias,          as in `{primary}/src/main.rs`, or is an absolute path inside a member; `.` lists the          members. The terminal starts in the primary member, `{primary}`, and `cd <alias>`          reaches the others.",
+        "## Checkout\n\nYou work in a virtual workspace that joins folders from different \
+         places. Its members, by alias, are:\n{}\n\nIn the file tools, a path starts with a \
+         member alias, as in `{primary}/src/main.rs`, or is an absolute path inside a member; \
+         `.` lists the members. The terminal starts in the primary member, `{primary}`, and `cd \
+         <alias>` reaches the others.",
         listed.join("\n")
     )
 }

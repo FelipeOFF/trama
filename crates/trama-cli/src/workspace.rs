@@ -20,12 +20,22 @@ pub async fn run(args: WorkspaceArgs) -> u8 {
 }
 
 /// Um membro pedido na linha de comando, `apelido=caminho`, com o caminho relativo ao diretório
-/// atual.
+/// atual. O apelido segue o mesmo padrão do schema de `workspace.members`: sem ele, o arquivo de
+/// settings fica fora do schema e o workspace não abre.
 pub fn member(text: &str) -> Result<(String, PathBuf), String> {
     let (alias, path) = text
         .split_once('=')
         .filter(|(alias, path)| !alias.is_empty() && !path.is_empty())
         .ok_or_else(|| format!("`{text}` não é `apelido=caminho`"))?;
+    if !alias.chars().enumerate().all(|(index, c)| {
+        matches!(c, 'A'..='Z' | 'a'..='z' | '0'..='9' | '_' | '.' | '-')
+            && (index > 0 || c != '.' && c != '-')
+    }) {
+        return Err(format!(
+            "o apelido `{alias}` só tem letras, dígitos, `_`, `.` e `-`, sem começar por `.` nem \
+             por `-`"
+        ));
+    }
     let path = std::path::absolute(path).map_err(|error| format!("`{path}`: {error}"))?;
     Ok((alias.to_owned(), path))
 }
@@ -48,3 +58,7 @@ async fn create(name: &str, members: &[(String, PathBuf)]) -> Result<(), OpenErr
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "workspace_tests.rs"]
+mod tests;
