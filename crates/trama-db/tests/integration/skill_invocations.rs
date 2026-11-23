@@ -162,6 +162,7 @@ fn upgrading_from_version_seventeen_keeps_the_threads_and_starts_without_invocat
          ALTER TABLE queued_messages DROP COLUMN divergences;
          ALTER TABLE queued_messages DROP COLUMN principal;
          ALTER TABLE queued_messages DROP COLUMN environments;
+         DROP TABLE turn_checkout_threads;
          DROP TABLE agent_provisional_usage;
          DROP TABLE agent_cost_baselines;
          DROP TABLE agent_turn_costs;
@@ -327,6 +328,7 @@ fn upgrading_from_version_eighteen_keeps_the_invocations_without_hooks() {
          ALTER TABLE queued_messages DROP COLUMN divergences;
          ALTER TABLE queued_messages DROP COLUMN principal;
          ALTER TABLE queued_messages DROP COLUMN environments;
+         DROP TABLE turn_checkout_threads;
          DROP TABLE agent_provisional_usage;
          DROP TABLE agent_cost_baselines;
          DROP TABLE agent_turn_costs;

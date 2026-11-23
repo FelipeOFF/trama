@@ -183,9 +183,9 @@ impl AcpTurn {
         })
     }
 
-    /// Manda o prompt do turno, com o que ele leva sobre os ambientes citados (J37), e segue o
-    /// turno do agente até o fim. O `ssh_config` do turno vive até o fim do turno, inclusive na
-    /// falha e no cancelamento.
+    /// Manda o prompt do turno, com o que ele leva sobre os ambientes citados (J37) e o bloco das
+    /// outras threads do checkout quando ele muda (#127), e segue o turno do agente até o fim. O
+    /// `ssh_config` do turno vive até o fim do turno, inclusive na falha e no cancelamento.
     async fn prompt_and_follow(
         &mut self,
         agent: &Agent,
@@ -200,6 +200,15 @@ impl AcpTurn {
             .any(|name| name == crate::environments::SERVER_NAME);
         let reached =
             crate::environments::acp_prompt(&self.inner, &self.turn, environments, carried).await?;
+        let checkout =
+            crate::checkout_threads::acp_opened(&self.inner, &self.turn, &self.events).await?;
+        let appended: Vec<&str> = reached
+            .text
+            .as_deref()
+            .into_iter()
+            .chain(checkout.as_deref())
+            .collect();
+        let appended = (!appended.is_empty()).then(|| appended.join("\n\n"));
         let prompted = self
             .cancel
             .run_until_cancelled(self.prompt(
@@ -207,7 +216,7 @@ impl AcpTurn {
                 place,
                 session,
                 transcript,
-                reached.text.as_deref(),
+                appended.as_deref(),
             ))
             .await;
         let Some((session, stream)) = prompted else {

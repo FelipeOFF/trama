@@ -2,6 +2,7 @@
 //! em linhas curtas, ou, com `--json`, só o resultado no fim.
 
 use std::fmt::Display;
+use std::fmt::Write as _;
 use std::io::Write;
 use std::time::Duration;
 
@@ -13,7 +14,7 @@ use trama_core::{
     Role, SettingsChange, SettingsChangeScope, StopReason, ThreadId, Timestamp, TokenUsage, Turn,
     TurnState,
 };
-use trama_runtime::{OpenWarning, SyncWarning, TurnEvent, WorkspaceOpened};
+use trama_runtime::{CheckoutThread, OpenWarning, SyncWarning, TurnEvent, WorkspaceOpened};
 
 use crate::children::{self, Children};
 use crate::external::{External, Shown};
@@ -208,6 +209,10 @@ impl<O: Write, E: Write> Output<O, E> {
             TurnEvent::MachineLoad(load) => {
                 self.close_line();
                 self.note(crate::machine_load::describe(load));
+            }
+            TurnEvent::CheckoutThreads { threads } => {
+                self.close_line();
+                self.note(checkout_threads(threads));
             }
             TurnEvent::SecretWithheld { warning }
             | TurnEvent::EnvironmentNotice { notice: warning } => {
@@ -619,6 +624,51 @@ pub const fn compaction_label(method: CompactionMethod) -> &'static str {
         CompactionMethod::Responses => "nativa da OpenAI",
         CompactionMethod::Jev => "Jev",
     }
+}
+
+/// Quantas outras threads do checkout o aviso mostra antes do "e mais N" (K07).
+const SHOWN_CHECKOUT_THREADS: usize = 4;
+
+/// O aviso das outras threads com turno aberto no checkout (#127): o título e o id curto de cada
+/// uma, e onde ela trabalha quando é num ambiente remoto.
+fn checkout_threads(threads: &[CheckoutThread]) -> String {
+    if threads.is_empty() {
+        return "aviso: nenhuma outra thread tem turno aberto neste checkout agora".to_owned();
+    }
+    let shown: Vec<String> = threads
+        .iter()
+        .take(SHOWN_CHECKOUT_THREADS)
+        .map(|thread| {
+            let title = thread
+                .title
+                .as_deref()
+                .map_or_else(|| "sem título".to_owned(), |title| format!("\"{title}\""));
+            let id = thread.thread.to_string();
+            let remotes: Vec<String> = thread
+                .remotes
+                .iter()
+                .map(|name| format!("@{name}"))
+                .collect();
+            let place = if remotes.is_empty() {
+                String::new()
+            } else {
+                format!(" em {}", remotes.join(" e "))
+            };
+            format!("{title} ({}){place}", &id[..8])
+        })
+        .collect();
+    let mut line = format!(
+        "aviso: outras threads têm turno aberto neste checkout e as mudanças podem se cruzar: {}",
+        shown.join(", ")
+    );
+    if let Some(more) = threads
+        .len()
+        .checked_sub(SHOWN_CHECKOUT_THREADS)
+        .filter(|more| *more > 0)
+    {
+        let _ = write!(line, " e mais {more}");
+    }
+    line
 }
 
 /// O aviso do sync do checkout depois do turno do agente.

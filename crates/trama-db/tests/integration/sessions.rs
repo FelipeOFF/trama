@@ -148,6 +148,7 @@ fn upgrading_from_version_ten_keeps_the_session_and_adds_turn_leases() {
          ALTER TABLE queued_messages DROP COLUMN divergences;
          ALTER TABLE queued_messages DROP COLUMN principal;
          ALTER TABLE queued_messages DROP COLUMN environments;
+         DROP TABLE turn_checkout_threads;
          DROP TABLE agent_provisional_usage;
          DROP TABLE agent_cost_baselines;
          DROP TABLE agent_turn_costs;

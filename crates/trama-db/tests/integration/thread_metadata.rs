@@ -179,6 +179,7 @@ fn upgrading_from_version_sixteen_keeps_the_titles_and_starts_without_metadata()
          ALTER TABLE queued_messages DROP COLUMN divergences;
          ALTER TABLE queued_messages DROP COLUMN principal;
          ALTER TABLE queued_messages DROP COLUMN environments;
+         DROP TABLE turn_checkout_threads;
          DROP TABLE agent_provisional_usage;
          DROP TABLE agent_cost_baselines;
          DROP TABLE agent_turn_costs;

@@ -11,7 +11,7 @@ use trama_core::{
     CacheEvent, CompactionMethod, ContentBlock, FailureCategory, HookNotice, MachineLoad, Message,
     QueuedMessage, SettingsChange, ThreadId, Timestamp, Turn, TurnId,
 };
-use trama_db::{SyncWarning, TurnRecord};
+use trama_db::{CheckoutThread, SyncWarning, TurnRecord};
 use trama_llm::CancellationToken;
 
 use crate::settings::Rejected;
@@ -189,6 +189,11 @@ pub enum TurnEvent {
     /// lado de lá, o ambiente de login que caiu no da sessão ou uma reconexão. Sai uma vez por
     /// turno.
     EnvironmentNotice { notice: String },
+    /// Outras threads têm turno aberto e reserva viva no mesmo checkout (#127, K07): sai quando o
+    /// turno abre com elas e, no meio do turno, quando o conjunto muda, inclusive para vazio
+    /// quando a thread fica sozinha. Cada família de threads vem uma vez, pela raiz, na ordem em
+    /// que as raízes nasceram.
+    CheckoutThreads { threads: Vec<CheckoutThread> },
     /// Um request da conversa que devia ler o cache do prompt não leu nada, e a quebra é certa
     /// (J36): o request levava um marcador explícito, o anterior do mesmo modelo leu ou gravou
     /// cache e começou dentro do TTL. O evento também fica no transcript.

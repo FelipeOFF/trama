@@ -166,6 +166,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "queued_environments",
         sql: include_str!("../migrations/0029_queued_environments.sql"),
     },
+    Migration {
+        version: 30,
+        name: "turn_checkout_threads",
+        sql: include_str!("../migrations/0030_turn_checkout_threads.sql"),
+    },
 ];
 
 /// A versão de schema mais nova que este binário conhece.
