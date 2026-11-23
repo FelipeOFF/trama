@@ -12,7 +12,8 @@ use crate::common;
 use std::collections::BTreeSet;
 use std::fs;
 
-use common::{Env, START, TestServer};
+use common::anthropic::{message_end, message_start, text_block};
+use common::{Env, Reply, START, TestServer, finish};
 use jiff::tz::TimeZone;
 use serde_json::json;
 use trama_core::{CacheWriteSplit, PricingTier, Purpose, TokenUsage};
@@ -245,4 +246,30 @@ async fn the_record_is_complete_since_the_latest_of_the_tracking_and_the_retenti
     assert_eq!(report.recorded_since, "2025-11-20");
     assert!(report.incomplete);
     assert_eq!(report.tracking_since, START);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_thread_view_is_complete_since_the_latest_of_the_tracking_and_the_retention() {
+    let server = TestServer::start().await;
+    let env = Env::with(&server, |options| options.with_time_zone(TimeZone::UTC)).await;
+    server.reply(Reply::sse(
+        message_start("msg_1", 10) + &text_block(0, &["Oi"]) + &message_end("end_turn", 2),
+    ));
+    let handle = env.start("Oi").await;
+    let thread = handle.thread();
+    finish(handle).await;
+    // O registro começou em 2025-11-16; hoje é 2025-11-21, com 2 dias de retenção.
+    env.clock.advance(5 * 86_400_000);
+    let settings = json!({ "usage": { "retention_days": 2 } });
+    fs::write(env.runtime.instance().settings(), settings.to_string()).unwrap();
+
+    let report = env
+        .runtime
+        .thread_usage_report(thread, Some(3))
+        .await
+        .unwrap();
+
+    assert_eq!(report.first_day, "2025-11-19");
+    assert_eq!(report.recorded_since, "2025-11-20");
+    assert!(report.incomplete);
 }

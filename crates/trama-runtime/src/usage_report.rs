@@ -14,7 +14,7 @@ use crate::agents;
 use crate::pricing::lookup;
 use crate::runtime::Runtime;
 use crate::settings::Settings;
-use crate::usage::{RETENTION_SETTING, UsageGaps, first_kept_day, local_day};
+use crate::usage::{UsageGaps, first_kept_day, local_day, recorded_since};
 
 /// Os providers de acesso por assinatura, em que o custo é o equivalente em API (J22).
 const SUBSCRIPTIONS: [&str; 4] = ["chatgpt", "copilot", "grok", "opencode-go"];
@@ -376,18 +376,7 @@ impl Runtime {
             .run(move |db| Ok((db.daily_usage_from(&from)?, db.usage_state()?)))
             .await?;
         let gaps = self.usage_gaps(days).await?;
-        let tracked = local_day(state.tracking_since, &zone);
-        let retention = settings
-            .get::<u32>(RETENTION_SETTING)
-            .ok()
-            .flatten()
-            .filter(|days| *days > 0)
-            .map(|days| first_kept_day(&last_day, days));
-        let recorded_since = retention
-            .into_iter()
-            .chain([tracked])
-            .max()
-            .unwrap_or_default();
+        let recorded_since = recorded_since(&settings, state.tracking_since, &zone, &last_day);
         let (groups, total) = if by == UsageGrouping::Thread {
             let from = first_day.clone();
             let threads = self
@@ -451,7 +440,7 @@ impl Runtime {
         let days = days.unwrap_or_else(|| days_between(&first_day, &last_day));
         let rows: Vec<DailyUsage> = rows.into_iter().map(|row| row.usage).collect();
         let (groups, total) = grouped(&settings, &rows, UsageGrouping::ModelPurpose);
-        let recorded_since = local_day(state.tracking_since, &zone);
+        let recorded_since = recorded_since(&settings, state.tracking_since, &zone, &last_day);
         Ok(UsageReport {
             by: UsageGrouping::ModelPurpose,
             thread: Some(thread),

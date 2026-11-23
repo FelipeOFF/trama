@@ -109,12 +109,33 @@ async fn record_stamped(
 
 /// O dia de hoje e o primeiro que a retenção guarda, quando há uma.
 fn retention(settings: &crate::settings::Settings, today: &str) -> Option<(String, String)> {
+    kept_from(settings, today).map(|keep_from| (today.to_owned(), keep_from))
+}
+
+/// O primeiro dia que a retenção das settings guarda quando hoje é `today`; `None` sem retenção.
+fn kept_from(settings: &crate::settings::Settings, today: &str) -> Option<String> {
     settings
         .get::<u32>(RETENTION_SETTING)
         .ok()
         .flatten()
         .filter(|days| *days > 0)
-        .map(|days| (today.to_owned(), first_kept_day(today, days)))
+        .map(|days| first_kept_day(today, days))
+}
+
+/// O dia desde o qual o registro está completo quando hoje é `today` (J44): o mais recente entre o
+/// dia do `tracking_since` e o primeiro que a retenção guarda.
+pub fn recorded_since(
+    settings: &crate::settings::Settings,
+    tracking_since: Timestamp,
+    zone: &TimeZone,
+    today: &str,
+) -> String {
+    let tracked = local_day(tracking_since, zone);
+    kept_from(settings, today)
+        .into_iter()
+        .chain([tracked])
+        .max()
+        .unwrap_or_default()
 }
 
 /// Grava o uso que o agente informou no fim do turno ACP `turn`, na sessão `session_id` (J25,
