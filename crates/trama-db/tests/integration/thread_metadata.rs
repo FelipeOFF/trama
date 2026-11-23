@@ -179,6 +179,8 @@ fn upgrading_from_version_sixteen_keeps_the_titles_and_starts_without_metadata()
          ALTER TABLE queued_messages DROP COLUMN divergences;
          ALTER TABLE queued_messages DROP COLUMN principal;
          ALTER TABLE queued_messages DROP COLUMN environments;
+         DROP TABLE isolated_checkouts;
+         DROP TABLE thread_isolations;
          ALTER TABLE threads DROP COLUMN primary_checkout_id;
          DROP INDEX checkouts_member_alias;
          ALTER TABLE checkouts DROP COLUMN member_alias;

@@ -15,6 +15,7 @@ mod db;
 mod environments;
 mod error;
 mod git;
+mod isolation;
 mod leases;
 mod limits;
 mod marker;
@@ -54,6 +55,7 @@ pub use compaction::{
 pub use db::{ConnectionSettings, DatabaseInfo, Db};
 pub use environments::EnvironmentState;
 pub use error::DbError;
+pub use isolation::{IsolatedPiece, Isolation, IsolationKind, NewPiece, TimelineMerge};
 pub use leases::{INTERRUPTED, UNCLAIMED_LEASE};
 pub use members::{Member, MemberRefusal, MemberWarning};
 pub use merge::{MergeAvailability, MergeUnavailable, MergeWarning, Merged};

@@ -212,11 +212,13 @@ impl AcpTurn {
             crate::environments::acp_prompt(&self.inner, &self.turn, environments, carried).await?;
         let checkout =
             crate::checkout_threads::acp_opened(&self.inner, &self.turn, &self.events).await?;
+        let isolated = crate::isolation::opened(&self.inner, &self.turn).await?;
         let appended: Vec<&str> = reached
             .text
             .as_deref()
             .into_iter()
             .chain(checkout.as_deref())
+            .chain(isolated.as_deref())
             .collect();
         let appended = (!appended.is_empty()).then(|| appended.join("\n\n"));
         let prompted = self

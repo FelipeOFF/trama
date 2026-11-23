@@ -242,6 +242,8 @@ fn upgrading_from_version_twenty_starts_the_tracking_empty_and_keeps_the_old_usa
          ALTER TABLE queued_messages DROP COLUMN divergences;
          ALTER TABLE queued_messages DROP COLUMN principal;
          ALTER TABLE queued_messages DROP COLUMN environments;
+         DROP TABLE isolated_checkouts;
+         DROP TABLE thread_isolations;
          ALTER TABLE threads DROP COLUMN primary_checkout_id;
          DROP INDEX checkouts_member_alias;
          ALTER TABLE checkouts DROP COLUMN member_alias;
@@ -371,6 +373,8 @@ fn upgrading_from_version_twenty_three_keeps_the_records_without_a_cache_print()
          ALTER TABLE queued_messages DROP COLUMN divergences;
          ALTER TABLE queued_messages DROP COLUMN principal;
          ALTER TABLE queued_messages DROP COLUMN environments;
+         DROP TABLE isolated_checkouts;
+         DROP TABLE thread_isolations;
          ALTER TABLE threads DROP COLUMN primary_checkout_id;
          DROP INDEX checkouts_member_alias;
          ALTER TABLE checkouts DROP COLUMN member_alias;

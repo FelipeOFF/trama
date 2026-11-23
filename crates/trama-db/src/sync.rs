@@ -560,6 +560,12 @@ impl Db {
         Ok(synced)
     }
 
+    /// Como [`Db::sync_checkout`], sem o sync dos checkouts que ficam dentro dele, como os
+    /// worktrees de um checkout isolado, que guardam as edições no git.
+    pub fn sync_only(&mut self, checkout: CheckoutId) -> Result<Synced, DbError> {
+        Ok(self.sync_alone(checkout)?.0)
+    }
+
     /// O sync de um checkout só, numa transação; devolve também os checkouts do mesmo workspace
     /// que ficam dentro dele.
     fn sync_alone(&mut self, checkout: CheckoutId) -> Result<(Synced, Vec<CheckoutId>), DbError> {

@@ -110,6 +110,7 @@ async fn calls() -> (tempfile::TempDir, Calls) {
         redactions: trama_core::Redactions::new(),
         environments: Arc::default(),
         machine: None,
+        isolation: None,
     };
     (dir, Calls::new(Arc::new(tools), context))
 }

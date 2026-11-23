@@ -380,6 +380,7 @@ impl Db {
             let loaded = load_thread(tx, thread)?;
             let mut scope = scope(tx, loaded.checkout_id)?;
             scope.primary = members::primary_of(tx, thread)?;
+            isolated_members(tx, thread, &mut scope)?;
             Ok(scope)
         })
     }
@@ -388,6 +389,40 @@ impl Db {
     pub fn checkout_scope(&self, checkout: CheckoutId) -> Result<ThreadScope, DbError> {
         self.read(|tx| scope(tx, checkout))
     }
+}
+
+/// Na raiz de um workspace virtual com checkout isolado (K38), a thread trabalha na cópia: cada
+/// membro com uma peça viva passa a ser a pasta dela, e a raiz, a pasta da cópia, onde o terminal
+/// acha cada peça pelo apelido.
+fn isolated_members(
+    tx: &Transaction<'_>,
+    thread: ThreadId,
+    scope: &mut ThreadScope,
+) -> Result<(), DbError> {
+    if scope.members.is_empty() {
+        return Ok(());
+    }
+    let Some(isolation) = crate::isolation::isolation_of(tx, thread)? else {
+        return Ok(());
+    };
+    if !isolation.is_live() {
+        return Ok(());
+    }
+    for member in &mut scope.members {
+        let piece = isolation
+            .pieces
+            .iter()
+            .find(|piece| piece.label == member.alias);
+        if let Some((piece, checkout)) = piece.and_then(|piece| Some((piece, piece.checkout?))) {
+            if scope.primary == Some(member.checkout) {
+                scope.primary = Some(checkout);
+            }
+            member.root = piece.root.clone();
+            member.checkout = checkout;
+        }
+    }
+    scope.root = isolation.root;
+    Ok(())
 }
 
 /// O que uma thread no checkout enxerga.

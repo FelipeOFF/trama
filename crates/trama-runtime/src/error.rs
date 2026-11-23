@@ -26,6 +26,19 @@ pub enum RuntimeError {
     /// O banco recusou a operação.
     #[error(transparent)]
     Db(#[from] DbError),
+    /// O checkout isolado da thread não pôde ser criado, recolhido ou mexido (#129).
+    #[error("o checkout isolado da thread {thread} não mudou: {reason}")]
+    IsolationRefused { thread: ThreadId, reason: String },
+    /// A thread não trabalha num checkout isolado.
+    #[error("a thread {thread} não tem checkout isolado")]
+    NotIsolated { thread: ThreadId },
+    /// A thread tem trabalho não mesclado, que apagar descartaria (K13).
+    #[error(
+        "a thread {thread} tem trabalho que não chegou à pasta original, e apagá-la o \
+         descartaria:{}\nmescle com `trama thread merge` ou apague com --discard",
+        listed(lost)
+    )]
+    UnmergedWork { thread: ThreadId, lost: Vec<String> },
     /// A thread está arquivada e não aceita prompt até ser desarquivada (D10).
     #[error("a thread {thread} está arquivada e não aceita prompt até ser desarquivada")]
     ThreadArchived { thread: ThreadId },

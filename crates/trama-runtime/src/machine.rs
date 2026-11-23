@@ -143,7 +143,7 @@ impl Keys<'_> {
 
 /// O monitor do processo.
 pub struct Machine {
-    sampler: Arc<dyn MachineSampler>,
+    pub(crate) sampler: Arc<dyn MachineSampler>,
     state: Mutex<Watching>,
     /// A última versão válida de cada setting do monitor no processo.
     settings: Mutex<MachineSettings>,

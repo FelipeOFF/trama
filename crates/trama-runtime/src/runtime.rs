@@ -378,6 +378,7 @@ impl Runtime {
         prompt: Prompt,
     ) -> Result<TurnHandle, RuntimeError> {
         let requested = prompt.model().cloned();
+        let mode = prompt.checkout();
         let content = prompt.into_content();
         let place = self
             .inner
@@ -431,11 +432,32 @@ impl Runtime {
             .invocation
             .record(&self.inner, turn.thread_id)
             .await?;
+        // A cópia nasce com a thread, antes de o turno começar a rodar nela (K14).
+        if self.checkout_mode(place.1.as_deref(), mode)? == crate::CheckoutMode::Isolated {
+            crate::isolation::create(&self.inner, turn.thread_id, None, checkout, &events.0)
+                .await?;
+        }
         if let Some(servers) = servers {
             self.inner.mcp.adopt(turn.thread_id, servers);
         }
         self.sent(turn.thread_id, turn.model.clone(), Some(&prepared));
         Ok(self.spawn_with(turn, prepared, events))
+    }
+
+    /// O modo de checkout de uma thread nova no checkout: o pedido no prompt ou o da setting
+    /// `workspace.new_thread_checkout` do workspace.
+    fn checkout_mode(
+        &self,
+        workspace_root: Option<&Path>,
+        requested: Option<crate::CheckoutMode>,
+    ) -> Result<crate::CheckoutMode, RuntimeError> {
+        if let Some(mode) = requested {
+            return Ok(mode);
+        }
+        let settings = self.inner.live_settings(workspace_root)?;
+        Ok(settings
+            .get(crate::NEW_THREAD_CHECKOUT_SETTING)?
+            .unwrap_or_default())
     }
 
     /// O modelo do prompt a uma thread que já existe: o do turno aberto, que lê a fila sem preparar

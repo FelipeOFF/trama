@@ -148,6 +148,8 @@ fn upgrading_from_version_ten_keeps_the_session_and_adds_turn_leases() {
          ALTER TABLE queued_messages DROP COLUMN divergences;
          ALTER TABLE queued_messages DROP COLUMN principal;
          ALTER TABLE queued_messages DROP COLUMN environments;
+         DROP TABLE isolated_checkouts;
+         DROP TABLE thread_isolations;
          ALTER TABLE threads DROP COLUMN primary_checkout_id;
          DROP INDEX checkouts_member_alias;
          ALTER TABLE checkouts DROP COLUMN member_alias;

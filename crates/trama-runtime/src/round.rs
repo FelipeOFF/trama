@@ -79,6 +79,8 @@ pub struct TurnContext {
     pub round: Arc<AtomicU32>,
     /// O registro do turno no monitor da máquina, com o aviso que o agente ainda não recebeu.
     pub machine: Arc<MachineWatch>,
+    /// Se a thread trabalha num checkout isolado, que leva a tool `merge_checkout` (K11).
+    pub isolated: bool,
 }
 
 impl TurnContext {
@@ -107,6 +109,12 @@ impl TurnContext {
             redactions: self.inner.secrets.redactions().clone(),
             environments: Arc::clone(&self.environments),
             machine: Some(self.machine.notices()),
+            isolation: Some(crate::isolation::tool::IsolationAccess {
+                inner: Arc::clone(&self.inner),
+                thread: self.turn.thread_id,
+                events: self.events.clone(),
+                settings_root: self.settings_root.clone(),
+            }),
         }
     }
 

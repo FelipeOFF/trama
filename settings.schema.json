@@ -55,8 +55,24 @@
       "type": ["object", "null"],
       "x-scope": "instance_and_workspace",
       "additionalProperties": false,
-      "description": "O workspace virtual (#131): um workspace sem pasta própria, que só lista os membros. A seção só vale no arquivo de um workspace virtual, na pasta gerenciada `~/.trama/workspaces/<id>/.trama/settings.json`, que é pessoal, não do time.",
+      "description": "O checkout das threads novas (#129) e o workspace virtual (#131), um workspace sem pasta própria, que só lista os membros. A `members` só vale no arquivo de um workspace virtual, na pasta gerenciada `~/.trama/workspaces/<id>/.trama/settings.json`, que é pessoal, não do time.",
       "properties": {
+        "new_thread_checkout": {
+          "enum": ["local", "isolated", null],
+          "default": "local",
+          "description": "Onde uma thread nova trabalha. `local` trabalha direto na pasta do checkout. `isolated` cria para ela um checkout isolado, uma cópia só dela, e a pasta original não muda até o merge (`trama thread merge` ou a tool `merge_checkout`): num repositório com git, um git worktree numa branch nova `trama/<título>`; numa pasta sem git, uma linha do tempo montada; num workspace com repositórios internos, um worktree em cada um e a linha do tempo para os arquivos da raiz; num workspace virtual, uma cópia por membro. A cópia nasce sem os arquivos ignorados, roda o `.trama/prepare` (ou o `.agents/prepare`) e o hook `WorktreeCreate` e, com menos de `machine.disk_min_free_gib` GiB livres, a thread fica em `local` com um aviso. O `--checkout` do `trama run` passa na frente. Vale na próxima thread."
+        },
+        "isolated_checkout_dir": {
+          "enum": ["instance", "beside", null],
+          "default": "instance",
+          "description": "Onde fica o checkout isolado. `instance` o põe em `~/.trama/checkouts/<thread>/<pasta>`. `beside` o põe ao lado da pasta: um repositório solto em `<pasta-pai>/<repo>-wt/<título>`, e um workspace, ou um repositório interno dele, em `<workspace>/.trama-wt/<título>/`, uma pasta oculta que fica fora da árvore da raiz e das buscas. Uma pasta que cairia dentro de outro workspace cadastrado deixa a thread em `local`, com um aviso. Num workspace virtual vale sempre `instance`, com uma cópia por membro em `~/.trama/checkouts/<thread>/<apelido>`. Vale na próxima cópia."
+        },
+        "isolated_idle_days": {
+          "type": ["integer", "null"],
+          "minimum": 1,
+          "default": 14,
+          "description": "Depois de quantos dias sem turno o checkout isolado de uma thread conta como fora de uso, e o `trama checkout prune` o apaga, como o de uma thread arquivada ou apagada. Um checkout com trabalho não mesclado só sai com `--discard`. Vale no próximo `prune`."
+        },
         "members": {
           "type": ["object", "null"],
           "x-key": "apelido",
@@ -554,6 +570,39 @@
           "minimum": 0,
           "default": 20,
           "description": "O mínimo de GiB livres no disco: abaixo dele o disco fica `acima`, e abaixo dele mais `warn_margin_percent` GiB, `perto`. Vale na próxima amostra."
+        }
+      }
+    },
+    "git": {
+      "type": ["object", "null"],
+      "x-scope": "instance_and_workspace",
+      "additionalProperties": false,
+      "description": "O git dos checkouts isolados (#129).",
+      "properties": {
+        "starting_branch": {
+          "type": ["object", "null"],
+          "x-key": "repositório",
+          "additionalProperties": {
+            "type": ["string", "null"],
+            "pattern": "^[^\\s]+$",
+            "x-form": "um nome sem espaços"
+          },
+          "default": {},
+          "description": "A branch, a tag ou o commit de onde nasce o git worktree de um checkout isolado, por repositório: a chave é o caminho do repositório relativo à raiz do workspace, `.` para a própria raiz, ou o apelido do membro num workspace virtual. Sem a chave, o worktree nasce no commit atual do checkout de origem, e as mudanças não commitadas ficam só na pasta original, com um aviso. Vale na próxima cópia."
+        }
+      }
+    },
+    "permissions": {
+      "type": ["object", "null"],
+      "x-scope": "instance_and_workspace",
+      "additionalProperties": false,
+      "description": "As tools do Trama que pedem confirmação à pessoa antes de rodar. Hoje só a `merge_checkout`, que mescla o checkout isolado da thread na pasta original, pede.",
+      "properties": {
+        "allow": {
+          "type": ["array", "null"],
+          "items": { "type": "string" },
+          "default": [],
+          "description": "As tools que rodam sem pedir confirmação, pelo nome, como `merge_checkout`: é assim que um loop do agente mescla sem a pessoa. Sem a tool na lista, o `trama run` pergunta no terminal, e sem terminal, ou com `--json`, a chamada é recusada. Vale na próxima chamada."
         }
       }
     },

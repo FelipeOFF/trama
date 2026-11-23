@@ -1,0 +1,636 @@
+//! A criação da cópia (K09, K10, K12, K13, K16, K18 e K38): onde ela fica, as peças, a conferência
+//! do disco, o prepare e o `WorktreeCreate`.
+//!
+//! Uma cópia que não pôde nascer inteira não fica pela metade: o que já foi criado sai, e a thread
+//! fica em `local`, com o motivo num aviso.
+
+use std::ffi::OsString;
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use serde_json::Map;
+use tokio::sync::mpsc;
+use trama_core::{CheckoutId, HookEvent, MachineResource, ThreadId, Vcs};
+use trama_db::{Db, DbError, Isolation, IsolationKind, NewPiece};
+use trama_hooks::Firing;
+use trama_llm::CancellationToken;
+
+use super::{CheckoutDir, IsolationSettings, existing_ancestor, git, slug};
+use crate::runtime::Inner;
+use crate::{RuntimeError, TurnEvent};
+
+/// O nome da pasta oculta dos checkouts isolados dentro de um workspace (K10).
+const BESIDE_DIR: &str = ".trama-wt";
+
+/// A pasta dos checkouts isolados dentro do diretório da instância.
+const CHECKOUTS: &str = "checkouts";
+
+/// Os prepare scripts, na ordem em que são procurados (I23, K12).
+const PREPARE: [&str; 2] = [".trama/prepare", ".agents/prepare"];
+
+/// Uma peça a criar.
+#[derive(Debug, Clone)]
+struct Planned {
+    label: String,
+    origin: CheckoutId,
+    origin_root: PathBuf,
+    dir: PathBuf,
+    git: bool,
+}
+
+/// A cópia a criar.
+#[derive(Debug, Clone)]
+struct Plan {
+    /// A pasta da cópia.
+    base: PathBuf,
+    /// A pasta oculta `.trama-wt` do workspace, onde a montagem vale dentro dele.
+    managed: Option<PathBuf>,
+    /// Se a thread passa a trabalhar na peça da raiz; não na raiz de um workspace virtual, que
+    /// troca só os membros.
+    works_in_root: bool,
+    pieces: Vec<Planned>,
+    slug: String,
+}
+
+/// Cria a cópia do checkout `origin` da thread, se o modo das settings, ou o pedido, isola, e a
+/// grava no banco; a thread passa a trabalhar nela. Os avisos vão em `events`. Devolve a cópia,
+/// ou `None` quando a thread fica em `local`.
+pub async fn create(
+    inner: &Arc<Inner>,
+    thread: ThreadId,
+    title: Option<&str>,
+    origin: CheckoutId,
+    events: &mpsc::UnboundedSender<TurnEvent>,
+) -> Result<Option<Isolation>, RuntimeError> {
+    let notify = |notice: String| {
+        let _ = events.send(TurnEvent::IsolationNotice { notice });
+    };
+    let workspace_root = inner
+        .db
+        .run(move |db| {
+            let checkout = db.checkout(origin)?;
+            db.workspace_root(checkout.workspace_id)
+        })
+        .await?;
+    let settings = IsolationSettings::read(&inner.live_settings(workspace_root.as_deref())?)?;
+    let instance = inner.instance.dir().join(CHECKOUTS);
+    let slug = slug(thread, title);
+    let wanted = (settings.dir, settings.starting.clone());
+    let plan = inner
+        .db
+        .run(move |db| plan(db, &instance, thread, slug, origin, wanted.0))
+        .await?;
+    let plan = match plan {
+        Ok(plan) => plan,
+        Err(reason) => {
+            notify(format!(
+                "o checkout isolado não foi criado: {reason}; a thread fica em local"
+            ));
+            return Ok(None);
+        }
+    };
+    if let Some(free) = free_disk(inner, &plan.base).await
+        && free < settings.disk_min_gib
+    {
+        notify(format!(
+            "o disco tem só {free:.1} GiB livres, abaixo do mínimo de {} GiB de \
+             `machine.disk_min_free_gib`: o checkout isolado não foi criado, e a thread fica em \
+             local",
+            settings.disk_min_gib
+        ));
+        return Ok(None);
+    }
+    let env = git::environment(inner.home.as_deref());
+    let made = match build(inner, &plan, &settings, &env, &notify).await {
+        Ok(made) => made,
+        Err(reason) => {
+            notify(format!(
+                "o checkout isolado não foi criado: {reason}; a thread fica em local"
+            ));
+            return Ok(None);
+        }
+    };
+    let ready = prepare_all(inner, thread, &plan, &made, &env, events).await;
+    if let Err(reason) = ready {
+        undo(inner, &plan, &made, &env).await;
+        notify(format!(
+            "o checkout isolado não foi criado: {reason}; a thread fica em local"
+        ));
+        return Ok(None);
+    }
+    let works_in = plan
+        .works_in_root
+        .then(|| made.iter().find(|piece| piece.label.is_empty()))
+        .flatten()
+        .map(|piece| piece.checkout);
+    let base = std::fs::canonicalize(&plan.base).unwrap_or_else(|_| plan.base.clone());
+    let isolation = inner
+        .db
+        .run(move |db| db.record_isolation(thread, origin, &base, works_in, &made))
+        .await?;
+    notify(created(&isolation));
+    Ok(Some(isolation))
+}
+
+/// O aviso de que a thread trabalha na cópia.
+fn created(isolation: &Isolation) -> String {
+    let mut notice = format!(
+        "a thread trabalha no checkout isolado em {}",
+        isolation.root.display()
+    );
+    let branches: Vec<String> = isolation
+        .pieces
+        .iter()
+        .filter_map(|piece| {
+            let branch = piece.branch.as_ref()?;
+            Some(if piece.label.is_empty() {
+                format!("branch {branch}")
+            } else {
+                format!("{} na branch {branch}", piece.label)
+            })
+        })
+        .collect();
+    if !branches.is_empty() {
+        let _ = write!(notice, " ({})", branches.join(", "));
+    }
+    notice.push_str("; a pasta original só muda no merge (`trama thread merge`)");
+    notice
+}
+
+/// Onde fica a cópia e quais peças ela tem, ou por que a thread fica em `local`.
+fn plan(
+    db: &Db,
+    instance: &Path,
+    thread: ThreadId,
+    slug: String,
+    origin: CheckoutId,
+    dir: CheckoutDir,
+) -> Result<Result<Plan, String>, DbError> {
+    let checkout = db.checkout(origin)?;
+    let scope = db.checkout_scope(origin)?;
+    let workspace_root = db.workspace_root(checkout.workspace_id)?;
+    let own = instance.join(thread.to_string());
+    let name = checkout.root.file_name().map_or_else(
+        || "checkout".to_owned(),
+        |name| name.to_string_lossy().into_owned(),
+    );
+    let is_root = workspace_root.as_deref() == Some(checkout.root.as_path());
+    if !scope.members.is_empty() {
+        return checked(db, virtual_plan(&scope, own, slug));
+    }
+    let inner_repositories: Vec<(PathBuf, PathBuf)> = scope
+        .repositories
+        .iter()
+        .filter(|listed| is_root && listed.dir != checkout.root)
+        .filter_map(|listed| {
+            let relative = listed.dir.strip_prefix(&checkout.root).ok()?;
+            Some((relative.to_path_buf(), listed.dir.clone()))
+        })
+        .collect();
+    let workspace_like = is_root && (!inner_repositories.is_empty() || checkout.vcs != Vcs::Git);
+    let place = Place {
+        root: &checkout.root,
+        workspace_root: workspace_root.as_deref(),
+        own: &own,
+        name: &name,
+        slug: &slug,
+        is_root,
+        workspace_like,
+    };
+    let (base, managed) = place.base(dir);
+    let base = unique(base);
+    let mut pieces = vec![Planned {
+        label: String::new(),
+        origin,
+        origin_root: checkout.root.clone(),
+        dir: base.clone(),
+        git: checkout.vcs == Vcs::Git && inner_repositories.is_empty(),
+    }];
+    for (relative, root) in inner_repositories {
+        let Some(origin) = db.checkout_at(&root)? else {
+            continue;
+        };
+        pieces.push(Planned {
+            label: relative.to_string_lossy().into_owned(),
+            origin,
+            origin_root: root,
+            dir: base.join(&relative),
+            git: true,
+        });
+    }
+    checked(
+        db,
+        Plan {
+            base,
+            managed,
+            works_in_root: true,
+            pieces,
+            slug,
+        },
+    )
+}
+
+/// Num workspace virtual, uma cópia por membro, pelo apelido, sempre na instância (K38).
+fn virtual_plan(scope: &trama_db::ThreadScope, own: PathBuf, slug: String) -> Plan {
+    let pieces = scope
+        .members
+        .iter()
+        .map(|member| Planned {
+            label: member.alias.clone(),
+            origin: member.checkout,
+            origin_root: member.root.clone(),
+            dir: own.join(&member.alias),
+            git: member.vcs == Vcs::Git,
+        })
+        .collect();
+    Plan {
+        base: own,
+        managed: None,
+        works_in_root: false,
+        pieces,
+        slug,
+    }
+}
+
+/// O que decide a pasta da cópia de um checkout.
+struct Place<'a> {
+    root: &'a Path,
+    workspace_root: Option<&'a Path>,
+    /// A pasta da thread na instância.
+    own: &'a Path,
+    name: &'a str,
+    slug: &'a str,
+    is_root: bool,
+    /// Se o checkout é a raiz de um workspace com repositórios internos ou sem git.
+    workspace_like: bool,
+}
+
+impl Place<'_> {
+    /// A pasta da cópia e, ao lado de um workspace, a pasta oculta `.trama-wt` dele (K10).
+    fn base(&self, dir: CheckoutDir) -> (PathBuf, Option<PathBuf>) {
+        let instance = || (self.own.join(self.name), None);
+        match dir {
+            CheckoutDir::Instance => instance(),
+            CheckoutDir::Beside if self.workspace_like => {
+                let managed = self.root.join(BESIDE_DIR);
+                (managed.join(self.slug), Some(managed))
+            }
+            CheckoutDir::Beside if self.is_root => {
+                self.root.parent().map_or_else(instance, |parent| {
+                    (
+                        parent.join(format!("{}-wt", self.name)).join(self.slug),
+                        None,
+                    )
+                })
+            }
+            CheckoutDir::Beside => self
+                .workspace_root
+                .and_then(|root| Some((root, self.root.strip_prefix(root).ok()?)))
+                .map_or_else(instance, |(root, relative)| {
+                    let managed = root.join(BESIDE_DIR);
+                    (managed.join(self.slug).join(relative), Some(managed))
+                }),
+        }
+    }
+}
+
+/// A cópia, se a pasta dela não cai dentro de outro checkout cadastrado (K10), menos a pasta
+/// oculta do próprio workspace.
+fn checked(db: &Db, plan: Plan) -> Result<Result<Plan, String>, DbError> {
+    let inside_managed = plan
+        .managed
+        .as_ref()
+        .is_some_and(|managed| plan.base.starts_with(managed));
+    if !inside_managed && let Some(root) = db.enclosing_checkout(&plan.base)? {
+        return Ok(Err(format!(
+            "a pasta {} cairia dentro do checkout em {}",
+            plan.base.display(),
+            root.display()
+        )));
+    }
+    Ok(Ok(plan))
+}
+
+/// A pasta, ou a primeira com sufixo numérico que ainda não existe.
+fn unique(base: PathBuf) -> PathBuf {
+    if !base.exists() {
+        return base;
+    }
+    let name = base
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    (2..10_000)
+        .map(|index| base.with_file_name(format!("{name}-{index}")))
+        .find(|candidate| !candidate.exists())
+        .unwrap_or(base)
+}
+
+/// Os GiB livres no volume onde a cópia vai ficar, pelo amostrador da máquina.
+async fn free_disk(inner: &Inner, base: &Path) -> Option<f64> {
+    let sampler = Arc::clone(&inner.machine.sampler);
+    let folder = existing_ancestor(base);
+    tokio::task::spawn_blocking(move || {
+        sampler
+            .sample(&[MachineResource::Disk], &[folder])
+            .disk_free_gib
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+/// Cria as peças: as linhas do tempo primeiro, a da raiz antes de tudo, e depois os worktrees,
+/// que ficam dentro dela num workspace. Uma falha desfaz o que já foi criado.
+async fn build(
+    inner: &Arc<Inner>,
+    plan: &Plan,
+    settings: &IsolationSettings,
+    env: &[(OsString, OsString)],
+    notify: &(impl Fn(String) + Sync),
+) -> Result<Vec<NewPiece>, String> {
+    let mut made = Vec::new();
+    let mut ordered: Vec<&Planned> = plan.pieces.iter().filter(|piece| !piece.git).collect();
+    ordered.extend(plan.pieces.iter().filter(|piece| piece.git));
+    for piece in ordered {
+        let result = if piece.git {
+            worktree(inner, plan, piece, settings, env, notify).await
+        } else {
+            timeline(inner, plan, piece).await
+        };
+        match result {
+            Ok(new) => made.push(new),
+            Err(reason) => {
+                undo(inner, plan, &made, env).await;
+                return Err(reason);
+            }
+        }
+    }
+    Ok(made)
+}
+
+/// A peça sem git: a linha do tempo da origem, depois de um sync, num fork montado na pasta.
+async fn timeline(inner: &Inner, plan: &Plan, piece: &Planned) -> Result<NewPiece, String> {
+    let (origin, dir, managed) = (piece.origin, piece.dir.clone(), plan.managed.clone());
+    let label = piece.label.clone();
+    inner
+        .db
+        .run(move |db| {
+            db.sync_only(origin)?;
+            let mounted = db.mounted_timeline(origin)?.ok_or(DbError::NotFound {
+                entity: "linha do tempo montada",
+                id: origin.to_string(),
+            })?;
+            let fork = db.fork_timeline(mounted.id)?;
+            let mounted = match &managed {
+                Some(managed) => db.mount_isolated(fork.id, &dir, managed),
+                None => db.mount_timeline(fork.id, &dir),
+            };
+            let checkout = match mounted {
+                Ok(checkout) => checkout,
+                Err(error) => {
+                    db.archive_timeline(fork.id)?;
+                    return Err(error);
+                }
+            };
+            Ok(NewPiece {
+                label,
+                origin,
+                checkout: checkout.id,
+                root: checkout.root,
+                kind: IsolationKind::Timeline,
+                branch: None,
+                timeline: Some(fork.id),
+            })
+        })
+        .await
+        .map_err(|error| error.to_string())
+}
+
+/// A peça com git: um worktree numa branch nova, no commit atual da origem ou no da
+/// `git.starting_branch`, registrado como checkout do mesmo workspace.
+async fn worktree(
+    inner: &Inner,
+    plan: &Plan,
+    piece: &Planned,
+    settings: &IsolationSettings,
+    env: &[(OsString, OsString)],
+    notify: &(impl Fn(String) + Sync),
+) -> Result<NewPiece, String> {
+    let key = if piece.label.is_empty() {
+        "."
+    } else {
+        piece.label.as_str()
+    };
+    let start = settings
+        .starting
+        .get(key)
+        .cloned()
+        .unwrap_or_else(|| "HEAD".to_owned());
+    let (env, origin_root, dir) = (env.to_vec(), piece.origin_root.clone(), piece.dir.clone());
+    let wanted = format!("trama/{}", plan.slug);
+    let (branch, left) = tokio::task::spawn_blocking(move || {
+        let left = git::uncommitted(&env, &origin_root).unwrap_or_default();
+        let mut branch = wanted.clone();
+        let mut index = 2;
+        while git::branch_exists(&env, &origin_root, &branch) {
+            branch = format!("{wanted}-{index}");
+            index += 1;
+        }
+        if let Some(parent) = dir.parent() {
+            std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+        }
+        git::add_worktree(&env, &origin_root, &branch, &dir, &start)?;
+        Ok::<_, String>((branch, left))
+    })
+    .await
+    .map_err(|error| error.to_string())??;
+    if !left.is_empty() {
+        notify(left_behind(&piece.origin_root, &left));
+    }
+    let (dir, label, origin) = (piece.dir.clone(), piece.label.clone(), piece.origin);
+    let branch_name = branch.clone();
+    let opened = inner
+        .db
+        .run(move |db| db.open_workspace(&dir).map(|opened| opened.checkout))
+        .await;
+    match opened {
+        Ok(checkout) => Ok(NewPiece {
+            label,
+            origin,
+            checkout: checkout.id,
+            root: checkout.root,
+            kind: IsolationKind::Git,
+            branch: Some(branch_name),
+            timeline: None,
+        }),
+        Err(error) => {
+            let env = git::environment(inner.home.as_deref());
+            let _ = git::remove_worktree(&env, &piece.origin_root, &piece.dir);
+            git::delete_branch(&env, &piece.origin_root, &branch, true);
+            Err(error.to_string())
+        }
+    }
+}
+
+/// O aviso das mudanças não commitadas que ficaram na pasta original (K16).
+fn left_behind(origin: &Path, paths: &[String]) -> String {
+    const SHOWN: usize = 5;
+    let listed: Vec<&str> = paths.iter().take(SHOWN).map(String::as_str).collect();
+    let more = paths.len().saturating_sub(SHOWN);
+    let mut text = listed.join(", ");
+    if more > 0 {
+        let _ = write!(text, " e mais {more}");
+    }
+    format!(
+        "as mudanças não commitadas de {} não foram para o checkout isolado: {text}",
+        origin.display()
+    )
+}
+
+/// Roda o prepare e o `WorktreeCreate` de cada peça. O prepare que falha só avisa; o hook que
+/// recusa desfaz a cópia (qualquer código diferente de 0 falha a criação).
+async fn prepare_all(
+    inner: &Arc<Inner>,
+    thread: ThreadId,
+    plan: &Plan,
+    made: &[NewPiece],
+    env: &[(OsString, OsString)],
+    events: &mpsc::UnboundedSender<TurnEvent>,
+) -> Result<(), String> {
+    for piece in made {
+        let (dir, env) = (piece.root.clone(), env.to_vec());
+        let failed = tokio::task::spawn_blocking(move || prepare(&dir, &env))
+            .await
+            .unwrap_or_else(|error| Some(error.to_string()));
+        if let Some(reason) = failed {
+            let _ = events.send(TurnEvent::IsolationNotice {
+                notice: format!(
+                    "o prepare do checkout isolado falhou em {}: {reason}",
+                    piece.root.display()
+                ),
+            });
+        }
+    }
+    let settings_root = workspace_root(inner, made).await;
+    let hooks = crate::turn_end::thread_hooks(
+        inner,
+        thread,
+        (plan.base.clone(), settings_root.as_deref()),
+        events.clone(),
+    )
+    .await
+    .map_err(|error| error.to_string())?;
+    let Some(hooks) = hooks.hooks else {
+        return Ok(());
+    };
+    for piece in made {
+        let mut fields = Map::new();
+        let name = piece.branch.clone().unwrap_or_else(|| plan.slug.clone());
+        fields.insert("name".to_owned(), name.into());
+        fields.insert(
+            "worktree_path".to_owned(),
+            piece.root.display().to_string().into(),
+        );
+        let firing = Firing {
+            event: HookEvent::WorktreeCreate,
+            subject: None,
+            aliases: Vec::new(),
+            fields,
+        };
+        let outcome = hooks.fire(&firing, &CancellationToken::new()).await;
+        if let Some(refusal) = outcome.refusal {
+            return Err(format!(
+                "um hook WorktreeCreate recusou: {}",
+                refusal.reason
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// A raiz do workspace da cópia, de onde vêm as settings.
+async fn workspace_root(inner: &Inner, made: &[NewPiece]) -> Option<PathBuf> {
+    let checkout = made.first()?.checkout;
+    inner
+        .db
+        .run(move |db| {
+            let checkout = db.checkout(checkout)?;
+            db.workspace_root(checkout.workspace_id)
+        })
+        .await
+        .ok()
+        .flatten()
+}
+
+/// Roda o primeiro prepare script que a peça tem, na pasta dela; devolve por que falhou.
+fn prepare(dir: &Path, env: &[(OsString, OsString)]) -> Option<String> {
+    let script = PREPARE
+        .iter()
+        .map(|relative| dir.join(relative))
+        .find(|path| std::fs::symlink_metadata(path).is_ok())?;
+    let output = std::process::Command::new(&script)
+        .current_dir(dir)
+        .env_clear()
+        .envs(env.iter().map(|(name, value)| (name, value)))
+        .stdin(std::process::Stdio::null())
+        .output();
+    match output {
+        Ok(output) if output.status.success() => None,
+        Ok(output) => {
+            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+            Some(if stderr.is_empty() {
+                format!("saiu com {}", output.status)
+            } else {
+                stderr
+            })
+        }
+        Err(error) => Some(error.to_string()),
+    }
+}
+
+/// Desfaz as peças criadas: os worktrees e as branches, as montagens e as pastas.
+async fn undo(inner: &Inner, plan: &Plan, made: &[NewPiece], env: &[(OsString, OsString)]) {
+    let checkouts: Vec<CheckoutId> = made.iter().map(|piece| piece.checkout).collect();
+    let forks: Vec<_> = made.iter().filter_map(|piece| piece.timeline).collect();
+    let dropped = inner
+        .db
+        .run(move |db| {
+            db.drop_checkouts(&checkouts)?;
+            for fork in forks {
+                db.archive_timeline(fork)?;
+            }
+            Ok(())
+        })
+        .await;
+    if let Err(error) = dropped {
+        tracing::warn!(%error, "an unfinished isolated checkout stayed in the database");
+    }
+    let origins: Vec<(PathBuf, PathBuf, Option<String>)> = made
+        .iter()
+        .filter(|piece| piece.kind == IsolationKind::Git)
+        .filter_map(|piece| {
+            let planned = plan
+                .pieces
+                .iter()
+                .find(|planned| planned.label == piece.label)?;
+            Some((
+                planned.origin_root.clone(),
+                piece.root.clone(),
+                piece.branch.clone(),
+            ))
+        })
+        .collect();
+    let (env, base) = (env.to_vec(), plan.base.clone());
+    let _ = tokio::task::spawn_blocking(move || {
+        for (origin, dir, branch) in origins.iter().rev() {
+            let _ = git::remove_worktree(&env, origin, dir);
+            if let Some(branch) = branch {
+                git::delete_branch(&env, origin, branch, true);
+            }
+        }
+        let _ = std::fs::remove_dir_all(&base);
+    })
+    .await;
+}

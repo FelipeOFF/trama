@@ -129,6 +129,9 @@ pub struct ToolContext {
     /// Os avisos do monitor da máquina para o agente, que entram no próximo resultado de tool
     /// (K28); `None` fora de um turno de provider.
     pub machine: Option<Arc<crate::machine::MachineNotices>>,
+    /// O que a tool `merge_checkout` enxerga da thread isolada; `None` fora de um turno de
+    /// provider.
+    pub isolation: Option<crate::isolation::tool::IsolationAccess>,
 }
 
 /// Os membros que as tools enxergam e onde o terminal começa, pelo escopo da thread: nada fora
@@ -317,6 +320,15 @@ impl ToolSet {
                 .cloned()
                 .collect(),
         }
+    }
+
+    /// Uma cópia destas tools com `extra` depois delas.
+    #[must_use]
+    pub fn plus(&self, extra: Vec<Arc<dyn Tool>>) -> Self {
+        Self {
+            tools: self.tools.clone(),
+        }
+        .with(extra)
     }
 
     /// Estas tools com `extra` depois delas, como as do MCP da thread.

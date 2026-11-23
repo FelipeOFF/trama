@@ -40,6 +40,7 @@ mod hook_secrets;
 mod hook_sources;
 mod hooks;
 mod instance;
+mod isolation;
 mod jev_compaction;
 mod key_file;
 mod lease;

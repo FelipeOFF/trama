@@ -120,6 +120,10 @@ pub async fn run(
         Ok(outcome)
     })
     .await?;
+    notify_synced(
+        &events,
+        crate::isolation::sync_copies(&inner, turn.thread_id).await,
+    );
     transcript::sync(&inner, turn.thread_id).await;
     if closed_here {
         turn_end::closed(&inner, &outcome.turn, events, &cancel).await;
@@ -351,6 +355,7 @@ async fn begin_round(
         environments::after_compaction(context).await?;
     }
     checkout_threads::round(context, after_compaction && !opening).await?;
+    crate::isolation::round(context, after_compaction && !opening).await?;
     hooks::deliver_later(context).await?;
     machine::deliver(context).await?;
     transcript::sync(&context.inner, context.turn.thread_id).await;
@@ -380,6 +385,13 @@ async fn start(
             Ok((scope, db.workspace_root(workspace)?))
         })
         .await?;
+    // A cópia isolada sem git entra na linha do tempo antes do turno, e a tool de merge só vale
+    // numa thread isolada (K11).
+    notify_synced(&events, crate::isolation::sync_copies(&inner, thread).await);
+    let isolated = inner
+        .db
+        .run(move |db| Ok(db.isolation(thread)?.is_some_and(|found| found.is_live())))
+        .await?;
     let (members, start) = crate::tools::members_of(&scope);
     let folders = scope.roots();
     let root = scope.root;
@@ -403,7 +415,7 @@ async fn start(
     let skill_settings = SkillSettings::read(&inner.live_settings(settings_root.as_deref())?)?;
     let window = model.model.context_window;
     let (skills, listing) = skills::for_turn(&inner, &turn, &skill_settings, window).await?;
-    let tools = skills.tools(tools);
+    let tools = skills.tools(crate::isolation::tool::offered(tools, isolated));
     sections.extend(listing);
     let system = SystemPrompt {
         text: system_prompt::joined(&sections),
@@ -434,6 +446,7 @@ async fn start(
         prompt_cache: None,
         environments: Arc::new(environments),
         round: Arc::default(),
+        isolated,
     };
     Ok((context, system, settings))
 }
@@ -671,5 +684,12 @@ pub const fn added(a: Option<TokenUsage>, b: Option<TokenUsage>) -> Option<Token
         (Some(a), Some(b)) => Some(a.plus(b)),
         (Some(usage), None) | (None, Some(usage)) => Some(usage),
         (None, None) => None,
+    }
+}
+
+/// Avisa quem acompanha o turno do que o sync da cópia isolada deixou para depois.
+fn notify_synced(events: &mpsc::UnboundedSender<TurnEvent>, warnings: Vec<trama_db::SyncWarning>) {
+    if !warnings.is_empty() {
+        let _ = events.send(TurnEvent::Synced { warnings });
     }
 }

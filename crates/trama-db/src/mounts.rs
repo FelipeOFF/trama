@@ -86,6 +86,7 @@ fn decide(
     conn: &Connection,
     timeline: &Timeline,
     dir: &Path,
+    managed: Option<&Path>,
 ) -> Result<(PathBuf, Option<MountUnavailable>), DbError> {
     let (dir, exists) = target_path(dir)?;
     if timeline.archived {
@@ -102,9 +103,12 @@ fn decide(
         };
         return Ok((dir, Some(reason)));
     }
+    // A pasta gerenciada dos checkouts isolados ao lado de um workspace fica fora da árvore da
+    // raiz, que a deixa de fora como a de qualquer checkout de dentro (K10).
+    let inside_managed = managed.is_some_and(|managed| dir.starts_with(managed));
     if let Some((checkout, root)) = roots
         .iter()
-        .filter(|(_, root)| dir.starts_with(root))
+        .filter(|(_, root)| !inside_managed && dir.starts_with(root))
         .max_by_key(|(_, root)| root.components().count())
     {
         let reason = MountUnavailable::InsideCheckout {
@@ -205,7 +209,7 @@ impl Db {
     ) -> Result<MountAvailability, DbError> {
         self.read(|tx| {
             let timeline = trees::timeline(tx, timeline)?;
-            Ok(decide(tx, &timeline, dir)?.1.into())
+            Ok(decide(tx, &timeline, dir, None)?.1.into())
         })
     }
 
@@ -222,7 +226,27 @@ impl Db {
     ) -> Result<Checkout, DbError> {
         self.write(|tx, clock| {
             let found = trees::timeline(tx, timeline)?;
-            match decide(tx, &found, dir)? {
+            match decide(tx, &found, dir, None)? {
+                (_, Some(reason)) => Err(reason.into()),
+                (dir, None) => mount(tx, timeline, &dir, clock.now()),
+            }
+        })
+    }
+
+    /// Como [`Db::mount_timeline`], para a cópia de um checkout isolado (K10): dentro da pasta
+    /// gerenciada `managed`, como a `.trama-wt` de um workspace, a montagem vale mesmo dentro de
+    /// um checkout, que deixa a pasta de fora da árvore dele como a de qualquer checkout de
+    /// dentro.
+    pub fn mount_isolated(
+        &mut self,
+        timeline: TimelineId,
+        dir: &Path,
+        managed: &Path,
+    ) -> Result<Checkout, DbError> {
+        let (managed, _) = target_path(managed)?;
+        self.write(|tx, clock| {
+            let found = trees::timeline(tx, timeline)?;
+            match decide(tx, &found, dir, Some(&managed))? {
                 (_, Some(reason)) => Err(reason.into()),
                 (dir, None) => mount(tx, timeline, &dir, clock.now()),
             }

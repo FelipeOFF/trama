@@ -154,6 +154,7 @@ mod hooks;
 mod instance;
 mod instruction_hooks;
 mod instructions;
+mod isolation;
 mod lease;
 mod machine;
 mod machine_sampler;
@@ -220,6 +221,12 @@ pub use hooks::{
     HTTP_HOOK_ALLOWED_ENV_VARS_SETTING, HookList,
 };
 pub use instance::Instance;
+pub use isolation::tool::{ConfirmationPrompt, NAME as MERGE_CHECKOUT_TOOL};
+pub use isolation::{
+    CheckoutListing, CheckoutMode, GitMerge, ISOLATED_CHECKOUT_DIR_SETTING,
+    ISOLATED_IDLE_DAYS_SETTING, Isolated, MergeReport, NEW_THREAD_CHECKOUT_SETTING,
+    PERMISSIONS_ALLOW_SETTING, PieceMerge, PieceOutcome, Pruned, STARTING_BRANCH_SETTING, Unmerged,
+};
 pub use machine_sampler::{
     FileSampler, MACHINE_SAMPLE_FILE_VAR, MachineSample, MachineSampler, SystemSampler,
 };

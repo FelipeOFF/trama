@@ -176,6 +176,18 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "virtual_workspaces",
         sql: include_str!("../migrations/0031_virtual_workspaces.sql"),
     },
+    // A 0032 é do #128, que corre em paralelo; até ele entrar, a versão fica reservada sem
+    // mudar nada, para as versões seguirem sem buraco.
+    Migration {
+        version: 32,
+        name: "reserved",
+        sql: "-- reservada para o #128\n",
+    },
+    Migration {
+        version: 33,
+        name: "isolated_checkouts",
+        sql: include_str!("../migrations/0033_isolated_checkouts.sql"),
+    },
 ];
 
 /// A versão de schema mais nova que este binário conhece.
