@@ -348,7 +348,7 @@ O `models.<id>.pricing` e o `usage` valem só nas settings da instância: o arqu
 
 ## Monitor da máquina
 
-Cada processo `trama run` com turno aberto mede a máquina local a cada `machine.interval_ms` (K26): a CPU, pela média das 3 últimas amostras; a memória, pelo total menos o disponível; o disco, pelos GiB livres no menor espaço entre a pasta do checkout de cada turno aberto no processo e a da instância; e, se `machine.measure` pedir, o swap usado. Não existe processo da instância, então dois terminais são dois monitores, cada um avisando os próprios turnos. Sem turno aberto, nada é medido. Um ambiente remoto não é medido.
+Cada processo `trama run` com turno aberto mede a máquina local a cada `machine.interval_ms` (K26): a CPU, pela média das 3 últimas amostras; a memória, pelo total menos o disponível; o disco, pelos GiB livres no menor espaço entre a pasta do checkout de cada turno aberto no processo, ou a de cada membro num workspace virtual, e a da instância; e, se `machine.measure` pedir, o swap usado. Não existe processo da instância, então dois terminais são dois monitores, cada um avisando os próprios turnos. Sem turno aberto, nada é medido. Um ambiente remoto não é medido.
 
 Cada recurso tem três níveis: `ok`, `perto`, a partir de `machine.limit_percent` menos `machine.warn_margin_percent`, e `acima`, a partir de `machine.limit_percent`. No disco, `acima` é abaixo de `machine.disk_min_free_gib` GiB livres, e `perto`, abaixo desse mínimo mais `machine.warn_margin_percent` GiB. O nível sobe na hora e desce só depois de 3 amostras seguidas abaixo do limiar menos 2 pontos, ou, no disco, acima do limiar mais 2 GiB (K30).
 

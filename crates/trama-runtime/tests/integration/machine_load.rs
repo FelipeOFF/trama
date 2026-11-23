@@ -524,3 +524,49 @@ async fn an_acp_turn_keeps_each_level_change_in_its_transcript_and_the_agent_get
     assert_eq!(prompts.len(), 1);
     assert!(!prompts[0].to_string().contains("machine-load"));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn in_a_virtual_workspace_the_disk_is_measured_in_the_folder_of_each_member() {
+    let fake = FakeMachine::default();
+    fake.set(MachineSample {
+        disk_free_gib: Some(12.4),
+        cores: 4,
+        ..MachineSample::default()
+    });
+    let machine = Machine::new(fake).await;
+    let base = machine.env.dir.path().canonicalize().unwrap();
+    let (trama, api) = (base.join("Projects/trama"), base.join("work/api"));
+    for member in [&trama, &api] {
+        std::fs::create_dir_all(member).unwrap();
+    }
+    let created = machine
+        .env
+        .runtime
+        .create_virtual_workspace(
+            "espalhado",
+            &[
+                ("trama".to_owned(), trama.clone()),
+                ("api".to_owned(), api.clone()),
+            ],
+        )
+        .await
+        .unwrap();
+    let releases = machine.script(1);
+    let mut handle = machine
+        .env
+        .runtime
+        .start_thread_with_primary(created.opened.checkout.id, None, Prompt::text("Trabalhe"))
+        .await
+        .unwrap();
+    machine.requested(0);
+    machine_event(&mut handle).await;
+    for release in &releases {
+        release.notify_one();
+    }
+    finish(handle).await;
+
+    let folders = machine.machine.folders();
+    for member in [&trama, &api] {
+        assert!(folders.contains(member), "{folders:?}");
+    }
+}

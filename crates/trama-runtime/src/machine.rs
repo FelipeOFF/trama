@@ -166,7 +166,8 @@ struct Watching {
 }
 
 struct Watcher {
-    root: PathBuf,
+    /// As pastas do turno: a raiz do checkout ou, num workspace virtual, cada membro (K38).
+    roots: Vec<PathBuf>,
     events: mpsc::UnboundedSender<TurnEvent>,
     notices: Arc<MachineNotices>,
 }
@@ -284,13 +285,13 @@ impl Drop for MachineWatch {
     }
 }
 
-/// Registra o turno no monitor do processo, com a raiz do checkout dele, e começa a tarefa que
+/// Registra o turno no monitor do processo, com as pastas dele (a raiz do checkout ou cada membro), e começa a tarefa que
 /// mede a máquina se ele é o primeiro. Com `agent`, o agente do turno também é avisado. Quem
 /// abre com o uso alto recebe o aviso em vigor, com a contagem de turnos de agora (K29).
 pub async fn watch(
     inner: &Arc<Inner>,
     turn: TurnId,
-    root: PathBuf,
+    roots: Vec<PathBuf>,
     events: mpsc::UnboundedSender<TurnEvent>,
     agent: bool,
 ) -> MachineWatch {
@@ -313,7 +314,7 @@ pub async fn watch(
     state.turns.insert(
         turn,
         Watcher {
-            root,
+            roots,
             events,
             notices: Arc::clone(&notices),
         },
@@ -377,7 +378,7 @@ async fn sample(inner: &Arc<Inner>, settings: &MachineSettings) {
             .state()
             .turns
             .values()
-            .map(|watcher| watcher.root.clone()),
+            .flat_map(|watcher| watcher.roots.iter().cloned()),
     );
     let sampler = Arc::clone(&inner.machine.sampler);
     let measure = settings.measure.clone();

@@ -151,7 +151,9 @@ impl AcpTurn {
         let machine = crate::machine::watch(
             &self.inner,
             self.turn.id,
-            place.checkout_root.clone(),
+            std::iter::once(place.checkout_root.clone())
+                .chain(place.additional.iter().cloned())
+                .collect(),
             self.events.clone(),
             false,
         )

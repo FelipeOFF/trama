@@ -381,6 +381,7 @@ async fn start(
         })
         .await?;
     let (members, start) = crate::tools::members_of(&scope);
+    let folders = scope.roots();
     let root = scope.root;
     let workspace_root = settings_root.clone().unwrap_or_else(|| root.clone());
     owner::read_queue(&inner, &turn, &events).await?;
@@ -408,7 +409,7 @@ async fn start(
         text: system_prompt::joined(&sections),
         sections: system_prompt::section_hashes(&sections),
     };
-    let watch = machine::watch(&inner, turn.id, root.clone(), events.clone(), true).await;
+    let watch = machine::watch(&inner, turn.id, folders, events.clone(), true).await;
     let context = TurnContext {
         machine: Arc::new(watch),
         tools,
