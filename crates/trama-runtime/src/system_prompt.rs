@@ -53,6 +53,26 @@ pub struct Place {
     pub root: PathBuf,
     pub repositories: Vec<PathBuf>,
     pub workspace_root: Option<PathBuf>,
+    /// Os membros do workspace virtual, numa thread na raiz dele, com o principal primeiro.
+    pub members: Vec<trama_db::Member>,
+}
+
+impl Place {
+    /// As pastas do projeto, de onde vêm as instruções e as skills: a raiz, cada repositório e,
+    /// num workspace virtual, cada membro.
+    pub fn roots(&self) -> Vec<PathBuf> {
+        let mut roots = vec![self.root.clone()];
+        let more = self
+            .repositories
+            .iter()
+            .chain(self.members.iter().map(|member| &member.root));
+        for dir in more {
+            if !roots.contains(dir) {
+                roots.push(dir.clone());
+            }
+        }
+        roots
+    }
 }
 
 /// O prompt de sistema do turno, nas seções, os arquivos de instruções que ele leva e os aninhados
@@ -73,10 +93,8 @@ pub async fn for_turn(
     tokio::task::spawn_blocking(move || {
         // Um repositório cuja pasta sumiu não entra no prompt.
         place.repositories.retain(|dir| dir.is_dir());
-        let roots: Vec<_> = std::iter::once(&place.root)
-            .chain(&place.repositories)
-            .map(PathBuf::as_path)
-            .collect();
+        let roots = place.roots();
+        let roots: Vec<_> = roots.iter().map(PathBuf::as_path).collect();
         let mut instructions = Instructions::load(&instance, home.as_deref(), &roots);
         // As instruções chegam ao modelo pelo prompt de sistema, fora do transcript redigido.
         for instruction in instructions
@@ -90,7 +108,7 @@ pub async fn for_turn(
         }
         let nested = NestedInstructions::new(
             &place.root,
-            &place.repositories,
+            &place.roots()[1..],
             instructions.loaded.iter().cloned(),
         );
         let prompt = assemble(&model, &place, &settings, &instructions, mcp);
@@ -118,14 +136,19 @@ pub fn place(db: &Db, thread: ThreadId) -> Result<Place, DbError> {
             if Some(listed.repository.id) == own {
                 scope.root.clone()
             } else {
-                scope.root.join(&listed.repository.path)
+                listed.dir.clone()
             }
         })
         .collect();
+    let mut members = scope.members.clone();
+    if let Some(primary) = scope.primary().map(|member| member.checkout) {
+        members.sort_by_key(|member| member.checkout != primary);
+    }
     Ok(Place {
         root: scope.root,
         repositories,
         workspace_root: db.workspace_root(record.workspace_id)?,
+        members,
     })
 }
 
@@ -181,6 +204,9 @@ fn model_section(model: &ModelRef) -> String {
 }
 
 fn checkout_section(place: &Place) -> String {
+    if !place.members.is_empty() {
+        return members_section(place);
+    }
     let root = &place.root;
     let repositories: Vec<_> = place
         .repositories
@@ -199,6 +225,43 @@ fn checkout_section(place: &Place) -> String {
         "## Checkout\n\nYou work in the checkout at `{}`. Relative paths are relative to it.\n\n\
          {listing}",
         root.display()
+    )
+}
+
+/// O checkout de uma thread na raiz de um workspace virtual: os membros, cada um com o apelido e a
+/// pasta, e como as tools e o terminal chegam a eles (K33, K34).
+fn members_section(place: &Place) -> String {
+    let listed: Vec<String> = place
+        .members
+        .iter()
+        .enumerate()
+        .map(|(index, member)| {
+            let git = if member.vcs == trama_core::Vcs::Git {
+                ", a git repository"
+            } else {
+                ""
+            };
+            let primary = if index == 0 {
+                ", the primary member"
+            } else {
+                ""
+            };
+            format!(
+                "- `{}/` is `{}`{git}{primary}",
+                member.alias,
+                member.root.display()
+            )
+        })
+        .collect();
+    let primary = &place.members[0].alias;
+    format!(
+        "## Checkout
+
+You work in a virtual workspace that joins folders from different places.          Its members, by alias, are:
+{}
+
+In the file tools, a path starts with a member alias,          as in `{primary}/src/main.rs`, or is an absolute path inside a member; `.` lists the          members. The terminal starts in the primary member, `{primary}`, and `cd <alias>`          reaches the others.",
+        listed.join("\n")
     )
 }
 

@@ -1037,11 +1037,14 @@ fn checkout_place(
     let record = db.checkout(checkout)?;
     let scope = db.checkout_scope(checkout)?;
     let mut dirs = vec![scope.root.clone()];
-    for listed in scope.repositories {
+    for listed in &scope.repositories {
         if Some(listed.repository.id) != record.repository_id {
-            dirs.push(scope.root.join(&listed.repository.path));
+            dirs.push(listed.dir.clone());
         }
     }
+    // Os `.env` de cada membro do workspace virtual valem na thread da raiz dele.
+    dirs.extend(scope.members.iter().map(|member| member.root.clone()));
+    dirs.sort();
     dirs.dedup();
     Ok((dirs, db.workspace_root(record.workspace_id)?))
 }

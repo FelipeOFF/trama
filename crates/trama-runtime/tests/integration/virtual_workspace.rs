@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use common::anthropic::{message_end, message_start, text_block};
-use common::{Env, Reply, TestServer, finish, tool_use_block};
+use common::{Env, Reply, TestServer, finish, system_text, tool_use_block};
 use serde_json::{Value, json};
 use trama_core::{ContentBlock, StopReason, ThreadId, TurnState, WorkspaceKind};
 use trama_runtime::{MemberWarning, Prompt, SANDBOX_SETTING, VirtualWorkspace};
@@ -361,4 +361,65 @@ async fn the_sandbox_writes_in_every_member_and_nowhere_else() {
         "b\n"
     );
     assert!(!outside.join("c.txt").exists());
+}
+
+/// O texto do prompt de sistema do primeiro request de conversa.
+fn system(server: &TestServer) -> String {
+    let request = server
+        .requests()
+        .into_iter()
+        .find(|request| request.method == "POST" && request.path == "/v1/messages")
+        .unwrap();
+    system_text(&request.json()).unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_instructions_skills_and_env_files_of_each_member_hold_in_the_thread() {
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    let members = Members::new(&env);
+    fs::write(members.trama.join("AGENTS.md"), "Regra do trama.\n").unwrap();
+    fs::write(members.api.join("AGENTS.md"), "Regra da api.\n").unwrap();
+    let skill = members.api.join(".agents/skills/deploy");
+    fs::create_dir_all(&skill).unwrap();
+    fs::write(
+        skill.join("SKILL.md"),
+        "---\nname: deploy\ndescription: Sobe a api\n---\nCorpo.\n",
+    )
+    .unwrap();
+    let secret = "valor-da-api-0123456789abcdef";
+    fs::write(members.api.join(".env"), format!("API_TOKEN={secret}\n")).unwrap();
+    let created = create(&env, &members).await;
+
+    let thread = turn(
+        &env,
+        &server,
+        &created,
+        &[(
+            "env",
+            "terminal",
+            json!({ "command": "cd api >/dev/null && cat .env" }),
+        )],
+    )
+    .await;
+
+    let prompt = system(&server);
+    assert!(prompt.contains("Regra do trama."), "{prompt}");
+    assert!(prompt.contains("Regra da api."), "{prompt}");
+    assert!(prompt.contains("<name>deploy</name>"), "{prompt}");
+    assert!(
+        prompt.contains(&format!(
+            "- `trama/` is `{}`, a git repository, the primary member",
+            members.trama.display()
+        )),
+        "{prompt}"
+    );
+    assert!(
+        prompt.contains(&format!("- `api/` is `{}`", members.api.display())),
+        "{prompt}"
+    );
+    let answers = answers(&env, thread);
+    let (shown, _) = answer(&answers, "env");
+    assert!(!shown.contains(secret), "{shown}");
+    assert!(shown.contains("API_TOKEN="), "{shown}");
 }

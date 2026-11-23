@@ -109,6 +109,36 @@ pub enum ClaudeFile {
     McpUser(PathBuf),
 }
 
+/// As pastas de onde vêm os arquivos do Claude Code de um checkout: o próprio checkout ou, na raiz
+/// de um workspace virtual, cada membro, pelo apelido.
+///
+/// A raiz de um workspace virtual é a pasta gerenciada `workspaces/<id>` da instância, que o
+/// Trama mantém com um link por membro, com o apelido: os links são os membros.
+pub fn checkouts(checkout: &Path) -> Vec<PathBuf> {
+    let managed = checkout
+        .parent()
+        .and_then(Path::file_name)
+        .is_some_and(|name| name == "workspaces")
+        && checkout
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.len() == 36 && name.matches('-').count() == 4);
+    if !managed {
+        return vec![checkout.to_path_buf()];
+    }
+    let mut members: Vec<(std::ffi::OsString, PathBuf)> = std::fs::read_dir(checkout)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let target = std::fs::read_link(entry.path()).ok()?;
+            target.is_dir().then(|| (entry.file_name(), target))
+        })
+        .collect();
+    members.sort();
+    members.into_iter().map(|(_, target)| target).collect()
+}
+
 /// As chaves que o Trama lê dos arquivos de settings do Claude Code; o do usuário também tem o
 /// [`PLUGIN_CONFIGS`].
 const READ_KEYS: [&str; 6] = [
@@ -123,40 +153,40 @@ const READ_KEYS: [&str; 6] = [
 impl ClaudeFile {
     /// Os arquivos de settings do checkout em `checkout`, quando há um, e, com as pastas pessoais,
     /// o do usuário, do que vale mais para o que vale menos, como no Claude Code.
+    ///
+    /// Na raiz de um workspace virtual, os arquivos de cada membro, pelo apelido (K38).
     pub fn settings(homes: Option<&Homes>, checkout: Option<&Path>) -> Vec<Self> {
-        let project = checkout.map(|checkout| checkout.join(".claude"));
-        [
-            project
-                .as_ref()
-                .map(|project| Self::Local(project.join("settings.local.json"))),
-            project
-                .as_ref()
-                .map(|project| Self::Project(project.join("settings.json"))),
-            homes.map(|homes| Self::User(homes.claude_settings())),
-        ]
-        .into_iter()
-        .flatten()
-        .collect()
+        let mut files = Vec::new();
+        for checkout in checkout.map(checkouts).unwrap_or_default() {
+            let project = checkout.join(".claude");
+            files.push(Self::Local(project.join("settings.local.json")));
+            files.push(Self::Project(project.join("settings.json")));
+        }
+        files.extend(homes.map(|homes| Self::User(homes.claude_settings())));
+        files
     }
 
     /// As fontes MCP do checkout, da mais próxima para a mais distante: o escopo local, o
     /// `.mcp.json` e o escopo de usuário. Sem checkout, só o escopo de usuário; sem as pastas
     /// pessoais, só o `.mcp.json`.
+    ///
+    /// Na raiz de um workspace virtual, as fontes de cada membro, pelo apelido (K38).
     pub fn mcp(homes: Option<&Homes>, checkout: Option<&Path>) -> Vec<Self> {
         let json = homes.map(Homes::claude_json);
-        [
-            json.clone()
-                .zip(checkout)
-                .map(|(file, checkout)| Self::McpLocal {
-                    file,
-                    checkout: checkout.to_path_buf(),
-                }),
-            checkout.map(|checkout| Self::McpProject(checkout.join(crate::mcp::PROJECT_FILE))),
-            json.map(Self::McpUser),
-        ]
-        .into_iter()
-        .flatten()
-        .collect()
+        let checkouts = checkout.map(checkouts).unwrap_or_default();
+        let local = json.iter().flat_map(|file| {
+            checkouts.iter().map(|checkout| Self::McpLocal {
+                file: file.clone(),
+                checkout: checkout.clone(),
+            })
+        });
+        let project = checkouts
+            .iter()
+            .map(|checkout| Self::McpProject(checkout.join(crate::mcp::PROJECT_FILE)));
+        local
+            .chain(project)
+            .chain(json.clone().map(Self::McpUser))
+            .collect()
     }
 
     /// Os arquivos de settings e depois as fontes MCP.
@@ -408,3 +438,7 @@ fn parse(text: &str) -> Result<Map<String, Value>, String> {
         Err(error) => Err(format!("não é um JSON válido: {error}")),
     }
 }
+
+#[cfg(test)]
+#[path = "claude_code_tests.rs"]
+mod tests;
