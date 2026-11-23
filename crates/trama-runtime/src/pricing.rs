@@ -8,9 +8,9 @@ use trama_llm::pricing::{self, CURRENCY, Rates};
 
 use crate::RuntimeError;
 use crate::providers::MODELS_SECTION;
-use crate::runtime::Runtime;
+use crate::runtime::{Inner, Runtime};
 use crate::settings::Settings;
-use crate::usage::{bare_model, model_vendor};
+use crate::usage::{bare_model, local_day, model_vendor};
 
 /// O preço de um modelo num dia, com as faixas e de onde ele veio.
 #[derive(Debug, Clone, PartialEq)]
@@ -89,6 +89,16 @@ pub fn lookup(
     ids.into_iter()
         .find_map(|id| configured(settings, id, day))
         .or_else(|| pricing::builtin(vendor, &canonical, day).map(builtin))
+}
+
+/// O limiar de contexto longo do preço que vale hoje para o modelo `model` pelo provider de acesso
+/// `access`, pelas settings da instância e pelos preços embutidos; `None` sem preço ou sem limiar.
+pub fn long_context_threshold(inner: &Inner, access: &str, model: &str) -> Option<u64> {
+    let settings = inner.live_settings(None).unwrap_or_default();
+    let model = bare_model(model);
+    let vendor = model_vendor(access, model);
+    let day = local_day(inner.clock.now(), &inner.time_zone);
+    lookup(&settings, access, &vendor, model, &day)?.long_context_threshold
 }
 
 fn builtin(price: &'static pricing::BuiltinPrice) -> ModelPrice {

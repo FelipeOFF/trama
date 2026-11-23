@@ -8,6 +8,10 @@
 //! settings, ele compacta antes do request em qualquer provider, e o método da referência só vale
 //! quando ele não compacta. Os requests seguintes partem do último marcador que o provider sabe
 //! ler; o transcript guardado fica inteiro.
+//!
+//! Nos providers sem compactação nativa, o resumo continua a conversa da rodada quando o cache do
+//! prompt está quente (J35), e a `compaction.avoid_long_context` antecipa o gatilho para antes do
+//! limiar de contexto longo do preço do modelo (J42).
 
 mod hooks;
 mod jev;
@@ -19,20 +23,22 @@ use std::future::Future;
 use std::pin::Pin;
 
 use trama_core::{
-    Compaction, CompactionContent, CompactionMethod, Message, MessageId, Purpose, Role, TokenUsage,
-    Turn, TurnState,
+    CacheTtl, Compaction, CompactionContent, CompactionMethod, Message, MessageId, Purpose, Role,
+    TokenUsage, Turn, TurnState,
 };
 use trama_db::Transcript;
 use trama_llm::{CancellationToken, Model, Request};
 
+use crate::cache_break;
 use crate::model::TurnModel;
+use crate::pricing;
 use crate::provider_turn::added;
 use crate::round::{RoundEnd, TurnContext};
 use crate::session;
 use crate::usage::{self, Requested};
 use crate::{RuntimeError, TurnEvent};
 
-pub use jev::{CompactionSettings, JEV_SETTING, Jev, METHOD_SETTING};
+pub use jev::{CompactionSettings, JEV_SETTING, Jev, METHOD_SETTING, SummaryRequest};
 pub use summary::{Summary, fitted};
 pub use view::View;
 
@@ -64,6 +70,11 @@ impl NativeApi {
             _ => None,
         }
     }
+
+    /// Se o provider compacta pela API em algum modelo: a Anthropic, a `OpenAI` e o `ChatGPT`.
+    fn in_provider(provider: &str) -> bool {
+        matches!(provider, "anthropic" | "openai" | "chatgpt")
+    }
 }
 
 /// O que um [`Method`] devolve.
@@ -94,6 +105,9 @@ pub struct Job<'a> {
     pub cancel: &'a CancellationToken,
     /// As instruções dos hooks `PreCompact` para o resumo.
     pub instructions: Option<&'a str>,
+    /// O pedido de resumo que continua a conversa da rodada, quando o cache está quente e ela
+    /// cabe com o pedido (J35); sem ele, o resumo vai pelo transcript.
+    pub conversation: Option<Request>,
 }
 
 /// Para que serve e por onde sai o que um [`Method`] pede, no registro de uso (J24).
@@ -135,6 +149,12 @@ pub struct Compactor {
     usable: Option<u64>,
     /// O Jev, quando as settings o põem no lugar do método da referência (H25).
     jev: Option<Jev>,
+    /// Se o resumo pode continuar a conversa da rodada (J35): o modo `conversation` num provider
+    /// sem compactação nativa.
+    continues: bool,
+    /// O limiar de contexto longo do preço do modelo, quando a
+    /// [`jev::AVOID_LONG_CONTEXT_SETTING`] o põe no gatilho (J42).
+    long_context: Option<u64>,
 }
 
 /// O request da rodada, pronto.
@@ -152,14 +172,32 @@ pub struct Prepared {
 }
 
 impl Compactor {
-    /// A compactação do turno no modelo: nativa quando o provider tem, e o resumo para quando ele
-    /// não tem ou quando a thread não cabe na janela; com o `jev`, o Jev antes deles.
-    pub fn for_turn(turn: &Turn, model: &TurnModel, jev: Option<Jev>) -> Self {
+    /// A compactação do turno no modelo pelas settings: nativa quando o provider tem, e o resumo
+    /// para quando ele não tem ou quando a thread não cabe na janela; com o Jev, o Jev antes deles.
+    pub fn for_turn(
+        context: &TurnContext,
+        model: &TurnModel,
+        settings: &CompactionSettings,
+    ) -> Self {
+        let provider = &context.turn.model.provider_id;
+        let long_context = settings
+            .avoid_long_context
+            .then(|| {
+                pricing::long_context_threshold(
+                    &context.inner,
+                    provider,
+                    &context.turn.model.model_id,
+                )
+            })
+            .flatten();
         Self {
-            native: NativeApi::of(&turn.model.provider_id, &model.model),
+            native: NativeApi::of(provider, &model.model),
             compact_at: trigger::compact_at(&model.model),
             usable: trigger::usable_window(&model.model),
-            jev,
+            jev: settings.jev(context.inner.providers.credentials()),
+            continues: settings.summary_request == SummaryRequest::Conversation
+                && !NativeApi::in_provider(provider),
+            long_context,
         }
     }
 
@@ -259,21 +297,63 @@ impl Compactor {
         Ok(ran)
     }
 
-    /// Se o request chegou ao gatilho ou passou do limite de tamanho.
+    /// Se o request chegou ao gatilho, passou do limite de tamanho ou, com a
+    /// [`jev::AVOID_LONG_CONTEXT_SETTING`], passaria do limiar de contexto longo.
     fn reached(&self, size: Size) -> bool {
-        size.oversized || self.compact_at.is_some_and(|at| size.tokens >= at)
+        size.oversized
+            || self.compact_at.is_some_and(|at| size.tokens >= at)
+            || self.long_context.is_some_and(|limit| size.tokens > limit)
     }
 
-    /// O gatilho que o request pede à compactação nativa.
+    /// O gatilho que o request pede à compactação nativa: com a
+    /// [`jev::AVOID_LONG_CONTEXT_SETTING`], nunca acima do limiar de contexto longo, que fica no
+    /// gatilho mais baixo quando é menor que ele.
     fn native_trigger(&self, size: Size) -> Option<u64> {
-        if size.oversized {
+        let trigger = if size.oversized {
             Some(
                 self.compact_at
                     .map_or(OVERSIZED_TRIGGER, |at| at.min(OVERSIZED_TRIGGER)),
             )
         } else {
             self.compact_at
+        };
+        match self.long_context.map(|limit| limit.max(OVERSIZED_TRIGGER)) {
+            Some(limit) => Some(trigger.map_or(limit, |at| at.min(limit))),
+            None => trigger,
         }
+    }
+
+    /// O pedido de resumo que continua a conversa do request da rodada (J35), quando o resumo
+    /// pode continuá-la, o request pede cache, o request anterior do mesmo modelo pediu cache e
+    /// está dentro do TTL dele, e a conversa cabe na janela com o pedido.
+    async fn conversation(
+        &self,
+        context: &TurnContext,
+        pass: &Pass,
+        instructions: Option<&str>,
+    ) -> Result<Option<Request>, RuntimeError> {
+        if !self.continues || pass.request.prompt_cache.is_none() {
+            return Ok(None);
+        }
+        let previous = cache_break::history(context)
+            .await?
+            .and_then(|history| history.same_model);
+        let Some((ttl, started_at)) =
+            previous.and_then(|previous| previous.ttl.map(|ttl| (ttl, previous.started_at)))
+        else {
+            return Ok(None);
+        };
+        let now = context.inner.clock.now();
+        let elapsed = now.as_millis().saturating_sub(started_at.as_millis());
+        if elapsed > ttl_millis(ttl) {
+            return Ok(None);
+        }
+        Ok(summary::continued(
+            &pass.request,
+            &context.turn,
+            instructions,
+            self.usable,
+        ))
     }
 
     /// Compacta com o método as mensagens até o corte, grava o marcador e monta o request de novo
@@ -303,12 +383,23 @@ impl Compactor {
         if before.postponed {
             return Ok(Ran::Skipped);
         }
+        let conversation = if method.method() == CompactionMethod::Summary {
+            self.conversation(context, pass, before.instructions.as_deref())
+                .await?
+        } else {
+            None
+        };
+        let requested_ttl = conversation
+            .as_ref()
+            .and_then(|request| request.prompt_cache)
+            .map(|cache| cache.ttl);
         let job = Job {
             model,
             turn: &context.turn,
             messages: &compacted.messages,
             cancel: &context.cancel,
             instructions: before.instructions.as_deref(),
+            conversation,
         };
         let requested_at = context.inner.clock.now();
         let (ran, attempts) = match method.compact(job).await {
@@ -336,7 +427,7 @@ impl Compactor {
             access_provider: billed.access_provider,
             model_provider: billed.model_provider,
             model: billed.model,
-            requested_ttl: None,
+            requested_ttl,
             requested_at,
         };
         let spent = usage::record(&context.inner, requested, &attempts).await?;
@@ -489,6 +580,14 @@ impl Size {
     }
 }
 
+/// Quanto o cache gravado com o TTL dura.
+const fn ttl_millis(ttl: CacheTtl) -> i64 {
+    match ttl {
+        CacheTtl::FiveMinutes => 5 * 60 * 1_000,
+        CacheTtl::OneHour => 60 * 60 * 1_000,
+    }
+}
+
 /// As mensagens e os marcadores da thread, em ordem.
 fn flatten(transcript: Transcript) -> (Vec<Message>, Vec<Compaction>) {
     let mut messages = Vec::new();
@@ -542,3 +641,7 @@ async fn record(
     context.notify(TurnEvent::Compacted { method });
     Ok(marker)
 }
+
+#[cfg(test)]
+#[path = "long_context_tests.rs"]
+mod long_context_tests;

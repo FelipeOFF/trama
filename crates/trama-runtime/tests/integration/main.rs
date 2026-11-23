@@ -10,6 +10,7 @@ mod acp_agents_overlay;
 mod acp_environments;
 mod auth;
 mod auxiliary_usage;
+mod cache_aware_compaction;
 mod cache_break;
 mod claude_agent;
 mod claude_agent_children;
