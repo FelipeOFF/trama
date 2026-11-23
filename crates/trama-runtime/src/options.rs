@@ -96,6 +96,8 @@ pub struct Options {
     /// A pasta com os binários do `trama-remote` de cada plataforma (J10); sem ela, a do
     /// executável do processo.
     pub(crate) remote_binaries: Option<PathBuf>,
+    /// O executável que serve o `trama-env` aos agentes ACP (J37); sem ele, o do processo.
+    pub(crate) environment_server: Option<PathBuf>,
 }
 
 impl Default for Options {
@@ -116,6 +118,7 @@ impl Default for Options {
             time_zone: TimeZone::system(),
             file_index: Arc::new(PathIndex::build),
             remote_binaries: None,
+            environment_server: None,
         }
     }
 }
@@ -262,6 +265,14 @@ impl Options {
     #[must_use]
     pub fn with_remote_binaries(mut self, dir: impl Into<PathBuf>) -> Self {
         self.remote_binaries = Some(dir.into());
+        self
+    }
+
+    /// Troca o executável que serve o servidor MCP `trama-env` aos agentes ACP (J37), que o agente
+    /// sobe com o subcomando escondido e a thread. O padrão é o executável do processo, o `trama`.
+    #[must_use]
+    pub fn with_environment_server(mut self, executable: impl Into<PathBuf>) -> Self {
+        self.environment_server = Some(executable.into());
         self
     }
 

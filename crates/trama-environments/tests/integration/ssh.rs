@@ -532,4 +532,17 @@ fn only_an_ssh_environment_has_a_turn_ssh_config_and_the_destination_splits_into
     assert!(config.contains("\n  HostName vps\n"), "{config}");
     assert!(config.contains("\n  User ana\n"), "{config}");
     assert!(config.contains("\n  HostKeyAlias trama-vps\n"), "{config}");
+    let alias = Transport::new(remote.settings(
+        Target::Ssh {
+            destination: "meu-alias".to_owned(),
+            persist: "10m".to_owned(),
+        },
+        Auth::Default,
+        Some(Remote::accepted()),
+    ))
+    .unwrap()
+    .ssh_config_host("trama-vps")
+    .unwrap();
+    assert!(alias.contains("\n  HostName meu-alias\n"), "{alias}");
+    assert!(!alias.contains("User "), "{alias}");
 }

@@ -37,6 +37,9 @@ pub struct Remotes {
     askpass: PathBuf,
     binaries: PathBuf,
     path: Option<OsString>,
+    /// O executável do `trama-env` e o arquivo da chave das credenciais que ele recebe.
+    server: PathBuf,
+    key_file: Option<String>,
     pub(super) open: Mutex<HashMap<String, Arc<Connection>>>,
 }
 
@@ -47,10 +50,51 @@ impl Remotes {
         let exe = std::env::current_exe().unwrap_or_default();
         Self {
             askpass: exe.clone(),
+            server: exe.clone(),
+            key_file: None,
             binaries: binaries
                 .unwrap_or_else(|| exe.parent().map(Path::to_path_buf).unwrap_or_default()),
             path: path.map(OsString::from),
             open: Mutex::default(),
+        }
+    }
+}
+
+impl Remotes {
+    /// Os mesmos, com o `trama-env` servido por `server` (o executável do processo, sem ele) e com
+    /// o arquivo da chave das credenciais do processo, que o servidor recebe para ler o cofre.
+    #[must_use]
+    pub fn with_server(mut self, server: Option<PathBuf>, key_file: Option<String>) -> Self {
+        if let Some(server) = server {
+            self.server = server;
+        }
+        self.key_file = key_file.filter(|path| !path.trim().is_empty());
+        self
+    }
+
+    /// O servidor MCP `trama-env` da thread (J37): o executável em caminho absoluto, o subcomando
+    /// escondido e a thread nos argumentos, e no ambiente a instância, o `PATH` dos programas dos
+    /// ambientes e o arquivo da chave, quando o processo usa um.
+    pub fn server(
+        &self,
+        instance: &Instance,
+        thread: trama_core::ThreadId,
+    ) -> trama_acp::McpServer {
+        let mut env = vec![(HOME_VAR.to_owned(), instance.dir().display().to_string())];
+        if let Some(path) = &self.path {
+            env.push(("PATH".to_owned(), path.to_string_lossy().into_owned()));
+        }
+        if let Some(key_file) = &self.key_file {
+            env.push((
+                crate::credentials::KEY_FILE_VAR.to_owned(),
+                key_file.clone(),
+            ));
+        }
+        trama_acp::McpServer::Stdio {
+            name: super::SERVER_NAME.to_owned(),
+            command: self.server.display().to_string(),
+            args: vec![super::SERVER_SUBCOMMAND.to_owned(), thread.to_string()],
+            env,
         }
     }
 }

@@ -213,7 +213,7 @@ struct FakeAgent {
 #[derive(Debug)]
 struct McpServer {
     child: Child,
-    input: ChildStdin,
+    input: Option<ChildStdin>,
     output: BufReader<ChildStdout>,
     next: u64,
 }
@@ -249,7 +249,7 @@ impl McpServer {
             .ok_or_else(|| std::io::Error::other("no stdout"))?;
         let mut server = Self {
             child,
-            input,
+            input: Some(input),
             output: BufReader::new(output),
             next: 0,
         };
@@ -266,8 +266,12 @@ impl McpServer {
     }
 
     fn send(&mut self, message: &Value) -> std::io::Result<()> {
-        writeln!(self.input, "{message}")?;
-        self.input.flush()
+        let input = self
+            .input
+            .as_mut()
+            .ok_or_else(|| std::io::Error::other("the MCP server input is closed"))?;
+        writeln!(input, "{message}")?;
+        input.flush()
     }
 
     /// Manda o pedido e devolve a resposta inteira, pulando o que o servidor mandar antes dela.
@@ -289,7 +293,16 @@ impl McpServer {
 }
 
 impl Drop for McpServer {
+    /// Fecha a entrada do servidor e espera ele sair sozinho, como um agente de verdade, para o
+    /// servidor terminar o que faz ao sair; só um que não sai é morto.
     fn drop(&mut self) {
+        drop(self.input.take());
+        for _ in 0..1000 {
+            if matches!(self.child.try_wait(), Ok(Some(_))) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
@@ -352,19 +365,28 @@ impl FakeAgent {
                 std::fs::write(&record, called.to_string())?;
                 if let Some(session) = session {
                     let text = called["result"]["result"]["content"][0]["text"].clone();
-                    let update = json!({
-                        "sessionUpdate": "tool_call",
-                        "toolCallId": format!("mcp-{tool}"),
-                        "title": format!("mcp__{server}__{tool}"),
-                        "kind": "execute",
-                        "status": "completed",
-                        "content": [{"type": "content", "content": {"type": "text", "text": text}}],
-                    });
-                    self.write(&json!({
-                        "jsonrpc": "2.0",
-                        "method": "session/update",
-                        "params": {"sessionId": session, "update": update},
-                    }))?;
+                    let id = format!("mcp-{tool}");
+                    for update in [
+                        json!({
+                            "sessionUpdate": "tool_call_update",
+                            "toolCallId": id,
+                            "title": format!("mcp__{server}__{tool}"),
+                            "kind": "execute",
+                            "status": "in_progress",
+                        }),
+                        json!({
+                            "sessionUpdate": "tool_call_content_chunk",
+                            "toolCallId": id,
+                            "content": {"type": "content", "content": {"type": "text", "text": text}},
+                        }),
+                        json!({"sessionUpdate": "tool_call_update", "toolCallId": id, "status": "completed"}),
+                    ] {
+                        self.write(&json!({
+                            "jsonrpc": "2.0",
+                            "method": "session/update",
+                            "params": {"sessionId": session, "update": update},
+                        }))?;
+                    }
                 }
             }
             Step::IfArg {

@@ -44,6 +44,15 @@ pub enum Command {
     /// Mostra o uso dos modelos nos últimos dias: os requests, os tokens, as leituras e a
     /// gravação de cache e o custo, pelos preços embutidos e pelos de `models.<id>.pricing`.
     Usage(UsageArgs),
+    /// O servidor MCP `trama-env` da thread, que o agente ACP sobe pelo stdio (J37).
+    #[command(name = "env-mcp", hide = true)]
+    EnvMcp(EnvMcpArgs),
+}
+
+/// O `trama env-mcp`, escondido: a thread cujo turno aberto diz os ambientes das chamadas.
+#[derive(Debug, Args)]
+pub struct EnvMcpArgs {
+    pub thread: ThreadId,
 }
 
 /// O `trama usage`: o uso registrado, agrupado, ou o `clear`, que o apaga.

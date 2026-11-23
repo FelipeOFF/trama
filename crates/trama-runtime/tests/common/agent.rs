@@ -28,6 +28,23 @@ fn binary() -> PathBuf {
     path
 }
 
+/// O `trama-env` dos testes, o binário `trama-runtime-env-server`, na pasta dos binários do
+/// teste, ao lado do `trama-remote`.
+pub fn environment_server() -> PathBuf {
+    let exe = std::env::current_exe().unwrap();
+    let path = exe
+        .parent()
+        .and_then(|deps| deps.parent())
+        .unwrap()
+        .join("trama-runtime-env-server");
+    assert!(
+        path.is_file(),
+        "o trama-env dos testes não está em {}",
+        path.display()
+    );
+    path
+}
+
 /// O roteiro de um processo do agente falso, passo a passo.
 #[derive(Debug, Clone, Default)]
 pub struct Script {
@@ -163,6 +180,26 @@ impl Script {
     /// O processo morre com este código.
     pub fn exit(self, code: u8) -> Self {
         self.step(json!({"exit": code}))
+    }
+
+    /// Chama a tool `tool` do servidor MCP stdio `server` da sessão, que o agente sobe na
+    /// primeira chamada, e grava em `record` o `tools/list` (`tools`) e a resposta do
+    /// `tools/call` (`result`). Com `flag_hooks`, roda antes os hooks `PreToolUse` amplos da camada
+    /// de flag, como o Claude Code; com `session`, manda o texto do resultado ao cliente numa tool
+    /// call concluída.
+    pub fn call_mcp_tool(
+        self,
+        server: &str,
+        tool: &str,
+        arguments: Value,
+        record: &std::path::Path,
+        flag_hooks: bool,
+        session: Option<&str>,
+    ) -> Self {
+        self.step(json!({"call_mcp_tool": {
+            "server": server, "tool": tool, "arguments": arguments, "record": record,
+            "flag_hooks": flag_hooks, "session": session,
+        }}))
     }
 
     /// Segue `then` se o processo subiu com o argumento `arg`, senão `otherwise`.

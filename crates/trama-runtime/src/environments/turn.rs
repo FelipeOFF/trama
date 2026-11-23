@@ -17,7 +17,7 @@ use trama_core::{CheckoutId, ContentBlock, Role, Turn};
 use trama_db::TurnEnvironments as Recorded;
 use trama_remote_protocol::{SearchParams, SearchResult, method};
 
-use super::{Connection, EnvironmentName, LOCAL_MACHINE, TurnEnvironment};
+use super::{Connection, EnvironmentName, LOCAL_MACHINE, SERVER_NAME, TurnEnvironment};
 use crate::round::TurnContext;
 use crate::{Runtime, RuntimeError, TurnEvent};
 
@@ -32,6 +32,20 @@ const PATCH_BEGIN: &str = "*** Begin Patch";
 
 /// A etiqueta do bloco do turno, como o `<execution-environment>` da referência.
 const BLOCK_TAG: &str = "execution-environment";
+
+/// As tools do `trama-env` que o bloco de um turno ACP cita.
+const SERVER_TOOLS: &str = "`read_file`, `list_directory`, `grep`, `edit_file` and `terminal`";
+
+/// Como quem roda o turno alcança os ambientes dele.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reach {
+    /// Pelas tools do turno de provider, com o parâmetro `environment`.
+    Tools,
+    /// Pelas tools do servidor MCP `trama-env`, num turno ACP.
+    Server,
+    /// Pelo `ssh_config` do turno e pelo `docker exec`, num turno ACP sem o `trama-env`.
+    Shell,
+}
 
 /// As tools que rodam sempre na instância, que o bloco cita.
 const LOCAL_TOOLS: &str =
@@ -172,11 +186,28 @@ impl TurnEnvironments {
     /// O bloco do turno: os ambientes, o principal, a falta de sandbox nos remotos e a
     /// divergência de branch da conferência.
     pub fn block(&self) -> String {
-        let mut block = format!(
-            "<{BLOCK_TAG}>\nThe environments of this turn, which the `{PARAMETER}` parameter of \
-             `read_file`, `list_directory`, `grep`, `edit_file`, `apply_patch` and `terminal` \
-             accepts:\n"
-        );
+        self.block_by(Reach::Tools)
+    }
+
+    /// O bloco do turno para quem alcança os ambientes por `reach`: o mesmo do turno de provider,
+    /// com a frase que diz como cada ambiente é alcançado.
+    pub(crate) fn block_by(&self, reach: Reach) -> String {
+        let intro = match reach {
+            Reach::Tools => format!(
+                "The environments of this turn, which the `{PARAMETER}` parameter of \
+                 `read_file`, `list_directory`, `grep`, `edit_file`, `apply_patch` and `terminal` \
+                 accepts:"
+            ),
+            Reach::Server => format!(
+                "The environments of this turn, which the `{PARAMETER}` parameter of the \
+                 {SERVER_TOOLS} tools of the `{SERVER_NAME}` MCP server accepts:"
+            ),
+            Reach::Shell => {
+                "The environments of this turn, which the commands in this turn's prompt reach:"
+                    .to_owned()
+            }
+        };
+        let mut block = format!("<{BLOCK_TAG}>\n{intro}\n");
         for environment in self.accepted() {
             let main = if environment == self.principal() {
                 " (main)"
@@ -191,13 +222,21 @@ impl TurnEnvironments {
             };
             let _ = writeln!(block, "- {}{main}: {what}", shown(&environment));
         }
-        let _ = writeln!(
-            block,
-            "Without `{PARAMETER}`, a tool runs in {}, the main environment. {LOCAL_TOOLS} \
-             always run on {}.",
-            shown(&self.principal()),
-            shown(&TurnEnvironment::Local),
-        );
+        let local = shown(&TurnEnvironment::Local);
+        let principal = shown(&self.principal());
+        let _ = match reach {
+            Reach::Tools => writeln!(
+                block,
+                "Without `{PARAMETER}`, a tool runs in {principal}, the main environment. \
+                 {LOCAL_TOOLS} always run on {local}.",
+            ),
+            Reach::Server => writeln!(
+                block,
+                "Without `{PARAMETER}`, a `{SERVER_NAME}` tool runs in {principal}, the main \
+                 environment. Your own tools always run on {local}.",
+            ),
+            Reach::Shell => writeln!(block, "Your own tools always run on {local}."),
+        };
         for divergence in &self.divergences {
             let _ = writeln!(block, "{divergence}");
         }
@@ -206,6 +245,26 @@ impl TurnEnvironments {
             "This notice supersedes earlier {BLOCK_TAG} notices.\n</{BLOCK_TAG}>"
         );
         block
+    }
+
+    /// Os ambientes remotos citados que conectaram, com a conexão de cada um, na ordem do prompt.
+    pub(crate) fn connected(&self) -> Vec<(EnvironmentName, Arc<Connection>)> {
+        self.remotes()
+            .filter_map(|name| match self.connections.get(name.as_str()) {
+                Some(Ok(connection)) => Some((name.clone(), Arc::clone(connection))),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Os remotos citados, como o modelo os escreve.
+    pub(crate) fn cited_remotes(&self) -> String {
+        let remotes: Vec<TurnEnvironment> = self
+            .remotes()
+            .cloned()
+            .map(TurnEnvironment::Named)
+            .collect();
+        listed(&remotes)
     }
 
     fn remote_line(&self, name: &EnvironmentName) -> String {
@@ -420,12 +479,32 @@ pub async fn opened(context: &TurnContext) -> Result<(), RuntimeError> {
             });
         }
     }
-    let (thread, turn) = (context.turn.thread_id, context.turn.id);
-    let block = environments.block();
+    let sent = send_block(
+        &context.inner,
+        &context.turn,
+        environments,
+        environments.block(),
+    )
+    .await?;
+    if sent {
+        tracing::debug!(turn = %context.turn.id, "the turn sent a new environment block");
+    }
+    Ok(())
+}
+
+/// Grava o bloco que vale no turno e diz se ele vai ao modelo: só quando muda o que valia antes,
+/// numa mensagem do turno. Sem bloco anterior na thread, vale o de um turno só no
+/// `@localmachine`, que o system prompt já diz. Um turno que já gravou o bloco não o manda de novo.
+pub async fn send_block(
+    inner: &crate::runtime::Inner,
+    turn: &Turn,
+    environments: &TurnEnvironments,
+    block: String,
+) -> Result<bool, RuntimeError> {
+    let (thread, turn) = (turn.thread_id, turn.id);
     let baseline = TurnEnvironments::default().block();
     let recorded = environments.recorded(Some(block.clone()));
-    let sent = context
-        .inner
+    inner
         .db
         .write(thread, move |db, version| {
             if db
@@ -447,11 +526,7 @@ pub async fn opened(context: &TurnContext) -> Result<(), RuntimeError> {
             db.record_turn_environments(turn, &recorded)?;
             Ok(changed)
         })
-        .await?;
-    if sent {
-        tracing::debug!(%turn, "the turn sent a new environment block");
-    }
-    Ok(())
+        .await
 }
 
 /// Na primeira rodada depois de uma compactação da thread (nativa, de resumo ou do Jev): o
