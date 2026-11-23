@@ -3,6 +3,7 @@
 //! O `trama-core` não lê disco nem rede: quem persiste é o `trama-db`. O único contato com o
 //! ambiente é o relógio do sistema, isolado atrás de [`Clock`] para os testes poderem trocá-lo.
 
+pub mod cache;
 pub mod compaction;
 pub mod evolution;
 pub mod external;
@@ -20,8 +21,14 @@ pub mod thread;
 pub mod time;
 pub mod tree;
 pub mod turn;
+pub mod usage;
 pub mod workspace;
 
+pub use cache::{
+    CacheBaseline, CacheBaselineKind, CacheEvent, CacheEventKind, CacheHistory, CacheParameter,
+    CacheParameters, CachePrint, CacheReason, CacheRelationship, CacheRequest, MessageChange,
+    NamedHash,
+};
 pub use compaction::{
     Compaction, CompactionContent, CompactionMethod, NativeCompaction, RemovedCall, TruncatedCall,
 };
@@ -45,7 +52,10 @@ pub use time::FixedClock;
 pub use time::{Clock, SystemClock, Timestamp};
 pub use tree::{FileKind, Timeline, Tree};
 pub use turn::{
-    FailureCategory, InvalidTransition, ModelRef, StopReason, TokenUsage, Turn, TurnLease,
-    TurnState,
+    FailureCategory, InvalidTransition, ModelRef, StopReason, Turn, TurnLease, TurnState,
+};
+pub use usage::{
+    AgentUsage, CacheTtl, CacheWriteSplit, ModelTokenCount, PricingTier, Purpose, TokenUsage,
+    bare_model,
 };
 pub use workspace::{Availability, Checkout, Identity, NotInCheckout, Repository, Vcs, Workspace};

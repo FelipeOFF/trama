@@ -112,9 +112,36 @@ _Avoid_: Contexto, memória
 **Quebra de cache**:
 Um request que deveria reaproveitar o cache do prompt e não reaproveitou nada, porque o começo da conversa mudou ou o tempo do cache passou. Trocar de modelo não é quebra.
 
+**Falta esperada de cache**:
+Um request sem cache para ler porque a thread trocou de modelo ou foi compactada. Fica no transcript como a quebra, sem aviso.
+
+**Impressão de cache**:
+O que o registro de uso guarda de cada request de conversa para comparar com o seguinte: nomes e hashes das tools, das seções do system prompt e das mensagens, e os parâmetros, sem nenhum texto do request.
+_Avoid_: Fingerprint, assinatura
+
 **Redaction**:
-A troca de um segredo por um marcador (`[redacted:NOME]`) antes de o texto chegar ao modelo, ao transcript ou à tela. O valor redigido não é guardado.
+A troca de um segredo por um marcador de redação antes de o texto chegar ao modelo, ao transcript ou à tela: `[redacted:NOME]` para um valor com nome, `[redacted:<tipo>]` para um trecho achado por um padrão de token e `[redacted]` para um valor sem nome, como a credencial de um provider num aviso de hook. O valor redigido não é guardado.
 _Avoid_: Mascaramento, censura
+
+**Marcador de redação**:
+O texto que fica no lugar de um segredo redigido, numa das três formas da Redaction. Nas tools de arquivo, um marcador que o modelo copia de uma leitura redigida volta ao valor que esconde.
+_Avoid_: Marcador (sozinho, que se confunde com o Marcador do checkout), placeholder
+
+**Valor com nome**:
+Um segredo que a Redaction conhece pelo nome, de uma fonte da redação, e troca por `[redacted:NOME]`, com pelo menos 8 caracteres.
+_Avoid_: Segredo conhecido
+
+**Padrão de token**:
+Uma regex com um tipo, embutida ou de `redaction.patterns`, cujos trechos a Redaction troca por `[redacted:<tipo>]`, sem cadastro.
+_Avoid_: Regra, detector
+
+**Fonte da redação**:
+De onde vêm os valores com nome: o cofre, os arquivos do checkout, o ambiente do processo e os arquivos de credencial da pasta home, cada uma desligável em `redaction.sources`.
+_Avoid_: Provedor de segredos
+
+**Leitura redigida**:
+O texto de um arquivo como as tools de arquivo o mostram, com cada marcador ligado à ocorrência do valor que ele esconde, só na memória, para uma edição com o marcador gravar o valor.
+_Avoid_: Visão mascarada
 
 **Uso diário**:
 Quanto a pessoa gastou com cada modelo em cada dia do fuso dela: requests, tokens e leituras do cache, de turnos e de pedidos auxiliares.

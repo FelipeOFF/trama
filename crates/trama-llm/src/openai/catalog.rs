@@ -98,15 +98,53 @@ const UP_TO_MAX: &[Effort] = &[
 /// Os níveis de `low` a `xhigh`, dos gpt-5.5 e 5.4.
 const UP_TO_XHIGH: &[Effort] = &[Effort::Low, Effort::Medium, Effort::High, Effort::XHigh];
 
+/// Os modelos da tabela fixa, com os níveis, o esforço padrão e a janela de contexto. É também o
+/// catálogo embutido da `OpenAI`, que os preços embutidos cobrem.
+pub const FIXED: [FixedModel; 6] = [
+    FixedModel::new("gpt-5.6-sol", UP_TO_MAX, Effort::Low, 372_000),
+    FixedModel::new("gpt-5.6-terra", UP_TO_MAX, Effort::Medium, 372_000),
+    FixedModel::new("gpt-5.6-luna", UP_TO_MAX, Effort::Medium, 372_000),
+    FixedModel::new("gpt-5.5", UP_TO_XHIGH, Effort::Medium, 272_000),
+    FixedModel::new("gpt-5.4", UP_TO_XHIGH, Effort::Medium, 272_000),
+    FixedModel::new("gpt-5.4-mini", UP_TO_XHIGH, Effort::Medium, 272_000),
+];
+
+/// Um modelo da tabela fixa.
+#[derive(Debug, Clone, Copy)]
+pub struct FixedModel {
+    pub id: &'static str,
+    /// Os níveis de esforço que o modelo aceita.
+    pub efforts: &'static [Effort],
+    pub default_effort: Effort,
+    /// A janela de contexto, em tokens.
+    pub context_window: u64,
+}
+
+impl FixedModel {
+    const fn new(
+        id: &'static str,
+        efforts: &'static [Effort],
+        default_effort: Effort,
+        context_window: u64,
+    ) -> Self {
+        Self {
+            id,
+            efforts,
+            default_effort,
+            context_window,
+        }
+    }
+}
+
 /// As capacidades fixas dos modelos que a referência conhece pelo id, que valem mesmo com o
 /// catálogo dizendo outra coisa.
 pub fn fixed(id: &str) -> Option<Model> {
-    let (efforts, default, context) = match id {
-        "gpt-5.6-sol" => (UP_TO_MAX, Effort::Low, 372_000),
-        "gpt-5.6-terra" | "gpt-5.6-luna" => (UP_TO_MAX, Effort::Medium, 372_000),
-        "gpt-5.5" | "gpt-5.4" | "gpt-5.4-mini" => (UP_TO_XHIGH, Effort::Medium, 272_000),
-        _ => return None,
-    };
+    let &FixedModel {
+        efforts,
+        default_effort: default,
+        context_window: context,
+        ..
+    } = FIXED.iter().find(|fixed| fixed.id == id)?;
     Some(Model {
         context_window: Some(context),
         thinking: ThinkingMode::Adaptive,

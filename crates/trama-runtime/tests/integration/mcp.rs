@@ -292,15 +292,28 @@ async fn a_long_text_is_retained_in_pages_of_read_tool_output() {
 
 /// A seção dos servidores MCP no `system` do request de número `index`.
 fn mcp_section(server: &TestServer, index: usize) -> String {
-    let system = server.requests()[index].json()["system"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let system = common::system_text(&server.requests()[index].json()).unwrap();
     let start = system
         .find("## MCP servers\n")
         .expect("o system não tem a seção do MCP");
     let end = system.find("\n\n## Environment\n").unwrap();
     system[start..end].to_owned()
+}
+
+/// O `system` do request de número `index`, como foi no corpo.
+fn raw_system(server: &TestServer, index: usize) -> String {
+    server.requests()[index].json()["system"].to_string()
+}
+
+/// A seção dos servidores MCP com estes nomes configurados, que não diz o estado de nenhum.
+fn configured(names: &[&str]) -> String {
+    let lines: Vec<String> = names.iter().map(|name| format!("- `{name}`")).collect();
+    format!(
+        "## MCP servers\n\nThese MCP servers are configured for this thread:\n{}\n\nFind a \
+         server's tools with `search_mcp_tools`, then call one with `invoke_mcp_tool`. Both say \
+         when a server is still connecting or unavailable.",
+        lines.join("\n")
+    )
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -338,27 +351,27 @@ async fn the_server_connects_without_holding_the_first_request_and_the_search_wa
         .unwrap();
     finish(second).await;
 
-    assert_eq!(
-        mcp_section(&server, 0),
-        "## MCP servers\n\nThe MCP servers are still connecting. `search_mcp_tools` waits for \
-         them before it searches."
-    );
     let (content, _) = result(&server, 1);
     assert!(content.contains("### `fake__echo`"), "{content}");
-    assert_eq!(
-        mcp_section(&server, 2),
-        "## MCP servers\n\nThese MCP servers are connected:\n- `fake`\n\nFind a server's tools \
-         with `search_mcp_tools`, then call one with `invoke_mcp_tool`."
-    );
+    assert_eq!(mcp_section(&server, 0), configured(&["fake"]));
+    // A primeira rodada sai antes do `initialize`, a segunda depois, e o turno seguinte com o
+    // servidor pronto: o prefixo é o mesmo nas três.
+    assert_eq!(raw_system(&server, 0), raw_system(&server, 1));
+    assert_eq!(raw_system(&server, 0), raw_system(&server, 2));
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_server_that_fails_to_connect_is_reported_and_then_none_is_available() {
+async fn a_server_that_fails_to_connect_is_reported_and_the_prompt_stays_the_same() {
     let server = TestServer::start().await;
     calls(&server, "search_mcp_tools", &json!({"query": "echo"}));
     server.reply(done());
-    let fake = FakeServer::new().exiting_at_start(3);
-    let env = declared(&server, &fake, json!({})).await;
+    let good = FakeServer::new().tool("echo", "Echoes the text.", echo_schema());
+    let bad = FakeServer::new().exiting_at_start(3);
+    let env = Env::new(&server).await;
+    instance_settings(
+        &env.instance(),
+        &json!({"mcp": {"servers": {"fake": bad.entry(), "bom": good.entry()}}}),
+    );
 
     let handle = env.start("Busque").await;
     let thread = handle.thread();
@@ -374,16 +387,142 @@ async fn a_server_that_fails_to_connect_is_reported_and_then_none_is_available()
 
     let (content, is_error) = result(&server, 1);
     assert!(!is_error);
+    assert!(content.contains("### `bom__echo`"), "{content}");
     assert!(
-        content.starts_with(
-            "No MCP tool matches `echo`.\n\nServer `fake` is unavailable: it failed to connect: "
-        ),
+        content.contains("\n\nServer `fake` is unavailable: it failed to connect: "),
         "{content}"
     );
     assert!(content.contains("fake server exits at start"), "{content}");
+    assert_eq!(mcp_section(&server, 0), configured(&["bom", "fake"]));
+    assert_eq!(raw_system(&server, 0), raw_system(&server, 2));
+}
+
+/// A regra do M5: nenhuma seção do system prompt depende de timing ou de estado de runtime.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_system_prompt_ignores_the_clock_and_the_state_of_the_servers() {
+    let server = TestServer::start().await;
+    server.reply(done());
+    calls(&server, "search_mcp_tools", &json!({"query": ""}));
+    server.reply(done());
+    let fake = FakeServer::new()
+        .tool("echo", "Echoes the text.", echo_schema())
+        .gated();
+    let env = declared(&server, &fake, json!({})).await;
+
+    // O primeiro turno sai com o servidor conectando; a busca do segundo espera ele ficar pronto,
+    // e o terceiro sai com ele pronto, horas depois.
+    let handle = env.start("Oi").await;
+    let thread = handle.thread();
+    finish(handle).await;
+    fake.open_gate();
+    for prompt in ["Busque", "De novo"] {
+        env.clock.advance(3 * 60 * 60 * 1000);
+        let next = env
+            .runtime
+            .prompt_thread(thread, trama_runtime::Prompt::text(prompt))
+            .await
+            .unwrap()
+            .started()
+            .unwrap();
+        finish(next).await;
+    }
+
+    let (content, _) = result(&server, 2);
+    assert!(content.contains("### `fake__echo`"), "{content}");
+    assert_eq!(raw_system(&server, 0), raw_system(&server, 1));
+    assert_eq!(raw_system(&server, 0), raw_system(&server, 3));
+}
+
+/// O modelo chama a tool `name` com `input`, sem terminar depois.
+fn asks(server: &TestServer, name: &str, input: &Value) {
+    server.reply(Reply::sse(
+        message_start("msg_1", 10)
+            + &tool_use_block(0, "toolu_1", name, input)
+            + &message_end("tool_use", 5),
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_search_and_the_call_say_which_servers_still_connect_and_which_are_unavailable() {
+    let server = TestServer::start().await;
+    calls(&server, "search_mcp_tools", &json!({"query": ""}));
+    asks(
+        &server,
+        "invoke_mcp_tool",
+        &json!({"tool_id": "cai__morre", "arguments": {}}),
+    );
+    asks(&server, "search_mcp_tools", &json!({"query": ""}));
+    asks(
+        &server,
+        "invoke_mcp_tool",
+        &json!({"tool_id": "cai__echo", "arguments": {"text": "oi"}}),
+    );
+    calls(
+        &server,
+        "invoke_mcp_tool",
+        &json!({"tool_id": "fora__echo", "arguments": {"text": "oi"}}),
+    );
+    let reconnecting = FakeServer::new()
+        .tool_replying("morre", json!({"exit": 1}))
+        .tool("echo", "Echoes the text.", echo_schema())
+        .gated();
+    reconnecting.open_gate();
+    let down = FakeServer::new().exiting_at_start(3);
+    let env = Env::new(&server).await;
+    let servers = json!({"cai": reconnecting.entry(), "fora": down.entry()});
+    instance_settings(&env.instance(), &json!({"mcp": {"servers": servers}}));
+
+    let handle = env.start("Busque").await;
+    let thread = handle.thread();
+    finish(handle).await;
+    // A reconexão do `cai` fica presa no portão, e cada tentativa desiste depois de 1 s: a busca
+    // e a chamada esperam esse prazo e o acham ainda conectando.
+    reconnecting.close_gate();
+    instance_settings(
+        &env.instance(),
+        &json!({"mcp": {"servers": servers, "connect_timeout_ms": 1_000, "max_reconnects": 50}}),
+    );
+    let second = env
+        .runtime
+        .prompt_thread(thread, trama_runtime::Prompt::text("De novo"))
+        .await
+        .unwrap()
+        .started()
+        .unwrap();
+    finish(second).await;
+
+    let (first, _) = result(&server, 1);
+    assert!(first.contains("### `cai__echo`"), "{first}");
+    let (lost, _) = result(&server, 3);
+    assert!(
+        lost.starts_with("MCP server cai closed the connection"),
+        "{lost}"
+    );
+    let (search, is_error) = result(&server, 4);
+    assert!(!is_error);
+    assert!(
+        search.starts_with(
+            "No MCP tools are available.\n\nServer `cai` is still connecting: search again in a \
+             moment to see its tools.\n\nServer `fora` is unavailable: it failed to connect: "
+        ),
+        "{search}"
+    );
     assert_eq!(
-        mcp_section(&server, 2),
-        "## MCP servers\n\nNo MCP servers are currently available."
+        result(&server, 5),
+        (
+            "MCP server cai is still connecting; call the tool again in a moment.".to_owned(),
+            true
+        )
+    );
+    let (unavailable, is_error) = result(&server, 6);
+    assert!(is_error);
+    assert!(
+        unavailable.starts_with("MCP server fora is not connected: it failed to connect: "),
+        "{unavailable}"
+    );
+    assert!(
+        unavailable.contains("fake server exits at start"),
+        "{unavailable}"
     );
 }
 
@@ -425,10 +564,7 @@ async fn with_mcp_disabled_no_server_connects_and_the_model_has_no_mcp_tool() {
     finish(env.start("Oi").await).await;
 
     assert!(!offered(&server, 0).iter().any(|name| name.contains("mcp")));
-    let system = server.requests()[0].json()["system"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let system = common::system_text(&server.requests()[0].json()).unwrap();
     assert!(!system.contains("## MCP servers"), "{system}");
     assert_eq!(fake.launches(), Vec::<Value>::new());
 }

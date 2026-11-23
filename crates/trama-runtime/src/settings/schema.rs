@@ -3,8 +3,9 @@
 //! confere cada arquivo de settings contra ele ao ler.
 //!
 //! O schema é um JSON Schema 2020-12 restrito às palavras que o Trama confere: `type`, `enum`,
-//! `properties`, `additionalProperties`, `items`, `minimum` e `$ref` para `#/$defs/<nome>`, mais
-//! as anotações. Um schema com outra palavra é recusado, para a conferência do Trama não divergir
+//! `properties`, `additionalProperties`, `propertyNames`, `required`, `items`, `minimum`,
+//! `pattern`, `format` só com `regex` ou `date`, `not` e `$ref` para `#/$defs/<nome>`, mais as anotações. O `pattern` usa a sintaxe do
+//! crate `regex` do Rust, e a anotação `x-form` diz em palavras a forma que ele pede. Um schema com outra palavra é recusado, para a conferência do Trama não divergir
 //! da de um editor. Cada objeto declara `additionalProperties`, e as chaves de primeiro nível
 //! declaram o escopo em `x-scope`: `instance`, só no arquivo da instância (H46), ou
 //! `instance_and_workspace`. Um objeto com `x-unknown: "block"`, como os eventos, os grupos e os
@@ -17,7 +18,9 @@
 use std::path::Path;
 use std::sync::LazyLock;
 
+use regex::Regex;
 use serde_json::{Map, Value};
+use trama_core::redaction::Pattern;
 use trama_hooks::Provenance;
 
 use super::SettingsError;
@@ -26,16 +29,23 @@ use super::SettingsError;
 pub const SCHEMA: &str = include_str!("../../../../settings.schema.json");
 
 /// As palavras que só anotam o schema, sem conferir nada.
-const ANNOTATIONS: [&str; 8] = [
+const ANNOTATIONS: [&str; 9] = [
     "$schema",
     "$id",
     "title",
     "description",
     "default",
     "x-default",
+    "x-form",
     "x-key",
     "x-unknown",
 ];
+
+/// O único `format` que o Trama confere: uma expressão regular que compila.
+const REGEX_FORMAT: &str = "regex";
+
+/// O `format` de uma data local `AAAA-MM-DD` que existe no calendário, como no JSON Schema.
+const DATE_FORMAT: &str = "date";
 
 /// Os tipos do JSON Schema.
 const TYPES: [&str; 7] = [
@@ -225,10 +235,69 @@ fn mismatch(node: &Value, value: &Value) -> Option<String> {
         return Some(format!("precisa ser {}", names.join(" ou ")));
     }
     let minimum = node.get("minimum").and_then(Value::as_f64);
-    match (minimum, value.as_f64()) {
-        (Some(minimum), Some(number)) if number < minimum => {
-            Some(format!("precisa ser no mínimo {}", text(&node["minimum"])))
+    if let (Some(minimum), Some(number)) = (minimum, value.as_f64())
+        && number < minimum
+    {
+        return Some(format!("precisa ser no mínimo {}", text(&node["minimum"])));
+    }
+    if let Some(refused) = node.get("not")
+        && mismatch(refused, value).is_none()
+    {
+        return Some(refusal(refused));
+    }
+    if let Some(text) = value.as_str() {
+        return text_mismatch(node, text);
+    }
+    if let (Some(Value::Array(required)), Value::Object(members)) = (node.get("required"), value) {
+        return required
+            .iter()
+            .filter_map(Value::as_str)
+            .find(|name| !members.contains_key(*name))
+            .map(|name| format!("falta a chave `{name}`"));
+    }
+    None
+}
+
+/// Por que um valor que o schema do `not` aceita não serve: os valores do `enum` dele são
+/// reservados.
+fn refusal(refused: &Value) -> String {
+    match refused.get("enum").and_then(Value::as_array) {
+        Some(values) => {
+            let names: Vec<String> = values
+                .iter()
+                .filter(|value| !value.is_null())
+                .map(|value| format!("`{}`", text(value)))
+                .collect();
+            let listed = match names.split_last() {
+                Some((last, [])) => last.clone(),
+                Some((last, rest)) => format!("{} ou {last}", rest.join(", ")),
+                None => String::new(),
+            };
+            format!("não pode ser {listed}, que são reservados")
         }
+        None => "não vale".to_owned(),
+    }
+}
+
+/// Por que o texto não serve ao `pattern` ou ao `format` do nó, se não serve.
+fn text_mismatch(node: &Value, text: &str) -> Option<String> {
+    if let Some(pattern) = node.get("pattern").and_then(Value::as_str)
+        && !Regex::new(pattern).is_ok_and(|regex| regex.is_match(text))
+    {
+        let form = node.get("x-form").and_then(Value::as_str).map_or_else(
+            || format!("casar com `{pattern}`"),
+            |form| format!("ser {form}"),
+        );
+        return Some(format!("precisa {form}"));
+    }
+    match node.get("format").and_then(Value::as_str) {
+        Some(REGEX_FORMAT) => Pattern::check_regex(text)
+            .err()
+            .map(|error| error.to_string()),
+        Some(DATE_FORMAT) => text
+            .parse::<jiff::civil::Date>()
+            .is_err()
+            .then(|| "precisa ser uma data que existe no calendário".to_owned()),
         _ => None,
     }
 }
@@ -308,6 +377,15 @@ impl Check<'_> {
 
     fn members(&mut self, node: &Value, members: &Map<String, Value>) {
         for (name, value) in members {
+            if let Some(message) = node
+                .get("propertyNames")
+                .and_then(|names| mismatch(names, &Value::String(name.clone())))
+            {
+                self.path.push(name.clone());
+                self.problem(format!("o nome {message}"));
+                self.path.pop();
+                continue;
+            }
             let Some(child) = member(node, name) else {
                 if !blocks(node) {
                     self.unknown(node, name);
@@ -396,7 +474,9 @@ impl Lint<'_> {
         match keyword {
             "$ref" => self.reference(value, at),
             "additionalProperties" if value == &Value::Bool(false) => Ok(()),
-            "items" | "additionalProperties" => self.node(value, at, false),
+            "items" | "additionalProperties" | "propertyNames" | "not" => {
+                self.node(value, at, false)
+            }
             "properties" => self.properties(value, at),
             _ => match leaf(keyword, value) {
                 Some(true) => Ok(()),
@@ -434,6 +514,17 @@ fn leaf(keyword: &str, value: &Value) -> Option<bool> {
         "type" => Some(types_of(value).all(|name| TYPES.contains(&name))),
         "enum" => Some(value.is_array()),
         "minimum" => Some(value.is_number()),
+        "pattern" => Some(
+            value
+                .as_str()
+                .is_some_and(|pattern| Regex::new(pattern).is_ok()),
+        ),
+        "format" => Some(matches!(value.as_str(), Some(REGEX_FORMAT | DATE_FORMAT))),
+        "required" => Some(
+            value
+                .as_array()
+                .is_some_and(|names| names.iter().all(Value::is_string)),
+        ),
         "x-scope" => Some([INSTANCE, INSTANCE_AND_WORKSPACE].contains(&text(value).as_str())),
         _ => None,
     }

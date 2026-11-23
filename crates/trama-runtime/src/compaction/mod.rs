@@ -8,9 +8,15 @@
 //! settings, ele compacta antes do request em qualquer provider, e o método da referência só vale
 //! quando ele não compacta. Os requests seguintes partem do último marcador que o provider sabe
 //! ler; o transcript guardado fica inteiro.
+//!
+//! Nos providers sem compactação nativa, o resumo continua a conversa da rodada quando o cache do
+//! prompt está quente (J35). Em qualquer provider, a `compaction.avoid_long_context` compacta
+//! antes do request que passaria do limiar de contexto longo do preço do modelo (J42); nos de
+//! compactação nativa, pelo resumo, para que esse request não saia.
 
 mod hooks;
 mod jev;
+mod settings;
 mod summary;
 mod trigger;
 mod view;
@@ -19,19 +25,22 @@ use std::future::Future;
 use std::pin::Pin;
 
 use trama_core::{
-    Compaction, CompactionContent, CompactionMethod, Message, MessageId, Role, TokenUsage, Turn,
-    TurnState,
+    CacheHistory, CacheRelationship, CacheRequest, Compaction, CompactionContent, CompactionMethod,
+    Message, MessageId, Purpose, Role, TokenUsage, Turn, TurnState,
 };
 use trama_db::Transcript;
 use trama_llm::{CancellationToken, Model, Request};
 
 use crate::model::TurnModel;
+use crate::pricing;
 use crate::provider_turn::added;
 use crate::round::{RoundEnd, TurnContext};
 use crate::session;
+use crate::usage::{self, Requested};
 use crate::{RuntimeError, TurnEvent};
 
-pub use jev::{CompactionSettings, JEV_SETTING, Jev, METHOD_SETTING};
+pub use jev::{JEV_SETTING, Jev};
+pub use settings::{CompactionSettings, METHOD_SETTING, SummaryRequest};
 pub use summary::{Summary, fitted};
 pub use view::View;
 
@@ -63,6 +72,11 @@ impl NativeApi {
             _ => None,
         }
     }
+
+    /// Se o provider compacta pela API em algum modelo: a Anthropic, a `OpenAI` e o `ChatGPT`.
+    fn in_provider(provider: &str) -> bool {
+        matches!(provider, "anthropic" | "openai" | "chatgpt")
+    }
 }
 
 /// O que um [`Method`] devolve.
@@ -73,6 +87,9 @@ pub type Pending<'a> = Pin<Box<dyn Future<Output = Compacted> + Send + 'a>>;
 pub trait Method: Send + Sync {
     /// Como o marcador do método é chamado.
     fn method(&self) -> CompactionMethod;
+
+    /// Como o registro de uso guarda o que o método pede no turno.
+    fn billed(&self, turn: &Turn) -> Billed;
 
     /// Compacta as mensagens do job.
     fn compact<'a>(&'a self, job: Job<'a>) -> Pending<'a>;
@@ -90,22 +107,49 @@ pub struct Job<'a> {
     pub cancel: &'a CancellationToken,
     /// As instruções dos hooks `PreCompact` para o resumo.
     pub instructions: Option<&'a str>,
+    /// O pedido de resumo que continua a conversa da rodada, quando o cache está quente e ela
+    /// cabe com o pedido (J35); sem ele, o resumo vai pelo transcript.
+    pub conversation: Option<Request>,
+    /// O limiar de contexto longo que o pedido de resumo não passa, com a
+    /// [`settings::AVOID_LONG_CONTEXT_SETTING`] (J42).
+    pub long_context: Option<u64>,
 }
 
-/// Como uma compactação terminou.
+/// Para que serve e por onde sai o que um [`Method`] pede, no registro de uso (J24).
+pub struct Billed {
+    pub purpose: Purpose,
+    /// O provider pelo qual os requests saem.
+    pub access_provider: String,
+    /// O vendor do modelo; sem ele, o dono pelo nome do modelo.
+    pub model_provider: Option<String>,
+    pub model: String,
+    /// Se o uso entra no uso do turno: o do modelo do turno entra, o de outro serviço não.
+    pub in_turn: bool,
+}
+
+/// Se os requests de uma compactação informaram o uso (J24).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Measured {
+    Yes,
+    /// Um request voltou sem uso, como uma resposta do Jev sem `usage`.
+    No,
+}
+
+/// Como uma compactação terminou. Cada variante traz o uso de cada request que o provider mediu.
 pub enum Compacted {
-    /// O conteúdo do marcador e o uso do que a compactação pediu ao modelo.
+    /// O conteúdo do marcador e se os requests informaram o uso.
     Done {
         content: CompactionContent,
-        usage: Option<TokenUsage>,
+        attempts: Vec<TokenUsage>,
+        measured: Measured,
     },
     /// A compactação não aconteceu: falhou ou, no Jev, não valeu.
     Failed {
         message: String,
-        usage: Option<TokenUsage>,
+        attempts: Vec<TokenUsage>,
     },
     /// O turno foi cancelado durante a compactação.
-    Cancelled { usage: Option<TokenUsage> },
+    Cancelled { attempts: Vec<TokenUsage> },
 }
 
 /// A compactação de um turno de provider.
@@ -117,6 +161,15 @@ pub struct Compactor {
     usable: Option<u64>,
     /// O Jev, quando as settings o põem no lugar do método da referência (H25).
     jev: Option<Jev>,
+    /// Se o resumo pode continuar a conversa da rodada (J35): o modo `conversation` num provider
+    /// sem compactação nativa.
+    continues: bool,
+    /// O limiar de contexto longo do preço do modelo, quando a
+    /// [`settings::AVOID_LONG_CONTEXT_SETTING`] o põe no gatilho (J42).
+    long_context: Option<u64>,
+    /// O request anterior do mesmo modelo na própria thread, que decide se o cache está quente
+    /// para o resumo continuar a conversa (J35).
+    previous: Option<CacheRequest>,
 }
 
 /// O request da rodada, pronto.
@@ -126,17 +179,42 @@ pub struct Prepared {
     pub through: Option<MessageId>,
     /// O uso da compactação feita antes do request.
     pub usage: Option<TokenUsage>,
+    /// Se uma compactação (resumo ou Jev) rodou antes do request nesta rodada: o que o modelo vê
+    /// mudou, e o turno reenvia o que depende dele, como o bloco de ambientes (J48).
+    pub compacted: bool,
+    /// Quantos marcadores de compactação a thread tem, com os desta rodada.
+    pub compactions: u32,
 }
 
 impl Compactor {
-    /// A compactação do turno no modelo: nativa quando o provider tem, e o resumo para quando ele
-    /// não tem ou quando a thread não cabe na janela; com o `jev`, o Jev antes deles.
-    pub fn for_turn(turn: &Turn, model: &TurnModel, jev: Option<Jev>) -> Self {
+    /// A compactação do turno no modelo pelas settings: nativa quando o provider tem, e o resumo
+    /// para quando ele não tem ou quando a thread não cabe na janela; com o Jev, o Jev antes deles.
+    pub fn for_turn(
+        context: &TurnContext,
+        model: &TurnModel,
+        settings: &CompactionSettings,
+        history: Option<&CacheHistory>,
+    ) -> Self {
+        let provider = &context.turn.model.provider_id;
+        let long_context = settings
+            .avoid_long_context
+            .then(|| {
+                pricing::long_context_threshold(
+                    &context.inner,
+                    provider,
+                    &context.turn.model.model_id,
+                )
+            })
+            .flatten();
         Self {
-            native: NativeApi::of(&turn.model.provider_id, &model.model),
+            native: NativeApi::of(provider, &model.model),
             compact_at: trigger::compact_at(&model.model),
             usable: trigger::usable_window(&model.model),
-            jev,
+            jev: settings.jev(context.inner.providers.credentials()),
+            continues: settings.summary_request == SummaryRequest::Conversation
+                && !NativeApi::in_provider(provider),
+            long_context,
+            previous: same_thread_previous(history),
         }
     }
 
@@ -209,8 +287,11 @@ impl Compactor {
         )
     }
 
-    /// Faz o resumo antes do request quando a thread não cabe na janela e, na referência sem
-    /// compactação nativa, quando o request chegou ao gatilho ou passou do limite de tamanho.
+    /// Faz o resumo antes do request quando a thread não cabe na janela e, na referência, quando
+    /// o request chegou ao gatilho ou passou do limite de tamanho num provider sem compactação
+    /// nativa, ou quando passaria do limiar de contexto longo com a
+    /// [`settings::AVOID_LONG_CONTEXT_SETTING`] em qualquer provider: a compactação nativa
+    /// rodaria dentro do request que passa do limiar (J42).
     async fn summary_pass(
         &self,
         context: &TurnContext,
@@ -220,7 +301,10 @@ impl Compactor {
         build: &Build<'_>,
     ) -> Result<Ran, RuntimeError> {
         let refit = !pass.size.fits(self.usable);
-        let due = refit || (reference && self.native.is_none() && self.reached(pass.size));
+        let due = refit
+            || (reference
+                && ((self.native.is_none() && self.reached(pass.size))
+                    || self.crosses_long_context(pass.size)));
         if !due {
             return Ok(Ran::Skipped);
         }
@@ -236,21 +320,67 @@ impl Compactor {
         Ok(ran)
     }
 
-    /// Se o request chegou ao gatilho ou passou do limite de tamanho.
+    /// Se o request chegou ao gatilho, passou do limite de tamanho ou, com a
+    /// [`settings::AVOID_LONG_CONTEXT_SETTING`], passaria do limiar de contexto longo.
     fn reached(&self, size: Size) -> bool {
-        size.oversized || self.compact_at.is_some_and(|at| size.tokens >= at)
+        size.oversized
+            || self.compact_at.is_some_and(|at| size.tokens >= at)
+            || self.crosses_long_context(size)
     }
 
-    /// O gatilho que o request pede à compactação nativa.
+    /// Se o request passaria do limiar de contexto longo que a
+    /// [`settings::AVOID_LONG_CONTEXT_SETTING`] põe no gatilho.
+    fn crosses_long_context(&self, size: Size) -> bool {
+        self.long_context.is_some_and(|limit| size.tokens > limit)
+    }
+
+    /// O gatilho que o request pede à compactação nativa: com a
+    /// [`settings::AVOID_LONG_CONTEXT_SETTING`], nunca acima do limiar de contexto longo, que fica no
+    /// gatilho mais baixo quando é menor que ele.
     fn native_trigger(&self, size: Size) -> Option<u64> {
-        if size.oversized {
+        let trigger = if size.oversized {
             Some(
                 self.compact_at
                     .map_or(OVERSIZED_TRIGGER, |at| at.min(OVERSIZED_TRIGGER)),
             )
         } else {
             self.compact_at
+        };
+        match self.long_context.map(|limit| limit.max(OVERSIZED_TRIGGER)) {
+            Some(limit) => Some(trigger.map_or(limit, |at| at.min(limit))),
+            None => trigger,
         }
+    }
+
+    /// O pedido de resumo que continua a conversa do request da rodada (J35), quando o resumo
+    /// pode continuá-la, o request pede cache, o request anterior do mesmo modelo na própria
+    /// thread deixou cache que ainda vale, e a conversa cabe na janela com o pedido.
+    fn conversation(
+        &self,
+        context: &TurnContext,
+        pass: &Pass,
+        instructions: Option<&str>,
+    ) -> Option<Request> {
+        if !self.continues || pass.request.prompt_cache.is_none() {
+            return None;
+        }
+        let now = context.inner.clock.now();
+        if !self
+            .previous
+            .as_ref()
+            .is_some_and(|previous| previous.warm_at(now, None))
+        {
+            return None;
+        }
+        summary::continued(
+            &pass.request,
+            &context.turn,
+            instructions,
+            summary::Room {
+                usable: self.usable,
+                long_context: self.long_context,
+            },
+        )
     }
 
     /// Compacta com o método as mensagens até o corte, grava o marcador e monta o request de novo
@@ -280,41 +410,73 @@ impl Compactor {
         if before.postponed {
             return Ok(Ran::Skipped);
         }
+        let conversation = if method.method() == CompactionMethod::Summary {
+            self.conversation(context, pass, before.instructions.as_deref())
+        } else {
+            None
+        };
+        let requested_ttl = conversation
+            .as_ref()
+            .and_then(|request| request.prompt_cache)
+            .map(|cache| cache.ttl);
         let job = Job {
             model,
             turn: &context.turn,
             messages: &compacted.messages,
             cancel: &context.cancel,
             instructions: before.instructions.as_deref(),
+            conversation,
+            long_context: self.long_context,
         };
-        let (ran, usage) = match method.compact(job).await {
-            Compacted::Done { content, usage } => {
-                let marker = record(context, through, content).await?;
+        let requested_at = context.inner.clock.now();
+        let (ran, attempts) = match method.compact(job).await {
+            Compacted::Done {
+                content,
+                attempts,
+                measured,
+            } => {
+                let marker = record(context, through, content, measured).await?;
                 hooks::after(context, &marker).await?;
                 pass.messages
                     .extend(session::after_compaction(context).await?);
                 pass.add(marker, self.native, build);
-                (Ran::Compacted, usage)
+                pass.compacted = true;
+                (Ran::Compacted, attempts)
             }
-            Compacted::Failed { message, usage } => (Ran::Failed(message), usage),
-            Compacted::Cancelled { usage } => (Ran::Cancelled, usage),
+            Compacted::Failed { message, attempts } => (Ran::Failed(message), attempts),
+            Compacted::Cancelled { attempts } => (Ran::Cancelled, attempts),
         };
-        pass.usage = added(pass.usage, usage);
+        let billed = method.billed(&context.turn);
+        let requested = Requested {
+            thread: Some(context.turn.thread_id),
+            round: Some(context.request_round()),
+            purpose: billed.purpose,
+            access_provider: billed.access_provider,
+            model_provider: billed.model_provider,
+            model: billed.model,
+            requested_ttl,
+            requested_at,
+        };
+        let spent = usage::record(&context.inner, requested, &attempts).await?;
+        if billed.in_turn {
+            pass.usage = added(pass.usage, spent);
+        }
         Ok(ran)
     }
 
     /// Grava o marcador da compactação nativa que a rodada recebeu, se ela terminou bem: com as
     /// tools pedidas ou o turno concluído, dispara o `PreCompact` e o `PostCompact` dela e deixa o
-    /// `SessionStart` dela para a rodada seguinte.
+    /// `SessionStart` dela para a rodada seguinte. Devolve se gravou um marcador: o que o modelo
+    /// vê mudou, e o turno reenvia o que depende dele, como o bloco de ambientes (J48).
     /// Numa rodada refeita, cancelada ou com falha, a compactação inacabada fica de fora.
     pub async fn finish_round(
         context: &TurnContext,
         compacted: Option<CompactionContent>,
         through: Option<MessageId>,
         end: &RoundEnd,
-    ) -> Result<(), RuntimeError> {
+    ) -> Result<bool, RuntimeError> {
         let (Some(content), Some(through)) = (compacted, through) else {
-            return Ok(());
+            return Ok(false);
         };
         let finished = matches!(
             end,
@@ -325,14 +487,16 @@ impl Compactor {
                 }
         );
         if finished {
-            let marker = record(context, through, content).await?;
+            let marker = record(context, through, content, Measured::Yes).await?;
             hooks::native(context, &marker).await?;
             context
                 .inner
                 .sessions
                 .mark_compacted(context.turn.thread_id);
+            Ok(true)
+        } else {
+            Ok(false)
         }
-        Ok(())
     }
 }
 
@@ -366,6 +530,8 @@ struct Pass {
     request: Request,
     size: Size,
     usage: Option<TokenUsage>,
+    /// Se uma compactação rodou nesta passada.
+    compacted: bool,
 }
 
 impl Pass {
@@ -382,6 +548,7 @@ impl Pass {
             compactions,
             request,
             usage: None,
+            compacted: false,
         }
     }
 
@@ -394,18 +561,26 @@ impl Pass {
 
     fn prepared(self, through: Option<MessageId>) -> Prepared {
         Prepared {
+            compactions: self.count(),
             request: Some(self.request),
             through,
             usage: self.usage,
+            compacted: self.compacted,
         }
     }
 
     fn cancelled(self, through: Option<MessageId>) -> Prepared {
         Prepared {
+            compactions: self.count(),
             request: None,
             through,
             usage: self.usage,
+            compacted: self.compacted,
         }
+    }
+
+    fn count(&self) -> u32 {
+        u32::try_from(self.compactions.len()).unwrap_or(u32::MAX)
     }
 }
 
@@ -430,6 +605,14 @@ impl Size {
             oversized: bytes > trigger::REQUEST_LIMIT_BYTES,
         }
     }
+}
+
+/// O request anterior do mesmo modelo na própria thread. O da thread mãe tem outro prefixo: com
+/// ele, o cache da filha está frio (J35).
+fn same_thread_previous(history: Option<&CacheHistory>) -> Option<CacheRequest> {
+    history
+        .filter(|history| history.relationship == CacheRelationship::SameThread)
+        .and_then(|history| history.same_model.clone())
 }
 
 /// As mensagens e os marcadores da thread, em ordem.
@@ -461,21 +644,34 @@ fn cut(messages: &[Message]) -> Option<usize> {
     messages.len().checked_sub(literal + 1)
 }
 
-/// Grava o marcador no turno e avisa quem acompanha o turno.
+/// Grava o marcador no turno, marcado sem uso quando um request da compactação voltou sem ele, e
+/// avisa quem acompanha o turno.
 async fn record(
     context: &TurnContext,
     through: MessageId,
     content: CompactionContent,
+    measured: Measured,
 ) -> Result<Compaction, RuntimeError> {
     let turn = context.turn.id;
     let method = content.method();
     let marker = context
         .inner
         .db
-        .write(context.turn.thread_id, move |db, version| {
-            db.record_compaction(turn, through, content.clone(), version)
+        .write(context.turn.thread_id, move |db, version| match measured {
+            Measured::Yes => db.record_compaction(turn, through, content.clone(), version),
+            Measured::No => {
+                db.record_compaction_without_usage(turn, through, content.clone(), version)
+            }
         })
         .await?;
     context.notify(TurnEvent::Compacted { method });
     Ok(marker)
 }
+
+#[cfg(test)]
+#[path = "long_context_tests.rs"]
+mod long_context_tests;
+
+#[cfg(test)]
+#[path = "previous_tests.rs"]
+mod previous_tests;

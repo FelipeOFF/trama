@@ -13,14 +13,16 @@ use std::sync::Arc;
 
 use serde::Deserialize;
 use serde_json::{Map, Value};
+use trama_core::CacheTtl;
 use trama_llm::chatgpt::ChatGptLogin;
 use trama_llm::copilot::{GitHub, Login};
-use trama_llm::credentials::{Credentials, ProviderId};
+use trama_llm::credentials::{Credentials, ProviderId, credential_env_vars};
 use trama_llm::custom::{CustomApi, CustomProvider, Preset};
 use trama_llm::grok::GrokLogin;
 use trama_llm::opencode::Plan;
 use trama_llm::{
-    Anthropic, Copilot, Gemini, Model, OpenAi, OpenCode, OpenRouter, Provider, anthropic,
+    Anthropic, Api, CacheMode, Copilot, Gemini, Model, OpenAi, OpenCode, OpenRouter, PromptCache,
+    Provider, anthropic,
 };
 
 use crate::model::{DEFAULT_MODEL, DEFAULT_PROVIDER, ModelSpec};
@@ -78,6 +80,30 @@ impl Builtin {
 
     fn from_id(id: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|builtin| builtin.id() == id)
+    }
+
+    /// O vendor dos modelos do provider, quando ele só serve os do próprio dono; `None` nos que
+    /// revendem modelos de outros, como o `OpenCode`, o Copilot e o `OpenRouter`.
+    const fn vendor(self) -> Option<&'static str> {
+        match self {
+            Self::Anthropic => Some("anthropic"),
+            Self::OpenAi | Self::ChatGpt => Some("openai"),
+            Self::Google => Some("google"),
+            Self::Grok => Some("xai"),
+            Self::Copilot | Self::OpenRouter | Self::OpenCodeGo | Self::OpenCodeZen => None,
+        }
+    }
+
+    /// Se o acesso é por assinatura, em que o custo é o equivalente em API (J22).
+    const fn is_subscription(self) -> bool {
+        match self {
+            Self::ChatGpt | Self::Copilot | Self::Grok | Self::OpenCodeGo => true,
+            Self::Anthropic
+            | Self::OpenAi
+            | Self::Google
+            | Self::OpenRouter
+            | Self::OpenCodeZen => false,
+        }
     }
 
     /// Se o provider aceita um pedido auxiliar, como o do título da thread (H19): todos menos a
@@ -287,7 +313,53 @@ struct Section {
     github_api_url: Option<String>,
     #[serde(default)]
     headers: BTreeMap<String, String>,
+    prompt_cache: Option<PromptCacheSection>,
 }
+
+/// O cache do prompt de um provider ou de um modelo nas settings.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PromptCacheSection {
+    ttl: Option<Ttl>,
+}
+
+/// O TTL do cache do prompt nas settings: o nome de um [`CacheTtl`], ou `off`, que desliga.
+#[derive(Debug, Clone, Copy)]
+struct Ttl(Option<CacheTtl>);
+
+/// O nome que desliga o cache do prompt.
+const OFF: &str = "off";
+
+impl<'de> Deserialize<'de> for Ttl {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let name = String::deserialize(deserializer)?;
+        if name == OFF {
+            return Ok(Self(None));
+        }
+        name.parse()
+            .map(|ttl| Self(Some(ttl)))
+            .map_err(serde::de::Error::custom)
+    }
+}
+
+impl Ttl {
+    const fn cache(self) -> Option<CacheTtl> {
+        self.0
+    }
+}
+
+/// O vendor dos modelos do provider embutido `id`, quando ele só serve os do próprio dono.
+pub fn own_vendor(id: &str) -> Option<&'static str> {
+    Builtin::from_id(id).and_then(Builtin::vendor)
+}
+
+/// Se o provider `id` é um embutido de acesso por assinatura (J22).
+pub fn is_subscription(id: &str) -> bool {
+    Builtin::from_id(id).is_some_and(Builtin::is_subscription)
+}
+
+/// A seção das settings com as opções de cada modelo, por `provider/model-id`.
+pub const MODELS_SECTION: &str = "models";
 
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -516,6 +588,16 @@ impl Providers {
         Arc::clone(&self.credentials)
     }
 
+    /// O que lê os valores das credenciais de provider, cada um com o nome do marcador: as
+    /// variáveis de credencial do ambiente com o nome delas, e os segredos guardados pelo
+    /// `trama auth login` com a variável do provider ou, sem ela, o nome dele. A leitura abre o
+    /// arquivo cifrado, que pode esperar o keychain: roda fora do runtime.
+    pub fn credential_values(&self) -> impl FnOnce() -> Vec<(String, String)> + Send + 'static {
+        let credentials = Arc::clone(&self.credentials);
+        let env = self.env.clone();
+        move || stored_and_environment(&credentials, &env)
+    }
+
     fn anthropic(&self, section: Section) -> Arc<dyn Provider> {
         let base_url = (self.env)(ANTHROPIC_BASE_URL)
             .filter(|url| !url.trim().is_empty())
@@ -623,12 +705,102 @@ impl Providers {
     }
 }
 
+/// O cache do prompt dos requests de conversa do `model` no provider `id` (J13, J14, J34), pelas
+/// settings: o TTL de `models.<id>.prompt_cache`, senão o de `providers.<id>.prompt_cache`, senão o
+/// padrão do provider.
+///
+/// Na Messages API, a Anthropic e os modelos Claude do `OpenCode` têm `1h` por padrão, e o Copilot
+/// e os custom em `messages` vêm desligados; num custom, o `5m` vai como marcador explícito na
+/// última mensagem. Na Responses, a `OpenAI`, o `ChatGPT` e os modelos GPT do `OpenCode` têm `1h`, e
+/// o Grok vem desligado. O `OpenRouter` tem `1h`. O Copilot fora da Messages, o Gemini e os outros
+/// custom ficam sem cache, com a setting ignorada.
+pub fn prompt_cache(
+    id: &str,
+    model: &Model,
+    settings: &Settings,
+) -> Result<Option<PromptCache>, RuntimeError> {
+    let section: Section = settings.get_at(&[SECTION, id])?.unwrap_or_default();
+    let messages = model.api == Some(Api::Messages);
+    let (default, custom) = match Builtin::from_id(id) {
+        Some(Builtin::Anthropic | Builtin::OpenAi | Builtin::ChatGpt | Builtin::OpenRouter) => {
+            (Some(CacheTtl::OneHour), false)
+        }
+        Some(Builtin::OpenCodeGo | Builtin::OpenCodeZen)
+            if matches!(model.api, Some(Api::Messages | Api::Responses)) =>
+        {
+            (Some(CacheTtl::OneHour), false)
+        }
+        Some(Builtin::Grok) => (None, false),
+        Some(Builtin::Copilot) if messages => (None, false),
+        None if section.preset.is_none() && matches!(section.api, Some(ApiName::Messages)) => {
+            (None, true)
+        }
+        _ => return Ok(None),
+    };
+    let key = format!("{id}/{}", model.id);
+    let of_model: Option<PromptCacheSection> =
+        settings.get_at(&[MODELS_SECTION, &key, "prompt_cache"])?;
+    let ttl = of_model
+        .and_then(|cache| cache.ttl)
+        .or_else(|| section.prompt_cache.and_then(|cache| cache.ttl))
+        .map_or(default, Ttl::cache);
+    Ok(ttl.map(|ttl| PromptCache {
+        ttl,
+        mode: if custom && ttl == CacheTtl::FiveMinutes {
+            CacheMode::Explicit
+        } else {
+            CacheMode::Top
+        },
+    }))
+}
+
+/// Se o request com o `cache` do `model` no provider `id` leva um marcador explícito de cache: a
+/// família Messages e o `OpenRouter` com o cache ligado (J36). A `prompt_cache_key` da Responses
+/// não é marcador.
+pub fn explicit_cache_marker(id: &str, model: &Model, cache: Option<PromptCache>) -> bool {
+    let responses = match Builtin::from_id(id) {
+        Some(Builtin::OpenAi | Builtin::ChatGpt | Builtin::Grok) => true,
+        Some(Builtin::OpenCodeGo | Builtin::OpenCodeZen) => model.api == Some(Api::Responses),
+        _ => false,
+    };
+    cache.is_some() && !responses
+}
+
 const fn custom_api(api: ApiName) -> CustomApi {
     match api {
         ApiName::ChatCompletions => CustomApi::ChatCompletions,
         ApiName::Responses => CustomApi::Responses,
         ApiName::Messages => CustomApi::Messages,
     }
+}
+
+/// As variáveis de credencial do ambiente e os segredos guardados, com o nome do marcador.
+fn stored_and_environment(credentials: &Credentials, env: &EnvLookup) -> Vec<(String, String)> {
+    let mut values: Vec<(String, String)> = credential_env_vars()
+        .filter_map(|variable| {
+            let value = env(variable)?;
+            Some((variable.to_owned(), value.trim().to_owned()))
+        })
+        .collect();
+    match credentials.stored_secrets() {
+        Ok(stored) => {
+            for (provider, secrets) in stored {
+                let name = provider
+                    .env_vars()
+                    .first()
+                    .map_or_else(|| provider.name().into_owned(), |var| (*var).to_owned());
+                values.extend(
+                    secrets
+                        .into_iter()
+                        .map(|secret| (name.clone(), secret.trim().to_owned())),
+                );
+            }
+        }
+        Err(error) => {
+            tracing::warn!(%error, "the stored provider credentials could not be read for redaction");
+        }
+    }
+    values
 }
 
 /// `provider` com o valor aplicado por `apply`, quando há um.
@@ -638,3 +810,7 @@ fn with<P>(provider: P, value: Option<String>, apply: impl FnOnce(P, String) -> 
         None => provider,
     }
 }
+
+#[cfg(test)]
+#[path = "providers_tests.rs"]
+mod tests;

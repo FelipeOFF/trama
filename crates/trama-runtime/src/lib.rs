@@ -112,6 +112,17 @@
 //!
 //! O crate é assíncrono, sobre tokio: o runtime precisa ser aberto e usado dentro de um runtime
 //! tokio.
+//!
+//! O `@` do prompt também cita ambientes e arquivos (J04, J30, J32). O nome exato de um ambiente
+//! cadastrado, ou o `@localmachine`, vira o link `trama://env/<nome>`; um caminho exato do checkout,
+//! ou o final de caminho de um arquivo só, vira o link `worktree://<id>/<caminho>`, que o modelo
+//! recebe sem o conteúdo e o agente ACP recebe também como `resource_link`; `@env:` e `@file:`
+//! forçam o tipo. Um `@x` ambíguo recusa o prompt com [`RuntimeError::AmbiguousReference`], e um
+//! forçado sem correspondência, com [`RuntimeError::UnknownEnvironmentReference`] ou
+//! [`RuntimeError::UnmatchedFileReference`]. O índice dos caminhos de cada checkout fica em memória
+//! no processo, respeita o `.gitignore` e é montado em segundo plano, sem segurar um prompt que não
+//! cita arquivo. [`Runtime::resolve_references`] resolve um prompt sem enviá-lo, e
+//! [`Runtime::search_files`] é a busca fuzzy do seletor do `@`.
 
 mod acp_turn;
 mod agent_overlay;
@@ -121,6 +132,7 @@ mod agents;
 pub mod auth;
 mod auxiliary;
 mod bridge;
+mod cache_break;
 mod children;
 mod claude_agent;
 mod claude_overlay;
@@ -129,7 +141,10 @@ mod config_change;
 mod credentials;
 mod disk_state;
 mod draft;
+pub mod environments;
 mod error;
+mod external_redaction;
+mod file_index;
 mod gemini;
 mod hook_mcp;
 mod hook_model;
@@ -149,13 +164,14 @@ mod nested;
 mod options;
 mod owner;
 mod plugins;
+mod pricing;
 mod projection;
 mod prompt_submit;
 mod provider_turn;
 mod providers;
 mod recorder;
+mod redaction;
 mod references;
-mod regular_file;
 mod reload;
 mod repeat_guard;
 mod reply;
@@ -168,6 +184,7 @@ mod settings_check;
 mod skill_command;
 mod skills;
 mod stop_hook;
+mod stream_redaction;
 mod system_prompt;
 mod thread_settings;
 mod thread_title;
@@ -177,12 +194,16 @@ mod tools;
 mod transcript;
 mod turn;
 mod turn_end;
+mod usage;
+mod usage_report;
 
 #[cfg(test)]
 extern crate self as trama_runtime;
 
 #[cfg(test)]
 mod round_tests;
+
+pub(crate) use trama_tools::regular_file;
 
 pub use agent_requests::{ElicitationPrompt, PermissionPrompt};
 pub use agents::SECTION as AGENTS_SETTING;
@@ -204,7 +225,9 @@ pub use model::{
 };
 pub use options::Options;
 pub use plugins::ENABLED_PLUGINS_SETTING;
+pub use pricing::{ModelPrice, PriceOrigin};
 pub use provider_turn::AUTO_RESUME_SETTING;
+pub use references::References;
 pub use runtime::{Runtime, WorkspaceOpened};
 pub use settings::{
     SCHEMA as SETTINGS_SCHEMA, Scope as SettingsScope, Settings, SettingsError, SettingsSchema,
@@ -228,5 +251,11 @@ pub use trama_extensions::{
     Headers as McpHeaders, HookCatalog, HookOrigin, McpEndpoint, McpOrigin, McpServer, Plugin,
     PluginOption, PluginProblem, Plugins, SourcedHook,
 };
+pub use trama_fuzzy::{Match as FileMatch, PathIndex};
+pub use trama_llm::pricing::Rates as PriceRates;
 pub use trama_llm::{CancellationToken, Effort};
 pub use turn::{Prompt, Sent, TurnEvent, TurnHandle, TurnOutcome};
+pub use usage::UsageGaps;
+pub use usage_report::{
+    CostQuality, PeriodCost, UsageGroup, UsageGrouping, UsageReport, UsageTotals,
+};

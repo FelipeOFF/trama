@@ -3,7 +3,7 @@
 use serde_json::Value;
 use trama_core::{ContentBlock, NativeCompaction, Reasoning, Role, ThreadId};
 
-use crate::{Intent, Request, Thinking, ToolChoice, ToolDefinition};
+use crate::{Intent, PromptCache, Request, Thinking, ToolChoice, ToolDefinition};
 
 #[derive(Debug)]
 pub struct ApiRequest {
@@ -16,6 +16,7 @@ pub struct ApiRequest {
     pub thinking: Thinking,
     pub thread: Option<ThreadId>,
     pub intent: Intent,
+    pub prompt_cache: Option<PromptCache>,
     pub compacted: Option<NativeCompaction>,
     pub compact_at: Option<u64>,
 }
@@ -48,6 +49,7 @@ pub enum ApiBlock {
 
 impl From<Request> for ApiRequest {
     fn from(request: Request) -> Self {
+        let intent = request.intent();
         Self {
             model: request.model,
             system: request.system,
@@ -56,12 +58,8 @@ impl From<Request> for ApiRequest {
                 .into_iter()
                 .map(|message| ApiMessage {
                     role: message.role,
-                    content: trama_core::external::as_text(&message.content)
-                        .into_owned()
+                    content: model_blocks(&message.content)
                         .into_iter()
-                        .filter(|block| {
-                            !matches!(block, ContentBlock::Hook(_) | ContentBlock::Settings(_))
-                        })
                         .map(ApiBlock::from)
                         .collect(),
                 })
@@ -71,11 +69,22 @@ impl From<Request> for ApiRequest {
             max_output_tokens: request.max_output_tokens,
             thinking: request.thinking,
             thread: request.thread,
-            intent: request.intent,
+            intent,
+            prompt_cache: request.prompt_cache,
             compacted: request.compacted,
             compact_at: request.compact_at,
         }
     }
+}
+
+/// Os blocos de uma mensagem como o provider os lê: o conteúdo externo como texto e sem os avisos,
+/// que são só para a pessoa. A impressão de cache faz o hash desta mesma projeção.
+pub fn model_blocks(content: &[ContentBlock]) -> Vec<ContentBlock> {
+    trama_core::external::as_text(content)
+        .into_owned()
+        .into_iter()
+        .filter(ContentBlock::reaches_model)
+        .collect()
 }
 
 impl From<ContentBlock> for ApiBlock {
@@ -83,7 +92,7 @@ impl From<ContentBlock> for ApiBlock {
         match block {
             ContentBlock::Text { text } => Self::Text { text },
             ContentBlock::External(_) => unreachable!("a projeção já converteu o conteúdo externo"),
-            ContentBlock::Hook(_) | ContentBlock::Settings(_) => {
+            ContentBlock::Hook(_) | ContentBlock::Settings(_) | ContentBlock::Cache(_) => {
                 unreachable!("a projeção já tirou os avisos")
             }
             ContentBlock::Thinking(thinking) => Self::Thinking(thinking),

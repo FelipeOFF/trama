@@ -7,7 +7,7 @@ use std::str::FromStr;
 
 pub use crate::model::ModelRef;
 use crate::names::{self, UnknownName};
-use crate::{LeaseOwnerId, RunnerId, ThreadId, Timestamp, TurnId};
+use crate::{LeaseOwnerId, RunnerId, ThreadId, Timestamp, TokenUsage, TurnId};
 
 /// Por que o modelo parou num turno concluído.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -265,19 +265,6 @@ impl TurnState {
             })
         }
     }
-}
-
-/// O uso de tokens de um turno.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct TokenUsage {
-    /// Tokens de entrada.
-    pub input: u64,
-    /// Tokens de saída.
-    pub output: u64,
-    /// Tokens lidos do prompt cache.
-    pub cache_read: u64,
-    /// Tokens gravados no prompt cache.
-    pub cache_write: u64,
 }
 
 /// A reserva de um turno (H10): quem o executa e até quando a reserva vale. O dono a renova

@@ -7,11 +7,18 @@
 //!
 //! Os comandos são `run`, `thread list|show`, `auth login|logout|status` (H09),
 //! `settings check` (H44), `secret set|list|remove|import` (I51), `skills list`, `hooks list`,
-//! `plugins list` e `mcp list|add|remove|test` (I44).
+//! `plugins list`, `mcp list|add|remove|test` (I44), `env add|list|path|remove|test|disconnect`
+//! (R21) e `usage [clear]` (J23). Com `TRAMA_ASKPASS_ENVIRONMENT` no ambiente, o `trama` é o
+//! askpass do `ssh` de um ambiente e só devolve a senha guardada dele (J07). O `env-mcp`,
+//! escondido, é o servidor MCP `trama-env` que um agente ACP sobe pelo stdio (J37).
 
 mod args;
+mod askpass;
 mod auth;
+mod cache_event;
 mod children;
+mod env;
+mod env_mcp;
 mod extensions;
 mod external;
 mod form;
@@ -22,6 +29,7 @@ mod mcp;
 mod output;
 mod plugins;
 mod questions;
+mod redacting;
 mod requests;
 mod run;
 mod secret;
@@ -29,6 +37,7 @@ mod settings;
 mod skills;
 mod terminal;
 mod thread;
+mod usage;
 mod vault;
 
 use std::io::{self, Write};
@@ -42,6 +51,9 @@ use args::{Cli, Command};
 const USAGE: u8 = 2;
 
 fn main() -> ExitCode {
+    if let Some(name) = std::env::var_os(trama_runtime::environments::ASKPASS_VAR) {
+        return askpass::run(&name);
+    }
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
         Err(error) => {
@@ -63,21 +75,27 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let status = runtime.block_on(async {
-        match cli.command {
-            Command::Run(args) => run::run(args).await,
-            Command::Thread(args) => thread::run(args).await,
-            Command::Auth(args) => auth::run(args).await,
-            Command::Settings(args) => settings::run(args).await,
-            Command::Secret(args) => vault::run(args).await,
-            Command::Skills(args) => skills::run(args).await,
-            Command::Hooks(args) => hooks::run(args).await,
-            Command::Plugins(args) => plugins::run(args).await,
-            Command::Mcp(args) => mcp::run(args).await,
-        }
-    });
+    let status = runtime.block_on(dispatch(cli.command));
     // Uma tool cancelada pode continuar presa numa leitura do disco, que nada interrompe; o
     // turno já terminou, então o processo sai sem esperá-la.
     runtime.shutdown_background();
     ExitCode::from(status)
+}
+
+/// Roda o comando e devolve o código de saída.
+async fn dispatch(command: Command) -> u8 {
+    match command {
+        Command::Run(args) => run::run(args).await,
+        Command::Thread(args) => thread::run(args).await,
+        Command::Auth(args) => auth::run(args).await,
+        Command::Settings(args) => settings::run(args).await,
+        Command::Secret(args) => vault::run(args).await,
+        Command::Skills(args) => skills::run(args).await,
+        Command::Hooks(args) => hooks::run(args).await,
+        Command::Plugins(args) => plugins::run(args).await,
+        Command::Mcp(args) => mcp::run(args).await,
+        Command::Env(args) => env::run(args).await,
+        Command::Usage(args) => usage::run(args).await,
+        Command::EnvMcp(args) => env_mcp::run(args).await,
+    }
 }

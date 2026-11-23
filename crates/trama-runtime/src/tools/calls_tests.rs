@@ -105,6 +105,8 @@ async fn calls() -> (tempfile::TempDir, Calls) {
         settings: None,
         skills: None,
         hooks: None,
+        redactions: trama_core::Redactions::new(),
+        environments: Arc::default(),
     };
     (dir, Calls::new(Arc::new(tools), context))
 }
@@ -286,53 +288,6 @@ async fn a_cancelled_native_edit_writes_nothing() {
 }
 
 #[tokio::test]
-async fn overlapping_checkouts_share_the_reservation_until_their_read_and_write_finish() {
-    let (_dir, calls) = calls().await;
-    let root = calls.context.root.clone();
-    let checkout = root.join("api");
-    std::fs::create_dir(&checkout).unwrap();
-    let file = checkout.join("counter.txt");
-    let mut nested = calls.context.clone();
-    nested.root = checkout;
-    std::fs::write(&file, "a").unwrap();
-    let (entered, waiting) = tokio::sync::oneshot::channel();
-    let release = Release(Arc::new((Mutex::new(false), Condvar::new())));
-    let blocked = Arc::clone(&release.0);
-    let mut first = crate::tools::mutation::run(nested, move |context| {
-        let path = context.root.join("counter.txt");
-        let text = std::fs::read_to_string(&path).unwrap();
-        entered.send(()).unwrap();
-        let guard = blocked
-            .1
-            .wait_while(blocked.0.lock().unwrap(), |open| !*open)
-            .unwrap();
-        drop(guard);
-        std::fs::write(path, text + "b").unwrap();
-        Ok(ToolOutput::ok("first"))
-    });
-    assert!(poll!(&mut first).is_pending());
-    waiting.await.unwrap();
-    let competing = crate::tools::path::resolve(&root, ".").unwrap();
-    assert_eq!(
-        competing.try_lock().unwrap_err().kind(),
-        std::io::ErrorKind::WouldBlock
-    );
-
-    let mut second = crate::tools::mutation::run(calls.context.clone(), move |context| {
-        let path = context.root.join("api/counter.txt");
-        let text = std::fs::read_to_string(&path).unwrap();
-        std::fs::write(path, text + "c").unwrap();
-        Ok(ToolOutput::ok("second"))
-    });
-    assert!(poll!(&mut second).is_pending());
-    release.open();
-    assert!(!first.await.is_error);
-    assert!(!second.await.is_error);
-    assert_eq!(std::fs::read_to_string(file).unwrap(), "abc");
-    competing.try_lock().unwrap();
-}
-
-#[tokio::test]
 async fn a_detached_checkout_remains_writable_when_its_workspace_root_disappears() {
     let (_dir, calls) = calls().await;
     let mut context = calls.context.clone();
@@ -375,7 +330,7 @@ struct ReadThenPause(Mutex<Option<tokio::sync::oneshot::Sender<()>>>);
 
 impl Tool for ReadThenPause {
     fn definition(&self) -> ToolDefinition {
-        crate::tools::read_file::ReadFile.definition()
+        crate::tools::checkout::ReadFile.definition()
     }
     fn summary(&self, _: &Value) -> String {
         String::new()
@@ -384,7 +339,7 @@ impl Tool for ReadThenPause {
     fn run(&self, input: Value, context: ToolContext) -> ToolFuture {
         let read = self.0.lock().unwrap().take().unwrap();
         Box::pin(async move {
-            let output = crate::tools::read_file::ReadFile.run(input, context).await;
+            let output = crate::tools::checkout::ReadFile.run(input, context).await;
             read.send(()).unwrap();
             std::future::pending::<()>().await;
             output

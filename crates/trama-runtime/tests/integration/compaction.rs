@@ -327,7 +327,7 @@ async fn a_provider_without_native_compaction_gets_a_summary_when_the_request_re
     assert_eq!(compactions(&events), [CompactionMethod::Summary]);
     assert_eq!(
         outcome.turn.usage,
-        Some(usage(24, 6)),
+        Some(usage(24, 6).resolved(None)),
         "o resumo entra no uso"
     );
     let requests = server.requests();
@@ -826,7 +826,7 @@ async fn cancelling_the_turn_during_the_summary_cancels_it_without_a_marker() {
     let (events, outcome) = finish(handle).await;
 
     assert_eq!(outcome.turn.state, TurnState::Cancelled);
-    assert_eq!(outcome.turn.usage, Some(usage(12, 1)));
+    assert_eq!(outcome.turn.usage, Some(usage(12, 1).resolved(None)));
     assert!(compactions(&events).is_empty());
     assert_eq!(server.requests().len(), 3, "o request do turno não sai");
     let transcript = env.other_connection().load_transcript(thread).unwrap();
@@ -888,7 +888,7 @@ async fn a_refused_or_unfinished_summary_never_replaces_the_conversation() {
         let (events, outcome) = prompt(&env, thread, "Continue", None).await;
 
         assert_completed(&outcome);
-        assert_eq!(outcome.turn.usage, Some(usage(24, 6)));
+        assert_eq!(outcome.turn.usage, Some(usage(24, 6).resolved(None)));
         assert!(
             events
                 .iter()

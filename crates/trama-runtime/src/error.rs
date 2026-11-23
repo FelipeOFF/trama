@@ -93,6 +93,30 @@ pub enum RuntimeError {
         uri: String,
         reason: String,
     },
+    /// Um `@x` do prompt é o final de caminho de mais de um arquivo do checkout (J32), e nada foi
+    /// gravado. Os candidatos são os cinco melhores pela ordem do fuzzy.
+    #[error(
+        "o `@{reference}` do prompt corresponde a mais de um arquivo do checkout, e o prompt não \
+         foi enviado; cite o caminho inteiro de um deles:{}",
+        listed(candidates)
+    )]
+    AmbiguousReference {
+        reference: String,
+        candidates: Vec<String>,
+    },
+    /// Um `@env:x` do prompt cita um ambiente que não está cadastrado (J32), e nada foi gravado.
+    #[error(
+        "o prompt cita o ambiente `@env:{name}`, que não está cadastrado, e o prompt não foi \
+         enviado; veja `trama env list`"
+    )]
+    UnknownEnvironmentReference { name: String },
+    /// Um `@file:x` do prompt não é nem termina um caminho de arquivo do checkout (J32), e nada foi
+    /// gravado.
+    #[error(
+        "o prompt cita o arquivo `@file:{path}`, mas nenhum arquivo do checkout é `{path}` nem \
+         termina em `{path}`, e o prompt não foi enviado"
+    )]
+    UnmatchedFileReference { path: String },
     /// O `trama mcp` não pôde gravar ou tirar um servidor das settings (I44): a declaração não
     /// vale, o nome já está no arquivo, não está nele ou o diretório não está num workspace.
     #[error("{0}")]
@@ -104,6 +128,23 @@ pub enum RuntimeError {
     /// settings da instância não valem ou não puderam ser gravadas.
     #[error("{0}")]
     SecretRelease(String),
+    /// O `trama env` não gravou o ambiente: o diretório não está num workspace, ou o arquivo não
+    /// vale ou não pôde ser gravado.
+    #[error("{0}")]
+    Environments(String),
+    /// As settings do diretório não declaram um ambiente com o nome.
+    #[error("não há ambiente `{name}` nas settings do diretório atual; veja `trama env list`")]
+    UnknownEnvironment { name: String },
+    /// A conexão com um ambiente, o envio do `trama-remote` ou a sessão com ele falhou.
+    #[error(transparent)]
+    Connection(#[from] trama_environments::Error),
+    /// A conferência antes do turno recusou um ambiente citado (R07, R20, J27): o caminho do
+    /// checkout remoto, o remote ou o HEAD de um repositório.
+    #[error("o ambiente `{name}` não passou na conferência antes do turno: {reason}")]
+    EnvironmentCheck { name: String, reason: String },
+    /// Um ambiente `wsl` fora do Windows (R10).
+    #[error("o ambiente `{name}` é do tipo `wsl`, que só vale com o Trama no Windows")]
+    WslEnvironment { name: String },
 }
 
 /// O motivo depois de dois-pontos, quando há um.
@@ -113,6 +154,17 @@ fn because(reason: &str) -> String {
     } else {
         format!(": {reason}")
     }
+}
+
+/// Os candidatos de uma referência ambígua, um por linha.
+fn listed(candidates: &[String]) -> String {
+    candidates
+        .iter()
+        .fold(String::new(), |mut text, candidate| {
+            text.push_str("\n  ");
+            text.push_str(candidate);
+            text
+        })
 }
 
 /// A mensagem de um prompt recusado por um hook.
@@ -125,18 +177,24 @@ fn blocked(reason: &str) -> String {
 }
 
 impl RuntimeError {
-    /// Se o erro é de uso: um provider, um modelo ou um resource citado que não existe, um prompt
-    /// MCP que não expandiu, settings que não valem ou um segredo liberado fora de um workspace.
+    /// Se o erro é de uso: um provider, um modelo ou um resource citado que não existe, uma
+    /// referência `@` ambígua ou forçada sem correspondência, um prompt MCP que não expandiu,
+    /// settings que não valem ou um segredo liberado fora de um workspace.
     pub const fn is_usage(&self) -> bool {
         matches!(
             self,
             Self::UnknownProvider { .. }
                 | Self::UnknownModel { .. }
                 | Self::ResourceRefused { .. }
+                | Self::AmbiguousReference { .. }
+                | Self::UnknownEnvironmentReference { .. }
+                | Self::UnmatchedFileReference { .. }
                 | Self::McpPromptRefused { .. }
                 | Self::McpServers(_)
                 | Self::UnknownMcpServer { .. }
                 | Self::SecretRelease(_)
+                | Self::Environments(_)
+                | Self::UnknownEnvironment { .. }
                 | Self::Settings(SettingsError::Malformed { .. } | SettingsError::Invalid { .. })
         )
     }

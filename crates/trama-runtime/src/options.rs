@@ -5,18 +5,45 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fmt;
+use std::io;
+use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use jiff::tz::TimeZone;
 use serde_json::Value;
 use trama_core::{Clock, SystemClock};
+use trama_fuzzy::PathIndex;
 use trama_llm::credentials::{CipherKey, KeyError, KeySource};
 
 use crate::credentials;
+use crate::file_index::BuildIndex;
 
 /// Lê uma variável de ambiente.
 pub type EnvLookup = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
+
+/// Lista as variáveis de ambiente, cada uma como `(nome, valor)`.
+#[derive(Clone)]
+pub struct EnvVars(Arc<dyn Fn() -> Vec<(String, String)> + Send + Sync>);
+
+impl EnvVars {
+    fn new(list: impl Fn() -> Vec<(String, String)> + Send + Sync + 'static) -> Self {
+        Self(Arc::new(list))
+    }
+
+    /// As variáveis agora.
+    pub fn list(&self) -> Vec<(String, String)> {
+        (self.0)()
+    }
+}
+
+impl fmt::Debug for EnvVars {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Os valores podem ser segredos: nada aparece.
+        f.debug_struct("EnvVars").finish_non_exhaustive()
+    }
+}
 
 /// Quanto o parcial da resposta espera entre uma gravação e outra (H20).
 const FLUSH_INTERVAL: Duration = Duration::from_millis(250);
@@ -48,6 +75,7 @@ pub struct LeaseTiming {
 pub struct Options {
     pub(crate) clock: Arc<dyn Clock>,
     pub(crate) env: EnvLookup,
+    pub(crate) env_vars: EnvVars,
     pub(crate) home: Option<PathBuf>,
     pub(crate) keys: SharedKeys,
     pub(crate) flush_interval: Duration,
@@ -61,6 +89,15 @@ pub struct Options {
     pub(crate) system_root: PathBuf,
     /// As settings dadas na hora, como as flags do CLI, na ordem em que foram dadas.
     pub(crate) settings: Vec<(String, Value)>,
+    /// O fuso do dia local do registro de uso (J20).
+    pub(crate) time_zone: TimeZone,
+    /// Monta o índice dos caminhos de um checkout (J30).
+    pub(crate) file_index: BuildIndex,
+    /// A pasta com os binários do `trama-remote` de cada plataforma (J10); sem ela, a do
+    /// executável do processo.
+    pub(crate) remote_binaries: Option<PathBuf>,
+    /// O executável que serve o `trama-env` aos agentes ACP (J37); sem ele, o do processo.
+    pub(crate) environment_server: Option<PathBuf>,
 }
 
 impl Default for Options {
@@ -68,6 +105,7 @@ impl Default for Options {
         Self {
             clock: Arc::new(SystemClock),
             env: Arc::new(|name| std::env::var(name).ok()),
+            env_vars: EnvVars::new(process_vars),
             home: std::env::home_dir(),
             keys: credentials::process_keys(),
             flush_interval: FLUSH_INTERVAL,
@@ -77,6 +115,10 @@ impl Default for Options {
             temp_dir: std::env::temp_dir(),
             system_root: PathBuf::from("/"),
             settings: Vec::new(),
+            time_zone: TimeZone::system(),
+            file_index: Arc::new(PathIndex::build),
+            remote_binaries: None,
+            environment_server: None,
         }
     }
 }
@@ -93,6 +135,7 @@ impl fmt::Debug for Options {
             .field("temp_dir", &self.temp_dir)
             .field("system_root", &self.system_root)
             .field("settings", &self.settings)
+            .field("time_zone", &self.time_zone)
             .finish_non_exhaustive()
     }
 }
@@ -107,12 +150,40 @@ impl Options {
 
     /// Lê as variáveis de ambiente com `lookup`, no lugar das do processo: as chaves dos
     /// providers e o endereço da Anthropic (`ANTHROPIC_BASE_URL`).
+    ///
+    /// Um ambiente dado por busca não se enumera: a redação das variáveis do processo (J16 d)
+    /// deixa de ver qualquer variável, até [`Options::with_env_vars`] dar a lista.
     #[must_use]
     pub fn with_env(
         mut self,
         lookup: impl Fn(&str) -> Option<String> + Send + Sync + 'static,
     ) -> Self {
         self.env = Arc::new(lookup);
+        self.env_vars = EnvVars::new(Vec::new);
+        self
+    }
+
+    /// Acrescenta ao ambiente estas variáveis, que a busca por nome acha antes das que já havia e
+    /// que são as únicas que o runtime enumera, como na redação das variáveis do processo (J16 d).
+    #[must_use]
+    pub fn with_env_vars<K, V>(mut self, vars: impl IntoIterator<Item = (K, V)>) -> Self
+    where
+        K: Into<String>,
+        V: Into<String>,
+    {
+        let vars: Arc<BTreeMap<String, String>> = Arc::new(
+            vars.into_iter()
+                .map(|(name, value)| (name.into(), value.into()))
+                .collect(),
+        );
+        let before = Arc::clone(&self.env);
+        let listed = Arc::clone(&vars);
+        self.env = Arc::new(move |name| listed.get(name).cloned().or_else(|| before(name)));
+        self.env_vars = EnvVars::new(move || {
+            vars.iter()
+                .map(|(name, value)| (name.clone(), value.clone()))
+                .collect()
+        });
         self
     }
 
@@ -173,11 +244,47 @@ impl Options {
         self
     }
 
+    /// Troca o fuso em que o registro de uso calcula o dia local de cada request (J20). O padrão é
+    /// o fuso do sistema, o do `TZ` quando ele vem.
+    #[must_use]
+    pub fn with_time_zone(mut self, zone: TimeZone) -> Self {
+        self.time_zone = zone;
+        self
+    }
+
     /// Dá `value` à setting `key` em todos os workspaces, na frente dos arquivos de settings da
     /// instância e do workspace, como uma flag do CLI (H31).
     #[must_use]
     pub fn with_setting(mut self, key: &str, value: impl Into<Value>) -> Self {
         self.settings.push((key.to_owned(), value.into()));
+        self
+    }
+
+    /// Troca a pasta onde o Trama procura o `trama-remote` de cada plataforma (J10). O padrão é a
+    /// pasta do executável do processo.
+    #[must_use]
+    pub fn with_remote_binaries(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.remote_binaries = Some(dir.into());
+        self
+    }
+
+    /// Troca o executável que serve o servidor MCP `trama-env` aos agentes ACP (J37), que o agente
+    /// sobe com o subcomando escondido e a thread. O padrão é o executável do processo, o `trama`.
+    #[must_use]
+    pub fn with_environment_server(mut self, executable: impl Into<PathBuf>) -> Self {
+        self.environment_server = Some(executable.into());
+        self
+    }
+
+    /// Troca a montagem do índice dos caminhos de um checkout, que as referências `@` a arquivo
+    /// e a busca fuzzy usam (J30). O padrão percorre o checkout respeitando o `.gitignore`; os
+    /// testes seguram a montagem para conferir que um prompt sem `@` de arquivo não espera por ela.
+    #[must_use]
+    pub fn with_file_index(
+        mut self,
+        build: impl Fn(&Path) -> io::Result<PathIndex> + Send + Sync + 'static,
+    ) -> Self {
+        self.file_index = Arc::new(build);
         self
     }
 
@@ -200,6 +307,13 @@ impl Options {
         );
         self
     }
+}
+
+/// As variáveis do processo com nome e valor em UTF-8; as outras ficam de fora.
+fn process_vars() -> Vec<(String, String)> {
+    std::env::vars_os()
+        .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
+        .collect()
 }
 
 /// A fonte da chave das credenciais, dividida entre os clones das opções.

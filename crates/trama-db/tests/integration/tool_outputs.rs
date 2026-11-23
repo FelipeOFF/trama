@@ -38,7 +38,12 @@ fn upgrading_from_version_eleven_to_twelve_keeps_data_and_adds_readable_output_p
     let before = env.db.load_transcript(thread.id).unwrap();
     let conn = rusqlite::Connection::open(env.db_path()).unwrap();
     conn.execute_batch(
-        "DROP TABLE thread_settings;
+        "DROP TABLE usage_daily;
+         DROP TABLE request_usage;
+         DROP TABLE usage_state;
+         ALTER TABLE turns DROP COLUMN cache_write_1h_tokens;
+         ALTER TABLE turns DROP COLUMN cache_write_5m_tokens;
+         DROP TABLE thread_settings;
          DROP TABLE skill_hooks_spent;
          DROP TABLE skill_invocations;
          DROP TABLE thread_metadata;
@@ -49,6 +54,16 @@ fn upgrading_from_version_eleven_to_twelve_keeps_data_and_adds_readable_output_p
          DROP INDEX messages_id_thread;
          DROP TABLE tool_output_pages;
          DROP TABLE tool_outputs;
+         DROP TABLE tool_environments;
+         ALTER TABLE queued_messages DROP COLUMN divergences;
+         ALTER TABLE queued_messages DROP COLUMN principal;
+         ALTER TABLE queued_messages DROP COLUMN environments;
+         DROP TABLE agent_provisional_usage;
+         DROP TABLE agent_cost_baselines;
+         DROP TABLE agent_turn_costs;
+         ALTER TABLE turns DROP COLUMN agent_without_usage;
+         DROP TABLE turn_environments;
+         DROP TABLE environment_state;
          DELETE FROM schema_migrations WHERE version > 11;
          PRAGMA user_version = 11;",
     )

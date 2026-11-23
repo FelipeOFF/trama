@@ -121,6 +121,51 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "thread_settings",
         sql: include_str!("../migrations/0020_thread_settings.sql"),
     },
+    Migration {
+        version: 21,
+        name: "usage",
+        sql: include_str!("../migrations/0021_usage.sql"),
+    },
+    Migration {
+        version: 22,
+        name: "environment_state",
+        sql: include_str!("../migrations/0022_environment_state.sql"),
+    },
+    Migration {
+        version: 23,
+        name: "compaction_usage",
+        sql: include_str!("../migrations/0023_compaction_usage.sql"),
+    },
+    Migration {
+        version: 24,
+        name: "cache_prints",
+        sql: include_str!("../migrations/0024_cache_prints.sql"),
+    },
+    Migration {
+        version: 25,
+        name: "turn_environments",
+        sql: include_str!("../migrations/0025_turn_environments.sql"),
+    },
+    Migration {
+        version: 26,
+        name: "agent_usage",
+        sql: include_str!("../migrations/0026_agent_usage.sql"),
+    },
+    Migration {
+        version: 27,
+        name: "usage_review",
+        sql: include_str!("../migrations/0027_usage_review.sql"),
+    },
+    Migration {
+        version: 28,
+        name: "agent_provisional_usage",
+        sql: include_str!("../migrations/0028_agent_provisional_usage.sql"),
+    },
+    Migration {
+        version: 29,
+        name: "queued_environments",
+        sql: include_str!("../migrations/0029_queued_environments.sql"),
+    },
 ];
 
 /// A versão de schema mais nova que este binário conhece.

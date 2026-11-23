@@ -57,6 +57,7 @@ async fn a_text_reply_arrives_in_pieces_and_completes_with_the_stop_reason_and_u
                 },
                 content: vec![text("Olá, mundo")],
                 usage: Some(usage(12, 7)),
+                attempts: vec![usage(12, 7)],
             }),
         ]
     );
@@ -173,6 +174,7 @@ async fn thought_summaries_arrive_as_thinking_and_a_signature_in_an_empty_part_s
                     ContentBlock::Thinking(gemini_reasoning("", "assinatura-1")),
                 ],
                 usage: Some(usage(30, 40)),
+                attempts: vec![usage(30, 40)],
             }),
         ]
     );
@@ -500,6 +502,7 @@ async fn cancelling_mid_stream_ends_at_once_as_cancelled_with_what_arrived() {
             outcome: Outcome::Cancelled,
             content: vec![text("Começo")],
             usage: Some(usage(9, 1)),
+            attempts: vec![usage(9, 1)],
         }))
     );
     assert_eq!(next(&mut stream).await, None);
@@ -709,6 +712,7 @@ async fn the_usage_splits_the_cached_prompt_and_leaves_the_thoughts_out_like_the
         output,
         cache_read: 40,
         cache_write: 0,
+        cache_write_split: None,
     };
     assert_eq!(usages, [cached(0), cached(3), cached(10)]);
 }

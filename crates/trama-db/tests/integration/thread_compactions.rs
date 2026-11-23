@@ -260,3 +260,37 @@ fn a_marker_from_a_newer_binary_leaves_all_older_payloads_untouched() {
         1
     );
 }
+
+const fn jev() -> CompactionContent {
+    CompactionContent::Jev {
+        removed: Vec::new(),
+        truncated: Vec::new(),
+    }
+}
+
+#[test]
+fn a_jev_compaction_without_usage_is_counted_from_the_start_of_the_period() {
+    let mut env = env();
+    let (thread, turn) = env.streaming();
+    let prompt = env.db.load_transcript(thread.id).unwrap().turns[0].messages[0].id;
+
+    let version = env.version(&thread);
+    env.db
+        .record_compaction_without_usage(turn.id, prompt, jev(), version)
+        .unwrap();
+    let version = env.version(&thread);
+    env.db
+        .record_compaction(turn.id, prompt, jev(), version)
+        .unwrap();
+
+    assert_eq!(env.db.compactions_without_usage(START).unwrap(), 1);
+    assert_eq!(
+        env.db
+            .compactions_without_usage(trama_core::Timestamp::from_millis(START.as_millis() + 1))
+            .unwrap(),
+        0,
+        "a compactação antes do começo do período fica de fora"
+    );
+    let markers = &env.db.load_transcript(thread.id).unwrap().turns[0].compactions;
+    assert_eq!(markers.len(), 2, "as duas viram marcador");
+}

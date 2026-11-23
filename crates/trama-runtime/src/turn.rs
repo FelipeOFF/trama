@@ -8,8 +8,8 @@ use tokio::task::JoinHandle;
 use trama_acp::RequestId;
 use trama_core::external::ExternalEvent;
 use trama_core::{
-    CompactionMethod, ContentBlock, FailureCategory, HookNotice, Message, QueuedMessage,
-    SettingsChange, ThreadId, Timestamp, Turn, TurnId,
+    CacheEvent, CompactionMethod, ContentBlock, FailureCategory, HookNotice, Message,
+    QueuedMessage, SettingsChange, ThreadId, Timestamp, Turn, TurnId,
 };
 use trama_db::{SyncWarning, TurnRecord};
 use trama_llm::CancellationToken;
@@ -184,6 +184,15 @@ pub enum TurnEvent {
     /// liberado para o workspace da fonte do hook (I55), ou não pôde ser lido. O aviso diz o
     /// segredo, o hook e, sem liberação, o comando que libera. Sai uma vez por turno.
     SecretWithheld { warning: String },
+    /// A conferência de um ambiente citado no prompt deixou um aviso, e o turno abriu (J27): a
+    /// branch ou o commit do checkout remoto diferentes dos locais, um repositório que falta do
+    /// lado de lá, o ambiente de login que caiu no da sessão ou uma reconexão. Sai uma vez por
+    /// turno.
+    EnvironmentNotice { notice: String },
+    /// Um request da conversa que devia ler o cache do prompt não leu nada, e a quebra é certa
+    /// (J36): o request levava um marcador explícito, o anterior do mesmo modelo leu ou gravou
+    /// cache e começou dentro do TTL. O evento também fica no transcript.
+    CacheBreak(CacheEvent),
 }
 
 impl From<Rejected> for TurnEvent {

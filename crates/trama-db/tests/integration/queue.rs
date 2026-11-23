@@ -11,7 +11,7 @@ use trama_core::{
     ContentBlock, Message, MutationVersion, QueuedMessage, Role, StopReason, Thread, ThreadStatus,
     TurnId, TurnState,
 };
-use trama_db::DbError;
+use trama_db::{DbError, TurnEnvironments};
 
 impl Env {
     fn enqueue(&mut self, thread: &Thread, value: &str) -> QueuedMessage {
@@ -161,6 +161,64 @@ fn when_the_turn_ends_the_queue_opens_the_next_turn_together() {
         env.db.thread_status(thread.id).unwrap(),
         ThreadStatus::Running
     );
+}
+
+#[test]
+fn the_turn_the_queue_opens_takes_the_environments_its_messages_cite_in_queue_order() {
+    let mut env = env();
+    let (thread, turn) = env.streaming();
+    let plain = env.enqueue(&thread, "sem ambiente");
+    let first = env.enqueue(&thread, "em @vps e @outra");
+    let second = env.enqueue(&thread, "em @dev e @vps");
+    let cited = |names: &[&str], divergence: &str| TurnEnvironments {
+        environments: names.iter().map(|name| (*name).to_owned()).collect(),
+        principal: names[0].to_owned(),
+        divergences: vec![divergence.to_owned()],
+        block: None,
+    };
+    env.db
+        .record_queued_environments(first.id, &cited(&["vps", "outra"], "vps: outra branch"))
+        .unwrap();
+    env.db
+        .record_queued_environments(second.id, &cited(&["dev", "vps"], "dev: outro commit"))
+        .unwrap();
+    assert!(
+        env.db
+            .queue(thread.id)
+            .unwrap()
+            .iter()
+            .any(|queued| queued.id == plain.id)
+    );
+
+    env.complete(&thread, turn.id);
+
+    let transcript = env.db.load_transcript(thread.id).unwrap();
+    let next = &transcript.turns[1].turn;
+    assert_eq!(
+        env.db.turn_environments(next.id).unwrap(),
+        Some(TurnEnvironments {
+            environments: vec!["vps".to_owned(), "outra".to_owned(), "dev".to_owned()],
+            principal: "vps".to_owned(),
+            divergences: vec![
+                "vps: outra branch".to_owned(),
+                "dev: outro commit".to_owned()
+            ],
+            block: None,
+        })
+    );
+}
+
+#[test]
+fn a_queue_without_environments_opens_a_turn_without_a_record() {
+    let mut env = env();
+    let (thread, turn) = env.streaming();
+    env.enqueue(&thread, "sem ambiente");
+
+    env.complete(&thread, turn.id);
+
+    let transcript = env.db.load_transcript(thread.id).unwrap();
+    let next = &transcript.turns[1].turn;
+    assert_eq!(env.db.turn_environments(next.id).unwrap(), None);
 }
 
 #[test]

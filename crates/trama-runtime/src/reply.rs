@@ -41,11 +41,6 @@ impl Reply {
         &self.content
     }
 
-    /// Tira o conteúdo aplicado até aqui, como o parcial de um turno que parou sem o fim.
-    pub fn take_content(&mut self) -> Vec<ContentBlock> {
-        std::mem::take(&mut self.content)
-    }
-
     /// Grava o conteúdo, se ele mudou desde a última gravação.
     pub async fn flush(&mut self) -> Result<(), RuntimeError> {
         if !std::mem::take(&mut self.changed) || self.content.is_empty() {

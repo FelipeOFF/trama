@@ -33,6 +33,7 @@ use crate::args::RunArgs;
 use crate::extensions::{self, CurrentDirError};
 use crate::interrupts::Interrupts;
 use crate::output::{self, Output, QueuedFlags};
+use crate::redacting::{Redacting, Shared};
 use crate::requests::{self, Asker};
 
 /// Por que o `trama run` parou antes do fim do turno.
@@ -89,10 +90,18 @@ enum Ran {
     },
 }
 
+/// O que o `trama run` mostra, com o stdout e o stderr redigidos.
+type Shown = Output<Redacting<io::Stdout>, Redacting<io::Stderr>>;
+
 /// Roda o turno e devolve o código de saída do processo.
 pub async fn run(args: RunArgs) -> u8 {
-    let mut output = Output::new(io::stdout(), io::stderr(), args.json);
-    match execute(args, &mut output).await {
+    let redactions = Shared::default();
+    let mut output = Output::new(
+        Redacting::new(io::stdout(), redactions.clone()),
+        Redacting::new(io::stderr(), redactions.clone()),
+        args.json,
+    );
+    match execute(args, &redactions, &mut output).await {
         Ok(status) => status,
         Err(RunError::Abandoned) => {
             output.abandoned();
@@ -109,7 +118,8 @@ pub async fn run(args: RunArgs) -> u8 {
 /// devolve o código de saída.
 async fn execute(
     mut args: RunArgs,
-    output: &mut Output<io::Stdout, io::Stderr>,
+    redactions: &Shared,
+    output: &mut Shown,
 ) -> Result<u8, RunError> {
     let flags = QueuedFlags {
         model: args.model.is_some(),
@@ -124,6 +134,7 @@ async fn execute(
         options = options.with_setting(SANDBOX_SETTING, true);
     }
     let runtime = Runtime::open_with(Instance::from_env()?, options).await?;
+    redactions.set(runtime.secrets().redactions().clone());
     let mut interrupts = Interrupts::listen().map_err(RunError::Interrupts)?;
     let status = match drive(&runtime, &args, prompt, &mut interrupts, output).await {
         Ok(ran) => {
@@ -139,11 +150,7 @@ async fn execute(
 
 /// Fecha o runtime, com o `SessionEnd` da thread que o processo executou (I08), e mostra os avisos
 /// dos hooks. Um Ctrl-C sai sem esperar os hooks.
-async fn close(
-    runtime: &Runtime,
-    interrupts: &mut Interrupts,
-    output: &mut Output<io::Stdout, io::Stderr>,
-) {
+async fn close(runtime: &Runtime, interrupts: &mut Interrupts, output: &mut Shown) {
     let notices = tokio::select! {
         notices = runtime.close() => notices,
         () = interrupts.next() => return,
@@ -155,7 +162,7 @@ async fn close(
 
 /// Mostra o que o `trama run` fez com o prompt e devolve o código de saída. `flags` diz o que a
 /// pessoa pediu que não vale para a mensagem na fila.
-fn shown(output: &mut Output<io::Stdout, io::Stderr>, ran: Ran, flags: QueuedFlags) -> u8 {
+fn shown(output: &mut Shown, ran: Ran, flags: QueuedFlags) -> u8 {
     match ran {
         Ran::Turn(outcome) => {
             output.outcome(&outcome.turn);
@@ -190,7 +197,7 @@ async fn drive(
     args: &RunArgs,
     prompt: Prompt,
     interrupts: &mut Interrupts,
-    output: &mut Output<io::Stdout, io::Stderr>,
+    output: &mut Shown,
 ) -> Result<Ran, RunError> {
     let starting = start(runtime, args, prompt);
     let mut cancelled = false;
@@ -232,7 +239,7 @@ async fn drive(
 async fn wait_with_interrupts<T>(
     work: impl Future<Output = Result<T, RunError>>,
     interrupts: &mut Interrupts,
-    output: &mut Output<io::Stdout, io::Stderr>,
+    output: &mut Shown,
     cancelled: &mut bool,
 ) -> Result<T, RunError> {
     tokio::pin!(work);
@@ -289,7 +296,7 @@ async fn follow(
     turn: &mut TurnHandle,
     mut asker: Option<&mut Asker>,
     interrupts: &mut Interrupts,
-    output: &mut Output<io::Stdout, io::Stderr>,
+    output: &mut Shown,
     cancelled: &mut bool,
 ) -> Result<(), RunError> {
     loop {
@@ -323,10 +330,7 @@ async fn follow(
     }
 }
 
-fn interrupted(
-    cancelled: &mut bool,
-    output: &mut Output<io::Stdout, io::Stderr>,
-) -> Result<(), RunError> {
+fn interrupted(cancelled: &mut bool, output: &mut Shown) -> Result<(), RunError> {
     if *cancelled {
         return Err(RunError::Abandoned);
     }

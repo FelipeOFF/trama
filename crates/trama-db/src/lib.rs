@@ -4,6 +4,7 @@
 //! o journal WAL e as foreign keys, e toda mutação roda numa transação `BEGIN IMMEDIATE`.
 
 mod adoption;
+mod agent_usage;
 mod availability;
 mod batch;
 mod children;
@@ -11,6 +12,7 @@ mod compaction;
 mod compactions;
 mod content;
 mod db;
+mod environments;
 mod error;
 mod git;
 mod leases;
@@ -34,14 +36,20 @@ mod thread_settings;
 mod threads;
 mod tool_outputs;
 mod trees;
+mod turn_environments;
 mod turns;
+mod usage;
 mod workspaces;
 
+pub use agent_usage::{
+    AgentCost, AgentTurnCost, AgentTurnUsage, ThreadUsage, UsageGapCounts, UsageSnapshot,
+};
 pub use availability::ActionAvailability;
 pub use compaction::{
     ArchiveAvailability, ArchiveUnavailable, CompactAvailability, CompactUnavailable,
 };
 pub use db::{ConnectionSettings, DatabaseInfo, Db};
+pub use environments::EnvironmentState;
 pub use error::DbError;
 pub use leases::{INTERRUPTED, UNCLAIMED_LEASE};
 pub use merge::{MergeAvailability, MergeUnavailable, MergeWarning, Merged};
@@ -55,7 +63,9 @@ pub use thread_settings::AcceptedSettings;
 pub use tool_outputs::RetainedOutput;
 pub use trama_sync::{Heads, PackError, PostponeReason};
 pub use trees::{FileContent, TimelineFile};
+pub use turn_environments::TurnEnvironments;
 pub use turns::{Submitted, Transcript, TurnRecord, TurnReply};
+pub use usage::{CacheStamp, DailyUsage, RequestRound, RequestUsage, UsageState};
 pub use workspaces::{
     OpenWarning, Opened, RepositorySearch, WorkspaceAvailability, WorkspaceUnavailable,
 };

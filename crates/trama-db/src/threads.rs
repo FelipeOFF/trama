@@ -109,7 +109,9 @@ pub fn claim_version(
 
 /// O que a thread apagada leva junto, na ordem em que as referências deixam apagar: cada statement
 /// recebe a lista das threads apagadas em `{list}`.
-const ERASED: [&str; 16] = [
+const ERASED: [&str; 21] = [
+    "DELETE FROM turn_environments WHERE thread_id IN ({list})",
+    "DELETE FROM tool_environments WHERE thread_id IN ({list})",
     "DELETE FROM skill_hooks_spent WHERE invocation_id IN
      (SELECT id FROM skill_invocations WHERE thread_id IN ({list}))",
     "DELETE FROM skill_invocations WHERE thread_id IN ({list})",
@@ -117,6 +119,9 @@ const ERASED: [&str; 16] = [
      (SELECT handle FROM tool_outputs WHERE thread_id IN ({list}))",
     "DELETE FROM tool_outputs WHERE thread_id IN ({list})",
     "DELETE FROM thread_compactions WHERE thread_id IN ({list})",
+    "DELETE FROM request_usage WHERE thread_id IN ({list})",
+    "DELETE FROM agent_turn_costs WHERE thread_id IN ({list})",
+    "DELETE FROM agent_cost_baselines WHERE thread_id IN ({list})",
     "DELETE FROM send_now_requests WHERE turn_id IN
      (SELECT id FROM turns WHERE thread_id IN ({list}))",
     "DELETE FROM queue_successors WHERE ended_turn_id IN
@@ -254,9 +259,10 @@ impl Db {
 
     /// Apaga a thread e as filhas dela (H11) com tudo o que é delas: os turnos, as mensagens, a
     /// fila, os marcadores de compactação, as saídas guardadas, as skills invocadas, a sessão do
-    /// agente e o resumo. Uma thread com turno aberto, ou com uma filha com turno aberto, é
-    /// recusada com [`DbError::ThreadRunning`], e nada é apagado. Devolve as threads apagadas, a
-    /// pedida primeiro.
+    /// agente, o resumo, os ambientes dos turnos e das tool calls e os registros de uso por
+    /// request; a tabela diária fica. Uma thread com turno aberto, ou com uma filha com turno
+    /// aberto, é recusada com [`DbError::ThreadRunning`], e nada é apagado. Devolve as threads
+    /// apagadas, a pedida primeiro.
     pub fn delete_thread(&mut self, id: ThreadId) -> Result<Vec<ThreadId>, DbError> {
         self.write(|tx, _| {
             load_thread(tx, id)?;

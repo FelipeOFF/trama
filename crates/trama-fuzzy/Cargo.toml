@@ -1,0 +1,21 @@
+[package]
+name = "trama-fuzzy"
+description = "A busca fuzzy de caminhos do Trama, com o índice dos arquivos de um checkout, sem o runtime."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# O `.gitignore` do checkout, que tira os arquivos ignorados do índice (J32).
+ignore.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+# O `Cargo.lock` do workspace, de onde o teste tira a árvore de dependências do crate.
+toml.workspace = true
+
+[lints]
+workspace = true

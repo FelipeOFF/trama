@@ -4,9 +4,9 @@ use std::fmt;
 use std::str::FromStr;
 
 use serde::{Serialize, Serializer};
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
-use trama_core::{ContentBlock, Message, NativeCompaction, ThreadId};
+use trama_core::{CacheTtl, ContentBlock, Message, NativeCompaction, Purpose, ThreadId};
 
 use crate::{Effort, EventStream, ModelsFuture};
 
@@ -26,7 +26,7 @@ pub trait Provider: Send + Sync {
     fn stream(&self, request: Request, cancel: CancellationToken) -> EventStream;
 }
 
-/// Para que serve um request.
+/// Como o provider trata um request. O propósito no registro de uso é o [`Purpose`].
 ///
 /// Nos providers que têm WebSocket ou headers de intenção, decide se o WebSocket é pulado e o que
 /// vai nesses headers.
@@ -41,10 +41,24 @@ pub enum Intent {
     CommitMessage,
 }
 
+impl Intent {
+    /// Como o provider trata um request com o propósito `purpose`: os pedidos auxiliares vão como
+    /// resumo, salvo a mensagem de commit.
+    pub const fn of(purpose: Purpose) -> Self {
+        match purpose {
+            Purpose::Conversation => Self::Conversation,
+            Purpose::CommitMessage => Self::CommitMessage,
+            Purpose::Title | Purpose::HookPrompt | Purpose::CompactionSummary | Purpose::Jev => {
+                Self::Summary
+            }
+        }
+    }
+}
+
 /// O que um provider recebe para responder.
 ///
-/// O JSON do request, que dá a estimativa de tokens, leva o que o modelo lê; a thread e a
-/// intenção ficam de fora.
+/// O JSON do request, que dá a estimativa de tokens, leva o que o modelo lê; a thread e o
+/// propósito ficam de fora.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Request {
     /// Id do modelo no provider.
@@ -66,9 +80,14 @@ pub struct Request {
     /// A thread do request. Reaproveita a conexão do provider e vai nos headers que pedem thread.
     #[serde(skip)]
     pub thread: Option<ThreadId>,
-    /// Para que serve o request.
+    /// Para que serve o request no registro de uso (J19, J24); decide também como o provider o
+    /// trata ([`Request::intent`]).
     #[serde(skip)]
-    pub intent: Intent,
+    pub purpose: Purpose,
+    /// O cache do prompt que o request pede; sem política, o corpo sai sem marcador de cache.
+    /// Fica fora do JSON da estimativa: o marcador não muda o que o modelo lê.
+    #[serde(skip)]
+    pub prompt_cache: Option<PromptCache>,
     /// As repetições já consumidas pela rodada, quando o runtime reconstrói o request depois
     /// de executar tools. Uma rodada nova começa em zero.
     #[serde(skip)]
@@ -94,11 +113,17 @@ impl Request {
             max_output_tokens,
             thinking: Thinking::Unrequested,
             thread: None,
-            intent: Intent::default(),
+            purpose: Purpose::default(),
+            prompt_cache: None,
             retry_attempts: 0,
             compacted: None,
             compact_at: None,
         }
+    }
+
+    /// Como o provider trata o request, pelo propósito dele.
+    pub const fn intent(&self) -> Intent {
+        Intent::of(self.purpose)
     }
 
     /// A estimativa local dos tokens de entrada, sem falar com o provider: os bytes do JSON do
@@ -107,6 +132,40 @@ impl Request {
         let bytes = serde_json::to_vec(self).map_or(0, |json| json.len());
         (bytes as u64).div_ceil(4)
     }
+}
+
+/// O cache do prompt que um request pede (J13, J14, J34): o TTL e onde vão os marcadores.
+///
+/// A família Messages põe os marcadores pelo modo; a Responses manda a `prompt_cache_key` da thread
+/// e do modelo, menos no Copilot. Os outros adapters ignoram a política.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct PromptCache {
+    /// Quanto o cache gravado dura.
+    pub ttl: CacheTtl,
+    /// Onde vão os marcadores.
+    pub mode: CacheMode,
+}
+
+impl PromptCache {
+    /// O `cache_control` com o TTL, o mesmo na Messages e no `OpenRouter`: o de 5 min vai sem
+    /// `ttl`, o padrão da API, para os serviços compatíveis que não conhecem o campo.
+    pub(crate) fn marker(self) -> Value {
+        match self.ttl {
+            CacheTtl::FiveMinutes => json!({ "type": "ephemeral" }),
+            CacheTtl::OneHour => json!({ "type": "ephemeral", "ttl": self.ttl.as_str() }),
+        }
+    }
+}
+
+/// Onde os marcadores de cache vão no request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CacheMode {
+    /// O cache automático da Anthropic: o marcador no topo do request, no system e na última
+    /// tool.
+    Top,
+    /// O marcador explícito só no último bloco da última mensagem, como os providers custom que
+    /// não têm o cache automático.
+    Explicit,
 }
 
 /// As mensagens no JSON do request: o papel e os blocos de cada uma.

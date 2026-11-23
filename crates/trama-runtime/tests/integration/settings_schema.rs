@@ -587,6 +587,26 @@ fn a_schema_the_trama_cannot_check_as_published_is_refused() {
             json!({ "type": "object", "additionalProperties": 3 }),
             "additionalProperties",
         ),
+        (
+            json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": { "a": { "type": "string", "pattern": "a(" } },
+            }),
+            "#/properties/a/pattern",
+        ),
+        (
+            json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": { "a": { "type": "string", "format": "email" } },
+            }),
+            "#/properties/a/format",
+        ),
+        (
+            json!({ "type": "object", "additionalProperties": false, "required": [1] }),
+            "#/required",
+        ),
     ] {
         let error = SettingsSchema::parse(schema.clone()).unwrap_err();
 
@@ -614,19 +634,16 @@ fn the_published_schema_is_the_one_the_trama_checks_with() {
 }
 
 /// Cada membro de um objeto do schema, com o caminho até ele, o schema dele e se ele é uma
-/// propriedade nomeada, que diz o próprio efeito, ou uma entrada de um mapa.
+/// propriedade nomeada, que diz o próprio efeito, ou uma entrada de um mapa, com o nome `id`, que os
+/// mapas com `propertyNames` aceitam.
 fn members(schema: &Value) -> Vec<(String, Value, bool)> {
     fn walk(schema: &Value, node: &Value, key: &str, found: &mut Vec<(String, Value, bool)>) {
         let node = resolve(schema, node);
         let properties = node["properties"].as_object().into_iter().flatten();
         let named = properties.map(|(name, child)| (name.clone(), child.clone(), true));
-        let extra = node["additionalProperties"].is_object().then(|| {
-            (
-                "<id>".to_owned(),
-                node["additionalProperties"].clone(),
-                false,
-            )
-        });
+        let extra = node["additionalProperties"]
+            .is_object()
+            .then(|| ("id".to_owned(), node["additionalProperties"].clone(), false));
         for (name, child, named) in named.chain(extra) {
             let key = if key.is_empty() {
                 name
@@ -654,22 +671,45 @@ fn every_key_of_the_schema_takes_null_has_an_effect_and_a_scope() {
     let schema = SettingsSchema::trama().unwrap().json();
     let file = Path::new("settings.json");
 
-    for (key, node, named) in members(schema) {
+    let all = members(schema);
+    for (key, node, named) in &all {
         let path: Vec<&str> = key.split('.').collect();
         let mut nulled = json!(null);
-        for name in path.iter().rev() {
-            nulled = json!({ *name: nulled });
+        for (depth, name) in path.iter().enumerate().rev() {
+            // As chaves obrigatórias do objeto também vão, com `null`, para a falta delas não
+            // esconder a conferência do `null` da chave.
+            let parent = if depth == 0 {
+                schema
+            } else {
+                let above = path[..depth].join(".");
+                &all.iter().find(|(key, ..)| *key == above).unwrap().1
+            };
+            let mut level: Map<String, Value> = resolve(schema, parent)["required"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(|required| (required.to_owned(), Value::Null))
+                .collect();
+            level.insert((*name).to_owned(), nulled);
+            nulled = Value::Object(level);
         }
-        let scope = match schema["properties"][path[0]]["x-scope"].as_str() {
-            Some("instance") => SettingsScope::Instance,
-            _ => SettingsScope::Workspace,
+        // Uma chave dentro de uma só da instância, em qualquer nível, também só vale na instância.
+        let instance_only = all.iter().any(|(above, node, _)| {
+            (key == above || key.starts_with(&format!("{above}.")))
+                && (node["x-scope"] == "instance" || resolve(schema, node)["x-scope"] == "instance")
+        });
+        let scope = if instance_only {
+            SettingsScope::Instance
+        } else {
+            SettingsScope::Workspace
         };
         let problems = SettingsSchema::trama()
             .unwrap()
             .check(&object(nulled), scope, file);
         assert!(problems.is_empty(), "`{key}` não aceita null: {problems:?}");
         let described =
-            node["description"].is_string() || resolve(schema, &node)["description"].is_string();
+            node["description"].is_string() || resolve(schema, node)["description"].is_string();
         assert!(described || !named, "`{key}` não diz o efeito");
     }
     for (key, node) in schema["properties"].as_object().unwrap() {
@@ -758,7 +798,10 @@ fn type_name(schema: &Value, node: &Value) -> String {
             "integer" => "inteiro".to_owned(),
             "number" => "número".to_owned(),
             "string" => "texto".to_owned(),
-            "array" => format!("lista de {}", type_name(schema, &node["items"])),
+            "array" => format!(
+                "lista de {}",
+                type_name(schema, resolve(schema, &node["items"]))
+            ),
             "object" => match &node["additionalProperties"] {
                 Value::Object(_) => format!(
                     "objeto: `<{}>` → {}",

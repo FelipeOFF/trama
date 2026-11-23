@@ -227,9 +227,21 @@ pub fn config_options(options: Vec<wire::SessionConfigOption>) -> Vec<ConfigOpti
     config::options(serde_json::from_value(options).unwrap_or_default())
 }
 
-/// O `session/prompt` do v1, com os blocos de texto em ordem.
-pub fn prompt(session: &schema::SessionId, texts: Vec<String>) -> wire::PromptRequest {
-    let blocks = texts.into_iter().map(wire::ContentBlock::from).collect();
+/// O `session/prompt` do v1, com os blocos de texto em ordem e, depois deles, um `resource_link`
+/// por arquivo citado.
+pub fn prompt(
+    session: &schema::SessionId,
+    texts: Vec<String>,
+    links: &[crate::ResourceLink],
+) -> wire::PromptRequest {
+    let links = links.iter().map(|link| {
+        wire::ContentBlock::ResourceLink(wire::ResourceLink::new(&link.name, &link.uri))
+    });
+    let blocks = texts
+        .into_iter()
+        .map(wire::ContentBlock::from)
+        .chain(links)
+        .collect();
     wire::PromptRequest::new(session.to_string(), blocks)
 }
 

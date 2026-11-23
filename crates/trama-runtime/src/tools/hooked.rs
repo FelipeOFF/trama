@@ -19,26 +19,37 @@ use trama_hooks::{Decision, Firing, Outcome};
 use trama_llm::CancellationToken;
 
 use super::{INTERRUPTED, Tool, ToolContext, ToolFuture, ToolOutput};
+use crate::environments::PARAMETER;
 use crate::hooks::{Hooks, reminder};
 
 /// Quanto os hooks de uma chamada interrompida têm para rodar depois do cancelamento, como no
 /// Claude Code.
 const AFTER_INTERRUPT: Duration = Duration::from_secs(10);
 
+/// A chamada que os hooks veem: o nome da tool, o id e, numa tool que roda num ambiente remoto,
+/// o nome dele.
+pub struct Called {
+    pub name: String,
+    pub id: String,
+    /// O ambiente remoto da chamada, que o hook recebe em `trama_environment` (J05); `None` numa
+    /// chamada no `@localmachine`. O hook roda sempre na instância, com o cwd no checkout local.
+    pub environment: Option<String>,
+}
+
 /// A chamada de `tool` com os hooks do turno em volta.
 pub fn call(
     hooks: Hooks,
     tool: Arc<dyn Tool>,
-    name: String,
-    id: String,
+    called: Called,
     input: Value,
     context: ToolContext,
 ) -> ToolFuture {
     Box::pin(async move {
         let call = Call {
             hooks: &hooks,
-            name: &name,
-            id: &id,
+            name: &called.name,
+            id: &called.id,
+            environment: called.environment.as_deref(),
         };
         call.run(tool, input, context).await
     })
@@ -48,6 +59,7 @@ struct Call<'a> {
     hooks: &'a Hooks,
     name: &'a str,
     id: &'a str,
+    environment: Option<&'a str>,
 }
 
 impl Call<'_> {
@@ -69,9 +81,13 @@ impl Call<'_> {
             return hooked(output, before, None);
         }
         let input = match &before.updated_input {
-            Some(updated) => tool_names::tool_input(self.name, &input, updated.clone(), &root),
+            Some(updated) => placed(
+                tool_names::tool_input(self.name, &input, updated.clone(), &root),
+                &input,
+            ),
             None => input,
         };
+        let redactions = context.redactions.clone();
         let started = Instant::now();
         let mut output = super::calls::execution(tool.as_ref(), input.clone(), context).await;
         let fields = |outcome: &str, value: Value| {
@@ -91,8 +107,9 @@ impl Call<'_> {
             let firing = self.firing(HookEvent::PostToolUse, &input, fields);
             (firing.event, self.hooks.fire(&firing, &cancel).await)
         };
+        // O texto do hook entra depois da redação da saída (J40): passa por ela ao entrar.
         if let Some(updated) = &after.updated_output {
-            output.content.clone_from(updated);
+            output.content = redactions.text(updated).into_owned();
         }
         hooked(output, before, Some((event, after)))
     }
@@ -120,6 +137,9 @@ impl Call<'_> {
             tool_names::hook_input(self.name, input, self.hooks.root()),
         );
         fields.insert("tool_use_id".to_owned(), self.id.into());
+        if let Some(environment) = self.environment {
+            fields.insert("trama_environment".to_owned(), environment.into());
+        }
         fields.extend(extra);
         Firing {
             event,
@@ -161,4 +181,18 @@ fn refused(decision: Decision, reason: &str) -> String {
     } else {
         format!("{refusal}\nReason: {reason}")
     }
+}
+
+/// O input que o `updatedInput` de um hook deu, no ambiente em que a chamada foi decidida antes
+/// do hook: o transcript, os hooks e o `trama_environment` gravam esse ambiente, e o hook não o
+/// troca nem o apaga, como faz o `Write` que volta como o `edit_file` que cria o arquivo.
+fn placed(updated: Value, original: &Value) -> Value {
+    let Value::Object(mut fields) = updated else {
+        return updated;
+    };
+    fields.remove(PARAMETER);
+    if let Some(environment) = original.get(PARAMETER) {
+        fields.insert(PARAMETER.to_owned(), environment.clone());
+    }
+    Value::Object(fields)
 }

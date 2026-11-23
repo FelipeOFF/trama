@@ -8,27 +8,41 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+# O `trama-env` dos testes: o servidor MCP dos ambientes que o agente ACP falso sobe, como o
+# `trama env-mcp` do CLI (J37).
+[[bin]]
+name = "trama-runtime-env-server"
+path = "tests/support/env_server.rs"
+test = false
+
 [dependencies]
-ignore.workspace = true
 jiff.workspace = true
-pty-process.workspace = true
 regex.workspace = true
 reqwest.workspace = true
-rustix = { workspace = true, features = ["fs", "process", "termios"] }
+rustix = { workspace = true, features = ["fs"] }
 serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["io-util", "macros", "process", "rt", "sync", "time"] }
+# O `io-std` é o stdio do servidor MCP `trama-env` (J37).
+tokio = { workspace = true, features = ["io-std", "io-util", "macros", "process", "rt", "sync", "time"] }
 tracing.workspace = true
 trama-acp.workspace = true
 trama-core.workspace = true
 trama-db.workspace = true
+# O transporte SSH e Docker dos ambientes, o envio do `trama-remote` e a sessão com ele (J31).
+trama-environments.workspace = true
 trama-extensions.workspace = true
+# O índice dos caminhos do checkout e a busca fuzzy das referências `@` (J30, J32).
+trama-fuzzy.workspace = true
 trama-hooks.workspace = true
 trama-jev.workspace = true
 trama-llm.workspace = true
 trama-mcp.workspace = true
+trama-remote-protocol.workspace = true
+trama-tools.workspace = true
+# O `file://` do `resource_link` de um arquivo citado num turno ACP (R19).
+url.workspace = true
 
 [dev-dependencies]
 # O servidor local roteirizado e os emissores dos logins vêm dos testes do trama-llm, incluídos
@@ -38,7 +52,6 @@ futures-util.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "rt-multi-thread", "sync", "time"] }
 tokio-tungstenite.workspace = true
 trama-core = { workspace = true, features = ["test-support"] }
-url.workspace = true
 
 [lints]
 workspace = true

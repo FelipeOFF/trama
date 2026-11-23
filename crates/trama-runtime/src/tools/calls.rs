@@ -6,6 +6,7 @@
 //! O cancelamento do turno dá a cada chamada que roda a saída de
 //! cancelamento (H22); o de uma tentativa refeita as derruba sem saída.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -15,6 +16,7 @@ use trama_core::ContentBlock;
 use trama_llm::CancellationToken;
 
 use super::{INTERRUPTED, Tool, ToolContext, ToolFuture, ToolOutput, ToolSet, hooked};
+use crate::environments::TurnEnvironment;
 use crate::{TurnEvent, instruction_hooks};
 
 /// As chamadas de uma tentativa, pelo índice do bloco `tool_use` na resposta.
@@ -25,6 +27,17 @@ pub struct Calls {
     context: ToolContext,
     running: JoinSet<(usize, ToolOutput)>,
     calls: BTreeMap<usize, Call>,
+    /// O ambiente de cada chamada que começou e ainda não foi gravado.
+    placed: Vec<Placed>,
+}
+
+/// Em qual ambiente uma chamada roda.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Placed {
+    /// O id da chamada, o do bloco `tool_use`.
+    pub call_id: String,
+    /// O nome do ambiente, como `localmachine` ou `vps`.
+    pub environment: String,
 }
 
 #[derive(Debug)]
@@ -46,6 +59,7 @@ impl Calls {
             context,
             running: JoinSet::new(),
             calls: BTreeMap::new(),
+            placed: Vec::new(),
         }
     }
 
@@ -53,13 +67,35 @@ impl Calls {
     pub fn start(&mut self, index: usize, id: &str, name: &str, input: Value) -> TurnEvent {
         let (summary, run, paging, edits_files): (String, ToolFuture, Option<bool>, bool) =
             if let Some(tool) = self.tools.get(name) {
-                let summary = tool.summary(&input);
+                // O resumo, como o comando do terminal, sai redigido no evento e no stderr.
+                let summary = self
+                    .context
+                    .redactions
+                    .text(&tool.summary(&input))
+                    .into_owned();
+                let environment = if tool.runs_in_environments() {
+                    self.context.environments.resolve(&input).ok()
+                } else {
+                    Some(TurnEnvironment::Local)
+                };
+                if let Some(environment) = &environment {
+                    self.placed.push(Placed {
+                        call_id: id.to_owned(),
+                        environment: environment.name().to_owned(),
+                    });
+                }
+                let remote = environment
+                    .filter(|environment| *environment != TurnEnvironment::Local)
+                    .map(|environment| environment.name().to_owned());
                 let run = match self.context.hooks.clone() {
                     Some(hooks) => hooked::call(
                         hooks,
                         Arc::clone(tool),
-                        name.to_owned(),
-                        id.to_owned(),
+                        hooked::Called {
+                            name: name.to_owned(),
+                            id: id.to_owned(),
+                            environment: remote,
+                        },
                         input,
                         self.context.clone(),
                     ),
@@ -85,6 +121,13 @@ impl Calls {
             name: name.to_owned(),
             summary,
         }
+    }
+
+    /// O ambiente de cada chamada que começou desde a última leitura, pelo id dela (R15): o
+    /// `@localmachine` numa tool que roda na instância. Uma chamada com um `environment` fora do
+    /// turno não roda e fica de fora.
+    pub fn take_placed(&mut self) -> Vec<Placed> {
+        std::mem::take(&mut self.placed)
     }
 
     /// Se a tentativa pediu alguma tool.
@@ -186,7 +229,9 @@ impl Calls {
                 let notices = instruction_hooks::nested(hooks, &attached, &self.context.cancel);
                 output.hook_notices.extend(notices.await);
             }
+            // O contexto dos hooks entra depois da redação da saída (J40): passa por ela ao entrar.
             for context in std::mem::take(&mut output.hook_context) {
+                let context = self.context.redactions.text(&context);
                 output.content = format!("{}\n\n{context}", output.content);
             }
             if call.edits_files
@@ -200,14 +245,25 @@ impl Calls {
     }
 }
 
+/// A chamada da tool, com a saída e o `error` redigidos uma vez, logo que ela termina (J40): antes
+/// da paginação, dos anexos e dos hooks, para os hooks, o modelo, o banco e o stdout verem o mesmo
+/// texto. Vale para toda tool do conjunto, nativa ou MCP.
 pub(super) fn execution(tool: &dyn Tool, input: Value, context: ToolContext) -> ToolFuture {
     let cancel = context.cancel.clone();
+    let redactions = context.redactions.clone();
     let run = tool.run(input, context);
-    if tool.records_cancellation() || tool.edits_files() {
+    let run = if tool.records_cancellation() || tool.edits_files() {
         run
     } else {
         interruptible(run, cancel)
-    }
+    };
+    Box::pin(async move {
+        let mut output = run.await;
+        if let Cow::Owned(redacted) = redactions.text(&output.content) {
+            output.content = redacted;
+        }
+        output
+    })
 }
 
 impl Drop for Calls {

@@ -20,11 +20,11 @@ use common::{
     collect_within, next,
 };
 use serde_json::json;
-use trama_core::{FailureCategory, StopReason, ThreadId};
+use trama_core::{FailureCategory, Purpose, StopReason, ThreadId};
 use trama_llm::credentials::Credentials;
 use trama_llm::{
-    CancellationToken, EventStream, Intent, OpenAi, Outcome, Provider, Request, RetryPolicy,
-    StreamEnd, StreamEvent,
+    CancellationToken, EventStream, OpenAi, Outcome, Provider, Request, RetryPolicy, StreamEnd,
+    StreamEvent,
 };
 
 /// O que um caso roteiriza no servidor.
@@ -59,6 +59,7 @@ fn short_events(id: &str, answer: &str) -> Vec<StreamEvent> {
             },
             content: vec![text(answer)],
             usage: Some(usage(3, 2, 0)),
+            attempts: vec![usage(3, 2, 0)],
         }),
     ]
 }
@@ -379,35 +380,39 @@ async fn the_websocket_is_skipped_for_summaries_commit_messages_the_variable_and
     let disabled = |value: &'static str| {
         move |name: &str| (name == "TRAMA_DISABLE_OPENAI_WEBSOCKET").then(|| value.to_owned())
     };
-    let cases: Vec<(&str, Intent, Configure)> = vec![
-        ("resumo", Intent::Summary, Box::new(|provider| provider)),
+    let cases: Vec<(&str, Purpose, Configure)> = vec![
+        (
+            "resumo",
+            Purpose::CompactionSummary,
+            Box::new(|provider| provider),
+        ),
         (
             "mensagem de commit",
-            Intent::CommitMessage,
+            Purpose::CommitMessage,
             Box::new(|provider| provider),
         ),
         (
             "variável com valor",
-            Intent::Conversation,
+            Purpose::Conversation,
             Box::new(move |provider| provider.with_env(disabled("1"))),
         ),
         (
             "variável vazia",
-            Intent::Conversation,
+            Purpose::Conversation,
             Box::new(move |provider| provider.with_env(disabled(""))),
         ),
         (
             "provider sem WebSocket",
-            Intent::Conversation,
+            Purpose::Conversation,
             Box::new(OpenAi::without_websocket),
         ),
     ];
-    for (case, intent, configure) in cases {
+    for (case, purpose, configure) in cases {
         let server = TestServer::start().await;
         server.reply(Reply::sse(short_answer("resp_1", "Oi!")));
         server.websocket(WsReply::events(&short_answer("resp_ws", "Oi!")));
         let request = Request {
-            intent,
+            purpose,
             ..in_thread(ThreadId::new(), "Oi")
         };
 

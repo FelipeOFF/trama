@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use agent_client_protocol as acp;
+use agent_client_protocol::v1::schema::PromptResponse as V1PromptResponse;
 use agent_client_protocol::v2::schema;
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
@@ -16,6 +17,7 @@ use crate::error::{agent_error, is_disconnection};
 use crate::process::{Ending, Process, StartReason};
 use crate::requests::{Pending, ResponseChannel};
 use crate::routes::{Inbound, Refusal, RouteId};
+use crate::usage::TurnUsage;
 use crate::{
     ConfigSetting, Error, Failure, Outcome, Prompt, Replies, RequestId, SessionBinding, TurnEnd,
     TurnEvent, TurnStream, config, prompt, updates,
@@ -35,6 +37,7 @@ pub struct Session {
     mailbox: Arc<crate::session_events::Mailbox>,
     pub(crate) config_rejections: Arc<Vec<Error>>,
     pub(crate) mcp_left_out: Arc<Vec<crate::McpLeftOut>>,
+    pub(crate) mcp_servers: Arc<Vec<String>>,
 }
 
 /// O que muda na sessão enquanto ela vive, compartilhado entre os clones dela.
@@ -62,6 +65,7 @@ impl Session {
             mailbox,
             config_rejections: Arc::new(Vec::new()),
             mcp_left_out: Arc::new(Vec::new()),
+            mcp_servers: Arc::new(Vec::new()),
         }
     }
 
@@ -106,6 +110,12 @@ impl Session {
     /// cada um com o motivo.
     pub fn mcp_left_out(&self) -> &[crate::McpLeftOut] {
         &self.mcp_left_out
+    }
+
+    /// Os nomes dos servidores MCP que a sessão levou ao agente no `session/new` ou no
+    /// `session/resume` que a abriu, na ordem.
+    pub fn mcp_servers(&self) -> &[String] {
+        &self.mcp_servers
     }
 
     /// Muda uma config option da sessão com `session/set_config_option` (G10).
@@ -213,7 +223,7 @@ impl Session {
         let accepted = route.clone();
         let seen = prompt.turn.map(|(turn, _)| turn);
         let state = self.state.clone();
-        let accept = move |response: Result<Option<Outcome>, acp::Error>| {
+        let accept = move |response: Result<Option<Box<V1PromptResponse>>, acp::Error>| {
             if response.is_ok()
                 && let Some(turn) = seen
             {
@@ -225,14 +235,21 @@ impl Session {
             // No v1, a resposta é o fim do turno, e o pedido fica aberto até lá: cancelar é só o
             // `session/cancel`.
             translator.begin_prompt(&self.id);
-            let request = crate::v1::prompt(&self.id, texts);
+            let request = crate::v1::prompt(&self.id, texts, &prompt.links);
             self.process
                 .send_ordered(request, move |response| {
-                    accept(response.map(|response| Some(crate::v1::outcome(response.stop_reason))));
+                    accept(response.map(|response| Some(Box::new(response))));
                 })
                 .map(|_| None)
         } else {
-            let blocks = texts.into_iter().map(schema::ContentBlock::from).collect();
+            let links = prompt.links.iter().map(|link| {
+                schema::ContentBlock::ResourceLink(schema::ResourceLink::new(&link.name, &link.uri))
+            });
+            let blocks = texts
+                .into_iter()
+                .map(schema::ContentBlock::from)
+                .chain(links)
+                .collect();
             let request = schema::PromptRequest::new(self.id.clone(), blocks);
             self.process
                 .send_ordered(request, move |response| accept(response.map(|_| None)))
@@ -258,6 +275,7 @@ impl Session {
             prompt_request,
             pending: pending.clone(),
             withdrawals: JoinSet::new(),
+            usage: TurnUsage::default(),
         };
         tokio::spawn(turn.run(sender));
         Ok(TurnStream {
@@ -289,6 +307,8 @@ struct Turn {
     pending: Pending,
     /// A espera pela desistência do agente, uma por pedido aberto.
     withdrawals: JoinSet<(RequestId, acp::RequestCancellation)>,
+    /// O uso que o agente informou no turno até aqui (J25).
+    usage: TurnUsage,
 }
 
 /// Até onde foi o cancelamento do turno (G08).
@@ -317,6 +337,9 @@ impl Turn {
             .routes
             .finish_turn(&self.session, self.route_id, &mut self.inbound);
         if let Some(outcome) = outcome {
+            if let Some(usage) = std::mem::take(&mut self.usage).take() {
+                let _ = sender.send((TurnEvent::Usage(usage), None)).await;
+            }
             let _ = sender
                 .send((TurnEvent::End(TurnEnd { outcome, content }), None))
                 .await;
@@ -412,8 +435,8 @@ impl Turn {
     }
 
     async fn acceptance(
-        &self,
-        result: Result<Option<Outcome>, acp::Error>,
+        &mut self,
+        result: Result<Option<Box<V1PromptResponse>>, acp::Error>,
         accepted: &mut bool,
         cancelling: bool,
     ) -> Option<Outcome> {
@@ -422,7 +445,10 @@ impl Turn {
                 *accepted = true;
                 None
             }
-            Ok(Some(outcome)) => Some(outcome),
+            Ok(Some(response)) => {
+                self.usage.v1_response(&response);
+                Some(crate::v1::outcome(response.stop_reason))
+            }
             Err(_) if cancelling => Some(Outcome::Cancelled),
             Err(error) if is_disconnection(&error) => {
                 Some(Outcome::Failed(self.process.ending().await.failure()))
@@ -435,7 +461,7 @@ impl Turn {
     }
 
     async fn receive_update(
-        &self,
+        &mut self,
         update: schema::SessionUpdate,
         accepted: bool,
         content: &mut Vec<ContentBlock>,
@@ -443,6 +469,7 @@ impl Turn {
     ) -> Option<Outcome> {
         match update {
             schema::SessionUpdate::StateUpdate(schema::StateUpdate::Idle(idle)) if accepted => {
+                self.usage.idle(&idle);
                 // O trabalho que segue depois do turno entra antes do fim.
                 if let Some(work) = idle.background {
                     let event = updates::background(work);
@@ -454,6 +481,7 @@ impl Turn {
             // Antes da resposta ao prompt, idle ainda descreve o estado anterior.
             update => {
                 if let Some(event) = updates::translate(update) {
+                    self.usage.observe(&event);
                     external::apply(content, event.clone());
                     send_turn_event(sender, TurnEvent::External(event)).await;
                 }

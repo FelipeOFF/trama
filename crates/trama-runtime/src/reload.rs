@@ -126,6 +126,10 @@ impl Reload {
                 Err(error) => self.warn(context, error.to_string()),
             }
         }
+        match providers::prompt_cache(&id, &model.model, &settings) {
+            Ok(cache) => context.prompt_cache = cache,
+            Err(error) => self.warn(context, error.to_string()),
+        }
         context.model.clone_from(model);
         Ok(())
     }

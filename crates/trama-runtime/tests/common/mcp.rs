@@ -160,6 +160,11 @@ impl FakeServer {
         fs::write(self.gate(), "").unwrap();
     }
 
+    /// Fecha o portão: um processo que já passou dele segue, e o que subir depois espera.
+    pub fn close_gate(&self) {
+        fs::remove_file(self.gate()).unwrap();
+    }
+
     /// A entrada de `mcp.servers` que sobe este servidor.
     pub fn entry(&self) -> Value {
         fs::write(self.dir.path().join("server.json"), self.script.to_string()).unwrap();

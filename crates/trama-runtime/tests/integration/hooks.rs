@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use common::agent::{FakeAgent, Script, model_option};
 use common::anthropic::{message_end, message_start, text_block};
 use common::xprotect;
-use common::{Env, KEY, PATIENCE, Reply, TestServer, finish, tool_use_block};
+use common::{Env, KEY, PATIENCE, Recorded, Reply, TestServer, finish, tool_use_block};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use trama_core::{
@@ -1296,24 +1296,64 @@ async fn a_status_message_shows_while_the_hook_runs_and_stays_out_of_the_transcr
     assert!(scene.recorded(turned.thread).await.is_empty());
 }
 
+/// Os corpos dos requests à Messages API, na ordem em que chegaram.
+fn conversation_requests(server: &TestServer) -> Vec<Value> {
+    server
+        .requests()
+        .iter()
+        .filter(|request| request.method == "POST" && request.path.ends_with("/messages"))
+        .map(Recorded::json)
+        .collect()
+}
+
+/// Os blocos de todas as mensagens do request.
+fn blocks(request: &Value) -> Vec<Value> {
+    request["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|message| message["content"].as_array().cloned().unwrap_or_default())
+        .collect()
+}
+
+/// Se o request leva o resultado da tool call `id`.
+fn answered(request: &Value, id: &str) -> bool {
+    blocks(request)
+        .iter()
+        .any(|block| block["type"] == "tool_result" && block["tool_use_id"] == id)
+}
+
+/// Se o request leva um bloco com este texto.
+fn has_text(request: &Value, text: &str) -> bool {
+    blocks(request)
+        .iter()
+        .any(|block| block["text"].as_str() == Some(text))
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_context_of_an_async_hook_reaches_the_model_in_the_next_request() {
     let scene = Scene::new().await;
     let pid = scene.scratch("pid");
+    let second = scene.scratch("segunda");
+    // O hook em segundo plano só responde depois de a segunda chamada começar, quando o request
+    // dela já saiu: sob carga, ele não chega antes desse request.
     let background = scene.script(
         "testes.sh",
         &format!(
-            r#"echo $$ > '{}'; echo '{{"hookSpecificOutput": {{"hookEventName": "PostToolUse", "additionalContext": "os testes passaram"}}}}'"#,
-            pid.display()
+            r#"echo $$ > '{pid}'; while [ ! -e '{second}' ]; do sleep 0.05; done; echo '{{"hookSpecificOutput": {{"hookEventName": "PostToolUse", "additionalContext": "os testes passaram"}}}}'"#,
+            pid = pid.display(),
+            second = second.display()
         ),
     );
     // A segunda chamada só roda depois que o hook em segundo plano saiu e o motor leu a resposta.
     let waits = scene.script(
         "espera.sh",
         &format!(
-            "while [ ! -s '{pid}' ] || kill -0 \"$(cat '{pid}')\" 2>/dev/null; do sleep 0.05; done; \
+            "touch '{second}'; \
+             while [ ! -s '{pid}' ] || kill -0 \"$(cat '{pid}')\" 2>/dev/null; do sleep 0.05; done; \
              sleep 0.5",
-            pid = pid.display()
+            pid = pid.display(),
+            second = second.display()
         ),
     );
     scene.instance_hooks(&json!({
@@ -1350,31 +1390,25 @@ async fn the_context_of_an_async_hook_reaches_the_model_in_the_next_request() {
         "{:?}",
         outcome.turn.state
     );
-    let requests = scene.server.requests();
-    let texts = |request: &Value| -> Vec<String> {
-        request["messages"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .flat_map(|message| message["content"].as_array().cloned().unwrap_or_default())
-            .filter_map(|block| block["text"].as_str().map(str::to_owned))
-            .collect()
-    };
+    // Os requests da conversa, pelo que levam: um retry ou outro request ao servidor não mudam
+    // qual é qual.
+    let conversation = conversation_requests(&scene.server);
     let reminder = "<system-reminder>\nPostToolUse hook additional context: os testes \
                     passaram\n</system-reminder>";
+    let before: Vec<&Value> = conversation
+        .iter()
+        .filter(|request| answered(request, "toolu_1") && !answered(request, "toolu_2"))
+        .collect();
+    assert!(!before.is_empty(), "{conversation:?}");
     assert!(
-        !texts(&requests[1].json())
-            .iter()
-            .any(|text| text == reminder),
-        "o contexto chegou cedo demais"
+        !before.iter().any(|request| has_text(request, reminder)),
+        "o contexto chegou cedo demais: {before:?}"
     );
-    assert!(
-        texts(&requests[2].json())
-            .iter()
-            .any(|text| text == reminder),
-        "{}",
-        requests[2].json()
-    );
+    let after = conversation
+        .iter()
+        .find(|request| answered(request, "toolu_2"))
+        .unwrap();
+    assert!(has_text(after, reminder), "{after}");
     let context = HookNotice {
         event: HookEvent::PostToolUse,
         subject: Some("Bash".to_owned()),

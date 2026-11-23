@@ -59,6 +59,15 @@ pub enum McpLeftOut {
     Command { name: String, command: String },
 }
 
+impl McpLeftOut {
+    /// O nome do servidor que ficou de fora.
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Transport { name, .. } | Self::Command { name, .. } => name,
+        }
+    }
+}
+
 /// Os transportes MCP que o agente anuncia.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Transports {
@@ -78,6 +87,11 @@ impl Transports {
             stdio: mcp.is_some_and(|mcp| mcp.stdio.is_some()),
             http: mcp.is_some_and(|mcp| mcp.http.is_some()),
         }
+    }
+
+    /// Se o agente anuncia o stdio.
+    pub const fn stdio(self) -> bool {
+        self.stdio
     }
 
     /// As capabilities do v2 com os transportes do v1: o stdio, que todo agente do v1 fala, e o

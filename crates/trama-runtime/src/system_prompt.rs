@@ -3,10 +3,15 @@
 //! muda (H45), as regras (H16), os servidores MCP da thread (I26) e o ambiente local. Não leva
 //! data, sistema operacional nem estado do git. A listagem das skills, quando há, vem depois, do
 //! [`crate::skills`].
+//!
+//! Nenhuma seção depende de timing nem de estado de runtime (J33): a dos servidores MCP lista os
+//! configurados, sem dizer quais já conectaram, para o prefixo do cache não mudar entre as
+//! rodadas e os turnos.
 
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
-use trama_core::{ModelRef, ThreadId, Turn};
+use trama_core::{ModelRef, NamedHash, ThreadId, Turn};
 use trama_db::{Db, DbError};
 use trama_mcp::Servers;
 
@@ -22,8 +27,18 @@ const BASE: &str = include_str!("system_prompt/base.md");
 const RULES_INTRO: &str = "Follow these instruction files. The person's own files come first and \
                            the project's after them; where they disagree, the project's file wins.";
 
-const ENVIRONMENT: &str = "This session runs locally, on the person's computer. Commands and \
-                           file edits take effect there directly.";
+/// O texto fixo da seção `## Environment` (J48): o `@localmachine` e a regra do marcador num
+/// comando. Os ambientes que o turno cita vão no bloco do turno, para a lista mudar sem mudar os
+/// bytes do system prompt e sem quebrar o cache (J33).
+const ENVIRONMENT: &str = "This session runs on the person's computer, `@localmachine`, where \
+                           commands and file edits take effect directly. A prompt can cite other \
+                           environments with `@name`: a notice in the turn then lists them, and \
+                           the `environment` parameter of the file tools, `grep` and `terminal` \
+                           runs a call in one of them. A `[redacted:NAME]` marker in a tool \
+                           result stands for a secret value that Trama keeps from you; in a \
+                           command, get the value the way the command itself would, with \
+                           `$NAME`, `source .env` or the CLI that reads the file, instead of \
+                           typing the marker.";
 
 const SETTINGS: &str = "When the person asks to see or change a setting, use the \
                         `trama_settings` tool, not the file tools or the terminal: it checks each \
@@ -40,20 +55,21 @@ pub struct Place {
     pub workspace_root: Option<PathBuf>,
 }
 
-/// O prompt de sistema do turno, os arquivos de instruções que ele leva e os aninhados que as
-/// tools podem anexar, sem os que o prompt já leva.
+/// O prompt de sistema do turno, nas seções, os arquivos de instruções que ele leva e os aninhados
+/// que as tools podem anexar, sem os que o prompt já leva.
 pub async fn for_turn(
     inner: &Inner,
     turn: &Turn,
     mcp: Option<&Servers>,
-) -> Result<(String, Vec<Loaded>, NestedInstructions), RuntimeError> {
+) -> Result<(Vec<String>, Vec<Loaded>, NestedInstructions), RuntimeError> {
     let thread = turn.thread_id;
-    let mcp = mcp.map(trama_mcp::prompt_section);
+    let mcp = mcp.map(|servers| trama_mcp::prompt_section(&servers.names()));
     let mut place = inner.db.run(move |db| place(db, thread)).await?;
     let settings = inner.settings_files(place.workspace_root.as_deref());
     let model = turn.model.clone();
     let instance = inner.instance.dir().to_path_buf();
     let home = inner.home.clone();
+    let redactions = inner.secrets.redactions().clone();
     tokio::task::spawn_blocking(move || {
         // Um repositório cuja pasta sumiu não entra no prompt.
         place.repositories.retain(|dir| dir.is_dir());
@@ -61,7 +77,17 @@ pub async fn for_turn(
             .chain(&place.repositories)
             .map(PathBuf::as_path)
             .collect();
-        let instructions = Instructions::load(&instance, home.as_deref(), &roots);
+        let mut instructions = Instructions::load(&instance, home.as_deref(), &roots);
+        // As instruções chegam ao modelo pelo prompt de sistema, fora do transcript redigido.
+        for instruction in instructions
+            .personal
+            .iter_mut()
+            .chain(&mut instructions.project)
+        {
+            if let Cow::Owned(text) = redactions.text(&instruction.text) {
+                instruction.text = text;
+            }
+        }
         let nested = NestedInstructions::new(
             &place.root,
             &place.repositories,
@@ -103,14 +129,38 @@ pub fn place(db: &Db, thread: ThreadId) -> Result<Place, DbError> {
     })
 }
 
-/// O prompt, com a seção dos servidores MCP quando a thread tem servidores.
+/// O prompt montado das seções, uma depois da outra.
+pub fn joined(sections: &[String]) -> String {
+    sections.join("\n\n")
+}
+
+/// O nome de cada seção do prompt e o hash dela, para a impressão de cache: o título da seção, e
+/// `base` na primeira, a escrita pelo Trama.
+pub fn section_hashes(sections: &[String]) -> Vec<NamedHash> {
+    sections
+        .iter()
+        .enumerate()
+        .map(|(index, section)| NamedHash {
+            name: section
+                .lines()
+                .next()
+                .and_then(|line| line.strip_prefix("## "))
+                .filter(|_| index > 0)
+                .unwrap_or("base")
+                .to_owned(),
+            hash: trama_llm::text_hash(section),
+        })
+        .collect()
+}
+
+/// As seções do prompt, com a dos servidores MCP quando a thread tem servidores.
 fn assemble(
     model: &ModelRef,
     place: &Place,
     settings: &[(SettingsScope, PathBuf)],
     instructions: &Instructions,
     mcp: Option<String>,
-) -> String {
+) -> Vec<String> {
     let sections = [
         Some(BASE.trim_end().to_owned()),
         Some(model_section(model)),
@@ -120,11 +170,7 @@ fn assemble(
         mcp,
         Some(format!("## Environment\n\n{ENVIRONMENT}")),
     ];
-    sections
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>()
-        .join("\n\n")
+    sections.into_iter().flatten().collect()
 }
 
 fn model_section(model: &ModelRef) -> String {

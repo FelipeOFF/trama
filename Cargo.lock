@@ -2828,6 +2828,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "serde_spanned"
+version = "1.1.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9c187e0a369471c550af028cba56d4f4fa2a489ad28151ae95a4d340a2a8b782"
+dependencies = [
+ "serde_core",
+]
+
+[[package]]
 name = "serde_with"
 version = "3.24.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3255,6 +3264,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "toml"
+version = "1.2.1+spec-1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d5755c51863cdac711f1956baf8eb9588e060755f7d3c4c979e70ea1e1f32cd7"
+dependencies = [
+ "indexmap 2.14.2",
+ "serde_core",
+ "serde_spanned",
+ "toml_datetime",
+ "toml_parser",
+ "toml_writer",
+ "winnow",
+]
+
+[[package]]
 name = "toml_datetime"
 version = "1.1.3+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3283,6 +3307,12 @@ checksum = "baa693a8032d7e1cada7d0041e96126df243179ff061456783ac7f12bda4744c"
 dependencies = [
  "winnow",
 ]
+
+[[package]]
+name = "toml_writer"
+version = "1.2.0+spec-1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a"
 
 [[package]]
 name = "tower"
@@ -3412,6 +3442,9 @@ name = "trama-core"
 version = "0.1.0"
 dependencies = [
  "base64",
+ "regex",
+ "regex-automata",
+ "regex-syntax",
  "serde",
  "serde_json",
  "thiserror",
@@ -3432,6 +3465,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "trama-environments"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "trama-remote-protocol",
+]
+
+[[package]]
 name = "trama-extensions"
 version = "0.1.0"
 dependencies = [
@@ -3442,6 +3489,15 @@ dependencies = [
  "trama-hooks",
  "trama-mcp",
  "url",
+]
+
+[[package]]
+name = "trama-fuzzy"
+version = "0.1.0"
+dependencies = [
+ "ignore",
+ "tempfile",
+ "toml",
 ]
 
 [[package]]
@@ -3522,14 +3578,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "trama-remote"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tokio",
+ "toml",
+ "trama-core",
+ "trama-fuzzy",
+ "trama-remote-protocol",
+ "trama-tools",
+]
+
+[[package]]
+name = "trama-remote-protocol"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "trama-runtime"
 version = "0.1.0"
 dependencies = [
  "base64",
  "futures-util",
- "ignore",
  "jiff",
- "pty-process",
  "regex",
  "reqwest",
  "rustix",
@@ -3543,11 +3621,15 @@ dependencies = [
  "trama-acp",
  "trama-core",
  "trama-db",
+ "trama-environments",
  "trama-extensions",
+ "trama-fuzzy",
  "trama-hooks",
  "trama-jev",
  "trama-llm",
  "trama-mcp",
+ "trama-remote-protocol",
+ "trama-tools",
  "url",
 ]
 
@@ -3562,6 +3644,25 @@ dependencies = [
  "thiserror",
  "trama-core",
  "uuid",
+]
+
+[[package]]
+name = "trama-tools"
+version = "0.1.0"
+dependencies = [
+ "ignore",
+ "pty-process",
+ "regex",
+ "rustix",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tokio-util",
+ "toml",
+ "trama-core",
 ]
 
 [[package]]

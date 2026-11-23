@@ -26,7 +26,7 @@ use crate::{RuntimeError, TurnEvent, TurnOutcome, acp_turn, provider_turn, trans
 /// abre usam o modelo do turno anterior, então servem os mesmos.
 #[derive(Debug, Clone)]
 pub enum Prepared {
-    Provider(Result<TurnModel, Failure>, TurnSettings),
+    Provider(Box<Result<TurnModel, Failure>>, TurnSettings),
     Agent(Result<Agent, trama_acp::Failure>),
 }
 
@@ -70,21 +70,30 @@ pub async fn run(
     let inner = Arc::clone(&runtime.inner);
     let mut stop = cancel.current();
     loop {
+        let thread = turn.thread_id;
+        let checkout = inner
+            .db
+            .run(move |db| Ok(db.thread(thread)?.checkout_id))
+            .await?;
+        crate::runtime::refresh_redaction(&inner, checkout).await;
         for rejected in inner.live.take_rejected() {
             let _ = events.send(rejected.into());
         }
-        crate::runtime::refresh_secrets(&inner.secrets).await;
         let outcome = match &prepared {
             Prepared::Provider(model, settings) => {
-                let model = model.clone();
-                provider_turn::run(
+                let model = model.as_ref().clone();
+                let environments = runtime.turn_environments(&turn).await?;
+                Box::pin(provider_turn::run(
                     Arc::clone(&inner),
                     turn,
                     model,
-                    settings.clone(),
+                    provider_turn::TurnStart {
+                        settings: settings.clone(),
+                        environments,
+                    },
                     stop,
                     events.clone(),
-                )
+                ))
                 .await?
             }
             Prepared::Agent(agent) => {

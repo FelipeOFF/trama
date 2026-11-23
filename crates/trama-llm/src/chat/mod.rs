@@ -26,8 +26,8 @@ pub struct ChatCompletions {
     /// O nome do provider, para as mensagens de falha.
     name: String,
     service: Service,
-    /// Se o orçamento de raciocínio vai no request, como no Copilot.
-    thinking_budget: bool,
+    /// O que o corpo leva além do request.
+    options: request::BodyOptions,
 }
 
 impl ChatCompletions {
@@ -39,13 +39,18 @@ impl ChatCompletions {
         Self {
             name: name.into(),
             service: Service::new(base_url, credential),
-            thinking_budget: false,
+            options: request::BodyOptions::default(),
         }
     }
 
     /// Manda o orçamento de raciocínio do request em `thinking_budget`.
     pub(crate) const fn send_thinking_budget(&mut self) {
-        self.thinking_budget = true;
+        self.options.thinking_budget = true;
+    }
+
+    /// Põe os marcadores da política de cache do request no corpo, em partes de conteúdo.
+    pub(crate) const fn send_cache_markers(&mut self) {
+        self.options.cache_markers = true;
     }
 
     pub(crate) fn set_credential(&mut self, credential: RequestCredential) {
@@ -95,7 +100,7 @@ impl ChatCompletions {
         let retries = request.retry_attempts;
         let request = crate::api_request::ApiRequest::from(request);
         let provider = self.clone();
-        let body = request::body(&request, self.thinking_budget).to_string();
+        let body = request::body(&request, self.options).to_string();
         let thread = request.thread;
         stream::spawn(cancel, self.service.retry, retries, move || {
             // Cada tentativa resolve a chave de novo e monta o request do zero.

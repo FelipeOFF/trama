@@ -16,13 +16,12 @@ use common::copilot::{
 };
 use common::{MemoryKey, Reply, TestServer, anthropic, blocks, chat, collect, message, openai};
 use serde_json::json;
-use trama_core::{ContentBlock, FailureCategory, Role, StopReason};
+use trama_core::{ContentBlock, FailureCategory, Purpose, Role, StopReason};
 use trama_llm::copilot::Copilot;
 use trama_llm::credentials::Credentials;
 use trama_llm::login::DeviceCode;
 use trama_llm::{
-    Api, CancellationToken, Intent, Model, Outcome, Provider, Request, RetryPolicy, StreamEnd,
-    StreamEvent,
+    Api, CancellationToken, Model, Outcome, Provider, Request, RetryPolicy, StreamEnd, StreamEvent,
 };
 
 const HOUR: Duration = Duration::from_secs(3600);
@@ -325,6 +324,7 @@ async fn a_chat_completions_model_answers_on_the_copilot_endpoint_with_the_login
                 text: "olá".to_owned()
             }],
             usage: None,
+            attempts: vec![],
         }))
     );
     let requests = server.requests();
@@ -573,9 +573,9 @@ async fn a_turn_that_continues_after_the_assistant_goes_as_agent() {
 #[tokio::test]
 async fn a_summary_goes_as_agent_on_the_panel_and_a_commit_message_as_agent_on_other() {
     let mut summary = Request::new("gpt-6-mini", vec![message(Role::User, "resuma")], 1024);
-    summary.intent = Intent::Summary;
+    summary.purpose = Purpose::CompactionSummary;
     let mut commit = Request::new("gpt-6-mini", vec![message(Role::User, "o diff")], 1024);
-    commit.intent = Intent::CommitMessage;
+    commit.purpose = Purpose::CommitMessage;
 
     assert_eq!(
         intent_headers(summary).await,

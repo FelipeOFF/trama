@@ -20,10 +20,7 @@ fn answer() -> Reply {
 /// O `system` do request de número `index` que o servidor recebeu.
 fn system(server: &TestServer, index: usize) -> String {
     let body = server.requests()[index].json();
-    body["system"]
-        .as_str()
-        .expect("o request não levou o system")
-        .to_owned()
+    common::system_text(&body).expect("o request não levou o system")
 }
 
 fn canonical(path: &Path) -> String {
@@ -73,8 +70,14 @@ async fn the_system_prompt_has_the_base_the_model_the_checkout_the_settings_and_
              https://github.com/FelipeOFF/trama/blob/main/docs/settings.md. A change takes \
              effect right away, from the next round of this turn.\n\n\
              ## Environment\n\n\
-             This session runs locally, on the person's computer. Commands and file edits take \
-             effect there directly."
+             This session runs on the person's computer, `@localmachine`, where commands and \
+             file edits take effect directly. A prompt can cite other environments with \
+             `@name`: a notice in the turn then lists them, and the `environment` parameter of \
+             the file tools, `grep` and `terminal` runs a call in one of them. A \
+             `[redacted:NAME]` marker in a tool result stands for a secret value that Trama \
+             keeps from you; in a command, get the value the way the command itself would, with \
+             `$NAME`, `source .env` or the CLI that reads the file, instead of typing the \
+             marker."
         )
     );
 }

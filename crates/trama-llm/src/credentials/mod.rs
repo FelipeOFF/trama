@@ -7,8 +7,10 @@
 //! provider, a credencial guardada e, no `OpenCode`, a chave que o CLI dele guardou no `auth.json`.
 //!
 //! O cofre de segredos com nome ([`Vault`]) fica no mesmo esquema, num arquivo irmão,
-//! `secrets.enc`, cifrado com a mesma chave (I54).
+//! `secrets.enc`, cifrado com a mesma chave (I54), e as credenciais dos ambientes remotos
+//! ([`EnvironmentCredentials`]), em `environments.enc` (R08).
 
+mod environments;
 mod file;
 mod key;
 mod opencode;
@@ -27,6 +29,7 @@ use trama_core::{FailureCategory, Timestamp};
 
 use crate::Failure;
 
+pub use environments::{EnvironmentCredentials, EnvironmentSecret};
 pub use key::{CipherKey, KeyError, KeySource, Keychain};
 use store::Store;
 pub use vault::{StoredSecret, Vault};
@@ -38,6 +41,8 @@ pub enum EncryptedFile {
     Credentials,
     /// O cofre de segredos com nome, em `secrets.enc`.
     Secrets,
+    /// As senhas e as chaves próprias dos ambientes remotos, em `environments.enc`.
+    Environments,
 }
 
 impl EncryptedFile {
@@ -46,6 +51,7 @@ impl EncryptedFile {
         match self {
             Self::Credentials => "credentials.enc",
             Self::Secrets => "secrets.enc",
+            Self::Environments => "environments.enc",
         }
     }
 
@@ -54,6 +60,7 @@ impl EncryptedFile {
         match self {
             Self::Credentials => "credentials.lock",
             Self::Secrets => "secrets.lock",
+            Self::Environments => "environments.lock",
         }
     }
 
@@ -62,6 +69,7 @@ impl EncryptedFile {
         match self {
             Self::Credentials => b"trama/credentials/v1",
             Self::Secrets => b"trama/secrets/v1",
+            Self::Environments => b"trama/environments/v1",
         }
     }
 
@@ -70,6 +78,7 @@ impl EncryptedFile {
         match self {
             Self::Credentials => "de credenciais",
             Self::Secrets => "do cofre de segredos",
+            Self::Environments => "das credenciais dos ambientes",
         }
     }
 
@@ -78,6 +87,7 @@ impl EncryptedFile {
         match self {
             Self::Credentials => "as credenciais",
             Self::Secrets => "os segredos",
+            Self::Environments => "as credenciais dos ambientes",
         }
     }
 }
@@ -125,9 +135,10 @@ pub enum ProviderId {
 }
 
 impl ProviderId {
-    /// O nome com que a credencial fica guardada. O prefixo dos custom evita que um deles com o
-    /// nome de um provider conhecido pegue a credencial dele.
-    fn slot(&self) -> Cow<'_, str> {
+    /// O nome do provider, com que a credencial fica guardada e com que ele aparece nos comandos e
+    /// no registro de uso. O prefixo dos custom evita que um deles com o nome de um provider
+    /// conhecido pegue a credencial dele.
+    pub fn name(&self) -> Cow<'_, str> {
         let name = match self {
             Self::Anthropic => "anthropic",
             Self::OpenAi => "openai",
@@ -161,30 +172,43 @@ impl ProviderId {
     }
 }
 
+/// Os providers que não são custom.
+const BUILTIN: [ProviderId; 10] = [
+    ProviderId::Anthropic,
+    ProviderId::OpenAi,
+    ProviderId::Google,
+    ProviderId::OpenRouter,
+    ProviderId::OpenCodeZen,
+    ProviderId::OpenCodeGo,
+    ProviderId::ChatGpt,
+    ProviderId::Grok,
+    ProviderId::Copilot,
+    ProviderId::TypeSafe,
+];
+
+impl ProviderId {
+    /// O provider pelo nome com que a credencial fica guardada, o de [`ProviderId::name`].
+    fn from_name(name: &str) -> Option<Self> {
+        if let Some(id) = name.strip_prefix("custom:").filter(|id| !id.is_empty()) {
+            return Some(Self::Custom(id.to_owned()));
+        }
+        BUILTIN.into_iter().find(|provider| provider.name() == name)
+    }
+}
+
 /// As variáveis de ambiente que guardam credenciais de provider.
 ///
 /// As de cada provider e a chave de cada preset de serviço compatível. Um processo que o Trama
 /// sobe para o modelo, como o terminal, não herda nenhuma delas.
 pub fn credential_env_vars() -> impl Iterator<Item = &'static str> {
-    [
-        ProviderId::Anthropic,
-        ProviderId::OpenAi,
-        ProviderId::Google,
-        ProviderId::OpenRouter,
-        ProviderId::OpenCodeZen,
-        ProviderId::OpenCodeGo,
-        ProviderId::ChatGpt,
-        ProviderId::Grok,
-        ProviderId::Copilot,
-        ProviderId::TypeSafe,
-    ]
-    .into_iter()
-    .flat_map(|provider| provider.env_vars().iter().copied())
-    .chain(
-        crate::custom::Preset::ALL
-            .iter()
-            .map(|preset| preset.env_var()),
-    )
+    BUILTIN
+        .into_iter()
+        .flat_map(|provider| provider.env_vars().iter().copied())
+        .chain(
+            crate::custom::Preset::ALL
+                .iter()
+                .map(|preset| preset.env_var()),
+        )
 }
 
 impl fmt::Display for ProviderId {
@@ -515,7 +539,29 @@ impl Credentials {
     /// A credencial guardada do provider.
     pub fn get(&self, provider: &ProviderId) -> Result<Option<Credential>, CredentialError> {
         let mut document: Document = self.store.read()?;
-        Ok(document.credentials.remove(provider.slot().as_ref()))
+        Ok(document.credentials.remove(provider.name().as_ref()))
+    }
+
+    /// Os segredos das credenciais guardadas, por provider, numa leitura só do arquivo: a chave de
+    /// API, ou o access token e o refresh token de um login. Serve à redação, que os troca pelo
+    /// marcador.
+    pub fn stored_secrets(&self) -> Result<Vec<(ProviderId, Vec<String>)>, CredentialError> {
+        let document: Document = self.store.read()?;
+        Ok(document
+            .credentials
+            .into_iter()
+            .filter_map(|(slot, credential)| {
+                let secrets = match credential {
+                    Credential::ApiKey { key } => vec![key],
+                    Credential::OAuth(tokens) => tokens
+                        .access_token
+                        .into_iter()
+                        .chain([tokens.refresh_token])
+                        .collect(),
+                };
+                Some((ProviderId::from_name(&slot)?, secrets))
+            })
+            .collect())
     }
 
     /// Os providers custom com credencial guardada, em ordem de id, sem expor as chaves.
@@ -541,7 +587,7 @@ impl Credentials {
         self.store.update(true, |document: &mut Document| {
             document
                 .credentials
-                .insert(provider.slot().into_owned(), credential);
+                .insert(provider.name().into_owned(), credential);
             true
         })
     }
@@ -552,7 +598,7 @@ impl Credentials {
         self.store.update(false, |document: &mut Document| {
             document
                 .credentials
-                .remove(provider.slot().as_ref())
+                .remove(provider.name().as_ref())
                 .is_some()
         })
     }

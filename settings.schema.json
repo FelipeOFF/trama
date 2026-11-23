@@ -82,6 +82,16 @@
           "default": "reference",
           "description": "O método da compactação. `reference` usa a compactação nativa na Anthropic e na OpenAI e um resumo nos outros providers. `jev` usa o fast-jev-compaction em todos os providers e cai no `reference` quando o Jev falha, a chave da TypeSafe falta, o estado não cabe ou a redução fica abaixo de 25%. A chave vem de TYPESAFE_API_KEY ou de `trama auth login typesafe`."
         },
+        "summary_request": {
+          "enum": ["conversation", "transcript", null],
+          "default": "conversation",
+          "description": "Como o resumo da compactação pede ao modelo nos providers sem compactação nativa (OpenRouter, OpenCode, Copilot e custom). `conversation` continua a conversa da rodada, com o mesmo system, as mesmas tools, as mesmas mensagens e o marcador de cache, mais uma mensagem final com o pedido de resumo e as instruções dos hooks `PreCompact`. Ele manda mais tokens, mas com o cache quente quase tudo é leitura a cerca de 10% do preço: numa conversa de 150 mil tokens, o resumo sai por cerca de 21 mil tokens a preço cheio, contra cerca de 140 mil do transcript. Com o cache frio, ele gravaria tudo de novo, cerca de 330 mil a preço cheio no TTL de 1 h, e sem cache só mandaria mais tokens; por isso o resumo cai no transcript quando o cache está desligado no provider ou no modelo, quando não há request anterior do mesmo modelo na thread, quando ele não deixou cache (com o marcador explícito, não leu nem gravou nada) ou está fora do TTL e quando a conversa não cabe na janela do modelo com o pedido. O anterior da thread mãe não conta: o prefixo dele é outro. `transcript` manda sempre o transcript em texto numa mensagem só, cortado para caber e sem marcador. `conversation` é o padrão porque, na compactação de um turno em andamento, o cache quase sempre está quente. Na Anthropic, na OpenAI e no ChatGPT, a compactação nativa segue como está, e o resumo que eles ainda fazem sai pelo transcript."
+        },
+        "avoid_long_context": {
+          "type": ["boolean", "null"],
+          "default": false,
+          "description": "Compacta a thread, pelo método configurado, antes do request cuja entrada estimada passaria do limiar de contexto longo do preço do modelo (`long_context_threshold`, embutido ou em `models.<id>.pricing`), mesmo abaixo do gatilho pela janela. Nos providers de compactação nativa (Anthropic, `OpenAI` e `ChatGPT`), o Trama compacta antes desse request pelo resumo (ou pelo Jev, se configurado), em vez de deixar a API compactar dentro dele, e o request que cruzaria o limiar não sai; o gatilho que os outros requests pedem à compactação nativa desce ao limiar, nunca abaixo de 50 mil tokens. O pedido de resumo também fica abaixo do limiar: ele não continua a conversa e leva o transcript cortado para caber abaixo dele. Gasta menos, porque os requests ficam fora da faixa `long_context`, e o modelo perde contexto mais cedo. Num modelo cujo preço não tem limiar, só vale o gatilho pela janela."
+        },
         "jev": {
           "type": ["object", "null"],
           "additionalProperties": false,
@@ -131,6 +141,13 @@
           }
         }
       }
+    },
+    "models": {
+      "type": ["object", "null"],
+      "x-scope": "instance_and_workspace",
+      "x-key": "id",
+      "additionalProperties": { "$ref": "#/$defs/model" },
+      "description": "As opções de cada modelo, pelo id `provider/model-id` sem o `[effort=…]`, como `anthropic/claude-opus-5-5`."
     },
     "providers": {
       "type": ["object", "null"],
@@ -364,7 +381,7 @@
           "type": ["integer", "null"],
           "minimum": 0,
           "default": 30000,
-          "description": "Quanto um servidor tem para subir e abrir o protocolo, em milissegundos. Vencido, o servidor fica indisponível. 0 é sem prazo."
+          "description": "Quanto um servidor tem para subir e abrir o protocolo, em milissegundos. Vencido, o servidor fica indisponível. A busca e a chamada esperam um servidor que reconecta por no máximo esse prazo e, passado ele, dizem que o servidor ainda está conectando. 0 é sem prazo."
         },
         "request_timeout_ms": {
           "type": ["integer", "null"],
@@ -392,12 +409,99 @@
         }
       }
     },
+    "environments": {
+      "type": ["object", "null"],
+      "x-scope": "instance_and_workspace",
+      "x-key": "nome",
+      "propertyNames": {
+        "pattern": "^[A-Za-z0-9_-]+$",
+        "x-form": "só letras, dígitos, `_` e `-`",
+        "not": { "enum": ["localmachine", "env", "file"] }
+      },
+      "additionalProperties": { "$ref": "#/$defs/environment" },
+      "default": {},
+      "description": "Os ambientes remotos, pelo nome, onde as tools de um turno podem rodar: uma VPS ou VM por SSH, um container que já está rodando ou um devcontainer. O nome tem só letras, dígitos, `_` e `-`, e `localmachine`, `env` e `file` são reservados. O arquivo do workspace e o da instância se mesclam campo a campo, e os campos obrigatórios de cada tipo são conferidos nas settings mescladas: um ambiente declarado no workspace pode ter só o `paths` no arquivo da instância. Uma entrada só com o `paths` não declara um ambiente. Mudar um ambiente vale na próxima conferência dele."
+    },
     "secrets": {
       "type": ["object", "null"],
       "x-scope": "instance",
       "x-key": "NOME",
       "additionalProperties": { "$ref": "#/$defs/secret" },
       "description": "As opções de cada segredo do cofre, pelo nome, com letras, dígitos e `_`, começando por letra ou `_`. O valor, ou a referência `op://cofre/item/campo` do 1Password, fica só no cofre cifrado da instância (`trama secret set NOME`), nunca aqui. Um segredo declarado aqui sem valor no cofre fica pendente no `trama secret list`."
+    },
+    "redaction": {
+      "type": ["object", "null"],
+      "x-scope": "instance_and_workspace",
+      "additionalProperties": false,
+      "description": "A redação dos segredos no conteúdo da thread, que fica gravado e que o modelo lê, nos avisos de hook e nos avisos de mudança nas settings: um valor do cofre vira `[redacted:NOME]`, um trecho achado por um padrão de token vira `[redacted:<tipo>]` e a credencial de um provider vira `[redacted:NOME]`, com o nome da variável dela, mesmo com as fontes desligadas. Num trecho que duas regras pegam, vale o que começa antes e, entre os que começam juntos, o mais longo; num empate, o valor com nome vence o padrão. O valor nunca é gravado, e o transcript já gravado não é redigido de novo nem volta ao valor.",
+      "properties": {
+        "allow": {
+          "type": ["array", "null"],
+          "x-scope": "instance",
+          "default": [],
+          "items": {
+            "type": "string",
+            "pattern": "^(env:[^\\s\\[\\]]+|pattern:[a-z0-9]+(-[a-z0-9]+)*)$",
+            "x-form": "`env:NOME` ou `pattern:<tipo>`"
+          },
+          "description": "O que deixa de ser redigido dali em diante, cada entrada como `env:NOME` ou `pattern:<tipo>`. O `pattern:<tipo>` libera os trechos de um tipo, embutido ou de `redaction.patterns`. O `env:NOME` libera o valor com esse nome que vem do checkout, do ambiente do processo ou de um arquivo de credencial; um segredo do cofre continua com o `secrets.<NOME>.redact`. O transcript já gravado não muda."
+        },
+        "patterns": {
+          "type": ["array", "null"],
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/redaction_pattern"
+          },
+          "description": "Os padrões de token da pessoa, além dos embutidos: cada trecho que a `regex` casa vira `[redacted:<type>]`, inteiro, sem o mínimo de 8 caracteres dos valores com nome. Ao contrário das outras listas, a leitura soma os dois arquivos: os padrões do workspace se acrescentam aos da instância, e um `[]` ou um `null` no workspace não apaga os da instância. Um padrão sem `type` ou sem `regex`, um `type` fora da forma ou uma `regex` que não compila recusam o arquivo."
+        },
+        "sources": {
+          "type": ["object", "null"],
+          "x-scope": "instance",
+          "additionalProperties": false,
+          "description": "O liga e desliga das fontes da redação.",
+          "properties": {
+            "checkout_files": {
+              "type": ["boolean", "null"],
+              "default": true,
+              "description": "Redige os valores dos arquivos do checkout cujo nome é de segredo, cada um como `[redacted:NOME]`, com o nome da variável. Entram o `.env` e os `.env.<qualquer coisa>` (como `.env.local` e `.env.production`) e a tabela `[env]` do `mise.toml`, da raiz do checkout e da raiz de cada repositório que a thread enxerga; as outras tabelas do `mise.toml` ficam de fora. Um nome é de segredo quando, separado em palavras (snake_case, kebab-case ou camelCase, sem diferenciar maiúsculas), tem `key`, `keys`, `token`, `tokens`, `secret`, `secrets`, `password`, `passwd`, `auth`, `authorization`, `credential`, `credentials`, `private` ou `access`: `GITHUB_TOKEN`, `AWS_SECRET_ACCESS_KEY` e `DB_PASSWORD` entram; `PORT`, `DEBUG` e `NODE_ENV` não. Um valor com menos de 8 caracteres não é redigido. Os arquivos são relidos pela data de modificação no começo de cada turno e de cada envio: um valor novo vale dali em diante, e um valor ou um arquivo apagado sai. Uma linha do `.env` que não se lê fica de fora, e as outras entram; um `mise.toml` que não se lê fica de fora inteiro. Um processo que roda turnos em mais de um checkout redige com a soma dos arquivos de todos os checkouts que já viu, e o erro de um marcador sem correspondência aponta o arquivo do checkout do turno quando ele tem um valor com esse nome."
+            },
+            "credential_files": {
+              "type": ["boolean", "null"],
+              "default": true,
+              "description": "Redige os campos de segredo de uma lista fixa de arquivos de credencial da pasta home, cada um como `[redacted:<campo>]`, com o nome do campo: o `aws_secret_access_key` e o `aws_session_token` de todos os perfis do `~/.aws/credentials`; o `auth` e o `identitytoken` de cada registro de `auths` do `~/.docker/config.json`; o `oauth_token` de cada host do `~/.config/gh/hosts.yml`; os `_authToken` e os `_password` do `~/.npmrc`, inclusive nas linhas com escopo de registro, como `//registry.npmjs.org/:_authToken`; e o `password` de cada máquina do `~/.netrc`. Os outros campos não entram. Um valor com menos de 8 caracteres não é redigido. Os arquivos são relidos pela data de modificação no começo de cada turno e de cada envio, e um arquivo ausente ou que não se lê fica de fora sem impedir os outros. O `env:<campo>` de `redaction.allow` libera um campo, como `env:password`."
+            },
+            "patterns": {
+              "type": ["boolean", "null"],
+              "default": true,
+              "description": "Redige os 8 tipos embutidos de token sem cadastro: `aws-key` (`AKIA…`), `github-token` (`ghp_…` e `github_pat_…`), `anthropic-key` (`sk-ant-…`), `openai-key` (`sk-…` e `sk-proj-…`), `slack-token` (`xox…`), `google-api-key` (`AIza…`), `stripe-key` (`sk_live_…`) e `private-key`, o bloco PEM ou o bloco PGP armado de uma chave privada inteiro, do `BEGIN` ao `END`. Um prefixo sem o corpo do token e um bloco PEM ou PGP de chave pública ou de certificado não são redigidos. Desligada, os padrões de `redaction.patterns` continuam."
+            },
+            "process_env": {
+              "type": ["boolean", "null"],
+              "default": true,
+              "description": "Redige as variáveis do ambiente do processo do Trama cujo nome é de segredo, pela mesma heurística de `redaction.sources.checkout_files`, cada uma como `[redacted:NOME]`, com o nome da variável: a saída de um `env` no terminal chega ao modelo com o `GITHUB_TOKEN` redigido. Um valor com menos de 8 caracteres não é redigido. As variáveis são lidas de novo no começo de cada turno e de cada envio. Desligada, as credenciais de provider continuam redigidas."
+            },
+            "vault": {
+              "type": ["boolean", "null"],
+              "default": true,
+              "description": "Redige os valores do cofre, cada um como `[redacted:NOME]`, com o nome do segredo. Ligada, cada segredo continua com o próprio `secrets.<NOME>.redact`; desligada, nenhum valor do cofre é redigido dali em diante. A credencial de um provider continua redigida nos dois casos. O `env:NOME` de `redaction.allow` não vale para o cofre."
+            }
+          }
+        }
+      }
+    },
+    "usage": {
+      "type": ["object", "null"],
+      "x-scope": "instance",
+      "additionalProperties": false,
+      "description": "O registro do uso dos requests ao modelo, que o `trama usage` mostra.",
+      "properties": {
+        "retention_days": {
+          "type": ["integer", "null"],
+          "minimum": 0,
+          "default": 0,
+          "description": "Quantos dias locais o uso fica guardado, contando o de hoje; `0` guarda tudo. Com um valor positivo, a gravação apaga, no máximo uma vez por dia, a tabela diária e os registros por request dos dias anteriores, e o `trama usage` diz que registra desde o primeiro dia que ficou. Vale na próxima gravação."
+        }
+      }
     }
   },
   "$defs": {
@@ -424,6 +528,88 @@
           "items": { "type": "string" },
           "default": [],
           "description": "Os workspaces para os quais o segredo está liberado, pelo id ou pela raiz, em caminho absoluto ou começando por `~/`. Nas fontes de um workspace e do projeto (o `.trama/settings.json`, o `.claude/` e o `.mcp.json`), só um segredo liberado para ele expande; sem liberação, o `${NOME}` fica vazio, com um aviso. O `trama secret allow NOME` libera o segredo para o workspace do diretório atual."
+        }
+      }
+    },
+    "environment": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "description": "Um ambiente remoto: o tipo, onde ele fica, as variáveis, o caminho do checkout de cada workspace e quanto a conexão fica aberta. O `trama env add` grava a definição, e a senha ou a chave própria ficam cifradas nas credenciais, por `trama auth login env:<nome>`.",
+      "properties": {
+        "kind": {
+          "enum": ["ssh", "docker", "devcontainer", "wsl", null],
+          "x-default": "obrigatório",
+          "description": "O tipo do ambiente: `ssh` (uma VPS, ou uma VM local pelo IP ou pelo nome), `docker` (um container que já está rodando), `devcontainer` ou `wsl`. O `wsl` fica registrado para quando o Trama rodar no Windows: fora dele, o `trama settings check` avisa que ele não vale, e usar o ambiente é recusado."
+        },
+        "destination": {
+          "type": ["string", "null"],
+          "x-default": "obrigatório no `ssh`",
+          "description": "O destino SSH, como `usuario@host` ou um alias do `~/.ssh/config`, que o `ssh` do sistema lê com o `ssh-agent` e o ProxyJump da pessoa."
+        },
+        "container": {
+          "type": ["string", "null"],
+          "x-default": "obrigatório no `docker`",
+          "description": "O nome do container que já está rodando. O Trama não sobe nem para o container."
+        },
+        "docker_command": {
+          "type": ["string", "null"],
+          "default": "docker",
+          "description": "A CLI compatível com o Docker que alcança o container, como a do Podman ou a do OrbStack."
+        },
+        "devcontainer_path": {
+          "type": ["string", "null"],
+          "x-default": "obrigatório no `devcontainer`",
+          "description": "A pasta do devcontainer, para o `devcontainer exec`."
+        },
+        "env": {
+          "type": ["object", "null"],
+          "x-key": "NOME",
+          "additionalProperties": { "type": ["string", "null"] },
+          "default": {},
+          "description": "As variáveis do ambiente, por cima do ambiente de login dele. Ao contrário das outras fontes, um `${NOME}` aqui resolve só no cofre, sem olhar o ambiente do processo do Trama, mesmo quando ele tem uma variável com o nome, porque o valor vai para outra máquina: é uma exceção à ordem do ambiente antes do cofre. No arquivo do workspace, o segredo só resolve se estiver liberado para o workspace em `secrets.<NOME>.workspaces`. Um nome que não está no cofre, ou que não está liberado, fica vazio, com um aviso no `trama settings check`. A `trama_settings` mostra os valores como `[redacted]`."
+        },
+        "paths": {
+          "type": ["object", "null"],
+          "x-scope": "instance",
+          "x-key": "raiz",
+          "additionalProperties": { "type": ["string", "null"] },
+          "default": {},
+          "description": "O caminho do checkout de cada workspace no ambiente: a raiz do workspace local, pelo id ou pela raiz em caminho absoluto ou começando por `~/`, como os `workspaces` de um segredo, para o caminho remoto. O `trama env path <nome> <caminho>`, rodado no workspace, grava a raiz dele. Só vale no arquivo da instância, mesmo para um ambiente declarado no workspace, para um repositório não apontar o caminho da pessoa."
+        },
+        "connection_persist": {
+          "type": ["string", "null"],
+          "pattern": "^(0|([0-9]+[smhdw])+)$",
+          "x-form": "uma duração como `10m`, `1h30m` ou `0`, com as unidades `s`, `m`, `h`, `d` e `w`",
+          "default": "10m",
+          "description": "Quanto a conexão mestra do ambiente SSH fica aberta depois do último uso, como o `ControlPersist` do `ssh`, para o próximo processo do Trama não repetir a autenticação; `0` fecha a mestra quando o processo do Trama termina."
+        },
+        "login_timeout": {
+          "type": ["string", "null"],
+          "pattern": "^[0-9]*[1-9][0-9]*[smhdw]([0-9]+[smhdw])*$",
+          "x-form": "uma duração maior que zero, como `30s`, `1m30s` ou `2m`, com as unidades `s`, `m`, `h`, `d` e `w`",
+          "default": "30s",
+          "description": "Quanto o shell de login do ambiente SSH tem para imprimir o ambiente dos comandos (`$SHELL -lc env`) na abertura da sessão com o `trama-remote`. Passado o prazo, os comandos usam o ambiente da sessão SSH, com um aviso. Vale na próxima conexão."
+        },
+        "connect_timeout": {
+          "type": ["string", "null"],
+          "pattern": "^[0-9]*[1-9][0-9]*[smhdw]([0-9]+[smhdw])*$",
+          "x-form": "uma duração maior que zero, como `15s` ou `1m`, com as unidades `s`, `m`, `h`, `d` e `w`",
+          "default": "15s",
+          "description": "Em quanto tempo uma conexão SSH com um host que não responde falha, como o `ConnectTimeout` do `ssh`: a conferência antes do turno falha, e uma reconexão no meio do turno desiste. Vale na próxima conexão."
+        },
+        "file_index_refresh": {
+          "type": ["string", "null"],
+          "pattern": "^[0-9]*[1-9][0-9]*[smhdw]([0-9]+[smhdw])*$",
+          "x-form": "uma duração maior que zero, como `5m` ou `30s`, com as unidades `s`, `m`, `h`, `d` e `w`",
+          "default": "5m",
+          "description": "Por quanto tempo o índice dos caminhos do checkout no ambiente, o da busca de arquivos do `@`, vale antes de ser refeito. O `trama-remote` monta o índice uma vez por sessão, em segundo plano depois de abrir, e o guarda na memória; um arquivo que o Trama cria ou apaga entra ou sai dele na hora, e o que muda fora do Trama aparece quando o prazo passa. Vale na próxima sessão."
+        },
+        "keepalive_interval": {
+          "type": ["string", "null"],
+          "pattern": "^[0-9]*[1-9][0-9]*[smhdw]([0-9]+[smhdw])*$",
+          "x-form": "uma duração maior que zero, como `15s` ou `1m`, com as unidades `s`, `m`, `h`, `d` e `w`",
+          "default": "15s",
+          "description": "De quanto em quanto tempo a conexão mestra SSH confere que o host ainda responde, como o `ServerAliveInterval` do `ssh`. Três conferências sem resposta derrubam a mestra, o que fecha as sessões dela e leva à reconexão. Vale na próxima conexão mestra."
         }
       }
     },
@@ -477,12 +663,49 @@
           "x-default": "https://api.github.com",
           "description": "O endereço da API do GitHub do login do copilot."
         },
+        "prompt_cache": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "description": "O cache do prompt nos requests do provider.",
+          "properties": {
+            "ttl": {
+              "enum": ["5m", "1h", "off", null],
+              "x-default": "`\"1h\"` na Anthropic, na OpenAI, no ChatGPT, no OpenRouter e nos modelos Claude e GPT do OpenCode; `\"off\"` no Grok, no Copilot na Messages e nos providers custom em `messages`; ignorada no Copilot fora da Messages, no Google, nos outros modelos do OpenCode e nos outros custom",
+              "description": "Quanto dura o cache do prompt que os requests de conversa gravam: `\"5m\"`, `\"1h\"` ou `\"off\"`, que tira os marcadores e a chave. Na Anthropic, no OpenCode e no Copilot na Messages, o marcador vai no topo do request, no system e na última tool; num provider custom em `messages`, `\"5m\"` marca só o último bloco da última mensagem e `\"1h\"` vai no topo. Na Responses da OpenAI, do ChatGPT, do OpenCode e do Grok, vai a `prompt_cache_key` da thread e do modelo, a mesma em `\"5m\"` e `\"1h\"`. No OpenRouter, o system e a última mensagem vão em partes com o `cache_control`. O Copilot fora da Messages, o Google, os outros modelos do OpenCode e os outros providers custom aceitam a chave sem mudar o request. O `models.<id>.prompt_cache.ttl` do modelo vence. Vale no próximo request."
+            }
+          }
+        },
         "headers": {
           "type": ["object", "null"],
           "x-key": "nome",
           "additionalProperties": { "type": ["string", "null"] },
           "default": {},
           "description": "Os headers de cada request de um provider custom, pelo nome. Um segredo vai nas credenciais (`trama auth login custom:<id>`), não aqui. Recusados num provider da M3a."
+        }
+      }
+    },
+    "model": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "description": "Um modelo: o cache do prompt e o preço dele.",
+      "properties": {
+        "pricing": {
+          "$ref": "#/$defs/pricing",
+          "x-scope": "instance",
+          "x-default": "sem override, vale o preço embutido",
+          "description": "O preço do modelo, que vence o embutido no custo do `trama usage`, por milhão de tokens. O id é o do provider de acesso, como `openrouter/anthropic/claude-opus-5.5`, e, sem ele, vale o do modelo do vendor, como `anthropic/claude-opus-5-5`; sem nenhum dos dois, o preço embutido vigente no dia do request. Com `since`, vale só nos dias a partir dele; sem `since`, vale para todo o histórico, e o custo sai marcado como \"preço das settings\". Vale na próxima leitura, inclusive nos dias passados que ele cobre; a faixa de preço de cada request já gravado não muda."
+        },
+        "prompt_cache": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "description": "O cache do prompt nos requests do modelo.",
+          "properties": {
+            "ttl": {
+              "enum": ["5m", "1h", "off", null],
+              "x-default": "o de `providers.<id>.prompt_cache.ttl`",
+              "description": "O TTL do cache do prompt do modelo, que vence o do provider: `\"5m\"`, `\"1h\"` ou `\"off\"`. O id é o do provider de acesso, sem o fallback do modelo do vendor: `openrouter/anthropic/claude-opus-5.5` não herda de `anthropic/claude-opus-5.5`. Vale no próximo request."
+            }
+          }
         }
       }
     },
@@ -663,6 +886,126 @@
         "continueOnBlock": {
           "type": "boolean",
           "description": "No `prompt`, devolve o motivo ao modelo e continua, em vez de encerrar o turno."
+        }
+      }
+    },
+    "pricing": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["input", "output"],
+      "description": "Um preço: o da faixa `standard`, o limiar e o preço de contexto longo, o do fast mode, a moeda e a vigência.",
+      "properties": {
+        "input": {
+          "type": ["number", "null"],
+          "minimum": 0,
+          "description": "A entrada, por milhão de tokens."
+        },
+        "output": {
+          "type": ["number", "null"],
+          "minimum": 0,
+          "description": "A saída, por milhão de tokens."
+        },
+        "cache_read": {
+          "type": ["number", "null"],
+          "minimum": 0,
+          "x-default": "0,1x a `input`",
+          "description": "A leitura do cache, por milhão de tokens."
+        },
+        "cache_write_5m": {
+          "type": ["number", "null"],
+          "minimum": 0,
+          "x-default": "1,25x a `input`",
+          "description": "A gravação no cache de 5 min, por milhão de tokens."
+        },
+        "cache_write_1h": {
+          "type": ["number", "null"],
+          "minimum": 0,
+          "x-default": "2x a `input`",
+          "description": "A gravação no cache de 1 h, por milhão de tokens."
+        },
+        "long_context_threshold": {
+          "type": ["integer", "null"],
+          "minimum": 0,
+          "x-default": "sem limiar, todo request fica na faixa `standard`",
+          "description": "Os tokens de entrada, contando a gravação e a leitura de cache, acima dos quais o request fica na faixa `long_context`. A faixa é decidida quando o request é gravado: um limiar novo não muda a faixa dos requests já gravados."
+        },
+        "long_context": {
+          "$ref": "#/$defs/pricing_rates",
+          "x-default": "o da faixa `standard`, e o request conta como faixa aproximada",
+          "description": "O preço dos requests na faixa `long_context`."
+        },
+        "fast": {
+          "$ref": "#/$defs/pricing_rates",
+          "x-default": "o da faixa `standard`, e o request conta como faixa aproximada",
+          "description": "O preço dos requests na faixa `fast`, do fast mode. A faixa fica reservada: o Trama ainda não pede o fast mode, e este preço não muda nenhum custo por enquanto."
+        },
+        "currency": {
+          "type": ["string", "null"],
+          "default": "USD",
+          "description": "A moeda do preço, em que o custo sai. O total soma cada moeda à parte, sem conversão."
+        },
+        "since": {
+          "type": ["string", "null"],
+          "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$",
+          "format": "date",
+          "x-form": "uma data local `AAAA-MM-DD`",
+          "x-default": "sem data, vale para todo o histórico",
+          "description": "O primeiro dia local em que o preço vale; os dias anteriores ficam com o override do modelo do vendor ou com o preço embutido."
+        }
+      }
+    },
+    "pricing_rates": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["input", "output"],
+      "description": "O preço de uma faixa, por milhão de tokens.",
+      "properties": {
+        "input": {
+          "type": ["number", "null"],
+          "minimum": 0,
+          "description": "A entrada, por milhão de tokens."
+        },
+        "output": {
+          "type": ["number", "null"],
+          "minimum": 0,
+          "description": "A saída, por milhão de tokens."
+        },
+        "cache_read": {
+          "type": ["number", "null"],
+          "minimum": 0,
+          "x-default": "0,1x a `input`",
+          "description": "A leitura do cache, por milhão de tokens."
+        },
+        "cache_write_5m": {
+          "type": ["number", "null"],
+          "minimum": 0,
+          "x-default": "1,25x a `input`",
+          "description": "A gravação no cache de 5 min, por milhão de tokens."
+        },
+        "cache_write_1h": {
+          "type": ["number", "null"],
+          "minimum": 0,
+          "x-default": "2x a `input`",
+          "description": "A gravação no cache de 1 h, por milhão de tokens."
+        }
+      }
+    },
+    "redaction_pattern": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "regex"],
+      "description": "Um padrão de token da pessoa.",
+      "properties": {
+        "type": {
+          "type": "string",
+          "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+          "x-form": "um tipo com letras minúsculas e dígitos, com hífens entre eles, como `aws-key`",
+          "description": "O tipo, que vira o `<tipo>` do marcador e o de `pattern:<tipo>` em `redaction.allow`."
+        },
+        "regex": {
+          "type": "string",
+          "format": "regex",
+          "description": "A expressão regular, na sintaxe do crate `regex` do Rust."
         }
       }
     }

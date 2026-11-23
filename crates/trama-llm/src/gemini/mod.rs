@@ -1,7 +1,7 @@
 //! O provider Google Gemini pelo `streamGenerateContent` em SSE.
 
 mod events;
-mod models;
+pub(crate) mod models;
 mod request;
 
 use std::fmt;

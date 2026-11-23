@@ -76,7 +76,13 @@ impl Stops {
         };
         let replied = reply.is_some();
         let last = match &reply {
-            Some(reply) => turn_end::text(content(reply)),
+            // A resposta do fim do stream ainda não passou pelo banco: o hook a recebe redigida.
+            Some(reply) => context
+                .inner
+                .secrets
+                .redactions()
+                .text(&turn_end::text(content(reply)))
+                .into_owned(),
             None => last_reply(&context.inner, context.turn.thread_id, context.turn.id).await?,
         };
         let reply = settle(context, reply).await?;

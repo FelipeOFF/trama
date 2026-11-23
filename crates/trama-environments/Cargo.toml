@@ -1,0 +1,30 @@
+[package]
+name = "trama-environments"
+description = "O cliente dos ambientes do Trama: o transporte SSH e Docker, a conexão mestra, o askpass, o envio do trama-remote e o cliente JSON-RPC dele."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# A impressão digital SHA256 da chave do host, como o `ssh-keygen -l` mostra.
+base64.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# O hash do `trama-remote` local, que o envio confere do lado de lá (J12).
+sha2.workspace = true
+# O `known_hosts` da instância, trocado de uma vez.
+tempfile.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["fs", "io-util", "macros", "process", "rt", "sync", "time"] }
+trama-remote-protocol.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["fs", "io-util", "macros", "process", "rt", "rt-multi-thread", "sync", "time"] }
+
+[lints]
+workspace = true

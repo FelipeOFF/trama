@@ -15,6 +15,8 @@ pub mod anthropic;
 pub mod chat;
 #[path = "../../../trama-llm/tests/common/copilot.rs"]
 pub mod copilot;
+#[path = "../../../trama-environments/tests/common/fakes.rs"]
+pub mod fakes;
 #[path = "../../../trama-llm/tests/common/gemini.rs"]
 pub mod gemini;
 #[path = "../../../trama-llm/tests/common/keys.rs"]
@@ -88,6 +90,22 @@ pub fn tool_use_block(index: usize, id: &str, name: &str, input: &Value) -> Stri
         index,
         serde_json::json!({ "type": "input_json_delta", "partial_json": input.to_string() }),
     ) + &anthropic::block_stop(index)
+}
+
+/// O texto do `system` de um corpo da Messages API, em texto ou em blocos, como com o cache do
+/// prompt.
+pub fn system_text(body: &Value) -> Option<String> {
+    match &body["system"] {
+        Value::String(text) => Some(text.clone()),
+        Value::Array(blocks) => Some(
+            blocks
+                .iter()
+                .filter_map(|block| block["text"].as_str())
+                .collect::<Vec<_>>()
+                .join("\n\n"),
+        ),
+        _ => None,
+    }
 }
 
 pub fn text_blocks(text: &str) -> Vec<ContentBlock> {

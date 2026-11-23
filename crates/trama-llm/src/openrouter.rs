@@ -48,6 +48,7 @@ impl OpenRouter {
         for (name, value) in IDENTIFICATION {
             chat.add_static_header(name, value);
         }
+        chat.send_cache_markers();
         Self { chat }
     }
 

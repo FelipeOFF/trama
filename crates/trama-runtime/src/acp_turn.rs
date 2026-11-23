@@ -6,6 +6,7 @@
 //! chega (G03, H20). O fim do agente vira o estado do turno, sem uso de tokens (G08, G15). Depois,
 //! o checkout é sincronizado com a árvore, porque o agente grava direto no disco (G04).
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -15,10 +16,12 @@ use trama_acp::{
     Agent, ConfigSetting, Failure, Outcome, Prompt, PromptRefusal, Replies, Session, SessionSetup,
     TurnEnd, TurnStream,
 };
-use trama_core::external::{ConfigValue, SessionBinding};
+use trama_core::external::{
+    ConfigValue, ExternalEvent, Patch, SessionBinding, SessionId, SessionState,
+};
 use trama_core::{
-    CheckoutId, ContentBlock, FailureCategory, Message, ModelRef, Role, ThreadId, Turn, TurnId,
-    TurnState,
+    AgentUsage, CheckoutId, ContentBlock, FailureCategory, Message, ModelRef, Role, ThreadId, Turn,
+    TurnId, TurnState,
 };
 use trama_db::{Db, DbError, Transcript};
 use trama_llm::CancellationToken;
@@ -26,10 +29,13 @@ use trama_llm::CancellationToken;
 use crate::agents::{self, Kind};
 use crate::children::Children;
 use crate::claude_agent::model_option;
+use crate::external_redaction::ExternalRedaction;
 use crate::lease;
 use crate::owner;
+use crate::references;
 use crate::reply::Reply;
 use crate::runtime::{Inner, Runtime};
+use crate::usage;
 use crate::{ElicitationPrompt, PermissionPrompt, RuntimeError, TurnEvent, TurnOutcome};
 use crate::{agent_overlay, claude_overlay};
 
@@ -44,15 +50,20 @@ pub async fn run(
 ) -> Result<TurnOutcome, RuntimeError> {
     let inner = Arc::clone(&runtime.inner);
     let reply = Reply::new(inner.db.clone(), &turn);
-    let children = Children::new(runtime, &turn, events.clone());
+    let children = Children::new(runtime.clone(), &turn, events.clone());
+    let redaction = ExternalRedaction::new(inner.secrets.redactions().clone());
     Box::pin(
         AcpTurn {
+            runtime,
             inner,
             turn,
             cancel,
             events,
             reply,
             children,
+            redaction,
+            child_redactions: HashMap::new(),
+            reported: None,
         }
         .run(agent),
     )
@@ -67,8 +78,20 @@ struct Place {
     binding: Option<SessionBinding>,
 }
 
+/// O que o turno leu antes de abrir a sessão.
+struct Prepared {
+    transcript: Transcript,
+    place: Place,
+    environments: crate::environments::TurnEnvironments,
+    /// Os servidores MCP que ficaram fora da sobreposição.
+    left_out: Vec<String>,
+    /// Se a sessão precisa do `trama-env`: o turno cita um ambiente remoto, e ele vai à sessão.
+    wants_server: bool,
+}
+
 /// O turno em execução.
 struct AcpTurn {
+    runtime: Runtime,
     inner: Arc<Inner>,
     turn: Turn,
     cancel: CancellationToken,
@@ -76,6 +99,13 @@ struct AcpTurn {
     reply: Reply,
     /// As threads filhas dos subagentes que o turno anuncia (H11).
     children: Children,
+    /// O redator do conteúdo externo, antes do evento ao consumidor e da resposta gravada.
+    redaction: ExternalRedaction,
+    /// O redator do conteúdo de cada sessão de subagente, aberto enquanto ela trabalha: um
+    /// segredo partido entre duas notificações da sessão sai como um marcador só.
+    child_redactions: HashMap<SessionId, ExternalRedaction>,
+    /// O uso que o agente informou no turno (J25).
+    reported: Option<AgentUsage>,
 }
 
 impl AcpTurn {
@@ -102,47 +132,124 @@ impl AcpTurn {
             Ok(agent) => agent,
             Err(failure) => return self.finish(Outcome::Failed(failure)).await,
         };
-        let thread = self.turn.thread_id;
-        owner::read_queue(&self.inner, &self.turn, &self.events).await?;
-        let (transcript, mut place) = self.start().await?;
-        let left_out = self.overlay(&mut place).await?;
-        self.children.restore().await?;
-        let opened = self
-            .cancel
-            .run_until_cancelled(self.session(&agent, &place))
-            .await;
-        let session = match opened {
-            Some(Ok(session)) => session,
-            Some(Err(failure)) => return self.finish(Outcome::Failed(failure)).await,
-            None => return self.finish(Outcome::Cancelled).await,
+        let Prepared {
+            transcript,
+            place,
+            environments,
+            left_out,
+            wants_server,
+        } = self.prepare(&agent).await?;
+        let session = match self.open(&agent, &place, wants_server).await? {
+            Ok(session) => session,
+            Err(closed) => return Ok(closed),
         };
         self.servers_left_out(left_out, &session);
         self.bind(&session).await?;
         self.watch_title(&session);
+        let session = match self.configure(session).await? {
+            Ok(session) => session,
+            Err(closed) => return Ok(closed),
+        };
+        self.prompt_and_follow(&agent, &place, session, &transcript, &environments)
+            .await
+    }
+
+    /// O que o turno lê antes de abrir a sessão: a fila, o transcript, o lugar da thread com a
+    /// sobreposição, os ambientes do turno e as threads filhas.
+    async fn prepare(&mut self, agent: &Agent) -> Result<Prepared, RuntimeError> {
+        owner::read_queue(&self.inner, &self.turn, &self.events).await?;
+        let (transcript, mut place) = self.start().await?;
+        let environments = self.runtime.turn_environments(&self.turn).await?;
+        let (left_out, server) = self.overlay(agent, &mut place).await?;
+        self.children.restore().await?;
+        // Um turno que cita um ambiente remoto quer o `trama-env` na sessão (J37).
+        let wants_server = server && environments.remotes().next().is_some();
+        Ok(Prepared {
+            transcript,
+            place,
+            environments,
+            left_out,
+            wants_server,
+        })
+    }
+
+    /// Manda o prompt do turno, com o que ele leva sobre os ambientes citados (J37), e segue o
+    /// turno do agente até o fim. O `ssh_config` do turno vive até o fim do turno, inclusive na
+    /// falha e no cancelamento.
+    async fn prompt_and_follow(
+        &mut self,
+        agent: &Agent,
+        place: &Place,
+        session: Session,
+        transcript: &Transcript,
+        environments: &crate::environments::TurnEnvironments,
+    ) -> Result<TurnOutcome, RuntimeError> {
+        let carried = session
+            .mcp_servers()
+            .iter()
+            .any(|name| name == crate::environments::SERVER_NAME);
+        let reached =
+            crate::environments::acp_prompt(&self.inner, &self.turn, environments, carried).await?;
+        let prompted = self
+            .cancel
+            .run_until_cancelled(self.prompt(
+                agent,
+                place,
+                session,
+                transcript,
+                reached.text.as_deref(),
+            ))
+            .await;
+        let Some((session, stream)) = prompted else {
+            return self.finish(Outcome::Cancelled).await;
+        };
+        let outcome = self
+            .follow_session(session, stream, place.checkout_id)
+            .await;
+        drop(reached);
+        outcome
+    }
+
+    /// A sessão do turno, ou o turno fechado quando ela não abre ou o turno é cancelado antes.
+    async fn open(
+        &self,
+        agent: &Agent,
+        place: &Place,
+        wants_server: bool,
+    ) -> Result<Result<Session, TurnOutcome>, RuntimeError> {
+        let opened = self
+            .cancel
+            .run_until_cancelled(self.session(agent, place, wants_server))
+            .await;
+        Ok(match opened {
+            Some(Ok(session)) => Ok(session),
+            Some(Err(failure)) => Err(self.finish(Outcome::Failed(failure)).await?),
+            None => Err(self.finish(Outcome::Cancelled).await?),
+        })
+    }
+
+    /// Aplica o modelo da thread na sessão (G10); uma falha ou o cancelamento fecham o turno, com
+    /// a sessão guardada para o próximo.
+    async fn configure(
+        &self,
+        session: Session,
+    ) -> Result<Result<Session, TurnOutcome>, RuntimeError> {
+        let thread = self.turn.thread_id;
         let configured = self
             .cancel
             .run_until_cancelled(apply_model(&session, &self.turn.model))
             .await;
         crate::agent_title::sync(&self.inner.db, thread, &session).await?;
-        match configured {
-            Some(Ok(())) => {}
+        Ok(match configured {
+            Some(Ok(())) => Ok(session),
             Some(Err(failure)) => {
                 self.inner
                     .agents
                     .keep_session(thread, self.provider(), session);
-                return self.finish(Outcome::Failed(failure)).await;
+                Err(self.finish(Outcome::Failed(failure)).await?)
             }
-            None => return self.finish(Outcome::Cancelled).await,
-        }
-        let prompted = self
-            .cancel
-            .run_until_cancelled(self.prompt(&agent, &place.setup, session, &transcript))
-            .await;
-        let Some((session, stream)) = prompted else {
-            return self.finish(Outcome::Cancelled).await;
-        };
-        self.follow_session(session, stream, place.checkout_id)
-            .await
+            None => Err(self.finish(Outcome::Cancelled).await?),
+        })
     }
 
     async fn follow_session(
@@ -152,23 +259,49 @@ impl AcpTurn {
         checkout: CheckoutId,
     ) -> Result<TurnOutcome, RuntimeError> {
         self.watch_title(&session);
+        let prompted = stream.is_ok();
         let end = match stream {
             Ok(stream) => self.follow(stream).await,
             Err(failure) => Ok(failed_end(failure, Vec::new())),
         };
         let closed = async {
             let end = end?;
-            self.bind(&session).await?;
+            let aborted =
+                self.cancel.is_cancelled() || !matches!(end.outcome, Outcome::Completed { .. });
+            for event in self.redaction.finish(aborted) {
+                self.external(event).await;
+            }
+            // As sessões de subagentes ainda abertas fecham com o turno: o que cada redator
+            // segurava sai antes de os turnos das filhas fecharem.
+            let child_redactions = std::mem::take(&mut self.child_redactions);
+            for (session, mut redaction) in child_redactions {
+                for event in redaction.finish(aborted) {
+                    self.children.child_event(session.clone(), event).await;
+                }
+            }
+            let binding = self.bind(&session).await?;
             crate::agent_title::sync(&self.inner.db, self.turn.thread_id, &session).await?;
             self.inner
                 .agents
                 .keep_session(self.turn.thread_id, self.provider(), session);
+            // O agente que recebeu o prompt e não informou nada fica marcado como sem uso.
+            if prompted {
+                let reported = self.reported.take().unwrap_or_default();
+                usage::record_agent_turn(
+                    &self.inner,
+                    &self.turn,
+                    binding.session_id.to_string(),
+                    reported,
+                )
+                .await?;
+            }
             let state = if self.cancel.is_cancelled() {
                 TurnState::Cancelled
             } else {
                 final_state(end.outcome)
             };
-            self.reply.close(end.content, state).await
+            // A resposta gravada é a que o turno mostrou, já redigida, e não a crua do agente.
+            self.reply.close(self.reply.content().to_vec(), state).await
         }
         .await;
         self.sync(checkout).await;
@@ -191,8 +324,14 @@ impl AcpTurn {
     }
 
     /// Põe na sessão do agente o que o Trama sobrepõe a ele (I48, I49, I58, I60 a I63) e avisa
-    /// das settings e dos hooks que ficaram de fora. Devolve os servidores MCP que ficaram de fora.
-    async fn overlay(&self, place: &mut Place) -> Result<Vec<String>, RuntimeError> {
+    /// das settings e dos hooks que ficaram de fora. Num workspace com ambientes configurados, a
+    /// sessão leva também o `trama-env`, quando o agente anuncia o MCP stdio (J37). Devolve os
+    /// servidores MCP que ficaram de fora e se o `trama-env` vai.
+    async fn overlay(
+        &self,
+        agent: &Agent,
+        place: &mut Place,
+    ) -> Result<(Vec<String>, bool), RuntimeError> {
         let thread = self.turn.thread_id;
         let overlay = match self.inner.agents.kind(self.provider()).await {
             Kind::ClaudeAgent => claude_overlay::prepare(&self.inner, thread).await?,
@@ -212,14 +351,21 @@ impl AcpTurn {
             tracing::warn!("a vault secret stayed out of an http hook of the Claude Agent");
             let _ = self.events.send(TurnEvent::SecretWithheld { warning });
         }
+        let mut servers = overlay.servers;
+        let (_, settings) = agent_overlay::thread_settings(&self.inner, thread).await?;
+        let server =
+            !crate::environments::declared(&settings).is_empty() && agent.announces_mcp_stdio();
+        if server {
+            servers.push(self.inner.remotes.server(&self.inner.instance, thread));
+        }
         place.setup = std::mem::replace(
             &mut place.setup,
             SessionSetup::new(thread, &place.checkout_root),
         )
-        .mcp_servers(overlay.servers)
+        .mcp_servers(servers)
         .claude(overlay.claude)
         .gemini(overlay.gemini);
-        Ok(overlay.left_out)
+        Ok((overlay.left_out, server))
     }
 
     /// Avisa, uma vez no turno, dos servidores MCP que ficaram fora da sessão.
@@ -241,8 +387,15 @@ impl AcpTurn {
     }
 
     /// A sessão da thread: a que o runtime guarda aberta, se o processo dela não acabou, senão a
-    /// guardada no banco, retomada sem replay, senão uma nova (G06, G07).
-    async fn session(&self, agent: &Agent, place: &Place) -> Result<Session, Failure> {
+    /// guardada no banco, retomada sem replay, senão uma nova (G06, G07). Com `wants_server`, uma
+    /// sessão viva aberta sem o `trama-env` é retomada com ele por `session/resume`, num agente que
+    /// retoma sessões; num que não retoma, ela segue sem ele, e o turno usa o `ssh_config`.
+    async fn session(
+        &self,
+        agent: &Agent,
+        place: &Place,
+        wants_server: bool,
+    ) -> Result<Session, Failure> {
         if let Some(session) = self
             .inner
             .agents
@@ -254,7 +407,24 @@ impl AcpTurn {
                 .as_ref()
                 .is_none_or(|binding| *binding == session.binding())
         {
-            return Ok(session);
+            let lacks_server = !session
+                .mcp_servers()
+                .iter()
+                .any(|name| name == crate::environments::SERVER_NAME);
+            if !(wants_server && lacks_server && agent.resumes_sessions()) {
+                return Ok(session);
+            }
+            // Um `session/resume` que falha, como numa falha passageira do agente, recusa o turno,
+            // mas não descarta a sessão viva: o turno seguinte ainda a encontra.
+            return match agent.resume_session(&place.setup, &session.binding()).await {
+                Ok(resumed) => Ok(resumed),
+                Err(error) => {
+                    self.inner
+                        .agents
+                        .keep_session(self.turn.thread_id, self.provider(), session);
+                    Err(agents::failure(self.provider(), &error))
+                }
+            };
         }
         let opened = match &place.binding {
             Some(binding) => agent.resume_session(&place.setup, binding).await,
@@ -276,17 +446,28 @@ impl AcpTurn {
             .await
     }
 
-    /// Manda o prompt do turno, com o transcript que a sessão ainda não viu antes dele. Uma sessão
-    /// cujo processo acabou é retomada no processo novo do agente antes do envio (G06).
+    /// Manda o prompt do turno, com o transcript que a sessão ainda não viu antes dele e um
+    /// `resource_link` por arquivo do checkout que ele cita (R19). Uma sessão cujo processo acabou
+    /// é retomada no processo novo do agente antes do envio (G06).
     async fn prompt(
         &self,
         agent: &Agent,
-        setup: &SessionSetup,
+        place: &Place,
         session: Session,
         transcript: &Transcript,
+        environments: Option<&str>,
     ) -> (Session, Result<TurnStream, Failure>) {
-        let (earlier, text) = split(transcript, self.turn.id);
-        let prompt = || Prompt::new(text.clone()).in_turn(self.turn.id, &earlier);
+        let setup = &place.setup;
+        let (earlier, mut text) = split(transcript, self.turn.id);
+        if let Some(environments) = environments {
+            text = format!("{text}\n\n{environments}");
+        }
+        let links = references::resource_links(&text, place.checkout_id, &place.checkout_root);
+        let prompt = || {
+            Prompt::new(text.clone())
+                .in_turn(self.turn.id, &earlier)
+                .with_links(links.clone())
+        };
         match session.prompt(prompt(), self.cancel.clone()) {
             Ok(stream) => return (session, Ok(stream)),
             Err(PromptRefusal::Ended) => {}
@@ -329,7 +510,7 @@ impl AcpTurn {
                 event = stream.next_with_replies() => match event {
                     Some((trama_acp::TurnEvent::End(end), _)) => return Ok(end),
                     Some((event, replies)) => self.receive(event, &replies).await?,
-                    None => return Ok(lost_end(self.reply.take_content())),
+                    None => return Ok(lost_end(self.reply.content().to_vec())),
                 },
                 _ = batch.tick() => {
                     self.reply.flush().await?;
@@ -347,30 +528,70 @@ impl AcpTurn {
         use trama_acp::TurnEvent as Acp;
         let event = match event {
             Acp::External(event) => {
-                self.children.parent_event(&event).await;
-                self.reply.apply(event.clone());
-                TurnEvent::External(event)
-            }
-            Acp::Child { session_id, event } => {
-                self.children.child_event(session_id, event).await;
+                for event in self.redaction.apply(event) {
+                    self.external(event).await;
+                }
                 return Ok(());
             }
-            Acp::Permission(request) => {
-                TurnEvent::Permission(PermissionPrompt::new(request, replies.clone()))
+            Acp::Child { session_id, event } => {
+                let idle = matches!(
+                    &event,
+                    ExternalEvent::Subagent(patch)
+                        if matches!(patch.state, Patch::Set(SessionState::Idle))
+                );
+                let redaction = self
+                    .child_redactions
+                    .entry(session_id.clone())
+                    .or_insert_with(|| {
+                        ExternalRedaction::new(self.inner.secrets.redactions().clone())
+                    });
+                let mut events = redaction.apply(event);
+                // O subagente que ficou ocioso fecha o turno da filha: o que o redator dela
+                // segurava sai antes do patch que a fecha, e o redator sai de cena.
+                if idle {
+                    let patch = events.pop();
+                    let finished = redaction.finish(false);
+                    self.child_redactions.remove(&session_id);
+                    for event in finished {
+                        self.children.child_event(session_id.clone(), event).await;
+                    }
+                    events.extend(patch);
+                }
+                for event in events {
+                    self.children.child_event(session_id.clone(), event).await;
+                }
+                return Ok(());
             }
-            Acp::Elicitation(request) => {
-                TurnEvent::Elicitation(ElicitationPrompt::new(request, replies.clone()))
-            }
+            // Os pedidos chegam à pessoa redigidos, e a resposta dela vai ao agente como veio.
+            Acp::Permission(request) => TurnEvent::Permission(PermissionPrompt::new(
+                self.redaction.permission(request),
+                replies.clone(),
+            )),
+            Acp::Elicitation(request) => TurnEvent::Elicitation(ElicitationPrompt::new(
+                self.redaction.elicitation(request),
+                replies.clone(),
+            )),
             Acp::ElicitationComplete { elicitation_id } => {
                 TurnEvent::ElicitationComplete { elicitation_id }
             }
             Acp::Withdrawn(id) => TurnEvent::Withdrawn(id),
+            Acp::Usage(usage) => {
+                self.reported = Some(usage);
+                return Ok(());
+            }
             Acp::End(_) => return Ok(()),
         };
         // Quem consome pode ter parado de ler; o turno segue, e um pedido sem leitor vai ao agente
         // como `cancelled`.
         let _ = self.events.send(event);
         Ok(())
+    }
+
+    /// Aplica um evento externo já redigido às threads filhas e à resposta, e o repassa.
+    async fn external(&mut self, event: ExternalEvent) {
+        self.children.parent_event(&event).await;
+        self.reply.apply(event.clone());
+        let _ = self.events.send(TurnEvent::External(event));
     }
 
     /// O agente do turno: o provider do modelo dele.

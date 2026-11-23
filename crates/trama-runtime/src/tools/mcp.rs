@@ -21,7 +21,8 @@ const SEARCH_DESCRIPTION: &str = "Finds tools on the connected MCP servers. Desc
 in a few words, such as \"list open issues\"; an empty query lists every tool. The first results \
 show the tool's full JSON schema; for the others, search the tool's exact ID to get its schema \
 before calling it. If the result says that tools were omitted, narrow the query or filter by \
-server. Waits for the servers that are still connecting.";
+server. Waits for the servers that are still connecting, and says which ones are still connecting \
+or unavailable.";
 
 const INVOKE_DESCRIPTION: &str = "Calls a tool found with search_mcp_tools, by its exact tool ID, \
 with arguments that follow the tool's full JSON schema. If that schema has not appeared in this \

@@ -2,10 +2,11 @@
 
 use std::path::PathBuf;
 
-use clap::{ArgGroup, Args, Parser, Subcommand};
+use clap::{ArgGroup, Args, Parser, Subcommand, ValueEnum};
 use trama_core::ThreadId;
 use trama_runtime::ModelSpec;
-use trama_runtime::auth::{AuthTarget, CLAUDE_AGENT, PROVIDERS, provider_name};
+use trama_runtime::auth::{AuthTarget, CLAUDE_AGENT, ENVIRONMENT_PREFIX, PROVIDERS, provider_name};
+use trama_runtime::environments::EnvironmentName;
 use trama_runtime::secrets::SecretName;
 
 /// Harness local de agentes de codificação.
@@ -37,6 +38,68 @@ pub enum Command {
     Plugins(PluginsArgs),
     /// Mostra, grava e testa os servidores MCP que um turno no diretório atual usaria.
     Mcp(McpArgs),
+    /// Grava, lista e tira os ambientes remotos onde as tools de um turno podem rodar, sem
+    /// conectar a nenhum.
+    Env(EnvArgs),
+    /// Mostra o uso dos modelos nos últimos dias: os requests, os tokens, as leituras e a
+    /// gravação de cache e o custo, pelos preços embutidos e pelos de `models.<id>.pricing`.
+    Usage(UsageArgs),
+    /// O servidor MCP `trama-env` da thread, que o agente ACP sobe pelo stdio (J37).
+    #[command(name = "env-mcp", hide = true)]
+    EnvMcp(EnvMcpArgs),
+}
+
+/// O `trama env-mcp`, escondido: a thread cujo turno aberto diz os ambientes das chamadas.
+#[derive(Debug, Args)]
+pub struct EnvMcpArgs {
+    pub thread: ThreadId,
+}
+
+/// O `trama usage`: o uso registrado, agrupado, ou o `clear`, que o apaga.
+#[derive(Debug, Args)]
+#[command(args_conflicts_with_subcommands = true)]
+pub struct UsageArgs {
+    #[command(subcommand)]
+    pub command: Option<UsageCommand>,
+    /// Quantos dias locais mostrar, contando hoje: um inteiro positivo. O padrão é 30; com
+    /// `--thread`, sem ele, a thread aparece desde o primeiro registro.
+    #[arg(
+        long,
+        value_name = "N",
+        value_parser = clap::value_parser!(u32).range(1..)
+    )]
+    pub days: Option<u32>,
+    /// Como agrupar: `day`, o dia local; `model`, o modelo do vendor, como
+    /// `anthropic/claude-opus-5-5`; `provider`, o provider de acesso, com o provider do modelo ao
+    /// lado; `purpose`, o propósito do request, como `conversation` ou `title`; ou `thread`, a
+    /// thread, com o custo que o agente ACP informou nas threads de agente.
+    #[arg(long, value_enum, value_name = "GRUPO", default_value_t = UsageBy::Model, conflicts_with = "thread")]
+    pub by: UsageBy,
+    /// Abre esta thread por modelo e por propósito, com os pedidos auxiliares dela.
+    #[arg(long, value_name = "ID")]
+    pub thread: Option<ThreadId>,
+    /// Imprime o uso em JSON, com as duas parcelas da gravação de cache ao lado do total, o custo
+    /// por moeda com a qualidade, o `tracking_since`, o período e as contagens de faixa aproximada
+    /// e de sem preço.
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum UsageCommand {
+    /// Apaga o uso registrado (a tabela diária e os registros por request) e recomeça a
+    /// registrar agora.
+    Clear,
+}
+
+/// Os agrupamentos do `trama usage`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum UsageBy {
+    Day,
+    Model,
+    Provider,
+    Purpose,
+    Thread,
 }
 
 #[derive(Debug, Args)]
@@ -247,14 +310,20 @@ pub struct AuthArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum AuthCommand {
-    /// Guarda a chave de API do provider, entra na assinatura dele ou entra no Claude Agent.
+    /// Guarda a chave de API do provider, entra na assinatura dele ou entra no Claude Agent. Num
+    /// env:<nome>, guarda cifrada a senha do ambiente, lida sem eco num terminal ou da primeira
+    /// linha do stdin, ou a chave privada dele com --private-key.
     Login {
         /// O provider: anthropic, openai, google, openrouter, opencode, opencode-go, chatgpt,
-        /// grok, copilot, custom:<id> ou claude-agent.
+        /// grok, copilot, custom:<id>, claude-agent ou env:<nome> para um ambiente.
         #[arg(value_name = "PROVIDER", value_parser = target)]
         target: AuthTarget,
+        /// Num env:<nome>, guarda a chave privada deste arquivo no lugar da senha; `-` lê a chave
+        /// do stdin.
+        #[arg(long, value_name = "ARQUIVO")]
+        private_key: Option<PathBuf>,
     },
-    /// Remove a credencial guardada do provider ou sai da conta do Claude Agent.
+    /// Remove a credencial guardada do provider ou do ambiente, ou sai da conta do Claude Agent.
     Logout {
         /// O provider, como no login.
         #[arg(value_name = "PROVIDER", value_parser = target)]
@@ -266,10 +335,16 @@ pub enum AuthCommand {
 
 /// O provider pelo nome, ou o motivo com os nomes conhecidos.
 fn target(name: &str) -> Result<AuthTarget, String> {
+    if let Some(environment) = name.strip_prefix(ENVIRONMENT_PREFIX) {
+        return environment
+            .parse::<EnvironmentName>()
+            .map(AuthTarget::Environment)
+            .map_err(|error| error.to_string());
+    }
     AuthTarget::parse(name).ok_or_else(|| {
         let known: Vec<String> = PROVIDERS.iter().map(provider_name).collect();
         format!(
-            "provider desconhecido; use {}, custom:<id> ou {CLAUDE_AGENT}",
+            "provider desconhecido; use {}, custom:<id>, {CLAUDE_AGENT} ou env:<nome>",
             known.join(", ")
         )
     })
@@ -318,4 +393,81 @@ pub enum SecretCommand {
         #[arg(value_name = "ARQUIVO")]
         file: PathBuf,
     },
+}
+
+#[derive(Debug, Args)]
+pub struct EnvArgs {
+    #[command(subcommand)]
+    pub command: EnvCommand,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum EnvCommand {
+    /// Grava um ambiente em `environments.<nome>` das settings da instância, ou nas do workspace
+    /// com --workspace: um destino SSH (`usuario@host` ou um alias do `~/.ssh/config`), um
+    /// container que já está rodando ou a pasta de um devcontainer. Um nome que já está no
+    /// arquivo é recusado. Nada conecta ao ambiente.
+    Add(EnvAddArgs),
+    /// Mostra cada ambiente com o tipo, o destino ou o container, o último teste, se a chave do
+    /// host foi aceita, o caminho do checkout no workspace atual e se a conexão mestra está
+    /// aberta.
+    List,
+    /// Grava o caminho do checkout do workspace atual no ambiente, em
+    /// `environments.<nome>.paths` das settings da instância.
+    Path {
+        /// O nome do ambiente.
+        #[arg(value_name = "NOME")]
+        name: EnvironmentName,
+        /// O caminho do checkout no ambiente.
+        #[arg(value_name = "CAMINHO")]
+        path: String,
+    },
+    /// Conecta ao ambiente: num ambiente ssh, mostra a impressão digital da chave do host e pede a
+    /// confirmação num terminal; depois envia o trama-remote quando falta e mostra a versão e a
+    /// plataforma dele. Sem terminal, nenhuma chave é aceita.
+    Test {
+        /// O nome do ambiente.
+        #[arg(value_name = "NOME")]
+        name: EnvironmentName,
+    },
+    /// Manda a conexão mestra do ambiente sair.
+    Disconnect {
+        /// O nome do ambiente.
+        #[arg(value_name = "NOME")]
+        name: EnvironmentName,
+    },
+    /// Fecha a conexão do ambiente e o tira das settings de onde ele vem, o caminho dele na
+    /// instância, o estado dele no banco e a credencial env:<nome>.
+    Remove {
+        /// O nome do ambiente.
+        #[arg(value_name = "NOME")]
+        name: EnvironmentName,
+    },
+}
+
+#[derive(Debug, Args)]
+pub struct EnvAddArgs {
+    /// O nome, com só letras, dígitos, `_` e `-`; `localmachine`, `env` e `file` são reservados.
+    #[arg(value_name = "NOME")]
+    pub name: EnvironmentName,
+    /// O tipo do ambiente.
+    #[arg(value_name = "TIPO")]
+    pub kind: EnvKind,
+    /// O destino SSH, o nome do container ou a pasta do devcontainer.
+    #[arg(value_name = "DESTINO")]
+    pub target: String,
+    /// Num docker, a CLI compatível com o Docker, como `podman`.
+    #[arg(long, value_name = "CLI")]
+    pub docker_command: Option<String>,
+    /// Grava nas settings do workspace do diretório atual.
+    #[arg(long)]
+    pub workspace: bool,
+}
+
+/// Os tipos que o `trama env add` grava.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum EnvKind {
+    Ssh,
+    Docker,
+    Devcontainer,
 }

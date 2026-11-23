@@ -5,13 +5,18 @@ members = [
     "crates/trama-cli",
     "crates/trama-core",
     "crates/trama-db",
+    "crates/trama-environments",
     "crates/trama-extensions",
+    "crates/trama-fuzzy",
     "crates/trama-hooks",
     "crates/trama-jev",
     "crates/trama-llm",
     "crates/trama-mcp",
+    "crates/trama-remote",
+    "crates/trama-remote-protocol",
     "crates/trama-runtime",
     "crates/trama-sync",
+    "crates/trama-tools",
 ]
 
 [workspace.package]
@@ -26,17 +31,21 @@ publish = false
 trama-acp = { path = "crates/trama-acp" }
 trama-core = { path = "crates/trama-core" }
 trama-db = { path = "crates/trama-db" }
+trama-environments = { path = "crates/trama-environments" }
 trama-extensions = { path = "crates/trama-extensions" }
+trama-fuzzy = { path = "crates/trama-fuzzy" }
 trama-hooks = { path = "crates/trama-hooks" }
 trama-jev = { path = "crates/trama-jev" }
 trama-llm = { path = "crates/trama-llm" }
 trama-mcp = { path = "crates/trama-mcp" }
+trama-remote-protocol = { path = "crates/trama-remote-protocol" }
 trama-runtime = { path = "crates/trama-runtime" }
 trama-sync = { path = "crates/trama-sync" }
+trama-tools = { path = "crates/trama-tools" }
 # O ACP v2 fica atrás de um feature instável, que pode mudar numa versão minor, como o status
 # de login, o `plan_removed`, o `session/options` e a config inicial da sessão (G10). Os
 # subagentes do ACP v1 também (H35).
-agent-client-protocol = { version = "=5.3.0", features = ["unstable_auth_status", "unstable_plan_operations", "unstable_protocol_v2", "unstable_session_options", "unstable_subagents"] }
+agent-client-protocol = { version = "=5.3.0", features = ["unstable_auth_status", "unstable_end_turn_token_usage", "unstable_plan_operations", "unstable_protocol_v2", "unstable_session_options", "unstable_subagents"] }
 automerge = "0.12"
 base64 = "0.23"
 chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc", "getrandom", "zeroize"] }
@@ -63,6 +72,9 @@ keyring-core = "1"
 # de controle.
 pty-process = { version = "0.5", features = ["async"] }
 regex = "1"
+# O redator incremental confere, pela DFA preguiçosa, se o fim do texto pode começar um padrão.
+regex-automata = { version = "0.4", default-features = false, features = ["std", "syntax", "hybrid", "nfa-thompson"] }
+regex-syntax = "0.8"
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2", "system-proxy"] }
 rusqlite = { version = "0.43", features = ["bundled"] }
 rustix = { version = "1", features = ["process"] }
@@ -81,6 +93,8 @@ tar = { version = "0.4", default-features = false }
 tempfile = "3"
 thiserror = "2"
 tokio = "1"
+# A tabela `[env]` do `mise.toml` do checkout, que a redação lê (J16 c).
+toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 tokio-util = "0.7"
 tracing = "0.1"

@@ -13,7 +13,6 @@
 //! cada envio e antes de cada turno; um valor que o 1Password ou o ambiente dão entra nele na
 //! hora.
 
-mod dotenv;
 pub mod expansion;
 mod onepassword;
 mod release;
@@ -31,9 +30,15 @@ use trama_core::{Redactions, SettingsChange, WorkspaceId};
 use trama_db::WorkspaceAvailability;
 use trama_extensions::Homes;
 use trama_hooks::Provenance;
-use trama_llm::credentials::{CredentialError, StoredSecret, Vault, credential_env_vars};
+use trama_llm::credentials::{
+    CredentialError, EnvironmentCredentials, EnvironmentSecret, StoredSecret, Vault,
+    credential_env_vars,
+};
+use trama_tools::dotenv;
+pub use trama_tools::dotenv::InvalidName;
 
 use crate::bridge::Bridge;
+use crate::environments::EnvironmentName;
 use crate::options::EnvLookup;
 use crate::{Instance, Options, Settings, SettingsError, SettingsScope};
 pub use expansion::Expanded;
@@ -46,26 +51,11 @@ pub const SECTION: &str = "secrets";
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SecretName(String);
 
-/// Um nome que não vale para um segredo.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error(
-    "o nome `{0}` não vale para um segredo: use letras, dígitos e `_`, começando por letra ou `_`"
-)]
-pub struct InvalidName(String);
-
 impl FromStr for SecretName {
     type Err = InvalidName;
 
     fn from_str(name: &str) -> Result<Self, Self::Err> {
-        let mut characters = name.chars();
-        let starts = characters
-            .next()
-            .is_some_and(|first| first.is_ascii_alphabetic() || first == '_');
-        if starts && characters.all(|rest| rest.is_ascii_alphanumeric() || rest == '_') {
-            Ok(Self(name.to_owned()))
-        } else {
-            Err(InvalidName(name.to_owned()))
-        }
+        dotenv::check_name(name).map(|()| Self(name.to_owned()))
     }
 }
 
@@ -118,11 +108,41 @@ impl SecretOptions {
     /// `workspaces` com o id, ou com a raiz, em caminho absoluto ou começando por `~/`, que vem de
     /// `home`.
     pub fn released_for(&self, workspace: WorkspaceId, root: &Path, home: Option<&Path>) -> bool {
-        let id = workspace.to_string();
-        let root = canonical(root);
-        self.workspaces.iter().any(|released| {
-            released == &id || expanded(released, home).is_some_and(|path| canonical(&path) == root)
-        })
+        self.workspaces
+            .iter()
+            .any(|released| names_workspace(released, workspace, root, home))
+    }
+}
+
+/// Se o texto cita o workspace com este id e esta raiz.
+///
+/// O texto é um item de `secrets.<NOME>.workspaces` ou uma chave de `environments.<nome>.paths`:
+/// o id, ou a raiz em caminho absoluto ou começando por `~/`, que vem de `home`.
+pub fn names_workspace(
+    text: &str,
+    workspace: WorkspaceId,
+    root: &Path,
+    home: Option<&Path>,
+) -> bool {
+    text == workspace.to_string()
+        || expanded(text, home).is_some_and(|path| canonical(&path) == canonical(root))
+}
+
+/// O que está guardado de um ambiente remoto, sem o valor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EnvironmentCredential {
+    /// A senha do SSH.
+    Password,
+    /// Uma chave privada própria.
+    PrivateKey,
+}
+
+impl EnvironmentCredential {
+    const fn of(secret: &EnvironmentSecret) -> Self {
+        match secret {
+            EnvironmentSecret::Password { .. } => Self::Password,
+            EnvironmentSecret::PrivateKey { .. } => Self::PrivateKey,
+        }
     }
 }
 
@@ -297,6 +317,8 @@ pub struct Secrets {
 }
 
 struct Shared {
+    /// As senhas e as chaves próprias dos ambientes remotos (R08).
+    environments: EnvironmentCredentials,
     instance: Instance,
     vault: Vault,
     env: EnvLookup,
@@ -326,6 +348,7 @@ impl Secrets {
         Self {
             shared: Arc::new(Shared {
                 vault: Vault::new(instance.dir(), options.keys.clone()),
+                environments: EnvironmentCredentials::new(instance.dir(), options.keys.clone()),
                 instance,
                 env: options.env.clone(),
                 home: options.home.clone(),
@@ -351,7 +374,7 @@ impl Secrets {
     /// dos providers que o ambiente dá, cada uma como `[redacted:VARIÁVEL]` (I72).
     pub fn settings_change(&self, change: SettingsChange) -> SettingsChange {
         let credentials = Redactions::new();
-        credentials.replace(credential_env_vars().filter_map(|variable| {
+        credentials.replace_vault(credential_env_vars().filter_map(|variable| {
             let value = (self.shared.env)(variable)?;
             Some((variable.to_owned(), value.trim().to_owned()))
         }));
@@ -393,19 +416,67 @@ impl Secrets {
         let mut imported = Imported::default();
         let mut entries = BTreeMap::new();
         for assignment in assignments {
+            // O nome já passou pela mesma regra do `SecretName`.
+            let name = SecretName(assignment.name);
             if assignment.value.is_empty() {
-                imported.empty.push(assignment.name);
+                imported.empty.push(name);
                 continue;
             }
-            let stored = stored(&assignment.name, &assignment.value)?;
-            imported.kept.push((assignment.name.clone(), kept(&stored)));
-            entries.insert(assignment.name.0, stored);
+            let stored = stored(&name, &assignment.value)?;
+            imported.kept.push((name.clone(), kept(&stored)));
+            entries.insert(name.0, stored);
         }
         if !entries.is_empty() {
             self.blocking(move |shared| Ok(shared.vault.set(entries)?))
                 .await?;
         }
         Ok(imported)
+    }
+
+    /// O que está guardado de cada ambiente com credencial, pelo nome, sem o valor.
+    pub async fn environment_credentials(
+        &self,
+    ) -> Result<Vec<(String, EnvironmentCredential)>, SecretError> {
+        self.blocking(|shared| {
+            Ok(shared
+                .environments
+                .all()?
+                .into_iter()
+                .map(|(name, secret)| (name, EnvironmentCredential::of(&secret)))
+                .collect())
+        })
+        .await
+    }
+
+    /// A senha ou a chave própria guardada do ambiente, quando há uma.
+    pub async fn environment_secret(
+        &self,
+        name: &EnvironmentName,
+    ) -> Result<Option<EnvironmentSecret>, SecretError> {
+        let name = name.to_string();
+        self.blocking(move |shared| Ok(shared.environments.all()?.remove(&name)))
+            .await
+    }
+
+    /// Guarda a senha ou a chave própria do ambiente, no lugar da que houver.
+    pub async fn set_environment_credential(
+        &self,
+        name: &EnvironmentName,
+        secret: EnvironmentSecret,
+    ) -> Result<(), SecretError> {
+        let name = name.to_string();
+        self.blocking(move |shared| Ok(shared.environments.set(&name, secret)?))
+            .await
+    }
+
+    /// Apaga a credencial do ambiente e diz se havia uma.
+    pub async fn remove_environment_credential(
+        &self,
+        name: &EnvironmentName,
+    ) -> Result<bool, SecretError> {
+        let name = name.to_string();
+        self.blocking(move |shared| Ok(shared.environments.remove(&name)?))
+            .await
     }
 
     /// Apaga o valor do segredo e diz se havia um. As opções nas settings ficam, e o segredo
@@ -535,7 +606,8 @@ impl Secrets {
     }
 
     /// Refaz o conjunto de redação com os valores do cofre e os que o 1Password e o ambiente
-    /// deram, menos os dos segredos com a redação desligada nas settings. Depois dele, uma
+    /// deram, menos os dos segredos com a redação desligada nas settings, e com a senha ou a chave
+    /// própria de cada ambiente, como `[redacted:env:<nome>]`. Depois dele, uma
     /// referência do 1Password é lida de novo na próxima vez que for usada.
     pub async fn refresh(&self) -> Result<(), SecretError> {
         self.shared
@@ -545,6 +617,13 @@ impl Secrets {
             .clear();
         self.blocking(|shared| {
             let stored = shared.vault.secrets()?;
+            // A senha e a chave própria de cada ambiente entram como `env:<nome>`.
+            let environments: Vec<(String, String)> = shared
+                .environments
+                .all()?
+                .into_iter()
+                .map(|(name, secret)| (format!("env:{name}"), secret_value(secret)))
+                .collect();
             let declared = declared(&shared.settings()?)?;
             let resolved = shared
                 .resolved
@@ -558,8 +637,9 @@ impl Secrets {
                     StoredSecret::Reference { .. } => None,
                 })
                 .chain(resolved)
-                .filter(|(name, _)| declared.get(name).is_none_or(|options| options.redact));
-            shared.redactions.replace(values);
+                .filter(|(name, _)| declared.get(name).is_none_or(|options| options.redact))
+                .chain(environments);
+            shared.redactions.replace_vault(values);
             Ok(())
         })
         .await
@@ -626,7 +706,7 @@ impl Secrets {
             .blocking(move |shared| {
                 let redact = shared.options(&name).map_or(true, |options| options.redact);
                 if redact {
-                    shared.redactions.add(&name, &value);
+                    shared.redactions.add_vault(&name, &value);
                 }
                 shared
                     .resolved
@@ -773,5 +853,13 @@ fn kept(stored: &StoredSecret) -> Kept {
     match stored {
         StoredSecret::Value { .. } => Kept::Value,
         StoredSecret::Reference { reference } => Kept::Reference(reference.clone()),
+    }
+}
+
+/// A senha ou a chave própria de um ambiente, como estão guardadas.
+fn secret_value(secret: EnvironmentSecret) -> String {
+    match secret {
+        EnvironmentSecret::Password { password } => password,
+        EnvironmentSecret::PrivateKey { key } => key,
     }
 }

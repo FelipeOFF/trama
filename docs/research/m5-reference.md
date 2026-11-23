@@ -212,6 +212,17 @@ Caminhos da referência relativos a `~/Projects/delta/decompiled/`. Os do Trama 
 - [F] Quem grava é `claude_agent::init::{closure#5}`, com `record_claude_acp_if_allowed`. O dia gravado é o `Utc::now` do relatório, não a hora do request, e o callback lê a feature flag (`_misc/_closure_5__008f4a4c.c:111-113`, `:174`).
 - [I alta] Isso vale só para o Claude Agent. `usage_update` (contexto e `session_costs` em moeda) não entra na tabela diária.
 
+#### 6.2.1 A chave do `_meta` e as colunas (complemento do #107)
+
+Lido no binário (`nm`, `dd`, `otool -tV`) e no decompilado, sem rodar o app.
+
+- [F] A chave de 5 bytes não é `_meta`, é `quota`, e a de 11 bytes é `model_usage`: os dois literais ficam lado a lado no binário (`quota` seguido de `model_usage`), e `reported_in_027ecd34.c:26-29` faz `get("quota", 5)` no mapa do `StateUpdate` e depois `index_into("model_usage", 0xb)`. O caminho é `_meta.quota.model_usage`; que o mapa lido seja o `_meta` é [I alta].
+- [F] `token_count` não é um número: é uma struct com `inputTokens`, `outputTokens`, `cachedInputTokens` e `cachedWriteTokens`, todos `u64`, opcionais e 0 quando faltam (`__acp_harness/TokenCount_…/__Visitor__02a704a0.c:57-158`). Em `ModelTokenUsage`, `model` e `token_count` são obrigatórios (`__Visitor__02a70110.c:196,213`).
+- [F] A referência distribui um para um, sem soma: `ModelUsageBucket::from_claude_acp` (`_misc/from_claude_acp_0042abf0.c:84-108`, chamado de `from_iter_00ce8c74.c:85`) põe `inputTokens` na entrada, `outputTokens` na saída, `cachedWriteTokens` na gravação e `cachedInputTokens` na leitura de cache. Que as duas últimas posições sejam gravação e leitura sai do `From<ModelRequestUsage>` (`from_0045cb00.c:255-258`) [I alta]. O bucket do ACP grava 0 requests, o provider do modelo fixo `anthropic`, o de acesso fixo `claude-acp` e a faixa `standard` [F].
+- [F] O filtro descarta o item cujo `model` está vazio ou tem um caractere de controle; não olha os contadores, e um item com zero tokens passa. A leitura só acontece quando a sessão passa para `idle` vindo de outro estado, e só com a lista não vazia (`_shim_vtable_0__028e7848.c:1176-1262`).
+- [F] O nome do modelo perde só um sufixo `[...]` final, cortado no último `[` (`from_claude_acp_0042abf0.c:33-55`).
+- **No Trama (#107):** como a referência separa as colunas, o Trama lê `_meta.quota.model_usage` do `idle` que fecha o turno, com as quatro colunas um para um, e a gravação de cache conta como 5 min, com o custo marcado como estimativa (J41). Diverge da referência, de propósito, em: um registro por modelo conta 1 request; o provider de acesso é o agente, e o do modelo é o vendor quando o catálogo embutido reconhece o modelo, senão o agente (J25); o mesmo caminho vale para qualquer agente ACP e, no v1, para o `_meta` da resposta do `session/prompt` (derivada). O `usage` do fim do prompt só conta sem a lista, no modelo do turno, com o raciocínio (`thoughtTokens`) somado à saída (derivada).
+
 ### 6.3 e 6.4 Limite de uso, retry, erro e cancelamento na referência
 
 - Não encontrado: nenhuma das quatro coisas aparece no decompilado. Não achei função `hit_usage_limit` nem o ponto em que o `TurnRunner` emite o evento, então não sei se um request com limite, erro ou cancelamento grava uso parcial, nem se um retry conta duas vezes. Como cada evento vale 1 request, um retry que emita evento conta duas vezes por construção [I baixa].

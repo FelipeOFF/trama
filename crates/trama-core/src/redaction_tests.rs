@@ -4,7 +4,10 @@
 use serde_json::json;
 
 use super::{MIN_LENGTH, REDACTED, Redactions, Unnamed};
-use crate::external::{ExternalBlock, ExternalContent, ExternalMessage, MessageKind};
+use crate::external::{
+    ExternalBlock, ExternalContent, ExternalMessage, ExternalTerminal, ExternalToolCall,
+    MessageKind,
+};
 use crate::{
     ChangedSetting, ContentBlock, HookEvent, HookNotice, HookNoticeKind, Reasoning, SettingsChange,
     SettingsChangeScope,
@@ -12,7 +15,7 @@ use crate::{
 
 fn redactions(secrets: &[(&str, &str)]) -> Redactions {
     let redactions = Redactions::new();
-    redactions.replace(
+    redactions.replace_vault(
         secrets
             .iter()
             .map(|(name, value)| ((*name).to_owned(), (*value).to_owned())),
@@ -55,7 +58,7 @@ fn a_short_value_is_not_redacted_and_the_set_reports_its_size() {
     let short = "x".repeat(MIN_LENGTH - 1);
     let enough = "y".repeat(MIN_LENGTH);
     let redactions = redactions(&[("DEBUG", "1"), ("SHORT", &short), ("TOKEN", &enough)]);
-    redactions.add("PORTA", "3000");
+    redactions.add_vault("PORTA", "3000");
 
     assert_eq!(redactions.len(), 1);
     assert_eq!(
@@ -69,14 +72,14 @@ fn replacing_drops_the_old_values_and_adding_keeps_them() {
     let redactions = redactions(&[("ANTIGO", "valor-antigo")]);
     assert!(!redactions.is_empty());
 
-    redactions.replace([("NOVO".to_owned(), "valor-do-novo".to_owned())]);
-    redactions.add("OP", "valor-do-1password");
+    redactions.replace_vault([("NOVO".to_owned(), "valor-do-novo".to_owned())]);
+    redactions.add_vault("OP", "valor-do-1password");
 
     assert_eq!(
         redactions.text("valor-antigo valor-do-novo valor-do-1password"),
         "valor-antigo [redacted:NOVO] [redacted:OP]"
     );
-    redactions.replace([]);
+    redactions.replace_vault([]);
     assert!(redactions.is_empty());
 }
 
@@ -85,7 +88,7 @@ fn the_clones_share_the_set_and_the_debug_hides_the_values() {
     let redactions = Redactions::new();
     let clone = redactions.clone();
 
-    clone.add("TOKEN", "segredo-compartilhado");
+    clone.add_vault("TOKEN", "segredo-compartilhado");
 
     assert_eq!(redactions.text("segredo-compartilhado"), "[redacted:TOKEN]");
     let shown = format!("{redactions:?}");
@@ -155,6 +158,42 @@ fn the_blocks_have_the_values_redacted_where_the_text_goes() {
             },
             ContentBlock::External(redacted_external),
         ]
+    );
+}
+
+#[test]
+fn a_terminal_has_the_values_redacted_in_its_output_bytes_and_not_in_the_base64() {
+    let redactions = redactions(&[("GITHUB_TOKEN", "ghp-valor-do-terminal")]);
+    let mut terminal = ExternalTerminal::new("term-1");
+    terminal.command = Some("env".to_owned());
+    terminal.output = b"GITHUB_TOKEN=ghp-valor-do-terminal\n".to_vec();
+
+    let blocks = redactions.blocks(vec![ContentBlock::External(ExternalBlock::Terminal(
+        terminal,
+    ))]);
+
+    let [ContentBlock::External(ExternalBlock::Terminal(redacted))] = blocks.as_slice() else {
+        panic!("{blocks:?}");
+    };
+    assert_eq!(redacted.output, b"GITHUB_TOKEN=[redacted:GITHUB_TOKEN]\n");
+    assert_eq!(redacted.command.as_deref(), Some("env"));
+}
+
+#[test]
+fn an_external_block_whose_redacted_json_does_not_parse_back_goes_as_the_marker_only() {
+    // O valor é a tag do status: o marcador nela não volta ao tipo.
+    let redactions = redactions(&[("STATUS", "in_progress")]);
+    let mut call = ExternalToolCall::new("call-1");
+    call.status = crate::external::ToolCallStatus::InProgress;
+    call.title = Some("rodando in_progress".to_owned());
+
+    let blocks = redactions.blocks(vec![ContentBlock::External(ExternalBlock::ToolCall(call))]);
+
+    assert_eq!(
+        blocks,
+        vec![ContentBlock::Text {
+            text: REDACTED.to_owned()
+        }]
     );
 }
 
@@ -257,4 +296,89 @@ fn where_two_unnamed_values_overlap_the_longer_one_goes_whole() {
 
     assert_eq!(unnamed.text("x abcdefghij y"), format!("x {REDACTED} y"));
     assert_eq!(unnamed.text("nada aqui"), "nada aqui");
+}
+
+#[test]
+fn a_json_value_has_each_text_redacted_and_keeps_the_field_names() {
+    let redactions = redactions(&[("GITHUB_TOKEN", "ghp_abc123xyz")]);
+
+    let value = redactions.value(json!({
+        "ghp_abc123xyz": ["token ghp_abc123xyz", 3, { "dentro": "ghp_abc123xyz" }],
+    }));
+
+    assert_eq!(
+        value,
+        json!({
+            "ghp_abc123xyz": ["token [redacted:GITHUB_TOKEN]", 3, { "dentro": "[redacted:GITHUB_TOKEN]" }],
+        })
+    );
+}
+
+#[test]
+fn a_name_known_without_its_value_says_where_it_comes_from_and_redacts_nothing() {
+    use super::{Origin, Source};
+
+    let redactions = Redactions::new();
+    redactions.replace_names(Source::Vault, ["DEPLOY_KEY".to_owned()]);
+
+    assert_eq!(
+        redactions.origin("DEPLOY_KEY"),
+        Some(Origin::Named {
+            source: Source::Vault,
+            file: None,
+        })
+    );
+    assert_eq!(redactions.origin("OTHER_KEY"), None);
+    assert_eq!(
+        redactions.text("DEPLOY_KEY fica no texto"),
+        "DEPLOY_KEY fica no texto"
+    );
+    assert!(redactions.is_empty());
+
+    redactions.replace_names(Source::Vault, Vec::new());
+    assert_eq!(redactions.origin("DEPLOY_KEY"), None);
+}
+
+#[test]
+fn a_known_value_says_its_origin_before_a_name_without_value() {
+    use super::{Origin, Source};
+
+    let redactions = Redactions::new();
+    redactions.replace_names(Source::Vault, ["API_TOKEN".to_owned()]);
+    redactions.replace_source(
+        Source::Process,
+        [("API_TOKEN".to_owned(), "valor-do-processo".to_owned())],
+    );
+
+    assert_eq!(
+        redactions.origin("API_TOKEN"),
+        Some(Origin::Named {
+            source: Source::Process,
+            file: None,
+        })
+    );
+}
+
+#[test]
+fn a_name_with_a_space_or_a_bracket_becomes_a_label_that_restores_its_value() {
+    let redactions = Redactions::new();
+    redactions.replace_source(
+        super::Source::Checkout,
+        [("API KEY".to_owned(), "s3cr3t-valor-1".to_owned())],
+    );
+    let text = "\"API KEY\" = \"s3cr3t-valor-1\"";
+
+    let reading = redactions.reading(text);
+
+    assert_eq!(
+        redactions.text(text),
+        "\"API KEY\" = \"[redacted:API_KEY]\""
+    );
+    assert_eq!(
+        reading
+            .restorer()
+            .restore("x = \"[redacted:API_KEY]\"")
+            .unwrap(),
+        "x = \"s3cr3t-valor-1\""
+    );
 }

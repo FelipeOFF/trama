@@ -79,6 +79,7 @@ async fn a_failure_mid_stream_redoes_the_request_and_the_turn_usage_adds_the_dis
                 attempt: 1,
                 wait: Duration::from_millis(5),
                 failure: failure(FailureCategory::Overloaded, None, "Overloaded"),
+                usage: Some(usage(9, 1)),
             },
             StreamEvent::MessageStart {
                 id: "msg_2".to_owned()
@@ -96,6 +97,7 @@ async fn a_failure_mid_stream_redoes_the_request_and_the_turn_usage_adds_the_dis
                 },
                 content: vec![text("Inteiro")],
                 usage: Some(usage(18, 5)),
+                attempts: vec![usage(9, 1), usage(9, 4)],
             }),
         ]
     );
@@ -254,6 +256,7 @@ async fn retry_after_in_whole_seconds_replaces_the_curve_and_makes_the_error_a_r
                 retry_after: Some(Duration::ZERO),
                 ..failure(FailureCategory::RateLimited, Some(503), "Overloaded")
             },
+            usage: None,
         }]
     );
     assert!(matches!(
@@ -282,6 +285,7 @@ async fn a_retry_after_that_is_not_a_whole_number_of_seconds_is_ignored() {
                 attempt: 1,
                 wait: ms(5),
                 failure: failure(FailureCategory::Overloaded, Some(503), "Overloaded"),
+                usage: None,
             }),
             "{value}"
         );
@@ -340,6 +344,7 @@ async fn a_rate_limit_that_comes_back_in_sixty_seconds_waits_inside_the_stream()
                 retry_after: Some(Duration::from_secs(60)),
                 ..failure(FailureCategory::RateLimited, Some(429), "devagar")
             },
+            usage: None,
         })
     );
 }
@@ -390,6 +395,7 @@ async fn cancelling_while_waiting_for_a_retry_ends_at_once_with_the_usage_but_no
             outcome: Outcome::Cancelled,
             content: vec![],
             usage: Some(usage(9, 1)),
+            attempts: vec![usage(9, 1)],
         }))
     );
     assert_eq!(next(&mut stream).await, None);

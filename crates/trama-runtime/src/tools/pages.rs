@@ -12,13 +12,7 @@ use super::ToolOutput;
 use crate::RuntimeError;
 use crate::bridge::Bridge;
 
-/// O tamanho máximo de uma página de saída de tool: 16 KiB de texto, cerca de 4 mil tokens.
-///
-/// É o tamanho de uma saída que o modelo recebe inteira. Uma saída maior fica guardada em páginas
-/// deste tamanho, cortadas no fim de uma linha sempre que a linha cabe, e o modelo lê uma página
-/// por chamada. O `read_file` usa o mesmo tamanho para decidir quando um arquivo é grande demais e
-/// vira outline, e o terminal pagina a saída dele com ele.
-pub const PAGE_SIZE: usize = 16 * 1024;
+pub use trama_tools::PAGE_SIZE;
 
 /// As saídas guardadas da thread de um turno.
 #[derive(Debug, Clone)]

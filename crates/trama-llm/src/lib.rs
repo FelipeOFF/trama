@@ -12,6 +12,7 @@
 
 pub mod anthropic;
 mod api_request;
+mod cache_print;
 mod catalog;
 mod chat;
 pub mod chatgpt;
@@ -30,6 +31,7 @@ pub mod login;
 pub mod openai;
 pub mod opencode;
 pub mod openrouter;
+pub mod pricing;
 mod provider;
 mod request_credential;
 mod retry;
@@ -38,6 +40,7 @@ mod stream;
 mod tool_use;
 
 pub use anthropic::Anthropic;
+pub use cache_print::{cache_print, text_hash};
 pub use catalog::{Api, Effort, Model, ModelsFuture, ThinkingMode};
 pub use chatgpt::ChatGpt;
 pub use compaction::COMPACTION_PROMPT;
@@ -49,9 +52,11 @@ pub use openai::OpenAi;
 pub use opencode::OpenCode;
 pub use openrouter::OpenRouter;
 pub use provider::{
-    Intent, Provider, Request, Thinking, ToolChoice, ToolDefinition, UnsupportedToolChoice,
+    CacheMode, Intent, PromptCache, Provider, Request, Thinking, ToolChoice, ToolDefinition,
+    UnsupportedToolChoice,
 };
 pub use retry::RetryPolicy;
 pub use stream::EventStream;
 /// O sinal de cancelamento que [`Provider::stream`] recebe.
 pub use tokio_util::sync::CancellationToken;
+pub use trama_core::Purpose;

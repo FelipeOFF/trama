@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 use tokio::sync::mpsc;
+use trama_core::redaction::Source;
 use trama_core::{
     Availability, CheckoutId, Clock, ContentBlock, LeaseOwnerId, ModelRef, ThreadId, Turn, TurnId,
     WorkspaceId,
@@ -15,16 +16,19 @@ use trama_db::{Db, DbError, Opened, SendNowRequest, Submitted, WorkspaceAvailabi
 use crate::agents::Agents;
 use crate::bridge::Bridge;
 use crate::claude_agent;
+use crate::environments;
+use crate::file_index::FileIndexes;
 use crate::hook_model::HookModel;
 use crate::lease::Lease;
 use crate::mcp::McpThreads;
 use crate::model;
 use crate::model_switch::{self, Switch};
-use crate::options::LeaseTiming;
+use crate::options::{EnvVars, LeaseTiming};
 use crate::owner::{self, Prepared};
 use crate::prompt_submit;
 use crate::provider_turn::TurnSettings;
 use crate::providers::Providers;
+use crate::redaction::{DiskSources, WorkspacePatterns};
 use crate::references;
 use crate::secrets::Secrets;
 use crate::session::Sessions;
@@ -70,6 +74,8 @@ pub struct Inner {
     pub lease: LeaseTiming,
     /// O relógio do banco, que diz quando um turno em `waiting` volta.
     pub clock: Arc<dyn Clock>,
+    /// O fuso do dia local do registro de uso (J20).
+    pub time_zone: jiff::tz::TimeZone,
     pub resume_check: Duration,
     pub tools: Arc<ToolSet>,
     /// A pasta temporária dos comandos do terminal.
@@ -89,10 +95,20 @@ pub struct Inner {
     pub hooks: Arc<trama_hooks::Engine>,
     /// O cofre de segredos e o conjunto de redação que o banco aplica.
     pub secrets: Secrets,
+    /// Os padrões de redação do workspace de cada raiz cujos turnos o processo rodou.
+    pub redaction: WorkspacePatterns,
+    /// Os valores com nome que a redação lê do disco, como os `.env*` do checkout.
+    pub disk_sources: Arc<DiskSources>,
+    /// As variáveis do ambiente do processo, pelo seam de ambiente, para a redação (J16 d).
+    pub env_vars: EnvVars,
     /// O que o JSONL de cada thread já tem (I20).
     pub transcripts: Transcripts,
     /// As threads que o processo começou a executar, as sessões dos hooks (I08).
     pub sessions: Sessions,
+    /// O índice dos caminhos de cada checkout que os prompts do processo citaram (J30).
+    pub files: FileIndexes,
+    /// As conexões do processo com os ambientes remotos e onde achar o que elas usam (J31).
+    pub remotes: crate::environments::Remotes,
 }
 
 /// O workspace aberto num diretório.
@@ -172,6 +188,12 @@ impl Runtime {
         .await?;
         let agents = Agents::new(&instance, &options);
         let hooks = Arc::new(crate::hooks::engine(&options.env, options.home.as_deref()));
+        let remotes =
+            crate::environments::Remotes::new(options.remote_binaries, (options.env)("PATH"))
+                .with_server(
+                    options.environment_server,
+                    (options.env)(crate::credentials::KEY_FILE_VAR),
+                );
         let providers = Providers::new(
             &instance,
             options.env,
@@ -191,6 +213,7 @@ impl Runtime {
                 owner: LeaseOwnerId::new(),
                 lease: options.lease,
                 clock: options.clock,
+                time_zone: options.time_zone,
                 resume_check: options.resume_check,
                 tools: Arc::new(ToolSet::native()),
                 temp_dir: options.temp_dir,
@@ -201,8 +224,13 @@ impl Runtime {
                 mcp: McpThreads::default(),
                 hooks,
                 secrets,
+                redaction: WorkspacePatterns::default(),
+                disk_sources: Arc::default(),
+                env_vars: options.env_vars,
                 transcripts: Transcripts::default(),
                 sessions: Sessions::default(),
+                files: FileIndexes::new(options.file_index),
+                remotes,
             }),
         })
     }
@@ -303,7 +331,6 @@ impl Runtime {
         checkout: CheckoutId,
         prompt: Prompt,
     ) -> Result<TurnHandle, RuntimeError> {
-        refresh_secrets(&self.inner.secrets).await;
         let requested = prompt.model().cloned();
         let content = prompt.into_content();
         let place = self
@@ -315,14 +342,24 @@ impl Runtime {
                 Ok((checkout.root, root))
             })
             .await?;
-        let (attached, servers) =
-            Box::pin(references::attached(&self.inner, None, &place, content)).await?;
+        refresh_redaction(&self.inner, checkout).await;
+        let (attached, servers) = Box::pin(references::attached(
+            &self.inner,
+            None,
+            checkout,
+            &place,
+            content,
+        ))
+        .await?;
+        let checked = Box::pin(self.preflight(checkout, &place.0, &attached.environments)).await?;
         let (model, prepared) = self.prepare(place.clone(), None, requested).await?;
         let thread = ThreadId::new();
         let events = mpsc::unbounded_channel();
+        notify(&events.0, &checked);
         let provider = matches!(prepared, Prepared::Provider(..));
         let target = Target { thread, checkout };
         let hook_model = self.hook_model(thread, &place, &model, Some(&prepared));
+        let cited = attached.environments.clone();
         let expanded = self
             .incoming(target, &place, provider, attached, &events.0, &hook_model)
             .await?;
@@ -334,7 +371,11 @@ impl Runtime {
                 let thread = db.create_thread_as(thread, checkout, None)?;
                 let submitted =
                     db.submit_prompt(thread.id, content, model, thread.mutation_version)?;
-                Ok(submitted.turn())
+                let turn = submitted.turn();
+                if let Some((turn, _)) = &turn {
+                    environments::record(db, turn.id, &cited, &checked.divergences)?;
+                }
+                Ok(turn)
             })
             .await?
             // Uma thread que acabou de nascer não tem turno aberto para o prompt entrar na fila.
@@ -512,13 +553,15 @@ impl Runtime {
         } else {
             let turn_settings = TurnSettings::read(&settings)?;
             Prepared::Provider(
-                model::prepare(
-                    &self.inner.providers,
-                    &settings,
-                    &chosen.spec,
-                    chosen.listed.clone(),
-                )
-                .await?,
+                Box::new(
+                    model::prepare(
+                        &self.inner.providers,
+                        &settings,
+                        &chosen.spec,
+                        chosen.listed.clone(),
+                    )
+                    .await?,
+                ),
                 turn_settings,
             )
         };
@@ -569,19 +612,24 @@ impl Runtime {
         thread: ThreadId,
         prompt: Prompt,
     ) -> Result<Sent, RuntimeError> {
-        refresh_secrets(&self.inner.secrets).await;
         let requested = prompt.model().cloned();
         let content = prompt.into_content();
         let found = self.find(thread, true).await?;
+        refresh_redaction(&self.inner, found.checkout).await;
         let events = mpsc::unbounded_channel();
         self.recovered(&found, &events.0).await;
         let (attached, _) = Box::pin(references::attached(
             &self.inner,
             Some(thread),
+            found.checkout,
             &found.place,
             content,
         ))
         .await?;
+        let checked =
+            Box::pin(self.preflight(found.checkout, &found.place.0, &attached.environments))
+                .await?;
+        notify(&events.0, &checked);
         let (model, prepared, switched) = self
             .prompt_model(&found, thread, requested, &events.0)
             .await?;
@@ -591,6 +639,7 @@ impl Runtime {
             checkout: found.checkout,
         };
         let hook_model = self.hook_model(thread, &found.place, &model, prepared.as_ref());
+        let cited = attached.environments.clone();
         let expanded = self
             .incoming(
                 target,
@@ -602,7 +651,9 @@ impl Runtime {
             )
             .await?;
         let content = with_notices(expanded.content, switched);
-        let submitted = self.submit(thread, content, model.clone()).await?;
+        let submitted = self
+            .submit(thread, content, model.clone(), (cited, checked.divergences))
+            .await?;
         expanded.invocation.record(&self.inner, thread).await?;
         let turn = match (submitted, found.adopted) {
             (Submitted::Started { turn, .. }, _) => *turn,
@@ -639,19 +690,24 @@ impl Runtime {
         thread: ThreadId,
         prompt: Prompt,
     ) -> Result<TurnHandle, RuntimeError> {
-        refresh_secrets(&self.inner.secrets).await;
         let requested = prompt.model().cloned();
         let content = prompt.into_content();
         let found = self.find(thread, false).await?;
+        refresh_redaction(&self.inner, found.checkout).await;
         let (attached, _) = Box::pin(references::attached(
             &self.inner,
             Some(thread),
+            found.checkout,
             &found.place,
             content,
         ))
         .await?;
+        let checked =
+            Box::pin(self.preflight(found.checkout, &found.place.0, &attached.environments))
+                .await?;
         let thread_model = self.inner.thread_model(thread).await?;
         let events = mpsc::unbounded_channel();
+        notify(&events.0, &checked);
         let switch = self
             .switching(
                 thread,
@@ -670,6 +726,7 @@ impl Runtime {
             checkout: found.checkout,
         };
         let hook_model = self.hook_model(thread, &found.place, &model, Some(&prepared));
+        let cited = attached.environments.clone();
         let expanded = self
             .incoming(
                 target,
@@ -700,6 +757,7 @@ impl Runtime {
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         };
+        self.record_cited(turn.id, cited, checked).await?;
         expanded.invocation.record(&self.inner, thread).await?;
         self.sent(thread, turn.model.clone(), Some(&prepared));
         Ok(self.spawn_with(turn, prepared, events))
@@ -754,11 +812,16 @@ impl Runtime {
     ///
     /// A recusa é lida de novo depois da `mutation_version`: uma mudança de outro processo entre
     /// as duas leituras muda a versão, e a escrita é refeita com a recusa nova.
+    ///
+    /// O turno que o prompt abre grava os ambientes que ele cita, com as divergências da
+    /// conferência; um prompt na fila não muda os ambientes do turno aberto e os guarda para o
+    /// turno que a fila abrir com ele.
     async fn submit(
         &self,
         thread: ThreadId,
         content: Vec<ContentBlock>,
         model: ModelRef,
+        (cited, divergences): (Vec<environments::TurnEnvironment>, Vec<String>),
     ) -> Result<Submitted, RuntimeError> {
         self.inner
             .db
@@ -766,8 +829,18 @@ impl Runtime {
                 if let Some(refusal) = refusal(db, thread)? {
                     return Ok(Err(refusal));
                 }
-                db.submit_prompt(thread, content.clone(), model.clone(), version)
-                    .map(Ok)
+                let submitted =
+                    db.submit_prompt(thread, content.clone(), model.clone(), version)?;
+                match &submitted {
+                    Submitted::Started { turn, .. } => {
+                        environments::record(db, turn.id, &cited, &divergences)?;
+                    }
+                    Submitted::Queued(queued) if !cited.is_empty() => {
+                        environments::record_queued(db, queued.id, &cited, &divergences)?;
+                    }
+                    Submitted::Queued(_) => {}
+                }
+                Ok(Ok(submitted))
             })
             .await?
     }
@@ -805,8 +878,10 @@ type PromptModel = (ModelRef, Option<Prepared>, Vec<ContentBlock>);
 fn sent_model(prepared: Option<&Prepared>) -> Option<SentModel> {
     match prepared {
         Some(Prepared::Agent(_)) => None,
-        Some(Prepared::Provider(Ok(ready), _)) => Some(SentModel::Ready(ready.clone())),
-        Some(Prepared::Provider(Err(_), _)) => Some(SentModel::Unusable),
+        Some(Prepared::Provider(model, _)) => Some(match model.as_ref() {
+            Ok(ready) => SentModel::Ready(ready.clone()),
+            Err(_) => SentModel::Unusable,
+        }),
         // Sem o modelo pronto, o pedido confere nas settings se a thread é de um agente.
         None => Some(SentModel::Unprepared),
     }
@@ -850,11 +925,108 @@ fn refusal(db: &Db, id: ThreadId) -> Result<Option<RuntimeError>, DbError> {
     Ok(None)
 }
 
-/// Refaz o conjunto de redação do cofre antes de um envio ou de um turno gravar conteúdo na
-/// thread. Um cofre ou settings que não se leem deixam o conjunto como estava: o envio segue, e
-/// os segredos que não se leem também não se expandem.
-pub async fn refresh_secrets(secrets: &Secrets) {
-    if let Err(error) = secrets.refresh().await {
+/// Refaz o conjunto de redação antes de um envio ou de um turno gravar conteúdo na thread: os
+/// valores do cofre, os dos `.env*` e do `mise.toml` do checkout e dos repositórios dele, as
+/// variáveis do processo com nome de segredo, os campos de segredo dos arquivos de credencial da
+/// pasta home, e as
+/// regras das settings da instância e do workspace do checkout (J16, J18, J39). Um cofre ou
+/// settings que não se leem deixam o que não se leu como estava: o envio segue, e os segredos que
+/// não se leem também não se expandem.
+pub async fn refresh_redaction(inner: &Inner, checkout: CheckoutId) {
+    if let Err(error) = inner.secrets.refresh().await {
         tracing::warn!(%error, "the secret vault could not be read for redaction");
+    }
+    let (dirs, workspace_root) = match inner.db.run(move |db| checkout_place(db, checkout)).await {
+        Ok(place) => place,
+        Err(error) => {
+            tracing::warn!(%error, "the checkout could not be read for redaction");
+            (Vec::new(), None)
+        }
+    };
+    let workspace_root = workspace_root.as_deref();
+    let rules = inner
+        .live_settings(workspace_root)
+        .and_then(|settings| Ok(inner.redaction.rules(&settings, workspace_root)?));
+    let rules = match rules {
+        Ok(rules) => rules,
+        Err(error) => {
+            tracing::warn!(%error, "the redaction settings could not be read");
+            return;
+        }
+    };
+    let sources = Arc::clone(&inner.disk_sources);
+    let read_checkout = rules.covers(Source::Checkout);
+    let home = inner
+        .home
+        .clone()
+        .filter(|_| rules.covers(Source::CredentialFiles));
+    let read_providers = inner.providers.credential_values();
+    let (checkout_values, credentials, provider) = tokio::task::spawn_blocking(move || {
+        let checkout = if read_checkout {
+            sources.checkout(&dirs)
+        } else {
+            Vec::new()
+        };
+        let credentials = home.map_or_else(Vec::new, |home| sources.credentials(&home));
+        (checkout, credentials, read_providers())
+    })
+    .await
+    .unwrap_or_default();
+    let process = if rules.covers(Source::Process) {
+        crate::redaction::secret_vars(inner.env_vars.list())
+    } else {
+        Vec::new()
+    };
+    let redactions = inner.secrets.redactions();
+    redactions.replace_source(Source::Provider, provider);
+    redactions.replace_source_files(Source::Checkout, checkout_values);
+    redactions.replace_source(Source::Process, process);
+    redactions.replace_source_files(Source::CredentialFiles, credentials);
+    redactions.set_rules(rules);
+}
+
+/// As pastas do checkout cujos arquivos a redação lê, a raiz e a de cada repositório que uma
+/// thread nele enxerga, e a raiz do workspace.
+fn checkout_place(
+    db: &Db,
+    checkout: CheckoutId,
+) -> Result<(Vec<PathBuf>, Option<PathBuf>), DbError> {
+    let record = db.checkout(checkout)?;
+    let scope = db.checkout_scope(checkout)?;
+    let mut dirs = vec![scope.root.clone()];
+    for listed in scope.repositories {
+        if Some(listed.repository.id) != record.repository_id {
+            dirs.push(scope.root.join(&listed.repository.path));
+        }
+    }
+    dirs.dedup();
+    Ok((dirs, db.workspace_root(record.workspace_id)?))
+}
+
+impl Runtime {
+    /// Grava os ambientes que o prompt que abriu o turno citou, com as divergências da
+    /// conferência, antes de o turno rodar.
+    async fn record_cited(
+        &self,
+        turn: TurnId,
+        cited: Vec<environments::TurnEnvironment>,
+        checked: environments::Preflight,
+    ) -> Result<(), RuntimeError> {
+        self.inner
+            .db
+            .run(move |db| environments::record(db, turn, &cited, &checked.divergences))
+            .await
+    }
+}
+
+/// Os avisos da conferência dos ambientes do turno, como eventos dele.
+fn notify(
+    events: &mpsc::UnboundedSender<crate::TurnEvent>,
+    checked: &crate::environments::Preflight,
+) {
+    for notice in checked.notices() {
+        let _ = events.send(crate::TurnEvent::EnvironmentNotice {
+            notice: notice.clone(),
+        });
     }
 }

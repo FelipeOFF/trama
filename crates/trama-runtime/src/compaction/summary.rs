@@ -1,16 +1,22 @@
 //! A compactação por resumo (H18), a dos providers sem compactação nativa: o modelo do turno
 //! resume a conversa num texto de até 64 KiB, que abre os requests seguintes.
+//!
+//! Com o cache quente, o pedido continua a conversa da rodada, com o mesmo prefixo e o marcador
+//! de cache, e o pedido de resumo numa mensagem final (J35); senão, ele leva o transcript em texto
+//! numa mensagem só, cortado para caber e sem marcador.
 
 use std::fmt::Write as _;
 
 use trama_core::external;
 use trama_core::{
-    CompactionContent, CompactionMethod, ContentBlock, Message, MessageId, Role, StopReason,
+    CompactionContent, CompactionMethod, ContentBlock, Message, MessageId, Purpose, Role,
+    StopReason, Turn,
 };
-use trama_llm::{Intent, Model, Outcome, Request, StreamEvent};
+use trama_llm::{Model, Outcome, Request};
 
 use super::trigger::REQUEST_LIMIT_BYTES;
-use super::{Compacted, Job, Method, Pending};
+use super::{Billed, Compacted, Job, Measured, Method, Pending, Size};
+use crate::auxiliary;
 
 /// O tamanho máximo do resumo.
 pub const SUMMARY_LIMIT_BYTES: usize = 64 * 1024;
@@ -41,56 +47,115 @@ impl Method for Summary {
         CompactionMethod::Summary
     }
 
+    fn billed(&self, turn: &Turn) -> Billed {
+        Billed {
+            purpose: Purpose::CompactionSummary,
+            access_provider: turn.model.provider_id.clone(),
+            model_provider: None,
+            model: turn.model.model_id.clone(),
+            in_turn: true,
+        }
+    }
+
     fn compact<'a>(&'a self, job: Job<'a>) -> Pending<'a> {
         Box::pin(summarize(job))
     }
 }
 
-async fn summarize(job: Job<'_>) -> Compacted {
+/// Quanto cabe no pedido de resumo: a janela útil do modelo e, com a
+/// [`super::settings::AVOID_LONG_CONTEXT_SETTING`], o limiar de contexto longo do preço (J42).
+#[derive(Debug, Clone, Copy)]
+pub struct Room {
+    pub usable: Option<u64>,
+    pub long_context: Option<u64>,
+}
+
+/// O pedido de resumo que continua a conversa do request da rodada (J35): o mesmo system, as
+/// mesmas tools, as mesmas mensagens, o mesmo raciocínio e o mesmo cache, mais uma mensagem final
+/// com o pedido de resumo e as instruções dos hooks. `None` quando ele não cabe na janela útil,
+/// passa do limite de tamanho ou passaria do limiar de contexto longo, que a compactação existe
+/// para evitar (J42).
+pub fn continued(
+    round: &Request,
+    turn: &Turn,
+    instructions: Option<&str>,
+    room: Room,
+) -> Option<Request> {
+    let mut request = round.clone();
+    request.messages.push(asking(
+        turn,
+        prompt(trama_llm::COMPACTION_PROMPT, instructions),
+    ));
+    request.purpose = Purpose::CompactionSummary;
+    request.retry_attempts = 0;
+    request.compact_at = None;
+    let size = Size::of(&request);
+    let below = room
+        .long_context
+        .is_none_or(|threshold| size.tokens <= threshold);
+    (!size.oversized && size.fits(room.usable) && below).then_some(request)
+}
+
+/// O pedido com as instruções dos hooks, quando há.
+fn prompt(asked: &str, instructions: Option<&str>) -> String {
+    let mut prompt = asked.to_owned();
+    if let Some(instructions) = instructions {
+        let _ = write!(prompt, "\n\nAdditional instructions:\n{instructions}");
+    }
+    prompt
+}
+
+/// A mensagem da pessoa com o pedido de resumo.
+fn asking(turn: &Turn, text: String) -> Message {
+    Message {
+        id: MessageId::new(),
+        thread_id: turn.thread_id,
+        turn_id: turn.id,
+        seq: 0,
+        role: Role::User,
+        content: vec![ContentBlock::Text { text }],
+        created_at: turn.started_at,
+    }
+}
+
+/// O pedido de resumo com o transcript em texto numa mensagem só, cortado para caber e sem
+/// marcador; `None` quando a janela não comporta nada da conversa.
+fn transcript_request(job: &Job<'_>) -> Option<Request> {
     let output = job.model.max_output_tokens().min(SUMMARY_TOKENS);
     // As instruções dos hooks ocupam o lugar de parte da conversa.
     let instructed = job.instructions.map_or(0, str::len);
     let transcript = fitted(
         &transcript_text(job.messages),
-        budget(&job.model.model, output).saturating_sub(instructed),
+        budget(&job.model.model, output, job.long_context).saturating_sub(instructed),
     );
     if transcript.is_empty() {
-        return Compacted::Failed {
-            message: "a janela do modelo não comporta a conversa no pedido de resumo".to_owned(),
-            usage: None,
-        };
+        return None;
     }
-    let mut prompt = format!(
+    let asked = format!(
         "{INTRO}\n\n<transcript>\n{transcript}</transcript>\n\n{}",
         trama_llm::COMPACTION_PROMPT
     );
-    if let Some(instructions) = job.instructions {
-        let _ = write!(prompt, "\n\nAdditional instructions:\n{instructions}");
-    }
-    let message = Message {
-        id: MessageId::new(),
-        thread_id: job.turn.thread_id,
-        turn_id: job.turn.id,
-        seq: 0,
-        role: Role::User,
-        content: vec![ContentBlock::Text { text: prompt }],
-        created_at: job.turn.started_at,
-    };
+    let message = asking(job.turn, prompt(&asked, job.instructions));
     let mut request = Request::new(&job.turn.model.model_id, vec![message], output);
     request.thinking = job.model.model.thinking_off();
-    request.intent = Intent::Summary;
+    request.purpose = Purpose::CompactionSummary;
     request.thread = Some(job.turn.thread_id);
-    let mut stream = job.model.provider.stream(request, job.cancel.clone());
-    let mut end = None;
-    while let Some(event) = stream.next().await {
-        if let StreamEvent::End(last) = event {
-            end = Some(last);
-        }
-    }
+    Some(request)
+}
+
+async fn summarize(mut job: Job<'_>) -> Compacted {
+    let Some(request) = job.conversation.take().or_else(|| transcript_request(&job)) else {
+        return Compacted::Failed {
+            message: "a janela do modelo não comporta a conversa no pedido de resumo".to_owned(),
+            attempts: Vec::new(),
+        };
+    };
+    let stream = job.model.provider.stream(request, job.cancel.clone());
+    let (end, attempts) = auxiliary::drain(stream).await;
     let Some(end) = end else {
         return Compacted::Failed {
             message: "o pedido de resumo parou sem o fim".to_owned(),
-            usage: None,
+            attempts,
         };
     };
     match end.outcome {
@@ -98,36 +163,44 @@ async fn summarize(job: Job<'_>) -> Compacted {
             stop: StopReason::Refusal | StopReason::MaxTokens | StopReason::ToolUse,
         } => Compacted::Failed {
             message: "o modelo não concluiu o resumo".to_owned(),
-            usage: end.usage,
+            attempts,
         },
         Outcome::Completed { .. } => match summary(&end.content) {
             Some(text) => Compacted::Done {
                 content: CompactionContent::Summary { text },
-                usage: end.usage,
+                attempts,
+                measured: Measured::Yes,
             },
             None => Compacted::Failed {
                 message: "o modelo não escreveu o resumo".to_owned(),
-                usage: end.usage,
+                attempts,
             },
         },
-        Outcome::Cancelled => Compacted::Cancelled { usage: end.usage },
+        Outcome::Cancelled => Compacted::Cancelled { attempts },
         Outcome::Failed(failure) => Compacted::Failed {
             message: failure.api_error(),
-            usage: end.usage,
+            attempts,
         },
     }
 }
 
 /// Quantos bytes da conversa cabem no pedido de resumo: a janela útil que sobra depois do resumo,
-/// a 3 bytes por token, e nunca mais que o limite do request.
-fn budget(model: &Model, output: u32) -> usize {
+/// e nunca acima do limiar de contexto longo quando ele vem, a 3 bytes por token, e nunca mais que
+/// o limite do request.
+fn budget(model: &Model, output: u32, long_context: Option<u64>) -> usize {
     let ceiling = REQUEST_LIMIT_BYTES - SUMMARY_LIMIT_BYTES;
-    model.context_window.map_or(ceiling, |window| {
-        let input = if model.output_in_window {
+    let window = model.context_window.map(|window| {
+        if model.output_in_window {
             window.saturating_sub(u64::from(output))
         } else {
             window
-        };
+        }
+    });
+    let input = match (window, long_context) {
+        (Some(window), Some(threshold)) => Some(window.min(threshold)),
+        (window, threshold) => window.or(threshold),
+    };
+    input.map_or(ceiling, |input| {
         let room = input
             .saturating_mul(BYTES_PER_TOKEN)
             .saturating_sub(PROMPT_OVERHEAD);
@@ -166,7 +239,8 @@ fn transcript_text(messages: &[Message]) -> String {
                 ContentBlock::Thinking(_)
                 | ContentBlock::External(_)
                 | ContentBlock::Hook(_)
-                | ContentBlock::Settings(_) => {}
+                | ContentBlock::Settings(_)
+                | ContentBlock::Cache(_) => {}
             }
         }
     }

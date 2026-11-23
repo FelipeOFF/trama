@@ -472,6 +472,30 @@ fn f<'a>(x: &'a str) -> &'a str { x }
         only_production = [source for source in sources if source[2].endswith("main.rs")]
         self.assertEqual(quality.helper_binaries(("trama-cli",), binaries, only_production), {})
 
+    def test_binarios_que_os_fakes_incluidos_de_outro_crate_sobem(self):
+        binaries = {"trama-remote": "trama-remote", "trama": "trama-cli"}
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            common = root / "crates/trama-cli/tests/common"
+            fakes = root / "crates/trama-environments/tests/common"
+            common.mkdir(parents=True)
+            fakes.mkdir(parents=True)
+            (fakes / "fakes.rs").write_text('let remote = "trama-remote";\n')
+            mod = ('#[path = "../../../trama-environments/tests/common/fakes.rs"]\n'
+                   'pub mod fakes;\n#[path = "../../../nao/existe.rs"]\nmod sumiu;\n')
+            (common / "mod.rs").write_text(mod)
+            sources = [("trama-cli", "crates/trama-cli", "crates/trama-cli/tests/common/mod.rs", mod),
+                       ("trama-cli", "crates/trama-cli", "crates/trama-cli/src/lib.rs",
+                        '#[path = "../../trama-environments/tests/common/fakes.rs"]\nmod x;')]
+            found = list(quality.included_modules(sources, root=root))
+            self.assertEqual([path for _, _, path, _ in found],
+                             ["crates/trama-cli/tests/common/mod.rs", "crates/trama-cli/src/lib.rs",
+                              "crates/trama-environments/tests/common/fakes.rs"])
+            self.assertEqual(found[2][0], "trama-cli")
+            self.assertEqual(quality.helper_binaries(("trama-cli",), binaries, found),
+                             {"trama-remote": ["trama-remote"]})
+            self.assertEqual(quality.helper_binaries(("trama-cli",), binaries, sources), {})
+
     def test_os_binarios_de_outro_crate_compilam_antes_dos_testes_sem_rodar_os_testes_dele(self):
         commands = []
         helpers = {"trama-acp": ["trama-acp-fake-agent"], "trama-mcp": ["trama-mcp-fake-server"]}

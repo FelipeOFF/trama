@@ -7,6 +7,7 @@
 mod common;
 
 mod archive_compact;
+mod environments;
 mod evolution;
 mod git_revision;
 mod instances;
@@ -30,9 +31,11 @@ mod thread_metadata;
 mod thread_settings;
 mod threads;
 mod tool_outputs;
+mod turn_environments;
 mod turn_writes;
 mod turns;
 mod unknown_values;
+mod usage;
 mod workspace_action;
 mod workspace_trees;
 mod workspaces;

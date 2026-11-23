@@ -3,6 +3,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use tokio::sync::mpsc;
@@ -10,10 +11,13 @@ use tokio::time::MissedTickBehavior;
 use trama_core::{
     CompactionContent, FailureCategory, StopReason, Timestamp, TokenUsage, Turn, TurnState,
 };
-use trama_db::TurnReply;
+use trama_db::{RequestRound, TurnReply};
 use trama_extensions::HookCatalog;
-use trama_llm::{CancellationToken, EventStream, Failure, Outcome, StreamEnd, StreamEvent};
+use trama_llm::{
+    CancellationToken, EventStream, Failure, Outcome, PromptCache, StreamEnd, StreamEvent,
+};
 
+use crate::environments::TurnEnvironments;
 use crate::hook_mcp::HookMcp;
 use crate::hook_model::HookModel;
 use crate::hooks::{self, Hooks};
@@ -22,6 +26,7 @@ use crate::model::TurnModel;
 use crate::recorder::Recorder;
 use crate::runtime::Inner;
 use crate::skills::TurnSkills;
+use crate::stream_redaction::{self, StreamRedaction};
 use crate::thread_title::SentModel;
 use crate::tools::{
     Calls, NestedInstructions, Pages, SettingsAccess, TerminalContext, TerminalSettings,
@@ -60,6 +65,13 @@ pub struct TurnContext {
     pub mcp: HookMcp,
     /// O modelo pronto do turno, que responde aos hooks `prompt` sem `model` (I16).
     pub model: TurnModel,
+    /// O cache do prompt dos requests de conversa, relido das settings a cada rodada (J13, J34).
+    pub prompt_cache: Option<PromptCache>,
+    /// Os ambientes do turno: o principal, os citados e a conexão com cada remoto (R05, R09).
+    pub environments: Arc<TurnEnvironments>,
+    /// A rodada em curso, a partir de 0, ou a última depois dela: o registro de uso dos pedidos que
+    /// saem durante o turno, como os dos hooks `prompt`, leva essa rodada.
+    pub round: Arc<AtomicU32>,
 }
 
 impl TurnContext {
@@ -83,6 +95,8 @@ impl TurnContext {
             )),
             skills: Some(self.skills.clone()),
             hooks: self.turn_hooks(),
+            redactions: self.inner.secrets.redactions().clone(),
+            environments: Arc::clone(&self.environments),
         }
     }
 
@@ -94,7 +108,8 @@ impl TurnContext {
             self.turn.thread_id,
             self.turn.model.clone(),
             SentModel::Ready(self.model.clone()),
-        );
+        )
+        .in_turn(self.turn.id, Arc::clone(&self.round));
         Hooks::new(
             &self.inner,
             Arc::clone(&self.hooks),
@@ -104,6 +119,14 @@ impl TurnContext {
             Arc::clone(&self.hook_warnings),
         )
         .map(|hooks| hooks.with_mcp(self.mcp.clone()).with_model(&model))
+    }
+
+    /// A rodada em curso no registro de uso.
+    pub fn request_round(&self) -> RequestRound {
+        RequestRound {
+            turn: self.turn.id,
+            index: self.round.load(Ordering::Relaxed),
+        }
     }
 
     /// Manda o evento a quem acompanha o turno. Quem consome pode ter parado de ler; o turno
@@ -150,10 +173,14 @@ pub struct Round<'a> {
     context: &'a TurnContext,
     recorder: Recorder,
     calls: Calls,
-    /// O uso do stream até aqui, com o das tentativas descartadas dentro dele.
-    usage: Option<TokenUsage>,
+    /// O uso de cada tentativa que o provider mediu até aqui, na ordem.
+    attempts: Vec<TokenUsage>,
+    /// Se a tentativa em curso já informou uso: sem isso, a última medida é de uma descartada.
+    current_measured: bool,
     /// A compactação nativa que a tentativa em curso recebeu.
     compacted: Option<CompactionContent>,
+    /// O redator do texto do stream, antes do evento ao consumidor e da resposta gravada.
+    redaction: StreamRedaction,
 }
 
 impl<'a> Round<'a> {
@@ -162,8 +189,10 @@ impl<'a> Round<'a> {
             context,
             recorder: Recorder::new(context.inner.db.clone(), &context.turn),
             calls: Calls::new(Arc::clone(&context.tools), context.tool_context()),
-            usage: None,
+            attempts: Vec::new(),
+            current_measured: false,
             compacted: None,
+            redaction: StreamRedaction::new(context.inner.secrets.redactions().clone()),
         }
     }
 
@@ -172,9 +201,17 @@ impl<'a> Round<'a> {
         self.compacted.take()
     }
 
-    /// O uso de tokens da rodada.
-    pub const fn usage(&self) -> Option<TokenUsage> {
-        self.usage
+    /// O uso de cada tentativa da rodada que o provider mediu, na ordem: o que o fim do stream
+    /// informou ou, sem fim, o das tentativas descartadas até ali.
+    pub fn attempts(&self) -> &[TokenUsage] {
+        &self.attempts
+    }
+
+    /// O uso da tentativa que valeu, a última, quando o provider o informou nela.
+    pub fn valid_attempt(&self) -> Option<TokenUsage> {
+        self.current_measured
+            .then(|| self.attempts.last().copied())
+            .flatten()
     }
 
     /// Segue o stream da rodada até o fim e espera as tools que ele pediu.
@@ -195,7 +232,7 @@ impl<'a> Round<'a> {
                 return Ok(RoundEnd::Retry { attempt, wait });
             }
         };
-        self.usage = end.usage;
+        self.attempts.clone_from(&end.attempts);
         if matches!(end.outcome, Outcome::Completed { .. }) && !self.calls.is_empty() {
             self.recorder.finish_reply(end.content).await?;
             return self.wait_tools().await;
@@ -205,6 +242,7 @@ impl<'a> Round<'a> {
         } else {
             self.stop_tools().await?;
         }
+        let completed = matches!(end.outcome, Outcome::Completed { .. });
         let state = end_state(end.outcome, self.context.auto_resume);
         if let TurnState::Waiting { resume_at } = state {
             let kept = if self.calls.is_empty() {
@@ -215,9 +253,15 @@ impl<'a> Round<'a> {
             let reply = self.recorder.closing(kept);
             return Ok(RoundEnd::Wait { resume_at, reply });
         }
+        let content = if completed {
+            end.content
+        } else {
+            // O parcial não guarda o começo de um segredo que o stream não chegou a mostrar.
+            stream_redaction::partial(self.context.inner.secrets.redactions(), end.content)
+        };
         Ok(RoundEnd::Close {
             state,
-            reply: Some(self.recorder.closing(end.content)),
+            reply: Some(self.recorder.closing(content)),
         })
     }
 
@@ -233,22 +277,42 @@ impl<'a> Round<'a> {
         batch.reset();
         loop {
             tokio::select! {
-                event = stream.next() => match event {
-                    Some(StreamEvent::End(end)) => return Ok(Followed::End(end)),
-                    Some(StreamEvent::Retrying { attempt, wait, failure })
-                        if !self.calls.is_empty() =>
-                    {
-                        self.context.notify(retrying(attempt, wait, failure));
-                        return Ok(Followed::Retry { attempt, wait });
+                event = stream.next() => {
+                    let event = event
+                        .unwrap_or_else(|| StreamEvent::End(lost_end(self.attempts.clone())));
+                    for event in self.redaction.apply(event) {
+                        if let Some(followed) = self.receive(event).await? {
+                            return Ok(followed);
+                        }
                     }
-                    Some(event) => self.apply(event).await?,
-                    None => return Ok(Followed::End(lost_end())),
-                },
+                }
                 finished = self.calls.next(), if self.calls.is_running() => {
                     self.calls.keep(finished).await;
                     self.recorder.results(self.calls.results()).await?;
                 }
                 _ = batch.tick() => self.recorder.flush().await?,
+            }
+        }
+    }
+
+    /// Segue um evento já redigido do stream: o fim e a nova tentativa depois de pedir tools
+    /// param de seguir.
+    async fn receive(&mut self, event: StreamEvent) -> Result<Option<Followed>, RuntimeError> {
+        match event {
+            StreamEvent::End(end) => Ok(Some(Followed::End(end))),
+            StreamEvent::Retrying {
+                attempt,
+                wait,
+                failure,
+                usage,
+            } if !self.calls.is_empty() => {
+                self.attempts.extend(usage);
+                self.context.notify(retrying(attempt, wait, failure));
+                Ok(Some(Followed::Retry { attempt, wait }))
+            }
+            event => {
+                self.apply(event).await?;
+                Ok(None)
             }
         }
     }
@@ -273,25 +337,48 @@ impl<'a> Round<'a> {
             } => {
                 let started = self.calls.start(index, &id, &name, input);
                 self.context.notify(started);
+                self.record_placed().await?;
             }
             StreamEvent::Retrying {
                 attempt,
                 wait,
                 failure,
+                usage,
             } => {
+                self.attempts.extend(usage);
+                self.current_measured = false;
                 self.compacted = None;
                 self.context.notify(retrying(attempt, wait, failure));
             }
+            StreamEvent::Usage(_) => self.current_measured = true,
             StreamEvent::Compacted { index, native } => {
                 self.compacted = Some(CompactionContent::Native {
                     native,
                     response_prefix: self.recorder.prefix_len(index),
                 });
             }
-            StreamEvent::Usage(usage) => self.usage = Some(usage),
             _ => {}
         }
         Ok(())
+    }
+
+    /// Grava em qual ambiente cada chamada que começou roda (R15).
+    async fn record_placed(&mut self) -> Result<(), RuntimeError> {
+        let placed = self.calls.take_placed();
+        if placed.is_empty() {
+            return Ok(());
+        }
+        let turn = self.context.turn.id;
+        self.context
+            .inner
+            .db
+            .run(move |db| {
+                for call in &placed {
+                    db.record_tool_environment(turn, &call.call_id, &call.environment)?;
+                }
+                Ok(())
+            })
+            .await
     }
 
     /// Espera as tools que ainda rodam, gravando o resultado de cada uma quando ela termina.
@@ -344,13 +431,15 @@ fn retrying(attempt: u32, wait: Duration, failure: Failure) -> TurnEvent {
     }
 }
 
-/// O fim de um stream que acabou sem o fim, como o de uma task do provider que caiu.
-fn lost_end() -> StreamEnd {
+/// O fim de um stream que acabou sem o fim, como o de uma task do provider que caiu, com o uso das
+/// tentativas que já tinham terminado.
+fn lost_end(attempts: Vec<TokenUsage>) -> StreamEnd {
     let failure = Failure::new(FailureCategory::Internal, None, "o stream parou sem o fim");
     StreamEnd {
         outcome: Outcome::Failed(failure),
         content: Vec::new(),
-        usage: None,
+        usage: attempts.iter().copied().reduce(TokenUsage::plus),
+        attempts,
     }
 }
 

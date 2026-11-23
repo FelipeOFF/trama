@@ -11,8 +11,8 @@
 //!   conteúdo, que só a primeira execução varre, e o caminho que o teste dá ao Trama é um symlink
 //!   para ele. O script se acha pelo `$0`, que é o caminho do symlink.
 //!
-//! Os testes dos crates `trama-acp`, `trama-cli` e `trama-runtime` incluem este arquivo pelo
-//! caminho.
+//! Os testes dos crates `trama-acp`, `trama-cli`, `trama-remote` e `trama-runtime` incluem este
+//! arquivo pelo caminho.
 
 use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
