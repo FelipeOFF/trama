@@ -82,14 +82,15 @@ pub async fn run(
         let outcome = match &prepared {
             Prepared::Provider(model, settings) => {
                 let model = model.as_ref().clone();
-                provider_turn::run(
+                let environments = runtime.turn_environments(&turn).await?;
+                Box::pin(provider_turn::run(
                     Arc::clone(&inner),
                     turn,
                     model,
-                    settings.clone(),
+                    (settings.clone(), environments),
                     stop,
                     events.clone(),
-                )
+                ))
                 .await?
             }
             Prepared::Agent(agent) => {

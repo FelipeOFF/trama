@@ -7,11 +7,13 @@ use std::time::Duration;
 
 use serde_json::Value;
 use trama_llm::{ToolDefinition, credentials};
+use trama_remote_protocol::method;
 use trama_tools::terminal::{self, Command, ENVIRONMENT, Shell};
 
-use super::checkout::offered;
+use super::checkout::{offered, remote, with_environment};
 use super::sandbox::Policy;
 use super::{Tool, ToolContext, ToolFuture, ToolOutput};
+use crate::environments::{self, Placement};
 use crate::{Settings, SettingsError};
 
 /// A setting do sandbox do terminal (H13), desligada por padrão: ligada, cada comando roda no
@@ -65,7 +67,7 @@ pub struct TerminalContext {
 
 impl Tool for Terminal {
     fn definition(&self) -> ToolDefinition {
-        offered(terminal::definition())
+        with_environment(offered(terminal::definition()))
     }
 
     fn summary(&self, input: &Value) -> String {
@@ -80,8 +82,25 @@ impl Tool for Terminal {
         true
     }
 
+    fn runs_in_environments(&self) -> bool {
+        true
+    }
+
     fn run(&self, input: Value, context: ToolContext) -> ToolFuture {
         Box::pin(async move {
+            let placement = match context.environments.placement(&input) {
+                Ok(placement) => placement,
+                Err(error) => return ToolOutput::error(error),
+            };
+            let input = environments::without_environment(input);
+            if let Placement::Remote { name, connection } = placement {
+                // Sem sandbox lá (R16); o maior tempo das settings vale também lá.
+                let input = capped(input, context.terminal.settings.max_timeout);
+                let output =
+                    remote(&name, &connection, method::TERMINAL_RUN, input, &context).await;
+                context.environments.notify(&connection);
+                return output;
+            }
             let terminal = &context.terminal;
             let shell = Shell {
                 home: terminal.home.clone(),
@@ -93,6 +112,21 @@ impl Tool for Terminal {
             ToolOutput::of(output, &context.instructions)
         })
     }
+}
+
+/// O input com o `timeout_ms` limitado pelo maior tempo das settings, para o comando remoto, que
+/// o `trama-remote` roda só com o prazo da chamada.
+fn capped(mut input: Value, max: Option<Duration>) -> Value {
+    let Some(max) = max else {
+        return input;
+    };
+    let max = u64::try_from(max.as_millis()).unwrap_or(u64::MAX);
+    if let Some(fields) = input.as_object_mut() {
+        let asked = fields.get("timeout_ms").and_then(Value::as_u64);
+        let timeout = asked.map_or(max, |asked| asked.min(max));
+        fields.insert("timeout_ms".to_owned(), timeout.into());
+    }
+    input
 }
 
 /// Acrescenta à descrição do terminal, entre as tools do request, o aviso do sandbox.

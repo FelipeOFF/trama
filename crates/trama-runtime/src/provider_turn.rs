@@ -14,6 +14,7 @@ use trama_db::TurnReply;
 use trama_llm::{CancellationToken, Failure, Outcome, Request};
 
 use crate::compaction::{CompactionSettings, Compactor, View};
+use crate::environments::{self, TurnEnvironments};
 use crate::hooks;
 use crate::instruction_hooks;
 use crate::mcp::{self, McpSettings};
@@ -87,7 +88,7 @@ pub async fn run(
     inner: Arc<Inner>,
     turn: Turn,
     model: Result<TurnModel, Failure>,
-    settings: TurnSettings,
+    (settings, environments): (TurnSettings, TurnEnvironments),
     cancel: CancellationToken,
     events: mpsc::UnboundedSender<TurnEvent>,
 ) -> Result<TurnOutcome, RuntimeError> {
@@ -96,7 +97,7 @@ pub async fn run(
         Arc::clone(&inner),
         turn.clone(),
         model,
-        settings,
+        (settings, environments),
         cancel.clone(),
         events.clone(),
     );
@@ -117,7 +118,7 @@ async fn rounds(
     inner: Arc<Inner>,
     turn: Turn,
     model: Result<TurnModel, Failure>,
-    settings: TurnSettings,
+    (settings, environments): (TurnSettings, TurnEnvironments),
     cancel: CancellationToken,
     events: mpsc::UnboundedSender<TurnEvent>,
 ) -> Result<TurnOutcome, RuntimeError> {
@@ -128,7 +129,16 @@ async fn rounds(
             return close(&inner, &turn, None, state, None).await;
         }
     };
-    let (context, system) = start(inner, turn, &model, &settings, cancel, events).await?;
+    let environments = environments.with_events(events.clone());
+    let (context, system) = start(
+        inner,
+        turn,
+        &model,
+        (&settings, environments),
+        cancel,
+        events,
+    )
+    .await?;
     Box::pin(follow_rounds(
         context,
         model,
@@ -244,6 +254,7 @@ async fn begin_round(
     if opening {
         instruction_hooks::opened(context).await?;
         model_switch::opened(context).await?;
+        environments::opened(context).await?;
     }
     hooks::deliver_later(context).await?;
     transcript::sync(&context.inner, context.turn.thread_id).await;
@@ -256,7 +267,7 @@ async fn start(
     inner: Arc<Inner>,
     turn: Turn,
     model: &TurnModel,
-    settings: &TurnSettings,
+    (settings, environments): (&TurnSettings, TurnEnvironments),
     cancel: CancellationToken,
     events: mpsc::UnboundedSender<TurnEvent>,
 ) -> Result<(TurnContext, String), RuntimeError> {
@@ -315,6 +326,7 @@ async fn start(
         mcp,
         model: model.clone(),
         prompt_cache: None,
+        environments: Arc::new(environments),
         round: Arc::default(),
     };
     Ok((context, system))

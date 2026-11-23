@@ -106,6 +106,7 @@ async fn calls() -> (tempfile::TempDir, Calls) {
         skills: None,
         hooks: None,
         redactions: trama_core::Redactions::new(),
+        environments: Arc::default(),
     };
     (dir, Calls::new(Arc::new(tools), context))
 }

@@ -25,6 +25,7 @@ mod default_model;
 mod edit_tools;
 mod environment_connections;
 mod environment_preflight;
+mod environment_tools;
 mod environments;
 mod existing_thread;
 mod fetch;

@@ -16,6 +16,7 @@ use trama_db::{Db, DbError, Opened, SendNowRequest, Submitted, WorkspaceAvailabi
 use crate::agents::Agents;
 use crate::bridge::Bridge;
 use crate::claude_agent;
+use crate::environments;
 use crate::file_index::FileIndexes;
 use crate::hook_model::HookModel;
 use crate::lease::Lease;
@@ -354,6 +355,7 @@ impl Runtime {
         let provider = matches!(prepared, Prepared::Provider(..));
         let target = Target { thread, checkout };
         let hook_model = self.hook_model(thread, &place, &model, Some(&prepared));
+        let cited = attached.environments.clone();
         let expanded = self
             .incoming(target, &place, provider, attached, &events.0, &hook_model)
             .await?;
@@ -365,7 +367,11 @@ impl Runtime {
                 let thread = db.create_thread_as(thread, checkout, None)?;
                 let submitted =
                     db.submit_prompt(thread.id, content, model, thread.mutation_version)?;
-                Ok(submitted.turn())
+                let turn = submitted.turn();
+                if let Some((turn, _)) = &turn {
+                    environments::record(db, turn.id, &cited, &checked.divergences)?;
+                }
+                Ok(turn)
             })
             .await?
             // Uma thread que acabou de nascer não tem turno aberto para o prompt entrar na fila.
@@ -629,6 +635,7 @@ impl Runtime {
             checkout: found.checkout,
         };
         let hook_model = self.hook_model(thread, &found.place, &model, prepared.as_ref());
+        let cited = attached.environments.clone();
         let expanded = self
             .incoming(
                 target,
@@ -640,7 +647,9 @@ impl Runtime {
             )
             .await?;
         let content = with_notices(expanded.content, switched);
-        let submitted = self.submit(thread, content, model.clone()).await?;
+        let submitted = self
+            .submit(thread, content, model.clone(), (cited, checked.divergences))
+            .await?;
         expanded.invocation.record(&self.inner, thread).await?;
         let turn = match (submitted, found.adopted) {
             (Submitted::Started { turn, .. }, _) => *turn,
@@ -713,6 +722,7 @@ impl Runtime {
             checkout: found.checkout,
         };
         let hook_model = self.hook_model(thread, &found.place, &model, Some(&prepared));
+        let cited = attached.environments.clone();
         let expanded = self
             .incoming(
                 target,
@@ -743,6 +753,7 @@ impl Runtime {
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         };
+        self.record_cited(turn.id, cited, checked).await?;
         expanded.invocation.record(&self.inner, thread).await?;
         self.sent(thread, turn.model.clone(), Some(&prepared));
         Ok(self.spawn_with(turn, prepared, events))
@@ -797,11 +808,15 @@ impl Runtime {
     ///
     /// A recusa é lida de novo depois da `mutation_version`: uma mudança de outro processo entre
     /// as duas leituras muda a versão, e a escrita é refeita com a recusa nova.
+    ///
+    /// O turno que o prompt abre grava os ambientes que ele cita, com as divergências da
+    /// conferência; um prompt na fila não muda os ambientes do turno aberto.
     async fn submit(
         &self,
         thread: ThreadId,
         content: Vec<ContentBlock>,
         model: ModelRef,
+        (cited, divergences): (Vec<environments::TurnEnvironment>, Vec<String>),
     ) -> Result<Submitted, RuntimeError> {
         self.inner
             .db
@@ -809,8 +824,12 @@ impl Runtime {
                 if let Some(refusal) = refusal(db, thread)? {
                     return Ok(Err(refusal));
                 }
-                db.submit_prompt(thread, content.clone(), model.clone(), version)
-                    .map(Ok)
+                let submitted =
+                    db.submit_prompt(thread, content.clone(), model.clone(), version)?;
+                if let Submitted::Started { turn, .. } = &submitted {
+                    environments::record(db, turn.id, &cited, &divergences)?;
+                }
+                Ok(Ok(submitted))
             })
             .await?
     }
@@ -969,6 +988,22 @@ fn checkout_place(
     }
     dirs.dedup();
     Ok((dirs, db.workspace_root(record.workspace_id)?))
+}
+
+impl Runtime {
+    /// Grava os ambientes que o prompt que abriu o turno citou, com as divergências da
+    /// conferência, antes de o turno rodar.
+    async fn record_cited(
+        &self,
+        turn: TurnId,
+        cited: Vec<environments::TurnEnvironment>,
+        checked: environments::Preflight,
+    ) -> Result<(), RuntimeError> {
+        self.inner
+            .db
+            .run(move |db| environments::record(db, turn, &cited, &checked.divergences))
+            .await
+    }
 }
 
 /// Os avisos da conferência dos ambientes do turno, como eventos dele.

@@ -25,20 +25,30 @@ use crate::hooks::{Hooks, reminder};
 /// Claude Code.
 const AFTER_INTERRUPT: Duration = Duration::from_secs(10);
 
+/// A chamada que os hooks veem: o nome da tool, o id e, numa tool que roda num ambiente remoto,
+/// o nome dele.
+pub struct Called {
+    pub name: String,
+    pub id: String,
+    /// O ambiente remoto da chamada, que o hook recebe em `trama_environment` (J05); `None` numa
+    /// chamada no `@localmachine`. O hook roda sempre na instância, com o cwd no checkout local.
+    pub environment: Option<String>,
+}
+
 /// A chamada de `tool` com os hooks do turno em volta.
 pub fn call(
     hooks: Hooks,
     tool: Arc<dyn Tool>,
-    name: String,
-    id: String,
+    called: Called,
     input: Value,
     context: ToolContext,
 ) -> ToolFuture {
     Box::pin(async move {
         let call = Call {
             hooks: &hooks,
-            name: &name,
-            id: &id,
+            name: &called.name,
+            id: &called.id,
+            environment: called.environment.as_deref(),
         };
         call.run(tool, input, context).await
     })
@@ -48,6 +58,7 @@ struct Call<'a> {
     hooks: &'a Hooks,
     name: &'a str,
     id: &'a str,
+    environment: Option<&'a str>,
 }
 
 impl Call<'_> {
@@ -120,6 +131,9 @@ impl Call<'_> {
             tool_names::hook_input(self.name, input, self.hooks.root()),
         );
         fields.insert("tool_use_id".to_owned(), self.id.into());
+        if let Some(environment) = self.environment {
+            fields.insert("trama_environment".to_owned(), environment.into());
+        }
         fields.extend(extra);
         Firing {
             event,

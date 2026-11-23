@@ -17,6 +17,7 @@ use trama_llm::{
     CancellationToken, EventStream, Failure, Outcome, PromptCache, StreamEnd, StreamEvent,
 };
 
+use crate::environments::TurnEnvironments;
 use crate::hook_mcp::HookMcp;
 use crate::hook_model::HookModel;
 use crate::hooks::{self, Hooks};
@@ -66,6 +67,8 @@ pub struct TurnContext {
     pub model: TurnModel,
     /// O cache do prompt dos requests de conversa, relido das settings a cada rodada (J13, J34).
     pub prompt_cache: Option<PromptCache>,
+    /// Os ambientes do turno: o principal, os citados e a conexão com cada remoto (R05, R09).
+    pub environments: Arc<TurnEnvironments>,
     /// A rodada em curso, a partir de 0, ou a última depois dela: o registro de uso dos pedidos que
     /// saem durante o turno, como os dos hooks `prompt`, leva essa rodada.
     pub round: Arc<AtomicU32>,
@@ -93,6 +96,7 @@ impl TurnContext {
             skills: Some(self.skills.clone()),
             hooks: self.turn_hooks(),
             redactions: self.inner.secrets.redactions().clone(),
+            environments: Arc::clone(&self.environments),
         }
     }
 
@@ -323,6 +327,7 @@ impl<'a> Round<'a> {
             } => {
                 let started = self.calls.start(index, &id, &name, input);
                 self.context.notify(started);
+                self.record_placed().await?;
             }
             StreamEvent::Retrying {
                 attempt,
@@ -343,6 +348,25 @@ impl<'a> Round<'a> {
             _ => {}
         }
         Ok(())
+    }
+
+    /// Grava em qual ambiente cada chamada que começou roda (R15).
+    async fn record_placed(&mut self) -> Result<(), RuntimeError> {
+        let placed = self.calls.take_placed();
+        if placed.is_empty() {
+            return Ok(());
+        }
+        let turn = self.context.turn.id;
+        self.context
+            .inner
+            .db
+            .run(move |db| {
+                for (id, environment) in &placed {
+                    db.record_tool_environment(turn, id, environment)?;
+                }
+                Ok(())
+            })
+            .await
     }
 
     /// Espera as tools que ainda rodam, gravando o resultado de cada uma quando ela termina.
