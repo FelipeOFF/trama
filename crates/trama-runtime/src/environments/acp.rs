@@ -44,7 +44,14 @@ pub async fn prompt(
     server: bool,
 ) -> Result<AcpEnvironments, RuntimeError> {
     if environments.remotes().next().is_none() {
-        return Ok(AcpEnvironments::default());
+        // O bloco só do `@localmachine` volta quando o turno anterior citou um remoto (J48).
+        let reach = if server { Reach::Server } else { Reach::Shell };
+        let block = environments.block_by(reach);
+        let sent = send_block(inner, turn, environments, block.clone()).await?;
+        return Ok(AcpEnvironments {
+            text: sent.then_some(block),
+            _config: None,
+        });
     }
     let cited = environments.cited_remotes();
     let (reach, mut text, config) = if server {

@@ -556,6 +556,40 @@ async fn the_live_session_with_trama_env_serves_the_next_cited_turn_and_the_bloc
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_turn_without_a_citation_after_one_with_it_sends_the_local_block_once() {
+    let scene = Scene::new(vec![], true, json!({})).await;
+    let mut script = stdio_handshake().new_session("sess-1", &[model_option("default")]);
+    for _ in 0..3 {
+        script = script
+            .accept_prompt()
+            .chunk("sess-1", "msg-1", "Feito")
+            .idle("sess-1", "end_turn");
+    }
+    scene.fake.script([script]);
+    let thread = scene
+        .completed(scene.start(claude("Rode em @vps")).await)
+        .await;
+
+    scene
+        .completed(scene.again(thread, claude("Agora rode os testes")).await)
+        .await;
+    scene
+        .completed(scene.again(thread, claude("De novo")).await)
+        .await;
+
+    let prompts = prompts(&scene.fake);
+    assert!(prompts[0].contains("- `@vps` (main):"), "{}", prompts[0]);
+    assert!(prompts[1].contains(BLOCK), "{}", prompts[1]);
+    assert!(
+        prompts[1].contains("- `@localmachine` (main):"),
+        "{}",
+        prompts[1]
+    );
+    assert!(!prompts[1].contains("`@vps`"), "{}", prompts[1]);
+    assert!(!prompts[2].contains(BLOCK), "{}", prompts[2]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_live_session_opened_before_the_environments_is_resumed_with_trama_env_before_the_prompt()
 {
     let scene = Scene::new(vec![], false, json!({})).await;

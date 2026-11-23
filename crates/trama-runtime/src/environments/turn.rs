@@ -553,6 +553,10 @@ pub async fn send_block(
 ) -> Result<bool, RuntimeError> {
     let (thread, turn) = (turn.thread_id, turn.id);
     let baseline = TurnEnvironments::default().block();
+    // O bloco só do `@localmachine` muda de frase com quem alcança os ambientes, o provider ou o
+    // agente ACP, mas diz o mesmo: trocar um pelo outro não manda bloco.
+    let locals = [Reach::Tools, Reach::Server, Reach::Shell]
+        .map(|reach| TurnEnvironments::default().block_by(reach));
     let recorded = environments.recorded(Some(block.clone()));
     inner
         .db
@@ -566,7 +570,8 @@ pub async fn send_block(
             let previous = db
                 .previous_environment_block(turn)?
                 .unwrap_or_else(|| baseline.clone());
-            let changed = previous != block;
+            let changed =
+                previous != block && !(locals.contains(&previous) && locals.contains(&block));
             if changed {
                 let content = vec![ContentBlock::Text {
                     text: block.clone(),
