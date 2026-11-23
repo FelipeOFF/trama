@@ -68,7 +68,8 @@ fn notify(events: &mpsc::UnboundedSender<TurnEvent>, notice: Option<Vec<Checkout
 }
 
 /// Confere as outras threads do checkout, grava o que o turno viu e, quando muda, acrescenta o
-/// bloco ao turno, tudo numa escrita só.
+/// bloco ao turno, num só envio à thread do banco: cada operação do `Db` é uma transação própria,
+/// e o `Bridge` refaz o envio inteiro se outro processo gravar na thread no meio.
 async fn check(
     inner: &Inner,
     turn: &Turn,
