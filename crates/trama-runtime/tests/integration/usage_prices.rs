@@ -1,6 +1,6 @@
-//! A busca do preço e a faixa de cada request pela API do runtime (J22, J42, J45): o override
-//! exato, o do modelo do vendor e o preço embutido vigente no dia, e a faixa `long_context`
-//! decidida na gravação, que um limiar criado depois não muda.
+//! A busca do preço, a faixa de cada request e a poda pela API do runtime (J21, J22, J42, J45):
+//! o override exato, o do modelo do vendor e o preço embutido vigente no dia, a faixa
+//! `long_context` decidida na gravação, que um limiar criado depois não muda, e a retenção.
 
 // Asserções e preparação de fixtures devem falhar imediatamente no teste.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stderr)]
@@ -12,9 +12,11 @@ use crate::common;
 use std::fs;
 
 use common::anthropic::{cache_usage, message_end, message_start_with, text_block};
-use common::{Env, Reply, TestServer, finish};
+use common::{Env, Reply, START, TestServer, finish};
+use jiff::tz::TimeZone;
 use serde_json::{Value, json};
-use trama_core::PricingTier;
+use trama_core::{PricingTier, Purpose, TokenUsage};
+use trama_db::RequestUsage;
 use trama_runtime::{PriceOrigin, PriceRates};
 
 fn configure(env: &Env, settings: &Value) {
@@ -197,4 +199,82 @@ async fn a_threshold_created_later_keeps_the_tier_of_the_recorded_requests() {
         kept,
         [(PricingTier::LongContext, 1), (PricingTier::Standard, 1)]
     );
+}
+
+const DAY: i64 = 86_400_000;
+
+/// Os dias da tabela diária, sem repetição.
+fn days(env: &Env) -> Vec<String> {
+    let mut days: Vec<String> = env
+        .other_connection()
+        .daily_usage()
+        .unwrap()
+        .into_iter()
+        .map(|row| row.local_day)
+        .collect();
+    days.dedup();
+    days
+}
+
+/// Um request antigo, gravado direto no banco, sem thread.
+fn old_request(day: &str) -> RequestUsage {
+    RequestUsage {
+        thread: None,
+        round: None,
+        attempt: 0,
+        purpose: Purpose::Title,
+        access_provider: "anthropic".to_owned(),
+        model_provider: "anthropic".to_owned(),
+        model: "claude-haiku-5-5".to_owned(),
+        usage: TokenUsage::default(),
+        pricing_tier: PricingTier::Standard,
+        requested_ttl: None,
+        requested_at: START,
+        local_day: day.to_owned(),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_positive_retention_prunes_the_old_days_at_most_once_a_day_when_recording() {
+    let server = TestServer::start().await;
+    server.always("POST", "/v1/messages", answer(10, 0, 0));
+    let env = Env::with(&server, |options| options.with_time_zone(TimeZone::UTC)).await;
+
+    // Sem retenção, nada sai.
+    let first = finish(env.start("dia 16").await).await.1.turn.thread_id;
+    env.clock.advance(DAY);
+    finish(env.start("dia 17").await).await;
+    env.clock.advance(DAY);
+    finish(env.start("dia 18").await).await;
+    assert_eq!(days(&env), ["2025-11-16", "2025-11-17", "2025-11-18"]);
+    assert_eq!(
+        env.other_connection().usage_state().unwrap().last_prune_day,
+        None
+    );
+
+    // Com 2 dias, a próxima gravação guarda só ontem e hoje.
+    configure(&env, &json!({ "usage": { "retention_days": 2 } }));
+    finish(env.start("dia 18 de novo").await).await;
+    assert_eq!(days(&env), ["2025-11-17", "2025-11-18"]);
+    assert_eq!(env.other_connection().request_usage(first).unwrap(), []);
+    assert_eq!(
+        env.other_connection()
+            .usage_state()
+            .unwrap()
+            .last_prune_day
+            .as_deref(),
+        Some("2025-11-18")
+    );
+
+    // No mesmo dia, a poda não roda de novo.
+    env.other_connection()
+        .record_requests(&[old_request("2025-11-10")])
+        .unwrap();
+    finish(env.start("dia 18, terceira").await).await;
+    assert_eq!(days(&env), ["2025-11-10", "2025-11-17", "2025-11-18"]);
+
+    // No dia seguinte, sim.
+    env.clock.advance(DAY);
+    finish(env.start("dia 19").await).await;
+    assert_eq!(days(&env), ["2025-11-18", "2025-11-19"]);
 }

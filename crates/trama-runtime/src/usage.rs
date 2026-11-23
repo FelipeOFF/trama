@@ -78,9 +78,20 @@ pub async fn record(
             local_day: local_day.clone(),
         })
         .collect();
+    let retention = settings
+        .get::<u32>(RETENTION_SETTING)
+        .ok()
+        .flatten()
+        .filter(|days| *days > 0)
+        .map(|days| (local_day.clone(), first_kept_day(&local_day, days)));
     inner
         .db
-        .run(move |db| db.record_requests(&requests))
+        .run(move |db| {
+            if let Some((today, keep_from)) = retention {
+                db.prune_usage(&today, &keep_from)?;
+            }
+            db.record_requests(&requests)
+        })
         .await?;
     Ok(Some(total))
 }
@@ -141,6 +152,19 @@ fn period_start(now: Timestamp, zone: &TimeZone, days: u32) -> Timestamp {
         .map_or(Timestamp::from_millis(0), |start| {
             Timestamp::from_millis(start.timestamp().as_millisecond())
         })
+}
+
+/// A setting da retenção do uso, em dias locais; `0` guarda tudo (J21).
+pub const RETENTION_SETTING: &str = "usage.retention_days";
+
+/// O primeiro dia que a retenção de `days` dias guarda quando hoje é `today`, contando hoje.
+pub fn first_kept_day(today: &str, days: u32) -> String {
+    let back = i64::from(days.saturating_sub(1));
+    today
+        .parse::<jiff::civil::Date>()
+        .ok()
+        .and_then(|day| day.checked_sub(jiff::Span::new().days(back)).ok())
+        .map_or_else(|| today.to_owned(), |day| day.to_string())
 }
 
 /// A data de `at` no fuso `zone`, `AAAA-MM-DD` (J20).
