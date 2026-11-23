@@ -10,8 +10,9 @@
 //! ler; o transcript guardado fica inteiro.
 //!
 //! Nos providers sem compactação nativa, o resumo continua a conversa da rodada quando o cache do
-//! prompt está quente (J35), e a `compaction.avoid_long_context` antecipa o gatilho para antes do
-//! limiar de contexto longo do preço do modelo (J42).
+//! prompt está quente (J35). Em qualquer provider, a `compaction.avoid_long_context` compacta
+//! antes do request que passaria do limiar de contexto longo do preço do modelo (J42); nos de
+//! compactação nativa, pelo resumo, para que esse request não saia.
 
 mod hooks;
 mod jev;
@@ -286,8 +287,11 @@ impl Compactor {
         )
     }
 
-    /// Faz o resumo antes do request quando a thread não cabe na janela e, na referência sem
-    /// compactação nativa, quando o request chegou ao gatilho ou passou do limite de tamanho.
+    /// Faz o resumo antes do request quando a thread não cabe na janela e, na referência, quando
+    /// o request chegou ao gatilho ou passou do limite de tamanho num provider sem compactação
+    /// nativa, ou quando passaria do limiar de contexto longo com a
+    /// [`settings::AVOID_LONG_CONTEXT_SETTING`] em qualquer provider: a compactação nativa
+    /// rodaria dentro do request que passa do limiar (J42).
     async fn summary_pass(
         &self,
         context: &TurnContext,
@@ -297,7 +301,10 @@ impl Compactor {
         build: &Build<'_>,
     ) -> Result<Ran, RuntimeError> {
         let refit = !pass.size.fits(self.usable);
-        let due = refit || (reference && self.native.is_none() && self.reached(pass.size));
+        let due = refit
+            || (reference
+                && ((self.native.is_none() && self.reached(pass.size))
+                    || self.crosses_long_context(pass.size)));
         if !due {
             return Ok(Ran::Skipped);
         }
@@ -318,7 +325,13 @@ impl Compactor {
     fn reached(&self, size: Size) -> bool {
         size.oversized
             || self.compact_at.is_some_and(|at| size.tokens >= at)
-            || self.long_context.is_some_and(|limit| size.tokens > limit)
+            || self.crosses_long_context(size)
+    }
+
+    /// Se o request passaria do limiar de contexto longo que a
+    /// [`settings::AVOID_LONG_CONTEXT_SETTING`] põe no gatilho.
+    fn crosses_long_context(&self, size: Size) -> bool {
+        self.long_context.is_some_and(|limit| size.tokens > limit)
     }
 
     /// O gatilho que o request pede à compactação nativa: com a

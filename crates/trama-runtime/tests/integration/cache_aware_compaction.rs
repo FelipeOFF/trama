@@ -766,6 +766,55 @@ async fn avoiding_the_long_context_lowers_the_native_trigger_to_the_builtin_thre
     assert_eq!(triggers, [json!(100_000), json!(750_000)]);
 }
 
+/// Na Anthropic, que compacta pela API, a `compaction.avoid_long_context` compacta pelo resumo
+/// antes do request que passaria do limiar de contexto longo: esse request não sai, e o seguinte
+/// fica abaixo do limiar (J42). Sem a setting, o request sai inteiro e a compactação fica com a
+/// API.
+#[tokio::test(flavor = "multi_thread")]
+async fn avoiding_the_long_context_summarizes_before_the_request_on_native_compaction() {
+    for avoid in [true, false] {
+        let server = TestServer::start().await;
+        let settings = json!({ "compaction": { "avoid_long_context": avoid } });
+        let scene = Scene::on(server, None, None, &settings).await;
+        scene.server.always(
+            "GET",
+            "/v1/models",
+            anthropic::listing(vec![anthropic::listed("claude-haiku-5-5", 32_000)]),
+        );
+        // Os preços embutidos valem a partir da data da verificação deles.
+        scene.env.clock.advance(400 * 24 * 60 * 60 * 1_000);
+        scene
+            .server
+            .reply(messages_reply(&long_text(500_000), "end_turn"));
+        scene
+            .server
+            .reply(messages_reply("<summary>Resumo.</summary>", "end_turn"));
+        scene
+            .server
+            .reply(messages_reply("Continuando.", "end_turn"));
+        let (thread, _) = scene
+            .start("Decisão: use SQLite", "anthropic/claude-haiku-5-5")
+            .await;
+
+        let (events, outcome) = scene.prompt(thread, "Continue", None).await;
+
+        assert_completed(&outcome);
+        let sent = scene.messages();
+        if avoid {
+            assert_eq!(compactions(&events), [CompactionMethod::Summary]);
+            assert_eq!(sent.len(), 3, "{sent:?}");
+            let last = sent[2].to_string();
+            assert!(!last.contains("palavra"), "a conversa saiu do request");
+            let estimated = last.len().div_ceil(4);
+            assert!(estimated <= 100_000, "{estimated} tokens");
+        } else {
+            assert!(compactions(&events).is_empty());
+            assert_eq!(sent.len(), 2, "{sent:?}");
+            assert!(sent[1].to_string().contains("palavra"));
+        }
+    }
+}
+
 /// O começo do bloco de ambientes do turno.
 const BLOCK: &str = "<execution-environment";
 

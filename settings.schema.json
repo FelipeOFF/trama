@@ -90,7 +90,7 @@
         "avoid_long_context": {
           "type": ["boolean", "null"],
           "default": false,
-          "description": "Compacta a thread, pelo método configurado, antes do request cuja entrada estimada passaria do limiar de contexto longo do preço do modelo (`long_context_threshold`, embutido ou em `models.<id>.pricing`), mesmo abaixo do gatilho pela janela; na compactação nativa, o gatilho que o request pede desce ao limiar, nunca abaixo de 50 mil tokens. O pedido de resumo também fica abaixo do limiar: ele não continua a conversa e leva o transcript cortado para caber abaixo dele. Gasta menos, porque os requests ficam fora da faixa `long_context`, e o modelo perde contexto mais cedo. Num modelo cujo preço não tem limiar, só vale o gatilho pela janela."
+          "description": "Compacta a thread, pelo método configurado, antes do request cuja entrada estimada passaria do limiar de contexto longo do preço do modelo (`long_context_threshold`, embutido ou em `models.<id>.pricing`), mesmo abaixo do gatilho pela janela. Nos providers de compactação nativa (Anthropic, `OpenAI` e `ChatGPT`), o Trama compacta antes desse request pelo resumo (ou pelo Jev, se configurado), em vez de deixar a API compactar dentro dele, e o request que cruzaria o limiar não sai; o gatilho que os outros requests pedem à compactação nativa desce ao limiar, nunca abaixo de 50 mil tokens. O pedido de resumo também fica abaixo do limiar: ele não continua a conversa e leva o transcript cortado para caber abaixo dele. Gasta menos, porque os requests ficam fora da faixa `long_context`, e o modelo perde contexto mais cedo. Num modelo cujo preço não tem limiar, só vale o gatilho pela janela."
         },
         "jev": {
           "type": ["object", "null"],
