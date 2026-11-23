@@ -73,6 +73,7 @@ Uma mudança nos arquivos vale na hora no processo que está rodando, venha ela 
 - `environments.*`: na próxima conferência do ambiente.
 - `models.<id>.pricing`: na próxima leitura do `trama usage`, inclusive nos dias passados que o preço cobre;
 - `usage.retention_days`: na próxima gravação de uso.
+- `machine.*`: na próxima amostra do monitor, e o `machine.interval_ms` depois da amostra em curso.
 
 Quem executa o turno também vê a mudança que chega com uma mensagem na fila. Um arquivo que muda para uma versão que não vale (JSON quebrado, chave desconhecida, valor fora do schema ou chave só da instância no workspace) não derruba o turno: o processo segue com a última versão válida dele e avisa uma vez no stderr, com a chave e o arquivo. Um valor que o turno não consegue usar, como um provider custom sem `api`, mantém o que valia, também com aviso. Sem versão válida anterior, o comando sai com 2.
 
@@ -316,6 +317,18 @@ O `trama usage --by thread` mostra o uso de cada thread do período, e o `trama 
 
 O `models.<id>.pricing` e o `usage` valem só nas settings da instância: o arquivo do workspace que traz um deles é recusado com o motivo. O `models.<id>.prompt_cache` continua valendo no workspace.
 
+## Monitor da máquina
+
+Cada processo `trama run` com turno aberto mede a máquina local a cada `machine.interval_ms` (K26): a CPU, pela média das 3 últimas amostras; a memória, pelo total menos o disponível; o disco, pelos GiB livres no menor espaço entre a pasta do checkout de cada turno aberto no processo e a da instância; e, se `machine.measure` pedir, o swap usado. Não existe processo da instância, então dois terminais são dois monitores, cada um avisando os próprios turnos. Sem turno aberto, nada é medido. Um ambiente remoto não é medido.
+
+Cada recurso tem três níveis: `ok`, `perto`, a partir de `machine.limit_percent` menos `machine.warn_margin_percent`, e `acima`, a partir de `machine.limit_percent`. No disco, `acima` é abaixo de `machine.disk_min_free_gib` GiB livres, e `perto`, abaixo desse mínimo mais `machine.warn_margin_percent` GiB. O nível sobe na hora e desce só depois de 3 amostras seguidas abaixo do limiar menos 2 pontos, ou, no disco, acima do limiar mais 2 GiB (K30).
+
+A pessoa vê uma linha no stderr do `trama run` cada vez que o nível de algum recurso muda, como `máquina: memória 91% (teto 90%), 3 turnos abertos`, e `máquina: uso normal de novo` quando tudo volta a `ok`. A mudança também fica no transcript, num bloco que o modelo não lê.
+
+O agente de um turno de provider recebe, no próximo resultado de tool, ou numa mensagem antes do request quando a rodada não teve tool, a linha `<machine-load>This machine is under load: memory 91% (limit 90%), 3 turns open, 8 cores. Use fewer parallel jobs (for example -j 2).</machine-load>` (K28). Os turnos abertos são os turnos em `streaming` da instância com a reserva viva, em qualquer processo, e o N do `-j` é o número de núcleos dividido por eles, no mínimo 1 (K29). A linha volta só quando o estado piora: um recurso vai de `perto` para `acima`, ou um recurso novo entra em `acima`. Quando tudo volta a `ok`, o turno que recebeu a linha recebe `<machine-load>Machine load is back to normal.</machine-load>`. Abaixo do teto e sem aviso anterior, nada entra no contexto do modelo. Num turno de agente ACP, o Trama não monta o resultado das tools do agente, e só a pessoa é avisada.
+
+O monitor só avisa (K03): ele nunca impede nem atrasa uma thread, um turno, um subagente ou um processo. A amostra roda fora do turno, e o turno não espera por ela. `machine.monitor: false` desliga tudo.
+
 ## Chaves
 
 Escopo **instância** quer dizer que a chave só vale no arquivo da instância; **instância e workspace**, que vale nos dois, com o workspace na frente. Em `<id>` entra o id do provider, do agente ou do servidor MCP, e em `<nome>`, o nome do header ou da variável.
@@ -400,6 +413,13 @@ Escopo **instância** quer dizer que a chave só vale no arquivo da instância; 
 | `hooks.WorktreeCreate` | lista de objeto | — | instância e workspace | Aceito e sem disparar: o Trama ainda não cria checkout por thread. |
 | `hooks.WorktreeRemove` | lista de objeto | — | instância e workspace | Aceito e sem disparar: o Trama ainda não cria checkout por thread. |
 | `httpHookAllowedEnvVars` | lista de texto | nenhuma: vale o `allowedEnvVars` de cada hook | instância e workspace | As variáveis que os `headers` dos hooks `http` podem expandir, do ambiente ou do cofre. Definida, um hook só expande a variável que está no `allowedEnvVars` dele e nesta lista, e as outras viram vazio. As listas da instância, do workspace e, com `claude_code.enabled` ligada, as dos arquivos do Claude Code se somam. Sem a chave em nenhuma fonte, vale o `allowedEnvVars` de cada hook. |
+| `machine` | objeto | — | instância | O monitor do uso da máquina: cada processo `trama run` com turno aberto mede a máquina local e avisa a pessoa no terminal e o agente num bloco `<machine-load>` quando o uso chega perto do teto, sugerindo menos jobs paralelos. O monitor só avisa: nunca impede nem atrasa uma thread, um turno, um subagente ou um processo. |
+| `machine.disk_min_free_gib` | inteiro ≥ 0 | `20` | instância | O mínimo de GiB livres no disco: abaixo dele o disco fica `acima`, e abaixo dele mais `warn_margin_percent` GiB, `perto`. Vale na próxima amostra. |
+| `machine.interval_ms` | inteiro ≥ 1 | `5000` | instância | O intervalo entre duas amostras, em milissegundos. Vale depois da amostra em curso. |
+| `machine.limit_percent` | inteiro ≥ 0 | `90` | instância | O teto, em percentual, da CPU, da memória e do swap: a partir dele o recurso fica `acima`. Vale na próxima amostra. |
+| `machine.measure` | lista de `cpu` \| `memory` \| `disk` \| `swap` | `["cpu","memory","disk"]` | instância | O que o monitor mede: `cpu`, a média das 3 últimas amostras; `memory`, o total menos o disponível; `disk`, os GiB livres no menor espaço entre a pasta do checkout de cada turno aberto e a da instância; e `swap`, o swap usado, fora do padrão porque o macOS cria swap conforme precisa e o percentual fica sempre alto. Vale na próxima amostra. |
+| `machine.monitor` | bool | `true` | instância | Liga o monitor. Desligado, nada é medido e nenhum aviso sai. Vale na próxima amostra. |
+| `machine.warn_margin_percent` | inteiro ≥ 0 | `5` | instância | A margem antes do teto: a partir de `limit_percent` menos ela, o recurso fica `perto`. No disco, a mesma margem vale em GiB acima de `disk_min_free_gib`. O nível sobe na hora e só desce depois de 3 amostras seguidas abaixo do limiar menos 2 pontos, ou, no disco, acima do limiar mais 2 GiB. Vale na próxima amostra. |
 | `max_stop_hook_continuations` | inteiro ≥ 0 | `8` | instância e workspace | Quantas vezes seguidas um hook `Stop` continua o turno de provider, contadas desde a última rodada com tools. Na seguinte, o turno fecha mesmo com o bloqueio, e o stderr avisa. 0 tira o limite; o freio de repetição continua valendo. |
 | `mcp` | objeto | — | instância e workspace | Os servidores MCP do turno de provider. O modelo acha as tools deles por `search_mcp_tools` e as chama por `invoke_mcp_tool`. |
 | `mcp.connect_timeout_ms` | inteiro ≥ 0 | `30000` | instância e workspace | Quanto um servidor tem para subir e abrir o protocolo, em milissegundos. Vencido, o servidor fica indisponível. A busca e a chamada esperam um servidor que reconecta por no máximo esse prazo e, passado ele, dizem que o servidor ainda está conectando. 0 é sem prazo. |

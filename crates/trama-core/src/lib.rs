@@ -10,6 +10,7 @@ pub mod external;
 pub mod hook_notice;
 pub mod hooks;
 pub mod ids;
+pub mod machine;
 pub mod message;
 pub mod model;
 pub mod names;
@@ -39,6 +40,7 @@ pub use ids::{
     CheckoutId, CompactionId, DatabaseId, FileId, IdError, LeaseOwnerId, MessageId, QueuedId,
     RepositoryId, RunnerId, ThreadId, TimelineId, TreeId, TurnId, WorkspaceId,
 };
+pub use machine::{LoadLevel, MachineLoad, MachineResource, ResourceLoad};
 pub use message::{ContentBlock, Message, MessageContent, Reasoning, Role};
 pub use model::Effort;
 pub use names::UnknownName;

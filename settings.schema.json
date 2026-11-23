@@ -489,6 +489,51 @@
         }
       }
     },
+    "machine": {
+      "type": ["object", "null"],
+      "x-scope": "instance",
+      "additionalProperties": false,
+      "description": "O monitor do uso da máquina: cada processo `trama run` com turno aberto mede a máquina local e avisa a pessoa no terminal e o agente num bloco `<machine-load>` quando o uso chega perto do teto, sugerindo menos jobs paralelos. O monitor só avisa: nunca impede nem atrasa uma thread, um turno, um subagente ou um processo.",
+      "properties": {
+        "monitor": {
+          "type": ["boolean", "null"],
+          "default": true,
+          "description": "Liga o monitor. Desligado, nada é medido e nenhum aviso sai. Vale na próxima amostra."
+        },
+        "limit_percent": {
+          "type": ["integer", "null"],
+          "minimum": 0,
+          "default": 90,
+          "description": "O teto, em percentual, da CPU, da memória e do swap: a partir dele o recurso fica `acima`. Vale na próxima amostra."
+        },
+        "warn_margin_percent": {
+          "type": ["integer", "null"],
+          "minimum": 0,
+          "default": 5,
+          "description": "A margem antes do teto: a partir de `limit_percent` menos ela, o recurso fica `perto`. No disco, a mesma margem vale em GiB acima de `disk_min_free_gib`. O nível sobe na hora e só desce depois de 3 amostras seguidas abaixo do limiar menos 2 pontos, ou, no disco, acima do limiar mais 2 GiB. Vale na próxima amostra."
+        },
+        "measure": {
+          "type": ["array", "null"],
+          "items": {
+            "enum": ["cpu", "memory", "disk", "swap"]
+          },
+          "default": ["cpu", "memory", "disk"],
+          "description": "O que o monitor mede: `cpu`, a média das 3 últimas amostras; `memory`, o total menos o disponível; `disk`, os GiB livres no menor espaço entre a pasta do checkout de cada turno aberto e a da instância; e `swap`, o swap usado, fora do padrão porque o macOS cria swap conforme precisa e o percentual fica sempre alto. Vale na próxima amostra."
+        },
+        "interval_ms": {
+          "type": ["integer", "null"],
+          "minimum": 1,
+          "default": 5000,
+          "description": "O intervalo entre duas amostras, em milissegundos. Vale depois da amostra em curso."
+        },
+        "disk_min_free_gib": {
+          "type": ["integer", "null"],
+          "minimum": 0,
+          "default": 20,
+          "description": "O mínimo de GiB livres no disco: abaixo dele o disco fica `acima`, e abaixo dele mais `warn_margin_percent` GiB, `perto`. Vale na próxima amostra."
+        }
+      }
+    },
     "usage": {
       "type": ["object", "null"],
       "x-scope": "instance",
