@@ -417,6 +417,31 @@ async fn the_reconnection_gives_up_after_the_configured_attempts() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_wait_for_a_server_that_reconnects_stops_at_the_connect_timeout() {
+    let fake = Fake::new("fake", &dying_tools());
+    let (servers, checkout) = servers(&[&fake], Timeouts::default());
+
+    let lost = trama_mcp::invoke(&servers, "fake__morre", json!({}), checkout.path()).await;
+    // A reconexão fica presa num portão que nunca abre, e cada tentativa desiste depois de 1 s.
+    let mut script = dying_tools();
+    script["gate"] = json!(fake.dir.path().join("gate"));
+    fake.rescript(&script);
+    let short = Timeouts {
+        connect: Some(std::time::Duration::from_secs(1)),
+        max_reconnects: 50,
+        ..Timeouts::default()
+    };
+    servers.reconcile(vec![fake.config()], short);
+    let hook = hook_call(&servers, "fake", "echo").await;
+
+    assert!(lost.is_error, "{}", lost.content);
+    assert_eq!(
+        hook,
+        Err("o servidor MCP `fake` ainda está conectando".to_owned())
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_prompt_names_ten_servers_and_counts_the_rest() {
     let fakes: Vec<Fake> = (1..=12)
         .map(|n| Fake::new(&format!("s{n:02}"), &echo_tools()))
