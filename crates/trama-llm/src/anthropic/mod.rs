@@ -1,7 +1,7 @@
 //! O provider Anthropic pela Messages API em SSE.
 
 mod events;
-mod models;
+pub(crate) mod models;
 mod workspace;
 
 use std::fmt;

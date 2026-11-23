@@ -50,6 +50,7 @@ mod opencode_real;
 mod openrouter;
 mod openrouter_cache;
 mod openrouter_real;
+mod pricing;
 mod prompt_cache;
 mod prompt_cache_key;
 mod resumed_retry;
