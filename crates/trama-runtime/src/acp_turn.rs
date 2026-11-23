@@ -73,7 +73,10 @@ pub async fn run(
 /// Onde a thread trabalha e a sessão que ela guardou.
 struct Place {
     checkout_id: CheckoutId,
+    /// A pasta da sessão: a do checkout ou, num workspace virtual, a do membro principal (K34).
     checkout_root: PathBuf,
+    /// Os outros membros do workspace virtual, que vão como `additional_directories`.
+    additional: Vec<PathBuf>,
     setup: SessionSetup,
     binding: Option<SessionBinding>,
 }
@@ -371,6 +374,7 @@ impl AcpTurn {
             &mut place.setup,
             SessionSetup::new(thread, &place.checkout_root),
         )
+        .additional_directories(place.additional.clone())
         .mcp_servers(servers)
         .claude(overlay.claude)
         .gemini(overlay.gemini);
@@ -640,13 +644,23 @@ fn place(db: &Db, thread: ThreadId, home: Option<&Path>) -> Result<Place, DbErro
     let workspace = db
         .workspace_root(record.workspace_id)?
         .unwrap_or_else(|| checkout.root.clone());
-    let mut setup = SessionSetup::new(thread, &checkout.root).workspace(workspace);
+    let scope = db.thread_scope(thread)?;
+    let start = scope.start();
+    let additional: Vec<PathBuf> = scope
+        .roots()
+        .into_iter()
+        .filter(|root| *root != start && !scope.members.is_empty())
+        .collect();
+    let mut setup = SessionSetup::new(thread, &start)
+        .workspace(workspace)
+        .additional_directories(additional.clone());
     if let Some(home) = home {
         setup = setup.home(home);
     }
     Ok(Place {
         checkout_id: checkout.id,
-        checkout_root: checkout.root,
+        checkout_root: start,
+        additional,
         setup,
         binding: db.session_binding(thread)?,
     })

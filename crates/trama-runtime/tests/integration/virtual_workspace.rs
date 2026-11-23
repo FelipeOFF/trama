@@ -10,11 +10,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use common::agent::{FakeAgent, Script, model_option};
 use common::anthropic::{message_end, message_start, text_block};
 use common::{Env, Reply, TestServer, finish, system_text, tool_use_block};
 use serde_json::{Value, json};
 use trama_core::{ContentBlock, StopReason, ThreadId, TurnState, WorkspaceKind};
-use trama_runtime::{MemberWarning, Prompt, SANDBOX_SETTING, VirtualWorkspace};
+use trama_runtime::{MemberWarning, ModelSpec, Prompt, SANDBOX_SETTING, VirtualWorkspace};
 
 /// Um repositório git com um commit.
 pub fn repo(path: &Path) {
@@ -422,4 +423,41 @@ async fn the_instructions_skills_and_env_files_of_each_member_hold_in_the_thread
     let (shown, _) = answer(&answers, "env");
     assert!(!shown.contains(secret), "{shown}");
     assert!(shown.contains("API_TOKEN="), "{shown}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_acp_agent_starts_in_the_primary_member_with_the_others_as_additional_directories() {
+    let server = TestServer::start().await;
+    let fake = FakeAgent::new([Script::handshake()
+        .new_session("sess-1", &[model_option("default")])
+        .accept_prompt()
+        .chunk("sess-1", "msg-1", "Oi")
+        .idle("sess-1", "end_turn")]);
+    let env = Env::with_agent(&server, &fake).await;
+    let members = Members::new(&env);
+    let created = create(&env, &members).await;
+    let api = env
+        .other_connection()
+        .members(created.opened.workspace.id)
+        .unwrap()
+        .into_iter()
+        .find(|member| member.alias == "api")
+        .unwrap()
+        .checkout;
+
+    let handle = env
+        .runtime
+        .start_thread_with_primary(
+            created.opened.checkout.id,
+            Some(api),
+            Prompt::text("Oi").with_model(ModelSpec::new("claude-agent", "default")),
+        )
+        .await
+        .unwrap();
+    finish(handle).await;
+
+    let opened = fake.params("session/new");
+    assert_eq!(opened.len(), 1);
+    assert_eq!(opened[0]["cwd"], json!(members.api));
+    assert_eq!(opened[0]["additionalDirectories"], json!([members.trama]));
 }

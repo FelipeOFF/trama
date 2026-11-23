@@ -169,6 +169,7 @@ impl Agent {
         let checkout = &setup.checkout;
         let (servers, left_out) = self.v2_servers(&process, &setup);
         let mut request = schema::NewSessionRequest::new(checkout.clone())
+            .additional_directories(setup.additional.clone())
             .mcp_servers(servers)
             .meta(self.meta(&setup));
         let mut rejections = Vec::new();
@@ -250,7 +251,8 @@ impl Agent {
         setup: &SessionSetup,
     ) -> Result<Session, Error> {
         let (servers, left_out) = mcp::v1(&setup.mcp_servers, Transports::of(&process.init));
-        let request = crate::v1::new_session(setup.checkout.clone(), servers, self.meta(setup));
+        let request = crate::v1::new_session(setup.checkout.clone(), servers, self.meta(setup))
+            .additional_directories(setup.additional.clone());
         let owner = process.clone();
         let cwd = setup.checkout.clone();
         let mut session = process
@@ -315,6 +317,7 @@ impl Agent {
         let (servers, left_out) = self.v2_servers(&process, &setup);
         let request =
             schema::ResumeSessionRequest::new(binding.session_id.as_str(), setup.checkout.clone())
+                .additional_directories(setup.additional.clone())
                 .mcp_servers(servers)
                 .meta(self.meta(&setup));
         let settings = self.gemini_settings(&setup).await?;
