@@ -14,7 +14,7 @@ use common::agent::{FakeAgent, Script, model_option};
 use common::{Env, TestServer, finish, next};
 use serde_json::{Map, Value, json};
 use trama_core::ThreadId;
-use trama_core::external::Patch;
+use trama_core::external::{ExternalContent, ExternalEvent, Patch};
 use trama_runtime::secrets::SecretName;
 use trama_runtime::{
     ElicitationAnswer, ElicitationMode, ElicitationPrompt, ModelSpec, PermissionAnswer,
@@ -82,13 +82,13 @@ fn turn() -> Script {
         .accept_prompt()
 }
 
-/// Um pedido de permissão para rodar um comando, com o texto em cada campo.
-fn ask_command(script: Script, id: Value, text: &str) -> Script {
+/// Um pedido de permissão para rodar um comando, com o texto em cada campo, da sessão dada.
+fn ask_command_as(script: Script, session: &str, id: Value, text: &str) -> Script {
     script.request(
         id,
         "session/request_permission",
         json!({
-            "sessionId": "sess-1",
+            "sessionId": session,
             "title": format!("Rodar {text}?"),
             "description": format!("O agente leu {text}"),
             "subject": {"type": "command", "command": format!("echo {text}"), "cwd": "/repo"},
@@ -98,6 +98,11 @@ fn ask_command(script: Script, id: Value, text: &str) -> Script {
             ],
         }),
     )
+}
+
+/// Um pedido de permissão para rodar um comando, com o texto em cada campo.
+fn ask_command(script: Script, id: Value, text: &str) -> Script {
+    ask_command_as(script, "sess-1", id, text)
 }
 
 /// Um pedido de permissão sobre uma tool call, com o texto no card.
@@ -328,4 +333,127 @@ async fn the_allowed_names_and_types_stay_in_the_requests() {
     let shown = format!("{VAULT_MARKER} {} {DOTENV}", github());
     assert_eq!(request.title, format!("Rodar {shown}?"));
     assert_eq!(form_request.message, format!("Confirme {shown}"));
+}
+
+/// Um segredo partido entre dois pedaços da mensagem em volta de um pedido sai como um marcador
+/// só: o que o redator incremental segurava não se perde nem se duplica quando o pedido passa.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_secret_split_around_a_request_comes_out_as_one_marker_without_loss() {
+    let server = TestServer::start().await;
+    let (head, tail) = VAULT.split_at(9);
+    let fake = FakeAgent::new([ask_command(
+        Script::handshake()
+            .new_session("sess-1", &[model_option("default")])
+            .accept_prompt()
+            .chunk("sess-1", "msg-1", &format!("Vi {head}")),
+        json!(7),
+        &secrets(),
+    )
+    .response(json!(7))
+    .chunk("sess-1", "msg-1", &format!("{tail} no arquivo"))
+    .idle("sess-1", "end_turn")]);
+    let env = Env::with_agent(&server, &fake).await;
+    keep(&env, &format!("DB_PASSWORD={DOTENV}\n")).await;
+
+    let mut handle = start(&env).await;
+    let thread = handle.thread();
+    let mut seen = Vec::new();
+    let command = permission(until_request(&mut handle, &mut seen).await);
+    let request = command.request().clone();
+    command
+        .answer(PermissionAnswer::Selected("allow-once".to_owned()))
+        .unwrap();
+    let (events, _) = finish(handle).await;
+    drop(command);
+
+    for event in seen.iter().chain(&events) {
+        assert!(!leaks(&format!("{event:?}")), "{event:?}");
+    }
+    assert_eq!(request.title, format!("Rodar {}?", markers()));
+    let message: String = seen
+        .iter()
+        .chain(&events)
+        .filter_map(|event| match event {
+            TurnEvent::External(ExternalEvent::MessageChunk {
+                content: ExternalContent::Text { text },
+                ..
+            }) => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(message, format!("Vi {VAULT_MARKER} no arquivo"));
+    let kept = transcript(&env, thread);
+    assert!(!leaks(&kept), "{kept}");
+    assert!(
+        kept.contains(&format!("Vi {VAULT_MARKER} no arquivo")),
+        "{kept}"
+    );
+}
+
+/// Um pedido de permissão que vem da sessão de um subagente sobe para o turno da sessão mãe e
+/// chega redigido como os demais; a resposta desce ao agente como foi dada.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_subagent_permission_request_arrives_redacted_and_the_answer_goes_as_given() {
+    let server = TestServer::start().await;
+    let fake = FakeAgent::new([ask_command_as(
+        Script::handshake()
+            .new_session("sess-1", &[model_option("default")])
+            .accept_prompt()
+            .update(
+                "sess-1",
+                json!({
+                    "sessionUpdate": "subagent_update",
+                    "sessionId": "child-1",
+                    "title": "Filho",
+                    "state": {"state": "running"},
+                }),
+            ),
+        "child-1",
+        json!(7),
+        &secrets(),
+    )
+    .response(json!(7))
+    .update(
+        "sess-1",
+        json!({
+            "sessionUpdate": "subagent_update",
+            "sessionId": "child-1",
+            "state": {"state": "idle", "stopReason": "end_turn"},
+        }),
+    )
+    .idle("sess-1", "end_turn")]);
+    let env = Env::with_agent(&server, &fake).await;
+    keep(&env, &format!("DB_PASSWORD={DOTENV}\n")).await;
+
+    let mut handle = start(&env).await;
+    let thread = handle.thread();
+    let mut seen = Vec::new();
+    let command = permission(until_request(&mut handle, &mut seen).await);
+    let request = command.request().clone();
+    command
+        .answer(PermissionAnswer::Selected("allow-once".to_owned()))
+        .unwrap();
+    let (events, _) = finish(handle).await;
+    drop(command);
+
+    for event in seen.iter().chain(&events) {
+        assert!(!leaks(&format!("{event:?}")), "{event:?}");
+    }
+    let shown = markers();
+    assert_eq!(request.title, format!("Rodar {shown}?"));
+    assert_eq!(request.description, Some(format!("O agente leu {shown}")));
+    assert!(
+        matches!(
+            &request.subject,
+            Some(PermissionSubject::Command { command, .. }) if *command == format!("echo {shown}")
+        ),
+        "{:?}",
+        request.subject
+    );
+    assert_eq!(request.options[0].name, format!("Permitir {shown}"));
+    assert!(!leaks(&transcript(&env, thread)));
+    assert_eq!(
+        fake.answers(&json!(7)),
+        [json!({"outcome": {"outcome": "selected", "optionId": "allow-once"}})]
+    );
 }
