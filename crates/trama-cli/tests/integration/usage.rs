@@ -172,6 +172,7 @@ async fn the_json_has_both_parcels_the_cost_with_its_quality_and_the_period() {
             "approximate_tier_requests": 0,
             "unpriced_requests": 0,
             "jev_compactions_without_usage": 0,
+            "acp_turns_without_usage": 0,
         })
     );
 }
@@ -366,7 +367,7 @@ async fn a_days_that_is_not_a_positive_integer_or_an_unknown_by_exits_with_two()
         ["--days", "0"],
         ["--days", "-3"],
         ["--days", "dez"],
-        ["--by", "thread"],
+        ["--by", "turno"],
     ] {
         let shown = output(cli.trama(&server).arg("usage").args(args)).await;
         assert_eq!(shown.status.code(), Some(2), "{args:?}: {}", stderr(&shown));

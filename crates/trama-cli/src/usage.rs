@@ -1,5 +1,6 @@
-//! O `trama usage`: o uso dos modelos nos últimos dias, com o custo calculado na leitura, e o
-//! `trama usage clear`, que apaga o registro (J22, J23, J44).
+//! O `trama usage`: o uso dos modelos nos últimos dias, com o custo calculado na leitura, o uso
+//! por thread e o de uma thread, com o custo que o agente ACP informou, e o `trama usage clear`,
+//! que apaga o registro (J22, J23, J43, J44).
 
 use std::fmt::Write as _;
 use std::io::{self, Write};
@@ -37,13 +38,20 @@ async fn execute(args: UsageArgs) -> Result<String, RuntimeError> {
             report.recorded_since
         ));
     }
-    let by = match args.by {
-        UsageBy::Day => UsageGrouping::Day,
-        UsageBy::Model => UsageGrouping::Model,
-        UsageBy::Provider => UsageGrouping::Provider,
-        UsageBy::Purpose => UsageGrouping::Purpose,
+    let report = if let Some(thread) = args.thread {
+        runtime.thread_usage_report(thread, args.days).await?
+    } else {
+        let by = match args.by {
+            UsageBy::Day => UsageGrouping::Day,
+            UsageBy::Model => UsageGrouping::Model,
+            UsageBy::Provider => UsageGrouping::Provider,
+            UsageBy::Purpose => UsageGrouping::Purpose,
+            UsageBy::Thread => UsageGrouping::Thread,
+        };
+        runtime
+            .usage_report(args.days.unwrap_or(DEFAULT_DAYS), by)
+            .await?
     };
-    let report = runtime.usage_report(args.days, by).await?;
     Ok(if args.json {
         format!("{}\n", report_json(&report))
     } else {
@@ -51,12 +59,16 @@ async fn execute(args: UsageArgs) -> Result<String, RuntimeError> {
     })
 }
 
+/// Os dias do período sem `--days`.
+const DEFAULT_DAYS: u32 = 30;
+
 /// O nome da qualidade no texto.
 const fn quality_name(quality: CostQuality) -> &'static str {
     match quality {
         CostQuality::Calculated => "calculado",
         CostQuality::Estimate => "equivalente em API, estimativa",
         CostQuality::SettingsPrice => "preço das settings",
+        CostQuality::AgentReported => "informado pelo agente",
     }
 }
 
@@ -100,10 +112,19 @@ fn totals_text(totals: &UsageTotals) -> String {
 }
 
 fn report_text(report: &UsageReport) -> String {
-    let mut text = format!("registrado desde {}\n", report.recorded_since);
-    if report.total.requests == 0 {
-        return text;
+    let mut text = String::new();
+    if let Some(thread) = report.thread {
+        let _ = writeln!(text, "thread {thread}");
     }
+    let _ = writeln!(text, "registrado desde {}", report.recorded_since);
+    if report.total.requests > 0 || !report.total.costs.is_empty() {
+        totals_section(&mut text, report);
+    }
+    gaps_text(&mut text, report);
+    text
+}
+
+fn totals_section(text: &mut String, report: &UsageReport) {
     let _ = write!(
         text,
         "período: {} a {}, {}",
@@ -144,6 +165,17 @@ fn report_text(report: &UsageReport) -> String {
         "{} sem preço",
         plural(total.unpriced_requests, "request", "requests")
     );
+}
+
+/// As linhas do uso que ficou fora do registro no período.
+fn gaps_text(text: &mut String, report: &UsageReport) {
+    if report.gaps.acp_turns > 0 {
+        let _ = writeln!(
+            text,
+            "{} sem uso",
+            plural(report.gaps.acp_turns, "turno ACP", "turnos ACP")
+        );
+    }
     if report.gaps.jev_compactions > 0 {
         let _ = writeln!(
             text,
@@ -155,7 +187,6 @@ fn report_text(report: &UsageReport) -> String {
             )
         );
     }
-    text
 }
 
 fn totals_json(totals: &UsageTotals) -> Value {
@@ -193,10 +224,17 @@ fn report_json(report: &UsageReport) -> Value {
             if report.by == UsageGrouping::Provider {
                 value["model_providers"] = json!(group.model_providers);
             }
+            if let Some(thread) = group.thread {
+                value["thread_id"] = json!(thread.to_string());
+            }
+            if let (Some(model), Some(purpose)) = (&group.model, group.purpose) {
+                value["model"] = json!(model);
+                value["purpose"] = json!(purpose.as_str());
+            }
             value
         })
         .collect();
-    json!({
+    let mut shown = json!({
         "by": report.by.as_str(),
         "period": {
             "days": report.days,
@@ -211,5 +249,10 @@ fn report_json(report: &UsageReport) -> Value {
         "approximate_tier_requests": report.total.approximate_tier_requests,
         "unpriced_requests": report.total.unpriced_requests,
         "jev_compactions_without_usage": report.gaps.jev_compactions,
-    })
+        "acp_turns_without_usage": report.gaps.acp_turns,
+    });
+    if let Some(thread) = report.thread {
+        shown["thread_id"] = json!(thread.to_string());
+    }
+    shown
 }

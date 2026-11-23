@@ -4,6 +4,8 @@
 
 // Asserções e preparação de fixtures devem falhar imediatamente no teste.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stderr)]
+// Os custos esperados são somas exatas.
+#![allow(clippy::float_cmp)]
 
 use crate::common;
 
@@ -13,7 +15,7 @@ use jiff::tz::{TimeZone, offset};
 use serde_json::{Value, json};
 use trama_core::{CacheWriteSplit, PricingTier, Purpose, ThreadId, TokenUsage, TurnState};
 use trama_db::{AgentTurnCost, DailyUsage, RequestRound, RequestUsage};
-use trama_runtime::{ModelSpec, Prompt, Runtime};
+use trama_runtime::{CostQuality, ModelSpec, Prompt, Runtime, UsageGrouping, UsageReport};
 
 /// O dia local de [`START`] em São Paulo.
 const DAY: &str = "2025-11-16";
@@ -343,5 +345,51 @@ async fn clearing_the_usage_keeps_the_session_base() {
     assert_eq!(
         amounts(&env.other_connection().agent_turn_costs(thread).unwrap()),
         [("USD".to_owned(), 0.25)]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn tokens_without_a_reported_cost_are_priced_as_an_estimate_and_a_reported_cost_wins() {
+    let server = TestServer::start().await;
+    let script = turn(opened(), &[], meta(&[("claude-opus-5-5", 1_000_000, 0)]));
+    let script = turn(
+        script,
+        &[cost(2.0)],
+        meta(&[("claude-opus-5-5", 1_000_000, 0)]),
+    );
+    let fake = FakeAgent::new([script]);
+    let env = env(&server, &fake).await;
+    // O preço pela chave `agente/modelo`, sem o sufixo `[...]` (J45).
+    let settings = json!({ "models": { "claude-agent/claude-opus-5-5": { "pricing": {
+        "input": 4, "output": 10,
+    } } } });
+    std::fs::write(env.runtime.instance().settings(), settings.to_string()).unwrap();
+    let thread = first_turn(&env).await;
+
+    let estimated = env
+        .runtime
+        .usage_report(1, UsageGrouping::Model)
+        .await
+        .unwrap();
+    next_turn(&env.runtime, thread).await;
+    let reported = env
+        .runtime
+        .usage_report(1, UsageGrouping::Model)
+        .await
+        .unwrap();
+
+    // Um milhão de tokens de entrada a 4 por milhão.
+    let costs = |report: &UsageReport| -> Vec<(f64, Vec<CostQuality>)> {
+        report
+            .total
+            .costs
+            .iter()
+            .map(|cost| (cost.amount, cost.qualities.iter().copied().collect()))
+            .collect()
+    };
+    assert_eq!(costs(&estimated), [(4.0, vec![CostQuality::Estimate])]);
+    assert_eq!(
+        costs(&reported),
+        [(6.0, vec![CostQuality::Estimate, CostQuality::AgentReported])]
     );
 }

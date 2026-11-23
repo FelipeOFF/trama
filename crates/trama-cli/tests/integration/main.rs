@@ -42,4 +42,5 @@ mod thread_title;
 mod threads;
 mod usage;
 mod usage_json;
+mod usage_threads;
 mod waiting;
