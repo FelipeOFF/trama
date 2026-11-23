@@ -7,6 +7,7 @@ use trama_core::{CacheTtl, PricingTier, Purpose, ThreadId, Timestamp, TokenUsage
 use trama_db::{RequestRound, RequestUsage};
 
 use crate::RuntimeError;
+use crate::pricing;
 use crate::round::TurnContext;
 use crate::runtime::{Inner, Runtime};
 
@@ -49,6 +50,15 @@ pub async fn record(
         .model_provider
         .unwrap_or_else(|| model_vendor(&requested.access_provider, &model));
     let local_day = local_day(requested.requested_at, &inner.time_zone);
+    // O preço e a retenção valem só na instância; um arquivo que não se lê não impede a gravação.
+    let settings = inner.live_settings(None).unwrap_or_default();
+    let price = pricing::lookup(
+        &settings,
+        &requested.access_provider,
+        &vendor,
+        &model,
+        &local_day,
+    );
     let requests: Vec<_> = (0_u32..)
         .zip(attempts)
         .map(|(attempt, usage)| RequestUsage {
@@ -59,8 +69,10 @@ pub async fn record(
             access_provider: requested.access_provider.clone(),
             model_provider: vendor.clone(),
             model: model.clone(),
+            pricing_tier: price
+                .as_ref()
+                .map_or(PricingTier::Standard, |price| price.tier_of(&usage)),
             usage,
-            pricing_tier: PricingTier::Standard,
             requested_ttl: requested.requested_ttl,
             requested_at: requested.requested_at,
             local_day: local_day.clone(),
@@ -170,6 +182,7 @@ pub fn model_vendor(access: &str, model: &str) -> String {
         ("gpt-", "openai"),
         ("gemini-", "google"),
         ("grok-", "xai"),
+        ("kimi-", "moonshot"),
     ]
     .into_iter()
     .find(|(start, _)| name.starts_with(start))
