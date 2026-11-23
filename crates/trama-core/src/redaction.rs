@@ -39,9 +39,11 @@ pub const REDACTED: &str = "[redacted]";
 /// Quanto o redator incremental segura, no máximo, de um trecho que pode virar um token de padrão.
 pub const TOKEN_HOLD: usize = 512;
 
-/// Quanto o redator incremental segura, no máximo, de um bloco de chave privada que ainda não
-/// chegou à linha `END`: o teto do bloco PEM.
-pub const PEM_HOLD: usize = 16 * 1024;
+/// O teto do bloco PEM no redator incremental, para um bloco de chave privada sem a linha `END`.
+///
+/// Passado o teto, o bloco sai como o marcador, e o resto dele é descartado até a linha `END`
+/// (J53).
+pub const PEM_HOLD: usize = 256 * 1024;
 
 /// De onde vem um valor com nome. O `env:NOME` de `redaction.allow` libera os valores de todas as
 /// fontes menos o cofre, que continua com o `secrets.<NOME>.redact`.

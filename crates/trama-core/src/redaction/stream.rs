@@ -5,13 +5,16 @@
 //! O redator segura o fim do texto que ainda pode ser o começo de um trecho a redigir, até o
 //! pedaço seguinte decidir. Ele segura no máximo o comprimento do maior valor literal, ou o
 //! limite de cada padrão: [`TOKEN_HOLD`](super::TOKEN_HOLD) num token e
-//! [`PEM_HOLD`](super::PEM_HOLD) num bloco de chave privada, que fica preso até a linha `END`. O
-//! fim do stream solta o resto, redigido; o fim de um stream cancelado ou que falhou troca também
-//! o começo de um valor ou de um trecho de padrão que ficou preso pelo marcador dele, para o
-//! parcial não guardar um prefixo do segredo.
+//! [`PEM_HOLD`](super::PEM_HOLD) num bloco de chave privada, que fica preso até a linha `END`. Um
+//! bloco que passa do teto não sai cru: sai como o marcador, e o resto dele é descartado até a
+//! linha `END` (J53). O fim do stream solta o resto, redigido, com um bloco ainda aberto trocado
+//! pelo marcador; o fim de um stream cancelado ou que falhou troca também o começo de um valor ou
+//! de um trecho de padrão que ficou preso pelo marcador dele, para o parcial não guardar um
+//! prefixo do segredo.
 
 use std::sync::Arc;
 
+use regex::Regex;
 use regex_automata::hybrid::dfa::Cache;
 
 use super::{Found, Snapshot, selected, write};
@@ -27,7 +30,25 @@ pub struct Stream {
     before: Option<char>,
     /// O cache da DFA de cada padrão que vale, na ordem de conferência.
     caches: Vec<Option<Cache>>,
+    /// O bloco que passou do teto e já saiu como o marcador: o texto que chega é descartado até a
+    /// linha que o fecha.
+    discarding: Option<Discarding>,
 }
+
+/// O resto de um bloco que passou do teto, descartado até a linha que o fecha.
+struct Discarding {
+    closing: Regex,
+    /// O fim do que chegou, onde a linha que fecha o bloco pode ter começado.
+    tail: String,
+}
+
+/// Quanto do fim do texto descartado fica, para achar a linha que fecha o bloco partida entre dois
+/// pedaços.
+const CLOSING_WINDOW: usize = 1024;
+
+/// O maior começo de uma linha que abre um bloco, que o redator segura antes de ela chegar
+/// inteira.
+const OPENING_LINE: usize = 256;
 
 impl std::fmt::Debug for Stream {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -46,6 +67,7 @@ impl Stream {
             held: String::new(),
             before: None,
             caches,
+            discarding: None,
         }
     }
 
@@ -57,23 +79,166 @@ impl Stream {
     /// Junta o pedaço ao que estava preso e devolve, redigido, o que já não pode ser o começo de
     /// um segredo.
     pub fn push(&mut self, piece: &str) -> String {
-        self.held.push_str(piece);
+        let Some(piece) = self.discarded(piece) else {
+            return String::new();
+        };
+        self.held.push_str(&piece);
         let snapshot = Arc::clone(&self.snapshot);
         let found = self.found(&snapshot);
+        if let Some(out) = self.past_ceiling(&found) {
+            return out;
+        }
         let cut = self.cut(&found);
         self.release(cut, &found)
     }
 
-    /// O fim do stream: solta o que estava preso, redigido.
+    /// O fim do stream: solta o que estava preso, redigido, com um bloco ainda aberto trocado pelo
+    /// marcador dele.
     pub fn finish(&mut self) -> String {
+        if self.discarding.take().is_some() {
+            return String::new();
+        }
         let snapshot = Arc::clone(&self.snapshot);
         let found = self.found(&snapshot);
-        self.release(self.held.len(), &found)
+        match self.open_block(&found, 0..self.held.len()) {
+            Some((at, label)) => self.marked(at, &label, &found),
+            None => self.release(self.held.len(), &found),
+        }
+    }
+
+    /// O pedaço que segue depois do resto descartado de um bloco que passou do teto: nada enquanto
+    /// a linha que o fecha não chega, e o que vem depois dela quando chega.
+    fn discarded(&mut self, piece: &str) -> Option<String> {
+        let Some(discarding) = self.discarding.as_mut() else {
+            return Some(piece.to_owned());
+        };
+        discarding.tail.push_str(piece);
+        if let Some(end) = discarding
+            .closing
+            .find(&discarding.tail)
+            .map(|found| found.end())
+        {
+            let after = discarding.tail[end..].to_owned();
+            self.discarding = None;
+            self.before = Some('-');
+            return Some(after);
+        }
+        let mut keep = discarding.tail.len().saturating_sub(CLOSING_WINDOW);
+        while !discarding.tail.is_char_boundary(keep) {
+            keep += 1;
+        }
+        discarding.tail.drain(..keep);
+        None
+    }
+
+    /// Com o texto preso maior que o teto, um bloco aberto antes do trecho que ainda pode ficar
+    /// preso sai como o marcador dele, e o resto passa a ser descartado até a linha que o fecha.
+    fn past_ceiling(&mut self, found: &[Found<'_>]) -> Option<String> {
+        let len = self.held.len();
+        let reach = self.reach();
+        if len <= reach {
+            return None;
+        }
+        let (at, label) = self.open_block(found, 0..len - reach)?;
+        let closing = self
+            .snapshot
+            .rules
+            .active()
+            .find(|pattern| pattern.kind() == label)
+            .and_then(|pattern| pattern.closing().cloned())?;
+        let out = self.marked(at, &label, found);
+        self.discarding = Some(Discarding {
+            closing,
+            tail: String::new(),
+        });
+        Some(out)
+    }
+
+    /// Solta, redigido, o texto preso até `at`, seguido do marcador com o rótulo, e descarta o
+    /// resto.
+    fn marked(&mut self, at: usize, label: &str, found: &[Found<'_>]) -> String {
+        let mut out = self.release(at, found);
+        out.push_str("[redacted:");
+        out.push_str(label);
+        out.push(']');
+        self.held.clear();
+        out
+    }
+
+    /// O primeiro bloco aberto que começa em `range` no texto preso, fora de um trecho já achado:
+    /// com a linha que o abre inteira, a posição e o tipo do padrão de bloco que ele ainda pode
+    /// virar, sem o teto.
+    fn open_block(
+        &mut self,
+        found: &[Found<'_>],
+        range: std::ops::Range<usize>,
+    ) -> Option<(usize, String)> {
+        let held = std::mem::take(&mut self.held);
+        let mut start = range.start.min(held.len());
+        while !held.is_char_boundary(start) {
+            start += 1;
+        }
+        let mut block: Option<(usize, String)> = None;
+        let before_held = self.before;
+        let caches = &mut self.caches;
+        for (pattern, cache) in self.snapshot.rules.active().zip(caches.iter_mut()) {
+            let Some(opening) = pattern.opening() else {
+                continue;
+            };
+            let candidate = opening
+                .find_iter(&held[start..])
+                .map(|line| start + line.start())
+                .take_while(|at| *at < range.end)
+                .filter(|at| !covered(found, *at) && !found.iter().any(|(start, ..)| start == at))
+                .find(|at| {
+                    let before = held[..*at].chars().next_back().or(before_held);
+                    pattern.may_start(&held[*at..], before, cache)
+                });
+            if let Some(at) = candidate
+                && block.as_ref().is_none_or(|(first, _)| at < *first)
+            {
+                block = Some((at, pattern.kind().to_owned()));
+            }
+        }
+        self.held = held;
+        block
+    }
+
+    /// O maior trecho que o redator segura sem a linha inteira que abre um bloco: o maior valor
+    /// com nome, o limite de um padrão que não é de bloco ou o começo da linha de um bloco.
+    fn near_reach(&self) -> usize {
+        self.snapshot
+            .rules
+            .active()
+            .map(|pattern| {
+                if pattern.closing().is_some() {
+                    OPENING_LINE
+                } else {
+                    pattern.hold()
+                }
+            })
+            .chain(std::iter::once(self.snapshot.longest()))
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// O maior trecho que o redator segura: o maior valor com nome ou o limite de um padrão.
+    fn reach(&self) -> usize {
+        self.snapshot
+            .rules
+            .active()
+            .map(super::Pattern::hold)
+            .chain(std::iter::once(self.snapshot.longest()))
+            .max()
+            .unwrap_or(0)
     }
 
     /// O fim de um stream cancelado ou que falhou: solta o que estava preso, redigido, com o
     /// começo de um valor ou de um trecho de padrão que ficou no fim trocado pelo marcador dele.
     pub fn abort(&mut self) -> String {
+        if self.discarding.take().is_some() {
+            return String::new();
+        }
         let snapshot = Arc::clone(&self.snapshot);
         let found = self.found(&snapshot);
         let held = std::mem::take(&mut self.held);
@@ -88,12 +253,7 @@ impl Stream {
         let Some((at, label)) = start else {
             return self.release(self.held.len(), &found);
         };
-        let mut out = self.release(at, &found);
-        out.push_str("[redacted:");
-        out.push_str(&label);
-        out.push(']');
-        self.held.clear();
-        out
+        self.marked(at, &label, &found)
     }
 
     /// Os trechos que a redação troca no que está preso, já sem sobreposição, com as posições no
@@ -116,17 +276,14 @@ impl Stream {
     /// pode começar um segredo, dentro do limite de cada fonte.
     fn cut(&mut self, found: &[Found<'_>]) -> usize {
         let len = self.held.len();
-        let longest = self.snapshot.longest();
-        let reach = self
-            .snapshot
-            .rules
-            .active()
-            .map(super::Pattern::hold)
-            .chain(std::iter::once(longest))
-            .max()
-            .unwrap_or(0);
+        // Um bloco com a linha que o abre inteira é achado pela linha; o resto, que só pode ser o
+        // começo de um valor, de um token ou da linha de um bloco, fica perto do fim.
+        let block = self
+            .open_block(found, len.saturating_sub(self.reach())..len)
+            .map(|(at, _)| at);
+        let near = self.near_reach();
         let held = std::mem::take(&mut self.held);
-        let cut = (len.saturating_sub(reach)..len)
+        let cut = (len.saturating_sub(near)..len)
             .filter(|at| held.is_char_boundary(*at))
             .filter(|at| !covered(found, *at))
             .find(|at| {
@@ -135,7 +292,7 @@ impl Stream {
             })
             .unwrap_or(len);
         self.held = held;
-        cut
+        block.map_or(cut, |block| block.min(cut))
     }
 
     /// Se o texto pode ser o começo de um valor ou de um trecho de padrão, dentro do limite de cada

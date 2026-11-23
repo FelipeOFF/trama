@@ -24,6 +24,10 @@ pub struct Pattern {
     regex: Regex,
     /// Quanto o redator incremental segura, no máximo, de um trecho que pode virar um do padrão.
     hold: usize,
+    /// As linhas que abrem e fecham um trecho do padrão, num padrão de bloco como o da chave
+    /// privada: passado o teto, ou no fim do stream, o redator incremental troca o bloco aberto pelo
+    /// marcador, e passado o teto descarta o texto até a linha que fecha.
+    block: Option<Block>,
     /// O que diz se um texto pode ser o começo de um trecho do padrão, montado no primeiro uso.
     starts: Arc<OnceLock<Option<Starts>>>,
 }
@@ -66,6 +70,7 @@ impl Pattern {
             kind: Arc::from(kind),
             regex: compile(regex)?,
             hold: TOKEN_HOLD,
+            block: None,
             starts: Arc::new(OnceLock::new()),
         })
     }
@@ -80,6 +85,25 @@ impl Pattern {
     /// Quanto o redator incremental segura, no máximo, de um trecho que pode virar um do padrão.
     pub(super) const fn hold(&self) -> usize {
         self.hold
+    }
+
+    /// O padrão de bloco, aberto pela linha que casa `opening` e fechado pela que casa `closing`.
+    fn block(mut self, opening: &str, closing: &str) -> Self {
+        self.block = Regex::new(opening)
+            .ok()
+            .zip(Regex::new(closing).ok())
+            .map(|(opening, closing)| Block { opening, closing });
+        self
+    }
+
+    /// A linha que abre um trecho do padrão, num padrão de bloco.
+    pub(super) fn opening(&self) -> Option<&Regex> {
+        self.block.as_ref().map(|block| &block.opening)
+    }
+
+    /// A linha que fecha um trecho do padrão, num padrão de bloco.
+    pub(super) fn closing(&self) -> Option<&Regex> {
+        self.block.as_ref().map(|block| &block.closing)
     }
 
     /// Se `text`, depois de `before`, pode ser o começo de um trecho do padrão, com o texto que
@@ -147,6 +171,13 @@ impl Pattern {
             .filter(|found| !found.is_empty())
             .map(|found| (found.start(), found.end()))
     }
+}
+
+/// As linhas que abrem e fecham um trecho de um padrão de bloco.
+#[derive(Clone)]
+struct Block {
+    opening: Regex,
+    closing: Regex,
 }
 
 /// A DFA preguiçosa da regex sem as asserções, ancorada no começo. `None` quando ela não monta, e o
@@ -239,6 +270,14 @@ const BUILTIN: [(&str, &str, usize); 8] = [
     ),
 ];
 
+/// A linha `BEGIN` do bloco PEM e a do bloco PGP armado de uma chave privada.
+const PRIVATE_KEY_BEGIN: &str =
+    r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----|-----BEGIN PGP PRIVATE KEY BLOCK-----";
+
+/// A linha `END` do bloco PEM e a do bloco PGP armado de uma chave privada.
+const PRIVATE_KEY_END: &str =
+    r"-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----|-----END PGP PRIVATE KEY BLOCK-----";
+
 /// Os embutidos compilados. São constantes: um que não compila é um defeito, que o teste da tabela
 /// pega, e não some em silêncio.
 static BUILTIN_PATTERNS: LazyLock<Vec<Pattern>> = LazyLock::new(|| {
@@ -250,7 +289,12 @@ static BUILTIN_PATTERNS: LazyLock<Vec<Pattern>> = LazyLock::new(|| {
                 pattern.is_ok(),
                 "the builtin pattern `{kind}` does not compile"
             );
-            Some(pattern.ok()?.holding(*hold))
+            let pattern = pattern.ok()?.holding(*hold);
+            Some(if *kind == "private-key" {
+                pattern.block(PRIVATE_KEY_BEGIN, PRIVATE_KEY_END)
+            } else {
+                pattern
+            })
         })
         .collect()
 });

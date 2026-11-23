@@ -7,7 +7,7 @@
 //! As amostras de token são sintéticas e montadas por partes, para nenhuma parecer um token
 //! inteiro no código-fonte.
 
-use super::{Allowed, Pattern, Redactions, Rules};
+use super::{Allowed, Pattern, Redactions, Rules, Stream};
 
 const VALUE: &str = "valor-do-cofre-0123456789";
 
@@ -192,18 +192,65 @@ fn a_pgp_private_key_block_split_anywhere_comes_out_as_one_marker() {
 }
 
 #[test]
-fn a_pem_block_without_end_is_let_go_past_the_ceiling() {
+fn a_pem_block_longer_than_16_kib_is_held_up_to_its_end_line() {
     let redactions = Redactions::new();
     let mut stream = redactions.stream();
-    stream.push("-----BEGIN PRIVATE KEY-----\n");
+    let mut out = stream.push("chave:\n-----BEGIN PRIVATE KEY-----\n");
     let filler = "A".repeat(64);
-    let mut released = String::new();
-    for _ in 0..(super::PEM_HOLD / filler.len() + 2) {
-        released.push_str(&stream.push(&filler));
+    for _ in 0..(20 * 1024 / filler.len()) {
+        out.push_str(&stream.push(&filler));
     }
+    assert_eq!(out, "chave:\n", "nada do bloco sai antes do END");
+    out.push_str(&stream.push("\n-----END PRIVATE KEY-----\ndepois"));
+    out.push_str(&stream.finish());
 
-    assert!(stream.held() <= super::PEM_HOLD, "{}", stream.held());
-    assert!(released.starts_with("-----BEGIN PRIVATE KEY-----"));
+    assert_eq!(out, "chave:\n[redacted:private-key]\ndepois");
+}
+
+#[test]
+fn past_the_ceiling_an_open_block_comes_out_as_its_marker_and_the_rest_is_dropped_to_its_end() {
+    let redactions = Redactions::new();
+    let mut stream = redactions.stream();
+    let mut out = stream.push("chave:\n-----BEGIN PRIVATE KEY-----\n");
+    let filler = "B".repeat(4096);
+    for _ in 0..(super::PEM_HOLD / filler.len() + 2) {
+        out.push_str(&stream.push(&filler));
+    }
+    assert_eq!(out, "chave:\n[redacted:private-key]");
+    assert!(stream.held() < super::PEM_HOLD, "{}", stream.held());
+
+    out.push_str(&stream.push("BBBB\n-----END PRIV"));
+    out.push_str(&stream.push("ATE KEY-----\ndepois"));
+    out.push_str(&stream.finish());
+
+    assert_eq!(out, "chave:\n[redacted:private-key]\ndepois");
+}
+
+#[test]
+fn a_block_past_the_ceiling_that_never_ends_leaves_only_its_marker() {
+    let redactions = Redactions::new();
+    let ends: [fn(&mut Stream) -> String; 2] = [Stream::finish, Stream::abort];
+    for end in ends {
+        let mut stream = redactions.stream();
+        let mut out = stream.push("-----BEGIN PGP PRIVATE KEY BLOCK-----\n");
+        out.push_str(&stream.push(&"C".repeat(super::PEM_HOLD + 1)));
+        out.push_str(&stream.push("mais do bloco"));
+        out.push_str(&end(&mut stream));
+
+        assert_eq!(out, "[redacted:private-key]");
+    }
+}
+
+#[test]
+fn the_end_of_the_stream_turns_an_open_block_into_its_marker() {
+    let redactions = Redactions::new();
+    let mut stream = redactions.stream();
+    let key = &pem()[..60];
+
+    let mut out = stream.push(&format!("chave:\n{key}"));
+    out.push_str(&stream.finish());
+
+    assert_eq!(out, "chave:\n[redacted:private-key]");
 }
 
 #[test]
