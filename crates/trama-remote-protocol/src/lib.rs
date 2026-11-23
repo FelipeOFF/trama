@@ -169,6 +169,11 @@ pub struct InitializeParams {
     /// (`environments.<nome>.file_index_refresh`); sem ele, 300.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file_index_refresh_secs: Option<u64>,
+    /// Os nomes das variáveis de credencial de provider (`credential_env_vars()` do Trama local):
+    /// os valores delas no ambiente do lado de lá ficam sempre redigidos, sem depender de
+    /// `redaction.sources` nem de `redaction.allow`.
+    #[serde(default)]
+    pub provider_env_vars: Vec<String>,
 }
 
 // Os valores de `env` vêm do cofre: o Debug mostra só os nomes, e o que o carrega, como o cliente
@@ -186,6 +191,7 @@ impl std::fmt::Debug for InitializeParams {
             .field("env", &env)
             .field("login_timeout_secs", &self.login_timeout_secs)
             .field("file_index_refresh_secs", &self.file_index_refresh_secs)
+            .field("provider_env_vars", &self.provider_env_vars)
             .finish()
     }
 }
@@ -383,6 +389,7 @@ mod debug_tests {
             env: [("API_TOKEN".to_owned(), "valor-do-cofre-123".to_owned())].into(),
             login_timeout_secs: None,
             file_index_refresh_secs: None,
+            provider_env_vars: Vec::new(),
         };
 
         let shown = format!("{params:?}");

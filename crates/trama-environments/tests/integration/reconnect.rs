@@ -27,6 +27,7 @@ fn params() -> InitializeParams {
         env: BTreeMap::default(),
         login_timeout_secs: None,
         file_index_refresh_secs: None,
+        provider_env_vars: Vec::new(),
     }
 }
 

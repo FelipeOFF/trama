@@ -181,6 +181,89 @@ async fn a_login_value_with_a_line_break_stays_whole() {
     );
 }
 
+/// Uma credencial de provider exportada no host remoto sai redigida da saída do terminal de lá
+/// mesmo com `redaction.sources.process_env` desligada e um `redaction.allow` pelo nome: o
+/// `initialize` nomeia as variáveis de credencial e o cliente sempre as redige. Num container o
+/// ambiente dos comandos é o da sessão, de onde a variável veio.
+#[tokio::test]
+async fn a_provider_credential_of_the_host_is_redacted_with_process_env_off_and_allow() {
+    let fixture = Fixture::new();
+    let mut remote = fixture.spawn_with(&[("XAI_API_KEY", "chave-crua-do-host-remoto-123")]);
+    let mut params = fixture.params();
+    params["kind"] = json!("container");
+    params["redaction"] = json!({
+        "sources": { "process_env": false },
+        "allow": ["env:XAI_API_KEY"],
+    });
+    params["provider_env_vars"] = json!(["XAI_API_KEY"]);
+
+    remote.call("initialize", params).await;
+    let output = remote.run("echo \"$XAI_API_KEY\"").await;
+
+    assert!(output.contains("[redacted:XAI_API_KEY]"), "{output}");
+    assert!(
+        !output.contains("chave-crua-do-host-remoto-123"),
+        "{output}"
+    );
+}
+
+/// O mesmo vale para uma credencial que vem do ambiente de login do host.
+#[tokio::test]
+async fn a_provider_credential_of_the_login_environment_is_redacted_with_process_env_off() {
+    let fixture = Fixture::new();
+    fixture.login_env(&[("OPENAI_API_KEY", "chave-crua-do-login-456")]);
+    let mut remote = fixture.spawn();
+    let mut params = fixture.params();
+    params["redaction"] = json!({ "sources": { "process_env": false } });
+    params["provider_env_vars"] = json!(["OPENAI_API_KEY"]);
+
+    remote.call("initialize", params).await;
+    let output = remote.run("echo \"$OPENAI_API_KEY\"").await;
+
+    assert!(output.contains("[redacted:OPENAI_API_KEY]"), "{output}");
+    assert!(!output.contains("chave-crua-do-login-456"), "{output}");
+}
+
+/// Uma variável de `environments.<nome>.env` com nome de credencial de provider sai redigida como
+/// credencial de provider: nem desligada por `redaction.sources` nem liberada por um `allow`.
+#[tokio::test]
+async fn a_provider_credential_from_the_settings_env_is_redacted_as_a_credential() {
+    let fixture = Fixture::new();
+    let mut remote = fixture.spawn();
+    let mut params = fixture.params();
+    params["redaction"] = json!({
+        "sources": { "process_env": false },
+        "allow": ["env:ANTHROPIC_API_KEY"],
+    });
+    params["env"] = json!({ "ANTHROPIC_API_KEY": "chave-das-settings-789" });
+    params["provider_env_vars"] = json!(["ANTHROPIC_API_KEY"]);
+
+    remote.call("initialize", params).await;
+    let output = remote.run("echo \"$ANTHROPIC_API_KEY\"").await;
+
+    assert!(output.contains("[redacted:ANTHROPIC_API_KEY]"), "{output}");
+    assert!(!output.contains("chave-das-settings-789"), "{output}");
+}
+
+/// Uma variável de `environments.<nome>.env` sem nome de credencial continua saindo como variável
+/// de ambiente, que um `allow` libera.
+#[tokio::test]
+async fn a_plain_settings_env_value_stays_a_process_variable_that_allow_frees() {
+    let fixture = Fixture::new();
+    let mut remote = fixture.spawn();
+    let mut params = fixture.params();
+    params["redaction"] = json!({
+        "sources": { "process_env": false },
+        "allow": ["env:DEPLOY_REGION"],
+    });
+    params["env"] = json!({ "DEPLOY_REGION": "sa-east-1" });
+
+    remote.call("initialize", params).await;
+    let output = remote.run("echo \"$DEPLOY_REGION\"").await;
+
+    assert!(output.contains("sa-east-1"), "{output}");
+}
+
 /// Os arquivos da pasta, pelo caminho relativo a ela.
 fn files(root: &Path) -> BTreeSet<String> {
     let mut found = BTreeSet::new();

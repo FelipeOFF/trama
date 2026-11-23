@@ -5,8 +5,11 @@
 //! quando mudam, antes de cada pedido; as variáveis da sessão e do ambiente dos comandos com nome de
 //! segredo; os campos de segredo dos arquivos de credencial do home remoto; os valores de
 //! `environments.<nome>.env` com o nome da variável; e os padrões de token. Só entram as fontes
-//! que o `initialize` ligou. Os valores de `environments.<nome>.env` entram sempre, como variáveis
-//! dos comandos: o `env:NOME` do `redaction.allow` os libera, como libera uma variável local.
+//! que o `initialize` ligou, exceto as credenciais de provider, que entram sempre: os valores das
+//! variáveis que o `initialize` nomeia como de credencial ficam redigidos mesmo com
+//! `redaction.sources.process_env` desligada e nenhum `redaction.allow` as libera. Os valores de
+//! `environments.<nome>.env` entram sempre, como variáveis dos comandos: o `env:NOME` do
+//! `redaction.allow` os libera, como libera uma variável local.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -79,9 +82,21 @@ impl Session {
             .and_then(|env| serde_json::from_value::<BTreeMap<String, String>>(env).ok())
             .map(|env| env.into_iter().collect())
             .unwrap_or_default();
+        let provider_names: Vec<String> = params
+            .get("provider_env_vars")
+            .cloned()
+            .and_then(|names| serde_json::from_value::<Vec<String>>(names).ok())
+            .unwrap_or_default();
         Self::opened(params).await.map_err(|error| {
             let redactions = Redactions::new();
-            redactions.replace_source(Source::Process, env);
+            let mut process = env.clone();
+            let resolved: Vec<(OsString, OsString)> = env
+                .into_iter()
+                .map(|(name, value)| (name.into(), value.into()))
+                .collect();
+            let provider = provider_credentials(&provider_names, &resolved, &mut process);
+            redactions.replace_source(Source::Provider, provider);
+            redactions.replace_source(Source::Process, process);
             Error::new(error.code, redactions.text(&error.message).into_owned())
         })
     }
@@ -122,6 +137,9 @@ impl Session {
             process.extend(secret_vars(&session_env));
             process.extend(secret_vars(&resolved.vars));
         }
+        let provider =
+            provider_credentials(&params.provider_env_vars, &resolved.vars, &mut process);
+        redactions.replace_source(Source::Provider, provider);
         redactions.replace_source(Source::Process, process);
         let sha256 = tokio::task::spawn_blocking(executable::sha256)
             .await
@@ -356,6 +374,24 @@ fn secret_vars(vars: &[(OsString, OsString)]) -> Vec<(String, String)> {
         .filter(|(name, _)| is_secret_name(name))
         .map(|(name, value)| (name.to_owned(), value.to_owned()))
         .collect()
+}
+
+/// Os valores das variáveis de credencial de provider, que ficam sempre redigidos: os lidos no
+/// ambiente resolvido (a sessão, o de login e os de `environments.<nome>.env` por cima), tirados
+/// da fonte do processo para um `redaction.allow` não os liberar.
+fn provider_credentials(
+    names: &[String],
+    resolved: &[(OsString, OsString)],
+    process: &mut Vec<(String, String)>,
+) -> Vec<(String, String)> {
+    let mut values = Vec::new();
+    for name in names {
+        process.retain(|(key, _)| key != name);
+        if let Some(value) = lookup(resolved, name).and_then(|value| value.to_str()) {
+            values.push((name.clone(), value.trim().to_owned()));
+        }
+    }
+    values
 }
 
 fn result(output: Output) -> ToolResult {

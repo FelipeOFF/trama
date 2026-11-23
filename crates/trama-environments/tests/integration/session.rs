@@ -37,6 +37,7 @@ async fn many_requests_go_through_one_session_without_a_new_ssh_per_call() {
             env: BTreeMap::default(),
             login_timeout_secs: None,
             file_index_refresh_secs: None,
+            provider_env_vars: Vec::new(),
         })
         .await
         .unwrap();

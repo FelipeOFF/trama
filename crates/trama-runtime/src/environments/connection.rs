@@ -17,6 +17,7 @@ use trama_environments::{
     Auth, Client, HostKey, Platform, SshTiming, Target, Transport, TransportSettings,
     write_known_hosts,
 };
+use trama_llm::credentials::credential_env_vars;
 use trama_remote_protocol::{EnvironmentKind as RemoteKind, InitializeParams, PROTOCOL_VERSION};
 
 use super::{Environment, EnvironmentName, EnvironmentSecret, Location, environments};
@@ -503,6 +504,9 @@ impl Runtime {
             env: environment.env.clone(),
             login_timeout_secs: Some(environment.login_timeout.as_secs()),
             file_index_refresh_secs: Some(environment.file_index_refresh.as_secs()),
+            // Os nomes das variáveis de credencial de provider: o cliente redige os valores delas
+            // no ambiente de lá sempre, sem depender das fontes nem do `allow`.
+            provider_env_vars: credential_env_vars().map(str::to_owned).collect(),
         })
     }
 }
