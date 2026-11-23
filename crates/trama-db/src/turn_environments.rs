@@ -6,8 +6,8 @@
 
 use std::collections::BTreeMap;
 
-use rusqlite::{OptionalExtension, params};
-use trama_core::{ThreadId, TurnId};
+use rusqlite::{OptionalExtension, Transaction, params};
+use trama_core::{QueuedId, ThreadId, TurnId};
 
 use crate::stored::unknown;
 use crate::threads::load_thread;
@@ -35,26 +35,26 @@ impl Db {
         turn: TurnId,
         record: &TurnEnvironments,
     ) -> Result<(), DbError> {
+        self.write(|tx, _| record_in(tx, turn, record))
+    }
+
+    /// Grava os ambientes que o prompt na fila cita, para o turno que a fila abrir com ele.
+    pub fn record_queued_environments(
+        &mut self,
+        queued: QueuedId,
+        record: &TurnEnvironments,
+    ) -> Result<(), DbError> {
         let environments = json(&record.environments)?;
         let divergences = json(&record.divergences)?;
         self.write(|tx, _| {
-            let thread = load_turn(tx, turn)?.thread_id;
             tx.execute(
-                "INSERT INTO turn_environments
-                     (turn_id, thread_id, environments, principal, divergences, block)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-                 ON CONFLICT (turn_id) DO UPDATE SET
-                     environments = excluded.environments,
-                     principal = excluded.principal,
-                     divergences = excluded.divergences,
-                     block = excluded.block",
+                "UPDATE queued_messages SET environments = ?2, principal = ?3, divergences = ?4
+                 WHERE id = ?1",
                 params![
-                    turn.as_bytes(),
-                    thread.as_bytes(),
+                    queued.as_bytes(),
                     environments,
                     record.principal,
-                    divergences,
-                    record.block
+                    divergences
                 ],
             )?;
             Ok(())
@@ -142,6 +142,80 @@ impl Db {
             Ok(rows.collect::<Result<_, _>>()?)
         })
     }
+}
+
+/// Grava os ambientes do turno na transação, no lugar dos que ele já tinha.
+fn record_in(tx: &Transaction<'_>, turn: TurnId, record: &TurnEnvironments) -> Result<(), DbError> {
+    let environments = json(&record.environments)?;
+    let divergences = json(&record.divergences)?;
+    let thread = load_turn(tx, turn)?.thread_id;
+    tx.execute(
+        "INSERT INTO turn_environments
+             (turn_id, thread_id, environments, principal, divergences, block)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT (turn_id) DO UPDATE SET
+             environments = excluded.environments,
+             principal = excluded.principal,
+             divergences = excluded.divergences,
+             block = excluded.block",
+        params![
+            turn.as_bytes(),
+            thread.as_bytes(),
+            environments,
+            record.principal,
+            divergences,
+            record.block
+        ],
+    )?;
+    Ok(())
+}
+
+/// Os ambientes que as mensagens na fila da thread citam, juntos: os citados na ordem da fila, sem
+/// repetir, o principal da primeira que cita um, e as divergências de todas. `None` quando nenhuma
+/// cita.
+pub fn queued_environments(
+    tx: &Transaction<'_>,
+    thread: ThreadId,
+) -> Result<Option<TurnEnvironments>, DbError> {
+    let mut statement = tx.prepare(
+        "SELECT environments, principal, divergences FROM queued_messages
+         WHERE thread_id = ?1 AND principal IS NOT NULL ORDER BY seq",
+    )?;
+    let rows = statement.query_map([thread.as_bytes()], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+        ))
+    })?;
+    let mut joined: Option<TurnEnvironments> = None;
+    for row in rows {
+        let (environments, principal, divergences) = row?;
+        let record = joined.get_or_insert_with(|| TurnEnvironments {
+            principal,
+            ..TurnEnvironments::default()
+        });
+        for name in parsed("queued_messages.environments", &environments)? {
+            if !record.environments.contains(&name) {
+                record.environments.push(name);
+            }
+        }
+        for line in parsed("queued_messages.divergences", &divergences)? {
+            if !record.divergences.contains(&line) {
+                record.divergences.push(line);
+            }
+        }
+    }
+    Ok(joined)
+}
+
+/// Grava como os ambientes do turno os que a fila que o abriu citava.
+pub fn record_queued_in(
+    tx: &Transaction<'_>,
+    turn: TurnId,
+    record: &TurnEnvironments,
+) -> Result<(), DbError> {
+    record_in(tx, turn, record)
 }
 
 fn json(values: &[String]) -> Result<String, DbError> {

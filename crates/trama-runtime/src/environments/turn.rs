@@ -513,6 +513,18 @@ pub fn record(
     db.record_turn_environments(turn, &environments.recorded(None))
 }
 
+/// Guarda os ambientes que o prompt na fila cita, com as divergências da conferência, para o turno
+/// que a fila abrir com ele.
+pub fn record_queued(
+    db: &mut trama_db::Db,
+    queued: trama_core::QueuedId,
+    cited: &[TurnEnvironment],
+    divergences: &[String],
+) -> Result<(), trama_db::DbError> {
+    let environments = TurnEnvironments::new(cited.to_vec(), divergences.to_vec(), HashMap::new());
+    db.record_queued_environments(queued, &environments.recorded(None))
+}
+
 /// Na primeira rodada do turno: grava o bloco que vale nele e, quando ele muda o que valia antes,
 /// o manda ao modelo numa mensagem do turno. Sem bloco anterior na thread, vale o de um turno só no
 /// `@localmachine`, que o system prompt já diz. Com o sandbox ligado, avisa uma vez por turno que

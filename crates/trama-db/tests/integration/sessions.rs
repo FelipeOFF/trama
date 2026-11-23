@@ -145,6 +145,9 @@ fn upgrading_from_version_ten_keeps_the_session_and_adds_turn_leases() {
          ALTER TABLE turns DROP COLUMN lease_expires_at;
          ALTER TABLE turns DROP COLUMN lease_owner;
          DROP TABLE tool_environments;
+         ALTER TABLE queued_messages DROP COLUMN divergences;
+         ALTER TABLE queued_messages DROP COLUMN principal;
+         ALTER TABLE queued_messages DROP COLUMN environments;
          DROP TABLE agent_provisional_usage;
          DROP TABLE agent_cost_baselines;
          DROP TABLE agent_turn_costs;

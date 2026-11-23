@@ -814,7 +814,8 @@ impl Runtime {
     /// as duas leituras muda a versão, e a escrita é refeita com a recusa nova.
     ///
     /// O turno que o prompt abre grava os ambientes que ele cita, com as divergências da
-    /// conferência; um prompt na fila não muda os ambientes do turno aberto.
+    /// conferência; um prompt na fila não muda os ambientes do turno aberto e os guarda para o
+    /// turno que a fila abrir com ele.
     async fn submit(
         &self,
         thread: ThreadId,
@@ -830,8 +831,14 @@ impl Runtime {
                 }
                 let submitted =
                     db.submit_prompt(thread, content.clone(), model.clone(), version)?;
-                if let Submitted::Started { turn, .. } = &submitted {
-                    environments::record(db, turn.id, &cited, &divergences)?;
+                match &submitted {
+                    Submitted::Started { turn, .. } => {
+                        environments::record(db, turn.id, &cited, &divergences)?;
+                    }
+                    Submitted::Queued(queued) if !cited.is_empty() => {
+                        environments::record_queued(db, queued.id, &cited, &divergences)?;
+                    }
+                    Submitted::Queued(_) => {}
                 }
                 Ok(Ok(submitted))
             })

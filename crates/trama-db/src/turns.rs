@@ -645,14 +645,19 @@ pub fn advance_in(
     load_turn(tx, turn)
 }
 
-/// D30: numa thread que recusa prompt, a fila fica guardada para o próximo envio.
+/// D30: numa thread que recusa prompt, a fila fica guardada para o próximo envio. O turno que a
+/// fila abre fica com os ambientes que as mensagens dela citavam.
 fn open_queued_turn(tx: &Transaction<'_>, ended: &Turn, now: Timestamp) -> Result<(), DbError> {
     if prompt_refusal(tx, &load_thread(tx, ended.thread_id)?)?.is_some() {
         return Ok(());
     }
+    let cited = crate::turn_environments::queued_environments(tx, ended.thread_id)?;
     let queue = take_queue(tx, ended.thread_id)?;
     if !queue.is_empty() {
         let (opened, _) = open_turn_with(tx, ended.thread_id, &ended.model, &queue, now)?;
+        if let Some(cited) = cited {
+            crate::turn_environments::record_queued_in(tx, opened.id, &cited)?;
+        }
         pass_lease(tx, ended.id, opened.id, now)?;
     }
     Ok(())

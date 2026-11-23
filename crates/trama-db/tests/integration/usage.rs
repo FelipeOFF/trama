@@ -239,6 +239,9 @@ fn upgrading_from_version_twenty_starts_the_tracking_empty_and_keeps_the_old_usa
          ALTER TABLE turns DROP COLUMN cache_write_1h_tokens;
          ALTER TABLE turns DROP COLUMN cache_write_5m_tokens;
          DROP TABLE tool_environments;
+         ALTER TABLE queued_messages DROP COLUMN divergences;
+         ALTER TABLE queued_messages DROP COLUMN principal;
+         ALTER TABLE queued_messages DROP COLUMN environments;
          DROP TABLE agent_provisional_usage;
          DROP TABLE agent_cost_baselines;
          DROP TABLE agent_turn_costs;
@@ -360,6 +363,9 @@ fn upgrading_from_version_twenty_three_keeps_the_records_without_a_cache_print()
          ALTER TABLE request_usage DROP COLUMN acp_agent;
          DROP INDEX request_usage_day;
          DROP TABLE tool_environments;
+         ALTER TABLE queued_messages DROP COLUMN divergences;
+         ALTER TABLE queued_messages DROP COLUMN principal;
+         ALTER TABLE queued_messages DROP COLUMN environments;
          DROP TABLE agent_provisional_usage;
          DROP TABLE agent_cost_baselines;
          DROP TABLE agent_turn_costs;

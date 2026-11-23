@@ -161,6 +161,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "agent_provisional_usage",
         sql: include_str!("../migrations/0028_agent_provisional_usage.sql"),
     },
+    Migration {
+        version: 29,
+        name: "queued_environments",
+        sql: include_str!("../migrations/0029_queued_environments.sql"),
+    },
 ];
 
 /// A versão de schema mais nova que este binário conhece.

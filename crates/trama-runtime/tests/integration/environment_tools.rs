@@ -11,14 +11,16 @@ use crate::common;
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use common::anthropic::{
     compaction_block, listed, listing, message_end, message_start, text_block,
 };
 use common::fakes::{self, Fakes, HOST_KEY};
-use common::{Env, Reply, TestServer, finish, system_text, tool_use_block};
+use common::{Env, Piece, Reply, TestServer, finish, system_text, tool_use_block};
 use serde_json::{Value, json};
 use tempfile::TempDir;
+use tokio::sync::Notify;
 use trama_core::{CheckoutId, ThreadId, TurnState};
 use trama_runtime::environments::{EnvironmentName, HostKey};
 use trama_runtime::secrets::SecretName;
@@ -357,6 +359,58 @@ async fn a_cited_environment_is_the_main_one_and_the_parameter_picks_where_each_
         .await;
 
     assert!(next.ok("main").contains("do lado de cá"));
+}
+
+/// Um prompt que entra na fila guarda os ambientes que cita (R04, R09): o turno que a fila abre
+/// com ele tem o `@vps` como principal, e as tools rodam lá.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_queued_prompt_keeps_its_environments_for_the_turn_the_queue_opens() {
+    let scene = Scene::new().await;
+    fs::write(scene.remote().join("a.txt"), "do lado de lá\n").unwrap();
+    fs::write(scene.local().join("a.txt"), "do lado de cá\n").unwrap();
+    let release = Arc::new(Notify::new());
+    scene.server.reply(
+        Reply::sse(message_start("msg_1", 12) + &text_block(0, &["Primeira"]))
+            .then(Piece::Wait(Arc::clone(&release)))
+            .then(Piece::Bytes(message_end("end_turn", 3).into_bytes())),
+    );
+    scene.script(&[&[
+        ("main", "read_file", json!({ "path": "a.txt" })),
+        (
+            "remote",
+            "read_file",
+            json!({ "path": "a.txt", "environment": "@vps" }),
+        ),
+    ]]);
+    let mut first = scene
+        .env
+        .runtime
+        .start_thread(scene.checkout, Prompt::text("Oi"))
+        .await
+        .unwrap();
+    let thread = first.thread();
+    common::next(&mut first).await;
+
+    scene
+        .env
+        .runtime
+        .prompt_thread(thread, Prompt::text("deploya em @vps"))
+        .await
+        .unwrap()
+        .queued()
+        .unwrap();
+    release.notify_one();
+    let ran = scene.ran(first).await;
+
+    assert!(ran.ok("main").contains("do lado de lá"));
+    assert!(ran.ok("remote").contains("do lado de lá"));
+    let placed = scene
+        .env
+        .other_connection()
+        .tool_environments(thread)
+        .unwrap();
+    assert_eq!(placed["main"], "vps");
+    assert_eq!(placed["remote"], "vps");
 }
 
 #[tokio::test(flavor = "multi_thread")]
