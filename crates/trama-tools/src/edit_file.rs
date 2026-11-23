@@ -3,6 +3,7 @@
 //!
 //! As edições valem juntas: se uma falha, nenhuma é gravada.
 
+use std::collections::BTreeSet;
 use std::io;
 
 use serde::Deserialize;
@@ -114,11 +115,11 @@ fn edit(input: Value, context: &Context) -> Result<Output, String> {
         .enumerate()
         .map(|(number, edit)| restored(&markers, edit, number + 1))
         .collect::<Result<Vec<_>, _>>()?;
-    let mut text = starting_text(current, &input.path, &edits[0])?;
+    let mut text = starting_text(current, &input.path, &edits[0][0])?;
     let original = text.clone();
     let skipped = usize::from(creating);
-    for (number, edit) in edits.iter().enumerate().skip(skipped) {
-        text = replaced(&text, edit, number + 1)?;
+    for (number, choices) in edits.iter().enumerate().skip(skipped) {
+        text = replaced(&text, choices, number + 1)?;
     }
     if !creating && text == original {
         return Err("The edits leave the file unchanged.".to_owned());
@@ -137,18 +138,21 @@ fn edit(input: Value, context: &Context) -> Result<Output, String> {
     Ok(Output::ok(done).touching(vec![file.real]))
 }
 
-/// A edição com os marcadores trocados pelos valores que eles escondem no arquivo (J38): os do
-/// `old_string` e os do `new_string`, cada um numerado do primeiro.
-fn restored(markers: &Markers<'_>, edit: &Edit, number: usize) -> Result<Edit, String> {
+/// A edição com os marcadores trocados pelos valores que eles escondem no arquivo (J38), uma
+/// para cada posição em que os do `old_string` podem cair (J55), com os do `new_string` seguindo
+/// as ocorrências que ela escolheu.
+fn restored(markers: &Markers<'_>, edit: &Edit, number: usize) -> Result<Vec<Edit>, String> {
     let place = |field: &'static str| move || format!("the `{field}` of edit {number}");
-    Ok(Edit {
-        old_string: markers
-            .side()
-            .restore(&edit.old_string, place("old_string"))?,
-        new_string: markers
-            .side()
-            .restore(&edit.new_string, place("new_string"))?,
-    })
+    markers
+        .choices(&[&edit.old_string], place("old_string"))?
+        .into_iter()
+        .map(|mut choice| {
+            Ok(Edit {
+                old_string: choice.old.restore(&edit.old_string, place("old_string"))?,
+                new_string: choice.new.restore(&edit.new_string, place("new_string"))?,
+            })
+        })
+        .collect()
 }
 
 /// O texto em que as edições começam: o do arquivo, ou o da primeira edição, que cria o arquivo
@@ -178,25 +182,42 @@ fn current_text(file: &Resolved, path: &str) -> Result<Option<String>, String> {
     }
 }
 
-/// O texto com a edição `number` aplicada.
-fn replaced(text: &str, edit: &Edit, number: usize) -> Result<String, String> {
-    if edit.old_string.is_empty() {
+/// O texto com a edição `number` aplicada: a única das posições dos marcadores cujo
+/// `old_string` casa, e casa uma vez.
+fn replaced(text: &str, choices: &[Edit], number: usize) -> Result<String, String> {
+    if choices.iter().any(|edit| edit.old_string.is_empty()) {
         return Err(format!(
             "Edit {number} has an empty `old_string`; only the first edit of a new file can."
         ));
     }
-    if edit.old_string == edit.new_string {
+    if choices
+        .iter()
+        .all(|edit| edit.old_string == edit.new_string)
+    {
         return Err(format!(
             "Edit {number} has the same `old_string` and `new_string`, so it changes nothing."
         ));
     }
-    match text.matches(&edit.old_string).count() {
-        1 => Ok(text.replacen(&edit.old_string, &edit.new_string, 1)),
-        0 => Err(format!(
+    let mut tried = BTreeSet::new();
+    let mut count = 0;
+    let mut chosen = None;
+    for edit in choices {
+        if !tried.insert(&edit.old_string) {
+            continue;
+        }
+        let found = text.matches(&edit.old_string).count();
+        if found > 0 {
+            chosen.get_or_insert(edit);
+        }
+        count += found;
+    }
+    match chosen {
+        Some(edit) if count == 1 => Ok(text.replacen(&edit.old_string, &edit.new_string, 1)),
+        None => Err(format!(
             "The `old_string` of edit {number} was not found in the file; read the file again \
              and copy the text exactly."
         )),
-        count => Err(format!(
+        Some(_) => Err(format!(
             "The `old_string` of edit {number} matches {count} places in the file; include more \
              surrounding context so it matches once."
         )),

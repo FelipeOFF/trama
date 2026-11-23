@@ -11,6 +11,7 @@
 
 use crate::common;
 
+use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -27,6 +28,8 @@ const GPT: &str = "openai/gpt-5.5";
 /// O valor de `API_TOKEN` no `.env` e o dele no `.env.local`.
 const FIRST: &str = "valor-um-do-token";
 const SECOND: &str = "valor-dois-do-token";
+/// O valor de `API_TOKEN` num `.env.prod`, que só alguns testes escrevem.
+const THIRD: &str = "valor-tres-do-token";
 const DB_PASSWORD: &str = "senha-do-banco-local";
 const SENTRY: &str = "token-do-sentry-local";
 const VAULT: &str = "valor-do-cofre-123";
@@ -344,6 +347,114 @@ async fn the_old_string_must_still_match_once_after_the_markers_turn_into_values
     );
 }
 
+/// Um `.env` com o `API_TOKEN` de cada ambiente numa seção.
+fn per_environment() -> String {
+    format!("# dev\nAPI_TOKEN={FIRST}\n# prod\nAPI_TOKEN={SECOND}\n")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_context_of_the_second_occurrence_edits_only_that_line_and_keeps_its_value() {
+    let project = Project::new().await;
+    project.file(".env", &per_environment());
+
+    let answer = project
+        .edit(json!({ "path": ".env", "edits": [
+            edit("# prod\nAPI_TOKEN=[redacted:API_TOKEN]\n", "# prod\nAPI_TOKEN=[redacted:API_TOKEN]\nDEBUG=0\n"),
+        ] }))
+        .await;
+
+    answer.assert_ok();
+    assert_eq!(
+        project.read(".env"),
+        format!("# dev\nAPI_TOKEN={FIRST}\n# prod\nAPI_TOKEN={SECOND}\nDEBUG=0\n")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_new_string_takes_the_occurrences_the_old_string_chose_in_the_same_order() {
+    let project = Project::new().await;
+    project.file(".env.prod", &format!("API_TOKEN={THIRD}\n"));
+    project.file(
+        ".env",
+        &format!(
+            "# dev\nAPI_TOKEN={FIRST}\n# staging\nAPI_TOKEN={SECOND}\n# prod\nAPI_TOKEN={THIRD}\n"
+        ),
+    );
+
+    // Os dois últimos blocos trocam de lugar; o terceiro marcador do texto novo sobra.
+    let answer = project
+        .edit(json!({ "path": ".env", "edits": [
+            edit(
+                "# staging\nAPI_TOKEN=[redacted:API_TOKEN]\n# prod\nAPI_TOKEN=[redacted:API_TOKEN]\n",
+                "# prod\nAPI_TOKEN=[redacted:API_TOKEN]\n# staging\nAPI_TOKEN=[redacted:API_TOKEN]\n\
+                 COPY=[redacted:API_TOKEN]\n",
+            ),
+        ] }))
+        .await;
+
+    answer.assert_ok();
+    assert_eq!(
+        project.read(".env"),
+        format!(
+            "# dev\nAPI_TOKEN={FIRST}\n# prod\nAPI_TOKEN={SECOND}\n# staging\nAPI_TOKEN={THIRD}\n\
+             COPY={THIRD}\n"
+        )
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_old_string_that_matches_at_more_than_one_position_fails_asking_for_context() {
+    let project = Project::new().await;
+    project.file(".env", &per_environment());
+
+    let answer = project
+        .edit(json!({ "path": ".env", "edits": [
+            edit("API_TOKEN=[redacted:API_TOKEN]\n", "API_TOKEN=[redacted:API_TOKEN]\nDEBUG=0\n"),
+        ] }))
+        .await;
+
+    assert!(answer.is_error, "{answer:?}");
+    assert!(answer.content.contains("matches 2 places"), "{answer:?}");
+    assert!(
+        answer.content.contains("more surrounding context"),
+        "{answer:?}"
+    );
+    assert!(answer.content.contains("No edits were made."), "{answer:?}");
+    assert_eq!(project.read(".env"), per_environment());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn markers_with_too_many_positions_fail_the_edit_asking_for_fewer_markers() {
+    let project = Project::new().await;
+    // 33 tokens de cada tipo, todos diferentes: 33 × 33 posições passam do limite.
+    let (aws, github) = (
+        ["AKIA", "ABCDEFGHIJ2345"].concat(),
+        ["ghp_", "aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3z"].concat(),
+    );
+    let text = (0..33).fold(String::new(), |mut text, index| {
+        writeln!(text, "aws: {aws}{index:02}\ngh: {github}{index:02}").unwrap();
+        text
+    });
+    project.file("tokens.txt", &text);
+
+    let answer = project
+        .edit(json!({ "path": "tokens.txt", "edits": [
+            edit("aws: [redacted:aws-key]\ngh: [redacted:github-token]\n", ""),
+        ] }))
+        .await;
+
+    assert!(answer.is_error, "{answer:?}");
+    assert!(
+        answer.content.contains("more than 1024 combinations"),
+        "{answer:?}"
+    );
+    assert!(
+        answer.content.contains("the `old_string` of edit 1"),
+        "{answer:?}"
+    );
+    assert_eq!(project.read("tokens.txt"), text);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_pattern_marker_and_a_marker_the_file_has_as_text_follow_the_same_rule() {
     let project = Project::new().await;
@@ -422,6 +533,43 @@ async fn the_patch_restores_context_and_removed_lines_as_old_text_and_added_line
             "topo\num: {FIRST}\ndois: trocado\num de novo: {FIRST}\ndois de novo: {SECOND}\nfim\n"
         )
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn each_chunk_of_a_patch_finds_the_occurrence_its_context_points_to() {
+    let project = Project::new().await;
+    project.file(".env", &per_environment());
+
+    let answer = project
+        .patch(
+            "*** Begin Patch\n*** Update File: .env\n # dev\n-API_TOKEN=[redacted:API_TOKEN]\n\
+             +API_TOKEN=[redacted:API_TOKEN] # dev\n@@ # prod\n-API_TOKEN=[redacted:API_TOKEN]\n\
+             +API_TOKEN=[redacted:API_TOKEN] # prod\n+DEBUG=0\n*** End Patch",
+        )
+        .await;
+
+    answer.assert_ok();
+    assert_eq!(
+        project.read(".env"),
+        format!("# dev\nAPI_TOKEN={FIRST} # dev\n# prod\nAPI_TOKEN={SECOND} # prod\nDEBUG=0\n")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chunk_that_matches_at_more_than_one_position_changes_no_file() {
+    let project = Project::new().await;
+    project.file(".env", &per_environment());
+
+    let answer = project
+        .patch(
+            "*** Begin Patch\n*** Update File: .env\n-API_TOKEN=[redacted:API_TOKEN]\n\
+             +API_TOKEN=[redacted:API_TOKEN] # x\n*** End Patch",
+        )
+        .await;
+
+    assert!(answer.is_error, "{answer:?}");
+    assert!(answer.content.contains("matches 2 places"), "{answer:?}");
+    assert_eq!(project.read(".env"), per_environment());
 }
 
 #[tokio::test(flavor = "multi_thread")]

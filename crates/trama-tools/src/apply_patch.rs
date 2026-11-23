@@ -180,7 +180,7 @@ fn change(section: Section, context: &Context) -> Result<Change, String> {
             let file = path::writable(&context.root, &path)?;
             let current = read(&file, &path)?;
             let chunks = restored(&Markers::new(&context.redactions, &current), &path, &chunks)?;
-            let text = patch::apply(&path, &current, &chunks)?;
+            let text = patch::apply_choosing(&path, &current, &chunks)?;
             if to.is_none() && text == current {
                 return Err(format!("The patch leaves `{path}` unchanged."));
             }
@@ -219,18 +219,34 @@ fn added(context: &Context, path: &str, lines: &[String]) -> Result<Change, Stri
 
 /// Os trechos com os marcadores trocados pelos valores que eles escondem no arquivo (J38): o `@@`
 /// e as linhas de contexto e as que saem como o trecho antigo, e as que entram como o texto novo,
-/// cada lado de cada trecho numerado do primeiro.
-fn restored(markers: &Markers<'_>, path: &str, chunks: &[Chunk]) -> Result<Vec<Chunk>, String> {
+/// cada lado de cada trecho numerado do primeiro. Cada trecho tem uma forma para cada posição em
+/// que os marcadores do trecho antigo podem cair (J55), com o texto novo seguindo a escolha dela.
+fn restored(
+    markers: &Markers<'_>,
+    path: &str,
+    chunks: &[Chunk],
+) -> Result<Vec<Vec<Chunk>>, String> {
     chunks
         .iter()
         .enumerate()
         .map(|(index, chunk)| {
             let place = || format!("chunk {} of `{path}`", index + 1);
-            let (mut old, mut new) = (markers.side(), markers.side());
-            chunk.mapped(
-                |line| old.restore(line, place),
-                |line| new.restore(line, place),
-            )
+            let old: Vec<&str> = chunk
+                .anchor
+                .iter()
+                .chain(&chunk.old)
+                .map(String::as_str)
+                .collect();
+            markers
+                .choices(&old, place)?
+                .into_iter()
+                .map(|mut choice| {
+                    chunk.mapped(
+                        |line| choice.old.restore(line, place),
+                        |line| choice.new.restore(line, place),
+                    )
+                })
+                .collect()
         })
         .collect()
 }

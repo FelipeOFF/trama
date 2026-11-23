@@ -24,7 +24,7 @@ use std::sync::{Arc, PoisonError, RwLock};
 use serde_json::Value;
 
 pub use patterns::{Allowed, InvalidAllowed, Pattern, PatternError, Rules, builtin_types};
-pub use restore::{Reading, Restorer, Unmatched, has_marker};
+pub use restore::{MAX_PLACEMENTS, Placement, Reading, Restorer, Unmatched, Unplaced, has_marker};
 pub use stream::{ByteStream, Stream};
 
 use crate::{ChangedSetting, ContentBlock, HookNotice, Reasoning, SettingsChange};

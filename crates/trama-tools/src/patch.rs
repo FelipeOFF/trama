@@ -250,14 +250,27 @@ fn change(path: &str, line: &str, chunks: &mut Vec<Chunk>) -> Result<(), String>
     Ok(())
 }
 
-/// O texto do arquivo depois dos trechos, ou o motivo de não aplicá-los. O arquivo mantém a
-/// quebra de linha que usa (`\n` ou `\r\n`) e a falta dela no fim.
+/// O texto do arquivo depois dos trechos, cada um com uma forma só.
+#[cfg(test)]
 pub fn apply(path: &str, text: &str, chunks: &[Chunk]) -> Result<String, String> {
+    let choices: Vec<&[Chunk]> = chunks.iter().map(std::slice::from_ref).collect();
+    apply_choosing(path, text, &choices)
+}
+
+/// O texto do arquivo depois dos trechos, ou o motivo de não aplicá-los, com cada trecho dado por
+/// uma ou mais formas, uma para cada posição dos marcadores dele (J55). Vale a única forma que acha
+/// um lugar, e acha um só; mais de um lugar entre todas as formas é ambíguo. O arquivo mantém a
+/// quebra de linha que usa (`\n` ou `\r\n`) e a falta dela no fim.
+pub fn apply_choosing<C: AsRef<[Chunk]>>(
+    path: &str,
+    text: &str,
+    chunks: &[C],
+) -> Result<String, String> {
     let lines: Vec<&str> = text.lines().collect();
     let mut result: Vec<&str> = Vec::with_capacity(lines.len());
     let mut cursor = 0;
-    for (number, chunk) in chunks.iter().enumerate() {
-        let at = place(&lines, cursor, chunk).map_err(|missing| {
+    for (number, choices) in chunks.iter().enumerate() {
+        let (chunk, at) = choose(&lines, cursor, choices.as_ref()).map_err(|missing| {
             let number = number + 1;
             match missing {
                 Missing::Anchor(anchor) => {
@@ -308,6 +321,52 @@ enum Missing<'a> {
     Lines,
     /// As linhas estão em mais de um lugar.
     Ambiguous(usize),
+}
+
+/// A forma do trecho que acha um lugar a partir de `cursor`, e esse lugar. Formas iguais contam
+/// uma vez; a linha do `@@` só falta quando falta em todas.
+fn choose<'a>(
+    lines: &[&str],
+    cursor: usize,
+    choices: &'a [Chunk],
+) -> Result<(&'a Chunk, usize), Missing<'a>> {
+    let mut tried: Vec<&Chunk> = Vec::new();
+    let mut found = None;
+    let mut places = 0;
+    let mut anchor = None;
+    let mut anchored = false;
+    for chunk in choices {
+        if tried
+            .iter()
+            .any(|seen| seen.anchor == chunk.anchor && seen.old == chunk.old)
+        {
+            continue;
+        }
+        tried.push(chunk);
+        match place(lines, cursor, chunk) {
+            Ok(at) => {
+                found.get_or_insert((chunk, at));
+                places += 1;
+                anchored = true;
+            }
+            Err(Missing::Ambiguous(many)) => {
+                places += many;
+                anchored = true;
+            }
+            Err(Missing::Lines) => anchored = true,
+            Err(Missing::Anchor(missing)) => {
+                anchor.get_or_insert(missing);
+            }
+        }
+    }
+    match (found, places) {
+        (Some(found), 1) => Ok(found),
+        (_, 0) => Err(match anchor.filter(|_| !anchored) {
+            Some(missing) => Missing::Anchor(missing),
+            None => Missing::Lines,
+        }),
+        (_, many) => Err(Missing::Ambiguous(many)),
+    }
 }
 
 /// Onde o trecho começa, a partir de `cursor`: depois da linha do `@@`, quando há uma.

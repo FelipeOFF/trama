@@ -3,13 +3,16 @@
 //! O `edit_file` e o `apply_patch` trocam cada `[redacted:…]` do texto do modelo pelo valor que
 //! ele esconde na leitura redigida do arquivo, feita com o conjunto de redação do momento. Um
 //! marcador sem correspondência recusa a edição com um erro que diz como um comando obtém o valor
-//! sozinho, sem que o modelo precise dele.
+//! sozinho, sem que o modelo precise dele. Os marcadores de um trecho antigo podem cair em mais de
+//! uma posição (J55): cada [`Choice`] é uma delas, e a tool fica com a única que casa uma vez.
 
 use std::cell::OnceCell;
 use std::path::Path;
 
 use trama_core::Redactions;
-use trama_core::redaction::{Origin, Reading, Restorer, Source, Unmatched, has_marker};
+use trama_core::redaction::{
+    MAX_PLACEMENTS, Origin, Placement, Reading, Restorer, Source, Unmatched, Unplaced, has_marker,
+};
 
 /// O arquivo como as tools de arquivo o veem, com a leitura redigida feita só quando um texto do
 /// modelo traz um marcador.
@@ -29,10 +32,49 @@ impl<'a> Markers<'a> {
         }
     }
 
-    /// Um lado de uma edição, cujos marcadores são numerados do primeiro.
-    pub const fn side(&self) -> Side<'_, 'a> {
+    /// Um lado de uma edição, cujos marcadores são numerados do primeiro, na ordem do arquivo.
+    pub fn side(&self) -> Side<'_, 'a> {
+        self.side_at(Placement::default())
+    }
+
+    /// As duas pontas de uma edição para cada posição em que os marcadores dos textos antigos,
+    /// que estavam em `place`, podem cair. Sem marcador nos textos antigos, a ordem do arquivo.
+    pub fn choices(
+        &self,
+        old: &[&str],
+        place: impl FnOnce() -> String,
+    ) -> Result<Vec<Choice<'_, 'a>>, String> {
+        if !old.iter().any(|text| has_marker(text)) {
+            return Ok(vec![self.choice(Placement::default())]);
+        }
+        let placements = self.reading().placements(old).map_err(|unplaced| match unplaced {
+            Unplaced::Unmatched(unmatched) => {
+                unmatched_error(self.redactions, &unmatched, &place())
+            }
+            Unplaced::TooMany => format!(
+                "The markers in {} can stand for more than {MAX_PLACEMENTS} combinations of the \
+                 values the file has under those names; split the edit so each part has fewer \
+                 markers.",
+                place()
+            ),
+        })?;
+        Ok(placements
+            .into_iter()
+            .map(|placement| self.choice(placement))
+            .collect())
+    }
+
+    fn choice(&self, placement: Placement) -> Choice<'_, 'a> {
+        Choice {
+            old: self.side_at(placement.clone()),
+            new: self.side_at(placement),
+        }
+    }
+
+    const fn side_at(&self, placement: Placement) -> Side<'_, 'a> {
         Side {
             markers: self,
+            placement,
             restorer: None,
         }
     }
@@ -43,9 +85,19 @@ impl<'a> Markers<'a> {
     }
 }
 
+/// Uma posição dos marcadores de um trecho antigo, com os dois lados da edição numerados por ela:
+/// o texto novo segue as ocorrências que o antigo escolheu, na mesma ordem.
+pub struct Choice<'m, 'a> {
+    /// O trecho antigo.
+    pub old: Side<'m, 'a>,
+    /// O texto novo.
+    pub new: Side<'m, 'a>,
+}
+
 /// Os textos de um lado de uma edição: o trecho antigo ou o texto novo.
 pub struct Side<'m, 'a> {
     markers: &'m Markers<'a>,
+    placement: Placement,
     restorer: Option<Restorer<'m>>,
 }
 
@@ -61,9 +113,10 @@ impl Side<'_, '_> {
             return Ok(text.to_owned());
         }
         let markers = self.markers;
+        let placement = &self.placement;
         let restorer = self
             .restorer
-            .get_or_insert_with(|| markers.reading().restorer());
+            .get_or_insert_with(|| markers.reading().restorer_at(placement.clone()));
         restorer
             .restore(text)
             .map_err(|unmatched| unmatched_error(markers.redactions, &unmatched, &place()))
