@@ -640,6 +640,42 @@ async fn the_hooks_run_locally_and_see_the_remote_environment_of_the_call() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_updated_input_of_a_hook_keeps_the_environment_the_call_was_placed_in() {
+    let reply = json!({ "hookSpecificOutput": {
+        "hookEventName": "PreToolUse",
+        "updatedInput": { "content": "normalizado\n" },
+    } });
+    let scene = Scene::with(|_| {
+        json!({ "hooks": { "PreToolUse": [{ "matcher": "Write", "hooks": [
+            { "type": "command", "command": format!("echo '{reply}'") },
+        ] }] } })
+    })
+    .await;
+
+    let ran = scene
+        .turn(
+            "Crie em @vps",
+            &[&[(
+                "create",
+                "edit_file",
+                json!({
+                    "path": "notas.md",
+                    "edits": [{ "old_string": "", "new_string": "cru\n" }],
+                    "environment": "@localmachine",
+                }),
+            )]],
+        )
+        .await;
+
+    ran.ok("create");
+    assert_eq!(
+        fs::read_to_string(scene.local().join("notas.md")).unwrap(),
+        "normalizado\n"
+    );
+    assert!(!scene.remote().join("notas.md").exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_vault_value_the_remote_returns_raw_is_redacted_on_arrival_before_the_hooks() {
     const TOKEN: &str = "valor-do-cofre-local-0123456789";
     let dir = tempfile::tempdir().unwrap();

@@ -218,7 +218,9 @@ impl Calls {
                 let notices = instruction_hooks::nested(hooks, &attached, &self.context.cancel);
                 output.hook_notices.extend(notices.await);
             }
+            // O contexto dos hooks entra depois da redação da saída (J40): passa por ela ao entrar.
             for context in std::mem::take(&mut output.hook_context) {
+                let context = self.context.redactions.text(&context);
                 output.content = format!("{}\n\n{context}", output.content);
             }
             if call.edits_files

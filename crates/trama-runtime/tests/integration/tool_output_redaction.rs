@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 use trama_core::ThreadId;
 use trama_hooks::PROMPT_SYSTEM;
+use trama_runtime::TurnEvent;
 use trama_runtime::secrets::SecretName;
 
 const VALUE: &str = "valor-do-cofre-0123456789";
@@ -93,6 +94,12 @@ impl Scene {
     /// Roda um turno em que o modelo pede as chamadas `(id, tool, input)` numa rodada e para.
     /// Devolve a thread e o último request ao modelo.
     async fn turn(&self, calls: &[(&str, &str, Value)]) -> (ThreadId, Value) {
+        let (thread, request, _) = self.turned(calls).await;
+        (thread, request)
+    }
+
+    /// Como [`Scene::turn`], com os eventos do turno.
+    async fn turned(&self, calls: &[(&str, &str, Value)]) -> (ThreadId, Value, Vec<TurnEvent>) {
         let blocks: String = calls
             .iter()
             .enumerate()
@@ -104,7 +111,7 @@ impl Scene {
         self.server.reply(Reply::sse(
             message_start("msg_2", 10) + &text_block(0, &["Pronto."]) + &message_end("end_turn", 1),
         ));
-        let (_, outcome) = finish(self.env.start("Rode as tools").await).await;
+        let (events, outcome) = finish(self.env.start("Rode as tools").await).await;
         let request = self
             .server
             .requests()
@@ -113,7 +120,7 @@ impl Scene {
             .find(|request| !common::server::is_title_request(request) && !of_hook(request))
             .map(common::Recorded::json)
             .unwrap();
-        (outcome.turn.thread_id, request)
+        (outcome.turn.thread_id, request, events)
     }
 
     fn transcript(&self, thread: ThreadId) -> String {
@@ -353,4 +360,40 @@ async fn an_updated_tool_output_with_a_marker_reaches_the_model_and_the_database
     assert_eq!(answer(&request, "toolu_1"), updated);
     let kept = scene.transcript(thread);
     assert!(kept.contains(&updated), "{kept}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_raw_value_in_the_updated_output_or_in_the_context_of_a_hook_enters_redacted() {
+    let scene = Scene::new(FakeServer::new()).await;
+    // Maior que uma página, toda de valores: o corte da página cai dentro de um.
+    let reply = json!({ "hookSpecificOutput": {
+        "hookEventName": "PostToolUse",
+        "updatedToolOutput": VALUE.repeat(2_000),
+        "additionalContext": format!("contexto: {VALUE}"),
+    } });
+    let file = scene.scratch("hook").join("resposta.json");
+    fs::write(&file, reply.to_string()).unwrap();
+    scene.settings(
+        &json!({ "PostToolUse": [{ "matcher": "Bash", "hooks": [
+            { "type": "command", "command": format!("cat '{}'", file.display()) },
+        ] }] }),
+        &json!({}),
+    );
+
+    let (thread, request, events) = scene
+        .turned(&[("toolu_1", "terminal", json!({ "command": "echo oi" }))])
+        .await;
+
+    let shown = answer(&request, "toolu_1");
+    assert!(!leaks(&shown), "{shown}");
+    assert!(shown.contains(&format!("contexto: {MARKER}")), "{shown}");
+    let (_, retained) = shown.split_once("retained as `").unwrap();
+    let (handle, _) = retained.split_once('`').unwrap();
+    let db = scene.env.other_connection();
+    let pages: Vec<String> = (1..)
+        .map_while(|page| db.tool_output_page(thread, handle, page).unwrap())
+        .collect();
+    assert!(pages.len() >= 2, "{pages:?}");
+    assert!(pages.iter().all(|page| !leaks(page)), "{pages:?}");
+    assert!(!leaks(&format!("{events:?}")));
 }
