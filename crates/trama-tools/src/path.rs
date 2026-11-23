@@ -221,6 +221,13 @@ pub fn resolve(root: &Path, path: &str) -> Result<Resolved, String> {
 /// [`resolve`]; a que falta fica como foi pedida. Um caminho com `.git` ou `.jj`, no pedido ou no
 /// real, é recusado.
 pub fn writable(root: &Path, path: &str) -> Result<Resolved, String> {
+    // Um marcador num caminho não volta ao valor (J38): gravar com ele criaria outro arquivo.
+    if trama_core::redaction::has_marker(path) {
+        return Err(format!(
+            "`{path}` has a redaction marker, and a path cannot be restored from one, so nothing \
+             was written. Write the path without the marker."
+        ));
+    }
     let resolved_root = resolve(root, ".")?;
     let root = resolved_root.root;
     let lexical = normalized(&root.join(path));

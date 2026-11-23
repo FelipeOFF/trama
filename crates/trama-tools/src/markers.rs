@@ -138,14 +138,16 @@ fn unmatched_error(redactions: &Redactions, unmatched: &Unmatched, place: &str) 
     };
     format!(
         "`{marker}` in {place} is a redacted value that has no match in the file as it is now, \
-         so the edit would write the marker instead of the value. Copy each marker only to where \
-         the file has it, without changing its order. {hint}"
+         so the edit would write the marker instead of the value. Copy each marker from a read \
+         of the file: a marker the file does not have under that name, or more markers than the \
+         file has, cannot be restored. {hint}"
     )
 }
 
 /// Como um comando obtém o valor com nome sozinho, pela origem dele.
 fn named_hint(name: &str, source: Source, file: Option<&Path>) -> String {
-    let is_mise = file.is_some_and(|file| file.file_name().is_some_and(|name| name == "mise.toml"));
+    let is_mise = file.is_some_and(crate::sources::is_mise);
+    let quoted = file.map(|file| shell_quoted(&file.display().to_string()));
     let file = file.map(Path::display);
     match (source, file) {
         (Source::Vault, _) => format!(
@@ -162,7 +164,8 @@ fn named_hint(name: &str, source: Source, file: Option<&Path>) -> String {
         ),
         (Source::Checkout, Some(file)) => format!(
             "`{name}` comes from `{file}`: a command gets it by loading that file, as in \
-             `set -a; source {file}; set +a`."
+             `set -a; source {}; set +a`.",
+            quoted.unwrap_or_default()
         ),
         (Source::CredentialFiles, Some(file)) => format!(
             "`{name}` comes from `{file}`: the CLI that reads that file gets it on its own."
@@ -170,5 +173,39 @@ fn named_hint(name: &str, source: Source, file: Option<&Path>) -> String {
         (Source::Checkout | Source::CredentialFiles, None) => {
             format!("`{name}` comes from a file of the checkout or of the home.")
         }
+    }
+}
+
+/// O texto entre aspas simples do shell, com cada aspa simples dele escapada.
+fn shell_quoted(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "'\\''"))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use trama_core::redaction::Source;
+
+    use super::named_hint;
+
+    #[test]
+    fn the_source_hint_quotes_the_path_and_tells_mise_apart_by_the_reader() {
+        let dotenv = named_hint(
+            "TOKEN",
+            Source::Checkout,
+            Some(Path::new("/Meus Projetos/app's/.env")),
+        );
+        let mise = named_hint(
+            "TOKEN",
+            Source::Checkout,
+            Some(Path::new("/Meus Projetos/app/mise.toml")),
+        );
+
+        assert!(
+            dotenv.contains("`set -a; source '/Meus Projetos/app'\\''s/.env'; set +a`"),
+            "{dotenv}"
+        );
+        assert!(mise.contains("mise exec"), "{mise}");
     }
 }

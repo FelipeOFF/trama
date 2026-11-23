@@ -204,3 +204,15 @@ fn writing_refuses_a_fifo_even_when_a_reader_is_connected() {
     assert!(error.to_string().contains("regular files"), "{error}");
     assert_eq!(fs::read_dir(&checkout.root).unwrap().count(), 1);
 }
+
+#[test]
+fn a_path_with_a_redaction_marker_is_refused_before_anything_is_written() {
+    let checkout = Checkout::new();
+
+    for path in ["[redacted:API_TOKEN].txt", "dir/[redacted]/a.txt"] {
+        let error = writable(&checkout.root, path).unwrap_err();
+
+        assert!(error.contains("redaction marker"), "{error}");
+    }
+    assert!(writable(&checkout.root, "redacted.txt").is_ok());
+}

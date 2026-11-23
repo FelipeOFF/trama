@@ -180,7 +180,10 @@ fn change(section: Section, context: &Context) -> Result<Change, String> {
             let file = path::writable(&context.root, &path)?;
             let current = read(&file, &path)?;
             let chunks = restored(&Markers::new(&context.redactions, &current), &path, &chunks)?;
-            let text = patch::apply_choosing(&path, &current, &chunks)?;
+            // Os trechos já trazem os valores no lugar dos marcadores: um erro que cita uma linha
+            // deles, como o `@@` que não casa, sai redigido pela própria tool.
+            let text = patch::apply_choosing(&path, &current, &chunks)
+                .map_err(|error| context.redactions.text(&error).into_owned())?;
             if to.is_none() && text == current {
                 return Err(format!("The patch leaves `{path}` unchanged."));
             }
@@ -296,3 +299,7 @@ fn line(change: &Change) -> String {
         Change::Move { file, to, .. } => format!("R {} -> {}", shown(file), shown(to)),
     }
 }
+
+#[cfg(test)]
+#[path = "apply_patch_tests.rs"]
+mod tests;

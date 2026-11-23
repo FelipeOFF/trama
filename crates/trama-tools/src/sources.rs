@@ -157,10 +157,15 @@ fn is_checkout_file(path: &Path) -> bool {
         .is_some_and(|name| name == ".env" || name.starts_with(".env.") || name == MISE)
 }
 
+/// Se o arquivo do checkout é o do mise, de onde vem a tabela `[env]`, e não um `.env`.
+pub fn is_mise(file: &Path) -> bool {
+    file.file_name().is_some_and(|name| name == MISE)
+}
+
 /// Os valores com nome de segredo do arquivo do checkout. Um `mise.toml` que não se lê fica de
 /// fora inteiro; de um `.env`, entram as linhas que se leem.
 fn parse_checkout_file(file: &Path, text: &str) -> Vec<(String, String)> {
-    let values = if file.file_name().is_some_and(|name| name == MISE) {
+    let values = if is_mise(file) {
         mise_env(text).unwrap_or_default()
     } else {
         dotenv::readable(text)
