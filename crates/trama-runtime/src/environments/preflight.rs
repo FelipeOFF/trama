@@ -254,13 +254,18 @@ impl Runtime {
         Ok(())
     }
 
-    /// As variáveis do processo, para o git local.
+    /// As variáveis do processo para o git local, sem as `GIT_*`: uma `GIT_DIR` ou
+    /// `GIT_WORK_TREE` exportada apontaria a leitura para outro repositório, como já se isola no
+    /// `trama-sync`.
     fn local_git_env(&self) -> Vec<(OsString, OsString)> {
         self.inner
             .env_vars
             .list()
             .into_iter()
             .map(|(name, value)| (name.into(), value.into()))
+            .filter(|(name, _): &(OsString, OsString)| {
+                !name.as_encoded_bytes().starts_with(b"GIT_")
+            })
             .collect()
     }
 }

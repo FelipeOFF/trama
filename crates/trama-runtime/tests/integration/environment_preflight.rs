@@ -91,12 +91,28 @@ impl Scene {
     }
 
     async fn with(vps: &Value, binaries: impl FnOnce(Options) -> Options) -> Self {
+        Self::with_vars(vps, binaries, &[]).await
+    }
+
+    async fn with_vars(
+        vps: &Value,
+        binaries: impl FnOnce(Options) -> Options,
+        extra: &[(&str, &str)],
+    ) -> Self {
         let server = TestServer::start().await;
         let dir = tempfile::tempdir().unwrap();
         let fakes = Fakes::install(dir.path());
         let path = fakes.path().into_string().unwrap();
+        let extra: Vec<(String, String)> = extra
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+            .collect();
         let env = Env::with(&server, move |options| {
-            binaries(options.with_env_vars([("PATH", path)]))
+            let vars = extra
+                .iter()
+                .map(|(name, value)| (name.clone(), value.clone()))
+                .chain([("PATH".to_owned(), path.clone())]);
+            binaries(options.with_env_vars(vars))
         })
         .await;
         fs::write(
@@ -385,6 +401,40 @@ async fn a_path_changed_in_the_settings_counts_in_the_next_check_without_restart
     let error = scene.refused(checkout, "Olhe @vps").await;
 
     assert!(error.contains(&elsewhere.display().to_string()), "{error}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_git_variable_of_the_process_does_not_divert_the_local_repository_read() {
+    let scene = Scene::with_vars(
+        &json!({ "kind": "ssh", "destination": "ana@vps" }),
+        |options| options.with_remote_binaries(fakes::remote_binaries()),
+        &[("GIT_DIR", "/definitivamente/outro")],
+    )
+    .await;
+    repository(
+        &scene.env.project(),
+        "main",
+        "git@github.com:org/app.git",
+        "igual\n",
+    );
+    git(
+        scene.fakes.remote_home().as_path(),
+        &[
+            "clone",
+            "-q",
+            &scene.env.project().display().to_string(),
+            "app",
+        ],
+    );
+    git(
+        &scene.remote(),
+        &["remote", "set-url", "origin", "https://github.com/org/app"],
+    );
+    let checkout = scene.ready().await;
+
+    let events = scene.turn(checkout, "Olhe @vps").await.unwrap();
+
+    assert!(notices(&events).is_empty(), "{events:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
