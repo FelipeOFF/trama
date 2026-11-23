@@ -17,6 +17,7 @@ mod merge;
 mod model_effort;
 mod mounts;
 mod open;
+mod open_turns;
 mod packs;
 mod queue;
 mod repositories;
