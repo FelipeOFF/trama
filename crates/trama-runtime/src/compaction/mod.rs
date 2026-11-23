@@ -629,3 +629,7 @@ async fn record(
     context.notify(TurnEvent::Compacted { method });
     Ok(marker)
 }
+
+#[cfg(test)]
+#[path = "long_context_tests.rs"]
+mod long_context_tests;
