@@ -1,7 +1,8 @@
 //! A busca de tools MCP (I26): até 20 resultados em Markdown, agrupados por servidor, com o schema
 //! completo só nos primeiros, como na referência. A busca espera os servidores que ainda
-//! conectam, até o prazo de conexão, e diz quais ainda conectavam e quais ficaram indisponíveis. Quando um dos servidores buscados oferece resources, as duas tools de resources
-//! entram na busca, numa seção própria (I45).
+//! conectam, até o prazo de conexão, e diz quais ainda conectavam e quais ficaram indisponíveis.
+//! Quando um dos servidores buscados oferece resources, as duas tools de resources entram na
+//! busca, numa seção própria (I45).
 
 use std::fmt::Write;
 use std::sync::Arc;
