@@ -265,6 +265,7 @@ pub async fn record_agent_turn(
         model_provider: agent_model_vendor(&access, &model),
         access_provider: access,
         model,
+        session_id,
         requests,
         cost,
         requested_at: now,

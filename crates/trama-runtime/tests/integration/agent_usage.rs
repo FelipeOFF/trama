@@ -351,7 +351,7 @@ async fn clearing_the_usage_keeps_the_session_base() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn tokens_without_a_reported_cost_are_priced_as_an_estimate_and_a_reported_cost_wins() {
+async fn tokens_without_a_reported_cost_are_a_provisional_estimate_until_the_next_reported_cost() {
     let server = TestServer::start().await;
     let script = turn(opened(), &[], meta(&[("claude-opus-5-5", 1_000_000, 0)]));
     let script = turn(
@@ -395,17 +395,34 @@ async fn tokens_without_a_reported_cost_are_priced_as_an_estimate_and_a_reported
         costs(&estimated),
         [(4.0, vec![CostQuality::Estimate, CostQuality::SettingsPrice])]
     );
-    assert_eq!(
-        costs(&reported),
-        [(
-            6.0,
-            vec![
-                CostQuality::Estimate,
-                CostQuality::SettingsPrice,
-                CostQuality::AgentReported
-            ]
-        )]
-    );
+    // O acumulado de 2 que o agente informou no segundo turno já cobre o primeiro: ele substitui
+    // a estimativa provisória, e o período soma o que o agente cobrou, sem contar duas vezes.
+    assert_eq!(costs(&reported), [(2.0, vec![CostQuality::AgentReported])]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_that_never_reports_a_cost_keeps_the_estimate_of_each_turn() {
+    let server = TestServer::start().await;
+    let script = turn(opened(), &[], meta(&[("claude-opus-5-5", 1_000_000, 0)]));
+    let script = turn(script, &[], meta(&[("claude-opus-5-5", 500_000, 0)]));
+    let fake = FakeAgent::new([script]);
+    let env = env(&server, &fake).await;
+    let settings = json!({ "models": { "claude-agent/claude-opus-5-5": { "pricing": {
+        "input": 4, "output": 10,
+    } } } });
+    std::fs::write(env.runtime.instance().settings(), settings.to_string()).unwrap();
+    let thread = first_turn(&env).await;
+    next_turn(&env.runtime, thread).await;
+
+    let report = env
+        .runtime
+        .usage_report(1, UsageGrouping::Model)
+        .await
+        .unwrap();
+
+    // Um milhão e meio de tokens de entrada a 4 por milhão.
+    let costs: Vec<f64> = report.total.costs.iter().map(|cost| cost.amount).collect();
+    assert_eq!(costs, [6.0]);
 }
 
 #[tokio::test(flavor = "multi_thread")]

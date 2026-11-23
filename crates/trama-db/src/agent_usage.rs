@@ -1,12 +1,14 @@
 //! O uso dos turnos de agente ACP (J25, J43): os tokens que o agente informou, gravados como
 //! requests, e o custo, que é o acumulado da sessão. Cada turno grava a diferença entre o acumulado
-//! e a base da sessão naquela moeda, e a base passa a ser o acumulado.
+//! e a base da sessão naquela moeda, e a base passa a ser o acumulado. Os tokens de um turno sem
+//! custo são uma estimativa provisória: o próximo acumulado da sessão já os cobre, e eles passam
+//! para a moeda dele.
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use trama_core::{PricingTier, Purpose, ThreadId, Timestamp, TurnId};
 
 use crate::compactions::compactions_without_usage_in;
-use crate::stored::non_negative;
+use crate::stored::{non_negative, parse};
 use crate::usage::{
     DayAddition, RawDaily, UsageState, add_to_day, daily_from, read_daily, record_in, state_of,
 };
@@ -34,6 +36,8 @@ pub struct AgentTurnUsage {
     pub model_provider: String,
     /// O modelo do turno, sem o sufixo `[...]`, que leva o custo.
     pub model: String,
+    /// A sessão ACP do turno.
+    pub session_id: String,
     /// Os tokens informados, um request por modelo.
     pub requests: Vec<RequestUsage>,
     /// O custo acumulado da sessão, quando o agente informou um no turno.
@@ -129,6 +133,139 @@ fn record_cost(
         },
     )?;
     Ok(amount)
+}
+
+/// Guarda os requests de um turno sem custo como a estimativa provisória da sessão dele.
+fn hold_provisional(
+    tx: &Transaction<'_>,
+    usage: &AgentTurnUsage,
+    requests: &[i64],
+) -> Result<(), DbError> {
+    let mut statement = tx.prepare(
+        "INSERT INTO agent_provisional_usage (request_id, thread_id, session_id)
+         VALUES (?1, ?2, ?3)",
+    )?;
+    for request in requests {
+        statement.execute(params![
+            request,
+            usage.thread.as_bytes().to_vec(),
+            usage.session_id
+        ])?;
+    }
+    Ok(())
+}
+
+/// Uma linha da tabela diária que a estimativa provisória de uma sessão soma.
+struct Provisional {
+    local_day: String,
+    access_provider: String,
+    model_provider: String,
+    model: String,
+    purpose: String,
+    pricing_tier: String,
+    requests: i64,
+    counts: [i64; 5],
+    cache_write_requests: i64,
+}
+
+/// Passa a estimativa provisória da sessão para a moeda do custo que a cobre (J43): os registros
+/// dela saem da moeda vazia, na tabela de requests e na diária, e deixam de ser precificados.
+fn settle_provisional(
+    tx: &Transaction<'_>,
+    usage: &AgentTurnUsage,
+    currency: &str,
+) -> Result<(), DbError> {
+    let thread = usage.thread.as_bytes().to_vec();
+    let held = "SELECT request_id FROM agent_provisional_usage
+                WHERE thread_id = ?1 AND session_id = ?2";
+    let groups: Vec<Provisional> = {
+        let mut statement = tx.prepare(&format!(
+            "SELECT local_day, access_provider, model_provider, model, purpose, pricing_tier,
+                    count(*), sum(input_tokens), sum(output_tokens), sum(cache_read_tokens),
+                    sum(cache_write_5m_tokens), sum(cache_write_1h_tokens),
+                    sum(cache_write_5m_tokens + cache_write_1h_tokens > 0)
+             FROM request_usage WHERE currency = '' AND id IN ({held})
+             GROUP BY local_day, access_provider, model_provider, model, purpose, pricing_tier"
+        ))?;
+        let rows = statement.query_map(params![thread, usage.session_id], |row| {
+            Ok(Provisional {
+                local_day: row.get(0)?,
+                access_provider: row.get(1)?,
+                model_provider: row.get(2)?,
+                model: row.get(3)?,
+                purpose: row.get(4)?,
+                pricing_tier: row.get(5)?,
+                requests: row.get(6)?,
+                counts: [
+                    row.get(7)?,
+                    row.get(8)?,
+                    row.get(9)?,
+                    row.get(10)?,
+                    row.get(11)?,
+                ],
+                cache_write_requests: row.get(12)?,
+            })
+        })?;
+        rows.collect::<Result<_, _>>()?
+    };
+    for group in &groups {
+        tx.execute(
+            "UPDATE usage_daily SET request_count = request_count - ?7,
+                 input_tokens = input_tokens - ?8, output_tokens = output_tokens - ?9,
+                 cache_read_tokens = cache_read_tokens - ?10,
+                 cache_write_5m_tokens = cache_write_5m_tokens - ?11,
+                 cache_write_1h_tokens = cache_write_1h_tokens - ?12,
+                 cache_write_requests = cache_write_requests - ?13
+             WHERE local_day = ?1 AND access_provider = ?2 AND model_provider = ?3 AND model = ?4
+               AND purpose = ?5 AND pricing_tier = ?6 AND currency = ''",
+            params![
+                group.local_day,
+                group.access_provider,
+                group.model_provider,
+                group.model,
+                group.purpose,
+                group.pricing_tier,
+                group.requests,
+                group.counts[0],
+                group.counts[1],
+                group.counts[2],
+                group.counts[3],
+                group.counts[4],
+                group.cache_write_requests,
+            ],
+        )?;
+        add_to_day(
+            tx,
+            &DayAddition {
+                local_day: &group.local_day,
+                access_provider: &group.access_provider,
+                model_provider: &group.model_provider,
+                model: &group.model,
+                purpose: parse("request_usage.purpose", &group.purpose)?,
+                pricing_tier: parse("request_usage.pricing_tier", &group.pricing_tier)?,
+                currency,
+                acp_agent: true,
+                requests: group.requests,
+                counts: group.counts,
+                cache_write_requests: group.cache_write_requests,
+                reported_cost: None,
+            },
+        )?;
+    }
+    tx.execute(
+        "DELETE FROM usage_daily
+         WHERE currency = '' AND request_count = 0 AND reported_cost IS NULL",
+        [],
+    )?;
+    tx.execute(
+        &format!("UPDATE request_usage SET currency = ?3 WHERE currency = '' AND id IN ({held})"),
+        params![thread, usage.session_id, currency],
+    )?;
+    tx.execute(
+        "DELETE FROM agent_provisional_usage WHERE thread_id = ?1 AND session_id = ?2",
+        params![thread, usage.session_id],
+    )?;
+    Ok(())
 }
 
 /// As linhas somadas dos requests e do custo dos agentes, por thread, a partir do dia local `?1`,
@@ -270,21 +407,27 @@ pub struct UsageSnapshot {
 impl Db {
     /// Grava o uso de um turno de agente numa transação só: os tokens como requests, somados no
     /// dia; a diferença do custo acumulado da sessão, somada no dia na moeda do agente; e, sem
-    /// nada informado, a marca de turno sem uso. Devolve a diferença do custo gravada.
+    /// nada informado, a marca de turno sem uso. Sem custo, os tokens ficam como a estimativa
+    /// provisória da sessão; com custo, a estimativa provisória dos turnos anteriores da sessão
+    /// passa para a moeda dele, que já os cobre (J43). Devolve a diferença do custo gravada.
     pub fn record_agent_turn(&mut self, usage: &AgentTurnUsage) -> Result<Option<f64>, DbError> {
         self.write(|tx, _| {
             let currency = usage
                 .cost
                 .as_ref()
                 .map_or("", |cost| cost.currency.as_str());
-            for request in &usage.requests {
-                record_in(tx, request, currency, true)?;
-            }
-            let amount = usage
-                .cost
-                .as_ref()
-                .map(|cost| record_cost(tx, usage, cost))
-                .transpose()?;
+            let requests = usage
+                .requests
+                .iter()
+                .map(|request| record_in(tx, request, currency, true))
+                .collect::<Result<Vec<_>, _>>()?;
+            let amount = if let Some(cost) = &usage.cost {
+                settle_provisional(tx, usage, &cost.currency)?;
+                Some(record_cost(tx, usage, cost)?)
+            } else {
+                hold_provisional(tx, usage, &requests)?;
+                None
+            };
             if usage.requests.is_empty() && usage.cost.is_none() {
                 tx.execute(
                     "UPDATE turns SET agent_without_usage = 1 WHERE id = ?1",

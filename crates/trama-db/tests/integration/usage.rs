@@ -239,6 +239,7 @@ fn upgrading_from_version_twenty_starts_the_tracking_empty_and_keeps_the_old_usa
          ALTER TABLE turns DROP COLUMN cache_write_1h_tokens;
          ALTER TABLE turns DROP COLUMN cache_write_5m_tokens;
          DROP TABLE tool_environments;
+         DROP TABLE agent_provisional_usage;
          DROP TABLE agent_cost_baselines;
          DROP TABLE agent_turn_costs;
          ALTER TABLE turns DROP COLUMN agent_without_usage;
@@ -359,6 +360,7 @@ fn upgrading_from_version_twenty_three_keeps_the_records_without_a_cache_print()
          ALTER TABLE request_usage DROP COLUMN acp_agent;
          DROP INDEX request_usage_day;
          DROP TABLE tool_environments;
+         DROP TABLE agent_provisional_usage;
          DROP TABLE agent_cost_baselines;
          DROP TABLE agent_turn_costs;
          ALTER TABLE turns DROP COLUMN agent_without_usage;
@@ -437,6 +439,7 @@ fn the_snapshot_of_a_thread_counts_only_its_own_gaps() {
             access_provider: "claude-agent".to_owned(),
             model_provider: "anthropic".to_owned(),
             model: "claude-opus-5-5".to_owned(),
+            session_id: "sess-1".to_owned(),
             requests: Vec::new(),
             cost: None,
             requested_at: START,

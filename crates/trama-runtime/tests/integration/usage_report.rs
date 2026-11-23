@@ -327,6 +327,7 @@ async fn the_tokens_of_an_agent_outside_the_instance_settings_stay_an_estimate()
             access_provider: "meu-agente".to_owned(),
             model_provider: "anthropic".to_owned(),
             model: "claude-opus-5-5".to_owned(),
+            session_id: "sess-1".to_owned(),
             requests: vec![tokens],
             cost: None,
             requested_at: START,

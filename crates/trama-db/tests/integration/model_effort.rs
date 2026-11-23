@@ -52,6 +52,7 @@ fn upgrading_from_version_eight_keeps_turns_and_adds_the_pending_migrations() {
     let conn = rusqlite::Connection::open(env.db_path()).unwrap();
     conn.execute_batch(
         "DROP TABLE tool_environments;
+         DROP TABLE agent_provisional_usage;
          DROP TABLE agent_cost_baselines;
          DROP TABLE agent_turn_costs;
          ALTER TABLE turns DROP COLUMN agent_without_usage;
@@ -123,7 +124,8 @@ fn upgrading_from_version_eight_keeps_turns_and_adds_the_pending_migrations() {
             (24, "cache_prints".to_owned()),
             (25, "turn_environments".to_owned()),
             (26, "agent_usage".to_owned()),
-            (27, "usage_review".to_owned())
+            (27, "usage_review".to_owned()),
+            (28, "agent_provisional_usage".to_owned()),
         ]
     );
 }
