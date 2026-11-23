@@ -81,6 +81,21 @@ async fn a_login_that_fails_falls_back_to_the_session_environment_with_a_warning
 }
 
 #[tokio::test]
+async fn a_login_past_the_timeout_of_the_initialize_falls_back_to_the_session_environment() {
+    let fixture = Fixture::new();
+    fixture.hang_login();
+    let mut remote = fixture.spawn_with(&[("SESSION_MARK", "da-sessao")]);
+    let mut params = fixture.params();
+    params["login_timeout_secs"] = serde_json::json!(1);
+
+    let result = remote.call("initialize", params).await;
+
+    assert_eq!(result["environment"], "session", "{result}");
+    let warning = result["warning"].as_str().unwrap();
+    assert!(warning.contains("não terminou em 1 s"), "{warning}");
+}
+
+#[tokio::test]
 async fn a_login_that_prints_no_variable_falls_back_to_the_session_environment() {
     let fixture = Fixture::new();
     fixture.login_output("bem-vindo ao servidor\n");

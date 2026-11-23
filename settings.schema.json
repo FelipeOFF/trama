@@ -582,6 +582,27 @@
           "x-form": "uma duração como `10m`, `1h30m` ou `0`, com as unidades `s`, `m`, `h`, `d` e `w`",
           "default": "10m",
           "description": "Quanto a conexão mestra do ambiente SSH fica aberta depois do último uso, como o `ControlPersist` do `ssh`, para o próximo processo do Trama não repetir a autenticação; `0` fecha a mestra quando o processo do Trama termina."
+        },
+        "login_timeout": {
+          "type": ["string", "null"],
+          "pattern": "^[0-9]*[1-9][0-9]*[smhdw]([0-9]+[smhdw])*$",
+          "x-form": "uma duração maior que zero, como `30s`, `1m30s` ou `2m`, com as unidades `s`, `m`, `h`, `d` e `w`",
+          "default": "30s",
+          "description": "Quanto o shell de login do ambiente SSH tem para imprimir o ambiente dos comandos (`$SHELL -lc env`) na abertura da sessão com o `trama-remote`. Passado o prazo, os comandos usam o ambiente da sessão SSH, com um aviso. Vale na próxima conexão."
+        },
+        "connect_timeout": {
+          "type": ["string", "null"],
+          "pattern": "^[0-9]*[1-9][0-9]*[smhdw]([0-9]+[smhdw])*$",
+          "x-form": "uma duração maior que zero, como `15s` ou `1m`, com as unidades `s`, `m`, `h`, `d` e `w`",
+          "default": "15s",
+          "description": "Em quanto tempo uma conexão SSH com um host que não responde falha, como o `ConnectTimeout` do `ssh`: a conferência antes do turno falha, e uma reconexão no meio do turno desiste. Vale na próxima conexão."
+        },
+        "keepalive_interval": {
+          "type": ["string", "null"],
+          "pattern": "^[0-9]*[1-9][0-9]*[smhdw]([0-9]+[smhdw])*$",
+          "x-form": "uma duração maior que zero, como `15s` ou `1m`, com as unidades `s`, `m`, `h`, `d` e `w`",
+          "default": "15s",
+          "description": "De quanto em quanto tempo a conexão mestra SSH confere que o host ainda responde, como o `ServerAliveInterval` do `ssh`. Três conferências sem resposta derrubam a mestra, o que fecha as sessões dela e leva à reconexão. Vale na próxima conexão mestra."
         }
       }
     },

@@ -2,8 +2,9 @@
 //! instância e a chave do host lida sem autenticação.
 
 use std::os::unix::fs::PermissionsExt;
+use std::time::Duration;
 
-use trama_environments::{Auth, Error, HostKey, Target, Transport};
+use trama_environments::{Auth, Error, HostKey, SshTiming, Target, Transport};
 
 use crate::common::fakes::{OTHER_HOST_KEY, hex};
 use crate::common::xprotect;
@@ -49,6 +50,35 @@ async fn every_connection_uses_the_system_ssh_without_a_config_file_and_with_the
             call.cwd.canonicalize().unwrap(),
             remote.state().canonicalize().unwrap()
         );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_connect_timeout_and_the_keepalive_interval_come_from_the_transport_settings() {
+    let remote = Remote::new();
+    remote.accept();
+    let mut settings = remote.settings(
+        Target::Ssh {
+            destination: "ana@vps".to_owned(),
+            persist: "10m".to_owned(),
+        },
+        Auth::Default,
+        Some(Remote::accepted()),
+    );
+    settings.timing = SshTiming {
+        connect_timeout: Duration::from_secs(7),
+        keepalive_interval: Duration::from_secs(90),
+    };
+    let transport = Transport::new(settings).unwrap();
+
+    transport.run("o teste", "echo oi", None).await.unwrap();
+
+    let calls = remote.fakes.calls("ssh");
+    assert!(!calls.is_empty());
+    for call in &calls {
+        assert_eq!(call.option("ConnectTimeout").as_deref(), Some("7"));
+        assert_eq!(call.option("ServerAliveInterval").as_deref(), Some("90"));
+        assert_eq!(call.option("ServerAliveCountMax").as_deref(), Some("3"));
     }
 }
 

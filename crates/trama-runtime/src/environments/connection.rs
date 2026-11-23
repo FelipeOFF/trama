@@ -14,7 +14,8 @@ use std::sync::Arc;
 
 use tokio::sync::Mutex;
 use trama_environments::{
-    Auth, Client, HostKey, Platform, Target, Transport, TransportSettings, write_known_hosts,
+    Auth, Client, HostKey, Platform, SshTiming, Target, Transport, TransportSettings,
+    write_known_hosts,
 };
 use trama_remote_protocol::{EnvironmentKind as RemoteKind, InitializeParams, PROTOCOL_VERSION};
 
@@ -418,6 +419,10 @@ impl Runtime {
             state_dir: self.inner.instance.dir().join(STATE_DIR),
             search_path: self.inner.remotes.path.clone(),
             auth,
+            timing: SshTiming {
+                connect_timeout: environment.connect_timeout,
+                keepalive_interval: environment.keepalive_interval,
+            },
             host_key: environment.host_key.as_deref().and_then(HostKey::from_line),
         })?)
     }
@@ -496,6 +501,7 @@ impl Runtime {
             repositories: Vec::new(),
             redaction,
             env: environment.env.clone(),
+            login_timeout_secs: Some(environment.login_timeout.as_secs()),
         })
     }
 }

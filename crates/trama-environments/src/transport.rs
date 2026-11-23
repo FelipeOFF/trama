@@ -7,6 +7,7 @@ use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
+use std::time::Duration;
 
 use tokio::io::AsyncWriteExt;
 use tokio::process::{Child, Command};
@@ -66,6 +67,26 @@ impl fmt::Debug for Auth {
     }
 }
 
+/// Os prazos do `ssh` de um ambiente (`environments.<nome>.connect_timeout` e
+/// `environments.<nome>.keepalive_interval`). O padrão é o das settings: 15 s e 15 s.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SshTiming {
+    /// Em quanto tempo uma conexão com um host que não responde falha.
+    pub connect_timeout: Duration,
+    /// De quanto em quanto tempo a mestra confere que o host ainda responde; três conferências sem
+    /// resposta a derrubam.
+    pub keepalive_interval: Duration,
+}
+
+impl Default for SshTiming {
+    fn default() -> Self {
+        Self {
+            connect_timeout: Duration::from_secs(15),
+            keepalive_interval: Duration::from_secs(15),
+        }
+    }
+}
+
 /// O que o transporte de um ambiente precisa.
 #[derive(Debug, Clone)]
 pub struct TransportSettings {
@@ -80,6 +101,8 @@ pub struct TransportSettings {
     pub auth: Auth,
     /// A chave do host aceita no `trama env test`.
     pub host_key: Option<HostKey>,
+    /// Os prazos do `ssh`, num ambiente SSH.
+    pub timing: SshTiming,
 }
 
 /// O transporte até um ambiente. Num ambiente SSH, guarda a conexão mestra que este processo abriu.

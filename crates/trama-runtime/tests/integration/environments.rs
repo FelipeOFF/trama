@@ -11,6 +11,7 @@ use crate::common;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use common::anthropic::{message_end, message_start, text_block};
 use common::{Env, Reply, TestServer, finish, tool_use_block, without_agent};
@@ -113,6 +114,21 @@ fn a_kind_outside_the_list_or_a_duration_that_does_not_hold_refuses_the_file() {
         (
             json!({ "kind": "ssh", "connection_persist": "10" }),
             "environments.x.connection_persist",
+            "uma duração",
+        ),
+        (
+            json!({ "kind": "ssh", "login_timeout": "30" }),
+            "environments.x.login_timeout",
+            "uma duração",
+        ),
+        (
+            json!({ "kind": "ssh", "connect_timeout": "0s" }),
+            "environments.x.connect_timeout",
+            "uma duração",
+        ),
+        (
+            json!({ "kind": "ssh", "keepalive_interval": "15 s" }),
+            "environments.x.keepalive_interval",
             "uma duração",
         ),
         (
@@ -295,6 +311,9 @@ async fn an_environment_declared_in_the_workspace_takes_its_path_from_the_instan
     );
     assert_eq!(vps.path.as_deref(), Some("/srv/app"));
     assert_eq!(vps.connection_persist, "10m");
+    assert_eq!(vps.login_timeout, Duration::from_secs(30));
+    assert_eq!(vps.connect_timeout, Duration::from_secs(15));
+    assert_eq!(vps.keepalive_interval, Duration::from_secs(15));
     assert_eq!(vps.file.as_deref(), Some(workspace_file(&env).as_path()));
     let app = found.named("app").unwrap();
     assert_eq!(app.location.target(), Some("app-1"));

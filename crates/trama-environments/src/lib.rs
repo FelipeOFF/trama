@@ -30,4 +30,4 @@ pub use host_key::{HostKey, KNOWN_HOSTS, write_known_hosts};
 pub use install::{Installed, install, local_sha256};
 pub use platform::Platform;
 pub use session::Session;
-pub use transport::{Auth, Target, Transport, TransportSettings};
+pub use transport::{Auth, SshTiming, Target, Transport, TransportSettings};

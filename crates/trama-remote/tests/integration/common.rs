@@ -24,13 +24,14 @@ mod xprotect;
 pub const PATIENCE: Duration = Duration::from_secs(60);
 
 /// O shell de login falso: no `-lc env`, imprime o ambiente de login do arquivo `login-env` ao
-/// lado dele e grava os argumentos em `login-args`; com um `login-fails` ao lado, falha. O mesmo
-/// texto para todo teste, para o lançador do `XProtect`.
+/// lado dele e grava os argumentos em `login-args`; com um `login-fails` ao lado, falha, e com um
+/// `login-hangs`, não termina. O mesmo texto para todo teste, para o lançador do `XProtect`.
 const FAKE_SHELL: &str = "#!/bin/sh\n\
 dir=$(dirname \"$0\")\n\
 printf '%s\\n' \"$@\" > \"$dir/login-args\"\n\
 env > \"$dir/login-shell-env\"\n\
 if [ -f \"$dir/login-fails\" ]; then echo 'profile broken' >&2; exit 3; fi\n\
+if [ -f \"$dir/login-hangs\" ]; then exec /bin/sleep 600; fi\n\
 exec /bin/cat \"$dir/login-env\"\n";
 
 /// Um checkout, um HOME e o shell de login falso, numa pasta temporária.
@@ -89,6 +90,11 @@ impl Fixture {
     /// Faz o login falhar.
     pub fn break_login(&self) {
         fs::write(self.shell_dir().join("login-fails"), "").unwrap();
+    }
+
+    /// Faz o login não terminar.
+    pub fn hang_login(&self) {
+        fs::write(self.shell_dir().join("login-hangs"), "").unwrap();
     }
 
     /// Os argumentos com que o cliente rodou o shell de login, um por linha.

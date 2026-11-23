@@ -3,7 +3,9 @@
 use std::path::PathBuf;
 
 use tempfile::TempDir;
-use trama_environments::{Auth, HostKey, Target, Transport, TransportSettings, write_known_hosts};
+use trama_environments::{
+    Auth, HostKey, SshTiming, Target, Transport, TransportSettings, write_known_hosts,
+};
 
 use crate::common::fakes::{Fakes, HOST_KEY};
 
@@ -51,6 +53,7 @@ impl Remote {
             search_path: Some(self.fakes.path()),
             auth,
             host_key,
+            timing: SshTiming::default(),
         }
     }
 

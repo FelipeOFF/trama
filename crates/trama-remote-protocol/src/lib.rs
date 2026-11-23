@@ -161,6 +161,10 @@ pub struct InitializeParams {
     /// na redação, com o nome da variável, e ficam só na memória do cliente (J29).
     #[serde(default)]
     pub env: BTreeMap<String, String>,
+    /// Quantos segundos o shell de login tem para imprimir o ambiente
+    /// (`environments.<nome>.login_timeout`); sem ele, 30.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub login_timeout_secs: Option<u64>,
 }
 
 // Os valores de `env` vêm do cofre: o Debug mostra só os nomes, e o que o carrega, como o cliente
@@ -176,6 +180,7 @@ impl std::fmt::Debug for InitializeParams {
             .field("repositories", &self.repositories)
             .field("redaction", &self.redaction)
             .field("env", &env)
+            .field("login_timeout_secs", &self.login_timeout_secs)
             .finish()
     }
 }
@@ -371,6 +376,7 @@ mod debug_tests {
             repositories: Vec::new(),
             redaction: super::RedactionConfig::default(),
             env: [("API_TOKEN".to_owned(), "valor-do-cofre-123".to_owned())].into(),
+            login_timeout_secs: None,
         };
 
         let shown = format!("{params:?}");

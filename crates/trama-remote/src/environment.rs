@@ -13,9 +13,10 @@ use tokio::process::Command;
 use trama_remote_protocol::{CommandEnvironment, EnvironmentKind};
 use trama_tools::terminal::ENVIRONMENT;
 
-/// Quanto o shell de login tem para imprimir o ambiente: um perfil que espera uma tecla não prende
-/// o `initialize`.
-const LOGIN_TIMEOUT: Duration = Duration::from_secs(30);
+/// Quanto o shell de login tem para imprimir o ambiente quando o `initialize` não diz: um perfil
+/// que espera uma tecla não prende o `initialize`. O Trama local manda o
+/// `environments.<nome>.login_timeout`, que tem o mesmo padrão.
+pub const LOGIN_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// As variáveis da sessão que o shell de login recebe, como as que um login dá: o resto do
 /// ambiente vem dos perfis que ele lê, e não de quem subiu o cliente.
@@ -41,15 +42,16 @@ impl std::fmt::Debug for Resolved {
 }
 
 /// O ambiente dos comandos do ambiente desse tipo, com as variáveis de `environments.<nome>.env`
-/// por cima.
+/// por cima. O shell de login tem `timeout` para imprimir o ambiente.
 pub async fn resolve(
     kind: EnvironmentKind,
     session: &[(OsString, OsString)],
     extra: &BTreeMap<String, String>,
+    timeout: Duration,
 ) -> Resolved {
     let (base, source, warning) = match kind {
         EnvironmentKind::Container => (session.to_vec(), CommandEnvironment::Container, None),
-        EnvironmentKind::Ssh => match login(session).await {
+        EnvironmentKind::Ssh => match login(session, timeout).await {
             Ok(vars) => (vars, CommandEnvironment::Login, None),
             Err(reason) => (
                 session.to_vec(),
@@ -76,7 +78,10 @@ pub async fn resolve(
 }
 
 /// O ambiente que `$SHELL -lc env` imprime, ou por que ele não se leu.
-async fn login(session: &[(OsString, OsString)]) -> Result<Vec<(OsString, OsString)>, String> {
+async fn login(
+    session: &[(OsString, OsString)],
+    timeout: Duration,
+) -> Result<Vec<(OsString, OsString)>, String> {
     let shell = lookup(session, "SHELL")
         .filter(|shell| !shell.is_empty())
         .ok_or("o `$SHELL` da sessão não está definido")?;
@@ -94,14 +99,9 @@ async fn login(session: &[(OsString, OsString)]) -> Result<Vec<(OsString, OsStri
     if let Some(home) = lookup(session, "HOME") {
         command.current_dir(home);
     }
-    let output = tokio::time::timeout(LOGIN_TIMEOUT, command.output())
+    let output = tokio::time::timeout(timeout, command.output())
         .await
-        .map_err(|_| {
-            format!(
-                "`{shown} -lc env` não terminou em {} s",
-                LOGIN_TIMEOUT.as_secs()
-            )
-        })?
+        .map_err(|_| format!("`{shown} -lc env` não terminou em {} s", timeout.as_secs()))?
         .map_err(|error| format!("`{shown} -lc env` não rodou: {error}"))?;
     if !output.status.success() {
         return Err(format!("`{shown} -lc env` saiu com {}", output.status));

@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use serde::Serialize;
 use serde_json::Value;
@@ -97,7 +98,11 @@ impl Session {
         }
         let rules = rules(&params)?;
         let session_env: Vec<(OsString, OsString)> = std::env::vars_os().collect();
-        let resolved = environment::resolve(params.kind, &session_env, &params.env).await;
+        let login_timeout = params
+            .login_timeout_secs
+            .map_or(environment::LOGIN_TIMEOUT, Duration::from_secs);
+        let resolved =
+            environment::resolve(params.kind, &session_env, &params.env, login_timeout).await;
         let home = lookup(&resolved.vars, "HOME")
             .or_else(|| lookup(&session_env, "HOME"))
             .map(PathBuf::from);

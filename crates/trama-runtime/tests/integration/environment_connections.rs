@@ -191,6 +191,32 @@ async fn the_initialize_takes_the_redaction_settings_and_the_environment_env_and
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_timeouts_of_the_environment_go_to_the_ssh_and_to_the_login_in_the_initialize() {
+    let scene = Scene::new(&json!({ "environments": { "vps": {
+        "kind": "ssh", "destination": "ana@vps",
+        "login_timeout": "1m30s", "connect_timeout": "5s", "keepalive_interval": "2m",
+    } } }))
+    .await;
+    scene.accept().await;
+
+    scene
+        .env
+        .runtime
+        .test_environment(scene.env.project(), &Scene::vps())
+        .await
+        .unwrap();
+
+    let calls = scene.fakes.calls("ssh");
+    assert!(!calls.is_empty());
+    for call in &calls {
+        assert_eq!(call.option("ConnectTimeout").as_deref(), Some("5"));
+        assert_eq!(call.option("ServerAliveInterval").as_deref(), Some("120"));
+        assert_eq!(call.option("ServerAliveCountMax").as_deref(), Some("3"));
+    }
+    assert_eq!(scene.initialize()["login_timeout_secs"], 90);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn one_session_per_process_and_another_runtime_reuses_the_master_without_authenticating() {
     let scene = Scene::ssh("10m").await;
     scene.fakes.expect_private_key(PRIVATE_KEY);

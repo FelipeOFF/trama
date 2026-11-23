@@ -20,6 +20,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
+use std::time::Duration;
 
 use serde::Deserialize;
 use serde_json::Value;
@@ -55,6 +56,15 @@ const PATHS: &str = "paths";
 
 /// O padrão de `connection_persist`.
 const CONNECTION_PERSIST: &str = "10m";
+
+/// O padrão de `login_timeout`.
+const LOGIN_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// O padrão de `connect_timeout`.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// O padrão de `keepalive_interval`.
+const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(15);
 
 /// O padrão de `docker_command`.
 const DOCKER_COMMAND: &str = "docker";
@@ -168,6 +178,12 @@ pub struct Environment {
     /// Quanto a conexão mestra fica aberta depois do último uso, como `10m`; `0` a fecha quando o
     /// processo do Trama termina.
     pub connection_persist: String,
+    /// Quanto o shell de login do ambiente SSH tem para imprimir o ambiente dos comandos.
+    pub login_timeout: Duration,
+    /// Em quanto tempo uma conexão SSH com um host que não responde falha.
+    pub connect_timeout: Duration,
+    /// De quanto em quanto tempo a mestra SSH confere que o host ainda responde.
+    pub keepalive_interval: Duration,
     /// O caminho do checkout do workspace atual no ambiente, quando há um.
     pub path: Option<String>,
     /// O arquivo de settings da camada mais forte que declara o ambiente.
@@ -187,6 +203,9 @@ impl fmt::Debug for Environment {
             .field("location", &self.location)
             .field("env", &env)
             .field("connection_persist", &self.connection_persist)
+            .field("login_timeout", &self.login_timeout)
+            .field("connect_timeout", &self.connect_timeout)
+            .field("keepalive_interval", &self.keepalive_interval)
             .field("path", &self.path)
             .field("file", &self.file)
             .field("host_key", &self.host_key)
@@ -253,6 +272,9 @@ struct Declaration {
     env: BTreeMap<String, String>,
     paths: BTreeMap<String, String>,
     connection_persist: Option<String>,
+    login_timeout: Option<String>,
+    connect_timeout: Option<String>,
+    keepalive_interval: Option<String>,
 }
 
 /// Os nomes dos ambientes que as settings declaram: os que têm algum campo além do `paths`.
@@ -390,12 +412,54 @@ pub(crate) async fn environments(
             connection_persist: declaration
                 .connection_persist
                 .unwrap_or_else(|| CONNECTION_PERSIST.to_owned()),
+            login_timeout: duration(declaration.login_timeout.as_deref(), LOGIN_TIMEOUT),
+            connect_timeout: duration(declaration.connect_timeout.as_deref(), CONNECT_TIMEOUT),
+            keepalive_interval: duration(
+                declaration.keepalive_interval.as_deref(),
+                KEEPALIVE_INTERVAL,
+            ),
             path,
             host_key,
             last_tested_at,
         });
     }
     Ok(found)
+}
+
+/// Uma duração das settings, como `30s` ou `1m30s`, com as unidades `s`, `m`, `h`, `d` e `w`; sem
+/// ela, ou numa que o schema não deixaria passar, o padrão. Um valor grande demais fica no maior
+/// que cabe.
+fn duration(text: Option<&str>, default: Duration) -> Duration {
+    let Some(text) = text else {
+        return default;
+    };
+    let mut seconds: u64 = 0;
+    let mut number: u64 = 0;
+    let mut digits = false;
+    for character in text.chars() {
+        if let Some(digit) = character.to_digit(10) {
+            number = number.saturating_mul(10).saturating_add(u64::from(digit));
+            digits = true;
+            continue;
+        }
+        let unit = match character {
+            's' => 1,
+            'm' => 60,
+            'h' => 3_600,
+            'd' => 86_400,
+            'w' => 604_800,
+            _ => return default,
+        };
+        if !digits {
+            return default;
+        }
+        seconds = seconds.saturating_add(number.saturating_mul(unit));
+        (number, digits) = (0, false);
+    }
+    if digits || seconds == 0 {
+        return default;
+    }
+    Duration::from_secs(seconds)
 }
 
 /// As variáveis do ambiente com cada `${NOME}` resolvido só no cofre (J29): sem olhar o ambiente
@@ -486,5 +550,27 @@ impl Runtime {
             None => None,
         };
         Ok((settings, workspace))
+    }
+}
+
+#[cfg(test)]
+mod duration_tests {
+    use std::time::Duration;
+
+    use super::duration;
+
+    #[test]
+    fn a_duration_adds_its_units_and_falls_back_to_the_default_when_it_does_not_hold() {
+        let default = Duration::from_secs(7);
+
+        assert_eq!(duration(Some("1m30s"), default), Duration::from_secs(90));
+        assert_eq!(
+            duration(Some("1w1d1h"), default),
+            Duration::from_secs(604_800 + 86_400 + 3_600)
+        );
+        for broken in ["30", "s", "0s", "10x", "1m30"] {
+            assert_eq!(duration(Some(broken), default), default, "{broken}");
+        }
+        assert_eq!(duration(None, default), default);
     }
 }
