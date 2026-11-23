@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use trama_core::{Timestamp, TokenUsage};
+use trama_core::{CacheWriteSplit, Timestamp, TokenUsage};
 use trama_db::DailyUsage;
 use trama_llm::pricing::{Rates, canonical_model};
 
@@ -70,7 +70,7 @@ pub struct Cost {
 }
 
 /// O uso somado de um grupo ou do período.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct UsageTotals {
     pub requests: u64,
     /// Os tokens, com a gravação de cache nas duas parcelas.
@@ -114,6 +114,22 @@ pub struct UsageReport {
     pub total: UsageTotals,
     /// O uso que ficou fora do registro no período.
     pub gaps: UsageGaps,
+}
+
+impl Default for UsageTotals {
+    fn default() -> Self {
+        Self {
+            requests: 0,
+            // As linhas da tabela diária têm sempre as duas parcelas.
+            usage: TokenUsage {
+                cache_write_split: Some(CacheWriteSplit::default()),
+                ..TokenUsage::default()
+            },
+            costs: Vec::new(),
+            unpriced_requests: 0,
+            approximate_tier_requests: 0,
+        }
+    }
 }
 
 impl UsageTotals {
