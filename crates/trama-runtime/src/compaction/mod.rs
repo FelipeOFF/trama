@@ -19,8 +19,8 @@ use std::future::Future;
 use std::pin::Pin;
 
 use trama_core::{
-    Compaction, CompactionContent, CompactionMethod, Message, MessageId, Role, TokenUsage, Turn,
-    TurnState,
+    Compaction, CompactionContent, CompactionMethod, Message, MessageId, Purpose, Role, TokenUsage,
+    Turn, TurnState,
 };
 use trama_db::Transcript;
 use trama_llm::{CancellationToken, Model, Request};
@@ -29,6 +29,7 @@ use crate::model::TurnModel;
 use crate::provider_turn::added;
 use crate::round::{RoundEnd, TurnContext};
 use crate::session;
+use crate::usage::{self, Requested};
 use crate::{RuntimeError, TurnEvent};
 
 pub use jev::{CompactionSettings, JEV_SETTING, Jev, METHOD_SETTING};
@@ -74,6 +75,9 @@ pub trait Method: Send + Sync {
     /// Como o marcador do método é chamado.
     fn method(&self) -> CompactionMethod;
 
+    /// Como o registro de uso guarda o que o método pede no turno.
+    fn billed(&self, turn: &Turn) -> Billed;
+
     /// Compacta as mensagens do job.
     fn compact<'a>(&'a self, job: Job<'a>) -> Pending<'a>;
 }
@@ -92,20 +96,34 @@ pub struct Job<'a> {
     pub instructions: Option<&'a str>,
 }
 
-/// Como uma compactação terminou.
+/// Para que serve e por onde sai o que um [`Method`] pede, no registro de uso (J24).
+pub struct Billed {
+    pub purpose: Purpose,
+    /// O provider pelo qual os requests saem.
+    pub access_provider: String,
+    /// O vendor do modelo; sem ele, o dono pelo nome do modelo.
+    pub model_provider: Option<String>,
+    pub model: String,
+    /// Se o uso entra no uso do turno: o do modelo do turno entra, o de outro serviço não.
+    pub in_turn: bool,
+}
+
+/// Como uma compactação terminou. Cada variante traz o uso de cada request que o provider mediu.
 pub enum Compacted {
-    /// O conteúdo do marcador e o uso do que a compactação pediu ao modelo.
+    /// O conteúdo do marcador e se um request voltou sem uso, como uma resposta do Jev sem
+    /// `usage`.
     Done {
         content: CompactionContent,
-        usage: Option<TokenUsage>,
+        attempts: Vec<TokenUsage>,
+        unmeasured: bool,
     },
     /// A compactação não aconteceu: falhou ou, no Jev, não valeu.
     Failed {
         message: String,
-        usage: Option<TokenUsage>,
+        attempts: Vec<TokenUsage>,
     },
     /// O turno foi cancelado durante a compactação.
-    Cancelled { usage: Option<TokenUsage> },
+    Cancelled { attempts: Vec<TokenUsage> },
 }
 
 /// A compactação de um turno de provider.
@@ -287,19 +305,38 @@ impl Compactor {
             cancel: &context.cancel,
             instructions: before.instructions.as_deref(),
         };
-        let (ran, usage) = match method.compact(job).await {
-            Compacted::Done { content, usage } => {
-                let marker = record(context, through, content).await?;
+        let requested_at = context.inner.clock.now();
+        let (ran, attempts) = match method.compact(job).await {
+            Compacted::Done {
+                content,
+                attempts,
+                unmeasured,
+            } => {
+                let marker = record(context, through, content, unmeasured).await?;
                 hooks::after(context, &marker).await?;
                 pass.messages
                     .extend(session::after_compaction(context).await?);
                 pass.add(marker, self.native, build);
-                (Ran::Compacted, usage)
+                (Ran::Compacted, attempts)
             }
-            Compacted::Failed { message, usage } => (Ran::Failed(message), usage),
-            Compacted::Cancelled { usage } => (Ran::Cancelled, usage),
+            Compacted::Failed { message, attempts } => (Ran::Failed(message), attempts),
+            Compacted::Cancelled { attempts } => (Ran::Cancelled, attempts),
         };
-        pass.usage = added(pass.usage, usage);
+        let billed = method.billed(&context.turn);
+        let requested = Requested {
+            thread: Some(context.turn.thread_id),
+            round: Some(context.request_round()),
+            purpose: billed.purpose,
+            access_provider: billed.access_provider,
+            model_provider: billed.model_provider,
+            model: billed.model,
+            requested_ttl: None,
+            requested_at,
+        };
+        let spent = usage::record(&context.inner, requested, &attempts).await?;
+        if billed.in_turn {
+            pass.usage = added(pass.usage, spent);
+        }
         Ok(ran)
     }
 
@@ -325,7 +362,7 @@ impl Compactor {
                 }
         );
         if finished {
-            let marker = record(context, through, content).await?;
+            let marker = record(context, through, content, false).await?;
             hooks::native(context, &marker).await?;
             context
                 .inner
@@ -461,11 +498,13 @@ fn cut(messages: &[Message]) -> Option<usize> {
     messages.len().checked_sub(literal + 1)
 }
 
-/// Grava o marcador no turno e avisa quem acompanha o turno.
+/// Grava o marcador no turno, marcado sem uso quando um request da compactação voltou sem ele, e
+/// avisa quem acompanha o turno.
 async fn record(
     context: &TurnContext,
     through: MessageId,
     content: CompactionContent,
+    unmeasured: bool,
 ) -> Result<Compaction, RuntimeError> {
     let turn = context.turn.id;
     let method = content.method();
@@ -473,7 +512,11 @@ async fn record(
         .inner
         .db
         .write(context.turn.thread_id, move |db, version| {
-            db.record_compaction(turn, through, content.clone(), version)
+            if unmeasured {
+                db.record_compaction_without_usage(turn, through, content.clone(), version)
+            } else {
+                db.record_compaction(turn, through, content.clone(), version)
+            }
         })
         .await?;
     context.notify(TurnEvent::Compacted { method });

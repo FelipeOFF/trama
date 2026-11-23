@@ -197,6 +197,8 @@ pub async fn choose(
 /// esforço pedido.
 #[derive(Clone)]
 pub struct TurnModel {
+    /// O id do provider, como `anthropic`.
+    pub provider_id: Arc<str>,
     pub provider: Arc<dyn Provider>,
     pub model: Model,
     pub effort: Option<Effort>,
@@ -205,6 +207,7 @@ pub struct TurnModel {
 impl fmt::Debug for TurnModel {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("TurnModel")
+            .field("provider_id", &self.provider_id)
             .field("model", &self.model)
             .field("effort", &self.effort)
             .finish_non_exhaustive()
@@ -251,6 +254,7 @@ pub async fn prepare(
             model: spec.model.clone(),
         })?;
     Ok(Ok(TurnModel {
+        provider_id: Arc::from(spec.provider.as_str()),
         provider,
         model,
         effort: spec.effort,

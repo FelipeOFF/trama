@@ -131,6 +131,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "environment_state",
         sql: include_str!("../migrations/0022_environment_state.sql"),
     },
+    Migration {
+        version: 23,
+        name: "compaction_usage",
+        sql: include_str!("../migrations/0023_compaction_usage.sql"),
+    },
 ];
 
 /// A versão de schema mais nova que este binário conhece.

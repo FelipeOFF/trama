@@ -250,3 +250,4 @@ pub use trama_extensions::{
 pub use trama_fuzzy::{Match as FileMatch, PathIndex};
 pub use trama_llm::{CancellationToken, Effort};
 pub use turn::{Prompt, Sent, TurnEvent, TurnHandle, TurnOutcome};
+pub use usage::UsageGaps;

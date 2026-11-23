@@ -238,6 +238,7 @@ fn upgrading_from_version_twenty_starts_the_tracking_empty_and_keeps_the_old_usa
          ALTER TABLE turns DROP COLUMN cache_write_1h_tokens;
          ALTER TABLE turns DROP COLUMN cache_write_5m_tokens;
          DROP TABLE environment_state;
+         ALTER TABLE thread_compactions DROP COLUMN without_usage;
          DELETE FROM schema_migrations WHERE version > 20;
          PRAGMA user_version = 20;",
     )
@@ -267,4 +268,31 @@ fn reopening_keeps_the_tracking_start() {
     env.reopen();
 
     assert_eq!(env.db.usage_state().unwrap().tracking_since, START);
+}
+
+#[test]
+fn a_request_of_a_thread_not_yet_born_is_recorded_without_the_thread() {
+    let mut env = env();
+    let (thread, turn) = env.streaming();
+    let unborn = trama_core::ThreadId::new();
+    // O hook `prompt` do primeiro prompt pede ao modelo antes de a thread nascer.
+    let hook = RequestUsage {
+        thread: Some(unborn),
+        round: None,
+        purpose: Purpose::HookPrompt,
+        ..request(&thread, &turn, 0, tokens(4, 2, 0, 0, 0))
+    };
+
+    env.db.record_requests(&[hook]).unwrap();
+
+    assert_eq!(env.db.request_usage(unborn).unwrap(), []);
+    assert_eq!(
+        env.db.daily_usage().unwrap(),
+        [day(
+            "2025-11-16",
+            Purpose::HookPrompt,
+            1,
+            tokens(4, 2, 0, 0, 0)
+        )]
+    );
 }

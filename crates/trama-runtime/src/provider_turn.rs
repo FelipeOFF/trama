@@ -5,6 +5,7 @@
 
 use std::ops::ControlFlow;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use tokio::sync::mpsc;
@@ -156,6 +157,7 @@ async fn follow_rounds(
     let mut first = true;
     loop {
         let opening = std::mem::take(&mut first);
+        context.round.store(round_index, Ordering::Relaxed);
         begin_round(&mut context, &mut model, &mut reload, opening).await?;
         let _answering = mcp_elicitation::answer(&context);
         let (context, model) = (&context, &model);
@@ -171,7 +173,7 @@ async fn follow_rounds(
             .await?;
         let build = |view| request(context, model, view, system, warning.as_ref());
         let prepared = compactor.prepare(context, model, transcript, build).await?;
-        usage = added(usage, prepared.usage.map(|used| used.resolved(None)));
+        usage = added(usage, prepared.usage);
         let Some(mut request) = prepared.request else {
             return close(
                 &context.inner,
@@ -189,7 +191,7 @@ async fn follow_rounds(
             .run(model.provider.stream(request, context.cancel.clone()))
             .await;
         // O uso medido fica gravado mesmo quando a rodada falhou no meio (J26).
-        let measured = usage::record_round(context, round_index, requested_at, round.attempts());
+        let measured = usage::record_round(context, requested_at, round.attempts());
         usage = added(usage, measured.await?);
         round_index += 1;
         let end = end?;
@@ -313,6 +315,7 @@ async fn start(
         mcp,
         model: model.clone(),
         prompt_cache: None,
+        round: Arc::default(),
     };
     Ok((context, system))
 }
