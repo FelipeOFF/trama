@@ -122,7 +122,8 @@ fn upgrading_from_version_eight_keeps_turns_and_adds_the_pending_migrations() {
             (23, "compaction_usage".to_owned()),
             (24, "cache_prints".to_owned()),
             (25, "turn_environments".to_owned()),
-            (26, "agent_usage".to_owned())
+            (26, "agent_usage".to_owned()),
+            (27, "usage_review".to_owned())
         ]
     );
 }

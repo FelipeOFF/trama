@@ -273,3 +273,63 @@ async fn the_thread_view_is_complete_since_the_latest_of_the_tracking_and_the_re
     assert_eq!(report.recorded_since, "2025-11-20");
     assert!(report.incomplete);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_tokens_of_an_agent_outside_the_instance_settings_stay_an_estimate() {
+    let server = TestServer::start().await;
+    let env = Env::with(&server, |options| options.with_time_zone(TimeZone::UTC)).await;
+    server.reply(Reply::sse(
+        message_start("msg_1", 10) + &text_block(0, &["Oi"]) + &message_end("end_turn", 2),
+    ));
+    let (_, outcome) = finish(env.start("Oi").await).await;
+    let settings = json!({ "models": { "anthropic/claude-opus-5-5": { "pricing": {
+        "input": 1, "output": 1, "since": "2025-01-01",
+    } } } });
+    fs::write(env.runtime.instance().settings(), settings.to_string()).unwrap();
+    // Um agente declarado só no workspace, ou que já saiu das settings, informou os tokens sem
+    // custo.
+    let tokens = RequestUsage {
+        thread: Some(outcome.turn.thread_id),
+        round: Some(trama_db::RequestRound {
+            turn: outcome.turn.id,
+            index: 0,
+        }),
+        access_provider: "meu-agente".to_owned(),
+        ..request(
+            "meu-agente",
+            "claude-opus-5-5",
+            PricingTier::Standard,
+            1_000_000,
+            0,
+        )
+    };
+    env.other_connection()
+        .record_agent_turn(&trama_db::AgentTurnUsage {
+            thread: outcome.turn.thread_id,
+            turn: outcome.turn.id,
+            access_provider: "meu-agente".to_owned(),
+            model_provider: "anthropic".to_owned(),
+            model: "claude-opus-5-5".to_owned(),
+            requests: vec![tokens],
+            cost: None,
+            requested_at: START,
+            local_day: "2025-11-16".to_owned(),
+        })
+        .unwrap();
+
+    let report = env
+        .runtime
+        .usage_report(1, UsageGrouping::Provider)
+        .await
+        .unwrap();
+
+    let agent = report
+        .groups
+        .iter()
+        .find(|group| group.key == "meu-agente")
+        .unwrap();
+    assert_eq!(
+        agent.totals.costs[0].qualities,
+        BTreeSet::from([CostQuality::Estimate])
+    );
+}

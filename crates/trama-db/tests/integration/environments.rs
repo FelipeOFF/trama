@@ -79,7 +79,11 @@ fn the_migration_runs_on_an_existing_database_and_keeps_its_data() {
     let thread = env.thread();
     let conn = rusqlite::Connection::open(env.db_path()).unwrap();
     conn.execute_batch(
-        "DROP TABLE environment_state;
+        "ALTER TABLE usage_state DROP COLUMN last_prune_kept_from;
+         ALTER TABLE usage_daily DROP COLUMN acp_agent;
+         ALTER TABLE request_usage DROP COLUMN acp_agent;
+         DROP INDEX request_usage_day;
+         DROP TABLE environment_state;
          DROP TABLE tool_environments;
          DROP TABLE agent_cost_baselines;
          DROP TABLE agent_turn_costs;

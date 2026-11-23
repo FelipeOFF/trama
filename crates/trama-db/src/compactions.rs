@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use rusqlite::{OptionalExtension, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use trama_core::evolution;
 use trama_core::{
     Compaction, CompactionContent, CompactionId, MessageId, MutationVersion, ThreadId, Timestamp,
@@ -42,12 +42,7 @@ impl Db {
 
     /// Quantas compactações gravadas a partir de `since` ficaram sem uso.
     pub fn compactions_without_usage(&self, since: Timestamp) -> Result<u64, DbError> {
-        let count: i64 = self.conn.query_row(
-            "SELECT count(*) FROM thread_compactions WHERE without_usage = 1 AND created_at >= ?1",
-            [since.as_millis()],
-            |row| row.get(0),
-        )?;
-        non_negative("thread_compactions.without_usage", count)
+        compactions_without_usage_in(&self.conn, since, None)
     }
 
     fn insert_compaction(
@@ -186,4 +181,23 @@ pub fn rewrite(db: &Db, evolved: &[EvolvedCompaction]) -> Result<(), DbError> {
         }
         Ok(())
     })
+}
+
+/// Quantas compactações gravadas a partir de `since` ficaram sem uso, em todas as threads ou só em
+/// `thread`.
+pub fn compactions_without_usage_in(
+    conn: &Connection,
+    since: Timestamp,
+    thread: Option<ThreadId>,
+) -> Result<u64, DbError> {
+    let count: i64 = conn.query_row(
+        "SELECT count(*) FROM thread_compactions
+         WHERE without_usage = 1 AND created_at >= ?1 AND (?2 IS NULL OR thread_id = ?2)",
+        params![
+            since.as_millis(),
+            thread.map(|thread| thread.as_bytes().to_vec())
+        ],
+        |row| row.get(0),
+    )?;
+    non_negative("thread_compactions.without_usage", count)
 }

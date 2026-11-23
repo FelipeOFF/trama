@@ -10,11 +10,10 @@ use trama_db::{DailyUsage, ThreadUsage};
 use trama_llm::pricing::{Rates, canonical_model};
 
 use crate::RuntimeError;
-use crate::agents;
 use crate::pricing::lookup;
 use crate::runtime::Runtime;
 use crate::settings::Settings;
-use crate::usage::{UsageGaps, first_kept_day, local_day, recorded_since};
+use crate::usage::{UsageGaps, day_start, first_kept_day, local_day, period_start, recorded_since};
 
 /// Os providers de acesso por assinatura, em que o custo é o equivalente em API (J22).
 const SUBSCRIPTIONS: [&str; 4] = ["chatgpt", "copilot", "grok", "opencode-go"];
@@ -252,8 +251,9 @@ fn priced(settings: &Settings, row: &DailyUsage) -> RowCost {
         return RowCost::Unpriced;
     };
     let (rates, approximate) = price.rates_of(row.pricing_tier);
-    let agent = agents::external(settings, &row.access_provider).unwrap_or(false);
-    let quality = if agent || SUBSCRIPTIONS.contains(&row.access_provider.as_str()) {
+    // A marca vem do registro: um agente declarado só no workspace, ou já fora das settings,
+    // continua sendo um agente.
+    let quality = if row.acp_agent || SUBSCRIPTIONS.contains(&row.access_provider.as_str()) {
         CostQuality::Estimate
     } else if price.rewrites_history() {
         CostQuality::SettingsPrice
@@ -345,6 +345,15 @@ fn grouped(settings: &Settings, rows: &[DailyUsage], by: UsageGrouping) -> (Grou
     (groups, total)
 }
 
+/// O total das linhas, sem grupos.
+fn totals(settings: &Settings, rows: &[DailyUsage]) -> UsageTotals {
+    let mut total = UsageTotals::default();
+    for row in rows {
+        total.add(row, &priced(settings, row));
+    }
+    total
+}
+
 /// Os grupos por thread das linhas de cada thread.
 fn by_thread(settings: &Settings, rows: &[ThreadUsage]) -> Groups {
     let mut groups = Groups::default();
@@ -367,27 +376,25 @@ impl Runtime {
     ) -> Result<UsageReport, RuntimeError> {
         let settings = self.inner.live_settings(None)?;
         let zone = self.inner.time_zone.clone();
-        let last_day = local_day(self.inner.clock.now(), &zone);
+        let now = self.inner.clock.now();
+        let last_day = local_day(now, &zone);
         let first_day = first_kept_day(&last_day, days);
+        let start = period_start(now, &zone, days);
         let from = first_day.clone();
-        let (rows, state) = self
+        let snapshot = self
             .inner
             .db
-            .run(move |db| Ok((db.daily_usage_from(&from)?, db.usage_state()?)))
+            .run(move |db| db.usage_snapshot(&from, start, by == UsageGrouping::Thread))
             .await?;
-        let gaps = self.usage_gaps(days).await?;
-        let recorded_since = recorded_since(&settings, state.tracking_since, &zone, &last_day);
+        let recorded_since =
+            recorded_since(&settings, snapshot.state.tracking_since, &zone, &last_day);
         let (groups, total) = if by == UsageGrouping::Thread {
-            let from = first_day.clone();
-            let threads = self
-                .inner
-                .db
-                .run(move |db| db.thread_usage_from(&from, None))
-                .await?;
-            let (_, total) = grouped(&settings, &rows, UsageGrouping::Day);
-            (by_thread(&settings, &threads), total)
+            (
+                by_thread(&settings, &snapshot.threads),
+                totals(&settings, &snapshot.daily),
+            )
         } else {
-            grouped(&settings, &rows, by)
+            grouped(&settings, &snapshot.daily, by)
         };
         Ok(UsageReport {
             by,
@@ -396,11 +403,11 @@ impl Runtime {
             incomplete: first_day < recorded_since,
             first_day,
             last_day,
-            tracking_since: state.tracking_since,
+            tracking_since: snapshot.state.tracking_since,
             recorded_since,
             groups: groups.into_groups(),
             total,
-            gaps,
+            gaps: UsageGaps::from(snapshot.gaps),
         })
     }
 
@@ -417,30 +424,27 @@ impl Runtime {
         let zone = self.inner.time_zone.clone();
         let last_day = local_day(self.inner.clock.now(), &zone);
         let period = days.map(|days| first_kept_day(&last_day, days));
-        let (rows, first_recorded, state) = self
+        let starts = zone.clone();
+        let snapshot = self
             .inner
             .db
             .run(move |db| {
-                db.thread(thread)?;
-                let first_recorded = db.first_thread_usage_day(thread)?;
-                let from = period
-                    .or_else(|| first_recorded.clone())
-                    .unwrap_or_default();
-                Ok((
-                    db.thread_usage_from(&from, Some(thread))?,
-                    first_recorded,
-                    db.usage_state()?,
-                ))
+                db.thread_usage_snapshot(thread, period.as_deref(), |first| {
+                    day_start(first, &starts)
+                })
             })
             .await?;
         let first_day = match days {
             Some(days) => first_kept_day(&last_day, days),
-            None => first_recorded.unwrap_or_else(|| last_day.clone()),
+            None => snapshot
+                .first_thread_day
+                .unwrap_or_else(|| last_day.clone()),
         };
         let days = days.unwrap_or_else(|| days_between(&first_day, &last_day));
-        let rows: Vec<DailyUsage> = rows.into_iter().map(|row| row.usage).collect();
+        let rows: Vec<DailyUsage> = snapshot.threads.into_iter().map(|row| row.usage).collect();
         let (groups, total) = grouped(&settings, &rows, UsageGrouping::ModelPurpose);
-        let recorded_since = recorded_since(&settings, state.tracking_since, &zone, &last_day);
+        let recorded_since =
+            recorded_since(&settings, snapshot.state.tracking_since, &zone, &last_day);
         Ok(UsageReport {
             by: UsageGrouping::ModelPurpose,
             thread: Some(thread),
@@ -448,11 +452,11 @@ impl Runtime {
             incomplete: first_day < recorded_since,
             first_day,
             last_day,
-            tracking_since: state.tracking_since,
+            tracking_since: snapshot.state.tracking_since,
             recorded_since,
             groups: groups.into_groups(),
             total,
-            gaps: self.usage_gaps(days).await?,
+            gaps: UsageGaps::from(snapshot.gaps),
         })
     }
 

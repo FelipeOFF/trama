@@ -1,7 +1,7 @@
 //! O registro de uso (J19, J20, J41, J44): um registro por request ao modelo e a soma dele na
 //! tabela diária, na mesma transação.
 
-use rusqlite::{OptionalExtension, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use trama_core::{
     CacheHistory, CachePrint, CacheRelationship, CacheRequest, CacheTtl, CacheWriteSplit,
     PricingTier, Purpose, ThreadId, Timestamp, TokenUsage, TurnId,
@@ -18,7 +18,8 @@ pub struct RequestUsage {
     /// O turno e a rodada do request, quando ele é de um turno.
     pub round: Option<RequestRound>,
     /// A tentativa dentro da rodada, a partir de 0: cada tentativa que o provider mediu é um
-    /// registro.
+    /// registro. Num turno de agente ACP, que não tem tentativas, é a posição do modelo na lista
+    /// que o agente informou, todos na rodada 0.
     pub attempt: u32,
     pub purpose: Purpose,
     /// O provider pelo qual o request saiu, como `opencode`.
@@ -58,6 +59,8 @@ pub struct DailyUsage {
     pub pricing_tier: PricingTier,
     /// A moeda do custo informado; vazia nas linhas sem custo informado.
     pub currency: String,
+    /// Se os tokens vieram de um agente ACP, com a gravação de cache presumida em 5 min (J41).
+    pub acp_agent: bool,
     pub request_count: u64,
     /// Os tokens somados, com a gravação de cache nas duas parcelas.
     pub usage: TokenUsage,
@@ -74,6 +77,8 @@ pub struct UsageState {
     pub tracking_since: Timestamp,
     /// O dia da última poda pela retenção, se já houve uma.
     pub last_prune_day: Option<String>,
+    /// O primeiro dia que a última poda manteve.
+    pub last_prune_kept_from: Option<String>,
 }
 
 /// Grava o estado do registro na primeira abertura depois da migration, com o instante dela.
@@ -95,17 +100,18 @@ pub struct CacheStamp {
 }
 
 /// Grava o request e o soma no dia, e devolve a linha dele. Um request de uma thread que ainda não
-/// nasceu, como o do hook `prompt` do primeiro prompt, fica sem a thread.
+/// nasceu, como o do hook `prompt` do primeiro prompt, guarda a thread assim mesmo.
 fn record(tx: &Transaction<'_>, request: &RequestUsage) -> Result<i64, DbError> {
-    record_in(tx, request, "")
+    record_in(tx, request, "", false)
 }
 
-/// Como [`record`], na `currency` do custo que um agente informou e que cobre o request; vazia
-/// sem custo informado.
+/// Como [`record`], na `currency` do custo que um agente informou e que cobre o request, vazia
+/// sem custo informado, e marcado como de agente ACP quando `acp_agent`.
 pub fn record_in(
     tx: &Transaction<'_>,
     request: &RequestUsage,
     currency: &str,
+    acp_agent: bool,
 ) -> Result<i64, DbError> {
     let usage = request.usage.resolved(request.requested_ttl);
     let split = usage.cache_write_split.unwrap_or_default();
@@ -120,9 +126,9 @@ pub fn record_in(
         "INSERT INTO request_usage (thread_id, turn_id, round, attempt, purpose, access_provider,
          model_provider, model, input_tokens, output_tokens, cache_read_tokens,
          cache_write_5m_tokens, cache_write_1h_tokens, pricing_tier, requested_ttl, requested_at,
-         local_day, currency)
-         VALUES ((SELECT id FROM threads WHERE id = ?1), ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11,
-                 ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
+         local_day, currency, acp_agent)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
+                 ?19)",
         params![
             request.thread.map(|thread| thread.as_bytes().to_vec()),
             request.round.map(|round| round.turn.as_bytes().to_vec()),
@@ -142,40 +148,88 @@ pub fn record_in(
             request.requested_at.as_millis(),
             request.local_day,
             currency,
+            acp_agent,
         ],
     )?;
     let row = tx.last_insert_rowid();
+    add_to_day(
+        tx,
+        &DayAddition {
+            local_day: &request.local_day,
+            access_provider: &request.access_provider,
+            model_provider: &request.model_provider,
+            model: &request.model,
+            purpose: request.purpose,
+            pricing_tier: request.pricing_tier,
+            currency,
+            acp_agent,
+            requests: 1,
+            counts,
+            cache_write_requests: i64::from(usage.cache_write > 0),
+            reported_cost: None,
+        },
+    )?;
+    Ok(row)
+}
+
+/// O que um registro soma numa linha da tabela diária.
+pub struct DayAddition<'a> {
+    pub local_day: &'a str,
+    pub access_provider: &'a str,
+    pub model_provider: &'a str,
+    pub model: &'a str,
+    pub purpose: Purpose,
+    pub pricing_tier: PricingTier,
+    pub currency: &'a str,
+    pub acp_agent: bool,
+    pub requests: i64,
+    /// A entrada, a saída, a leitura de cache e as duas parcelas da gravação.
+    pub counts: [i64; 5],
+    pub cache_write_requests: i64,
+    /// O custo que o agente informou, somado ao que a linha já tinha.
+    pub reported_cost: Option<f64>,
+}
+
+/// Soma o registro na linha do dia dele, criando a linha na primeira vez.
+pub fn add_to_day(tx: &Transaction<'_>, day: &DayAddition<'_>) -> Result<(), DbError> {
     tx.execute(
         "INSERT INTO usage_daily (local_day, access_provider, model_provider, model, purpose,
-         pricing_tier, currency, request_count, input_tokens, output_tokens, cache_read_tokens,
-         cache_write_5m_tokens, cache_write_1h_tokens, cache_write_requests)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?13, 1, ?7, ?8, ?9, ?10, ?11, ?12)
+         pricing_tier, currency, acp_agent, request_count, input_tokens, output_tokens,
+         cache_read_tokens, cache_write_5m_tokens, cache_write_1h_tokens, cache_write_requests,
+         reported_cost)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
          ON CONFLICT (local_day, access_provider, model_provider, model, purpose, pricing_tier,
                       currency)
-         DO UPDATE SET request_count = request_count + 1,
+         DO UPDATE SET request_count = request_count + excluded.request_count,
              input_tokens = input_tokens + excluded.input_tokens,
              output_tokens = output_tokens + excluded.output_tokens,
              cache_read_tokens = cache_read_tokens + excluded.cache_read_tokens,
              cache_write_5m_tokens = cache_write_5m_tokens + excluded.cache_write_5m_tokens,
              cache_write_1h_tokens = cache_write_1h_tokens + excluded.cache_write_1h_tokens,
-             cache_write_requests = cache_write_requests + excluded.cache_write_requests",
+             cache_write_requests = cache_write_requests + excluded.cache_write_requests,
+             acp_agent = max(acp_agent, excluded.acp_agent),
+             reported_cost = CASE WHEN excluded.reported_cost IS NULL THEN reported_cost
+                 ELSE coalesce(reported_cost, 0) + excluded.reported_cost END",
         params![
-            request.local_day,
-            request.access_provider,
-            request.model_provider,
-            request.model,
-            request.purpose.as_str(),
-            request.pricing_tier.as_str(),
-            counts[0],
-            counts[1],
-            counts[2],
-            counts[3],
-            counts[4],
-            i64::from(usage.cache_write > 0),
-            currency,
+            day.local_day,
+            day.access_provider,
+            day.model_provider,
+            day.model,
+            day.purpose.as_str(),
+            day.pricing_tier.as_str(),
+            day.currency,
+            day.acp_agent,
+            day.requests,
+            day.counts[0],
+            day.counts[1],
+            day.counts[2],
+            day.counts[3],
+            day.counts[4],
+            day.cache_write_requests,
+            day.reported_cost,
         ],
     )?;
-    Ok(row)
+    Ok(())
 }
 
 /// As colunas de um request de conversa que a detecção de quebra lê.
@@ -410,17 +464,19 @@ impl Db {
         })
     }
 
-    /// Apaga, no máximo uma vez no dia `today`, a tabela diária, os registros por request e o custo
-    /// dos turnos de agente dos dias anteriores a `keep_from`, e guarda `today` como o dia da poda
-    /// (J21). Devolve se podou. A base do custo acumulado de cada sessão fica.
+    /// Apaga a tabela diária, os registros por request e o custo dos turnos de agente dos dias
+    /// anteriores a `keep_from`, e guarda `today` e `keep_from` como os da poda (J21). Poda no
+    /// máximo uma vez no dia `today` para a mesma retenção: uma retenção reduzida no mesmo dia,
+    /// com um `keep_from` posterior ao da última poda, poda de novo. Devolve se podou. A base do
+    /// custo acumulado de cada sessão fica.
     pub fn prune_usage(&mut self, today: &str, keep_from: &str) -> Result<bool, DbError> {
         self.write(|tx, _| {
-            let last: Option<String> = tx.query_row(
-                "SELECT last_prune_day FROM usage_state WHERE singleton = 1",
+            let (last, kept): (Option<String>, Option<String>) = tx.query_row(
+                "SELECT last_prune_day, last_prune_kept_from FROM usage_state WHERE singleton = 1",
                 [],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )?;
-            if last.as_deref() == Some(today) {
+            if last.as_deref() == Some(today) && kept.as_deref() >= Some(keep_from) {
                 return Ok(false);
             }
             tx.execute("DELETE FROM usage_daily WHERE local_day < ?1", [keep_from])?;
@@ -433,8 +489,9 @@ impl Db {
                 [keep_from],
             )?;
             tx.execute(
-                "UPDATE usage_state SET last_prune_day = ?1 WHERE singleton = 1",
-                [today],
+                "UPDATE usage_state SET last_prune_day = ?1, last_prune_kept_from = ?2
+                 WHERE singleton = 1",
+                [today, keep_from],
             )?;
             Ok(true)
         })
@@ -448,7 +505,8 @@ impl Db {
             tx.execute("DELETE FROM request_usage", [])?;
             tx.execute("DELETE FROM agent_turn_costs", [])?;
             tx.execute(
-                "UPDATE usage_state SET tracking_since = ?1, last_prune_day = NULL
+                "UPDATE usage_state SET tracking_since = ?1, last_prune_day = NULL,
+                     last_prune_kept_from = NULL
                  WHERE singleton = 1",
                 [now.as_millis()],
             )?;
@@ -475,30 +533,45 @@ impl Db {
 
     /// As linhas da tabela diária a partir do dia local `first_day`, inclusive, pela chave.
     pub fn daily_usage_from(&self, first_day: &str) -> Result<Vec<DailyUsage>, DbError> {
-        let mut statement = self.conn.prepare(
-            "SELECT local_day, access_provider, model_provider, model, purpose, pricing_tier,
-             currency, request_count, input_tokens, output_tokens, cache_read_tokens,
-             cache_write_5m_tokens, cache_write_1h_tokens, cache_write_requests, reported_cost
-             FROM usage_daily WHERE local_day >= ?1
-             ORDER BY local_day, access_provider, model_provider, model, purpose, pricing_tier,
-                      currency",
-        )?;
-        let rows = statement.query_map([first_day], read_daily)?;
-        rows.map(|row| row?.into_daily()).collect()
+        daily_from(&self.conn, first_day)
     }
 
-    /// Desde quando o Trama registra o uso e o dia da última poda.
+    /// Desde quando o Trama registra o uso e a última poda.
     pub fn usage_state(&self) -> Result<UsageState, DbError> {
-        let (since, pruned): (i64, Option<String>) = self.conn.query_row(
-            "SELECT tracking_since, last_prune_day FROM usage_state WHERE singleton = 1",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )?;
-        Ok(UsageState {
-            tracking_since: Timestamp::from_millis(since),
-            last_prune_day: pruned,
-        })
+        state_of(&self.conn)
     }
+}
+
+/// As colunas de uma linha da tabela diária, pelos nomes que [`read_daily`] lê.
+pub const DAILY_COLUMNS: &str = "local_day, access_provider, model_provider, model, purpose, \
+    pricing_tier, currency, acp_agent, request_count, input_tokens, output_tokens, \
+    cache_read_tokens, cache_write_5m_tokens, cache_write_1h_tokens, cache_write_requests, \
+    reported_cost";
+
+/// As linhas da tabela diária a partir do dia local `first_day`, inclusive, pela chave.
+pub fn daily_from(conn: &Connection, first_day: &str) -> Result<Vec<DailyUsage>, DbError> {
+    let mut statement = conn.prepare(&format!(
+        "SELECT {DAILY_COLUMNS} FROM usage_daily WHERE local_day >= ?1
+         ORDER BY local_day, access_provider, model_provider, model, purpose, pricing_tier,
+                  currency"
+    ))?;
+    let rows = statement.query_map([first_day], read_daily)?;
+    rows.map(|row| row?.into_daily()).collect()
+}
+
+/// Desde quando o Trama registra o uso e a última poda.
+pub fn state_of(conn: &Connection) -> Result<UsageState, DbError> {
+    let (since, pruned, kept): (i64, Option<String>, Option<String>) = conn.query_row(
+        "SELECT tracking_since, last_prune_day, last_prune_kept_from FROM usage_state
+         WHERE singleton = 1",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    )?;
+    Ok(UsageState {
+        tracking_since: Timestamp::from_millis(since),
+        last_prune_day: pruned,
+        last_prune_kept_from: kept,
+    })
 }
 
 /// As colunas seguidas a partir de `start`.
@@ -541,36 +614,34 @@ fn read_request(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawRequest> {
     })
 }
 
-fn read_daily(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawDaily> {
-    read_daily_at(row, 0)
+/// Uma linha da tabela diária, pelos nomes de [`DAILY_COLUMNS`].
+pub fn read_daily(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawDaily> {
+    Ok(RawDaily {
+        local_day: row.get("local_day")?,
+        access_provider: row.get("access_provider")?,
+        model_provider: row.get("model_provider")?,
+        model: row.get("model")?,
+        purpose: row.get("purpose")?,
+        pricing_tier: row.get("pricing_tier")?,
+        currency: row.get("currency")?,
+        acp_agent: row.get("acp_agent")?,
+        request_count: row.get("request_count")?,
+        counts: token_columns(row)?,
+        cache_write_requests: row.get("cache_write_requests")?,
+        reported_cost: row.get("reported_cost")?,
+    })
 }
 
-/// Uma linha da tabela diária nas colunas a partir de `start`.
-pub fn read_daily_at(row: &rusqlite::Row<'_>, start: usize) -> rusqlite::Result<RawDaily> {
-    let [
-        local_day,
-        access_provider,
-        model_provider,
-        model,
-        purpose,
-        pricing_tier,
-        currency,
-    ] = texts(row, start)?;
-    let [request_count] = columns(row, start + 7)?;
-    let [cache_write_requests] = columns(row, start + 13)?;
-    Ok(RawDaily {
-        local_day,
-        access_provider,
-        model_provider,
-        model,
-        purpose,
-        pricing_tier,
-        currency,
-        request_count,
-        counts: columns(row, start + 8)?,
-        cache_write_requests,
-        reported_cost: row.get(start + 14)?,
-    })
+/// Os tokens de uma linha da tabela diária, pelos nomes: a entrada, a saída, a leitura de cache e
+/// as duas parcelas da gravação.
+fn token_columns(row: &rusqlite::Row<'_>) -> rusqlite::Result<[i64; 5]> {
+    Ok([
+        row.get("input_tokens")?,
+        row.get("output_tokens")?,
+        row.get("cache_read_tokens")?,
+        row.get("cache_write_5m_tokens")?,
+        row.get("cache_write_1h_tokens")?,
+    ])
 }
 
 struct RawRequest {
@@ -629,6 +700,7 @@ pub struct RawDaily {
     purpose: String,
     pricing_tier: String,
     currency: String,
+    acp_agent: bool,
     request_count: i64,
     counts: [i64; 5],
     cache_write_requests: i64,
@@ -645,6 +717,7 @@ impl RawDaily {
             purpose: parse("usage_daily.purpose", &self.purpose)?,
             pricing_tier: parse("usage_daily.pricing_tier", &self.pricing_tier)?,
             currency: self.currency,
+            acp_agent: self.acp_agent,
             request_count: non_negative("usage_daily.request_count", self.request_count)?,
             usage: tokens("usage_daily", self.counts)?,
             cache_write_requests: non_negative(

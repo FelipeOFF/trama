@@ -116,6 +116,7 @@ async fn a_round_records_its_request_with_the_two_parcels_and_adds_it_to_the_day
             purpose: Purpose::Conversation,
             pricing_tier: PricingTier::Standard,
             currency: String::new(),
+            acp_agent: false,
             request_count: 1,
             usage: used,
             cache_write_requests: 1,
