@@ -7,7 +7,7 @@ use serde_json::Value;
 use crate::{Effort, Model, ThinkingMode};
 
 /// Os modelos que a referência aceita da listagem; os outros ficam de fora.
-const KNOWN: [&str; 3] = ["grok-4.7", "grok-4.6", "grok-4.5"];
+pub const KNOWN: [&str; 3] = ["grok-4.7", "grok-4.6", "grok-4.5"];
 
 /// Os níveis de um modelo cuja listagem não traz nenhum válido.
 const EFFORTS: [Effort; 4] = [Effort::Low, Effort::Medium, Effort::High, Effort::XHigh];

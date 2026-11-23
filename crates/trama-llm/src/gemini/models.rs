@@ -95,16 +95,31 @@ fn is_chat_model(id: &str) -> bool {
     numbered && !id.split('-').any(|segment| EXCLUDED.contains(&segment))
 }
 
+/// Os modelos que pensam só pelo orçamento, sem nível.
+pub const BUDGET_ONLY: [&str; 3] = [
+    "gemini-2.5-pro",
+    "gemini-2.5-flash",
+    "gemini-2.5-flash-lite",
+];
+
+/// Os modelos cujo menor nível é o `minimal`.
+pub const FROM_MINIMAL: [&str; 4] = [
+    "gemini-3.5-flash",
+    "gemini-3.6-flash",
+    "gemini-3.5-flash-lite",
+    "gemini-3-flash-preview",
+];
+
 /// Os níveis que o modelo aceita, do menor que ele tem até `High`, como na referência. Os 2.5
 /// pensam pelo orçamento, sem nível.
 fn levels(id: &str) -> Vec<Effort> {
-    let lowest = match id {
-        "gemini-2.5-pro" | "gemini-2.5-flash" | "gemini-2.5-flash-lite" => return Vec::new(),
-        "gemini-3.5-flash"
-        | "gemini-3.6-flash"
-        | "gemini-3.5-flash-lite"
-        | "gemini-3-flash-preview" => Effort::Minimal,
-        _ => Effort::Low,
+    if BUDGET_ONLY.contains(&id) {
+        return Vec::new();
+    }
+    let lowest = if FROM_MINIMAL.contains(&id) {
+        Effort::Minimal
+    } else {
+        Effort::Low
     };
     LEVELS
         .into_iter()

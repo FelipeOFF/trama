@@ -11,26 +11,33 @@ const FAST_MODE: &str = "fast-mode-2026-02-01";
 const COMPACT: &str = "compact-2026-01-12";
 const THINKING_BINDING: &str = "thinking-binding-controls-2026-08-01";
 
+/// Os betas de cada id de modelo, fixos como na referência (F13). É também o catálogo embutido
+/// da Anthropic, que os preços embutidos cobrem.
+pub const BETAS: [(&str, &[&str]); 16] = [
+    ("claude-opus-5", &[FAST_MODE, COMPACT]),
+    ("claude-opus-4-8", &[FAST_MODE, COMPACT]),
+    ("claude-opus-5-5", &[FAST_MODE, COMPACT, THINKING_BINDING]),
+    ("claude-fable-5-2", &[FAST_MODE, COMPACT, THINKING_BINDING]),
+    ("claude-mythos-5-2", &[FAST_MODE, COMPACT, THINKING_BINDING]),
+    ("claude-fable-5-1", &[COMPACT, THINKING_BINDING]),
+    ("claude-haiku-5-5", &[COMPACT, THINKING_BINDING]),
+    ("claude-sonnet-5-5", &[COMPACT, THINKING_BINDING]),
+    ("claude-fable-5", &[COMPACT]),
+    ("claude-mythos-5", &[COMPACT]),
+    ("claude-mythos-5-1", &[COMPACT]),
+    ("claude-mythos-preview", &[COMPACT]),
+    ("claude-opus-4-7", &[COMPACT]),
+    ("claude-opus-4-6", &[COMPACT]),
+    ("claude-sonnet-5", &[COMPACT]),
+    ("claude-sonnet-4-6", &[COMPACT]),
+];
+
 /// Os betas de um id de modelo, fixos como na referência (F13). Id fora da tabela não tem beta.
 pub(super) fn betas(model: &str) -> &'static [&'static str] {
-    match model {
-        "claude-opus-5" | "claude-opus-4-8" => &[FAST_MODE, COMPACT],
-        "claude-opus-5-5" | "claude-fable-5-2" | "claude-mythos-5-2" => {
-            &[FAST_MODE, COMPACT, THINKING_BINDING]
-        }
-        "claude-fable-5-1" | "claude-haiku-5-5" | "claude-sonnet-5-5" => {
-            &[COMPACT, THINKING_BINDING]
-        }
-        "claude-fable-5"
-        | "claude-mythos-5"
-        | "claude-mythos-5-1"
-        | "claude-mythos-preview"
-        | "claude-opus-4-7"
-        | "claude-opus-4-6"
-        | "claude-sonnet-5"
-        | "claude-sonnet-4-6" => &[COMPACT],
-        _ => &[],
-    }
+    BETAS
+        .iter()
+        .find(|(id, _)| *id == model)
+        .map_or(&[], |(_, betas)| *betas)
 }
 
 /// Um modelo como a listagem o descreve. Modelos antigos vêm sem limites e sem capabilities.

@@ -30,6 +30,7 @@ pub mod login;
 pub mod openai;
 pub mod opencode;
 pub mod openrouter;
+pub mod pricing;
 mod provider;
 mod request_credential;
 mod retry;

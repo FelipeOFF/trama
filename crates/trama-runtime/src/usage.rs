@@ -7,6 +7,7 @@ use trama_core::{CacheTtl, PricingTier, Purpose, ThreadId, Timestamp, TokenUsage
 use trama_db::{RequestRound, RequestUsage};
 
 use crate::RuntimeError;
+use crate::pricing;
 use crate::round::TurnContext;
 use crate::runtime::{Inner, Runtime};
 
@@ -49,6 +50,15 @@ pub async fn record(
         .model_provider
         .unwrap_or_else(|| model_vendor(&requested.access_provider, &model));
     let local_day = local_day(requested.requested_at, &inner.time_zone);
+    // O preço e a retenção valem só na instância; um arquivo que não se lê não impede a gravação.
+    let settings = inner.live_settings(None).unwrap_or_default();
+    let price = pricing::lookup(
+        &settings,
+        &requested.access_provider,
+        &vendor,
+        &model,
+        &local_day,
+    );
     let requests: Vec<_> = (0_u32..)
         .zip(attempts)
         .map(|(attempt, usage)| RequestUsage {
@@ -59,16 +69,29 @@ pub async fn record(
             access_provider: requested.access_provider.clone(),
             model_provider: vendor.clone(),
             model: model.clone(),
+            pricing_tier: price
+                .as_ref()
+                .map_or(PricingTier::Standard, |price| price.tier_of(&usage)),
             usage,
-            pricing_tier: PricingTier::Standard,
             requested_ttl: requested.requested_ttl,
             requested_at: requested.requested_at,
             local_day: local_day.clone(),
         })
         .collect();
+    let retention = settings
+        .get::<u32>(RETENTION_SETTING)
+        .ok()
+        .flatten()
+        .filter(|days| *days > 0)
+        .map(|days| (local_day.clone(), first_kept_day(&local_day, days)));
     inner
         .db
-        .run(move |db| db.record_requests(&requests))
+        .run(move |db| {
+            if let Some((today, keep_from)) = retention {
+                db.prune_usage(&today, &keep_from)?;
+            }
+            db.record_requests(&requests)
+        })
         .await?;
     Ok(Some(total))
 }
@@ -131,6 +154,19 @@ fn period_start(now: Timestamp, zone: &TimeZone, days: u32) -> Timestamp {
         })
 }
 
+/// A setting da retenção do uso, em dias locais; `0` guarda tudo (J21).
+pub const RETENTION_SETTING: &str = "usage.retention_days";
+
+/// O primeiro dia que a retenção de `days` dias guarda quando hoje é `today`, contando hoje.
+pub fn first_kept_day(today: &str, days: u32) -> String {
+    let back = i64::from(days.saturating_sub(1));
+    today
+        .parse::<jiff::civil::Date>()
+        .ok()
+        .and_then(|day| day.checked_sub(jiff::Span::new().days(back)).ok())
+        .map_or_else(|| today.to_owned(), |day| day.to_string())
+}
+
 /// A data de `at` no fuso `zone`, `AAAA-MM-DD` (J20).
 pub fn local_day(at: Timestamp, zone: &TimeZone) -> String {
     jiff::Timestamp::from_millisecond(at.as_millis()).map_or_else(
@@ -170,6 +206,7 @@ pub fn model_vendor(access: &str, model: &str) -> String {
         ("gpt-", "openai"),
         ("gemini-", "google"),
         ("grok-", "xai"),
+        ("kimi-", "moonshot"),
     ]
     .into_iter()
     .find(|(start, _)| name.starts_with(start))

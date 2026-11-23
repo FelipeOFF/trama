@@ -41,6 +41,51 @@ pub enum Command {
     /// Grava, lista e tira os ambientes remotos onde as tools de um turno podem rodar, sem
     /// conectar a nenhum.
     Env(EnvArgs),
+    /// Mostra o uso dos modelos nos últimos dias: os requests, os tokens, as leituras e a
+    /// gravação de cache e o custo, pelos preços embutidos e pelos de `models.<id>.pricing`.
+    Usage(UsageArgs),
+}
+
+/// O `trama usage`: o uso registrado, agrupado, ou o `clear`, que o apaga.
+#[derive(Debug, Args)]
+#[command(args_conflicts_with_subcommands = true)]
+pub struct UsageArgs {
+    #[command(subcommand)]
+    pub command: Option<UsageCommand>,
+    /// Quantos dias locais mostrar, contando hoje: um inteiro positivo.
+    #[arg(
+        long,
+        value_name = "N",
+        default_value_t = 30,
+        value_parser = clap::value_parser!(u32).range(1..)
+    )]
+    pub days: u32,
+    /// Como agrupar: `day`, o dia local; `model`, o modelo do vendor, como
+    /// `anthropic/claude-opus-5-5`; `provider`, o provider de acesso, com o provider do modelo ao
+    /// lado; ou `purpose`, o propósito do request, como `conversation` ou `title`.
+    #[arg(long, value_enum, value_name = "GRUPO", default_value_t = UsageBy::Model)]
+    pub by: UsageBy,
+    /// Imprime o uso em JSON, com as duas parcelas da gravação de cache ao lado do total, o custo
+    /// por moeda com a qualidade, o `tracking_since`, o período e as contagens de faixa aproximada
+    /// e de sem preço.
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum UsageCommand {
+    /// Apaga o uso registrado (a tabela diária e os registros por request) e recomeça a
+    /// registrar agora.
+    Clear,
+}
+
+/// Os agrupamentos do `trama usage`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum UsageBy {
+    Day,
+    Model,
+    Provider,
+    Purpose,
 }
 
 #[derive(Debug, Args)]

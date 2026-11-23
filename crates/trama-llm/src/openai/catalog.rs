@@ -98,15 +98,21 @@ const UP_TO_MAX: &[Effort] = &[
 /// Os níveis de `low` a `xhigh`, dos gpt-5.5 e 5.4.
 const UP_TO_XHIGH: &[Effort] = &[Effort::Low, Effort::Medium, Effort::High, Effort::XHigh];
 
+/// Os modelos da tabela fixa, com os níveis, o esforço padrão e a janela de contexto. É também o
+/// catálogo embutido da `OpenAI`, que os preços embutidos cobrem.
+pub const FIXED: [(&str, &[Effort], Effort, u64); 6] = [
+    ("gpt-5.6-sol", UP_TO_MAX, Effort::Low, 372_000),
+    ("gpt-5.6-terra", UP_TO_MAX, Effort::Medium, 372_000),
+    ("gpt-5.6-luna", UP_TO_MAX, Effort::Medium, 372_000),
+    ("gpt-5.5", UP_TO_XHIGH, Effort::Medium, 272_000),
+    ("gpt-5.4", UP_TO_XHIGH, Effort::Medium, 272_000),
+    ("gpt-5.4-mini", UP_TO_XHIGH, Effort::Medium, 272_000),
+];
+
 /// As capacidades fixas dos modelos que a referência conhece pelo id, que valem mesmo com o
 /// catálogo dizendo outra coisa.
 pub fn fixed(id: &str) -> Option<Model> {
-    let (efforts, default, context) = match id {
-        "gpt-5.6-sol" => (UP_TO_MAX, Effort::Low, 372_000),
-        "gpt-5.6-terra" | "gpt-5.6-luna" => (UP_TO_MAX, Effort::Medium, 372_000),
-        "gpt-5.5" | "gpt-5.4" | "gpt-5.4-mini" => (UP_TO_XHIGH, Effort::Medium, 272_000),
-        _ => return None,
-    };
+    let &(_, efforts, default, context) = FIXED.iter().find(|(fixed, ..)| *fixed == id)?;
     Some(Model {
         context_window: Some(context),
         thinking: ThinkingMode::Adaptive,

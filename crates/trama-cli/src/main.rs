@@ -7,9 +7,9 @@
 //!
 //! Os comandos são `run`, `thread list|show`, `auth login|logout|status` (H09),
 //! `settings check` (H44), `secret set|list|remove|import` (I51), `skills list`, `hooks list`,
-//! `plugins list`, `mcp list|add|remove|test` (I44) e `env add|list|path|remove|test|disconnect`
-//! (R21). Com `TRAMA_ASKPASS_ENVIRONMENT` no ambiente, o `trama` é o askpass do `ssh` de um
-//! ambiente e só devolve a senha guardada dele (J07).
+//! `plugins list`, `mcp list|add|remove|test` (I44), `env add|list|path|remove|test|disconnect`
+//! (R21) e `usage [clear]` (J23). Com `TRAMA_ASKPASS_ENVIRONMENT` no ambiente, o `trama` é o
+//! askpass do `ssh` de um ambiente e só devolve a senha guardada dele (J07).
 
 mod args;
 mod askpass;
@@ -34,6 +34,7 @@ mod settings;
 mod skills;
 mod terminal;
 mod thread;
+mod usage;
 mod vault;
 
 use std::io::{self, Write};
@@ -91,5 +92,6 @@ async fn dispatch(command: Command) -> u8 {
         Command::Plugins(args) => plugins::run(args).await,
         Command::Mcp(args) => mcp::run(args).await,
         Command::Env(args) => env::run(args).await,
+        Command::Usage(args) => usage::run(args).await,
     }
 }

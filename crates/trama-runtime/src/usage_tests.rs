@@ -29,7 +29,8 @@ fn the_vendor_is_the_owner_of_the_model() {
         ("opencode", "grok-code", "xai"),
         ("openrouter", "anthropic/claude-opus-5.5", "anthropic"),
         ("openrouter", "meta-llama/llama-5", "meta-llama"),
-        ("opencode-go", "kimi-k3", "opencode-go"),
+        ("opencode-go", "kimi-k3", "moonshot"),
+        ("opencode-go", "glm-5", "opencode-go"),
         ("meu", "modelo-local", "meu"),
     ];
     for (access, model, vendor) in cases {

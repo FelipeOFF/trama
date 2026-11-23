@@ -180,6 +180,45 @@ impl Db {
         self.write(|tx, _| requests.iter().try_for_each(|request| record(tx, request)))
     }
 
+    /// Apaga, no máximo uma vez no dia `today`, a tabela diária e os registros por request dos
+    /// dias anteriores a `keep_from`, e guarda `today` como o dia da poda (J21). Devolve se podou.
+    pub fn prune_usage(&mut self, today: &str, keep_from: &str) -> Result<bool, DbError> {
+        self.write(|tx, _| {
+            let last: Option<String> = tx.query_row(
+                "SELECT last_prune_day FROM usage_state WHERE singleton = 1",
+                [],
+                |row| row.get(0),
+            )?;
+            if last.as_deref() == Some(today) {
+                return Ok(false);
+            }
+            tx.execute("DELETE FROM usage_daily WHERE local_day < ?1", [keep_from])?;
+            tx.execute(
+                "DELETE FROM request_usage WHERE local_day < ?1",
+                [keep_from],
+            )?;
+            tx.execute(
+                "UPDATE usage_state SET last_prune_day = ?1 WHERE singleton = 1",
+                [today],
+            )?;
+            Ok(true)
+        })
+    }
+
+    /// Apaga a tabela diária e os registros por request e recomeça o registro em `now` (J44).
+    pub fn clear_usage(&mut self, now: Timestamp) -> Result<(), DbError> {
+        self.write(|tx, _| {
+            tx.execute("DELETE FROM usage_daily", [])?;
+            tx.execute("DELETE FROM request_usage", [])?;
+            tx.execute(
+                "UPDATE usage_state SET tracking_since = ?1, last_prune_day = NULL
+                 WHERE singleton = 1",
+                [now.as_millis()],
+            )?;
+            Ok(())
+        })
+    }
+
     /// Os requests da thread no registro, na ordem em que foram gravados.
     pub fn request_usage(&self, thread: ThreadId) -> Result<Vec<RequestUsage>, DbError> {
         let mut statement = self.conn.prepare(
@@ -194,15 +233,20 @@ impl Db {
 
     /// As linhas da tabela diária, pela chave.
     pub fn daily_usage(&self) -> Result<Vec<DailyUsage>, DbError> {
+        self.daily_usage_from("")
+    }
+
+    /// As linhas da tabela diária a partir do dia local `first_day`, inclusive, pela chave.
+    pub fn daily_usage_from(&self, first_day: &str) -> Result<Vec<DailyUsage>, DbError> {
         let mut statement = self.conn.prepare(
             "SELECT local_day, access_provider, model_provider, model, purpose, pricing_tier,
              currency, request_count, input_tokens, output_tokens, cache_read_tokens,
              cache_write_5m_tokens, cache_write_1h_tokens, cache_write_requests, reported_cost
-             FROM usage_daily
+             FROM usage_daily WHERE local_day >= ?1
              ORDER BY local_day, access_provider, model_provider, model, purpose, pricing_tier,
                       currency",
         )?;
-        let rows = statement.query_map([], read_daily)?;
+        let rows = statement.query_map([first_day], read_daily)?;
         rows.map(|row| row?.into_daily()).collect()
     }
 

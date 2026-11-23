@@ -1,7 +1,7 @@
 //! O Grok por assinatura: o login com código de dispositivo (device flow OAuth, RFC 8628) e o
 //! provider no proxy do Grok pela Responses (F17, F18).
 
-mod models;
+pub(crate) mod models;
 
 use std::fmt;
 use std::sync::Arc;

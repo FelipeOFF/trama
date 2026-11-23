@@ -163,6 +163,7 @@ mod nested;
 mod options;
 mod owner;
 mod plugins;
+mod pricing;
 mod projection;
 mod prompt_submit;
 mod provider_turn;
@@ -193,6 +194,7 @@ mod transcript;
 mod turn;
 mod turn_end;
 mod usage;
+mod usage_report;
 
 #[cfg(test)]
 extern crate self as trama_runtime;
@@ -222,6 +224,7 @@ pub use model::{
 };
 pub use options::Options;
 pub use plugins::ENABLED_PLUGINS_SETTING;
+pub use pricing::{ModelPrice, PriceOrigin};
 pub use provider_turn::AUTO_RESUME_SETTING;
 pub use references::References;
 pub use runtime::{Runtime, WorkspaceOpened};
@@ -248,6 +251,8 @@ pub use trama_extensions::{
     PluginOption, PluginProblem, Plugins, SourcedHook,
 };
 pub use trama_fuzzy::{Match as FileMatch, PathIndex};
+pub use trama_llm::pricing::Rates as PriceRates;
 pub use trama_llm::{CancellationToken, Effort};
 pub use turn::{Prompt, Sent, TurnEvent, TurnHandle, TurnOutcome};
 pub use usage::UsageGaps;
+pub use usage_report::{Cost, CostQuality, UsageGroup, UsageGrouping, UsageReport, UsageTotals};

@@ -38,5 +38,6 @@ mod skills;
 mod ssh_real;
 mod thread_title;
 mod threads;
+mod usage;
 mod usage_json;
 mod waiting;
