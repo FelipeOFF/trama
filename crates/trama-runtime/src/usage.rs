@@ -253,13 +253,16 @@ pub struct UsageGaps {
 
 impl Runtime {
     /// O uso que ficou fora do registro nos últimos `days` dias locais, contando hoje: o período
-    /// começa à meia-noite do primeiro deles, no fuso do runtime. Com 0 dias, conta só hoje.
+    /// começa à meia-noite do primeiro deles, no fuso do runtime, ou no `tracking_since`, se ele
+    /// vem depois (J44). Com 0 dias, conta só hoje.
     pub async fn usage_gaps(&self, days: u32) -> Result<UsageGaps, RuntimeError> {
-        let since = period_start(self.inner.clock.now(), &self.inner.time_zone, days);
+        let start = period_start(self.inner.clock.now(), &self.inner.time_zone, days);
         let (jev_compactions, acp_turns) = self
             .inner
             .db
             .run(move |db| {
+                // O `trama usage clear` recomeça o registro: o que ficou antes dele não conta.
+                let since = start.max(db.usage_state()?.tracking_since);
                 Ok((
                     db.compactions_without_usage(since)?,
                     db.agent_turns_without_usage(since)?,

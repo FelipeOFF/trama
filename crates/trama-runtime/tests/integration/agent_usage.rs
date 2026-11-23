@@ -15,7 +15,9 @@ use jiff::tz::{TimeZone, offset};
 use serde_json::{Value, json};
 use trama_core::{CacheWriteSplit, PricingTier, Purpose, ThreadId, TokenUsage, TurnState};
 use trama_db::{AgentTurnCost, DailyUsage, RequestRound, RequestUsage};
-use trama_runtime::{CostQuality, ModelSpec, Prompt, Runtime, UsageGrouping, UsageReport};
+use trama_runtime::{
+    CostQuality, ModelSpec, Prompt, Runtime, UsageGaps, UsageGrouping, UsageReport,
+};
 
 /// O dia local de [`START`] em São Paulo.
 const DAY: &str = "2025-11-16";
@@ -392,4 +394,27 @@ async fn tokens_without_a_reported_cost_are_priced_as_an_estimate_and_a_reported
         costs(&reported),
         [(6.0, vec![CostQuality::Estimate, CostQuality::AgentReported])]
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn after_a_clear_the_turns_without_usage_count_again_from_zero() {
+    let server = TestServer::start().await;
+    let script = turn(opened(), &[], json!({}));
+    let script = turn(script, &[], json!({}));
+    let fake = FakeAgent::new([script]);
+    let env = env(&server, &fake).await;
+    let thread = first_turn(&env).await;
+    assert_eq!(env.runtime.usage_gaps(1).await.unwrap().acp_turns, 1);
+
+    env.clock.advance(60_000);
+    env.runtime.clear_usage().await.unwrap();
+
+    assert_eq!(
+        env.runtime.usage_gaps(1).await.unwrap(),
+        UsageGaps::default(),
+        "o turno de antes do clear fica fora"
+    );
+    env.clock.advance(60_000);
+    next_turn(&env.runtime, thread).await;
+    assert_eq!(env.runtime.usage_gaps(1).await.unwrap().acp_turns, 1);
 }
