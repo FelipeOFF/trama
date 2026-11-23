@@ -555,12 +555,15 @@ impl AcpTurn {
                 }
                 return Ok(());
             }
-            Acp::Permission(request) => {
-                TurnEvent::Permission(PermissionPrompt::new(request, replies.clone()))
-            }
-            Acp::Elicitation(request) => {
-                TurnEvent::Elicitation(ElicitationPrompt::new(request, replies.clone()))
-            }
+            // Os pedidos chegam à pessoa redigidos, e a resposta dela vai ao agente como veio.
+            Acp::Permission(request) => TurnEvent::Permission(PermissionPrompt::new(
+                self.redaction.permission(request),
+                replies.clone(),
+            )),
+            Acp::Elicitation(request) => TurnEvent::Elicitation(ElicitationPrompt::new(
+                self.redaction.elicitation(request),
+                replies.clone(),
+            )),
             Acp::ElicitationComplete { elicitation_id } => {
                 TurnEvent::ElicitationComplete { elicitation_id }
             }
