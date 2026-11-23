@@ -434,3 +434,102 @@ fn the_debug_of_an_auth_leaves_the_private_key_out() {
     assert_eq!(format!("{:?}", Auth::Default), "Default");
     assert!(format!("{password:?}").contains("/bin/trama"));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_turn_ssh_config_reaches_the_environment_through_the_open_master_without_a_secret() {
+    let remote = Remote::new();
+    remote.fakes.expect_password(PASSWORD);
+    let askpass = remote.dir.path().join("askpass").join("trama");
+    xprotect::known_executable(
+        &askpass,
+        "#!/bin/sh\nprintf '%s\\n' \"$TRAMA_TEST_PASSWORD\"\n",
+    );
+    let transport = remote.ssh(
+        "10m",
+        Auth::Password {
+            askpass,
+            env: vec![("TRAMA_TEST_PASSWORD".into(), PASSWORD.into())],
+        },
+    );
+    transport.connect().await.unwrap();
+    let config = transport.ssh_config_host("trama-vps").unwrap();
+    let file = remote.dir.path().join("turno.conf");
+    std::fs::write(&file, &config).unwrap();
+    let before = remote.fakes.calls("ssh").len();
+
+    let out = std::process::Command::new("ssh")
+        .args([
+            "-F".as_ref(),
+            file.as_os_str(),
+            "trama-vps".as_ref(),
+            "echo oi".as_ref(),
+        ])
+        .env("PATH", remote.fakes.path())
+        .current_dir(remote.dir.path())
+        .output()
+        .unwrap();
+
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "oi\n", "{out:?}");
+    assert!(config.starts_with("Host trama-vps\n"), "{config}");
+    assert!(config.contains("ControlMaster no"), "{config}");
+    assert!(config.contains("BatchMode yes"), "{config}");
+    assert!(config.contains("StrictHostKeyChecking yes"), "{config}");
+    assert!(!config.contains(PASSWORD), "{config}");
+    let socket = remote.state().join(
+        remote
+            .fakes
+            .calls("ssh")
+            .into_iter()
+            .find_map(|call| call.option("ControlPath"))
+            .unwrap(),
+    );
+    assert!(
+        config.contains(&format!("ControlPath \"{}\"", socket.display())),
+        "{config}"
+    );
+    let call = &remote.fakes.calls("ssh")[before];
+    assert!(call.has("-F"), "{:?}", call.args);
+    assert!(!call.dir.join("askpass").exists());
+    assert_eq!(call.var("SSH_ASKPASS"), None);
+    transport.disconnect().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn without_the_master_the_turn_ssh_config_fails_instead_of_asking_for_a_password() {
+    let remote = Remote::new();
+    let transport = remote.ssh("10m", Auth::Default);
+    let file = remote.dir.path().join("turno.conf");
+    std::fs::write(&file, transport.ssh_config_host("trama-vps").unwrap()).unwrap();
+
+    let out = std::process::Command::new("ssh")
+        .args([
+            "-F".as_ref(),
+            file.as_os_str(),
+            "trama-vps".as_ref(),
+            "echo oi".as_ref(),
+        ])
+        .env("PATH", remote.fakes.path())
+        .output()
+        .unwrap();
+
+    assert!(!out.status.success());
+    assert!(out.stdout.is_empty());
+}
+
+#[test]
+fn only_an_ssh_environment_has_a_turn_ssh_config_and_the_destination_splits_into_user_and_host() {
+    let remote = Remote::new();
+    assert!(
+        remote
+            .docker("docker")
+            .ssh_config_host("trama-vps")
+            .is_none()
+    );
+    let config = remote
+        .ssh("10m", Auth::Default)
+        .ssh_config_host("trama-vps")
+        .unwrap();
+    assert!(config.contains("\n  HostName vps\n"), "{config}");
+    assert!(config.contains("\n  User ana\n"), "{config}");
+    assert!(config.contains("\n  HostKeyAlias trama-vps\n"), "{config}");
+}
