@@ -116,22 +116,6 @@ impl Db {
         })
     }
 
-    /// Quantos turnos da instância estão em `streaming` com a reserva viva, em qualquer processo:
-    /// os que gastam a máquina agora (K29 do grill do M5b). Um turno em `waiting` ou com a reserva
-    /// vencida fica de fora.
-    pub fn streaming_turns(&self) -> Result<u32, DbError> {
-        let now = self.now().as_millis();
-        self.read(|tx| {
-            let count: u32 = tx.query_row(
-                "SELECT COUNT(*) FROM turns
-                 WHERE state = 'streaming' AND lease_expires_at > ?1",
-                [now],
-                |row| row.get(0),
-            )?;
-            Ok(count)
-        })
-    }
-
     /// Reserva o turno aberto para `owner` por `ttl`, a partir de agora. Quem já é o dono reserva
     /// de novo; um turno reservado por outro dono é recusado com [`DbError::TurnLeased`], mesmo
     /// com a reserva vencida, que só [`Db::close_expired_turn`] desfaz.

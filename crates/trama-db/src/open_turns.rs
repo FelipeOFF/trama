@@ -66,6 +66,17 @@ impl Db {
         self.read(|tx| live_in(tx, now, excluding))
     }
 
+    /// Quantos dos [turnos abertos com a reserva viva](Db::live_open_turns) estão em `streaming`,
+    /// em qualquer processo: os que gastam a máquina agora (K29 do grill do M5b).
+    pub fn streaming_turns(&self) -> Result<u32, DbError> {
+        let live = self.live_open_turns(None)?;
+        let streaming = live
+            .iter()
+            .filter(|turn| turn.state == TurnState::Streaming)
+            .count();
+        Ok(u32::try_from(streaming).unwrap_or(u32::MAX))
+    }
+
     /// As outras famílias de threads com turno aberto e reserva viva no mesmo checkout do turno
     /// (K04, K05): no mesmo workspace, com a pasta igual à do turno ou uma dentro da outra, ou com
     /// um ambiente remoto que os dois turnos citam. A família da thread do turno fica de fora, e

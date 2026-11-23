@@ -344,8 +344,9 @@ fn the_streaming_turns_count_only_those_with_a_live_lease_in_any_process() {
     let (_, second) = env.streaming();
     let (_, pending) = env.prompted();
     let (waiting_thread, waiting) = env.streaming();
-    // Um turno em `streaming` sem reserva ainda não conta.
-    assert_eq!(env.db.streaming_turns().unwrap(), 0);
+    // Um turno em `streaming` que ninguém reservou conta enquanto o prazo de quem o abriu
+    // reservá-lo não passou, como nos turnos abertos do checkout (K04).
+    assert_eq!(env.db.streaming_turns().unwrap(), 3);
 
     env.db
         .claim_turn(first.id, LeaseOwnerId::new(), TTL)
@@ -365,6 +366,9 @@ fn the_streaming_turns_count_only_those_with_a_live_lease_in_any_process() {
         .unwrap();
     assert_eq!(env.db.streaming_turns().unwrap(), 2);
 
+    // A reserva vale até o instante do prazo, inclusive.
     env.clock.advance(10_000);
+    assert_eq!(env.db.streaming_turns().unwrap(), 2);
+    env.clock.advance(1);
     assert_eq!(env.db.streaming_turns().unwrap(), 1);
 }
