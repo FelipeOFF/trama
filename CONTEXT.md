@@ -5,8 +5,18 @@ Harness desktop local-first de agentes de codificação: threads persistentes em
 ## Workspace e checkouts
 
 **Workspace**:
-Um diretório que a pessoa abriu ou criou como workspace no Trama, com ou sem git, e que pode conter vários repositórios.
+Um diretório que a pessoa abriu ou criou como workspace no Trama, com ou sem git, e que pode conter vários repositórios; ou um workspace virtual, que só lista os membros.
 _Avoid_: Projeto
+
+**Workspace virtual**:
+Um workspace sem pasta própria: uma lista nomeada de membros em caminhos quaisquer, em que uma thread trabalha em todos ao mesmo tempo.
+_Avoid_: Workspace fantasma, multi-root
+
+**Membro**:
+Uma pasta de um workspace virtual, com ou sem git, conhecida por um apelido curto. Pertence a um workspace só.
+
+**Membro principal**:
+O membro onde a thread abre o terminal e o agente ACP. Fica fixo depois da primeira mensagem.
 
 **Repositório**:
 Uma pasta do workspace com `.git` direto nela: a própria raiz, quando ela tem git, ou uma pasta dentro dela que não fica dentro de outro repositório do workspace além da raiz. Submódulos não contam.
@@ -23,6 +33,13 @@ _Avoid_: Máquina, host, remoto, runner
 **Cliente remoto**:
 O pequeno programa que o Trama leva a um ambiente remoto para rodar as tools de lá. Não guarda chaves nem conversa, e vive só enquanto a conexão do Trama com o ambiente está aberta.
 _Avoid_: Agente remoto, servidor, daemon
+
+**Checkout isolado**:
+Um checkout que o Trama cria para uma só thread, a partir de outro checkout, para ela trabalhar sem mexer na pasta original até a pessoa ou o agente mesclar. Num repositório com git, é um worktree git; numa pasta sem git, é uma linha do tempo montada.
+_Avoid_: Cópia, sandbox, worktree (sozinho)
+
+**Checkout de origem**:
+O checkout de onde um checkout isolado nasceu e para onde as edições dele voltam no merge.
 
 **Checkout indisponível**:
 Um checkout cujo caminho registrado não existe mais. Suas threads continuam visíveis, mas não aceitam prompt até a pessoa abrir o checkout no caminho novo.
@@ -85,6 +102,9 @@ A fase em que um turno está: `pending`, `streaming`, `waiting`, `completed`, `c
 
 **Turno aberto**:
 Um turno em `pending`, `streaming` ou `waiting`. Uma thread tem no máximo um.
+
+**Edição externa**:
+Uma mudança num arquivo do checkout que a thread não fez pelas próprias tools de edição: de outra thread, de um comando no terminal ou da pessoa no editor.
 
 **Fila**:
 As mensagens que a pessoa enviou durante um turno aberto e que o agente ainda não leu.
