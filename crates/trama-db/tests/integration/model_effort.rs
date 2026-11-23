@@ -51,7 +51,9 @@ fn upgrading_from_version_eight_keeps_turns_and_adds_the_pending_migrations() {
     let before = env.db.load_transcript(thread.id).unwrap();
     let conn = rusqlite::Connection::open(env.db_path()).unwrap();
     conn.execute_batch(
-        "DROP TABLE environment_state;
+        "DROP TABLE tool_environments;
+         DROP TABLE turn_environments;
+         DROP TABLE environment_state;
          DROP TABLE usage_daily;
          DROP TABLE request_usage;
          DROP TABLE usage_state;
@@ -114,7 +116,8 @@ fn upgrading_from_version_eight_keeps_turns_and_adds_the_pending_migrations() {
             (20, "thread_settings".to_owned()),
             (21, "usage".to_owned()),
             (22, "environment_state".to_owned()),
-            (23, "compaction_usage".to_owned())
+            (23, "compaction_usage".to_owned()),
+            (24, "turn_environments".to_owned())
         ]
     );
 }

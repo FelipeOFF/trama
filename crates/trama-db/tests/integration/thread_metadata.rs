@@ -175,7 +175,9 @@ fn upgrading_from_version_sixteen_keeps_the_titles_and_starts_without_metadata()
     let thread = env.thread();
     let conn = rusqlite::Connection::open(env.db_path()).unwrap();
     conn.execute_batch(
-        "DROP TABLE environment_state;
+        "DROP TABLE tool_environments;
+         DROP TABLE turn_environments;
+         DROP TABLE environment_state;
          DROP TABLE usage_daily;
          DROP TABLE request_usage;
          DROP TABLE usage_state;
