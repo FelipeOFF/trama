@@ -119,3 +119,77 @@ async fn a_devcontainer_runs_by_exec_in_its_folder_and_gets_the_binary_through_t
         );
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cli_that_is_not_there_fails_naming_the_program_and_a_container_has_no_host_key() {
+    let remote = Remote::new();
+    let by_path = remote.docker("/nao/existe/docker");
+    let by_name = remote.docker("docker-que-nao-existe");
+
+    let error = by_path.run("o teste", "true", None).await.unwrap_err();
+    let named = install(&by_name, &remote_binaries(), VERSION)
+        .await
+        .unwrap_err();
+
+    assert!(
+        matches!(&error, trama_environments::Error::Spawn { program, .. } if program == "/nao/existe/docker"),
+        "{error}"
+    );
+    assert!(error.to_string().contains("não rodou"), "{error}");
+    assert!(
+        named.to_string().contains("docker-que-nao-existe"),
+        "{named}"
+    );
+    assert!(by_name.scan_host_key().await.is_err());
+    assert!(!by_name.disconnect().await.unwrap());
+    assert_eq!(by_name.is_connected().await, None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_that_ends_says_what_the_other_side_wrote_on_stderr() {
+    let remote = Remote::new();
+    let transport = remote.docker("docker");
+
+    let child = transport
+        .spawn(
+            "echo 'não é json'; echo '{\"jsonrpc\":\"2.0\",\"id\":\"x\",\"result\":1}'; \
+             echo 'o cliente quebrou' >&2; exec cat >/dev/null",
+        )
+        .await
+        .unwrap();
+    let session = Session::start("vps", child).unwrap();
+    let ended = transport
+        .spawn("echo 'sem nada' >&2; exit 3")
+        .await
+        .unwrap();
+    let ending = Session::start("vps", ended).unwrap();
+
+    let error = ending
+        .request::<serde_json::Value>("git/status", serde_json::json!({}))
+        .await
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("a conexão fechou: sem nada"),
+        "{error}"
+    );
+    drop(session);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_platform_that_uname_does_not_name_or_an_unknown_system_fails_the_install() {
+    let remote = Remote::new();
+    let transport = remote.docker("docker");
+
+    remote.fakes.set_uname("Plan9");
+    let unnamed = install(&transport, &remote_binaries(), VERSION)
+        .await
+        .unwrap_err();
+    std::fs::remove_file(remote.fakes.bin().join("remote-bin").join("uname")).unwrap();
+    remote.fakes.set_uname("FreeBSD amd64");
+    let unknown = install(&transport, &remote_binaries(), VERSION)
+        .await
+        .unwrap_err();
+
+    assert!(unnamed.to_string().contains("uname -sm"), "{unnamed}");
+    assert!(unknown.to_string().contains("freebsd x86_64"), "{unknown}");
+}

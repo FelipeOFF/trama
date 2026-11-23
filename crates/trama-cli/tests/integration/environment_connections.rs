@@ -153,6 +153,17 @@ async fn env_test_in_a_terminal_shows_the_fingerprint_asks_and_keeps_the_accepte
     assert!(!out.contains("enviado agora"), "{out}");
     assert_eq!(remote.masters().len(), 1);
     remote.ok(&["env", "disconnect", "vps"]).await;
+
+    remote.fakes.set_host_key(common::fakes::OTHER_HOST_KEY);
+    let changed = remote.run(&["env", "test", "vps"]).await;
+    assert_eq!(changed.status.code(), Some(1));
+    assert!(
+        stdout(&changed).contains("atenção: a chave é diferente da que foi aceita antes"),
+        "{}",
+        stdout(&changed)
+    );
+    let unknown = remote.run(&["env", "test", "nenhum"]).await;
+    assert_eq!(unknown.status.code(), Some(2), "{}", stderr(&unknown));
 }
 
 #[tokio::test(flavor = "multi_thread")]

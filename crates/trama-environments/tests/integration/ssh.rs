@@ -391,3 +391,46 @@ async fn a_destination_that_looks_like_an_option_is_refused() {
     .unwrap_err();
     assert!(matches!(error, Error::InvalidTarget { .. }), "{error}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_that_ssh_add_refuses_fails_the_connection_and_ends_the_agent() {
+    let remote = Remote::new();
+    remote.fakes.expect_private_key(PRIVATE_KEY);
+    let transport = remote.ssh(
+        "10m",
+        Auth::PrivateKey {
+            key: "outra chave".to_owned(),
+        },
+    );
+
+    let error = transport.connect().await.unwrap_err();
+
+    assert!(error.to_string().contains("ssh-add"), "{error}");
+    assert!(error.to_string().contains("invalid format"), "{error}");
+    assert!(remote.fakes.calls("ssh").is_empty());
+    let agent = &remote.fakes.calls("ssh-agent")[0];
+    let pid = std::fs::read_to_string(agent.dir.join("pid")).unwrap();
+    eventually("o fim do agente", || {
+        !std::process::Command::new("kill")
+            .args(["-0", pid.trim()])
+            .status()
+            .unwrap()
+            .success()
+    })
+    .await;
+}
+
+#[test]
+fn the_debug_of_an_auth_leaves_the_private_key_out() {
+    let key = Auth::PrivateKey {
+        key: PRIVATE_KEY.to_owned(),
+    };
+    let password = Auth::Password {
+        askpass: "/bin/trama".into(),
+        env: vec![("TRAMA_ASKPASS_ENVIRONMENT".into(), "vps".into())],
+    };
+
+    assert_eq!(format!("{key:?}"), "PrivateKey(..)");
+    assert_eq!(format!("{:?}", Auth::Default), "Default");
+    assert!(format!("{password:?}").contains("/bin/trama"));
+}

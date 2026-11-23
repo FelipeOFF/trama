@@ -44,10 +44,12 @@ pub struct Remotes {
 }
 
 impl Remotes {
-    pub fn new(askpass: Option<PathBuf>, binaries: Option<PathBuf>, path: Option<String>) -> Self {
+    /// O askpass é o executável do processo, o `trama`, que serve a senha guardada; os binários
+    /// ficam em `binaries` ou na pasta dele.
+    pub fn new(binaries: Option<PathBuf>, path: Option<String>) -> Self {
         let exe = std::env::current_exe().unwrap_or_default();
         Self {
-            askpass: askpass.unwrap_or_else(|| exe.clone()),
+            askpass: exe.clone(),
             binaries: binaries
                 .unwrap_or_else(|| exe.parent().map(Path::to_path_buf).unwrap_or_default()),
             path: path.map(OsString::from),

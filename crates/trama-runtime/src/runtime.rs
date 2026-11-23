@@ -187,11 +187,8 @@ impl Runtime {
         .await?;
         let agents = Agents::new(&instance, &options);
         let hooks = Arc::new(crate::hooks::engine(&options.env, options.home.as_deref()));
-        let remotes = crate::environments::Remotes::new(
-            options.askpass,
-            options.remote_binaries,
-            (options.env)("PATH"),
-        );
+        let remotes =
+            crate::environments::Remotes::new(options.remote_binaries, (options.env)("PATH"));
         let providers = Providers::new(
             &instance,
             options.env,

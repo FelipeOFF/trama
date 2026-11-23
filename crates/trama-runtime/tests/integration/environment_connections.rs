@@ -195,6 +195,12 @@ async fn one_session_per_process_and_another_runtime_reuses_the_master_without_a
         .await
         .unwrap();
     scene.accept().await;
+    env.runtime.secrets().refresh().await.unwrap();
+    let redacted = env
+        .runtime
+        .secrets()
+        .redact(&format!("a chave {PRIVATE_KEY}"));
+    assert_eq!(redacted, "a chave [redacted:env:vps]");
 
     let first = env
         .runtime
@@ -382,9 +388,11 @@ async fn the_host_key_is_compared_with_the_accepted_one_and_the_personal_known_h
 async fn a_container_has_no_master_and_wsl_is_refused_outside_windows() {
     let scene = Scene::new(&json!({ "environments": {
         "app": { "kind": "docker", "container": "app-1" },
+        "dev": { "kind": "devcontainer", "devcontainer_path": "/obra/app" },
         "win": { "kind": "wsl" },
     } }))
     .await;
+    scene.fakes.set_devcontainer_folder("/obra/app");
     let env = &scene.env;
     let found = env.runtime.environments(env.project()).await.unwrap();
 
@@ -400,6 +408,13 @@ async fn a_container_has_no_master_and_wsl_is_refused_outside_windows() {
         .await
         .unwrap();
     assert!(tested.uploaded);
+    let dev = env
+        .runtime
+        .test_environment(env.project(), &"dev".parse().unwrap())
+        .await
+        .unwrap();
+    assert!(!dev.uploaded);
+    assert_eq!(scene.fakes.calls("devcontainer").len(), 2);
     let error = env
         .runtime
         .test_environment(env.project(), &"win".parse().unwrap())
