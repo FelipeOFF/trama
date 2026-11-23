@@ -3,6 +3,10 @@
 //! muda (H45), as regras (H16), os servidores MCP da thread (I26) e o ambiente local. Não leva
 //! data, sistema operacional nem estado do git. A listagem das skills, quando há, vem depois, do
 //! [`crate::skills`].
+//!
+//! Nenhuma seção depende de timing nem de estado de runtime (J33): a dos servidores MCP lista os
+//! configurados, sem dizer quais já conectaram, para o prefixo do cache não mudar entre as
+//! rodadas e os turnos.
 
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
@@ -59,7 +63,7 @@ pub async fn for_turn(
     mcp: Option<&Servers>,
 ) -> Result<(String, Vec<Loaded>, NestedInstructions), RuntimeError> {
     let thread = turn.thread_id;
-    let mcp = mcp.map(trama_mcp::prompt_section);
+    let mcp = mcp.map(|servers| trama_mcp::prompt_section(&servers.names()));
     let mut place = inner.db.run(move |db| place(db, thread)).await?;
     let settings = inner.settings_files(place.workspace_root.as_deref());
     let model = turn.model.clone();
