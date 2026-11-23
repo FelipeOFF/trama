@@ -162,11 +162,7 @@ async fn follow_rounds(
         begin_round(&mut context, &mut model, &mut reload, opening).await?;
         let _answering = mcp_elicitation::answer(&context);
         let (context, model) = (&context, &model);
-        let jev = reload
-            .settings
-            .compaction
-            .jev(context.inner.providers.credentials());
-        let compactor = Compactor::for_turn(&context.turn, model, jev);
+        let compactor = Compactor::for_turn(context, model, &reload.settings.compaction);
         let transcript = context
             .inner
             .db

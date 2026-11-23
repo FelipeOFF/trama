@@ -82,6 +82,16 @@
           "default": "reference",
           "description": "O método da compactação. `reference` usa a compactação nativa na Anthropic e na OpenAI e um resumo nos outros providers. `jev` usa o fast-jev-compaction em todos os providers e cai no `reference` quando o Jev falha, a chave da TypeSafe falta, o estado não cabe ou a redução fica abaixo de 25%. A chave vem de TYPESAFE_API_KEY ou de `trama auth login typesafe`."
         },
+        "summary_request": {
+          "enum": ["conversation", "transcript", null],
+          "default": "conversation",
+          "description": "Como o resumo da compactação pede ao modelo nos providers sem compactação nativa (OpenRouter, OpenCode, Copilot e custom). `conversation` continua a conversa da rodada, com o mesmo system, as mesmas tools, as mesmas mensagens e o marcador de cache, mais uma mensagem final com o pedido de resumo e as instruções dos hooks `PreCompact`. Ele manda mais tokens, mas com o cache quente quase tudo é leitura a cerca de 10% do preço: numa conversa de 150 mil tokens, o resumo sai por cerca de 21 mil tokens a preço cheio, contra cerca de 140 mil do transcript. Com o cache frio, ele gravaria tudo de novo, cerca de 330 mil a preço cheio no TTL de 1 h, e sem cache só mandaria mais tokens; por isso o resumo cai no transcript quando o cache está desligado no provider ou no modelo, quando não há request anterior do mesmo modelo ou ele está fora do TTL e quando a conversa não cabe na janela do modelo com o pedido. `transcript` manda sempre o transcript em texto numa mensagem só, cortado para caber e sem marcador. `conversation` é o padrão porque, na compactação de um turno em andamento, o cache quase sempre está quente. Na Anthropic, na OpenAI e no ChatGPT, a compactação nativa segue como está, e o resumo que eles ainda fazem sai pelo transcript."
+        },
+        "avoid_long_context": {
+          "type": ["boolean", "null"],
+          "default": false,
+          "description": "Compacta a thread, pelo método configurado, antes do request cuja entrada estimada passaria do limiar de contexto longo do preço do modelo (`long_context_threshold`, embutido ou em `models.<id>.pricing`), mesmo abaixo do gatilho pela janela; na compactação nativa, o gatilho que o request pede desce ao limiar, nunca abaixo de 50 mil tokens. Gasta menos, porque os requests ficam fora da faixa `long_context`, e o modelo perde contexto mais cedo. Num modelo cujo preço não tem limiar, só vale o gatilho pela janela."
+        },
         "jev": {
           "type": ["object", "null"],
           "additionalProperties": false,

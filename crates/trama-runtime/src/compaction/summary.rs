@@ -1,5 +1,9 @@
 //! A compactação por resumo (H18), a dos providers sem compactação nativa: o modelo do turno
 //! resume a conversa num texto de até 64 KiB, que abre os requests seguintes.
+//!
+//! Com o cache quente, o pedido continua a conversa da rodada, com o mesmo prefixo e o marcador
+//! de cache, e o pedido de resumo numa mensagem final (J35); senão, ele leva o transcript em texto
+//! numa mensagem só, cortado para caber e sem marcador.
 
 use std::fmt::Write as _;
 
@@ -11,7 +15,7 @@ use trama_core::{
 use trama_llm::{Intent, Model, Outcome, Request};
 
 use super::trigger::REQUEST_LIMIT_BYTES;
-use super::{Billed, Compacted, Job, Method, Pending};
+use super::{Billed, Compacted, Job, Method, Pending, Size};
 use crate::auxiliary;
 
 /// O tamanho máximo do resumo.
@@ -58,7 +62,54 @@ impl Method for Summary {
     }
 }
 
-async fn summarize(job: Job<'_>) -> Compacted {
+/// O pedido de resumo que continua a conversa do request da rodada (J35): o mesmo system, as
+/// mesmas tools, as mesmas mensagens, o mesmo raciocínio e o mesmo cache, mais uma mensagem final
+/// com o pedido de resumo e as instruções dos hooks. `None` quando ele não cabe na janela útil ou
+/// passa do limite de tamanho.
+pub fn continued(
+    round: &Request,
+    turn: &Turn,
+    instructions: Option<&str>,
+    usable: Option<u64>,
+) -> Option<Request> {
+    let mut request = round.clone();
+    request.messages.push(asking(
+        turn,
+        prompt(trama_llm::COMPACTION_PROMPT, instructions),
+    ));
+    request.intent = Intent::Summary;
+    request.purpose = Purpose::CompactionSummary;
+    request.retry_attempts = 0;
+    request.compact_at = None;
+    let size = Size::of(&request);
+    (!size.oversized && size.fits(usable)).then_some(request)
+}
+
+/// O pedido com as instruções dos hooks, quando há.
+fn prompt(asked: &str, instructions: Option<&str>) -> String {
+    let mut prompt = asked.to_owned();
+    if let Some(instructions) = instructions {
+        let _ = write!(prompt, "\n\nAdditional instructions:\n{instructions}");
+    }
+    prompt
+}
+
+/// A mensagem da pessoa com o pedido de resumo.
+fn asking(turn: &Turn, text: String) -> Message {
+    Message {
+        id: MessageId::new(),
+        thread_id: turn.thread_id,
+        turn_id: turn.id,
+        seq: 0,
+        role: Role::User,
+        content: vec![ContentBlock::Text { text }],
+        created_at: turn.started_at,
+    }
+}
+
+/// O pedido de resumo com o transcript em texto numa mensagem só, cortado para caber e sem
+/// marcador; `None` quando a janela não comporta nada da conversa.
+fn transcript_request(job: &Job<'_>) -> Option<Request> {
     let output = job.model.max_output_tokens().min(SUMMARY_TOKENS);
     // As instruções dos hooks ocupam o lugar de parte da conversa.
     let instructed = job.instructions.map_or(0, str::len);
@@ -67,32 +118,28 @@ async fn summarize(job: Job<'_>) -> Compacted {
         budget(&job.model.model, output).saturating_sub(instructed),
     );
     if transcript.is_empty() {
-        return Compacted::Failed {
-            message: "a janela do modelo não comporta a conversa no pedido de resumo".to_owned(),
-            attempts: Vec::new(),
-        };
+        return None;
     }
-    let mut prompt = format!(
+    let asked = format!(
         "{INTRO}\n\n<transcript>\n{transcript}</transcript>\n\n{}",
         trama_llm::COMPACTION_PROMPT
     );
-    if let Some(instructions) = job.instructions {
-        let _ = write!(prompt, "\n\nAdditional instructions:\n{instructions}");
-    }
-    let message = Message {
-        id: MessageId::new(),
-        thread_id: job.turn.thread_id,
-        turn_id: job.turn.id,
-        seq: 0,
-        role: Role::User,
-        content: vec![ContentBlock::Text { text: prompt }],
-        created_at: job.turn.started_at,
-    };
+    let message = asking(job.turn, prompt(&asked, job.instructions));
     let mut request = Request::new(&job.turn.model.model_id, vec![message], output);
     request.thinking = job.model.model.thinking_off();
     request.intent = Intent::Summary;
     request.purpose = Purpose::CompactionSummary;
     request.thread = Some(job.turn.thread_id);
+    Some(request)
+}
+
+async fn summarize(mut job: Job<'_>) -> Compacted {
+    let Some(request) = job.conversation.take().or_else(|| transcript_request(&job)) else {
+        return Compacted::Failed {
+            message: "a janela do modelo não comporta a conversa no pedido de resumo".to_owned(),
+            attempts: Vec::new(),
+        };
+    };
     let stream = job.model.provider.stream(request, job.cancel.clone());
     let (end, attempts) = auxiliary::drain(stream).await;
     let Some(end) = end else {
