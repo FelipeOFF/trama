@@ -448,6 +448,16 @@ impl Secrets {
         .await
     }
 
+    /// A senha ou a chave própria guardada do ambiente, quando há uma.
+    pub async fn environment_secret(
+        &self,
+        name: &EnvironmentName,
+    ) -> Result<Option<EnvironmentSecret>, SecretError> {
+        let name = name.to_string();
+        self.blocking(move |shared| Ok(shared.environments.all()?.remove(&name)))
+            .await
+    }
+
     /// Guarda a senha ou a chave própria do ambiente, no lugar da que houver.
     pub async fn set_environment_credential(
         &self,
@@ -596,7 +606,8 @@ impl Secrets {
     }
 
     /// Refaz o conjunto de redação com os valores do cofre e os que o 1Password e o ambiente
-    /// deram, menos os dos segredos com a redação desligada nas settings. Depois dele, uma
+    /// deram, menos os dos segredos com a redação desligada nas settings, e com a senha ou a chave
+    /// própria de cada ambiente, como `[redacted:env:<nome>]`. Depois dele, uma
     /// referência do 1Password é lida de novo na próxima vez que for usada.
     pub async fn refresh(&self) -> Result<(), SecretError> {
         self.shared
@@ -606,6 +617,13 @@ impl Secrets {
             .clear();
         self.blocking(|shared| {
             let stored = shared.vault.secrets()?;
+            // A senha e a chave própria de cada ambiente entram como `env:<nome>`.
+            let environments: Vec<(String, String)> = shared
+                .environments
+                .all()?
+                .into_iter()
+                .map(|(name, secret)| (format!("env:{name}"), secret_value(secret)))
+                .collect();
             let declared = declared(&shared.settings()?)?;
             let resolved = shared
                 .resolved
@@ -619,7 +637,8 @@ impl Secrets {
                     StoredSecret::Reference { .. } => None,
                 })
                 .chain(resolved)
-                .filter(|(name, _)| declared.get(name).is_none_or(|options| options.redact));
+                .filter(|(name, _)| declared.get(name).is_none_or(|options| options.redact))
+                .chain(environments);
             shared.redactions.replace(values);
             Ok(())
         })
@@ -834,5 +853,13 @@ fn kept(stored: &StoredSecret) -> Kept {
     match stored {
         StoredSecret::Value { .. } => Kept::Value,
         StoredSecret::Reference { reference } => Kept::Reference(reference.clone()),
+    }
+}
+
+/// A senha ou a chave própria de um ambiente, como estão guardadas.
+fn secret_value(secret: EnvironmentSecret) -> String {
+    match secret {
+        EnvironmentSecret::Password { password } => password,
+        EnvironmentSecret::PrivateKey { key } => key,
     }
 }

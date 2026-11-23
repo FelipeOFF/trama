@@ -18,6 +18,7 @@ use std::sync::{Mutex, PoisonError};
 use serde::Deserialize;
 use serde_json::Value;
 use trama_core::redaction::{Allowed, Pattern, Rules, Source};
+use trama_remote_protocol::{PatternConfig, RedactionConfig, RedactionSources};
 
 pub use trama_tools::sources::DiskSources;
 use trama_tools::sources::is_secret_name;
@@ -109,6 +110,39 @@ impl WorkspacePatterns {
             .allowing(allowed)
             .without_sources(off))
     }
+}
+
+/// A redação que o Trama manda ao cliente remoto no `initialize` (J28): o liga e desliga das
+/// fontes que ele lê do lado de lá, os padrões das duas camadas somados e o `redaction.allow`. Os
+/// nomes do cofre ficam com quem chama; nenhum valor vai.
+pub fn remote(settings: &Settings) -> Result<RedactionConfig, SettingsError> {
+    let on = |key: &str| -> Result<bool, SettingsError> {
+        Ok(settings.get::<bool>(key)?.unwrap_or(true))
+    };
+    let mut patterns = Vec::new();
+    for (_, file, value) in settings.each_file(PATTERNS_SETTING) {
+        let invalid =
+            |message: String| SettingsError::invalid(PATTERNS_SETTING, Some(file), message);
+        let read: Vec<PatternSetting> =
+            serde_json::from_value(value.clone()).map_err(|error| invalid(error.to_string()))?;
+        patterns.extend(read.into_iter().map(|pattern| PatternConfig {
+            kind: pattern.kind,
+            regex: pattern.regex,
+        }));
+    }
+    Ok(RedactionConfig {
+        sources: RedactionSources {
+            checkout_files: on("redaction.sources.checkout_files")?,
+            process_env: on("redaction.sources.process_env")?,
+            credential_files: on("redaction.sources.credential_files")?,
+            patterns: on(BUILTIN_PATTERNS_SETTING)?,
+        },
+        patterns,
+        allow: settings
+            .get::<Vec<String>>(ALLOW_SETTING)?
+            .unwrap_or_default(),
+        vault_names: Vec::new(),
+    })
 }
 
 /// Os padrões de um arquivo de settings.

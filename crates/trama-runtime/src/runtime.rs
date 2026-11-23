@@ -106,6 +106,8 @@ pub struct Inner {
     pub sessions: Sessions,
     /// O índice dos caminhos de cada checkout que os prompts do processo citaram (J30).
     pub files: FileIndexes,
+    /// As conexões do processo com os ambientes remotos e onde achar o que elas usam (J31).
+    pub remotes: crate::environments::Remotes,
 }
 
 /// O workspace aberto num diretório.
@@ -185,6 +187,11 @@ impl Runtime {
         .await?;
         let agents = Agents::new(&instance, &options);
         let hooks = Arc::new(crate::hooks::engine(&options.env, options.home.as_deref()));
+        let remotes = crate::environments::Remotes::new(
+            options.askpass,
+            options.remote_binaries,
+            (options.env)("PATH"),
+        );
         let providers = Providers::new(
             &instance,
             options.env,
@@ -221,6 +228,7 @@ impl Runtime {
                 transcripts: Transcripts::default(),
                 sessions: Sessions::default(),
                 files: FileIndexes::new(options.file_index),
+                remotes,
             }),
         })
     }
