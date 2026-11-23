@@ -520,6 +520,29 @@ async fn without_the_credential_files_source_or_with_the_field_allowed_the_value
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_name_with_a_hyphen_from_mise_toml_is_freed_by_env_in_the_allow() {
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    write(
+        &env.project().join("mise.toml"),
+        "[env]\napi-key = \"valor-do-mise-kebab-123\"\n",
+    );
+    for _ in 0..2 {
+        server.reply(answer("Visto."));
+    }
+
+    let first = env.start("primeiro valor-do-mise-kebab-123").await;
+    let thread = first.thread();
+    finish(first).await;
+    instance_settings(&env, &json!({ "redaction": { "allow": ["env:api-key"] } }));
+    prompt(&env, thread, "segundo valor-do-mise-kebab-123").await;
+
+    let kept = transcript(&env, thread);
+    assert!(kept.contains("primeiro [redacted:api-key]"), "{kept}");
+    assert!(kept.contains("segundo valor-do-mise-kebab-123"), "{kept}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_debug_of_the_runtime_leaves_the_source_values_out() {
     let server = TestServer::start().await;
     let env = Env::new(&server).await;
