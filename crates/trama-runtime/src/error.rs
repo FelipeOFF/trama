@@ -135,6 +135,12 @@ pub enum RuntimeError {
     /// As settings do diretório não declaram um ambiente com o nome.
     #[error("não há ambiente `{name}` nas settings do diretório atual; veja `trama env list`")]
     UnknownEnvironment { name: String },
+    /// A conexão com um ambiente, o envio do `trama-remote` ou a sessão com ele falhou.
+    #[error(transparent)]
+    Connection(#[from] trama_environments::Error),
+    /// Um ambiente `wsl` fora do Windows (R10).
+    #[error("o ambiente `{name}` é do tipo `wsl`, que só vale com o Trama no Windows")]
+    WslEnvironment { name: String },
 }
 
 /// O motivo depois de dois-pontos, quando há um.

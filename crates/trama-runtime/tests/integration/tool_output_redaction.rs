@@ -28,11 +28,17 @@ fn github() -> String {
     ["ghp_", "aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3zA5"].concat()
 }
 
-/// Se o texto traz algum pedaço de quatro caracteres do valor.
+/// Se o texto traz algum pedaço de quatro caracteres do valor. Um pedaço só de dígitos
+/// hexadecimais e hífens pode aparecer por acaso num id ou numa porta do transcript, e fica de
+/// fora.
 fn leaks(text: &str) -> bool {
     VALUE
         .as_bytes()
         .windows(4)
+        .filter(|part| {
+            part.iter()
+                .any(|byte| !byte.is_ascii_hexdigit() && *byte != b'-')
+        })
         .any(|part| text.contains(std::str::from_utf8(part).unwrap()))
 }
 

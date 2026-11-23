@@ -97,14 +97,17 @@ impl Runtime {
         Ok(workspace.root)
     }
 
-    /// Tira o ambiente `name` do arquivo do workspace do diretório e do da instância, com o
-    /// `paths` de todos os workspaces, o estado dele no banco e a credencial `env:<nome>`. Um
+    /// Fecha a conexão com o ambiente `name` e o tira do arquivo do workspace do diretório e do
+    /// da instância, com o `paths` de todos os workspaces, o estado dele no banco e a credencial
+    /// `env:<nome>`. Um
     /// ambiente que as settings do diretório não declaram é recusado.
     pub async fn remove_environment(
         &self,
         dir: impl Into<PathBuf>,
         name: &EnvironmentName,
     ) -> Result<RemovedEnvironment, RuntimeError> {
+        let dir = dir.into();
+        self.close_quietly(dir.clone(), name).await;
         let (settings, _) = self.environment_settings(dir).await?;
         if !declared(&settings)
             .iter()
@@ -154,7 +157,7 @@ impl Runtime {
     }
 
     /// Guarda a senha ou a chave própria do ambiente `name`, cifrada como as credenciais dos
-    /// providers, no lugar da que houver. Um ambiente que as settings do diretório não declaram é
+    /// providers, no lugar da que houver, e fecha a conexão aberta com a credencial anterior. Um ambiente que as settings do diretório não declaram é
     /// recusado.
     pub async fn store_environment_credential(
         &self,
@@ -162,27 +165,35 @@ impl Runtime {
         name: &EnvironmentName,
         secret: EnvironmentSecret,
     ) -> Result<(), RuntimeError> {
-        self.require_environment(dir, name).await?;
+        let dir = dir.into();
+        self.require_environment(dir.clone(), name).await?;
         self.inner
             .secrets
             .set_environment_credential(name, secret)
             .await
-            .map_err(|error| RuntimeError::Environments(error.to_string()))
+            .map_err(|error| RuntimeError::Environments(error.to_string()))?;
+        self.close_quietly(dir, name).await;
+        Ok(())
     }
 
-    /// Apaga a credencial guardada do ambiente `name` e diz se havia uma. Um ambiente que as
+    /// Apaga a credencial guardada do ambiente `name`, fecha a conexão aberta com ela e diz se
+    /// havia uma. Um ambiente que as
     /// settings do diretório não declaram é recusado.
     pub async fn remove_environment_credential(
         &self,
         dir: impl Into<PathBuf>,
         name: &EnvironmentName,
     ) -> Result<bool, RuntimeError> {
-        self.require_environment(dir, name).await?;
-        self.inner
+        let dir = dir.into();
+        self.require_environment(dir.clone(), name).await?;
+        let removed = self
+            .inner
             .secrets
             .remove_environment_credential(name)
             .await
-            .map_err(|error| RuntimeError::Environments(error.to_string()))
+            .map_err(|error| RuntimeError::Environments(error.to_string()))?;
+        self.close_quietly(dir, name).await;
+        Ok(removed)
     }
 
     /// Confere que as settings do diretório declaram o ambiente; um ambiente que elas não

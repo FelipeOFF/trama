@@ -7,10 +7,12 @@
 //!
 //! Os comandos são `run`, `thread list|show`, `auth login|logout|status` (H09),
 //! `settings check` (H44), `secret set|list|remove|import` (I51), `skills list`, `hooks list`,
-//! `plugins list`, `mcp list|add|remove|test` (I44), `env add|list|path|remove` (R21) e
-//! `usage [clear]` (J23).
+//! `plugins list`, `mcp list|add|remove|test` (I44), `env add|list|path|remove|test|disconnect`
+//! (R21) e `usage [clear]` (J23). Com `TRAMA_ASKPASS_ENVIRONMENT` no ambiente, o `trama` é o
+//! askpass do `ssh` de um ambiente e só devolve a senha guardada dele (J07).
 
 mod args;
+mod askpass;
 mod auth;
 mod children;
 mod env;
@@ -46,6 +48,9 @@ use args::{Cli, Command};
 const USAGE: u8 = 2;
 
 fn main() -> ExitCode {
+    if let Some(name) = std::env::var_os(trama_runtime::environments::ASKPASS_VAR) {
+        return askpass::run(&name);
+    }
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
         Err(error) => {
@@ -74,7 +79,7 @@ fn main() -> ExitCode {
     ExitCode::from(status)
 }
 
-/// Roda o comando e devolve o código de saída do processo.
+/// Roda o comando e devolve o código de saída.
 async fn dispatch(command: Command) -> u8 {
     match command {
         Command::Run(args) => run::run(args).await,

@@ -571,7 +571,7 @@
           "pattern": "^(0|([0-9]+[smhdw])+)$",
           "x-form": "uma duração como `10m`, `1h30m` ou `0`, com as unidades `s`, `m`, `h`, `d` e `w`",
           "default": "10m",
-          "description": "Quanto a conexão mestra do ambiente fica aberta depois do último uso; `0` fecha a conexão a cada uso."
+          "description": "Quanto a conexão mestra do ambiente SSH fica aberta depois do último uso, como o `ControlPersist` do `ssh`, para o próximo processo do Trama não repetir a autenticação; `0` fecha a mestra quando o processo do Trama termina."
         }
       }
     },

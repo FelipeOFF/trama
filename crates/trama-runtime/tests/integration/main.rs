@@ -23,6 +23,7 @@ mod config_instruction_hooks;
 mod declared_agents;
 mod default_model;
 mod edit_tools;
+mod environment_connections;
 mod environments;
 mod existing_thread;
 mod fetch;

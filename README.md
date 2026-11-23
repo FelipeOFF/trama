@@ -105,6 +105,13 @@ Antes de compilações e mutações, o script mostra `df -h` e exige 20 GiB livr
 
 As regressões do próprio portão podem ser executadas com `python3 -m unittest discover -s scripts -p 'test_*.py'`.
 
+O `trama-remote` que o Trama leva aos ambientes remotos sai do `scripts/build_remote.py`, que compila Linux x86_64 e aarch64 pelo `cargo zigbuild` (estático, com o musl) e macOS, e grava os binários `trama-remote-<sistema>-<arquitetura>` na pasta do `trama` do mesmo perfil, onde o Trama os procura. Ele precisa do [cargo-zigbuild](https://github.com/rust-cross/cargo-zigbuild), do Zig e dos targets do `rustup`, e não roda no portão: o portão só confere o script com um `cargo` falso.
+
+```sh
+python3 scripts/build_remote.py                # target/release/
+python3 scripts/build_remote.py --profile dev  # target/debug/, ao lado do trama do cargo build
+```
+
 O desenho do M1 está em `docs/plan-m1.md`, o vocabulário em `CONTEXT.md` e as decisões difíceis de reverter em `docs/adr/`.
 
 ## Licença

@@ -7,8 +7,9 @@
 //! ambiente. Um `${NOME}` no `env` de um ambiente resolve só no cofre, sem olhar o ambiente do
 //! processo (J29), e, no arquivo do workspace, só liberado para ele (I55).
 //!
-//! Nada aqui conecta ao ambiente: a definição é só lida e gravada.
+//! A conexão com cada ambiente fica em [`connection`]: aqui a definição é só lida e gravada.
 
+mod connection;
 mod files;
 
 use std::collections::{BTreeMap, HashMap};
@@ -24,7 +25,12 @@ use crate::runtime::Inner;
 use crate::secrets::{self, Expanded, Reach, SecretName, Workspace, expansion};
 use crate::{Runtime, RuntimeError, Settings, SettingsError, SettingsScope};
 
+pub use connection::{
+    ASKPASS_VAR, Acceptance, Connection, HostKeyCheck, REMOTE_VERSION, Remotes, STATE_DIR, Tested,
+    stored_password,
+};
 pub use files::RemovedEnvironment;
+pub use trama_environments::{HostKey, Platform};
 pub use trama_llm::credentials::EnvironmentSecret;
 
 /// A seção das settings com os ambientes, `environments.<nome>`.
@@ -148,7 +154,8 @@ pub struct Environment {
     pub location: Location,
     /// As variáveis do ambiente, com cada `${NOME}` resolvido no cofre.
     pub env: BTreeMap<String, String>,
-    /// Quanto a conexão mestra fica aberta, como `10m`; `0` fecha a cada uso.
+    /// Quanto a conexão mestra fica aberta depois do último uso, como `10m`; `0` a fecha quando o
+    /// processo do Trama termina.
     pub connection_persist: String,
     /// O caminho do checkout do workspace atual no ambiente, quando há um.
     pub path: Option<String>,

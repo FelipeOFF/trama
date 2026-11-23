@@ -1,6 +1,7 @@
-//! O `trama env add|list|path|remove` (R21, J46): os ambientes remotos nas settings da instância
-//! e do workspace, o caminho do checkout de cada workspace e o estado de cada um. Nenhum comando
-//! conecta ao ambiente.
+//! O `trama env add|list|path|remove|test|disconnect` (R21, J06, J31, J46): os ambientes remotos
+//! nas settings da instância e do workspace, o caminho do checkout de cada workspace e o estado de
+//! cada um. Só o `test` conecta, e só ele aceita a chave do host, num terminal; o `disconnect` e o
+//! `remove` fecham a conexão mestra.
 
 use std::fmt::Write as _;
 use std::io::{self, Write};
@@ -9,7 +10,9 @@ use jiff::tz::TimeZone;
 use serde_json::{Map, Value};
 use trama_core::Timestamp;
 use trama_runtime::RuntimeError;
-use trama_runtime::environments::{Environment, EnvironmentName, Environments};
+use trama_runtime::environments::{
+    Acceptance, Environment, EnvironmentKind, EnvironmentName, Environments,
+};
 
 use crate::args::{EnvAddArgs, EnvArgs, EnvCommand, EnvKind};
 use crate::extensions::{self, OpenError};
@@ -22,6 +25,9 @@ enum EnvError {
     Open(#[from] OpenError),
     #[error("{0}")]
     Usage(String),
+    /// O teste parou antes de conectar, como sem terminal para confirmar a chave.
+    #[error("{0}")]
+    Failed(String),
 }
 
 impl From<RuntimeError> for EnvError {
@@ -35,7 +41,7 @@ impl EnvError {
         match self {
             Self::Usage(_) => output::USAGE,
             Self::Open(OpenError::Runtime(error)) if error.is_usage() => output::USAGE,
-            Self::Open(_) => output::FAILED,
+            Self::Open(_) | Self::Failed(_) => output::FAILED,
         }
     }
 }
@@ -47,6 +53,8 @@ pub async fn run(args: EnvArgs) -> u8 {
         EnvCommand::List => list().await,
         EnvCommand::Path { name, path } => pathed(&name, &path).await,
         EnvCommand::Remove { name } => removed(&name).await,
+        EnvCommand::Test { name } => tested(&name).await,
+        EnvCommand::Disconnect { name } => disconnected(&name).await,
     };
     match ran {
         Ok(text) => {
@@ -122,16 +130,113 @@ async fn removed(name: &EnvironmentName) -> Result<String, EnvError> {
     Ok(text)
 }
 
+async fn disconnected(name: &EnvironmentName) -> Result<String, EnvError> {
+    let (runtime, dir) = extensions::open().await?;
+    Ok(if runtime.disconnect_environment(dir, name).await? {
+        format!("ok: a conexão com o ambiente `{name}` foi fechada\n")
+    } else {
+        format!("nenhuma conexão aberta com o ambiente `{name}`\n")
+    })
+}
+
+/// Confere a chave do host de um ambiente ssh, aceita só com a confirmação num terminal, e
+/// conecta, com o envio do `trama-remote` e o `initialize`.
+async fn tested(name: &EnvironmentName) -> Result<String, EnvError> {
+    let (runtime, dir) = extensions::open().await?;
+    let found = runtime.environments(dir.clone()).await?;
+    let Some(environment) = found.named(name.as_str()) else {
+        return Err(RuntimeError::UnknownEnvironment {
+            name: name.to_string(),
+        }
+        .into());
+    };
+    if environment.location.kind() == EnvironmentKind::Ssh {
+        let check = runtime.scan_host_key(dir.clone(), name).await?;
+        let mut shown = format!(
+            "chave do host de `{name}`: {}\na chave {} no ~/.ssh/known_hosts\n",
+            check.key,
+            if check.in_known_hosts {
+                "já está"
+            } else {
+                "não está"
+            }
+        );
+        match check.accepted {
+            Acceptance::Same => shown.push_str("é a chave já aceita\n"),
+            Acceptance::Different => {
+                shown.push_str("atenção: a chave é diferente da que foi aceita antes\n");
+            }
+            Acceptance::None => {}
+        }
+        extensions::print(&shown);
+        if check.accepted != Acceptance::Same {
+            confirm(name).await?;
+            runtime
+                .accept_host_key(dir.clone(), name, &check.key)
+                .await?;
+        }
+    }
+    let tested = runtime.test_environment(dir, name).await?;
+    extensions::warn(tested.warning.iter());
+    Ok(format!(
+        "ok: o ambiente `{name}` responde: trama-remote {} em {}{}\n",
+        tested.version,
+        tested.platform,
+        if tested.uploaded {
+            ", enviado agora"
+        } else {
+            ""
+        }
+    ))
+}
+
+/// A confirmação da chave do host, só num terminal.
+async fn confirm(name: &EnvironmentName) -> Result<(), EnvError> {
+    if !crate::terminal::interactive() {
+        return Err(EnvError::Failed(format!(
+            "a chave do host de `{name}` não foi aceita: a confirmação precisa de um terminal; \
+             rode `trama env test {name}` num terminal"
+        )));
+    }
+    {
+        let mut err = io::stderr().lock();
+        let _ = write!(err, "Aceitar esta chave para `{name}`? [s/N] ");
+        let _ = err.flush();
+    }
+    let answer = tokio::task::spawn_blocking(|| {
+        let mut line = String::new();
+        io::stdin().read_line(&mut line).map(|_| line)
+    })
+    .await
+    .ok()
+    .and_then(Result::ok)
+    .unwrap_or_default();
+    if matches!(
+        answer.trim().to_lowercase().as_str(),
+        "s" | "sim" | "y" | "yes"
+    ) {
+        Ok(())
+    } else {
+        Err(EnvError::Failed(format!(
+            "a chave do host de `{name}` não foi aceita"
+        )))
+    }
+}
+
 async fn list() -> Result<String, EnvError> {
     let (runtime, dir) = extensions::open().await?;
     let found = runtime.environments(dir).await?;
     extensions::warn(&found.warnings);
-    Ok(table(&found, &TimeZone::system()))
+    let mut connected = Vec::new();
+    for environment in &found.environments {
+        connected.push(runtime.environment_connected(environment).await);
+    }
+    Ok(table(&found, &connected, &TimeZone::system()))
 }
 
 /// Uma linha por ambiente, com o tipo, o destino ou o container, o último teste, se a chave do
-/// host foi aceita e o caminho no workspace atual, em colunas.
-fn table(found: &Environments, zone: &TimeZone) -> String {
+/// host foi aceita, o caminho no workspace atual e se a conexão mestra está aberta, em colunas.
+fn table(found: &Environments, connected: &[Option<bool>], zone: &TimeZone) -> String {
     if found.environments.is_empty() {
         return "nenhum ambiente nas settings.\n".to_owned();
     }
@@ -143,6 +248,7 @@ fn table(found: &Environments, zone: &TimeZone) -> String {
             "ÚLTIMO TESTE",
             "CHAVE DO HOST",
             "CAMINHO",
+            "CONEXÃO",
         ]
         .map(str::to_owned),
     ];
@@ -150,9 +256,10 @@ fn table(found: &Environments, zone: &TimeZone) -> String {
         found
             .environments
             .iter()
-            .map(|environment| row(environment, zone)),
+            .zip(connected)
+            .map(|(environment, connected)| row(environment, *connected, zone)),
     );
-    let mut widths = [0; 6];
+    let mut widths = [0; 7];
     for row in &rows {
         for (width, cell) in widths.iter_mut().zip(row) {
             *width = (*width).max(cell.chars().count());
@@ -169,7 +276,7 @@ fn table(found: &Environments, zone: &TimeZone) -> String {
     text
 }
 
-fn row(environment: &Environment, zone: &TimeZone) -> [String; 6] {
+fn row(environment: &Environment, connected: Option<bool>, zone: &TimeZone) -> [String; 7] {
     [
         environment.name.to_string(),
         environment.location.kind().name().to_owned(),
@@ -185,6 +292,12 @@ fn row(environment: &Environment, zone: &TimeZone) -> [String; 6] {
         }
         .to_owned(),
         environment.path.clone().unwrap_or_default(),
+        match connected {
+            Some(true) => "aberta",
+            Some(false) => "fechada",
+            None => "-",
+        }
+        .to_owned(),
     ]
 }
 

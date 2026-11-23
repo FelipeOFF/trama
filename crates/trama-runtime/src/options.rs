@@ -93,6 +93,9 @@ pub struct Options {
     pub(crate) time_zone: TimeZone,
     /// Monta o índice dos caminhos de um checkout (J30).
     pub(crate) file_index: BuildIndex,
+    /// A pasta com os binários do `trama-remote` de cada plataforma (J10); sem ela, a do
+    /// executável do processo.
+    pub(crate) remote_binaries: Option<PathBuf>,
 }
 
 impl Default for Options {
@@ -112,6 +115,7 @@ impl Default for Options {
             settings: Vec::new(),
             time_zone: TimeZone::system(),
             file_index: Arc::new(PathIndex::build),
+            remote_binaries: None,
         }
     }
 }
@@ -250,6 +254,14 @@ impl Options {
     #[must_use]
     pub fn with_setting(mut self, key: &str, value: impl Into<Value>) -> Self {
         self.settings.push((key.to_owned(), value.into()));
+        self
+    }
+
+    /// Troca a pasta onde o Trama procura o `trama-remote` de cada plataforma (J10). O padrão é a
+    /// pasta do executável do processo.
+    #[must_use]
+    pub fn with_remote_binaries(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.remote_binaries = Some(dir.into());
         self
     }
 
