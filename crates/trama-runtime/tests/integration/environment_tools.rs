@@ -12,7 +12,9 @@ use crate::common;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use common::anthropic::{message_end, message_start, text_block};
+use common::anthropic::{
+    compaction_block, listed, listing, message_end, message_start, text_block,
+};
 use common::fakes::{self, Fakes, HOST_KEY};
 use common::{Env, Reply, TestServer, finish, system_text, tool_use_block};
 use serde_json::{Value, json};
@@ -805,4 +807,115 @@ async fn the_fuzzy_search_runs_in_an_environment_and_gives_its_links_while_at_st
     let sent = ran.request.to_string();
     assert!(sent.contains("@remoto.rs"), "{sent}");
     assert!(!sent.contains("worktree://"), "{sent}");
+}
+
+/// Um modelo da Anthropic sem o beta de compactação e com a janela pequena: a compactação da
+/// thread nele é por resumo.
+const WITHOUT_NATIVE: &str = "claude-haiku-4-5";
+
+/// Um modelo da listagem da Anthropic com esta janela de entrada.
+fn with_window(id: &str, window: u64) -> Value {
+    let mut model = listed(id, 32_000);
+    model["max_input_tokens"] = json!(window);
+    model
+}
+
+/// Uma resposta de fim de turno com o texto dado.
+fn answered(text: &str) -> Reply {
+    Reply::sse(message_start("msg_1", 10) + &text_block(0, &[text]) + &message_end("end_turn", 1))
+}
+
+/// Uma resposta longa, de uns `bytes` bytes.
+fn long_text(bytes: usize) -> String {
+    "palavra ".repeat(bytes / 8)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_block_comes_back_on_the_first_round_after_a_native_compaction() {
+    let scene = Scene::new().await;
+    fs::write(scene.remote().join("a.txt"), "remoto\n").unwrap();
+    // A rodada 1 volta com a compactação nativa e um pedido de tool.
+    scene.server.reply(Reply::sse(
+        message_start("msg_1", 10)
+            + &compaction_block(0, Some("Resumo da conversa."))
+            + &tool_use_block(1, "toolu_1", "read_file", &json!({ "path": "a.txt" }))
+            + &message_end("tool_use", 5),
+    ));
+    scene.server.reply(done());
+
+    let handle = scene
+        .env
+        .runtime
+        .start_thread(scene.checkout, Prompt::text("Olhe @vps"))
+        .await
+        .unwrap();
+    let ran = scene.ran(handle).await;
+
+    assert!(ran.ok("toolu_1").contains("remoto"));
+    let requests = scene.requests();
+    assert_eq!(requests.len(), 2, "{requests:?}");
+    assert_eq!(blocks(&requests[0]), 1, "o bloco do turno");
+    assert_eq!(
+        blocks(&requests[1]),
+        1,
+        "o marcador tirou o bloco do contexto e ele volta na rodada seguinte: {}",
+        requests[1]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_block_comes_back_on_the_first_round_after_a_summary_compaction() {
+    let scene = Scene::new().await;
+    scene.server.always(
+        "GET",
+        "/v1/models",
+        listing(vec![with_window(WITHOUT_NATIVE, 20_000)]),
+    );
+    fs::write(scene.remote().join("pequeno.txt"), "remoto\n").unwrap();
+    fs::write(scene.remote().join("a.txt"), "outro\n").unwrap();
+
+    // A rodada 1 responde com um texto grande o bastante para o request da rodada 2 passar do
+    // gatilho e a thread ser compactada por resumo antes dele.
+    scene.server.reply(Reply::sse(
+        message_start("msg_1", 10)
+            + &text_block(0, &[&long_text(100_000)])
+            + &tool_use_block(1, "toolu_1", "read_file", &json!({ "path": "pequeno.txt" }))
+            + &message_end("tool_use", 5),
+    ));
+    scene
+        .server
+        .reply(answered("<summary>\nResumo da conversa.\n</summary>"));
+    scene.server.reply(calls(&[(
+        "toolu_2",
+        "read_file",
+        json!({ "path": "a.txt" }),
+    )]));
+    scene.server.reply(done());
+
+    let prompt = Prompt::text("Olhe @vps")
+        .with_model(format!("anthropic/{WITHOUT_NATIVE}").parse().unwrap());
+    let handle = scene
+        .env
+        .runtime
+        .start_thread(scene.checkout, prompt)
+        .await
+        .unwrap();
+    let ran = scene.ran(handle).await;
+
+    assert!(ran.ok("toolu_2").contains("outro"));
+    let requests = scene.requests();
+    assert_eq!(requests.len(), 4, "{requests:?}");
+    assert_eq!(blocks(&requests[0]), 1, "o bloco do turno");
+    assert_eq!(
+        blocks(&requests[2]),
+        0,
+        "o marcador do resumo tirou o bloco do contexto: {}",
+        requests[2]
+    );
+    assert_eq!(
+        blocks(&requests[3]),
+        1,
+        "o bloco volta na primeira rodada depois da compactação: {}",
+        requests[3]
+    );
 }

@@ -454,6 +454,28 @@ pub async fn opened(context: &TurnContext) -> Result<(), RuntimeError> {
     Ok(())
 }
 
+/// Na primeira rodada depois de uma compactação da thread (nativa, de resumo ou do Jev): o
+/// marcador pode ter tirado o bloco do contexto do modelo, e pela J48 o bloco volta quando o que o
+/// modelo vê muda. Reenvia o bloco vigente do turno numa mensagem nova, como o `opened` fez na
+/// primeira rodada. Sem ambiente citado, o bloco é o do `@localmachine` só, que o texto fixo do
+/// system prompt já diz, e nada é reenviado.
+pub async fn after_compaction(context: &TurnContext) -> Result<(), RuntimeError> {
+    let block = context.environments.block();
+    if block == TurnEnvironments::default().block() {
+        return Ok(());
+    }
+    let content = vec![ContentBlock::Text { text: block }];
+    let turn = context.turn.id;
+    context
+        .inner
+        .db
+        .write(context.turn.thread_id, move |db, version| {
+            db.append_message(turn, Role::User, content.clone(), version)
+        })
+        .await?;
+    Ok(())
+}
+
 #[cfg(test)]
 #[path = "turn_tests.rs"]
 mod tests;
