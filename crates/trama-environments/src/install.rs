@@ -50,15 +50,18 @@ pub async fn install(
     version: &str,
 ) -> Result<Installed, Error> {
     let dir = format!(".trama-remote/{version}");
+    let marker = marker();
     let probe = format!(
-        "{HASH}\nuname -sm\nprintf '%s\\n' \"$HOME\"\nf=\"$HOME\"/{}/{BINARY}\nif [ -f \"$f\" ]; \
-         then h \"$f\" | cut -d' ' -f1; fi\n",
-        quote(&dir)
+        "{HASH}\nprintf '%s\\n' {begin}\nuname -sm\nprintf '%s\\n' \"$HOME\"\nf=\"$HOME\"/{}/{BINARY}\nif \
+         [ -f \"$f\" ]; then h \"$f\" | cut -d' ' -f1; else echo; fi\nprintf '%s\\n' {end}\n",
+        quote(&dir),
+        begin = quote(&format!("{marker}-begin")),
+        end = quote(&format!("{marker}-end")),
     );
     let probed = transport
         .run("a conferência do trama-remote", &probe, None)
         .await?;
-    let mut lines = probed.lines();
+    let mut lines = between(&probed, &marker).into_iter();
     let uname = lines.next().unwrap_or_default();
     let home = lines.next().unwrap_or_default().to_owned();
     let present = lines.next().map(str::trim).unwrap_or_default().to_owned();
@@ -95,6 +98,31 @@ pub async fn install(
         installed.uploaded = true;
     }
     Ok(installed)
+}
+
+/// Um marcador que nenhuma saída do login adivinha: o probe imprime o que interessa entre o
+/// começo e o fim dele, e um `~/.ssh/rc` ou um login que escreve no stdout fica de fora.
+fn marker() -> String {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_nanos());
+    let seed = format!("{}-{nanos}", std::process::id());
+    format!("trama-probe-{}", &local_sha256(seed.as_bytes())[..24])
+}
+
+/// As linhas da saída entre o começo e o fim do marcador; nenhuma sem os dois.
+fn between<'a>(output: &'a str, marker: &str) -> Vec<&'a str> {
+    let begin = format!("{marker}-begin");
+    let end = format!("{marker}-end");
+    let mut lines = output.lines().skip_while(|line| line.trim() != begin);
+    if lines.next().is_none() {
+        return Vec::new();
+    }
+    let inside: Vec<&str> = lines
+        .by_ref()
+        .take_while(|line| line.trim() != end)
+        .collect();
+    inside
 }
 
 /// Envia o binário: pela entrada do comando no SSH e no devcontainer, pelo `cp` num container.

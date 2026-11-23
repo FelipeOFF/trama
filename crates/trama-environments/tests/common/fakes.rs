@@ -50,6 +50,7 @@ env > "$call/env"
 remote=$(cat "$dir/remote-home")
 run() {
   cd "$remote" || exit 97
+  if [ -f "$dir/noisy" ]; then printf '%s\n' 'Darwin bogus' '/home/ruido' 'Bem-vindo ao servidor'; fi
   env -i HOME="$remote" PATH="$dir/remote-bin:/usr/bin:/bin" SHELL=/bin/sh ${LLVM_PROFILE_FILE:+LLVM_PROFILE_FILE="$LLVM_PROFILE_FILE"} "$@"
 }
 session() {
@@ -262,6 +263,12 @@ impl Fakes {
     /// A chave que o host mostra.
     pub fn set_host_key(&self, key: &str) {
         fs::write(self.bin().join("host-key"), key).unwrap();
+    }
+
+    /// Todo comando do lado de lá passa a imprimir linhas antes da saída dele, como um
+    /// `~/.ssh/rc` ou um login que escreve no stdout.
+    pub fn noisy(&self) {
+        fs::write(self.bin().join("noisy"), "").unwrap();
     }
 
     /// O host passa a recusar a conexão.
