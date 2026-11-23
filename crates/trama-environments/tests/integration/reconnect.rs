@@ -112,6 +112,32 @@ async fn a_session_that_drops_mid_call_is_reopened_once_over_the_master_and_the_
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_reconnection_checks_the_binary_hash_and_sends_it_again_before_running_it() {
+    let remote = Remote::new();
+    let client = connected(&remote).await;
+    let installed = remote.fakes.installed(VERSION);
+    std::fs::remove_file(&installed).unwrap();
+    std::fs::write(&installed, "#!/bin/sh\necho trocado\n").unwrap();
+
+    remote.fakes.drop_session();
+    let dropped = read(&client, "dois.txt").await.unwrap_err();
+
+    assert!(matches!(dropped, Error::Dropped { .. }), "{dropped}");
+    assert_eq!(
+        std::fs::read(&installed).unwrap(),
+        std::fs::read(remote_binaries().join("trama-remote")).unwrap()
+    );
+    assert!(
+        read(&client, "um.txt")
+            .await
+            .unwrap()
+            .content
+            .contains("primeiro")
+    );
+    client.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn when_the_master_also_dropped_the_reconnection_opens_a_new_one() {
     let remote = Remote::new();
     let client = connected(&remote).await;

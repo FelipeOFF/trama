@@ -50,6 +50,26 @@ async fn a_missing_version_is_sent_to_a_private_folder_and_then_not_sent_again()
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_probe_makes_the_folders_private_again_even_when_the_binary_matches() {
+    let remote = Remote::new();
+    let transport = remote.ssh("10m", Auth::Default);
+    let binaries = remote_binaries();
+    install(&transport, &binaries, VERSION).await.unwrap();
+    let installed = remote.fakes.installed(VERSION);
+    let root = remote.fakes.remote_home().join(".trama-remote");
+    for dir in [&root, &installed.parent().unwrap().to_path_buf()] {
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    let again = install(&transport, &binaries, VERSION).await.unwrap();
+
+    assert!(!again.uploaded);
+    assert_eq!(mode(&root), 0o700);
+    assert_eq!(mode(installed.parent().unwrap()), 0o700);
+    transport.disconnect().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_binary_with_the_wrong_hash_is_sent_again_before_running() {
     let remote = Remote::new();
     let installed = remote.fakes.installed(VERSION);

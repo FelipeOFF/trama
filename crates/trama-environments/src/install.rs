@@ -52,9 +52,11 @@ pub async fn install(
     let dir = format!(".trama-remote/{version}");
     let marker = marker();
     let probe = format!(
-        "{HASH}\nprintf '%s\\n' {begin}\nuname -sm\nprintf '%s\\n' \"$HOME\"\nf=\"$HOME\"/{}/{BINARY}\nif \
-         [ -f \"$f\" ]; then h \"$f\" | cut -d' ' -f1; else echo; fi\nprintf '%s\\n' {end}\n",
-        quote(&dir),
+        "{HASH}\nprintf '%s\\n' {begin}\nuname -sm\nprintf '%s\\n' \"$HOME\"\nf=\"$HOME\"/{dir}/{BINARY}\nif \
+         [ -f \"$f\" ]; then h \"$f\" | cut -d' ' -f1; else echo; fi\nprintf '%s\\n' {end}\nfor p in \
+         \"$HOME\"/.trama-remote \"$HOME\"/{dir}; do if [ -d \"$p\" ]; then chmod 700 \"$p\" 2>/dev/null; \
+         fi; done\n",
+        dir = quote(&dir),
         begin = quote(&format!("{marker}-begin")),
         end = quote(&format!("{marker}-end")),
     );

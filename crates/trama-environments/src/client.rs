@@ -4,11 +4,12 @@
 //! Uma sessão que cai é reaberta uma vez, pela mestra viva ou por uma mestra nova, com o mesmo
 //! `initialize`. A chamada que estava em andamento nunca é reenviada: ela volta como
 //! [`Error::Dropped`], porque o efeito dela do lado de lá é desconhecido, e as seguintes usam a
-//! sessão nova. Se a reconexão também falha, a chamada volta como [`Error::Unavailable`], sem uma
+//! sessão nova. A reconexão confere o hash do binário antes de rodá-lo, como a primeira conexão.
+//! Se a reconexão também falha, a chamada volta como [`Error::Unavailable`], sem uma
 //! segunda tentativa naquela chamada. Cada reconexão deixa um aviso em [`Client::take_notices`].
 
 use std::future::Future;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex, PoisonError};
 
 use serde::Serialize;
@@ -25,6 +26,9 @@ use crate::transport::Transport;
 #[derive(Debug)]
 pub struct Client {
     transport: Transport,
+    /// De onde o binário saiu e a versão dele, para a reconexão conferir o hash de novo.
+    binaries: PathBuf,
+    version: String,
     installed: Installed,
     params: InitializeParams,
     current: Mutex<Current>,
@@ -52,6 +56,8 @@ impl Client {
         let current = open(&transport, &installed, &resolved(&params, &installed)).await?;
         Ok(Self {
             transport,
+            binaries: binaries.to_path_buf(),
+            version: version.to_owned(),
             installed,
             params,
             current: Mutex::new(current),
@@ -148,10 +154,13 @@ impl Client {
         if !Arc::ptr_eq(&current.session, fallen) {
             return Ok(());
         }
+        // O binário pode ter mudado do lado de lá desde a conexão: o hash é conferido antes de
+        // ele rodar de novo, e ele é reenviado se não bate (J12).
+        let installed = install(&self.transport, &self.binaries, &self.version).await?;
         *current = open(
             &self.transport,
-            &self.installed,
-            &resolved(&self.params, &self.installed),
+            &installed,
+            &resolved(&self.params, &installed),
         )
         .await?;
         drop(current);
