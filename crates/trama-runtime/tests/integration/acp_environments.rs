@@ -637,6 +637,48 @@ async fn a_live_session_opened_before_the_environments_is_resumed_with_trama_env
     assert!(!error && resumed.starts_with("retomada\n"), "{resumed}");
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_resume_that_fails_refuses_the_turn_and_keeps_the_live_session_for_the_next() {
+    let scene = Scene::new(vec![], false, json!({})).await;
+    let first = stdio_handshake()
+        .new_session("sess-1", &[model_option("default")])
+        .accept_prompt()
+        .idle("sess-1", "end_turn");
+    let failed = first
+        .expect("session/resume")
+        .fail(-32603, "agente ocupado");
+    scene
+        .fake
+        .script([failed.accept_prompt().idle("sess-1", "end_turn")]);
+    let thread = scene.completed(scene.start(claude("Oi")).await).await;
+    scene.write_settings(true, &json!({}));
+    scene.accept().await;
+
+    let (_, refused) = finish(scene.again(thread, claude("Agora em @vps")).await).await;
+    assert!(
+        matches!(refused.turn.state, TurnState::Failed { .. }),
+        "{:?}",
+        refused.turn.state
+    );
+    scene
+        .completed(scene.again(thread, claude("Só aqui")).await)
+        .await;
+
+    let order: Vec<String> = methods(&scene.fake)
+        .into_iter()
+        .filter(|method| method.starts_with("session/"))
+        .collect();
+    assert_eq!(
+        order,
+        [
+            "session/new",
+            "session/prompt",
+            "session/resume",
+            "session/prompt"
+        ]
+    );
+}
+
 /// Um valor do `.env` de um repositório do workspace no checkout remoto.
 const REPOSITORY_VALUE: &str = "valor-do-repositorio-api-789";
 

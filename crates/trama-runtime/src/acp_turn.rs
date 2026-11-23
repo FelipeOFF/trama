@@ -414,10 +414,17 @@ impl AcpTurn {
             if !(wants_server && lacks_server && agent.resumes_sessions()) {
                 return Ok(session);
             }
-            return agent
-                .resume_session(&place.setup, &session.binding())
-                .await
-                .map_err(|error| agents::failure(self.provider(), &error));
+            // Um `session/resume` que falha, como numa falha passageira do agente, recusa o turno,
+            // mas não descarta a sessão viva: o turno seguinte ainda a encontra.
+            return match agent.resume_session(&place.setup, &session.binding()).await {
+                Ok(resumed) => Ok(resumed),
+                Err(error) => {
+                    self.inner
+                        .agents
+                        .keep_session(self.turn.thread_id, self.provider(), session);
+                    Err(agents::failure(self.provider(), &error))
+                }
+            };
         }
         let opened = match &place.binding {
             Some(binding) => agent.resume_session(&place.setup, binding).await,
