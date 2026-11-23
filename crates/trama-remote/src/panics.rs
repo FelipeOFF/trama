@@ -42,7 +42,7 @@ mod tests {
             "panicked at x: [redacted:github-token]"
         );
         let redactions = Redactions::new();
-        redactions.replace([("API_TOKEN".to_owned(), "valor-da-sessao-123".to_owned())]);
+        redactions.replace_vault([("API_TOKEN".to_owned(), "valor-da-sessao-123".to_owned())]);
 
         redact_with(redactions);
 

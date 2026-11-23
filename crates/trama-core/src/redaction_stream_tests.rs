@@ -13,7 +13,7 @@ const VALUE: &str = "valor-do-cofre-0123456789";
 
 fn redactions(secrets: &[(&str, &str)]) -> Redactions {
     let redactions = Redactions::new();
-    redactions.replace(
+    redactions.replace_vault(
         secrets
             .iter()
             .map(|(name, value)| ((*name).to_owned(), (*value).to_owned())),

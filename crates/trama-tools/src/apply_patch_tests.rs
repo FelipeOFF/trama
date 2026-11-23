@@ -14,7 +14,7 @@ fn the_error_of_an_anchor_that_does_not_match_does_not_carry_the_restored_value(
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join(".env"), format!("API_TOKEN={VALUE}\n")).unwrap();
     let redactions = Redactions::new();
-    redactions.replace([("API_TOKEN".to_owned(), VALUE.to_owned())]);
+    redactions.replace_vault([("API_TOKEN".to_owned(), VALUE.to_owned())]);
     let context = Context {
         workspace_root: dir.path().to_path_buf(),
         root: dir.path().to_path_buf(),

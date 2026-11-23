@@ -95,7 +95,7 @@ fn pgp(kind: &str) -> String {
 
 fn redactions(secrets: &[(&str, &str)]) -> Redactions {
     let redactions = Redactions::new();
-    redactions.replace(
+    redactions.replace_vault(
         secrets
             .iter()
             .map(|(name, value)| ((*name).to_owned(), (*value).to_owned())),
@@ -372,7 +372,7 @@ fn replacing_a_source_keeps_the_others() {
         Source::CredentialFiles,
         [("aws_session_token".to_owned(), "valor-da-sessao".to_owned())],
     );
-    redactions.replace([]);
+    redactions.replace_vault([]);
 
     assert_eq!(
         redactions.text("valor-do-cofre valor-da-sessao"),

@@ -135,7 +135,7 @@ impl Redactions {
     }
 
     /// Troca os valores do cofre pelos segredos dados, cada um como `(nome, valor)`.
-    pub fn replace(&self, secrets: impl IntoIterator<Item = (String, String)>) {
+    pub fn replace_vault(&self, secrets: impl IntoIterator<Item = (String, String)>) {
         self.replace_source(Source::Vault, secrets);
     }
 
@@ -148,7 +148,10 @@ impl Redactions {
         let values = values
             .into_iter()
             .filter(|(_, value)| long_enough(value))
-            .map(|(name, value)| (value, Named { name, file: None }))
+            .map(|(name, value)| {
+                let name = labeled(name);
+                (value, Named { name, file: None })
+            })
             .collect();
         self.write().sources.insert(source, values);
     }
@@ -164,7 +167,7 @@ impl Redactions {
             .into_iter()
             .flat_map(|(file, values)| {
                 values.into_iter().map(move |(name, value)| {
-                    let file = Some(file.clone());
+                    let (name, file) = (labeled(name), Some(file.clone()));
                     (value, Named { name, file })
                 })
             })
@@ -184,7 +187,7 @@ impl Redactions {
     }
 
     /// Acrescenta um segredo do cofre, como o valor que o 1Password resolveu na hora do uso.
-    pub fn add(&self, name: &str, value: &str) {
+    pub fn add_vault(&self, name: &str, value: &str) {
         if long_enough(value) {
             self.write()
                 .sources
@@ -343,6 +346,16 @@ impl Redactions {
             .collect();
         drop(state);
         Snapshot { values, rules }
+    }
+}
+
+/// O nome como rótulo de um marcador, que não tem espaço nem colchete: uma chave como `"API KEY"`
+/// do `[env]` do `mise.toml` vira `API_KEY`, para o marcador que ela dá voltar ao valor.
+fn labeled(name: String) -> String {
+    if name.contains(|c: char| c.is_whitespace() || c == '[' || c == ']') {
+        name.replace(|c: char| c.is_whitespace() || c == '[' || c == ']', "_")
+    } else {
+        name
     }
 }
 

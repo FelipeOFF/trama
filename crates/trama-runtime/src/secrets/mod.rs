@@ -374,7 +374,7 @@ impl Secrets {
     /// dos providers que o ambiente dá, cada uma como `[redacted:VARIÁVEL]` (I72).
     pub fn settings_change(&self, change: SettingsChange) -> SettingsChange {
         let credentials = Redactions::new();
-        credentials.replace(credential_env_vars().filter_map(|variable| {
+        credentials.replace_vault(credential_env_vars().filter_map(|variable| {
             let value = (self.shared.env)(variable)?;
             Some((variable.to_owned(), value.trim().to_owned()))
         }));
@@ -639,7 +639,7 @@ impl Secrets {
                 .chain(resolved)
                 .filter(|(name, _)| declared.get(name).is_none_or(|options| options.redact))
                 .chain(environments);
-            shared.redactions.replace(values);
+            shared.redactions.replace_vault(values);
             Ok(())
         })
         .await
@@ -706,7 +706,7 @@ impl Secrets {
             .blocking(move |shared| {
                 let redact = shared.options(&name).map_or(true, |options| options.redact);
                 if redact {
-                    shared.redactions.add(&name, &value);
+                    shared.redactions.add_vault(&name, &value);
                 }
                 shared
                     .resolved

@@ -10,7 +10,7 @@ const VALUE: &str = "valor-do-cofre-0123456789";
 #[test]
 fn the_partial_of_a_stopped_reply_has_no_start_of_a_value_in_text_or_plain_reasoning() {
     let redactions = Redactions::new();
-    redactions.replace([("API_TOKEN".to_owned(), VALUE.to_owned())]);
+    redactions.replace_vault([("API_TOKEN".to_owned(), VALUE.to_owned())]);
     let signed = ContentBlock::Thinking(Reasoning::Anthropic {
         thinking: format!("assinado com {VALUE}"),
         signature: "assinatura".to_owned(),

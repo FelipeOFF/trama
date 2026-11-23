@@ -17,7 +17,7 @@ const MARKER: &str = "[redacted:API_TOKEN]";
 
 fn redactions() -> Redactions {
     let redactions = Redactions::new();
-    redactions.replace([("API_TOKEN".to_owned(), VALUE.to_owned())]);
+    redactions.replace_vault([("API_TOKEN".to_owned(), VALUE.to_owned())]);
     redactions
 }
 
@@ -212,7 +212,7 @@ fn an_aborted_turn_turns_a_held_start_of_a_value_in_a_terminal_into_its_marker()
 fn a_value_whose_redaction_does_not_parse_back_goes_as_the_marker_and_never_as_it_came() {
     // O valor é a tag do status: o marcador nela não volta ao tipo.
     let redactions = Redactions::new();
-    redactions.replace([("STATUS".to_owned(), "in_progress".to_owned())]);
+    redactions.replace_vault([("STATUS".to_owned(), "in_progress".to_owned())]);
     let redaction = ExternalRedaction::new(redactions);
     let plan = Plan {
         plan_id: "p-1".to_owned(),

@@ -215,44 +215,49 @@ fn compile(regex: &str) -> Result<Regex, PatternError> {
 /// `sk-ant-` vem antes do `sk-`. O corpo mínimo do `anthropic-key` é o do `openai-key` menos o
 /// `ant-`, para todo `sk-ant-…` que o `openai-key` casa ser também um `anthropic-key` do mesmo
 /// tamanho.
-const BUILTIN: [(&str, &str); 8] = [
-    ("aws-key", r"\bAKIA[0-9A-Z]{16}\b"),
+const BUILTIN: [(&str, &str, usize); 8] = [
+    ("aws-key", r"\bAKIA[0-9A-Z]{16}\b", TOKEN_HOLD),
     (
         "github-token",
         r"\bghp_[A-Za-z0-9]{30,}|\bgithub_pat_[A-Za-z0-9_]{30,}",
+        TOKEN_HOLD,
     ),
-    ("anthropic-key", r"\bsk-ant-[A-Za-z0-9_-]{16,}"),
-    ("openai-key", r"\bsk-[A-Za-z0-9_-]{20,}"),
-    ("slack-token", r"\bxox[a-z]-[A-Za-z0-9-]{10,}"),
-    ("google-api-key", r"\bAIza[0-9A-Za-z_-]{35}"),
-    ("stripe-key", r"\bsk_live_[0-9A-Za-z]{16,}"),
-    // O bloco PEM e o bloco PGP armado (J53), cada um até o `END` da própria forma.
+    ("anthropic-key", r"\bsk-ant-[A-Za-z0-9_-]{16,}", TOKEN_HOLD),
+    ("openai-key", r"\bsk-[A-Za-z0-9_-]{20,}", TOKEN_HOLD),
+    ("slack-token", r"\bxox[a-z]-[A-Za-z0-9-]{10,}", TOKEN_HOLD),
+    ("google-api-key", r"\bAIza[0-9A-Za-z_-]{35}", TOKEN_HOLD),
+    ("stripe-key", r"\bsk_live_[0-9A-Za-z]{16,}", TOKEN_HOLD),
+    // O bloco PEM e o bloco PGP armado (J53), cada um até o `END` da própria forma, presos no
+    // redator incremental até a linha `END`.
     (
         "private-key",
         concat!(
             r"(?s)-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----.*?-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----",
             r"|-----BEGIN PGP PRIVATE KEY BLOCK-----.*?-----END PGP PRIVATE KEY BLOCK-----",
         ),
+        PEM_HOLD,
     ),
 ];
 
+/// Os embutidos compilados. São constantes: um que não compila é um defeito, que o teste da tabela
+/// pega, e não some em silêncio.
 static BUILTIN_PATTERNS: LazyLock<Vec<Pattern>> = LazyLock::new(|| {
     BUILTIN
         .iter()
-        .filter_map(|(kind, regex)| Pattern::new(kind, regex).ok())
-        .map(|pattern| {
-            if pattern.kind() == "private-key" {
-                pattern.holding(PEM_HOLD)
-            } else {
-                pattern
-            }
+        .filter_map(|(kind, regex, hold)| {
+            let pattern = Pattern::new(kind, regex);
+            debug_assert!(
+                pattern.is_ok(),
+                "the builtin pattern `{kind}` does not compile"
+            );
+            Some(pattern.ok()?.holding(*hold))
         })
         .collect()
 });
 
 /// Os tipos embutidos, na ordem de conferência.
 pub fn builtin_types() -> impl Iterator<Item = &'static str> {
-    BUILTIN.iter().map(|(kind, _)| *kind)
+    BUILTIN_PATTERNS.iter().map(Pattern::kind)
 }
 
 /// Um nome ou um tipo que deixa de ser redigido (`redaction.allow`, J18).
@@ -375,5 +380,21 @@ impl Rules {
     /// Se as regras não redigem nada.
     pub(super) fn is_empty(&self) -> bool {
         self.active().next().is_none()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BUILTIN, BUILTIN_PATTERNS, PEM_HOLD, builtin_types};
+
+    #[test]
+    fn every_builtin_pattern_compiles_and_keeps_its_hold() {
+        assert_eq!(BUILTIN_PATTERNS.len(), BUILTIN.len());
+        assert!(builtin_types().eq(BUILTIN.iter().map(|(kind, ..)| *kind)));
+        let private = BUILTIN_PATTERNS
+            .iter()
+            .find(|pattern| pattern.kind() == "private-key")
+            .map(super::Pattern::hold);
+        assert_eq!(private, Some(PEM_HOLD));
     }
 }

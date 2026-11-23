@@ -15,7 +15,7 @@ use crate::{
 
 fn redactions(secrets: &[(&str, &str)]) -> Redactions {
     let redactions = Redactions::new();
-    redactions.replace(
+    redactions.replace_vault(
         secrets
             .iter()
             .map(|(name, value)| ((*name).to_owned(), (*value).to_owned())),
@@ -58,7 +58,7 @@ fn a_short_value_is_not_redacted_and_the_set_reports_its_size() {
     let short = "x".repeat(MIN_LENGTH - 1);
     let enough = "y".repeat(MIN_LENGTH);
     let redactions = redactions(&[("DEBUG", "1"), ("SHORT", &short), ("TOKEN", &enough)]);
-    redactions.add("PORTA", "3000");
+    redactions.add_vault("PORTA", "3000");
 
     assert_eq!(redactions.len(), 1);
     assert_eq!(
@@ -72,14 +72,14 @@ fn replacing_drops_the_old_values_and_adding_keeps_them() {
     let redactions = redactions(&[("ANTIGO", "valor-antigo")]);
     assert!(!redactions.is_empty());
 
-    redactions.replace([("NOVO".to_owned(), "valor-do-novo".to_owned())]);
-    redactions.add("OP", "valor-do-1password");
+    redactions.replace_vault([("NOVO".to_owned(), "valor-do-novo".to_owned())]);
+    redactions.add_vault("OP", "valor-do-1password");
 
     assert_eq!(
         redactions.text("valor-antigo valor-do-novo valor-do-1password"),
         "valor-antigo [redacted:NOVO] [redacted:OP]"
     );
-    redactions.replace([]);
+    redactions.replace_vault([]);
     assert!(redactions.is_empty());
 }
 
@@ -88,7 +88,7 @@ fn the_clones_share_the_set_and_the_debug_hides_the_values() {
     let redactions = Redactions::new();
     let clone = redactions.clone();
 
-    clone.add("TOKEN", "segredo-compartilhado");
+    clone.add_vault("TOKEN", "segredo-compartilhado");
 
     assert_eq!(redactions.text("segredo-compartilhado"), "[redacted:TOKEN]");
     let shown = format!("{redactions:?}");
@@ -356,5 +356,29 @@ fn a_known_value_says_its_origin_before_a_name_without_value() {
             source: Source::Process,
             file: None,
         })
+    );
+}
+
+#[test]
+fn a_name_with_a_space_or_a_bracket_becomes_a_label_that_restores_its_value() {
+    let redactions = Redactions::new();
+    redactions.replace_source(
+        super::Source::Checkout,
+        [("API KEY".to_owned(), "s3cr3t-valor-1".to_owned())],
+    );
+    let text = "\"API KEY\" = \"s3cr3t-valor-1\"";
+
+    let reading = redactions.reading(text);
+
+    assert_eq!(
+        redactions.text(text),
+        "\"API KEY\" = \"[redacted:API_KEY]\""
+    );
+    assert_eq!(
+        reading
+            .restorer()
+            .restore("x = \"[redacted:API_KEY]\"")
+            .unwrap(),
+        "x = \"s3cr3t-valor-1\""
     );
 }
