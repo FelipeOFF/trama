@@ -23,7 +23,7 @@ mod sandbox;
 pub mod settings_file;
 pub mod skill;
 mod terminal;
-mod trama_settings;
+pub mod trama_settings;
 
 use std::fmt;
 use std::future::Future;

@@ -57,29 +57,33 @@ impl Runtime {
         cited: &[TurnEnvironment],
     ) -> Result<Preflight, RuntimeError> {
         let mut seen = Preflight::default();
-        for environment in cited {
-            let TurnEnvironment::Named(name) = environment else {
-                continue;
-            };
-            self.check_environment(checkout, root, name, &mut seen)
+        let names: Vec<&EnvironmentName> = cited
+            .iter()
+            .filter_map(|environment| match environment {
+                TurnEnvironment::Named(name) => Some(name),
+                TurnEnvironment::Local => None,
+            })
+            .collect();
+        if names.is_empty() {
+            return Ok(seen);
+        }
+        // As settings, os ambientes, com o cofre, e os repositórios do checkout são lidos uma vez
+        // para todos os citados.
+        let (settings, workspace) = self.environment_settings(root.to_path_buf()).await?;
+        let found = super::environments(&self.inner, &settings, workspace.as_ref()).await?;
+        let locals = self.local_repositories(checkout).await?;
+        for name in names {
+            let environment =
+                found
+                    .named(name.as_str())
+                    .ok_or_else(|| RuntimeError::UnknownEnvironment {
+                        name: name.to_string(),
+                    })?;
+            self.check_host_key(environment).await?;
+            self.check_connected(&settings, environment, &locals, &mut seen)
                 .await?;
         }
         Ok(seen)
-    }
-
-    /// A conferência de um ambiente: a chave, a conexão e o checkout remoto.
-    async fn check_environment(
-        &self,
-        checkout: CheckoutId,
-        root: &Path,
-        name: &EnvironmentName,
-        seen: &mut Preflight,
-    ) -> Result<(), RuntimeError> {
-        let (settings, environment) = self.declared_environment(root.to_path_buf(), name).await?;
-        self.check_host_key(&environment).await?;
-        self.check_connected(checkout, &settings, &environment, seen)
-            .await
-            .map(|_| ())
     }
 
     /// A conferência do `trama env test` num workspace, depois da chave: a conexão, o caminho do
@@ -91,9 +95,10 @@ impl Runtime {
         name: &EnvironmentName,
     ) -> Result<(Arc<Connection>, Preflight), RuntimeError> {
         let (settings, environment) = self.declared_environment(root.to_path_buf(), name).await?;
+        let locals = self.local_repositories(checkout).await?;
         let mut seen = Preflight::default();
         let connection = self
-            .check_connected(checkout, &settings, &environment, &mut seen)
+            .check_connected(&settings, &environment, &locals, &mut seen)
             .await?;
         Ok((connection, seen))
     }
@@ -101,15 +106,14 @@ impl Runtime {
     /// Conecta ao ambiente, com o `trama-remote` certo, e confere o checkout remoto.
     async fn check_connected(
         &self,
-        checkout: CheckoutId,
         settings: &Settings,
         environment: &Environment,
+        locals: &[Local],
         seen: &mut Preflight,
     ) -> Result<Arc<Connection>, RuntimeError> {
         let name = &environment.name;
-        let locals = self.local_repositories(checkout).await?;
         let connection = self
-            .connection_for(settings, environment, relatives(&locals))
+            .connection_for(settings, environment, relatives(locals))
             .await?;
         if let Some(warning) = connection.initialized().await.warning {
             seen.warnings.push(login_warning(name, &warning));
@@ -118,7 +122,7 @@ impl Runtime {
             return Err(missing_path(name));
         };
         let checked = self
-            .check_checkout(&connection, name, path, &locals, seen)
+            .check_checkout(&connection, name, path, locals, seen)
             .await;
         seen.warnings.extend(connection.take_notices());
         checked.map(|()| connection)
@@ -248,6 +252,18 @@ fn compare(
 ) -> Result<(), RuntimeError> {
     let Some(theirs) = theirs.and_then(|status| status.git.as_ref().filter(|_| status.exists))
     else {
+        // Só um sub-repositório pode faltar do lado de lá (J27): o checkout remoto sem o git do
+        // repositório da raiz é outro lugar, como a pasta pai do checkout.
+        if local.relative.is_empty() {
+            return Err(check_failed(
+                name,
+                format!(
+                    "o {} não tem git em @{name} ({path}), e o local tem o remote {}",
+                    label(&local.relative),
+                    shown_url(mine.remote_url.as_deref())
+                ),
+            ));
+        }
         seen.warnings.push(format!(
             "o {} não está em @{name} ({}); as tools de lá não o alcançam",
             label(&local.relative),
@@ -347,8 +363,12 @@ fn remote_dir(path: &str, relative: &str) -> String {
     }
 }
 
-fn shown_url(url: Option<&str>) -> &str {
-    url.unwrap_or("(nenhum remote)")
+/// A URL do remote como as mensagens a mostram, sem o `usuário:senha@`, que pode ser um token.
+fn shown_url(url: Option<&str>) -> String {
+    url.map_or_else(
+        || "(nenhum remote)".to_owned(),
+        |url| crate::tools::trama_settings::without_userinfo(url.to_owned()),
+    )
 }
 
 /// A branch e o commit curto, ou só o commit num HEAD destacado.

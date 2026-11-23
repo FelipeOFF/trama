@@ -591,6 +591,33 @@ async fn each_repository_is_checked_at_the_same_relative_path_and_a_missing_one_
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_remote_checkout_without_the_git_of_the_root_repository_fails_with_the_local_remote() {
+    let scene = Scene::new().await;
+    repository(
+        &scene.env.project(),
+        "main",
+        "https://ana:segredo-do-remote-123@github.com/org/app.git",
+        "l\n",
+    );
+    // O caminho aponta a pasta pai do checkout, que não tem git.
+    fs::create_dir_all(scene.remote()).unwrap();
+    let checkout = scene.ready().await;
+
+    let error = scene.refused(checkout, "Olhe @vps").await;
+
+    assert!(
+        error.contains("repositório da raiz do workspace"),
+        "{error}"
+    );
+    assert!(error.contains("não tem git"), "{error}");
+    assert!(
+        error.contains("https://[redacted]@github.com/org/app.git"),
+        "{error}"
+    );
+    assert!(!error.contains("segredo-do-remote"), "{error}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_workspace_without_git_only_checks_that_the_remote_path_exists() {
     let scene = Scene::new().await;
     fs::create_dir_all(scene.remote()).unwrap();

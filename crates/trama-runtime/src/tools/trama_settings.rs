@@ -566,7 +566,7 @@ fn userinfos(text: &str) -> Vec<Range<usize>> {
 }
 
 /// O texto com o `usuário:senha` de cada URL trocado por [`REDACTED`], e o resto delas como está.
-fn without_userinfo(mut text: String) -> String {
+pub fn without_userinfo(mut text: String) -> String {
     for range in userinfos(&text).into_iter().rev() {
         text.replace_range(range, REDACTED);
     }
