@@ -171,6 +171,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "turn_checkout_threads",
         sql: include_str!("../migrations/0030_turn_checkout_threads.sql"),
     },
+    Migration {
+        version: 31,
+        name: "virtual_workspaces",
+        sql: include_str!("../migrations/0031_virtual_workspaces.sql"),
+    },
 ];
 
 /// A versão de schema mais nova que este binário conhece.

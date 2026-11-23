@@ -38,6 +38,7 @@ mod turn_writes;
 mod turns;
 mod unknown_values;
 mod usage;
+mod virtual_workspaces;
 mod workspace_action;
 mod workspace_trees;
 mod workspaces;

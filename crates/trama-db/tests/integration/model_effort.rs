@@ -55,6 +55,10 @@ fn upgrading_from_version_eight_keeps_turns_and_adds_the_pending_migrations() {
          ALTER TABLE queued_messages DROP COLUMN divergences;
          ALTER TABLE queued_messages DROP COLUMN principal;
          ALTER TABLE queued_messages DROP COLUMN environments;
+         ALTER TABLE threads DROP COLUMN primary_checkout_id;
+         DROP INDEX checkouts_member_alias;
+         ALTER TABLE checkouts DROP COLUMN member_alias;
+         ALTER TABLE workspaces DROP COLUMN kind;
          DROP TABLE turn_checkout_threads;
          DROP TABLE agent_provisional_usage;
          DROP TABLE agent_cost_baselines;
@@ -132,6 +136,7 @@ fn upgrading_from_version_eight_keeps_turns_and_adds_the_pending_migrations() {
             (28, "agent_provisional_usage".to_owned()),
             (29, "queued_environments".to_owned()),
             (30, "turn_checkout_threads".to_owned()),
+            (31, "virtual_workspaces".to_owned()),
         ]
     );
 }

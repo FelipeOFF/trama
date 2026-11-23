@@ -19,6 +19,39 @@ pub struct Workspace {
     pub created_at: Timestamp,
     /// A última vez que um checkout dele foi aberto.
     pub last_opened_at: Timestamp,
+    /// Se o workspace é um diretório ou um workspace virtual, com membros em caminhos quaisquer.
+    pub kind: WorkspaceKind,
+}
+
+/// O tipo de um workspace (K31 do grill do M5b).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkspaceKind {
+    /// Um diretório aberto, com os repositórios dentro dele.
+    Directory,
+    /// Um workspace sem pasta própria: uma lista de membros, pastas em caminhos quaisquer, cada
+    /// uma com um apelido. A raiz dele é uma pasta gerenciada pela instância.
+    Virtual,
+}
+
+impl WorkspaceKind {
+    /// Todos os valores.
+    pub const ALL: [Self; 2] = [Self::Directory, Self::Virtual];
+
+    /// O nome, como ele fica gravado.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Directory => "directory",
+            Self::Virtual => "virtual",
+        }
+    }
+}
+
+impl FromStr for WorkspaceKind {
+    type Err = UnknownName;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        names::parse(&Self::ALL, Self::as_str, "WorkspaceKind", text)
+    }
 }
 
 /// Se o checkout é um repositório git.

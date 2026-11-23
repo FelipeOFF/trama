@@ -110,7 +110,7 @@ pub struct RepositorySearch {
     pub warnings: Vec<OpenWarning>,
 }
 
-const WORKSPACE_COLUMNS: &str = "id, name, created_at, last_opened_at";
+const WORKSPACE_COLUMNS: &str = "id, name, created_at, last_opened_at, kind";
 const CHECKOUT_COLUMNS: &str = "id, workspace_id, root_path, vcs, git_common_dir, repository_id, \
      identity, created_at, last_opened_at";
 
@@ -119,6 +119,7 @@ struct RawWorkspace {
     name: String,
     created_at: i64,
     last_opened_at: i64,
+    kind: String,
 }
 
 impl RawWorkspace {
@@ -128,6 +129,7 @@ impl RawWorkspace {
             name: self.name,
             created_at: Timestamp::from_millis(self.created_at),
             last_opened_at: Timestamp::from_millis(self.last_opened_at),
+            kind: parse("workspaces.kind", &self.kind)?,
         })
     }
 }
@@ -169,10 +171,11 @@ fn read_workspace(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawWorkspace> {
         name: row.get(1)?,
         created_at: row.get(2)?,
         last_opened_at: row.get(3)?,
+        kind: row.get(4)?,
     })
 }
 
-fn load_workspace(conn: &rusqlite::Connection, id: WorkspaceId) -> Result<Workspace, DbError> {
+pub fn load_workspace(conn: &rusqlite::Connection, id: WorkspaceId) -> Result<Workspace, DbError> {
     conn.query_row(
         &format!("SELECT {WORKSPACE_COLUMNS} FROM workspaces WHERE id = ?1"),
         [id.as_bytes()],
@@ -270,18 +273,18 @@ pub fn target_path(dir: &Path) -> Result<(PathBuf, bool), DbError> {
 }
 
 /// O que o disco diz de um diretório: o marcador em `.trama/` e o git common dir.
-struct Seen {
-    root: PathBuf,
+pub struct Seen {
+    pub root: PathBuf,
     /// A raiz em UTF-8, como fica gravada.
-    root_text: String,
+    pub root_text: String,
     marker: Option<Found>,
     /// O git common dir, quando o diretório tem `.git` direto nele.
-    git_common_dir: Option<String>,
+    pub git_common_dir: Option<String>,
 }
 
 impl Seen {
     /// Lê o marcador e o git de `root`; um diretório que não existe não tem nenhum dos dois.
-    fn of(root: PathBuf) -> Result<Self, DbError> {
+    pub fn of(root: PathBuf) -> Result<Self, DbError> {
         let root_text = path_text(&root)?.to_owned();
         let git_common_dir = git::common_dir(&root)
             .as_deref()
@@ -340,15 +343,15 @@ fn insert_workspace(
 
 /// Um checkout registrado, como a identificação o lê.
 #[derive(Clone)]
-struct Known {
-    checkout: Checkout,
+pub struct Known {
+    pub checkout: Checkout,
     /// Se o checkout é a raiz do workspace dele, com marcador de workspace.
-    workspace_root: bool,
+    pub workspace_root: bool,
 }
 
 /// Quem o diretório aberto é.
 #[derive(Clone)]
-enum Identified {
+pub enum Identified {
     /// Um checkout já registrado.
     Known(Known),
     /// Um checkout novo, no workspace do repositório git, se ele já tem um.
@@ -451,6 +454,11 @@ fn identify_in(candidates: &[Known], seen: &Seen) -> Identified {
     }
 }
 
+/// Reconhece um diretório visto.
+pub fn identify_one(conn: &rusqlite::Connection, seen: &Seen) -> Result<Identified, DbError> {
+    Ok(identify_in(&candidates(conn, &[seen])?, seen))
+}
+
 /// Reconhece cada diretório visto, numa leitura em lote.
 fn identify(conn: &rusqlite::Connection, seen: &[&Seen]) -> Result<Vec<Identified>, DbError> {
     let candidates = candidates(conn, seen)?;
@@ -462,15 +470,15 @@ fn identify(conn: &rusqlite::Connection, seen: &[&Seen]) -> Result<Vec<Identifie
 
 /// O diretório que a ação recebe e os ancestrais dele, vistos no disco antes da transação que
 /// decide o que fazer.
-struct Probe {
-    target: Seen,
+pub struct Probe {
+    pub target: Seen,
     exists: bool,
     /// Do pai do diretório até a raiz do sistema de arquivos.
     ancestors: Vec<Seen>,
 }
 
 impl Probe {
-    fn of(dir: &Path) -> Result<Self, DbError> {
+    pub fn of(dir: &Path) -> Result<Self, DbError> {
         let (target, exists) = target_path(dir)?;
         let ancestors = target
             .ancestors()
@@ -496,7 +504,7 @@ fn found_from_root(ancestor: (&Seen, &Identified), target: &Seen) -> bool {
 
 /// O que a ação vai fazer no diretório e qual diretório ela abre como checkout; a consulta e a
 /// ação decidem pela mesma função.
-fn decide<'p>(
+pub fn decide<'p>(
     tx: &Transaction<'_>,
     probe: &'p Probe,
 ) -> Result<(WorkspaceAvailability, &'p Seen), DbError> {
@@ -561,14 +569,14 @@ const fn vcs_of(common: Option<&str>) -> Vcs {
 
 /// Um checkout a registrar, reconhecido pelo marcador.
 pub struct NewCheckout<'a> {
-    pub(crate) id: CheckoutId,
-    pub(crate) workspace: WorkspaceId,
+    pub id: CheckoutId,
+    pub workspace: WorkspaceId,
     /// A raiz, em UTF-8.
-    pub(crate) root: &'a str,
+    pub root: &'a str,
     /// O git common dir, se o diretório tem git.
-    pub(crate) common: Option<&'a str>,
+    pub common: Option<&'a str>,
     /// Se o checkout é a raiz do workspace.
-    pub(crate) workspace_root: bool,
+    pub workspace_root: bool,
 }
 
 /// Registra os checkouts, muitos por `INSERT`.
@@ -654,11 +662,11 @@ fn update_checkouts(
 }
 
 /// Um checkout que ganha o marcador no diretório visto.
-struct Marking<'a> {
-    seen: &'a Seen,
-    workspace: WorkspaceId,
-    checkout: CheckoutId,
-    kind: Kind,
+pub struct Marking<'a> {
+    pub seen: &'a Seen,
+    pub workspace: WorkspaceId,
+    pub checkout: CheckoutId,
+    pub kind: Kind,
 }
 
 /// Grava o marcador de cada checkout no diretório visto e registra, num statement por bloco, como
@@ -666,7 +674,7 @@ struct Marking<'a> {
 ///
 /// Quando o diretório não aceita escrita, o checkout fica identificado pelo caminho canônico e
 /// volta um aviso.
-fn mark(tx: &Transaction<'_>, checkouts: &[Marking<'_>]) -> Result<Vec<OpenWarning>, DbError> {
+pub fn mark(tx: &Transaction<'_>, checkouts: &[Marking<'_>]) -> Result<Vec<OpenWarning>, DbError> {
     let mut warnings = Vec::new();
     let mut identities = Vec::with_capacity(checkouts.len());
     for marking in checkouts {

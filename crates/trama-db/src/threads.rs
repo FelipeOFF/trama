@@ -175,7 +175,20 @@ impl Db {
         checkout: CheckoutId,
         title: Option<&str>,
     ) -> Result<Thread, DbError> {
+        self.create_thread_in(id, checkout, None, title)
+    }
+
+    /// Como [`Db::create_thread_as`], com o membro principal da thread na raiz de um workspace
+    /// virtual (K34), que fica fixo.
+    pub fn create_thread_in(
+        &mut self,
+        id: ThreadId,
+        checkout: CheckoutId,
+        primary: Option<CheckoutId>,
+        title: Option<&str>,
+    ) -> Result<Thread, DbError> {
         let title = clean_title(title);
+        let primary = primary.map(|primary| primary.as_bytes().to_vec());
         let id = self.write(|tx, clock| {
             let workspace: Option<Vec<u8>> = tx
                 .query_row(
@@ -191,9 +204,16 @@ impl Db {
             let now = clock.now().as_millis();
             tx.execute(
                 "INSERT INTO threads (id, workspace_id, checkout_id, title, archived,
-                 mutation_version, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, 0, 0, ?5, ?5)",
-                params![id.as_bytes(), workspace, checkout.as_bytes(), title, now],
+                 mutation_version, created_at, updated_at, primary_checkout_id)
+                 VALUES (?1, ?2, ?3, ?4, 0, 0, ?5, ?5, ?6)",
+                params![
+                    id.as_bytes(),
+                    workspace,
+                    checkout.as_bytes(),
+                    title,
+                    now,
+                    primary
+                ],
             )?;
             Ok(id)
         })?;
