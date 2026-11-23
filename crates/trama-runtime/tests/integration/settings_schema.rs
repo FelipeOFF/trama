@@ -675,8 +675,24 @@ fn every_key_of_the_schema_takes_null_has_an_effect_and_a_scope() {
     for (key, node, named) in &all {
         let path: Vec<&str> = key.split('.').collect();
         let mut nulled = json!(null);
-        for name in path.iter().rev() {
-            nulled = json!({ *name: nulled });
+        for (depth, name) in path.iter().enumerate().rev() {
+            // As chaves obrigatórias do objeto também vão, com `null`, para a falta delas não
+            // esconder a conferência do `null` da chave.
+            let parent = if depth == 0 {
+                schema
+            } else {
+                let above = path[..depth].join(".");
+                &all.iter().find(|(key, ..)| *key == above).unwrap().1
+            };
+            let mut level: Map<String, Value> = resolve(schema, parent)["required"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(|required| (required.to_owned(), Value::Null))
+                .collect();
+            level.insert((*name).to_owned(), nulled);
+            nulled = Value::Object(level);
         }
         // Uma chave dentro de uma só da instância, em qualquer nível, também só vale na instância.
         let instance_only = all.iter().any(|(above, node, _)| {

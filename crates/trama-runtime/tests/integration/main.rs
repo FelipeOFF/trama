@@ -78,4 +78,5 @@ mod tool_output_redaction;
 mod tool_outputs;
 mod turn_end_hooks;
 mod usage_records;
+mod usage_settings;
 mod waiting;

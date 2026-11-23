@@ -71,6 +71,8 @@ Uma mudança nos arquivos vale na hora no processo que está rodando, venha ela 
 - `secrets.<NOME>`: a redação, no próximo turno, junto com os valores que o `trama secret` guardou em outro processo.
 - `redaction.*`: no próximo turno e no próximo envio, sem mudar o transcript já gravado.
 - `environments.*`: na próxima conferência do ambiente.
+- `models.<id>.pricing`: na próxima leitura do `trama usage`, inclusive nos dias passados que o preço cobre;
+- `usage.retention_days`: na próxima gravação de uso.
 
 Quem executa o turno também vê a mudança que chega com uma mensagem na fila. Um arquivo que muda para uma versão que não vale (JSON quebrado, chave desconhecida, valor fora do schema ou chave só da instância no workspace) não derruba o turno: o processo segue com a última versão válida dele e avisa uma vez no stderr, com a chave e o arquivo. Um valor que o turno não consegue usar, como um provider custom sem `api`, mantém o que valia, também com aviso. Sem versão válida anterior, o comando sai com 2.
 
@@ -272,6 +274,16 @@ O `redaction.allow`, como `["pattern:acme-token", "env:DEBUG_TOKEN"]`, libera, d
 
 O modelo edita um arquivo com valor redigido sem trocar o valor pelo marcador. No `edit_file` e no `apply_patch`, cada marcador do texto do modelo (`[redacted:NOME]`, `[redacted:<tipo>]` ou `[redacted]`) volta ao valor que esconde na leitura redigida do arquivo, feita com a redação do momento da edição: o i-ésimo marcador de um rótulo no `old_string`, ou nas linhas de contexto e de remoção de um trecho do patch, é a i-ésima ocorrência desse marcador no arquivo, e no `new_string`, ou nas linhas acrescentadas, vale a mesma numeração sobre o arquivo inteiro, para mover ou copiar uma linha com segredo. Quando todas as ocorrências de um rótulo escondem o mesmo valor, qualquer marcador dele vira esse valor, e um marcador que o arquivo traz como texto continua texto. A exigência de o `old_string` casar uma vez só é conferida depois da troca. Um marcador sem correspondência, inclusive num arquivo novo, recusa a edição sem gravar nada, e num patch com vários arquivos nenhum muda; o erro diz como um comando obtém o valor sozinho: o arquivo de onde ele vem (`source .env`, `mise exec --` ou a CLI que lê o arquivo de credencial), que um segredo do cofre não está no terminal, ou o `$NOME` de uma variável do processo. No `terminal` e nos servidores MCP, o marcador passa como texto.
 
+## Uso e custo
+
+Cada request ao modelo entra no registro de uso, somado numa tabela diária pelo dia local do request, pelo provider de acesso, pelo provider do modelo, pelo modelo, pelo propósito e pela faixa de preço. O `trama usage` mostra os requests, os tokens e o custo dos últimos dias, e o `trama usage clear` apaga o registro.
+
+O custo é calculado na leitura, com o preço buscado nesta ordem: `models.<provider/model-id>.pricing`, com o id do provider de acesso, como `openrouter/anthropic/claude-opus-5.5`; depois `models.<vendor>/<modelo>.pricing`, com o id do modelo no vendor, como `anthropic/claude-opus-5-5`; e, sem nenhum dos dois, o preço embutido vigente no dia do request. Os preços embutidos estão em USD e trazem a vigência e a página oficial de onde saíram. Um override com `since` vale só nos dias a partir dele, e os dias anteriores seguem a busca sem ele; sem `since`, ele vale para todo o histórico, e o custo sai marcado como "preço das settings". Sem `cache_read`, a leitura do cache vale 0,1x a entrada; sem `cache_write_5m`, a gravação de 5 min vale 1,25x a entrada; sem `cache_write_1h`, a de 1 h vale 2x a entrada.
+
+A faixa de cada request é decidida quando ele é gravado: `long_context` quando a entrada total, com a gravação e a leitura de cache, passou do `long_context_threshold` do preço vigente do modelo, e `standard` nos outros casos. Um limiar criado depois não muda a faixa dos requests já gravados. Na leitura, uma faixa sem preço no preço usado cai no preço `standard`, e o `trama usage` conta esses requests como faixa aproximada. Um modelo sem preço aparece como "sem preço" e fica fora da soma, e o total soma cada moeda à parte, sem conversão. Nos providers por assinatura (`chatgpt`, `copilot`, `grok` e `opencode-go`), o custo é o equivalente em API, marcado como estimativa.
+
+O `models.<id>.pricing` e o `usage` valem só nas settings da instância: o arquivo do workspace que traz um deles é recusado com o motivo. O `models.<id>.prompt_cache` continua valendo no workspace.
+
 ## Chaves
 
 Escopo **instância** quer dizer que a chave só vale no arquivo da instância; **instância e workspace**, que vale nos dois, com o workspace na frente. Em `<id>` entra o id do provider, do agente ou do servidor MCP, e em `<nome>`, o nome do header ou da variável.
@@ -368,7 +380,28 @@ Escopo **instância** quer dizer que a chave só vale no arquivo da instância; 
 | `mcp.stdio_idle_timeout_ms` | inteiro ≥ 0 | `1800000` | instância e workspace | Quanto a chamada de uma tool de um servidor stdio espera sem resposta nem progresso, em milissegundos; cada notificação de progresso recomeça a contagem, e a chamada inteira não tem teto. 0 é sem prazo. |
 | `model` | texto | o padrão do catálogo do primeiro provider com credencial, ou o da tabela local quando o catálogo falha ou vem vazio; sem nenhum provider com credencial, `anthropic/claude-opus-5-5` | instância e workspace | O modelo das threads novas, `provider/model-id` ou `provider/model-id[effort=LEVEL]`, com LEVEL entre minimal, low, medium, high, xhigh e max. O `--model` do `trama run` passa na frente, e o modelo de uma thread vale para os turnos seguintes dela. |
 | `models` | objeto: `<id>` → objeto | — | instância e workspace | As opções de cada modelo, pelo id `provider/model-id` sem o `[effort=…]`, como `anthropic/claude-opus-5-5`. |
-| `models.<id>` | objeto | — | instância e workspace | Um modelo: o cache do prompt dele. |
+| `models.<id>` | objeto | — | instância e workspace | Um modelo: o cache do prompt e o preço dele. |
+| `models.<id>.pricing` | objeto | sem override, vale o preço embutido | instância | O preço do modelo, que vence o embutido no custo do `trama usage`, por milhão de tokens. O id é o do provider de acesso, como `openrouter/anthropic/claude-opus-5.5`, e, sem ele, vale o do modelo do vendor, como `anthropic/claude-opus-5-5`; sem nenhum dos dois, o preço embutido vigente no dia do request. Com `since`, vale só nos dias a partir dele; sem `since`, vale para todo o histórico, e o custo sai marcado como "preço das settings". Vale na próxima leitura, inclusive nos dias passados que ele cobre; a faixa de preço de cada request já gravado não muda. |
+| `models.<id>.pricing.cache_read` | número ≥ 0 | 0,1x a `input` | instância | A leitura do cache, por milhão de tokens. |
+| `models.<id>.pricing.cache_write_1h` | número ≥ 0 | 2x a `input` | instância | A gravação no cache de 1 h, por milhão de tokens. |
+| `models.<id>.pricing.cache_write_5m` | número ≥ 0 | 1,25x a `input` | instância | A gravação no cache de 5 min, por milhão de tokens. |
+| `models.<id>.pricing.currency` | texto | `"USD"` | instância | A moeda do preço, em que o custo sai. O total soma cada moeda à parte, sem conversão. |
+| `models.<id>.pricing.fast` | objeto | o da faixa `standard`, e o request conta como faixa aproximada | instância | O preço dos requests na faixa `fast`, do fast mode. |
+| `models.<id>.pricing.fast.cache_read` | número ≥ 0 | 0,1x a `input` | instância | A leitura do cache, por milhão de tokens. |
+| `models.<id>.pricing.fast.cache_write_1h` | número ≥ 0 | 2x a `input` | instância | A gravação no cache de 1 h, por milhão de tokens. |
+| `models.<id>.pricing.fast.cache_write_5m` | número ≥ 0 | 1,25x a `input` | instância | A gravação no cache de 5 min, por milhão de tokens. |
+| `models.<id>.pricing.fast.input` | número ≥ 0 | — | instância | A entrada, por milhão de tokens. |
+| `models.<id>.pricing.fast.output` | número ≥ 0 | — | instância | A saída, por milhão de tokens. |
+| `models.<id>.pricing.input` | número ≥ 0 | — | instância | A entrada, por milhão de tokens. |
+| `models.<id>.pricing.long_context` | objeto | o da faixa `standard`, e o request conta como faixa aproximada | instância | O preço dos requests na faixa `long_context`. |
+| `models.<id>.pricing.long_context.cache_read` | número ≥ 0 | 0,1x a `input` | instância | A leitura do cache, por milhão de tokens. |
+| `models.<id>.pricing.long_context.cache_write_1h` | número ≥ 0 | 2x a `input` | instância | A gravação no cache de 1 h, por milhão de tokens. |
+| `models.<id>.pricing.long_context.cache_write_5m` | número ≥ 0 | 1,25x a `input` | instância | A gravação no cache de 5 min, por milhão de tokens. |
+| `models.<id>.pricing.long_context.input` | número ≥ 0 | — | instância | A entrada, por milhão de tokens. |
+| `models.<id>.pricing.long_context.output` | número ≥ 0 | — | instância | A saída, por milhão de tokens. |
+| `models.<id>.pricing.long_context_threshold` | inteiro ≥ 0 | sem limiar, todo request fica na faixa `standard` | instância | Os tokens de entrada, contando a gravação e a leitura de cache, acima dos quais o request fica na faixa `long_context`. A faixa é decidida quando o request é gravado: um limiar novo não muda a faixa dos requests já gravados. |
+| `models.<id>.pricing.output` | número ≥ 0 | — | instância | A saída, por milhão de tokens. |
+| `models.<id>.pricing.since` | texto | sem data, vale para todo o histórico | instância | O primeiro dia local em que o preço vale; os dias anteriores ficam com o override do modelo do vendor ou com o preço embutido. |
 | `models.<id>.prompt_cache` | objeto | — | instância e workspace | O cache do prompt nos requests do modelo. |
 | `models.<id>.prompt_cache.ttl` | `5m` \| `1h` \| `off` | o de `providers.<id>.prompt_cache.ttl` | instância e workspace | O TTL do cache do prompt do modelo, que vence o do provider: `"5m"`, `"1h"` ou `"off"`. O id é o do provider de acesso, sem o fallback do modelo do vendor: `openrouter/anthropic/claude-opus-5.5` não herda de `anthropic/claude-opus-5.5`. Vale no próximo request. |
 | `providers` | objeto: `<id>` → objeto | — | instância e workspace | A configuração de cada provider, pelo id. Um id da M3a (anthropic, openai, chatgpt, google, grok, copilot, openrouter, opencode-go, opencode) só troca os endereços dele e recusa `api`, `preset` e `headers`. Qualquer outro id declara um provider custom, que precisa de `preset`, ou de `api` com `base_url`, e é usado como `<id>/<modelo>`. |
@@ -406,6 +439,8 @@ Escopo **instância** quer dizer que a chave só vale no arquivo da instância; 
 | `skills.listing_budget` | número ≥ 0 | `0.01` | instância e workspace | A fração da janela de contexto do modelo que a listagem das skills ocupa no prompt de sistema, contando 4 caracteres por token, ou 200 mil tokens quando o catálogo do provider não informa a janela. Acima dela, saem as descrições das skills menos invocadas em todas as threads, e os nomes ficam todos. |
 | `terminal` | objeto | — | instância e workspace | A tool `terminal`. |
 | `terminal.max_timeout_ms` | inteiro ≥ 0 | `0` | instância e workspace | O maior tempo de cada comando da tool `terminal`, em milissegundos; o `timeout_ms` da chamada só encurta esse limite. 0 é sem limite. |
+| `usage` | objeto | — | instância | O registro do uso dos requests ao modelo, que o `trama usage` mostra. |
+| `usage.retention_days` | inteiro ≥ 0 | `0` | instância | Quantos dias locais o uso fica guardado, contando o de hoje; `0` guarda tudo. Com um valor positivo, a gravação apaga, no máximo uma vez por dia, a tabela diária e os registros por request dos dias anteriores, e o `trama usage` diz que registra desde o primeiro dia que ficou. Vale na próxima gravação. |
 <!-- chaves:fim -->
 
 ## Exemplo

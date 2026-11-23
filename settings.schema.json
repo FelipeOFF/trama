@@ -478,6 +478,20 @@
           }
         }
       }
+    },
+    "usage": {
+      "type": ["object", "null"],
+      "x-scope": "instance",
+      "additionalProperties": false,
+      "description": "O registro do uso dos requests ao modelo, que o `trama usage` mostra.",
+      "properties": {
+        "retention_days": {
+          "type": ["integer", "null"],
+          "minimum": 0,
+          "default": 0,
+          "description": "Quantos dias locais o uso fica guardado, contando o de hoje; `0` guarda tudo. Com um valor positivo, a gravação apaga, no máximo uma vez por dia, a tabela diária e os registros por request dos dias anteriores, e o `trama usage` diz que registra desde o primeiro dia que ficou. Vale na próxima gravação."
+        }
+      }
     }
   },
   "$defs": {
@@ -635,8 +649,14 @@
     "model": {
       "type": ["object", "null"],
       "additionalProperties": false,
-      "description": "Um modelo: o cache do prompt dele.",
+      "description": "Um modelo: o cache do prompt e o preço dele.",
       "properties": {
+        "pricing": {
+          "$ref": "#/$defs/pricing",
+          "x-scope": "instance",
+          "x-default": "sem override, vale o preço embutido",
+          "description": "O preço do modelo, que vence o embutido no custo do `trama usage`, por milhão de tokens. O id é o do provider de acesso, como `openrouter/anthropic/claude-opus-5.5`, e, sem ele, vale o do modelo do vendor, como `anthropic/claude-opus-5-5`; sem nenhum dos dois, o preço embutido vigente no dia do request. Com `since`, vale só nos dias a partir dele; sem `since`, vale para todo o histórico, e o custo sai marcado como \"preço das settings\". Vale na próxima leitura, inclusive nos dias passados que ele cobre; a faixa de preço de cada request já gravado não muda."
+        },
         "prompt_cache": {
           "type": ["object", "null"],
           "additionalProperties": false,
@@ -828,6 +848,106 @@
         "continueOnBlock": {
           "type": "boolean",
           "description": "No `prompt`, devolve o motivo ao modelo e continua, em vez de encerrar o turno."
+        }
+      }
+    },
+    "pricing": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["input", "output"],
+      "description": "Um preço: o da faixa `standard`, o limiar e o preço de contexto longo, o do fast mode, a moeda e a vigência.",
+      "properties": {
+        "input": {
+          "type": ["number", "null"],
+          "minimum": 0,
+          "description": "A entrada, por milhão de tokens."
+        },
+        "output": {
+          "type": ["number", "null"],
+          "minimum": 0,
+          "description": "A saída, por milhão de tokens."
+        },
+        "cache_read": {
+          "type": ["number", "null"],
+          "minimum": 0,
+          "x-default": "0,1x a `input`",
+          "description": "A leitura do cache, por milhão de tokens."
+        },
+        "cache_write_5m": {
+          "type": ["number", "null"],
+          "minimum": 0,
+          "x-default": "1,25x a `input`",
+          "description": "A gravação no cache de 5 min, por milhão de tokens."
+        },
+        "cache_write_1h": {
+          "type": ["number", "null"],
+          "minimum": 0,
+          "x-default": "2x a `input`",
+          "description": "A gravação no cache de 1 h, por milhão de tokens."
+        },
+        "long_context_threshold": {
+          "type": ["integer", "null"],
+          "minimum": 0,
+          "x-default": "sem limiar, todo request fica na faixa `standard`",
+          "description": "Os tokens de entrada, contando a gravação e a leitura de cache, acima dos quais o request fica na faixa `long_context`. A faixa é decidida quando o request é gravado: um limiar novo não muda a faixa dos requests já gravados."
+        },
+        "long_context": {
+          "$ref": "#/$defs/pricing_rates",
+          "x-default": "o da faixa `standard`, e o request conta como faixa aproximada",
+          "description": "O preço dos requests na faixa `long_context`."
+        },
+        "fast": {
+          "$ref": "#/$defs/pricing_rates",
+          "x-default": "o da faixa `standard`, e o request conta como faixa aproximada",
+          "description": "O preço dos requests na faixa `fast`, do fast mode."
+        },
+        "currency": {
+          "type": ["string", "null"],
+          "default": "USD",
+          "description": "A moeda do preço, em que o custo sai. O total soma cada moeda à parte, sem conversão."
+        },
+        "since": {
+          "type": ["string", "null"],
+          "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$",
+          "x-form": "uma data local `AAAA-MM-DD`",
+          "x-default": "sem data, vale para todo o histórico",
+          "description": "O primeiro dia local em que o preço vale; os dias anteriores ficam com o override do modelo do vendor ou com o preço embutido."
+        }
+      }
+    },
+    "pricing_rates": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["input", "output"],
+      "description": "O preço de uma faixa, por milhão de tokens.",
+      "properties": {
+        "input": {
+          "type": ["number", "null"],
+          "minimum": 0,
+          "description": "A entrada, por milhão de tokens."
+        },
+        "output": {
+          "type": ["number", "null"],
+          "minimum": 0,
+          "description": "A saída, por milhão de tokens."
+        },
+        "cache_read": {
+          "type": ["number", "null"],
+          "minimum": 0,
+          "x-default": "0,1x a `input`",
+          "description": "A leitura do cache, por milhão de tokens."
+        },
+        "cache_write_5m": {
+          "type": ["number", "null"],
+          "minimum": 0,
+          "x-default": "1,25x a `input`",
+          "description": "A gravação no cache de 5 min, por milhão de tokens."
+        },
+        "cache_write_1h": {
+          "type": ["number", "null"],
+          "minimum": 0,
+          "x-default": "2x a `input`",
+          "description": "A gravação no cache de 1 h, por milhão de tokens."
         }
       }
     },
