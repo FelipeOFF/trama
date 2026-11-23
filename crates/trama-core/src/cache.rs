@@ -52,12 +52,37 @@ pub struct CacheRequest {
     /// Se o request levava um marcador explícito de cache: a família Messages e o `OpenRouter`.
     /// A `prompt_cache_key` da Responses não é marcador.
     pub explicit_marker: bool,
-    /// O TTL pedido.
-    pub ttl: Option<CacheTtl>,
     /// Quando o request começou.
     pub started_at: Timestamp,
     /// O uso da tentativa que valeu.
     pub usage: TokenUsage,
+}
+
+impl CacheRequest {
+    /// O TTL que o request pediu, o da impressão; `None` sem cache.
+    pub const fn ttl(&self) -> Option<CacheTtl> {
+        self.print.parameters.ttl
+    }
+
+    /// Quantos milissegundos passaram do começo do request até `now`.
+    fn elapsed_at(&self, now: Timestamp) -> u64 {
+        u64::try_from(now.as_millis().saturating_sub(self.started_at.as_millis())).unwrap_or(0)
+    }
+
+    /// Se o cache que o request deixou ainda vale em `now` (J35, J36): ele deixou cache, porque
+    /// não levava marcador explícito ou o provider informou leitura ou gravação, e começou dentro
+    /// do TTL que pediu ou, sem um, do `fallback`.
+    pub fn warm_at(&self, now: Timestamp, fallback: Option<CacheTtl>) -> bool {
+        let Some(ttl) = self.ttl().or(fallback) else {
+            return false;
+        };
+        !uncached(self) && !expired(self.elapsed_at(now), ttl)
+    }
+}
+
+/// Se `elapsed` milissegundos passam do TTL.
+fn expired(elapsed: u64, ttl: CacheTtl) -> bool {
+    !i64::try_from(elapsed).is_ok_and(|elapsed| elapsed <= ttl.as_millis())
 }
 
 /// De onde vem o request anterior.
@@ -206,13 +231,15 @@ pub struct Detected {
 ///
 /// Sem evento quando o request leu o cache, quando não pediu cache ou quando não há anterior; sem
 /// anterior do mesmo modelo, depois de outro modelo, é a falta esperada da troca de modelo. Com o
-/// marcador explícito, o provider informa a gravação: um request que não leu nem gravou nada não
-/// tinha começo que coubesse no cache, e um anterior assim não deixou cache para ler.
+/// marcador explícito, o provider informa a gravação: um anterior que não leu nem gravou nada não
+/// tinha começo que coubesse no cache e não deixou cache para ler. Um request que não leu nem
+/// gravou nada depois de um anterior que deixou cache é uma quebra, como os upstreams do
+/// `OpenRouter` que não informam a gravação.
 pub fn detect(current: &CacheRequest, history: &CacheHistory) -> Option<Detected> {
-    if current.usage.cache_read > 0 || uncached(current) {
+    if current.usage.cache_read > 0 {
         return None;
     }
-    let requested = current.ttl?;
+    let requested = current.ttl()?;
     let event = |kind, reasons, baseline: Option<CacheBaseline>| CacheEvent {
         kind,
         reasons,
@@ -251,16 +278,10 @@ pub fn detect(current: &CacheRequest, history: &CacheHistory) -> Option<Detected
     let mut reasons = Vec::new();
     tools(&previous.print.tools, &current.print.tools, &mut reasons);
     sections(&previous.print.system, &current.print.system, &mut reasons);
-    let ttl = previous.ttl.unwrap_or(requested);
-    let elapsed = u64::try_from(
-        current
-            .started_at
-            .as_millis()
-            .saturating_sub(previous.started_at.as_millis()),
-    )
-    .unwrap_or(0);
-    let expired = elapsed > ttl_millis(ttl);
-    if expired {
+    let ttl = previous.ttl().unwrap_or(requested);
+    let elapsed = previous.elapsed_at(current.started_at);
+    let lapsed = expired(elapsed, ttl);
+    if lapsed {
         reasons.push(CacheReason::TtlExpired {
             ttl,
             elapsed_ms: elapsed,
@@ -279,20 +300,13 @@ pub fn detect(current: &CacheRequest, history: &CacheHistory) -> Option<Detected
         baseline.is_some_and(|baseline| baseline.kind == CacheBaselineKind::ObservedCacheActivity);
     Some(Detected {
         event: event(CacheEventKind::Break, reasons, baseline),
-        warn: current.explicit_marker && observed && !expired,
+        warn: current.explicit_marker && observed && !lapsed,
     })
 }
 
 /// Se o request levava o marcador explícito e o provider não informou leitura nem gravação.
 const fn uncached(request: &CacheRequest) -> bool {
     request.explicit_marker && request.usage.cache_read == 0 && request.usage.cache_write == 0
-}
-
-const fn ttl_millis(ttl: CacheTtl) -> u64 {
-    match ttl {
-        CacheTtl::FiveMinutes => 5 * 60 * 1_000,
-        CacheTtl::OneHour => 60 * 60 * 1_000,
-    }
 }
 
 /// A linha de base do anterior: o que ele leu e gravou, ou a entrada inteira dele.

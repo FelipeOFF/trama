@@ -81,16 +81,16 @@ async fn a_recovered_pending_turn_returns_its_outcome_before_either_runner_can_c
                     None,
                     "unused",
                 )),
-                (
-                    provider_turn::TurnSettings {
+                provider_turn::TurnStart {
+                    settings: provider_turn::TurnSettings {
                         auto_resume: true,
                         compaction: crate::compaction::CompactionSettings::default(),
                         terminal: TerminalSettings::default(),
                         mcp: std::sync::Arc::default(),
                         max_stop_continuations: crate::stop_hook::MAX_STOP_CONTINUATIONS,
                     },
-                    crate::environments::TurnEnvironments::default(),
-                ),
+                    environments: crate::environments::TurnEnvironments::default(),
+                },
                 cancel,
                 events,
             ))

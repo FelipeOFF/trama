@@ -287,12 +287,13 @@ pub fn agent_model_vendor(agent: &str, model: &str) -> String {
         .map_or_else(|| agent.to_owned(), |(vendor, _)| vendor.to_owned())
 }
 
-/// Grava as tentativas medidas da rodada em curso da conversa, que saiu em `requested_at`, com a
-/// impressão de cache do request quando uma tentativa valeu, e devolve o uso delas somado, para o
-/// uso do turno.
+/// Grava as tentativas medidas da rodada em curso da conversa, que saiu em `requested_at` pedindo
+/// o `requested_ttl`, com a impressão de cache do request quando uma tentativa valeu, e devolve o
+/// uso delas somado, para o uso do turno.
 pub async fn record_round(
     context: &TurnContext,
     requested_at: Timestamp,
+    requested_ttl: Option<CacheTtl>,
     attempts: &[TokenUsage],
     stamp: Option<CacheStamp>,
 ) -> Result<Option<TokenUsage>, RuntimeError> {
@@ -304,7 +305,7 @@ pub async fn record_round(
         access_provider: turn.model.provider_id.clone(),
         model_provider: None,
         model: turn.model.model_id.clone(),
-        requested_ttl: context.prompt_cache.map(|cache| cache.ttl),
+        requested_ttl,
         requested_at,
     };
     record_stamped(&context.inner, requested, attempts, stamp).await

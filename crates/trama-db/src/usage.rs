@@ -234,8 +234,8 @@ pub fn add_to_day(tx: &Transaction<'_>, day: &DayAddition<'_>) -> Result<(), DbE
 
 /// As colunas de um request de conversa que a detecção de quebra lê.
 const CACHE_COLUMNS: &str = "access_provider, model, cache_print, explicit_cache_marker, \
-    requested_ttl, requested_at, input_tokens, output_tokens, cache_read_tokens, \
-    cache_write_5m_tokens, cache_write_1h_tokens";
+    requested_at, input_tokens, output_tokens, cache_read_tokens, cache_write_5m_tokens, \
+    cache_write_1h_tokens";
 
 /// Um request de conversa com impressão, como a detecção o lê.
 struct StampedRow {
@@ -250,9 +250,8 @@ fn read_stamped(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawStamped> {
         model: row.get(1)?,
         print: row.get(2)?,
         explicit_marker: row.get(3)?,
-        requested_ttl: row.get(4)?,
-        requested_at: row.get(5)?,
-        counts: columns(row, 6)?,
+        requested_at: row.get(4)?,
+        counts: columns(row, 5)?,
     })
 }
 
@@ -261,7 +260,6 @@ struct RawStamped {
     model: String,
     print: String,
     explicit_marker: bool,
-    requested_ttl: Option<String>,
     requested_at: i64,
     counts: [i64; 5],
 }
@@ -274,10 +272,6 @@ impl RawStamped {
             request: CacheRequest {
                 print: print("request_usage.cache_print", &self.print)?,
                 explicit_marker: self.explicit_marker,
-                ttl: self
-                    .requested_ttl
-                    .map(|ttl| parse("request_usage.requested_ttl", &ttl))
-                    .transpose()?,
                 started_at: Timestamp::from_millis(self.requested_at),
                 usage: tokens("request_usage", self.counts)?,
             },

@@ -15,6 +15,7 @@
 
 mod hooks;
 mod jev;
+mod settings;
 mod summary;
 mod trigger;
 mod view;
@@ -23,13 +24,12 @@ use std::future::Future;
 use std::pin::Pin;
 
 use trama_core::{
-    CacheTtl, Compaction, CompactionContent, CompactionMethod, Message, MessageId, Purpose, Role,
-    TokenUsage, Turn, TurnState,
+    CacheHistory, CacheRelationship, CacheRequest, Compaction, CompactionContent, CompactionMethod,
+    Message, MessageId, Purpose, Role, TokenUsage, Turn, TurnState,
 };
 use trama_db::Transcript;
 use trama_llm::{CancellationToken, Model, Request};
 
-use crate::cache_break;
 use crate::model::TurnModel;
 use crate::pricing;
 use crate::provider_turn::added;
@@ -38,7 +38,8 @@ use crate::session;
 use crate::usage::{self, Requested};
 use crate::{RuntimeError, TurnEvent};
 
-pub use jev::{CompactionSettings, JEV_SETTING, Jev, METHOD_SETTING, SummaryRequest};
+pub use jev::{JEV_SETTING, Jev};
+pub use settings::{CompactionSettings, METHOD_SETTING, SummaryRequest};
 pub use summary::{Summary, fitted};
 pub use view::View;
 
@@ -122,14 +123,21 @@ pub struct Billed {
     pub in_turn: bool,
 }
 
+/// Se os requests de uma compactação informaram o uso (J24).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Measured {
+    Yes,
+    /// Um request voltou sem uso, como uma resposta do Jev sem `usage`.
+    No,
+}
+
 /// Como uma compactação terminou. Cada variante traz o uso de cada request que o provider mediu.
 pub enum Compacted {
-    /// O conteúdo do marcador e se um request voltou sem uso, como uma resposta do Jev sem
-    /// `usage`.
+    /// O conteúdo do marcador e se os requests informaram o uso.
     Done {
         content: CompactionContent,
         attempts: Vec<TokenUsage>,
-        unmeasured: bool,
+        measured: Measured,
     },
     /// A compactação não aconteceu: falhou ou, no Jev, não valeu.
     Failed {
@@ -153,8 +161,11 @@ pub struct Compactor {
     /// sem compactação nativa.
     continues: bool,
     /// O limiar de contexto longo do preço do modelo, quando a
-    /// [`jev::AVOID_LONG_CONTEXT_SETTING`] o põe no gatilho (J42).
+    /// [`settings::AVOID_LONG_CONTEXT_SETTING`] o põe no gatilho (J42).
     long_context: Option<u64>,
+    /// O request anterior do mesmo modelo na própria thread, que decide se o cache está quente
+    /// para o resumo continuar a conversa (J35).
+    previous: Option<CacheRequest>,
 }
 
 /// O request da rodada, pronto.
@@ -178,6 +189,7 @@ impl Compactor {
         context: &TurnContext,
         model: &TurnModel,
         settings: &CompactionSettings,
+        history: Option<&CacheHistory>,
     ) -> Self {
         let provider = &context.turn.model.provider_id;
         let long_context = settings
@@ -198,6 +210,7 @@ impl Compactor {
             continues: settings.summary_request == SummaryRequest::Conversation
                 && !NativeApi::in_provider(provider),
             long_context,
+            previous: same_thread_previous(history),
         }
     }
 
@@ -298,7 +311,7 @@ impl Compactor {
     }
 
     /// Se o request chegou ao gatilho, passou do limite de tamanho ou, com a
-    /// [`jev::AVOID_LONG_CONTEXT_SETTING`], passaria do limiar de contexto longo.
+    /// [`settings::AVOID_LONG_CONTEXT_SETTING`], passaria do limiar de contexto longo.
     fn reached(&self, size: Size) -> bool {
         size.oversized
             || self.compact_at.is_some_and(|at| size.tokens >= at)
@@ -306,7 +319,7 @@ impl Compactor {
     }
 
     /// O gatilho que o request pede à compactação nativa: com a
-    /// [`jev::AVOID_LONG_CONTEXT_SETTING`], nunca acima do limiar de contexto longo, que fica no
+    /// [`settings::AVOID_LONG_CONTEXT_SETTING`], nunca acima do limiar de contexto longo, que fica no
     /// gatilho mais baixo quando é menor que ele.
     fn native_trigger(&self, size: Size) -> Option<u64> {
         let trigger = if size.oversized {
@@ -324,36 +337,26 @@ impl Compactor {
     }
 
     /// O pedido de resumo que continua a conversa do request da rodada (J35), quando o resumo
-    /// pode continuá-la, o request pede cache, o request anterior do mesmo modelo pediu cache e
-    /// está dentro do TTL dele, e a conversa cabe na janela com o pedido.
-    async fn conversation(
+    /// pode continuá-la, o request pede cache, o request anterior do mesmo modelo na própria
+    /// thread deixou cache que ainda vale, e a conversa cabe na janela com o pedido.
+    fn conversation(
         &self,
         context: &TurnContext,
         pass: &Pass,
         instructions: Option<&str>,
-    ) -> Result<Option<Request>, RuntimeError> {
+    ) -> Option<Request> {
         if !self.continues || pass.request.prompt_cache.is_none() {
-            return Ok(None);
+            return None;
         }
-        let previous = cache_break::history(context)
-            .await?
-            .and_then(|history| history.same_model);
-        let Some((ttl, started_at)) =
-            previous.and_then(|previous| previous.ttl.map(|ttl| (ttl, previous.started_at)))
-        else {
-            return Ok(None);
-        };
         let now = context.inner.clock.now();
-        let elapsed = now.as_millis().saturating_sub(started_at.as_millis());
-        if elapsed > ttl_millis(ttl) {
-            return Ok(None);
+        if !self
+            .previous
+            .as_ref()
+            .is_some_and(|previous| previous.warm_at(now, None))
+        {
+            return None;
         }
-        Ok(summary::continued(
-            &pass.request,
-            &context.turn,
-            instructions,
-            self.usable,
-        ))
+        summary::continued(&pass.request, &context.turn, instructions, self.usable)
     }
 
     /// Compacta com o método as mensagens até o corte, grava o marcador e monta o request de novo
@@ -385,7 +388,6 @@ impl Compactor {
         }
         let conversation = if method.method() == CompactionMethod::Summary {
             self.conversation(context, pass, before.instructions.as_deref())
-                .await?
         } else {
             None
         };
@@ -406,9 +408,9 @@ impl Compactor {
             Compacted::Done {
                 content,
                 attempts,
-                unmeasured,
+                measured,
             } => {
-                let marker = record(context, through, content, unmeasured).await?;
+                let marker = record(context, through, content, measured).await?;
                 hooks::after(context, &marker).await?;
                 pass.messages
                     .extend(session::after_compaction(context).await?);
@@ -460,7 +462,7 @@ impl Compactor {
                 }
         );
         if finished {
-            let marker = record(context, through, content, false).await?;
+            let marker = record(context, through, content, Measured::Yes).await?;
             hooks::native(context, &marker).await?;
             context
                 .inner
@@ -580,12 +582,12 @@ impl Size {
     }
 }
 
-/// Quanto o cache gravado com o TTL dura.
-const fn ttl_millis(ttl: CacheTtl) -> i64 {
-    match ttl {
-        CacheTtl::FiveMinutes => 5 * 60 * 1_000,
-        CacheTtl::OneHour => 60 * 60 * 1_000,
-    }
+/// O request anterior do mesmo modelo na própria thread. O da thread mãe tem outro prefixo: com
+/// ele, o cache da filha está frio (J35).
+fn same_thread_previous(history: Option<&CacheHistory>) -> Option<CacheRequest> {
+    history
+        .filter(|history| history.relationship == CacheRelationship::SameThread)
+        .and_then(|history| history.same_model.clone())
 }
 
 /// As mensagens e os marcadores da thread, em ordem.
@@ -623,18 +625,17 @@ async fn record(
     context: &TurnContext,
     through: MessageId,
     content: CompactionContent,
-    unmeasured: bool,
+    measured: Measured,
 ) -> Result<Compaction, RuntimeError> {
     let turn = context.turn.id;
     let method = content.method();
     let marker = context
         .inner
         .db
-        .write(context.turn.thread_id, move |db, version| {
-            if unmeasured {
+        .write(context.turn.thread_id, move |db, version| match measured {
+            Measured::Yes => db.record_compaction(turn, through, content.clone(), version),
+            Measured::No => {
                 db.record_compaction_without_usage(turn, through, content.clone(), version)
-            } else {
-                db.record_compaction(turn, through, content.clone(), version)
             }
         })
         .await?;
@@ -645,3 +646,7 @@ async fn record(
 #[cfg(test)]
 #[path = "long_context_tests.rs"]
 mod long_context_tests;
+
+#[cfg(test)]
+#[path = "previous_tests.rs"]
+mod previous_tests;

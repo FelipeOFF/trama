@@ -175,6 +175,8 @@ pub struct Round<'a> {
     calls: Calls,
     /// O uso de cada tentativa que o provider mediu até aqui, na ordem.
     attempts: Vec<TokenUsage>,
+    /// Se a tentativa em curso já informou uso: sem isso, a última medida é de uma descartada.
+    current_measured: bool,
     /// A compactação nativa que a tentativa em curso recebeu.
     compacted: Option<CompactionContent>,
     /// O redator do texto do stream, antes do evento ao consumidor e da resposta gravada.
@@ -188,6 +190,7 @@ impl<'a> Round<'a> {
             recorder: Recorder::new(context.inner.db.clone(), &context.turn),
             calls: Calls::new(Arc::clone(&context.tools), context.tool_context()),
             attempts: Vec::new(),
+            current_measured: false,
             compacted: None,
             redaction: StreamRedaction::new(context.inner.secrets.redactions().clone()),
         }
@@ -202,6 +205,13 @@ impl<'a> Round<'a> {
     /// informou ou, sem fim, o das tentativas descartadas até ali.
     pub fn attempts(&self) -> &[TokenUsage] {
         &self.attempts
+    }
+
+    /// O uso da tentativa que valeu, a última, quando o provider o informou nela.
+    pub fn valid_attempt(&self) -> Option<TokenUsage> {
+        self.current_measured
+            .then(|| self.attempts.last().copied())
+            .flatten()
     }
 
     /// Segue o stream da rodada até o fim e espera as tools que ele pediu.
@@ -336,9 +346,11 @@ impl<'a> Round<'a> {
                 usage,
             } => {
                 self.attempts.extend(usage);
+                self.current_measured = false;
                 self.compacted = None;
                 self.context.notify(retrying(attempt, wait, failure));
             }
+            StreamEvent::Usage(_) => self.current_measured = true,
             StreamEvent::Compacted { index, native } => {
                 self.compacted = Some(CompactionContent::Native {
                     native,

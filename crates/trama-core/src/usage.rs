@@ -128,6 +128,14 @@ impl CacheTtl {
             Self::OneHour => "1h",
         }
     }
+
+    /// Quanto o cache gravado com o TTL dura, em milissegundos.
+    pub const fn as_millis(self) -> i64 {
+        match self {
+            Self::FiveMinutes => 5 * 60 * 1_000,
+            Self::OneHour => 60 * 60 * 1_000,
+        }
+    }
 }
 
 impl FromStr for CacheTtl {

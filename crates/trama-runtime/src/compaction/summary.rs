@@ -15,7 +15,7 @@ use trama_core::{
 use trama_llm::{Model, Outcome, Request};
 
 use super::trigger::REQUEST_LIMIT_BYTES;
-use super::{Billed, Compacted, Job, Method, Pending, Size};
+use super::{Billed, Compacted, Job, Measured, Method, Pending, Size};
 use crate::auxiliary;
 
 /// O tamanho máximo do resumo.
@@ -157,7 +157,7 @@ async fn summarize(mut job: Job<'_>) -> Compacted {
             Some(text) => Compacted::Done {
                 content: CompactionContent::Summary { text },
                 attempts,
-                unmeasured: false,
+                measured: Measured::Yes,
             },
             None => Compacted::Failed {
                 message: "o modelo não escreveu o resumo".to_owned(),

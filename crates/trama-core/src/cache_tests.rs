@@ -64,7 +64,6 @@ fn request(print: CachePrint, at: i64, usage: TokenUsage) -> CacheRequest {
     CacheRequest {
         print,
         explicit_marker: true,
-        ttl: Some(CacheTtl::OneHour),
         started_at: Timestamp::from_millis(at),
         usage,
     }
@@ -134,7 +133,7 @@ fn a_cache_read_a_request_without_cache_or_without_predecessor_has_no_event() {
         None
     );
     let mut off = request(print("m"), 1, usage(1, 0, 0));
-    off.ttl = None;
+    off.print.parameters.ttl = None;
     assert_eq!(detect(&off, &history(None)), None);
     assert_eq!(
         detect(&request(print("m"), 1, usage(1, 0, 0)), &history(None)),
@@ -285,11 +284,12 @@ fn effort_and_thinking_that_changed_are_parameters() {
 
 #[test]
 fn a_predecessor_older_than_its_ttl_expired_and_the_break_does_not_warn() {
-    let mut previous = request(print("m"), 0, usage(10, 0, 500));
-    previous.ttl = Some(CacheTtl::FiveMinutes);
+    let mut five = print("m");
+    five.parameters.ttl = Some(CacheTtl::FiveMinutes);
+    let previous = request(five.clone(), 0, usage(10, 0, 500));
 
     let detected = detect(
-        &request(print("m"), 5 * 60_000 + 1, usage(10, 0, 500)),
+        &request(five, 5 * 60_000 + 1, usage(10, 0, 500)),
         &history(Some(previous)),
     )
     .unwrap();
@@ -355,12 +355,46 @@ fn a_model_switch_and_a_compaction_are_expected_misses_without_a_warning() {
 }
 
 #[test]
-fn with_a_marker_a_request_or_a_predecessor_that_cached_nothing_has_no_event() {
+fn with_a_marker_a_predecessor_that_cached_nothing_has_no_event() {
     let nothing = request(print("m"), 0, usage(10, 0, 0));
-    let previous = request(print("m"), 0, usage(10, 0, 500));
-    assert_eq!(detect(&nothing, &history(Some(previous))), None);
     let now = request(print("m"), 1, usage(10, 0, 500));
     assert_eq!(detect(&now, &history(Some(nothing))), None);
+}
+
+#[test]
+fn a_request_that_reads_and_writes_nothing_after_a_cached_predecessor_is_a_break() {
+    // Um upstream do `OpenRouter` que não informa a gravação: a quebra lê 0 e grava 0.
+    let previous = request(print("m"), 0, usage(10, 50_000, 0));
+    let mut changed = print("m");
+    changed.tools[1].hash = "t2".to_owned();
+    let nothing = request(changed, 1, usage(10, 0, 0));
+
+    let detected = detect(&nothing, &history(Some(previous))).unwrap();
+
+    assert_eq!(detected.event.kind, CacheEventKind::Break);
+    assert_eq!(
+        detected.event.reasons,
+        [CacheReason::ToolChanged {
+            name: "terminal".to_owned()
+        }]
+    );
+    assert!(detected.warn);
+}
+
+#[test]
+fn a_request_is_warm_while_it_left_cache_inside_its_ttl() {
+    let cached = request(print("m"), 0, usage(10, 0, 500));
+    let hour = 60 * 60 * 1_000;
+    assert!(cached.warm_at(Timestamp::from_millis(hour), None));
+    assert!(!cached.warm_at(Timestamp::from_millis(hour + 1), None));
+    // Com o marcador explícito, um request que não leu nem gravou nada não deixou cache.
+    let nothing = request(print("m"), 0, usage(10, 0, 0));
+    assert!(!nothing.warm_at(Timestamp::from_millis(1), None));
+    // Sem o TTL dele, vale o que vem de fora; sem nenhum, está frio.
+    let mut off = request(print("m"), 0, usage(10, 0, 500));
+    off.print.parameters.ttl = None;
+    assert!(!off.warm_at(Timestamp::from_millis(1), None));
+    assert!(off.warm_at(Timestamp::from_millis(1), Some(CacheTtl::FiveMinutes)));
 }
 
 #[test]

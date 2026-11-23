@@ -10,12 +10,13 @@ use std::time::Duration;
 
 use tokio::sync::mpsc;
 use trama_core::{
-    ContentBlock, Message, MessageId, Role, StopReason, Timestamp, TokenUsage, Turn, TurnState,
+    CacheHistory, ContentBlock, Message, MessageId, Role, StopReason, Timestamp, TokenUsage, Turn,
+    TurnState,
 };
 use trama_db::TurnReply;
 use trama_llm::{CancellationToken, Failure, Outcome, Request};
 
-use crate::cache_break::{self, RoundPrint};
+use crate::cache_break;
 use crate::compaction::{CompactionSettings, Compactor, Prepared, View};
 use crate::environments::{self, TurnEnvironments};
 use crate::hooks;
@@ -49,6 +50,13 @@ use crate::{disk_state, lease};
 /// Ligada, um limite de uso com horário de volta espera em `waiting` e retoma o turno no horário;
 /// desligada, o turno termina `failed` com o horário gravado.
 pub const AUTO_RESUME_SETTING: &str = "auto_resume";
+
+/// Com o que um turno de provider começa: as settings do workspace e os ambientes do turno.
+#[derive(Debug, Clone)]
+pub struct TurnStart {
+    pub settings: TurnSettings,
+    pub environments: TurnEnvironments,
+}
 
 /// O que as settings do workspace decidem num turno de provider.
 #[derive(Debug, Clone)]
@@ -91,7 +99,7 @@ pub async fn run(
     inner: Arc<Inner>,
     turn: Turn,
     model: Result<TurnModel, Failure>,
-    (settings, environments): (TurnSettings, TurnEnvironments),
+    begun: TurnStart,
     cancel: CancellationToken,
     events: mpsc::UnboundedSender<TurnEvent>,
 ) -> Result<TurnOutcome, RuntimeError> {
@@ -100,7 +108,7 @@ pub async fn run(
         Arc::clone(&inner),
         turn.clone(),
         model,
-        (settings, environments),
+        begun,
         cancel.clone(),
         events.clone(),
     );
@@ -121,7 +129,10 @@ async fn rounds(
     inner: Arc<Inner>,
     turn: Turn,
     model: Result<TurnModel, Failure>,
-    (settings, environments): (TurnSettings, TurnEnvironments),
+    TurnStart {
+        settings,
+        environments,
+    }: TurnStart,
     cancel: CancellationToken,
     events: mpsc::UnboundedSender<TurnEvent>,
 ) -> Result<TurnOutcome, RuntimeError> {
@@ -132,16 +143,11 @@ async fn rounds(
             return close(&inner, &turn, None, state, None).await;
         }
     };
-    let environments = environments.with_events(events.clone());
-    let (context, system) = start(
-        inner,
-        turn,
-        &model,
-        (&settings, environments),
-        cancel,
-        events,
-    )
-    .await?;
+    let begun = TurnStart {
+        environments: environments.with_events(events.clone()),
+        settings,
+    };
+    let (context, system, settings) = start(inner, turn, &model, begun, cancel, events).await?;
     Box::pin(follow_rounds(
         context,
         model,
@@ -159,7 +165,6 @@ async fn follow_rounds(
     mut reload: Reload,
     system: &SystemPrompt,
 ) -> Result<TurnOutcome, RuntimeError> {
-    let thread = context.turn.thread_id;
     let mut usage = None;
     let mut round_index = 0;
     let mut retry_attempts = 0;
@@ -167,12 +172,11 @@ async fn follow_rounds(
     let mut disk = None;
     let mut warning = None;
     let mut stops = Stops::default();
-    let mut first = true;
     // Se a rodada anterior compactou a thread (nativa, resumo ou Jev): o que o modelo vê mudou e
     // a rodada seguinte reenvia o que depende dele, como o bloco de ambientes (J48).
     let mut after_compaction = false;
     loop {
-        let opening = std::mem::take(&mut first);
+        let opening = round_index == 0;
         context.round.store(round_index, Ordering::Relaxed);
         begin_round(
             &mut context,
@@ -184,14 +188,9 @@ async fn follow_rounds(
         .await?;
         let _answering = mcp_elicitation::answer(&context);
         let (context, model) = (&context, &model);
-        let compactor = Compactor::for_turn(context, model, &reload.settings.compaction);
-        let transcript = context
-            .inner
-            .db
-            .run(move |db| db.load_transcript(thread))
-            .await?;
         let build = |view| request(context, model, view, &system.text, warning.as_ref());
-        let prepared = compactor.prepare(context, model, transcript, build).await?;
+        let (prepared, history) =
+            prepared_round(context, model, &reload.settings.compaction, build).await?;
         let Prepared {
             request,
             through,
@@ -211,7 +210,11 @@ async fn follow_rounds(
             .await;
         };
         request.retry_attempts = retry_attempts;
-        let (mut round, end, measured) = send(context, model, request, system, compactions).await?;
+        let Sent {
+            mut round,
+            end,
+            measured,
+        } = send(context, model, request, system, compactions, history).await?;
         usage = added(usage, measured);
         round_index += 1;
         let end = end?;
@@ -233,6 +236,27 @@ async fn follow_rounds(
     }
 }
 
+/// O request da rodada pelo compactador das settings dela, montado por `build` a partir do
+/// transcript gravado, e o histórico de cache do modelo, que vale para a rodada inteira: o resumo
+/// e o Jev gravam sem impressão.
+async fn prepared_round(
+    context: &TurnContext,
+    model: &TurnModel,
+    settings: &CompactionSettings,
+    build: impl Fn(View) -> Request + Sync,
+) -> Result<(Prepared, Option<CacheHistory>), RuntimeError> {
+    let history = cache_break::history(context).await?;
+    let compactor = Compactor::for_turn(context, model, settings, history.as_ref());
+    let thread = context.turn.thread_id;
+    let transcript = context
+        .inner
+        .db
+        .run(move |db| db.load_transcript(thread))
+        .await?;
+    let prepared = compactor.prepare(context, model, transcript, build).await?;
+    Ok((prepared, history))
+}
+
 /// Se a rodada compactou a thread, antes do request (resumo ou Jev) ou com o marcador nativo
 /// gravado no fim dela (`compacted`): o que o modelo vê mudou, e a rodada seguinte reenvia o que
 /// depende dele, como o bloco de ambientes (J48).
@@ -247,9 +271,16 @@ async fn compacted_round(
     Ok(compacted || native)
 }
 
+/// A rodada que o request levou: o fim dela, que pode ter falhado, e o uso medido dela.
+struct Sent<'a> {
+    round: Round<'a>,
+    end: Result<RoundEnd, RuntimeError>,
+    measured: Option<TokenUsage>,
+}
+
 /// Manda o request da rodada e segue o stream até o fim; grava o uso medido, mesmo quando a
 /// rodada falhou no meio (J26), e, quando uma tentativa valeu, a impressão de cache do request e a
-/// comparação dele com o anterior (J36). A tentativa de uma rodada refeita depois das tools não
+/// comparação dele com o `history` (J36). A tentativa de uma rodada refeita depois das tools não
 /// valeu.
 async fn send<'a>(
     context: &'a TurnContext,
@@ -257,28 +288,32 @@ async fn send<'a>(
     request: Request,
     system: &SystemPrompt,
     compactions: u32,
-) -> Result<
-    (
-        Round<'a>,
-        Result<RoundEnd, RuntimeError>,
-        Option<TokenUsage>,
-    ),
-    RuntimeError,
-> {
-    let print = RoundPrint::of(context, model, &request, &system.sections, compactions);
-    let history = cache_break::history(context).await?;
+    history: Option<CacheHistory>,
+) -> Result<Sent<'a>, RuntimeError> {
+    let stamp = cache_break::stamp_of(context, model, &request, &system.sections, compactions);
+    let requested_ttl = stamp.print.parameters.ttl;
     let requested_at = context.inner.clock.now();
     let mut round = Round::new(context);
     let end = round
         .run(model.provider.stream(request, context.cancel.clone()))
         .await;
     let valid = matches!(&end, Ok(end) if !matches!(end, RoundEnd::Retry { .. }));
-    let stamp = valid.then(|| print.stamp.clone());
-    let measured = usage::record_round(context, requested_at, round.attempts(), stamp).await?;
+    let measured = usage::record_round(
+        context,
+        requested_at,
+        requested_ttl,
+        round.attempts(),
+        valid.then(|| stamp.clone()),
+    )
+    .await?;
     if valid {
-        cache_break::check(context, history, print, requested_at, round.attempts()).await?;
+        cache_break::check(context, history, stamp, requested_at, round.valid_attempt()).await?;
     }
-    Ok((round, end, measured))
+    Ok(Sent {
+        round,
+        end,
+        measured,
+    })
 }
 
 /// O que fazer com o turno que ia fechar em `state`: o `Stop` pode continuá-lo, e depois um
@@ -325,15 +360,18 @@ async fn begin_round(
 }
 
 /// Leva o turno a `streaming` e monta o que as rodadas dividem: as tools do modelo, o prompt de
-/// sistema e as instruções aninhadas do turno.
+/// sistema e as instruções aninhadas do turno. Devolve também as settings, que as rodadas relêem.
 async fn start(
     inner: Arc<Inner>,
     turn: Turn,
     model: &TurnModel,
-    (settings, environments): (&TurnSettings, TurnEnvironments),
+    TurnStart {
+        settings,
+        environments,
+    }: TurnStart,
     cancel: CancellationToken,
     events: mpsc::UnboundedSender<TurnEvent>,
-) -> Result<(TurnContext, SystemPrompt), RuntimeError> {
+) -> Result<(TurnContext, SystemPrompt, TurnSettings), RuntimeError> {
     let (thread, id) = (turn.thread_id, turn.id);
     let (root, settings_root) = inner
         .db
@@ -392,7 +430,7 @@ async fn start(
         environments: Arc::new(environments),
         round: Arc::default(),
     };
-    Ok((context, system))
+    Ok((context, system, settings))
 }
 
 /// O prompt de sistema do turno e o hash de cada seção dele, para a impressão de cache.

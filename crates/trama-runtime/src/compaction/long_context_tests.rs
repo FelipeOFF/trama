@@ -11,6 +11,7 @@ const fn compactor(compact_at: Option<u64>, long_context: Option<u64>) -> Compac
         jev: None,
         continues: false,
         long_context,
+        previous: None,
     }
 }
 
