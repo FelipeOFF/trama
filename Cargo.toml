@@ -5,6 +5,7 @@ members = [
     "crates/trama-cli",
     "crates/trama-core",
     "crates/trama-db",
+    "crates/trama-environments",
     "crates/trama-extensions",
     "crates/trama-fuzzy",
     "crates/trama-hooks",
@@ -30,6 +31,7 @@ publish = false
 trama-acp = { path = "crates/trama-acp" }
 trama-core = { path = "crates/trama-core" }
 trama-db = { path = "crates/trama-db" }
+trama-environments = { path = "crates/trama-environments" }
 trama-extensions = { path = "crates/trama-extensions" }
 trama-fuzzy = { path = "crates/trama-fuzzy" }
 trama-hooks = { path = "crates/trama-hooks" }
