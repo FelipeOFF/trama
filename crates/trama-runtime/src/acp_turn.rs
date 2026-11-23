@@ -20,8 +20,8 @@ use trama_core::external::{
     ConfigValue, ExternalEvent, Patch, SessionBinding, SessionId, SessionState,
 };
 use trama_core::{
-    CheckoutId, ContentBlock, FailureCategory, Message, ModelRef, Role, ThreadId, Turn, TurnId,
-    TurnState,
+    AgentUsage, CheckoutId, ContentBlock, FailureCategory, Message, ModelRef, Role, ThreadId, Turn,
+    TurnId, TurnState,
 };
 use trama_db::{Db, DbError, Transcript};
 use trama_llm::CancellationToken;
@@ -35,6 +35,7 @@ use crate::owner;
 use crate::references;
 use crate::reply::Reply;
 use crate::runtime::{Inner, Runtime};
+use crate::usage;
 use crate::{ElicitationPrompt, PermissionPrompt, RuntimeError, TurnEvent, TurnOutcome};
 use crate::{agent_overlay, claude_overlay};
 
@@ -61,6 +62,7 @@ pub async fn run(
             children,
             redaction,
             child_redactions: HashMap::new(),
+            reported: None,
         }
         .run(agent),
     )
@@ -89,6 +91,8 @@ struct AcpTurn {
     /// O redator do conteúdo de cada sessão de subagente, aberto enquanto ela trabalha: um
     /// segredo partido entre duas notificações da sessão sai como um marcador só.
     child_redactions: HashMap<SessionId, ExternalRedaction>,
+    /// O uso que o agente informou no turno (J25).
+    reported: Option<AgentUsage>,
 }
 
 impl AcpTurn {
@@ -165,6 +169,7 @@ impl AcpTurn {
         checkout: CheckoutId,
     ) -> Result<TurnOutcome, RuntimeError> {
         self.watch_title(&session);
+        let prompted = stream.is_ok();
         let end = match stream {
             Ok(stream) => self.follow(stream).await,
             Err(failure) => Ok(failed_end(failure, Vec::new())),
@@ -184,11 +189,22 @@ impl AcpTurn {
                     self.children.child_event(session.clone(), event).await;
                 }
             }
-            self.bind(&session).await?;
+            let binding = self.bind(&session).await?;
             crate::agent_title::sync(&self.inner.db, self.turn.thread_id, &session).await?;
             self.inner
                 .agents
                 .keep_session(self.turn.thread_id, self.provider(), session);
+            // O agente que recebeu o prompt e não informou nada fica marcado como sem uso.
+            if prompted {
+                let reported = self.reported.take().unwrap_or_default();
+                usage::record_agent_turn(
+                    &self.inner,
+                    &self.turn,
+                    binding.session_id.to_string(),
+                    reported,
+                )
+                .await?;
+            }
             let state = if self.cancel.is_cancelled() {
                 TurnState::Cancelled
             } else {
@@ -425,6 +441,10 @@ impl AcpTurn {
                 TurnEvent::ElicitationComplete { elicitation_id }
             }
             Acp::Withdrawn(id) => TurnEvent::Withdrawn(id),
+            Acp::Usage(usage) => {
+                self.reported = Some(usage);
+                return Ok(());
+            }
             Acp::End(_) => return Ok(()),
         };
         // Quem consome pode ter parado de ler; o turno segue, e um pedido sem leitor vai ao agente

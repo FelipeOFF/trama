@@ -238,6 +238,9 @@ fn upgrading_from_version_twenty_starts_the_tracking_empty_and_keeps_the_old_usa
          ALTER TABLE turns DROP COLUMN cache_write_1h_tokens;
          ALTER TABLE turns DROP COLUMN cache_write_5m_tokens;
          DROP TABLE tool_environments;
+         DROP TABLE agent_cost_baselines;
+         DROP TABLE agent_turn_costs;
+         ALTER TABLE turns DROP COLUMN agent_without_usage;
          DROP TABLE turn_environments;
          DROP TABLE environment_state;
          ALTER TABLE thread_compactions DROP COLUMN without_usage;
@@ -309,6 +312,10 @@ fn upgrading_from_version_twenty_three_keeps_the_records_without_a_cache_print()
     let conn = rusqlite::Connection::open(env.db_path()).unwrap();
     conn.execute_batch(
         "DROP TABLE tool_environments;
+         DROP TABLE agent_cost_baselines;
+         DROP TABLE agent_turn_costs;
+         ALTER TABLE turns DROP COLUMN agent_without_usage;
+         ALTER TABLE request_usage DROP COLUMN currency;
          DROP TABLE turn_environments;
          ALTER TABLE request_usage DROP COLUMN explicit_cache_marker;
          ALTER TABLE request_usage DROP COLUMN cache_print;

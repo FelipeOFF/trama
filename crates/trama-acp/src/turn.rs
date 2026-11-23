@@ -6,7 +6,7 @@ use std::task::{Context, Poll};
 
 use tokio::sync::mpsc;
 use trama_core::external::ExternalEvent;
-use trama_core::{ContentBlock, FailureCategory, StopReason};
+use trama_core::{AgentUsage, ContentBlock, FailureCategory, StopReason};
 
 use crate::{ElicitationRequest, PermissionRequest, Replies, RequestId};
 
@@ -32,6 +32,10 @@ pub enum TurnEvent {
     ElicitationComplete { elicitation_id: String },
     /// O agente desistiu de um pedido antes da resposta. Quem chama não responde mais a ele.
     Withdrawn(RequestId),
+    /// O uso que o agente informou no turno (J25): os tokens por modelo do `_meta`, o `usage` do
+    /// fim do prompt e o custo acumulado da sessão. Vem logo antes do fim, e só quando o agente
+    /// informou alguma coisa.
+    Usage(AgentUsage),
     /// O fim do turno. É sempre o último evento. Os pedidos que ainda esperavam resposta foram
     /// interrompidos.
     End(TurnEnd),

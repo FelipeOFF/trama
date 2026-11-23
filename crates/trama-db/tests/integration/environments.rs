@@ -81,6 +81,10 @@ fn the_migration_runs_on_an_existing_database_and_keeps_its_data() {
     conn.execute_batch(
         "DROP TABLE environment_state;
          DROP TABLE tool_environments;
+         DROP TABLE agent_cost_baselines;
+         DROP TABLE agent_turn_costs;
+         ALTER TABLE turns DROP COLUMN agent_without_usage;
+         ALTER TABLE request_usage DROP COLUMN currency;
          DROP TABLE turn_environments;
          ALTER TABLE thread_compactions DROP COLUMN without_usage;
          ALTER TABLE request_usage DROP COLUMN explicit_cache_marker;

@@ -46,6 +46,7 @@ mod setup;
 mod shell;
 mod turn;
 mod updates;
+mod usage;
 mod v1;
 
 pub use agent::{Agent, Deadlines};
@@ -72,5 +73,6 @@ pub use shell::{login_shell_environment, user_shell};
 /// O sinal de cancelamento que [`Session::prompt`] recebe.
 pub use tokio_util::sync::CancellationToken;
 pub use turn::{Failure, Outcome, TurnEnd, TurnEvent, TurnStream};
+pub use usage::TOKEN_USAGE_PATH;
 
 pub use trama_core::external::{SessionId, TerminalId, ToolCallId};

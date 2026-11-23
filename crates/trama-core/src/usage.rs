@@ -3,6 +3,7 @@
 
 use std::str::FromStr;
 
+use crate::external::Cost;
 use crate::names::{self, UnknownName};
 
 /// O uso de tokens de um request ou de um turno.
@@ -206,6 +207,36 @@ impl FromStr for PricingTier {
     fn from_str(text: &str) -> Result<Self, Self::Err> {
         names::parse(&Self::ALL, Self::as_str, "PricingTier", text)
     }
+}
+
+/// O uso que um agente ACP informou num turno (J25): os tokens por modelo do `_meta` da
+/// atualização de estado, o `usage` do fim do prompt e o custo acumulado da sessão.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct AgentUsage {
+    /// Os tokens de cada modelo que o agente usou, pelo `_meta`, com o modelo sem o sufixo
+    /// `[...]`.
+    pub models: Vec<ModelTokenCount>,
+    /// O `usage` do fim do prompt, com as colunas que o agente separa e sem o detalhe do TTL da
+    /// gravação de cache.
+    pub turn: Option<TokenUsage>,
+    /// O custo acumulado da sessão no último `usage_update` do turno que trouxe um.
+    pub cost: Option<Cost>,
+}
+
+impl AgentUsage {
+    /// Se o agente não informou nada no turno.
+    pub const fn is_empty(&self) -> bool {
+        self.models.is_empty() && self.turn.is_none() && self.cost.is_none()
+    }
+}
+
+/// Os tokens de um modelo num turno de agente ACP, como o `_meta` os informa: a entrada, a
+/// saída, a leitura e a gravação de cache, sem o detalhe do TTL da gravação.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelTokenCount {
+    /// O id do modelo, sem o sufixo `[...]`.
+    pub model: String,
+    pub tokens: TokenUsage,
 }
 
 #[cfg(test)]

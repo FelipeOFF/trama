@@ -97,6 +97,16 @@ pub struct CacheStamp {
 /// Grava o request e o soma no dia, e devolve a linha dele. Um request de uma thread que ainda não
 /// nasceu, como o do hook `prompt` do primeiro prompt, fica sem a thread.
 fn record(tx: &Transaction<'_>, request: &RequestUsage) -> Result<i64, DbError> {
+    record_in(tx, request, "")
+}
+
+/// Como [`record`], na `currency` do custo que um agente informou e que cobre o request; vazia
+/// sem custo informado.
+pub fn record_in(
+    tx: &Transaction<'_>,
+    request: &RequestUsage,
+    currency: &str,
+) -> Result<i64, DbError> {
     let usage = request.usage.resolved(request.requested_ttl);
     let split = usage.cache_write_split.unwrap_or_default();
     let counts = [
@@ -110,9 +120,9 @@ fn record(tx: &Transaction<'_>, request: &RequestUsage) -> Result<i64, DbError> 
         "INSERT INTO request_usage (thread_id, turn_id, round, attempt, purpose, access_provider,
          model_provider, model, input_tokens, output_tokens, cache_read_tokens,
          cache_write_5m_tokens, cache_write_1h_tokens, pricing_tier, requested_ttl, requested_at,
-         local_day)
+         local_day, currency)
          VALUES ((SELECT id FROM threads WHERE id = ?1), ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11,
-                 ?12, ?13, ?14, ?15, ?16, ?17)",
+                 ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
         params![
             request.thread.map(|thread| thread.as_bytes().to_vec()),
             request.round.map(|round| round.turn.as_bytes().to_vec()),
@@ -131,6 +141,7 @@ fn record(tx: &Transaction<'_>, request: &RequestUsage) -> Result<i64, DbError> 
             request.requested_ttl.map(CacheTtl::as_str),
             request.requested_at.as_millis(),
             request.local_day,
+            currency,
         ],
     )?;
     let row = tx.last_insert_rowid();
@@ -138,7 +149,7 @@ fn record(tx: &Transaction<'_>, request: &RequestUsage) -> Result<i64, DbError> 
         "INSERT INTO usage_daily (local_day, access_provider, model_provider, model, purpose,
          pricing_tier, currency, request_count, input_tokens, output_tokens, cache_read_tokens,
          cache_write_5m_tokens, cache_write_1h_tokens, cache_write_requests)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, '', 1, ?7, ?8, ?9, ?10, ?11, ?12)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?13, 1, ?7, ?8, ?9, ?10, ?11, ?12)
          ON CONFLICT (local_day, access_provider, model_provider, model, purpose, pricing_tier,
                       currency)
          DO UPDATE SET request_count = request_count + 1,
@@ -161,6 +172,7 @@ fn record(tx: &Transaction<'_>, request: &RequestUsage) -> Result<i64, DbError> 
             counts[3],
             counts[4],
             i64::from(usage.cache_write > 0),
+            currency,
         ],
     )?;
     Ok(row)
@@ -398,8 +410,9 @@ impl Db {
         })
     }
 
-    /// Apaga, no máximo uma vez no dia `today`, a tabela diária e os registros por request dos
-    /// dias anteriores a `keep_from`, e guarda `today` como o dia da poda (J21). Devolve se podou.
+    /// Apaga, no máximo uma vez no dia `today`, a tabela diária, os registros por request e o custo
+    /// dos turnos de agente dos dias anteriores a `keep_from`, e guarda `today` como o dia da poda
+    /// (J21). Devolve se podou. A base do custo acumulado de cada sessão fica.
     pub fn prune_usage(&mut self, today: &str, keep_from: &str) -> Result<bool, DbError> {
         self.write(|tx, _| {
             let last: Option<String> = tx.query_row(
@@ -416,6 +429,10 @@ impl Db {
                 [keep_from],
             )?;
             tx.execute(
+                "DELETE FROM agent_turn_costs WHERE local_day < ?1",
+                [keep_from],
+            )?;
+            tx.execute(
                 "UPDATE usage_state SET last_prune_day = ?1 WHERE singleton = 1",
                 [today],
             )?;
@@ -423,11 +440,13 @@ impl Db {
         })
     }
 
-    /// Apaga a tabela diária e os registros por request e recomeça o registro em `now` (J44).
+    /// Apaga a tabela diária, os registros por request e o custo dos turnos de agente e recomeça o
+    /// registro em `now` (J44). A base do custo acumulado de cada sessão fica.
     pub fn clear_usage(&mut self, now: Timestamp) -> Result<(), DbError> {
         self.write(|tx, _| {
             tx.execute("DELETE FROM usage_daily", [])?;
             tx.execute("DELETE FROM request_usage", [])?;
+            tx.execute("DELETE FROM agent_turn_costs", [])?;
             tx.execute(
                 "UPDATE usage_state SET tracking_since = ?1, last_prune_day = NULL
                  WHERE singleton = 1",
@@ -523,6 +542,11 @@ fn read_request(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawRequest> {
 }
 
 fn read_daily(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawDaily> {
+    read_daily_at(row, 0)
+}
+
+/// Uma linha da tabela diária nas colunas a partir de `start`.
+pub fn read_daily_at(row: &rusqlite::Row<'_>, start: usize) -> rusqlite::Result<RawDaily> {
     let [
         local_day,
         access_provider,
@@ -531,9 +555,9 @@ fn read_daily(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawDaily> {
         purpose,
         pricing_tier,
         currency,
-    ] = texts(row, 0)?;
-    let [request_count] = columns(row, 7)?;
-    let [cache_write_requests] = columns(row, 13)?;
+    ] = texts(row, start)?;
+    let [request_count] = columns(row, start + 7)?;
+    let [cache_write_requests] = columns(row, start + 13)?;
     Ok(RawDaily {
         local_day,
         access_provider,
@@ -543,9 +567,9 @@ fn read_daily(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawDaily> {
         pricing_tier,
         currency,
         request_count,
-        counts: columns(row, 8)?,
+        counts: columns(row, start + 8)?,
         cache_write_requests,
-        reported_cost: row.get(14)?,
+        reported_cost: row.get(start + 14)?,
     })
 }
 
@@ -597,7 +621,7 @@ impl RawRequest {
     }
 }
 
-struct RawDaily {
+pub struct RawDaily {
     local_day: String,
     access_provider: String,
     model_provider: String,
@@ -612,7 +636,7 @@ struct RawDaily {
 }
 
 impl RawDaily {
-    fn into_daily(self) -> Result<DailyUsage, DbError> {
+    pub fn into_daily(self) -> Result<DailyUsage, DbError> {
         Ok(DailyUsage {
             local_day: self.local_day,
             access_provider: self.access_provider,

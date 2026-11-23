@@ -7,6 +7,7 @@
 mod common;
 
 mod acp_agents_overlay;
+mod agent_usage;
 mod auth;
 mod auxiliary_usage;
 mod cache_aware_compaction;

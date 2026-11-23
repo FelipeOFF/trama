@@ -34,8 +34,8 @@ pub enum Inbound {
     /// O agente avisou que a elicitation em url terminou.
     ElicitationComplete(String),
     /// A resposta do `session/prompt` do turno: no ACP v2, a aceitação do prompt; no v1, o fim
-    /// do turno.
-    Accepted(Result<Option<crate::Outcome>, acp::Error>),
+    /// do turno, com a resposta inteira, que traz o uso.
+    Accepted(Result<Option<Box<agent_client_protocol::v1::schema::PromptResponse>>, acp::Error>),
     /// A resposta do `session/close` de um turno cancelado que não parou.
     Closed(Result<schema::CloseSessionResponse, acp::Error>),
 }

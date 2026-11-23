@@ -54,5 +54,7 @@ pub use tree::{FileKind, Timeline, Tree};
 pub use turn::{
     FailureCategory, InvalidTransition, ModelRef, StopReason, Turn, TurnLease, TurnState,
 };
-pub use usage::{CacheTtl, CacheWriteSplit, PricingTier, Purpose, TokenUsage};
+pub use usage::{
+    AgentUsage, CacheTtl, CacheWriteSplit, ModelTokenCount, PricingTier, Purpose, TokenUsage,
+};
 pub use workspace::{Availability, Checkout, Identity, NotInCheckout, Repository, Vcs, Workspace};

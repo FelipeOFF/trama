@@ -321,6 +321,19 @@ impl Env {
         Self::with_agent_at(server, Some(fake.executable())).await
     }
 
+    /// Como [`Env::with_agent`], com as opções ajustadas por `adjust`.
+    pub async fn with_agent_and(
+        server: &TestServer,
+        fake: &FakeAgent,
+        adjust: impl FnOnce(Options) -> Options,
+    ) -> Self {
+        let lookup = lookup(server, Some(fake.executable()));
+        Self::with(server, move |options: Options| {
+            adjust(options.with_env(lookup))
+        })
+        .await
+    }
+
     /// Como [`Env::with_agent`], com `TRAMA_CLAUDE_ACP_EXECUTABLE` em `executable`, ou sem ela.
     pub async fn with_agent_at(server: &TestServer, executable: Option<PathBuf>) -> Self {
         let lookup = lookup(server, executable);
