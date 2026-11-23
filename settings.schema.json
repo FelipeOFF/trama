@@ -919,6 +919,7 @@
         "since": {
           "type": ["string", "null"],
           "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$",
+          "format": "date",
           "x-form": "uma data local `AAAA-MM-DD`",
           "x-default": "sem data, vale para todo o histórico",
           "description": "O primeiro dia local em que o preço vale; os dias anteriores ficam com o override do modelo do vendor ou com o preço embutido."
