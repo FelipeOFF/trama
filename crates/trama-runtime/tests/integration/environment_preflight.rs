@@ -354,6 +354,15 @@ async fn a_workspace_without_a_path_sends_to_env_path_and_a_missing_path_is_name
     assert!(unset.contains("`vps`"), "{unset}");
     assert!(unset.contains("trama env path vps <caminho>"), "{unset}");
 
+    // Sem caminho, a conferência falha, mas a conexão fica aberta para o próximo turno.
+    let again = scene.refused(checkout, "Olhe @vps de novo").await;
+    assert!(again.contains("trama env path vps <caminho>"), "{again}");
+    assert_eq!(
+        scene.fakes.received("initialize"),
+        1,
+        "a conexão aberta sem caminho fica na sessão para o próximo turno"
+    );
+
     scene.set_path(&scene.remote()).await;
     let missing = scene.refused(checkout, "Olhe @vps").await;
     assert!(

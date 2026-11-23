@@ -45,13 +45,10 @@ impl Client {
         transport: Transport,
         binaries: &Path,
         version: &str,
-        mut params: InitializeParams,
+        params: InitializeParams,
     ) -> Result<Self, Error> {
         let installed = install(&transport, binaries, version).await?;
-        if params.root.as_os_str().is_empty() {
-            params.root = installed.home.clone().into();
-        }
-        let current = open(&transport, &installed, &params).await?;
+        let current = open(&transport, &installed, &resolved(&params, &installed)).await?;
         Ok(Self {
             transport,
             installed,
@@ -69,7 +66,8 @@ impl Client {
         &self.installed
     }
 
-    /// O `initialize` com que a sessão começou.
+    /// Os parâmetros com que o cliente foi criado, como os que a próxima conferência monta de
+    /// novo para conferir se a sessão ainda vale; a raiz vazia é o home do lado de lá.
     pub const fn params(&self) -> &InitializeParams {
         &self.params
     }
@@ -137,7 +135,12 @@ impl Client {
         if !Arc::ptr_eq(&current.session, fallen) {
             return Ok(());
         }
-        *current = open(&self.transport, &self.installed, &self.params).await?;
+        *current = open(
+            &self.transport,
+            &self.installed,
+            &resolved(&self.params, &self.installed),
+        )
+        .await?;
         drop(current);
         self.notices
             .lock()
@@ -182,4 +185,15 @@ async fn open(
         session: Arc::new(session),
         initialized,
     })
+}
+
+/// O `initialize` com a raiz resolvida: sem raiz, o checkout é o home do lado de lá. Guardar os
+/// parâmetros como vieram, com a raiz vazia, é o que deixa a conferência comparar a sessão com os
+/// parâmetros que ela monta de novo.
+fn resolved(params: &InitializeParams, installed: &Installed) -> InitializeParams {
+    let mut params = params.clone();
+    if params.root.as_os_str().is_empty() {
+        params.root = installed.home.clone().into();
+    }
+    params
 }
