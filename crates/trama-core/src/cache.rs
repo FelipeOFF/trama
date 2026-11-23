@@ -41,11 +41,7 @@ pub struct CacheParameters {
     /// O raciocínio pedido, como o request o descreve.
     pub thinking: String,
     /// O TTL pedido; `None` sem cache.
-    #[serde(
-        default,
-        with = "optional_ttl",
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ttl: Option<CacheTtl>,
 }
 
@@ -168,7 +164,6 @@ pub enum CacheReason {
     },
     /// O anterior começou há mais que o TTL.
     TtlExpired {
-        #[serde(with = "ttl")]
         ttl: CacheTtl,
         elapsed_ms: u64,
     },
@@ -420,57 +415,6 @@ pub fn message_change(before: &[String], after: &[String]) -> Option<(MessageCha
         }
     };
     Some((change, prefix))
-}
-
-/// O TTL pelo nome, como nas settings.
-mod ttl {
-    use serde::{Deserialize, Deserializer, Serializer};
-
-    use crate::CacheTtl;
-
-    #[allow(
-        clippy::trivially_copy_pass_by_ref,
-        reason = "O `serialize_with` do serde recebe o campo por referência."
-    )]
-    pub fn serialize<S: Serializer>(ttl: &CacheTtl, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(ttl.as_str())
-    }
-
-    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<CacheTtl, D::Error> {
-        String::deserialize(deserializer)?
-            .parse()
-            .map_err(serde::de::Error::custom)
-    }
-}
-
-/// O TTL opcional pelo nome.
-mod optional_ttl {
-    use serde::{Deserialize, Deserializer, Serializer};
-
-    use crate::CacheTtl;
-
-    #[allow(
-        clippy::ref_option,
-        clippy::trivially_copy_pass_by_ref,
-        reason = "O `serialize_with` do serde recebe o campo por referência."
-    )]
-    pub fn serialize<S: Serializer>(
-        ttl: &Option<CacheTtl>,
-        serializer: S,
-    ) -> Result<S::Ok, S::Error> {
-        match ttl {
-            Some(ttl) => serializer.serialize_str(ttl.as_str()),
-            None => serializer.serialize_none(),
-        }
-    }
-
-    pub fn deserialize<'de, D: Deserializer<'de>>(
-        deserializer: D,
-    ) -> Result<Option<CacheTtl>, D::Error> {
-        Option::<String>::deserialize(deserializer)?
-            .map(|name| name.parse().map_err(serde::de::Error::custom))
-            .transpose()
-    }
 }
 
 #[cfg(test)]

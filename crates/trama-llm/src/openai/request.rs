@@ -1,11 +1,9 @@
 //! O corpo do request na Responses API, o mesmo no SSE e no WebSocket (F23).
 
 use std::collections::HashSet;
-use std::fmt::Write as _;
 
 use crate::api_request::{ApiBlock as ContentBlock, ApiRequest};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use trama_core::{NativeCompaction, Reasoning, Role};
 
 use crate::{Effort, Thinking};
@@ -135,12 +133,7 @@ fn prompt_cache_key(request: &ApiRequest, dialect: Dialect) -> Option<String> {
     }
     // Um id de modelo longo passaria do limite: no lugar dele vai o começo do hash, que continua um
     // por modelo.
-    let digest = Sha256::digest(request.model.as_bytes());
-    let hash = digest.iter().take(8).fold(String::new(), |mut hash, byte| {
-        let _ = write!(hash, "{byte:02x}");
-        hash
-    });
-    Some(format!("{thread}/{hash}"))
+    Some(format!("{thread}/{}", crate::text_hash(&request.model)))
 }
 
 /// O item `compaction` que abre o `input`, quando o começo da conversa já foi compactado pela

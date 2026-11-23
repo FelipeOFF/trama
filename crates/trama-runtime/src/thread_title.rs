@@ -18,7 +18,7 @@ use trama_core::{
     ThreadMetadata, TurnId,
 };
 use trama_db::{Db, DbError, Transcript};
-use trama_llm::{Intent, Request};
+use trama_llm::Request;
 
 use crate::agents;
 use crate::auxiliary::{self, Origin};
@@ -277,7 +277,6 @@ async fn ask(
     let mut request = Request::new(&model.model.id, vec![message], output);
     request.system = Some(INSTRUCTIONS.trim_end().to_owned());
     request.thinking = model.model.thinking_off();
-    request.intent = Intent::Summary;
     request.purpose = Purpose::Title;
     request.thread = Some(thread);
     let origin = Origin {

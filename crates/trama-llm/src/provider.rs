@@ -41,10 +41,24 @@ pub enum Intent {
     CommitMessage,
 }
 
+impl Intent {
+    /// Como o provider trata um request com o propósito `purpose`: os pedidos auxiliares vão como
+    /// resumo, salvo a mensagem de commit.
+    pub const fn of(purpose: Purpose) -> Self {
+        match purpose {
+            Purpose::Conversation => Self::Conversation,
+            Purpose::CommitMessage => Self::CommitMessage,
+            Purpose::Title | Purpose::HookPrompt | Purpose::CompactionSummary | Purpose::Jev => {
+                Self::Summary
+            }
+        }
+    }
+}
+
 /// O que um provider recebe para responder.
 ///
-/// O JSON do request, que dá a estimativa de tokens, leva o que o modelo lê; a thread e a
-/// intenção ficam de fora.
+/// O JSON do request, que dá a estimativa de tokens, leva o que o modelo lê; a thread e o
+/// propósito ficam de fora.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Request {
     /// Id do modelo no provider.
@@ -66,10 +80,8 @@ pub struct Request {
     /// A thread do request. Reaproveita a conexão do provider e vai nos headers que pedem thread.
     #[serde(skip)]
     pub thread: Option<ThreadId>,
-    /// Como o provider trata o request.
-    #[serde(skip)]
-    pub intent: Intent,
-    /// Para que serve o request no registro de uso (J19, J24).
+    /// Para que serve o request no registro de uso (J19, J24); decide também como o provider o
+    /// trata ([`Request::intent`]).
     #[serde(skip)]
     pub purpose: Purpose,
     /// O cache do prompt que o request pede; sem política, o corpo sai sem marcador de cache.
@@ -101,13 +113,17 @@ impl Request {
             max_output_tokens,
             thinking: Thinking::Unrequested,
             thread: None,
-            intent: Intent::default(),
             purpose: Purpose::default(),
             prompt_cache: None,
             retry_attempts: 0,
             compacted: None,
             compact_at: None,
         }
+    }
+
+    /// Como o provider trata o request, pelo propósito dele.
+    pub const fn intent(&self) -> Intent {
+        Intent::of(self.purpose)
     }
 
     /// A estimativa local dos tokens de entrada, sem falar com o provider: os bytes do JSON do

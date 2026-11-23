@@ -88,20 +88,7 @@ impl AuthTarget {
 
 /// O nome com que a pessoa chama o provider nos comandos.
 pub fn provider_name(provider: &ProviderId) -> String {
-    let name = match provider {
-        ProviderId::Anthropic => "anthropic",
-        ProviderId::OpenAi => "openai",
-        ProviderId::Google => "google",
-        ProviderId::OpenRouter => "openrouter",
-        ProviderId::OpenCodeZen => "opencode",
-        ProviderId::OpenCodeGo => "opencode-go",
-        ProviderId::ChatGpt => "chatgpt",
-        ProviderId::Grok => "grok",
-        ProviderId::Copilot => "copilot",
-        ProviderId::TypeSafe => "typesafe",
-        ProviderId::Custom(id) => return format!("custom:{id}"),
-    };
-    name.to_owned()
+    provider.name().into_owned()
 }
 
 /// Como a pessoa entra num provider.

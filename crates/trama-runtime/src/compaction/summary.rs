@@ -12,7 +12,7 @@ use trama_core::{
     CompactionContent, CompactionMethod, ContentBlock, Message, MessageId, Purpose, Role,
     StopReason, Turn,
 };
-use trama_llm::{Intent, Model, Outcome, Request};
+use trama_llm::{Model, Outcome, Request};
 
 use super::trigger::REQUEST_LIMIT_BYTES;
 use super::{Billed, Compacted, Job, Method, Pending, Size};
@@ -77,7 +77,6 @@ pub fn continued(
         turn,
         prompt(trama_llm::COMPACTION_PROMPT, instructions),
     ));
-    request.intent = Intent::Summary;
     request.purpose = Purpose::CompactionSummary;
     request.retry_attempts = 0;
     request.compact_at = None;
@@ -127,7 +126,6 @@ fn transcript_request(job: &Job<'_>) -> Option<Request> {
     let message = asking(job.turn, prompt(&asked, job.instructions));
     let mut request = Request::new(&job.turn.model.model_id, vec![message], output);
     request.thinking = job.model.model.thinking_off();
-    request.intent = Intent::Summary;
     request.purpose = Purpose::CompactionSummary;
     request.thread = Some(job.turn.thread_id);
     Some(request)

@@ -323,24 +323,28 @@ struct PromptCacheSection {
     ttl: Option<Ttl>,
 }
 
-/// O TTL do cache do prompt nas settings; `off` desliga.
-#[derive(Debug, Clone, Copy, Deserialize)]
-enum Ttl {
-    #[serde(rename = "5m")]
-    FiveMinutes,
-    #[serde(rename = "1h")]
-    OneHour,
-    #[serde(rename = "off")]
-    Off,
+/// O TTL do cache do prompt nas settings: o nome de um [`CacheTtl`], ou `off`, que desliga.
+#[derive(Debug, Clone, Copy)]
+struct Ttl(Option<CacheTtl>);
+
+/// O nome que desliga o cache do prompt.
+const OFF: &str = "off";
+
+impl<'de> Deserialize<'de> for Ttl {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let name = String::deserialize(deserializer)?;
+        if name == OFF {
+            return Ok(Self(None));
+        }
+        name.parse()
+            .map(|ttl| Self(Some(ttl)))
+            .map_err(serde::de::Error::custom)
+    }
 }
 
 impl Ttl {
     const fn cache(self) -> Option<CacheTtl> {
-        match self {
-            Self::FiveMinutes => Some(CacheTtl::FiveMinutes),
-            Self::OneHour => Some(CacheTtl::OneHour),
-            Self::Off => None,
-        }
+        self.0
     }
 }
 
@@ -767,3 +771,7 @@ fn with<P>(provider: P, value: Option<String>, apply: impl FnOnce(P, String) -> 
         None => provider,
     }
 }
+
+#[cfg(test)]
+#[path = "providers_tests.rs"]
+mod tests;

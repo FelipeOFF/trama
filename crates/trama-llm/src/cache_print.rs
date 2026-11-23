@@ -3,7 +3,7 @@
 
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use trama_core::{CacheParameters, CachePrint, ContentBlock, Effort, NamedHash};
+use trama_core::{CacheParameters, CachePrint, Effort, NamedHash};
 
 use crate::Request;
 
@@ -55,19 +55,7 @@ pub fn cache_print(
             .messages
             .iter()
             .filter_map(|message| {
-                // Como o provider lê a mensagem: o conteúdo externo como texto e sem os avisos.
-                let blocks: Vec<_> = trama_core::external::as_text(&message.content)
-                    .iter()
-                    .filter(|block| {
-                        !matches!(
-                            block,
-                            ContentBlock::Hook(_)
-                                | ContentBlock::Settings(_)
-                                | ContentBlock::Cache(_)
-                        )
-                    })
-                    .cloned()
-                    .collect();
+                let blocks = crate::api_request::model_blocks(&message.content);
                 (!blocks.is_empty()).then(|| value_hash(&(message.role.as_str(), blocks)))
             })
             .collect(),

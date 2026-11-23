@@ -387,13 +387,7 @@ pub fn local_day(at: Timestamp, zone: &TimeZone) -> String {
     )
 }
 
-/// O id do modelo sem o sufixo `[...]`, como o `[effort=high]`.
-pub fn bare_model(id: &str) -> &str {
-    match id.find('[') {
-        Some(start) if id.ends_with(']') && start > 0 => &id[..start],
-        _ => id,
-    }
-}
+pub use trama_core::bare_model;
 
 /// O vendor do modelo, o provider do modelo no registro: o dono dos providers próprios e, nos que
 /// revendem modelos de outros (`OpenCode`, Copilot, `OpenRouter` e os custom), o dono pelo nome do

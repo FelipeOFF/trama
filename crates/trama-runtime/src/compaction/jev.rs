@@ -48,8 +48,10 @@ pub const JEV_SETTING: &str = "compaction.jev";
 /// A setting do prazo da resposta do System One, dentro de [`JEV_SETTING`].
 const TIMEOUT_SETTING: &str = "compaction.jev.timeout_secs";
 
-/// O provider de acesso e do modelo do Jev no registro de uso.
-const TYPESAFE: &str = "typesafe";
+/// O provider de acesso e do modelo do Jev no registro de uso: o nome da `TypeSafe`.
+fn typesafe() -> String {
+    ProviderId::TypeSafe.name().into_owned()
+}
 
 /// A menor fração dos caracteres da thread que o Jev precisa tirar para a compactação dele valer.
 const MIN_REDUCTION: f64 = 0.25;
@@ -156,8 +158,8 @@ impl Method for Jev {
     fn billed(&self, _turn: &Turn) -> Billed {
         Billed {
             purpose: Purpose::Jev,
-            access_provider: TYPESAFE.to_owned(),
-            model_provider: Some(TYPESAFE.to_owned()),
+            access_provider: typesafe(),
+            model_provider: Some(typesafe()),
             model: self
                 .settings
                 .model

@@ -135,9 +135,10 @@ pub enum ProviderId {
 }
 
 impl ProviderId {
-    /// O nome com que a credencial fica guardada. O prefixo dos custom evita que um deles com o
-    /// nome de um provider conhecido pegue a credencial dele.
-    fn slot(&self) -> Cow<'_, str> {
+    /// O nome do provider, com que a credencial fica guardada e com que ele aparece nos comandos e
+    /// no registro de uso. O prefixo dos custom evita que um deles com o nome de um provider
+    /// conhecido pegue a credencial dele.
+    pub fn name(&self) -> Cow<'_, str> {
         let name = match self {
             Self::Anthropic => "anthropic",
             Self::OpenAi => "openai",
@@ -525,7 +526,7 @@ impl Credentials {
     /// A credencial guardada do provider.
     pub fn get(&self, provider: &ProviderId) -> Result<Option<Credential>, CredentialError> {
         let mut document: Document = self.store.read()?;
-        Ok(document.credentials.remove(provider.slot().as_ref()))
+        Ok(document.credentials.remove(provider.name().as_ref()))
     }
 
     /// Os providers custom com credencial guardada, em ordem de id, sem expor as chaves.
@@ -551,7 +552,7 @@ impl Credentials {
         self.store.update(true, |document: &mut Document| {
             document
                 .credentials
-                .insert(provider.slot().into_owned(), credential);
+                .insert(provider.name().into_owned(), credential);
             true
         })
     }
@@ -562,7 +563,7 @@ impl Credentials {
         self.store.update(false, |document: &mut Document| {
             document
                 .credentials
-                .remove(provider.slot().as_ref())
+                .remove(provider.name().as_ref())
                 .is_some()
         })
     }

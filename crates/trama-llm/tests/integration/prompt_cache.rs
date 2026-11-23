@@ -9,10 +9,8 @@ use crate::common;
 use common::anthropic::{MODEL, api_error, failed, message_end, message_start, provider};
 use common::{Reply, TestServer, blocks, collect, message};
 use serde_json::{Value, json};
-use trama_core::{CacheTtl, ContentBlock, FailureCategory, Reasoning, Role};
-use trama_llm::{
-    CacheMode, CancellationToken, Intent, PromptCache, Provider, Request, ToolDefinition,
-};
+use trama_core::{CacheTtl, ContentBlock, FailureCategory, Purpose, Reasoning, Role};
+use trama_llm::{CacheMode, CancellationToken, PromptCache, Provider, Request, ToolDefinition};
 
 fn tool(name: &str) -> ToolDefinition {
     ToolDefinition {
@@ -89,15 +87,19 @@ async fn the_top_policy_of_five_minutes_marks_the_same_points_with_the_marker_of
 
 #[tokio::test]
 async fn a_request_without_a_policy_goes_without_any_marker_whatever_the_intent() {
-    for intent in [Intent::Conversation, Intent::Summary, Intent::CommitMessage] {
+    for purpose in [
+        Purpose::Conversation,
+        Purpose::CompactionSummary,
+        Purpose::CommitMessage,
+    ] {
         let mut request = conversation(None);
-        request.intent = intent;
+        request.purpose = purpose;
 
         let body = sent(request).await;
 
         assert!(
             !body.to_string().contains("cache_control"),
-            "{intent:?}: {body}"
+            "{purpose:?}: {body}"
         );
         assert_eq!(body["system"], "Você é o Trama.\n\nAviso do runtime.");
     }

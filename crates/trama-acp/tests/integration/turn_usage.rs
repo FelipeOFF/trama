@@ -156,7 +156,8 @@ async fn items_without_a_model_name_or_unreadable_are_left_out_and_a_model_sums(
         Some(AgentUsage {
             models: vec![
                 count("claude-opus-5-5", 10, 2, 2, 0),
-                count("claude-sonnet-5-5[a]", 0, 0, 0, 0),
+                // Os sufixos saem todos, pela mesma regra do modelo do turno.
+                count("claude-sonnet-5-5", 0, 0, 0, 0),
             ],
             ..AgentUsage::default()
         })
