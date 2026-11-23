@@ -207,3 +207,42 @@ async fn changing_an_override_changes_the_cost_of_the_past_days_it_covers_on_the
     price(5, Some("2025-11-17"));
     assert_eq!(cost().await, None);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_record_is_complete_since_the_latest_of_the_tracking_and_the_retention() {
+    let server = TestServer::start().await;
+    let env = Env::with(&server, |options| options.with_time_zone(TimeZone::UTC)).await;
+    // O registro começou em 2025-11-16; hoje é 2025-11-21.
+    env.clock.advance(5 * 86_400_000);
+
+    let report = env
+        .runtime
+        .usage_report(3, UsageGrouping::Day)
+        .await
+        .unwrap();
+    assert_eq!(
+        (report.first_day.as_str(), report.last_day.as_str()),
+        ("2025-11-19", "2025-11-21")
+    );
+    assert_eq!(report.recorded_since, "2025-11-16");
+    assert!(!report.incomplete);
+    assert!(
+        env.runtime
+            .usage_report(7, UsageGrouping::Day)
+            .await
+            .unwrap()
+            .incomplete
+    );
+
+    // Com 2 dias de retenção, o registro só está completo desde ontem.
+    let settings = json!({ "usage": { "retention_days": 2 } });
+    fs::write(env.runtime.instance().settings(), settings.to_string()).unwrap();
+    let report = env
+        .runtime
+        .usage_report(3, UsageGrouping::Day)
+        .await
+        .unwrap();
+    assert_eq!(report.recorded_since, "2025-11-20");
+    assert!(report.incomplete);
+    assert_eq!(report.tracking_since, START);
+}
