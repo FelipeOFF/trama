@@ -421,3 +421,43 @@ async fn the_disk_is_measured_in_the_checkout_and_the_instance_folders() {
          open, 4 cores. Use fewer parallel jobs (for example -j 4).</machine-load>"
     ));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_person_sets_the_limit_and_the_margin_and_an_invalid_value_keeps_the_defaults() {
+    let tuned = Machine::with(
+        FakeMachine::memory(76.0),
+        &[
+            ("machine.limit_percent", json!(80)),
+            ("machine.warn_margin_percent", json!(4)),
+        ],
+    )
+    .await;
+    let releases = tuned.script(0);
+    let mut handle = tuned.env.start("Trabalhe").await;
+    tuned.requested(0);
+    let load = machine_event(&mut handle).await;
+    releases[0].notify_one();
+    finish(handle).await;
+    assert_eq!(
+        load.resources,
+        vec![ResourceLoad {
+            resource: MachineResource::Memory,
+            level: LoadLevel::Near,
+            value: 76,
+            limit: 80,
+        }]
+    );
+
+    let invalid = Machine::with(
+        FakeMachine::memory(91.0),
+        &[("machine.limit_percent", json!("alto"))],
+    )
+    .await;
+    let releases = invalid.script(0);
+    let mut handle = invalid.env.start("Trabalhe").await;
+    invalid.requested(0);
+    let load = machine_event(&mut handle).await;
+    releases[0].notify_one();
+    finish(handle).await;
+    assert_eq!(load, memory(LoadLevel::Above, 91));
+}
