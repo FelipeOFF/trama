@@ -10,8 +10,9 @@ use serde_json::{Map, Value};
 use trama_core::external::{ExternalEvent, Patch};
 use trama_core::{AgentUsage, ModelTokenCount, TokenUsage};
 
-/// O caminho, dentro do `_meta`, da lista `{ model, token_count }` dos tokens de cada modelo.
-pub const TOKEN_USAGE_PATH: [&str; 2] = ["quota", "model_usage"];
+/// O caminho, dentro do `_meta`, da lista `{ model, token_count }` dos tokens de cada modelo. A
+/// forma fica fixada em `tests/integration/turn_usage.rs`, a partir do decompilado.
+const TOKEN_USAGE_PATH: [&str; 2] = ["quota", "model_usage"];
 
 /// Um item da lista do `_meta`.
 #[derive(Deserialize)]
