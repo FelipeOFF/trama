@@ -11,6 +11,8 @@
 //!   credencial. A entrada de uma sessão (um comando com `exec `) fica em `stdin` da chamada, e a
 //!   saída dela passa por um repasse que derruba a sessão, sem entregar a resposta, na primeira
 //!   linha depois de [`Fakes::drop_session`].
+//! - Com `-F`, o `ssh` lê o `ControlPath`, o `UserKnownHostsFile` e o `HostKeyAlias` do bloco
+//!   `Host` do destino no arquivo, como o `ssh_config` do turno ACP.
 //! - O `docker` (e o `podman`) faz o `cp` como uma cópia local e o `exec` no container de
 //!   `container`; o `devcontainer` faz o `exec` na pasta de `devcontainer-folder`.
 //! - O `ssh-agent` cria o socket e fica vivo até ser morto; o `ssh-add` confere a chave da
@@ -75,9 +77,10 @@ session() {
 }
 "#;
 
-const SSH: &str = r#"control=; master=; persist=; known=; alias=; noauth=; op=
+const SSH: &str = r#"control=; master=; persist=; known=; alias=; noauth=; op=; config=
 while [ $# -gt 0 ]; do
   case "$1" in
+    -F) config=$2; shift 2 ;;
     -o)
       case "$2" in
         ControlPath=*) control=${2#ControlPath=} ;;
@@ -94,6 +97,10 @@ while [ $# -gt 0 ]; do
   esac
 done
 dest=$1; shift
+if [ -n "$config" ]; then
+  option() { awk -v h="$dest" -v k="$1" '$1=="Host"{on=($2==h); next} on && $1==k{print $2}' "$config" | tr -d '"'; }
+  control=$(option ControlPath); known=$(option UserKnownHostsFile); alias=$(option HostKeyAlias)
+fi
 key=$(cat "$dir/host-key")
 case "$op" in
   check) if [ -e "$control" ] && kill -0 "$(cat "$control")" 2>/dev/null; then echo "Master running (pid=$(cat "$control"))" >&2; exit 0; fi

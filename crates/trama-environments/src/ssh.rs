@@ -11,6 +11,7 @@
 //! background pelo `ControlPersist`, e ela fica viva para o próximo processo do Trama; com `0`, ela
 //! é o próprio processo, e acaba quando a entrada fecha, junto com o processo do Trama.
 
+use std::fmt::Write as _;
 use std::process::Stdio;
 
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, BufReader};
@@ -90,6 +91,38 @@ impl Transport {
         let mut command = self.ssh();
         command.args(["-o", "ControlMaster=no", "-o", "BatchMode=yes", "-T"]);
         command
+    }
+
+    /// O bloco `Host` de um `ssh_config` que alcança o ambiente pela mestra aberta, com o apelido
+    /// `host`: o socket da mestra e o `known_hosts` da instância em caminho absoluto, a mesma
+    /// conferência estrita da chave do host e o `BatchMode`, para uma chamada sem mestra falhar em
+    /// vez de pedir senha. Não leva senha nem chave. `None` num ambiente que não é SSH.
+    pub fn ssh_config_host(&self, host: &str) -> Option<String> {
+        let Target::Ssh { destination, .. } = &self.settings.target else {
+            return None;
+        };
+        let (user, hostname) = match destination.rsplit_once('@') {
+            Some((user, hostname)) => (Some(user), hostname),
+            None => (None, destination.as_str()),
+        };
+        let quoted = |name: &str| {
+            let path = self.settings.state_dir.join(name).display().to_string();
+            format!("\"{}\"", path.replace('%', "%%"))
+        };
+        let mut block = format!("Host {host}\n  HostName {hostname}\n");
+        if let Some(user) = user {
+            let _ = writeln!(block, "  User {user}");
+        }
+        let _ = write!(
+            block,
+            "  ControlMaster no\n  ControlPath {}\n  UserKnownHostsFile {}\n  \
+             GlobalKnownHostsFile /dev/null\n  StrictHostKeyChecking yes\n  HostKeyAlias {}\n  \
+             UpdateHostKeys no\n  BatchMode yes\n",
+            quoted(&self.control_path()),
+            quoted(KNOWN_HOSTS),
+            alias(&self.settings.name),
+        );
+        Some(block)
     }
 
     /// Se há conexão mestra viva: `None` num ambiente que não é SSH.

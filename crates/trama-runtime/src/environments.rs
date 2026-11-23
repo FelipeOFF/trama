@@ -9,9 +9,11 @@
 //!
 //! A conexão com cada ambiente fica em [`connection`]: aqui a definição é só lida e gravada.
 
+mod acp;
 mod connection;
 mod files;
 mod preflight;
+mod server;
 mod turn;
 
 use std::collections::{BTreeMap, HashMap};
@@ -27,12 +29,14 @@ use crate::runtime::Inner;
 use crate::secrets::{self, Expanded, Reach, SecretName, Workspace, expansion};
 use crate::{Runtime, RuntimeError, Settings, SettingsError, SettingsScope};
 
+pub(crate) use acp::prompt as acp_prompt;
 pub use connection::{
     ASKPASS_VAR, Acceptance, Connection, HostKeyCheck, REMOTE_VERSION, Remotes, STATE_DIR, Tested,
     stored_password,
 };
 pub use files::RemovedEnvironment;
 pub use preflight::Preflight;
+pub use server::{SERVER_NAME, SERVER_SUBCOMMAND};
 pub use trama_environments::{HostKey, Platform};
 pub use trama_llm::credentials::EnvironmentSecret;
 pub use turn::{

@@ -245,3 +245,74 @@ async fn a_v1_agent_without_http_gets_only_the_stdio_servers() {
     assert_eq!(sent[0]["name"], "local");
     assert_eq!(session.mcp_left_out().len(), 1);
 }
+
+#[tokio::test]
+async fn the_session_names_the_servers_it_carries_and_the_agent_says_what_it_announces() {
+    let (bin, _) = bin_dir();
+    let fake = FakeAgent::new(
+        Script::new()
+            .handshake_with(json!({"session": {"mcp": {"stdio": {}}}}))
+            .new_session("sess-1"),
+    );
+    let agent = agent_with_path(&fake, bin.path()).await;
+    let setup =
+        SessionSetup::new(ThreadId::new(), CHECKOUT).mcp_servers(vec![docs(), local("server")]);
+
+    let session = within(agent.open_session(&setup)).await.unwrap();
+
+    assert_eq!(session.mcp_servers(), ["local"]);
+    assert!(agent.announces_mcp_stdio());
+    assert!(agent.resumes_sessions());
+}
+
+#[tokio::test]
+async fn a_v2_agent_without_stdio_does_not_announce_it_and_its_session_carries_nothing() {
+    let fake = FakeAgent::new(Script::new().handshake().new_session("sess-1"));
+    let agent = within(Agent::start(fake.declared_command())).await.unwrap();
+    let setup =
+        SessionSetup::new(ThreadId::new(), CHECKOUT).mcp_servers(vec![local("/bin/server")]);
+
+    let session = within(agent.open_session(&setup)).await.unwrap();
+
+    assert!(!agent.announces_mcp_stdio());
+    assert!(session.mcp_servers().is_empty());
+}
+
+#[tokio::test]
+async fn a_resumed_session_names_the_servers_of_the_resume() {
+    let (bin, _) = bin_dir();
+    let fake = FakeAgent::new(
+        Script::new()
+            .handshake_with(both())
+            .expect("session/resume")
+            .reply(json!({})),
+    );
+    let agent = agent_with_path(&fake, bin.path()).await;
+    let setup =
+        SessionSetup::new(ThreadId::new(), CHECKOUT).mcp_servers(vec![local("server"), docs()]);
+    let binding = SessionBinding {
+        session_id: "sess-1".into(),
+        cwd: CHECKOUT.into(),
+        cursor: None,
+    };
+
+    let session = within(agent.resume_session(&setup, &binding))
+        .await
+        .unwrap();
+
+    assert_eq!(session.mcp_servers(), ["local", "docs"]);
+}
+
+#[tokio::test]
+async fn a_v1_agent_announces_stdio_and_does_not_resume_sessions() {
+    let fake = FakeAgent::v1(Script::new().handshake_v1().new_session("s1"));
+    let agent = within(Agent::start(fake.declared_command())).await.unwrap();
+    let setup =
+        SessionSetup::new(ThreadId::new(), CHECKOUT).mcp_servers(vec![docs(), local("server")]);
+
+    let session = within(agent.open_session(&setup)).await.unwrap();
+
+    assert!(agent.announces_mcp_stdio());
+    assert!(!agent.resumes_sessions());
+    assert_eq!(session.mcp_servers(), ["local"]);
+}

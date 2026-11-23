@@ -249,6 +249,18 @@ impl ToolSet {
         ])
     }
 
+    /// As tools que o servidor MCP `trama-env` expõe aos agentes ACP (J37): as que rodam no
+    /// ambiente do parâmetro `environment`, com input JSON.
+    pub fn environments() -> Self {
+        Self::new(vec![
+            Arc::new(checkout::ReadFile),
+            Arc::new(checkout::ListDirectory),
+            Arc::new(checkout::Grep),
+            Arc::new(checkout::EditFile),
+            Arc::new(terminal::Terminal),
+        ])
+    }
+
     /// As tools sem a deste nome.
     #[must_use]
     pub fn without(&self, name: &str) -> Self {
@@ -310,6 +322,47 @@ impl ToolSet {
             .find(|(tool, _)| tool.name == name)
             .map(|(_, tool)| tool)
     }
+}
+
+/// Uma chamada fora das rodadas de um turno, como a do `trama-env`: com os hooks do contexto em
+/// volta, quando há, a saída redigida uma vez (J40) e o contexto dos hooks no fim dela. Uma tool
+/// com o parâmetro `environment` leva aos hooks o ambiente remoto que ela mira (J05).
+pub async fn call_alone(
+    tool: Arc<dyn Tool>,
+    name: &str,
+    id: &str,
+    input: Value,
+    context: ToolContext,
+) -> ToolOutput {
+    let environment = if tool.runs_in_environments() {
+        context
+            .environments
+            .resolve(&input)
+            .ok()
+            .filter(|environment| *environment != crate::environments::TurnEnvironment::Local)
+            .map(|environment| environment.name().to_owned())
+    } else {
+        None
+    };
+    let run = match context.hooks.clone() {
+        Some(hooks) => hooked::call(
+            hooks,
+            tool,
+            hooked::Called {
+                name: name.to_owned(),
+                id: id.to_owned(),
+                environment,
+            },
+            input,
+            context,
+        ),
+        None => calls::execution(tool.as_ref(), input, context),
+    };
+    let mut output = run.await;
+    for context in std::mem::take(&mut output.hook_context) {
+        output.content = format!("{}\n\n{context}", output.content);
+    }
+    output
 }
 
 /// Roda `work` numa thread de bloqueio: as tools de arquivo leem o disco de forma síncrona.

@@ -9,7 +9,8 @@
 //! `settings check` (H44), `secret set|list|remove|import` (I51), `skills list`, `hooks list`,
 //! `plugins list`, `mcp list|add|remove|test` (I44), `env add|list|path|remove|test|disconnect`
 //! (R21) e `usage [clear]` (J23). Com `TRAMA_ASKPASS_ENVIRONMENT` no ambiente, o `trama` é o
-//! askpass do `ssh` de um ambiente e só devolve a senha guardada dele (J07).
+//! askpass do `ssh` de um ambiente e só devolve a senha guardada dele (J07). O `env-mcp`,
+//! escondido, é o servidor MCP `trama-env` que um agente ACP sobe pelo stdio (J37).
 
 mod args;
 mod askpass;
@@ -17,6 +18,7 @@ mod auth;
 mod cache_event;
 mod children;
 mod env;
+mod env_mcp;
 mod extensions;
 mod external;
 mod form;
@@ -94,5 +96,6 @@ async fn dispatch(command: Command) -> u8 {
         Command::Mcp(args) => mcp::run(args).await,
         Command::Env(args) => env::run(args).await,
         Command::Usage(args) => usage::run(args).await,
+        Command::EnvMcp(args) => env_mcp::run(args).await,
     }
 }
