@@ -257,13 +257,19 @@ async fn each_native_tool_and_a_mcp_tool_give_the_hooks_and_the_model_their_outp
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_secret_across_two_pages_is_a_marker_in_the_paged_output() {
-    let scene = Scene::new(FakeServer::new()).await;
-    // Uma linha só, maior que uma página, toda de valores: o corte da página cai dentro de um.
+    // Uma linha só, maior que uma página, toda de valores: o corte da página cai dentro de um. A
+    // saída vem de uma tool MCP, inteira: o terminal pode perder o fim da saída de um PTY sob
+    // carga, e um pedaço do último valor apareceria cru, sem ser o caso deste teste.
     let line = format!("{}\n", VALUE.repeat(2_000));
-    fs::write(scene.env.project().join("longo.txt"), line).unwrap();
+    let scene = Scene::new(FakeServer::new().tool_returning("longo", text_result(&line))).await;
+    scene.settings(&json!({}), &json!({}));
 
     let (thread, request) = scene
-        .turn(&[("toolu_1", "terminal", json!({ "command": "cat longo.txt" }))])
+        .turn(&[(
+            "toolu_1",
+            "invoke_mcp_tool",
+            json!({ "tool_id": "fake__longo", "arguments": {} }),
+        )])
         .await;
 
     let shown = answer(&request, "toolu_1");

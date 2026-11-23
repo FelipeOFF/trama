@@ -671,5 +671,10 @@ async fn the_workspace_file_is_refused_with_any_source_switch_and_trama_settings
         json!({ "vault": false, "checkout_files": false, "process_env": false, "credential_files": false })
     );
     assert!(results[5].0.contains("credential_files"), "{results:?}");
-    assert!(!file.exists() || !fs::read_to_string(&file).unwrap().contains("process_env"));
+    // A troca recusada no workspace não grava o arquivo dele, que o teste apagou antes.
+    assert!(
+        !file.exists(),
+        "{}",
+        fs::read_to_string(&file).unwrap_or_default()
+    );
 }

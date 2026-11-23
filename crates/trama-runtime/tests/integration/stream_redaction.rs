@@ -41,10 +41,16 @@ fn leaks(text: &str) -> bool {
         regex::Regex::new("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}").unwrap();
     let text = uuid.replace_all(text, "<id>");
     let token = github();
+    // Um pedaço só de dígitos hexadecimais e hífens, como `0123` ou `e-01`, pode aparecer por
+    // acaso num número dos eventos, como um horário ou uma contagem, e fica de fora.
     [VALUE, token.as_str()].iter().any(|secret| {
         secret
             .as_bytes()
             .windows(4)
+            .filter(|part| {
+                part.iter()
+                    .any(|byte| !byte.is_ascii_hexdigit() && *byte != b'-')
+            })
             .any(|part| text.contains(std::str::from_utf8(part).unwrap()))
     })
 }
