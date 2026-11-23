@@ -14,15 +14,12 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use rusqlite::{OptionalExtension, Transaction, params};
-use trama_core::{CheckoutId, ThreadId, Timestamp, TurnId, TurnState, WorkspaceId};
+use trama_core::{CheckoutId, LOCAL_MACHINE, ThreadId, Timestamp, TurnId, TurnState, WorkspaceId};
 
 use crate::leases::UNCLAIMED_LEASE;
 use crate::stored::unknown;
 use crate::turns::load_turn;
 use crate::{Db, DbError};
-
-/// O nome reservado da máquina local, que não é um ambiente remoto.
-const LOCAL_MACHINE: &str = "localmachine";
 
 /// Um turno aberto com a reserva viva.
 #[derive(Debug, Clone, PartialEq, Eq)]
