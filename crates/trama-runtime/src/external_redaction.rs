@@ -5,9 +5,16 @@
 //! de um terminal, passa pelo redator incremental de cada mensagem ou terminal, e um segredo
 //! partido entre duas notificações sai como um marcador só. O resto de cada evento, como o título,
 //! o input, a saída e as seções de um card, chega inteiro e é redigido inteiro.
+//!
+//! Os pedidos de permissão e de elicitation do agente (J52) chegam inteiros e saem redigidos
+//! inteiros: o título, a descrição, o comando, o card, o nome de cada opção, a mensagem, os campos
+//! do formulário e a página. Os ids, que voltam ao agente com a resposta, ficam como vieram.
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use trama_acp::{
+    ElicitationMode, ElicitationRequest, PermissionOption, PermissionRequest, PermissionSubject,
+};
 use trama_core::Redactions;
 use trama_core::external::{
     CompactionPatch, ExternalContent, ExternalEvent, MessageKind, Patch, SessionMessagePatch,
@@ -228,6 +235,66 @@ impl ExternalRedaction {
             }
             ExternalEvent::Title(Some(title)) => ExternalEvent::Title(Some(self.text(&title))),
             other => other,
+        }
+    }
+
+    /// O pedido de permissão com cada texto que a pessoa lê redigido. Os ids das opções ficam, e a
+    /// escolha da pessoa vai ao agente como ela a fez.
+    pub fn permission(&self, request: PermissionRequest) -> PermissionRequest {
+        let subject = request.subject.map(|subject| match subject {
+            PermissionSubject::ToolCall(patch) => {
+                PermissionSubject::ToolCall(self.tool_call(patch))
+            }
+            PermissionSubject::Command {
+                command,
+                cwd,
+                tool_call_id,
+                terminal_id,
+            } => PermissionSubject::Command {
+                command: self.text(&command),
+                cwd,
+                tool_call_id,
+                terminal_id,
+            },
+        });
+        let options = request
+            .options
+            .into_iter()
+            .map(|option| PermissionOption {
+                name: self.text(&option.name),
+                ..option
+            })
+            .collect();
+        PermissionRequest {
+            title: self.text(&request.title),
+            description: request
+                .description
+                .map(|description| self.text(&description)),
+            subject,
+            options,
+            ..request
+        }
+    }
+
+    /// A pergunta com a mensagem, os textos do formulário e a página redigidos. Os nomes dos
+    /// campos ficam, e a resposta da pessoa vai ao agente como ela a deu.
+    pub fn elicitation(&self, request: ElicitationRequest) -> ElicitationRequest {
+        let mode = match request.mode {
+            ElicitationMode::Form { schema } => ElicitationMode::Form {
+                schema: self.redactions.value(schema),
+            },
+            ElicitationMode::Url {
+                elicitation_id,
+                url,
+            } => ElicitationMode::Url {
+                elicitation_id,
+                url: self.text(&url),
+            },
+        };
+        ElicitationRequest {
+            message: self.text(&request.message),
+            mode,
+            ..request
         }
     }
 
