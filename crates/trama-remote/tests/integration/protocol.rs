@@ -164,3 +164,23 @@ async fn the_params_of_a_tool_without_an_input_are_invalid_params() {
 
     assert_eq!(reply["error"]["code"], -32602, "{reply}");
 }
+
+#[tokio::test]
+async fn an_initialize_error_comes_out_redacted_by_the_environment_values_and_the_patterns() {
+    let fixture = Fixture::new();
+    let mut remote = fixture.spawn();
+    let value = "valor-do-env-do-vps-456";
+    let token = ["ghp_", "aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3zA5"].concat();
+    let mut params = fixture.params();
+    params["env"] = json!({ "DEPLOY_TOKEN": value });
+    params["redaction"] =
+        json!({"patterns": [{"type": "meu", "regex": format!("({value} {token}")}]});
+
+    let reply = remote.request("initialize", params).await;
+
+    let message = reply["error"]["message"].as_str().unwrap();
+    assert!(!message.contains(value), "{message}");
+    assert!(!message.contains(&token), "{message}");
+    assert!(message.contains("[redacted:DEPLOY_TOKEN]"), "{message}");
+    assert!(message.contains("[redacted:github-token]"), "{message}");
+}

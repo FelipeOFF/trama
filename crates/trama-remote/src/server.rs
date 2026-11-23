@@ -159,6 +159,7 @@ impl Server {
         let result =
             serde_json::to_value(result).map_err(|error| rpc::internal(error.to_string()))?;
         let result = session.redacted(result);
+        crate::panics::redact_with(session.redactions());
         self.session = Some(Arc::new(session));
         Ok(result)
     }

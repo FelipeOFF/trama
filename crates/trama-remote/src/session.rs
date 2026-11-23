@@ -8,6 +8,7 @@
 //! que o `initialize` ligou. Os valores de `environments.<nome>.env` entram sempre, como variáveis
 //! dos comandos: o `env:NOME` do `redaction.allow` os libera, como libera uma variável local.
 
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -53,8 +54,24 @@ pub struct Session {
 }
 
 impl Session {
-    /// A sessão dos parâmetros do `initialize` e a resposta dele.
+    /// A sessão dos parâmetros do `initialize` e a resposta dele. O erro, que pode citar o que
+    /// o Trama mandou, como uma regex que não compila, sai redigido pelo que se sabe antes da
+    /// sessão: os valores de `environments.<nome>.env` e os padrões embutidos.
     pub async fn start(params: Value) -> Result<(Self, InitializeResult), Error> {
+        let env: Vec<(String, String)> = params
+            .get("env")
+            .cloned()
+            .and_then(|env| serde_json::from_value::<BTreeMap<String, String>>(env).ok())
+            .map(|env| env.into_iter().collect())
+            .unwrap_or_default();
+        Self::opened(params).await.map_err(|error| {
+            let redactions = Redactions::new();
+            redactions.replace_source(Source::Process, env);
+            Error::new(error.code, redactions.text(&error.message).into_owned())
+        })
+    }
+
+    async fn opened(params: Value) -> Result<(Self, InitializeResult), Error> {
         let params: InitializeParams = rpc::params(method::INITIALIZE, params)?;
         if params.protocol_version != PROTOCOL_VERSION {
             return Err(Error::new(
@@ -128,6 +145,11 @@ impl Session {
                 self.redactions.text(&error.message).into_owned(),
             )),
         }
+    }
+
+    /// O conjunto de redação da sessão, que segue os refreshes dela.
+    pub fn redactions(&self) -> Redactions {
+        self.redactions.clone()
     }
 
     /// O texto redigido, como toda resposta sai.

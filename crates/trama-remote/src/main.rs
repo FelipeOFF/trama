@@ -9,6 +9,7 @@
 mod environment;
 mod executable;
 mod git;
+mod panics;
 mod rpc;
 mod search;
 mod server;
@@ -16,5 +17,6 @@ mod session;
 
 #[tokio::main]
 async fn main() {
+    panics::install();
     server::serve().await;
 }
