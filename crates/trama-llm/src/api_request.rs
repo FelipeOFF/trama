@@ -61,7 +61,12 @@ impl From<Request> for ApiRequest {
                         .into_owned()
                         .into_iter()
                         .filter(|block| {
-                            !matches!(block, ContentBlock::Hook(_) | ContentBlock::Settings(_))
+                            !matches!(
+                                block,
+                                ContentBlock::Hook(_)
+                                    | ContentBlock::Settings(_)
+                                    | ContentBlock::Cache(_)
+                            )
                         })
                         .map(ApiBlock::from)
                         .collect(),
@@ -85,7 +90,7 @@ impl From<ContentBlock> for ApiBlock {
         match block {
             ContentBlock::Text { text } => Self::Text { text },
             ContentBlock::External(_) => unreachable!("a projeção já converteu o conteúdo externo"),
-            ContentBlock::Hook(_) | ContentBlock::Settings(_) => {
+            ContentBlock::Hook(_) | ContentBlock::Settings(_) | ContentBlock::Cache(_) => {
                 unreachable!("a projeção já tirou os avisos")
             }
             ContentBlock::Thinking(thinking) => Self::Thinking(thinking),

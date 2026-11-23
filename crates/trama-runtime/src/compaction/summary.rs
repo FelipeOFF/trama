@@ -175,7 +175,8 @@ fn transcript_text(messages: &[Message]) -> String {
                 ContentBlock::Thinking(_)
                 | ContentBlock::External(_)
                 | ContentBlock::Hook(_)
-                | ContentBlock::Settings(_) => {}
+                | ContentBlock::Settings(_)
+                | ContentBlock::Cache(_) => {}
             }
         }
     }

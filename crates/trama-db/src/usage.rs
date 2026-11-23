@@ -1,9 +1,10 @@
 //! O registro de uso (J19, J20, J41, J44): um registro por request ao modelo e a soma dele na
 //! tabela diária, na mesma transação.
 
-use rusqlite::{Transaction, params};
+use rusqlite::{OptionalExtension, Transaction, params};
 use trama_core::{
-    CacheTtl, CacheWriteSplit, PricingTier, Purpose, ThreadId, Timestamp, TokenUsage, TurnId,
+    CacheHistory, CachePrint, CacheRelationship, CacheRequest, CacheTtl, CacheWriteSplit,
+    PricingTier, Purpose, ThreadId, Timestamp, TokenUsage, TurnId,
 };
 
 use crate::stored::{non_negative, parse, saturated};
@@ -85,9 +86,17 @@ pub fn start_tracking(tx: &Transaction<'_>, now: Timestamp) -> Result<(), DbErro
     Ok(())
 }
 
-/// Grava o request e o soma no dia. Um request de uma thread que ainda não nasceu, como o do hook
-/// `prompt` do primeiro prompt, fica sem a thread.
-fn record(tx: &Transaction<'_>, request: &RequestUsage) -> Result<(), DbError> {
+/// A impressão de cache de um request de conversa e se ele levava um marcador explícito (J15,
+/// J36).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CacheStamp {
+    pub print: CachePrint,
+    pub explicit_marker: bool,
+}
+
+/// Grava o request e o soma no dia, e devolve a linha dele. Um request de uma thread que ainda não
+/// nasceu, como o do hook `prompt` do primeiro prompt, fica sem a thread.
+fn record(tx: &Transaction<'_>, request: &RequestUsage) -> Result<i64, DbError> {
     let usage = request.usage.resolved(request.requested_ttl);
     let split = usage.cache_write_split.unwrap_or_default();
     let counts = [
@@ -124,6 +133,7 @@ fn record(tx: &Transaction<'_>, request: &RequestUsage) -> Result<(), DbError> {
             request.local_day,
         ],
     )?;
+    let row = tx.last_insert_rowid();
     tx.execute(
         "INSERT INTO usage_daily (local_day, access_provider, model_provider, model, purpose,
          pricing_tier, currency, request_count, input_tokens, output_tokens, cache_read_tokens,
@@ -153,7 +163,122 @@ fn record(tx: &Transaction<'_>, request: &RequestUsage) -> Result<(), DbError> {
             i64::from(usage.cache_write > 0),
         ],
     )?;
-    Ok(())
+    Ok(row)
+}
+
+/// As colunas de um request de conversa que a detecção de quebra lê.
+const CACHE_COLUMNS: &str = "access_provider, model, cache_print, explicit_cache_marker, \
+    requested_ttl, requested_at, input_tokens, output_tokens, cache_read_tokens, \
+    cache_write_5m_tokens, cache_write_1h_tokens";
+
+/// Um request de conversa com impressão, como a detecção o lê.
+struct StampedRow {
+    access_provider: String,
+    model: String,
+    request: CacheRequest,
+}
+
+fn read_stamped(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawStamped> {
+    Ok(RawStamped {
+        access_provider: row.get(0)?,
+        model: row.get(1)?,
+        print: row.get(2)?,
+        explicit_marker: row.get(3)?,
+        requested_ttl: row.get(4)?,
+        requested_at: row.get(5)?,
+        counts: columns(row, 6)?,
+    })
+}
+
+struct RawStamped {
+    access_provider: String,
+    model: String,
+    print: String,
+    explicit_marker: bool,
+    requested_ttl: Option<String>,
+    requested_at: i64,
+    counts: [i64; 5],
+}
+
+impl RawStamped {
+    fn into_row(self) -> Result<StampedRow, DbError> {
+        Ok(StampedRow {
+            access_provider: self.access_provider,
+            model: self.model,
+            request: CacheRequest {
+                print: print("request_usage.cache_print", &self.print)?,
+                explicit_marker: self.explicit_marker,
+                ttl: self
+                    .requested_ttl
+                    .map(|ttl| parse("request_usage.requested_ttl", &ttl))
+                    .transpose()?,
+                started_at: Timestamp::from_millis(self.requested_at),
+                usage: tokens("request_usage", self.counts)?,
+            },
+        })
+    }
+}
+
+fn print(column: &'static str, json: &str) -> Result<CachePrint, DbError> {
+    serde_json::from_str(json).map_err(|_| crate::stored::unknown(column, json))
+}
+
+/// O último request de conversa com impressão da thread, só do `access_provider` e do `model`
+/// quando eles vêm.
+fn last_stamped(
+    tx: &Transaction<'_>,
+    thread: ThreadId,
+    model: Option<(&str, &str)>,
+) -> Result<Option<StampedRow>, DbError> {
+    let filter = if model.is_some() {
+        "AND access_provider = ?2 AND model = ?3"
+    } else {
+        ""
+    };
+    let (access, name) = model.unwrap_or_default();
+    let mut statement = tx.prepare(&format!(
+        "SELECT {CACHE_COLUMNS} FROM request_usage
+         WHERE thread_id = ?1 AND purpose = 'conversation' AND cache_print IS NOT NULL {filter}
+         ORDER BY id DESC LIMIT 1"
+    ))?;
+    let thread = thread.as_bytes().to_vec();
+    let found = if model.is_some() {
+        statement
+            .query_row(params![thread, access, name], read_stamped)
+            .optional()?
+    } else {
+        statement
+            .query_row(params![thread], read_stamped)
+            .optional()?
+    };
+    found.map(RawStamped::into_row).transpose()
+}
+
+/// O histórico de cache do modelo na thread: o último request de conversa com impressão e o
+/// último do mesmo modelo.
+fn history_in(
+    tx: &Transaction<'_>,
+    thread: ThreadId,
+    relationship: CacheRelationship,
+    access_provider: &str,
+    model: &str,
+) -> Result<Option<CacheHistory>, DbError> {
+    let Some(latest) = last_stamped(tx, thread, None)? else {
+        return Ok(None);
+    };
+    if latest.access_provider == access_provider && latest.model == model {
+        return Ok(Some(CacheHistory {
+            relationship,
+            latest_model: None,
+            same_model: Some(latest.request),
+        }));
+    }
+    let same = last_stamped(tx, thread, Some((access_provider, model)))?;
+    Ok(Some(CacheHistory {
+        relationship,
+        latest_model: Some(format!("{}/{}", latest.access_provider, latest.model)),
+        same_model: same.map(|row| row.request),
+    }))
 }
 
 /// Os tokens gravados em colunas, com a gravação nas duas parcelas.
@@ -177,7 +302,100 @@ fn tokens(
 impl Db {
     /// Grava os requests no registro e soma cada um na linha do dia dele, numa transação só.
     pub fn record_requests(&mut self, requests: &[RequestUsage]) -> Result<(), DbError> {
-        self.write(|tx, _| requests.iter().try_for_each(|request| record(tx, request)))
+        self.write(|tx, _| {
+            requests
+                .iter()
+                .try_for_each(|request| record(tx, request).map(drop))
+        })
+    }
+
+    /// Como [`Db::record_requests`], com a impressão de cache no último request, o da tentativa
+    /// que valeu.
+    pub fn record_stamped_requests(
+        &mut self,
+        requests: &[RequestUsage],
+        stamp: &CacheStamp,
+    ) -> Result<(), DbError> {
+        let json = serde_json::to_string(&stamp.print)
+            .map_err(|error| crate::stored::unknown("request_usage.cache_print", error))?;
+        self.write(|tx, _| {
+            let mut last = None;
+            for request in requests {
+                last = Some(record(tx, request)?);
+            }
+            if let Some(row) = last {
+                tx.execute(
+                    "UPDATE request_usage SET cache_print = ?1, explicit_cache_marker = ?2
+                     WHERE id = ?3",
+                    params![json, stamp.explicit_marker, row],
+                )?;
+            }
+            Ok(())
+        })
+    }
+
+    /// As impressões de cache dos requests da thread, na ordem de [`Db::request_usage`].
+    pub fn cache_stamps(&self, thread: ThreadId) -> Result<Vec<Option<CacheStamp>>, DbError> {
+        let mut statement = self.conn.prepare(
+            "SELECT cache_print, explicit_cache_marker FROM request_usage
+             WHERE thread_id = ?1 ORDER BY id",
+        )?;
+        let rows = statement.query_map([thread.as_bytes()], |row| {
+            Ok((
+                row.get::<_, Option<String>>(0)?,
+                row.get::<_, Option<bool>>(1)?,
+            ))
+        })?;
+        rows.map(|row| {
+            let (json, explicit) = row?;
+            json.map(|json| {
+                Ok(CacheStamp {
+                    print: print("request_usage.cache_print", &json)?,
+                    explicit_marker: explicit.unwrap_or_default(),
+                })
+            })
+            .transpose()
+        })
+        .collect()
+    }
+
+    /// O histórico de cache do `model` do `access_provider` para o próximo request de conversa da
+    /// thread: o da própria thread ou, sem nenhum request com impressão nela, o da thread mãe.
+    /// `None` sem request com impressão nas duas.
+    pub fn cache_history(
+        &self,
+        thread: ThreadId,
+        access_provider: &str,
+        model: &str,
+    ) -> Result<Option<CacheHistory>, DbError> {
+        self.read(|tx| {
+            if let Some(history) = history_in(
+                tx,
+                thread,
+                CacheRelationship::SameThread,
+                access_provider,
+                model,
+            )? {
+                return Ok(Some(history));
+            }
+            let parent: Option<Vec<u8>> = tx
+                .query_row(
+                    "SELECT parent_thread_id FROM thread_children WHERE thread_id = ?1",
+                    [thread.as_bytes()],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let Some(parent) = parent else {
+                return Ok(None);
+            };
+            history_in(
+                tx,
+                ThreadId::from_bytes(&parent)?,
+                CacheRelationship::ParentThread,
+                access_provider,
+                model,
+            )
+        })
     }
 
     /// Apaga, no máximo uma vez no dia `today`, a tabela diária e os registros por request dos

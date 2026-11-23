@@ -15,6 +15,7 @@ use trama_core::{
 use trama_db::TurnReply;
 use trama_llm::{CancellationToken, Failure, Outcome, Request};
 
+use crate::cache_break::{self, RoundPrint};
 use crate::compaction::{CompactionSettings, Compactor, Prepared, View};
 use crate::environments::{self, TurnEnvironments};
 use crate::hooks;
@@ -156,7 +157,7 @@ async fn follow_rounds(
     mut context: TurnContext,
     mut model: TurnModel,
     mut reload: Reload,
-    system: &str,
+    system: &SystemPrompt,
 ) -> Result<TurnOutcome, RuntimeError> {
     let thread = context.turn.thread_id;
     let mut usage = None;
@@ -193,12 +194,13 @@ async fn follow_rounds(
             .db
             .run(move |db| db.load_transcript(thread))
             .await?;
-        let build = |view| request(context, model, view, system, warning.as_ref());
+        let build = |view| request(context, model, view, &system.text, warning.as_ref());
         let prepared = compactor.prepare(context, model, transcript, build).await?;
         let Prepared {
             request,
             through,
             compacted,
+            compactions,
             usage: compact_usage,
         } = prepared;
         usage = added(usage, compact_usage);
@@ -213,14 +215,8 @@ async fn follow_rounds(
             .await;
         };
         request.retry_attempts = retry_attempts;
-        let requested_at = context.inner.clock.now();
-        let mut round = Round::new(context);
-        let end = round
-            .run(model.provider.stream(request, context.cancel.clone()))
-            .await;
-        // O uso medido fica gravado mesmo quando a rodada falhou no meio (J26).
-        let measured = usage::record_round(context, requested_at, round.attempts());
-        usage = added(usage, measured.await?);
+        let (mut round, end, measured) = send(context, model, request, system, compactions).await?;
+        usage = added(usage, measured);
         round_index += 1;
         let end = end?;
         after_compaction = compacted_round(context, &mut round, compacted, through, &end).await?;
@@ -253,6 +249,40 @@ async fn compacted_round(
 ) -> Result<bool, RuntimeError> {
     let native = Compactor::finish_round(context, round.take_compacted(), through, end).await?;
     Ok(compacted || native)
+}
+
+/// Manda o request da rodada e segue o stream até o fim; grava o uso medido, mesmo quando a
+/// rodada falhou no meio (J26), e, quando uma tentativa valeu, a impressão de cache do request e a
+/// comparação dele com o anterior (J36). A tentativa de uma rodada refeita depois das tools não
+/// valeu.
+async fn send<'a>(
+    context: &'a TurnContext,
+    model: &TurnModel,
+    request: Request,
+    system: &SystemPrompt,
+    compactions: u32,
+) -> Result<
+    (
+        Round<'a>,
+        Result<RoundEnd, RuntimeError>,
+        Option<TokenUsage>,
+    ),
+    RuntimeError,
+> {
+    let print = RoundPrint::of(context, model, &request, &system.sections, compactions);
+    let history = cache_break::history(context).await?;
+    let requested_at = context.inner.clock.now();
+    let mut round = Round::new(context);
+    let end = round
+        .run(model.provider.stream(request, context.cancel.clone()))
+        .await;
+    let valid = matches!(&end, Ok(end) if !matches!(end, RoundEnd::Retry { .. }));
+    let stamp = valid.then(|| print.stamp.clone());
+    let measured = usage::record_round(context, requested_at, round.attempts(), stamp).await?;
+    if valid {
+        cache_break::check(context, history, print, requested_at, round.attempts()).await?;
+    }
+    Ok((round, end, measured))
 }
 
 /// O que fazer com o turno que ia fechar em `state`: o `Stop` pode continuá-lo, e depois um
@@ -307,7 +337,7 @@ async fn start(
     (settings, environments): (&TurnSettings, TurnEnvironments),
     cancel: CancellationToken,
     events: mpsc::UnboundedSender<TurnEvent>,
-) -> Result<(TurnContext, String), RuntimeError> {
+) -> Result<(TurnContext, SystemPrompt), RuntimeError> {
     let (thread, id) = (turn.thread_id, turn.id);
     let (root, settings_root) = inner
         .db
@@ -333,16 +363,16 @@ async fn start(
         model.model.freeform_tools,
     )
     .await;
-    let (system, instruction_files, instructions) =
+    let (mut sections, instruction_files, instructions) =
         system_prompt::for_turn(&inner, &turn, servers.as_deref()).await?;
     let skill_settings = SkillSettings::read(&inner.live_settings(settings_root.as_deref())?)?;
     let window = model.model.context_window;
     let (skills, listing) = skills::for_turn(&inner, &turn, &skill_settings, window).await?;
     let tools = skills.tools(tools);
-    let system = if let Some(listing) = listing {
-        format!("{system}\n\n{listing}")
-    } else {
-        system
+    sections.extend(listing);
+    let system = SystemPrompt {
+        text: system_prompt::joined(&sections),
+        sections: system_prompt::section_hashes(&sections),
     };
     let context = TurnContext {
         tools,
@@ -367,6 +397,12 @@ async fn start(
         round: Arc::default(),
     };
     Ok((context, system))
+}
+
+/// O prompt de sistema do turno e o hash de cada seção dele, para a impressão de cache.
+struct SystemPrompt {
+    text: String,
+    sections: Vec<trama_core::NamedHash>,
 }
 
 /// Conta a rodada que terminou no freio de repetição (H15): grava no transcript o aviso, que o

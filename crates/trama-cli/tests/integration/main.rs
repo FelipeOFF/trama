@@ -9,6 +9,7 @@ mod common;
 mod anthropic_real;
 mod antigravity_real;
 mod auth;
+mod cache_break;
 mod claude_agent;
 mod claude_agent_children;
 mod claude_agent_real;

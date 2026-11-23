@@ -147,6 +147,8 @@ pub struct Prepared {
     /// Se uma compactação (resumo ou Jev) rodou antes do request nesta rodada: o que o modelo vê
     /// mudou, e o turno reenvia o que depende dele, como o bloco de ambientes (J48).
     pub compacted: bool,
+    /// Quantos marcadores de compactação a thread tem, com os desta rodada.
+    pub compactions: u32,
 }
 
 impl Compactor {
@@ -441,6 +443,7 @@ impl Pass {
 
     fn prepared(self, through: Option<MessageId>) -> Prepared {
         Prepared {
+            compactions: self.count(),
             request: Some(self.request),
             through,
             usage: self.usage,
@@ -450,11 +453,16 @@ impl Pass {
 
     fn cancelled(self, through: Option<MessageId>) -> Prepared {
         Prepared {
+            compactions: self.count(),
             request: None,
             through,
             usage: self.usage,
             compacted: self.compacted,
         }
+    }
+
+    fn count(&self) -> u32 {
+        u32::try_from(self.compactions.len()).unwrap_or(u32::MAX)
     }
 }
 

@@ -83,6 +83,8 @@ fn the_migration_runs_on_an_existing_database_and_keeps_its_data() {
          DROP TABLE tool_environments;
          DROP TABLE turn_environments;
          ALTER TABLE thread_compactions DROP COLUMN without_usage;
+         ALTER TABLE request_usage DROP COLUMN explicit_cache_marker;
+         ALTER TABLE request_usage DROP COLUMN cache_print;
          DELETE FROM schema_migrations WHERE version > 21;
          PRAGMA user_version = 21;",
     )

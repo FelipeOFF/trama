@@ -112,6 +112,13 @@ _Avoid_: Contexto, memória
 **Quebra de cache**:
 Um request que deveria reaproveitar o cache do prompt e não reaproveitou nada, porque o começo da conversa mudou ou o tempo do cache passou. Trocar de modelo não é quebra.
 
+**Falta esperada de cache**:
+Um request sem cache para ler porque a thread trocou de modelo ou foi compactada. Fica no transcript como a quebra, sem aviso.
+
+**Impressão de cache**:
+O que o registro de uso guarda de cada request de conversa para comparar com o seguinte: nomes e hashes das tools, das seções do system prompt e das mensagens, e os parâmetros, sem nenhum texto do request.
+_Avoid_: Fingerprint, assinatura
+
 **Redaction**:
 A troca de um segredo por um marcador (`[redacted:NOME]`) antes de o texto chegar ao modelo, ao transcript ou à tela. O valor redigido não é guardado.
 _Avoid_: Mascaramento, censura

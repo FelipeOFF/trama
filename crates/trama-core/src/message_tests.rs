@@ -114,7 +114,7 @@ fn content_stored_as_a_bare_v1_list_reads_as_the_current_version_with_the_same_b
         ]
     );
     let (version, json) = encode(&decoded.value).unwrap();
-    assert_eq!(version, 6);
+    assert_eq!(version, 7);
     assert!(json.starts_with(r#"{"blocks":[{"type":"text""#));
 }
 
@@ -251,7 +251,7 @@ fn content_stored_at_v3_reads_at_the_current_version_with_the_same_blocks() {
             },
         ]
     );
-    assert_eq!(encode(&decoded.value).unwrap(), (6, v3.to_owned()));
+    assert_eq!(encode(&decoded.value).unwrap(), (7, v3.to_owned()));
 }
 
 #[test]
@@ -414,4 +414,24 @@ fn external_card_fixture(
         ],
         ..ExternalToolCall::new("toolu_1")
     }
+}
+
+#[test]
+fn a_cache_event_comes_back_through_storage_and_v6_content_reads_at_the_current_version() {
+    let blocks = [ContentBlock::Cache(crate::CacheEvent {
+        kind: crate::CacheEventKind::ExpectedMiss,
+        reasons: vec![crate::CacheReason::ModelSwitch {
+            from: "anthropic/claude-opus-5-5".to_owned(),
+        }],
+        predecessor: None,
+        baseline: None,
+        cache_read: 0,
+        cache_write: 40,
+    })];
+    assert_eq!(stored_and_read(&blocks), blocks);
+
+    let v6 = r#"{"blocks":[{"type":"text","text":"li o main"}]}"#;
+    let decoded = decode::<MessageContent>(6, v6).unwrap();
+    assert_eq!(decoded.evolved_from, Some(6));
+    assert_eq!(encode(&decoded.value).unwrap(), (7, v6.to_owned()));
 }

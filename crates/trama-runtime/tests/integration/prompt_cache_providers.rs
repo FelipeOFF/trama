@@ -14,9 +14,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use common::opencode;
 use common::{Env, Heard, Recorded, Reply, TestServer, WsReply, chat, copilot, finish, openai};
 use serde_json::{Value, json};
-use trama_core::{CacheTtl, CacheWriteSplit, FailureCategory, StopReason, ThreadId, TurnState};
+use trama_core::{
+    CacheBaseline, CacheBaselineKind, CacheEvent, CacheEventKind, CacheTtl, CacheWriteSplit,
+    ContentBlock, FailureCategory, StopReason, ThreadId, TurnState,
+};
 use trama_llm::credentials::{Credential, Credentials, OAuthTokens, ProviderId};
-use trama_runtime::{Prompt, TurnOutcome};
+use trama_runtime::{Prompt, TurnEvent, TurnOutcome};
 
 /// Um ambiente com só estas variáveis e com estas settings na instância.
 async fn env_with(server: &TestServer, variables: &[(&str, &str)], settings: &Value) -> Env {
@@ -659,4 +662,122 @@ async fn on_openrouter_the_title_the_hook_and_the_summary_go_without_a_marker() 
     for title in titles {
         assert_eq!(marked_count(&title.json()), 0, "o título");
     }
+}
+
+/// Roda mais um turno na thread, com o modelo, e devolve as quebras de cache que ele avisou.
+async fn warned_again(env: &Env, thread: ThreadId, model: &str) -> Vec<CacheEvent> {
+    let prompt = Prompt::text("De novo").with_model(model.parse().unwrap());
+    let handle = env
+        .runtime
+        .prompt_thread(thread, prompt)
+        .await
+        .unwrap()
+        .started()
+        .unwrap();
+    finish(handle)
+        .await
+        .0
+        .into_iter()
+        .filter_map(|event| match event {
+            TurnEvent::CacheBreak(event) => Some(event),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Os eventos de cache do transcript da thread.
+fn cache_events(env: &Env, thread: ThreadId) -> Vec<CacheEvent> {
+    let transcript = env.other_connection().load_transcript(thread).unwrap();
+    transcript
+        .turns
+        .iter()
+        .flat_map(|record| &record.messages)
+        .flat_map(|message| &message.content)
+        .filter_map(|block| match block {
+            ContentBlock::Cache(event) => Some(event.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn responses_usage(input: u64, cached: u64) -> Reply {
+    Reply::sse(
+        openai::created("resp_1")
+            + &openai::message_item(0, "msg_1", &["Oi"])
+            + &openai::completed(
+                "resp_1",
+                json!([openai::message_json("msg_1", "Oi")]),
+                openai::usage_json(input, cached, 2),
+            ),
+    )
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_break_on_the_responses_stays_in_the_transcript_without_a_warning() {
+    let server = TestServer::start().await;
+    let (env, _catalog) = openai_env(&server, None).await;
+    server.reply(responses_usage(100, 300));
+    server.reply(responses_usage(420, 0));
+    let (thread, _) = turn(&env, "openai/gpt-5.5").await;
+
+    let warned = warned_again(&env, thread, "openai/gpt-5.5").await;
+
+    assert_eq!(warned, []);
+    let events = cache_events(&env, thread);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].kind, CacheEventKind::Break);
+    assert_eq!(
+        events[0].baseline.map(|baseline| baseline.kind),
+        Some(CacheBaselineKind::ObservedCacheActivity)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_responses_predecessor_that_only_reported_input_is_an_inferred_baseline() {
+    let server = TestServer::start().await;
+    let (env, _catalog) = openai_env(&server, None).await;
+    server.reply(responses_usage(400, 0));
+    server.reply(responses_usage(420, 0));
+    let (thread, _) = turn(&env, "openai/gpt-5.5").await;
+
+    let warned = warned_again(&env, thread, "openai/gpt-5.5").await;
+
+    assert_eq!(warned, []);
+    let events = cache_events(&env, thread);
+    assert_eq!(events.len(), 1);
+    assert_eq!(
+        events[0].baseline,
+        Some(CacheBaseline {
+            kind: CacheBaselineKind::InferredFromPromptTokens,
+            input_tokens: 400,
+        })
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_break_on_the_openrouter_marker_warns() {
+    let server = TestServer::start().await;
+    let env = openrouter_env(
+        &server,
+        &json!({}),
+        json!({ "id": "anthropic/claude-opus-5.5" }),
+    )
+    .await;
+    for cache_write in [120, 130] {
+        server.reply(chat_answer(
+            "Oi",
+            &json!({
+                "prompt_tokens": 140, "completion_tokens": 2, "total_tokens": 142,
+                "prompt_tokens_details": { "cached_tokens": 0, "cache_write_tokens": cache_write },
+            }),
+        ));
+    }
+    let model = "openrouter/anthropic/claude-opus-5.5";
+    let (thread, _) = turn(&env, model).await;
+
+    let warned = warned_again(&env, thread, model).await;
+
+    assert_eq!(warned, cache_events(&env, thread));
+    assert_eq!(warned.len(), 1);
+    assert_eq!(warned[0].cache_write, 130);
 }

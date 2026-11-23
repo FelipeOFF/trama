@@ -706,6 +706,18 @@ pub fn prompt_cache(
     }))
 }
 
+/// Se o request com o `cache` do `model` no provider `id` leva um marcador explícito de cache: a
+/// família Messages e o `OpenRouter` com o cache ligado (J36). A `prompt_cache_key` da Responses
+/// não é marcador.
+pub fn explicit_cache_marker(id: &str, model: &Model, cache: Option<PromptCache>) -> bool {
+    let responses = match Builtin::from_id(id) {
+        Some(Builtin::OpenAi | Builtin::ChatGpt | Builtin::Grok) => true,
+        Some(Builtin::OpenCodeGo | Builtin::OpenCodeZen) => model.api == Some(Api::Responses),
+        _ => false,
+    };
+    cache.is_some() && !responses
+}
+
 const fn custom_api(api: ApiName) -> CustomApi {
     match api {
         ApiName::ChatCompletions => CustomApi::ChatCompletions,

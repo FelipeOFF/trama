@@ -12,6 +12,7 @@
 
 pub mod anthropic;
 mod api_request;
+mod cache_print;
 mod catalog;
 mod chat;
 pub mod chatgpt;
@@ -39,6 +40,7 @@ mod stream;
 mod tool_use;
 
 pub use anthropic::Anthropic;
+pub use cache_print::{cache_print, text_hash};
 pub use catalog::{Api, Effort, Model, ModelsFuture, ThinkingMode};
 pub use chatgpt::ChatGpt;
 pub use compaction::COMPACTION_PROMPT;

@@ -132,6 +132,7 @@ mod agents;
 pub mod auth;
 mod auxiliary;
 mod bridge;
+mod cache_break;
 mod children;
 mod claude_agent;
 mod claude_overlay;
