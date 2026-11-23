@@ -147,7 +147,8 @@ impl AcpTurn {
             place.checkout_root.clone(),
             self.events.clone(),
             false,
-        );
+        )
+        .await;
         let session = match self.open(&agent, &place, wants_server).await? {
             Ok(session) => session,
             Err(closed) => return Ok(closed),

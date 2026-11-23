@@ -403,7 +403,7 @@ async fn start(
         text: system_prompt::joined(&sections),
         sections: system_prompt::section_hashes(&sections),
     };
-    let watch = machine::watch(&inner, turn.id, root.clone(), events.clone(), true);
+    let watch = machine::watch(&inner, turn.id, root.clone(), events.clone(), true).await;
     let context = TurnContext {
         machine: Arc::new(watch),
         tools,

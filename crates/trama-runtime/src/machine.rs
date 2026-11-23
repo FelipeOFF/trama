@@ -226,8 +226,9 @@ impl Drop for MachineWatch {
 }
 
 /// Registra o turno no monitor do processo, com a raiz do checkout dele, e começa a tarefa que
-/// mede a máquina se ele é o primeiro. Com `agent`, o agente do turno também é avisado.
-pub fn watch(
+/// mede a máquina se ele é o primeiro. Com `agent`, o agente do turno também é avisado. Quem
+/// abre com o uso alto recebe o aviso em vigor, com a contagem de turnos de agora (K29).
+pub async fn watch(
     inner: &Arc<Inner>,
     turn: TurnId,
     root: PathBuf,
@@ -238,10 +239,17 @@ pub fn watch(
         agent,
         state: Mutex::default(),
     });
+    let current = inner.machine.state().current.clone();
+    let load = if let Some(mut current) = current {
+        current.turns_open = inner.db.run(|db| db.streaming_turns()).await.unwrap_or(0);
+        Some(current)
+    } else {
+        None
+    };
     let mut state = inner.machine.state();
-    if let Some(current) = &state.current {
-        let _ = events.send(TurnEvent::MachineLoad(current.clone()));
-        notices.changed(current);
+    if let Some(load) = &load {
+        let _ = events.send(TurnEvent::MachineLoad(load.clone()));
+        notices.changed(load);
     }
     state.turns.insert(
         turn,

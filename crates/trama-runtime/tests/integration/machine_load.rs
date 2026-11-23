@@ -314,8 +314,10 @@ async fn a_turn_that_opens_under_load_gets_the_line_in_a_message_before_its_firs
             .count(),
         1
     );
-    let line = "<machine-load>This machine is under load: memory 95% (limit 90%), 1 turn open, \
-                8 cores. Use fewer parallel jobs (for example -j 8).</machine-load>";
+    // A primeira thread segue em streaming com a reserva viva, então o aviso conta os dois
+    // turnos e sugere metade dos núcleos.
+    let line = "<machine-load>This machine is under load: memory 95% (limit 90%), 2 turns \
+                open, 8 cores. Use fewer parallel jobs (for example -j 4).</machine-load>";
     let texts = machine.transcript_texts(outcome.turn.thread_id);
     assert_eq!(
         texts,

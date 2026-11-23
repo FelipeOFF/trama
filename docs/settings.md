@@ -329,6 +329,8 @@ O agente de um turno de provider recebe, no próximo resultado de tool, ou numa 
 
 O monitor só avisa (K03): ele nunca impede nem atrasa uma thread, um turno, um subagente ou um processo. A amostra roda fora do turno, e o turno não espera por ela. `machine.monitor: false` desliga tudo.
 
+Quem precisa trocar a máquina medida — a suíte de testes do Trama, por exemplo — aponta a variável de ambiente `TRAMA_MACHINE_SAMPLE_FILE` para um arquivo JSON com os campos `cpu_percent`, `memory_percent`, `swap_percent`, `disk_free_gib` e `cores`: com ela no ambiente, o monitor lê o arquivo no lugar da máquina real, e um arquivo ausente ou inválido vale como amostra vazia. Fora dos testes, a variável não deve estar ligada: nela o aviso reflete o arquivo, não a máquina.
+
 ## Chaves
 
 Escopo **instância** quer dizer que a chave só vale no arquivo da instância; **instância e workspace**, que vale nos dois, com o workspace na frente. Em `<id>` entra o id do provider, do agente ou do servidor MCP, e em `<nome>`, o nome do header ou da variável.
