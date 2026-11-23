@@ -9,6 +9,7 @@ mod common;
 
 mod containers;
 mod install;
+mod reconnect;
 mod session;
 mod ssh;
 mod support;

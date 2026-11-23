@@ -11,6 +11,7 @@
 
 mod connection;
 mod files;
+mod preflight;
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
@@ -30,6 +31,7 @@ pub use connection::{
     stored_password,
 };
 pub use files::RemovedEnvironment;
+pub use preflight::Preflight;
 pub use trama_environments::{HostKey, Platform};
 pub use trama_llm::credentials::EnvironmentSecret;
 

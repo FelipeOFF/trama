@@ -16,6 +16,7 @@ mod braces;
 pub mod dotenv;
 pub mod edit_file;
 mod expanded;
+pub mod git;
 pub mod grep;
 pub mod list_directory;
 mod markers;

@@ -24,6 +24,7 @@ mod declared_agents;
 mod default_model;
 mod edit_tools;
 mod environment_connections;
+mod environment_preflight;
 mod environments;
 mod existing_thread;
 mod fetch;

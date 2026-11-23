@@ -184,6 +184,11 @@ pub enum TurnEvent {
     /// liberado para o workspace da fonte do hook (I55), ou não pôde ser lido. O aviso diz o
     /// segredo, o hook e, sem liberação, o comando que libera. Sai uma vez por turno.
     SecretWithheld { warning: String },
+    /// A conferência de um ambiente citado no prompt deixou um aviso, e o turno abriu (J27): a
+    /// branch ou o commit do checkout remoto diferentes dos locais, um repositório que falta do
+    /// lado de lá, o ambiente de login que caiu no da sessão ou uma reconexão. Sai uma vez por
+    /// turno.
+    EnvironmentNotice { notice: String },
 }
 
 impl From<Rejected> for TurnEvent {

@@ -177,7 +177,7 @@ async fn tested(name: &EnvironmentName) -> Result<String, EnvError> {
         }
     }
     let tested = runtime.test_environment(dir, name).await?;
-    extensions::warn(tested.warning.iter());
+    extensions::warn(&tested.warnings);
     Ok(format!(
         "ok: o ambiente `{name}` responde: trama-remote {} em {}{}\n",
         tested.version,

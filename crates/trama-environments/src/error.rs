@@ -71,6 +71,28 @@ pub enum Error {
         code: i64,
         message: String,
     },
+    /// A sessão caiu com a chamada em andamento, e a reconexão abriu outra para as próximas: a
+    /// chamada não é reenviada (R20).
+    #[error(
+        "a conexão com o ambiente `{name}` caiu durante `{method}`: o efeito do comando é \
+         desconhecido, e ele não foi repetido; o Trama reconectou, e as próximas chamadas usam a \
+         conexão nova"
+    )]
+    Dropped { name: String, method: String },
+    /// A sessão caiu, e a única reconexão da chamada também falhou (R20).
+    #[error(
+        "o ambiente `{name}` ficou indisponível: a conexão caiu{} e a reconexão falhou: \
+         {detail}{}",
+        if *.in_flight { format!(" durante `{}`", .method) } else { String::new() },
+        if *.in_flight { "; o efeito do comando é desconhecido" } else { "" }
+    )]
+    Unavailable {
+        name: String,
+        method: String,
+        /// Se a chamada já tinha sido enviada quando a sessão caiu.
+        in_flight: bool,
+        detail: String,
+    },
     /// Um arquivo da pasta da instância não se gravou.
     #[error("a pasta dos ambientes em {} não se gravou: {source}", path.display())]
     State {

@@ -138,3 +138,24 @@ async fn a_binary_named_for_the_platform_wins_over_the_one_cargo_built() {
     );
     transport.disconnect().await.unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_noisy_login_on_stdout_does_not_change_what_the_probe_reads() {
+    let remote = Remote::new();
+    remote.fakes.noisy();
+    let transport = remote.ssh("10m", Auth::Default);
+    let binaries = remote_binaries();
+
+    let first = install(&transport, &binaries, VERSION).await.unwrap();
+    let second = install(&transport, &binaries, VERSION).await.unwrap();
+
+    assert!(first.uploaded);
+    assert!(!second.uploaded, "o hash do binário enviado não se leu");
+    assert_eq!(first.platform.os, std::env::consts::OS);
+    assert_eq!(first.home, remote.fakes.remote_home().display().to_string());
+    assert_eq!(
+        first.path,
+        remote.fakes.installed(VERSION).display().to_string()
+    );
+    transport.disconnect().await.unwrap();
+}

@@ -198,7 +198,8 @@ impl<O: Write, E: Write> Output<O, E> {
                     self.note(format_args!("aviso: {problem}"));
                 }
             }
-            TurnEvent::SecretWithheld { warning } => {
+            TurnEvent::SecretWithheld { warning }
+            | TurnEvent::EnvironmentNotice { notice: warning } => {
                 self.close_line();
                 self.note(format_args!("aviso: {warning}"));
             }

@@ -14,12 +14,9 @@ use std::sync::Arc;
 
 use tokio::sync::Mutex;
 use trama_environments::{
-    Auth, HostKey, Installed, Platform, Session, Target, Transport, TransportSettings, install,
-    write_known_hosts,
+    Auth, Client, HostKey, Platform, Target, Transport, TransportSettings, write_known_hosts,
 };
-use trama_remote_protocol::{
-    EnvironmentKind as RemoteKind, InitializeParams, InitializeResult, PROTOCOL_VERSION,
-};
+use trama_remote_protocol::{EnvironmentKind as RemoteKind, InitializeParams, PROTOCOL_VERSION};
 
 use super::{Environment, EnvironmentName, EnvironmentSecret, Location, environments};
 use crate::instance::HOME_VAR;
@@ -40,7 +37,7 @@ pub struct Remotes {
     askpass: PathBuf,
     binaries: PathBuf,
     path: Option<OsString>,
-    open: Mutex<HashMap<String, Arc<Connection>>>,
+    pub(super) open: Mutex<HashMap<String, Arc<Connection>>>,
 }
 
 impl Remotes {
@@ -68,16 +65,9 @@ impl std::fmt::Debug for Remotes {
     }
 }
 
-/// A conexão de um processo com um ambiente: o transporte, o `trama-remote` instalado e a sessão
-/// com ele, já com o `initialize`.
-#[derive(Debug)]
-#[non_exhaustive]
-pub struct Connection {
-    pub transport: Transport,
-    pub installed: Installed,
-    pub session: Session,
-    pub initialized: InitializeResult,
-}
+/// A conexão de um processo com um ambiente: o cliente dos ambientes, com o transporte, o
+/// `trama-remote` instalado e a sessão com ele, já com o `initialize`, que se refaz quando cai.
+pub type Connection = Client;
 
 /// A chave que o host de um ambiente SSH mostra, comparada com a aceita.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -109,8 +99,10 @@ pub struct Tested {
     pub platform: Platform,
     /// Se o binário foi enviado agora.
     pub uploaded: bool,
-    /// Por que o ambiente de login não se leu, quando os comandos caíram no da sessão.
-    pub warning: Option<String>,
+    /// Os avisos: o ambiente de login que caiu no da sessão e, no checkout de um workspace, a
+    /// divergência de branch ou de commit e o repositório que falta do lado de lá, como os do
+    /// `trama run`.
+    pub warnings: Vec<String>,
 }
 
 /// A senha guardada do ambiente, que o `trama` serve como askpass ao `ssh` da conexão mestra
@@ -180,23 +172,41 @@ impl Runtime {
     }
 
     /// Conecta ao ambiente, envia o `trama-remote` quando falta ou quando o hash não bate, abre a
-    /// sessão e faz o `initialize`, e grava a data do teste.
+    /// sessão e faz o `initialize`, e grava a data do teste. Num diretório de um workspace, roda
+    /// também a conferência do caminho do checkout remoto, do remote e do HEAD, como antes de um
+    /// turno.
     pub async fn test_environment(
         &self,
         dir: impl Into<PathBuf>,
         name: &EnvironmentName,
     ) -> Result<Tested, RuntimeError> {
-        let connection = self.environment_connection(dir, name).await?;
+        let dir = dir.into();
+        let opened = self.existing_workspace(dir.clone()).await?;
+        let (connection, checked) = if let Some(opened) = opened {
+            self.checkout_check(opened.checkout.id, &opened.checkout.root, name)
+                .await?
+        } else {
+            let connection = self.environment_connection(dir, name).await?;
+            let mut checked = super::Preflight::default();
+            if let Some(warning) = connection.initialized().await.warning {
+                checked
+                    .warnings
+                    .push(super::preflight::login_warning(name, &warning));
+            }
+            (connection, checked)
+        };
         let owned = name.to_string();
         self.inner
             .db
             .run(move |db| db.record_environment_test(&owned))
             .await?;
+        let initialized = connection.initialized().await;
+        let warnings = checked.notices().cloned().collect();
         Ok(Tested {
-            version: connection.initialized.version.clone(),
-            platform: connection.installed.platform.clone(),
-            uploaded: connection.installed.uploaded,
-            warning: connection.initialized.warning.clone(),
+            version: initialized.version,
+            platform: connection.installed().platform.clone(),
+            uploaded: connection.installed().uploaded,
+            warnings,
         })
     }
 
@@ -254,10 +264,10 @@ impl Runtime {
             .await
             .remove(environment.name.as_str());
         if let Some(connection) = &ours {
-            connection.session.shutdown().await;
+            connection.shutdown().await;
         }
         let closed = if let Some(connection) = &ours {
-            connection.transport.disconnect().await?
+            connection.transport().disconnect().await?
         } else if let Ok(transport) = self.transport(environment, Auth::Default) {
             transport.disconnect().await?
         } else {
@@ -267,7 +277,7 @@ impl Runtime {
     }
 
     /// O ambiente declarado no diretório, com as settings que valem nele.
-    async fn declared_environment(
+    pub(super) async fn declared_environment(
         &self,
         dir: impl Into<PathBuf>,
         name: &EnvironmentName,
@@ -288,37 +298,35 @@ impl Runtime {
         settings: &Settings,
         environment: &Environment,
     ) -> Result<Connection, RuntimeError> {
+        let params = self.initialize_params(settings, environment).await?;
+        self.connect_with(environment, params).await
+    }
+
+    /// Abre o transporte com a credencial do ambiente, envia o binário e começa a sessão com o
+    /// `initialize` em `params`.
+    pub(super) async fn connect_with(
+        &self,
+        environment: &Environment,
+        params: InitializeParams,
+    ) -> Result<Connection, RuntimeError> {
         let auth = self.auth(&environment.name).await?;
         self.write_known_hosts().await?;
         let transport = self.transport(environment, auth)?;
-        let installed = install(&transport, &self.inner.remotes.binaries, REMOTE_VERSION).await?;
-        let session = Session::open(&transport, &installed).await?;
-        let params = self
-            .initialize_params(settings, environment, &installed)
-            .await?;
-        let initialized = session.initialize(&params).await?;
-        if initialized.sha256 != installed.sha256 {
-            session.shutdown().await;
-            return Err(RuntimeError::Connection(
-                trama_environments::Error::Session {
-                    name: environment.name.to_string(),
-                    detail: format!(
-                        "o trama-remote que respondeu tem o SHA-256 {}, e o enviado {}",
-                        initialized.sha256, installed.sha256
-                    ),
-                },
-            ));
-        }
-        Ok(Connection {
+        Ok(Client::connect(
             transport,
-            installed,
-            session,
-            initialized,
-        })
+            &self.inner.remotes.binaries,
+            REMOTE_VERSION,
+            params,
+        )
+        .await?)
     }
 
     /// O transporte até o ambiente. O `wsl` só vale com o Trama no Windows (R10).
-    fn transport(&self, environment: &Environment, auth: Auth) -> Result<Transport, RuntimeError> {
+    pub(super) fn transport(
+        &self,
+        environment: &Environment,
+        auth: Auth,
+    ) -> Result<Transport, RuntimeError> {
         let target = match &environment.location {
             Location::Ssh { destination } => Target::Ssh {
                 destination: destination.clone(),
@@ -390,11 +398,10 @@ impl Runtime {
     /// O `initialize` do ambiente: as fontes de redação ligadas, os padrões somados das camadas,
     /// o `allow`, os nomes dos segredos do cofre sem os valores e os valores de
     /// `environments.<nome>.env`. Nada mais do cofre nem do ambiente do processo vai.
-    async fn initialize_params(
+    pub(super) async fn initialize_params(
         &self,
         settings: &Settings,
         environment: &Environment,
-        installed: &Installed,
     ) -> Result<InitializeParams, RuntimeError> {
         let mut redaction = crate::redaction::remote(settings)?;
         redaction.vault_names = self
@@ -416,11 +423,8 @@ impl Runtime {
                 Location::Ssh { .. } => RemoteKind::Ssh,
                 _ => RemoteKind::Container,
             },
-            root: environment
-                .path
-                .clone()
-                .unwrap_or_else(|| installed.home.clone())
-                .into(),
+            // Sem caminho do checkout, o cliente parte do home do lado de lá.
+            root: environment.path.clone().unwrap_or_default().into(),
             repositories: Vec::new(),
             redaction,
             env: environment.env.clone(),

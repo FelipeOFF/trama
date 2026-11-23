@@ -138,6 +138,10 @@ pub enum RuntimeError {
     /// A conexão com um ambiente, o envio do `trama-remote` ou a sessão com ele falhou.
     #[error(transparent)]
     Connection(#[from] trama_environments::Error),
+    /// A conferência antes do turno recusou um ambiente citado (R07, R20, J27): o caminho do
+    /// checkout remoto, o remote ou o HEAD de um repositório.
+    #[error("o ambiente `{name}` não passou na conferência antes do turno: {reason}")]
+    EnvironmentCheck { name: String, reason: String },
     /// Um ambiente `wsl` fora do Windows (R10).
     #[error("o ambiente `{name}` é do tipo `wsl`, que só vale com o Trama no Windows")]
     WslEnvironment { name: String },

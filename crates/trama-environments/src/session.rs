@@ -3,7 +3,7 @@
 //! mesmo `id`, e os pedidos podem andar ao mesmo tempo.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, PoisonError};
 
 use serde::Serialize;
@@ -35,6 +35,8 @@ pub struct Session {
     next: AtomicU64,
     child: Mutex<Child>,
     stderr: Arc<StdMutex<Vec<u8>>>,
+    /// Se a saída do lado de lá já fechou, ou a entrada não aceitou mais um pedido.
+    closed: Arc<AtomicBool>,
 }
 
 impl Session {
@@ -57,6 +59,8 @@ impl Session {
         let stdout = child.stdout.take().ok_or_else(|| closed("sem a saída"))?;
         let waiting = Waiting::default();
         let responses = Arc::clone(&waiting);
+        let closed = Arc::new(AtomicBool::new(false));
+        let ended = Arc::clone(&closed);
         tokio::spawn(async move {
             let mut lines = BufReader::new(stdout).lines();
             while let Ok(Some(line)) = lines.next_line().await {
@@ -75,6 +79,7 @@ impl Session {
                 }
             }
             // A saída fechou: quem ainda espera recebe o fim da sessão.
+            ended.store(true, Ordering::SeqCst);
             responses
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
@@ -103,6 +108,7 @@ impl Session {
             next: AtomicU64::new(1),
             child: Mutex::new(child),
             stderr,
+            closed,
         })
     }
 
@@ -142,6 +148,7 @@ impl Session {
             }
         };
         if !sent {
+            self.closed.store(true, Ordering::SeqCst);
             self.waiting
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
@@ -159,6 +166,11 @@ impl Session {
         }
         serde_json::from_value(response.result.unwrap_or(Value::Null))
             .map_err(|error| self.broken(&format!("a resposta de `{name}` não se lê: {error}")))
+    }
+
+    /// Se a sessão fechou: a saída do lado de lá acabou, ou a entrada não aceitou um pedido.
+    pub fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::SeqCst)
     }
 
     /// Encerra a sessão: o `shutdown`, a entrada fechada e o fim do processo.

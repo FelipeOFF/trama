@@ -13,6 +13,7 @@
 //! Nenhuma variável do processo local vai ao ambiente: o `ssh` vai sem `SendEnv` nem `SetEnv`, e os
 //! `exec` vão sem `-e` nem `--remote-env` (J29).
 
+mod client;
 mod error;
 mod host_key;
 mod install;
@@ -23,6 +24,7 @@ mod shell;
 mod ssh;
 mod transport;
 
+pub use client::Client;
 pub use error::Error;
 pub use host_key::{HostKey, KNOWN_HOSTS, write_known_hosts};
 pub use install::{Installed, install, local_sha256};

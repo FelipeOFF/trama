@@ -379,6 +379,8 @@ pub fn resource_links(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Attached {
     pub content: Vec<ContentBlock>,
+    /// Os ambientes citados, na ordem em que aparecem e sem repetição.
+    pub environments: Vec<TurnEnvironment>,
     /// Os blocos como a pessoa os escreveu, antes dos links.
     typed: Vec<ContentBlock>,
 }
@@ -407,6 +409,7 @@ pub async fn attached(
     let references = resolve(inner, checkout, place, content).await?;
     let mut prompt = Attached {
         content: references.content,
+        environments: references.environments,
         typed,
     };
     let servers = Box::pin(attach(inner, thread, places, &mut prompt.content)).await?;

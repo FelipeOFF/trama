@@ -15,6 +15,7 @@ mod claude_agent_real;
 mod claude_agent_requests;
 mod declared_agent;
 mod environment_connections;
+mod environment_preflight;
 mod environments;
 mod hook_sources;
 mod hooks;
