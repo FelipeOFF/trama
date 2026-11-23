@@ -32,6 +32,7 @@ mod thread_metadata;
 mod thread_settings;
 mod threads;
 mod tool_outputs;
+mod turn_checkout_threads;
 mod turn_environments;
 mod turn_writes;
 mod turns;

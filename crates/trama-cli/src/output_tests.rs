@@ -13,7 +13,7 @@ use trama_core::{
 
 use trama_core::CheckoutId;
 use trama_core::external::{ExternalContent, ExternalEvent, MessageKind, Patch, ToolCallPatch};
-use trama_runtime::{SyncWarning, TurnEvent};
+use trama_runtime::{CheckoutThread, SyncWarning, TurnEvent};
 
 use super::{CANCELLED, COMPLETED, FAILED, Output, QueuedFlags, status};
 
@@ -652,5 +652,53 @@ fn a_settings_change_in_a_claude_code_file_names_the_scope_of_the_file() {
          {\"command\":\"docs\"}\n\
          · settings: mcpServers.docs mudou no arquivo local do Claude Code \
          /ws/.claude/settings.local.json: {\"command\":\"docs\"}\n"
+    );
+}
+
+fn working(id: &str, title: Option<&str>, remotes: &[&str]) -> CheckoutThread {
+    CheckoutThread {
+        thread: id.parse().unwrap(),
+        title: title.map(str::to_owned),
+        same_folder: remotes.is_empty(),
+        remotes: remotes.iter().map(|name| (*name).to_owned()).collect(),
+    }
+}
+
+#[test]
+fn the_threads_of_the_checkout_show_up_to_four_with_title_and_short_id_and_then_how_many_more() {
+    let mut output = output(false);
+    let ids = [
+        "0f1e2d3c-4b5a-4978-8695-a4b3c2d1e0f9",
+        "1a2b3c4d-5e6f-4a8b-9c0d-1e2f3a4b5c6d",
+        "2b3c4d5e-6f7a-4b9c-8d1e-2f3a4b5c6d7e",
+        "3c4d5e6f-7a8b-4c0d-9e2f-3a4b5c6d7e8f",
+        "4d5e6f7a-8b9c-4d1e-8f3a-4b5c6d7e8f9a",
+        "5e6f7a8b-9c0d-4e2f-9a4b-5c6d7e8f9a0b",
+    ];
+
+    output.event(&text("Lendo"));
+    output.event(&TurnEvent::CheckoutThreads {
+        threads: vec![
+            working(ids[0], Some("Refatora o parser"), &[]),
+            working(ids[1], None, &["vps", "outra"]),
+            working(ids[2], Some("c"), &[]),
+            working(ids[3], Some("d"), &[]),
+        ],
+    });
+    output.event(&TurnEvent::CheckoutThreads {
+        threads: ids.iter().map(|id| working(id, Some("t"), &[])).collect(),
+    });
+    output.event(&TurnEvent::CheckoutThreads {
+        threads: Vec::new(),
+    });
+
+    assert_eq!(
+        shown(&output).1,
+        "· aviso: outras threads têm turno aberto neste checkout e as mudanças podem se cruzar: \
+         \"Refatora o parser\" (0f1e2d3c), sem título (1a2b3c4d) em @vps e @outra, \"c\" \
+         (2b3c4d5e), \"d\" (3c4d5e6f)\n\
+         · aviso: outras threads têm turno aberto neste checkout e as mudanças podem se cruzar: \
+         \"t\" (0f1e2d3c), \"t\" (1a2b3c4d), \"t\" (2b3c4d5e), \"t\" (3c4d5e6f) e mais 2\n\
+         · aviso: nenhuma outra thread tem turno aberto neste checkout agora\n"
     );
 }

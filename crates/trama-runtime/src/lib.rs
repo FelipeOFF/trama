@@ -133,6 +133,7 @@ pub mod auth;
 mod auxiliary;
 mod bridge;
 mod cache_break;
+mod checkout_threads;
 mod children;
 mod claude_agent;
 mod claude_overlay;
@@ -245,7 +246,7 @@ pub use trama_acp::{
     PermissionOption, PermissionRequest, PermissionSubject, ReplyError, RequestId,
 };
 pub use trama_core::{CompactionMethod, ThreadMetadata};
-pub use trama_db::{OpenWarning, Opened, SyncWarning, Transcript, TurnRecord};
+pub use trama_db::{CheckoutThread, OpenWarning, Opened, SyncWarning, Transcript, TurnRecord};
 pub use trama_extensions::{Catalog as SkillCatalog, Skill, SkillProblem, SkillSource};
 pub use trama_extensions::{
     Headers as McpHeaders, HookCatalog, HookOrigin, McpEndpoint, McpOrigin, McpServer, Plugin,

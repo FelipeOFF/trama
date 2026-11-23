@@ -14,6 +14,7 @@ mod auth;
 mod auxiliary_usage;
 mod cache_aware_compaction;
 mod cache_break;
+mod checkout_threads;
 mod claude_agent;
 mod claude_agent_children;
 mod claude_agent_lease;

@@ -17,6 +17,7 @@ use trama_db::TurnReply;
 use trama_llm::{CancellationToken, Failure, Outcome, Request};
 
 use crate::cache_break;
+use crate::checkout_threads;
 use crate::compaction::{CompactionSettings, Compactor, Prepared, View};
 use crate::environments::{self, TurnEnvironments};
 use crate::hooks;
@@ -337,7 +338,7 @@ async fn ending(
 /// `PostModelSwitch` de um modelo novo (I43), grava o que os hooks em segundo plano deixaram e
 /// acrescenta ao JSONL da thread o que ela gravou até aqui (I20). Depois de uma compactação da
 /// thread na rodada anterior, reenvia o bloco de ambientes, que o marcador pode ter tirado do
-/// contexto do modelo (J48).
+/// contexto do modelo (J48). Toda rodada confere as outras threads do checkout (#127).
 async fn begin_round(
     context: &mut TurnContext,
     model: &mut TurnModel,
@@ -354,6 +355,7 @@ async fn begin_round(
     } else if after_compaction {
         environments::after_compaction(context).await?;
     }
+    checkout_threads::round(context, after_compaction && !opening).await?;
     hooks::deliver_later(context).await?;
     transcript::sync(&context.inner, context.turn.thread_id).await;
     Ok(())
