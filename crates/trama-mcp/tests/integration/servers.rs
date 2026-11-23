@@ -425,7 +425,7 @@ async fn the_prompt_names_ten_servers_and_counts_the_rest() {
     let (servers, _checkout) = servers(&refs, Timeouts::default());
 
     let found = trama_mcp::search(&servers, "", Some("s01")).await.unwrap();
-    let section = trama_mcp::prompt_section(&servers);
+    let section = trama_mcp::prompt_section(&servers.names());
 
     assert!(
         found.ends_with(

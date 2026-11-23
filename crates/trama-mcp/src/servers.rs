@@ -101,6 +101,11 @@ impl Servers {
         lock(&self.entries).is_empty()
     }
 
+    /// Os nomes dos servidores declarados, em ordem de nome, sem olhar o estado deles.
+    pub fn names(&self) -> Vec<String> {
+        lock(&self.entries).keys().cloned().collect()
+    }
+
     /// Os tempos que valem agora.
     pub fn timeouts(&self) -> Timeouts {
         *lock(&self.timeouts)
