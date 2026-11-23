@@ -511,28 +511,58 @@ async fn a_marker_without_match_fails_the_edit_and_writes_nothing() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_patch_restores_context_and_removed_lines_as_old_text_and_added_lines_as_new_text() {
+async fn the_patch_restores_the_old_side_and_numbers_the_new_side_over_context_and_added_lines() {
     let project = Project::new().await;
     project.file(
         "config.txt",
         &format!("topo\num: {FIRST}\ndois: {SECOND}\nfim\n"),
     );
 
+    // O lado novo é ` um:`, `+dois: trocado` e `+dois de novo:`: o contexto conta como o primeiro
+    // marcador dele, e o acrescentado é o segundo.
     let answer = project
         .patch(
             "*** Begin Patch\n*** Update File: config.txt\n@@ topo\n um: [redacted:API_TOKEN]\n\
-             -dois: [redacted:API_TOKEN]\n+dois: trocado\n+um de novo: [redacted:API_TOKEN]\n\
-             +dois de novo: [redacted:API_TOKEN]\n fim\n*** End Patch",
+             -dois: [redacted:API_TOKEN]\n+dois: trocado\n+dois de novo: [redacted:API_TOKEN]\n fim\n\
+             *** End Patch",
         )
         .await;
 
     answer.assert_ok();
     assert_eq!(
         project.read("config.txt"),
-        format!(
-            "topo\num: {FIRST}\ndois: trocado\num de novo: {FIRST}\ndois de novo: {SECOND}\nfim\n"
-        )
+        format!("topo\num: {FIRST}\ndois: trocado\ndois de novo: {SECOND}\nfim\n")
     );
+}
+
+/// Copiar a linha de um `API_TOKEN` grava o mesmo valor pelo `edit_file` e pelo `apply_patch`
+/// (J55): o lado novo numera os marcadores sobre o texto novo inteiro, com a linha mantida.
+#[tokio::test(flavor = "multi_thread")]
+async fn copying_a_line_with_a_marker_writes_the_same_value_in_both_tools() {
+    let original = format!("A=1\nAPI_TOKEN={FIRST}\nB=2\nAPI_TOKEN={SECOND}\n");
+    let expected = format!("A=1\nAPI_TOKEN={FIRST}\nCOPY={SECOND}\nB=2\nAPI_TOKEN={SECOND}\n");
+    let edited = Project::new().await;
+    edited.file("config.txt", &original);
+    let patched = Project::new().await;
+    patched.file("config.txt", &original);
+
+    let by_edit = edited
+        .edit(json!({ "path": "config.txt", "edits": [edit(
+            "A=1\nAPI_TOKEN=[redacted:API_TOKEN]\n",
+            "A=1\nAPI_TOKEN=[redacted:API_TOKEN]\nCOPY=[redacted:API_TOKEN]\n",
+        )] }))
+        .await;
+    let by_patch = patched
+        .patch(
+            "*** Begin Patch\n*** Update File: config.txt\n A=1\n API_TOKEN=[redacted:API_TOKEN]\n\
+             +COPY=[redacted:API_TOKEN]\n*** End Patch",
+        )
+        .await;
+
+    by_edit.assert_ok();
+    by_patch.assert_ok();
+    assert_eq!(edited.read("config.txt"), expected);
+    assert_eq!(patched.read("config.txt"), expected);
 }
 
 #[tokio::test(flavor = "multi_thread")]

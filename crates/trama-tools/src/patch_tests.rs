@@ -83,6 +83,25 @@ fn a_chunk_without_a_header_and_an_empty_line_count_as_context() {
 }
 
 #[test]
+fn a_context_line_that_maps_differently_on_each_side_leaves_and_comes_back() {
+    let chunks = update(" a\n-b\n+c\n");
+
+    let mapped = chunks[0]
+        .mapped::<()>(
+            |line| Ok(line.replace('a', "antigo")),
+            |line| Ok(line.replace('a', "novo")),
+        )
+        .unwrap();
+
+    assert_eq!(mapped.old, ["antigo", "b"]);
+    assert_eq!(mapped.new, ["novo", "c"]);
+    assert_eq!(
+        mapped.kinds,
+        [Kind::Removed, Kind::Added, Kind::Removed, Kind::Added]
+    );
+}
+
+#[test]
 fn a_chunk_that_ends_the_file_only_matches_at_the_end() {
     let chunks = update("@@\n x\n+fim\n*** End of File\n");
 

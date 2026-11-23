@@ -67,8 +67,10 @@ pub enum Kind {
 
 impl Chunk {
     /// O trecho com o texto de cada linha trocado: o `@@` e as linhas de contexto e as que saem
-    /// por `old`, nessa ordem, e as que entram por `new`. Uma linha trocada por um texto com
-    /// quebras vira várias linhas do mesmo tipo.
+    /// por `old`, o lado antigo, e as linhas de contexto e as que entram por `new`, o lado novo,
+    /// cada lado na ordem do patch (J55). Uma linha de contexto que fica diferente nos dois lados
+    /// vira a que sai e a que entra. Uma linha trocada por um texto com quebras vira várias linhas
+    /// do mesmo tipo.
     pub fn mapped<E>(
         &self,
         mut old: impl FnMut(&str) -> Result<String, E>,
@@ -82,19 +84,35 @@ impl Chunk {
         };
         let (mut removed, mut added) = (self.old.iter(), self.new.iter());
         for &kind in &self.kinds {
-            let text = match kind {
+            match kind {
                 Kind::Context => {
-                    added.next();
-                    old(removed.next().map_or("", String::as_str))?
+                    let before = old(removed.next().map_or("", String::as_str))?;
+                    let after = new(added.next().map_or("", String::as_str))?;
+                    if before == after {
+                        mapped.push_text(Kind::Context, &before);
+                    } else {
+                        mapped.push_text(Kind::Removed, &before);
+                        mapped.push_text(Kind::Added, &after);
+                    }
                 }
-                Kind::Removed => old(removed.next().map_or("", String::as_str))?,
-                Kind::Added => new(added.next().map_or("", String::as_str))?,
-            };
-            for line in text.split('\n') {
-                mapped.push(kind, line.strip_suffix('\r').unwrap_or(line));
+                Kind::Removed => {
+                    let text = old(removed.next().map_or("", String::as_str))?;
+                    mapped.push_text(kind, &text);
+                }
+                Kind::Added => {
+                    let text = new(added.next().map_or("", String::as_str))?;
+                    mapped.push_text(kind, &text);
+                }
             }
         }
         Ok(mapped)
+    }
+
+    /// Acrescenta as linhas do texto, todas do mesmo tipo.
+    fn push_text(&mut self, kind: Kind, text: &str) {
+        for line in text.split('\n') {
+            self.push(kind, line.strip_suffix('\r').unwrap_or(line));
+        }
     }
 
     fn push(&mut self, kind: Kind, line: &str) {

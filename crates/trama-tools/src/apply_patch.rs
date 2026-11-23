@@ -221,8 +221,9 @@ fn added(context: &Context, path: &str, lines: &[String]) -> Result<Change, Stri
 }
 
 /// Os trechos com os marcadores trocados pelos valores que eles escondem no arquivo (J38): o `@@`
-/// e as linhas de contexto e as que saem como o trecho antigo, e as que entram como o texto novo,
-/// cada lado de cada trecho numerado do primeiro. Cada trecho tem uma forma para cada posição em
+/// e as linhas de contexto e as que saem como o trecho antigo, e as linhas de contexto e as que
+/// entram como o texto novo, como o `new_string` do `edit_file`, cada lado de cada trecho
+/// numerado do primeiro. Cada trecho tem uma forma para cada posição em
 /// que os marcadores do trecho antigo podem cair (J55), com o texto novo seguindo a escolha dela.
 fn restored(
     markers: &Markers<'_>,
