@@ -142,6 +142,8 @@ struct Notices {
     /// Se o agente recebeu alguma linha de uso alto que não foi desfeita.
     warned: bool,
     pending: Option<Pending>,
+    /// As mudanças de nível que o transcript do turno ainda não gravou.
+    records: Vec<MachineLoad>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -162,6 +164,7 @@ impl MachineNotices {
             return;
         }
         let mut state = self.state();
+        state.records.push(load.clone());
         if load.is_normal() {
             if state.believed.take().is_some() {
                 state.pending = state.warned.then_some(Pending::Normal);
@@ -170,6 +173,11 @@ impl MachineNotices {
             state.believed = Some(load.clone());
             state.pending = Some(Pending::Load(load.clone()));
         }
+    }
+
+    /// As mudanças de nível que o transcript ainda não gravou.
+    fn take_records(&self) -> Vec<MachineLoad> {
+        std::mem::take(&mut self.state().records)
     }
 
     /// A linha para o agente, se há uma que ele ainda não recebeu.
@@ -335,12 +343,31 @@ async fn sample(inner: &Arc<Inner>, settings: &MachineSettings) {
 }
 
 /// Grava, antes do request da rodada, a linha que o agente ainda não recebeu, numa mensagem
-/// `user` no fim do contexto (K28).
+/// `user` no fim do contexto (K28), com as mudanças de nível que o transcript ainda não tem, em
+/// blocos que o modelo não lê.
 pub async fn deliver(context: &TurnContext) -> Result<(), RuntimeError> {
-    let Some(line) = context.machine.take_line() else {
+    let line = context.machine.take_line();
+    record(context, line).await
+}
+
+/// Grava no transcript as mudanças de nível que ele ainda não tem, depois de `line`, se há uma.
+pub async fn record(context: &TurnContext, line: Option<String>) -> Result<(), RuntimeError> {
+    let content: Vec<ContentBlock> = line
+        .map(|text| ContentBlock::Text { text })
+        .into_iter()
+        .chain(
+            context
+                .machine
+                .notices
+                .take_records()
+                .into_iter()
+                .map(ContentBlock::Machine),
+        )
+        .collect();
+    if content.is_empty() {
         return Ok(());
-    };
-    crate::turn_end::append(context, Role::User, vec![ContentBlock::Text { text: line }]).await
+    }
+    crate::turn_end::append(context, Role::User, content).await
 }
 
 /// A linha `<machine-load>` para o agente.

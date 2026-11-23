@@ -108,6 +108,21 @@ impl Machine {
         }
     }
 
+    /// As mudanças de nível que o transcript guardou para a pessoa.
+    fn records(&self, thread: ThreadId) -> Vec<MachineLoad> {
+        let transcript = self.env.other_connection().load_transcript(thread).unwrap();
+        transcript
+            .turns
+            .iter()
+            .flat_map(|record| &record.messages)
+            .flat_map(|message| &message.content)
+            .filter_map(|block| match block {
+                ContentBlock::Machine(load) => Some(load.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
     fn transcript_texts(&self, thread: ThreadId) -> Vec<(Role, String)> {
         let transcript = self.env.other_connection().load_transcript(thread).unwrap();
         transcript
@@ -215,7 +230,21 @@ async fn the_line_rides_the_next_tool_result_once_comes_back_when_worse_and_then
             format!("     1\ta\n\n\n{UNDER_LOAD}").as_str(),
             format!("     1\ta\n\n\n{NORMAL}").as_str(),
         ]
-    ); // A linha entra no fim do contexto: o prefixo de cada request segue o do anterior.
+    );
+    // A pessoa tem cada mudança de nível no transcript, uma vez.
+    let normal = MachineLoad {
+        resources: Vec::new(),
+        ..memory(LoadLevel::Ok, 0)
+    };
+    assert_eq!(
+        machine.records(outcome.turn.thread_id),
+        vec![
+            memory(LoadLevel::Near, 87),
+            memory(LoadLevel::Above, 91),
+            normal
+        ]
+    );
+    // A linha entra no fim do contexto: o prefixo de cada request segue o do anterior.
     let messages: Vec<Vec<serde_json::Value>> = machine
         .server
         .requests()
@@ -256,6 +285,7 @@ async fn below_the_limit_nothing_reaches_the_model_and_no_event_leaves() {
         .map(|request| String::from_utf8_lossy(&request.body).into_owned())
         .collect();
     assert!(bodies.iter().all(|body| !body.contains("machine-load")));
+    assert!(machine.records(outcome.turn.thread_id).is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread")]

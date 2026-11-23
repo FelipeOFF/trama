@@ -190,7 +190,8 @@ fn blocks(content: &[ContentBlock], cwd: &Path) -> Vec<Value> {
             ContentBlock::External(_)
             | ContentBlock::Hook(_)
             | ContentBlock::Settings(_)
-            | ContentBlock::Cache(_) => None,
+            | ContentBlock::Cache(_)
+            | ContentBlock::Machine(_) => None,
         })
         .collect()
 }

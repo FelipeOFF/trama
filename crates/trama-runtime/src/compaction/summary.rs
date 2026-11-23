@@ -240,7 +240,8 @@ fn transcript_text(messages: &[Message]) -> String {
                 | ContentBlock::External(_)
                 | ContentBlock::Hook(_)
                 | ContentBlock::Settings(_)
-                | ContentBlock::Cache(_) => {}
+                | ContentBlock::Cache(_)
+                | ContentBlock::Machine(_) => {}
             }
         }
     }

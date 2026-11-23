@@ -114,7 +114,7 @@ fn content_stored_as_a_bare_v1_list_reads_as_the_current_version_with_the_same_b
         ]
     );
     let (version, json) = encode(&decoded.value).unwrap();
-    assert_eq!(version, 7);
+    assert_eq!(version, 8);
     assert!(json.starts_with(r#"{"blocks":[{"type":"text""#));
 }
 
@@ -251,7 +251,7 @@ fn content_stored_at_v3_reads_at_the_current_version_with_the_same_blocks() {
             },
         ]
     );
-    assert_eq!(encode(&decoded.value).unwrap(), (7, v3.to_owned()));
+    assert_eq!(encode(&decoded.value).unwrap(), (8, v3.to_owned()));
 }
 
 #[test]
@@ -433,5 +433,26 @@ fn a_cache_event_comes_back_through_storage_and_v6_content_reads_at_the_current_
     let v6 = r#"{"blocks":[{"type":"text","text":"li o main"}]}"#;
     let decoded = decode::<MessageContent>(6, v6).unwrap();
     assert_eq!(decoded.evolved_from, Some(6));
-    assert_eq!(encode(&decoded.value).unwrap(), (7, v6.to_owned()));
+    assert_eq!(encode(&decoded.value).unwrap(), (8, v6.to_owned()));
+}
+
+#[test]
+fn a_machine_load_comes_back_through_storage_and_v7_content_reads_at_the_current_version() {
+    let blocks = [ContentBlock::Machine(crate::MachineLoad {
+        resources: vec![crate::ResourceLoad {
+            resource: crate::MachineResource::Disk,
+            level: crate::LoadLevel::Near,
+            value: 23,
+            limit: 20,
+        }],
+        turns_open: 2,
+        cores: 8,
+    })];
+    assert_eq!(stored_and_read(&blocks), blocks);
+    assert!(!blocks[0].reaches_model());
+
+    let v7 = r#"{"blocks":[{"type":"text","text":"li o main"}]}"#;
+    let decoded = decode::<MessageContent>(7, v7).unwrap();
+    assert_eq!(decoded.evolved_from, Some(7));
+    assert_eq!(encode(&decoded.value).unwrap(), (8, v7.to_owned()));
 }

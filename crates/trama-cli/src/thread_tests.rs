@@ -428,3 +428,25 @@ fn a_cache_event_shows_in_one_labelled_line() {
         "{text}"
     );
 }
+
+#[test]
+fn a_machine_load_change_shows_in_one_labelled_line() {
+    let load = ContentBlock::Machine(trama_core::MachineLoad {
+        resources: vec![trama_core::ResourceLoad {
+            resource: trama_core::MachineResource::Memory,
+            level: trama_core::LoadLevel::Above,
+            value: 91,
+            limit: 90,
+        }],
+        turns_open: 3,
+        cores: 8,
+    });
+    let shown = transcript(TurnState::Streaming, vec![(Role::User, vec![load])]);
+
+    let text = transcript_text(&shown, None);
+
+    assert!(
+        text.ends_with("pessoa:\n[máquina: memória 91% (teto 90%), 3 turnos abertos]\n"),
+        "{text}"
+    );
+}

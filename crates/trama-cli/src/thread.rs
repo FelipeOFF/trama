@@ -418,6 +418,7 @@ fn block_text(block: &ContentBlock) -> Option<String> {
             .collect::<Vec<_>>()
             .join("\n"),
         ContentBlock::Cache(event) => format!("[{}]", crate::cache_event::describe(event)),
+        ContentBlock::Machine(load) => format!("[{}]", crate::machine_load::describe(load)),
         ContentBlock::External(_) => return None,
     };
     Some(text)
