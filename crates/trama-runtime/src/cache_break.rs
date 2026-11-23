@@ -8,7 +8,7 @@
 //! guardam impressão e não servem de anterior.
 
 use trama_core::{
-    CacheHistory, CacheRequest, CacheTtl, ContentBlock, NamedHash, Role, Timestamp, TokenUsage,
+    CacheHistory, CacheRequest, ContentBlock, NamedHash, Role, Timestamp, TokenUsage,
 };
 use trama_db::CacheStamp;
 use trama_llm::Request;
@@ -20,36 +20,22 @@ use crate::turn_end;
 use crate::usage::bare_model;
 use crate::{RuntimeError, TurnEvent};
 
-/// A impressão do request de uma rodada e o TTL que ele pediu.
-#[derive(Debug, Clone)]
-pub struct RoundPrint {
-    pub stamp: CacheStamp,
-    ttl: Option<CacheTtl>,
-}
-
-impl RoundPrint {
-    /// A impressão do `request` da rodada, com as seções do system prompt e as compactações que a
-    /// thread tinha.
-    pub fn of(
-        context: &TurnContext,
-        model: &TurnModel,
-        request: &Request,
-        system: &[NamedHash],
-        compactions: u32,
-    ) -> Self {
-        let print = trama_llm::cache_print(request, system.to_vec(), model.effort, compactions);
-        let explicit_marker = providers::explicit_cache_marker(
+/// A impressão do `request` da rodada, com as seções do system prompt e as compactações que a
+/// thread tinha, e se ele levava um marcador explícito. O TTL que ele pediu fica na impressão.
+pub fn stamp_of(
+    context: &TurnContext,
+    model: &TurnModel,
+    request: &Request,
+    system: &[NamedHash],
+    compactions: u32,
+) -> CacheStamp {
+    CacheStamp {
+        print: trama_llm::cache_print(request, system.to_vec(), model.effort, compactions),
+        explicit_marker: providers::explicit_cache_marker(
             &context.turn.model.provider_id,
             &model.model,
             request.prompt_cache,
-        );
-        Self {
-            stamp: CacheStamp {
-                print,
-                explicit_marker,
-            },
-            ttl: request.prompt_cache.map(|cache| cache.ttl),
-        }
+        ),
     }
 }
 
@@ -65,24 +51,24 @@ pub async fn history(context: &TurnContext) -> Result<Option<CacheHistory>, Runt
         .await
 }
 
-/// Compara a tentativa que valeu da rodada, a última medida, com o histórico: o evento entra no
-/// transcript, num bloco que o modelo não lê, e a quebra certa sai para quem acompanha o turno.
+/// Compara a tentativa que valeu da rodada com o histórico: o evento entra no transcript, num
+/// bloco que o modelo não lê, e a quebra certa sai para quem acompanha o turno. Sem o uso da
+/// tentativa que valeu, não compara: o de uma tentativa descartada não é o do request (#111).
 pub async fn check(
     context: &TurnContext,
     history: Option<CacheHistory>,
-    print: RoundPrint,
+    stamp: CacheStamp,
     started_at: Timestamp,
-    attempts: &[TokenUsage],
+    valid_attempt: Option<TokenUsage>,
 ) -> Result<(), RuntimeError> {
-    let (Some(history), Some(usage)) = (history, attempts.last()) else {
+    let (Some(history), Some(usage)) = (history, valid_attempt) else {
         return Ok(());
     };
     let current = CacheRequest {
-        print: print.stamp.print,
-        explicit_marker: print.stamp.explicit_marker,
-        ttl: print.ttl,
+        print: stamp.print,
+        explicit_marker: stamp.explicit_marker,
         started_at,
-        usage: *usage,
+        usage,
     };
     let Some(detected) = trama_core::cache::detect(&current, &history) else {
         return Ok(());

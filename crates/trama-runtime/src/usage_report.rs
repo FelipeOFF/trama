@@ -10,14 +10,11 @@ use trama_db::{DailyUsage, ThreadUsage};
 use trama_llm::pricing::{Rates, canonical_model};
 
 use crate::RuntimeError;
-use crate::agents;
 use crate::pricing::lookup;
+use crate::providers;
 use crate::runtime::Runtime;
 use crate::settings::Settings;
-use crate::usage::{RETENTION_SETTING, UsageGaps, first_kept_day, local_day};
-
-/// Os providers de acesso por assinatura, em que o custo é o equivalente em API (J22).
-const SUBSCRIPTIONS: [&str; 4] = ["chatgpt", "copilot", "grok", "opencode-go"];
+use crate::usage::{UsageGaps, day_start, first_kept_day, local_day, period_start, recorded_since};
 
 /// Como o relatório agrupa as linhas.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,12 +46,18 @@ impl UsageGrouping {
     }
 }
 
-/// A qualidade de um custo.
+/// A qualidade de um custo. Um valor pode ter mais de uma: o equivalente em API de uma
+/// assinatura é também uma estimativa, e um override sem `since` marca o preço das settings por
+/// cima de qualquer outra.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum CostQuality {
     /// Calculado pelo preço embutido ou por um override com `since`.
     Calculated,
-    /// O equivalente em API de um provider por assinatura.
+    /// O equivalente em API do uso de um provider por assinatura (J22), sempre junto da
+    /// estimativa.
+    ApiEquivalent,
+    /// Uma estimativa: o equivalente em API de uma assinatura, ou os tokens de um agente ACP com a
+    /// gravação de cache presumida em 5 min (J41).
     Estimate,
     /// Pelo override das settings sem `since`, que vale para todo o histórico.
     SettingsPrice,
@@ -67,15 +70,17 @@ impl CostQuality {
         match self {
             Self::Calculated => "calculated",
             Self::Estimate => "estimate",
+            Self::ApiEquivalent => "api_equivalent",
             Self::SettingsPrice => "settings_price",
             Self::AgentReported => "agent_reported",
         }
     }
 }
 
-/// O custo numa moeda, com as qualidades dos valores que entraram nele.
+/// O custo do período numa moeda, com as qualidades dos valores que entraram nele. Distinto do
+/// `trama_core::external::Cost`, o acumulado que um agente informa.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Cost {
+pub struct PeriodCost {
     pub currency: String,
     pub amount: f64,
     pub qualities: BTreeSet<CostQuality>,
@@ -88,7 +93,7 @@ pub struct UsageTotals {
     /// Os tokens, com a gravação de cache nas duas parcelas.
     pub usage: TokenUsage,
     /// O custo de cada moeda, pela ordem da moeda.
-    pub costs: Vec<Cost>,
+    pub costs: Vec<PeriodCost>,
     /// Os requests de modelos sem preço, fora do custo.
     pub unpriced_requests: u64,
     /// Os requests cuja faixa não tem preço e que saíram pelo preço `standard`.
@@ -156,11 +161,11 @@ impl Default for UsageTotals {
 enum RowCost {
     /// O que o agente informou, na moeda dele: cobre os tokens da linha.
     Reported { currency: String, amount: f64 },
-    /// Pelo preço, na moeda dele, com a qualidade e se a faixa é aproximada.
+    /// Pelo preço, na moeda dele, com as qualidades e se a faixa é aproximada.
     Priced {
         rates: Rates,
         currency: String,
-        quality: CostQuality,
+        qualities: BTreeSet<CostQuality>,
         approximate: bool,
     },
     /// Sem preço.
@@ -171,18 +176,21 @@ impl UsageTotals {
     fn add(&mut self, row: &DailyUsage, priced: &RowCost) {
         self.requests = self.requests.saturating_add(row.request_count);
         self.usage = self.usage.plus(row.usage);
-        let (amount, currency, quality) = match priced {
+        match priced {
             RowCost::Unpriced => {
                 self.unpriced_requests = self.unpriced_requests.saturating_add(row.request_count);
-                return;
             }
             RowCost::Reported { currency, amount } => {
-                (*amount, currency.as_str(), CostQuality::AgentReported)
+                self.add_cost(
+                    currency,
+                    *amount,
+                    &BTreeSet::from([CostQuality::AgentReported]),
+                );
             }
             RowCost::Priced {
                 rates,
                 currency,
-                quality,
+                qualities,
                 approximate,
             } => {
                 if *approximate {
@@ -190,21 +198,20 @@ impl UsageTotals {
                         .approximate_tier_requests
                         .saturating_add(row.request_count);
                 }
-                (cost(&row.usage, rates), currency.as_str(), *quality)
+                self.add_cost(currency, cost(&row.usage, rates), qualities);
             }
-        };
-        self.add_cost(currency, amount, quality);
+        }
     }
 
-    fn add_cost(&mut self, currency: &str, amount: f64, quality: CostQuality) {
+    fn add_cost(&mut self, currency: &str, amount: f64, qualities: &BTreeSet<CostQuality>) {
         if let Some(cost) = self.costs.iter_mut().find(|cost| cost.currency == currency) {
             cost.amount += amount;
-            cost.qualities.insert(quality);
+            cost.qualities.extend(qualities);
         } else {
-            self.costs.push(Cost {
+            self.costs.push(PeriodCost {
                 currency: currency.to_owned(),
                 amount,
-                qualities: BTreeSet::from([quality]),
+                qualities: qualities.clone(),
             });
             self.costs.sort_by(|a, b| a.currency.cmp(&b.currency));
         }
@@ -252,20 +259,34 @@ fn priced(settings: &Settings, row: &DailyUsage) -> RowCost {
         return RowCost::Unpriced;
     };
     let (rates, approximate) = price.rates_of(row.pricing_tier);
-    let agent = agents::external(settings, &row.access_provider).unwrap_or(false);
-    let quality = if agent || SUBSCRIPTIONS.contains(&row.access_provider.as_str()) {
-        CostQuality::Estimate
-    } else if price.rewrites_history() {
-        CostQuality::SettingsPrice
-    } else {
-        CostQuality::Calculated
-    };
     RowCost::Priced {
         rates,
+        qualities: qualities(row, price.rewrites_history()),
         currency: price.currency,
-        quality,
         approximate,
     }
+}
+
+/// As qualidades do custo de uma linha pelo preço: o equivalente em API de uma assinatura, a
+/// estimativa dos tokens de um agente ACP e o preço das settings que vale para todo o histórico
+/// (J22, J41, J45); sem nenhuma delas, calculado.
+fn qualities(row: &DailyUsage, rewrites_history: bool) -> BTreeSet<CostQuality> {
+    let mut qualities = BTreeSet::new();
+    if providers::is_subscription(&row.access_provider) {
+        qualities.extend([CostQuality::ApiEquivalent, CostQuality::Estimate]);
+    }
+    // A marca vem do registro: um agente declarado só no workspace, ou já fora das settings,
+    // continua sendo um agente.
+    if row.acp_agent {
+        qualities.insert(CostQuality::Estimate);
+    }
+    if rewrites_history {
+        qualities.insert(CostQuality::SettingsPrice);
+    }
+    if qualities.is_empty() {
+        qualities.insert(CostQuality::Calculated);
+    }
+    qualities
 }
 
 /// O modelo do vendor da linha, como `anthropic/claude-opus-5-5`.
@@ -283,7 +304,9 @@ fn key(row: &DailyUsage, by: UsageGrouping) -> String {
         UsageGrouping::Day => row.local_day.clone(),
         UsageGrouping::Model => vendor_model(row),
         UsageGrouping::Provider => row.access_provider.clone(),
-        UsageGrouping::Purpose | UsageGrouping::Thread => row.purpose.as_str().to_owned(),
+        UsageGrouping::Purpose => row.purpose.as_str().to_owned(),
+        // A visão por thread agrupa as linhas de cada thread em [`by_thread`], pela thread.
+        UsageGrouping::Thread => unreachable!("a visão por thread não agrupa a tabela diária"),
         UsageGrouping::ModelPurpose => {
             format!("{} ({})", vendor_model(row), row.purpose.as_str())
         }
@@ -345,6 +368,15 @@ fn grouped(settings: &Settings, rows: &[DailyUsage], by: UsageGrouping) -> (Grou
     (groups, total)
 }
 
+/// O total das linhas, sem grupos.
+fn totals(settings: &Settings, rows: &[DailyUsage]) -> UsageTotals {
+    let mut total = UsageTotals::default();
+    for row in rows {
+        total.add(row, &priced(settings, row));
+    }
+    total
+}
+
 /// Os grupos por thread das linhas de cada thread.
 fn by_thread(settings: &Settings, rows: &[ThreadUsage]) -> Groups {
     let mut groups = Groups::default();
@@ -367,38 +399,25 @@ impl Runtime {
     ) -> Result<UsageReport, RuntimeError> {
         let settings = self.inner.live_settings(None)?;
         let zone = self.inner.time_zone.clone();
-        let last_day = local_day(self.inner.clock.now(), &zone);
+        let now = self.inner.clock.now();
+        let last_day = local_day(now, &zone);
         let first_day = first_kept_day(&last_day, days);
+        let start = period_start(now, &zone, days);
         let from = first_day.clone();
-        let (rows, state) = self
+        let snapshot = self
             .inner
             .db
-            .run(move |db| Ok((db.daily_usage_from(&from)?, db.usage_state()?)))
+            .run(move |db| db.usage_snapshot(&from, start, by == UsageGrouping::Thread))
             .await?;
-        let gaps = self.usage_gaps(days).await?;
-        let tracked = local_day(state.tracking_since, &zone);
-        let retention = settings
-            .get::<u32>(RETENTION_SETTING)
-            .ok()
-            .flatten()
-            .filter(|days| *days > 0)
-            .map(|days| first_kept_day(&last_day, days));
-        let recorded_since = retention
-            .into_iter()
-            .chain([tracked])
-            .max()
-            .unwrap_or_default();
+        let recorded_since =
+            recorded_since(&settings, snapshot.state.tracking_since, &zone, &last_day);
         let (groups, total) = if by == UsageGrouping::Thread {
-            let from = first_day.clone();
-            let threads = self
-                .inner
-                .db
-                .run(move |db| db.thread_usage_from(&from, None))
-                .await?;
-            let (_, total) = grouped(&settings, &rows, UsageGrouping::Day);
-            (by_thread(&settings, &threads), total)
+            (
+                by_thread(&settings, &snapshot.threads),
+                totals(&settings, &snapshot.daily),
+            )
         } else {
-            grouped(&settings, &rows, by)
+            grouped(&settings, &snapshot.daily, by)
         };
         Ok(UsageReport {
             by,
@@ -407,11 +426,11 @@ impl Runtime {
             incomplete: first_day < recorded_since,
             first_day,
             last_day,
-            tracking_since: state.tracking_since,
+            tracking_since: snapshot.state.tracking_since,
             recorded_since,
             groups: groups.into_groups(),
             total,
-            gaps,
+            gaps: UsageGaps::from(snapshot.gaps),
         })
     }
 
@@ -428,30 +447,27 @@ impl Runtime {
         let zone = self.inner.time_zone.clone();
         let last_day = local_day(self.inner.clock.now(), &zone);
         let period = days.map(|days| first_kept_day(&last_day, days));
-        let (rows, first_recorded, state) = self
+        let starts = zone.clone();
+        let snapshot = self
             .inner
             .db
             .run(move |db| {
-                db.thread(thread)?;
-                let first_recorded = db.first_thread_usage_day(thread)?;
-                let from = period
-                    .or_else(|| first_recorded.clone())
-                    .unwrap_or_default();
-                Ok((
-                    db.thread_usage_from(&from, Some(thread))?,
-                    first_recorded,
-                    db.usage_state()?,
-                ))
+                db.thread_usage_snapshot(thread, period.as_deref(), |first| {
+                    day_start(first, &starts)
+                })
             })
             .await?;
         let first_day = match days {
             Some(days) => first_kept_day(&last_day, days),
-            None => first_recorded.unwrap_or_else(|| last_day.clone()),
+            None => snapshot
+                .first_thread_day
+                .unwrap_or_else(|| last_day.clone()),
         };
         let days = days.unwrap_or_else(|| days_between(&first_day, &last_day));
-        let rows: Vec<DailyUsage> = rows.into_iter().map(|row| row.usage).collect();
+        let rows: Vec<DailyUsage> = snapshot.threads.into_iter().map(|row| row.usage).collect();
         let (groups, total) = grouped(&settings, &rows, UsageGrouping::ModelPurpose);
-        let recorded_since = local_day(state.tracking_since, &zone);
+        let recorded_since =
+            recorded_since(&settings, snapshot.state.tracking_since, &zone, &last_day);
         Ok(UsageReport {
             by: UsageGrouping::ModelPurpose,
             thread: Some(thread),
@@ -459,19 +475,21 @@ impl Runtime {
             incomplete: first_day < recorded_since,
             first_day,
             last_day,
-            tracking_since: state.tracking_since,
+            tracking_since: snapshot.state.tracking_since,
             recorded_since,
             groups: groups.into_groups(),
             total,
-            gaps: self.usage_gaps(days).await?,
+            gaps: UsageGaps::from(snapshot.gaps),
         })
     }
 
-    /// Apaga a tabela diária e os registros por request e recomeça o registro agora (J44).
-    pub async fn clear_usage(&self) -> Result<(), RuntimeError> {
+    /// Apaga a tabela diária, os registros por request e o custo dos turnos de agente, recomeça o
+    /// registro agora (J44) e devolve o dia local desde o qual ele registra. A base do custo
+    /// acumulado de cada sessão de agente fica.
+    pub async fn clear_usage(&self) -> Result<String, RuntimeError> {
         let now = self.inner.clock.now();
         self.inner.db.run(move |db| db.clear_usage(now)).await?;
-        Ok(())
+        Ok(local_day(now, &self.inner.time_zone))
     }
 }
 

@@ -314,7 +314,8 @@ async fn a_subscription_shows_the_api_equivalent_and_a_tier_without_price_counts
     assert!(
         shown.contains(
             "copilot (anthropic): 1 request, entrada 1000000, saída 0, cache lido 0, \
-             cache gravado 0, custo 2.000000 USD (equivalente em API, estimativa)\n"
+             cache gravado 0, custo 2.000000 USD (equivalente em API; estimativa; preço das \
+             settings)\n"
         ),
         "{shown}"
     );
@@ -419,4 +420,21 @@ async fn the_settings_check_points_the_price_and_the_usage_in_the_workspace_file
     );
     assert!(shown.contains("usage"), "{shown}");
     assert!(!shown.contains("prompt_cache"), "{shown}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn clear_succeeds_even_with_instance_settings_that_do_not_parse() {
+    let server = TestServer::start().await;
+    server.reply(answer(1000, 100));
+    let cli = Cli::new();
+    run(&cli, &server, "Oi").await;
+    std::fs::write(cli.instance().join("settings.json"), "{ quebrado").unwrap();
+
+    let cleared = usage(&cli, &server, &["clear"]).await;
+
+    assert_eq!(
+        cleared,
+        format!("uso apagado; registrado desde {}\n", day(0))
+    );
+    assert_eq!(cli.db().daily_usage().unwrap(), []);
 }

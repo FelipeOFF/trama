@@ -56,5 +56,6 @@ pub use turn::{
 };
 pub use usage::{
     AgentUsage, CacheTtl, CacheWriteSplit, ModelTokenCount, PricingTier, Purpose, TokenUsage,
+    bare_model,
 };
 pub use workspace::{Availability, Checkout, Identity, NotInCheckout, Repository, Vcs, Workspace};

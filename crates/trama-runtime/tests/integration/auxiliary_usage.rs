@@ -114,6 +114,7 @@ async fn the_title_of_a_new_thread_records_its_request_with_the_purpose_title() 
             purpose: Purpose::Title,
             pricing_tier: PricingTier::Standard,
             currency: String::new(),
+            acp_agent: false,
             request_count: 1,
             usage: plain(40, 30),
             cache_write_requests: 0,
@@ -323,7 +324,7 @@ async fn two_prompt_hooks_in_the_same_round_record_one_request_each() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_prompt_hook_of_the_first_prompt_records_before_the_thread_is_born() {
+async fn the_prompt_hook_of_the_first_prompt_records_with_the_thread_before_it_is_born() {
     let server = TestServer::start().await;
     let env = env(&server).await;
     prompt_hooks(&env, HookEvent::UserPromptSubmit, "", &["Pode? $ARGUMENTS"]);
@@ -334,8 +335,13 @@ async fn the_prompt_hook_of_the_first_prompt_records_before_the_thread_is_born()
     let thread = handle.thread();
     finish(handle).await;
 
-    // O pedido saiu antes de a thread existir: fica no dia, sem a thread.
-    assert_eq!(of(&records(&env, thread), Purpose::HookPrompt), []);
+    // O pedido saiu antes de a thread existir e guarda a thread assim mesmo, sem o turno.
+    let hooks = of(&records(&env, thread), Purpose::HookPrompt);
+    let found: Vec<_> = hooks
+        .iter()
+        .map(|record| (record.thread, record.round, record.usage))
+        .collect();
+    assert_eq!(found, [(Some(thread), None, plain(20, 2))]);
     let day = &daily(&env, Purpose::HookPrompt)[0];
     assert_eq!((day.request_count, day.usage), (1, plain(20, 2)));
 }

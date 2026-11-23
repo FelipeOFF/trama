@@ -580,3 +580,36 @@ async fn a_retry_compares_the_attempt_that_counted_and_the_event_comes_once() {
         .collect();
     assert_eq!(stamps, [true, false, true]);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_retry_whose_valid_attempt_reports_no_usage_is_not_compared() {
+    let server = TestServer::start().await;
+    server.reply(cached(0, 500));
+    // A 1a tentativa da rodada mede só a gravação e cai; a que vale termina sem informar uso.
+    server.reply(
+        Reply::sse(
+            message_start_with("msg_2", cache_usage(10, 0, 30_000, None))
+                + &block_start(0, json!({ "type": "text", "text": "" })),
+        )
+        .ending(Ending::Cut),
+    );
+    server.reply(Reply::sse(
+        message_start_with("msg_3", Value::Null)
+            + &text_block(0, &["Oi"])
+            + &common::sse(
+                "message_delta",
+                json!({
+                    "type": "message_delta",
+                    "delta": { "stop_reason": "end_turn", "stop_sequence": null },
+                }),
+            )
+            + &common::sse("message_stop", json!({ "type": "message_stop" })),
+    ));
+    let env = Env::new(&server).await;
+    let (_, first) = finish(env.start("Oi").await).await;
+    let thread = first.turn.thread_id;
+
+    again(&env, thread, Prompt::text("De novo")).await;
+
+    assert_eq!(cache_events(&env, thread), []);
+}

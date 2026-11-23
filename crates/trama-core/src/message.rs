@@ -83,6 +83,20 @@ pub enum ContentBlock {
     Cache(CacheEvent),
 }
 
+impl ContentBlock {
+    /// Se o bloco chega ao modelo: os avisos de hook, de settings e de cache são só para a pessoa.
+    pub const fn reaches_model(&self) -> bool {
+        match self {
+            Self::Hook(_) | Self::Settings(_) | Self::Cache(_) => false,
+            Self::Text { .. }
+            | Self::Thinking(_)
+            | Self::ToolUse { .. }
+            | Self::ToolResult { .. }
+            | Self::External(_) => true,
+        }
+    }
+}
+
 /// O raciocínio de um bloco, na forma da API que o produziu, com o dado que essa API exige receber
 /// de volta no turno seguinte. O dado opaco é guardado como veio, sem interpretar.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

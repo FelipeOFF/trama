@@ -4,7 +4,7 @@
 //!
 //! O schema é um JSON Schema 2020-12 restrito às palavras que o Trama confere: `type`, `enum`,
 //! `properties`, `additionalProperties`, `propertyNames`, `required`, `items`, `minimum`,
-//! `pattern`, `format` só com `regex`, `not` e `$ref` para `#/$defs/<nome>`, mais as anotações. O `pattern` usa a sintaxe do
+//! `pattern`, `format` só com `regex` ou `date`, `not` e `$ref` para `#/$defs/<nome>`, mais as anotações. O `pattern` usa a sintaxe do
 //! crate `regex` do Rust, e a anotação `x-form` diz em palavras a forma que ele pede. Um schema com outra palavra é recusado, para a conferência do Trama não divergir
 //! da de um editor. Cada objeto declara `additionalProperties`, e as chaves de primeiro nível
 //! declaram o escopo em `x-scope`: `instance`, só no arquivo da instância (H46), ou
@@ -43,6 +43,9 @@ const ANNOTATIONS: [&str; 9] = [
 
 /// O único `format` que o Trama confere: uma expressão regular que compila.
 const REGEX_FORMAT: &str = "regex";
+
+/// O `format` de uma data local `AAAA-MM-DD` que existe no calendário, como no JSON Schema.
+const DATE_FORMAT: &str = "date";
 
 /// Os tipos do JSON Schema.
 const TYPES: [&str; 7] = [
@@ -287,12 +290,16 @@ fn text_mismatch(node: &Value, text: &str) -> Option<String> {
         );
         return Some(format!("precisa {form}"));
     }
-    if node.get("format").and_then(Value::as_str) == Some(REGEX_FORMAT) {
-        return Pattern::check_regex(text)
+    match node.get("format").and_then(Value::as_str) {
+        Some(REGEX_FORMAT) => Pattern::check_regex(text)
             .err()
-            .map(|error| error.to_string());
+            .map(|error| error.to_string()),
+        Some(DATE_FORMAT) => text
+            .parse::<jiff::civil::Date>()
+            .is_err()
+            .then(|| "precisa ser uma data que existe no calendário".to_owned()),
+        _ => None,
     }
-    None
 }
 
 fn types_of(types: &Value) -> impl Iterator<Item = &str> {
@@ -512,7 +519,7 @@ fn leaf(keyword: &str, value: &Value) -> Option<bool> {
                 .as_str()
                 .is_some_and(|pattern| Regex::new(pattern).is_ok()),
         ),
-        "format" => Some(value.as_str() == Some(REGEX_FORMAT)),
+        "format" => Some(matches!(value.as_str(), Some(REGEX_FORMAT | DATE_FORMAT))),
         "required" => Some(
             value
                 .as_array()

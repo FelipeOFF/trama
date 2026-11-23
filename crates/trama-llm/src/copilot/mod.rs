@@ -252,12 +252,12 @@ impl Provider for Copilot {
 /// sai como `user`; a continuação depois de um tool result ou do assistant, o resumo e a mensagem
 /// de commit saem como `agent` (F33).
 fn intent_headers(request: &Request) -> [(&'static str, &'static str); 3] {
-    let intent = match request.intent {
+    let intent = match request.intent() {
         Intent::Conversation => "conversation-agent",
         Intent::Summary => "conversation-panel",
         Intent::CommitMessage => "conversation-other",
     };
-    let initiator = if request.intent == Intent::Conversation && answers_a_prompt(request) {
+    let initiator = if request.intent() == Intent::Conversation && answers_a_prompt(request) {
         "user"
     } else {
         "agent"

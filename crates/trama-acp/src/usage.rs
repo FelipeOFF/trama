@@ -126,7 +126,7 @@ fn models(meta: &Map<String, Value>) -> Vec<ModelTokenCount> {
             );
             continue;
         };
-        let model = bare(&item.model);
+        let model = trama_core::bare_model(&item.model);
         if model.is_empty() || model.chars().any(char::is_control) {
             continue;
         }
@@ -147,12 +147,4 @@ fn models(meta: &Map<String, Value>) -> Vec<ModelTokenCount> {
         }
     }
     models
-}
-
-/// O id do modelo sem o sufixo `[...]` final, como o `[1m]`: cortado no último `[`.
-fn bare(model: &str) -> &str {
-    match model.rfind('[') {
-        Some(start) if model.ends_with(']') => &model[..start],
-        _ => model,
-    }
 }

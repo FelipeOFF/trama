@@ -148,3 +148,21 @@ fn a_price_or_a_retention_out_of_the_form_is_refused_with_the_key() {
         ]
     );
 }
+
+#[test]
+fn a_since_that_does_not_exist_in_the_calendar_is_refused() {
+    let price = |since: &str| {
+        json!({ "models": { "a/b": { "pricing": {
+            "input": 1, "output": 1, "since": since,
+        } } } })
+    };
+
+    assert_eq!(
+        problems(price("2026-02-31"), SettingsScope::Instance),
+        [(
+            "models.a/b.pricing.since".to_owned(),
+            "precisa ser uma data que existe no calendário".to_owned()
+        )]
+    );
+    assert_eq!(problems(price("2028-02-29"), SettingsScope::Instance), []);
+}

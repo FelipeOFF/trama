@@ -6,14 +6,25 @@ use trama_core::Role;
 
 use crate::Thinking;
 
+/// O que o corpo leva além do request, pelo que o serviço aceita.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct BodyOptions {
+    /// O orçamento de raciocínio do request vai em `thinking_budget`, como no Copilot.
+    pub thinking_budget: bool,
+    /// A política de cache do request põe os marcadores ([`mark_cache`]), como no `OpenRouter`.
+    pub cache_markers: bool,
+}
+
 /// O corpo do request, em stream e pedindo o uso no fim (`include_usage`).
 ///
 /// O system prompt e as mensagens de sistema do transcript vão numa mensagem `system` no começo,
 /// nessa ordem. O raciocínio não volta: os serviços compatíveis não têm um formato comum para ele.
-/// Com `thinking_budget`, o orçamento de raciocínio do request vai em `thinking_budget`, como no
-/// Copilot. Com `cache_markers`, a política de cache do request põe os marcadores
-/// ([`mark_cache`]).
-pub(super) fn body(request: &ApiRequest, thinking_budget: bool, cache_markers: bool) -> Value {
+/// As [`BodyOptions`] do serviço decidem o orçamento de raciocínio e os marcadores de cache.
+pub(super) fn body(request: &ApiRequest, options: BodyOptions) -> Value {
+    let BodyOptions {
+        thinking_budget,
+        cache_markers,
+    } = options;
     let mut system: Vec<&str> = request.system.iter().map(String::as_str).collect();
     let mut messages = Vec::new();
     for message in &request.messages {

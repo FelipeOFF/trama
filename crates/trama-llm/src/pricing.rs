@@ -8,8 +8,6 @@
 //! Os vendors que não cobram a gravação de cache à parte (`OpenAI`, Google e xAI) têm a gravação
 //! pelo preço da entrada.
 
-use std::sync::LazyLock;
-
 use crate::anthropic::models::BETAS;
 use crate::gemini::models::{BUDGET_ONLY, FROM_MINIMAL};
 use crate::grok::models::KNOWN;
@@ -159,102 +157,94 @@ const OPUS_5_5_FAST: Rates = claude(8.0, 10.0, 16.0, 0.4, 40.0);
 const OPUS_5_FAST: Rates = claude(10.0, 12.5, 20.0, 1.0, 50.0);
 const FABLE_5_2_FAST: Rates = claude(16.0, 20.0, 32.0, 0.4, 80.0);
 
-/// A tabela, montada na primeira leitura.
-static PRICES: LazyLock<[BuiltinPrice; 41]> = LazyLock::new(|| {
-    [
-        anthropic("claude-fable-5-2", claude(8.0, 10.0, 16.0, 0.2, 40.0)).with_fast(FABLE_5_2_FAST),
-        anthropic("claude-mythos-5-2", claude(8.0, 10.0, 16.0, 0.2, 40.0))
-            .with_fast(FABLE_5_2_FAST),
-        anthropic("claude-fable-5-1", claude(10.0, 12.5, 20.0, 0.25, 50.0)),
-        anthropic("claude-mythos-5-1", claude(10.0, 12.5, 20.0, 0.25, 50.0)),
-        anthropic("claude-fable-5", claude(10.0, 12.5, 20.0, 1.0, 50.0)),
-        anthropic("claude-mythos-5", claude(10.0, 12.5, 20.0, 1.0, 50.0)),
-        anthropic("claude-opus-5-5", claude(4.0, 5.0, 8.0, 0.2, 20.0)).with_fast(OPUS_5_5_FAST),
-        anthropic("claude-opus-5", claude(5.0, 6.25, 10.0, 0.5, 25.0)).with_fast(OPUS_5_FAST),
-        anthropic("claude-opus-4-8", claude(5.0, 6.25, 10.0, 0.5, 25.0)).with_fast(OPUS_5_FAST),
-        anthropic("claude-opus-4-7", claude(5.0, 6.25, 10.0, 0.5, 25.0)),
-        anthropic("claude-opus-4-6", claude(5.0, 6.25, 10.0, 0.5, 25.0)),
-        anthropic("claude-opus-4-5", claude(5.0, 6.25, 10.0, 0.5, 25.0)),
-        anthropic("claude-sonnet-5-5", claude(2.0, 2.5, 4.0, 0.1, 10.0)),
-        anthropic("claude-sonnet-5", claude(2.0, 2.5, 4.0, 0.2, 10.0)),
-        anthropic("claude-sonnet-4-6", claude(3.0, 3.75, 6.0, 0.3, 15.0)),
-        anthropic("claude-sonnet-4-5", claude(3.0, 3.75, 6.0, 0.3, 15.0)),
-        anthropic("claude-haiku-5-5", claude(0.1, 0.125, 0.2, 0.01, 0.5))
-            .with_long_context(100_000, claude(0.5, 0.625, 1.0, 0.05, 2.5)),
-        anthropic("claude-haiku-4-5", claude(1.0, 1.25, 2.0, 0.1, 5.0)),
-        openai(
-            "gpt-6.1-sol",
-            cached(2.0, 0.1, 10.0),
-            cached(4.0, 0.2, 15.0),
-            cached(4.0, 0.2, 20.0),
-        ),
-        openai(
-            "gpt-6-sol",
-            cached(2.0, 0.2, 10.0),
-            cached(4.0, 0.4, 15.0),
-            cached(4.0, 0.4, 20.0),
-        ),
-        openai(
-            "gpt-5.6-sol",
-            cached(4.0, 0.4, 20.0),
-            cached(8.0, 0.8, 30.0),
-            cached(8.0, 0.8, 40.0),
-        ),
-        openai(
-            "gpt-5.6-terra",
-            cached(2.0, 0.2, 12.0),
-            cached(4.0, 0.4, 18.0),
-            cached(4.0, 0.4, 24.0),
-        ),
-        openai(
-            "gpt-5.6-luna",
-            cached(0.2, 0.02, 1.2),
-            cached(0.4, 0.04, 1.8),
-            cached(0.4, 0.04, 2.4),
-        ),
-        openai(
-            "gpt-5.5",
-            cached(5.0, 0.5, 30.0),
-            cached(10.0, 1.0, 45.0),
-            cached(12.5, 1.25, 75.0),
-        ),
-        openai(
-            "gpt-5.4",
-            cached(2.5, 0.25, 15.0),
-            cached(5.0, 0.5, 22.5),
-            cached(5.0, 0.5, 30.0),
-        ),
-        price("openai", "gpt-5.4-mini", OPENAI, cached(0.75, 0.075, 4.5))
-            .with_fast(cached(1.5, 0.15, 9.0)),
-        google("gemini-3.1-pro-preview", cached(2.0, 0.2, 12.0))
-            .with_long_context(200_000, cached(4.0, 0.4, 18.0)),
-        google("gemini-3.6-flash", cached(0.75, 0.075, 3.75)),
-        // A página já anuncia o preço de 2027.
-        google("gemini-3.6-flash", cached(1.5, 0.15, 7.5)).since("2027-01-01"),
-        google("gemini-3.8-flash", cached(0.75, 0.075, 3.75)),
-        google("gemini-3.8-flash", cached(1.5, 0.15, 7.5)).since("2027-01-01"),
-        google("gemini-3.5-flash-lite", cached(0.3, 0.03, 2.5)),
-        google("gemini-3-flash-preview", cached(0.5, 0.05, 3.0)),
-        google("gemini-2.5-pro", cached(1.25, 0.125, 10.0))
-            .with_long_context(200_000, cached(2.5, 0.25, 15.0)),
-        google("gemini-2.5-flash", cached(0.3, 0.03, 2.5)),
-        google("gemini-2.5-flash-lite", cached(0.1, 0.01, 0.4)),
-        xai("grok-4.7", cached(2.0, 0.5, 6.0), cached(4.0, 1.0, 12.0)),
-        xai("grok-4.6", cached(2.0, 0.5, 6.0), cached(4.0, 1.0, 12.0)),
-        xai("grok-4.5", cached(2.0, 0.3, 6.0), cached(4.0, 0.6, 12.0)),
-        xai(
-            "grok-build-0.1",
-            cached(1.0, 0.2, 2.0),
-            cached(2.0, 0.4, 4.0),
-        ),
-        price(
-            "anthropic",
-            "claude-opus-4-1",
-            ANTHROPIC,
-            claude(15.0, 18.75, 30.0, 1.5, 75.0),
-        ),
-    ]
-});
+/// A tabela.
+static PRICES: [BuiltinPrice; 41] = [
+    anthropic("claude-fable-5-2", claude(8.0, 10.0, 16.0, 0.2, 40.0)).with_fast(FABLE_5_2_FAST),
+    anthropic("claude-mythos-5-2", claude(8.0, 10.0, 16.0, 0.2, 40.0)).with_fast(FABLE_5_2_FAST),
+    anthropic("claude-fable-5-1", claude(10.0, 12.5, 20.0, 0.25, 50.0)),
+    anthropic("claude-mythos-5-1", claude(10.0, 12.5, 20.0, 0.25, 50.0)),
+    anthropic("claude-fable-5", claude(10.0, 12.5, 20.0, 1.0, 50.0)),
+    anthropic("claude-mythos-5", claude(10.0, 12.5, 20.0, 1.0, 50.0)),
+    anthropic("claude-opus-5-5", claude(4.0, 5.0, 8.0, 0.2, 20.0)).with_fast(OPUS_5_5_FAST),
+    anthropic("claude-opus-5", claude(5.0, 6.25, 10.0, 0.5, 25.0)).with_fast(OPUS_5_FAST),
+    anthropic("claude-opus-4-8", claude(5.0, 6.25, 10.0, 0.5, 25.0)).with_fast(OPUS_5_FAST),
+    anthropic("claude-opus-4-7", claude(5.0, 6.25, 10.0, 0.5, 25.0)),
+    anthropic("claude-opus-4-6", claude(5.0, 6.25, 10.0, 0.5, 25.0)),
+    anthropic("claude-opus-4-5", claude(5.0, 6.25, 10.0, 0.5, 25.0)),
+    anthropic("claude-sonnet-5-5", claude(2.0, 2.5, 4.0, 0.1, 10.0)),
+    anthropic("claude-sonnet-5", claude(2.0, 2.5, 4.0, 0.2, 10.0)),
+    anthropic("claude-sonnet-4-6", claude(3.0, 3.75, 6.0, 0.3, 15.0)),
+    anthropic("claude-sonnet-4-5", claude(3.0, 3.75, 6.0, 0.3, 15.0)),
+    anthropic("claude-haiku-5-5", claude(0.1, 0.125, 0.2, 0.01, 0.5))
+        .with_long_context(100_000, claude(0.5, 0.625, 1.0, 0.05, 2.5)),
+    anthropic("claude-haiku-4-5", claude(1.0, 1.25, 2.0, 0.1, 5.0)),
+    anthropic("claude-opus-4-1", claude(15.0, 18.75, 30.0, 1.5, 75.0)),
+    openai(
+        "gpt-6.1-sol",
+        cached(2.0, 0.1, 10.0),
+        cached(4.0, 0.2, 15.0),
+        cached(4.0, 0.2, 20.0),
+    ),
+    openai(
+        "gpt-6-sol",
+        cached(2.0, 0.2, 10.0),
+        cached(4.0, 0.4, 15.0),
+        cached(4.0, 0.4, 20.0),
+    ),
+    openai(
+        "gpt-5.6-sol",
+        cached(4.0, 0.4, 20.0),
+        cached(8.0, 0.8, 30.0),
+        cached(8.0, 0.8, 40.0),
+    ),
+    openai(
+        "gpt-5.6-terra",
+        cached(2.0, 0.2, 12.0),
+        cached(4.0, 0.4, 18.0),
+        cached(4.0, 0.4, 24.0),
+    ),
+    openai(
+        "gpt-5.6-luna",
+        cached(0.2, 0.02, 1.2),
+        cached(0.4, 0.04, 1.8),
+        cached(0.4, 0.04, 2.4),
+    ),
+    openai(
+        "gpt-5.5",
+        cached(5.0, 0.5, 30.0),
+        cached(10.0, 1.0, 45.0),
+        cached(12.5, 1.25, 75.0),
+    ),
+    openai(
+        "gpt-5.4",
+        cached(2.5, 0.25, 15.0),
+        cached(5.0, 0.5, 22.5),
+        cached(5.0, 0.5, 30.0),
+    ),
+    price("openai", "gpt-5.4-mini", OPENAI, cached(0.75, 0.075, 4.5))
+        .with_fast(cached(1.5, 0.15, 9.0)),
+    google("gemini-3.1-pro-preview", cached(2.0, 0.2, 12.0))
+        .with_long_context(200_000, cached(4.0, 0.4, 18.0)),
+    google("gemini-3.6-flash", cached(0.75, 0.075, 3.75)),
+    // A página já anuncia o preço de 2027.
+    google("gemini-3.6-flash", cached(1.5, 0.15, 7.5)).since("2027-01-01"),
+    google("gemini-3.8-flash", cached(0.75, 0.075, 3.75)),
+    google("gemini-3.8-flash", cached(1.5, 0.15, 7.5)).since("2027-01-01"),
+    google("gemini-3.5-flash-lite", cached(0.3, 0.03, 2.5)),
+    google("gemini-3-flash-preview", cached(0.5, 0.05, 3.0)),
+    google("gemini-2.5-pro", cached(1.25, 0.125, 10.0))
+        .with_long_context(200_000, cached(2.5, 0.25, 15.0)),
+    google("gemini-2.5-flash", cached(0.3, 0.03, 2.5)),
+    google("gemini-2.5-flash-lite", cached(0.1, 0.01, 0.4)),
+    xai("grok-4.7", cached(2.0, 0.5, 6.0), cached(4.0, 1.0, 12.0)),
+    xai("grok-4.6", cached(2.0, 0.5, 6.0), cached(4.0, 1.0, 12.0)),
+    xai("grok-4.5", cached(2.0, 0.3, 6.0), cached(4.0, 0.6, 12.0)),
+    xai(
+        "grok-build-0.1",
+        cached(1.0, 0.2, 2.0),
+        cached(2.0, 0.4, 4.0),
+    ),
+];
 
 /// Os modelos dos catálogos embutidos que ficam sem preço, porque a página do vendor não traz
 /// um: o custo deles sai como "sem preço".
@@ -269,7 +259,7 @@ static UNPRICED: [(&str, &str); 3] = [
 
 /// Todos os preços embutidos, cada vigência numa entrada.
 pub fn prices() -> &'static [BuiltinPrice] {
-    PRICES.as_slice()
+    &PRICES
 }
 
 /// Os modelos dos catálogos embutidos sem preço, por `(vendor, modelo)`.
@@ -299,20 +289,24 @@ pub fn canonical_model(vendor: &str, model: &str) -> String {
     }
 }
 
+/// Os modelos padrão dos providers quando o catálogo deles falha, por `(vendor, modelo)`: o
+/// `fallback_model` do runtime confere que cada um está aqui.
+pub const FALLBACK_MODELS: [(&str, &str); 2] = [
+    ("google", "gemini-3.1-pro-preview"),
+    ("moonshot", "kimi-k3"),
+];
+
 /// Os modelos dos catálogos embutidos, por `(vendor, modelo)`: as tabelas fixas da Anthropic, da
 /// `OpenAI`, do Gemini e do Grok e os modelos padrão dos providers quando o catálogo falha.
 pub fn catalog_models() -> Vec<(&'static str, &'static str)> {
     let anthropic = BETAS.iter().map(|(id, _)| ("anthropic", *id));
-    let openai = FIXED.iter().map(|(id, ..)| ("openai", *id));
+    let openai = FIXED.iter().map(|fixed| ("openai", fixed.id));
     let google = BUDGET_ONLY
         .iter()
         .chain(&FROM_MINIMAL)
         .map(|id| ("google", *id));
     let xai = KNOWN.iter().map(|id| ("xai", *id));
-    let fallbacks = [
-        ("google", "gemini-3.1-pro-preview"),
-        ("moonshot", "kimi-k3"),
-    ];
+    let fallbacks = FALLBACK_MODELS;
     anthropic
         .chain(openai)
         .chain(google)

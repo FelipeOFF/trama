@@ -87,7 +87,10 @@ pub async fn run(
                     Arc::clone(&inner),
                     turn,
                     model,
-                    (settings.clone(), environments),
+                    provider_turn::TurnStart {
+                        settings: settings.clone(),
+                        environments,
+                    },
                     stop,
                     events.clone(),
                 ))

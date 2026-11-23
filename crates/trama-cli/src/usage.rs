@@ -7,7 +7,8 @@ use std::io::{self, Write};
 
 use serde_json::{Value, json};
 use trama_runtime::{
-    Cost, CostQuality, Instance, Runtime, RuntimeError, UsageGrouping, UsageReport, UsageTotals,
+    CostQuality, Instance, PeriodCost, Runtime, RuntimeError, UsageGrouping, UsageReport,
+    UsageTotals,
 };
 
 use crate::args::{UsageArgs, UsageBy, UsageCommand};
@@ -31,12 +32,8 @@ pub async fn run(args: UsageArgs) -> u8 {
 async fn execute(args: UsageArgs) -> Result<String, RuntimeError> {
     let runtime = Runtime::open(Instance::from_env()?).await?;
     if matches!(args.command, Some(UsageCommand::Clear)) {
-        runtime.clear_usage().await?;
-        let report = runtime.usage_report(1, UsageGrouping::Model).await?;
-        return Ok(format!(
-            "uso apagado; registrado desde {}\n",
-            report.recorded_since
-        ));
+        let since = runtime.clear_usage().await?;
+        return Ok(format!("uso apagado; registrado desde {since}\n"));
     }
     let report = if let Some(thread) = args.thread {
         runtime.thread_usage_report(thread, args.days).await?
@@ -66,7 +63,8 @@ const DEFAULT_DAYS: u32 = 30;
 const fn quality_name(quality: CostQuality) -> &'static str {
     match quality {
         CostQuality::Calculated => "calculado",
-        CostQuality::Estimate => "equivalente em API, estimativa",
+        CostQuality::Estimate => "estimativa",
+        CostQuality::ApiEquivalent => "equivalente em API",
         CostQuality::SettingsPrice => "preço das settings",
         CostQuality::AgentReported => "informado pelo agente",
     }
@@ -76,7 +74,7 @@ fn plural(count: u64, one: &str, many: &str) -> String {
     format!("{count} {}", if count == 1 { one } else { many })
 }
 
-fn cost_text(cost: &Cost) -> String {
+fn cost_text(cost: &PeriodCost) -> String {
     let qualities: Vec<&str> = cost.qualities.iter().map(|q| quality_name(*q)).collect();
     format!(
         "{:.6} {} ({})",

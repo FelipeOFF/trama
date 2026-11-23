@@ -41,7 +41,9 @@ mod turns;
 mod usage;
 mod workspaces;
 
-pub use agent_usage::{AgentCost, AgentTurnCost, AgentTurnUsage, ThreadUsage};
+pub use agent_usage::{
+    AgentCost, AgentTurnCost, AgentTurnUsage, ThreadUsage, UsageGapCounts, UsageSnapshot,
+};
 pub use availability::ActionAvailability;
 pub use compaction::{
     ArchiveAvailability, ArchiveUnavailable, CompactAvailability, CompactUnavailable,

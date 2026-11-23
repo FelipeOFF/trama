@@ -1,7 +1,7 @@
 //! O fast-jev-compaction como método da compactação da thread (H25, H26): o Jev diz quais tool
 //! calls antigas saem da thread e quais resultados ficam truncados, e o resto fica literal.
 //!
-//! A setting [`METHOD_SETTING`] escolhe o método: `reference`, o padrão, ou `jev`, que vale para
+//! A setting [`super::METHOD_SETTING`] escolhe o método: `reference`, o padrão, ou `jev`, que vale para
 //! todos os providers no lugar da compactação nativa e do resumo. Os parâmetros do Jev ficam em
 //! [`JEV_SETTING`], com os padrões da lib, e a chave vem de `TYPESAFE_API_KEY` ou da credencial
 //! guardada da `TypeSafe`. Quando o Jev falha, a chave falta, o estado não cabe ou a redução fica
@@ -24,11 +24,8 @@ use trama_jev::{
 };
 use trama_llm::credentials::{Credential, Credentials, ProviderId, Resolved};
 
-use super::{Billed, Compacted, Job, Method, Pending};
+use super::{Billed, Compacted, Job, Measured, Method, Pending};
 use crate::{Settings, SettingsError};
-
-/// A setting do método da compactação da thread: `reference`, o padrão, ou `jev`.
-pub const METHOD_SETTING: &str = "compaction.method";
 
 /// A seção das settings com os parâmetros do Jev (H26), lidas na instância e no workspace, com o
 /// padrão da lib quando a chave falta (H44):
@@ -48,8 +45,10 @@ pub const JEV_SETTING: &str = "compaction.jev";
 /// A setting do prazo da resposta do System One, dentro de [`JEV_SETTING`].
 const TIMEOUT_SETTING: &str = "compaction.jev.timeout_secs";
 
-/// O provider de acesso e do modelo do Jev no registro de uso.
-const TYPESAFE: &str = "typesafe";
+/// O provider de acesso e do modelo do Jev no registro de uso: o nome da `TypeSafe`.
+fn typesafe() -> String {
+    ProviderId::TypeSafe.name().into_owned()
+}
 
 /// A menor fração dos caracteres da thread que o Jev precisa tirar para a compactação dele valer.
 const MIN_REDUCTION: f64 = 0.25;
@@ -58,18 +57,10 @@ const MIN_REDUCTION: f64 = 0.25;
 /// preso e a compactação segue pelo método da referência.
 const DEFAULT_TIMEOUT_SECS: f64 = 120.0;
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum MethodName {
-    #[default]
-    Reference,
-    Jev,
-}
-
 /// Os parâmetros do Jev nas settings; o que falta fica no padrão da lib (H26).
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct JevSettings {
+pub(super) struct JevSettings {
     keep_threshold: Option<f64>,
     preserve_recent_messages: Option<f64>,
     max_state_tokens: Option<f64>,
@@ -80,72 +71,35 @@ struct JevSettings {
     timeout_secs: Option<f64>,
 }
 
-/// A setting do pedido de resumo nos providers sem compactação nativa (J35): `conversation`, o
-/// padrão, ou `transcript`.
-pub const SUMMARY_REQUEST_SETTING: &str = "compaction.summary_request";
-
-/// A setting que compacta a thread antes de um request passar do limiar de contexto longo do
-/// preço do modelo (J42), desligada por padrão.
-pub const AVOID_LONG_CONTEXT_SETTING: &str = "compaction.avoid_long_context";
-
-/// Como o resumo pede ao modelo, nos providers sem compactação nativa (J35).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SummaryRequest {
-    /// Continua a conversa da rodada, com o mesmo prefixo e o marcador de cache, quando o cache
-    /// está quente; senão, o transcript.
-    #[default]
-    Conversation,
-    /// Sempre o transcript em texto numa mensagem só.
-    Transcript,
-}
-
-/// O que as settings decidem da compactação da thread.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct CompactionSettings {
-    /// Os parâmetros do Jev, quando ele é o método.
-    jev: Option<Box<JevSettings>>,
-    /// A [`SUMMARY_REQUEST_SETTING`].
-    pub summary_request: SummaryRequest,
-    /// A [`AVOID_LONG_CONTEXT_SETTING`].
-    pub avoid_long_context: bool,
-}
-
-impl CompactionSettings {
-    /// O método e os parâmetros do Jev; um valor que não serve é recusado com a chave dele. Um
-    /// `timeout_secs` que não cabe numa [`Duration`] é recusado em vez de estourar na conversão.
-    pub fn read(settings: &Settings) -> Result<Self, SettingsError> {
-        let method: MethodName = settings.get(METHOD_SETTING)?.unwrap_or_default();
-        let jev: JevSettings = settings.get(JEV_SETTING)?.unwrap_or_default();
-        if let Some(seconds) = jev.timeout_secs
-            && Duration::try_from_secs_f64(seconds).is_err()
-        {
-            return Err(SettingsError::invalid(
-                TIMEOUT_SETTING,
-                settings.origin(&["compaction", "jev", "timeout_secs"]),
-                format!("precisa ser um número de segundos de 0 a {}", u64::MAX),
-            ));
-        }
-        Ok(Self {
-            jev: (method == MethodName::Jev).then(|| Box::new(jev)),
-            summary_request: settings.get(SUMMARY_REQUEST_SETTING)?.unwrap_or_default(),
-            avoid_long_context: settings.get(AVOID_LONG_CONTEXT_SETTING)?.unwrap_or(false),
-        })
-    }
-
-    /// O Jev, quando as settings o escolhem, com a chave das credenciais.
-    pub fn jev(&self, credentials: Arc<Credentials>) -> Option<Jev> {
-        self.jev.as_deref().map(|settings| Jev {
-            settings: settings.clone(),
-            credentials,
-        })
-    }
-}
-
 /// O fast-jev-compaction, falando com o System One da `TypeSafe`.
 pub struct Jev {
     settings: JevSettings,
     credentials: Arc<Credentials>,
+}
+
+impl Jev {
+    pub(super) const fn new(settings: JevSettings, credentials: Arc<Credentials>) -> Self {
+        Self {
+            settings,
+            credentials,
+        }
+    }
+}
+
+/// Os parâmetros do Jev nas settings, com o padrão da lib no que falta; um `timeout_secs` que não
+/// cabe numa [`Duration`] é recusado com a chave dele, em vez de estourar na conversão.
+pub(super) fn read_settings(settings: &Settings) -> Result<JevSettings, SettingsError> {
+    let jev: JevSettings = settings.get(JEV_SETTING)?.unwrap_or_default();
+    if let Some(seconds) = jev.timeout_secs
+        && Duration::try_from_secs_f64(seconds).is_err()
+    {
+        return Err(SettingsError::invalid(
+            TIMEOUT_SETTING,
+            settings.origin(&["compaction", "jev", "timeout_secs"]),
+            format!("precisa ser um número de segundos de 0 a {}", u64::MAX),
+        ));
+    }
+    Ok(jev)
 }
 
 impl Method for Jev {
@@ -156,8 +110,8 @@ impl Method for Jev {
     fn billed(&self, _turn: &Turn) -> Billed {
         Billed {
             purpose: Purpose::Jev,
-            access_provider: TYPESAFE.to_owned(),
-            model_provider: Some(TYPESAFE.to_owned()),
+            access_provider: typesafe(),
+            model_provider: Some(typesafe()),
             model: self
                 .settings
                 .model
@@ -225,7 +179,11 @@ impl Jev {
             Ok(result) if result.reduction_ratio() >= MIN_REDUCTION => Compacted::Done {
                 content: marker(&messages, &result, &options),
                 attempts: spent.measured,
-                unmeasured: spent.unmeasured,
+                measured: if spent.unmeasured {
+                    Measured::No
+                } else {
+                    Measured::Yes
+                },
             },
             Ok(result) => failed(
                 format!(

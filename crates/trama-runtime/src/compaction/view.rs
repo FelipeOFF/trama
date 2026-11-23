@@ -164,13 +164,8 @@ fn call_of(block: &ContentBlock) -> Option<&str> {
 fn carries_content(block: &ContentBlock) -> bool {
     match block {
         ContentBlock::Text { text } => !text.trim().is_empty(),
-        other => !matches!(
-            other,
-            ContentBlock::Thinking(_)
-                | ContentBlock::Hook(_)
-                | ContentBlock::Settings(_)
-                | ContentBlock::Cache(_)
-        ),
+        ContentBlock::Thinking(_) => false,
+        other => other.reaches_model(),
     }
 }
 

@@ -54,6 +54,7 @@ fn day(local_day: &str, purpose: Purpose, requests: u64, usage: TokenUsage) -> D
         purpose,
         pricing_tier: PricingTier::Standard,
         currency: String::new(),
+        acp_agent: false,
         request_count: requests,
         usage,
         cache_write_requests: 0,
@@ -276,21 +277,21 @@ fn reopening_keeps_the_tracking_start() {
 }
 
 #[test]
-fn a_request_of_a_thread_not_yet_born_is_recorded_without_the_thread() {
+fn a_request_of_a_thread_not_yet_born_keeps_the_thread_and_stays_out_of_the_thread_view() {
     let mut env = env();
     let (thread, turn) = env.streaming();
     let unborn = trama_core::ThreadId::new();
     // O hook `prompt` do primeiro prompt pede ao modelo antes de a thread nascer.
-    let hook = RequestUsage {
-        thread: Some(unborn),
+    let hook = |id| RequestUsage {
+        thread: Some(id),
         round: None,
         purpose: Purpose::HookPrompt,
         ..request(&thread, &turn, 0, tokens(4, 2, 0, 0, 0))
     };
 
-    env.db.record_requests(&[hook]).unwrap();
+    env.db.record_requests(&[hook(unborn)]).unwrap();
 
-    assert_eq!(env.db.request_usage(unborn).unwrap(), []);
+    assert_eq!(env.db.request_usage(unborn).unwrap(), [hook(unborn)]);
     assert_eq!(
         env.db.daily_usage().unwrap(),
         [day(
@@ -299,6 +300,48 @@ fn a_request_of_a_thread_not_yet_born_is_recorded_without_the_thread() {
             1,
             tokens(4, 2, 0, 0, 0)
         )]
+    );
+    // Uma thread que não nasceu fica fora da visão por thread; a que nasceu aparece.
+    env.db.record_requests(&[hook(thread.id)]).unwrap();
+    let snapshot = env.db.usage_snapshot("2025-11-16", START, true).unwrap();
+    let threads: Vec<_> = snapshot.threads.iter().map(|row| row.thread).collect();
+    assert_eq!(threads, [thread.id]);
+}
+
+#[test]
+fn a_smaller_retention_on_the_same_day_prunes_again() {
+    let mut env = env();
+    let (thread, turn) = env.streaming();
+    let on = |local_day: &str| RequestUsage {
+        local_day: local_day.to_owned(),
+        ..request(&thread, &turn, 0, tokens(1, 1, 0, 0, 0))
+    };
+    env.db
+        .record_requests(&[on("2025-11-10"), on("2025-11-14"), on("2025-11-16")])
+        .unwrap();
+
+    assert!(env.db.prune_usage("2025-11-16", "2025-11-12").unwrap());
+    assert!(
+        !env.db.prune_usage("2025-11-16", "2025-11-12").unwrap(),
+        "a mesma retenção poda uma vez no dia"
+    );
+    assert!(env.db.prune_usage("2025-11-16", "2025-11-15").unwrap());
+
+    let days: Vec<String> = env
+        .db
+        .daily_usage()
+        .unwrap()
+        .into_iter()
+        .map(|row| row.local_day)
+        .collect();
+    assert_eq!(days, ["2025-11-16"]);
+    let state = env.db.usage_state().unwrap();
+    assert_eq!(
+        (
+            state.last_prune_day.as_deref(),
+            state.last_prune_kept_from.as_deref()
+        ),
+        (Some("2025-11-16"), Some("2025-11-15"))
     );
 }
 
@@ -311,7 +354,11 @@ fn upgrading_from_version_twenty_three_keeps_the_records_without_a_cache_print()
         .unwrap();
     let conn = rusqlite::Connection::open(env.db_path()).unwrap();
     conn.execute_batch(
-        "DROP TABLE tool_environments;
+        "ALTER TABLE usage_state DROP COLUMN last_prune_kept_from;
+         ALTER TABLE usage_daily DROP COLUMN acp_agent;
+         ALTER TABLE request_usage DROP COLUMN acp_agent;
+         DROP INDEX request_usage_day;
+         DROP TABLE tool_environments;
          DROP TABLE agent_cost_baselines;
          DROP TABLE agent_turn_costs;
          ALTER TABLE turns DROP COLUMN agent_without_usage;
@@ -376,4 +423,34 @@ fn upgrading_from_version_twenty_three_keeps_the_records_without_a_cache_print()
         [],
     );
     assert!(refused.is_err());
+}
+
+#[test]
+fn the_snapshot_of_a_thread_counts_only_its_own_gaps() {
+    let mut env = env();
+    let (silent, silent_turn) = env.streaming();
+    let (other, _) = env.streaming();
+    env.db
+        .record_agent_turn(&trama_db::AgentTurnUsage {
+            thread: silent.id,
+            turn: silent_turn.id,
+            access_provider: "claude-agent".to_owned(),
+            model_provider: "anthropic".to_owned(),
+            model: "claude-opus-5-5".to_owned(),
+            requests: Vec::new(),
+            cost: None,
+            requested_at: START,
+            local_day: "2025-11-16".to_owned(),
+        })
+        .unwrap();
+
+    let gaps = |thread| {
+        env.db
+            .thread_usage_snapshot(thread, None, |_| START)
+            .unwrap()
+            .gaps
+            .acp_turns
+    };
+    assert_eq!((gaps(silent.id), gaps(other.id)), (1, 0));
+    assert_eq!(env.db.usage_gaps(START).unwrap().acp_turns, 1);
 }

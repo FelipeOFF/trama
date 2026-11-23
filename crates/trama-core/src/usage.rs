@@ -3,6 +3,8 @@
 
 use std::str::FromStr;
 
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
 use crate::external::Cost;
 use crate::names::{self, UnknownName};
 
@@ -100,6 +102,15 @@ impl TokenUsage {
     }
 }
 
+/// O id do modelo sem o sufixo `[...]`, como o `[effort=high]` do Trama ou o `[1m]` de um agente
+/// ACP: cortado no primeiro `[`, que não pode abrir o id.
+pub fn bare_model(id: &str) -> &str {
+    match id.find('[') {
+        Some(start) if id.ends_with(']') && start > 0 => &id[..start],
+        _ => id,
+    }
+}
+
 /// O TTL de cache que o Trama pede num request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CacheTtl {
@@ -117,6 +128,14 @@ impl CacheTtl {
             Self::OneHour => "1h",
         }
     }
+
+    /// Quanto o cache gravado com o TTL dura, em milissegundos.
+    pub const fn as_millis(self) -> i64 {
+        match self {
+            Self::FiveMinutes => 5 * 60 * 1_000,
+            Self::OneHour => 60 * 60 * 1_000,
+        }
+    }
 }
 
 impl FromStr for CacheTtl {
@@ -124,6 +143,21 @@ impl FromStr for CacheTtl {
 
     fn from_str(text: &str) -> Result<Self, Self::Err> {
         names::parse(&Self::ALL, Self::as_str, "CacheTtl", text)
+    }
+}
+
+/// O TTL pelo nome, como nas settings e no banco.
+impl Serialize for CacheTtl {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for CacheTtl {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        String::deserialize(deserializer)?
+            .parse()
+            .map_err(serde::de::Error::custom)
     }
 }
 
@@ -184,7 +218,8 @@ pub enum PricingTier {
     Standard,
     /// A entrada total passou do limiar de contexto longo do preço do modelo.
     LongContext,
-    /// O request saiu no fast mode que o Trama pediu.
+    /// O fast mode. Reservada: o Trama ainda não pede o fast mode, e nenhum request é gravado
+    /// nela.
     Fast,
 }
 

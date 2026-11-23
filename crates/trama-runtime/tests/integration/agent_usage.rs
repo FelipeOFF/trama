@@ -389,10 +389,22 @@ async fn tokens_without_a_reported_cost_are_priced_as_an_estimate_and_a_reported
             .map(|cost| (cost.amount, cost.qualities.iter().copied().collect()))
             .collect()
     };
-    assert_eq!(costs(&estimated), [(4.0, vec![CostQuality::Estimate])]);
+    // Os tokens do agente são uma estimativa, sem o equivalente em API de uma assinatura, e o
+    // override sem `since` marca o preço das settings.
+    assert_eq!(
+        costs(&estimated),
+        [(4.0, vec![CostQuality::Estimate, CostQuality::SettingsPrice])]
+    );
     assert_eq!(
         costs(&reported),
-        [(6.0, vec![CostQuality::Estimate, CostQuality::AgentReported])]
+        [(
+            6.0,
+            vec![
+                CostQuality::Estimate,
+                CostQuality::SettingsPrice,
+                CostQuality::AgentReported
+            ]
+        )]
     );
 }
 
@@ -417,4 +429,31 @@ async fn after_a_clear_the_turns_without_usage_count_again_from_zero() {
     env.clock.advance(60_000);
     next_turn(&env.runtime, thread).await;
     assert_eq!(env.runtime.usage_gaps(1).await.unwrap().acp_turns, 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cost_without_currency_is_dropped_and_the_turn_keeps_its_tokens() {
+    let server = TestServer::start().await;
+    let blank = json!({
+        "sessionUpdate": "usage_update", "used": 10, "size": 100,
+        "cost": {"amount": 1.5, "currency": ""},
+    });
+    let fake = FakeAgent::new([turn(
+        opened(),
+        &[blank],
+        meta(&[("claude-opus-5-5", 1200, 80)]),
+    )]);
+    let env = env(&server, &fake).await;
+
+    let thread = first_turn(&env).await;
+
+    let db = env.other_connection();
+    let usages: Vec<TokenUsage> = db
+        .request_usage(thread)
+        .unwrap()
+        .into_iter()
+        .map(|record| record.usage)
+        .collect();
+    assert_eq!(usages, [tokens(1200, 80, 0, 0)]);
+    assert_eq!(db.agent_turn_costs(thread).unwrap(), []);
 }

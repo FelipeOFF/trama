@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use trama_core::{ContentBlock, Message, MessageId, ModelRef, Purpose, Role, ThreadId, TurnId};
 use trama_db::RequestRound;
 use trama_hooks::{PromptRequest, PromptSource};
-use trama_llm::{Intent, Request};
+use trama_llm::Request;
 
 use crate::auxiliary::{self, Origin};
 use crate::model::{ModelSpec, TurnModel};
@@ -116,7 +116,6 @@ impl HookModel {
         let mut asked = Request::new(&model.model.id, vec![message], output);
         asked.system = Some(request.system);
         asked.thinking = model.model.thinking_off();
-        asked.intent = Intent::Summary;
         asked.purpose = Purpose::HookPrompt;
         asked.thread = Some(self.thread);
         let origin = Origin {

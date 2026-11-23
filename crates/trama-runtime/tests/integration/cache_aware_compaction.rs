@@ -63,6 +63,19 @@ fn small_usage() -> Value {
     json!({ "prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4 })
 }
 
+/// O uso de um request que gravou cache: o anterior que deixa o cache quente.
+fn warm_usage() -> Value {
+    json!({
+        "prompt_tokens": 503, "completion_tokens": 1, "total_tokens": 504,
+        "prompt_tokens_details": { "cached_tokens": 0, "cache_write_tokens": 500 },
+    })
+}
+
+/// Uma resposta cujo request gravou cache.
+fn warm(text: &str) -> Reply {
+    chat_reply(text, "stop", &warm_usage())
+}
+
 /// Um turno de provider num servidor local, com um hook `PreCompact` que instrui o resumo.
 struct Scene {
     /// O servidor do provider.
@@ -207,7 +220,7 @@ impl Scene {
     async fn compact(&self, bytes: usize, summary: Reply) -> (ThreadId, Vec<TurnEvent>) {
         self.compact_in(
             MODEL,
-            said(&long_text(bytes)),
+            warm(&long_text(bytes)),
             summary,
             said("Continuando."),
         )
@@ -443,6 +456,25 @@ async fn the_summary_falls_back_to_the_transcript_without_a_previous_request_of_
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_summary_falls_back_to_the_transcript_when_the_previous_request_cached_nothing() {
+    let scene = Scene::openrouter(80_000, &json!({})).await;
+
+    // Com o marcador explícito do `OpenRouter`, um anterior que não leu nem gravou nada não deixou
+    // cache.
+    let (_, events) = scene
+        .compact_in(
+            MODEL,
+            said(&long_text(220_000)),
+            said("<summary>Resumo.</summary>"),
+            said("Continuando."),
+        )
+        .await;
+
+    assert_eq!(compactions(&events), [CompactionMethod::Summary]);
+    assert_transcript(&scene.chats()[1]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_summary_falls_back_to_the_transcript_when_the_conversation_does_not_fit() {
     let scene = Scene::openrouter(80_000, &json!({})).await;
 
@@ -455,6 +487,15 @@ async fn the_summary_falls_back_to_the_transcript_when_the_conversation_does_not
 }
 
 /// Uma resposta de texto da Messages API, que termina pelo motivo.
+/// Uma resposta da Messages API cujo request gravou cache: o anterior que deixa o cache quente.
+fn warm_messages_reply(text: &str) -> Reply {
+    Reply::sse(
+        anthropic::message_start_with("msg_1", anthropic::cache_usage(10, 0, 500, None))
+            + &anthropic::text_block(0, &[text])
+            + &anthropic::message_end("end_turn", 1),
+    )
+}
+
 fn messages_reply(text: &str, stop: &str) -> Reply {
     Reply::sse(
         anthropic::message_start("msg_1", 10)
@@ -492,7 +533,7 @@ async fn assert_continues_on_messages(
     let (_, events) = scene
         .compact_in(
             model,
-            messages_reply(&long_text(bytes), "end_turn"),
+            warm_messages_reply(&long_text(bytes)),
             messages_reply("<summary>Pela metade", "max_tokens"),
             messages_reply("Continuando.", "end_turn"),
         )
@@ -667,6 +708,23 @@ async fn avoiding_the_long_context_compacts_before_the_threshold_of_the_price() 
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn avoiding_the_long_context_keeps_the_summary_request_below_the_threshold() {
+    let scene = Scene::openrouter(80_000, &priced(Some(30_000), true)).await;
+
+    // O cache está quente, mas continuar a conversa passaria do limiar: o resumo vai pelo
+    // transcript cortado abaixo dele.
+    let (_, events) = scene
+        .compact(140_000, said("<summary>Resumo.</summary>"))
+        .await;
+
+    assert_eq!(compactions(&events), [CompactionMethod::Summary]);
+    let summary = &scene.chats()[1];
+    assert_transcript(summary);
+    let estimated = summary.to_string().len().div_ceil(4);
+    assert!(estimated <= 30_000, "{estimated} tokens");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn without_the_setting_or_the_threshold_only_the_window_triggers_the_compaction() {
     for extra in [priced(Some(30_000), false), priced(None, true)] {
         let scene = Scene::openrouter(80_000, &extra).await;
@@ -727,7 +785,7 @@ fn long_call(text: &str, id: &str) -> Reply {
             + &chat::finish("tool_calls")
             + &chat::data(json!({
                 "id": "chatcmpl-1", "object": "chat.completion.chunk",
-                "created": 1_700_000_000, "model": "small", "choices": [], "usage": small_usage(),
+                "created": 1_700_000_000, "model": "small", "choices": [], "usage": warm_usage(),
             }))
             + &chat::done(),
     )
