@@ -131,6 +131,17 @@ async fn the_initialize_takes_the_redaction_settings_and_the_environment_env_and
         .await
         .unwrap();
     scene.accept().await;
+    // Num workspace, o teste também confere o checkout remoto dele.
+    let checkout = scene.fakes.remote_home().join("app");
+    fs::create_dir_all(&checkout).unwrap();
+    env.runtime
+        .set_environment_path(
+            env.project(),
+            &Scene::vps(),
+            &checkout.display().to_string(),
+        )
+        .await
+        .unwrap();
 
     let tested = env
         .runtime

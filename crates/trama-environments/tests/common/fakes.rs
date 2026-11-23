@@ -53,7 +53,9 @@ remote=$(cat "$dir/remote-home")
 run() {
   cd "$remote" || exit 97
   if [ -f "$dir/noisy" ]; then printf '%s\n' 'Darwin bogus' '/home/ruido' 'Bem-vindo ao servidor'; fi
-  env -i HOME="$remote" PATH="$dir/remote-bin:/usr/bin:/bin" SHELL=/bin/sh ${LLVM_PROFILE_FILE:+LLVM_PROFILE_FILE="$LLVM_PROFILE_FILE"} "$@"
+  shell=/bin/sh
+  if [ -f "$dir/remote-shell" ]; then shell=$(cat "$dir/remote-shell"); fi
+  env -i HOME="$remote" PATH="$dir/remote-bin:/usr/bin:/bin" SHELL="$shell" ${LLVM_PROFILE_FILE:+LLVM_PROFILE_FILE="$LLVM_PROFILE_FILE"} "$@"
 }
 relay() {
   while IFS= read -r line; do
@@ -311,6 +313,11 @@ impl Fakes {
             .flat_map(Call::requests)
             .filter(|request| request["method"] == method)
             .count()
+    }
+
+    /// O shell de login do lado de lá passa a ser `shell`, como um que não existe.
+    pub fn set_login_shell(&self, shell: &str) {
+        fs::write(self.bin().join("remote-shell"), shell).unwrap();
     }
 
     /// O host passa a recusar a conexão.

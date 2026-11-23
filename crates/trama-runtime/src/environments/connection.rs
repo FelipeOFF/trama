@@ -37,7 +37,7 @@ pub struct Remotes {
     askpass: PathBuf,
     binaries: PathBuf,
     path: Option<OsString>,
-    open: Mutex<HashMap<String, Arc<Connection>>>,
+    pub(super) open: Mutex<HashMap<String, Arc<Connection>>>,
 }
 
 impl Remotes {
@@ -99,8 +99,10 @@ pub struct Tested {
     pub platform: Platform,
     /// Se o binário foi enviado agora.
     pub uploaded: bool,
-    /// Por que o ambiente de login não se leu, quando os comandos caíram no da sessão.
-    pub warning: Option<String>,
+    /// Os avisos: o ambiente de login que caiu no da sessão e, no checkout de um workspace, a
+    /// divergência de branch ou de commit e o repositório que falta do lado de lá, como os do
+    /// `trama run`.
+    pub warnings: Vec<String>,
 }
 
 /// A senha guardada do ambiente, que o `trama` serve como askpass ao `ssh` da conexão mestra
@@ -170,24 +172,41 @@ impl Runtime {
     }
 
     /// Conecta ao ambiente, envia o `trama-remote` quando falta ou quando o hash não bate, abre a
-    /// sessão e faz o `initialize`, e grava a data do teste.
+    /// sessão e faz o `initialize`, e grava a data do teste. Num diretório de um workspace, roda
+    /// também a conferência do caminho do checkout remoto, do remote e do HEAD, como antes de um
+    /// turno.
     pub async fn test_environment(
         &self,
         dir: impl Into<PathBuf>,
         name: &EnvironmentName,
     ) -> Result<Tested, RuntimeError> {
-        let connection = self.environment_connection(dir, name).await?;
+        let dir = dir.into();
+        let opened = self.existing_workspace(dir.clone()).await?;
+        let (connection, checked) = if let Some(opened) = opened {
+            self.checkout_check(opened.checkout.id, &opened.checkout.root, name)
+                .await?
+        } else {
+            let connection = self.environment_connection(dir, name).await?;
+            let mut checked = super::Preflight::default();
+            if let Some(warning) = connection.initialized().await.warning {
+                checked
+                    .warnings
+                    .push(super::preflight::login_warning(name, &warning));
+            }
+            (connection, checked)
+        };
         let owned = name.to_string();
         self.inner
             .db
             .run(move |db| db.record_environment_test(&owned))
             .await?;
         let initialized = connection.initialized().await;
+        let warnings = checked.notices().cloned().collect();
         Ok(Tested {
             version: initialized.version,
             platform: connection.installed().platform.clone(),
             uploaded: connection.installed().uploaded,
-            warning: initialized.warning,
+            warnings,
         })
     }
 
@@ -258,7 +277,7 @@ impl Runtime {
     }
 
     /// O ambiente declarado no diretório, com as settings que valem nele.
-    async fn declared_environment(
+    pub(super) async fn declared_environment(
         &self,
         dir: impl Into<PathBuf>,
         name: &EnvironmentName,
@@ -279,10 +298,20 @@ impl Runtime {
         settings: &Settings,
         environment: &Environment,
     ) -> Result<Connection, RuntimeError> {
+        let params = self.initialize_params(settings, environment).await?;
+        self.connect_with(environment, params).await
+    }
+
+    /// Abre o transporte com a credencial do ambiente, envia o binário e começa a sessão com o
+    /// `initialize` em `params`.
+    pub(super) async fn connect_with(
+        &self,
+        environment: &Environment,
+        params: InitializeParams,
+    ) -> Result<Connection, RuntimeError> {
         let auth = self.auth(&environment.name).await?;
         self.write_known_hosts().await?;
         let transport = self.transport(environment, auth)?;
-        let params = self.initialize_params(settings, environment).await?;
         Ok(Client::connect(
             transport,
             &self.inner.remotes.binaries,
@@ -293,7 +322,11 @@ impl Runtime {
     }
 
     /// O transporte até o ambiente. O `wsl` só vale com o Trama no Windows (R10).
-    fn transport(&self, environment: &Environment, auth: Auth) -> Result<Transport, RuntimeError> {
+    pub(super) fn transport(
+        &self,
+        environment: &Environment,
+        auth: Auth,
+    ) -> Result<Transport, RuntimeError> {
         let target = match &environment.location {
             Location::Ssh { destination } => Target::Ssh {
                 destination: destination.clone(),
@@ -365,7 +398,7 @@ impl Runtime {
     /// O `initialize` do ambiente: as fontes de redação ligadas, os padrões somados das camadas,
     /// o `allow`, os nomes dos segredos do cofre sem os valores e os valores de
     /// `environments.<nome>.env`. Nada mais do cofre nem do ambiente do processo vai.
-    async fn initialize_params(
+    pub(super) async fn initialize_params(
         &self,
         settings: &Settings,
         environment: &Environment,

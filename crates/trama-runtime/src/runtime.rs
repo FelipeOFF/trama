@@ -346,9 +346,11 @@ impl Runtime {
             content,
         ))
         .await?;
+        let checked = Box::pin(self.preflight(checkout, &place.0, &attached.environments)).await?;
         let (model, prepared) = self.prepare(place.clone(), None, requested).await?;
         let thread = ThreadId::new();
         let events = mpsc::unbounded_channel();
+        notify(&events.0, &checked);
         let provider = matches!(prepared, Prepared::Provider(..));
         let target = Target { thread, checkout };
         let hook_model = self.hook_model(thread, &place, &model, Some(&prepared));
@@ -614,6 +616,10 @@ impl Runtime {
             content,
         ))
         .await?;
+        let checked =
+            Box::pin(self.preflight(found.checkout, &found.place.0, &attached.environments))
+                .await?;
+        notify(&events.0, &checked);
         let (model, prepared, switched) = self
             .prompt_model(&found, thread, requested, &events.0)
             .await?;
@@ -683,8 +689,12 @@ impl Runtime {
             content,
         ))
         .await?;
+        let checked =
+            Box::pin(self.preflight(found.checkout, &found.place.0, &attached.environments))
+                .await?;
         let thread_model = self.inner.thread_model(thread).await?;
         let events = mpsc::unbounded_channel();
+        notify(&events.0, &checked);
         let switch = self
             .switching(
                 thread,
@@ -959,4 +969,16 @@ fn checkout_place(
     }
     dirs.dedup();
     Ok((dirs, db.workspace_root(record.workspace_id)?))
+}
+
+/// Os avisos da conferência dos ambientes do turno, como eventos dele.
+fn notify(
+    events: &mpsc::UnboundedSender<crate::TurnEvent>,
+    checked: &crate::environments::Preflight,
+) {
+    for notice in checked.notices() {
+        let _ = events.send(crate::TurnEvent::EnvironmentNotice {
+            notice: notice.clone(),
+        });
+    }
 }

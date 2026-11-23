@@ -16,6 +16,7 @@ use std::time::Instant;
 
 use common::agent::{FakeAgent, Script, model_option};
 use common::anthropic::{message_end, message_start, text_block};
+use common::fakes::Fakes;
 use common::mcp::instance_settings;
 use common::{Env, PATIENCE, Reply, TestServer, finish, text_blocks, xprotect};
 use serde_json::{Value, json};
@@ -38,6 +39,40 @@ fn declare_environments(env: &Env) {
             "outra": { "kind": "docker", "container": "app" },
         } }),
     );
+}
+
+/// Um runtime que alcança o `minha_vps` como um container falso, com o checkout remoto do
+/// projeto, para um turno que o cita passar pela conferência antes dele; os `hooks` vão nas
+/// settings da instância.
+async fn reachable(server: &TestServer, hooks: &Value) -> (Env, (Fakes, tempfile::TempDir)) {
+    let dir = tempfile::tempdir().unwrap();
+    let fakes = Fakes::install(dir.path());
+    let path = fakes.path().into_string().unwrap();
+    let env = Env::with(server, move |options| {
+        options
+            .with_env_vars([("PATH", path)])
+            .with_remote_binaries(common::fakes::remote_binaries())
+    })
+    .await;
+    let mut settings = json!({ "environments": {
+        "minha_vps": { "kind": "docker", "container": "app-1" },
+    } });
+    if hooks.as_object().is_some_and(|hooks| !hooks.is_empty()) {
+        settings["hooks"] = hooks.clone();
+    }
+    instance_settings(&env.instance(), &settings);
+    checkout(&env).await;
+    let remote = fakes.remote_home().join("projeto");
+    fs::create_dir_all(&remote).unwrap();
+    env.runtime
+        .set_environment_path(
+            env.project(),
+            &"minha_vps".parse().unwrap(),
+            &remote.display().to_string(),
+        )
+        .await
+        .unwrap();
+    (env, (fakes, dir))
 }
 
 fn write(root: &Path, path: &str, text: &str) {
@@ -123,8 +158,7 @@ async fn the_at_opens_a_reference_only_at_a_line_start_or_after_a_space() {
 async fn the_exact_name_of_an_environment_wins_over_a_file_with_the_same_name() {
     let server = TestServer::start().await;
     server.reply(done());
-    let env = Env::new(&server).await;
-    declare_environments(&env);
+    let (env, _fakes) = reachable(&server, &json!({})).await;
     files(&env);
 
     let (_, outcome) = finish(env.start("Deploya em @minha_vps").await).await;
@@ -402,10 +436,10 @@ async fn a_prompt_without_a_file_reference_opens_the_turn_without_waiting_for_th
     declare_environments(&env);
     files(&env);
 
-    let (_, outcome) = finish(env.start("Olá, @minha_vps").await).await;
+    let (_, outcome) = finish(env.start("Olá, @localmachine").await).await;
     assert_eq!(
         recorded_prompt(&env, outcome.turn.thread_id),
-        "Olá, [@minha_vps](trama://env/minha_vps)"
+        "Olá, [@localmachine](trama://env/localmachine)"
     );
     // O índice começou a montar em segundo plano e continua preso no sinal do teste.
     let waited = Instant::now();
@@ -454,8 +488,6 @@ async fn the_fuzzy_search_of_the_checkout_is_in_the_runtime_api() {
 async fn user_prompt_submit_sees_the_prompt_as_typed_without_the_links() {
     let server = TestServer::start().await;
     server.reply(done());
-    let env = Env::new(&server).await;
-    files(&env);
     let scratch = tempfile::tempdir().unwrap();
     let seen = scratch.path().join("prompt.json");
     let script = scratch.path().join("prompt.sh");
@@ -464,15 +496,14 @@ async fn user_prompt_submit_sees_the_prompt_as_typed_without_the_links() {
         format!("#!/bin/bash\ncat > '{}'\n", seen.display()),
     )
     .unwrap();
-    instance_settings(
-        &env.instance(),
-        &json!({
-            "environments": { "minha_vps": { "kind": "ssh", "destination": "ana@vps" } },
-            "hooks": { "UserPromptSubmit": [{ "hooks": [
-                { "type": "command", "command": xprotect::bash(&script) },
-            ] }] },
-        }),
-    );
+    let (env, _fakes) = reachable(
+        &server,
+        &json!({ "UserPromptSubmit": [{ "hooks": [
+            { "type": "command", "command": xprotect::bash(&script) },
+        ] }] }),
+    )
+    .await;
+    files(&env);
 
     let (_, outcome) = finish(env.start("Leia @guia.md em @minha_vps").await).await;
 
