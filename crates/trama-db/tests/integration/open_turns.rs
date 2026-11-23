@@ -5,7 +5,7 @@
 // Asserções e preparação de fixtures devem falhar imediatamente no teste.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use crate::common::{self, git, model, text};
+use crate::common::{self, START, git, model, text};
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -14,7 +14,9 @@ use std::time::Duration;
 
 use tempfile::TempDir;
 use trama_core::external::SessionId;
-use trama_core::{CheckoutId, FixedClock, LeaseOwnerId, Thread, ThreadId, Turn, TurnState};
+use trama_core::{
+    CheckoutId, FixedClock, LeaseOwnerId, Thread, ThreadId, Timestamp, Turn, TurnState,
+};
 use trama_db::{CheckoutThread, Db, TurnEnvironments};
 
 const TTL: Duration = Duration::from_secs(30);
@@ -275,4 +277,49 @@ fn a_thread_of_another_workspace_never_shows_up() {
 
     assert_eq!(env.others(&turn), []);
     assert_eq!(env.db.live_open_turns(None).unwrap().len(), 2);
+}
+
+#[test]
+fn each_live_turn_comes_with_its_state_and_its_place() {
+    let mut env = env();
+    let project = env.folder("projeto");
+    let checkout = env.checkout(&project);
+    let pending = env.thread(checkout, Some("pendente"));
+    let waiting = env.thread(checkout, None);
+    let pending_turn = env.open(&pending);
+    let waiting_turn = env.open(&waiting);
+    let resume_at = Timestamp::from_millis(START.as_millis() + 3_600_000);
+    for state in [TurnState::Streaming, TurnState::Waiting { resume_at }] {
+        let version = env.db.thread(waiting.id).unwrap().mutation_version;
+        env.db
+            .advance_turn(waiting_turn.id, state, None, version)
+            .unwrap();
+    }
+    env.cite(&pending_turn, &["vps"]);
+
+    let live = env.db.live_open_turns(None).unwrap();
+
+    assert_eq!(
+        live.iter()
+            .map(|turn| (turn.turn, turn.thread, turn.family, turn.state.clone()))
+            .collect::<Vec<_>>(),
+        [
+            (pending_turn.id, pending.id, pending.id, TurnState::Pending),
+            (
+                waiting_turn.id,
+                waiting.id,
+                waiting.id,
+                TurnState::Waiting { resume_at }
+            ),
+        ]
+    );
+    assert_eq!(live[0].family_title.as_deref(), Some("pendente"));
+    assert_eq!(live[1].family_title, None);
+    assert!(
+        live.iter()
+            .all(|turn| turn.checkout == checkout && turn.root == project)
+    );
+    assert_eq!(live[0].workspace, live[1].workspace);
+    assert_eq!(live[0].environments, ["vps"]);
+    assert_eq!(live[1].environments, Vec::<String>::new());
 }
