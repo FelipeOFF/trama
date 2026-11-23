@@ -461,3 +461,42 @@ async fn the_acp_agent_starts_in_the_primary_member_with_the_others_as_additiona
     assert_eq!(opened[0]["cwd"], json!(members.api));
     assert_eq!(opened[0]["additionalDirectories"], json!([members.trama]));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_at_file_reference_finds_a_file_in_any_member_by_its_alias_path() {
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    let members = Members::new(&env);
+    fs::create_dir_all(members.api.join("src")).unwrap();
+    fs::write(members.api.join("src/rotas.rs"), "fn x() {}\n").unwrap();
+    fs::write(members.trama.join("guia.md"), "# Guia\n").unwrap();
+    let created = create(&env, &members).await;
+    let checkout = created.opened.checkout.id;
+
+    let references = env
+        .runtime
+        .resolve_references(
+            checkout,
+            vec![ContentBlock::Text {
+                text: "Leia @rotas.rs e @trama/guia.md".to_owned(),
+            }],
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(
+        references.content,
+        [ContentBlock::Text {
+            text: format!(
+                "Leia [api/src/rotas.rs](worktree://{checkout}/api/src/rotas.rs) e \
+                 [trama/guia.md](worktree://{checkout}/trama/guia.md)"
+            )
+        }]
+    );
+    let found = env
+        .runtime
+        .search_files(checkout, "rotas", 5)
+        .await
+        .unwrap();
+    assert_eq!(found[0].path, "api/src/rotas.rs");
+}

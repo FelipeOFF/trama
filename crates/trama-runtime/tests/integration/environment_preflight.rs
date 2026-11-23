@@ -698,3 +698,67 @@ async fn env_test_runs_the_same_checkout_check_for_the_current_workspace() {
         "{error}"
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_virtual_workspace_maps_its_members_as_subfolders_of_the_remote_root() {
+    let scene = Scene::new().await;
+    let base = fs::canonicalize(scene.env.dir.path()).unwrap();
+    let local = repository(
+        &base.join("work/api"),
+        "main",
+        "git@github.com:org/api.git",
+        "a\n",
+    );
+    fs::create_dir_all(base.join("notes")).unwrap();
+    let remote = repository(
+        &scene.remote().join("api"),
+        "deploy",
+        "https://github.com/org/api.git",
+        "b\n",
+    );
+    let created = scene
+        .env
+        .runtime
+        .create_virtual_workspace(
+            "espalhado",
+            &[
+                ("api".to_owned(), base.join("work/api")),
+                ("notes".to_owned(), base.join("notes")),
+            ],
+        )
+        .await
+        .unwrap();
+    let root = created.opened.checkout.root.clone();
+    let key = HostKey::from_line(&format!("x {HOST_KEY}")).unwrap();
+    scene
+        .env
+        .runtime
+        .accept_host_key(&root, &vps(), &key)
+        .await
+        .unwrap();
+    scene
+        .env
+        .runtime
+        .set_environment_path(&root, &vps(), &scene.remote().display().to_string())
+        .await
+        .unwrap();
+    scene.server.reply(done());
+
+    let handle = scene
+        .env
+        .runtime
+        .start_thread(created.opened.checkout.id, Prompt::text("Olhe @vps"))
+        .await
+        .unwrap();
+    let (events, _) = finish(handle).await;
+
+    let notices = notices(&events);
+    assert_eq!(
+        notices,
+        [format!(
+            "@vps está em deploy@{}; o local está em main@{} (repositório `api`)",
+            &remote[..7],
+            &local[..7]
+        )]
+    );
+}

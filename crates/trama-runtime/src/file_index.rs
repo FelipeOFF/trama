@@ -52,9 +52,11 @@ impl FileIndexes {
         let spawned = std::thread::Builder::new()
             .name("trama-file-index".to_owned())
             .spawn(move || {
-                let index = build(&path).unwrap_or_else(|error| {
-                    tracing::warn!(root = %path.display(), %error, "file index build failed");
-                    PathIndex::from_paths(path.clone(), [])
+                let index = members_index(&build, &path).unwrap_or_else(|| {
+                    build(&path).unwrap_or_else(|error| {
+                        tracing::warn!(root = %path.display(), %error, "file index build failed");
+                        PathIndex::from_paths(path.clone(), [])
+                    })
                 });
                 let _ = sender.send(Some(Arc::new(index)));
             });
@@ -73,6 +75,25 @@ impl FileIndexes {
             Err(_) => empty(root),
         }
     }
+}
+
+/// O índice da raiz de um workspace virtual: os arquivos de cada membro, com o apelido na frente
+/// (`api/src/x.rs`). `None` num checkout comum.
+fn members_index(build: &BuildIndex, root: &Path) -> Option<PathIndex> {
+    let members = trama_extensions::claude_code::members(root)?;
+    let mut paths = Vec::new();
+    for (alias, member) in members {
+        match build(&member) {
+            Ok(index) => paths.extend(index.paths().iter().map(|path| format!("{alias}/{path}"))),
+            Err(error) => {
+                tracing::warn!(root = %member.display(), %error, "file index build failed");
+            }
+        }
+    }
+    Some(PathIndex::from_paths(
+        root,
+        paths.iter().map(String::as_str),
+    ))
 }
 
 fn empty(root: &Path) -> Arc<PathIndex> {

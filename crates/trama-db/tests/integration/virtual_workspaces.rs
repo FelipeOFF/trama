@@ -272,3 +272,46 @@ fn a_member_left_out_of_the_list_stops_being_a_member() {
     let repositories = env.db.repositories(opened.workspace.id).unwrap();
     assert_eq!(repositories[0].repository.path, Path::new("core"));
 }
+
+#[test]
+fn the_sync_of_the_virtual_root_syncs_each_member_and_leaves_the_alias_links_out() {
+    let mut env = env();
+    let trama = env.repo("Projects/trama");
+    let api = env.folder("work/api");
+    fs::write(api.join("rotas.rs"), "fn x() {}\n").unwrap();
+    let opened = env.virtual_workspace();
+    env.members(&opened, &[("trama", &trama), ("api", &api)]);
+    std::os::unix::fs::symlink(&api, opened.checkout.root.join("api")).unwrap();
+    let members = env.db.members(opened.workspace.id).unwrap();
+
+    let synced = env.db.sync_checkout(opened.checkout.id).unwrap();
+
+    assert!(synced.warnings.is_empty(), "{:?}", synced.warnings);
+    let root_files: Vec<PathBuf> = env
+        .db
+        .timeline_files(synced.timeline.id)
+        .unwrap()
+        .into_iter()
+        .map(|file| file.path)
+        .collect();
+    assert!(
+        !root_files.iter().any(|path| path.starts_with("api")),
+        "{root_files:?}"
+    );
+    let api_timeline = env
+        .db
+        .mounted_timeline(members[0].checkout)
+        .unwrap()
+        .unwrap();
+    let api_files: Vec<PathBuf> = env
+        .db
+        .timeline_files(api_timeline.id)
+        .unwrap()
+        .into_iter()
+        .map(|file| file.path)
+        .collect();
+    assert!(
+        api_files.contains(&PathBuf::from("rotas.rs")),
+        "{api_files:?}"
+    );
+}

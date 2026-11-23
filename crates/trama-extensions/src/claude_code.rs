@@ -111,32 +111,42 @@ pub enum ClaudeFile {
 
 /// As pastas de onde vêm os arquivos do Claude Code de um checkout: o próprio checkout ou, na raiz
 /// de um workspace virtual, cada membro, pelo apelido.
+pub fn checkouts(checkout: &Path) -> Vec<PathBuf> {
+    members(checkout).map_or_else(
+        || vec![checkout.to_path_buf()],
+        |members| members.into_iter().map(|(_, root)| root).collect(),
+    )
+}
+
+/// Os membros, apelido e pasta, quando `root` é a raiz de um workspace virtual; `None` num
+/// checkout comum.
 ///
 /// A raiz de um workspace virtual é a pasta gerenciada `workspaces/<id>` da instância, que o
 /// Trama mantém com um link por membro, com o apelido: os links são os membros.
-pub fn checkouts(checkout: &Path) -> Vec<PathBuf> {
-    let managed = checkout
+pub fn members(root: &Path) -> Option<Vec<(String, PathBuf)>> {
+    let managed = root
         .parent()
         .and_then(Path::file_name)
         .is_some_and(|name| name == "workspaces")
-        && checkout
+        && root
             .file_name()
             .and_then(|name| name.to_str())
             .is_some_and(|name| name.len() == 36 && name.matches('-').count() == 4);
     if !managed {
-        return vec![checkout.to_path_buf()];
+        return None;
     }
-    let mut members: Vec<(std::ffi::OsString, PathBuf)> = std::fs::read_dir(checkout)
+    let mut members: Vec<(String, PathBuf)> = std::fs::read_dir(root)
         .into_iter()
         .flatten()
         .flatten()
         .filter_map(|entry| {
             let target = std::fs::read_link(entry.path()).ok()?;
-            target.is_dir().then(|| (entry.file_name(), target))
+            let alias = entry.file_name().into_string().ok()?;
+            target.is_dir().then_some((alias, target))
         })
         .collect();
     members.sort();
-    members.into_iter().map(|(_, target)| target).collect()
+    Some(members)
 }
 
 /// As chaves que o Trama lê dos arquivos de settings do Claude Code; o do usuário também tem o
