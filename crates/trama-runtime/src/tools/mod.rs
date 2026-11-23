@@ -129,6 +129,9 @@ pub struct ToolContext {
     /// Os avisos do monitor da máquina para o agente, que entram no próximo resultado de tool
     /// (K28); `None` fora de um turno de provider.
     pub machine: Option<Arc<crate::machine::MachineNotices>>,
+    /// A base das edições externas da thread, que guarda o que as tools leem e gravam (#128);
+    /// `None` fora de um turno de provider.
+    pub external_edits: Option<Arc<crate::external_edits::ExternalEdits>>,
 }
 
 /// Os membros que as tools enxergam e onde o terminal começa, pelo escopo da thread: nada fora
@@ -173,6 +176,8 @@ pub struct ToolOutput {
     pub(crate) instructions: Vec<crate::nested::Found>,
     /// Os caminhos reais que a chamada leu ou gravou.
     pub(crate) touched: Vec<PathBuf>,
+    /// O conteúdo dos arquivos que a chamada leu ou gravou, para a base das edições externas.
+    pub(crate) seen: Vec<trama_tools::Seen>,
     /// O que os hooks da chamada acrescentaram para o modelo, depois da paginação.
     pub(crate) hook_context: Vec<String>,
     /// Os avisos dos hooks da chamada, gravados com o resultado.
@@ -188,6 +193,7 @@ impl ToolOutput {
             is_error: false,
             instructions: Vec::new(),
             touched: Vec::new(),
+            seen: Vec::new(),
             hook_context: Vec::new(),
             hook_notices: Vec::new(),
             hook_halted: false,
@@ -200,6 +206,7 @@ impl ToolOutput {
             is_error: true,
             instructions: Vec::new(),
             touched: Vec::new(),
+            seen: Vec::new(),
             hook_context: Vec::new(),
             hook_notices: Vec::new(),
             hook_halted: false,
@@ -209,11 +216,12 @@ impl ToolOutput {
     /// A saída de uma tool do `trama-tools`, com os arquivos de instrução aninhados dos caminhos
     /// que ela tocou.
     pub(crate) fn of(output: trama_tools::Output, instructions: &NestedInstructions) -> Self {
-        let shown = if output.is_error {
+        let mut shown = if output.is_error {
             Self::error(output.content)
         } else {
             Self::ok(output.content)
         };
+        shown.seen = output.seen;
         shown.with_instructions(instructions, &output.touched)
     }
 

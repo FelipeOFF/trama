@@ -88,6 +88,7 @@ async fn a_recovered_pending_turn_returns_its_outcome_before_either_runner_can_c
                         terminal: TerminalSettings::default(),
                         mcp: std::sync::Arc::default(),
                         max_stop_continuations: crate::stop_hook::MAX_STOP_CONTINUATIONS,
+                        external_edits: crate::external_edits::ExternalEditsSettings::default(),
                     },
                     environments: crate::environments::TurnEnvironments::default(),
                 },

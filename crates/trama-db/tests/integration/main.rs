@@ -9,6 +9,7 @@ mod common;
 mod archive_compact;
 mod environments;
 mod evolution;
+mod external_edits;
 mod git_revision;
 mod instances;
 mod leases;

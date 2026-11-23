@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use crate::markers::Markers;
 use crate::patch::{self, Chunk, Section};
 use crate::path::{self, Resolved};
-use crate::{Context, Definition, INTERRUPTED, NO_EDITS, Output, mutation};
+use crate::{Context, Definition, INTERRUPTED, NO_EDITS, Output, Seen, mutation};
 
 /// O nome da tool.
 pub const NAME: &str = "apply_patch";
@@ -99,6 +99,8 @@ enum Change {
     Move {
         file: Resolved,
         text: Option<String>,
+        /// O texto que o arquivo tem no destino.
+        moved: String,
         to: Resolved,
     },
 }
@@ -125,11 +127,34 @@ fn apply(input: Value, context: &Context) -> Result<Output, String> {
                 line(change),
                 rest.join("\n")
             );
-            return Ok(Output::error(message).touching(touched(&changes[..=done])));
+            return Ok(Output::error(message)
+                .touching(touched(&changes[..=done]))
+                .seeing(seen(&changes[..done])));
         }
         let _ = writeln!(applied, "{}", line(change));
     }
-    Ok(Output::ok(format!("Applied the patch:\n{applied}")).touching(touched(&changes)))
+    Ok(Output::ok(format!("Applied the patch:\n{applied}"))
+        .touching(touched(&changes))
+        .seeing(seen(&changes)))
+}
+
+/// O que as mudanças aplicadas deixaram em cada arquivo.
+fn seen(changes: &[Change]) -> Vec<Seen> {
+    changes
+        .iter()
+        .flat_map(|change| match change {
+            Change::Write { file, text, .. } => {
+                vec![Seen::written(file.real.clone(), text.clone().into_bytes())]
+            }
+            Change::Remove { file } => vec![Seen::removed(file.real.clone())],
+            Change::Move {
+                file, moved, to, ..
+            } => vec![
+                Seen::removed(file.real.clone()),
+                Seen::written(to.real.clone(), moved.clone().into_bytes()),
+            ],
+        })
+        .collect()
 }
 
 /// Os caminhos reais que o patch tocou: os arquivos e, num movimento, também o destino.
@@ -191,7 +216,8 @@ fn change(section: Section, context: &Context) -> Result<Change, String> {
             match to {
                 Some(to) => Ok(Change::Move {
                     file,
-                    text: (!chunks.is_empty()).then_some(text),
+                    text: (!chunks.is_empty()).then(|| text.clone()),
+                    moved: text,
                     to: absent(context, &to)?,
                 }),
                 None => Ok(Change::Write {
@@ -280,7 +306,7 @@ fn write(change: &Change) -> io::Result<()> {
     match change {
         Change::Write { file, text, new } => file.write(&file.real, text.as_bytes(), *new),
         Change::Remove { file } => file.remove(&file.real),
-        Change::Move { file, text, to } => {
+        Change::Move { file, text, to, .. } => {
             if let Some(text) = text {
                 file.write(&file.real, text.as_bytes(), false)?;
             }

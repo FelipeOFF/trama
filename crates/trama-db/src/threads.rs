@@ -109,7 +109,9 @@ pub fn claim_version(
 
 /// O que a thread apagada leva junto, na ordem em que as referências deixam apagar: cada statement
 /// recebe a lista das threads apagadas em `{list}`.
-const ERASED: [&str; 22] = [
+const ERASED: [&str; 24] = [
+    "DELETE FROM external_edit_files WHERE thread_id IN ({list})",
+    "DELETE FROM external_edit_roots WHERE thread_id IN ({list})",
     "DELETE FROM turn_checkout_threads WHERE thread_id IN ({list})",
     "DELETE FROM turn_environments WHERE thread_id IN ({list})",
     "DELETE FROM tool_environments WHERE thread_id IN ({list})",
@@ -306,6 +308,7 @@ impl Db {
             for statement in ERASED {
                 batch::execute(tx, statement, &[], &values)?;
             }
+            crate::external_edits::collect(tx)?;
             Ok(threads)
         })
     }

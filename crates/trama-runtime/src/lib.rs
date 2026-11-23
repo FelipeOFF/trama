@@ -144,6 +144,7 @@ mod disk_state;
 mod draft;
 pub mod environments;
 mod error;
+mod external_edits;
 mod external_redaction;
 mod file_index;
 mod gemini;

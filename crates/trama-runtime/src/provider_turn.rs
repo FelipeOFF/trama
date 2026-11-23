@@ -20,6 +20,7 @@ use crate::cache_break;
 use crate::checkout_threads;
 use crate::compaction::{CompactionSettings, Compactor, Prepared, View};
 use crate::environments::{self, TurnEnvironments};
+use crate::external_edits::{self, ExternalEditsSettings};
 use crate::hooks;
 use crate::instruction_hooks;
 use crate::machine;
@@ -74,6 +75,8 @@ pub struct TurnSettings {
     /// O limite de vezes seguidas que o `Stop` continua o turno, a
     /// [`MAX_STOP_CONTINUATIONS_SETTING`]; 0 tira o limite.
     pub max_stop_continuations: u32,
+    /// As das edições externas (#128).
+    pub external_edits: ExternalEditsSettings,
 }
 
 impl TurnSettings {
@@ -87,6 +90,7 @@ impl TurnSettings {
             max_stop_continuations: settings
                 .get(MAX_STOP_CONTINUATIONS_SETTING)?
                 .unwrap_or(MAX_STOP_CONTINUATIONS),
+            external_edits: ExternalEditsSettings::read(settings)?,
         })
     }
 }
@@ -333,7 +337,8 @@ async fn ending(
 /// `PostModelSwitch` de um modelo novo (I43), grava o que os hooks em segundo plano deixaram e
 /// acrescenta ao JSONL da thread o que ela gravou até aqui (I20). Depois de uma compactação da
 /// thread na rodada anterior, reenvia o bloco de ambientes, que o marcador pode ter tirado do
-/// contexto do modelo (J48). Toda rodada confere as outras threads do checkout (#127).
+/// contexto do modelo (J48). Toda rodada confere as outras threads do checkout (#127) e varre o
+/// checkout atrás das edições externas (#128).
 async fn begin_round(
     context: &mut TurnContext,
     model: &mut TurnModel,
@@ -351,6 +356,7 @@ async fn begin_round(
         environments::after_compaction(context).await?;
     }
     checkout_threads::round(context, after_compaction && !opening).await?;
+    external_edits::round(context, &reload.settings.external_edits).await?;
     hooks::deliver_later(context).await?;
     machine::deliver(context).await?;
     transcript::sync(&context.inner, context.turn.thread_id).await;
@@ -381,6 +387,7 @@ async fn start(
         })
         .await?;
     let (members, start) = crate::tools::members_of(&scope);
+    let external_edits = external_edits::for_turn(&inner, thread, &scope);
     let folders = scope.roots();
     let root = scope.root;
     let workspace_root = settings_root.clone().unwrap_or_else(|| root.clone());
@@ -434,6 +441,7 @@ async fn start(
         prompt_cache: None,
         environments: Arc::new(environments),
         round: Arc::default(),
+        external_edits,
     };
     Ok((context, system, settings))
 }

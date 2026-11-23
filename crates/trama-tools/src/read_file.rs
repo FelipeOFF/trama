@@ -11,7 +11,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::symbols::{self, Symbol};
-use crate::{Context, Definition, Output, PAGE_SIZE, parse, path};
+use crate::{Context, Definition, Output, PAGE_SIZE, Seen, parse, path};
 
 /// O nome da tool.
 pub const NAME: &str = "read_file";
@@ -73,15 +73,18 @@ pub fn run(input: Value, context: &Context) -> Output {
         .as_str()
         .and_then(|shown| path::resolve_in(context, shown).ok());
     match read(input, context) {
-        Ok(shown) => {
-            let touched = file.into_iter().map(|file| file.real).collect();
-            Output::ok(shown).touching(touched)
-        }
+        Ok((shown, bytes)) => match file {
+            Some(file) => Output::ok(shown)
+                .touching(vec![file.real.clone()])
+                .seeing(vec![Seen::read(file.real, bytes)]),
+            None => Output::ok(shown),
+        },
         Err(error) => Output::error(error),
     }
 }
 
-fn read(input: Value, context: &Context) -> Result<String, String> {
+/// O que o modelo recebe e o conteúdo lido.
+fn read(input: Value, context: &Context) -> Result<(String, Vec<u8>), String> {
     let input: Input = parse(input)?;
     let file = path::resolve_in(context, &input.path)?;
     let bytes = file.read(&file.real).map_err(|error| match error.kind() {
@@ -91,7 +94,13 @@ fn read(input: Value, context: &Context) -> Result<String, String> {
         ),
         _ => format!("`{}` cannot be read: {error}", input.path),
     })?;
-    let text = String::from_utf8_lossy(&bytes);
+    let shown = shown(&input, &file, &bytes)?;
+    Ok((shown, bytes))
+}
+
+/// O texto que o modelo recebe do arquivo: as linhas pedidas, o outline ou o aviso de vazio.
+fn shown(input: &Input, file: &path::Resolved, bytes: &[u8]) -> Result<String, String> {
+    let text = String::from_utf8_lossy(bytes);
     let lines: Vec<&str> = text.lines().collect();
     if lines.is_empty() {
         return Ok(format!("`{}` is empty.", input.path));
@@ -102,7 +111,7 @@ fn read(input: Value, context: &Context) -> Result<String, String> {
             return Ok(outline(&input.path, &symbols));
         }
     }
-    let (start, end) = range(&input, lines.len())?;
+    let (start, end) = range(input, lines.len())?;
     Ok(numbered(&lines, start, end))
 }
 
