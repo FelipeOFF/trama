@@ -154,17 +154,21 @@ pub fn render(report: &Report, max_bytes: usize) -> String {
     let created: Vec<String> = report
         .created
         .iter()
-        .map(|(path, by)| match by {
-            Some(by) => format!("{path} (by thread {})", quoted(by)),
-            None => path.clone(),
+        .map(|(path, by)| {
+            let path = escaped(path);
+            match by {
+                Some(by) => format!("{path} (by thread {})", quoted(by)),
+                None => path,
+            }
         })
         .collect();
     block.section("created", &created);
-    block.section("deleted", &report.deleted);
+    let deleted: Vec<String> = report.deleted.iter().map(|path| escaped(path)).collect();
+    block.section("deleted", &deleted);
     let renamed: Vec<String> = report
         .renamed
         .iter()
-        .map(|(from, to)| format!("{from} -> {to}"))
+        .map(|(from, to)| format!("{} -> {}", escaped(from), escaped(to)))
         .collect();
     block.section("renamed", &renamed);
     if let Some(head) = &report.head {

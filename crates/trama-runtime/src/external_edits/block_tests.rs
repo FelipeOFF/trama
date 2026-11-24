@@ -80,6 +80,25 @@ fn past_the_ceiling_a_diff_goes_by_name_and_names_that_do_not_fit_are_counted() 
 }
 
 #[test]
+fn paths_with_special_characters_do_not_break_the_block() {
+    let report = Report {
+        created: vec![("dir/<novo>&\".rs".to_owned(), None)],
+        deleted: vec!["velho&<.txt".to_owned()],
+        renamed: vec![("a\"b.rs".to_owned(), "c&d.rs".to_owned())],
+        ..Report::default()
+    };
+
+    assert_eq!(
+        render(&report, 10_000),
+        "<external-edits>\n\
+         <created>\ndir/&lt;novo&gt;&amp;&quot;.rs\n</created>\n\
+         <deleted>\nvelho&amp;&lt;.txt\n</deleted>\n\
+         <renamed>\na&quot;b.rs -> c&amp;d.rs\n</renamed>\n\
+         </external-edits>"
+    );
+}
+
+#[test]
 fn the_head_line_says_where_it_went_with_the_counts() {
     let report = Report {
         head: Some(HeadMoved {
