@@ -634,3 +634,18 @@ async fn undo(inner: &Inner, plan: &Plan, made: &[NewPiece], env: &[(OsString, O
     })
     .await;
 }
+
+#[cfg(test)]
+mod tests {
+    use super::unique;
+
+    #[test]
+    fn a_folder_that_exists_gets_the_first_free_numeric_suffix() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().join("copia");
+        assert_eq!(unique(base.clone()), base);
+        std::fs::create_dir(&base).unwrap();
+        std::fs::create_dir(dir.path().join("copia-2")).unwrap();
+        assert_eq!(unique(base), dir.path().join("copia-3"));
+    }
+}

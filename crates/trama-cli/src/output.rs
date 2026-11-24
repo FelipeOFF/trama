@@ -133,6 +133,11 @@ impl<O: Write, E: Write> Output<O, E> {
                 format_args!("o agente perguntou: {}", prompt.request().message),
                 "o pedido foi cancelado",
             ),
+            // Sem resposta, a tool não roda (K11).
+            TurnEvent::Confirmation(prompt) => self.unanswered(
+                format_args!("o Trama pediu confirmação: {}", prompt.question()),
+                "a tool não rodou",
+            ),
             // Sem resposta, a pergunta vai ao servidor como `decline` (I37).
             TurnEvent::McpElicitation(prompt) => self.unanswered(
                 format_args!(
@@ -218,7 +223,8 @@ impl<O: Write, E: Write> Output<O, E> {
                 self.note(checkout_threads(threads));
             }
             TurnEvent::SecretWithheld { warning }
-            | TurnEvent::EnvironmentNotice { notice: warning } => {
+            | TurnEvent::EnvironmentNotice { notice: warning }
+            | TurnEvent::IsolationNotice { notice: warning } => {
                 self.close_line();
                 self.note(format_args!("aviso: {warning}"));
             }

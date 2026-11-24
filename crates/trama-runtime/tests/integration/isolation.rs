@@ -694,6 +694,21 @@ async fn the_list_shows_each_copy_and_the_prune_removes_the_idle_ones_without_lo
             .unwrap()
             .is_empty()
     );
+    scene.server.reply(done());
+    let handle = scene
+        .env
+        .runtime
+        .prompt_thread(busy, Prompt::text("e agora"))
+        .await
+        .unwrap()
+        .started()
+        .unwrap();
+    finish(handle).await;
+    let sent = scene.requests().last().unwrap().to_string();
+    assert!(
+        sent.contains("no longer works in an isolated checkout"),
+        "{sent}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -902,4 +917,147 @@ async fn a_virtual_workspace_gets_a_copy_per_member_and_merges_member_by_member(
 
     assert_eq!(report.pieces.len(), 2);
     assert_eq!(fs::read_to_string(api.join("b.txt")).unwrap(), "B\n");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn beside_a_workspace_the_copy_goes_to_its_hidden_folder_and_so_does_an_inner_repository() {
+    let scene = Scene::new(json!({ "workspace": {
+        "new_thread_checkout": "isolated",
+        "isolated_checkout_dir": "beside",
+    } }))
+    .await;
+    fs::write(scene.project().join("notas.txt"), "raiz\n").unwrap();
+    repository(&scene.project().join("api"));
+    scene.server.reply(done());
+    scene.server.reply(done());
+
+    let (root_thread, _) = scene.run(Prompt::text("oi")).await;
+    let api = scene
+        .env
+        .runtime
+        .open_workspace(scene.project().join("api"))
+        .await
+        .unwrap()
+        .opened
+        .checkout
+        .id;
+    let handle = scene
+        .env
+        .runtime
+        .start_thread(api, Prompt::text("oi"))
+        .await
+        .unwrap();
+    let api_thread = handle.thread();
+    finish(handle).await;
+
+    let hidden = scene.project().join(".trama-wt");
+    let root_copy = scene.copy(root_thread).await;
+    assert_eq!(root_copy.parent().unwrap(), hidden);
+    assert_eq!(
+        fs::read_to_string(root_copy.join("notas.txt")).unwrap(),
+        "raiz\n"
+    );
+    let api_copy = scene.copy(api_thread).await;
+    assert!(api_copy.starts_with(&hidden), "{}", api_copy.display());
+    assert!(api_copy.ends_with("api"));
+    assert!(api_copy.join(".git").is_file());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_prepare_that_fails_only_warns_and_the_branch_skips_a_name_in_use() {
+    let scene = Scene::new(json!({})).await;
+    repository(&scene.project());
+    let prepare = scene.project().join(".agents/prepare");
+    fs::create_dir_all(prepare.parent().unwrap()).unwrap();
+    fs::write(&prepare, "#!/bin/sh\necho sem build >&2\nexit 3\n").unwrap();
+    fs::set_permissions(&prepare, fs::Permissions::from_mode(0o755)).unwrap();
+    git(&scene.project(), &["add", ".agents/prepare"]);
+    git(&scene.project(), &["commit", "-q", "-m", "prepare"]);
+    scene.server.reply(done());
+    let (thread, _) = scene.run(Prompt::text("oi")).await;
+    let short = &thread.to_string()[..8];
+    git(
+        &scene.project(),
+        &["branch", &format!("trama/thread-{short}")],
+    );
+
+    let isolated = scene.env.runtime.isolate_thread(thread).await.unwrap();
+
+    assert!(
+        isolated.notices.iter().any(|notice| {
+            notice.contains("o prepare do checkout isolado falhou") && notice.contains("sem build")
+        }),
+        "{:?}",
+        isolated.notices
+    );
+    let copy = isolated.isolation.unwrap().root;
+    let branch = git(&copy, &["symbolic-ref", "--short", "HEAD"]);
+    assert_eq!(branch.trim(), format!("trama/thread-{short}-2"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn uncommitted_changes_count_as_unmerged_and_a_remove_hook_can_stop_the_archive() {
+    let mut settings = isolated();
+    settings["hooks"] = json!({
+        "WorktreeRemove": [{ "hooks": [{ "type": "command", "command": "echo fica >&2; exit 1" }] }],
+    });
+    let scene = Scene::new(settings).await;
+    repository(&scene.project());
+    scene.server.reply(editing("a.txt", "um\n", "dois\n"));
+    scene.server.reply(done());
+    let (thread, _) = scene.run(Prompt::text("mude")).await;
+    let copy = scene.copy(thread).await;
+
+    let refused = scene.env.runtime.delete_thread(thread).await;
+    let archived = scene.env.runtime.archive_thread(thread).await;
+
+    let Err(RuntimeError::UnmergedWork { lost, .. }) = refused else {
+        panic!("{refused:?}");
+    };
+    assert!(lost[0].contains("mudança não commitada"), "{lost:?}");
+    assert!(
+        matches!(&archived, Err(RuntimeError::IsolationRefused { reason, .. })
+            if reason.contains("WorktreeRemove")),
+        "{archived:?}"
+    );
+    assert!(copy.exists(), "o hook que recusa deixa a pasta");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_merge_tool_reports_an_incomplete_merge_as_an_error_to_the_agent() {
+    let mut settings = isolated();
+    settings["permissions"] = json!({ "allow": ["merge_checkout"] });
+    let scene = Scene::new(settings).await;
+    repository(&scene.project());
+    scene.server.reply(editing("a.txt", "um\n", "dois\n"));
+    scene.server.reply(tool_call("merge_checkout", &json!({})));
+    scene.server.reply(done());
+
+    scene.run(Prompt::text("mude e mescle")).await;
+
+    let sent = scene.requests()[2].to_string();
+    assert!(
+        sent.contains("not merged: the worktree has uncommitted changes"),
+        "{sent}"
+    );
+    assert!(sent.contains(r#""is_error":true"#), "{sent}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_prune_removes_the_copy_of_an_archived_thread() {
+    let scene = Scene::new(isolated()).await;
+    fs::write(scene.project().join("a.txt"), "um\n").unwrap();
+    scene.server.reply(done());
+    let (thread, _) = scene.run(Prompt::text("oi")).await;
+    let copy = scene.copy(thread).await;
+    let mut other = scene.env.other_connection();
+    let version = other.thread(thread).unwrap().mutation_version;
+    other.set_archived(thread, true, version).unwrap();
+
+    let pruned = scene.env.runtime.prune_checkouts(false).await.unwrap();
+
+    assert_eq!(pruned.len(), 1);
+    assert_eq!(pruned[0].reason, "a thread está arquivada");
+    assert!(pruned[0].removed);
+    assert!(!copy.exists());
 }

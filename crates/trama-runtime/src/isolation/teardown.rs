@@ -446,16 +446,6 @@ impl Runtime {
         Ok(notices)
     }
 
-    /// O trabalho da cópia da thread que ainda não chegou à pasta original; vazio numa thread
-    /// sem cópia.
-    pub async fn unmerged_work(&self, thread: ThreadId) -> Result<Unmerged, RuntimeError> {
-        let isolation = self.inner.db.run(move |db| db.isolation(thread)).await?;
-        match isolation {
-            Some(isolation) => unmerged(&self.inner, &isolation).await,
-            None => Ok(Unmerged { lines: Vec::new() }),
-        }
-    }
-
     /// Apaga a thread como [`Runtime::delete_thread`], com a cópia dela. Uma thread com trabalho
     /// não mesclado só é apagada com `discard`, que descarta a branch e a linha do tempo da cópia;
     /// sem ele, volta [`RuntimeError::UnmergedWork`] com o que se perderia (K13).

@@ -129,6 +129,9 @@ async fn execute(
     if let Some(model) = args.model.take() {
         prompt = prompt.with_model(model);
     }
+    if let Some(mode) = args.checkout {
+        prompt = prompt.with_checkout(mode.into());
+    }
     let mut options = Options::default();
     if args.sandbox {
         options = options.with_setting(SANDBOX_SETTING, true);

@@ -24,6 +24,7 @@ mod external;
 mod form;
 mod hooks;
 mod interrupts;
+mod isolation;
 mod keys;
 mod machine_load;
 mod mcp;
@@ -99,6 +100,7 @@ async fn dispatch(command: Command) -> u8 {
         Command::Env(args) => env::run(args).await,
         Command::Usage(args) => usage::run(args).await,
         Command::Workspace(args) => workspace::run(args).await,
+        Command::Checkout(args) => isolation::checkout(args).await,
         Command::EnvMcp(args) => env_mcp::run(args).await,
     }
 }

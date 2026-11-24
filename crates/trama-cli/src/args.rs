@@ -43,6 +43,9 @@ pub enum Command {
     Env(EnvArgs),
     /// Cria um workspace virtual, que junta pastas em caminhos quaisquer numa thread só.
     Workspace(WorkspaceArgs),
+    /// Lista e apaga os checkouts isolados das threads, as cópias que cada uma usa para não
+    /// mexer na pasta original até o merge.
+    Checkout(CheckoutArgs),
     /// Mostra o uso dos modelos nos últimos dias: os requests, os tokens, as leituras e a
     /// gravação de cache e o custo, pelos preços embutidos e pelos de `models.<id>.pricing`.
     Usage(UsageArgs),
@@ -72,6 +75,51 @@ pub enum WorkspaceCommand {
         #[arg(value_name = "APELIDO=CAMINHO", value_parser = crate::workspace::member)]
         members: Vec<(String, std::path::PathBuf)>,
     },
+}
+
+/// O `trama checkout`.
+#[derive(Debug, Args)]
+pub struct CheckoutArgs {
+    #[command(subcommand)]
+    pub command: CheckoutCommand,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum CheckoutCommand {
+    /// Os checkouts isolados da instância: a thread, a pasta, as branches, o tamanho com os
+    /// ignorados, como o `target/`, medido agora, o último turno e o que falta mesclar.
+    List {
+        /// Imprime a lista em JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Apaga os checkouts isolados fora de uso: os de thread arquivada e os sem turno há
+    /// `workspace.isolated_idle_days` dias. Um checkout com trabalho não mesclado fica, salvo com
+    /// --discard. A thread volta à pasta original.
+    Prune {
+        /// Apaga também os checkouts com trabalho não mesclado, descartando a branch e a cópia.
+        #[arg(long)]
+        discard: bool,
+    },
+}
+
+/// O modo de checkout de uma thread nova.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum CheckoutArg {
+    /// Direto na pasta.
+    Local,
+    /// Numa cópia só da thread: um git worktree num repositório com git, uma linha do tempo
+    /// montada numa pasta sem git.
+    Isolated,
+}
+
+impl From<CheckoutArg> for trama_runtime::CheckoutMode {
+    fn from(mode: CheckoutArg) -> Self {
+        match mode {
+            CheckoutArg::Local => Self::Local,
+            CheckoutArg::Isolated => Self::Isolated,
+        }
+    }
 }
 
 /// O `trama env-mcp`, escondido: a thread cujo turno aberto diz os ambientes das chamadas.
@@ -171,6 +219,11 @@ pub struct RunArgs {
     /// membro abre o workspace virtual inteiro, com o membro como principal.
     #[arg(long, conflicts_with = "thread")]
     pub only_here: bool,
+    /// Onde a thread nova trabalha, no lugar da setting `workspace.new_thread_checkout`: `local`,
+    /// direto na pasta, ou `isolated`, numa cópia só dela, que volta à pasta original pelo
+    /// `trama thread merge`.
+    #[arg(long, value_enum, value_name = "MODO", conflicts_with = "existing")]
+    pub checkout: Option<CheckoutArg>,
 }
 
 #[derive(Debug, Args)]
@@ -195,6 +248,33 @@ pub enum ThreadCommand {
         /// Imprime o transcript em JSON.
         #[arg(long)]
         json: bool,
+    },
+    /// Isola uma thread que trabalha direto na pasta: cria a cópia dela e imprime a pasta. Só vai
+    /// de local para isolado; a volta é pelo merge e pelo arquivamento.
+    Isolate {
+        #[arg(value_name = "ID")]
+        thread: ThreadId,
+    },
+    /// Mescla o checkout isolado da thread na pasta original: `git merge --no-ff` da branch da
+    /// thread num repositório com git, ou a linha do tempo numa pasta sem git, com os arquivos que
+    /// os dois lados mexeram.
+    Merge {
+        #[arg(value_name = "ID")]
+        thread: ThreadId,
+    },
+    /// Arquiva a thread e apaga a cópia dela; o trabalho não mesclado fica na branch ou no Trama.
+    Archive {
+        #[arg(value_name = "ID")]
+        thread: ThreadId,
+    },
+    /// Apaga a thread e as filhas dela, com a cópia. Com trabalho não mesclado, mostra o que se
+    /// perde e só apaga com --discard.
+    Delete {
+        #[arg(value_name = "ID")]
+        thread: ThreadId,
+        /// Apaga mesmo com trabalho não mesclado, descartando a branch e a cópia.
+        #[arg(long)]
+        discard: bool,
     },
 }
 

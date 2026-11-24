@@ -24,6 +24,7 @@ mod environments;
 mod hook_sources;
 mod hooks;
 mod interrupt;
+mod isolation;
 mod machine_load;
 mod mcp;
 mod mcp_cli;

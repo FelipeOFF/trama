@@ -244,6 +244,25 @@ This notice supersedes earlier checkout-threads notices.
 
 Sozinha de novo, a thread recebe o bloco com a linha `No other Trama thread has an open turn in this checkout now.` O bloco nunca entra no system prompt, para o prefixo do cache do prompt não mudar entre os turnos, e volta na primeira rodada depois de uma compactação enquanto houver outra thread no checkout. Num turno de agente ACP, ele vai no texto do prompt, depois do texto da pessoa, só na abertura do turno, porque o Trama não acrescenta mensagens no meio de um turno ACP; a pessoa recebe o aviso da abertura. O turno grava as threads que viu e o bloco que vale nele, e esses registros saem com a thread quando ela é apagada.
 
+## Checkout isolado
+
+Uma thread pode trabalhar numa cópia própria da pasta, o checkout isolado, para não pisar nas outras threads (#129). O padrão continua `local`: a thread trabalha direto na pasta. `workspace.new_thread_checkout: "isolated"` faz as threads novas nascerem isoladas, o `trama run --checkout local|isolated` escolhe numa thread nova, e o `trama thread isolate <id>` isola depois uma thread que começou local. A volta é só pelo merge e pelo arquivamento.
+
+Como a cópia nasce:
+
+- **repositório com git**: um git worktree numa branch nova `trama/<título>`, ou `trama/thread-<id>` numa thread ainda sem título, no commit atual da pasta original. As mudanças não commitadas ficam só na pasta original, e a pessoa recebe um aviso com a lista. `git.starting_branch` troca o ponto de partida por repositório;
+- **pasta sem git**: uma linha do tempo do Trama montada na pasta da cópia;
+- **workspace com repositórios internos**: a raiz não ganha worktree, mesmo com git; os arquivos soltos dela vêm pela linha do tempo, e cada repositório interno vira um worktree no mesmo caminho relativo;
+- **workspace virtual**: uma cópia por membro, em `~/.trama/checkouts/<thread>/<apelido>`, e o terminal chega a cada uma por `cd <apelido>`.
+
+A cópia fica em `~/.trama/checkouts/<thread>/<pasta>`, ou ao lado da pasta com `workspace.isolated_checkout_dir: "beside"`. Ela nasce sem os arquivos ignorados, como `target/` e `node_modules/`, e compila a frio. Depois de criada, roda o `.trama/prepare` (ou o `.agents/prepare`) de cada peça, na pasta dela, e o hook `WorktreeCreate`, com `name` e `worktree_path`; quem quiser pular o build a frio põe um `cp -c` no prepare. Um prepare que falha só avisa; um `WorktreeCreate` que sai com código diferente de 0 desfaz a cópia, e a thread fica em `local`. Com menos de `machine.disk_min_free_gib` GiB livres no disco da cópia, ou com a pasta dentro de outro workspace cadastrado, a thread também fica em `local`, com um aviso.
+
+As tools, o terminal e o sandbox da thread isolada rodam na cópia. Um ambiente remoto não é isolado: as tools nele rodam na pasta de lá, como sempre. O agente recebe um bloco `<isolated-checkout>` no fim do contexto, quando a cópia nasce ou é recolhida e de novo depois de uma compactação, com cada pasta da cópia e a branch de cada worktree.
+
+O merge é só a pedido: `trama thread merge <id>`, ou a tool `merge_checkout` do agente, que pede confirmação no terminal, salvo com `merge_checkout` em `permissions.allow`. Num worktree, o merge exige a cópia commitada e roda `git merge --no-ff` da branch da thread na branch atual da pasta original; um conflito fica como o git deixa. Numa cópia sem git, as edições se juntam às da pasta original sem marcador de conflito, e o resultado lista os arquivos que os dois lados mexeram, para a pessoa revisar. Os avisos do merge (um arquivo adiado, a pasta sem escrita ou um checkout indisponível) vão ao terminal e, no merge pelo CLI, ao próximo turno do agente, num bloco `<checkout-merge>`.
+
+Arquivar a thread (`trama thread archive <id>`) recolhe a cópia: as mudanças não commitadas de cada worktree viram um commit na branch dele, o `WorktreeRemove` dispara, e a pasta sai. O trabalho não mesclado fica na branch ou no Trama, e o `trama thread merge` ainda o leva à pasta original. Apagar uma thread com trabalho não mesclado (`trama thread delete <id>`) mostra o que se perde e só apaga com `--discard`. O `trama checkout list` mostra cada cópia com a thread, o tamanho (com os ignorados), o último turno e o que falta mesclar; o `trama checkout prune` apaga as cópias de thread arquivada e as sem turno há `workspace.isolated_idle_days` dias, e uma com trabalho não mesclado só sai com `--discard`.
+
 ## Agentes ACP
 
 Um agente declarado em `agents.<id>` roda o turno inteiro, e o Trama manda a ele o conjunto que calcula, sem um hook rodar nem um servidor conectar duas vezes. O Trama reconhece o agente pelo nome do arquivo do `command`: `gemini` é o Gemini CLI, `agy` é o Antigravity, e outro nome é um agente ACP qualquer. Um servidor só vai por um transporte que o agente anuncia no `initialize`; o outro fica de fora, com um aviso no stderr.

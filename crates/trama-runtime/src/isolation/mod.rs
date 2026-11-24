@@ -238,6 +238,9 @@ mod tests {
             "refatora-o-parser-2"
         );
         assert_eq!(slug(thread, Some("Ação rápida")), "acao-rapida");
+        assert_eq!(slug(thread, Some("éíóúñ ç")), "eioun-c");
+        let long = "a".repeat(60);
+        assert_eq!(slug(thread, Some(&long)).len(), 40);
     }
 
     #[test]

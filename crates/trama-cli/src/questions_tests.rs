@@ -9,7 +9,7 @@ use trama_runtime::{
     PermissionOption, PermissionRequest, RequestId,
 };
 
-use super::{Keyboard, Reply, elicitation, permission};
+use super::{Keyboard, Reply, confirmation, elicitation, permission};
 use crate::keys::Key;
 
 /// As teclas de um roteiro; depois da última, a pergunta deixa de valer.
@@ -147,4 +147,25 @@ fn a_form_stops_or_is_interrupted_in_the_middle_without_an_answer() {
         skipped,
         Reply::Answer(ElicitationAnswer::Accept(Some(serde_json::Map::new())))
     );
+}
+
+#[test]
+fn a_confirmation_runs_only_with_yes_and_refuses_with_enter_or_no() {
+    let mut out = Vec::new();
+    for (typed, wanted) in [
+        ("s\n", true),
+        ("sim\n", true),
+        ("\n", false),
+        ("n\n", false),
+    ] {
+        let reply = confirmation("mesclar?", &mut Keys::typed(typed), &mut out);
+        assert_eq!(reply, Reply::Answer(wanted), "{typed:?}");
+    }
+    let reply = confirmation("mesclar?", &mut Keys::typed("talvez\nN\n"), &mut out);
+    assert_eq!(reply, Reply::Answer(false));
+    let shown = String::from_utf8(out).unwrap();
+    assert!(shown.contains("· confirme: mesclar?"), "{shown}");
+    assert!(shown.contains("responda s ou n"), "{shown}");
+    let reply = confirmation("mesclar?", &mut Keys::typed("\u{1b}"), &mut Vec::new());
+    assert_eq!(reply, Reply::Answer(false));
 }

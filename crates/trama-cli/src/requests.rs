@@ -13,7 +13,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::thread::JoinHandle;
 
-use trama_runtime::{ElicitationPrompt, McpElicitationPrompt, PermissionPrompt, TurnEvent};
+use trama_runtime::{
+    ConfirmationPrompt, ElicitationPrompt, McpElicitationPrompt, PermissionPrompt, TurnEvent,
+};
 
 use crate::output::Output;
 use crate::questions::{self, Reply};
@@ -24,6 +26,7 @@ pub enum Request {
     Permission(Box<PermissionPrompt>),
     Elicitation(Box<ElicitationPrompt>),
     McpElicitation(Box<McpElicitationPrompt>),
+    Confirmation(Box<ConfirmationPrompt>),
 }
 
 impl Request {
@@ -32,6 +35,7 @@ impl Request {
             Self::Permission(prompt) => prompt.is_pending(),
             Self::Elicitation(prompt) => prompt.is_pending(),
             Self::McpElicitation(prompt) => prompt.is_pending(),
+            Self::Confirmation(prompt) => prompt.is_pending(),
         }
     }
 }
@@ -91,6 +95,7 @@ impl Asker {
             TurnEvent::Permission(prompt) => Request::Permission(Box::new(prompt)),
             TurnEvent::Elicitation(prompt) => Request::Elicitation(Box::new(prompt)),
             TurnEvent::McpElicitation(prompt) => Request::McpElicitation(Box::new(prompt)),
+            TurnEvent::Confirmation(prompt) => Request::Confirmation(Box::new(prompt)),
             TurnEvent::Withdrawn(_) => return None,
             event => return Some(event),
         };
@@ -123,7 +128,10 @@ pub fn show<O: Write, E: Write>(
         Some(asker) => {
             if matches!(
                 event,
-                TurnEvent::Permission(_) | TurnEvent::Elicitation(_) | TurnEvent::McpElicitation(_)
+                TurnEvent::Permission(_)
+                    | TurnEvent::Elicitation(_)
+                    | TurnEvent::McpElicitation(_)
+                    | TurnEvent::Confirmation(_)
             ) {
                 output.break_lines();
             }
@@ -158,6 +166,10 @@ fn answer(request: &Request, closed: &AtomicBool) -> bool {
         ),
         Request::McpElicitation(prompt) => settle(
             questions::mcp_elicitation(prompt, &mut keys, &mut err),
+            |answer| prompt.answer(answer).then_some(()).ok_or(()),
+        ),
+        Request::Confirmation(prompt) => settle(
+            questions::confirmation(prompt.question(), &mut keys, &mut err),
             |answer| prompt.answer(answer).then_some(()).ok_or(()),
         ),
     };

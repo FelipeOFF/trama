@@ -13,7 +13,7 @@ use trama_core::{
 
 use trama_core::CheckoutId;
 use trama_core::external::{ExternalContent, ExternalEvent, MessageKind, Patch, ToolCallPatch};
-use trama_runtime::{CheckoutThread, SyncWarning, TurnEvent};
+use trama_runtime::{CheckoutThread, ConfirmationPrompt, SyncWarning, TurnEvent};
 
 use super::{CANCELLED, COMPLETED, FAILED, Output, QueuedFlags, status};
 
@@ -700,5 +700,25 @@ fn the_threads_of_the_checkout_show_up_to_four_with_title_and_short_id_and_then_
          · aviso: outras threads têm turno aberto neste checkout e as mudanças podem se cruzar: \
          \"t\" (0f1e2d3c), \"t\" (1a2b3c4d), \"t\" (2b3c4d5e), \"t\" (3c4d5e6f) e mais 2\n\
          · aviso: nenhuma outra thread tem turno aberto neste checkout agora\n"
+    );
+}
+
+#[test]
+fn the_isolation_notice_and_an_unanswered_confirmation_go_to_stderr() {
+    let mut output = output(false);
+    output.event(&TurnEvent::IsolationNotice {
+        notice: "a thread trabalha no checkout isolado em /tmp/x".to_owned(),
+    });
+    let (prompt, _answer) =
+        ConfirmationPrompt::new("merge_checkout", "o agente quer mesclar".to_owned());
+    output.event(&TurnEvent::Confirmation(prompt));
+
+    let (out, err) = shown(&output);
+    assert_eq!(out, "");
+    assert_eq!(
+        err,
+        "· aviso: a thread trabalha no checkout isolado em /tmp/x\n\
+         · o Trama pediu confirmação: o agente quer mesclar; sem terminal para responder, a tool \
+         não rodou\n"
     );
 }
