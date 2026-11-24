@@ -29,7 +29,7 @@ fn a_settings_change_keeps_its_file_keys_and_values_through_storage() {
     })
     .unwrap();
 
-    assert_eq!(version, 7);
+    assert_eq!(version, 8);
     let stored: serde_json::Value = serde_json::from_str(&stored).unwrap();
     assert_eq!(
         stored["blocks"][0],

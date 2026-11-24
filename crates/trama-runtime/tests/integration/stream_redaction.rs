@@ -165,7 +165,7 @@ async fn the_signed_reasoning_goes_back_to_the_provider_as_it_came() {
         }),
         "{events:?}"
     );
-    let second = server.requests().last().unwrap().json();
+    let second = common::without_checkout_path(&server.requests().last().unwrap().json());
     let block = &second["messages"][1]["content"][0];
     assert_eq!(block["thinking"], thought.as_str());
     assert_eq!(block["signature"], "assinatura");

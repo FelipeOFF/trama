@@ -32,7 +32,7 @@ async fn declared(server: &TestServer, fake: &FakeServer) -> Env {
 
 /// Os blocos da última mensagem da pessoa no request de número `index`.
 fn prompt_blocks(server: &TestServer, index: usize) -> Vec<Value> {
-    let request = server.requests()[index].json();
+    let request = common::without_checkout_path(&server.requests()[index].json());
     let messages = request["messages"].as_array().unwrap();
     let last = messages
         .iter()

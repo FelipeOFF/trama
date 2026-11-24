@@ -140,32 +140,41 @@ impl Db {
         source: TimelineId,
         target: TimelineId,
     ) -> Result<Merged, DbError> {
-        self.write(|tx, clock| {
-            let (source, target) = (trees::timeline(tx, source)?, trees::timeline(tx, target)?);
-            if let Some(reason) = decide(&source, &target) {
-                return Err(reason.into());
-            }
-            let mut tree = trees::load(tx, target.tree_id, trees::actor(tx)?)?;
-            let mut warnings = Vec::new();
-            // Nada que esteja só no disco dos checkouts das duas linhas do tempo fica de fora. Um
-            // checkout cujo diretório sumiu não tem o que importar nem onde escrever.
-            let mounting = trees::mounting(tx, &[source.id, target.id])?;
-            let available = import_mounted(
-                tx,
-                &mut tree,
-                [&source, &target],
-                &mounting,
-                clock,
-                &mut warnings,
-            )?;
-            let heads = unite(tx, &tree, source.id, target.id)?;
-            warnings.extend(write_merged(tx, &target, &tree, &heads, &available)?);
-            Ok(Merged {
-                timeline: trees::timeline(tx, target.id)?,
-                warnings,
-            })
-        })
+        self.write(|tx, clock| merge_in(tx, clock, source, target))
     }
+}
+
+/// O merge de [`Db::merge_timeline`] dentro de uma transação que já existe, para quem grava mais
+/// alguma coisa junto, como as marcas do checkout isolado.
+pub fn merge_in(
+    tx: &Transaction<'_>,
+    clock: &dyn trama_core::Clock,
+    source: TimelineId,
+    target: TimelineId,
+) -> Result<Merged, DbError> {
+    let (source, target) = (trees::timeline(tx, source)?, trees::timeline(tx, target)?);
+    if let Some(reason) = decide(&source, &target) {
+        return Err(reason.into());
+    }
+    let mut tree = trees::load(tx, target.tree_id, trees::actor(tx)?)?;
+    let mut warnings = Vec::new();
+    // Nada que esteja só no disco dos checkouts das duas linhas do tempo fica de fora. Um checkout
+    // cujo diretório sumiu não tem o que importar nem onde escrever.
+    let mounting = trees::mounting(tx, &[source.id, target.id])?;
+    let available = import_mounted(
+        tx,
+        &mut tree,
+        [&source, &target],
+        &mounting,
+        clock,
+        &mut warnings,
+    )?;
+    let heads = unite(tx, &tree, source.id, target.id)?;
+    warnings.extend(write_merged(tx, &target, &tree, &heads, &available)?);
+    Ok(Merged {
+        timeline: trees::timeline(tx, target.id)?,
+        warnings,
+    })
 }
 
 fn import_mounted<'a>(

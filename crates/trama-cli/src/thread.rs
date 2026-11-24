@@ -31,7 +31,11 @@ enum ThreadError {
 
 /// Roda o comando e devolve o código de saída do processo.
 pub async fn run(args: ThreadArgs) -> u8 {
-    match execute(args.command).await {
+    let command = match args.command {
+        command @ (ThreadCommand::List { .. } | ThreadCommand::Show { .. }) => command,
+        command => return crate::isolation::thread(command).await,
+    };
+    match execute(command).await {
         Ok(shown) => {
             extensions::print(&shown);
             output::COMPLETED
@@ -71,6 +75,8 @@ async fn execute(command: ThreadCommand) -> Result<String, ThreadError> {
                 transcript_text(&transcript, Some(&tree))
             })
         }
+        // Os comandos do checkout isolado saem antes, em `run`.
+        _ => Ok(String::new()),
     }
 }
 
@@ -418,6 +424,7 @@ fn block_text(block: &ContentBlock) -> Option<String> {
             .collect::<Vec<_>>()
             .join("\n"),
         ContentBlock::Cache(event) => format!("[{}]", crate::cache_event::describe(event)),
+        ContentBlock::Machine(load) => format!("[{}]", crate::machine_load::describe(load)),
         ContentBlock::External(_) => return None,
     };
     Some(text)

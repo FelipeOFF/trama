@@ -10,6 +10,53 @@ use std::str::FromStr;
 use crate::names::{self, UnknownName};
 use crate::{CheckoutId, RepositoryId, Timestamp, WorkspaceId};
 
+/// A pasta oculta dos checkouts isolados ao lado de um workspace (K10 do grill do M5b): fica fora
+/// da árvore da raiz, das buscas, da varredura das edições externas e da conta de quem divide o
+/// checkout.
+pub const ISOLATED_BESIDE_DIR: &str = ".trama-wt";
+
+/// Um membro de workspace virtual, como as camadas o guardam: o apelido e a pasta real.
+pub trait MemberFolder {
+    /// O apelido, o primeiro trecho dos caminhos que levam ao membro.
+    fn alias(&self) -> &str;
+    /// A pasta real do membro.
+    fn folder(&self) -> &Path;
+}
+
+/// As pastas em que uma thread trabalha (K33): a raiz do checkout ou, na raiz de um workspace
+/// virtual, os membros. É o ponto único da escolha entre membros e raiz.
+#[derive(Debug, Clone, Copy)]
+pub enum Folders<'a, M> {
+    /// Um checkout comum: a raiz.
+    Root(&'a Path),
+    /// A raiz de um workspace virtual: os membros, pelo apelido.
+    Members(&'a [M]),
+}
+
+impl<'a, M: MemberFolder> Folders<'a, M> {
+    /// Os membros, quando há algum, ou a raiz.
+    pub const fn of(root: &'a Path, members: &'a [M]) -> Self {
+        if members.is_empty() {
+            Self::Root(root)
+        } else {
+            Self::Members(members)
+        }
+    }
+
+    /// Se a thread trabalha nos membros de um workspace virtual.
+    pub const fn is_virtual(&self) -> bool {
+        matches!(self, Self::Members(_))
+    }
+
+    /// As pastas reais: a raiz ou cada membro.
+    pub fn roots(&self) -> Vec<&'a Path> {
+        match self {
+            Self::Root(root) => vec![*root],
+            Self::Members(members) => members.iter().map(MemberFolder::folder).collect(),
+        }
+    }
+}
+
 /// O que a pessoa abriu no Trama.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Workspace {
@@ -19,6 +66,39 @@ pub struct Workspace {
     pub created_at: Timestamp,
     /// A última vez que um checkout dele foi aberto.
     pub last_opened_at: Timestamp,
+    /// Se o workspace é um diretório ou um workspace virtual, com membros em caminhos quaisquer.
+    pub kind: WorkspaceKind,
+}
+
+/// O tipo de um workspace (K31 do grill do M5b).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkspaceKind {
+    /// Um diretório aberto, com os repositórios dentro dele.
+    Directory,
+    /// Um workspace sem pasta própria: uma lista de membros, pastas em caminhos quaisquer, cada
+    /// uma com um apelido. A raiz dele é uma pasta gerenciada pela instância.
+    Virtual,
+}
+
+impl WorkspaceKind {
+    /// Todos os valores.
+    pub const ALL: [Self; 2] = [Self::Directory, Self::Virtual];
+
+    /// O nome, como ele fica gravado.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Directory => "directory",
+            Self::Virtual => "virtual",
+        }
+    }
+}
+
+impl FromStr for WorkspaceKind {
+    type Err = UnknownName;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        names::parse(&Self::ALL, Self::as_str, "WorkspaceKind", text)
+    }
 }
 
 /// Se o checkout é um repositório git.

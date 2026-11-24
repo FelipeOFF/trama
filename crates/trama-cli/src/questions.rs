@@ -123,6 +123,23 @@ pub fn permission(
     })
 }
 
+/// Pergunta se uma tool do Trama pode rodar, como a `merge_checkout` (K11). Só `s` ou `sim`
+/// confirma; Enter, `n` e Esc recusam.
+pub fn confirmation(question: &str, keys: &mut impl Keyboard, out: &mut impl Write) -> Reply<bool> {
+    let _ = writeln!(out, "· confirme: {question}");
+    ask(
+        keys,
+        out,
+        "s confirma, Enter ou n recusa",
+        false,
+        |text| match text.to_lowercase().as_str() {
+            "s" | "sim" => Ok(true),
+            "" | "n" | "não" | "nao" => Ok(false),
+            _ => Err("responda s ou n".to_owned()),
+        },
+    )
+}
+
 /// Mostra a pergunta do agente: o formulário campo a campo, ou o link da página, que espera a
 /// confirmação.
 pub fn elicitation(

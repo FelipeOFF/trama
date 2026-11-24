@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 
 use crate::markers::Markers;
 use crate::path::{self, Resolved};
-use crate::{Context, Definition, INTERRUPTED, NO_EDITS, Output, mutation};
+use crate::{Context, Definition, INTERRUPTED, NO_EDITS, Output, Seen, mutation};
 
 /// O nome da tool.
 pub const NAME: &str = "edit_file";
@@ -105,11 +105,11 @@ fn edit(input: Value, context: &Context) -> Result<Output, String> {
     let Some(first) = input.edits.first() else {
         return Err("`edits` is empty; give at least one edit.".to_owned());
     };
-    let file = path::writable(&context.root, &input.path)?;
+    let file = path::writable_in(context, &input.path)?;
     let creating = first.old_string.is_empty();
     let current = current_text(&file, &input.path)?;
     let markers = Markers::new(&context.redactions, current.as_deref().unwrap_or_default())
-        .in_checkout(&context.root);
+        .in_checkout(&file.root);
     let edits = input
         .edits
         .iter()
@@ -136,7 +136,10 @@ fn edit(input: Value, context: &Context) -> Result<Output, String> {
     } else {
         format!("Edited `{shown}` with {} edits.", input.edits.len())
     };
-    Ok(Output::ok(done).touching(vec![file.real]))
+    let seen = Seen::written(file.real.clone(), text.into_bytes());
+    Ok(Output::ok(done)
+        .touching(vec![file.real])
+        .seeing(vec![seen]))
 }
 
 /// A edição com os marcadores trocados pelos valores que eles escondem no arquivo (J38), uma

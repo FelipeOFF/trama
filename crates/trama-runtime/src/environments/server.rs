@@ -200,6 +200,9 @@ impl Call {
                 .clone()
                 .unwrap_or_else(|| place.root.clone()),
             root: place.root.clone(),
+            members: Vec::new(),
+            start: None,
+            external_edits: None,
             instructions: NestedInstructions::default(),
             pages: Pages::new(inner.db.clone(), thread, turn.id),
             cancel: self.cancel.clone(),
@@ -213,6 +216,8 @@ impl Call {
             hooks: hooks(inner, &settings, thread, &place.root),
             redactions: inner.secrets.redactions().clone(),
             environments: Arc::new(environments),
+            machine: None,
+            isolation: None,
         };
         let id = format!("{SERVER_NAME}-{}", id_text(id));
         Ok(crate::tools::call_alone(tool, name, &id, input, context).await)

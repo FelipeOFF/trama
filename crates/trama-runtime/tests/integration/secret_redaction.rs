@@ -116,7 +116,7 @@ async fn a_long_tool_output_keeps_its_pages_without_the_vault_values() {
 
     let (_, outcome) = finish(env.start("Leia o arquivo").await).await;
 
-    let request = server.requests().last().unwrap().json();
+    let request = common::without_checkout_path(&server.requests().last().unwrap().json());
     let result = request["messages"][2]["content"][0]["content"]
         .as_str()
         .unwrap()
@@ -186,7 +186,7 @@ async fn a_hook_notice_shows_and_keeps_no_vault_value() {
     let kept: Vec<_> = recorded
         .turns
         .iter()
-        .flat_map(|record| &record.messages)
+        .flat_map(|record| common::conversation(&record.messages))
         .flat_map(|message| &message.content)
         .filter_map(|block| match block {
             ContentBlock::Hook(notice) => Some((notice.kind, notice.text.clone())),
@@ -361,7 +361,7 @@ async fn settings_tool(env: &Env, server: &TestServer, input: Value) -> (String,
     server.reply(tool_call("trama_settings", &input));
     server.reply(answer("Pronto."));
     finish(env.start("Mude a setting").await).await;
-    let request = server.requests().last().unwrap().json();
+    let request = common::without_checkout_path(&server.requests().last().unwrap().json());
     let result = &request["messages"][2]["content"][0];
     (
         result["content"].as_str().unwrap().to_owned(),

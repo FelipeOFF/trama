@@ -147,6 +147,20 @@ fn inner_checkouts(
     Ok(inner)
 }
 
+/// Os membros do workspace virtual, quando o checkout é a raiz dele; nenhum nos outros.
+fn root_members(tx: &Transaction<'_>, checkout: CheckoutId) -> Result<Vec<crate::Member>, DbError> {
+    let (workspace, root): (Vec<u8>, bool) = tx.query_row(
+        "SELECT workspace_id, workspace_root FROM checkouts WHERE id = ?1",
+        [checkout.as_bytes()],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    if !root {
+        return Ok(Vec::new());
+    }
+    let workspace = trama_core::WorkspaceId::from_bytes(&workspace)?;
+    Ok(crate::members::virtual_members(tx, workspace)?.unwrap_or_default())
+}
+
 /// O que o sync do checkout deixa de fora, na importação e na escrita.
 struct Excluded {
     /// Os caminhos relativos à raiz do checkout: o marcador e as pastas dos checkouts que ficam
@@ -162,14 +176,20 @@ fn excluded(tx: &Transaction<'_>, checkout: CheckoutId, root: &Path) -> Result<E
     let inner = inner_checkouts(tx, checkout, root)?;
     let mut paths = marker::local_paths();
     paths.extend(inner.iter().map(|inner| inner.path.clone()));
-    Ok(Excluded {
-        paths,
-        inner: inner
-            .into_iter()
-            .filter(|inner| inner.same_workspace)
-            .map(|inner| inner.id)
-            .collect(),
-    })
+    let mut ids: Vec<CheckoutId> = inner
+        .into_iter()
+        .filter(|inner| inner.same_workspace)
+        .map(|inner| inner.id)
+        .collect();
+    // Na raiz de um workspace virtual, os membros ficam fora dela, e os links com o apelido não
+    // entram na árvore: o sync da raiz roda o de cada membro (K38).
+    for member in root_members(tx, checkout)? {
+        paths.push(PathBuf::from(&member.alias));
+        if !ids.contains(&member.checkout) {
+            ids.push(member.checkout);
+        }
+    }
+    Ok(Excluded { paths, inner: ids })
 }
 
 pub fn read_index(tx: &Transaction<'_>, checkout: CheckoutId) -> Result<Vec<IndexEntry>, DbError> {
@@ -536,6 +556,12 @@ impl Db {
             }
         }
         Ok(synced)
+    }
+
+    /// Como [`Db::sync_checkout`], sem o sync dos checkouts que ficam dentro dele, como os
+    /// worktrees de um checkout isolado, que guardam as edições no git.
+    pub fn sync_only(&mut self, checkout: CheckoutId) -> Result<Synced, DbError> {
+        Ok(self.sync_alone(checkout)?.0)
     }
 
     /// O sync de um checkout só, numa transação; devolve também os checkouts do mesmo workspace

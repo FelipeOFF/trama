@@ -474,6 +474,18 @@ async fn openrouter_env(server: &TestServer, extra: &Value, model: Value) -> Env
 }
 
 /// O texto numa parte com o marcador do TTL.
+/// O texto da última mensagem do request, a do bloco `<checkout-path>` do primeiro turno (K40),
+/// onde fica o marcador do cache.
+fn last_text(body: &Value) -> String {
+    let last = body["messages"].as_array().unwrap().last().unwrap();
+    let text = last["content"][0]["text"]
+        .as_str()
+        .or_else(|| last["content"].as_str())
+        .unwrap();
+    assert!(text.starts_with(common::CHECKOUT_PATH), "{body}");
+    text.to_owned()
+}
+
 fn marked(text: &str, ttl: Option<&str>) -> Value {
     let marker = match ttl {
         Some(ttl) => json!({ "type": "ephemeral", "ttl": ttl }),
@@ -514,7 +526,7 @@ async fn openrouter_without_a_setting_marks_for_one_hour_and_records_the_write_o
     );
     assert_eq!(
         messages.last().unwrap()["content"],
-        marked("Oi", Some("1h"))
+        marked(&last_text(&body), Some("1h"))
     );
     assert_eq!(body.to_string().matches("cache_control").count(), 2);
     let written = CacheWriteSplit {
@@ -529,7 +541,7 @@ async fn openrouter_without_a_setting_marks_for_one_hour_and_records_the_write_o
 
 #[tokio::test(flavor = "multi_thread")]
 async fn openrouter_marks_five_minutes_without_the_ttl_and_off_sends_the_body_of_today() {
-    for (ttl, expected) in [("5m", Some(marked("Oi", None))), ("off", None)] {
+    for (ttl, expected) in [("5m", Some(None)), ("off", None)] {
         let server = TestServer::start().await;
         let extra = json!({ "prompt_cache": { "ttl": ttl } });
         let env = openrouter_env(&server, &extra, json!({ "id": "qwen/qwen-9" })).await;
@@ -540,9 +552,9 @@ async fn openrouter_marks_five_minutes_without_the_ttl_and_off_sends_the_body_of
         let body = chats(&server).pop().unwrap();
         let last = &body["messages"].as_array().unwrap().last().unwrap()["content"];
         if let Some(expected) = expected {
-            assert_eq!(*last, expected, "{ttl}");
+            assert_eq!(*last, marked(&last_text(&body), expected), "{ttl}");
         } else {
-            assert_eq!(*last, "Oi");
+            assert_eq!(*last, last_text(&body).as_str());
             assert!(body["messages"][0]["content"].is_string());
             assert!(!body.to_string().contains("cache_control"), "{body}");
         }
@@ -607,8 +619,10 @@ async fn the_custom_and_copilot_on_the_chat_completions_send_the_body_of_today_w
 
     for body in [custom, copilot] {
         assert!(!body.to_string().contains("cache_control"), "{body}");
+        let prompt = common::messages(&body);
+        assert_eq!(prompt.last().unwrap()["content"], "Oi");
         let last = &body["messages"].as_array().unwrap().last().unwrap()["content"];
-        assert_eq!(*last, "Oi");
+        assert_eq!(*last, last_text(&body).as_str());
     }
 }
 
@@ -691,7 +705,7 @@ fn cache_events(env: &Env, thread: ThreadId) -> Vec<CacheEvent> {
     transcript
         .turns
         .iter()
-        .flat_map(|record| &record.messages)
+        .flat_map(|record| common::conversation(&record.messages))
         .flat_map(|message| &message.content)
         .filter_map(|block| match block {
             ContentBlock::Cache(event) => Some(event.clone()),

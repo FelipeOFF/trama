@@ -161,10 +161,7 @@ pub async fn for_turn(
             ))
         })
         .await?;
-    let roots = std::iter::once(place.root)
-        .chain(place.repositories)
-        .collect();
-    let catalog = load(inner, settings, roots).await?;
+    let catalog = load(inner, settings, place.roots()).await?;
     let section = catalog
         .listing(settings.budget(window), &invocations)
         .map(|listing| format!("## Skills\n\n{INTRO}\n\n{listing}"));
@@ -201,24 +198,43 @@ pub async fn load(
 }
 
 /// As raízes do projeto de um checkout aberto, como a thread do checkout as veria.
-fn checkout_roots(opened: &Opened, workspace_root: Option<&Path>) -> Vec<PathBuf> {
-    roots(&opened.checkout.root, workspace_root, &opened.repositories)
+fn checkout_roots(
+    opened: &Opened,
+    workspace_root: Option<&Path>,
+    members: &[trama_db::Member],
+) -> Vec<PathBuf> {
+    roots(
+        &opened.checkout.root,
+        workspace_root,
+        &opened.repositories,
+        members,
+    )
 }
 
 /// As raízes do projeto do checkout em `root`: a do checkout e, no checkout da raiz do workspace,
-/// a de cada repositório.
+/// a de cada repositório e, num workspace virtual, a de cada membro.
 pub fn roots(
     root: &Path,
     workspace_root: Option<&Path>,
     repositories: &[ListedRepository],
+    members: &[trama_db::Member],
 ) -> Vec<PathBuf> {
+    let at_root = workspace_root == Some(root);
     let repositories = repositories
         .iter()
-        .filter(|_| workspace_root == Some(root))
-        .map(|listed| root.join(&listed.repository.path));
-    std::iter::once(root.to_path_buf())
-        .chain(repositories)
-        .collect()
+        .filter(|_| at_root)
+        .map(|listed| listed.dir.clone());
+    let members = members
+        .iter()
+        .filter(|_| at_root)
+        .map(|member| member.root.clone());
+    let mut roots = vec![root.to_path_buf()];
+    for dir in repositories.chain(members) {
+        if !roots.contains(&dir) {
+            roots.push(dir);
+        }
+    }
+    roots
 }
 
 impl Runtime {
@@ -229,12 +245,12 @@ impl Runtime {
         let (settings_root, roots) = match self.existing_workspace(dir).await? {
             Some(opened) => {
                 let workspace = opened.workspace.id;
-                let root = self
+                let (root, members) = self
                     .inner
                     .db
-                    .run(move |db| db.workspace_root(workspace))
+                    .run(move |db| Ok((db.workspace_root(workspace)?, db.members(workspace)?)))
                     .await?;
-                let roots = checkout_roots(&opened, root.as_deref());
+                let roots = checkout_roots(&opened, root.as_deref(), &members);
                 (root, roots)
             }
             None => (None, Vec::new()),
@@ -269,12 +285,12 @@ pub async fn workspace_roots(
         .run(move |db| {
             let root = db.workspace_root(workspace)?;
             let repositories = db.repositories(workspace)?;
+            let members = db.members(workspace)?;
             Ok(root
                 .map(|root| {
-                    let inside = repositories
-                        .iter()
-                        .map(|listed| root.join(&listed.repository.path));
-                    std::iter::once(root.clone()).chain(inside).collect()
+                    let inside = repositories.iter().map(|listed| listed.dir.clone());
+                    let members = members.into_iter().map(|member| member.root);
+                    std::iter::once(root).chain(inside).chain(members).collect()
                 })
                 .unwrap_or_default())
         })

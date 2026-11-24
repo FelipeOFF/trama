@@ -45,6 +45,13 @@ macro_rules! define_id {
                 self.0.as_bytes()
             }
 
+            /// Os 8 primeiros caracteres do id, como a pessoa e o agente veem o que não tem nome.
+            pub fn short(&self) -> String {
+                let mut text = self.to_string();
+                text.truncate(8);
+                text
+            }
+
             /// Lê o id de uma coluna BLOB; recusa tamanho diferente de 16 e UUID que não seja v4.
             pub fn from_bytes(bytes: &[u8]) -> Result<Self, IdError> {
                 let array: [u8; 16] = bytes.try_into().map_err(|_| IdError::Length(bytes.len()))?;

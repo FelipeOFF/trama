@@ -177,7 +177,7 @@ impl Runtime {
                         dir: if Some(listed.repository.id) == own {
                             scope.root.clone()
                         } else {
-                            scope.root.join(&listed.repository.path)
+                            listed.dir.clone()
                         },
                     })
                     .collect())

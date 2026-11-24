@@ -64,8 +64,7 @@ async fn a_usage_limit_with_a_return_time_waits_and_resumes_the_turn_at_that_tim
     );
     assert_eq!(server.requests().len(), 2);
     let transcript = env.other_connection().load_transcript(thread).unwrap();
-    let messages: Vec<_> = transcript.turns[0]
-        .messages
+    let messages: Vec<_> = common::conversation(&transcript.turns[0].messages)
         .iter()
         .map(|message| (message.role, message.content.clone()))
         .collect();

@@ -145,7 +145,9 @@ fn sandboxed(context: &ToolContext, command: Command) -> Result<Command, String>
     if !terminal.settings.sandbox {
         return Ok(command);
     }
-    let (program, args) = Policy::new(&context.root, &terminal.temp, terminal.home.as_deref())
+    // Num workspace virtual, o comando grava em todos os membros e em nada fora deles (K33).
+    let roots = trama_tools::roots(&context.root, &context.members);
+    let (program, args) = Policy::for_roots(&roots, &terminal.temp, terminal.home.as_deref())
         .wrap(
             std::env::consts::OS,
             &command.program,

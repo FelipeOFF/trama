@@ -98,6 +98,8 @@ async fn calls() -> (tempfile::TempDir, Calls) {
     let context = ToolContext {
         workspace_root: root.clone(),
         root,
+        members: Vec::new(),
+        start: None,
         pages: Pages::new(db, turn.thread_id, turn.id),
         instructions: NestedInstructions::default(),
         cancel: CancellationToken::new(),
@@ -107,6 +109,9 @@ async fn calls() -> (tempfile::TempDir, Calls) {
         hooks: None,
         redactions: trama_core::Redactions::new(),
         environments: Arc::default(),
+        machine: None,
+        isolation: None,
+        external_edits: None,
     };
     (dir, Calls::new(Arc::new(tools), context))
 }

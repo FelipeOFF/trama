@@ -31,6 +31,7 @@ use crate::children::Children;
 use crate::claude_agent::model_option;
 use crate::external_redaction::ExternalRedaction;
 use crate::lease;
+use crate::machine::MachineNotices;
 use crate::owner;
 use crate::references;
 use crate::reply::Reply;
@@ -64,6 +65,7 @@ pub async fn run(
             redaction,
             child_redactions: HashMap::new(),
             reported: None,
+            machine: None,
         }
         .run(agent),
     )
@@ -73,7 +75,10 @@ pub async fn run(
 /// Onde a thread trabalha e a sessão que ela guardou.
 struct Place {
     checkout_id: CheckoutId,
+    /// A pasta da sessão: a do checkout ou, num workspace virtual, a do membro principal (K34).
     checkout_root: PathBuf,
+    /// Os outros membros do workspace virtual, que vão como `additional_directories`.
+    additional: Vec<PathBuf>,
     setup: SessionSetup,
     binding: Option<SessionBinding>,
 }
@@ -106,6 +111,8 @@ struct AcpTurn {
     child_redactions: HashMap<SessionId, ExternalRedaction>,
     /// O uso que o agente informou no turno (J25).
     reported: Option<AgentUsage>,
+    /// Os avisos do monitor da máquina para o turno, depois que ele se registra.
+    machine: Option<Arc<MachineNotices>>,
 }
 
 impl AcpTurn {
@@ -139,6 +146,19 @@ impl AcpTurn {
             left_out,
             wants_server,
         } = self.prepare(&agent).await?;
+        // Num turno ACP, o Trama não monta os resultados das tools do agente: só a pessoa é
+        // avisada do uso da máquina (K28).
+        let machine = crate::machine::watch(
+            &self.inner,
+            self.turn.id,
+            std::iter::once(place.checkout_root.clone())
+                .chain(place.additional.iter().cloned())
+                .collect(),
+            self.events.clone(),
+            false,
+        )
+        .await;
+        self.machine = Some(machine.notices());
         let session = match self.open(&agent, &place, wants_server).await? {
             Ok(session) => session,
             Err(closed) => return Ok(closed),
@@ -173,9 +193,9 @@ impl AcpTurn {
         })
     }
 
-    /// Manda o prompt do turno, com o que ele leva sobre os ambientes citados (J37), e segue o
-    /// turno do agente até o fim. O `ssh_config` do turno vive até o fim do turno, inclusive na
-    /// falha e no cancelamento.
+    /// Manda o prompt do turno, com o que ele leva sobre os ambientes citados (J37) e o bloco das
+    /// outras threads do checkout quando ele muda (#127), e segue o turno do agente até o fim. O
+    /// `ssh_config` do turno vive até o fim do turno, inclusive na falha e no cancelamento.
     async fn prompt_and_follow(
         &mut self,
         agent: &Agent,
@@ -190,6 +210,21 @@ impl AcpTurn {
             .any(|name| name == crate::environments::SERVER_NAME);
         let reached =
             crate::environments::acp_prompt(&self.inner, &self.turn, environments, carried).await?;
+        let path = crate::checkout_path::opened(&self.inner, &self.turn).await?;
+        let checkout =
+            crate::checkout_threads::acp_opened(&self.inner, &self.turn, &self.events).await?;
+        let isolated = crate::isolation::opened(&self.inner, &self.turn).await?;
+        let edits = crate::external_edits::acp_opened(&self.inner, &self.turn).await?;
+        let appended: Vec<&str> = reached
+            .text
+            .as_deref()
+            .into_iter()
+            .chain(path.as_deref())
+            .chain(checkout.as_deref())
+            .chain(isolated.as_deref())
+            .chain(edits.as_deref())
+            .collect();
+        let appended = (!appended.is_empty()).then(|| appended.join("\n\n"));
         let prompted = self
             .cancel
             .run_until_cancelled(self.prompt(
@@ -197,7 +232,7 @@ impl AcpTurn {
                 place,
                 session,
                 transcript,
-                reached.text.as_deref(),
+                appended.as_deref(),
             ))
             .await;
         let Some((session, stream)) = prompted else {
@@ -300,11 +335,14 @@ impl AcpTurn {
             } else {
                 final_state(end.outcome)
             };
+            self.record_machine().await?;
             // A resposta gravada é a que o turno mostrou, já redigida, e não a crua do agente.
             self.reply.close(self.reply.content().to_vec(), state).await
         }
         .await;
         self.sync(checkout).await;
+        // O que mudou no disco durante o turno é do agente (#128).
+        crate::external_edits::acp_closed(&self.inner, &self.turn).await;
         Ok(TurnOutcome { turn: closed? })
     }
 
@@ -362,6 +400,7 @@ impl AcpTurn {
             &mut place.setup,
             SessionSetup::new(thread, &place.checkout_root),
         )
+        .additional_directories(place.additional.clone())
         .mcp_servers(servers)
         .claude(overlay.claude)
         .gemini(overlay.gemini);
@@ -382,6 +421,7 @@ impl AcpTurn {
 
     /// Fecha o turno antes de o agente receber o prompt.
     async fn finish(&self, outcome: Outcome) -> Result<TurnOutcome, RuntimeError> {
+        self.record_machine().await?;
         let closed = self.reply.close(Vec::new(), final_state(outcome)).await?;
         Ok(TurnOutcome { turn: closed })
     }
@@ -514,6 +554,7 @@ impl AcpTurn {
                 },
                 _ = batch.tick() => {
                     self.reply.flush().await?;
+                    self.record_machine().await?;
                     self.children.flush().await;
                 }
             }
@@ -594,6 +635,15 @@ impl AcpTurn {
         let _ = self.events.send(TurnEvent::External(event));
     }
 
+    /// Grava no transcript as mudanças de nível da máquina que ele ainda não tem, só para a
+    /// pessoa (K28).
+    async fn record_machine(&self) -> Result<(), RuntimeError> {
+        match &self.machine {
+            Some(notices) => crate::machine::save(&self.inner.db, &self.turn, None, notices).await,
+            None => Ok(()),
+        }
+    }
+
     /// O agente do turno: o provider do modelo dele.
     fn provider(&self) -> &str {
         &self.turn.model.provider_id
@@ -631,13 +681,23 @@ fn place(db: &Db, thread: ThreadId, home: Option<&Path>) -> Result<Place, DbErro
     let workspace = db
         .workspace_root(record.workspace_id)?
         .unwrap_or_else(|| checkout.root.clone());
-    let mut setup = SessionSetup::new(thread, &checkout.root).workspace(workspace);
+    let scope = crate::virtual_workspace::thread_scope(db, thread)?;
+    let start = scope.start();
+    let additional: Vec<PathBuf> = scope
+        .roots()
+        .into_iter()
+        .filter(|root| *root != start && scope.folders().is_virtual())
+        .collect();
+    let mut setup = SessionSetup::new(thread, &start)
+        .workspace(workspace)
+        .additional_directories(additional.clone());
     if let Some(home) = home {
         setup = setup.home(home);
     }
     Ok(Place {
         checkout_id: checkout.id,
-        checkout_root: checkout.root,
+        checkout_root: start,
+        additional,
         setup,
         binding: db.session_binding(thread)?,
     })

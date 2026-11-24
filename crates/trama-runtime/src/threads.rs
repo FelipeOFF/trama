@@ -109,18 +109,22 @@ impl Runtime {
     }
 
     /// A última thread do checkout: a que recebeu prompt por último, ou a mais nova sem prompt,
-    /// fora as arquivadas e as filhas dos subagentes (H11).
+    /// fora as arquivadas e as filhas dos subagentes (H11). Uma thread isolada conta no checkout
+    /// de origem dela, para o `--continue` achá-la a partir da pasta original (K14).
     pub async fn last_thread(&self, checkout: &Checkout) -> Result<Option<Thread>, RuntimeError> {
         let (workspace, checkout) = (checkout.workspace_id, checkout.id);
         self.inner
             .db
             .run(move |db| {
                 let parents = parents(db, workspace)?;
+                let origins = db.isolation_origins()?;
                 Ok(db
                     .list_threads(workspace, false)?
                     .into_iter()
                     .filter(|thread| {
-                        thread.checkout_id == checkout && !parents.contains_key(&thread.id)
+                        let here = thread.checkout_id == checkout
+                            || origins.get(&thread.id) == Some(&checkout);
+                        here && !parents.contains_key(&thread.id)
                     })
                     .max_by_key(|thread| {
                         (
@@ -221,7 +225,16 @@ impl Runtime {
     /// thread com um turno aberto, ou com uma filha com turno aberto, é recusada, e nada é
     /// apagado. A sessão dos hooks da thread acaba sem o `SessionEnd`, e um arquivo que não sai
     /// fica no disco, com um aviso no log.
+    ///
+    /// Uma thread com checkout isolado leva a cópia junto; com trabalho não mesclado, ela é
+    /// recusada com [`RuntimeError::UnmergedWork`], como em [`Runtime::delete_thread_with`] sem
+    /// `discard`.
     pub async fn delete_thread(&self, thread: ThreadId) -> Result<(), RuntimeError> {
+        self.delete_thread_with(thread, false).await
+    }
+
+    /// A remoção da thread e das filhas, sem a cópia isolada.
+    pub(crate) async fn delete_thread_alone(&self, thread: ThreadId) -> Result<(), RuntimeError> {
         let deleted = self
             .inner
             .db

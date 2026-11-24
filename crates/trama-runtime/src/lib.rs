@@ -133,6 +133,8 @@ pub mod auth;
 mod auxiliary;
 mod bridge;
 mod cache_break;
+mod checkout_path;
+mod checkout_threads;
 mod children;
 mod claude_agent;
 mod claude_overlay;
@@ -143,9 +145,11 @@ mod disk_state;
 mod draft;
 pub mod environments;
 mod error;
+mod external_edits;
 mod external_redaction;
 mod file_index;
 mod gemini;
+mod git;
 mod hook_mcp;
 mod hook_model;
 mod hook_secrets;
@@ -153,7 +157,10 @@ mod hooks;
 mod instance;
 mod instruction_hooks;
 mod instructions;
+mod isolation;
 mod lease;
+mod machine;
+mod machine_sampler;
 mod mcp;
 mod mcp_elicitation;
 mod mcp_prompt;
@@ -183,6 +190,7 @@ mod settings;
 mod settings_check;
 mod skill_command;
 mod skills;
+mod state_block;
 mod stop_hook;
 mod stream_redaction;
 mod system_prompt;
@@ -196,6 +204,7 @@ mod turn;
 mod turn_end;
 mod usage;
 mod usage_report;
+mod virtual_workspace;
 
 #[cfg(test)]
 extern crate self as trama_runtime;
@@ -216,6 +225,16 @@ pub use hooks::{
     HTTP_HOOK_ALLOWED_ENV_VARS_SETTING, HookList,
 };
 pub use instance::Instance;
+pub use isolation::tool::{ConfirmationPrompt, NAME as MERGE_CHECKOUT_TOOL};
+pub use isolation::{
+    Ahead, CheckoutListing, CheckoutMode, GitMerge, ISOLATED_CHECKOUT_DIR_SETTING,
+    ISOLATED_IDLE_DAYS_SETTING, Isolated, Left, MergeReport, NEW_THREAD_CHECKOUT_SETTING,
+    PERMISSIONS_ALLOW_SETTING, PieceLabel, PieceLeft, PieceMerge, PieceOutcome, Pruned,
+    STARTING_BRANCH_SETTING, Unmerged,
+};
+pub use machine_sampler::{
+    FileSampler, MACHINE_SAMPLE_FILE_VAR, MachineSample, MachineSampler, SystemSampler,
+};
 pub use mcp::{DISABLED_MCPJSON_SERVERS_SETTING, McpList, SECTION as MCP_SETTING};
 pub use mcp_elicitation::McpElicitationPrompt;
 pub use mcp_servers::McpTest;
@@ -245,7 +264,10 @@ pub use trama_acp::{
     PermissionOption, PermissionRequest, PermissionSubject, ReplyError, RequestId,
 };
 pub use trama_core::{CompactionMethod, ThreadMetadata};
-pub use trama_db::{OpenWarning, Opened, SyncWarning, Transcript, TurnRecord};
+pub use trama_db::{
+    CheckoutThread, Member, MemberRefusal, MemberWarning, OpenWarning, Opened, SyncWarning,
+    Transcript, TurnRecord,
+};
 pub use trama_extensions::{Catalog as SkillCatalog, Skill, SkillProblem, SkillSource};
 pub use trama_extensions::{
     Headers as McpHeaders, HookCatalog, HookOrigin, McpEndpoint, McpOrigin, McpServer, Plugin,
@@ -259,3 +281,4 @@ pub use usage::UsageGaps;
 pub use usage_report::{
     CostQuality, PeriodCost, UsageGroup, UsageGrouping, UsageReport, UsageTotals,
 };
+pub use virtual_workspace::{MEMBERS_SETTING, VirtualWorkspace};

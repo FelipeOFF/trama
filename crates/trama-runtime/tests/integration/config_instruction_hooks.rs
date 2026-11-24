@@ -233,7 +233,7 @@ async fn an_instructions_loaded_hook_that_fails_leaves_a_notice_and_the_turn_goe
     let kept = transcript
         .turns
         .iter()
-        .flat_map(|record| &record.messages)
+        .flat_map(|record| common::conversation(&record.messages))
         .flat_map(|message| &message.content)
         .any(|block| matches!(block, ContentBlock::Hook(notice) if failed(notice)));
     assert!(kept, "a falha não ficou no transcript");
@@ -451,7 +451,7 @@ fn recorded(scene: &Scene, thread: ThreadId) -> Vec<SettingsChange> {
     transcript
         .turns
         .iter()
-        .flat_map(|record| &record.messages)
+        .flat_map(|record| common::conversation(&record.messages))
         .flat_map(|message| &message.content)
         .filter_map(|block| match block {
             ContentBlock::Settings(change) => Some(change.clone()),
@@ -493,7 +493,7 @@ async fn a_hook_the_agent_adds_by_trama_settings_shows_its_command_in_a_notice()
     };
     assert_eq!(changes(&events), std::slice::from_ref(&notice));
     assert_eq!(recorded(&scene, thread), [notice]);
-    let last = scene.server.requests().last().unwrap().json();
+    let last = common::without_checkout_path(&scene.server.requests().last().unwrap().json());
     assert_eq!(
         last["messages"].as_array().unwrap().len(),
         3,
@@ -828,10 +828,11 @@ async fn a_hook_the_agent_writes_into_a_claude_code_file_shows_its_command_in_a_
     };
     assert_eq!(changes(&events), std::slice::from_ref(&notice));
     assert_eq!(recorded(&scene, thread), [notice]);
-    let last = scene.server.requests().last().unwrap().json();
+    let last = common::without_checkout_path(&scene.server.requests().last().unwrap().json());
+    // O terminal mudou o arquivo, e o bloco das edições externas (#128) vem depois do resultado.
     assert_eq!(
         last["messages"].as_array().unwrap().len(),
-        3,
+        4,
         "o modelo leu o aviso: {last}"
     );
 }

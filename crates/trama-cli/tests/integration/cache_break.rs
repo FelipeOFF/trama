@@ -73,7 +73,8 @@ async fn a_certain_break_warns_on_stderr_and_shows_in_the_thread() {
         .unwrap_or_else(|| panic!("sem aviso de quebra: {warned}"));
     assert!(line.contains("TTL mudou"), "{line}");
     assert!(
-        line.contains("mensagens acrescentadas a partir da 2ª"),
+        // O primeiro turno leva o prompt e o bloco `<checkout-path>` (K40).
+        line.contains("mensagens acrescentadas a partir da 3ª"),
         "{line}"
     );
     assert!(line.ends_with("(lidos 0, gravados 520)"), "{line}");

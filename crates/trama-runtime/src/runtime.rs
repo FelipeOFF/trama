@@ -9,7 +9,7 @@ use tokio::sync::mpsc;
 use trama_core::redaction::Source;
 use trama_core::{
     Availability, CheckoutId, Clock, ContentBlock, LeaseOwnerId, ModelRef, ThreadId, Turn, TurnId,
-    WorkspaceId,
+    WorkspaceId, WorkspaceKind,
 };
 use trama_db::{Db, DbError, Opened, SendNowRequest, Submitted, WorkspaceAvailability};
 
@@ -54,7 +54,7 @@ pub struct Runtime {
 }
 
 /// A pasta do Trama na raiz do workspace, onde ficam as settings dele.
-const WORKSPACE_DIR: &str = ".trama";
+pub const WORKSPACE_DIR: &str = ".trama";
 
 /// O que os turnos em execução dividem com o runtime.
 #[derive(Debug)]
@@ -109,6 +109,8 @@ pub struct Inner {
     pub files: FileIndexes,
     /// As conexões do processo com os ambientes remotos e onde achar o que elas usam (J31).
     pub remotes: crate::environments::Remotes,
+    /// O monitor do uso da máquina do processo (K26).
+    pub machine: crate::machine::Machine,
 }
 
 /// O workspace aberto num diretório.
@@ -119,6 +121,11 @@ pub struct WorkspaceOpened {
     pub opened: Opened,
     /// Se o diretório não pertencia a nenhum workspace e virou um workspace novo (H29).
     pub created: bool,
+    /// O checkout da raiz do workspace virtual, quando o diretório é um membro dele: a thread
+    /// nova trabalha nele, com o membro como principal (K35).
+    pub virtual_root: Option<CheckoutId>,
+    /// O que a pessoa precisa saber dos membros do workspace virtual, relidos na abertura.
+    pub member_warnings: Vec<trama_db::MemberWarning>,
 }
 
 impl Inner {
@@ -231,6 +238,7 @@ impl Runtime {
                 sessions: Sessions::default(),
                 files: FileIndexes::new(options.file_index),
                 remotes,
+                machine: crate::machine::Machine::new(options.machine_sampler),
             }),
         })
     }
@@ -281,12 +289,39 @@ impl Runtime {
         dir: impl Into<PathBuf>,
     ) -> Result<WorkspaceOpened, RuntimeError> {
         let dir = dir.into();
-        self.inner
+        let again = dir.clone();
+        let (opened, created, root) = self
+            .inner
             .db
             .run(move |db| {
                 let created = db.workspace_availability(&dir)? == WorkspaceAvailability::Create;
                 let opened = db.open_workspace(&dir)?;
-                Ok(WorkspaceOpened { opened, created })
+                let root = db.workspace_root(opened.workspace.id)?;
+                Ok((opened, created, root))
+            })
+            .await?;
+        if opened.workspace.kind != WorkspaceKind::Virtual {
+            return Ok(WorkspaceOpened {
+                opened,
+                created,
+                virtual_root: None,
+                member_warnings: Vec::new(),
+            });
+        }
+        let root = root.unwrap_or_else(|| opened.checkout.root.clone());
+        let member_warnings =
+            crate::virtual_workspace::sync(&self.inner, opened.workspace.id, &root).await?;
+        self.inner
+            .db
+            .run(move |db| {
+                let opened = db.open_workspace(&again)?;
+                let virtual_root = crate::virtual_workspace::virtual_root(db, &opened)?;
+                Ok(WorkspaceOpened {
+                    opened,
+                    created,
+                    virtual_root,
+                    member_warnings,
+                })
             })
             .await
     }
@@ -331,7 +366,19 @@ impl Runtime {
         checkout: CheckoutId,
         prompt: Prompt,
     ) -> Result<TurnHandle, RuntimeError> {
+        self.start_thread_with_primary(checkout, None, prompt).await
+    }
+
+    /// Como [`Runtime::start_thread`], com o membro principal da thread na raiz de um workspace
+    /// virtual (K34): a pasta inicial do terminal e do agente ACP, que fica fixa.
+    pub async fn start_thread_with_primary(
+        &self,
+        checkout: CheckoutId,
+        primary: Option<CheckoutId>,
+        prompt: Prompt,
+    ) -> Result<TurnHandle, RuntimeError> {
         let requested = prompt.model().cloned();
+        let mode = prompt.checkout();
         let content = prompt.into_content();
         let place = self
             .inner
@@ -343,6 +390,15 @@ impl Runtime {
             })
             .await?;
         refresh_redaction(&self.inner, checkout).await;
+        // A thread nova ainda não tem título: o nome da cópia sai do começo do prompt (K16),
+        // redigido com os segredos do checkout já lidos, para um valor do `.env` não virar nome de
+        // branch nem de pasta.
+        let named = self
+            .inner
+            .secrets
+            .redactions()
+            .text(&crate::turn_end::text(&content))
+            .into_owned();
         let (attached, servers) = Box::pin(references::attached(
             &self.inner,
             None,
@@ -368,7 +424,7 @@ impl Runtime {
             .inner
             .db
             .run(move |db| {
-                let thread = db.create_thread_as(thread, checkout, None)?;
+                let thread = db.create_thread_in(thread, checkout, primary, None)?;
                 let submitted =
                     db.submit_prompt(thread.id, content, model, thread.mutation_version)?;
                 let turn = submitted.turn();
@@ -385,11 +441,54 @@ impl Runtime {
             .invocation
             .record(&self.inner, turn.thread_id)
             .await?;
+        // A cópia nasce com a thread, antes de o turno começar a rodar nela (K14).
+        self.start_isolation(
+            turn.thread_id,
+            (checkout, place.1.as_deref()),
+            &named,
+            mode,
+            &events.0,
+        )
+        .await?;
         if let Some(servers) = servers {
             self.inner.mcp.adopt(turn.thread_id, servers);
         }
         self.sent(turn.thread_id, turn.model.clone(), Some(&prepared));
         Ok(self.spawn_with(turn, prepared, events))
+    }
+
+    /// Cria a cópia de uma thread nova que nasce isolada (K14), antes de o turno começar a rodar
+    /// nela, com o nome tirado de `named`, o começo do prompt. Um ambiente remoto citado não muda
+    /// nada: as tools dele rodam nele, sem isolamento, e o bloco `<isolated-checkout>` diz isso ao
+    /// agente.
+    async fn start_isolation(
+        &self,
+        thread: ThreadId,
+        (checkout, workspace_root): (CheckoutId, Option<&Path>),
+        named: &str,
+        mode: Option<crate::CheckoutMode>,
+        events: &mpsc::UnboundedSender<crate::TurnEvent>,
+    ) -> Result<(), RuntimeError> {
+        if self.checkout_mode(workspace_root, mode)? == crate::CheckoutMode::Isolated {
+            crate::isolation::create(&self.inner, thread, Some(named), checkout, events).await?;
+        }
+        Ok(())
+    }
+
+    /// O modo de checkout de uma thread nova no checkout: o pedido no prompt ou o da setting
+    /// `workspace.new_thread_checkout` do workspace.
+    fn checkout_mode(
+        &self,
+        workspace_root: Option<&Path>,
+        requested: Option<crate::CheckoutMode>,
+    ) -> Result<crate::CheckoutMode, RuntimeError> {
+        if let Some(mode) = requested {
+            return Ok(mode);
+        }
+        let settings = self.inner.live_settings(workspace_root)?;
+        Ok(settings
+            .get(crate::NEW_THREAD_CHECKOUT_SETTING)?
+            .unwrap_or_default())
     }
 
     /// O modelo do prompt a uma thread que já existe: o do turno aberto, que lê a fila sem preparar
@@ -994,11 +1093,14 @@ fn checkout_place(
     let record = db.checkout(checkout)?;
     let scope = db.checkout_scope(checkout)?;
     let mut dirs = vec![scope.root.clone()];
-    for listed in scope.repositories {
+    for listed in &scope.repositories {
         if Some(listed.repository.id) != record.repository_id {
-            dirs.push(scope.root.join(&listed.repository.path));
+            dirs.push(listed.dir.clone());
         }
     }
+    // Os `.env` de cada membro do workspace virtual valem na thread da raiz dele.
+    dirs.extend(scope.members.iter().map(|member| member.root.clone()));
+    dirs.sort();
     dirs.dedup();
     Ok((dirs, db.workspace_root(record.workspace_id)?))
 }

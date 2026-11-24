@@ -7,6 +7,7 @@ use trama_core::{
     Availability, CheckoutId, Repository, RepositoryId, ThreadId, Timestamp, WorkspaceId,
 };
 
+use crate::members::{self, Member};
 use crate::threads::load_thread;
 use crate::{Db, DbError, batch, search};
 
@@ -14,7 +15,10 @@ use crate::{Db, DbError, batch, search};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ListedRepository {
     pub repository: Repository,
-    /// Se a pasta do repositório existe sob a raiz atual do workspace.
+    /// A pasta real do repositório: o caminho dele sob a raiz do workspace ou, num workspace
+    /// virtual, a raiz do membro.
+    pub dir: PathBuf,
+    /// Se a pasta do repositório existe.
     pub availability: Availability,
 }
 
@@ -26,6 +30,44 @@ pub struct ThreadScope {
     /// Os repositórios que a thread enxerga: todos os do workspace, numa thread no checkout da
     /// raiz; só o do checkout, numa thread no checkout de um repositório.
     pub repositories: Vec<ListedRepository>,
+    /// Os membros que a thread enxerga, numa thread na raiz de um workspace virtual; nenhum nas
+    /// outras.
+    pub members: Vec<Member>,
+    /// O membro principal gravado na thread, quando há um.
+    pub primary: Option<CheckoutId>,
+}
+
+impl ThreadScope {
+    /// O membro principal (K34): o gravado na thread ou, sem ele, o primeiro pelo apelido.
+    pub fn primary(&self) -> Option<&Member> {
+        self.primary
+            .and_then(|primary| {
+                self.members
+                    .iter()
+                    .find(|member| member.checkout == primary)
+            })
+            .or_else(|| self.members.first())
+    }
+
+    /// As pastas em que a thread trabalha: os membros, num workspace virtual, ou a raiz.
+    pub fn folders(&self) -> trama_core::Folders<'_, Member> {
+        trama_core::Folders::of(&self.root, &self.members)
+    }
+
+    /// As pastas reais em que a thread trabalha, como [`ThreadScope::folders`].
+    pub fn roots(&self) -> Vec<PathBuf> {
+        self.folders()
+            .roots()
+            .into_iter()
+            .map(Path::to_path_buf)
+            .collect()
+    }
+
+    /// A pasta inicial do terminal e do agente ACP: o membro principal ou a raiz.
+    pub fn start(&self) -> PathBuf {
+        self.primary()
+            .map_or_else(|| self.root.clone(), |member| member.root.clone())
+    }
 }
 
 const COLUMNS: &str = "id, workspace_id, path, git_common_dir, created_at";
@@ -276,32 +318,87 @@ pub fn follow(
     )
 }
 
+/// A pasta real do repositório: a raiz do membro dele, num workspace virtual, ou o caminho dele
+/// sob a raiz. `None` num repositório de workspace virtual que não é de nenhum membro.
+fn dir_of(
+    repository: &Repository,
+    root: Option<&Path>,
+    members: Option<&[Member]>,
+) -> Option<PathBuf> {
+    match members {
+        Some(members) => members
+            .iter()
+            .find(|member| member.repository == Some(repository.id))
+            .map(|member| member.root.clone()),
+        None => Some(root.map_or_else(
+            || repository.path.clone(),
+            |root| root.join(&repository.path),
+        )),
+    }
+}
+
 /// Os repositórios de um workspace, pelo caminho, cada um com a disponibilidade da pasta.
 pub fn listed(conn: &Connection, workspace: WorkspaceId) -> Result<Vec<ListedRepository>, DbError> {
     let root = workspace_root(conn, workspace)?;
+    let virtual_members = members::virtual_members(conn, workspace)?;
     let mut statement = conn.prepare(&format!(
         "SELECT {COLUMNS} FROM repositories WHERE workspace_id = ?1
          ORDER BY path, created_at, id"
     ))?;
     let rows = statement.query_map([workspace.as_bytes()], read_repository)?;
-    rows.map(|row| {
+    let mut listed = Vec::new();
+    for row in rows {
         let repository = row?.into_repository()?;
-        let present = root
-            .as_ref()
-            .is_some_and(|root| root.join(&repository.path).is_dir());
-        Ok(ListedRepository {
+        // Num workspace virtual, só os repositórios dos membros contam.
+        let Some(dir) = dir_of(&repository, root.as_deref(), virtual_members.as_deref()) else {
+            continue;
+        };
+        let present = (root.is_some() || virtual_members.is_some()) && dir.is_dir();
+        listed.push(ListedRepository {
             repository,
+            dir,
             availability: if present {
                 Availability::Available
             } else {
                 Availability::Unavailable
             },
-        })
-    })
-    .collect()
+        });
+    }
+    Ok(listed)
 }
 
 impl Db {
+    /// A raiz de cada workspace dado, pelo id, numa leitura só: `None` num workspace sem
+    /// checkout da raiz.
+    pub fn workspace_roots(
+        &self,
+        workspaces: &[WorkspaceId],
+    ) -> Result<std::collections::HashMap<WorkspaceId, Option<PathBuf>>, DbError> {
+        let ids: Vec<&[u8; 16]> = workspaces.iter().map(WorkspaceId::as_bytes).collect();
+        let values: Vec<&dyn ToSql> = ids.iter().map(|id| id as &dyn ToSql).collect();
+        self.read(|tx| {
+            let found = batch::select(
+                tx,
+                "SELECT workspace_id, root_path FROM checkouts
+                 WHERE workspace_root = 1 AND workspace_id IN ({list})",
+                &[],
+                &values,
+                |row| Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, String>(1)?)),
+            )?;
+            let mut roots: std::collections::HashMap<WorkspaceId, Option<PathBuf>> = workspaces
+                .iter()
+                .map(|workspace| (*workspace, None))
+                .collect();
+            for (workspace, root) in found {
+                roots.insert(
+                    WorkspaceId::from_bytes(&workspace)?,
+                    Some(PathBuf::from(root)),
+                );
+            }
+            Ok(roots)
+        })
+    }
+
     /// Os repositórios de um workspace, pelo caminho, cada um com a disponibilidade da pasta.
     pub fn repositories(&self, workspace: WorkspaceId) -> Result<Vec<ListedRepository>, DbError> {
         self.read(|tx| listed(tx, workspace))
@@ -310,8 +407,11 @@ impl Db {
     /// O escopo da thread: na raiz do workspace, o workspace inteiro; num repositório, só ele.
     pub fn thread_scope(&self, thread: ThreadId) -> Result<ThreadScope, DbError> {
         self.read(|tx| {
-            let thread = load_thread(tx, thread)?;
-            scope(tx, thread.checkout_id)
+            let loaded = load_thread(tx, thread)?;
+            let mut scope = scope(tx, loaded.checkout_id)?;
+            scope.primary = members::primary_of(tx, thread)?;
+            isolated_members(tx, thread, &mut scope)?;
+            Ok(scope)
         })
     }
 
@@ -319,6 +419,40 @@ impl Db {
     pub fn checkout_scope(&self, checkout: CheckoutId) -> Result<ThreadScope, DbError> {
         self.read(|tx| scope(tx, checkout))
     }
+}
+
+/// Na raiz de um workspace virtual com checkout isolado (K38), a thread trabalha na cópia: cada
+/// membro com uma peça viva passa a ser a pasta dela, e a raiz, a pasta da cópia, onde o terminal
+/// acha cada peça pelo apelido.
+fn isolated_members(
+    tx: &Transaction<'_>,
+    thread: ThreadId,
+    scope: &mut ThreadScope,
+) -> Result<(), DbError> {
+    if !scope.folders().is_virtual() {
+        return Ok(());
+    }
+    let Some(isolation) = crate::isolation::isolation_of(tx, thread)? else {
+        return Ok(());
+    };
+    if !isolation.is_live() {
+        return Ok(());
+    }
+    for member in &mut scope.members {
+        let piece = isolation
+            .pieces
+            .iter()
+            .find(|piece| piece.label == member.alias);
+        if let Some((piece, checkout)) = piece.and_then(|piece| Some((piece, piece.checkout?))) {
+            if scope.primary == Some(member.checkout) {
+                scope.primary = Some(checkout);
+            }
+            member.root = piece.root.clone();
+            member.checkout = checkout;
+        }
+    }
+    scope.root = isolation.root;
+    Ok(())
 }
 
 /// O que uma thread no checkout enxerga.
@@ -333,12 +467,20 @@ fn scope(tx: &Transaction<'_>, checkout: CheckoutId) -> Result<ThreadScope, DbEr
     let repository = repository
         .map(|bytes| RepositoryId::from_bytes(&bytes))
         .transpose()?;
-    let repositories = listed(tx, WorkspaceId::from_bytes(&workspace)?)?
+    let workspace = WorkspaceId::from_bytes(&workspace)?;
+    let repositories = listed(tx, workspace)?
         .into_iter()
         .filter(|listed| workspace_root || Some(listed.repository.id) == repository)
         .collect();
+    let members = if workspace_root {
+        members::members_of(tx, workspace)?
+    } else {
+        Vec::new()
+    };
     Ok(ThreadScope {
         root: PathBuf::from(root),
         repositories,
+        members,
+        primary: None,
     })
 }

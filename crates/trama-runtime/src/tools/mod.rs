@@ -103,6 +103,10 @@ pub struct ToolContext {
     pub workspace_root: PathBuf,
     /// A raiz do checkout da thread, de onde saem os caminhos relativos.
     pub root: PathBuf,
+    /// Os membros do workspace virtual, numa thread na raiz dele (K33).
+    pub members: Vec<trama_tools::path::Member>,
+    /// Onde o terminal começa: o membro principal, num workspace virtual (K34).
+    pub start: Option<PathBuf>,
     /// Os arquivos de instrução aninhados que as tools anexam ao que leem ou editam (H16).
     pub instructions: NestedInstructions,
     /// As saídas longas guardadas na thread.
@@ -122,6 +126,32 @@ pub struct ToolContext {
     pub redactions: trama_core::Redactions,
     /// Os ambientes do turno, onde as tools com o parâmetro `environment` rodam.
     pub environments: Arc<crate::environments::TurnEnvironments>,
+    /// Os avisos do monitor da máquina para o agente, que entram no próximo resultado de tool
+    /// (K28); `None` fora de um turno de provider.
+    pub machine: Option<Arc<crate::machine::MachineNotices>>,
+    /// O que a tool `merge_checkout` enxerga da thread isolada; `None` fora de um turno de
+    /// provider.
+    pub isolation: Option<crate::isolation::tool::IsolationAccess>,
+    /// A base das edições externas da thread, que guarda o que as tools leem e gravam (#128);
+    /// `None` fora de um turno de provider.
+    pub external_edits: Option<Arc<crate::external_edits::ExternalEdits>>,
+}
+
+/// Os membros que as tools enxergam e onde o terminal começa, pelo escopo da thread: nada fora
+/// de um workspace virtual.
+pub fn members_of(
+    scope: &trama_db::ThreadScope,
+) -> (Vec<trama_tools::path::Member>, Option<PathBuf>) {
+    let members = scope
+        .members
+        .iter()
+        .map(|member| trama_tools::path::Member {
+            alias: member.alias.clone(),
+            root: member.root.clone(),
+        })
+        .collect();
+    let start = scope.primary().map(|member| member.root.clone());
+    (members, start)
 }
 
 impl ToolContext {
@@ -131,6 +161,8 @@ impl ToolContext {
         trama_tools::Context {
             workspace_root: self.workspace_root.clone(),
             root: self.root.clone(),
+            members: self.members.clone(),
+            start: self.start.clone(),
             redactions: self.redactions.clone(),
             cancel: self.cancel.clone(),
         }
@@ -147,6 +179,8 @@ pub struct ToolOutput {
     pub(crate) instructions: Vec<crate::nested::Found>,
     /// Os caminhos reais que a chamada leu ou gravou.
     pub(crate) touched: Vec<PathBuf>,
+    /// O conteúdo dos arquivos que a chamada leu ou gravou, para a base das edições externas.
+    pub(crate) seen: Vec<trama_tools::Seen>,
     /// O que os hooks da chamada acrescentaram para o modelo, depois da paginação.
     pub(crate) hook_context: Vec<String>,
     /// Os avisos dos hooks da chamada, gravados com o resultado.
@@ -162,6 +196,7 @@ impl ToolOutput {
             is_error: false,
             instructions: Vec::new(),
             touched: Vec::new(),
+            seen: Vec::new(),
             hook_context: Vec::new(),
             hook_notices: Vec::new(),
             hook_halted: false,
@@ -174,6 +209,7 @@ impl ToolOutput {
             is_error: true,
             instructions: Vec::new(),
             touched: Vec::new(),
+            seen: Vec::new(),
             hook_context: Vec::new(),
             hook_notices: Vec::new(),
             hook_halted: false,
@@ -183,11 +219,12 @@ impl ToolOutput {
     /// A saída de uma tool do `trama-tools`, com os arquivos de instrução aninhados dos caminhos
     /// que ela tocou.
     pub(crate) fn of(output: trama_tools::Output, instructions: &NestedInstructions) -> Self {
-        let shown = if output.is_error {
+        let mut shown = if output.is_error {
             Self::error(output.content)
         } else {
             Self::ok(output.content)
         };
+        shown.seen = output.seen;
         shown.with_instructions(instructions, &output.touched)
     }
 
@@ -291,6 +328,15 @@ impl ToolSet {
                 .cloned()
                 .collect(),
         }
+    }
+
+    /// Uma cópia destas tools com `extra` depois delas.
+    #[must_use]
+    pub fn plus(&self, extra: Vec<Arc<dyn Tool>>) -> Self {
+        Self {
+            tools: self.tools.clone(),
+        }
+        .with(extra)
     }
 
     /// Estas tools com `extra` depois delas, como as do MCP da thread.

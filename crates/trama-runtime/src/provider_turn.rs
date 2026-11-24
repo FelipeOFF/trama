@@ -17,10 +17,13 @@ use trama_db::TurnReply;
 use trama_llm::{CancellationToken, Failure, Outcome, Request};
 
 use crate::cache_break;
+use crate::checkout_threads;
 use crate::compaction::{CompactionSettings, Compactor, Prepared, View};
 use crate::environments::{self, TurnEnvironments};
+use crate::external_edits::{self, ExternalEditsSettings};
 use crate::hooks;
 use crate::instruction_hooks;
+use crate::machine;
 use crate::mcp::{self, McpSettings};
 use crate::mcp_elicitation;
 use crate::model::TurnModel;
@@ -72,6 +75,8 @@ pub struct TurnSettings {
     /// O limite de vezes seguidas que o `Stop` continua o turno, a
     /// [`MAX_STOP_CONTINUATIONS_SETTING`]; 0 tira o limite.
     pub max_stop_continuations: u32,
+    /// As das edições externas (#128).
+    pub external_edits: ExternalEditsSettings,
 }
 
 impl TurnSettings {
@@ -85,6 +90,7 @@ impl TurnSettings {
             max_stop_continuations: settings
                 .get(MAX_STOP_CONTINUATIONS_SETTING)?
                 .unwrap_or(MAX_STOP_CONTINUATIONS),
+            external_edits: ExternalEditsSettings::read(settings)?,
         })
     }
 }
@@ -118,6 +124,10 @@ pub async fn run(
         Ok(outcome)
     })
     .await?;
+    notify_synced(
+        &events,
+        crate::isolation::sync_copies(&inner, turn.thread_id).await,
+    );
     transcript::sync(&inner, turn.thread_id).await;
     if closed_here {
         turn_end::closed(&inner, &outcome.turn, events, &cancel).await;
@@ -147,7 +157,8 @@ async fn rounds(
         environments: environments.with_events(events.clone()),
         settings,
     };
-    let (context, system, settings) = start(inner, turn, &model, begun, cancel, events).await?;
+    let (context, system, settings) =
+        Box::pin(start(inner, turn, &model, begun, cancel, events)).await?;
     Box::pin(follow_rounds(
         context,
         model,
@@ -200,14 +211,7 @@ async fn follow_rounds(
         } = prepared;
         usage = added(usage, compact_usage);
         let Some(mut request) = request else {
-            return close(
-                &context.inner,
-                &context.turn,
-                None,
-                TurnState::Cancelled,
-                usage,
-            )
-            .await;
+            return closing(context, None, TurnState::Cancelled, usage).await;
         };
         request.retry_attempts = retry_attempts;
         let Sent {
@@ -231,7 +235,7 @@ async fn follow_rounds(
             };
         let limit = reload.settings.max_stop_continuations;
         if let Ending::Close(reply) = ending(context, &mut stops, reply, &state, limit).await? {
-            return close(&context.inner, &context.turn, reply, state, usage).await;
+            return closing(context, reply, state, usage).await;
         }
     }
 }
@@ -337,7 +341,8 @@ async fn ending(
 /// `PostModelSwitch` de um modelo novo (I43), grava o que os hooks em segundo plano deixaram e
 /// acrescenta ao JSONL da thread o que ela gravou até aqui (I20). Depois de uma compactação da
 /// thread na rodada anterior, reenvia o bloco de ambientes, que o marcador pode ter tirado do
-/// contexto do modelo (J48).
+/// contexto do modelo (J48). Toda rodada confere as outras threads do checkout (#127) e varre o
+/// checkout atrás das edições externas (#128).
 async fn begin_round(
     context: &mut TurnContext,
     model: &mut TurnModel,
@@ -354,9 +359,25 @@ async fn begin_round(
     } else if after_compaction {
         environments::after_compaction(context).await?;
     }
+    state_blocks(context, reload, after_compaction && !opening).await?;
     hooks::deliver_later(context).await?;
+    machine::deliver(context).await?;
     transcript::sync(&context.inner, context.turn.thread_id).await;
     Ok(())
+}
+
+/// Os blocos de estado do fim do contexto que cada rodada confere (ADR 0007): as outras threads
+/// do checkout (#127), o checkout isolado (#129) e as edições externas (#128). Com `resent`, a
+/// rodada vem depois de uma compactação e reenvia o que vale.
+async fn state_blocks(
+    context: &TurnContext,
+    reload: &Reload,
+    resent: bool,
+) -> Result<(), RuntimeError> {
+    crate::checkout_path::round(context, resent).await?;
+    checkout_threads::round(context, resent).await?;
+    crate::isolation::round(context, resent).await?;
+    external_edits::round(context, &reload.settings.external_edits).await
 }
 
 /// Leva o turno a `streaming` e monta o que as rodadas dividem: as tools do modelo, o prompt de
@@ -373,15 +394,21 @@ async fn start(
     events: mpsc::UnboundedSender<TurnEvent>,
 ) -> Result<(TurnContext, SystemPrompt, TurnSettings), RuntimeError> {
     let (thread, id) = (turn.thread_id, turn.id);
-    let (root, settings_root) = inner
+    let (scope, settings_root) = inner
         .db
         .write(thread, move |db, version| {
             db.advance_turn(id, TurnState::Streaming, None, version)?;
             let workspace = db.thread(thread)?.workspace_id;
-            let root = db.thread_scope(thread)?.root;
-            Ok((root, db.workspace_root(workspace)?))
+            let scope = crate::virtual_workspace::thread_scope(db, thread)?;
+            Ok((scope, db.workspace_root(workspace)?))
         })
         .await?;
+    // A cópia isolada sem git entra na linha do tempo antes do turno.
+    notify_synced(&events, crate::isolation::sync_copies(&inner, thread).await);
+    let (members, start) = crate::tools::members_of(&scope);
+    let external_edits = external_edits::for_turn(&inner, thread, &scope);
+    let folders = scope.roots();
+    let root = scope.root;
     let workspace_root = settings_root.clone().unwrap_or_else(|| root.clone());
     owner::read_queue(&inner, &turn, &events).await?;
     let mcp::TurnMcp {
@@ -402,19 +429,23 @@ async fn start(
     let skill_settings = SkillSettings::read(&inner.live_settings(settings_root.as_deref())?)?;
     let window = model.model.context_window;
     let (skills, listing) = skills::for_turn(&inner, &turn, &skill_settings, window).await?;
-    let tools = skills.tools(tools);
+    let tools = skills.tools(crate::isolation::tool::offered(tools));
     sections.extend(listing);
     let system = SystemPrompt {
         text: system_prompt::joined(&sections),
         sections: system_prompt::section_hashes(&sections),
     };
+    let watch = machine::watch(&inner, turn.id, folders, events.clone(), true).await;
     let context = TurnContext {
+        machine: Arc::new(watch),
         tools,
         inner,
         turn,
         cancel,
         events,
         root,
+        members,
+        start,
         workspace_root,
         settings_root,
         instructions,
@@ -429,6 +460,7 @@ async fn start(
         prompt_cache: None,
         environments: Arc::new(environments),
         round: Arc::default(),
+        external_edits,
     };
     Ok((context, system, settings))
 }
@@ -630,6 +662,18 @@ fn request(
     request
 }
 
+/// Fecha o turno das rodadas, depois de gravar as mudanças do uso da máquina que o transcript
+/// ainda não tem.
+async fn closing(
+    context: &TurnContext,
+    reply: Option<TurnReply>,
+    state: TurnState,
+    usage: Option<TokenUsage>,
+) -> Result<TurnOutcome, RuntimeError> {
+    machine::record(context, None).await?;
+    close(&context.inner, &context.turn, reply, state, usage).await
+}
+
 /// Fecha o turno: a resposta final, o estado e o uso de todas as rodadas numa transação só.
 async fn close(
     inner: &Inner,
@@ -654,5 +698,12 @@ pub const fn added(a: Option<TokenUsage>, b: Option<TokenUsage>) -> Option<Token
         (Some(a), Some(b)) => Some(a.plus(b)),
         (Some(usage), None) | (None, Some(usage)) => Some(usage),
         (None, None) => None,
+    }
+}
+
+/// Avisa quem acompanha o turno do que o sync da cópia isolada deixou para depois.
+fn notify_synced(events: &mpsc::UnboundedSender<TurnEvent>, warnings: Vec<trama_db::SyncWarning>) {
+    if !warnings.is_empty() {
+        let _ = events.send(TurnEvent::Synced { warnings });
     }
 }

@@ -136,19 +136,28 @@ pub fn run(input: Value, context: &Context) -> Output {
 
 fn search(input: Value, context: &Context) -> Result<String, String> {
     let input: Input = parse(input)?;
-    let target = path::resolve(&context.root, &input.path)?;
+    // Na raiz de um workspace virtual, a busca percorre os membros, um depois do outro.
+    let targets = match path::members_at(context, &input.path)? {
+        Some(members) => members,
+        None => vec![path::resolve_in(context, &input.path)?],
+    };
     let regex = regex(&input)?;
-    let walk = Walk::new(&target, &input.globs)?;
     let limit = input
         .max_matches
         .unwrap_or(DEFAULT_MATCHES)
         .clamp(1, MAX_MATCHES);
     let mut found = Found::new(input.output_mode, limit);
-    walk.files(|file| {
-        found.search(&target, file, &regex);
-        !found.is_full()
-    });
-    Ok(found.shown(&target, &input.pattern))
+    for target in &targets {
+        let walk = Walk::new(target, &input.globs)?;
+        walk.files(|file| {
+            found.search(target, file, &regex);
+            !found.is_full()
+        });
+        if found.is_full() {
+            break;
+        }
+    }
+    Ok(found.shown(&targets, &input.pattern))
 }
 
 fn regex(input: &Input) -> Result<Regex, String> {
@@ -211,13 +220,13 @@ impl Found {
         }
     }
 
-    fn shown(self, target: &Resolved, pattern: &str) -> String {
+    fn shown(self, targets: &[Resolved], pattern: &str) -> String {
         if self.hits.is_empty() {
             return format!("No matches for `{pattern}`.");
         }
         let more = self.is_full();
         if self.mode == OutputMode::Lines && !more && self.hits.len() <= EXPANDED_MATCHES {
-            return expanded(target, &self.hits);
+            return expanded(targets, &self.hits);
         }
         let mut listed =
             self.hits

@@ -13,7 +13,24 @@ use std::path::{Component, Path, PathBuf};
 use rustix::fd::OwnedFd;
 use rustix::fs::{self, AtFlags, Dir, FileType, Mode, OFlags};
 
-use crate::regular_file;
+use crate::{Context, regular_file};
+
+/// Um membro de um workspace virtual: o apelido, o primeiro trecho dos caminhos dele, e a raiz.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Member {
+    pub alias: String,
+    pub root: PathBuf,
+}
+
+impl trama_core::MemberFolder for Member {
+    fn alias(&self) -> &str {
+        &self.alias
+    }
+
+    fn folder(&self) -> &Path {
+        &self.root
+    }
+}
 
 /// Um caminho resolvido e a raiz aberta que limita seus acessos seguintes.
 #[derive(Debug)]
@@ -21,6 +38,8 @@ pub struct Resolved {
     pub real: PathBuf,
     pub root: PathBuf,
     root_dir: OwnedFd,
+    /// O apelido do membro, num workspace virtual: o caminho mostrado começa por ele.
+    alias: Option<String>,
 }
 
 #[derive(Debug)]
@@ -44,11 +63,20 @@ impl Resolved {
     }
 
     pub fn shown(&self, path: &Path) -> String {
-        match path.strip_prefix(&self.root) {
-            Ok(relative) if relative.as_os_str().is_empty() => ".".to_owned(),
-            Ok(relative) => relative.display().to_string(),
-            Err(_) => path.display().to_string(),
+        match (path.strip_prefix(&self.root), &self.alias) {
+            (Ok(relative), None) if relative.as_os_str().is_empty() => ".".to_owned(),
+            (Ok(relative), None) => relative.display().to_string(),
+            (Ok(relative), Some(alias)) if relative.as_os_str().is_empty() => alias.clone(),
+            (Ok(relative), Some(alias)) => format!("{alias}/{}", relative.display()),
+            (Err(_), _) => path.display().to_string(),
         }
+    }
+
+    /// O mesmo caminho, mostrado a partir do apelido do membro.
+    #[must_use]
+    fn aliased(mut self, alias: &str) -> Self {
+        self.alias = Some(alias.to_owned());
+        self
     }
 
     /// Cada componente é aberto a partir do anterior, sem seguir um symlink novo entre o
@@ -212,6 +240,7 @@ pub fn resolve(root: &Path, path: &str) -> Result<Resolved, String> {
         real,
         root,
         root_dir,
+        alias: None,
     })
 }
 
@@ -270,7 +299,141 @@ pub fn writable(root: &Path, path: &str) -> Result<Resolved, String> {
         real,
         root,
         root_dir: resolved_root.root_dir,
+        alias: None,
     })
+}
+
+/// Onde um caminho pedido cai num checkout com membros.
+enum Located<'c> {
+    /// O checkout não tem membros: o caminho é da raiz, como sempre.
+    Plain,
+    /// A raiz do workspace virtual, que só tem os membros.
+    Virtual,
+    /// Dentro de um membro, com o caminho relativo à raiz dele.
+    Member(&'c Member, String),
+}
+
+/// Acha o membro de `path`: pelo apelido no primeiro trecho ou pelo caminho absoluto dentro da
+/// raiz de um membro (K33).
+fn locate<'c>(context: &'c Context, path: &str) -> Result<Located<'c>, String> {
+    let trama_core::Folders::Members(members) =
+        trama_core::Folders::of(&context.root, &context.members)
+    else {
+        return Ok(Located::Plain);
+    };
+    let asked = Path::new(path);
+    if asked.is_absolute() {
+        let lexical = normalized(asked);
+        for member in members {
+            let canonical = member
+                .root
+                .canonicalize()
+                .unwrap_or_else(|_| member.root.clone());
+            for base in [&member.root, &canonical] {
+                if let Ok(rest) = lexical.strip_prefix(base) {
+                    return Ok(Located::Member(member, relative_text(rest)));
+                }
+            }
+        }
+        return Err(outside_members(context, path));
+    }
+    let mut parts: Vec<&OsStr> = Vec::new();
+    for component in asked.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if parts.pop().is_none() {
+                    return Err(outside_members(context, path));
+                }
+            }
+            Component::Normal(name) => parts.push(name),
+            Component::RootDir | Component::Prefix(_) => {
+                return Err(outside_members(context, path));
+            }
+        }
+    }
+    let Some((first, rest)) = parts.split_first() else {
+        return Ok(Located::Virtual);
+    };
+    let member = context
+        .members
+        .iter()
+        .find(|member| OsStr::new(&member.alias) == *first)
+        .ok_or_else(|| outside_members(context, path))?;
+    let rest: PathBuf = rest.iter().collect();
+    Ok(Located::Member(member, relative_text(&rest)))
+}
+
+fn relative_text(rest: &Path) -> String {
+    if rest.as_os_str().is_empty() {
+        ".".to_owned()
+    } else {
+        rest.display().to_string()
+    }
+}
+
+/// Os apelidos, como o modelo os escreve.
+fn aliases(context: &Context) -> String {
+    context
+        .members
+        .iter()
+        .map(|member| format!("`{}/`", member.alias))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn outside_members(context: &Context, path: &str) -> String {
+    format!(
+        "`{path}` is outside the members; tools only reach files inside them. Start the path \
+         with a member ({}) or give an absolute path inside one.",
+        aliases(context)
+    )
+}
+
+/// O erro de um caminho que é a raiz do workspace virtual, onde só há os membros.
+pub fn virtual_root(context: &Context, path: &str) -> String {
+    format!(
+        "`{path}` is the root of the virtual workspace, which only holds the members: {}.",
+        aliases(context)
+    )
+}
+
+/// Resolve um caminho de leitura da chamada, como [`resolve`], pelo membro num workspace
+/// virtual.
+pub fn resolve_in(context: &Context, path: &str) -> Result<Resolved, String> {
+    match locate(context, path)? {
+        Located::Plain => resolve(&context.root, path),
+        Located::Virtual => Err(virtual_root(context, path)),
+        Located::Member(member, rest) => {
+            resolve(&member.root, &rest).map(|resolved| resolved.aliased(&member.alias))
+        }
+    }
+}
+
+/// Resolve um caminho que uma tool de edição vai gravar, como [`writable`], pelo membro num
+/// workspace virtual.
+pub fn writable_in(context: &Context, path: &str) -> Result<Resolved, String> {
+    match locate(context, path)? {
+        Located::Plain => writable(&context.root, path),
+        Located::Virtual => Err(virtual_root(context, path)),
+        Located::Member(member, rest) => {
+            writable(&member.root, &rest).map(|resolved| resolved.aliased(&member.alias))
+        }
+    }
+}
+
+/// A raiz de cada membro, resolvida, quando o caminho pedido é a raiz do workspace virtual;
+/// `None` nos outros caminhos.
+pub fn members_at(context: &Context, path: &str) -> Result<Option<Vec<Resolved>>, String> {
+    if !matches!(locate(context, path)?, Located::Virtual) {
+        return Ok(None);
+    }
+    context
+        .members
+        .iter()
+        .map(|member| resolve(&member.root, ".").map(|resolved| resolved.aliased(&member.alias)))
+        .collect::<Result<Vec<_>, _>>()
+        .map(Some)
 }
 
 /// Se algum componente do caminho é uma pasta de controle de versão.

@@ -1,5 +1,7 @@
 //! Threads de um workspace.
 
+use std::collections::HashMap;
+
 use rusqlite::{OptionalExtension, ToSql, Transaction, params};
 use trama_core::{CheckoutId, MutationVersion, Thread, ThreadId, Timestamp, WorkspaceId};
 
@@ -109,7 +111,14 @@ pub fn claim_version(
 
 /// O que a thread apagada leva junto, na ordem em que as referências deixam apagar: cada statement
 /// recebe a lista das threads apagadas em `{list}`.
-const ERASED: [&str; 21] = [
+const ERASED: [&str; 28] = [
+    "DELETE FROM thread_state_blocks WHERE thread_id IN ({list})",
+    "DELETE FROM isolated_checkouts WHERE thread_id IN ({list})",
+    "DELETE FROM external_edit_writes WHERE thread_id IN ({list})",
+    "DELETE FROM thread_isolations WHERE thread_id IN ({list})",
+    "DELETE FROM external_edit_files WHERE thread_id IN ({list})",
+    "DELETE FROM external_edit_roots WHERE thread_id IN ({list})",
+    "DELETE FROM turn_checkout_threads WHERE thread_id IN ({list})",
     "DELETE FROM turn_environments WHERE thread_id IN ({list})",
     "DELETE FROM tool_environments WHERE thread_id IN ({list})",
     "DELETE FROM skill_hooks_spent WHERE invocation_id IN
@@ -139,7 +148,7 @@ const ERASED: [&str; 21] = [
 ];
 
 /// A thread e as filhas dela, cada uma com as suas (H11), a pedida primeiro.
-fn family(tx: &Transaction<'_>, id: ThreadId) -> Result<Vec<ThreadId>, DbError> {
+pub fn family(tx: &Transaction<'_>, id: ThreadId) -> Result<Vec<ThreadId>, DbError> {
     let mut statement = tx.prepare(
         "WITH RECURSIVE family (id) AS (
              SELECT ?1
@@ -154,6 +163,27 @@ fn family(tx: &Transaction<'_>, id: ThreadId) -> Result<Vec<ThreadId>, DbError> 
 }
 
 impl Db {
+    /// As threads dadas, pelo id, numa leitura só; um id que não existe fica de fora.
+    pub fn threads_by_id(&self, ids: &[ThreadId]) -> Result<HashMap<ThreadId, Thread>, DbError> {
+        let bytes: Vec<&[u8; 16]> = ids.iter().map(ThreadId::as_bytes).collect();
+        let values: Vec<&dyn ToSql> = bytes.iter().map(|id| id as &dyn ToSql).collect();
+        self.read(|tx| {
+            batch::select(
+                tx,
+                &format!("SELECT {THREAD_COLUMNS} FROM threads WHERE id IN ({{list}})"),
+                &[],
+                &values,
+                read_thread,
+            )?
+            .into_iter()
+            .map(|raw| {
+                let thread = raw.into_thread()?;
+                Ok((thread.id, thread))
+            })
+            .collect()
+        })
+    }
+
     /// Cria uma thread no checkout dado, com título opcional.
     ///
     /// A thread pertence ao workspace do checkout. Um título vazio ou só com espaços vira
@@ -174,7 +204,20 @@ impl Db {
         checkout: CheckoutId,
         title: Option<&str>,
     ) -> Result<Thread, DbError> {
+        self.create_thread_in(id, checkout, None, title)
+    }
+
+    /// Como [`Db::create_thread_as`], com o membro principal da thread na raiz de um workspace
+    /// virtual (K34), que fica fixo.
+    pub fn create_thread_in(
+        &mut self,
+        id: ThreadId,
+        checkout: CheckoutId,
+        primary: Option<CheckoutId>,
+        title: Option<&str>,
+    ) -> Result<Thread, DbError> {
         let title = clean_title(title);
+        let primary = primary.map(|primary| primary.as_bytes().to_vec());
         let id = self.write(|tx, clock| {
             let workspace: Option<Vec<u8>> = tx
                 .query_row(
@@ -190,9 +233,16 @@ impl Db {
             let now = clock.now().as_millis();
             tx.execute(
                 "INSERT INTO threads (id, workspace_id, checkout_id, title, archived,
-                 mutation_version, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, 0, 0, ?5, ?5)",
-                params![id.as_bytes(), workspace, checkout.as_bytes(), title, now],
+                 mutation_version, created_at, updated_at, primary_checkout_id)
+                 VALUES (?1, ?2, ?3, ?4, 0, 0, ?5, ?5, ?6)",
+                params![
+                    id.as_bytes(),
+                    workspace,
+                    checkout.as_bytes(),
+                    title,
+                    now,
+                    primary
+                ],
             )?;
             Ok(id)
         })?;
@@ -285,6 +335,7 @@ impl Db {
             for statement in ERASED {
                 batch::execute(tx, statement, &[], &values)?;
             }
+            crate::external_edits::collect(tx)?;
             Ok(threads)
         })
     }

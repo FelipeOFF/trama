@@ -8,10 +8,10 @@ use tokio::task::JoinHandle;
 use trama_acp::RequestId;
 use trama_core::external::ExternalEvent;
 use trama_core::{
-    CacheEvent, CompactionMethod, ContentBlock, FailureCategory, HookNotice, Message,
+    CacheEvent, CompactionMethod, ContentBlock, FailureCategory, HookNotice, MachineLoad, Message,
     QueuedMessage, SettingsChange, ThreadId, Timestamp, Turn, TurnId,
 };
-use trama_db::{SyncWarning, TurnRecord};
+use trama_db::{CheckoutThread, SyncWarning, TurnRecord};
 use trama_llm::CancellationToken;
 
 use crate::settings::Rejected;
@@ -22,6 +22,7 @@ use crate::{ElicitationPrompt, McpElicitationPrompt, ModelSpec, PermissionPrompt
 pub struct Prompt {
     content: Vec<ContentBlock>,
     model: Option<ModelSpec>,
+    checkout: Option<crate::CheckoutMode>,
 }
 
 impl Prompt {
@@ -30,7 +31,21 @@ impl Prompt {
         Self {
             content,
             model: None,
+            checkout: None,
         }
+    }
+
+    /// O prompt que abre uma thread nova no modo de checkout dado, no lugar do da setting
+    /// `workspace.new_thread_checkout` (K14). Numa thread que já existe, o modo não muda.
+    #[must_use]
+    pub const fn with_checkout(mut self, mode: crate::CheckoutMode) -> Self {
+        self.checkout = Some(mode);
+        self
+    }
+
+    /// O modo de checkout pedido para a thread nova.
+    pub const fn checkout(&self) -> Option<crate::CheckoutMode> {
+        self.checkout
     }
 
     /// O prompt com o modelo do turno, que fica sendo o da thread (H17).
@@ -189,10 +204,26 @@ pub enum TurnEvent {
     /// lado de lá, o ambiente de login que caiu no da sessão ou uma reconexão. Sai uma vez por
     /// turno.
     EnvironmentNotice { notice: String },
+    /// Outras threads têm turno aberto e reserva viva no mesmo checkout (#127, K07): sai quando o
+    /// turno abre com elas e, no meio do turno, quando o conjunto muda, inclusive para vazio
+    /// quando a thread fica sozinha. Cada família de threads vem uma vez, pela raiz, na ordem em
+    /// que as raízes nasceram.
+    CheckoutThreads { threads: Vec<CheckoutThread> },
     /// Um request da conversa que devia ler o cache do prompt não leu nada, e a quebra é certa
     /// (J36): o request levava um marcador explícito, o anterior do mesmo modelo leu ou gravou
     /// cache e começou dentro do TTL. O evento também fica no transcript.
     CacheBreak(CacheEvent),
+    /// O nível de uso de algum recurso da máquina mudou (K28 do grill do M5b): os recursos fora
+    /// do `ok`, os turnos abertos e os núcleos. Sem recursos, o uso voltou ao normal. Sai só na
+    /// mudança, nunca a cada amostra.
+    MachineLoad(MachineLoad),
+    /// Um aviso do checkout isolado da thread (#129): onde a cópia nasceu, por que a thread ficou
+    /// em `local`, as mudanças não commitadas que ficaram na pasta original ou um prepare que
+    /// falhou. O texto é para a pessoa.
+    IsolationNotice { notice: String },
+    /// Uma tool do Trama pede a confirmação da pessoa antes de rodar, como a `merge_checkout`
+    /// (K11). Sem resposta, a tool não roda quando o último clone do pedido sai de cena.
+    Confirmation(crate::ConfirmationPrompt),
 }
 
 impl From<Rejected> for TurnEvent {

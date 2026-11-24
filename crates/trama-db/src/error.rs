@@ -47,6 +47,9 @@ pub enum DbError {
         /// Por que ele foi recusado.
         reason: String,
     },
+    /// A lista de membros só vale num workspace virtual.
+    #[error("o workspace {workspace} não é virtual e não tem membros")]
+    NotVirtual { workspace: String },
     /// O registro pedido não existe no banco.
     #[error("{entity} {id} não existe no banco")]
     NotFound {

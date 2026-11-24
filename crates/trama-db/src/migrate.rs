@@ -166,6 +166,36 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "queued_environments",
         sql: include_str!("../migrations/0029_queued_environments.sql"),
     },
+    Migration {
+        version: 30,
+        name: "turn_checkout_threads",
+        sql: include_str!("../migrations/0030_turn_checkout_threads.sql"),
+    },
+    Migration {
+        version: 31,
+        name: "virtual_workspaces",
+        sql: include_str!("../migrations/0031_virtual_workspaces.sql"),
+    },
+    Migration {
+        version: 32,
+        name: "external_edits",
+        sql: include_str!("../migrations/0032_external_edits.sql"),
+    },
+    Migration {
+        version: 33,
+        name: "isolated_checkouts",
+        sql: include_str!("../migrations/0033_isolated_checkouts.sql"),
+    },
+    Migration {
+        version: 34,
+        name: "external_edit_writes",
+        sql: include_str!("../migrations/0034_external_edit_writes.sql"),
+    },
+    Migration {
+        version: 35,
+        name: "thread_state_blocks",
+        sql: include_str!("../migrations/0035_thread_state_blocks.sql"),
+    },
 ];
 
 /// A versão de schema mais nova que este binário conhece.

@@ -6,7 +6,7 @@ use crate::common;
 
 use common::{env, model, text};
 use trama_core::{Effort, TurnState};
-use trama_db::{Db, SCHEMA_VERSION};
+use trama_db::{Db, MIGRATIONS, SCHEMA_VERSION};
 
 #[test]
 fn every_effort_survives_reopening_and_is_inherited_by_the_queued_turn() {
@@ -55,6 +55,18 @@ fn upgrading_from_version_eight_keeps_turns_and_adds_the_pending_migrations() {
          ALTER TABLE queued_messages DROP COLUMN divergences;
          ALTER TABLE queued_messages DROP COLUMN principal;
          ALTER TABLE queued_messages DROP COLUMN environments;
+         DROP TABLE thread_state_blocks;
+         DROP TABLE external_edit_writes;
+         DROP TABLE isolated_checkouts;
+         DROP TABLE thread_isolations;
+         DROP TABLE external_edit_files;
+         DROP TABLE external_edit_roots;
+         DROP TABLE external_edit_contents;
+         ALTER TABLE threads DROP COLUMN primary_checkout_id;
+         DROP INDEX checkouts_member_alias;
+         ALTER TABLE checkouts DROP COLUMN member_alias;
+         ALTER TABLE workspaces DROP COLUMN kind;
+         DROP TABLE turn_checkout_threads;
          DROP TABLE agent_provisional_usage;
          DROP TABLE agent_cost_baselines;
          DROP TABLE agent_turn_costs;
@@ -106,30 +118,15 @@ fn upgrading_from_version_eight_keeps_turns_and_adds_the_pending_migrations() {
         .unwrap()
         .collect::<Result<_, _>>()
         .unwrap();
+    let expected: Vec<(u32, String)> = MIGRATIONS
+        .iter()
+        .filter(|migration| migration.version > 8)
+        .map(|migration| (migration.version, migration.name.to_owned()))
+        .collect();
+    assert_eq!(migrations, expected);
+    assert_eq!(migrations[0], (9, "model_effort".to_owned()));
     assert_eq!(
-        migrations,
-        [
-            (9, "model_effort".to_owned()),
-            (10, "acp_sessions".to_owned()),
-            (11, "turn_leases".to_owned()),
-            (12, "tool_outputs".to_owned()),
-            (13, "thread_compactions".to_owned()),
-            (14, "queue_successors".to_owned()),
-            (15, "send_now_requests".to_owned()),
-            (16, "thread_children".to_owned()),
-            (17, "thread_metadata".to_owned()),
-            (18, "skill_invocations".to_owned()),
-            (19, "skill_hooks".to_owned()),
-            (20, "thread_settings".to_owned()),
-            (21, "usage".to_owned()),
-            (22, "environment_state".to_owned()),
-            (23, "compaction_usage".to_owned()),
-            (24, "cache_prints".to_owned()),
-            (25, "turn_environments".to_owned()),
-            (26, "agent_usage".to_owned()),
-            (27, "usage_review".to_owned()),
-            (28, "agent_provisional_usage".to_owned()),
-            (29, "queued_environments".to_owned()),
-        ]
+        migrations.last(),
+        Some(&(35, "thread_state_blocks".to_owned()))
     );
 }

@@ -35,6 +35,7 @@ pub mod websocket;
 pub mod xprotect;
 
 pub mod fifo;
+pub mod machine;
 pub mod mcp;
 
 use std::fs;
@@ -90,6 +91,123 @@ pub fn tool_use_block(index: usize, id: &str, name: &str, input: &Value) -> Stri
         index,
         serde_json::json!({ "type": "input_json_delta", "partial_json": input.to_string() }),
     ) + &anthropic::block_stop(index)
+}
+
+/// O começo do bloco `<checkout-path>` (K40), que vai no primeiro turno de toda thread.
+pub const CHECKOUT_PATH: &str = "<checkout-path>";
+
+/// Se a mensagem do request é só o bloco `<checkout-path>`.
+pub fn is_checkout_path(message: &Value) -> bool {
+    let text = match &message["content"] {
+        Value::String(text) => Some(text.as_str()),
+        Value::Array(items) if items.len() == 1 => items[0]["text"].as_str(),
+        _ => None,
+    };
+    text.is_some_and(|text| text.starts_with(CHECKOUT_PATH))
+}
+
+/// As mensagens do request sem a do bloco `<checkout-path>`, para os testes que olham outra coisa
+/// na ordem das mensagens.
+pub fn messages(body: &Value) -> Vec<Value> {
+    body["messages"]
+        .as_array()
+        .expect("o corpo do request tem as mensagens")
+        .iter()
+        .filter(|message| !is_checkout_path(message))
+        .cloned()
+        .collect()
+}
+
+/// O corpo do request sem a mensagem do bloco `<checkout-path>`, nas `messages` da Messages e da
+/// Chat Completions e no `input` da Responses.
+pub fn without_checkout_path(body: &Value) -> Value {
+    let mut body = body.clone();
+    if body["messages"].is_array() {
+        body["messages"] = Value::Array(messages(&body));
+    }
+    if let Some(input) = body["input"].as_array() {
+        let kept = input
+            .iter()
+            .filter(|item| !is_checkout_path(item))
+            .cloned()
+            .collect();
+        body["input"] = Value::Array(kept);
+    }
+    body
+}
+
+/// O texto de um prompt ACP sem o bloco `<checkout-path>` que a abertura do primeiro turno junta.
+pub fn without_path_block(text: &str) -> String {
+    let Some(start) = text.find(CHECKOUT_PATH) else {
+        return text.to_owned();
+    };
+    let end = text[start..]
+        .find("</checkout-path>")
+        .map_or(text.len(), |end| start + end + "</checkout-path>".len());
+    let before = text[..start].trim_end_matches('\n');
+    let after = text[end..].trim_start_matches('\n');
+    match (before.is_empty(), after.is_empty()) {
+        (true, _) => after.to_owned(),
+        (false, true) => before.to_owned(),
+        (false, false) => format!("{before}\n\n{after}"),
+    }
+}
+
+/// O prompt ACP (a lista de blocos, ou um valor com `prompt`) sem o bloco `<checkout-path>` que a
+/// abertura do primeiro turno junta ao texto.
+pub fn without_path_prompt(value: &Value) -> Value {
+    match value {
+        Value::Array(items) => Value::Array(items.iter().map(without_path_prompt).collect()),
+        Value::Object(fields) => Value::Object(
+            fields
+                .iter()
+                .map(|(key, item)| {
+                    let item = match (key.as_str(), item) {
+                        ("text", Value::String(text)) => Value::String(without_path_block(text)),
+                        _ => without_path_prompt(item),
+                    };
+                    (key.clone(), item)
+                })
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
+/// As mensagens do transcript sem a do bloco `<checkout-path>` (K40).
+pub fn conversation(messages: &[trama_core::Message]) -> Vec<&trama_core::Message> {
+    messages
+        .iter()
+        .filter(|message| {
+            !matches!(
+                message.content.as_slice(),
+                [trama_core::ContentBlock::Text { text }] if text.starts_with(CHECKOUT_PATH)
+            )
+        })
+        .collect()
+}
+
+/// As mensagens do request sem os marcadores de cache, que andam entre os requests.
+pub fn without_cache(body: &Value) -> Vec<Value> {
+    fn strip(value: &Value) -> Value {
+        match value {
+            Value::Object(fields) => Value::Object(
+                fields
+                    .iter()
+                    .filter(|(key, _)| *key != "cache_control")
+                    .map(|(key, value)| (key.clone(), strip(value)))
+                    .collect(),
+            ),
+            Value::Array(items) => Value::Array(items.iter().map(strip).collect()),
+            other => other.clone(),
+        }
+    }
+    body["messages"]
+        .as_array()
+        .expect("o corpo do request tem as mensagens")
+        .iter()
+        .map(strip)
+        .collect()
 }
 
 /// O texto do `system` de um corpo da Messages API, em texto ou em blocos, como com o cache do
@@ -213,6 +331,8 @@ fn options(server: &TestServer, dir: &Path, clock: &Arc<FixedClock>, keys: &Memo
         .with_home(dir.join("home"))
         .with_system_root(dir.join("sistema"))
         .with_key_source(keys.clone())
+        // Nenhum teste lê a máquina real: sem amostra escolhida, o monitor não mede nada.
+        .with_machine_sampler(machine::FakeMachine::default())
         .with_agent_environment([
             ("PATH", std::ffi::OsString::from("/usr/bin:/bin")),
             ("HOME", dir.join("home").into_os_string()),

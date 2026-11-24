@@ -170,13 +170,24 @@ fn start(
             .home
             .ok_or("The home directory is unknown, so the command did not run.")?
     } else {
-        context.root.clone()
+        context
+            .start
+            .clone()
+            .unwrap_or_else(|| context.root.clone())
     };
     let command = wrap(Command {
         program: SHELL.into(),
         args: vec!["-c".into(), input.command.clone().into()],
     })?;
-    Process::spawn(&command.program, command.args, &dir, shell.env)
+    let mut env = shell.env;
+    if trama_core::Folders::of(&context.root, &context.members).is_virtual() {
+        // A raiz do workspace virtual tem um link por membro: `cd <apelido>` chega a qualquer um.
+        env.retain(|(name, _)| name != "CDPATH");
+        let mut cdpath = OsString::from(".:");
+        cdpath.push(&context.root);
+        env.push(("CDPATH".into(), cdpath));
+    }
+    Process::spawn(&command.program, command.args, &dir, env)
         .map_err(|error| format!("The command could not start: {error}"))
 }
 

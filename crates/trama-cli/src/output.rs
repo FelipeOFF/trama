@@ -2,6 +2,7 @@
 //! em linhas curtas, ou, com `--json`, só o resultado no fim.
 
 use std::fmt::Display;
+use std::fmt::Write as _;
 use std::io::Write;
 use std::time::Duration;
 
@@ -13,7 +14,7 @@ use trama_core::{
     Role, SettingsChange, SettingsChangeScope, StopReason, ThreadId, Timestamp, TokenUsage, Turn,
     TurnState,
 };
-use trama_runtime::{OpenWarning, SyncWarning, TurnEvent, WorkspaceOpened};
+use trama_runtime::{CheckoutThread, OpenWarning, SyncWarning, TurnEvent, WorkspaceOpened};
 
 use crate::children::{self, Children};
 use crate::external::{External, Shown};
@@ -104,6 +105,9 @@ impl<O: Write, E: Write> Output<O, E> {
                 )),
             }
         }
+        for warning in &opened.member_warnings {
+            self.note(format_args!("aviso: {warning}"));
+        }
     }
 
     /// Mostra um evento do turno.
@@ -128,6 +132,11 @@ impl<O: Write, E: Write> Output<O, E> {
             TurnEvent::Elicitation(prompt) => self.unanswered(
                 format_args!("o agente perguntou: {}", prompt.request().message),
                 "o pedido foi cancelado",
+            ),
+            // Sem resposta, a tool não roda (K11).
+            TurnEvent::Confirmation(prompt) => self.unanswered(
+                format_args!("o Trama pediu confirmação: {}", prompt.question()),
+                "a tool não rodou",
             ),
             // Sem resposta, a pergunta vai ao servidor como `decline` (I37).
             TurnEvent::McpElicitation(prompt) => self.unanswered(
@@ -205,8 +214,17 @@ impl<O: Write, E: Write> Output<O, E> {
                     crate::cache_event::describe(event)
                 ));
             }
+            TurnEvent::MachineLoad(load) => {
+                self.close_line();
+                self.note(crate::machine_load::describe(load));
+            }
+            TurnEvent::CheckoutThreads { threads } => {
+                self.close_line();
+                self.note(checkout_threads(threads));
+            }
             TurnEvent::SecretWithheld { warning }
-            | TurnEvent::EnvironmentNotice { notice: warning } => {
+            | TurnEvent::EnvironmentNotice { notice: warning }
+            | TurnEvent::IsolationNotice { notice: warning } => {
                 self.close_line();
                 self.note(format_args!("aviso: {warning}"));
             }
@@ -615,6 +633,51 @@ pub const fn compaction_label(method: CompactionMethod) -> &'static str {
         CompactionMethod::Responses => "nativa da OpenAI",
         CompactionMethod::Jev => "Jev",
     }
+}
+
+/// Quantas outras threads do checkout o aviso mostra antes do "e mais N" (K07).
+const SHOWN_CHECKOUT_THREADS: usize = 4;
+
+/// O aviso das outras threads com turno aberto no checkout (#127): o título e o id curto de cada
+/// uma, e onde ela trabalha quando é num ambiente remoto.
+fn checkout_threads(threads: &[CheckoutThread]) -> String {
+    if threads.is_empty() {
+        return "aviso: nenhuma outra thread tem turno aberto neste checkout agora".to_owned();
+    }
+    let shown: Vec<String> = threads
+        .iter()
+        .take(SHOWN_CHECKOUT_THREADS)
+        .map(|thread| {
+            let title = thread
+                .title
+                .as_deref()
+                .map_or_else(|| "sem título".to_owned(), |title| format!("\"{title}\""));
+            let id = thread.thread.short();
+            let remotes: Vec<String> = thread
+                .remotes
+                .iter()
+                .map(|name| format!("@{name}"))
+                .collect();
+            let place = if remotes.is_empty() {
+                String::new()
+            } else {
+                format!(" em {}", remotes.join(" e "))
+            };
+            format!("{title} ({id}){place}")
+        })
+        .collect();
+    let mut line = format!(
+        "aviso: outras threads têm turno aberto neste checkout e as mudanças podem se cruzar: {}",
+        shown.join(", ")
+    );
+    if let Some(more) = threads
+        .len()
+        .checked_sub(SHOWN_CHECKOUT_THREADS)
+        .filter(|more| *more > 0)
+    {
+        let _ = write!(line, " e mais {more}");
+    }
+    line
 }
 
 /// O aviso do sync do checkout depois do turno do agente.

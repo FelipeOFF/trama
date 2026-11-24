@@ -240,7 +240,7 @@ async fn a_v1_agent_opens_a_new_session_on_another_runtime_with_the_transcript_i
     assert!(fake.params("session/resume").is_empty());
     let prompts = fake.params("session/prompt");
     assert_eq!(
-        prompts[0]["prompt"],
+        common::without_path_prompt(&prompts[0]["prompt"]),
         json!([{"type": "text", "text": "Oi"}])
     );
     let handoff = prompts[1]["prompt"][0]["text"].as_str().unwrap();

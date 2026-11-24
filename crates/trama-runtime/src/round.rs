@@ -22,6 +22,7 @@ use crate::hook_mcp::HookMcp;
 use crate::hook_model::HookModel;
 use crate::hooks::{self, Hooks};
 use crate::instruction_hooks::Loaded;
+use crate::machine::MachineWatch;
 use crate::model::TurnModel;
 use crate::recorder::Recorder;
 use crate::runtime::Inner;
@@ -43,6 +44,10 @@ pub struct TurnContext {
     pub tools: Arc<ToolSet>,
     /// A raiz do checkout da thread.
     pub root: PathBuf,
+    /// Os membros do workspace virtual, numa thread na raiz dele (K33).
+    pub members: Vec<trama_tools::path::Member>,
+    /// Onde o terminal começa: o membro principal, num workspace virtual (K34).
+    pub start: Option<PathBuf>,
     pub workspace_root: PathBuf,
     /// A raiz do workspace de onde vêm as settings da thread, se o banco a tem.
     pub settings_root: Option<PathBuf>,
@@ -72,6 +77,10 @@ pub struct TurnContext {
     /// A rodada em curso, a partir de 0, ou a última depois dela: o registro de uso dos pedidos que
     /// saem durante o turno, como os dos hooks `prompt`, leva essa rodada.
     pub round: Arc<AtomicU32>,
+    /// O registro do turno no monitor da máquina, com o aviso que o agente ainda não recebeu.
+    pub machine: Arc<MachineWatch>,
+    /// As pastas que a thread varre e a base das edições externas dela (#128).
+    pub external_edits: Arc<crate::external_edits::ExternalEdits>,
 }
 
 impl TurnContext {
@@ -81,6 +90,8 @@ impl TurnContext {
         ToolContext {
             workspace_root: self.workspace_root.clone(),
             root: self.root.clone(),
+            members: self.members.clone(),
+            start: self.start.clone(),
             pages: Pages::new(self.inner.db.clone(), self.turn.thread_id, self.turn.id),
             instructions: self.instructions.clone(),
             cancel: CancellationToken::new(),
@@ -97,6 +108,14 @@ impl TurnContext {
             hooks: self.turn_hooks(),
             redactions: self.inner.secrets.redactions().clone(),
             environments: Arc::clone(&self.environments),
+            machine: Some(self.machine.notices()),
+            isolation: Some(crate::isolation::tool::IsolationAccess {
+                inner: Arc::clone(&self.inner),
+                thread: self.turn.thread_id,
+                events: self.events.clone(),
+                settings_root: self.settings_root.clone(),
+            }),
+            external_edits: Some(Arc::clone(&self.external_edits)),
         }
     }
 

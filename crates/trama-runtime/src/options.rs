@@ -19,6 +19,7 @@ use trama_llm::credentials::{CipherKey, KeyError, KeySource};
 
 use crate::credentials;
 use crate::file_index::BuildIndex;
+use crate::machine_sampler::{FileSampler, MACHINE_SAMPLE_FILE_VAR, MachineSampler, SystemSampler};
 
 /// Lê uma variável de ambiente.
 pub type EnvLookup = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
@@ -98,6 +99,8 @@ pub struct Options {
     pub(crate) remote_binaries: Option<PathBuf>,
     /// O executável que serve o `trama-env` aos agentes ACP (J37); sem ele, o do processo.
     pub(crate) environment_server: Option<PathBuf>,
+    /// Mede a máquina para o monitor (K26); sem troca, a máquina real.
+    pub(crate) machine_sampler: Arc<dyn MachineSampler>,
 }
 
 impl Default for Options {
@@ -119,7 +122,17 @@ impl Default for Options {
             file_index: Arc::new(PathIndex::build),
             remote_binaries: None,
             environment_server: None,
+            machine_sampler: process_sampler(),
         }
+    }
+}
+
+/// O amostrador do processo: o que lê o arquivo de [`MACHINE_SAMPLE_FILE_VAR`], quando a variável
+/// existe, senão o da máquina real.
+fn process_sampler() -> Arc<dyn MachineSampler> {
+    match std::env::var_os(MACHINE_SAMPLE_FILE_VAR) {
+        Some(file) => Arc::new(FileSampler::new(file)),
+        None => Arc::new(SystemSampler::new()),
     }
 }
 
@@ -141,6 +154,14 @@ impl fmt::Debug for Options {
 }
 
 impl Options {
+    /// Troca o amostrador do monitor da máquina, como pelo falso dos testes, que nunca lê a
+    /// máquina real.
+    #[must_use]
+    pub fn with_machine_sampler(mut self, sampler: impl MachineSampler) -> Self {
+        self.machine_sampler = Arc::new(sampler);
+        self
+    }
+
     /// Troca o relógio do banco.
     #[must_use]
     pub fn with_clock(mut self, clock: impl Clock + 'static) -> Self {

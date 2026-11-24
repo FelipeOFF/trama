@@ -87,7 +87,8 @@ impl Reload {
                 });
             }
         }
-        context.tools = context.skills.tools(mcp.tools);
+        let tools = crate::isolation::tool::offered(mcp.tools);
+        context.tools = context.skills.tools(tools);
         context.mcp = mcp.hooks;
         let thread = context.turn.thread_id;
         let skills = context

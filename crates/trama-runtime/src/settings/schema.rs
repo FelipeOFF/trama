@@ -8,7 +8,8 @@
 //! crate `regex` do Rust, e a anotação `x-form` diz em palavras a forma que ele pede. Um schema com outra palavra é recusado, para a conferência do Trama não divergir
 //! da de um editor. Cada objeto declara `additionalProperties`, e as chaves de primeiro nível
 //! declaram o escopo em `x-scope`: `instance`, só no arquivo da instância (H46), ou
-//! `instance_and_workspace`. Um objeto com `x-unknown: "block"`, como os eventos, os grupos e os
+//! `instance_and_workspace`; uma chave de dentro pode dizer `workspace`, só lida do arquivo do
+//! workspace. Um objeto com `x-unknown: "block"`, como os eventos, os grupos e os
 //! hooks de `hooks`, não recusa o arquivo por uma chave que ele não descreve: quem lê a chave deixa
 //! de fora só esse objeto, com um aviso (I68 do grill do M4b).
 //!
@@ -55,6 +56,9 @@ const TYPES: [&str; 7] = [
 /// Os escopos de uma chave em `x-scope`.
 const INSTANCE: &str = "instance";
 const INSTANCE_AND_WORKSPACE: &str = "instance_and_workspace";
+/// Só no arquivo do workspace, como os membros do workspace virtual (K32): o Trama não a lê do
+/// arquivo da instância.
+const WORKSPACE: &str = "workspace";
 
 /// O arquivo de onde as settings vêm, que decide as chaves que ele aceita (H46).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -525,7 +529,9 @@ fn leaf(keyword: &str, value: &Value) -> Option<bool> {
                 .as_array()
                 .is_some_and(|names| names.iter().all(Value::is_string)),
         ),
-        "x-scope" => Some([INSTANCE, INSTANCE_AND_WORKSPACE].contains(&text(value).as_str())),
+        "x-scope" => {
+            Some([INSTANCE, INSTANCE_AND_WORKSPACE, WORKSPACE].contains(&text(value).as_str()))
+        }
         _ => None,
     }
 }

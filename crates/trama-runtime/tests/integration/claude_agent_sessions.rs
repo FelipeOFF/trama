@@ -54,7 +54,7 @@ fn prompts(fake: &FakeAgent) -> Vec<Vec<String>> {
                 .as_array()
                 .unwrap()
                 .iter()
-                .map(|block| block["text"].as_str().unwrap().to_owned())
+                .map(|block| common::without_path_block(block["text"].as_str().unwrap()))
                 .collect()
         })
         .collect()
@@ -363,7 +363,8 @@ async fn a_thread_that_talked_to_a_provider_hands_its_transcript_to_the_claude_a
     let sent = prompts(&fake);
     assert_eq!(sent.len(), 1);
     assert!(
-        sent[0][0].contains("[user]\nOi\n\n[assistant]\nOlá do provider"),
+        sent[0][0].contains("[user]\nOi\n\n")
+            && sent[0][0].contains("[assistant]\nOlá do provider"),
         "{sent:?}"
     );
     assert_eq!(sent[0][1], "Continua");

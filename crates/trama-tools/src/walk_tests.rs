@@ -76,3 +76,28 @@ fn confined_walk_matches_the_previous_filters_and_order_on_regular_files() {
         }
     }
 }
+
+#[test]
+fn the_hidden_folder_of_the_isolated_checkouts_is_walked_only_toward_a_target_inside_it() {
+    let dir = tempfile::tempdir().unwrap();
+    for file in ["src/main.rs", ".trama-wt/refatora/src/main.rs"] {
+        let file = dir.path().join(file);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, "").unwrap();
+    }
+    let walked = |path: &str| {
+        let target = resolve(dir.path(), path).unwrap();
+        let mut found = Vec::new();
+        Walk::new(&target, &[]).unwrap().files(|file| {
+            found.push(file.strip_prefix(&target.root).unwrap().to_path_buf());
+            true
+        });
+        found
+    };
+
+    assert_eq!(walked("."), [PathBuf::from("src/main.rs")]);
+    assert_eq!(
+        walked(".trama-wt/refatora"),
+        [PathBuf::from(".trama-wt/refatora/src/main.rs")]
+    );
+}

@@ -125,11 +125,12 @@ async fn a_tool_call_runs_and_the_next_round_sends_the_result_until_the_model_st
             "fetch",
             "edit_file",
             "terminal",
-            "trama_settings"
+            "trama_settings",
+            "merge_checkout"
         ]
     );
     assert_eq!(
-        requests[1].json()["messages"],
+        common::without_checkout_path(&requests[1].json())["messages"],
         json!([
             { "role": "user", "content": [{ "type": "text", "text": "Leia notas.txt" }] },
             { "role": "assistant", "content": [
@@ -144,8 +145,7 @@ async fn a_tool_call_runs_and_the_next_round_sends_the_result_until_the_model_st
         ])
     );
     let transcript = env.other_connection().load_transcript(thread).unwrap();
-    let messages: Vec<_> = transcript.turns[0]
-        .messages
+    let messages: Vec<_> = common::conversation(&transcript.turns[0].messages)
         .iter()
         .map(|message| (message.role, message.content.clone()))
         .collect();
@@ -279,7 +279,7 @@ async fn tools_start_during_the_stream_in_parallel_and_answer_in_tool_use_order(
     );
     let requests = server.requests();
     assert_eq!(
-        requests[1].json()["messages"][2],
+        common::without_checkout_path(&requests[1].json())["messages"][2],
         json!({ "role": "user", "content": [
             { "type": "tool_result", "tool_use_id": "toolu_1", "content": "     1\tda fila\n",
               "is_error": false },
@@ -353,7 +353,7 @@ async fn a_retry_cancels_running_tools_keeps_finished_ones_and_restarts_from_the
     let requests = server.requests();
     assert_eq!(requests.len(), 2);
     assert_eq!(
-        requests[1].json()["messages"],
+        common::without_checkout_path(&requests[1].json())["messages"],
         json!([
             { "role": "user", "content": [{ "type": "text", "text": "Leia os dois" }] },
             { "role": "assistant", "content": [
@@ -373,8 +373,7 @@ async fn a_retry_cancels_running_tools_keeps_finished_ones_and_restarts_from_the
         ])
     );
     let transcript = env.other_connection().load_transcript(thread).unwrap();
-    let messages: Vec<_> = transcript.turns[0]
-        .messages
+    let messages: Vec<_> = common::conversation(&transcript.turns[0].messages)
         .iter()
         .map(|message| (message.role, message.content.clone()))
         .collect();
@@ -413,8 +412,7 @@ async fn cancelling_while_a_tool_runs_records_the_interrupted_output_and_ends_ca
     assert_eq!(outcome.turn.usage, Some(usage(20, 9).resolved(None)));
     assert_eq!(server.requests().len(), 1);
     let transcript = env.other_connection().load_transcript(thread).unwrap();
-    let messages: Vec<_> = transcript.turns[0]
-        .messages
+    let messages: Vec<_> = common::conversation(&transcript.turns[0].messages)
         .iter()
         .map(|message| (message.role, message.content.clone()))
         .collect();
@@ -456,7 +454,7 @@ async fn cancelling_the_stream_while_a_tool_runs_records_the_interrupted_output(
 
     assert_eq!(outcome.turn.state, TurnState::Cancelled);
     let transcript = env.other_connection().load_transcript(thread).unwrap();
-    let messages = &transcript.turns[0].messages;
+    let messages = &common::conversation(&transcript.turns[0].messages);
     assert_eq!(messages.len(), 3, "{messages:?}");
     assert_eq!(
         messages[1].content[0],
@@ -644,9 +642,12 @@ async fn send_now_waits_for_running_tools_and_gives_the_next_turn_their_cancella
             true,
         );
         let transcript = db.load_transcript(thread).unwrap();
-        assert_eq!(transcript.turns[0].messages[2].content, [expected]);
+        assert_eq!(
+            common::conversation(&transcript.turns[0].messages)[2].content,
+            [expected]
+        );
         assert_eq!(server.requests().len(), 2);
-        let body = server.requests()[1].json();
+        let body = common::without_checkout_path(&server.requests()[1].json());
         assert_eq!(
             body["messages"][2]["content"][0]["content"],
             "visible output\nCommand was interrupted by the user"

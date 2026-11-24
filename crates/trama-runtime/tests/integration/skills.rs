@@ -82,7 +82,7 @@ impl Project {
     }
 
     fn request(&self, index: usize) -> Value {
-        self.server.requests()[index].json()
+        common::without_checkout_path(&self.server.requests()[index].json())
     }
 
     /// O `system` do request.

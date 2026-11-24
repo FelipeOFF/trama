@@ -58,7 +58,7 @@ fn cache_events(env: &Env, thread: ThreadId) -> Vec<CacheEvent> {
     transcript
         .turns
         .iter()
-        .flat_map(|record| &record.messages)
+        .flat_map(|record| common::conversation(&record.messages))
         .flat_map(|message| &message.content)
         .filter_map(|block| match block {
             ContentBlock::Cache(event) => Some(event.clone()),
@@ -84,6 +84,8 @@ const fn observed(tokens: u64) -> CacheBaseline {
     }
 }
 
+/// As mensagens acrescentadas a partir de `start`; o primeiro turno de uma thread leva o prompt e o
+/// bloco `<checkout-path>` (K40), então o turno seguinte acrescenta a partir da 2.
 const fn appended(start: usize) -> CacheReason {
     CacheReason::Messages {
         change: MessageChange::Appended,
@@ -171,13 +173,15 @@ async fn each_conversation_request_stores_a_print_of_names_and_hashes_without_it
             "Checkout",
             "Settings",
             "Rules",
-            "Environment"
+            "Environment",
+            "External edits"
         ]
     );
     let parameters = &stamp.print.parameters;
     assert_eq!(parameters.model, "claude-opus-5-5");
     assert_eq!(parameters.ttl, Some(CacheTtl::OneHour));
-    assert_eq!(stamp.print.messages.len(), 1);
+    // O prompt e o bloco `<checkout-path>` do primeiro turno (K40).
+    assert_eq!(stamp.print.messages.len(), 2);
     let stored = serde_json::to_string(&stamp.print).unwrap();
     for text in [
         "Um prompt bem particular",
@@ -212,7 +216,7 @@ async fn a_request_that_reads_nothing_after_a_cached_one_is_a_break_with_the_rea
             CacheReason::SystemSectionAdded {
                 name: "Rules".to_owned(),
             },
-            appended(1),
+            appended(2),
         ],
         predecessor: Some(CacheRelationship::SameThread),
         baseline: Some(observed(500)),
@@ -328,7 +332,7 @@ async fn a_ttl_that_expired_and_a_ttl_that_changed_are_breaks_without_a_warning_
                 ttl: CacheTtl::OneHour,
                 elapsed_ms: 61 * 60 * 1_000,
             },
-            appended(1),
+            appended(2),
         ]
     );
     assert_eq!(warnings(&late), Vec::<&CacheEvent>::new());
@@ -338,7 +342,7 @@ async fn a_ttl_that_expired_and_a_ttl_that_changed_are_breaks_without_a_warning_
             CacheReason::ParameterChanged {
                 parameter: CacheParameter::Ttl
             },
-            appended(3),
+            appended(4),
         ]
     );
     assert_eq!(warnings(&changed), [&events[1]]);
@@ -408,7 +412,7 @@ async fn a_model_switch_is_an_expected_miss_and_coming_back_compares_with_that_m
             // A volta compara com o primeiro turno, o último do opus.
             CacheEvent {
                 kind: CacheEventKind::Break,
-                reasons: vec![appended(1)],
+                reasons: vec![appended(2)],
                 predecessor: Some(CacheRelationship::SameThread),
                 baseline: Some(observed(500)),
                 cache_read: 0,

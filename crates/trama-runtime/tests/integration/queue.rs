@@ -51,10 +51,11 @@ async fn until_tool(handle: &mut TurnHandle) {
 }
 
 /// O papel e o texto de cada mensagem, com `[tool]` no lugar dos blocos que não são texto.
-fn shape(messages: &[Message]) -> Vec<(Role, String)> {
+fn shape<M: std::borrow::Borrow<Message>>(messages: &[M]) -> Vec<(Role, String)> {
     messages
         .iter()
-        .map(|message| {
+        .map(std::borrow::Borrow::borrow)
+        .map(|message: &Message| {
             let text = message
                 .content
                 .iter()
@@ -72,9 +73,7 @@ fn shape(messages: &[Message]) -> Vec<(Role, String)> {
 /// O papel e o texto de cada mensagem de um request da Messages API, com `[tool]` no lugar dos
 /// blocos que não são texto.
 fn request_shape(request: &Value) -> Vec<(String, String)> {
-    request["messages"]
-        .as_array()
-        .unwrap()
+    common::messages(request)
         .iter()
         .map(|message| {
             let text = message["content"]
@@ -190,7 +189,7 @@ async fn the_owner_reads_the_queue_between_rounds_and_each_message_becomes_a_use
     let transcript = db.load_transcript(thread).unwrap();
     assert_eq!(transcript.turns.len(), 1);
     assert_eq!(
-        shape(&transcript.turns[0].messages),
+        shape(&common::conversation(&transcript.turns[0].messages)),
         [
             (Role::User, "Liste o projeto".to_owned()),
             (Role::Assistant, "[tool]".to_owned()),
@@ -244,7 +243,7 @@ async fn the_next_round_keeps_the_queued_message_after_native_compaction() {
     );
     let requests = server.requests();
     assert_eq!(requests.len(), 2);
-    let second = requests[1].json();
+    let second = common::without_checkout_path(&requests[1].json());
     assert_eq!(
         second["messages"][0]["content"][0],
         json!({ "type": "compaction", "content": "Resumo anterior." })
@@ -262,9 +261,16 @@ async fn the_next_round_keeps_the_queued_message_after_native_compaction() {
     let transcript = db.load_transcript(thread).unwrap();
     assert_eq!(transcript.turns.len(), 1);
     let record = &transcript.turns[0];
-    assert_eq!(record.compactions[0].through, record.messages[0].id);
-    assert_eq!(record.messages[0].content, text_blocks("Liste o projeto"));
-    assert_eq!(record.messages[3].content, text_blocks("E leia o README"));
+    // O marcador vale até a última mensagem antes dele: o bloco `<checkout-path>` do turno (K40).
+    assert_eq!(record.compactions[0].through, record.messages[1].id);
+    assert_eq!(
+        common::conversation(&record.messages)[0].content,
+        text_blocks("Liste o projeto")
+    );
+    assert_eq!(
+        common::conversation(&record.messages)[3].content,
+        text_blocks("E leia o README")
+    );
 }
 
 /// Uma resposta que manda `text` e espera `release` antes de terminar o turno.
@@ -334,7 +340,7 @@ async fn what_is_left_in_the_queue_opens_the_next_turn_and_the_owner_runs_it() {
     let transcript = db.load_transcript(thread).unwrap();
     assert_eq!(transcript.turns.len(), 2);
     assert_eq!(
-        shape(&transcript.turns[1].messages),
+        shape(&common::conversation(&transcript.turns[1].messages)),
         [
             (Role::User, "Mais uma".to_owned()),
             (Role::User, "E outra".to_owned()),
@@ -392,14 +398,14 @@ async fn send_now_cancels_the_open_turn_keeping_its_partial_and_opens_one_with_t
     let transcript = db.load_transcript(thread).unwrap();
     assert_eq!(transcript.turns.len(), 2);
     assert_eq!(
-        shape(&transcript.turns[0].messages),
+        shape(&common::conversation(&transcript.turns[0].messages)),
         [
             (Role::User, "Oi".to_owned()),
             (Role::Assistant, "Olá".to_owned())
         ]
     );
     assert_eq!(
-        shape(&transcript.turns[1].messages),
+        shape(&common::conversation(&transcript.turns[1].messages)),
         [
             (Role::User, "Na fila".to_owned()),
             (Role::User, "Pare e faça isto".to_owned()),
@@ -445,7 +451,7 @@ async fn send_now_on_an_idle_thread_opens_the_turn_with_the_message() {
     let transcript = env.other_connection().load_transcript(thread).unwrap();
     assert_eq!(transcript.turns.len(), 2);
     assert_eq!(
-        shape(&transcript.turns[1].messages),
+        shape(&common::conversation(&transcript.turns[1].messages)),
         [
             (Role::User, "De novo".to_owned()),
             (Role::Assistant, "Segunda".to_owned())
@@ -502,7 +508,7 @@ async fn when_the_owner_dies_the_queue_moves_again_after_its_reservation_expires
     );
     assert_eq!(transcript.turns[1].turn.id, outcome.turn.id);
     assert_eq!(
-        shape(&transcript.turns[1].messages),
+        shape(&common::conversation(&transcript.turns[1].messages)),
         [
             (Role::User, "Ainda aí?".to_owned()),
             (Role::User, "Alô?".to_owned()),
@@ -583,7 +589,7 @@ async fn cancelling_a_turn_leaves_the_queue_to_the_next_turn_and_cancelling_agai
     assert_eq!(outcome.turn.state, TurnState::Cancelled);
     let transcript = env.other_connection().load_transcript(thread).unwrap();
     assert_eq!(
-        shape(&transcript.turns[1].messages),
+        shape(&common::conversation(&transcript.turns[1].messages)),
         [
             (Role::User, "Depois disto".to_owned()),
             (Role::Assistant, "Certo".to_owned())
@@ -654,7 +660,7 @@ async fn send_now_keeps_the_partial_that_has_not_reached_the_database_yet() {
     assert_eq!(cancelled.turn.state, TurnState::Cancelled);
     let transcript = env.other_connection().load_transcript(thread).unwrap();
     assert_eq!(
-        shape(&transcript.turns[0].messages),
+        shape(&common::conversation(&transcript.turns[0].messages)),
         [
             (Role::User, "Oi".to_owned()),
             (Role::Assistant, "Ainda no lote".to_owned())
@@ -750,7 +756,7 @@ async fn the_adopted_turn_stays_reserved_while_its_model_is_prepared() {
     );
     let transcript = db.load_transcript(thread).unwrap();
     assert_eq!(
-        shape(&transcript.turns[1].messages),
+        shape(&common::conversation(&transcript.turns[1].messages)),
         [
             (Role::User, "Ainda aí?".to_owned()),
             (Role::User, "Alô?".to_owned()),

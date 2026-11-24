@@ -571,7 +571,7 @@ fn a_schema_the_trama_cannot_check_as_published_is_refused() {
             json!({
                 "type": "object",
                 "additionalProperties": false,
-                "properties": { "a": { "x-scope": "workspace" } },
+                "properties": { "a": { "x-scope": "everywhere" } },
             }),
             "x-scope",
         ),
@@ -742,10 +742,10 @@ fn row(schema: &Value, node: &Value, key: &str, scope: &str, rows: &mut Vec<Stri
         (None, Some(text)) => text.as_str().unwrap().to_owned(),
         (None, None) => "—".to_owned(),
     };
-    let scope_name = if scope == "instance" {
-        "instância"
-    } else {
-        "instância e workspace"
+    let scope_name = match scope {
+        "instance" => "instância",
+        "workspace" => "workspace",
+        _ => "instância e workspace",
     };
     let cells = [
         format!("`{key}`"),

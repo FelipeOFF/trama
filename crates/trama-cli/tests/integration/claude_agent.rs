@@ -99,7 +99,7 @@ async fn the_reply_of_the_agent_goes_to_stdout_and_its_tool_calls_to_stderr() {
         .received()
         .into_iter()
         .filter(|message| message["method"] == "session/prompt")
-        .map(|message| message["params"]["prompt"].clone())
+        .map(|message| common::without_path_prompt(&message["params"]["prompt"]))
         .collect();
     assert_eq!(prompts, [json!([{"type": "text", "text": "Lê o main.rs"}])]);
 }

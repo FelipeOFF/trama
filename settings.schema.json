@@ -51,6 +51,52 @@
         }
       }
     },
+    "workspace": {
+      "type": ["object", "null"],
+      "x-scope": "instance_and_workspace",
+      "additionalProperties": false,
+      "description": "O checkout das threads novas (#129) e o workspace virtual (#131), um workspace sem pasta própria, que só lista os membros. A `members` só vale no arquivo de um workspace virtual, na pasta gerenciada `~/.trama/workspaces/<id>/.trama/settings.json`, que é pessoal, não do time.",
+      "properties": {
+        "new_thread_checkout": {
+          "enum": ["local", "isolated", null],
+          "default": "local",
+          "description": "Onde uma thread nova trabalha. `local` trabalha direto na pasta do checkout. `isolated` cria para ela um checkout isolado, uma cópia só dela, e a pasta original não muda até o merge (`trama thread merge` ou a tool `merge_checkout`): num repositório com git, um git worktree numa branch nova `trama/<título>`; numa pasta sem git, uma linha do tempo montada; num workspace com repositórios internos, um worktree em cada um e a linha do tempo para os arquivos da raiz; num workspace virtual, uma cópia por membro. A cópia nasce sem os arquivos ignorados, roda o `.trama/prepare` (ou o `.agents/prepare`) e o hook `WorktreeCreate` e, com menos de `machine.disk_min_free_gib` GiB livres, a thread fica em `local` com um aviso. O `--checkout` do `trama run` passa na frente. Vale na próxima thread."
+        },
+        "isolated_checkout_dir": {
+          "enum": ["instance", "beside", null],
+          "default": "instance",
+          "description": "Onde fica o checkout isolado. `instance` o põe em `~/.trama/checkouts/<thread>/<pasta>`. `beside` o põe ao lado da pasta: um repositório solto em `<pasta-pai>/<repo>-wt/<título>`, e um workspace, ou um repositório interno dele, em `<workspace>/.trama-wt/<título>/`, uma pasta oculta que fica fora da árvore da raiz e das buscas. Uma pasta que cairia dentro de outro workspace cadastrado deixa a thread em `local`, com um aviso. Num workspace virtual vale sempre `instance`, com uma cópia por membro em `~/.trama/checkouts/<thread>/<apelido>`. Vale na próxima cópia."
+        },
+        "isolated_idle_days": {
+          "type": ["integer", "null"],
+          "minimum": 1,
+          "default": 14,
+          "description": "Depois de quantos dias sem turno o checkout isolado de uma thread conta como fora de uso, e o `trama checkout prune` o apaga, como o de uma thread arquivada ou apagada. Um checkout com trabalho não mesclado só sai com `--discard`. Vale no próximo `prune`."
+        },
+        "prepare_timeout_secs": {
+          "type": ["integer", "null"],
+          "minimum": 1,
+          "default": 600,
+          "description": "Quantos segundos o `.trama/prepare` (ou o `.agents/prepare`) de cada peça de um checkout isolado pode rodar. Passado o prazo, o prepare é morto, a pessoa recebe um aviso, e a cópia continua, como num prepare que falha. Vale na próxima cópia."
+        },
+        "members": {
+          "type": ["object", "null"],
+          "x-scope": "workspace",
+          "x-key": "apelido",
+          "propertyNames": {
+            "pattern": "^[A-Za-z0-9_][A-Za-z0-9._-]*$",
+            "x-form": "letras, dígitos, `_`, `.` e `-`, sem começar por `.` nem `-`"
+          },
+          "additionalProperties": {
+            "type": ["string", "null"],
+            "pattern": "^(/|~/)",
+            "x-form": "um caminho absoluto ou que começa por `~/`"
+          },
+          "default": {},
+          "description": "Os membros do workspace virtual, pelo apelido: a pasta de cada um, com ou sem git, num caminho absoluto ou que começa por `~/`. A thread na raiz do workspace trabalha em todos: as tools acham um arquivo pelo apelido (`api/src/x.rs`) ou pelo caminho absoluto, o terminal abre no membro principal e chega aos outros por `cd <apelido>`, e o sandbox grava em todos. A raiz de outro workspace entra inteira, com as threads, e uma pasta de outro workspace que não é a raiz dele fica de fora, com o motivo. A lista vale na próxima abertura do workspace ou de um membro, como no `trama run`."
+        }
+      }
+    },
     "skills": {
       "type": ["object", "null"],
       "x-scope": "instance_and_workspace",
@@ -486,6 +532,123 @@
               "description": "Redige os valores do cofre, cada um como `[redacted:NOME]`, com o nome do segredo. Ligada, cada segredo continua com o próprio `secrets.<NOME>.redact`; desligada, nenhum valor do cofre é redigido dali em diante. A credencial de um provider continua redigida nos dois casos. O `env:NOME` de `redaction.allow` não vale para o cofre."
             }
           }
+        }
+      }
+    },
+    "external_edits": {
+      "type": ["object", "null"],
+      "x-scope": "instance_and_workspace",
+      "additionalProperties": false,
+      "description": "O bloco `<external-edits>`: antes de cada rodada, o agente recebe o que mudou nos arquivos do checkout sem ter sido pelas tools de edição dele, por outra thread do Trama, por um comando no terminal ou pela pessoa. O diff vai só para os arquivos que a thread leu ou editou; os outros vão pelo nome. Sem mudança, nada entra no contexto.",
+      "properties": {
+        "enabled": {
+          "type": ["boolean", "null"],
+          "default": true,
+          "description": "Liga o bloco. Desligado, nada é varrido, nenhum bloco entra, e a base do que a thread viu é apagada: ao religar, a primeira varredura recomeça a base sem avisar nada. A marca de quem gravou cada arquivo pela tool continua, para o bloco das outras threads. A varredura passa pelo checkout inteiro a cada rodada, sem reler o arquivo de tamanho e mtime iguais; desligar evita esse custo num checkout muito grande. Vale na próxima rodada."
+        },
+        "max_file_diff_lines": {
+          "type": ["integer", "null"],
+          "minimum": 0,
+          "default": 1000,
+          "description": "O máximo de linhas mudadas, as que entraram mais as que saíram, no diff de um arquivo. Acima disso, o arquivo vai só pelo nome, com o número de trechos. Vale na próxima rodada."
+        },
+        "max_file_diff_bytes": {
+          "type": ["integer", "null"],
+          "minimum": 0,
+          "default": 65536,
+          "description": "O máximo de bytes do diff de um arquivo. Acima disso, o arquivo vai só pelo nome, com o número de trechos. Vale na próxima rodada."
+        },
+        "max_block_bytes": {
+          "type": ["integer", "null"],
+          "minimum": 0,
+          "default": 32768,
+          "description": "O teto, em bytes, do bloco de cada pasta varrida. Passado o teto, um diff vai só pelo nome, e os nomes que não cabem viram uma contagem no fim do bloco. Vale na próxima rodada."
+        },
+        "generated": {
+          "type": ["array", "null"],
+          "items": {
+            "type": "string"
+          },
+          "default": ["*.lock", "package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "go.sum"],
+          "description": "Os globs dos arquivos gerados, que vão só pelo nome, sem diff. Um glob sem `/` casa com o nome do arquivo, e um com `/`, com o caminho relativo à pasta varrida; `*` casa com qualquer trecho sem `/`, e `?`, com um caractere. Vale na próxima rodada."
+        }
+      }
+    },
+    "machine": {
+      "type": ["object", "null"],
+      "x-scope": "instance",
+      "additionalProperties": false,
+      "description": "O monitor do uso da máquina: cada processo `trama run` com turno aberto mede a máquina local e avisa a pessoa no terminal e o agente num bloco `<machine-load>` quando o uso chega perto do teto, sugerindo menos jobs paralelos. O monitor só avisa: nunca impede nem atrasa uma thread, um turno, um subagente ou um processo.",
+      "properties": {
+        "monitor": {
+          "type": ["boolean", "null"],
+          "default": true,
+          "description": "Liga o monitor. Desligado, nada é medido e nenhum aviso sai. Vale na próxima amostra."
+        },
+        "limit_percent": {
+          "type": ["integer", "null"],
+          "minimum": 0,
+          "default": 90,
+          "description": "O teto, em percentual, da CPU, da memória e do swap: a partir dele o recurso fica `acima`. Vale na próxima amostra."
+        },
+        "warn_margin_percent": {
+          "type": ["integer", "null"],
+          "minimum": 0,
+          "default": 5,
+          "description": "A margem antes do teto: a partir de `limit_percent` menos ela, o recurso fica `perto`. No disco, a mesma margem vale em GiB acima de `disk_min_free_gib`. O nível sobe na hora e só desce depois de 3 amostras seguidas abaixo do limiar menos 2 pontos, ou, no disco, acima do limiar mais 2 GiB. Vale na próxima amostra."
+        },
+        "measure": {
+          "type": ["array", "null"],
+          "items": {
+            "enum": ["cpu", "memory", "disk", "swap"]
+          },
+          "default": ["cpu", "memory", "disk"],
+          "description": "O que o monitor mede: `cpu`, a média das 3 últimas amostras; `memory`, o total menos o disponível; `disk`, os GiB livres no menor espaço entre a pasta do checkout de cada turno aberto e a da instância; e `swap`, o swap usado, fora do padrão porque o macOS cria swap conforme precisa e o percentual fica sempre alto. Vale na próxima amostra."
+        },
+        "interval_ms": {
+          "type": ["integer", "null"],
+          "minimum": 1,
+          "default": 5000,
+          "description": "O intervalo entre duas amostras, em milissegundos. Vale depois da amostra em curso."
+        },
+        "disk_min_free_gib": {
+          "type": ["integer", "null"],
+          "minimum": 0,
+          "default": 20,
+          "description": "O mínimo de GiB livres no disco: abaixo dele o disco fica `acima`, e abaixo dele mais `warn_margin_percent` GiB, `perto`. Vale na próxima amostra."
+        }
+      }
+    },
+    "git": {
+      "type": ["object", "null"],
+      "x-scope": "instance_and_workspace",
+      "additionalProperties": false,
+      "description": "O git dos checkouts isolados (#129).",
+      "properties": {
+        "starting_branch": {
+          "type": ["object", "null"],
+          "x-key": "repositório",
+          "additionalProperties": {
+            "type": ["string", "null"],
+            "pattern": "^[^\\s]+$",
+            "x-form": "um nome sem espaços"
+          },
+          "default": {},
+          "description": "A branch, a tag ou o commit de onde nasce o git worktree de um checkout isolado, por repositório: a chave é o caminho do repositório relativo à raiz do workspace, `.` para a própria raiz, ou o apelido do membro num workspace virtual. Sem a chave, o worktree nasce no commit atual do checkout de origem, e as mudanças não commitadas ficam só na pasta original, com um aviso. Vale na próxima cópia."
+        }
+      }
+    },
+    "permissions": {
+      "type": ["object", "null"],
+      "x-scope": "instance_and_workspace",
+      "additionalProperties": false,
+      "description": "As tools do Trama que pedem confirmação à pessoa antes de rodar. Hoje só a `merge_checkout`, que mescla o checkout isolado da thread na pasta original, pede.",
+      "properties": {
+        "allow": {
+          "type": ["array", "null"],
+          "items": { "type": "string" },
+          "default": [],
+          "description": "As tools que rodam sem pedir confirmação, pelo nome, como `merge_checkout`: é assim que um loop do agente mescla sem a pessoa. Sem a tool na lista, o `trama run` pergunta no terminal, e sem terminal, ou com `--json`, a chamada é recusada. Vale na próxima chamada."
         }
       }
     },

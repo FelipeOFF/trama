@@ -186,7 +186,7 @@ fn name(root: &Path, path: &Path) -> Option<String> {
 fn conversation(transcript: &Transcript, queued: &[QueuedMessage]) -> String {
     let mut text = String::new();
     let messages = transcript.turns.iter().flat_map(|record| &record.messages);
-    for message in messages {
+    for message in messages.filter(|message| !crate::checkout_path::is_block(&message.content)) {
         let speaker = match message.role {
             Role::User => "USER",
             Role::Assistant => "AGENT",
@@ -214,7 +214,8 @@ fn said(text: &mut String, speaker: &str, content: &[ContentBlock]) {
             | ContentBlock::Thinking(_)
             | ContentBlock::Hook(_)
             | ContentBlock::Settings(_)
-            | ContentBlock::Cache(_) => {}
+            | ContentBlock::Cache(_)
+            | ContentBlock::Machine(_) => {}
         }
     }
 }

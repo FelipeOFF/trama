@@ -104,7 +104,12 @@ impl Command {
 }
 
 /// Onde o checkout fica: a raiz dele, a do workspace e os repositórios do workspace.
-type Place = (PathBuf, Option<PathBuf>, Vec<ListedRepository>);
+type Place = (
+    PathBuf,
+    Option<PathBuf>,
+    Vec<ListedRepository>,
+    Vec<trama_db::Member>,
+);
 
 /// Expande o `/nome` do começo do prompt que vai à thread, quando ele vai a um turno de provider
 /// (`provider`). Os avisos dos hooks da expansão saem em `events`, um hook que recusa a expansão
@@ -122,7 +127,7 @@ pub async fn expand(
         _ => return Ok(Expanded::literal(content)),
     };
     let Target { thread, checkout } = target;
-    let (root, workspace_root, repositories): Place = inner
+    let (root, workspace_root, repositories, members): Place = inner
         .db
         .run(move |db| {
             let checkout = db.checkout(checkout)?;
@@ -131,11 +136,12 @@ pub async fn expand(
                 checkout.root,
                 db.workspace_root(workspace)?,
                 db.repositories(workspace)?,
+                db.members(workspace)?,
             ))
         })
         .await?;
     let settings = inner.live_settings(workspace_root.as_deref())?;
-    let roots = skills::roots(&root, workspace_root.as_deref(), &repositories);
+    let roots = skills::roots(&root, workspace_root.as_deref(), &repositories, &members);
     let catalog = skills::load(inner, &SkillSettings::read(&settings)?, roots).await?;
     let place = (root, workspace_root.as_deref());
     let hooking = Hooking {

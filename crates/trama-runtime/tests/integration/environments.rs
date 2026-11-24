@@ -464,7 +464,7 @@ async fn settings_tool(env: &Env, server: &TestServer, input: Value) -> (String,
             stop: StopReason::EndTurn
         }
     );
-    let request = server.requests().last().unwrap().json();
+    let request = common::without_checkout_path(&server.requests().last().unwrap().json());
     let result = &request["messages"][2]["content"][0];
     (
         result["content"].as_str().unwrap().to_owned(),

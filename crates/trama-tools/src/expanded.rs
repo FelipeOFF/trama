@@ -36,13 +36,13 @@ pub struct Hit {
 }
 
 /// Os resultados expandidos, um bloco por resultado, separados por uma linha vazia.
-pub fn expanded(target: &Resolved, hits: &[Hit]) -> String {
+pub fn expanded(targets: &[Resolved], hits: &[Hit]) -> String {
     let mut files: HashMap<&Path, Source> = HashMap::new();
     hits.iter()
         .map(|hit| {
             let source = files
                 .entry(hit.file.as_path())
-                .or_insert_with(|| Source::read(target, &hit.file));
+                .or_insert_with(|| Source::read(targets, &hit.file));
             block(hit, source)
         })
         .collect::<Vec<_>>()
@@ -56,9 +56,11 @@ struct Source {
 }
 
 impl Source {
-    fn read(target: &Resolved, file: &Path) -> Self {
-        let text = target
-            .read(file)
+    fn read(targets: &[Resolved], file: &Path) -> Self {
+        let text = targets
+            .iter()
+            .find(|target| file.starts_with(&target.root))
+            .and_then(|target| target.read(file).ok())
             .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
             .unwrap_or_default();
         Self {

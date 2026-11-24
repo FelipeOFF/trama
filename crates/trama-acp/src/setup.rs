@@ -14,6 +14,9 @@ pub struct SessionSetup {
     pub(crate) thread: ThreadId,
     pub(crate) checkout: PathBuf,
     pub(crate) workspace: PathBuf,
+    /// As outras pastas da sessão, além do checkout: os outros membros de um workspace virtual
+    /// (K34).
+    pub(crate) additional: Vec<PathBuf>,
     pub(crate) home: Option<PathBuf>,
     pub(crate) config: Vec<(String, ConfigSetting)>,
     pub(crate) mcp_servers: Vec<McpServer>,
@@ -28,6 +31,7 @@ impl SessionSetup {
         Self {
             thread,
             workspace: checkout.clone(),
+            additional: Vec::new(),
             home: std::env::var_os("HOME").map(PathBuf::from),
             checkout,
             config: Vec::new(),
@@ -44,6 +48,13 @@ impl SessionSetup {
         self
     }
 
+    /// As outras pastas da sessão, que vão ao agente em `additional_directories` (K34).
+    #[must_use]
+    pub fn additional_directories(mut self, directories: Vec<PathBuf>) -> Self {
+        self.additional = directories;
+        self
+    }
+
     /// O home da pessoa, injetável para executar sem depender do ambiente do Trama.
     #[must_use]
     pub fn home(mut self, home: impl Into<PathBuf>) -> Self {
@@ -55,6 +66,11 @@ impl SessionSetup {
         let mut setup = self.clone();
         setup.checkout = crate::meta::canonical(&setup.checkout);
         setup.workspace = crate::meta::canonical(&setup.workspace);
+        setup.additional = setup
+            .additional
+            .iter()
+            .map(|dir| crate::meta::canonical(dir))
+            .collect();
         setup.home = setup.home.as_deref().map(crate::meta::canonical);
         setup
     }
