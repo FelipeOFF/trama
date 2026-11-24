@@ -90,12 +90,12 @@ impl Db {
             let mut found: Vec<CheckoutThread> = Vec::new();
             let mut positions: HashMap<ThreadId, usize> = HashMap::new();
             let folders = Folders::of(tx, workspace)?;
-            let own = folders.of_root(&root);
+            let own = folders.of_thread(thread, &root);
             for live in live_in(tx, now, Some(thread))? {
                 if live.workspace != workspace {
                     continue;
                 }
-                let theirs = folders.of_root(&live.root);
+                let theirs = folders.of_thread(live.thread, &live.root);
                 let same_folder = own
                     .iter()
                     .any(|one| theirs.iter().any(|other| overlaps(one, other)));
@@ -135,40 +135,92 @@ impl Db {
 }
 
 /// As pastas em que as threads de um workspace trabalham: a raiz do checkout ou, na raiz de um
-/// workspace virtual, cada membro (K38).
+/// workspace virtual, cada membro (K38), trocado pela peça viva da thread isolada.
 struct Folders {
     /// A raiz do workspace, quando ele é virtual.
     virtual_root: Option<PathBuf>,
-    members: Vec<PathBuf>,
+    /// Os membros, pelo apelido.
+    members: Vec<(String, PathBuf)>,
+    /// As peças vivas das threads isoladas do workspace, por thread e pelo rótulo.
+    pieces: HashMap<ThreadId, HashMap<String, PathBuf>>,
 }
 
 impl Folders {
     fn of(tx: &Transaction<'_>, workspace: WorkspaceId) -> Result<Self, DbError> {
-        let members = crate::members::members_of(tx, workspace)?;
         let virtual_root = (crate::members::kind_of(tx, workspace)?
             == trama_core::WorkspaceKind::Virtual)
             .then(|| crate::repositories::workspace_root(tx, workspace))
             .transpose()?
             .flatten();
+        if virtual_root.is_none() {
+            return Ok(Self {
+                virtual_root,
+                members: Vec::new(),
+                pieces: HashMap::new(),
+            });
+        }
+        let members = crate::members::members_of(tx, workspace)?
+            .into_iter()
+            .map(|member| (member.alias, member.root))
+            .collect();
+        let mut statement = tx.prepare(
+            "SELECT ic.thread_id, ic.label, ic.root_path FROM isolated_checkouts ic
+             JOIN threads th ON th.id = ic.thread_id
+             WHERE th.workspace_id = ?1 AND ic.removed_at IS NULL AND ic.checkout_id IS NOT NULL",
+        )?;
+        let rows = statement.query_map([workspace.as_bytes()], |row| {
+            Ok((
+                row.get::<_, Vec<u8>>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })?;
+        let mut pieces: HashMap<ThreadId, HashMap<String, PathBuf>> = HashMap::new();
+        for row in rows {
+            let (thread, label, root) = row?;
+            pieces
+                .entry(ThreadId::from_bytes(&thread)?)
+                .or_default()
+                .insert(label, PathBuf::from(root));
+        }
         Ok(Self {
             virtual_root,
-            members: members.into_iter().map(|member| member.root).collect(),
+            members,
+            pieces,
         })
     }
 
-    /// As pastas de uma thread no checkout com a raiz em `root`.
-    fn of_root(&self, root: &Path) -> Vec<PathBuf> {
-        if self.virtual_root.as_deref() == Some(root) {
-            self.members.clone()
-        } else {
-            vec![root.to_path_buf()]
+    /// As pastas da thread no checkout com a raiz em `root`: na raiz do workspace virtual, cada
+    /// membro, ou a peça da thread com o apelido dele.
+    fn of_thread(&self, thread: ThreadId, root: &Path) -> Vec<PathBuf> {
+        if self.virtual_root.as_deref() != Some(root) {
+            return vec![root.to_path_buf()];
         }
+        let own = self.pieces.get(&thread);
+        self.members
+            .iter()
+            .map(|(alias, member)| {
+                own.and_then(|pieces| pieces.get(alias))
+                    .unwrap_or(member)
+                    .clone()
+            })
+            .collect()
     }
 }
 
-/// Se as duas pastas são iguais ou uma está dentro da outra, componente a componente.
+/// Se as duas pastas são iguais ou uma está dentro da outra, componente a componente (K05).
 fn overlaps(one: &Path, other: &Path) -> bool {
-    one.starts_with(other) || other.starts_with(one)
+    inside(one, other) || inside(other, one)
+}
+
+/// Se `path` é `dir` ou fica dentro dela, sem passar pela pasta oculta dos checkouts isolados ao
+/// lado (K10): a cópia de outra thread ali não divide o checkout da raiz.
+fn inside(path: &Path, dir: &Path) -> bool {
+    path.strip_prefix(dir).is_ok_and(|rest| {
+        rest.components()
+            .next()
+            .is_none_or(|first| first.as_os_str() != trama_core::ISOLATED_BESIDE_DIR)
+    })
 }
 
 /// O workspace, a raiz do checkout e os ambientes citados do turno.

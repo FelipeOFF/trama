@@ -21,7 +21,7 @@ use crate::runtime::Inner;
 use crate::{RuntimeError, TurnEvent};
 
 /// O nome da pasta oculta dos checkouts isolados dentro de um workspace (K10).
-const BESIDE_DIR: &str = ".trama-wt";
+const BESIDE_DIR: &str = trama_core::ISOLATED_BESIDE_DIR;
 
 /// A pasta dos checkouts isolados dentro do diretório da instância.
 const CHECKOUTS: &str = "checkouts";

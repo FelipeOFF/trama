@@ -17,7 +17,7 @@ use trama_core::external::SessionId;
 use trama_core::{
     CheckoutId, FixedClock, LeaseOwnerId, Thread, ThreadId, Timestamp, Turn, TurnState,
 };
-use trama_db::{CheckoutThread, Db, TurnEnvironments};
+use trama_db::{CheckoutThread, Db, IsolationKind, NewPiece, TurnEnvironments};
 
 const TTL: Duration = Duration::from_secs(30);
 
@@ -33,8 +33,12 @@ fn env() -> Env {
 }
 
 impl Env {
+    fn path_of(&self, name: &str) -> PathBuf {
+        fs::canonicalize(self.dir.path()).unwrap().join(name)
+    }
+
     fn folder(&self, name: &str) -> PathBuf {
-        let path = fs::canonicalize(self.dir.path()).unwrap().join(name);
+        let path = self.path_of(name);
         fs::create_dir_all(&path).unwrap();
         path
     }
@@ -225,6 +229,82 @@ fn the_root_with_inner_repositories_overlaps_each_of_them_but_two_inner_reposito
     assert_eq!(ids(&env.others(&root_turn)), [api_thread.id, web_thread.id]);
     assert_eq!(ids(&env.others(&api_turn)), [root_thread.id]);
     assert_eq!(ids(&env.others(&web_turn)), [root_thread.id]);
+}
+
+#[test]
+fn an_isolated_copy_in_the_hidden_folder_of_the_workspace_does_not_share_the_root() {
+    let mut env = env();
+    let root = env.folder("acme");
+    let api = env.repo("acme/api");
+    git(&api, &["commit", "-q", "--allow-empty", "-m", "inicio"]);
+    let at_root = env.checkout(&root);
+    let at_api = env.checkout(&api);
+    let copy = env.path_of("acme/.trama-wt/refatora/api");
+    git(
+        &api,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "trama/refatora",
+            copy.to_str().unwrap(),
+        ],
+    );
+    let at_copy = env.checkout(&copy);
+    assert_eq!(env.db.checkout(at_copy).unwrap().root, copy);
+    let root_thread = env.thread(at_root, Some("raiz"));
+    let api_thread = env.thread(at_api, Some("api"));
+    let copy_thread = env.thread(at_copy, Some("cópia"));
+    let root_turn = env.open(&root_thread);
+    env.open(&api_thread);
+    let copy_turn = env.open(&copy_thread);
+
+    assert_eq!(ids(&env.others(&root_turn)), [api_thread.id]);
+    assert_eq!(ids(&env.others(&copy_turn)), []);
+}
+
+#[test]
+fn an_isolated_thread_of_a_virtual_workspace_shares_its_pieces_not_the_members() {
+    let mut env = env();
+    let trama = env.folder("Projects/trama");
+    let opened = env
+        .db
+        .create_virtual_workspace("espalhado", &env.path_of("home/workspaces"))
+        .unwrap();
+    env.db
+        .set_members(opened.workspace.id, &[("trama".to_owned(), trama)])
+        .unwrap();
+    let member = env.db.members(opened.workspace.id).unwrap()[0].checkout;
+    let isolated = env.thread(opened.checkout.id, Some("isolada"));
+    let local = env.thread(member, Some("local"));
+    let isolated_turn = env.open(&isolated);
+    let local_turn = env.open(&local);
+    assert_eq!(ids(&env.others(&isolated_turn)), [local.id]);
+
+    let copy = env.folder("copias/isolada");
+    let piece = env.folder("copias/isolada/trama");
+    let at_piece = env.checkout(&piece);
+    env.db
+        .record_isolation(
+            isolated.id,
+            opened.checkout.id,
+            &copy,
+            None,
+            &[NewPiece {
+                label: "trama".to_owned(),
+                origin: member,
+                checkout: at_piece,
+                root: piece,
+                kind: IsolationKind::Timeline,
+                branch: None,
+                timeline: None,
+            }],
+        )
+        .unwrap();
+
+    assert_eq!(ids(&env.others(&isolated_turn)), []);
+    assert_eq!(ids(&env.others(&local_turn)), []);
 }
 
 #[test]

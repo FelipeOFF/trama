@@ -10,6 +10,11 @@ use std::str::FromStr;
 use crate::names::{self, UnknownName};
 use crate::{CheckoutId, RepositoryId, Timestamp, WorkspaceId};
 
+/// A pasta oculta dos checkouts isolados ao lado de um workspace (K10 do grill do M5b): fica fora
+/// da árvore da raiz, das buscas, da varredura das edições externas e da conta de quem divide o
+/// checkout.
+pub const ISOLATED_BESIDE_DIR: &str = ".trama-wt";
+
 /// O que a pessoa abriu no Trama.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Workspace {

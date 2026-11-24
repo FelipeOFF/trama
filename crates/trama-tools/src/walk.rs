@@ -60,11 +60,15 @@ impl<'a> Walk<'a> {
         true
     }
 
+    /// Se o walk desce em `path`: fora do `.git` e do `.jj`, no caminho até o alvo ou dentro dele.
+    /// A pasta oculta dos checkouts isolados de um workspace (K10) só entra no caminho até um alvo
+    /// que fica dentro dela.
     fn on_the_way(&self, path: &Path) -> bool {
-        let vcs = path
-            .file_name()
-            .is_some_and(|name| name == ".git" || name == ".jj");
-        !vcs && (self.target.real.starts_with(path) || path.starts_with(&self.target.real))
+        let name = path.file_name();
+        let vcs = name.is_some_and(|name| name == ".git" || name == ".jj");
+        let managed = name.is_some_and(|name| name == trama_core::ISOLATED_BESIDE_DIR);
+        !vcs && (self.target.real.starts_with(path)
+            || (!managed && path.starts_with(&self.target.real)))
     }
 
     fn ignored(&self, path: &Path, is_dir: bool, rules: &[Gitignore]) -> bool {

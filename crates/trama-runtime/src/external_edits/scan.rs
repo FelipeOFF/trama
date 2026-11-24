@@ -1,6 +1,6 @@
 //! A varredura de uma pasta contra a base da thread (K21): o walk do `grep` segue os `.gitignore`
-//! da pasta, mesmo sem git, e pula o `.git` e o `.jj`; a varredura pula também o `.trama`, em
-//! qualquer nível. Um arquivo com o mesmo tamanho e o mesmo mtime da base não é relido; os outros
+//! da pasta, mesmo sem git, e pula o `.git`, o `.jj` e a `.trama-wt` dos checkouts isolados ao
+//! lado (K10); a varredura pula também o `.trama`, em qualquer nível. Um arquivo com o mesmo tamanho e o mesmo mtime da base não é relido; os outros
 //! são lidos e comparados pelo hash. Só um arquivo comum é lido, sem seguir symlink e sem esperar
 //! por um FIFO.
 

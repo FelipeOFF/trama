@@ -63,5 +63,6 @@ pub use usage::{
     bare_model,
 };
 pub use workspace::{
-    Availability, Checkout, Identity, NotInCheckout, Repository, Vcs, Workspace, WorkspaceKind,
+    Availability, Checkout, ISOLATED_BESIDE_DIR, Identity, NotInCheckout, Repository, Vcs,
+    Workspace, WorkspaceKind,
 };

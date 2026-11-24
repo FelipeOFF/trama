@@ -993,6 +993,10 @@ async fn beside_a_workspace_the_copy_goes_to_its_hidden_folder_and_so_does_an_in
     fs::write(scene.project().join("notas.txt"), "raiz\n").unwrap();
     repository(&scene.project().join("api"));
     scene.server.reply(done());
+    scene.server.reply(tool_call(
+        "terminal",
+        &json!({ "command": "pwd > onde.txt" }),
+    ));
     scene.server.reply(done());
 
     let (root_thread, _) = scene.run(Prompt::text("oi")).await;
@@ -1025,6 +1029,25 @@ async fn beside_a_workspace_the_copy_goes_to_its_hidden_folder_and_so_does_an_in
     assert!(api_copy.starts_with(&hidden), "{}", api_copy.display());
     assert!(api_copy.ends_with("api"));
     assert!(api_copy.join(".git").is_file());
+    assert!(
+        api_copy.join("onde.txt").is_file(),
+        "o terminal da thread do repositório interno roda no worktree dela"
+    );
+
+    // Uma thread local na raiz não enxerga as cópias da pasta oculta nas buscas (K10).
+    scene.server.reply(tool_call(
+        "grep",
+        &json!({ "pattern": "raiz|um", "path": "." }),
+    ));
+    scene.server.reply(done());
+    scene
+        .run(Prompt::text("procure").with_checkout(CheckoutMode::Local))
+        .await;
+    let requests = scene.requests();
+    let result = requests.last().unwrap().to_string();
+    assert!(result.contains("notas.txt"), "{result}");
+    assert!(result.contains("api/a.txt"), "{result}");
+    assert!(!result.contains(".trama-wt"), "{result}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
