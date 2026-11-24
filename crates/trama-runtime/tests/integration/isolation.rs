@@ -13,10 +13,12 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use common::anthropic::{message_end, message_start, text_block};
+use common::fakes::{self, Fakes, HOST_KEY};
 use common::machine::FakeMachine;
 use common::{Env, Reply, TestServer, finish, system_text, tool_use_block};
 use serde_json::{Value, json};
 use trama_core::{CheckoutId, ThreadId};
+use trama_runtime::environments::{EnvironmentName, HostKey};
 use trama_runtime::{
     CheckoutMode, GitMerge, MachineSample, PieceOutcome, Prompt, RuntimeError, TurnEvent,
 };
@@ -736,6 +738,68 @@ async fn with_little_disk_the_new_thread_stays_local_with_a_notice() {
         notices(&events)
             .iter()
             .any(|notice| notice.contains("5.0 GiB livres")),
+        "{events:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_thread_that_cites_an_environment_stays_local_and_warns() {
+    let server = TestServer::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let fakes = Fakes::install(dir.path());
+    let path = fakes.path().into_string().unwrap();
+    let env = Env::with(&server, |options| {
+        options
+            .with_env_vars([("PATH".to_owned(), path)])
+            .with_remote_binaries(fakes::remote_binaries())
+    })
+    .await;
+    let mut settings = isolated();
+    settings["environments"] = json!({ "vps": { "kind": "ssh", "destination": "ana@vps" } });
+    fs::write(
+        env.runtime.instance().settings(),
+        serde_json::to_vec(&settings).unwrap(),
+    )
+    .unwrap();
+    let opened = env.runtime.open_workspace(env.project()).await.unwrap();
+    let remote = fakes.remote_home().join("app");
+    fs::create_dir_all(&remote).unwrap();
+    let vps = "vps".parse::<EnvironmentName>().unwrap();
+    let key = HostKey::from_line(&format!("x {HOST_KEY}")).unwrap();
+    env.runtime
+        .accept_host_key(env.project(), &vps, &key)
+        .await
+        .unwrap();
+    env.runtime
+        .set_environment_path(env.project(), &vps, &remote.display().to_string())
+        .await
+        .unwrap();
+    server.reply(done());
+
+    let handle = env
+        .runtime
+        .start_thread(
+            opened.opened.checkout.id,
+            Prompt::text("rode em @vps").with_checkout(CheckoutMode::Isolated),
+        )
+        .await
+        .unwrap();
+    let thread = handle.thread();
+    let (events, _) = finish(handle).await;
+
+    assert!(
+        env.runtime
+            .thread_isolation(thread)
+            .await
+            .unwrap()
+            .is_none(),
+        "um ambiente citado que não é a máquina local não é isolado (K14)"
+    );
+    assert!(!env.instance().join("checkouts").exists());
+    assert!(
+        notices(&events)
+            .iter()
+            .any(|notice| notice.contains("não é isolado")),
         "{events:?}"
     );
 }

@@ -407,6 +407,11 @@ impl Runtime {
         let target = Target { thread, checkout };
         let hook_model = self.hook_model(thread, &place, &model, Some(&prepared));
         let cited = attached.environments.clone();
+        // Um ambiente citado que não é a máquina local não é isolado (K14): as tools dele rodam
+        // fora da pasta, e a cópia seria uma mentira para o agente.
+        let elsewhere = cited
+            .iter()
+            .any(|environment| matches!(environment, environments::TurnEnvironment::Named(_)));
         let expanded = self
             .incoming(target, &place, provider, attached, &events.0, &hook_model)
             .await?;
@@ -433,15 +438,49 @@ impl Runtime {
             .record(&self.inner, turn.thread_id)
             .await?;
         // A cópia nasce com a thread, antes de o turno começar a rodar nela (K14).
-        if self.checkout_mode(place.1.as_deref(), mode)? == crate::CheckoutMode::Isolated {
-            crate::isolation::create(&self.inner, turn.thread_id, None, checkout, &events.0)
-                .await?;
-        }
+        self.start_isolation(
+            turn.thread_id,
+            checkout,
+            place.1.as_deref(),
+            mode,
+            elsewhere,
+            &events.0,
+        )
+        .await?;
         if let Some(servers) = servers {
             self.inner.mcp.adopt(turn.thread_id, servers);
         }
         self.sent(turn.thread_id, turn.model.clone(), Some(&prepared));
         Ok(self.spawn_with(turn, prepared, events))
+    }
+
+    /// Cria a cópia de uma thread nova que nasce isolada (K14), antes de o turno começar a rodar
+    /// nela. Um ambiente citado que não é a máquina local não é isolado: as tools dele rodam fora
+    /// da pasta, e a cópia seria uma mentira para o agente — a thread fica em local, com aviso
+    /// quando o isolamento veio do pedido no prompt.
+    async fn start_isolation(
+        &self,
+        thread: ThreadId,
+        checkout: CheckoutId,
+        workspace_root: Option<&Path>,
+        mode: Option<crate::CheckoutMode>,
+        elsewhere: bool,
+        events: &mpsc::UnboundedSender<crate::TurnEvent>,
+    ) -> Result<(), RuntimeError> {
+        if elsewhere {
+            if mode == Some(crate::CheckoutMode::Isolated) {
+                let _ = events.send(crate::TurnEvent::IsolationNotice {
+                    notice: "o turno cita um ambiente que não é a máquina local, e um ambiente \
+                             remoto não é isolado: a thread fica em local"
+                        .to_owned(),
+                });
+            }
+            return Ok(());
+        }
+        if self.checkout_mode(workspace_root, mode)? == crate::CheckoutMode::Isolated {
+            crate::isolation::create(&self.inner, thread, None, checkout, events).await?;
+        }
+        Ok(())
     }
 
     /// O modo de checkout de uma thread nova no checkout: o pedido no prompt ou o da setting
