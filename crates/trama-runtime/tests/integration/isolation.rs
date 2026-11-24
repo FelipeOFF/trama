@@ -1381,3 +1381,25 @@ async fn isolating_again_merges_only_the_pieces_of_the_new_copy() {
         "a peça recolhida da cópia de antes fica de fora"
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_secret_of_the_env_file_at_the_start_of_the_prompt_never_names_the_branch() {
+    let scene = Scene::new(isolated()).await;
+    repository(&scene.project());
+    fs::write(
+        scene.project().join(".env"),
+        "API_TOKEN=tok_segredo_9f8e7d6c5b4a\n",
+    )
+    .unwrap();
+    scene.server.reply(done());
+
+    let (thread, _) = scene
+        .run(Prompt::text("tok_segredo_9f8e7d6c5b4a quebrou"))
+        .await;
+
+    let copy = scene.copy(thread).await;
+    let branch = git(&copy, &["symbolic-ref", "--short", "HEAD"]);
+    assert!(!branch.contains("segredo"), "{branch}");
+    assert!(!copy.display().to_string().contains("segredo"));
+    assert!(branch.trim().starts_with("trama/redacted"), "{branch}");
+}

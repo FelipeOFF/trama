@@ -380,13 +380,6 @@ impl Runtime {
         let requested = prompt.model().cloned();
         let mode = prompt.checkout();
         let content = prompt.into_content();
-        // A thread nova ainda não tem título: o nome da cópia sai do começo do prompt (K16).
-        let named = self
-            .inner
-            .secrets
-            .redactions()
-            .text(&crate::turn_end::text(&content))
-            .into_owned();
         let place = self
             .inner
             .db
@@ -397,6 +390,15 @@ impl Runtime {
             })
             .await?;
         refresh_redaction(&self.inner, checkout).await;
+        // A thread nova ainda não tem título: o nome da cópia sai do começo do prompt (K16),
+        // redigido com os segredos do checkout já lidos, para um valor do `.env` não virar nome de
+        // branch nem de pasta.
+        let named = self
+            .inner
+            .secrets
+            .redactions()
+            .text(&crate::turn_end::text(&content))
+            .into_owned();
         let (attached, servers) = Box::pin(references::attached(
             &self.inner,
             None,

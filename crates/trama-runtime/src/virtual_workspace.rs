@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde_json::json;
-use trama_core::{Checkout, WorkspaceId, WorkspaceKind};
-use trama_db::{DbError, Member, MemberWarning, Opened};
+use trama_core::{Checkout, ThreadId, WorkspaceId, WorkspaceKind};
+use trama_db::{DbError, Member, MemberWarning, Opened, ThreadScope};
 
 use crate::runtime::{Inner, WORKSPACE_DIR};
 use crate::settings::{self, Scope as SettingsScope};
@@ -102,6 +102,22 @@ impl Runtime {
     }
 }
 
+/// O escopo da thread, do banco, com os membros da raiz de um workspace virtual registrados para
+/// as leituras dos arquivos do Claude Code e do índice de arquivos deste processo: a lista chega
+/// pelo runtime, nunca por um arquivo da pasta.
+pub fn thread_scope(db: &trama_db::Db, thread: ThreadId) -> Result<ThreadScope, DbError> {
+    let scope = db.thread_scope(thread)?;
+    if !scope.members.is_empty() {
+        let members = scope
+            .members
+            .iter()
+            .map(|member| (member.alias.clone(), member.root.clone()))
+            .collect();
+        trama_extensions::claude_code::register_members(&scope.root, members);
+    }
+    Ok(scope)
+}
+
 /// O arquivo de settings da raiz.
 fn settings_file(root: &Path) -> PathBuf {
     root.join(WORKSPACE_DIR).join(settings::FILE_NAME)
@@ -130,9 +146,7 @@ pub async fn sync(
             .iter()
             .map(|member| (member.alias.clone(), member.root.clone()))
             .collect();
-        if let Err(error) = trama_extensions::claude_code::write_members(root, &accepted) {
-            tracing::warn!(%error, root = %root.display(), "virtual workspace members not written");
-        }
+        trama_extensions::claude_code::register_members(root, accepted);
     }
     Ok(warnings)
 }

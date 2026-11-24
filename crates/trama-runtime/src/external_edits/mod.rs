@@ -376,7 +376,10 @@ async fn for_acp(
         .db
         .run(move |db| {
             let workspace = db.thread(thread)?.workspace_id;
-            Ok((db.thread_scope(thread)?, db.workspace_root(workspace)?))
+            Ok((
+                crate::virtual_workspace::thread_scope(db, thread)?,
+                db.workspace_root(workspace)?,
+            ))
         })
         .await?;
     let settings = ExternalEditsSettings::read(&inner.live_settings(workspace.as_deref())?)

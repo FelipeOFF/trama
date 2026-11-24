@@ -118,38 +118,32 @@ pub fn checkouts(checkout: &Path) -> Vec<PathBuf> {
     )
 }
 
-/// O arquivo em que o runtime deixa, na raiz de um workspace virtual, os membros que ele aceitou,
-/// pelo apelido. Só a raiz de um workspace virtual tem esse arquivo.
-pub const MEMBERS_FILE: &str = ".trama/members.json";
+/// As raízes de workspace virtual que o runtime registrou neste processo, com os membros aceitos
+/// de cada uma, pelo apelido. Nenhum arquivo do disco decide se uma pasta é raiz virtual: um
+/// repositório comum não ganha membros por ter um arquivo no lugar certo.
+static VIRTUAL_ROOTS: std::sync::LazyLock<std::sync::RwLock<VirtualRoots>> =
+    std::sync::LazyLock::new(Default::default);
 
-/// Os membros, apelido e pasta, quando `root` é a raiz de um workspace virtual; `None` num
-/// checkout comum.
-///
-/// A lista vem do runtime: os membros que ele aceitou, gravados por [`write_members`] na raiz a
-/// cada sincronização, e não do nome da pasta nem dos links dela.
-pub fn members(root: &Path) -> Option<Vec<(String, PathBuf)>> {
-    let text = std::fs::read_to_string(root.join(MEMBERS_FILE)).ok()?;
-    let listed: serde_json::Map<String, Value> = serde_json::from_str(&text).ok()?;
-    Some(
-        listed
-            .into_iter()
-            .filter_map(|(alias, path)| Some((alias, PathBuf::from(path.as_str()?))))
-            .collect(),
-    )
+/// Os membros de cada raiz virtual, apelido e pasta, pela raiz.
+type VirtualRoots = std::collections::HashMap<PathBuf, Vec<(String, PathBuf)>>;
+
+/// Registra a raiz de um workspace virtual com os membros que o runtime aceitou, no lugar dos de
+/// antes; chamado pelo runtime a cada leitura dos membros do banco.
+pub fn register_members(root: &Path, members: Vec<(String, PathBuf)>) {
+    VIRTUAL_ROOTS
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(root.to_path_buf(), members);
 }
 
-/// Grava na raiz de um workspace virtual os membros aceitos, pelo apelido, para [`members`].
-pub fn write_members(root: &Path, members: &[(String, PathBuf)]) -> std::io::Result<()> {
-    let listed: serde_json::Map<String, Value> = members
-        .iter()
-        .map(|(alias, path)| (alias.clone(), Value::String(path.display().to_string())))
-        .collect();
-    let file = root.join(MEMBERS_FILE);
-    if let Some(parent) = file.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let bytes = serde_json::to_vec_pretty(&Value::Object(listed)).map_err(std::io::Error::other)?;
-    std::fs::write(file, bytes)
+/// Os membros, apelido e pasta, quando o runtime registrou `root` como a raiz de um workspace
+/// virtual ([`register_members`]); `None` num checkout comum.
+pub fn members(root: &Path) -> Option<Vec<(String, PathBuf)>> {
+    VIRTUAL_ROOTS
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(root)
+        .cloned()
 }
 
 /// As chaves que o Trama lê dos arquivos de settings do Claude Code; o do usuário também tem o

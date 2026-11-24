@@ -679,7 +679,7 @@ fn place(db: &Db, thread: ThreadId, home: Option<&Path>) -> Result<Place, DbErro
     let workspace = db
         .workspace_root(record.workspace_id)?
         .unwrap_or_else(|| checkout.root.clone());
-    let scope = db.thread_scope(thread)?;
+    let scope = crate::virtual_workspace::thread_scope(db, thread)?;
     let start = scope.start();
     let additional: Vec<PathBuf> = scope
         .roots()

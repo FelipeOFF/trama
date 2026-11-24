@@ -139,7 +139,7 @@ pub async fn for_turn(
 /// pasta do repositório é a própria raiz; no checkout da raiz do workspace, cada repositório fica
 /// no caminho dele sob a raiz.
 pub fn place(db: &Db, thread: ThreadId) -> Result<Place, DbError> {
-    let scope = db.thread_scope(thread)?;
+    let scope = crate::virtual_workspace::thread_scope(db, thread)?;
     let record = db.thread(thread)?;
     let own = db
         .checkouts(record.workspace_id)?

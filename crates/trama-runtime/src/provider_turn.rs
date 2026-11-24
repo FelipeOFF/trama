@@ -398,7 +398,7 @@ async fn start(
         .write(thread, move |db, version| {
             db.advance_turn(id, TurnState::Streaming, None, version)?;
             let workspace = db.thread(thread)?.workspace_id;
-            let scope = db.thread_scope(thread)?;
+            let scope = crate::virtual_workspace::thread_scope(db, thread)?;
             Ok((scope, db.workspace_root(workspace)?))
         })
         .await?;
