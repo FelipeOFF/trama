@@ -19,18 +19,16 @@ use std::fmt::Write as _;
 
 use tokio::sync::mpsc;
 use trama_core::Redactions;
-use trama_core::{ContentBlock, Role, Turn};
+use trama_core::Turn;
 use trama_db::{CheckoutThread, TurnCheckoutThreads};
 
 use crate::round::TurnContext;
 use crate::runtime::Inner;
+use crate::state_block::{self, Sending, StateBlock};
 use crate::{RuntimeError, TurnEvent};
 
-/// A etiqueta do bloco do agente.
-const BLOCK_TAG: &str = "checkout-threads";
-
-/// Quantos caracteres do id o bloco mostra de uma thread sem título.
-const SHORT_ID: usize = 8;
+/// O bloco do agente.
+const BLOCK: StateBlock = StateBlock("checkout-threads");
 
 /// O que a conferência fez no turno.
 struct Checked {
@@ -88,15 +86,12 @@ async fn check(
                 Some(recorded) => recorded.block.clone(),
                 None => db.previous_checkout_block(id)?,
             };
-            let changed = valid
-                .as_ref()
-                .map_or(!others.is_empty(), |valid| *valid != block);
-            let resend = after_compaction && !changed && !others.is_empty();
-            if changed || resend {
-                let content = vec![ContentBlock::Text {
-                    text: block.clone(),
-                }];
-                db.append_message(id, Role::User, content, version)?;
+            let alone = others.is_empty();
+            let sending =
+                Sending::decide(valid.as_deref(), &block, !alone, (after_compaction, !alone));
+            let changed = sending.changed;
+            if sending.send() {
+                state_block::append_text(db, id, block.clone(), version)?;
             }
             let moved = recorded
                 .as_ref()
@@ -110,7 +105,7 @@ async fn check(
             )?;
             Ok(Checked {
                 notice: moved.then(|| others.clone()),
-                sent: (changed || resend).then(|| block.clone()),
+                sent: sending.send().then(|| block.clone()),
             })
         })
         .await
@@ -118,7 +113,7 @@ async fn check(
 
 /// O bloco do agente com as outras threads, ou o que diz que a thread está sozinha.
 fn block(others: &[CheckoutThread], redactions: &Redactions) -> String {
-    let mut block = format!("<{BLOCK_TAG}>\n");
+    let mut block = String::new();
     if others.is_empty() {
         block.push_str("No other Trama thread has an open turn in this checkout now.\n");
     } else {
@@ -134,20 +129,13 @@ fn block(others: &[CheckoutThread], redactions: &Redactions) -> String {
              have changed it.\n",
         );
     }
-    let _ = write!(
-        block,
-        "This notice supersedes earlier {BLOCK_TAG} notices.\n</{BLOCK_TAG}>"
-    );
-    block
+    BLOCK.wrap(&block)
 }
 
 /// O título redigido e entre aspas, ou o começo do id.
 fn named(other: &CheckoutThread, redactions: &Redactions) -> String {
     other.title.as_ref().map_or_else(
-        || {
-            let id = other.thread.to_string();
-            format!("thread {}", &id[..SHORT_ID.min(id.len())])
-        },
+        || format!("thread {}", other.thread.short()),
         |title| serde_json::to_string(redactions.text(title).as_ref()).unwrap_or_default(),
     )
 }

@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::json;
 use trama_core::{Checkout, WorkspaceId, WorkspaceKind};
-use trama_db::{Member, MemberWarning, Opened};
+use trama_db::{DbError, Member, MemberWarning, Opened};
 
 use crate::runtime::{Inner, WORKSPACE_DIR};
 use crate::settings::{self, Scope as SettingsScope};
@@ -117,12 +117,11 @@ pub async fn sync(
     let members = members(inner, root)?;
     let (warnings, listed) = inner
         .db
-        .run(move |db| {
-            if db.workspace(workspace)?.kind != WorkspaceKind::Virtual {
-                return Ok((Vec::new(), None));
-            }
-            let warnings = db.set_members(workspace, &members)?;
-            Ok((warnings, Some(db.members(workspace)?)))
+        .run(move |db| match db.set_members(workspace, &members) {
+            Ok(warnings) => Ok((warnings, Some(db.members(workspace)?))),
+            // Num workspace que é um diretório, não há membros a gravar.
+            Err(DbError::NotVirtual { .. }) => Ok((Vec::new(), None)),
+            Err(error) => Err(error),
         })
         .await?;
     if let Some(listed) = listed {

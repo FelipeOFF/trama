@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use trama_core::{ContentBlock, Role, ThreadId, Turn};
+use trama_core::{ThreadId, Turn};
 use trama_db::{
     BaseChange, BaseFile, BaseWrite, EditWriter, ExternalEditBase, SeenFiles, ThreadScope,
 };
@@ -398,11 +398,10 @@ async fn for_acp(
 /// Acrescenta a mensagem dos blocos ao fim do turno.
 async fn append(inner: &Inner, turn: &Turn, text: String) -> Result<(), RuntimeError> {
     let (thread, id) = (turn.thread_id, turn.id);
-    let content = vec![ContentBlock::Text { text }];
     inner
         .db
         .write(thread, move |db, version| {
-            db.append_message(id, Role::User, content.clone(), version)
+            crate::state_block::append_text(db, id, text.clone(), version)
         })
         .await?;
     Ok(())
@@ -456,7 +455,7 @@ async fn report(
     let mut blocks = Vec::new();
     for pending in pending {
         let folder = pending.folder;
-        let by_git = by_git(folder, &pending).await?;
+        let by_git = by_git(folder, &pending, inner.home.as_deref()).await?;
         let (report, change) = assemble(pending, &authors, &olds, by_git, settings);
         changes.push((folder.root.clone(), change));
         if !report.is_empty() {
@@ -504,15 +503,20 @@ fn classify(
 }
 
 /// O que a operação do git mudou na pasta, quando o HEAD dela se moveu.
-async fn by_git(folder: &Folder, pending: &Pending<'_>) -> Result<ByGit, RuntimeError> {
+async fn by_git(
+    folder: &Folder,
+    pending: &Pending<'_>,
+    home: Option<&Path>,
+) -> Result<ByGit, RuntimeError> {
     if !pending.moved {
         return Ok(ByGit::Nothing);
     }
     let (from, to) = (pending.base.head.clone(), pending.scanned.head.clone());
     let root = folder.root.clone();
+    let env = crate::git::environment(home);
     let paths = tokio::task::spawn_blocking(move || {
         let (from, to) = (from?.commit?, to?.commit?);
-        git::changed_paths(&root, &from, &to)
+        git::changed_paths(&env, &root, &from, &to)
     })
     .await
     .map_err(|_| RuntimeError::Stopped)?;

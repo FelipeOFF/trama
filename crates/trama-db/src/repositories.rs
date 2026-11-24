@@ -338,10 +338,7 @@ fn dir_of(
 /// Os repositórios de um workspace, pelo caminho, cada um com a disponibilidade da pasta.
 pub fn listed(conn: &Connection, workspace: WorkspaceId) -> Result<Vec<ListedRepository>, DbError> {
     let root = workspace_root(conn, workspace)?;
-    let virtual_members = (members::kind_of(conn, workspace)?
-        == trama_core::WorkspaceKind::Virtual)
-        .then(|| members::members_of(conn, workspace))
-        .transpose()?;
+    let virtual_members = members::virtual_members(conn, workspace)?;
     let mut statement = conn.prepare(&format!(
         "SELECT {COLUMNS} FROM repositories WHERE workspace_id = ?1
          ORDER BY path, created_at, id"

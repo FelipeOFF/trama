@@ -18,7 +18,7 @@ use serde::de::DeserializeOwned;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use trama_core::machine::{Levels, Thresholds};
-use trama_core::{ContentBlock, MachineLoad, MachineResource, Role, Turn, TurnId};
+use trama_core::{ContentBlock, MachineLoad, MachineResource, Turn, TurnId};
 
 use crate::bridge::Bridge;
 use crate::machine_sampler::MachineSampler;
@@ -70,7 +70,7 @@ impl MachineSettings {
             settings,
             problems: Vec::new(),
         };
-        let percent = |value: u32| f64::from(value);
+        let whole = |value: u32| f64::from(value);
         let read = Self {
             monitor: keys.get(
                 "machine.monitor",
@@ -81,19 +81,19 @@ impl MachineSettings {
             thresholds: Thresholds {
                 limit_percent: keys.get(
                     "machine.limit_percent",
-                    percent,
+                    whole,
                     defaults.thresholds.limit_percent,
                     previous.thresholds.limit_percent,
                 ),
                 warn_margin: keys.get(
                     "machine.warn_margin_percent",
-                    percent,
+                    whole,
                     defaults.thresholds.warn_margin,
                     previous.thresholds.warn_margin,
                 ),
                 disk_min_free_gib: keys.get(
                     "machine.disk_min_free_gib",
-                    percent,
+                    whole,
                     defaults.thresholds.disk_min_free_gib,
                     previous.thresholds.disk_min_free_gib,
                 ),
@@ -469,7 +469,7 @@ pub async fn save(
     }
     let (thread, id) = (turn.thread_id, turn.id);
     db.write(thread, move |db, version| {
-        db.append_message(id, Role::User, content.clone(), version)
+        crate::state_block::append(db, id, content.clone(), version)
     })
     .await?;
     Ok(())

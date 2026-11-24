@@ -13,12 +13,13 @@ use std::sync::Arc;
 
 use serde_json::Value;
 use tokio::sync::mpsc;
-use trama_core::{CheckoutId, ContentBlock, Role, Turn};
+use trama_core::{CheckoutId, Turn};
 use trama_db::TurnEnvironments as Recorded;
 use trama_remote_protocol::{SearchParams, SearchResult, method};
 
 use super::{Connection, EnvironmentName, LOCAL_MACHINE, SERVER_NAME, TurnEnvironment};
 use crate::round::TurnContext;
+use crate::state_block::StateBlock;
 use crate::{Runtime, RuntimeError, TurnEvent};
 
 /// O parâmetro de ambiente das tools (J47).
@@ -30,8 +31,8 @@ pub const PATCH_LINE: &str = "*** Environment:";
 /// O começo do patch, depois do qual vem a linha do ambiente.
 const PATCH_BEGIN: &str = "*** Begin Patch";
 
-/// A etiqueta do bloco do turno, como o `<execution-environment>` da referência.
-const BLOCK_TAG: &str = "execution-environment";
+/// O bloco do turno, como o `<execution-environment>` da referência.
+const BLOCK: StateBlock = StateBlock("execution-environment");
 
 /// As tools do `trama-env` que o bloco de um turno ACP cita.
 const SERVER_TOOLS: &str = "`read_file`, `list_directory`, `grep`, `edit_file` and `terminal`";
@@ -207,7 +208,7 @@ impl TurnEnvironments {
                     .to_owned()
             }
         };
-        let mut block = format!("<{BLOCK_TAG}>\n{intro}\n");
+        let mut block = format!("{intro}\n");
         for environment in self.accepted() {
             let main = if environment == self.principal() {
                 " (main)"
@@ -240,11 +241,7 @@ impl TurnEnvironments {
         for divergence in &self.divergences {
             let _ = writeln!(block, "{divergence}");
         }
-        let _ = write!(
-            block,
-            "This notice supersedes earlier {BLOCK_TAG} notices.\n</{BLOCK_TAG}>"
-        );
-        block
+        BLOCK.wrap(&block)
     }
 
     /// Os ambientes remotos citados que conectaram, com a conexão de cada um, na ordem do prompt.
@@ -589,10 +586,7 @@ pub async fn send_block(
             let changed =
                 previous != block && !(locals.contains(&previous) && locals.contains(&block));
             if changed {
-                let content = vec![ContentBlock::Text {
-                    text: block.clone(),
-                }];
-                db.append_message(turn, Role::User, content, version)?;
+                crate::state_block::append_text(db, turn, block.clone(), version)?;
             }
             db.record_turn_environments(turn, &recorded)?;
             Ok(changed)
@@ -610,13 +604,12 @@ pub async fn after_compaction(context: &TurnContext) -> Result<(), RuntimeError>
     if block == TurnEnvironments::default().block() {
         return Ok(());
     }
-    let content = vec![ContentBlock::Text { text: block }];
     let turn = context.turn.id;
     context
         .inner
         .db
         .write(context.turn.thread_id, move |db, version| {
-            db.append_message(turn, Role::User, content.clone(), version)
+            crate::state_block::append_text(db, turn, block.clone(), version)
         })
         .await?;
     Ok(())

@@ -9,15 +9,16 @@
 
 use std::fmt::Write as _;
 
-use trama_core::{ContentBlock, Role, Turn};
+use trama_core::Turn;
 use trama_db::{Isolation, IsolationKind};
 
 use crate::RuntimeError;
 use crate::round::TurnContext;
 use crate::runtime::Inner;
+use crate::state_block::{self, Sending, StateBlock};
 
-/// A etiqueta do bloco da cópia.
-const BLOCK_TAG: &str = "isolated-checkout";
+/// O bloco da cópia.
+const BLOCK: StateBlock = StateBlock("isolated-checkout");
 
 /// A etiqueta do bloco de um merge feito fora do turno.
 pub(super) const MERGE_TAG: &str = "checkout-merge";
@@ -50,8 +51,7 @@ async fn check(
                 return Ok(None);
             };
             if append {
-                let content = vec![ContentBlock::Text { text: text.clone() }];
-                db.append_message(id, Role::User, content, version)?;
+                state_block::append_text(db, id, text.clone(), version)?;
             }
             Ok(Some(text))
         })
@@ -72,11 +72,11 @@ fn texts(
     let block = block(&isolation, &origin);
     let previous = db.isolation_block(thread)?;
     // Uma cópia recolhida antes de o agente saber dela não precisa de aviso.
-    let changed =
-        previous.as_deref() != Some(block.as_str()) && (isolation.is_live() || previous.is_some());
-    let resend = after_compaction && !changed && isolation.is_live();
+    let live = isolation.is_live();
+    let sending = Sending::decide(previous.as_deref(), &block, live, (after_compaction, live));
+    let changed = sending.changed;
     let mut texts = Vec::new();
-    if changed || resend {
+    if sending.send() {
         texts.push(block.clone());
     }
     if let Some(pending) = db.take_isolation_pending(thread)? {
@@ -90,7 +90,7 @@ fn texts(
 
 /// O bloco da cópia: onde ela fica, de onde nasceu, cada pasta e como o merge a leva de volta.
 pub(super) fn block(isolation: &Isolation, origin: &std::path::Path) -> String {
-    let mut block = format!("<{BLOCK_TAG}>\n");
+    let mut block = String::new();
     if isolation.is_live() {
         let _ = writeln!(
             block,
@@ -136,9 +136,5 @@ pub(super) fn block(isolation: &Isolation, origin: &std::path::Path) -> String {
             origin.display()
         );
     }
-    let _ = write!(
-        block,
-        "This notice supersedes earlier {BLOCK_TAG} notices.\n</{BLOCK_TAG}>"
-    );
-    block
+    BLOCK.wrap(&block)
 }

@@ -147,19 +147,15 @@ struct Folders {
 
 impl Folders {
     fn of(tx: &Transaction<'_>, workspace: WorkspaceId) -> Result<Self, DbError> {
-        let virtual_root = (crate::members::kind_of(tx, workspace)?
-            == trama_core::WorkspaceKind::Virtual)
-            .then(|| crate::repositories::workspace_root(tx, workspace))
-            .transpose()?
-            .flatten();
-        if virtual_root.is_none() {
+        let Some(members) = crate::members::virtual_members(tx, workspace)? else {
             return Ok(Self {
-                virtual_root,
+                virtual_root: None,
                 members: Vec::new(),
                 pieces: HashMap::new(),
             });
-        }
-        let members = crate::members::members_of(tx, workspace)?
+        };
+        let virtual_root = crate::repositories::workspace_root(tx, workspace)?;
+        let members = members
             .into_iter()
             .map(|member| (member.alias, member.root))
             .collect();

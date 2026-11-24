@@ -129,6 +129,18 @@ pub fn members_of(conn: &Connection, workspace: WorkspaceId) -> Result<Vec<Membe
 }
 
 /// O tipo do workspace; um workspace que não existe mais conta como diretório.
+/// Os membros do workspace, quando ele é virtual; `None` num workspace que é um diretório.
+pub fn virtual_members(
+    conn: &Connection,
+    workspace: WorkspaceId,
+) -> Result<Option<Vec<Member>>, DbError> {
+    if kind_of(conn, workspace)? == WorkspaceKind::Virtual {
+        members_of(conn, workspace).map(Some)
+    } else {
+        Ok(None)
+    }
+}
+
 pub fn kind_of(conn: &Connection, workspace: WorkspaceId) -> Result<WorkspaceKind, DbError> {
     let kind: Option<String> = conn
         .query_row(

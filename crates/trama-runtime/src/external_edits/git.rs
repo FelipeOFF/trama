@@ -5,7 +5,6 @@ use std::collections::HashSet;
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 
 use trama_db::GitHead;
 
@@ -60,32 +59,24 @@ fn resolved(git_dir: &Path, common: &Path, reference: &str) -> Option<String> {
 }
 
 /// Os caminhos que o git mudou entre os dois commits, relativos à raiz do repositório; `None`
-/// quando o git não consegue comparar os dois, como num commit que não existe mais.
-pub fn changed_paths(root: &Path, from: &str, to: &str) -> Option<HashSet<String>> {
-    let path = std::env::var_os("PATH").unwrap_or_else(|| OsString::from("/usr/bin:/bin"));
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args(["diff", "--name-only", "--no-renames", "-z", from, to, "--"])
-        // Nenhuma variável do processo, como o GIT_DIR de um hook, escolhe outro repositório.
-        .env_clear()
-        .env("PATH", path)
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    Some(
-        output
-            .stdout
-            .split(|byte| *byte == 0)
+/// quando o git não consegue comparar os dois, como num commit que não existe mais. Roda pelo
+/// executor do crate, com o ambiente `env`.
+pub fn changed_paths(
+    env: &[(OsString, OsString)],
+    root: &Path,
+    from: &str,
+    to: &str,
+) -> Option<HashSet<String>> {
+    let ran = crate::git::run(
+        env,
+        root,
+        &["diff", "--name-only", "--no-renames", "-z", from, to, "--"],
+    );
+    ran.success.then(|| {
+        ran.stdout
+            .split('\0')
             .filter(|name| !name.is_empty())
-            .map(|name| String::from_utf8_lossy(name).into_owned())
-            .collect(),
-    )
+            .map(str::to_owned)
+            .collect()
+    })
 }

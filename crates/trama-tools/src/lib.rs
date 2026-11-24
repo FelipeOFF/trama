@@ -32,7 +32,7 @@ pub mod terminal;
 mod walk;
 mod write_file;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -82,6 +82,15 @@ pub struct Context {
     pub redactions: Redactions,
     /// Cancelado quando o turno é cancelado com a chamada rodando.
     pub cancel: CancellationToken,
+}
+
+/// As pastas reais em que a thread trabalha: os membros, num workspace virtual, ou a raiz.
+pub fn roots<'a>(root: &'a Path, members: &'a [path::Member]) -> Vec<&'a Path> {
+    if members.is_empty() {
+        vec![root]
+    } else {
+        members.iter().map(|member| member.root.as_path()).collect()
+    }
 }
 
 /// O que a tool devolve ao modelo.

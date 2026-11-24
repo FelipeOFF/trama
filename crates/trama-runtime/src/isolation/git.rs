@@ -1,84 +1,17 @@
 //! O git dos checkouts isolados (ADR 0008): o worktree da thread, o merge de volta e o que a
 //! pessoa precisa saber deles.
 //!
-//! O git roda com o ambiente do processo, sem as credenciais dos providers nem as variáveis
-//! `GIT_*` que um hook do git em volta do Trama deixaria, e com a pasta home do runtime, de onde
-//! saem a identidade e a config da pessoa. Nada pede senha.
+//! O git roda pelo executor do crate, [`crate::git`], com a pasta home do runtime, de onde saem a
+//! identidade e a config da pessoa.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 
-use trama_llm::credentials::credential_env_vars;
+pub use crate::git::{environment, run};
 
 /// O `.gitignore` que o marcador do checkout cria em `.trama/`: uma mudança só dele não é trabalho
 /// da pessoa.
 const MARKER_IGNORE: &str = ".trama/.gitignore";
-
-/// O que um comando do git devolveu.
-#[derive(Debug, Clone)]
-pub struct Ran {
-    pub success: bool,
-    pub stdout: String,
-    pub stderr: String,
-}
-
-impl Ran {
-    /// O stdout sem o fim de linha, quando o comando deu certo.
-    pub fn text(&self) -> Option<String> {
-        self.success.then(|| self.stdout.trim().to_owned())
-    }
-
-    /// Por que o comando falhou, para a pessoa.
-    pub fn reason(&self) -> String {
-        let stderr = self.stderr.trim();
-        if stderr.is_empty() {
-            self.stdout.trim().to_owned()
-        } else {
-            stderr.to_owned()
-        }
-    }
-}
-
-/// O ambiente do git: o do processo, sem credenciais nem `GIT_*`, com a pasta home do runtime.
-pub fn environment(home: Option<&Path>) -> Vec<(OsString, OsString)> {
-    let mut env: Vec<(OsString, OsString)> = std::env::vars_os()
-        .filter(|(name, _)| {
-            let text = name.to_string_lossy();
-            !text.starts_with("GIT_") && !credential_env_vars().any(|var| text == var)
-        })
-        .filter(|(name, _)| home.is_none() || (name != "HOME" && name != "XDG_CONFIG_HOME"))
-        .collect();
-    if let Some(home) = home {
-        env.push(("HOME".into(), home.as_os_str().to_owned()));
-    }
-    env.push(("GIT_TERMINAL_PROMPT".into(), "0".into()));
-    env
-}
-
-/// Roda o git em `dir`. Um git que nem sobe vira uma falha com o motivo.
-pub fn run(env: &[(OsString, OsString)], dir: &Path, args: &[&str]) -> Ran {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .env_clear()
-        .envs(env.iter().map(|(name, value)| (name, value)))
-        .stdin(Stdio::null())
-        .output();
-    match output {
-        Ok(output) => Ran {
-            success: output.status.success(),
-            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-        },
-        Err(error) => Ran {
-            success: false,
-            stdout: String::new(),
-            stderr: format!("o git não rodou: {error}"),
-        },
-    }
-}
 
 /// Os caminhos com mudança não commitada no repositório em `dir`, inclusive os novos, fora o
 /// `.gitignore` do marcador do checkout.

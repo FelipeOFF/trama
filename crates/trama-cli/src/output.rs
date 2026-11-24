@@ -652,7 +652,7 @@ fn checkout_threads(threads: &[CheckoutThread]) -> String {
                 .title
                 .as_deref()
                 .map_or_else(|| "sem título".to_owned(), |title| format!("\"{title}\""));
-            let id = thread.thread.to_string();
+            let id = thread.thread.short();
             let remotes: Vec<String> = thread
                 .remotes
                 .iter()
@@ -663,7 +663,7 @@ fn checkout_threads(threads: &[CheckoutThread]) -> String {
             } else {
                 format!(" em {}", remotes.join(" e "))
             };
-            format!("{title} ({}){place}", &id[..8])
+            format!("{title} ({id}){place}")
         })
         .collect();
     let mut line = format!(
