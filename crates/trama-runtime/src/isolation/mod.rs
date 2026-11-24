@@ -46,6 +46,8 @@ pub const ISOLATED_CHECKOUT_DIR_SETTING: &str = "workspace.isolated_checkout_dir
 pub const ISOLATED_IDLE_DAYS_SETTING: &str = "workspace.isolated_idle_days";
 /// A setting da branch de partida de cada repositório.
 pub const STARTING_BRANCH_SETTING: &str = "git.starting_branch";
+/// A setting do prazo do prepare de cada peça da cópia.
+pub const PREPARE_TIMEOUT_SETTING: &str = "workspace.prepare_timeout_secs";
 /// A setting das tools que rodam sem pedir confirmação.
 pub const PERMISSIONS_ALLOW_SETTING: &str = "permissions.allow";
 /// O mínimo de GiB livres, do monitor da máquina, abaixo do qual a thread fica em `local`.
@@ -78,6 +80,8 @@ struct IsolationSettings {
     idle_days: u64,
     starting: BTreeMap<String, String>,
     disk_min_gib: f64,
+    /// Quanto o prepare de uma peça pode rodar antes de ser interrompido.
+    prepare_timeout: std::time::Duration,
 }
 
 impl IsolationSettings {
@@ -94,6 +98,9 @@ impl IsolationSettings {
                 .filter_map(|(repository, branch)| Some((repository, branch?)))
                 .collect(),
             disk_min_gib: settings.get::<f64>(DISK_MIN_SETTING)?.unwrap_or(20.0),
+            prepare_timeout: std::time::Duration::from_secs(
+                settings.get(PREPARE_TIMEOUT_SETTING)?.unwrap_or(600),
+            ),
         })
     }
 }

@@ -1282,3 +1282,102 @@ async fn the_prune_and_the_delete_leave_the_copy_of_a_thread_with_a_turn_working
     let isolation = scene.env.runtime.thread_isolation(thread).await.unwrap();
     assert!(isolation.is_some_and(|isolation| isolation.is_live()));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_prepare_past_its_timeout_is_killed_with_a_notice_and_the_copy_stays() {
+    let scene = Scene::new(json!({ "workspace": { "prepare_timeout_secs": 1 } })).await;
+    repository(&scene.project());
+    let prepare = scene.project().join(".trama/prepare");
+    fs::create_dir_all(prepare.parent().unwrap()).unwrap();
+    fs::write(&prepare, "#!/bin/sh\nexec sleep 300\n").unwrap();
+    fs::set_permissions(&prepare, fs::Permissions::from_mode(0o755)).unwrap();
+    git(&scene.project(), &["add", ".trama/prepare"]);
+    git(&scene.project(), &["commit", "-q", "-m", "prepare"]);
+    scene.server.reply(done());
+    let (thread, _) = scene.run(Prompt::text("oi")).await;
+
+    let isolated = scene.env.runtime.isolate_thread(thread).await.unwrap();
+
+    assert!(
+        isolated
+            .notices
+            .iter()
+            .any(|notice| notice.contains("passou de 1 s e foi interrompido")),
+        "{:?}",
+        isolated.notices
+    );
+    assert!(
+        isolated.isolation.is_some(),
+        "o prepare interrompido só avisa"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn isolating_again_merges_only_the_pieces_of_the_new_copy() {
+    let scene = Scene::new(json!({})).await;
+    let base = fs::canonicalize(scene.env.dir.path()).unwrap();
+    let trama = base.join("Projects/trama");
+    repository(&trama);
+    let api = base.join("work/api");
+    fs::create_dir_all(&api).unwrap();
+    fs::write(api.join("b.txt"), "b\n").unwrap();
+    let created = scene
+        .env
+        .runtime
+        .create_virtual_workspace(
+            "tudo",
+            &[
+                ("trama".to_owned(), trama.clone()),
+                ("api".to_owned(), api.clone()),
+            ],
+        )
+        .await
+        .unwrap();
+    let opened = scene.env.runtime.open_workspace(&trama).await.unwrap();
+    scene.server.reply(done());
+    let handle = scene
+        .env
+        .runtime
+        .start_thread_with_primary(
+            opened.virtual_root.unwrap(),
+            Some(opened.opened.checkout.id),
+            Prompt::text("oi"),
+        )
+        .await
+        .unwrap();
+    let thread = handle.thread();
+    finish(handle).await;
+    let first = scene.env.runtime.isolate_thread(thread).await.unwrap();
+    assert_eq!(first.isolation.unwrap().pieces.len(), 2);
+    scene.env.runtime.archive_thread(thread).await.unwrap();
+    fs::write(
+        &created.settings,
+        json!({ "workspace": { "members": { "trama": trama.display().to_string() } } }).to_string(),
+    )
+    .unwrap();
+    scene.env.runtime.open_workspace(&trama).await.unwrap();
+
+    let again = scene.env.runtime.isolate_thread(thread).await.unwrap();
+    let report = scene.env.runtime.merge_thread(thread).await.unwrap();
+
+    let live: Vec<&str> = again
+        .isolation
+        .as_ref()
+        .unwrap()
+        .pieces
+        .iter()
+        .filter(|piece| piece.removed_at.is_none())
+        .map(|piece| piece.label.as_str())
+        .collect();
+    assert_eq!(live, ["trama"]);
+    let merged: Vec<&str> = report
+        .pieces
+        .iter()
+        .map(|piece| piece.label.as_str())
+        .collect();
+    assert_eq!(
+        merged,
+        ["trama"],
+        "a peça recolhida da cópia de antes fica de fora"
+    );
+}

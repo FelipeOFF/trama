@@ -8,6 +8,7 @@ use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use serde_json::Map;
 use tokio::sync::mpsc;
@@ -16,7 +17,10 @@ use trama_db::{Db, DbError, Isolation, IsolationKind, NewPiece};
 use trama_hooks::Firing;
 use trama_llm::CancellationToken;
 
-use super::{CheckoutDir, IsolationSettings, existing_ancestor, git, slug};
+use super::{
+    CheckoutDir, IsolationSettings, PREPARE_TIMEOUT_SETTING as PREPARE_TIMEOUT, existing_ancestor,
+    git, slug,
+};
 use crate::runtime::Inner;
 use crate::{RuntimeError, TurnEvent};
 
@@ -124,7 +128,15 @@ pub async fn create(
             return Ok(None);
         }
     };
-    let ready = prepare_all(inner, thread, &plan, &made, &env, events).await;
+    let ready = prepare_all(
+        inner,
+        thread,
+        (&plan, settings.prepare_timeout),
+        &made,
+        &env,
+        events,
+    )
+    .await;
     if let Err(reason) = ready {
         undo(inner, &plan, &made, &env).await;
         plan.release();
@@ -573,17 +585,13 @@ fn left_behind(origin: &Path, paths: &[String]) -> String {
 async fn prepare_all(
     inner: &Arc<Inner>,
     thread: ThreadId,
-    plan: &Plan,
+    (plan, timeout): (&Plan, Duration),
     made: &[NewPiece],
     env: &[(OsString, OsString)],
     events: &mpsc::UnboundedSender<TurnEvent>,
 ) -> Result<(), String> {
     for piece in made {
-        let (dir, env) = (piece.root.clone(), env.to_vec());
-        let failed = tokio::task::spawn_blocking(move || prepare(&dir, &env))
-            .await
-            .unwrap_or_else(|error| Some(error.to_string()));
-        if let Some(reason) = failed {
+        if let Some(reason) = prepare(&piece.root, env, timeout).await {
             let _ = events.send(TurnEvent::IsolationNotice {
                 notice: format!(
                     "o prepare do checkout isolado falhou em {}: {reason}",
@@ -643,21 +651,34 @@ async fn workspace_root(inner: &Inner, made: &[NewPiece]) -> Option<PathBuf> {
         .flatten()
 }
 
-/// Roda o primeiro prepare script que a peça tem, na pasta dela; devolve por que falhou.
-fn prepare(dir: &Path, env: &[(OsString, OsString)]) -> Option<String> {
+/// Roda o primeiro prepare script que a peça tem, na pasta dela; devolve por que falhou. Passado
+/// o `timeout` (`workspace.prepare_timeout_secs`), o prepare é morto, e o motivo diz isso.
+async fn prepare(dir: &Path, env: &[(OsString, OsString)], timeout: Duration) -> Option<String> {
     let script = PREPARE
         .iter()
         .map(|relative| dir.join(relative))
         .find(|path| std::fs::symlink_metadata(path).is_ok())?;
-    let output = std::process::Command::new(&script)
+    let child = tokio::process::Command::new(&script)
         .current_dir(dir)
         .env_clear()
         .envs(env.iter().map(|(name, value)| (name, value)))
         .stdin(std::process::Stdio::null())
-        .output();
-    match output {
-        Ok(output) if output.status.success() => None,
-        Ok(output) => {
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn();
+    let child = match child {
+        Ok(child) => child,
+        Err(error) => return Some(error.to_string()),
+    };
+    // Sem resposta no prazo, o futuro sai de cena e o `kill_on_drop` mata o prepare.
+    match tokio::time::timeout(timeout, child.wait_with_output()).await {
+        Err(_) => Some(format!(
+            "passou de {} s e foi interrompido (`{PREPARE_TIMEOUT}`)",
+            timeout.as_secs()
+        )),
+        Ok(Ok(output)) if output.status.success() => None,
+        Ok(Ok(output)) => {
             let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
             Some(if stderr.is_empty() {
                 format!("saiu com {}", output.status)
@@ -665,7 +686,7 @@ fn prepare(dir: &Path, env: &[(OsString, OsString)]) -> Option<String> {
                 stderr
             })
         }
-        Err(error) => Some(error.to_string()),
+        Ok(Err(error)) => Some(error.to_string()),
     }
 }
 

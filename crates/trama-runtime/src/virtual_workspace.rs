@@ -127,6 +127,13 @@ pub async fn sync(
         .await?;
     if let Some(listed) = listed {
         link(root, &listed);
+        let accepted: Vec<(String, PathBuf)> = listed
+            .iter()
+            .map(|member| (member.alias.clone(), member.root.clone()))
+            .collect();
+        if let Err(error) = trama_extensions::claude_code::write_members(root, &accepted) {
+            tracing::warn!(%error, root = %root.display(), "virtual workspace members not written");
+        }
     }
     Ok(warnings)
 }

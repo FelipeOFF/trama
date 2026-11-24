@@ -249,7 +249,13 @@ pub async fn merge(
     let env = git::environment(inner.home.as_deref());
     let origins = super::teardown::origins(inner, &isolation).await?;
     let mut pieces = Vec::new();
+    // Numa cópia viva, as peças recolhidas de uma cópia de antes ficam de fora: o merge leva só a
+    // cópia de agora. Numa cópia recolhida, as peças guardam o trabalho, e o merge as leva.
+    let live = isolation.is_live();
     for (piece, origin) in isolation.pieces.into_iter().zip(origins) {
+        if live && piece.removed_at.is_some() {
+            continue;
+        }
         let outcome = match piece.kind {
             IsolationKind::Git => git_piece(&piece, &origin, &env).await,
             IsolationKind::Timeline => {

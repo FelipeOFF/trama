@@ -61,20 +61,21 @@ async fn run_in_a_member_opens_the_virtual_workspace_with_the_member_as_primary(
     let (trama, api) = members(&cli);
     create(&cli, &server, &trama, &api).await;
 
-    let whole = output(cli.trama(&server).current_dir(&api).args(["run", "Oi"])).await;
+    // O principal é o `trama`, que não é o primeiro pelo apelido: o padrão sem principal gravado
+    // seria o `api`, e o teste distingue os dois.
+    let whole = output(cli.trama(&server).current_dir(&trama).args(["run", "Oi"])).await;
     let here = output(
         cli.trama(&server)
-            .current_dir(&trama)
+            .current_dir(&api)
             .args(["run", "--only-here", "Oi"]),
     )
     .await;
-    let again =
-        output(
-            cli.trama(&server)
-                .current_dir(&trama)
-                .args(["run", "--continue", "De novo"]),
-        )
-        .await;
+    let again = output(
+        cli.trama(&server)
+            .current_dir(&api)
+            .args(["run", "--continue", "De novo"]),
+    )
+    .await;
 
     for run in [&whole, &here, &again] {
         assert_eq!(run.status.code(), Some(0), "{}", stderr(run));
@@ -92,7 +93,13 @@ async fn run_in_a_member_opens_the_virtual_workspace_with_the_member_as_primary(
         .collect();
     assert_eq!(at_root.len(), 1);
     let scope = db.thread_scope(at_root[0].id).unwrap();
-    assert_eq!(scope.primary().unwrap().checkout, api_member.checkout);
+    assert_eq!(
+        scope.primary,
+        Some(trama_member.checkout),
+        "o principal fica gravado"
+    );
+    assert_eq!(scope.primary().unwrap().checkout, trama_member.checkout);
+    assert_ne!(scope.members[0].checkout, trama_member.checkout);
     assert_eq!(scope.members.len(), 2);
     let transcript = db.load_transcript(at_root[0].id).unwrap();
     assert_eq!(transcript.turns.len(), 2);
@@ -100,5 +107,5 @@ async fn run_in_a_member_opens_the_virtual_workspace_with_the_member_as_primary(
         .iter()
         .find(|thread| thread.id != at_root[0].id)
         .unwrap();
-    assert_eq!(only.checkout_id, trama_member.checkout);
+    assert_eq!(only.checkout_id, api_member.checkout);
 }

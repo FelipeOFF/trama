@@ -73,6 +73,12 @@
           "default": 14,
           "description": "Depois de quantos dias sem turno o checkout isolado de uma thread conta como fora de uso, e o `trama checkout prune` o apaga, como o de uma thread arquivada ou apagada. Um checkout com trabalho não mesclado só sai com `--discard`. Vale no próximo `prune`."
         },
+        "prepare_timeout_secs": {
+          "type": ["integer", "null"],
+          "minimum": 1,
+          "default": 600,
+          "description": "Quantos segundos o `.trama/prepare` (ou o `.agents/prepare`) de cada peça de um checkout isolado pode rodar. Passado o prazo, o prepare é morto, a pessoa recebe um aviso, e a cópia continua, como num prepare que falha. Vale na próxima cópia."
+        },
         "members": {
           "type": ["object", "null"],
           "x-scope": "workspace",

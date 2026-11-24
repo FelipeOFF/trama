@@ -118,35 +118,38 @@ pub fn checkouts(checkout: &Path) -> Vec<PathBuf> {
     )
 }
 
+/// O arquivo em que o runtime deixa, na raiz de um workspace virtual, os membros que ele aceitou,
+/// pelo apelido. Só a raiz de um workspace virtual tem esse arquivo.
+pub const MEMBERS_FILE: &str = ".trama/members.json";
+
 /// Os membros, apelido e pasta, quando `root` é a raiz de um workspace virtual; `None` num
 /// checkout comum.
 ///
-/// A raiz de um workspace virtual é a pasta gerenciada `workspaces/<id>` da instância, que o
-/// Trama mantém com um link por membro, com o apelido: os links são os membros.
+/// A lista vem do runtime: os membros que ele aceitou, gravados por [`write_members`] na raiz a
+/// cada sincronização, e não do nome da pasta nem dos links dela.
 pub fn members(root: &Path) -> Option<Vec<(String, PathBuf)>> {
-    let managed = root
-        .parent()
-        .and_then(Path::file_name)
-        .is_some_and(|name| name == "workspaces")
-        && root
-            .file_name()
-            .and_then(|name| name.to_str())
-            .is_some_and(|name| name.len() == 36 && name.matches('-').count() == 4);
-    if !managed {
-        return None;
-    }
-    let mut members: Vec<(String, PathBuf)> = std::fs::read_dir(root)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|entry| {
-            let target = std::fs::read_link(entry.path()).ok()?;
-            let alias = entry.file_name().into_string().ok()?;
-            target.is_dir().then_some((alias, target))
-        })
+    let text = std::fs::read_to_string(root.join(MEMBERS_FILE)).ok()?;
+    let listed: serde_json::Map<String, Value> = serde_json::from_str(&text).ok()?;
+    Some(
+        listed
+            .into_iter()
+            .filter_map(|(alias, path)| Some((alias, PathBuf::from(path.as_str()?))))
+            .collect(),
+    )
+}
+
+/// Grava na raiz de um workspace virtual os membros aceitos, pelo apelido, para [`members`].
+pub fn write_members(root: &Path, members: &[(String, PathBuf)]) -> std::io::Result<()> {
+    let listed: serde_json::Map<String, Value> = members
+        .iter()
+        .map(|(alias, path)| (alias.clone(), Value::String(path.display().to_string())))
         .collect();
-    members.sort();
-    Some(members)
+    let file = root.join(MEMBERS_FILE);
+    if let Some(parent) = file.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let bytes = serde_json::to_vec_pretty(&Value::Object(listed)).map_err(std::io::Error::other)?;
+    std::fs::write(file, bytes)
 }
 
 /// As chaves que o Trama lê dos arquivos de settings do Claude Code; o do usuário também tem o

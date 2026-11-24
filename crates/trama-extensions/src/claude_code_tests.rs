@@ -6,7 +6,7 @@ use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::PathBuf;
 
-use super::ClaudeFile;
+use super::{ClaudeFile, write_members};
 use crate::Homes;
 
 const ID: &str = "0f1e2d3c-4b5a-6978-8a9b-0c1d2e3f4a5b";
@@ -20,8 +20,14 @@ fn the_root_of_a_virtual_workspace_reads_the_claude_files_of_each_member_by_alia
     for folder in [&root, &trama, &api] {
         fs::create_dir_all(folder).unwrap();
     }
-    symlink(&trama, root.join("trama")).unwrap();
-    symlink(&api, root.join("api")).unwrap();
+    write_members(
+        &root,
+        &[
+            ("api".to_owned(), api.clone()),
+            ("trama".to_owned(), trama.clone()),
+        ],
+    )
+    .unwrap();
     let homes = Homes::new(base.join("home"));
 
     let settings = ClaudeFile::settings(None, Some(&root));
@@ -46,9 +52,13 @@ fn the_root_of_a_virtual_workspace_reads_the_claude_files_of_each_member_by_alia
 }
 
 #[test]
-fn an_ordinary_checkout_reads_only_its_own_files_even_with_links_in_it() {
+fn an_ordinary_checkout_reads_only_its_own_files_even_named_and_linked_like_a_virtual_root() {
     let dir = tempfile::tempdir().unwrap();
-    let root = fs::canonicalize(dir.path()).unwrap().join("projeto");
+    // O nome e os links de uma raiz virtual não bastam: a lista vem do runtime.
+    let root = fs::canonicalize(dir.path())
+        .unwrap()
+        .join("workspaces")
+        .join(ID);
     let other = dir.path().join("outro");
     fs::create_dir_all(&root).unwrap();
     fs::create_dir_all(&other).unwrap();
