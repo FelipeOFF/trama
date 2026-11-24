@@ -79,8 +79,6 @@ pub struct TurnContext {
     pub round: Arc<AtomicU32>,
     /// O registro do turno no monitor da máquina, com o aviso que o agente ainda não recebeu.
     pub machine: Arc<MachineWatch>,
-    /// Se a thread trabalha num checkout isolado, que leva a tool `merge_checkout` (K11).
-    pub isolated: bool,
     /// As pastas que a thread varre e a base das edições externas dela (#128).
     pub external_edits: Arc<crate::external_edits::ExternalEdits>,
 }

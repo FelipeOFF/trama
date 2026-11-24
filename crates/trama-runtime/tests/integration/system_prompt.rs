@@ -56,7 +56,8 @@ async fn the_system_prompt_has_the_base_the_model_the_checkout_the_settings_and_
             "## Model\n\n\
              This turn runs on the model `claude-opus-5-5` from the provider `anthropic`.\n\n\
              ## Checkout\n\n\
-             You work in the checkout at `{root}`. Relative paths are relative to it.\n\n\
+             You work in a checkout. Relative paths are relative to its root, where the \
+             terminal starts.\n\n\
              There is no git repository in the checkout.\n\n\
              ## Settings\n\n\
              The person's Trama settings are in these JSON files:\n\
@@ -213,12 +214,12 @@ async fn project_rules_are_the_first_nonempty_file_of_each_repository_after_the_
     finish(env.start("Oi").await).await;
 
     let system = system(&server, 0);
-    let root = canonical(&dir);
     assert_eq!(
         checkout(&system),
-        format!(
+        String::from(
             "## Checkout\n\n\
-             You work in the checkout at `{root}`. Relative paths are relative to it.\n\n\
+             You work in a checkout. Relative paths are relative to its root, where the \
+             terminal starts.\n\n\
              The git repositories in the checkout are:\n\
              - `api`\n\
              - `web`"
@@ -257,12 +258,12 @@ async fn a_thread_in_a_repository_checkout_reads_the_rules_of_that_repository_on
     finish(handle).await;
 
     let system = system(&server, 0);
-    let root = canonical(&dir.join("api"));
     assert_eq!(
         checkout(&system),
-        format!(
+        String::from(
             "## Checkout\n\n\
-             You work in the checkout at `{root}`. Relative paths are relative to it.\n\n\
+             You work in a checkout. Relative paths are relative to its root, where the \
+             terminal starts.\n\n\
              The git repositories in the checkout are:\n\
              - `.`"
         )
@@ -358,12 +359,12 @@ async fn a_repository_whose_folder_is_gone_is_left_out() {
     finish(handle).await;
 
     let system = system(&server, 0);
-    let root = canonical(&dir);
     assert_eq!(
         checkout(&system),
-        format!(
+        String::from(
             "## Checkout\n\n\
-             You work in the checkout at `{root}`. Relative paths are relative to it.\n\n\
+             You work in a checkout. Relative paths are relative to its root, where the \
+             terminal starts.\n\n\
              The git repositories in the checkout are:\n\
              - `api`"
         )

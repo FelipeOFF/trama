@@ -125,7 +125,8 @@ async fn a_tool_call_runs_and_the_next_round_sends_the_result_until_the_model_st
             "fetch",
             "edit_file",
             "terminal",
-            "trama_settings"
+            "trama_settings",
+            "merge_checkout"
         ]
     );
     assert_eq!(

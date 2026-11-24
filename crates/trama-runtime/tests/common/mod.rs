@@ -93,6 +93,29 @@ pub fn tool_use_block(index: usize, id: &str, name: &str, input: &Value) -> Stri
     ) + &anthropic::block_stop(index)
 }
 
+/// As mensagens do request sem os marcadores de cache, que andam entre os requests.
+pub fn without_cache(body: &Value) -> Vec<Value> {
+    fn strip(value: &Value) -> Value {
+        match value {
+            Value::Object(fields) => Value::Object(
+                fields
+                    .iter()
+                    .filter(|(key, _)| *key != "cache_control")
+                    .map(|(key, value)| (key.clone(), strip(value)))
+                    .collect(),
+            ),
+            Value::Array(items) => Value::Array(items.iter().map(strip).collect()),
+            other => other.clone(),
+        }
+    }
+    body["messages"]
+        .as_array()
+        .expect("o corpo do request tem as mensagens")
+        .iter()
+        .map(strip)
+        .collect()
+}
+
 /// O texto do `system` de um corpo da Messages API, em texto ou em blocos, como com o cache do
 /// prompt.
 pub fn system_text(body: &Value) -> Option<String> {

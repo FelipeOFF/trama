@@ -12,10 +12,10 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use common::anthropic::{message_end, message_start, text_block};
+use common::anthropic::{compaction_block, message_end, message_start, text_block};
 use common::fakes::{self, Fakes, HOST_KEY};
 use common::machine::FakeMachine;
-use common::{Env, Reply, TestServer, finish, system_text, tool_use_block};
+use common::{Env, Reply, TestServer, finish, system_text, tool_use_block, without_cache};
 use serde_json::{Value, json};
 use trama_core::{CheckoutId, ThreadId};
 use trama_runtime::environments::{EnvironmentName, HostKey};
@@ -230,7 +230,11 @@ async fn in_a_git_repository_the_thread_works_in_a_worktree_and_the_merge_brings
 
     let copy = scene.copy(thread).await;
     let branch = git(&copy, &["symbolic-ref", "--short", "HEAD"]);
-    assert!(branch.trim().starts_with("trama/thread-"), "{branch}");
+    assert_eq!(
+        branch.trim(),
+        "trama/mude-e-commite",
+        "a thread nova ainda sem título dá à branch o começo do prompt (K16)"
+    );
     assert!(copy.join(".git").is_file(), "a cópia é um git worktree");
     assert!(!copy.join("rascunho.txt").exists());
     assert!(
@@ -743,7 +747,7 @@ async fn with_little_disk_the_new_thread_stays_local_with_a_notice() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_thread_that_cites_an_environment_stays_local_and_warns() {
+async fn a_thread_that_cites_a_remote_environment_stays_isolated_and_is_told_the_remote_is_not() {
     let server = TestServer::start().await;
     let dir = tempfile::tempdir().unwrap();
     let fakes = Fakes::install(dir.path());
@@ -785,22 +789,27 @@ async fn a_thread_that_cites_an_environment_stays_local_and_warns() {
         .await
         .unwrap();
     let thread = handle.thread();
-    let (events, _) = finish(handle).await;
+    finish(handle).await;
 
+    let isolation = env
+        .runtime
+        .thread_isolation(thread)
+        .await
+        .unwrap()
+        .expect("a thread continua isolada com um ambiente remoto citado (K14)");
+    assert!(isolation.is_live());
+    let request = server
+        .requests()
+        .into_iter()
+        .filter(|request| request.method == "POST" && request.path == "/v1/messages")
+        .rfind(|request| !common::server::is_title_request(request))
+        .unwrap()
+        .json()
+        .to_string();
+    assert!(request.contains("<isolated-checkout>"), "{request}");
     assert!(
-        env.runtime
-            .thread_isolation(thread)
-            .await
-            .unwrap()
-            .is_none(),
-        "um ambiente citado que não é a máquina local não é isolado (K14)"
-    );
-    assert!(!env.instance().join("checkouts").exists());
-    assert!(
-        notices(&events)
-            .iter()
-            .any(|notice| notice.contains("não é isolado")),
-        "{events:?}"
+        request.contains("a remote environment is not isolated"),
+        "{request}"
     );
 }
 
@@ -1147,4 +1156,82 @@ async fn the_prune_removes_the_copy_of_an_archived_thread() {
     assert_eq!(pruned[0].reason, "a thread está arquivada");
     assert!(pruned[0].removed);
     assert!(!copy.exists());
+}
+
+/// Quantas vezes o bloco `<isolated-checkout>` aparece no request.
+fn isolation_blocks(body: &Value) -> usize {
+    body.to_string().matches("<isolated-checkout>").count()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn isolating_later_keeps_the_cache_prefix_and_the_block_comes_back_after_a_compaction() {
+    let scene = Scene::new(json!({})).await;
+    repository(&scene.project());
+    scene.server.reply(done());
+    let (thread, _) = scene.run(Prompt::text("oi")).await;
+    scene.env.runtime.isolate_thread(thread).await.unwrap();
+    scene.server.reply(Reply::sse(
+        message_start("msg_1", 10)
+            + &compaction_block(0, Some("Resumo da conversa."))
+            + &tool_use_block(1, "toolu_1", "read_file", &json!({ "path": "a.txt" }))
+            + &message_end("tool_use", 5),
+    ));
+    scene.server.reply(done());
+
+    let handle = scene
+        .env
+        .runtime
+        .prompt_thread(thread, Prompt::text("de novo"))
+        .await
+        .unwrap()
+        .started()
+        .unwrap();
+    finish(handle).await;
+
+    let requests = scene.requests();
+    assert_eq!(requests.len(), 3, "{requests:?}");
+    assert_eq!(
+        system_text(&requests[0]),
+        system_text(&requests[1]),
+        "isolar a thread não muda o system prompt (ADR 0007)"
+    );
+    assert_eq!(
+        requests[0]["tools"], requests[1]["tools"],
+        "a merge_checkout fica na lista antes e depois de isolar"
+    );
+    let (before, after) = (without_cache(&requests[0]), without_cache(&requests[1]));
+    assert_eq!(
+        after[..before.len()],
+        before[..],
+        "o prefixo do cache fica igual"
+    );
+    let counts: Vec<usize> = requests.iter().map(isolation_blocks).collect();
+    assert_eq!(
+        counts,
+        [0, 1, 1],
+        "o bloco chega na mudança e volta depois da compactação"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_merge_tool_of_a_local_thread_refuses_without_asking() {
+    let scene = Scene::new(json!({})).await;
+    fs::write(scene.project().join("a.txt"), "um\n").unwrap();
+    scene.server.reply(tool_call("merge_checkout", &json!({})));
+    scene.server.reply(done());
+
+    let (_, events) = scene.run(Prompt::text("mescle")).await;
+
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, TurnEvent::Confirmation(_))),
+        "{events:?}"
+    );
+    let requests = scene.requests();
+    let result = requests.last().unwrap().to_string();
+    assert!(
+        result.contains("does not work in an isolated checkout"),
+        "{result}"
+    );
 }

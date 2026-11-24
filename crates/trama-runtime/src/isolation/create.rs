@@ -199,7 +199,6 @@ fn plan(
         workspace_like,
     };
     let (base, managed) = place.base(dir);
-    let base = unique(base);
     let mut pieces = vec![Planned {
         label: String::new(),
         origin,
@@ -267,21 +266,20 @@ struct Place<'a> {
 }
 
 impl Place<'_> {
-    /// A pasta da cópia e, ao lado de um workspace, a pasta oculta `.trama-wt` dele (K10).
+    /// A pasta da cópia e, ao lado de um workspace, a pasta oculta `.trama-wt` dele (K10). Ao
+    /// lado, a pasta do nome curto ganha um sufixo quando outra thread já usa o mesmo nome.
     fn base(&self, dir: CheckoutDir) -> (PathBuf, Option<PathBuf>) {
         let instance = || (self.own.join(self.name), None);
         match dir {
             CheckoutDir::Instance => instance(),
             CheckoutDir::Beside if self.workspace_like => {
                 let managed = self.root.join(BESIDE_DIR);
-                (managed.join(self.slug), Some(managed))
+                (unique(managed.join(self.slug)), Some(managed))
             }
             CheckoutDir::Beside if self.is_root => {
                 self.root.parent().map_or_else(instance, |parent| {
-                    (
-                        parent.join(format!("{}-wt", self.name)).join(self.slug),
-                        None,
-                    )
+                    let beside = parent.join(format!("{}-wt", self.name));
+                    (unique(beside.join(self.slug)), None)
                 })
             }
             CheckoutDir::Beside => self
@@ -289,7 +287,10 @@ impl Place<'_> {
                 .and_then(|root| Some((root, self.root.strip_prefix(root).ok()?)))
                 .map_or_else(instance, |(root, relative)| {
                     let managed = root.join(BESIDE_DIR);
-                    (managed.join(self.slug).join(relative), Some(managed))
+                    (
+                        unique(managed.join(self.slug)).join(relative),
+                        Some(managed),
+                    )
                 }),
         }
     }

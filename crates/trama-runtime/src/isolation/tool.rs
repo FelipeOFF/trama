@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 use trama_core::ThreadId;
+use trama_db::Isolation;
 use trama_llm::ToolDefinition;
 
 use super::{allowed, merge};
@@ -103,13 +104,11 @@ impl PartialEq for ConfirmationPrompt {
 
 impl Eq for ConfirmationPrompt {}
 
-/// As tools do turno com a `merge_checkout` numa thread isolada.
-pub fn offered(tools: Arc<crate::tools::ToolSet>, isolated: bool) -> Arc<crate::tools::ToolSet> {
-    if isolated {
-        Arc::new(tools.plus(vec![Arc::new(MergeCheckout)]))
-    } else {
-        tools
-    }
+/// As tools do turno com a `merge_checkout`, em toda thread: a lista de tools faz parte do
+/// prefixo do cache, e isolar ou recolher a cópia não a muda (ADR 0007). Numa thread que não
+/// está isolada, a tool recusa.
+pub fn offered(tools: Arc<crate::tools::ToolSet>) -> Arc<crate::tools::ToolSet> {
+    Arc::new(tools.plus(vec![Arc::new(MergeCheckout)]))
 }
 
 /// A tool `merge_checkout`.
@@ -119,7 +118,8 @@ impl Tool for MergeCheckout {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: NAME.to_owned(),
-            description: "Merge this thread's isolated checkout back into the original folder. In \
+            description: "Merge this thread's isolated checkout back into the original folder; in \
+                          a thread that does not work in an isolated checkout, it only refuses. In \
                           a git worktree, commit your work on the thread's branch first: the merge \
                           runs `git merge --no-ff` into the original's current branch, and a \
                           conflict stays as git leaves it. In a copy without git, the edits are \
@@ -149,6 +149,27 @@ impl Tool for MergeCheckout {
                     "merge_checkout runs only in a turn of an isolated thread.",
                 );
             };
+            let thread = access.thread;
+            let origin = access
+                .inner
+                .db
+                .run(move |db| {
+                    let isolation = db.isolation(thread)?.filter(Isolation::is_live);
+                    isolation
+                        .map(|isolation| {
+                            db.checkout(isolation.origin).map(|checkout| checkout.root)
+                        })
+                        .transpose()
+                })
+                .await
+                .ok()
+                .flatten();
+            let Some(origin) = origin else {
+                return ToolOutput::error(
+                    "This thread does not work in an isolated checkout, so there is nothing to \
+                     merge: its edits already land in the original folder.",
+                );
+            };
             let allowed = access
                 .inner
                 .live_settings(access.settings_root.as_deref())
@@ -156,24 +177,6 @@ impl Tool for MergeCheckout {
                 .and_then(|settings| allowed(&settings).ok())
                 .unwrap_or_default();
             if !allowed.iter().any(|name| name == NAME) {
-                let thread = access.thread;
-                let origin = access
-                    .inner
-                    .db
-                    .run(move |db| {
-                        let isolation = db.isolation(thread)?;
-                        isolation
-                            .map(|isolation| {
-                                db.checkout(isolation.origin).map(|checkout| checkout.root)
-                            })
-                            .transpose()
-                    })
-                    .await
-                    .ok()
-                    .flatten();
-                let Some(origin) = origin else {
-                    return ToolOutput::error("This thread does not work in an isolated checkout.");
-                };
                 let question = format!(
                     "o agente quer mesclar o checkout isolado da thread em {}",
                     origin.display()

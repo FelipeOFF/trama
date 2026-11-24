@@ -409,15 +409,12 @@ async fn the_instructions_skills_and_env_files_of_each_member_hold_in_the_thread
     assert!(prompt.contains("Regra da api."), "{prompt}");
     assert!(prompt.contains("<name>deploy</name>"), "{prompt}");
     assert!(
-        prompt.contains(&format!(
-            "- `trama/` is `{}`, a git repository, the primary member",
-            members.trama.display()
-        )),
+        prompt.contains("- `trama/`, a git repository, the primary member\n- `api/`\n"),
         "{prompt}"
     );
     assert!(
-        prompt.contains(&format!("- `api/` is `{}`", members.api.display())),
-        "{prompt}"
+        !prompt.contains(&members.trama.display().to_string()),
+        "o caminho dos membros fica fora do prefixo do cache: {prompt}"
     );
     let answers = answers(&env, thread);
     let (shown, _) = answer(&answers, "env");

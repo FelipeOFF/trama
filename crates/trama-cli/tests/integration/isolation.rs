@@ -236,7 +236,7 @@ async fn in_a_repository_the_list_shows_the_branch_and_a_merge_without_commit_fa
     .await;
 
     let shown = stdout(&listed);
-    assert!(shown.contains("  branch: . → trama/thread-"), "{shown}");
+    assert!(shown.contains("  branch: . → trama/mude"), "{shown}");
     assert!(shown.contains("falta mesclar: nada"), "{shown}");
     let listed: Value = serde_json::from_str(&stdout(&json)).unwrap();
     assert_eq!(listed[0]["branches"][0]["path"], ".");

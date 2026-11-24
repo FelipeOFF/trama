@@ -206,7 +206,7 @@ fn assemble(
         Some(model_section(model)),
         Some(checkout_section(place)),
         Some(settings_section(settings)),
-        rules_section(&place.root, instructions),
+        rules_section(place, instructions),
         mcp,
         Some(format!("## Environment\n\n{ENVIRONMENT}")),
         Some(format!("## External edits\n\n{EXTERNAL_EDITS}")),
@@ -239,10 +239,11 @@ fn checkout_section(place: &Place) -> String {
             repositories.join("\n")
         )
     };
+    // O caminho da pasta fica de fora: ele muda quando a thread é isolada ou a cópia é recolhida,
+    // e a mudança chega pelo bloco `<isolated-checkout>`, sem mexer no prefixo do cache (ADR 0007).
     format!(
-        "## Checkout\n\nYou work in the checkout at `{}`. Relative paths are relative to it.\n\n\
-         {listing}",
-        root.display()
+        "## Checkout\n\nYou work in a checkout. Relative paths are relative to its root, where the \
+         terminal starts.\n\n{listing}"
     )
 }
 
@@ -264,18 +265,14 @@ fn members_section(place: &Place) -> String {
             } else {
                 ""
             };
-            format!(
-                "- `{}/` is `{}`{git}{primary}",
-                member.alias,
-                member.root.display()
-            )
+            format!("- `{}/`{git}{primary}", member.alias)
         })
         .collect();
     let primary = &place.members[0].alias;
     format!(
         "## Checkout\n\nYou work in a virtual workspace that joins folders from different \
          places. Its members, by alias, are:\n{}\n\nIn the file tools, a path starts with a \
-         member alias, as in `{primary}/src/main.rs`, or is an absolute path inside a member; \
+         member alias, as in `{primary}/src/main.rs`; \
          `.` lists the members. The terminal starts in the primary member, `{primary}`, and `cd \
          <alias>` reaches the others.",
         listed.join("\n")
@@ -300,16 +297,21 @@ fn settings_section(files: &[(SettingsScope, PathBuf)]) -> String {
     )
 }
 
-/// As regras pessoais e depois as do projeto, ou nada quando não há nenhuma.
-fn rules_section(root: &Path, instructions: &Instructions) -> Option<String> {
+/// As regras pessoais e depois as do projeto, ou nada quando não há nenhuma. As do projeto vão
+/// pelo caminho relativo à raiz ou, num workspace virtual, pelo apelido do membro, que não mudam
+/// quando a thread é isolada (ADR 0007).
+fn rules_section(place: &Place, instructions: &Instructions) -> Option<String> {
     let personal = instructions
         .personal
         .iter()
         .map(|instruction| tagged("personal", &instruction.path, instruction));
-    let project = instructions
-        .project
-        .iter()
-        .map(|instruction| tagged("project", relative(root, &instruction.path), instruction));
+    let project = instructions.project.iter().map(|instruction| {
+        tagged(
+            "project",
+            &project_path(place, &instruction.path),
+            instruction,
+        )
+    });
     let files: Vec<_> = personal.chain(project).collect();
     if files.is_empty() {
         return None;
@@ -326,6 +328,19 @@ fn tagged(scope: &str, path: &Path, instruction: &Instruction) -> String {
         path.display(),
         instruction.text
     )
+}
+
+/// O caminho de um arquivo do projeto: pelo apelido do membro que o contém, num workspace
+/// virtual, ou relativo à raiz.
+fn project_path<'a>(place: &Place, path: &'a Path) -> Cow<'a, Path> {
+    place
+        .members
+        .iter()
+        .find_map(|member| {
+            let inside = path.strip_prefix(&member.root).ok()?;
+            Some(Cow::Owned(Path::new(&member.alias).join(inside)))
+        })
+        .unwrap_or_else(|| Cow::Borrowed(relative(&place.root, path)))
 }
 
 /// O caminho relativo à raiz, `.` para a própria raiz.

@@ -402,13 +402,8 @@ async fn start(
             Ok((scope, db.workspace_root(workspace)?))
         })
         .await?;
-    // A cópia isolada sem git entra na linha do tempo antes do turno, e a tool de merge só vale
-    // numa thread isolada (K11).
+    // A cópia isolada sem git entra na linha do tempo antes do turno.
     notify_synced(&events, crate::isolation::sync_copies(&inner, thread).await);
-    let isolated = inner
-        .db
-        .run(move |db| Ok(db.isolation(thread)?.is_some_and(|found| found.is_live())))
-        .await?;
     let (members, start) = crate::tools::members_of(&scope);
     let external_edits = external_edits::for_turn(&inner, thread, &scope);
     let folders = scope.roots();
@@ -433,7 +428,7 @@ async fn start(
     let skill_settings = SkillSettings::read(&inner.live_settings(settings_root.as_deref())?)?;
     let window = model.model.context_window;
     let (skills, listing) = skills::for_turn(&inner, &turn, &skill_settings, window).await?;
-    let tools = skills.tools(crate::isolation::tool::offered(tools, isolated));
+    let tools = skills.tools(crate::isolation::tool::offered(tools));
     sections.extend(listing);
     let system = SystemPrompt {
         text: system_prompt::joined(&sections),
@@ -464,7 +459,6 @@ async fn start(
         prompt_cache: None,
         environments: Arc::new(environments),
         round: Arc::default(),
-        isolated,
         external_edits,
     };
     Ok((context, system, settings))

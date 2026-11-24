@@ -380,6 +380,13 @@ impl Runtime {
         let requested = prompt.model().cloned();
         let mode = prompt.checkout();
         let content = prompt.into_content();
+        // A thread nova ainda não tem título: o nome da cópia sai do começo do prompt (K16).
+        let named = self
+            .inner
+            .secrets
+            .redactions()
+            .text(&crate::turn_end::text(&content))
+            .into_owned();
         let place = self
             .inner
             .db
@@ -407,11 +414,6 @@ impl Runtime {
         let target = Target { thread, checkout };
         let hook_model = self.hook_model(thread, &place, &model, Some(&prepared));
         let cited = attached.environments.clone();
-        // Um ambiente citado que não é a máquina local não é isolado (K14): as tools dele rodam
-        // fora da pasta, e a cópia seria uma mentira para o agente.
-        let elsewhere = cited
-            .iter()
-            .any(|environment| matches!(environment, environments::TurnEnvironment::Named(_)));
         let expanded = self
             .incoming(target, &place, provider, attached, &events.0, &hook_model)
             .await?;
@@ -440,10 +442,9 @@ impl Runtime {
         // A cópia nasce com a thread, antes de o turno começar a rodar nela (K14).
         self.start_isolation(
             turn.thread_id,
-            checkout,
-            place.1.as_deref(),
+            (checkout, place.1.as_deref()),
+            &named,
             mode,
-            elsewhere,
             &events.0,
         )
         .await?;
@@ -455,30 +456,19 @@ impl Runtime {
     }
 
     /// Cria a cópia de uma thread nova que nasce isolada (K14), antes de o turno começar a rodar
-    /// nela. Um ambiente citado que não é a máquina local não é isolado: as tools dele rodam fora
-    /// da pasta, e a cópia seria uma mentira para o agente — a thread fica em local, com aviso
-    /// quando o isolamento veio do pedido no prompt.
+    /// nela, com o nome tirado de `named`, o começo do prompt. Um ambiente remoto citado não muda
+    /// nada: as tools dele rodam nele, sem isolamento, e o bloco `<isolated-checkout>` diz isso ao
+    /// agente.
     async fn start_isolation(
         &self,
         thread: ThreadId,
-        checkout: CheckoutId,
-        workspace_root: Option<&Path>,
+        (checkout, workspace_root): (CheckoutId, Option<&Path>),
+        named: &str,
         mode: Option<crate::CheckoutMode>,
-        elsewhere: bool,
         events: &mpsc::UnboundedSender<crate::TurnEvent>,
     ) -> Result<(), RuntimeError> {
-        if elsewhere {
-            if mode == Some(crate::CheckoutMode::Isolated) {
-                let _ = events.send(crate::TurnEvent::IsolationNotice {
-                    notice: "o turno cita um ambiente que não é a máquina local, e um ambiente \
-                             remoto não é isolado: a thread fica em local"
-                        .to_owned(),
-                });
-            }
-            return Ok(());
-        }
         if self.checkout_mode(workspace_root, mode)? == crate::CheckoutMode::Isolated {
-            crate::isolation::create(&self.inner, thread, None, checkout, events).await?;
+            crate::isolation::create(&self.inner, thread, Some(named), checkout, events).await?;
         }
         Ok(())
     }

@@ -15,7 +15,7 @@ use std::process::Command;
 
 use common::agent::{FakeAgent, Script, model_option};
 use common::anthropic::{compaction_block, message_end, message_start, text_block};
-use common::{Env, Reply, TestServer, finish, system_text, tool_use_block};
+use common::{Env, Reply, TestServer, finish, system_text, tool_use_block, without_cache};
 use serde_json::{Value, json};
 use trama_core::{CheckoutId, ThreadId};
 use trama_runtime::{ModelSpec, Prompt, Runtime};
@@ -154,29 +154,6 @@ fn only_block(body: &Value) -> String {
     let texts = block_texts(body);
     assert_eq!(texts.len(), 1, "{body}");
     texts[0].clone()
-}
-
-/// As mensagens do request sem os marcadores de cache, que andam entre os requests.
-fn without_cache(body: &Value) -> Vec<Value> {
-    fn strip(value: &Value) -> Value {
-        match value {
-            Value::Object(fields) => Value::Object(
-                fields
-                    .iter()
-                    .filter(|(key, _)| *key != "cache_control")
-                    .map(|(key, value)| (key.clone(), strip(value)))
-                    .collect(),
-            ),
-            Value::Array(items) => Value::Array(items.iter().map(strip).collect()),
-            other => other.clone(),
-        }
-    }
-    body["messages"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(strip)
-        .collect()
 }
 
 /// Roda o git na pasta, sem as configurações nem o repositório de quem roda os testes.
