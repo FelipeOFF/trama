@@ -50,7 +50,8 @@ impl FakeMachine {
         self.samples.load(Ordering::SeqCst)
     }
 
-    /// As pastas da última amostra.
+    /// As pastas de todas as amostras até agora, sem repetir: uma amostra depois do fim do turno,
+    /// que mede só a instância, não apaga as do turno.
     pub fn folders(&self) -> Vec<PathBuf> {
         self.state.lock().unwrap().folders.clone()
     }
@@ -85,7 +86,11 @@ impl MachineSampler for FakeMachine {
         while state.blocked {
             state = self.released.wait(state).unwrap();
         }
-        state.folders = folders.to_vec();
+        for folder in folders {
+            if !state.folders.contains(folder) {
+                state.folders.push(folder.clone());
+            }
+        }
         let sample = state.sample.clone();
         drop(state);
         self.samples.fetch_add(1, Ordering::SeqCst);

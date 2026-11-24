@@ -1403,3 +1403,50 @@ async fn a_secret_of_the_env_file_at_the_start_of_the_prompt_never_names_the_bra
     assert!(!copy.display().to_string().contains("segredo"));
     assert!(branch.trim().starts_with("trama/redacted"), "{branch}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn archiving_a_thread_with_a_turn_working_in_its_copy_is_refused_and_keeps_it() {
+    let scene = Scene::new(isolated()).await;
+    fs::write(scene.project().join("a.txt"), "um\n").unwrap();
+    scene.server.reply(done());
+    let (thread, _) = scene.run(Prompt::text("oi")).await;
+    let copy = scene.copy(thread).await;
+    let mut other = scene.env.other_connection();
+    let version = other.thread(thread).unwrap().mutation_version;
+    let (turn, _) = other
+        .submit_prompt(
+            thread,
+            common::text_blocks("trabalhe"),
+            trama_core::ModelRef::new("anthropic", "claude-opus-5-5"),
+            version,
+        )
+        .unwrap()
+        .turn()
+        .unwrap();
+    other
+        .claim_turn(
+            turn.id,
+            trama_core::LeaseOwnerId::new(),
+            std::time::Duration::from_secs(30),
+        )
+        .unwrap();
+
+    let archived = scene.env.runtime.archive_thread(thread).await;
+
+    assert!(
+        matches!(
+            archived,
+            Err(RuntimeError::Db(trama_db::DbError::ThreadRunning { .. }))
+        ),
+        "{archived:?}"
+    );
+    assert!(copy.join("a.txt").is_file());
+    assert!(
+        !scene
+            .env
+            .other_connection()
+            .thread(thread)
+            .unwrap()
+            .archived
+    );
+}

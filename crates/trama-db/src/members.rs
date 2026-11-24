@@ -166,6 +166,8 @@ struct Chosen<'a> {
     checkout: CheckoutId,
     seen: &'a Seen,
     repository: Option<RepositoryId>,
+    /// Se o checkout ainda não existe e entra no lote dos novos.
+    new: bool,
 }
 
 /// Recusa o membro cuja pasta se sobrepõe a outro: a de dentro, ou a segunda de duas iguais.
@@ -326,6 +328,18 @@ fn record(
         chosen.extend(member);
         warnings.extend(warning);
     }
+    let new: Vec<NewCheckout<'_>> = chosen
+        .iter()
+        .filter(|chosen| chosen.new)
+        .map(|chosen| NewCheckout {
+            id: chosen.checkout,
+            workspace,
+            root: &chosen.seen.root_text,
+            common: chosen.seen.git_common_dir.as_deref(),
+            workspace_root: false,
+        })
+        .collect();
+    workspaces::insert_checkouts(tx, &new, now)?;
     tx.execute(
         "UPDATE checkouts SET member_alias = NULL WHERE workspace_id = ?1",
         [workspace.as_bytes()],
@@ -384,7 +398,6 @@ fn choose<'a>(
         ))
     };
     let target = &want.probe.target;
-    let workspace = place.workspace;
     match workspaces::decide_among(candidates, &want.probe).0 {
         WorkspaceAvailability::Open { workspace: owner } => {
             let identified = workspaces::identify_in(candidates, &want.probe.target);
@@ -394,9 +407,7 @@ fn choose<'a>(
             workspace: owner,
             checkout_root,
         } => refuse(enclosing(tx, place, owner, &checkout_root)?),
-        WorkspaceAvailability::Create => {
-            Ok((Some(insert(tx, now, workspace, want.alias, target)?), None))
-        }
+        WorkspaceAvailability::Create => Ok((Some(fresh(want.alias, target)), None)),
         WorkspaceAvailability::Unavailable(WorkspaceUnavailable::InsideRepository {
             repository_root,
             ..
@@ -427,11 +438,12 @@ fn open<'a>(
                 checkout: known.checkout.id,
                 seen: target,
                 repository: known.checkout.repository_id,
+                new: false,
             };
             return Ok((Some(chosen), None));
         }
         (true, Identified::New { .. }) => {
-            return Ok((Some(insert(tx, now, workspace, want.alias, target)?), None));
+            return Ok((Some(fresh(want.alias, target)), None));
         }
         (false, Identified::Known(known)) if known.workspace_root => {
             return adopt(tx, now, workspace, owner, &known, want);
@@ -501,6 +513,7 @@ fn adopt<'a>(
             checkout: known.checkout.id,
             seen: target,
             repository,
+            new: false,
         }),
         Some(MemberWarning::Adopted {
             alias: want.alias.to_owned(),
@@ -520,28 +533,15 @@ fn other_workspace(tx: &Transaction<'_>, owner: WorkspaceId) -> Result<MemberRef
     })
 }
 
-/// Registra a pasta como checkout novo do workspace.
-fn insert<'a>(
-    tx: &Transaction<'_>,
-    now: Timestamp,
-    workspace: WorkspaceId,
-    alias: &'a str,
-    seen: &'a Seen,
-) -> Result<Chosen<'a>, DbError> {
-    let checkout = NewCheckout {
-        id: CheckoutId::new(),
-        workspace,
-        root: &seen.root_text,
-        common: seen.git_common_dir.as_deref(),
-        workspace_root: false,
-    };
-    workspaces::insert_checkouts(tx, std::slice::from_ref(&checkout), now)?;
-    Ok(Chosen {
+/// A pasta como checkout novo do workspace, gravado depois, com os outros novos, num lote só.
+fn fresh<'a>(alias: &'a str, seen: &'a Seen) -> Chosen<'a> {
+    Chosen {
         alias,
-        checkout: checkout.id,
+        checkout: CheckoutId::new(),
         seen,
         repository: None,
-    })
+        new: true,
+    }
 }
 
 /// Liga cada membro com git ao repositório dele, com o apelido no lugar do caminho: o que ele já

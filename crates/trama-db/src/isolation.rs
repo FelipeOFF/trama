@@ -404,19 +404,29 @@ impl Db {
     /// Recolhe a cópia no banco: desmonta e apaga o checkout de cada peça, e a thread volta ao
     /// checkout de origem. As peças ficam, recolhidas, com a branch ou a linha do tempo.
     ///
-    /// A conferência e o recolhimento vão na mesma transação: uma thread, ou uma filha dela, com
-    /// um turno aberto de reserva viva trabalha agora na cópia, e nada muda. Devolve se recolheu.
-    pub fn drop_isolation(&mut self, thread: ThreadId) -> Result<bool, DbError> {
+    /// A conferência e o recolhimento vão na mesma transação, e nada muda quando a cópia voltou
+    /// a ser usada desde que quem recolhe a olhou: uma thread, ou uma filha dela, com um turno
+    /// aberto de reserva viva, ou um prompt depois de `seen`, o último que quem recolhe viu, como
+    /// o de um turno que abriu e fechou entre a conferência do que falta mesclar e o recolhimento.
+    /// Devolve se recolheu.
+    pub fn drop_isolation(
+        &mut self,
+        thread: ThreadId,
+        seen: Option<Timestamp>,
+    ) -> Result<bool, DbError> {
         let now = self.now();
         self.write(|tx, clock| {
-            if crate::open_turns::family_working(tx, thread, now)? {
+            let loaded = load_thread(tx, thread)?;
+            if crate::open_turns::family_working(tx, thread, now)?
+                || loaded.last_prompted_at != seen
+            {
                 return Ok(false);
             }
             let Some(isolation) = isolation_of(tx, thread)? else {
                 return Ok(true);
             };
             let now = clock.now().as_millis();
-            let current = load_thread(tx, thread)?.checkout_id;
+            let current = loaded.checkout_id;
             let pieces_checkouts: Vec<CheckoutId> = isolation
                 .pieces
                 .iter()

@@ -403,3 +403,37 @@ fn each_live_turn_comes_with_its_state_and_its_place() {
     assert_eq!(live[0].environments, ["vps"]);
     assert_eq!(live[1].environments, Vec::<String>::new());
 }
+
+#[test]
+fn the_isolated_copy_is_dropped_only_while_nobody_works_in_it_since_it_was_seen() {
+    let mut env = env();
+    let project = env.folder("projeto");
+    let origin = env.checkout(&project);
+    let thread = env.thread(origin, Some("isolada"));
+    let copy = env.folder("copias/isolada");
+    env.db
+        .record_isolation(thread.id, origin, &copy, None, &[])
+        .unwrap();
+    let live = |env: &Env| env.db.isolation(thread.id).unwrap().unwrap().is_live();
+    let turn = env.open(&thread);
+    let seen = env.db.thread(thread.id).unwrap().last_prompted_at;
+
+    assert!(
+        !env.db.drop_isolation(thread.id, seen).unwrap(),
+        "o turno trabalha na cópia"
+    );
+    assert!(live(&env));
+    let version = env.db.thread(thread.id).unwrap().mutation_version;
+    env.db
+        .advance_turn(turn.id, TurnState::Cancelled, None, version)
+        .unwrap();
+    assert!(
+        !env.db.drop_isolation(thread.id, None).unwrap(),
+        "um prompt depois do que quem recolhe viu"
+    );
+    assert!(live(&env));
+
+    assert!(env.db.drop_isolation(thread.id, seen).unwrap());
+    assert!(!live(&env));
+    assert_eq!(env.db.thread(thread.id).unwrap().checkout_id, origin);
+}

@@ -148,30 +148,44 @@ pub async fn sync_copies(inner: &Inner, thread: ThreadId) -> Vec<SyncWarning> {
     let synced = inner
         .db
         .run(move |db| {
-            let Some(isolation) = db.isolation(thread)? else {
-                return Ok(Vec::new());
-            };
-            let mut warnings = Vec::new();
-            for piece in isolation.pieces {
-                if piece.kind == IsolationKind::Timeline
-                    && let Some(checkout) = piece.checkout
-                {
-                    match db.sync_only(checkout) {
-                        Ok(synced) => warnings.extend(synced.warnings),
-                        Err(error) => warnings.push(SyncWarning::RepositorySkipped {
-                            checkout,
-                            reason: error.to_string(),
-                        }),
-                    }
-                }
-            }
-            Ok(warnings)
+            let isolation = db.isolation(thread)?;
+            Ok(sync_in(db, isolation.as_slice()))
         })
         .await;
     synced.unwrap_or_else(|error| {
         tracing::warn!(%error, "the isolated checkout did not sync");
         Vec::new()
     })
+}
+
+/// Como [`sync_copies`], com as cópias já lidas do banco.
+async fn sync_isolations(inner: &Inner, isolations: &[Isolation]) -> Vec<SyncWarning> {
+    let isolations = isolations.to_vec();
+    let synced = inner.db.run(move |db| Ok(sync_in(db, &isolations))).await;
+    synced.unwrap_or_else(|error| {
+        tracing::warn!(%error, "the isolated checkout did not sync");
+        Vec::new()
+    })
+}
+
+/// O sync de cada peça viva sem git das cópias: cada uma é um checkout montado, que o sync traz
+/// para a linha do tempo dele.
+fn sync_in(db: &mut trama_db::Db, isolations: &[Isolation]) -> Vec<SyncWarning> {
+    let mut warnings = Vec::new();
+    let pieces = isolations.iter().flat_map(|isolation| &isolation.pieces);
+    for piece in pieces.filter(|piece| piece.kind == IsolationKind::Timeline) {
+        let Some(checkout) = piece.checkout else {
+            continue;
+        };
+        match db.sync_only(checkout) {
+            Ok(synced) => warnings.extend(synced.warnings),
+            Err(error) => warnings.push(SyncWarning::RepositorySkipped {
+                checkout,
+                reason: error.to_string(),
+            }),
+        }
+    }
+    warnings
 }
 
 /// O trabalho da cópia que ainda não chegou à origem, peça por peça, depois de um sync das peças
@@ -187,9 +201,7 @@ async fn unmerged_all(
     inner: &Inner,
     isolations: &[Isolation],
 ) -> Result<Vec<Unmerged>, RuntimeError> {
-    for isolation in isolations {
-        sync_copies(inner, isolation.thread).await;
-    }
+    sync_isolations(inner, isolations).await;
     let threads: Vec<ThreadId> = isolations
         .iter()
         .map(|isolation| isolation.thread)
@@ -272,14 +284,23 @@ fn git_left(env: &[(OsString, OsString)], piece: &IsolatedPiece, origin: &Path) 
 async fn remove(
     inner: &Arc<Inner>,
     isolation: &Isolation,
-    discard: bool,
+    (discard, seen): (bool, Option<Timestamp>),
 ) -> Result<Vec<String>, RuntimeError> {
     let env = git::environment(inner.home.as_deref());
     let origins = origins(inner, isolation).await?;
     let mut notices = Vec::new();
     if isolation.is_live() {
-        refuse_working(inner, isolation.thread).await?;
-        remove_copy(inner, isolation, discard, (&env, &origins), &mut notices).await?;
+        // Antes do snapshot e do `WorktreeRemove`: o hook não avisa de uma remoção que não vai
+        // acontecer.
+        refuse_working(inner, isolation.thread, seen).await?;
+        remove_copy(
+            inner,
+            isolation,
+            (discard, seen),
+            (&env, &origins),
+            &mut notices,
+        )
+        .await?;
     }
     let left = unmerged(inner, &without_checkouts(isolation)).await?;
     for (piece, origin) in isolation.pieces.iter().zip(&origins) {
@@ -302,18 +323,22 @@ async fn remove(
 async fn remove_copy(
     inner: &Arc<Inner>,
     isolation: &Isolation,
-    discard: bool,
+    (discard, seen): (bool, Option<Timestamp>),
     (env, origins): (&[(OsString, OsString)], &[PathBuf]),
     notices: &mut Vec<String>,
 ) -> Result<(), RuntimeError> {
     let thread = isolation.thread;
-    sync_copies(inner, thread).await;
+    sync_isolations(inner, std::slice::from_ref(isolation)).await;
     if !discard {
         snapshot(isolation, env, notices).await?;
     }
     removing(inner, isolation).await?;
     // A conferência do turno e o recolhimento no banco vão na mesma transação.
-    if !inner.db.run(move |db| db.drop_isolation(thread)).await? {
+    if !inner
+        .db
+        .run(move |db| db.drop_isolation(thread, seen))
+        .await?
+    {
         return Err(working(thread));
     }
     let (pieces, env, root, origins) = (
@@ -343,10 +368,21 @@ fn working(thread: ThreadId) -> RuntimeError {
     })
 }
 
-/// Recusa antes de mexer no disco quando a thread tem um turno aberto de reserva viva; o
-/// recolhimento no banco confere de novo, na mesma transação em que recolhe.
-async fn refuse_working(inner: &Inner, thread: ThreadId) -> Result<(), RuntimeError> {
-    if inner.db.run(move |db| db.thread_working(thread)).await? {
+/// Recusa antes de mexer no disco quando a thread tem um turno aberto de reserva viva ou recebeu
+/// um prompt depois de `seen`, o último que quem recolhe viu; o recolhimento no banco confere de
+/// novo, na mesma transação em que recolhe.
+async fn refuse_working(
+    inner: &Inner,
+    thread: ThreadId,
+    seen: Option<Timestamp>,
+) -> Result<(), RuntimeError> {
+    let changed = inner
+        .db
+        .run(
+            move |db| Ok(db.thread_working(thread)? || db.thread(thread)?.last_prompted_at != seen),
+        )
+        .await?;
+    if changed {
         return Err(working(thread));
     }
     Ok(())
@@ -573,10 +609,17 @@ impl Runtime {
 
     /// Arquiva a thread (K13): recolhe a cópia, se ela tem uma, e a marca como arquivada. O
     /// trabalho não mesclado fica na branch ou no Trama. Devolve os avisos para a pessoa.
+    ///
+    /// Uma thread com um turno aberto de reserva viva trabalha na cópia agora: o arquivamento
+    /// é recusado com [`trama_db::DbError::ThreadRunning`], e nada muda.
     pub async fn archive_thread(&self, thread: ThreadId) -> Result<Vec<String>, RuntimeError> {
-        let isolation = self.inner.db.run(move |db| db.isolation(thread)).await?;
+        let (isolation, seen) = self
+            .inner
+            .db
+            .run(move |db| Ok((db.isolation(thread)?, db.thread(thread)?.last_prompted_at)))
+            .await?;
         let notices = match isolation.filter(Isolation::is_live) {
-            Some(isolation) => remove(&self.inner, &isolation, false).await?,
+            Some(isolation) => remove(&self.inner, &isolation, (false, seen)).await?,
             None => Vec::new(),
         };
         self.inner
@@ -596,9 +639,15 @@ impl Runtime {
         thread: ThreadId,
         discard: bool,
     ) -> Result<(), RuntimeError> {
-        let isolation = self.inner.db.run(move |db| db.isolation(thread)).await?;
+        let (isolation, seen) = self
+            .inner
+            .db
+            .run(move |db| Ok((db.isolation(thread)?, db.thread(thread)?.last_prompted_at)))
+            .await?;
         if let Some(isolation) = isolation {
-            refuse_working(&self.inner, thread).await?;
+            refuse_working(&self.inner, thread, seen).await?;
+            // O que falta mesclar é conferido aqui, fora do banco; o recolhimento recusa se um
+            // turno abriu desde `seen`, e o `--discard` não descarta trabalho que ninguém viu.
             let left = unmerged(&self.inner, &isolation).await?;
             if !left.is_empty() && !discard {
                 return Err(RuntimeError::UnmergedWork {
@@ -606,7 +655,7 @@ impl Runtime {
                     lost: left.lines(),
                 });
             }
-            remove(&self.inner, &isolation, true).await?;
+            remove(&self.inner, &isolation, (true, seen)).await?;
         }
         self.delete_thread_alone(thread).await
     }
@@ -666,19 +715,19 @@ impl Runtime {
             let settings =
                 IsolationSettings::read(&self.inner.live_settings(workspace_root.as_deref())?)?;
             if let Some(reason) = idle_reason(&found, &isolation, &settings, now) {
-                idle.push((isolation, reason));
+                idle.push((isolation, reason, found.last_prompted_at));
             }
         }
         let copies: Vec<Isolation> = idle
             .iter()
-            .map(|(isolation, _)| isolation.clone())
+            .map(|(isolation, ..)| isolation.clone())
             .collect();
         let lefts = unmerged_all(&self.inner, &copies).await?;
         let mut pruned = Vec::new();
-        for ((isolation, reason), left) in idle.into_iter().zip(lefts) {
+        for ((isolation, reason, seen), left) in idle.into_iter().zip(lefts) {
             let mut removed = left.is_empty() || discard;
             if removed {
-                match remove(&self.inner, &isolation, discard).await {
+                match remove(&self.inner, &isolation, (discard, seen)).await {
                     Ok(_) => {}
                     // Um turno que abriu depois da conta trabalha na cópia: ela fica.
                     Err(RuntimeError::Db(trama_db::DbError::ThreadRunning { .. })) => {
