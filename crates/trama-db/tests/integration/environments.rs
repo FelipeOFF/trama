@@ -80,8 +80,11 @@ fn the_migration_runs_on_an_existing_database_and_keeps_its_data() {
     let conn = rusqlite::Connection::open(env.db_path()).unwrap();
     conn.execute_batch(
         "DROP TABLE isolated_checkouts;
-DROP TABLE thread_isolations;
-ALTER TABLE threads DROP COLUMN primary_checkout_id;
+         DROP TABLE thread_isolations;
+         DROP TABLE external_edit_files;
+         DROP TABLE external_edit_roots;
+         DROP TABLE external_edit_contents;
+         ALTER TABLE threads DROP COLUMN primary_checkout_id;
 DROP INDEX checkouts_member_alias;
 ALTER TABLE checkouts DROP COLUMN member_alias;
 ALTER TABLE workspaces DROP COLUMN kind;

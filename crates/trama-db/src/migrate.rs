@@ -176,12 +176,10 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "virtual_workspaces",
         sql: include_str!("../migrations/0031_virtual_workspaces.sql"),
     },
-    // A 0032 é do #128, que corre em paralelo; até ele entrar, a versão fica reservada sem
-    // mudar nada, para as versões seguirem sem buraco.
     Migration {
         version: 32,
-        name: "reserved",
-        sql: "-- reservada para o #128\n",
+        name: "external_edits",
+        sql: include_str!("../migrations/0032_external_edits.sql"),
     },
     Migration {
         version: 33,

@@ -213,12 +213,14 @@ impl AcpTurn {
         let checkout =
             crate::checkout_threads::acp_opened(&self.inner, &self.turn, &self.events).await?;
         let isolated = crate::isolation::opened(&self.inner, &self.turn).await?;
+        let edits = crate::external_edits::acp_opened(&self.inner, &self.turn).await?;
         let appended: Vec<&str> = reached
             .text
             .as_deref()
             .into_iter()
             .chain(checkout.as_deref())
             .chain(isolated.as_deref())
+            .chain(edits.as_deref())
             .collect();
         let appended = (!appended.is_empty()).then(|| appended.join("\n\n"));
         let prompted = self
@@ -337,6 +339,8 @@ impl AcpTurn {
         }
         .await;
         self.sync(checkout).await;
+        // O que mudou no disco durante o turno é do agente (#128).
+        crate::external_edits::acp_closed(&self.inner, &self.turn).await;
         Ok(TurnOutcome { turn: closed? })
     }
 

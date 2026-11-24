@@ -164,6 +164,9 @@ fn upgrading_from_version_seventeen_keeps_the_threads_and_starts_without_invocat
          ALTER TABLE queued_messages DROP COLUMN environments;
          DROP TABLE isolated_checkouts;
          DROP TABLE thread_isolations;
+         DROP TABLE external_edit_files;
+         DROP TABLE external_edit_roots;
+         DROP TABLE external_edit_contents;
          ALTER TABLE threads DROP COLUMN primary_checkout_id;
          DROP INDEX checkouts_member_alias;
          ALTER TABLE checkouts DROP COLUMN member_alias;
@@ -336,6 +339,9 @@ fn upgrading_from_version_eighteen_keeps_the_invocations_without_hooks() {
          ALTER TABLE queued_messages DROP COLUMN environments;
          DROP TABLE isolated_checkouts;
          DROP TABLE thread_isolations;
+         DROP TABLE external_edit_files;
+         DROP TABLE external_edit_roots;
+         DROP TABLE external_edit_contents;
          ALTER TABLE threads DROP COLUMN primary_checkout_id;
          DROP INDEX checkouts_member_alias;
          ALTER TABLE checkouts DROP COLUMN member_alias;

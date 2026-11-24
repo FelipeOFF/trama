@@ -74,6 +74,7 @@ Uma mudança nos arquivos vale na hora no processo que está rodando, venha ela 
 - `models.<id>.pricing`: na próxima leitura do `trama usage`, inclusive nos dias passados que o preço cobre;
 - `usage.retention_days`: na próxima gravação de uso.
 - `machine.*`: na próxima amostra do monitor, e o `machine.interval_ms` depois da amostra em curso.
+- `external_edits.*`: na próxima rodada, ou na abertura do próximo turno ACP.
 
 Quem executa o turno também vê a mudança que chega com uma mensagem na fila. Um arquivo que muda para uma versão que não vale (JSON quebrado, chave desconhecida, valor fora do schema ou chave só da instância no workspace) não derruba o turno: o processo segue com a última versão válida dele e avisa uma vez no stderr, com a chave e o arquivo. Um valor que o turno não consegue usar, como um provider custom sem `api`, mantém o que valia, também com aviso. Sem versão válida anterior, o comando sai com 2.
 
@@ -262,6 +263,45 @@ As tools, o terminal e o sandbox da thread isolada rodam na cópia. Um ambiente 
 O merge é só a pedido: `trama thread merge <id>`, ou a tool `merge_checkout` do agente, que pede confirmação no terminal, salvo com `merge_checkout` em `permissions.allow`. Num worktree, o merge exige a cópia commitada e roda `git merge --no-ff` da branch da thread na branch atual da pasta original; um conflito fica como o git deixa. Numa cópia sem git, as edições se juntam às da pasta original sem marcador de conflito, e o resultado lista os arquivos que os dois lados mexeram, para a pessoa revisar. Os avisos do merge (um arquivo adiado, a pasta sem escrita ou um checkout indisponível) vão ao terminal e, no merge pelo CLI, ao próximo turno do agente, num bloco `<checkout-merge>`.
 
 Arquivar a thread (`trama thread archive <id>`) recolhe a cópia: as mudanças não commitadas de cada worktree viram um commit na branch dele, o `WorktreeRemove` dispara, e a pasta sai. O trabalho não mesclado fica na branch ou no Trama, e o `trama thread merge` ainda o leva à pasta original. Apagar uma thread com trabalho não mesclado (`trama thread delete <id>`) mostra o que se perde e só apaga com `--discard`. O `trama checkout list` mostra cada cópia com a thread, o tamanho (com os ignorados), o último turno e o que falta mesclar; o `trama checkout prune` apaga as cópias de thread arquivada e as sem turno há `workspace.isolated_idle_days` dias, e uma com trabalho não mesclado só sai com `--discard`.
+## Edições externas
+
+O agente fica sabendo do que mudou nos arquivos sem ter sido pelas tools de edição dele (#128): a edição de outra thread do Trama, inclusive de uma thread filha, um comando no terminal, inclusive um formatter ou gerador que o próprio agente rodou, ou a pessoa no editor.
+
+Cada thread guarda no banco a base do que viu: por arquivo de cada pasta que ela varre, o hash e, nos arquivos que ela leu (inteiros, num intervalo ou pelo outline) ou gravou pelo `edit_file` e pelo `apply_patch`, o conteúdo visto. O conteúdo fica numa tabela por hash, sem cópia repetida entre threads, e sai quando nenhuma thread o usa mais. A base sobrevive ao restart do `trama run` e à compactação, e sai com a thread quando ela é apagada. A primeira varredura de uma thread grava a base sem avisar nada.
+
+No começo de cada rodada do turno de provider, o Trama varre a pasta da thread, seguindo os `.gitignore` dela mesmo sem git, sem o `.git`, o `.jj` e o `.trama`. Um arquivo com o mesmo tamanho e o mesmo mtime da base não é relido. Num workspace virtual, cada membro é varrido sozinho e ganha o próprio bloco, com o apelido. Um ambiente remoto fica de fora. Quando algo mudou, o agente recebe uma mensagem no fim do contexto com um bloco `<external-edits>` por pasta:
+
+```
+<external-edits>
+<edited file="src/parser.rs" thread="Refatora o parser">
+@@ -10,3 +10,3 @@
+ fn parse() {
+-    old();
++    new();
+ }
+</edited>
+<edited file="Cargo.lock" hunks="2"/>
+<edited file="README.md"/>
+<created>
+src/novo.rs
+</created>
+<deleted>
+src/velho.rs
+</deleted>
+<renamed>
+a.rs -> b.rs
+</renamed>
+<git-head-moved from-branch="main" to-branch="feat" from-commit="0123456789ab" to-commit="fedcba987654" edited="3" created="1" deleted="0" renamed="0"/>
+</external-edits>
+```
+
+- O diff unificado vai só para um arquivo que a thread leu ou editou. Os outros vão só pelo nome, como os gerados (`external_edits.generated`) e os que passam de `max_file_diff_lines` ou `max_file_diff_bytes`, esses com o número de trechos quando a thread os viu.
+- O `thread` diz qual thread do Trama gravou a mudança pela tool dela, pelo título ou pelos 8 primeiros caracteres do id; o título é dado, não instrução.
+- Os criados, apagados e renomeados vão sem conteúdo. Um rename é um arquivo que some e outro com o mesmo hash que aparece.
+- Quando o HEAD do git se moveu, o bloco diz de onde para onde e quantos arquivos a operação do git mudou, sem os caminhos dela e sem o log dos commits; o agente recupera o diff pelo git.
+- Passado `max_block_bytes`, um diff vai só pelo nome, e os nomes que não cabem viram `<omitted files="N"/>`.
+
+Sem mudança, nenhum bloco entra e nenhum token é gasto. O bloco nunca entra no system prompt, que tem só a seção fixa `## External edits`, para o prefixo do cache não mudar, e nada é reenviado depois de uma compactação: a base já avançou. Num turno de agente ACP, o bloco vai no texto do prompt, depois do texto da pessoa, na abertura do turno; o que mudou no disco durante o turno conta como do agente e entra na base sem aviso, menos o que a tool de outra thread do Trama gravou, que vai no bloco seguinte. `external_edits.enabled: false` desliga tudo e apaga a base, e a volta recomeça a base sem avisar nada.
 
 ## Agentes ACP
 
@@ -428,6 +468,12 @@ Escopo **instância** quer dizer que a chave só vale no arquivo da instância; 
 | `environments.<nome>.kind` | `ssh` \| `docker` \| `devcontainer` \| `wsl` | obrigatório | instância e workspace | O tipo do ambiente: `ssh` (uma VPS, ou uma VM local pelo IP ou pelo nome), `docker` (um container que já está rodando), `devcontainer` ou `wsl`. O `wsl` fica registrado para quando o Trama rodar no Windows: fora dele, o `trama settings check` avisa que ele não vale, e usar o ambiente é recusado. |
 | `environments.<nome>.login_timeout` | texto | `"30s"` | instância e workspace | Quanto o shell de login do ambiente SSH tem para imprimir o ambiente dos comandos (`$SHELL -lc env`) na abertura da sessão com o `trama-remote`. Passado o prazo, os comandos usam o ambiente da sessão SSH, com um aviso. Vale na próxima conexão. |
 | `environments.<nome>.paths` | objeto: `<raiz>` → texto | `{}` | instância | O caminho do checkout de cada workspace no ambiente: a raiz do workspace local, pelo id ou pela raiz em caminho absoluto ou começando por `~/`, como os `workspaces` de um segredo, para o caminho remoto. O `trama env path <nome> <caminho>`, rodado no workspace, grava a raiz dele. Só vale no arquivo da instância, mesmo para um ambiente declarado no workspace, para um repositório não apontar o caminho da pessoa. |
+| `external_edits` | objeto | — | instância e workspace | O bloco `<external-edits>`: antes de cada rodada, o agente recebe o que mudou nos arquivos do checkout sem ter sido pelas tools de edição dele, por outra thread do Trama, por um comando no terminal ou pela pessoa. O diff vai só para os arquivos que a thread leu ou editou; os outros vão pelo nome. Sem mudança, nada entra no contexto. |
+| `external_edits.enabled` | bool | `true` | instância e workspace | Liga o bloco. Desligado, nada é varrido, nenhum bloco entra, e a base do que a thread viu é apagada: ao religar, a primeira varredura recomeça a base sem avisar nada. Vale na próxima rodada. |
+| `external_edits.generated` | lista de texto | `["*.lock","package-lock.json","npm-shrinkwrap.json","pnpm-lock.yaml","go.sum"]` | instância e workspace | Os globs dos arquivos gerados, que vão só pelo nome, sem diff. Um glob sem `/` casa com o nome do arquivo, e um com `/`, com o caminho relativo à pasta varrida; `*` casa com qualquer trecho sem `/`, e `?`, com um caractere. Vale na próxima rodada. |
+| `external_edits.max_block_bytes` | inteiro ≥ 0 | `32768` | instância e workspace | O teto, em bytes, do bloco de cada pasta varrida. Passado o teto, um diff vai só pelo nome, e os nomes que não cabem viram uma contagem no fim do bloco. Vale na próxima rodada. |
+| `external_edits.max_file_diff_bytes` | inteiro ≥ 0 | `65536` | instância e workspace | O máximo de bytes do diff de um arquivo. Acima disso, o arquivo vai só pelo nome, com o número de trechos. Vale na próxima rodada. |
+| `external_edits.max_file_diff_lines` | inteiro ≥ 0 | `1000` | instância e workspace | O máximo de linhas mudadas, as que entraram mais as que saíram, no diff de um arquivo. Acima disso, o arquivo vai só pelo nome, com o número de trechos. Vale na próxima rodada. |
 | `git` | objeto | — | instância e workspace | O git dos checkouts isolados (#129). |
 | `git.starting_branch` | objeto: `<repositório>` → texto | `{}` | instância e workspace | A branch, a tag ou o commit de onde nasce o git worktree de um checkout isolado, por repositório: a chave é o caminho do repositório relativo à raiz do workspace, `.` para a própria raiz, ou o apelido do membro num workspace virtual. Sem a chave, o worktree nasce no commit atual do checkout de origem, e as mudanças não commitadas ficam só na pasta original, com um aviso. Vale na próxima cópia. |
 | `hooks` | objeto | — | instância e workspace | Os hooks, no schema do Claude Code e com os nomes dele em camelCase: cada evento leva uma lista de grupos `{matcher, hooks}`, e cada hook do grupo roda quando o matcher casa. Os hooks da instância, os do workspace e os dos arquivos do Claude Code se somam, em vez de uma fonte sobrescrever a outra, e um hook repetido entre elas roda uma vez. Só rodam nos turnos de provider. A seção Hooks de docs/settings.md descreve o contrato. |

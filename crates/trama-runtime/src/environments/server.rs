@@ -202,6 +202,7 @@ impl Call {
             root: place.root.clone(),
             members: Vec::new(),
             start: None,
+            external_edits: None,
             instructions: NestedInstructions::default(),
             pages: Pages::new(inner.db.clone(), thread, turn.id),
             cancel: self.cancel.clone(),

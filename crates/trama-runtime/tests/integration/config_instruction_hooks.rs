@@ -829,9 +829,10 @@ async fn a_hook_the_agent_writes_into_a_claude_code_file_shows_its_command_in_a_
     assert_eq!(changes(&events), std::slice::from_ref(&notice));
     assert_eq!(recorded(&scene, thread), [notice]);
     let last = scene.server.requests().last().unwrap().json();
+    // O terminal mudou o arquivo, e o bloco das edições externas (#128) vem depois do resultado.
     assert_eq!(
         last["messages"].as_array().unwrap().len(),
-        3,
+        4,
         "o modelo leu o aviso: {last}"
     );
 }

@@ -111,6 +111,7 @@ async fn calls() -> (tempfile::TempDir, Calls) {
         environments: Arc::default(),
         machine: None,
         isolation: None,
+        external_edits: None,
     };
     (dir, Calls::new(Arc::new(tools), context))
 }

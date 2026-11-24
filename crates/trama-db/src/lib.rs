@@ -14,6 +14,7 @@ mod content;
 mod db;
 mod environments;
 mod error;
+mod external_edits;
 mod git;
 mod isolation;
 mod leases;
@@ -55,6 +56,7 @@ pub use compaction::{
 pub use db::{ConnectionSettings, DatabaseInfo, Db};
 pub use environments::EnvironmentState;
 pub use error::DbError;
+pub use external_edits::{BaseChange, BaseFile, BaseWrite, EditWriter, ExternalEditBase, GitHead};
 pub use isolation::{IsolatedPiece, Isolation, IsolationKind, NewPiece, TimelineMerge};
 pub use leases::{INTERRUPTED, UNCLAIMED_LEASE};
 pub use members::{Member, MemberRefusal, MemberWarning};

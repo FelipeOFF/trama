@@ -171,7 +171,8 @@ async fn each_conversation_request_stores_a_print_of_names_and_hashes_without_it
             "Checkout",
             "Settings",
             "Rules",
-            "Environment"
+            "Environment",
+            "External edits"
         ]
     );
     let parameters = &stamp.print.parameters;

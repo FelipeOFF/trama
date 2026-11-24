@@ -81,6 +81,8 @@ pub struct TurnContext {
     pub machine: Arc<MachineWatch>,
     /// Se a thread trabalha num checkout isolado, que leva a tool `merge_checkout` (K11).
     pub isolated: bool,
+    /// As pastas que a thread varre e a base das edições externas dela (#128).
+    pub external_edits: Arc<crate::external_edits::ExternalEdits>,
 }
 
 impl TurnContext {
@@ -115,6 +117,7 @@ impl TurnContext {
                 events: self.events.clone(),
                 settings_root: self.settings_root.clone(),
             }),
+            external_edits: Some(Arc::clone(&self.external_edits)),
         }
     }
 

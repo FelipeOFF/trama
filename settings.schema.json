@@ -528,6 +528,45 @@
         }
       }
     },
+    "external_edits": {
+      "type": ["object", "null"],
+      "x-scope": "instance_and_workspace",
+      "additionalProperties": false,
+      "description": "O bloco `<external-edits>`: antes de cada rodada, o agente recebe o que mudou nos arquivos do checkout sem ter sido pelas tools de edição dele, por outra thread do Trama, por um comando no terminal ou pela pessoa. O diff vai só para os arquivos que a thread leu ou editou; os outros vão pelo nome. Sem mudança, nada entra no contexto.",
+      "properties": {
+        "enabled": {
+          "type": ["boolean", "null"],
+          "default": true,
+          "description": "Liga o bloco. Desligado, nada é varrido, nenhum bloco entra, e a base do que a thread viu é apagada: ao religar, a primeira varredura recomeça a base sem avisar nada. Vale na próxima rodada."
+        },
+        "max_file_diff_lines": {
+          "type": ["integer", "null"],
+          "minimum": 0,
+          "default": 1000,
+          "description": "O máximo de linhas mudadas, as que entraram mais as que saíram, no diff de um arquivo. Acima disso, o arquivo vai só pelo nome, com o número de trechos. Vale na próxima rodada."
+        },
+        "max_file_diff_bytes": {
+          "type": ["integer", "null"],
+          "minimum": 0,
+          "default": 65536,
+          "description": "O máximo de bytes do diff de um arquivo. Acima disso, o arquivo vai só pelo nome, com o número de trechos. Vale na próxima rodada."
+        },
+        "max_block_bytes": {
+          "type": ["integer", "null"],
+          "minimum": 0,
+          "default": 32768,
+          "description": "O teto, em bytes, do bloco de cada pasta varrida. Passado o teto, um diff vai só pelo nome, e os nomes que não cabem viram uma contagem no fim do bloco. Vale na próxima rodada."
+        },
+        "generated": {
+          "type": ["array", "null"],
+          "items": {
+            "type": "string"
+          },
+          "default": ["*.lock", "package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "go.sum"],
+          "description": "Os globs dos arquivos gerados, que vão só pelo nome, sem diff. Um glob sem `/` casa com o nome do arquivo, e um com `/`, com o caminho relativo à pasta varrida; `*` casa com qualquer trecho sem `/`, e `?`, com um caractere. Vale na próxima rodada."
+        }
+      }
+    },
     "machine": {
       "type": ["object", "null"],
       "x-scope": "instance",

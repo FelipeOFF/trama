@@ -84,7 +84,14 @@ impl Session {
             }
         );
         let request = self.server.requests().last().unwrap().json();
-        let result = &request["messages"].as_array().unwrap().last().unwrap()["content"][0];
+        // Um comando que muda arquivos traz depois o bloco das edições externas (#128).
+        let result = &request["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .rev()
+            .find(|message| message["content"][0]["type"] == "tool_result")
+            .unwrap()["content"][0];
         assert_eq!(result["tool_use_id"], "toolu_1");
         Answer {
             content: result["content"].as_str().unwrap().to_owned(),

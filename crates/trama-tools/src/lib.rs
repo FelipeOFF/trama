@@ -93,6 +93,49 @@ pub struct Output {
     /// Os caminhos reais que a chamada leu ou gravou, de onde quem chama tira os arquivos de
     /// instrução aninhados (H16).
     pub touched: Vec<PathBuf>,
+    /// O conteúdo de cada arquivo que a chamada leu ou gravou, como ela o viu, de onde quem chama
+    /// tira a base das edições externas da thread (#128).
+    pub seen: Vec<Seen>,
+}
+
+/// Um arquivo como a chamada o viu: o conteúdo lido ou gravado, ou nada quando ela o apagou.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Seen {
+    /// O caminho real.
+    pub path: PathBuf,
+    /// O conteúdo; `None` quando a chamada apagou o arquivo ou o moveu dali.
+    pub content: Option<Vec<u8>>,
+    /// Se a chamada gravou o arquivo, em vez de só lê-lo.
+    pub written: bool,
+}
+
+impl Seen {
+    /// O arquivo que a chamada leu.
+    pub const fn read(path: PathBuf, content: Vec<u8>) -> Self {
+        Self {
+            path,
+            content: Some(content),
+            written: false,
+        }
+    }
+
+    /// O arquivo que a chamada gravou com o conteúdo.
+    pub const fn written(path: PathBuf, content: Vec<u8>) -> Self {
+        Self {
+            path,
+            content: Some(content),
+            written: true,
+        }
+    }
+
+    /// O arquivo que a chamada apagou.
+    pub const fn removed(path: PathBuf) -> Self {
+        Self {
+            path,
+            content: None,
+            written: true,
+        }
+    }
 }
 
 impl Output {
@@ -101,6 +144,7 @@ impl Output {
             content: content.into(),
             is_error: false,
             touched: Vec::new(),
+            seen: Vec::new(),
         }
     }
 
@@ -115,6 +159,13 @@ impl Output {
     #[must_use]
     pub fn touching(mut self, touched: Vec<PathBuf>) -> Self {
         self.touched = touched;
+        self
+    }
+
+    /// A saída com o conteúdo dos arquivos que a chamada leu ou gravou.
+    #[must_use]
+    pub fn seeing(mut self, seen: Vec<Seen>) -> Self {
+        self.seen = seen;
         self
     }
 }
@@ -132,6 +183,21 @@ impl From<Result<String, String>> for Output {
             Err(content) => Self::error(content),
         }
     }
+}
+
+/// Os arquivos comuns do checkout em `root`, pelo caminho real, como o `grep` os percorre.
+///
+/// Valem os filtros dele: os `.gitignore` do checkout, mesmo sem git, e sem o `.git` e o `.jj`. O
+/// checkout é lido só pelos descritores dele, até os `.gitignore`, e um symlink não é seguido.
+pub fn checkout_files(root: &std::path::Path) -> Result<Vec<PathBuf>, String> {
+    let target = path::resolve(root, ".")?;
+    let walk = walk::Walk::new(&target, &[])?;
+    let mut files = Vec::new();
+    walk.files(|file| {
+        files.push(file.to_path_buf());
+        true
+    });
+    Ok(files)
 }
 
 /// O input da chamada no formato da tool, ou o erro que explica ao modelo o que veio errado.
