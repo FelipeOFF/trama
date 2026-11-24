@@ -22,6 +22,16 @@ pub struct Member {
     pub root: PathBuf,
 }
 
+impl trama_core::MemberFolder for Member {
+    fn alias(&self) -> &str {
+        &self.alias
+    }
+
+    fn folder(&self) -> &Path {
+        &self.root
+    }
+}
+
 /// Um caminho resolvido e a raiz aberta que limita seus acessos seguintes.
 #[derive(Debug)]
 pub struct Resolved {
@@ -306,13 +316,15 @@ enum Located<'c> {
 /// Acha o membro de `path`: pelo apelido no primeiro trecho ou pelo caminho absoluto dentro da
 /// raiz de um membro (K33).
 fn locate<'c>(context: &'c Context, path: &str) -> Result<Located<'c>, String> {
-    if context.members.is_empty() {
+    let trama_core::Folders::Members(members) =
+        trama_core::Folders::of(&context.root, &context.members)
+    else {
         return Ok(Located::Plain);
-    }
+    };
     let asked = Path::new(path);
     if asked.is_absolute() {
         let lexical = normalized(asked);
-        for member in &context.members {
+        for member in members {
             let canonical = member
                 .root
                 .canonicalize()

@@ -136,9 +136,8 @@ impl Folder {
 /// As pastas do escopo da thread: os membros do workspace virtual ou, fora dele, a raiz e cada
 /// repositório interno dela, que tem o HEAD dele (K25).
 fn folders(scope: &ThreadScope) -> Vec<Folder> {
-    if !scope.members.is_empty() {
-        return scope
-            .members
+    if let trama_core::Folders::Members(members) = scope.folders() {
+        return members
             .iter()
             .map(|member| Folder {
                 root: real(&member.root),

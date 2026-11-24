@@ -9,8 +9,9 @@ use crate::common::{START, env};
 
 use std::path::Path;
 
+use trama_core::ThreadId;
 use trama_core::external::SessionId;
-use trama_db::{BaseChange, BaseFile, BaseWrite, ExternalEditBase, GitHead};
+use trama_db::{BaseChange, BaseFile, BaseWrite, EditWriter, ExternalEditBase, GitHead};
 
 fn file(path: &str, hash: &str, content: Option<&str>) -> BaseWrite {
     BaseWrite {
@@ -34,6 +35,14 @@ fn written(path: &str, hash: &str, content: &str) -> BaseWrite {
 
 fn root() -> &'static Path {
     Path::new("/projeto")
+}
+
+/// A outra thread que gravou por último o `a.rs` com o hash, como o bloco a acha.
+fn author(env: &crate::common::Env, thread: ThreadId, hash: &str) -> Option<EditWriter> {
+    env.db
+        .external_edit_authors(thread, &[(root().join("a.rs"), hash.to_owned())])
+        .unwrap()
+        .remove(&root().join("a.rs"))
 }
 
 #[test]
@@ -146,10 +155,7 @@ fn a_scan_of_an_unchanged_seen_file_keeps_it_seen_with_its_content() {
     assert_eq!(seen.mtime, Some(9));
     assert!(env.db.external_edit_content("h1").unwrap().is_some());
     let other = env.thread();
-    assert_eq!(
-        env.db.external_edit_writers(other.id, "h1").unwrap().len(),
-        1
-    );
+    assert!(author(&env, other.id, "h1").is_some());
 }
 
 #[test]
@@ -187,12 +193,15 @@ fn the_writer_of_a_hash_is_the_other_thread_whose_tool_wrote_it_last() {
         .record_seen_files(reader.id, root(), &[written("a.rs", "h1", "um")], &[])
         .unwrap();
 
-    let writers = env.db.external_edit_writers(reader.id, "h1").unwrap();
-    let ids: Vec<_> = writers.iter().map(|writer| writer.thread).collect();
-    assert_eq!(ids, [second.id, first.id], "a própria thread fica de fora");
-    assert_eq!(writers[0].path, root().join("a.rs"));
-    assert_eq!(writers[0].at.as_millis(), START.as_millis() + 1_000);
-    assert_eq!(writers[0].title.as_deref(), Some("Thread"));
+    let latest = author(&env, reader.id, "h1").unwrap();
+    assert_eq!(
+        latest.thread, second.id,
+        "a mais recente, e a própria thread fica de fora"
+    );
+    assert_eq!(latest.path, root().join("a.rs"));
+    assert_eq!(latest.at.as_millis(), START.as_millis() + 1_000);
+    assert_eq!(latest.title.as_deref(), Some("Thread"));
+    assert_eq!(author(&env, second.id, "h1").unwrap().thread, reader.id);
 
     // Uma leitura do mesmo hash mantém a autoria; uma gravação de outro hash a troca, e o apagar
     // do arquivo pela tool a tira.
@@ -202,13 +211,11 @@ fn the_writer_of_a_hash_is_the_other_thread_whose_tool_wrote_it_last() {
     env.db
         .record_seen_files(second.id, root(), &[written("a.rs", "h2", "dois")], &[])
         .unwrap();
-    let writers = env.db.external_edit_writers(reader.id, "h1").unwrap();
-    assert_eq!(writers.len(), 1);
-    assert_eq!(writers[0].thread, first.id);
+    assert_eq!(author(&env, reader.id, "h1").unwrap().thread, first.id);
     env.db
         .record_seen_files(first.id, root(), &[], &["a.rs".to_owned()])
         .unwrap();
-    assert_eq!(env.db.external_edit_writers(reader.id, "h1").unwrap(), []);
+    assert_eq!(author(&env, reader.id, "h1"), None);
 
     let authors = env
         .db
@@ -245,19 +252,15 @@ fn a_tool_write_marks_the_author_without_a_base_and_a_child_counts_for_its_mothe
 
     assert!(!recorded, "sem base, só a autoria fica");
     assert_eq!(env.db.external_edit_base(child.id, root()).unwrap(), None);
-    let writers = env.db.external_edit_writers(mother.id, "h1").unwrap();
-    assert_eq!(writers.len(), 1);
     assert_eq!(
-        writers[0].thread, child.id,
+        author(&env, mother.id, "h1").map(|writer| writer.thread),
+        Some(child.id),
         "a edição da filha conta como externa para a mãe, com a autoria (K24)"
     );
     env.db.clear_external_edit_base(child.id).unwrap();
-    assert_eq!(
-        env.db.external_edit_writers(mother.id, "h1").unwrap().len(),
-        1
-    );
+    assert!(author(&env, mother.id, "h1").is_some());
     env.db.delete_thread(child.id).unwrap();
-    assert_eq!(env.db.external_edit_writers(mother.id, "h1").unwrap(), []);
+    assert_eq!(author(&env, mother.id, "h1"), None);
 }
 
 #[test]

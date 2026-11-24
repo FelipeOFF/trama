@@ -79,16 +79,23 @@ impl Place {
     /// num workspace virtual, cada membro.
     pub fn roots(&self) -> Vec<PathBuf> {
         let mut roots = vec![self.root.clone()];
+        let folders = self.folders().roots();
         let more = self
             .repositories
             .iter()
-            .chain(self.members.iter().map(|member| &member.root));
+            .map(PathBuf::as_path)
+            .chain(folders.into_iter().filter(|_| self.folders().is_virtual()));
         for dir in more {
-            if !roots.contains(dir) {
-                roots.push(dir.clone());
+            if !roots.iter().any(|root| root == dir) {
+                roots.push(dir.to_path_buf());
             }
         }
         roots
+    }
+
+    /// As pastas da thread: os membros, num workspace virtual, ou a raiz.
+    fn folders(&self) -> trama_core::Folders<'_, trama_db::Member> {
+        trama_core::Folders::of(&self.root, &self.members)
     }
 }
 
@@ -222,7 +229,7 @@ fn model_section(model: &ModelRef) -> String {
 }
 
 fn checkout_section(place: &Place) -> String {
-    if !place.members.is_empty() {
+    if place.folders().is_virtual() {
         return members_section(place);
     }
     let root = &place.root;

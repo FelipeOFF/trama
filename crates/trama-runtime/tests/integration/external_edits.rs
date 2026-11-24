@@ -17,6 +17,7 @@ use common::agent::{FakeAgent, Script, model_option};
 use common::anthropic::{compaction_block, message_end, message_start, text_block};
 use common::{Env, Reply, TestServer, finish, system_text, tool_use_block, without_cache};
 use serde_json::{Value, json};
+use trama_core::external::SessionId;
 use trama_core::{CheckoutId, ThreadId};
 use trama_runtime::{ModelSpec, Prompt, Runtime};
 
@@ -323,6 +324,40 @@ async fn an_inner_repository_of_the_root_has_its_own_head_and_block() {
         )),
         "{}",
         texts[0]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_edit_of_a_child_thread_reaches_the_mother_with_the_child_as_author() {
+    let scene = Scene::new().await;
+    scene.server.reply(calls(&[read("a.txt")]));
+    scene.server.reply(done());
+    scene.server.reply(calls(&[(
+        "edit_file",
+        json!({ "path": "a.txt", "edits": [{ "old_string": "dois", "new_string": "2" }] }),
+    )]));
+    scene.server.reply(done());
+    scene.server.reply(done());
+
+    let mother = scene.start("Leia").await;
+    let mut other = scene.env.other_connection();
+    let version = other.thread(mother).unwrap().mutation_version;
+    let child = other
+        .child_thread(mother, &SessionId::new("sub-1"), version)
+        .unwrap();
+    let version = other.thread(child.id).unwrap().mutation_version;
+    other
+        .rename_thread(child.id, Some("Revisora"), version)
+        .unwrap();
+    drop(other);
+    scene.again(child.id, "Edite").await;
+    scene.again(mother, "E agora?").await;
+
+    let requests = scene.requests();
+    let block = only_block(requests.last().unwrap());
+    assert!(
+        block.contains("<edited file=\"a.txt\" thread=\"Revisora\">"),
+        "a edição da filha é externa para a mãe, com a autoria (K24): {block}"
     );
 }
 

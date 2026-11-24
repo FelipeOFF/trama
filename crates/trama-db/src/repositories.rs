@@ -49,16 +49,18 @@ impl ThreadScope {
             .or_else(|| self.members.first())
     }
 
-    /// As pastas reais em que a thread trabalha: os membros, num workspace virtual, ou a raiz.
+    /// As pastas em que a thread trabalha: os membros, num workspace virtual, ou a raiz.
+    pub fn folders(&self) -> trama_core::Folders<'_, Member> {
+        trama_core::Folders::of(&self.root, &self.members)
+    }
+
+    /// As pastas reais em que a thread trabalha, como [`ThreadScope::folders`].
     pub fn roots(&self) -> Vec<PathBuf> {
-        if self.members.is_empty() {
-            vec![self.root.clone()]
-        } else {
-            self.members
-                .iter()
-                .map(|member| member.root.clone())
-                .collect()
-        }
+        self.folders()
+            .roots()
+            .into_iter()
+            .map(Path::to_path_buf)
+            .collect()
     }
 
     /// A pasta inicial do terminal e do agente ACP: o membro principal ou a raiz.
@@ -427,7 +429,7 @@ fn isolated_members(
     thread: ThreadId,
     scope: &mut ThreadScope,
 ) -> Result<(), DbError> {
-    if scope.members.is_empty() {
+    if !scope.folders().is_virtual() {
         return Ok(());
     }
     let Some(isolation) = crate::isolation::isolation_of(tx, thread)? else {

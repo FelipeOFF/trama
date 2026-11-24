@@ -86,11 +86,7 @@ pub struct Context {
 
 /// As pastas reais em que a thread trabalha: os membros, num workspace virtual, ou a raiz.
 pub fn roots<'a>(root: &'a Path, members: &'a [path::Member]) -> Vec<&'a Path> {
-    if members.is_empty() {
-        vec![root]
-    } else {
-        members.iter().map(|member| member.root.as_path()).collect()
-    }
+    trama_core::Folders::of(root, members).roots()
 }
 
 /// O que a tool devolve ao modelo.

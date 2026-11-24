@@ -148,10 +148,7 @@ fn inner_checkouts(
 }
 
 /// Os membros do workspace virtual, quando o checkout é a raiz dele; nenhum nos outros.
-fn virtual_members(
-    tx: &Transaction<'_>,
-    checkout: CheckoutId,
-) -> Result<Vec<crate::Member>, DbError> {
+fn root_members(tx: &Transaction<'_>, checkout: CheckoutId) -> Result<Vec<crate::Member>, DbError> {
     let (workspace, root): (Vec<u8>, bool) = tx.query_row(
         "SELECT workspace_id, workspace_root FROM checkouts WHERE id = ?1",
         [checkout.as_bytes()],
@@ -160,7 +157,8 @@ fn virtual_members(
     if !root {
         return Ok(Vec::new());
     }
-    crate::members::members_of(tx, trama_core::WorkspaceId::from_bytes(&workspace)?)
+    let workspace = trama_core::WorkspaceId::from_bytes(&workspace)?;
+    Ok(crate::members::virtual_members(tx, workspace)?.unwrap_or_default())
 }
 
 /// O que o sync do checkout deixa de fora, na importação e na escrita.
@@ -185,7 +183,7 @@ fn excluded(tx: &Transaction<'_>, checkout: CheckoutId, root: &Path) -> Result<E
         .collect();
     // Na raiz de um workspace virtual, os membros ficam fora dela, e os links com o apelido não
     // entram na árvore: o sync da raiz roda o de cada membro (K38).
-    for member in virtual_members(tx, checkout)? {
+    for member in root_members(tx, checkout)? {
         paths.push(PathBuf::from(&member.alias));
         if !ids.contains(&member.checkout) {
             ids.push(member.checkout);

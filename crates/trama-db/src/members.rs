@@ -41,6 +41,16 @@ pub struct Member {
     pub availability: Availability,
 }
 
+impl trama_core::MemberFolder for Member {
+    fn alias(&self) -> &str {
+        &self.alias
+    }
+
+    fn folder(&self) -> &Path {
+        &self.root
+    }
+}
+
 /// O que a pessoa precisa saber da lista de membros gravada.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum MemberWarning {

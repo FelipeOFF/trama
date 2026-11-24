@@ -19,7 +19,7 @@ use trama_remote_protocol::{SearchParams, SearchResult, method};
 
 use super::{Connection, EnvironmentName, LOCAL_MACHINE, SERVER_NAME, TurnEnvironment};
 use crate::round::TurnContext;
-use crate::state_block::StateBlock;
+use crate::state_block::{Sending, StateBlock};
 use crate::{Runtime, RuntimeError, TurnEvent};
 
 /// O parâmetro de ambiente das tools (J47).
@@ -583,8 +583,13 @@ pub async fn send_block(
             let previous = db
                 .previous_environment_block(turn)?
                 .unwrap_or_else(|| baseline.clone());
-            let changed =
-                previous != block && !(locals.contains(&previous) && locals.contains(&block));
+            // Entre dois blocos só do `@localmachine`, a frase muda e o conteúdo não.
+            let compared = if locals.contains(&previous) && locals.contains(&block) {
+                &previous
+            } else {
+                &block
+            };
+            let changed = Sending::decide(Some(&previous), compared, false, (false, false)).changed;
             if changed {
                 crate::state_block::append_text(db, turn, block.clone(), version)?;
             }
@@ -601,7 +606,8 @@ pub async fn send_block(
 /// system prompt já diz, e nada é reenviado.
 pub async fn after_compaction(context: &TurnContext) -> Result<(), RuntimeError> {
     let block = context.environments.block();
-    if block == TurnEnvironments::default().block() {
+    let alive = block != TurnEnvironments::default().block();
+    if !Sending::decide(Some(&block), &block, true, (true, alive)).send() {
         return Ok(());
     }
     let turn = context.turn.id;

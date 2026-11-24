@@ -180,7 +180,7 @@ fn start(
         args: vec!["-c".into(), input.command.clone().into()],
     })?;
     let mut env = shell.env;
-    if !context.members.is_empty() {
+    if trama_core::Folders::of(&context.root, &context.members).is_virtual() {
         // A raiz do workspace virtual tem um link por membro: `cd <apelido>` chega a qualquer um.
         env.retain(|(name, _)| name != "CDPATH");
         let mut cdpath = OsString::from(".:");

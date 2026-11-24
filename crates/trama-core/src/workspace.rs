@@ -15,6 +15,48 @@ use crate::{CheckoutId, RepositoryId, Timestamp, WorkspaceId};
 /// checkout.
 pub const ISOLATED_BESIDE_DIR: &str = ".trama-wt";
 
+/// Um membro de workspace virtual, como as camadas o guardam: o apelido e a pasta real.
+pub trait MemberFolder {
+    /// O apelido, o primeiro trecho dos caminhos que levam ao membro.
+    fn alias(&self) -> &str;
+    /// A pasta real do membro.
+    fn folder(&self) -> &Path;
+}
+
+/// As pastas em que uma thread trabalha (K33): a raiz do checkout ou, na raiz de um workspace
+/// virtual, os membros. É o ponto único da escolha entre membros e raiz.
+#[derive(Debug, Clone, Copy)]
+pub enum Folders<'a, M> {
+    /// Um checkout comum: a raiz.
+    Root(&'a Path),
+    /// A raiz de um workspace virtual: os membros, pelo apelido.
+    Members(&'a [M]),
+}
+
+impl<'a, M: MemberFolder> Folders<'a, M> {
+    /// Os membros, quando há algum, ou a raiz.
+    pub const fn of(root: &'a Path, members: &'a [M]) -> Self {
+        if members.is_empty() {
+            Self::Root(root)
+        } else {
+            Self::Members(members)
+        }
+    }
+
+    /// Se a thread trabalha nos membros de um workspace virtual.
+    pub const fn is_virtual(&self) -> bool {
+        matches!(self, Self::Members(_))
+    }
+
+    /// As pastas reais: a raiz ou cada membro.
+    pub fn roots(&self) -> Vec<&'a Path> {
+        match self {
+            Self::Root(root) => vec![*root],
+            Self::Members(members) => members.iter().map(MemberFolder::folder).collect(),
+        }
+    }
+}
+
 /// O que a pessoa abriu no Trama.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Workspace {

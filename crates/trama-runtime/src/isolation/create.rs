@@ -202,7 +202,7 @@ fn plan(
         |name| name.to_string_lossy().into_owned(),
     );
     let is_root = workspace_root.as_deref() == Some(checkout.root.as_path());
-    if !scope.members.is_empty() {
+    if scope.folders().is_virtual() {
         return checked(db, virtual_plan(&scope, own, slug));
     }
     let inner_repositories: Vec<(PathBuf, PathBuf)> = scope
@@ -651,8 +651,9 @@ async fn workspace_root(inner: &Inner, made: &[NewPiece]) -> Option<PathBuf> {
         .flatten()
 }
 
-/// Roda o primeiro prepare script que a peça tem, na pasta dela; devolve por que falhou. Passado
-/// o `timeout` (`workspace.prepare_timeout_secs`), o prepare é morto, e o motivo diz isso.
+/// Roda o primeiro prepare script que a peça tem, na pasta dela, num grupo de processos próprio;
+/// devolve por que falhou. Passado o `timeout` (`workspace.prepare_timeout_secs`), o grupo inteiro
+/// é morto, com o que o prepare deixou rodando, e o motivo diz isso.
 async fn prepare(dir: &Path, env: &[(OsString, OsString)], timeout: Duration) -> Option<String> {
     let script = PREPARE
         .iter()
@@ -665,18 +666,27 @@ async fn prepare(dir: &Path, env: &[(OsString, OsString)], timeout: Duration) ->
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::piped())
+        .process_group(0)
         .kill_on_drop(true)
         .spawn();
     let child = match child {
         Ok(child) => child,
         Err(error) => return Some(error.to_string()),
     };
-    // Sem resposta no prazo, o futuro sai de cena e o `kill_on_drop` mata o prepare.
+    let group = child
+        .id()
+        .and_then(|id| rustix::process::Pid::from_raw(i32::try_from(id).ok()?));
     match tokio::time::timeout(timeout, child.wait_with_output()).await {
-        Err(_) => Some(format!(
-            "passou de {} s e foi interrompido (`{PREPARE_TIMEOUT}`)",
-            timeout.as_secs()
-        )),
+        Err(_) => {
+            // Um neto que o prepare deixou para trás segura o stderr e o disco: sai junto.
+            if let Some(group) = group {
+                let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
+            }
+            Some(format!(
+                "passou de {} s e foi interrompido (`{PREPARE_TIMEOUT}`)",
+                timeout.as_secs()
+            ))
+        }
         Ok(Ok(output)) if output.status.success() => None,
         Ok(Ok(output)) => {
             let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();

@@ -684,7 +684,7 @@ fn place(db: &Db, thread: ThreadId, home: Option<&Path>) -> Result<Place, DbErro
     let additional: Vec<PathBuf> = scope
         .roots()
         .into_iter()
-        .filter(|root| *root != start && !scope.members.is_empty())
+        .filter(|root| *root != start && scope.folders().is_virtual())
         .collect();
     let mut setup = SessionSetup::new(thread, &start)
         .workspace(workspace)

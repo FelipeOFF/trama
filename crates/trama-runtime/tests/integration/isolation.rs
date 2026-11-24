@@ -1289,7 +1289,16 @@ async fn a_prepare_past_its_timeout_is_killed_with_a_notice_and_the_copy_stays()
     repository(&scene.project());
     let prepare = scene.project().join(".trama/prepare");
     fs::create_dir_all(prepare.parent().unwrap()).unwrap();
-    fs::write(&prepare, "#!/bin/sh\nexec sleep 300\n").unwrap();
+    // O prepare deixa um neto rodando, sem `exec`, que segura o stderr.
+    let pid_file = scene.env.dir.path().join("neto.pid");
+    fs::write(
+        &prepare,
+        format!(
+            "#!/bin/sh\nsleep 299 &\necho $! > {}\nsleep 299\n",
+            pid_file.display()
+        ),
+    )
+    .unwrap();
     fs::set_permissions(&prepare, fs::Permissions::from_mode(0o755)).unwrap();
     git(&scene.project(), &["add", ".trama/prepare"]);
     git(&scene.project(), &["commit", "-q", "-m", "prepare"]);
@@ -1310,6 +1319,20 @@ async fn a_prepare_past_its_timeout_is_killed_with_a_notice_and_the_copy_stays()
         isolated.isolation.is_some(),
         "o prepare interrompido só avisa"
     );
+    let pid = fs::read_to_string(&pid_file).unwrap();
+    let alive = || {
+        Command::new("kill")
+            .args(["-0", pid.trim()])
+            .status()
+            .unwrap()
+            .success()
+    };
+    // O grupo recebe o SIGKILL antes de o aviso sair; o prazo só limita a espera do fim.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while alive() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert!(!alive(), "o neto do prepare morreu com o grupo");
 }
 
 #[tokio::test(flavor = "multi_thread")]

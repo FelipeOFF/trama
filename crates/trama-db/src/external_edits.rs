@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
-use rusqlite::{ToSql, Transaction, params};
+use rusqlite::{ToSql, Transaction};
 use trama_core::{ThreadId, Timestamp};
 
 use crate::stored::{non_negative, saturated};
@@ -332,25 +332,6 @@ impl Db {
                 collect(tx)?;
             }
             Ok(recorded)
-        })
-    }
-
-    /// As outras threads cuja tool gravou um arquivo com o hash, da gravação mais recente para a
-    /// mais antiga.
-    pub fn external_edit_writers(
-        &self,
-        thread: ThreadId,
-        hash: &str,
-    ) -> Result<Vec<EditWriter>, DbError> {
-        self.read(|tx| {
-            let mut statement = tx.prepare(
-                "SELECT w.thread_id, t.title, w.path, w.written_at
-                 FROM external_edit_writes w JOIN threads t ON t.id = w.thread_id
-                 WHERE w.hash = ?1 AND w.thread_id <> ?2
-                 ORDER BY w.written_at DESC",
-            )?;
-            let rows = statement.query_map(params![hash, thread.as_bytes()], read_writer)?;
-            rows.map(|row| row?.into_writer()).collect()
         })
     }
 

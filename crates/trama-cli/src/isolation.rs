@@ -9,7 +9,7 @@ use std::io::{self, Write};
 use jiff::tz::TimeZone;
 use serde_json::{Value, json};
 use trama_core::Timestamp;
-use trama_runtime::{CheckoutListing, Instance, Pruned, Runtime, RuntimeError};
+use trama_runtime::{CheckoutListing, Instance, PieceLabel, Pruned, Runtime, RuntimeError};
 
 use crate::args::{CheckoutArgs, CheckoutCommand, ThreadCommand};
 use crate::output;
@@ -126,7 +126,7 @@ fn list_text(listed: &[CheckoutListing]) -> String {
         let _ = writeln!(text, "{}  {title}{archived}", listing.thread);
         let _ = writeln!(text, "  pasta: {}", listing.root.display());
         for (label, branch) in &listing.branches {
-            let place = if label.is_empty() { "." } else { label };
+            let place = PieceLabel::of(label);
             let _ = writeln!(text, "  branch: {place} → {branch}");
         }
         let last = listing
@@ -158,7 +158,7 @@ fn list_json(listed: &[CheckoutListing]) -> Value {
                 "archived": listing.archived,
                 "root": listing.root.display().to_string(),
                 "branches": listing.branches.iter().map(|(label, branch)| json!({
-                    "path": if label.is_empty() { "." } else { label.as_str() },
+                    "path": PieceLabel::of(label).to_string(),
                     "branch": branch,
                 })).collect::<Vec<_>>(),
                 "size_bytes": listing.size,
