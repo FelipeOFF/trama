@@ -370,10 +370,17 @@ impl Db {
 
     /// Recolhe a cópia no banco: desmonta e apaga o checkout de cada peça, e a thread volta ao
     /// checkout de origem. As peças ficam, recolhidas, com a branch ou a linha do tempo.
-    pub fn drop_isolation(&mut self, thread: ThreadId) -> Result<(), DbError> {
+    ///
+    /// A conferência e o recolhimento vão na mesma transação: uma thread, ou uma filha dela, com
+    /// um turno aberto de reserva viva trabalha agora na cópia, e nada muda. Devolve se recolheu.
+    pub fn drop_isolation(&mut self, thread: ThreadId) -> Result<bool, DbError> {
+        let now = self.now();
         self.write(|tx, clock| {
+            if crate::open_turns::family_working(tx, thread, now)? {
+                return Ok(false);
+            }
             let Some(isolation) = isolation_of(tx, thread)? else {
-                return Ok(());
+                return Ok(true);
             };
             let now = clock.now().as_millis();
             let current = load_thread(tx, thread)?.checkout_id;
@@ -402,7 +409,7 @@ impl Db {
                 "UPDATE thread_isolations SET removed_at = ?2 WHERE thread_id = ?1",
                 params![thread.as_bytes(), now],
             )?;
-            Ok(())
+            Ok(true)
         })
     }
 
@@ -442,7 +449,9 @@ impl Db {
             // Um checkout indisponível fica de fora, e o merge avisa.
             let _ = self.sync_only(checkout);
         }
-        let (fork, origin, fork_mark, origin_mark) = self.read(|tx| {
+        // A leitura das marcas, o merge e a gravação das marcas novas vão numa transação só: uma
+        // edição que chega no meio não passa a contar como mesclada.
+        self.write(|tx, clock| {
             let (fork, origin) = timelines_of(tx, thread, label)?;
             let origin = origin.ok_or_else(|| DbError::NotFound {
                 entity: "linha do tempo do checkout de origem",
@@ -454,31 +463,8 @@ impl Db {
                 params![thread.as_bytes(), label],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )?;
-            Ok((fork, origin, fork_mark, origin_mark))
-        })?;
-        let both = self.read(|tx| {
-            let found = trees::timeline(tx, fork)?;
-            let document = trees::load(tx, found.tree_id, trees::actor(tx)?)?;
-            let fork_now = trees::heads(tx, fork)?;
-            let origin_now = trees::heads(tx, origin)?;
-            let mark = |bytes: Option<Vec<u8>>, fallback: &Heads| {
-                bytes.map_or_else(|| Ok(fallback.clone()), |bytes| Heads::from_bytes(&bytes))
-            };
-            let fork_before = mark(fork_mark, &fork_now)?;
-            let origin_before = mark(origin_mark, &fork_before)?;
-            let fork_after = snapshot(&document, &fork_now)?;
-            let fork_changed = changed(&snapshot(&document, &fork_before)?, &fork_after);
-            let origin_after = snapshot(&document, &origin_now)?;
-            let origin_changed = changed(&snapshot(&document, &origin_before)?, &origin_after);
-            let both: BTreeSet<PathBuf> = fork_changed
-                .intersection(&origin_changed)
-                .filter_map(|id| fork_after.get(id).or_else(|| origin_after.get(id)))
-                .map(|(path, _, _)| PathBuf::from(path))
-                .collect();
-            Ok(both.into_iter().collect())
-        })?;
-        let merged = self.merge_timeline(fork, origin)?;
-        self.write(|tx, _| {
+            let both = both_changed(tx, (fork, origin), fork_mark, origin_mark)?;
+            let merged = crate::merge::merge_in(tx, clock, fork, origin)?;
             tx.execute(
                 "UPDATE isolated_checkouts SET fork_mark = ?3, origin_mark = ?4
                  WHERE thread_id = ?1 AND label = ?2",
@@ -489,9 +475,8 @@ impl Db {
                     trees::heads(tx, origin)?.to_bytes()
                 ],
             )?;
-            Ok(())
-        })?;
-        Ok(TimelineMerge { merged, both })
+            Ok(TimelineMerge { merged, both })
+        })
     }
 
     /// O bloco `<isolated-checkout>` que a thread mandou ao agente por último.
@@ -552,6 +537,34 @@ impl Db {
             Ok(pending)
         })
     }
+}
+
+/// Os arquivos que a cópia e a origem mudaram desde as marcas do último merge, pelo caminho.
+fn both_changed(
+    tx: &Transaction<'_>,
+    (fork, origin): (TimelineId, TimelineId),
+    fork_mark: Option<Vec<u8>>,
+    origin_mark: Option<Vec<u8>>,
+) -> Result<Vec<PathBuf>, DbError> {
+    let found = trees::timeline(tx, fork)?;
+    let document = trees::load(tx, found.tree_id, trees::actor(tx)?)?;
+    let fork_now = trees::heads(tx, fork)?;
+    let origin_now = trees::heads(tx, origin)?;
+    let mark = |bytes: Option<Vec<u8>>, fallback: &Heads| {
+        bytes.map_or_else(|| Ok(fallback.clone()), |bytes| Heads::from_bytes(&bytes))
+    };
+    let fork_before = mark(fork_mark, &fork_now)?;
+    let origin_before = mark(origin_mark, &fork_before)?;
+    let fork_after = snapshot(&document, &fork_now)?;
+    let fork_changed = changed(&snapshot(&document, &fork_before)?, &fork_after);
+    let origin_after = snapshot(&document, &origin_now)?;
+    let origin_changed = changed(&snapshot(&document, &origin_before)?, &origin_after);
+    let both: BTreeSet<PathBuf> = fork_changed
+        .intersection(&origin_changed)
+        .filter_map(|id| fork_after.get(id).or_else(|| origin_after.get(id)))
+        .map(|(path, _, _)| PathBuf::from(path))
+        .collect();
+    Ok(both.into_iter().collect())
 }
 
 /// A linha do tempo da peça e a que o checkout de origem dela monta, se monta uma.

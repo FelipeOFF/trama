@@ -13,7 +13,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use rusqlite::{OptionalExtension, Transaction, params};
+use rusqlite::{OptionalExtension, ToSql, Transaction, params};
 use trama_core::{CheckoutId, LOCAL_MACHINE, ThreadId, Timestamp, TurnId, TurnState, WorkspaceId};
 
 use crate::leases::UNCLAIMED_LEASE;
@@ -221,6 +221,39 @@ fn inside(path: &Path, dir: &Path) -> bool {
             .next()
             .is_none_or(|first| first.as_os_str() != trama_core::ISOLATED_BESIDE_DIR)
     })
+}
+
+/// Se a thread, ou uma filha dela, tem um turno aberto com a reserva viva em `now` (K04): o
+/// turno trabalha agora no checkout da thread.
+pub fn family_working(
+    tx: &Transaction<'_>,
+    thread: ThreadId,
+    now: Timestamp,
+) -> Result<bool, DbError> {
+    let threads = crate::threads::family(tx, thread)?;
+    let ids: Vec<&[u8; 16]> = threads.iter().map(ThreadId::as_bytes).collect();
+    let values: Vec<&dyn ToSql> = ids.iter().map(|id| id as &dyn ToSql).collect();
+    let unclaimed = i64::try_from(UNCLAIMED_LEASE.as_millis()).unwrap_or(i64::MAX);
+    let now = now.as_millis();
+    let working = crate::batch::select(
+        tx,
+        "SELECT 1 FROM turns WHERE state IN ('pending', 'streaming', 'waiting')
+         AND ? <= COALESCE(lease_expires_at, started_at + ?) AND thread_id IN ({list})
+         LIMIT 1",
+        &[&now, &unclaimed],
+        &values,
+        |row| row.get::<_, i64>(0),
+    )?;
+    Ok(!working.is_empty())
+}
+
+impl Db {
+    /// Se a thread, ou uma filha dela, tem um turno aberto com a reserva viva agora, em qualquer
+    /// processo.
+    pub fn thread_working(&self, thread: ThreadId) -> Result<bool, DbError> {
+        let now = self.now();
+        self.read(|tx| family_working(tx, thread, now))
+    }
 }
 
 /// O workspace, a raiz do checkout e os ambientes citados do turno.

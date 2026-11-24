@@ -1235,3 +1235,50 @@ async fn the_merge_tool_of_a_local_thread_refuses_without_asking() {
         "{result}"
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_prune_and_the_delete_leave_the_copy_of_a_thread_with_a_turn_working_in_it() {
+    let scene = Scene::new(isolated()).await;
+    fs::write(scene.project().join("a.txt"), "um\n").unwrap();
+    scene.server.reply(done());
+    let (thread, _) = scene.run(Prompt::text("oi")).await;
+    let copy = scene.copy(thread).await;
+    let mut other = scene.env.other_connection();
+    let version = other.thread(thread).unwrap().mutation_version;
+    let (turn, _) = other
+        .submit_prompt(
+            thread,
+            common::text_blocks("trabalhe"),
+            trama_core::ModelRef::new("anthropic", "claude-opus-5-5"),
+            version,
+        )
+        .unwrap()
+        .turn()
+        .unwrap();
+    other
+        .claim_turn(
+            turn.id,
+            trama_core::LeaseOwnerId::new(),
+            std::time::Duration::from_secs(30),
+        )
+        .unwrap();
+    // Arquivada por outro processo depois de o turno abrir: a cópia parece fora de uso.
+    let version = other.thread(thread).unwrap().mutation_version;
+    other.set_archived(thread, true, version).unwrap();
+
+    let pruned = scene.env.runtime.prune_checkouts(true).await.unwrap();
+    let deleted = scene.env.runtime.delete_thread_with(thread, true).await;
+
+    assert_eq!(pruned.len(), 1, "{pruned:?}");
+    assert!(!pruned[0].removed, "o turno aberto trabalha na cópia");
+    assert!(
+        matches!(
+            deleted,
+            Err(RuntimeError::Db(trama_db::DbError::ThreadRunning { .. }))
+        ),
+        "{deleted:?}"
+    );
+    assert!(copy.join("a.txt").is_file());
+    let isolation = scene.env.runtime.thread_isolation(thread).await.unwrap();
+    assert!(isolation.is_some_and(|isolation| isolation.is_live()));
+}

@@ -145,7 +145,7 @@ const ERASED: [&str; 27] = [
 ];
 
 /// A thread e as filhas dela, cada uma com as suas (H11), a pedida primeiro.
-fn family(tx: &Transaction<'_>, id: ThreadId) -> Result<Vec<ThreadId>, DbError> {
+pub fn family(tx: &Transaction<'_>, id: ThreadId) -> Result<Vec<ThreadId>, DbError> {
     let mut statement = tx.prepare(
         "WITH RECURSIVE family (id) AS (
              SELECT ?1

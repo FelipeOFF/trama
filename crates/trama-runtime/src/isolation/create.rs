@@ -51,6 +51,17 @@ struct Plan {
     works_in_root: bool,
     pieces: Vec<Planned>,
     slug: String,
+    /// A pasta do nome curto que esta criação reservou ao lado, que sai se a cópia não nascer.
+    reserved: Option<PathBuf>,
+}
+
+impl Plan {
+    /// Solta a pasta reservada, quando a cópia não nasce.
+    fn release(&self) {
+        if let Some(reserved) = &self.reserved {
+            let _ = std::fs::remove_dir_all(reserved);
+        }
+    }
 }
 
 /// Cria a cópia do checkout `origin` da thread, se o modo das settings, ou o pedido, isola, e a
@@ -93,6 +104,7 @@ pub async fn create(
     if let Some(free) = free_disk(inner, &plan.base).await
         && free < settings.disk_min_gib
     {
+        plan.release();
         notify(format!(
             "o disco tem só {free:.1} GiB livres, abaixo do mínimo de {} GiB de \
              `machine.disk_min_free_gib`: o checkout isolado não foi criado, e a thread fica em \
@@ -105,6 +117,7 @@ pub async fn create(
     let made = match build(inner, &plan, &settings, &env, &notify).await {
         Ok(made) => made,
         Err(reason) => {
+            plan.release();
             notify(format!(
                 "o checkout isolado não foi criado: {reason}; a thread fica em local"
             ));
@@ -114,6 +127,7 @@ pub async fn create(
     let ready = prepare_all(inner, thread, &plan, &made, &env, events).await;
     if let Err(reason) = ready {
         undo(inner, &plan, &made, &env).await;
+        plan.release();
         notify(format!(
             "o checkout isolado não foi criado: {reason}; a thread fica em local"
         ));
@@ -198,7 +212,11 @@ fn plan(
         is_root,
         workspace_like,
     };
-    let (base, managed) = place.base(dir);
+    let Located {
+        base,
+        managed,
+        reserved,
+    } = place.base(dir);
     let mut pieces = vec![Planned {
         label: String::new(),
         origin,
@@ -218,16 +236,19 @@ fn plan(
             git: true,
         });
     }
-    checked(
-        db,
-        Plan {
-            base,
-            managed,
-            works_in_root: true,
-            pieces,
-            slug,
-        },
-    )
+    let plan = Plan {
+        base,
+        managed,
+        works_in_root: true,
+        pieces,
+        slug,
+        reserved,
+    };
+    let verdict = checked(db, plan.clone())?;
+    if verdict.is_err() {
+        plan.release();
+    }
+    Ok(verdict)
 }
 
 /// Num workspace virtual, uma cópia por membro, pelo apelido, sempre na instância (K38).
@@ -249,6 +270,7 @@ fn virtual_plan(scope: &trama_db::ThreadScope, own: PathBuf, slug: String) -> Pl
         works_in_root: false,
         pieces,
         slug,
+        reserved: None,
     }
 }
 
@@ -266,20 +288,33 @@ struct Place<'a> {
 }
 
 impl Place<'_> {
-    /// A pasta da cópia e, ao lado de um workspace, a pasta oculta `.trama-wt` dele (K10). Ao
-    /// lado, a pasta do nome curto ganha um sufixo quando outra thread já usa o mesmo nome.
-    fn base(&self, dir: CheckoutDir) -> (PathBuf, Option<PathBuf>) {
-        let instance = || (self.own.join(self.name), None);
+    /// Onde fica a cópia: a pasta da peça da raiz e, ao lado de um workspace, a pasta oculta
+    /// `.trama-wt` dele (K10). Ao lado, a pasta do nome curto ganha um sufixo quando outra thread
+    /// já usa o mesmo nome, e fica reservada.
+    fn base(&self, dir: CheckoutDir) -> Located {
+        let instance = || Located {
+            base: self.own.join(self.name),
+            managed: None,
+            reserved: None,
+        };
+        let beside = |slug_dir: PathBuf, relative: &Path, managed: Option<PathBuf>| {
+            let reserved = unique(slug_dir.clone());
+            Located {
+                base: reserved.clone().unwrap_or(slug_dir).join(relative),
+                managed,
+                reserved,
+            }
+        };
         match dir {
             CheckoutDir::Instance => instance(),
             CheckoutDir::Beside if self.workspace_like => {
                 let managed = self.root.join(BESIDE_DIR);
-                (unique(managed.join(self.slug)), Some(managed))
+                beside(managed.join(self.slug), Path::new(""), Some(managed))
             }
             CheckoutDir::Beside if self.is_root => {
                 self.root.parent().map_or_else(instance, |parent| {
-                    let beside = parent.join(format!("{}-wt", self.name));
-                    (unique(beside.join(self.slug)), None)
+                    let next_to = parent.join(format!("{}-wt", self.name));
+                    beside(next_to.join(self.slug), Path::new(""), None)
                 })
             }
             CheckoutDir::Beside => self
@@ -287,13 +322,17 @@ impl Place<'_> {
                 .and_then(|root| Some((root, self.root.strip_prefix(root).ok()?)))
                 .map_or_else(instance, |(root, relative)| {
                     let managed = root.join(BESIDE_DIR);
-                    (
-                        unique(managed.join(self.slug)).join(relative),
-                        Some(managed),
-                    )
+                    beside(managed.join(self.slug), relative, Some(managed))
                 }),
         }
     }
+}
+
+/// Onde a cópia fica, como [`Place::base`] decide.
+struct Located {
+    base: PathBuf,
+    managed: Option<PathBuf>,
+    reserved: Option<PathBuf>,
 }
 
 /// A cópia, se a pasta dela não cai dentro de outro checkout cadastrado (K10), menos a pasta
@@ -313,19 +352,31 @@ fn checked(db: &Db, plan: Plan) -> Result<Result<Plan, String>, DbError> {
     Ok(Ok(plan))
 }
 
-/// A pasta, ou a primeira com sufixo numérico que ainda não existe.
-fn unique(base: PathBuf) -> PathBuf {
-    if !base.exists() {
-        return base;
-    }
+/// A pasta, ou a primeira com sufixo numérico que ainda não existe, já criada vazia: criar a pasta
+/// é o que a reserva, e outra thread com o mesmo nome curto fica com a seguinte. Sem conseguir
+/// criar nenhuma, devolve `None`, e a criação da cópia falha na pasta pedida, com o motivo.
+fn unique(base: PathBuf) -> Option<PathBuf> {
     let name = base
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
-    (2..10_000)
-        .map(|index| base.with_file_name(format!("{name}-{index}")))
-        .find(|candidate| !candidate.exists())
-        .unwrap_or(base)
+    if let Some(parent) = base.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    (1..=NAME_ATTEMPTS)
+        .map(|index| {
+            if index == 1 {
+                base.clone()
+            } else {
+                base.with_file_name(format!("{name}-{index}"))
+            }
+        })
+        .find_map(|candidate| match std::fs::create_dir(&candidate) {
+            Ok(()) => Some(Some(candidate)),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => None,
+            Err(_) => Some(None),
+        })
+        .flatten()
 }
 
 /// Os GiB livres no volume onde a cópia vai ficar, pelo amostrador da máquina.
@@ -433,16 +484,17 @@ async fn worktree(
     let wanted = format!("trama/{}", plan.slug);
     let (branch, left) = tokio::task::spawn_blocking(move || {
         let left = git::uncommitted(&env, &origin_root).unwrap_or_default();
-        let mut branch = wanted.clone();
-        let mut index = 2;
-        while git::branch_exists(&env, &origin_root, &branch) {
-            branch = format!("{wanted}-{index}");
-            index += 1;
-        }
         if let Some(parent) = dir.parent() {
             std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
         }
-        git::add_worktree(&env, &origin_root, &branch, &dir, &start)?;
+        let branch = new_branch(&wanted, |branch| {
+            git::add_worktree(&env, &origin_root, branch, &dir, &start).map_err(|reason| {
+                // Outra thread pode criar a mesma branch entre a escolha do nome e o `worktree add`:
+                // o git recusa, e o nome seguinte é tentado.
+                let taken = git::branch_exists(&env, &origin_root, branch);
+                (reason, taken)
+            })
+        })?;
         Ok::<_, String>((branch, left))
     })
     .await
@@ -473,6 +525,31 @@ async fn worktree(
             Err(error.to_string())
         }
     }
+}
+
+/// Quantos nomes, com o sufixo numérico, a criação tenta antes de desistir.
+const NAME_ATTEMPTS: usize = 100;
+
+/// Cria a branch `wanted`, ou a primeira com sufixo numérico que o git aceita: `create` devolve,
+/// na falha, o motivo e se a falha foi o nome já existir.
+fn new_branch(
+    wanted: &str,
+    mut create: impl FnMut(&str) -> Result<(), (String, bool)>,
+) -> Result<String, String> {
+    let mut last = String::new();
+    for index in 1..=NAME_ATTEMPTS {
+        let branch = if index == 1 {
+            wanted.to_owned()
+        } else {
+            format!("{wanted}-{index}")
+        };
+        match create(&branch) {
+            Ok(()) => return Ok(branch),
+            Err((reason, true)) => last = reason,
+            Err((reason, false)) => return Err(reason),
+        }
+    }
+    Err(last)
 }
 
 /// O aviso das mudanças não commitadas que ficaram na pasta original (K16).
@@ -637,16 +714,5 @@ async fn undo(inner: &Inner, plan: &Plan, made: &[NewPiece], env: &[(OsString, O
 }
 
 #[cfg(test)]
-mod tests {
-    use super::unique;
-
-    #[test]
-    fn a_folder_that_exists_gets_the_first_free_numeric_suffix() {
-        let dir = tempfile::tempdir().unwrap();
-        let base = dir.path().join("copia");
-        assert_eq!(unique(base.clone()), base);
-        std::fs::create_dir(&base).unwrap();
-        std::fs::create_dir(dir.path().join("copia-2")).unwrap();
-        assert_eq!(unique(base), dir.path().join("copia-3"));
-    }
-}
+#[path = "create_tests.rs"]
+mod tests;

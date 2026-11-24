@@ -176,7 +176,8 @@ async fn unmerged(inner: &Inner, isolation: &Isolation) -> Result<Unmerged, Runt
 
 /// Recolhe a cópia viva da thread e, com `discard`, descarta o trabalho não mesclado: as branches
 /// e as linhas do tempo das peças. Sem `discard`, só o que já foi mesclado sai. Devolve os avisos
-/// para a pessoa.
+/// para a pessoa. Uma thread com turno aberto de reserva viva trabalha na cópia, e nada sai:
+/// volta o [`trama_db::DbError::ThreadRunning`].
 async fn remove(
     inner: &Arc<Inner>,
     isolation: &Isolation,
@@ -186,6 +187,7 @@ async fn remove(
     let origins = origins(inner, isolation).await?;
     let mut notices = Vec::new();
     if isolation.is_live() {
+        refuse_working(inner, isolation.thread).await?;
         remove_copy(inner, isolation, discard, (&env, &origins), &mut notices).await?;
     }
     let left = unmerged(inner, &without_checkouts(isolation)).await?;
@@ -219,7 +221,10 @@ async fn remove_copy(
         snapshot(isolation, env, notices).await?;
     }
     removing(inner, isolation).await?;
-    inner.db.run(move |db| db.drop_isolation(thread)).await?;
+    // A conferência do turno e o recolhimento no banco vão na mesma transação.
+    if !inner.db.run(move |db| db.drop_isolation(thread)).await? {
+        return Err(working(thread));
+    }
     let (pieces, env, root, origins) = (
         isolation.pieces.clone(),
         env.to_vec(),
@@ -238,6 +243,22 @@ async fn remove_copy(
     })
     .await
     .map_err(|_| RuntimeError::Stopped)
+}
+
+/// A recusa de recolher a cópia de uma thread que trabalha nela agora.
+fn working(thread: ThreadId) -> RuntimeError {
+    RuntimeError::Db(trama_db::DbError::ThreadRunning {
+        thread: thread.to_string(),
+    })
+}
+
+/// Recusa antes de mexer no disco quando a thread tem um turno aberto de reserva viva; o
+/// recolhimento no banco confere de novo, na mesma transação em que recolhe.
+async fn refuse_working(inner: &Inner, thread: ThreadId) -> Result<(), RuntimeError> {
+    if inner.db.run(move |db| db.thread_working(thread)).await? {
+        return Err(working(thread));
+    }
+    Ok(())
 }
 
 /// Se a peça com o rótulo tem trabalho não mesclado.
@@ -456,6 +477,7 @@ impl Runtime {
     ) -> Result<(), RuntimeError> {
         let isolation = self.inner.db.run(move |db| db.isolation(thread)).await?;
         if let Some(isolation) = isolation {
+            refuse_working(&self.inner, thread).await?;
             let left = unmerged(&self.inner, &isolation).await?;
             if !left.is_empty() && !discard {
                 return Err(RuntimeError::UnmergedWork {
@@ -534,9 +556,16 @@ impl Runtime {
                 continue;
             };
             let left = unmerged(&self.inner, &isolation).await?;
-            let removed = left.is_empty() || discard;
+            let mut removed = left.is_empty() || discard;
             if removed {
-                remove(&self.inner, &isolation, discard).await?;
+                match remove(&self.inner, &isolation, discard).await {
+                    Ok(_) => {}
+                    // Um turno que abriu depois da conta trabalha na cópia: ela fica.
+                    Err(RuntimeError::Db(trama_db::DbError::ThreadRunning { .. })) => {
+                        removed = false;
+                    }
+                    Err(error) => return Err(error),
+                }
             }
             pruned.push(Pruned {
                 thread,
