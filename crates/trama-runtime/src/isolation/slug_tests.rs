@@ -24,3 +24,10 @@ fn without_a_title_the_slug_is_the_start_of_the_id() {
     assert_eq!(slug(thread, None), format!("thread-{}", &id[..8]));
     assert_eq!(slug(thread, Some(" !! ")), format!("thread-{}", &id[..8]));
 }
+
+#[test]
+fn the_label_of_the_root_shows_as_a_dot_and_the_others_as_they_are() {
+    assert_eq!(PieceLabel::of("").to_string(), ".");
+    assert_eq!(PieceLabel::of("api").to_string(), "api");
+    assert_eq!(PieceLabel::of("api").label(), "api");
+}

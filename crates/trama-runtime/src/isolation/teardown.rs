@@ -698,3 +698,7 @@ impl Runtime {
         Ok(pruned)
     }
 }
+
+#[cfg(test)]
+#[path = "teardown_tests.rs"]
+mod tests;
