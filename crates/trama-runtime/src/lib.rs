@@ -133,6 +133,7 @@ pub mod auth;
 mod auxiliary;
 mod bridge;
 mod cache_break;
+mod checkout_path;
 mod checkout_threads;
 mod children;
 mod claude_agent;

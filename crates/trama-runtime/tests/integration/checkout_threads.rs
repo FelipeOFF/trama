@@ -353,10 +353,15 @@ async fn an_acp_turn_carries_the_block_in_the_text_that_opens_it() {
     let (events, _) = finish(handle).await;
 
     assert_eq!(notices(&events), [vec![listed(&other)]]);
-    let prompt = fake.params("session/prompt")[0]["prompt"][0]["text"]
+    let opening = fake.params("session/prompt")[0]["prompt"][0]["text"]
         .as_str()
         .unwrap()
         .to_owned();
+    assert!(
+        opening.contains("\n\n<checkout-path>\nThis thread works in the checkout at "),
+        "o caminho vai no texto da abertura do primeiro turno ACP (K40): {opening}"
+    );
+    let prompt = common::without_path_block(&opening);
     assert!(prompt.starts_with("Oi\n\n<checkout-threads>\n"), "{prompt}");
     assert!(prompt.contains("\"outra\""), "{prompt}");
 }

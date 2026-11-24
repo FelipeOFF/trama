@@ -66,7 +66,7 @@ impl Scene {
         transcript
             .turns
             .iter()
-            .flat_map(|record| &record.messages)
+            .flat_map(|record| common::conversation(&record.messages))
             .flat_map(|message| &message.content)
             .filter_map(|block| match block {
                 ContentBlock::Hook(notice) => Some(notice.clone()),
@@ -77,7 +77,7 @@ impl Scene {
 
     /// As mensagens do request `index` ao modelo.
     fn sent(&self, index: usize) -> Vec<Value> {
-        self.server.requests()[index].json()["messages"]
+        common::without_checkout_path(&self.server.requests()[index].json())["messages"]
             .as_array()
             .unwrap()
             .clone()
@@ -524,8 +524,7 @@ async fn a_blocked_stop_continues_the_turn_with_the_reason_and_stop_hook_active(
     assert!(events.contains(&trama_runtime::TurnEvent::Hook(blocked.clone())));
     assert_eq!(scene.recorded(thread).await, [blocked]);
     let transcript = scene.env.runtime.transcript(thread).await.unwrap();
-    let roles: Vec<Role> = transcript.turns[0]
-        .messages
+    let roles: Vec<Role> = common::conversation(&transcript.turns[0].messages)
         .iter()
         .map(|message| message.role)
         .collect();

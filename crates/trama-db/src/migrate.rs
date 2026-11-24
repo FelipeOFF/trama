@@ -191,6 +191,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "external_edit_writes",
         sql: include_str!("../migrations/0034_external_edit_writes.sql"),
     },
+    Migration {
+        version: 35,
+        name: "thread_state_blocks",
+        sql: include_str!("../migrations/0035_thread_state_blocks.sql"),
+    },
 ];
 
 /// A versão de schema mais nova que este binário conhece.

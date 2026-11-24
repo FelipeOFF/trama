@@ -101,7 +101,8 @@ impl Project {
             }
         );
         let request = self.server.requests().last().unwrap().json();
-        let result = &request["messages"][2]["content"][0];
+        let messages = common::messages(&request);
+        let result = &messages[2]["content"][0];
         assert_eq!(result["tool_use_id"], "toolu_1");
         Answer {
             content: result["content"].as_str().unwrap().to_owned(),

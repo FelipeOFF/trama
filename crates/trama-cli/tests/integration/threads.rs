@@ -25,12 +25,23 @@ async fn new_thread(cli: &Cli, server: &TestServer, prompt: &str) -> ThreadId {
 
 /// As mensagens de texto de cada request ao provider, em ordem.
 fn texts(request: &Value) -> Vec<String> {
-    request["messages"]
+    common::without_checkout_path(request)["messages"]
         .as_array()
         .unwrap()
         .iter()
         .map(|message| message["content"][0]["text"].as_str().unwrap().to_owned())
         .collect()
+}
+
+/// Como o `thread show` mostra o bloco `<checkout-path>` do primeiro turno (K40).
+fn path_block(cli: &Cli) -> String {
+    let root = std::fs::canonicalize(cli.project()).unwrap();
+    format!(
+        "pessoa:\n<checkout-path>\nThis thread works in the checkout at {}. Relative paths start \
+         there, and the terminal starts in it.\nThis notice supersedes earlier checkout-path \
+         notices.\n</checkout-path>\n\n",
+        root.display()
+    )
 }
 
 fn archive(cli: &Cli, thread: ThreadId) {
@@ -256,6 +267,7 @@ async fn thread_show_prints_the_transcript_and_its_json() {
     .await;
 
     assert_eq!(text.status.code(), Some(0), "{}", stderr(&text));
+    let path = path_block(&cli);
     assert_eq!(
         stdout(&text),
         format!(
@@ -265,6 +277,7 @@ async fn thread_show_prints_the_transcript_and_its_json() {
              \n\
              pessoa:\nOi\n\
              \n\
+             {path}\
              assistente:\nPrimeira\n\
              \n\
              ── turno 2 · completed · end_turn · anthropic/claude-opus-5-5\n\
@@ -343,6 +356,7 @@ async fn a_compacted_thread_shows_the_marker_in_run_and_in_thread_show() {
     .await;
 
     assert_eq!(text.status.code(), Some(0), "{}", stderr(&text));
+    let path = path_block(&cli);
     assert_eq!(
         stdout(&text),
         format!(
@@ -352,6 +366,7 @@ async fn a_compacted_thread_shows_the_marker_in_run_and_in_thread_show() {
              \n\
              pessoa:\nOi\n\
              \n\
+             {path}\
              ── compactação · nativa da Anthropic · os requests seguintes partem daqui\n\
              Resumo da conversa.\n\
              \n\
@@ -364,7 +379,8 @@ async fn a_compacted_thread_shows_the_marker_in_run_and_in_thread_show() {
     assert_eq!(compactions.len(), 1);
     assert_eq!(compactions[0]["method"], "anthropic");
     assert_eq!(compactions[0]["summary"], "Resumo da conversa.");
-    assert_eq!(compactions[0]["through"], turn["messages"][0]["id"]);
+    // A compactação vale até a última mensagem antes dela, o bloco `<checkout-path>` do turno.
+    assert_eq!(compactions[0]["through"], turn["messages"][1]["id"]);
     assert!(compactions[0]["id"].is_string());
     assert!(compactions[0]["created_at"].is_i64());
 }

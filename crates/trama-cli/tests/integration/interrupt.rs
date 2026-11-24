@@ -132,8 +132,7 @@ async fn the_first_ctrl_c_cancels_the_turn_keeps_the_partial_and_exits_with_130(
     let transcript = db.load_transcript(thread).unwrap();
     let record = &transcript.turns[0];
     assert_eq!(record.turn.state, TurnState::Cancelled);
-    let messages: Vec<_> = record
-        .messages
+    let messages: Vec<_> = common::conversation(&record.messages)
         .iter()
         .map(|message| (message.role, message.content.clone()))
         .collect();

@@ -210,6 +210,7 @@ impl AcpTurn {
             .any(|name| name == crate::environments::SERVER_NAME);
         let reached =
             crate::environments::acp_prompt(&self.inner, &self.turn, environments, carried).await?;
+        let path = crate::checkout_path::opened(&self.inner, &self.turn).await?;
         let checkout =
             crate::checkout_threads::acp_opened(&self.inner, &self.turn, &self.events).await?;
         let isolated = crate::isolation::opened(&self.inner, &self.turn).await?;
@@ -218,6 +219,7 @@ impl AcpTurn {
             .text
             .as_deref()
             .into_iter()
+            .chain(path.as_deref())
             .chain(checkout.as_deref())
             .chain(isolated.as_deref())
             .chain(edits.as_deref())

@@ -374,6 +374,7 @@ async fn state_blocks(
     reload: &Reload,
     resent: bool,
 ) -> Result<(), RuntimeError> {
+    crate::checkout_path::round(context, resent).await?;
     checkout_threads::round(context, resent).await?;
     crate::isolation::round(context, resent).await?;
     external_edits::round(context, &reload.settings.external_edits).await

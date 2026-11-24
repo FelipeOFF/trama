@@ -115,7 +115,7 @@ impl Machine {
         transcript
             .turns
             .iter()
-            .flat_map(|record| &record.messages)
+            .flat_map(|record| common::conversation(&record.messages))
             .flat_map(|message| &message.content)
             .filter_map(|block| match block {
                 ContentBlock::Machine(load) => Some(load.clone()),
@@ -129,7 +129,7 @@ impl Machine {
         transcript
             .turns
             .iter()
-            .flat_map(|record| &record.messages)
+            .flat_map(|record| common::conversation(&record.messages))
             .flat_map(|message| {
                 message.content.iter().filter_map(move |block| match block {
                     ContentBlock::Text { text } => Some((message.role, text.clone())),
@@ -251,7 +251,12 @@ async fn the_line_rides_the_next_tool_result_once_comes_back_when_worse_and_then
         .requests()
         .iter()
         .filter(|request| request.path == "/v1/messages")
-        .map(|request| request.json()["messages"].as_array().unwrap().clone())
+        .map(|request| {
+            common::without_checkout_path(&request.json())["messages"]
+                .as_array()
+                .unwrap()
+                .clone()
+        })
         .collect();
     assert_eq!(messages.len(), 5);
     for pair in messages.windows(2) {
@@ -511,7 +516,7 @@ async fn an_acp_turn_keeps_each_level_change_in_its_transcript_and_the_agent_get
     let records: Vec<MachineLoad> = transcript
         .turns
         .iter()
-        .flat_map(|record| &record.messages)
+        .flat_map(|record| common::conversation(&record.messages))
         .flat_map(|message| &message.content)
         .filter_map(|block| match block {
             ContentBlock::Machine(load) => Some(load.clone()),

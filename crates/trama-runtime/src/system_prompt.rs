@@ -57,6 +57,12 @@ const EXTERNAL_EDITS: &str = "Other Trama threads, commands (including the ones 
                               Your own edits through the edit tools never appear there. Read a \
                               file again before editing it when it was changed.";
 
+/// Onde o agente acha o caminho absoluto do checkout (K40): no bloco `<checkout-path>` do fim do
+/// contexto, que muda sem mudar os bytes do system prompt.
+const PATH_NOTE: &str = "The absolute path comes in a `<checkout-path>` notice at the end of the \
+                         context: first in the thread, again when it changes, as when the thread \
+                         moves to an isolated checkout, and after a compaction.";
+
 const SETTINGS: &str = "When the person asks to see or change a setting, use the \
                         `trama_settings` tool, not the file tools or the terminal: it checks each \
                         change against the settings schema before writing it. Its `schema` \
@@ -250,7 +256,7 @@ fn checkout_section(place: &Place) -> String {
     // e a mudança chega pelo bloco `<isolated-checkout>`, sem mexer no prefixo do cache (ADR 0007).
     format!(
         "## Checkout\n\nYou work in a checkout. Relative paths are relative to its root, where the \
-         terminal starts.\n\n{listing}"
+         terminal starts. {PATH_NOTE}\n\n{listing}"
     )
 }
 
@@ -281,7 +287,7 @@ fn members_section(place: &Place) -> String {
          places. Its members, by alias, are:\n{}\n\nIn the file tools, a path starts with a \
          member alias, as in `{primary}/src/main.rs`; \
          `.` lists the members. The terminal starts in the primary member, `{primary}`, and `cd \
-         <alias>` reaches the others.",
+         <alias>` reaches the others. {PATH_NOTE}",
         listed.join("\n")
     )
 }

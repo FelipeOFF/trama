@@ -87,7 +87,7 @@ async fn three_repeated_rounds_warn_the_model_and_two_more_without_an_edit_end_t
     );
     let requests = server.requests();
     assert_eq!(requests.len(), 5);
-    let fourth = requests[3].json();
+    let fourth = common::without_checkout_path(&requests[3].json());
     assert_eq!(
         fourth["messages"][7],
         json!({ "role": "user", "content": [{ "type": "text", "text": WARNING }] })
@@ -97,7 +97,8 @@ async fn three_repeated_rounds_warn_the_model_and_two_more_without_an_edit_end_t
         .other_connection()
         .load_transcript(outcome.turn.thread_id)
         .unwrap();
-    let last = transcript.turns[0].messages.last().unwrap();
+    let conversation = common::conversation(&transcript.turns[0].messages);
+    let last = conversation.last().unwrap();
     assert_eq!(last.role, Role::User);
     assert_eq!(
         last.content,
@@ -233,9 +234,8 @@ async fn summaries_preserve_the_warning_and_do_not_count_as_rounds() {
         .unwrap();
     let record = &transcript.turns[0];
     assert_eq!(record.compactions.len(), 2);
-    let warning = record
-        .messages
-        .iter()
+    let warning = common::conversation(&record.messages)
+        .into_iter()
         .find(|message| {
             message.content
                 == [ContentBlock::Text {
@@ -243,14 +243,16 @@ async fn summaries_preserve_the_warning_and_do_not_count_as_rounds() {
                 }]
         })
         .unwrap();
-    let cut = record
-        .messages
-        .iter()
+    let cut = common::conversation(&record.messages)
+        .into_iter()
         .find(|message| message.id == record.compactions[1].through)
         .unwrap();
     assert!(warning.seq < cut.seq);
     assert_eq!(
-        record.messages.last().unwrap().content,
+        common::conversation(&record.messages)
+            .last()
+            .unwrap()
+            .content,
         [ContentBlock::Text {
             text: STOPPED.to_owned()
         }]
@@ -312,7 +314,11 @@ async fn an_edit_before_a_native_marker_resets_the_warning_for_the_round() {
     );
     let requests = server.requests();
     assert_eq!(requests.len(), 7);
-    assert!(!requests[4].json()["messages"].to_string().contains(WARNING));
+    assert!(
+        !common::without_checkout_path(&requests[4].json())["messages"]
+            .to_string()
+            .contains(WARNING)
+    );
     let transcript = env
         .other_connection()
         .load_transcript(outcome.turn.thread_id)
@@ -394,8 +400,7 @@ async fn an_edit_preserved_by_retry_clears_the_previous_warning() {
     }
     let db = env.other_connection();
     eventually(&db, handle.thread(), |transcript| {
-        transcript.turns[0]
-            .messages
+        common::conversation(&transcript.turns[0].messages)
             .iter()
             .flat_map(|message| &message.content)
             .any(|block| {
@@ -667,8 +672,7 @@ async fn queued_input_during_compaction_does_not_restore_the_previous_warning() 
         .unwrap();
     assert_eq!(transcript.turns[0].compactions.len(), 1);
     assert_eq!(
-        transcript.turns[0]
-            .messages
+        common::conversation(&transcript.turns[0].messages)
             .iter()
             .flat_map(|message| &message.content)
             .filter(|block| matches!(block, ContentBlock::Text { text } if text == WARNING))

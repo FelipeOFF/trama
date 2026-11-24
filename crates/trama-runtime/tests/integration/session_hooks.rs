@@ -120,6 +120,16 @@ fn lines(file: &Path) -> Vec<Value> {
         .collect()
 }
 
+/// As linhas sem a do bloco `<checkout-path>` do primeiro turno (K40), que também vai ao JSONL
+/// como mensagem da pessoa: os testes que olham a conversa a deixam de fora.
+fn talk(lines: &[Value]) -> Vec<Value> {
+    lines
+        .iter()
+        .filter(|line| !common::is_checkout_path(&line["message"]))
+        .cloned()
+        .collect()
+}
+
 /// O texto da última mensagem do assistente num JSONL do Claude Code, como um script de hook o
 /// lê: a última linha `assistant`, com os blocos de texto dela.
 fn last_assistant_text(lines: &[Value]) -> String {
@@ -157,7 +167,7 @@ async fn the_hooks_read_the_thread_transcript_in_the_claude_code_format() {
         received(&scene.stdin("stop"))["transcript_path"],
         file.display().to_string()
     );
-    let seen = lines(&scene.copy("stop"));
+    let seen = talk(&lines(&scene.copy("stop")));
     assert_eq!(last_assistant_text(&seen), "Oi, tudo bem");
     let messages: Vec<_> = scene
         .env
@@ -167,8 +177,21 @@ async fn the_hooks_read_the_thread_transcript_in_the_claude_code_format() {
         .unwrap()
         .turns
         .into_iter()
-        .flat_map(|record| record.messages)
+        .flat_map(|record| {
+            common::conversation(&record.messages)
+                .into_iter()
+                .cloned()
+                .collect::<Vec<_>>()
+        })
         .collect();
+    let block = scene
+        .env
+        .other_connection()
+        .load_transcript(thread)
+        .unwrap()
+        .turns[0]
+        .messages[1]
+        .id;
     let cwd = fs::canonicalize(scene.env.project()).unwrap();
     assert_eq!(
         seen,
@@ -190,7 +213,8 @@ async fn the_hooks_read_the_thread_transcript_in_the_claude_code_format() {
                     "content": [{ "type": "text", "text": "Oi, tudo bem" }],
                 },
                 "uuid": messages[1].id.to_string(),
-                "parentUuid": messages[0].id.to_string(),
+                // A linha de antes é a do bloco `<checkout-path>`, fora de `seen`.
+                "parentUuid": block.to_string(),
                 "sessionId": thread.to_string(),
                 "timestamp": "2025-11-16T17:00:00.000Z",
                 "cwd": cwd.display().to_string(),
@@ -198,7 +222,7 @@ async fn the_hooks_read_the_thread_transcript_in_the_claude_code_format() {
         ]
     );
     assert_eq!(messages[1].role, Role::Assistant);
-    assert_eq!(lines(&file), seen, "o fim do turno repetiu linhas");
+    assert_eq!(talk(&lines(&file)), seen, "o fim do turno repetiu linhas");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -234,7 +258,7 @@ async fn the_transcript_has_each_round_with_the_tools_named_as_in_claude_code() 
     finish(handle).await;
 
     let contents = |lines: &[Value]| -> Vec<Value> {
-        lines
+        talk(lines)
             .iter()
             .map(|line| json!([line["type"], line["message"]["content"]]))
             .collect()
@@ -277,7 +301,7 @@ async fn the_transcript_has_each_round_with_the_tools_named_as_in_claude_code() 
     let notices = recorded
         .turns
         .iter()
-        .flat_map(|record| &record.messages)
+        .flat_map(|record| common::conversation(&record.messages))
         .filter(|message| {
             message
                 .content
@@ -291,7 +315,8 @@ async fn the_transcript_has_each_round_with_the_tools_named_as_in_claude_code() 
     );
     let parents: Vec<&Value> = file.iter().map(|line| &line["parentUuid"]).collect();
     let uuids: Vec<&Value> = file.iter().map(|line| &line["uuid"]).collect();
-    assert_eq!(parents[1..], uuids[..3]);
+    // Cada linha aponta a anterior, inclusive a do bloco `<checkout-path>` do primeiro turno.
+    assert_eq!(parents[1..], uuids[..uuids.len() - 1]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -309,7 +334,7 @@ async fn a_turn_in_another_process_appends_to_the_transcript_without_repeating_i
         .await;
     prompted(&other, thread, "Dois").await;
 
-    let file = lines(&scene.transcript(thread));
+    let file = talk(&lines(&scene.transcript(thread)));
     let said: Vec<&Value> = file
         .iter()
         .map(|line| &line["message"]["content"])
@@ -384,7 +409,7 @@ fn session_reminder(text: &str) -> String {
 
 /// As mensagens do request `index` ao modelo.
 fn sent(scene: &Scene, index: usize) -> Vec<Value> {
-    scene.server.requests()[index].json()["messages"]
+    common::without_checkout_path(&scene.server.requests()[index].json())["messages"]
         .as_array()
         .unwrap()
         .clone()
@@ -649,7 +674,7 @@ async fn prompted_until(scene: &Scene, runtime: &Runtime, thread: ThreadId, text
         let found = transcript
             .turns
             .iter()
-            .flat_map(|record| &record.messages)
+            .flat_map(|record| common::conversation(&record.messages))
             .flat_map(|message| &message.content)
             .any(|block| matches!(block, ContentBlock::Text { text: said } if said.contains(text)));
         if found {
@@ -699,7 +724,7 @@ async fn an_async_session_start_does_not_repeat_the_same_context_in_each_process
     let fixed = transcript
         .turns
         .iter()
-        .flat_map(|record| &record.messages)
+        .flat_map(|record| common::conversation(&record.messages))
         .flat_map(|message| &message.content)
         .filter(|block| {
             matches!(block, ContentBlock::Text { text } if text.contains(&session_reminder("Contexto fixo")))

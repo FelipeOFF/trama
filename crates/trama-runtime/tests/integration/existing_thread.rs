@@ -60,7 +60,7 @@ async fn a_prompt_to_an_existing_thread_opens_the_next_turn_with_the_transcript_
         ]
     );
     assert_eq!(
-        server.requests()[1].json()["messages"],
+        common::without_checkout_path(&server.requests()[1].json())["messages"],
         json!([
             { "role": "user", "content": [{ "type": "text", "text": "Oi" }] },
             { "role": "assistant", "content": [{ "type": "text", "text": "Primeira" }] },

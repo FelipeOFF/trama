@@ -166,7 +166,7 @@ async fn the_transcript_of_a_thread_has_its_turns_in_order() {
     let texts: Vec<_> = transcript
         .turns
         .iter()
-        .flat_map(|record| &record.messages)
+        .flat_map(|record| common::conversation(&record.messages))
         .map(|message| (message.role, message.content.clone()))
         .collect();
     assert_eq!(

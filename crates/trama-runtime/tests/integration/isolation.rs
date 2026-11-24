@@ -1211,6 +1211,34 @@ async fn isolating_later_keeps_the_cache_prefix_and_the_block_comes_back_after_a
         [0, 1, 1],
         "o bloco chega na mudança e volta depois da compactação"
     );
+    // O caminho do checkout vai num bloco de estado (K40): o da pasta no primeiro turno, o da
+    // cópia quando a thread é isolada e de novo depois da compactação.
+    let copy = scene.copy(thread).await;
+    let paths: Vec<Vec<String>> = requests.iter().map(checkout_paths).collect();
+    let project = format!("checkout at {}.", scene.project().display());
+    let copied = format!("checkout at {}.", copy.display());
+    assert_eq!(paths[0].len(), 1, "{:?}", paths[0]);
+    assert!(paths[0][0].contains(&project), "{:?}", paths[0]);
+    assert_eq!(paths[1].len(), 2, "{:?}", paths[1]);
+    assert!(paths[1][1].contains(&copied), "{:?}", paths[1]);
+    assert_eq!(
+        paths[2].len(),
+        1,
+        "o marcador tirou os de antes: {:?}",
+        paths[2]
+    );
+    assert!(paths[2][0].contains(&copied), "{:?}", paths[2]);
+}
+
+/// Os blocos `<checkout-path>` do request, na ordem.
+fn checkout_paths(body: &Value) -> Vec<String> {
+    body["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|message| common::is_checkout_path(message))
+        .map(|message| message["content"][0]["text"].as_str().unwrap().to_owned())
+        .collect()
 }
 
 #[tokio::test(flavor = "multi_thread")]

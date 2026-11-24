@@ -184,6 +184,82 @@ pub async fn output_with_stdin(command: &mut Command, input: &str) -> Output {
         .unwrap()
 }
 
+/// O começo do bloco `<checkout-path>` (K40), que vai no primeiro turno de toda thread.
+pub const CHECKOUT_PATH: &str = "<checkout-path>";
+
+/// O corpo do request sem a mensagem do bloco `<checkout-path>`, para os testes que olham outra
+/// coisa na ordem das mensagens.
+pub fn without_checkout_path(body: &Value) -> Value {
+    let mut body = body.clone();
+    if let Some(messages) = body["messages"].as_array() {
+        let kept: Vec<Value> = messages
+            .iter()
+            .filter(|message| {
+                let text = match &message["content"] {
+                    Value::String(text) => Some(text.as_str()),
+                    Value::Array(items) if items.len() == 1 => items[0]["text"].as_str(),
+                    _ => None,
+                };
+                !text.is_some_and(|text| text.starts_with(CHECKOUT_PATH))
+            })
+            .cloned()
+            .collect();
+        body["messages"] = Value::Array(kept);
+    }
+    body
+}
+
+/// As mensagens do transcript sem a do bloco `<checkout-path>` (K40).
+pub fn conversation(messages: &[Message]) -> Vec<&Message> {
+    messages
+        .iter()
+        .filter(|message| {
+            !matches!(
+                message.content.as_slice(),
+                [trama_core::ContentBlock::Text { text }] if text.starts_with(CHECKOUT_PATH)
+            )
+        })
+        .collect()
+}
+
+/// O texto de um prompt ACP sem o bloco `<checkout-path>` que a abertura do primeiro turno junta.
+pub fn without_path_block(text: &str) -> String {
+    let Some(start) = text.find(CHECKOUT_PATH) else {
+        return text.to_owned();
+    };
+    let end = text[start..]
+        .find("</checkout-path>")
+        .map_or(text.len(), |end| start + end + "</checkout-path>".len());
+    let before = text[..start].trim_end_matches('\n');
+    let after = text[end..].trim_start_matches('\n');
+    match (before.is_empty(), after.is_empty()) {
+        (true, _) => after.to_owned(),
+        (false, true) => before.to_owned(),
+        (false, false) => format!("{before}\n\n{after}"),
+    }
+}
+
+/// O prompt ACP (a lista de blocos, ou um valor com `prompt`) sem o bloco `<checkout-path>` que a
+/// abertura do primeiro turno junta ao texto.
+pub fn without_path_prompt(value: &Value) -> Value {
+    match value {
+        Value::Array(items) => Value::Array(items.iter().map(without_path_prompt).collect()),
+        Value::Object(fields) => Value::Object(
+            fields
+                .iter()
+                .map(|(key, item)| {
+                    let item = match (key.as_str(), item) {
+                        ("text", Value::String(text)) => Value::String(without_path_block(text)),
+                        _ => without_path_prompt(item),
+                    };
+                    (key.clone(), item)
+                })
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
 pub fn stdout(output: &Output) -> String {
     String::from_utf8(output.stdout.clone()).unwrap()
 }

@@ -68,7 +68,7 @@ impl Project {
 
     /// Os textos da mensagem `message` do request `index`, que precisa ser da pessoa.
     fn user(&self, index: usize, message: usize) -> Vec<String> {
-        let request = self.server.requests()[index].json();
+        let request = common::without_checkout_path(&self.server.requests()[index].json());
         let message = &request["messages"][message];
         assert_eq!(message["role"], "user");
         match &message["content"] {
@@ -294,8 +294,8 @@ async fn an_external_agent_gets_the_command_as_typed_and_expands_its_own() {
     let thread = handle.thread();
     finish(handle).await;
 
-    let prompt = &fake.params("session/prompt")[0]["prompt"];
-    assert_eq!(prompt, &json!([{ "type": "text", "text": "/deploy prod" }]));
+    let prompt = common::without_path_prompt(&fake.params("session/prompt")[0]["prompt"]);
+    assert_eq!(prompt, json!([{ "type": "text", "text": "/deploy prod" }]));
     let invocations = env.other_connection().skill_invocations(thread).unwrap();
     assert_eq!(invocations, []);
 }
@@ -399,14 +399,15 @@ async fn the_expansion_hook_sees_the_command_and_its_context_goes_with_the_promp
     ];
     assert_eq!(notices, expected);
     let transcript = project.env.runtime.transcript(thread).await.unwrap();
-    let recorded: Vec<(HookNoticeKind, String)> = transcript.turns[0].messages[0]
-        .content
-        .iter()
-        .filter_map(|block| match block {
-            ContentBlock::Hook(notice) => Some((notice.kind, notice.text.clone())),
-            _ => None,
-        })
-        .collect();
+    let recorded: Vec<(HookNoticeKind, String)> =
+        common::conversation(&transcript.turns[0].messages)[0]
+            .content
+            .iter()
+            .filter_map(|block| match block {
+                ContentBlock::Hook(notice) => Some((notice.kind, notice.text.clone())),
+                _ => None,
+            })
+            .collect();
     assert_eq!(recorded, expected);
 }
 

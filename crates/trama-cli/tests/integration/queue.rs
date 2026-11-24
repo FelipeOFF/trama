@@ -36,8 +36,7 @@ fn only_thread(cli: &Cli) -> ThreadId {
 
 /// O papel e o texto de cada mensagem do turno.
 fn messages(record: &TurnRecord) -> Vec<(Role, String)> {
-    record
-        .messages
+    common::conversation(&record.messages)
         .iter()
         .map(|message| {
             let text = message

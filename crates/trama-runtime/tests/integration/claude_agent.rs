@@ -88,7 +88,7 @@ async fn another_connection_sees_the_partial_reply_updated_in_place_before_the_t
         reply(transcript) == Some([agent_message("msg-1", "Olá")].as_slice())
     });
     assert_eq!(partial.turns[0].turn.state, TurnState::Streaming);
-    assert_eq!(partial.turns[0].messages.len(), 2);
+    assert_eq!(common::conversation(&partial.turns[0].messages).len(), 2);
     let saved = &partial.turns[0].messages[1];
 
     std::fs::write(&more, "").unwrap();
@@ -97,9 +97,15 @@ async fn another_connection_sees_the_partial_reply_updated_in_place_before_the_t
         reply(transcript) == Some([agent_message("msg-1", "Olá, mundo")].as_slice())
     });
     assert_eq!(updated.turns[0].turn.state, TurnState::Streaming);
-    assert_eq!(updated.turns[0].messages.len(), 2);
-    assert_eq!(updated.turns[0].messages[1].id, saved.id);
-    assert_eq!(updated.turns[0].messages[1].seq, saved.seq);
+    assert_eq!(common::conversation(&updated.turns[0].messages).len(), 2);
+    assert_eq!(
+        common::conversation(&updated.turns[0].messages)[1].id,
+        saved.id
+    );
+    assert_eq!(
+        common::conversation(&updated.turns[0].messages)[1].seq,
+        saved.seq
+    );
 
     std::fs::write(&end, "").unwrap();
     let (_, outcome) = finish(handle).await;
@@ -112,8 +118,8 @@ async fn another_connection_sees_the_partial_reply_updated_in_place_before_the_t
     let final_transcript = other.load_transcript(thread).unwrap();
     assert_eq!(final_transcript.turns[0].turn, outcome.turn);
     assert_eq!(
-        final_transcript.turns[0].messages,
-        updated.turns[0].messages
+        common::conversation(&final_transcript.turns[0].messages),
+        common::conversation(&updated.turns[0].messages)
     );
 }
 
@@ -355,8 +361,7 @@ async fn a_turn_in_the_claude_agent_streams_its_reply_and_records_the_completed_
         }
     );
     let transcript = env.other_connection().load_transcript(thread).unwrap();
-    let messages: Vec<_> = transcript.turns[0]
-        .messages
+    let messages: Vec<_> = common::conversation(&transcript.turns[0].messages)
         .iter()
         .map(|message| (message.role, message.content.clone()))
         .collect();
@@ -368,8 +373,8 @@ async fn a_turn_in_the_claude_agent_streams_its_reply_and_records_the_completed_
         ]
     );
     assert_eq!(
-        fake.params("session/prompt"),
-        [json!({"sessionId": "sess-1", "prompt": [{"type": "text", "text": "Oi"}]})]
+        common::without_path_prompt(&json!(fake.params("session/prompt"))),
+        json!([{"sessionId": "sess-1", "prompt": [{"type": "text", "text": "Oi"}]}])
     );
     assert!(server.requests().is_empty());
 }
@@ -526,7 +531,7 @@ async fn an_agent_process_that_dies_fails_the_turn_and_keeps_the_partial_reply()
     assert!(message.contains("saiu"), "{message}");
     let transcript = env.other_connection().load_transcript(thread).unwrap();
     assert_eq!(
-        transcript.turns[0].messages[1].content,
+        common::conversation(&transcript.turns[0].messages)[1].content,
         [agent_message("msg-1", "Olá")]
     );
 }
@@ -596,7 +601,7 @@ async fn cancelling_the_turn_stops_the_agent_and_keeps_the_partial_reply() {
     assert_eq!(outcome.turn.state, TurnState::Cancelled);
     let transcript = env.other_connection().load_transcript(thread).unwrap();
     assert_eq!(
-        transcript.turns[0].messages[1].content,
+        common::conversation(&transcript.turns[0].messages)[1].content,
         [agent_message("msg-1", "Olá")]
     );
 }

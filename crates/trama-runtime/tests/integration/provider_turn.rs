@@ -57,8 +57,7 @@ async fn a_prompt_in_a_new_thread_streams_the_reply_and_records_the_completed_tu
     assert_eq!(transcript.turns.len(), 1);
     let record = &transcript.turns[0];
     assert_eq!(record.turn, outcome.turn);
-    let messages: Vec<_> = record
-        .messages
+    let messages: Vec<_> = common::conversation(&record.messages)
         .iter()
         .map(|message| (message.role, message.content.clone()))
         .collect();
@@ -75,7 +74,7 @@ async fn a_prompt_in_a_new_thread_streams_the_reply_and_records_the_completed_tu
     assert_eq!(requests[0].header("x-api-key"), Some(KEY));
     // O conteúdo do system é conferido nos testes do prompt de sistema, as tools oferecidas, em
     // `rounds.rs`, e o pedido de compactação, em `compaction.rs`.
-    let mut body = requests[0].json();
+    let mut body = common::without_checkout_path(&requests[0].json());
     let sent = body.as_object_mut().unwrap();
     // O cache do prompt de 1 h da Anthropic: o system em blocos e o marcador no topo; os pontos
     // do marcador são conferidos em `prompt_cache.rs`.
@@ -135,10 +134,10 @@ async fn another_connection_sees_the_partial_reply_while_the_turn_streams() {
     let (_, outcome) = finish(handle).await;
 
     assert_eq!(streaming.turns[0].turn.state, TurnState::Streaming);
-    let partial = &streaming.turns[0].messages[1];
+    let partial = common::conversation(&streaming.turns[0].messages)[1];
     let done = other.load_transcript(thread).unwrap();
-    let last = &done.turns[0].messages[1];
-    assert_eq!(done.turns[0].messages.len(), 2);
+    let last = common::conversation(&done.turns[0].messages)[1];
+    assert_eq!(common::conversation(&done.turns[0].messages).len(), 2);
     assert_eq!(
         last.id, partial.id,
         "a resposta final atualiza o parcial no lugar"
@@ -338,7 +337,7 @@ async fn a_retried_request_discards_the_partial_of_the_failed_attempt() {
         }
     );
     let transcript = other.load_transcript(thread).unwrap();
-    assert_eq!(transcript.turns[0].messages.len(), 2);
+    assert_eq!(common::conversation(&transcript.turns[0].messages).len(), 2);
     assert_eq!(
         reply(&transcript),
         Some(text_blocks("Oi de novo").as_slice())

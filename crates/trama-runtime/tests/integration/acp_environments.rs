@@ -797,7 +797,7 @@ async fn outside_a_cited_turn_a_call_fails_and_an_uncited_environment_lists_the_
     assert!(!error, "{local}");
     assert!(local.contains("local.txt"), "{local}");
     assert!(
-        prompts(&scene.fake)[0].ends_with("Oi"),
+        common::without_path_block(&prompts(&scene.fake)[0]).ends_with("Oi"),
         "{:?}",
         prompts(&scene.fake)
     );

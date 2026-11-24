@@ -405,6 +405,32 @@ async fn the_instructions_skills_and_env_files_of_each_member_hold_in_the_thread
     .await;
 
     let prompt = system(&server);
+    let first = server
+        .requests()
+        .into_iter()
+        .find(|request| request.method == "POST" && request.path == "/v1/messages")
+        .unwrap()
+        .json();
+    let paths: Vec<String> = first["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|message| common::is_checkout_path(message))
+        .map(|message| message["content"][0]["text"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(
+        paths.len(),
+        1,
+        "o caminho de cada membro vai no bloco (K40): {first}"
+    );
+    assert!(
+        paths[0].contains(&format!(
+            "- `trama` -> {} (primary; the terminal starts here)",
+            members.trama.display()
+        )) && paths[0].contains(&format!("- `api` -> {}\n", members.api.display())),
+        "{}",
+        paths[0]
+    );
     assert!(prompt.contains("Regra do trama."), "{prompt}");
     assert!(prompt.contains("Regra da api."), "{prompt}");
     assert!(prompt.contains("<name>deploy</name>"), "{prompt}");

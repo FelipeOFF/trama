@@ -60,3 +60,10 @@ Decisões do Felipe para os tickets #127 a #131, abertos na revisão final do M5
 | K37 `virtual-workspace-remote` | No ambiente remoto, o workspace virtual tem uma raiz com os membros como subpastas pelo apelido, e o protocolo não muda. Um caminho remoto por membro fica para quando fizer falta. |
 | K38 `per-member` | O #127 a #130 valem por membro: o aviso quando algum membro se sobrepõe ao checkout de outra thread, um bloco de edições externas por membro, um checkout isolado por membro em `~/.trama/checkouts/<thread>/<apelido>` com merge membro por membro, e o disco no menor espaço livre entre os volumes dos membros. A referência divide por worktree do mesmo jeito. |
 | K39 `m5b-order` | Os cinco tickets formam o M5b, "threads em paralelo", antes do M6. A ordem é: #130 (monitor), #127 (aviso), #131 (workspace virtual), #128 (edições externas) e #129 (checkout isolado), que já nasce sabendo dos membros. |
+
+## Rodada 4: revisão final do M5b
+
+| Id | Decisão |
+|---|---|
+| K40 `checkout-path-block` | O caminho absoluto do checkout vai num bloco de estado `<checkout-path>` no fim do contexto (ADR 0007), não no system prompt, que só explica o bloco, sem caminho. Ele vai no primeiro turno da thread, quando o caminho muda (a thread é isolada, a cópia é recolhida ou o checkout é reaberto num caminho novo) e de novo depois de uma compactação. Num workspace virtual, o bloco traz cada membro, `apelido -> caminho`, com o principal marcado. No ACP, vai no texto da abertura, como os outros blocos. Isolar, arquivar ou recolher a cópia deixa de mudar o prefixo do cache. |
+| K16 (esclarecimento) | A thread que nasce isolada ainda não tem título, e a branch e a pasta ao lado saem do começo do prompt, redigido depois de o runtime ler os segredos do checkout; sem texto nenhum, ficam `thread-<id>`. Uma thread isolada depois usa o título que já tem. |

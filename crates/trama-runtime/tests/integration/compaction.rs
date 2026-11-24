@@ -186,7 +186,7 @@ async fn a_native_compaction_is_a_marker_and_the_next_round_starts_from_it() {
 
     assert_completed(&outcome);
     assert_eq!(compactions(&events), [CompactionMethod::Anthropic]);
-    let second = server.requests()[1].json();
+    let second = common::without_checkout_path(&server.requests()[1].json());
     let messages = second["messages"].as_array().unwrap();
     assert_eq!(messages.len(), 2, "{second}");
     assert_eq!(
@@ -200,7 +200,10 @@ async fn a_native_compaction_is_a_marker_and_the_next_round_starts_from_it() {
     assert_eq!(messages[1]["content"][0]["type"], "tool_result");
     let transcript = env.other_connection().load_transcript(thread).unwrap();
     let record = &transcript.turns[0];
-    let roles: Vec<_> = record.messages.iter().map(|message| message.role).collect();
+    let roles: Vec<_> = common::conversation(&record.messages)
+        .iter()
+        .map(|message| message.role)
+        .collect();
     assert_eq!(
         roles,
         [Role::User, Role::Assistant, Role::User, Role::Assistant],
@@ -208,7 +211,8 @@ async fn a_native_compaction_is_a_marker_and_the_next_round_starts_from_it() {
     );
     assert_eq!(record.compactions.len(), 1);
     let marker = &record.compactions[0];
-    assert_eq!(marker.through, record.messages[0].id);
+    // O marcador vale até a última mensagem antes dele: o bloco `<checkout-path>` do turno (K40).
+    assert_eq!(marker.through, record.messages[1].id);
     assert_eq!(
         marker.content,
         CompactionContent::Native {
@@ -235,7 +239,7 @@ async fn the_next_turn_starts_from_the_native_marker() {
     assert_completed(&outcome);
     assert!(compactions(&events).is_empty());
     assert_eq!(
-        server.requests()[1].json()["messages"],
+        common::without_checkout_path(&server.requests()[1].json())["messages"],
         json!([
             { "role": "assistant", "content": [
                 { "type": "compaction", "content": "Resumo da conversa." },
@@ -267,7 +271,7 @@ async fn a_compaction_in_an_attempt_that_was_retried_is_dropped() {
     let transcript = env.other_connection().load_transcript(thread).unwrap();
     assert!(transcript.turns[0].compactions.is_empty());
     assert_eq!(
-        server.requests()[2].json()["messages"],
+        common::without_checkout_path(&server.requests()[2].json())["messages"],
         json!([
             { "role": "user", "content": [{ "type": "text", "text": "Oi" }] },
             { "role": "assistant", "content": [{ "type": "text", "text": "Primeira" }] },
@@ -294,7 +298,10 @@ async fn a_compaction_in_a_turn_that_failed_is_dropped() {
     assert!(compactions(&events).is_empty());
     let transcript = env.other_connection().load_transcript(thread).unwrap();
     assert!(transcript.turns[0].compactions.is_empty());
-    assert_eq!(transcript.turns[0].messages[0].content, text_blocks("Oi"));
+    assert_eq!(
+        common::conversation(&transcript.turns[0].messages)[0].content,
+        text_blocks("Oi")
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -355,12 +362,15 @@ async fn a_provider_without_native_compaction_gets_a_summary_when_the_request_re
     );
     let transcript = env.other_connection().load_transcript(thread).unwrap();
     assert_eq!(
-        transcript.turns[0].messages.len(),
+        common::conversation(&transcript.turns[0].messages).len(),
         2,
         "o transcript guardado fica inteiro"
     );
     let marker = &transcript.turns[1].compactions[0];
-    assert_eq!(marker.through, transcript.turns[0].messages[1].id);
+    assert_eq!(
+        marker.through,
+        common::conversation(&transcript.turns[0].messages)[1].id
+    );
     assert_eq!(
         marker.content,
         CompactionContent::Summary {
@@ -427,7 +437,7 @@ async fn a_failed_summary_leaves_the_thread_whole() {
         "{events:?}"
     );
     assert_eq!(
-        server.requests()[2].json()["messages"]
+        common::without_checkout_path(&server.requests()[2].json())["messages"]
             .as_array()
             .unwrap()
             .len(),
@@ -527,8 +537,12 @@ async fn a_request_over_4_mib_gets_a_summary_even_without_the_window_of_the_mode
         requests[1].body.len() < REQUEST_LIMIT,
         "o pedido de resumo cabe no limite"
     );
-    let asked = text_of(&requests[1].json()["messages"][0], 0);
-    assert!(asked.contains("[person]\nEscreva bastante\n\n[agent]\nComeço da resposta."));
+    let asked = text_of(
+        &common::without_checkout_path(&requests[1].json())["messages"][0],
+        0,
+    );
+    assert!(asked.contains("[person]\nEscreva bastante\n\n"), "{asked}");
+    assert!(asked.contains("[agent]\nComeço da resposta."), "{asked}");
     assert!(asked.contains("part of the conversation omitted"));
 }
 
@@ -610,7 +624,10 @@ async fn the_summary_request_fits_after_json_escaping_the_conversation() {
         "{} bytes",
         requests[1].body.len()
     );
-    let asked = text_of(&requests[1].json()["messages"][0], 0);
+    let asked = text_of(
+        &common::without_checkout_path(&requests[1].json())["messages"][0],
+        0,
+    );
     assert!(asked.contains("Decisão mantida"));
     assert!(asked.contains("Começo"));
     assert!(asked.contains("Fim"));
@@ -717,7 +734,7 @@ async fn a_provider_that_cannot_read_the_marker_gets_the_whole_thread() {
     prompt(&env, thread, "De novo", Some("anthropic/claude-opus-5-5")).await;
 
     assert_eq!(
-        server.requests()[1].json()["messages"],
+        common::without_checkout_path(&server.requests()[1].json())["messages"],
         json!([
             { "role": "user", "content": [{ "type": "text", "text": "Oi" }] },
             { "role": "assistant", "content": [{ "type": "text", "text": "Primeira" }] },
@@ -897,7 +914,7 @@ async fn a_refused_or_unfinished_summary_never_replaces_the_conversation() {
         );
         let transcript = env.other_connection().load_transcript(thread).unwrap();
         assert!(transcript.turns[1].compactions.is_empty(), "{stop}");
-        let sent = server.requests()[2].json();
+        let sent = common::without_checkout_path(&server.requests()[2].json());
         assert_eq!(text_of(&sent["messages"][0], 0), "Decisão original");
         assert_eq!(text_of(&sent["messages"][1], 0), long_text(100_000));
     }
@@ -932,7 +949,10 @@ async fn a_window_without_room_for_the_transcript_does_not_create_an_uninformed_
     );
     assert_eq!(server.requests().len(), 2);
     assert_eq!(
-        text_of(&server.requests()[1].json()["messages"][0], 0),
+        text_of(
+            &common::without_checkout_path(&server.requests()[1].json())["messages"][0],
+            0
+        ),
         "Decisão original"
     );
     assert!(
@@ -984,7 +1004,13 @@ async fn an_existing_summary_is_compacted_again_when_the_new_window_cannot_hold_
     assert_eq!(compactions(&events), [CompactionMethod::Summary]);
     let requests = server.requests();
     assert_eq!(requests.len(), 5);
-    assert!(text_of(&requests[3].json()["messages"][0], 0).contains("Decisão mantida"));
+    assert!(
+        text_of(
+            &common::without_checkout_path(&requests[3].json())["messages"][0],
+            0
+        )
+        .contains("Decisão mantida")
+    );
     let transcript = env.other_connection().load_transcript(thread).unwrap();
     let previous = &transcript.turns[1].compactions[0];
     let current = &transcript.turns[2].compactions[0];
@@ -1031,7 +1057,7 @@ async fn native_compaction_in_the_middle_of_a_response_keeps_only_the_following_
         ])
     );
     let transcript = env.other_connection().load_transcript(thread).unwrap();
-    let reply = &transcript.turns[0].messages[1].content;
+    let reply = &common::conversation(&transcript.turns[0].messages)[1].content;
     assert_eq!(reply.len(), 3);
     assert_eq!(reply[0], text_blocks("Antes.")[0]);
     assert_eq!(reply[2], text_blocks("Depois.")[0]);
@@ -1071,7 +1097,10 @@ async fn the_last_native_marker_covers_only_the_blocks_before_it_even_with_unuse
         let record = &transcript.turns[0];
         assert_eq!(record.compactions.len(), 1);
         assert_eq!(record.compactions[0].content.response_prefix(), 2);
-        assert_eq!(record.messages[1].content.len(), if after { 3 } else { 2 });
+        assert_eq!(
+            common::conversation(&record.messages)[1].content.len(),
+            if after { 3 } else { 2 }
+        );
     }
 }
 
@@ -1094,7 +1123,7 @@ async fn results_that_arrive_after_compaction_survive_even_when_the_call_was_com
         let (thread, _, outcome) = start(&env, "Liste os arquivos", "openai/gpt-5.5").await;
 
         assert_completed(&outcome);
-        let sent = server.requests()[1].json();
+        let sent = common::without_checkout_path(&server.requests()[1].json());
         let input = sent["input"].as_array().unwrap();
         assert_eq!(input[0], openai::compaction_json("cmp_1", "cifrado"));
         assert_eq!(
@@ -1117,9 +1146,9 @@ async fn results_that_arrive_after_compaction_survive_even_when_the_call_was_com
             assert_eq!(input[4]["call_id"], "new_call");
         }
         let transcript = env.other_connection().load_transcript(thread).unwrap();
-        assert!(transcript.turns[0].messages[1].content.iter().any(|block|
+        assert!(common::conversation(&transcript.turns[0].messages)[1].content.iter().any(|block|
             matches!(block, trama_core::ContentBlock::ToolUse { id, .. } if id == "old_call")));
-        assert!(transcript.turns[0].messages[2].content.iter().any(|block|
+        assert!(common::conversation(&transcript.turns[0].messages)[2].content.iter().any(|block|
             matches!(block, trama_core::ContentBlock::ToolResult { tool_use_id, .. } if tool_use_id == "old_call")));
     }
 }

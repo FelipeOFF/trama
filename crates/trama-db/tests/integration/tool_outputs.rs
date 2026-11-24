@@ -58,6 +58,7 @@ fn upgrading_from_version_eleven_to_twelve_keeps_data_and_adds_readable_output_p
          ALTER TABLE queued_messages DROP COLUMN divergences;
          ALTER TABLE queued_messages DROP COLUMN principal;
          ALTER TABLE queued_messages DROP COLUMN environments;
+         DROP TABLE thread_state_blocks;
          DROP TABLE external_edit_writes;
          DROP TABLE isolated_checkouts;
          DROP TABLE thread_isolations;

@@ -105,9 +105,8 @@ async fn checkout(env: &Env) -> (CheckoutId, PathBuf) {
 /// O texto gravado da primeira mensagem da pessoa na thread.
 fn recorded_prompt(env: &Env, thread: ThreadId) -> String {
     let transcript = env.other_connection().load_transcript(thread).unwrap();
-    let message = transcript.turns[0]
-        .messages
-        .iter()
+    let message = common::conversation(&transcript.turns[0].messages)
+        .into_iter()
         .find(|message| message.role == Role::User)
         .unwrap();
     message
@@ -350,7 +349,7 @@ async fn the_model_gets_the_cited_file_only_as_a_link() {
 
     finish(env.start("Resuma @guia.md").await).await;
 
-    let body = server.requests()[0].json();
+    let body = common::without_checkout_path(&server.requests()[0].json());
     let messages = body["messages"].as_array().unwrap();
     let prompt = messages.iter().rev().find(|m| m["role"] == "user").unwrap();
     assert_eq!(
@@ -386,13 +385,13 @@ async fn an_acp_turn_gets_the_cited_file_as_a_resource_link() {
     finish(handle).await;
 
     assert_eq!(
-        fake.params("session/prompt"),
-        [json!({"sessionId": "sess-1", "prompt": [
+        common::without_path_prompt(&json!(fake.params("session/prompt"))),
+        json!([{"sessionId": "sess-1", "prompt": [
             {"type": "text",
              "text": format!("Resuma [docs/guia.md](worktree://{checkout}/docs/guia.md)")},
             {"type": "resource_link", "name": "docs/guia.md",
              "uri": format!("file://{}/docs/guia.md", root.display())},
-        ]})]
+        ]}])
     );
 }
 

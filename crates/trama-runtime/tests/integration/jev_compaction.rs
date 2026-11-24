@@ -225,7 +225,7 @@ fn fallbacks(events: &[TurnEvent]) -> Vec<String> {
 
 /// Os ids das tool calls que o request leva, em ordem.
 fn tool_ids(request: &Recorded) -> Vec<String> {
-    request.json()["messages"]
+    common::without_checkout_path(&request.json())["messages"]
         .as_array()
         .unwrap()
         .iter()
@@ -246,7 +246,7 @@ fn ids(letters: &[char]) -> Vec<String> {
 
 /// O conteúdo do resultado da call no request.
 fn result_in(request: &Recorded, id: &str) -> String {
-    request.json()["messages"]
+    common::without_checkout_path(&request.json())["messages"]
         .as_array()
         .unwrap()
         .iter()
@@ -334,12 +334,15 @@ async fn with_the_jev_the_thread_loses_the_calls_it_removed_and_keeps_the_rest_l
     let transcript = env.other_connection().load_transcript(thread).unwrap();
     let record = &transcript.turns[0];
     assert_eq!(
-        record.messages.len(),
+        common::conversation(&record.messages).len(),
         8,
         "o transcript guardado fica inteiro"
     );
     assert_eq!(record.compactions.len(), 1);
-    assert_eq!(record.compactions[0].through, record.messages[6].id);
+    assert_eq!(
+        record.compactions[0].through,
+        common::conversation(&record.messages)[6].id
+    );
     assert_eq!(
         record.compactions[0].content,
         CompactionContent::Jev {
@@ -405,7 +408,10 @@ async fn a_queued_message_that_enters_the_turn_stays_literal_after_the_jev_marke
     kept.drain(..4);
     assert_eq!(tool_ids(compacted), kept);
     assert!(result_in(compacted, "toolu_a5").contains("[fast-jev-compaction truncated"));
-    let messages = compacted.json()["messages"].as_array().unwrap().clone();
+    let messages = common::without_checkout_path(&compacted.json())["messages"]
+        .as_array()
+        .unwrap()
+        .clone();
     let last = messages.last().unwrap();
     assert_eq!(last["role"], "user");
     assert_eq!(last["content"][0]["text"], "E resuma no fim");
@@ -413,11 +419,15 @@ async fn a_queued_message_that_enters_the_turn_stays_literal_after_the_jev_marke
     assert!(db.queue(thread).unwrap().is_empty());
     let transcript = db.load_transcript(thread).unwrap();
     let record = &transcript.turns[0];
-    assert_eq!(record.messages.len(), 9);
-    assert_eq!(record.messages[7].content, text_blocks("E resuma no fim"));
+    assert_eq!(common::conversation(&record.messages).len(), 9);
+    assert_eq!(
+        common::conversation(&record.messages)[7].content,
+        text_blocks("E resuma no fim")
+    );
     assert_eq!(record.compactions.len(), 1);
     assert_eq!(
-        record.compactions[0].through, record.messages[6].id,
+        record.compactions[0].through,
+        common::conversation(&record.messages)[6].id,
         "a mensagem da fila fica literal depois do marcador, como o prompt do turno"
     );
     assert_eq!(

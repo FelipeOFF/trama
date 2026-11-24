@@ -184,8 +184,7 @@ async fn orphan(env: &Env) -> (Db, ThreadId, TurnId) {
 }
 
 fn messages(record: &TurnRecord) -> Vec<(Role, Vec<ContentBlock>)> {
-    record
-        .messages
+    common::conversation(&record.messages)
         .iter()
         .map(|message| (message.role, message.content.clone()))
         .collect()
@@ -250,7 +249,7 @@ async fn a_prompt_to_a_thread_a_dead_process_left_running_closes_that_turn_and_s
         ]
     );
     assert_eq!(
-        server.requests()[0].json()["messages"][1]["content"][0]["text"],
+        common::without_checkout_path(&server.requests()[0].json())["messages"][1]["content"][0]["text"],
         "Olá"
     );
 }

@@ -584,6 +584,37 @@ impl Db {
         })
     }
 
+    /// O último bloco de estado com a etiqueta `tag` que a thread mandou ao agente (ADR 0007).
+    pub fn state_block(&self, thread: ThreadId, tag: &str) -> Result<Option<String>, DbError> {
+        self.read(|tx| {
+            Ok(tx
+                .query_row(
+                    "SELECT block FROM thread_state_blocks WHERE thread_id = ?1 AND tag = ?2",
+                    params![thread.as_bytes(), tag],
+                    |row| row.get(0),
+                )
+                .optional()?)
+        })
+    }
+
+    /// Grava o bloco de estado com a etiqueta `tag` que a thread mandou ao agente.
+    pub fn set_state_block(
+        &mut self,
+        thread: ThreadId,
+        tag: &str,
+        block: &str,
+    ) -> Result<(), DbError> {
+        self.write(|tx, _| {
+            load_thread(tx, thread)?;
+            tx.execute(
+                "INSERT INTO thread_state_blocks (thread_id, tag, block) VALUES (?1, ?2, ?3)
+                 ON CONFLICT (thread_id, tag) DO UPDATE SET block = excluded.block",
+                params![thread.as_bytes(), tag, block],
+            )?;
+            Ok(())
+        })
+    }
+
     /// O bloco `<isolated-checkout>` que a thread mandou ao agente por último.
     pub fn isolation_block(&self, thread: ThreadId) -> Result<Option<String>, DbError> {
         self.read(|tx| {

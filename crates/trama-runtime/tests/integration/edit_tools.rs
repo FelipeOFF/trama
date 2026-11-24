@@ -157,7 +157,7 @@ impl Project {
         transcript
             .turns
             .iter()
-            .flat_map(|record| &record.messages)
+            .flat_map(|record| common::conversation(&record.messages))
             .flat_map(|message| &message.content)
             .find_map(|block| match block {
                 ContentBlock::ToolResult {
@@ -472,7 +472,7 @@ async fn a_patch_call_reaches_a_model_without_freeform_tool_calls_as_a_json_inpu
         .unwrap();
     finish(handle).await;
 
-    let request = project.server.requests().last().unwrap().json();
+    let request = common::without_checkout_path(&project.server.requests().last().unwrap().json());
     assert_eq!(
         request["messages"][1]["content"][0],
         json!({

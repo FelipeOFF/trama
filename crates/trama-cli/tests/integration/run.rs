@@ -45,8 +45,7 @@ async fn the_reply_goes_to_stdout_and_a_completed_turn_exits_with_zero() {
             stop: StopReason::EndTurn
         }
     );
-    let messages: Vec<_> = record
-        .messages
+    let messages: Vec<_> = common::conversation(&record.messages)
         .iter()
         .map(|message| (message.role, message.content.clone()))
         .collect();
@@ -238,7 +237,7 @@ async fn the_prompt_comes_from_stdin_when_it_is_not_an_argument() {
 
     assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
     assert_eq!(
-        server.requests()[0].json()["messages"][0]["content"][0]["text"],
+        common::without_checkout_path(&server.requests()[0].json())["messages"][0]["content"][0]["text"],
         "Um prompt\nlongo pelo pipe\n"
     );
 }
@@ -357,7 +356,7 @@ async fn each_tool_gets_a_short_line_on_stderr_while_the_reply_goes_to_stdout() 
         .collect();
     assert_eq!(notes, ["· read_file notas.txt"]);
     assert_eq!(
-        server.requests()[1].json()["messages"][2]["content"][0]["content"],
+        common::without_checkout_path(&server.requests()[1].json())["messages"][2]["content"][0]["content"],
         "     1\toi\n"
     );
 }
@@ -375,7 +374,7 @@ async fn a_terminal_command_never_receives_the_provider_credentials() {
     let run = output(cli.trama(&server).args(["run", "Confere o ambiente"])).await;
 
     assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
-    let result = server.requests()[1].json()["messages"][2]["content"][0]["content"]
+    let result = common::without_checkout_path(&server.requests()[1].json())["messages"][2]["content"][0]["content"]
         .as_str()
         .unwrap()
         .to_owned();
@@ -401,11 +400,11 @@ async fn the_process_exits_after_refusing_a_fifo_without_waiting_for_a_writer() 
     assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
     assert_eq!(stdout(&run), "Vou ler.\nOlá, mundo\n");
     assert_eq!(
-        server.requests()[1].json()["messages"][2]["content"][0]["content"],
+        common::without_checkout_path(&server.requests()[1].json())["messages"][2]["content"][0]["content"],
         "`fila` cannot be read: only regular files can be read"
     );
     assert_eq!(
-        server.requests()[1].json()["messages"][2]["content"][0]["is_error"],
+        common::without_checkout_path(&server.requests()[1].json())["messages"][2]["content"][0]["is_error"],
         true
     );
 }
@@ -426,7 +425,7 @@ async fn the_system_prompt_takes_the_personal_rules_from_trama_home_and_home_bef
     let run = output(cli.trama(&server).args(["run", "Oi"])).await;
 
     assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
-    let body = server.requests()[0].json();
+    let body = common::without_checkout_path(&server.requests()[0].json());
     // Com o cache do prompt da Anthropic, o system vai num bloco só, com o marcador.
     let system = body["system"][0]["text"].as_str().unwrap();
     let position = |text: &str| {
