@@ -305,8 +305,12 @@ fn record(
     };
     let mut warnings = Vec::new();
     let mut chosen: Vec<Chosen<'_>> = Vec::new();
+    // Os checkouts que as pastas pedidas e os ancestrais delas podem ser saem numa leitura só: as
+    // pastas que se sobrepõem já ficaram de fora, então um membro não muda a decisão de outro.
+    let probes: Vec<&Probe> = wanted.iter().map(|want| &want.probe).collect();
+    let candidates = workspaces::probe_candidates(tx, &probes)?;
     for want in wanted {
-        let (member, warning) = choose(tx, now, &place, want)?;
+        let (member, warning) = choose(tx, now, (&place, &candidates), want)?;
         chosen.extend(member);
         warnings.extend(warning);
     }
@@ -354,7 +358,7 @@ struct Place {
 fn choose<'a>(
     tx: &Transaction<'_>,
     now: Timestamp,
-    place: &Place,
+    (place, candidates): (&Place, &[workspaces::Known]),
     want: &'a Wanted<'a>,
 ) -> Result<(Option<Chosen<'a>>, Option<MemberWarning>), DbError> {
     let refuse = |reason| {
@@ -369,8 +373,11 @@ fn choose<'a>(
     };
     let target = &want.probe.target;
     let workspace = place.workspace;
-    match workspaces::decide(tx, &want.probe)?.0 {
-        WorkspaceAvailability::Open { workspace: owner } => open(tx, now, place, owner, want),
+    match workspaces::decide_among(candidates, &want.probe).0 {
+        WorkspaceAvailability::Open { workspace: owner } => {
+            let identified = workspaces::identify_in(candidates, &want.probe.target);
+            open(tx, now, place, (owner, identified), want)
+        }
         WorkspaceAvailability::OpenEnclosing {
             workspace: owner,
             checkout_root,
@@ -395,12 +402,12 @@ fn open<'a>(
     tx: &Transaction<'_>,
     now: Timestamp,
     place: &Place,
-    owner: WorkspaceId,
+    (owner, identified): (WorkspaceId, Identified),
     want: &'a Wanted<'a>,
 ) -> Result<(Option<Chosen<'a>>, Option<MemberWarning>), DbError> {
     let target = &want.probe.target;
     let workspace = place.workspace;
-    let reason = match (owner == workspace, workspaces::identify_one(tx, target)?) {
+    let reason = match (owner == workspace, identified) {
         (true, Identified::Known(known)) if known.workspace_root => MemberRefusal::ManagedRoot,
         (true, Identified::Known(known)) => {
             let chosen = Chosen {
@@ -551,45 +558,121 @@ fn link(
         "UPDATE repositories SET path = '#' || hex(id) WHERE workspace_id = ?1",
         [workspace.as_bytes()],
     )?;
+    let linked = linking(&known, chosen);
+    let stamp = now.as_millis();
+    let common_rows: Vec<[&dyn ToSql; 2]> = linked
+        .existing
+        .iter()
+        .map(|(id, common)| [id.as_bytes() as &dyn ToSql, common])
+        .collect();
+    batch::rows(
+        tx,
+        "UPDATE repositories SET git_common_dir = found.column2
+         FROM (VALUES {rows}) AS found WHERE repositories.id = found.column1",
+        &common_rows,
+    )?;
+    let new_rows: Vec<[&dyn ToSql; 5]> = linked
+        .created
+        .iter()
+        .map(|(id, common, alias)| {
+            [
+                id.as_bytes() as &dyn ToSql,
+                workspace.as_bytes() as &dyn ToSql,
+                alias,
+                common,
+                &stamp,
+            ]
+        })
+        .collect();
+    batch::insert(
+        tx,
+        "repositories",
+        ["id", "workspace_id", "path", "git_common_dir", "created_at"],
+        "",
+        &new_rows,
+    )?;
+    let checkout_rows: Vec<[&dyn ToSql; 2]> = linked
+        .checkouts
+        .iter()
+        .map(|(checkout, repository)| {
+            [
+                checkout.as_bytes() as &dyn ToSql,
+                repository.as_bytes() as &dyn ToSql,
+            ]
+        })
+        .collect();
+    batch::rows(
+        tx,
+        "UPDATE checkouts SET repository_id = linked.column2
+         FROM (VALUES {rows}) AS linked WHERE checkouts.id = linked.column1",
+        &checkout_rows,
+    )?;
+    let path_rows: Vec<[&dyn ToSql; 2]> = linked
+        .paths
+        .iter()
+        .map(|(repository, alias)| [repository.as_bytes() as &dyn ToSql, alias])
+        .collect();
+    batch::rows(
+        tx,
+        "UPDATE repositories SET path = named.column2
+         FROM (VALUES {rows}) AS named WHERE repositories.id = named.column1",
+        &path_rows,
+    )
+}
+
+/// O que [`link`] grava, decidido antes, para ir ao banco em lote.
+#[derive(Default)]
+struct Linked<'a> {
+    /// Os repositórios que já existem, com o git common dir de agora.
+    existing: Vec<(RepositoryId, &'a str)>,
+    /// Os repositórios novos: o id, o git common dir e o apelido, o caminho dele.
+    created: Vec<(RepositoryId, &'a str, &'a str)>,
+    /// O repositório de cada checkout de membro com git.
+    checkouts: Vec<(CheckoutId, RepositoryId)>,
+    /// O caminho de cada repositório que já existia: o apelido do primeiro membro dele.
+    paths: Vec<(RepositoryId, &'a str)>,
+}
+
+/// O repositório de cada membro com git: o que ele já tem, o do workspace com o mesmo git common
+/// dir ou um novo; o primeiro membro de cada repositório dá o apelido ao caminho dele.
+fn linking<'a>(known: &[(RepositoryId, String)], chosen: &'a [Chosen<'a>]) -> Linked<'a> {
+    let mut linked = Linked::default();
     let mut named: Vec<RepositoryId> = Vec::new();
     for member in chosen {
         let Some(common) = member.seen.git_common_dir.as_deref() else {
             continue;
         };
-        let repository = member.repository.or_else(|| {
+        let found = member.repository.or_else(|| {
             known
                 .iter()
                 .find(|(_, known)| known == common)
                 .map(|(id, _)| *id)
         });
-        let repository = if let Some(id) = repository {
-            tx.execute(
-                "UPDATE repositories SET git_common_dir = ?2 WHERE id = ?1",
-                params![id.as_bytes(), common],
-            )?;
-            id
-        } else {
-            let id = RepositoryId::new();
-            tx.execute(
-                "INSERT INTO repositories (id, workspace_id, path, git_common_dir, created_at)
-                 VALUES (?1, ?2, '#' || hex(?1), ?3, ?4)",
-                params![id.as_bytes(), workspace.as_bytes(), common, now.as_millis()],
-            )?;
-            id
+        let created = linked
+            .created
+            .iter()
+            .find(|(_, known, _)| *known == common)
+            .map(|(id, _, _)| *id);
+        let repository = match (found, created) {
+            (Some(id), _) => {
+                linked.existing.push((id, common));
+                id
+            }
+            (None, Some(id)) => id,
+            (None, None) => {
+                let id = RepositoryId::new();
+                linked.created.push((id, common, member.alias));
+                named.push(id);
+                id
+            }
         };
-        tx.execute(
-            "UPDATE checkouts SET repository_id = ?2 WHERE id = ?1",
-            params![member.checkout.as_bytes(), repository.as_bytes()],
-        )?;
+        linked.checkouts.push((member.checkout, repository));
         if !named.contains(&repository) {
             named.push(repository);
-            tx.execute(
-                "UPDATE repositories SET path = ?2 WHERE id = ?1",
-                params![repository.as_bytes(), member.alias],
-            )?;
+            linked.paths.push((repository, member.alias));
         }
     }
-    Ok(())
+    linked
 }
 
 /// O membro principal gravado na thread.

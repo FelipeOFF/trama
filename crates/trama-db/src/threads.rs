@@ -1,5 +1,7 @@
 //! Threads de um workspace.
 
+use std::collections::HashMap;
+
 use rusqlite::{OptionalExtension, ToSql, Transaction, params};
 use trama_core::{CheckoutId, MutationVersion, Thread, ThreadId, Timestamp, WorkspaceId};
 
@@ -160,6 +162,27 @@ pub fn family(tx: &Transaction<'_>, id: ThreadId) -> Result<Vec<ThreadId>, DbErr
 }
 
 impl Db {
+    /// As threads dadas, pelo id, numa leitura só; um id que não existe fica de fora.
+    pub fn threads_by_id(&self, ids: &[ThreadId]) -> Result<HashMap<ThreadId, Thread>, DbError> {
+        let bytes: Vec<&[u8; 16]> = ids.iter().map(ThreadId::as_bytes).collect();
+        let values: Vec<&dyn ToSql> = bytes.iter().map(|id| id as &dyn ToSql).collect();
+        self.read(|tx| {
+            batch::select(
+                tx,
+                &format!("SELECT {THREAD_COLUMNS} FROM threads WHERE id IN ({{list}})"),
+                &[],
+                &values,
+                read_thread,
+            )?
+            .into_iter()
+            .map(|raw| {
+                let thread = raw.into_thread()?;
+                Ok((thread.id, thread))
+            })
+            .collect()
+        })
+    }
+
     /// Cria uma thread no checkout dado, com título opcional.
     ///
     /// A thread pertence ao workspace do checkout. Um título vazio ou só com espaços vira

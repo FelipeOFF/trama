@@ -79,11 +79,7 @@ impl MergeReport {
     pub(crate) fn for_agent(&self) -> String {
         let mut text = String::new();
         for piece in &self.pieces {
-            let folder = if piece.label.is_empty() {
-                "."
-            } else {
-                piece.label.as_str()
-            };
+            let folder = super::PieceLabel::of(&piece.label);
             let _ = write!(text, "- `{folder}` into {}: ", piece.origin.display());
             match &piece.outcome {
                 PieceOutcome::Git { branch, merge } => match merge {
@@ -251,15 +247,9 @@ pub async fn merge(
         .await?
         .ok_or(RuntimeError::NotIsolated { thread })?;
     let env = git::environment(inner.home.as_deref());
+    let origins = super::teardown::origins(inner, &isolation).await?;
     let mut pieces = Vec::new();
-    for piece in isolation.pieces {
-        let origin = inner
-            .db
-            .run({
-                let origin = piece.origin;
-                move |db| Ok(db.checkout(origin)?.root)
-            })
-            .await?;
+    for (piece, origin) in isolation.pieces.into_iter().zip(origins) {
         let outcome = match piece.kind {
             IsolationKind::Git => git_piece(&piece, &origin, &env).await,
             IsolationKind::Timeline => {

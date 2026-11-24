@@ -140,7 +140,7 @@ fn list_text(listed: &[CheckoutListing]) -> String {
         if listing.unmerged.is_empty() {
             let _ = writeln!(text, "  falta mesclar: nada");
         } else {
-            for line in &listing.unmerged.lines {
+            for line in &listing.unmerged.lines() {
                 let _ = writeln!(text, "  falta mesclar: {line}");
             }
         }
@@ -163,7 +163,7 @@ fn list_json(listed: &[CheckoutListing]) -> Value {
                 })).collect::<Vec<_>>(),
                 "size_bytes": listing.size,
                 "last_turn": listing.last_turn.map(Timestamp::as_millis),
-                "unmerged": listing.unmerged.lines,
+                "unmerged": listing.unmerged.lines(),
             })
         })
         .collect()
@@ -185,7 +185,7 @@ fn prune_text(pruned: &[Pruned], discard: bool) -> String {
                 found.thread
             );
             if discard {
-                for line in &found.unmerged.lines {
+                for line in &found.unmerged.lines() {
                     let _ = writeln!(text, "  descartado: {line}");
                 }
             }
@@ -198,7 +198,7 @@ fn prune_text(pruned: &[Pruned], discard: bool) -> String {
                 found.reason,
                 found.thread
             );
-            for line in &found.unmerged.lines {
+            for line in &found.unmerged.lines() {
                 let _ = writeln!(text, "  falta mesclar: {line}");
             }
         }

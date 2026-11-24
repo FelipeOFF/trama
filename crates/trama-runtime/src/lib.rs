@@ -224,9 +224,10 @@ pub use hooks::{
 pub use instance::Instance;
 pub use isolation::tool::{ConfirmationPrompt, NAME as MERGE_CHECKOUT_TOOL};
 pub use isolation::{
-    CheckoutListing, CheckoutMode, GitMerge, ISOLATED_CHECKOUT_DIR_SETTING,
-    ISOLATED_IDLE_DAYS_SETTING, Isolated, MergeReport, NEW_THREAD_CHECKOUT_SETTING,
-    PERMISSIONS_ALLOW_SETTING, PieceMerge, PieceOutcome, Pruned, STARTING_BRANCH_SETTING, Unmerged,
+    Ahead, CheckoutListing, CheckoutMode, GitMerge, ISOLATED_CHECKOUT_DIR_SETTING,
+    ISOLATED_IDLE_DAYS_SETTING, Isolated, Left, MergeReport, NEW_THREAD_CHECKOUT_SETTING,
+    PERMISSIONS_ALLOW_SETTING, PieceLabel, PieceLeft, PieceMerge, PieceOutcome, Pruned,
+    STARTING_BRANCH_SETTING, Unmerged,
 };
 pub use machine_sampler::{
     FileSampler, MACHINE_SAMPLE_FILE_VAR, MachineSample, MachineSampler, SystemSampler,

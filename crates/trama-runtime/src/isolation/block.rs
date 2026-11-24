@@ -107,11 +107,7 @@ pub(super) fn block(isolation: &Isolation, origin: &std::path::Path) -> String {
             .iter()
             .filter(|piece| piece.removed_at.is_none())
         {
-            let folder = if piece.label.is_empty() {
-                ".".to_owned()
-            } else {
-                piece.label.clone()
-            };
+            let folder = super::PieceLabel::of(&piece.label);
             match (piece.kind, &piece.branch) {
                 (IsolationKind::Git, Some(branch)) => {
                     let _ = writeln!(

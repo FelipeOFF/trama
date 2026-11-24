@@ -369,6 +369,37 @@ pub fn listed(conn: &Connection, workspace: WorkspaceId) -> Result<Vec<ListedRep
 }
 
 impl Db {
+    /// A raiz de cada workspace dado, pelo id, numa leitura só: `None` num workspace sem
+    /// checkout da raiz.
+    pub fn workspace_roots(
+        &self,
+        workspaces: &[WorkspaceId],
+    ) -> Result<std::collections::HashMap<WorkspaceId, Option<PathBuf>>, DbError> {
+        let ids: Vec<&[u8; 16]> = workspaces.iter().map(WorkspaceId::as_bytes).collect();
+        let values: Vec<&dyn ToSql> = ids.iter().map(|id| id as &dyn ToSql).collect();
+        self.read(|tx| {
+            let found = batch::select(
+                tx,
+                "SELECT workspace_id, root_path FROM checkouts
+                 WHERE workspace_root = 1 AND workspace_id IN ({list})",
+                &[],
+                &values,
+                |row| Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, String>(1)?)),
+            )?;
+            let mut roots: std::collections::HashMap<WorkspaceId, Option<PathBuf>> = workspaces
+                .iter()
+                .map(|workspace| (*workspace, None))
+                .collect();
+            for (workspace, root) in found {
+                roots.insert(
+                    WorkspaceId::from_bytes(&workspace)?,
+                    Some(PathBuf::from(root)),
+                );
+            }
+            Ok(roots)
+        })
+    }
+
     /// Os repositórios de um workspace, pelo caminho, cada um com a disponibilidade da pasta.
     pub fn repositories(&self, workspace: WorkspaceId) -> Result<Vec<ListedRepository>, DbError> {
         self.read(|tx| listed(tx, workspace))

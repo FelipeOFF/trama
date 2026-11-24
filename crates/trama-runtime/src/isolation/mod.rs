@@ -33,7 +33,7 @@ use crate::{Runtime, RuntimeError, SettingsError};
 
 pub use block::{opened, round};
 pub use merge::{GitMerge, MergeReport, PieceMerge, PieceOutcome};
-pub use teardown::{CheckoutListing, Pruned, Unmerged};
+pub use teardown::{Ahead, CheckoutListing, Left, PieceLeft, Pruned, Unmerged};
 
 pub use create::create;
 pub use teardown::sync_copies;
@@ -113,6 +113,33 @@ pub struct Isolated {
     pub isolation: Option<Isolation>,
     /// Os avisos para a pessoa, em PT-BR.
     pub notices: Vec<String>,
+}
+
+/// Onde uma peça fica na cópia, pelo rótulo dela: a raiz, mostrada como `.`, o caminho de um
+/// repositório interno ou o apelido de um membro.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PieceLabel(String);
+
+impl PieceLabel {
+    /// O lugar da peça com o rótulo gravado, vazio na raiz.
+    pub fn of(label: &str) -> Self {
+        Self(label.to_owned())
+    }
+
+    /// O rótulo gravado, vazio na raiz.
+    pub fn label(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for PieceLabel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.0.is_empty() {
+            f.write_str(".")
+        } else {
+            f.write_str(&self.0)
+        }
+    }
 }
 
 /// O nome curto da thread nas pastas e na branch: o título em minúsculas, com letras, dígitos e

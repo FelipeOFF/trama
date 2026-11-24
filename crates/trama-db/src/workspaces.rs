@@ -430,7 +430,7 @@ fn recognizes(existing: &Checkout, root: &Path, found: Marker) -> bool {
 
 /// Reconhece o diretório entre os candidatos, na ordem da D04: o marcador, depois o git common
 /// dir e, como recurso para diretório sem escrita, o caminho canônico de um checkout sem marcador.
-fn identify_in(candidates: &[Known], seen: &Seen) -> Identified {
+pub fn identify_in(candidates: &[Known], seen: &Seen) -> Identified {
     if let Some(found) = seen.ids()
         && let Some(known) = candidates
             .iter()
@@ -452,11 +452,6 @@ fn identify_in(candidates: &[Known], seen: &Seen) -> Identified {
         Some(known) => Identified::Known(known.clone()),
         None => Identified::New { workspace },
     }
-}
-
-/// Reconhece um diretório visto.
-pub fn identify_one(conn: &rusqlite::Connection, seen: &Seen) -> Result<Identified, DbError> {
-    Ok(identify_in(&candidates(conn, &[seen])?, seen))
 }
 
 /// Reconhece cada diretório visto, numa leitura em lote.
@@ -508,14 +503,36 @@ pub fn decide<'p>(
     tx: &Transaction<'_>,
     probe: &'p Probe,
 ) -> Result<(WorkspaceAvailability, &'p Seen), DbError> {
-    let seen: Vec<&Seen> = std::iter::once(&probe.target)
-        .chain(&probe.ancestors)
+    let candidates = probe_candidates(tx, &[probe])?;
+    Ok(decide_among(&candidates, probe))
+}
+
+/// Os checkouts registrados que podem ser os diretórios das sondas ou um ancestral deles, numa
+/// leitura em lote, para [`decide_among`] e [`identify_in`].
+pub fn probe_candidates(
+    conn: &rusqlite::Connection,
+    probes: &[&Probe],
+) -> Result<Vec<Known>, DbError> {
+    let seen: Vec<&Seen> = probes
+        .iter()
+        .flat_map(|probe| std::iter::once(&probe.target).chain(&probe.ancestors))
         .collect();
-    let identified = identify(tx, &seen)?;
+    candidates(conn, &seen)
+}
+
+/// Como [`decide`], com os checkouts candidatos já lidos.
+pub fn decide_among<'p>(
+    candidates: &[Known],
+    probe: &'p Probe,
+) -> (WorkspaceAvailability, &'p Seen) {
+    let identified: Vec<Identified> = std::iter::once(&probe.target)
+        .chain(&probe.ancestors)
+        .map(|seen| identify_in(candidates, seen))
+        .collect();
     if probe.exists
         && let Some(workspace) = identified[0].owner()
     {
-        return Ok((WorkspaceAvailability::Open { workspace }, &probe.target));
+        return (WorkspaceAvailability::Open { workspace }, &probe.target);
     }
     // O repositório mais próximo que contém o diretório, quando ele mesmo não é um.
     let mut repository = None;
@@ -523,7 +540,7 @@ pub fn decide<'p>(
         if let Some(workspace) = identified.owner() {
             // Um repositório interno ainda não registrado entra no workspace como os outros.
             if probe.exists && found_from_root((ancestor, identified), &probe.target) {
-                return Ok((WorkspaceAvailability::Open { workspace }, &probe.target));
+                return (WorkspaceAvailability::Open { workspace }, &probe.target);
             }
             let checkout_root = ancestor.root.clone();
             let availability = if probe.exists {
@@ -538,7 +555,7 @@ pub fn decide<'p>(
                     checkout_root,
                 })
             };
-            return Ok((availability, ancestor));
+            return (availability, ancestor);
         }
         if repository.is_none()
             && probe.target.git_common_dir.is_none()
@@ -556,7 +573,7 @@ pub fn decide<'p>(
         }
         None => WorkspaceAvailability::Create,
     };
-    Ok((availability, &probe.target))
+    (availability, &probe.target)
 }
 
 const fn vcs_of(common: Option<&str>) -> Vcs {

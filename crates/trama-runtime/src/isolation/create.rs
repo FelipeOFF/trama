@@ -224,8 +224,13 @@ fn plan(
         dir: base.clone(),
         git: checkout.vcs == Vcs::Git && inner_repositories.is_empty(),
     }];
+    let roots: Vec<PathBuf> = inner_repositories
+        .iter()
+        .map(|(_, root)| root.clone())
+        .collect();
+    let registered = db.checkouts_at(&roots)?;
     for (relative, root) in inner_repositories {
-        let Some(origin) = db.checkout_at(&root)? else {
+        let Some(&origin) = registered.get(&root) else {
             continue;
         };
         pieces.push(Planned {
@@ -470,14 +475,10 @@ async fn worktree(
     env: &[(OsString, OsString)],
     notify: &(impl Fn(String) + Sync),
 ) -> Result<NewPiece, String> {
-    let key = if piece.label.is_empty() {
-        "."
-    } else {
-        piece.label.as_str()
-    };
+    let key = super::PieceLabel::of(&piece.label).to_string();
     let start = settings
         .starting
-        .get(key)
+        .get(&key)
         .cloned()
         .unwrap_or_else(|| "HEAD".to_owned());
     let (env, origin_root, dir) = (env.to_vec(), piece.origin_root.clone(), piece.dir.clone());
