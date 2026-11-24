@@ -9,6 +9,7 @@ use crate::common::{START, env};
 
 use std::path::Path;
 
+use trama_core::external::SessionId;
 use trama_db::{BaseChange, BaseFile, BaseWrite, ExternalEditBase, GitHead};
 
 fn file(path: &str, hash: &str, content: Option<&str>) -> BaseWrite {
@@ -193,16 +194,70 @@ fn the_writer_of_a_hash_is_the_other_thread_whose_tool_wrote_it_last() {
     assert_eq!(writers[0].at.as_millis(), START.as_millis() + 1_000);
     assert_eq!(writers[0].title.as_deref(), Some("Thread"));
 
-    // Uma leitura do mesmo hash mantém a autoria; um hash novo sem gravação a tira.
+    // Uma leitura do mesmo hash mantém a autoria; uma gravação de outro hash a troca, e o apagar
+    // do arquivo pela tool a tira.
     env.db
         .record_seen_files(first.id, root(), &[file("a.rs", "h1", Some("um"))], &[])
         .unwrap();
     env.db
-        .record_seen_files(second.id, root(), &[file("a.rs", "h2", Some("dois"))], &[])
+        .record_seen_files(second.id, root(), &[written("a.rs", "h2", "dois")], &[])
         .unwrap();
     let writers = env.db.external_edit_writers(reader.id, "h1").unwrap();
     assert_eq!(writers.len(), 1);
     assert_eq!(writers[0].thread, first.id);
+    env.db
+        .record_seen_files(first.id, root(), &[], &["a.rs".to_owned()])
+        .unwrap();
+    assert_eq!(env.db.external_edit_writers(reader.id, "h1").unwrap(), []);
+
+    let authors = env
+        .db
+        .external_edit_authors(
+            reader.id,
+            &[
+                (root().join("a.rs"), "h2".to_owned()),
+                (root().join("b.rs"), "h2".to_owned()),
+            ],
+        )
+        .unwrap();
+    assert_eq!(authors.len(), 1, "{authors:?}");
+    assert_eq!(authors[&root().join("a.rs")].thread, second.id);
+}
+
+#[test]
+fn a_tool_write_marks_the_author_without_a_base_and_a_child_counts_for_its_mother() {
+    let mut env = env();
+    let mother = env.thread();
+    let version = env.version(&mother);
+    let child = env
+        .db
+        .child_thread(mother.id, &SessionId::new("sub-1"), version)
+        .unwrap();
+    env.db
+        .save_external_edit_base(mother.id, root(), &BaseChange::default())
+        .unwrap();
+
+    // A filha nunca varreu a pasta, como com `external_edits.enabled: false`.
+    let recorded = env
+        .db
+        .record_seen_files(child.id, root(), &[written("a.rs", "h1", "um")], &[])
+        .unwrap();
+
+    assert!(!recorded, "sem base, só a autoria fica");
+    assert_eq!(env.db.external_edit_base(child.id, root()).unwrap(), None);
+    let writers = env.db.external_edit_writers(mother.id, "h1").unwrap();
+    assert_eq!(writers.len(), 1);
+    assert_eq!(
+        writers[0].thread, child.id,
+        "a edição da filha conta como externa para a mãe, com a autoria (K24)"
+    );
+    env.db.clear_external_edit_base(child.id).unwrap();
+    assert_eq!(
+        env.db.external_edit_writers(mother.id, "h1").unwrap().len(),
+        1
+    );
+    env.db.delete_thread(child.id).unwrap();
+    assert_eq!(env.db.external_edit_writers(mother.id, "h1").unwrap(), []);
 }
 
 #[test]

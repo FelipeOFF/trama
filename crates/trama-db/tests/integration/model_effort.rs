@@ -55,6 +55,7 @@ fn upgrading_from_version_eight_keeps_turns_and_adds_the_pending_migrations() {
          ALTER TABLE queued_messages DROP COLUMN divergences;
          ALTER TABLE queued_messages DROP COLUMN principal;
          ALTER TABLE queued_messages DROP COLUMN environments;
+         DROP TABLE external_edit_writes;
          DROP TABLE isolated_checkouts;
          DROP TABLE thread_isolations;
          DROP TABLE external_edit_files;
@@ -144,6 +145,7 @@ fn upgrading_from_version_eight_keeps_turns_and_adds_the_pending_migrations() {
             (31, "virtual_workspaces".to_owned()),
             (32, "external_edits".to_owned()),
             (33, "isolated_checkouts".to_owned()),
+            (34, "external_edit_writes".to_owned()),
         ]
     );
 }

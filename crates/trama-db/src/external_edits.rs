@@ -3,15 +3,15 @@
 //!
 //! O banco só guarda: quem varre o disco, compara e monta o bloco `<external-edits>` é o runtime.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
-use rusqlite::{OptionalExtension, Transaction, params};
+use rusqlite::{ToSql, Transaction, params};
 use trama_core::{ThreadId, Timestamp};
 
 use crate::stored::{non_negative, saturated};
 use crate::threads::load_thread;
-use crate::{Db, DbError};
+use crate::{Db, DbError, batch};
 
 /// O HEAD do git que a thread viu numa pasta.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -85,6 +85,16 @@ fn key(root: &Path) -> String {
     root.to_string_lossy().into_owned()
 }
 
+/// O que as tools de uma thread viram numa pasta: os arquivos lidos ou gravados e os apagados.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SeenFiles {
+    /// A pasta.
+    pub root: PathBuf,
+    pub files: Vec<BaseWrite>,
+    /// Os caminhos que as tools apagaram.
+    pub removed: Vec<String>,
+}
+
 impl Db {
     /// A base da thread na pasta, sem os conteúdos; `None` quando a thread nunca a varreu.
     pub fn external_edit_base(
@@ -92,38 +102,73 @@ impl Db {
         thread: ThreadId,
         root: &Path,
     ) -> Result<Option<ExternalEditBase>, DbError> {
-        let root = key(root);
+        Ok(self
+            .external_edit_bases(thread, &[root.to_path_buf()])?
+            .pop()
+            .flatten())
+    }
+
+    /// A base da thread em cada pasta, na ordem dada, numa leitura só.
+    pub fn external_edit_bases(
+        &self,
+        thread: ThreadId,
+        roots: &[PathBuf],
+    ) -> Result<Vec<Option<ExternalEditBase>>, DbError> {
+        let keys: Vec<String> = roots.iter().map(|root| key(root)).collect();
         self.read(|tx| {
             load_thread(tx, thread)?;
-            let head: Option<(Option<String>, Option<String>)> = tx
-                .query_row(
-                    "SELECT head_branch, head_commit FROM external_edit_roots
-                     WHERE thread_id = ?1 AND root = ?2",
-                    params![thread.as_bytes(), root],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
-                )
-                .optional()?;
-            let Some((branch, commit)) = head else {
-                return Ok(None);
-            };
-            let head = (branch.is_some() || commit.is_some()).then_some(GitHead { branch, commit });
-            let mut statement = tx.prepare(
-                "SELECT path, hash, size, mtime_ns, seen, content_hash FROM external_edit_files
-                 WHERE thread_id = ?1 AND root = ?2",
+            let values: Vec<&dyn ToSql> = keys.iter().map(|key| key as &dyn ToSql).collect();
+            let fixed: [&dyn ToSql; 1] = [thread.as_bytes()];
+            let heads = batch::select(
+                tx,
+                "SELECT root, head_branch, head_commit FROM external_edit_roots
+                 WHERE thread_id = ? AND root IN ({list})",
+                &fixed,
+                &values,
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                        row.get::<_, Option<String>>(2)?,
+                    ))
+                },
             )?;
-            let rows = statement.query_map(params![thread.as_bytes(), root], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, i64>(2)?,
-                    row.get::<_, Option<i64>>(3)?,
-                    row.get::<_, bool>(4)?,
-                    row.get::<_, Option<String>>(5)?,
-                ))
-            })?;
-            let mut files = BTreeMap::new();
-            for row in rows {
-                let (path, hash, size, mtime, seen, content) = row?;
+            let mut bases: HashMap<String, ExternalEditBase> = heads
+                .into_iter()
+                .map(|(root, branch, commit)| {
+                    let head = (branch.is_some() || commit.is_some())
+                        .then_some(GitHead { branch, commit });
+                    (
+                        root,
+                        ExternalEditBase {
+                            head,
+                            files: BTreeMap::new(),
+                        },
+                    )
+                })
+                .collect();
+            let files = batch::select(
+                tx,
+                "SELECT root, path, hash, size, mtime_ns, seen, content_hash
+                 FROM external_edit_files WHERE thread_id = ? AND root IN ({list})",
+                &fixed,
+                &values,
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, i64>(3)?,
+                        row.get::<_, Option<i64>>(4)?,
+                        row.get::<_, bool>(5)?,
+                        row.get::<_, Option<String>>(6)?,
+                    ))
+                },
+            )?;
+            for (root, path, hash, size, mtime, seen, content) in files {
+                let Some(base) = bases.get_mut(&root) else {
+                    continue;
+                };
                 let file = BaseFile {
                     hash,
                     size: non_negative("external_edit_files.size", size)?,
@@ -131,22 +176,35 @@ impl Db {
                     seen,
                     stored: content.is_some(),
                 };
-                files.insert(path, file);
+                base.files.insert(path, file);
             }
-            Ok(Some(ExternalEditBase { head, files }))
+            Ok(keys.iter().map(|key| bases.remove(key)).collect())
         })
     }
 
     /// O conteúdo guardado com o hash, se algum arquivo visto ainda o usa.
     pub fn external_edit_content(&self, hash: &str) -> Result<Option<Vec<u8>>, DbError> {
+        Ok(self
+            .external_edit_contents(&[hash.to_owned()])?
+            .remove(hash))
+    }
+
+    /// Os conteúdos guardados com os hashes, pelo hash, numa leitura só.
+    pub fn external_edit_contents(
+        &self,
+        hashes: &[String],
+    ) -> Result<HashMap<String, Vec<u8>>, DbError> {
         self.read(|tx| {
-            Ok(tx
-                .query_row(
-                    "SELECT content FROM external_edit_contents WHERE hash = ?1",
-                    [hash],
-                    |row| row.get(0),
-                )
-                .optional()?)
+            let values: Vec<&dyn ToSql> = hashes.iter().map(|hash| hash as &dyn ToSql).collect();
+            Ok(batch::select(
+                tx,
+                "SELECT hash, content FROM external_edit_contents WHERE hash IN ({list})",
+                &[],
+                &values,
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?
+            .into_iter()
+            .collect())
         })
     }
 
@@ -158,33 +216,58 @@ impl Db {
         root: &Path,
         change: &BaseChange,
     ) -> Result<(), DbError> {
-        let root = key(root);
+        self.save_external_edit_bases(thread, &[(root.to_path_buf(), change.clone())])
+    }
+
+    /// Grava a varredura de cada pasta, como [`Db::save_external_edit_base`], numa transação só.
+    pub fn save_external_edit_bases(
+        &mut self,
+        thread: ThreadId,
+        changes: &[(PathBuf, BaseChange)],
+    ) -> Result<(), DbError> {
         self.write(|tx, clock| {
             load_thread(tx, thread)?;
-            let head = change.head.clone().unwrap_or_default();
-            tx.execute(
-                "INSERT INTO external_edit_roots (thread_id, root, head_branch, head_commit)
-                 VALUES (?1, ?2, ?3, ?4)
-                 ON CONFLICT (thread_id, root) DO UPDATE SET
+            let heads: Vec<(String, GitHead)> = changes
+                .iter()
+                .map(|(root, change)| (key(root), change.head.clone().unwrap_or_default()))
+                .collect();
+            let rows: Vec<[&dyn ToSql; 4]> = heads
+                .iter()
+                .map(|(root, head)| {
+                    [
+                        thread.as_bytes() as &dyn ToSql,
+                        root,
+                        &head.branch,
+                        &head.commit,
+                    ]
+                })
+                .collect();
+            batch::insert(
+                tx,
+                "external_edit_roots",
+                ["thread_id", "root", "head_branch", "head_commit"],
+                "ON CONFLICT (thread_id, root) DO UPDATE SET
                      head_branch = excluded.head_branch,
                      head_commit = excluded.head_commit",
-                params![thread.as_bytes(), root, head.branch, head.commit],
+                &rows,
             )?;
-            apply(
-                tx,
-                thread,
-                &root,
-                &change.files,
-                &change.removed,
-                clock.now(),
-            )?;
+            for (root, change) in changes {
+                apply(
+                    tx,
+                    thread,
+                    root,
+                    &change.files,
+                    &change.removed,
+                    clock.now(),
+                )?;
+            }
             collect(tx)
         })
     }
 
     /// Grava os arquivos que as tools da thread leram ou gravaram na pasta e tira os que elas
-    /// apagaram. Numa pasta que a thread ainda não varreu, nada é gravado: a primeira varredura
-    /// grava a pasta inteira. Devolve se gravou.
+    /// apagaram. Numa pasta que a thread ainda não varreu, só a autoria das gravações é marcada:
+    /// a primeira varredura grava a pasta inteira. Devolve se gravou a base.
     pub fn record_seen_files(
         &mut self,
         thread: ThreadId,
@@ -192,22 +275,63 @@ impl Db {
         files: &[BaseWrite],
         removed: &[String],
     ) -> Result<bool, DbError> {
-        let root = key(root);
+        let seen = SeenFiles {
+            root: root.to_path_buf(),
+            files: files.to_vec(),
+            removed: removed.to_vec(),
+        };
+        Ok(self.record_seen(thread, &[seen])? > 0)
+    }
+
+    /// Grava o que as tools viram em cada pasta, como [`Db::record_seen_files`], numa transação
+    /// só. A autoria de cada gravação é marcada sempre, mesmo sem base, para as outras threads
+    /// saberem quem gravou (K24). Devolve em quantas pastas a base foi gravada.
+    pub fn record_seen(
+        &mut self,
+        thread: ThreadId,
+        folders: &[SeenFiles],
+    ) -> Result<usize, DbError> {
         self.write(|tx, clock| {
             load_thread(tx, thread)?;
-            let known: Option<i64> = tx
-                .query_row(
-                    "SELECT 1 FROM external_edit_roots WHERE thread_id = ?1 AND root = ?2",
-                    params![thread.as_bytes(), root],
-                    |row| row.get(0),
-                )
-                .optional()?;
-            if known.is_none() {
-                return Ok(false);
+            let values: Vec<String> = folders.iter().map(|folder| key(&folder.root)).collect();
+            let listed: Vec<&dyn ToSql> = values.iter().map(|key| key as &dyn ToSql).collect();
+            let known: BTreeSet<String> = batch::select(
+                tx,
+                "SELECT root FROM external_edit_roots WHERE thread_id = ? AND root IN ({list})",
+                &[thread.as_bytes()],
+                &listed,
+                |row| row.get(0),
+            )?
+            .into_iter()
+            .collect();
+            let mut recorded = 0;
+            for folder in folders {
+                let root = key(&folder.root);
+                if known.contains(&root) {
+                    apply(
+                        tx,
+                        thread,
+                        &folder.root,
+                        &folder.files,
+                        &folder.removed,
+                        clock.now(),
+                    )?;
+                    recorded += 1;
+                } else {
+                    mark_writes(
+                        tx,
+                        thread,
+                        &folder.root,
+                        &folder.files,
+                        &folder.removed,
+                        clock.now(),
+                    )?;
+                }
             }
-            apply(tx, thread, &root, files, removed, clock.now())?;
-            collect(tx)?;
-            Ok(true)
+            if recorded > 0 {
+                collect(tx)?;
+            }
+            Ok(recorded)
         })
     }
 
@@ -220,35 +344,59 @@ impl Db {
     ) -> Result<Vec<EditWriter>, DbError> {
         self.read(|tx| {
             let mut statement = tx.prepare(
-                "SELECT f.thread_id, t.title, f.root, f.path, f.written_at
-                 FROM external_edit_files f JOIN threads t ON t.id = f.thread_id
-                 WHERE f.hash = ?1 AND f.written = 1 AND f.thread_id <> ?2
-                 ORDER BY f.written_at DESC",
+                "SELECT w.thread_id, t.title, w.path, w.written_at
+                 FROM external_edit_writes w JOIN threads t ON t.id = w.thread_id
+                 WHERE w.hash = ?1 AND w.thread_id <> ?2
+                 ORDER BY w.written_at DESC",
             )?;
-            let rows = statement.query_map(params![hash, thread.as_bytes()], |row| {
-                Ok((
-                    row.get::<_, Vec<u8>>(0)?,
-                    row.get::<_, Option<String>>(1)?,
-                    row.get::<_, String>(2)?,
-                    row.get::<_, String>(3)?,
-                    row.get::<_, Option<i64>>(4)?,
-                ))
-            })?;
-            rows.map(|row| {
-                let (id, title, root, path, at) = row?;
-                Ok(EditWriter {
-                    thread: ThreadId::from_bytes(&id)?,
-                    title,
-                    path: Path::new(&root).join(path),
-                    at: Timestamp::from_millis(at.unwrap_or_default()),
-                })
-            })
-            .collect()
+            let rows = statement.query_map(params![hash, thread.as_bytes()], read_writer)?;
+            rows.map(|row| row?.into_writer()).collect()
+        })
+    }
+
+    /// A outra thread cuja tool gravou por último, em cada arquivo, o conteúdo com o hash dado,
+    /// pelo caminho absoluto, numa leitura só.
+    pub fn external_edit_authors(
+        &self,
+        thread: ThreadId,
+        files: &[(PathBuf, String)],
+    ) -> Result<HashMap<PathBuf, EditWriter>, DbError> {
+        let paths: Vec<String> = files.iter().map(|(path, _)| key(path)).collect();
+        let wanted: HashMap<&str, &str> = paths
+            .iter()
+            .zip(files)
+            .map(|(path, (_, hash))| (path.as_str(), hash.as_str()))
+            .collect();
+        self.read(|tx| {
+            let values: Vec<&dyn ToSql> = paths.iter().map(|path| path as &dyn ToSql).collect();
+            let rows = batch::select(
+                tx,
+                "SELECT w.thread_id, t.title, w.path, w.written_at, w.hash
+                 FROM external_edit_writes w JOIN threads t ON t.id = w.thread_id
+                 WHERE w.thread_id <> ? AND w.path IN ({list})",
+                &[thread.as_bytes()],
+                &values,
+                |row| Ok((read_writer(row)?, row.get::<_, String>(4)?)),
+            )?;
+            let mut found: HashMap<PathBuf, EditWriter> = HashMap::new();
+            for (raw, hash) in rows {
+                if wanted.get(raw.path.as_str()) != Some(&hash.as_str()) {
+                    continue;
+                }
+                let writer = raw.into_writer()?;
+                let newer = found
+                    .get(&writer.path)
+                    .is_none_or(|current| writer.at > current.at);
+                if newer {
+                    found.insert(writer.path.clone(), writer);
+                }
+            }
+            Ok(found)
         })
     }
 
     /// Apaga a base inteira da thread, como quando as edições externas são desligadas: a próxima
-    /// varredura recomeça sem avisar nada. Devolve se havia base.
+    /// varredura recomeça sem avisar nada. A autoria das gravações fica. Devolve se havia base.
     pub fn clear_external_edit_base(&mut self, thread: ThreadId) -> Result<bool, DbError> {
         self.write(|tx, _| {
             let removed = erase(tx, thread)?;
@@ -256,6 +404,34 @@ impl Db {
             Ok(removed)
         })
     }
+}
+
+/// Uma marca de autoria como a consulta a lê.
+struct RawWriter {
+    thread: Vec<u8>,
+    title: Option<String>,
+    path: String,
+    at: i64,
+}
+
+impl RawWriter {
+    fn into_writer(self) -> Result<EditWriter, DbError> {
+        Ok(EditWriter {
+            thread: ThreadId::from_bytes(&self.thread)?,
+            title: self.title,
+            path: PathBuf::from(self.path),
+            at: Timestamp::from_millis(self.at),
+        })
+    }
+}
+
+fn read_writer(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawWriter> {
+    Ok(RawWriter {
+        thread: row.get(0)?,
+        title: row.get(1)?,
+        path: row.get(2)?,
+        at: row.get(3)?,
+    })
 }
 
 /// Apaga a base da thread; devolve se havia alguma pasta.
@@ -271,66 +447,123 @@ fn erase(tx: &Transaction<'_>, thread: ThreadId) -> Result<bool, DbError> {
     Ok(roots > 0)
 }
 
-/// Grava os arquivos e tira os removidos da base da thread na pasta.
+/// Grava os arquivos e tira os removidos da base da thread na pasta, em lote, e marca a autoria
+/// das gravações.
 fn apply(
     tx: &Transaction<'_>,
     thread: ThreadId,
-    root: &str,
+    root: &Path,
     files: &[BaseWrite],
     removed: &[String],
     now: Timestamp,
 ) -> Result<(), DbError> {
-    let mut content = tx.prepare_cached(
-        "INSERT INTO external_edit_contents (hash, content) VALUES (?1, ?2)
-         ON CONFLICT (hash) DO NOTHING",
+    let root_key = key(root);
+    let id = &thread.as_bytes()[..];
+    let contents: Vec<[&dyn ToSql; 2]> = files
+        .iter()
+        .filter_map(|file| Some([&file.hash as &dyn ToSql, file.content.as_ref()?]))
+        .collect();
+    batch::insert(
+        tx,
+        "external_edit_contents",
+        ["hash", "content"],
+        "ON CONFLICT (hash) DO NOTHING",
+        &contents,
     )?;
-    let mut upsert = tx.prepare_cached(
-        "INSERT INTO external_edit_files
-             (thread_id, root, path, hash, size, mtime_ns, seen, content_hash, written, written_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
-         ON CONFLICT (thread_id, root, path) DO UPDATE SET
+    let sizes: Vec<i64> = files.iter().map(|file| saturated(file.size)).collect();
+    let stored: Vec<Option<&String>> = files
+        .iter()
+        .map(|file| file.content.as_ref().map(|_| &file.hash))
+        .collect();
+    let rows: Vec<[&dyn ToSql; 8]> = files
+        .iter()
+        .zip(&sizes)
+        .zip(&stored)
+        .map(|((file, size), stored)| {
+            [
+                &id as &dyn ToSql,
+                &root_key,
+                &file.path,
+                &file.hash,
+                size,
+                &file.mtime,
+                &file.seen,
+                stored,
+            ]
+        })
+        .collect();
+    batch::insert(
+        tx,
+        "external_edit_files",
+        [
+            "thread_id",
+            "root",
+            "path",
+            "hash",
+            "size",
+            "mtime_ns",
+            "seen",
+            "content_hash",
+        ],
+        "ON CONFLICT (thread_id, root, path) DO UPDATE SET
              seen = excluded.seen OR external_edit_files.seen,
              content_hash = CASE
                  WHEN excluded.content_hash IS NOT NULL THEN excluded.content_hash
                  WHEN external_edit_files.hash = excluded.hash THEN external_edit_files.content_hash
              END,
-             written = CASE
-                 WHEN excluded.written = 1 THEN 1
-                 WHEN external_edit_files.hash = excluded.hash THEN external_edit_files.written
-                 ELSE 0
-             END,
-             written_at = CASE
-                 WHEN excluded.written = 1 THEN excluded.written_at
-                 WHEN external_edit_files.hash = excluded.hash THEN external_edit_files.written_at
-             END,
              hash = excluded.hash,
              size = excluded.size,
              mtime_ns = excluded.mtime_ns",
+        &rows,
     )?;
-    for file in files {
-        if let Some(bytes) = &file.content {
-            content.execute(params![file.hash, bytes])?;
-        }
-        upsert.execute(params![
-            thread.as_bytes(),
-            root,
-            file.path,
-            file.hash,
-            saturated(file.size),
-            file.mtime,
-            file.seen,
-            file.content.as_ref().map(|_| &file.hash),
-            file.written,
-            file.written.then_some(now.as_millis()),
-        ])?;
-    }
-    let mut remove = tx.prepare_cached(
-        "DELETE FROM external_edit_files WHERE thread_id = ?1 AND root = ?2 AND path = ?3",
+    let paths: Vec<&dyn ToSql> = removed.iter().map(|path| path as &dyn ToSql).collect();
+    batch::execute(
+        tx,
+        "DELETE FROM external_edit_files WHERE thread_id = ? AND root = ? AND path IN ({list})",
+        &[&id, &root_key],
+        &paths,
     )?;
-    for path in removed {
-        remove.execute(params![thread.as_bytes(), root, path])?;
-    }
-    Ok(())
+    mark_writes(tx, thread, root, files, removed, now)
+}
+
+/// Marca a autoria das gravações da tool da thread, pelo caminho absoluto, e tira a dos arquivos
+/// que ela apagou.
+fn mark_writes(
+    tx: &Transaction<'_>,
+    thread: ThreadId,
+    root: &Path,
+    files: &[BaseWrite],
+    removed: &[String],
+    now: Timestamp,
+) -> Result<(), DbError> {
+    let id = &thread.as_bytes()[..];
+    let at = now.as_millis();
+    let written: Vec<(String, &String)> = files
+        .iter()
+        .filter(|file| file.written)
+        .map(|file| (key(&root.join(&file.path)), &file.hash))
+        .collect();
+    let rows: Vec<[&dyn ToSql; 4]> = written
+        .iter()
+        .map(|(path, hash)| [&id as &dyn ToSql, path, hash, &at])
+        .collect();
+    batch::insert(
+        tx,
+        "external_edit_writes",
+        ["thread_id", "path", "hash", "written_at"],
+        "ON CONFLICT (thread_id, path) DO UPDATE SET
+             hash = excluded.hash,
+             written_at = excluded.written_at",
+        &rows,
+    )?;
+    let gone: Vec<String> = removed.iter().map(|path| key(&root.join(path))).collect();
+    let values: Vec<&dyn ToSql> = gone.iter().map(|path| path as &dyn ToSql).collect();
+    batch::execute(
+        tx,
+        "DELETE FROM external_edit_writes WHERE thread_id = ? AND path IN ({list})",
+        &[&id],
+        &values,
+    )
 }
 
 /// Recolhe o conteúdo que nenhum arquivo visto usa.

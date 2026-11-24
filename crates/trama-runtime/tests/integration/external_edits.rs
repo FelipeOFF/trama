@@ -243,6 +243,90 @@ async fn an_edit_of_another_thread_names_it_and_the_threads_own_edit_stays_out()
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_thread_with_external_edits_off_still_shows_up_as_the_author_of_its_edits() {
+    let scene = Scene::new().await;
+    let settings = scene.env.runtime.instance().settings();
+    scene.server.reply(calls(&[read("a.txt")]));
+    scene.server.reply(done());
+    scene.server.reply(calls(&[(
+        "edit_file",
+        json!({ "path": "a.txt", "edits": [{ "old_string": "dois", "new_string": "2" }] }),
+    )]));
+    scene.server.reply(done());
+    scene.server.reply(done());
+
+    let reader = scene.start("Leia").await;
+    fs::write(
+        &settings,
+        json!({ "external_edits": { "enabled": false } }).to_string(),
+    )
+    .unwrap();
+    let writer = scene.start("Edite").await;
+    fs::write(&settings, json!({}).to_string()).unwrap();
+    scene.again(reader, "E agora?").await;
+
+    let block = only_block(&scene.requests()[4]);
+    let name = scene.named(writer);
+    assert!(
+        block.contains(&format!("<edited file=\"a.txt\" thread=\"{name}\">")),
+        "a gravação da tool fica marcada com a setting desligada: {block}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_inner_repository_of_the_root_has_its_own_head_and_block() {
+    let scene = Scene::new().await;
+    let api = scene.env.project().join("api");
+    fs::create_dir_all(&api).unwrap();
+    fs::write(api.join("b.txt"), "b\n").unwrap();
+    git(&api, &["init", "-q", "-b", "main"]);
+    git(&api, &["add", "b.txt"]);
+    git(&api, &["commit", "-q", "-m", "primeiro"]);
+    let from = git(&api, &["rev-parse", "HEAD"]);
+    let checkout = scene
+        .env
+        .runtime
+        .open_workspace(scene.env.project())
+        .await
+        .unwrap()
+        .opened
+        .checkout
+        .id;
+    scene.server.reply(done());
+    scene.server.reply(done());
+    let handle = scene
+        .env
+        .runtime
+        .start_thread(checkout, Prompt::text("Oi"))
+        .await
+        .unwrap();
+    let thread = handle.thread();
+    finish(handle).await;
+
+    git(&api, &["checkout", "-q", "-b", "feat"]);
+    fs::write(api.join("b.txt"), "B\n").unwrap();
+    git(&api, &["commit", "-q", "-am", "segundo"]);
+    let to = git(&api, &["rev-parse", "HEAD"]);
+    scene.write("fora.txt", "fora\n");
+    scene.again(thread, "E agora?").await;
+
+    let texts = block_texts(&scene.requests()[1]);
+    assert_eq!(texts.len(), 1, "{texts:?}");
+    assert!(
+        texts[0].ends_with(&format!(
+            "<external-edits>\n<created>\nfora.txt\n</created>\n</external-edits>\n\
+             <external-edits repository=\"api\">\n<git-head-moved from-branch=\"main\" \
+             to-branch=\"feat\" from-commit=\"{}\" to-commit=\"{}\" edited=\"1\" created=\"0\" \
+             deleted=\"0\" renamed=\"0\"/>\n</external-edits>",
+            &from[..12],
+            &to[..12]
+        )),
+        "{}",
+        texts[0]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn files_never_read_and_created_deleted_or_renamed_files_go_by_name() {
     let scene = Scene::new().await;
     scene.write("b.txt", "b\n");

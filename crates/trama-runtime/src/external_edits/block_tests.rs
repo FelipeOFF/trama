@@ -52,7 +52,7 @@ fn past_the_ceiling_a_diff_goes_by_name_and_names_that_do_not_fit_are_counted() 
         hunks: Some(1),
     };
     let report = Report {
-        member: Some("api".to_owned()),
+        named: Some(Named::Member("api".to_owned())),
         edited: vec![edited("api/a.rs"), edited("api/b.rs")],
         created: vec![("api/c.rs".to_owned(), None)],
         ..Report::default()

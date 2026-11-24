@@ -75,6 +75,7 @@
         },
         "members": {
           "type": ["object", "null"],
+          "x-scope": "workspace",
           "x-key": "apelido",
           "propertyNames": {
             "pattern": "^[A-Za-z0-9_][A-Za-z0-9._-]*$",
@@ -537,7 +538,7 @@
         "enabled": {
           "type": ["boolean", "null"],
           "default": true,
-          "description": "Liga o bloco. Desligado, nada é varrido, nenhum bloco entra, e a base do que a thread viu é apagada: ao religar, a primeira varredura recomeça a base sem avisar nada. Vale na próxima rodada."
+          "description": "Liga o bloco. Desligado, nada é varrido, nenhum bloco entra, e a base do que a thread viu é apagada: ao religar, a primeira varredura recomeça a base sem avisar nada. A marca de quem gravou cada arquivo pela tool continua, para o bloco das outras threads. A varredura passa pelo checkout inteiro a cada rodada, sem reler o arquivo de tamanho e mtime iguais; desligar evita esse custo num checkout muito grande. Vale na próxima rodada."
         },
         "max_file_diff_lines": {
           "type": ["integer", "null"],

@@ -64,8 +64,9 @@ impl Scanned {
     }
 }
 
-/// Varre a pasta contra a base; sem base, todo arquivo entra em `created`.
-pub fn scan(root: &Path, base: Option<&ExternalEditBase>) -> Scanned {
+/// Varre a pasta contra a base, sem os repositórios internos de `inner`, que têm a varredura
+/// deles; sem base, todo arquivo entra em `created`.
+pub fn scan(root: &Path, base: Option<&ExternalEditBase>, inner: &[String]) -> Scanned {
     let empty = BTreeMap::new();
     let files = base.map_or(&empty, |base| &base.files);
     let mut scanned = Scanned {
@@ -73,7 +74,7 @@ pub fn scan(root: &Path, base: Option<&ExternalEditBase>) -> Scanned {
         ..Scanned::default()
     };
     let mut visited = Vec::new();
-    for (path, file) in walk(root) {
+    for (path, file) in walk(root, inner) {
         let Ok(metadata) = fs::symlink_metadata(&file) else {
             continue;
         };
@@ -118,14 +119,20 @@ pub fn scan(root: &Path, base: Option<&ExternalEditBase>) -> Scanned {
     scanned
 }
 
-/// Os arquivos comuns da pasta, pelo caminho relativo separado por `/`, em ordem.
-fn walk(root: &Path) -> Vec<(String, std::path::PathBuf)> {
+/// Os arquivos comuns da pasta, pelo caminho relativo separado por `/`, em ordem, sem os dos
+/// repositórios internos de `inner`.
+fn walk(root: &Path, inner: &[String]) -> Vec<(String, std::path::PathBuf)> {
     trama_tools::checkout_files(root)
         .unwrap_or_default()
         .into_iter()
         .filter_map(|file| {
             let relative = relative(root, &file)?;
-            let skipped = relative.split('/').any(|part| part == SKIPPED);
+            let skipped = relative.split('/').any(|part| part == SKIPPED)
+                || inner.iter().any(|repository| {
+                    relative
+                        .strip_prefix(repository.as_str())
+                        .is_some_and(|rest| rest.starts_with('/'))
+                });
             (!skipped).then_some((relative, file))
         })
         .collect()

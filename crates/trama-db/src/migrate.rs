@@ -186,6 +186,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "isolated_checkouts",
         sql: include_str!("../migrations/0033_isolated_checkouts.sql"),
     },
+    Migration {
+        version: 34,
+        name: "external_edit_writes",
+        sql: include_str!("../migrations/0034_external_edit_writes.sql"),
+    },
 ];
 
 /// A versão de schema mais nova que este binário conhece.

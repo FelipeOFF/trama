@@ -79,6 +79,33 @@ pub struct Edited {
     pub hunks: Option<usize>,
 }
 
+/// Uma pasta varrida que não é a raiz do checkout.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Named {
+    /// Um membro do workspace virtual, pelo apelido.
+    Member(String),
+    /// Um repositório interno da raiz, pelo caminho relativo a ela (K25).
+    Repository(String),
+}
+
+impl Named {
+    /// O primeiro trecho dos caminhos que as tools aceitam.
+    pub fn prefix(&self) -> &str {
+        match self {
+            Self::Member(alias) => alias,
+            Self::Repository(path) => path,
+        }
+    }
+
+    /// O atributo do bloco.
+    fn attribute(&self) -> String {
+        match self {
+            Self::Member(alias) => format!(" member=\"{}\"", escaped(alias)),
+            Self::Repository(path) => format!(" repository=\"{}\"", escaped(path)),
+        }
+    }
+}
+
 /// O HEAD do git que se moveu, com as contagens do que o git mudou.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HeadMoved {
@@ -93,8 +120,8 @@ pub struct HeadMoved {
 /// O que mudou numa pasta, pronto para o texto.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Report {
-    /// O apelido do membro, num workspace virtual.
-    pub member: Option<String>,
+    /// Como o bloco nomeia a pasta, fora da raiz do checkout.
+    pub named: Option<Named>,
     pub edited: Vec<Edited>,
     /// Os criados, com a thread que os gravou.
     pub created: Vec<(String, Option<String>)>,
@@ -118,9 +145,9 @@ impl Report {
 /// nome que não cabe entra na contagem do fim.
 pub fn render(report: &Report, max_bytes: usize) -> String {
     let member = report
-        .member
+        .named
         .as_ref()
-        .map(|alias| format!(" member=\"{}\"", escaped(alias)))
+        .map(Named::attribute)
         .unwrap_or_default();
     let mut block = Budget {
         text: format!("<{TAG}{member}>\n"),
