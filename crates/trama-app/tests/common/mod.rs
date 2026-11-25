@@ -83,6 +83,42 @@ pub fn held(text: &str) -> (Reply, Arc<Notify>) {
     (reply, release)
 }
 
+/// A reply of the agent that streams the text and then hangs, with the connection open, until
+/// the turn gives it up.
+pub fn hanging(text: &str) -> Reply {
+    Reply::sse(
+        anthropic::message_start("msg_1", 12)
+            + &anthropic::block_start(0, serde_json::json!({ "type": "text", "text": "" }))
+            + &anthropic::delta(0, serde_json::json!({ "type": "text_delta", "text": text })),
+    )
+    .ending(server::Ending::Hang)
+}
+
+/// A thinking block of the Messages API, with its signature.
+pub fn thinking_block(index: usize, text: &str) -> String {
+    anthropic::block_start(
+        index,
+        serde_json::json!({ "type": "thinking", "thinking": "", "signature": "" }),
+    ) + &anthropic::delta(
+        index,
+        serde_json::json!({ "type": "thinking_delta", "thinking": text }),
+    ) + &anthropic::delta(
+        index,
+        serde_json::json!({ "type": "signature_delta", "signature": "signature-1" }),
+    ) + &anthropic::block_stop(index)
+}
+
+/// A tool call block of the Messages API, with its whole input.
+pub fn tool_use_block(index: usize, id: &str, name: &str, input: &Value) -> String {
+    anthropic::block_start(
+        index,
+        serde_json::json!({ "type": "tool_use", "id": id, "name": name, "input": {} }),
+    ) + &anthropic::delta(
+        index,
+        serde_json::json!({ "type": "input_json_delta", "partial_json": input.to_string() }),
+    ) + &anthropic::block_stop(index)
+}
+
 /// An instance in a temporary directory, with a `project` directory, the fake server in place of
 /// Anthropic and the app's host on it.
 pub struct Env {
@@ -200,6 +236,21 @@ impl Env {
             )
             .unwrap()
             .workspace
+            .id
+    }
+
+    /// The checkout of the project, opened as a workspace.
+    pub fn workspace_checkout(&self) -> trama_core::CheckoutId {
+        let runtime = self.runtime().clone();
+        let dir = self.project();
+        self.tokio
+            .block_on(
+                self.host
+                    .spawn(async move { runtime.open_workspace(dir).await.unwrap() }),
+            )
+            .unwrap()
+            .opened
+            .checkout
             .id
     }
 

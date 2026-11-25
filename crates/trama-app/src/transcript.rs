@@ -1,0 +1,506 @@
+//! What the transcript shows (L17, image 3).
+//!
+//! The messages of the person, the agent's prose, its thinking folded and its actions grouped in
+//! one line, such as "Ran 2 commands, thought", that opens on a click.
+//!
+//! The thread is read into [`Piece`]s, one list per turn, from the recorded transcript or from the
+//! events of the live turn. [`entries`] groups them, and [`Document`] lays the entries out as the
+//! text of the read-only part of the transcript, with the lines the view swaps for blocks.
+
+use std::collections::HashMap;
+use std::ops::Range;
+
+use trama_core::{ContentBlock, Message, Reasoning, Role};
+
+/// One piece of a turn, in the order it happened.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Piece {
+    /// A message of the person.
+    User(String),
+    /// Prose of the agent, in markdown.
+    Text(String),
+    /// The model's thinking.
+    Thinking(String),
+    /// A tool the agent called: its call id, the tool and what it works on.
+    Tool {
+        id: String,
+        name: String,
+        title: String,
+    },
+    /// What a tool call gave back.
+    Output {
+        id: String,
+        content: String,
+        failed: bool,
+    },
+}
+
+/// The pieces of the recorded messages of one turn. The notices the runtime adds for the agent,
+/// such as the `<checkout-path>` block, are left out.
+pub fn pieces(messages: &[Message]) -> Vec<Piece> {
+    let mut pieces = Vec::new();
+    for message in messages {
+        for block in &message.content {
+            match (message.role, block) {
+                (Role::User, ContentBlock::Text { text }) if !is_notice(text) => {
+                    pieces.push(Piece::User(text.clone()));
+                }
+                (Role::Assistant, ContentBlock::Text { text }) => {
+                    pieces.push(Piece::Text(text.clone()));
+                }
+                (Role::Assistant, ContentBlock::Thinking(reasoning)) => {
+                    pieces.push(Piece::Thinking(thinking_text(reasoning)));
+                }
+                (Role::Assistant, ContentBlock::ToolUse { id, name, input }) => {
+                    pieces.push(Piece::Tool {
+                        id: id.clone(),
+                        name: name.clone(),
+                        title: tool_title(name, input),
+                    });
+                }
+                (
+                    _,
+                    ContentBlock::ToolResult {
+                        tool_use_id,
+                        content,
+                        is_error,
+                    },
+                ) => pieces.push(Piece::Output {
+                    id: tool_use_id.clone(),
+                    content: content.clone(),
+                    failed: *is_error,
+                }),
+                _ => {}
+            }
+        }
+    }
+    pieces
+}
+
+/// Whether a text is a notice for the agent: one `<tag>…</tag>` element, as the state blocks.
+fn is_notice(text: &str) -> bool {
+    let text = text.trim();
+    let Some(tag) = text
+        .strip_prefix('<')
+        .and_then(|rest| rest.split_once('>'))
+        .map(|(tag, _)| tag)
+    else {
+        return false;
+    };
+    !tag.is_empty()
+        && tag
+            .chars()
+            .all(|character| character.is_ascii_lowercase() || character == '-')
+        && text.ends_with(&format!("</{tag}>"))
+}
+
+fn thinking_text(reasoning: &Reasoning) -> String {
+    match reasoning {
+        Reasoning::Plain { thinking }
+        | Reasoning::Anthropic { thinking, .. }
+        | Reasoning::Gemini { thinking, .. } => thinking.clone(),
+        Reasoning::Responses { summary, .. } => summary.join("\n\n"),
+        Reasoning::AnthropicRedacted { .. } => String::new(),
+    }
+}
+
+/// What a tool call works on, from its input: the command, the path or the pattern.
+pub fn tool_title(name: &str, input: &serde_json::Value) -> String {
+    ["command", "path", "pattern", "query", "url"]
+        .iter()
+        .find_map(|key| input.get(key).and_then(serde_json::Value::as_str))
+        .map_or_else(|| name.to_owned(), str::to_owned)
+}
+
+/// What kind of action a tool call is, for the summary of its group.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ActionKind {
+    Command,
+    Read,
+    Edit,
+    Search,
+    List,
+    Other,
+}
+
+impl ActionKind {
+    pub fn of(tool: &str) -> Self {
+        match tool {
+            "terminal" => Self::Command,
+            "read_file" => Self::Read,
+            "edit_file" | "apply_patch" => Self::Edit,
+            "grep" => Self::Search,
+            "list_directory" => Self::List,
+            _ => Self::Other,
+        }
+    }
+
+    /// The words of the summary: the verb, one, and many.
+    const fn words(self) -> (&'static str, &'static str, &'static str) {
+        match self {
+            Self::Command => ("ran", "a command", "commands"),
+            Self::Read => ("read", "a file", "files"),
+            Self::Edit => ("edited", "a file", "files"),
+            Self::Search => ("searched", "once", "times"),
+            Self::List => ("listed", "a directory", "directories"),
+            Self::Other => ("used", "a tool", "tools"),
+        }
+    }
+}
+
+/// One tool call of a group of actions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Action {
+    pub id: String,
+    pub kind: ActionKind,
+    pub tool: String,
+    /// What it works on, such as the command.
+    pub title: String,
+    /// What it gave back, once it ended.
+    pub output: Option<String>,
+    pub failed: bool,
+}
+
+/// One entry of the transcript.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Entry {
+    User(String),
+    Prose(String),
+    /// Thinking alone between two pieces of prose, shown as "Thinking".
+    Thinking {
+        key: String,
+        text: String,
+    },
+    /// Tool calls, and the thinking among them, between two pieces of prose.
+    Actions {
+        key: String,
+        summary: String,
+        actions: Vec<Action>,
+        thinking: Vec<String>,
+    },
+}
+
+impl Entry {
+    /// The key that keeps whether the person opened the entry; prose and messages have none.
+    pub fn key(&self) -> Option<&str> {
+        match self {
+            Self::Thinking { key, .. } | Self::Actions { key, .. } => Some(key),
+            Self::User(_) | Self::Prose(_) => None,
+        }
+    }
+}
+
+/// The entries of the turns, in order. Each group of tool calls and thinking between two pieces of
+/// prose becomes one entry, keyed by the turn and its place in it.
+pub fn entries(turns: &[Vec<Piece>]) -> Vec<Entry> {
+    let mut entries = Vec::new();
+    for (turn, pieces) in turns.iter().enumerate() {
+        let mut run = Run::default();
+        let mut groups = 0;
+        for piece in pieces {
+            match piece {
+                Piece::User(text) => {
+                    run.flush(turn, &mut groups, &mut entries);
+                    entries.push(Entry::User(text.trim().to_owned()));
+                }
+                Piece::Text(text) if !text.trim().is_empty() => {
+                    run.flush(turn, &mut groups, &mut entries);
+                    entries.push(Entry::Prose(text.trim().to_owned()));
+                }
+                Piece::Text(_) => {}
+                Piece::Thinking(text) => run.thinking.push(text.clone()),
+                Piece::Tool { id, name, title } => run.actions.push(Action {
+                    id: id.clone(),
+                    kind: ActionKind::of(name),
+                    tool: name.clone(),
+                    title: title.clone(),
+                    output: None,
+                    failed: false,
+                }),
+                Piece::Output {
+                    id,
+                    content,
+                    failed,
+                } => attach_output(&mut run, &mut entries, id, content, *failed),
+            }
+        }
+        run.flush(turn, &mut groups, &mut entries);
+    }
+    entries
+}
+
+fn attach_output(run: &mut Run, entries: &mut [Entry], id: &str, content: &str, failed: bool) {
+    let earlier = entries.iter_mut().rev().find_map(|entry| match entry {
+        Entry::Actions { actions, .. } => Some(actions),
+        _ => None,
+    });
+    let action = run
+        .actions
+        .iter_mut()
+        .chain(earlier.into_iter().flatten())
+        .find(|action| action.id == id);
+    if let Some(action) = action {
+        action.output = Some(content.to_owned());
+        action.failed = failed;
+    }
+}
+
+#[derive(Default)]
+struct Run {
+    thinking: Vec<String>,
+    actions: Vec<Action>,
+}
+
+impl Run {
+    fn flush(&mut self, turn: usize, groups: &mut usize, entries: &mut Vec<Entry>) {
+        let thinking = std::mem::take(&mut self.thinking);
+        let actions = std::mem::take(&mut self.actions);
+        if thinking.is_empty() && actions.is_empty() {
+            return;
+        }
+        let key = format!("{turn}:{groups}");
+        *groups += 1;
+        if actions.is_empty() {
+            entries.push(Entry::Thinking {
+                key,
+                text: thinking.join("\n\n").trim().to_owned(),
+            });
+        } else {
+            entries.push(Entry::Actions {
+                key,
+                summary: summary(&actions, !thinking.is_empty()),
+                actions,
+                thinking,
+            });
+        }
+    }
+}
+
+/// The one-line summary of a group of actions, as the reference's "Ran a command, read 3 files,
+/// thought".
+///
+/// Each kind comes in the order it first came, with its count, and "thought" ends it when the
+/// model thought among them.
+pub fn summary(actions: &[Action], thought: bool) -> String {
+    let mut kinds: Vec<(ActionKind, usize)> = Vec::new();
+    for action in actions {
+        match kinds.iter_mut().find(|(kind, _)| *kind == action.kind) {
+            Some((_, count)) => *count += 1,
+            None => kinds.push((action.kind, 1)),
+        }
+    }
+    let mut parts: Vec<String> = kinds
+        .into_iter()
+        .map(|(kind, count)| {
+            let (verb, one, many) = kind.words();
+            if count == 1 {
+                format!("{verb} {one}")
+            } else {
+                format!("{verb} {count} {many}")
+            }
+        })
+        .collect();
+    if thought {
+        parts.push("thought".to_owned());
+    }
+    capitalized(&parts.join(", "))
+}
+
+fn capitalized(text: &str) -> String {
+    let mut characters = text.chars();
+    characters.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(characters).collect()
+    })
+}
+
+/// The label of thinking alone.
+pub const THINKING: &str = "Thinking";
+/// The label of the queue's section.
+pub const QUEUED: &str = "Queued";
+
+/// How many lines of a command's output the transcript shows.
+pub const OUTPUT_LINES: usize = 12;
+
+/// A line of the document that the view swaps for a block, or the line a block sits above.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Placed {
+    /// The line's text in the document.
+    pub line: Range<usize>,
+    pub block: Block,
+}
+
+/// A block of the transcript's own, in place of a line of the document.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Block {
+    /// The person's avatar, above the first line of a message.
+    Avatar,
+    /// The folded or open line of thinking or of a group of actions, which toggles on a click.
+    Fold {
+        key: String,
+        label: String,
+        open: bool,
+    },
+    /// One action of an open group.
+    Action(Action),
+    /// The queue, with the messages it holds.
+    Queue(Vec<String>),
+}
+
+impl Block {
+    /// How many rows the block takes.
+    pub fn rows(&self) -> u32 {
+        match self {
+            Self::Avatar => 2,
+            Self::Action(action) if action.kind == ActionKind::Command => {
+                let output = action
+                    .output
+                    .as_deref()
+                    .map_or(0, |output| output.lines().count().min(OUTPUT_LINES));
+                u32::try_from(output).unwrap_or(0) + 2
+            }
+            Self::Fold { .. } | Self::Action(_) => 1,
+            Self::Queue(messages) => u32::try_from(messages.len()).unwrap_or(0) + 1,
+        }
+    }
+
+    /// Whether the block takes the line's place; the avatar sits above it.
+    pub const fn replaces(&self) -> bool {
+        !matches!(self, Self::Avatar)
+    }
+}
+
+/// The read-only part of the transcript, as text, with its blocks and its muted text.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Document {
+    pub text: String,
+    pub blocks: Vec<Placed>,
+    /// The thinking of open entries, shown muted.
+    pub muted: Vec<Range<usize>>,
+}
+
+impl Document {
+    /// Lays out the entries, each open or folded as `open` says, and the queue at the end. A fold
+    /// the person has not toggled is folded, but for a group of actions that ends the transcript,
+    /// which shows open, as the work under way.
+    pub fn new(entries: &[Entry], toggled: &HashMap<String, bool>, queue: &[String]) -> Self {
+        let mut document = Self::default();
+        let last = entries.len().checked_sub(1);
+        for (index, entry) in entries.iter().enumerate() {
+            let trailing = Some(index) == last && matches!(entry, Entry::Actions { .. });
+            let open = entry
+                .key()
+                .is_some_and(|key| toggled.get(key).copied().unwrap_or(trailing));
+            document.entry(entry, open);
+        }
+        if !queue.is_empty() {
+            let label = queue
+                .iter()
+                .map(|message| one_line(message))
+                .collect::<Vec<_>>()
+                .join(" / ");
+            document.placed_line(&format!("{QUEUED}: {label}"), Block::Queue(queue.to_vec()));
+        }
+        document
+    }
+
+    /// The ranges whose markdown the view leaves alone: the lines it swaps for blocks and the muted
+    /// thinking.
+    pub fn opaque(&self) -> Vec<Range<usize>> {
+        self.blocks
+            .iter()
+            .filter(|placed| placed.block.replaces())
+            .map(|placed| placed.line.clone())
+            .chain(self.muted.iter().cloned())
+            .collect()
+    }
+
+    fn entry(&mut self, entry: &Entry, open: bool) {
+        match entry {
+            Entry::User(text) => {
+                let start = self.start_entry();
+                self.text.push_str(text);
+                self.blocks.push(Placed {
+                    line: start..start,
+                    block: Block::Avatar,
+                });
+            }
+            Entry::Prose(text) => {
+                self.start_entry();
+                self.text.push_str(text);
+            }
+            Entry::Thinking { key, text } => {
+                self.fold(key, THINKING, open);
+                if open && !text.is_empty() {
+                    self.muted_lines(text);
+                }
+            }
+            Entry::Actions {
+                key,
+                summary,
+                actions,
+                thinking,
+            } => {
+                self.fold(key, summary, open);
+                if open {
+                    for text in thinking.iter().filter(|text| !text.trim().is_empty()) {
+                        self.muted_lines(text);
+                    }
+                    for action in actions {
+                        self.text.push('\n');
+                        self.line(&one_line(&action.title), Block::Action(action.clone()));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Starts an entry, a blank line after the one before, and gives where it starts.
+    fn start_entry(&mut self) -> usize {
+        if !self.text.is_empty() {
+            self.text.push_str("\n\n");
+        }
+        self.text.len()
+    }
+
+    fn fold(&mut self, key: &str, label: &str, open: bool) {
+        self.placed_line(
+            label,
+            Block::Fold {
+                key: key.to_owned(),
+                label: label.to_owned(),
+                open,
+            },
+        );
+    }
+
+    fn placed_line(&mut self, text: &str, block: Block) {
+        self.start_entry();
+        self.line(text, block);
+    }
+
+    fn line(&mut self, text: &str, block: Block) {
+        let start = self.text.len();
+        self.text.push_str(text);
+        self.blocks.push(Placed {
+            line: start..self.text.len(),
+            block,
+        });
+    }
+
+    fn muted_lines(&mut self, text: &str) {
+        self.text.push('\n');
+        let start = self.text.len();
+        self.text.push_str(text.trim());
+        self.muted.push(start..self.text.len());
+    }
+}
+
+/// The text on one line, with every line break turned into a space.
+fn one_line(text: &str) -> String {
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if line.is_empty() {
+        " ".to_owned()
+    } else {
+        line
+    }
+}

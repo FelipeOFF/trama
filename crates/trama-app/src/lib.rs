@@ -1,16 +1,19 @@
 //! The Trama desktop app, on GPUI and the Zed UI crates (L01). It runs the instance's runtime in
-//! the same process (L02) and shows the main window of images 2 and 3: the sidebar, live, and the
-//! open thread or the τ. The thread view still shows the editor spike's fixed data (#135).
+//! the same process (L02) and shows the main window of images 2, 3 and 8: the sidebar, live, and
+//! the open thread, with its transcript and the composer at its end, or the τ.
 
 pub mod account;
-pub mod fixture;
+pub mod composer_settings;
+pub mod highlight;
 pub mod host;
 pub mod markdown;
 pub mod sidebar;
 pub mod sidebar_data;
 pub mod sidebar_settings;
 pub mod style;
+pub mod thread_store;
 pub mod thread_view;
+pub mod transcript;
 pub mod window;
 
 use std::sync::Arc;
@@ -25,6 +28,7 @@ use theme::ThemeRegistry;
 pub use account::{AccountProvider, LocalAccount};
 pub use host::Host;
 pub use sidebar::Sidebar;
+pub use thread_store::ThreadStore;
 pub use thread_view::ThreadView;
 pub use window::TramaWindow;
 
@@ -34,8 +38,17 @@ pub use window::TramaWindow;
 )]
 mod app_actions {
     gpui::actions!(trama_app, [Quit, ToggleSidebar]);
+    gpui::actions!(
+        thread_view,
+        [
+            /// Sends the draft: it opens a turn or enters the queue of the one running.
+            SendMessage,
+            /// Cancels the turn under way.
+            CancelGeneration,
+        ]
+    );
 }
-pub use app_actions::{Quit, ToggleSidebar};
+pub use app_actions::{CancelGeneration, Quit, SendMessage, ToggleSidebar};
 
 /// Any error of the app's start-up.
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
@@ -100,6 +113,15 @@ fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("cmd-c", Copy, editor),
         KeyBinding::new("cmd-x", Cut, editor),
         KeyBinding::new("cmd-v", Paste, editor),
+        KeyBinding::new("shift-enter", Newline, editor),
+        // After the editor's own, so they win in the composer (L39): the modifier sends, or ↩ does.
+        KeyBinding::new(
+            composer_settings::send_keys(),
+            SendMessage,
+            Some("SendMessageWithModifier > Editor"),
+        ),
+        KeyBinding::new("enter", SendMessage, Some("SendMessageWithEnter > Editor")),
+        KeyBinding::new("escape", CancelGeneration, Some("ThreadView > Editor")),
     ]
 }
 

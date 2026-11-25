@@ -76,6 +76,7 @@ Uma mudança nos arquivos vale na hora no processo que está rodando, venha ela 
 - `machine.*`: na próxima amostra do monitor, e o `machine.interval_ms` depois da amostra em curso.
 - `external_edits.*`: na próxima rodada, ou na abertura do próximo turno ACP.
 - `sidebar.*`: na próxima abertura do app desktop, que também grava as duas chaves quando a pessoa arrasta a borda da sidebar ou recolhe um grupo.
+- `send_message_with_modifier`: na próxima thread aberta no app desktop, que também grava a chave quando a pessoa escolhe as teclas no menu do botão direito do enviar.
 
 Quem executa o turno também vê a mudança que chega com uma mensagem na fila. Um arquivo que muda para uma versão que não vale (JSON quebrado, chave desconhecida, valor fora do schema ou chave só da instância no workspace) não derruba o turno: o processo segue com a última versão válida dele e avisa uma vez no stderr, com a chave e o arquivo. Um valor que o turno não consegue usar, como um provider custom sem `api`, mantém o que valia, também com aviso. Sem versão válida anterior, o comando sai com 2.
 
@@ -593,6 +594,7 @@ Escopo **instância** quer dizer que a chave só vale no arquivo da instância; 
 | `secrets.<NOME>.description` | texto | nenhuma | instância | Para que serve o segredo, para a pessoa e o agente lerem. O `trama secret list` a mostra. |
 | `secrets.<NOME>.redact` | bool | `true` | instância | Troca o valor por `[redacted:NOME]` no conteúdo da thread, que fica gravado e que o modelo lê, nos avisos de hook e nos avisos de mudança nas settings. Um valor com menos de 8 caracteres não é redigido, para não trocar palavras comuns da thread. |
 | `secrets.<NOME>.workspaces` | lista de texto | `[]` | instância | Os workspaces para os quais o segredo está liberado, pelo id ou pela raiz, em caminho absoluto ou começando por `~/`. Nas fontes de um workspace e do projeto (o `.trama/settings.json`, o `.claude/` e o `.mcp.json`), só um segredo liberado para ele expande; sem liberação, o `${NOME}` fica vazio, com um aviso. O `trama secret allow NOME` libera o segredo para o workspace do diretório atual. |
+| `send_message_with_modifier` | bool | `true` | instância | As teclas que enviam a mensagem do compositor do app desktop. Com `true`, ⌘↩ envia e ↩ e ⇧↩ quebram a linha; com `false`, ↩ envia e ⇧↩ quebra a linha. Fora do macOS, Ctrl toma o lugar de ⌘. O próprio app grava a chave quando a pessoa escolhe em "Send Messages With", no menu do botão direito do enviar. Vale na próxima thread aberta. |
 | `sidebar` | objeto | — | instância | A sidebar do app desktop: a largura e os grupos recolhidos, que voltam como a pessoa deixou. O próprio app grava estas chaves quando a pessoa arrasta a borda da sidebar ou recolhe um grupo. |
 | `sidebar.collapsed` | lista de texto | `[]` | instância | Os grupos recolhidos: `projects`, a seção Projects; `threads`, a seção Threads; e o id de cada workspace com as threads recolhidas. Vale na próxima abertura do app. |
 | `sidebar.width` | inteiro ≥ 180 | `276` | instância | A largura da sidebar, em pixels. O app limita a 480 pixels. Vale na próxima abertura do app. |

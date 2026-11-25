@@ -1,4 +1,6 @@
-use trama_app::markdown::{Decoration, RenderedHeading, decorations, preview};
+use trama_app::markdown::{
+    Decoration, RenderedCode, RenderedHeading, RenderedTable, decorations, preview, preview_outside,
+};
 
 #[test]
 fn a_heading_line_keeps_its_marker_and_text_apart() {
@@ -127,4 +129,109 @@ fn the_line_under_the_caret_keeps_its_markers_and_a_raw_bold_heading() {
     assert!(on_item.bullets.is_empty());
     assert!(on_item.hidden.is_empty());
     assert_eq!(on_item.emphasis, vec![12..14]);
+}
+
+#[test]
+fn a_link_hides_its_brackets_and_url_and_keeps_its_text() {
+    let text = "see [the docs](https://example.com) now";
+
+    assert_eq!(
+        decorations(text),
+        vec![Decoration::Link {
+            span: 4..35,
+            text: 5..13,
+            url: 15..34,
+        }]
+    );
+    let plan = preview(&format!("{text}\nnext"), text.len() + 2);
+    assert_eq!(plan.links, vec![5..13]);
+    assert_eq!(plan.hidden, vec![4..5, 13..35]);
+}
+
+#[test]
+fn a_fenced_code_block_takes_its_lines_and_its_language_and_hides_the_markdown_inside() {
+    let text = "intro\n```rust\nlet a = *b*;\n```\nafter **x**";
+
+    assert_eq!(
+        decorations(text),
+        vec![
+            Decoration::CodeBlock {
+                lines: 6..30,
+                language: "rust".to_owned(),
+                code: 14..26,
+            },
+            Decoration::Strong {
+                span: 37..42,
+                content: 39..40,
+            },
+        ]
+    );
+}
+
+#[test]
+fn a_fence_that_never_closes_runs_to_the_end() {
+    let text = "```\nstill typing";
+
+    assert_eq!(
+        decorations(text),
+        vec![Decoration::CodeBlock {
+            lines: 0..16,
+            language: String::new(),
+            code: 4..16,
+        }]
+    );
+}
+
+#[test]
+fn a_table_reads_its_cells_without_the_separator() {
+    let text = "| File | Lines |\n|---|:-:|\n| a.rs | 1 |\nafter";
+
+    assert_eq!(
+        decorations(text),
+        vec![Decoration::Table {
+            lines: 0..39,
+            rows: vec![
+                vec!["File".to_owned(), "Lines".to_owned()],
+                vec!["a.rs".to_owned(), "1".to_owned()],
+            ],
+        }]
+    );
+    assert!(decorations("| not | a table |\nplain").is_empty());
+}
+
+#[test]
+fn a_block_with_the_caret_inside_shows_its_source() {
+    let text = "```sh\nls\n```\n| a |\n|---|\n| 1 |\nend";
+
+    let away = preview(text, text.len());
+    assert_eq!(
+        away.code_blocks,
+        vec![RenderedCode {
+            lines: 0..12,
+            language: "sh".to_owned(),
+            code: 6..8,
+        }]
+    );
+    assert_eq!(
+        away.tables,
+        vec![RenderedTable {
+            lines: 13..30,
+            rows: vec![vec!["a".to_owned()], vec!["1".to_owned()]],
+        }]
+    );
+
+    let inside = preview(text, 7);
+    assert!(inside.code_blocks.is_empty());
+    assert_eq!(inside.code, vec![6..8]);
+    assert_eq!(inside.tables.len(), 1);
+}
+
+#[test]
+fn markdown_inside_an_opaque_range_is_left_alone() {
+    let text = "**a** and `b`";
+
+    let plan = preview_outside(text, text.len() + 1, std::slice::from_ref(&(0..5)));
+
+    assert!(plan.strong.is_empty());
+    assert_eq!(plan.code, vec![11..12]);
 }

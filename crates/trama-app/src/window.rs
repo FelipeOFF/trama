@@ -11,6 +11,7 @@ use crate::account::AccountProvider;
 use crate::host::Host;
 use crate::sidebar::{Sidebar, SidebarEvent};
 use crate::style::{self, color};
+use crate::thread_store::ThreadStore;
 use crate::thread_view::ThreadView;
 
 /// The height of the title bars, as the reference: `max(1.75 rem, 34 px)`.
@@ -28,13 +29,19 @@ impl Render for DraggedSidebar {
     }
 }
 
+/// The open thread: its title and its view.
+struct OpenThread {
+    id: trama_core::ThreadId,
+    title: String,
+    view: Entity<ThreadView>,
+}
+
 /// The main window's root view.
 pub struct TramaWindow {
+    host: Arc<Host>,
     sidebar: Entity<Sidebar>,
     sidebar_open: bool,
-    /// The open thread and its view. The view still shows the spike's fixed transcript; the next
-    /// ticket (#137) shows the thread's own.
-    thread: Option<(String, Entity<ThreadView>)>,
+    thread: Option<OpenThread>,
     focus: FocusHandle,
     _subscription: Subscription,
     _sidebar_observer: Subscription,
@@ -44,7 +51,7 @@ impl std::fmt::Debug for TramaWindow {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("TramaWindow")
             .field("sidebar_open", &self.sidebar_open)
-            .field("thread", &self.thread.as_ref().map(|(title, _)| title))
+            .field("thread", &self.thread.as_ref().map(|open| &open.title))
             .finish_non_exhaustive()
     }
 }
@@ -56,12 +63,13 @@ impl TramaWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let sidebar = cx.new(|cx| Sidebar::new(host, account, cx));
+        let sidebar = cx.new(|cx| Sidebar::new(Arc::clone(&host), account, cx));
         let subscription = cx.subscribe_in(&sidebar, window, Self::on_sidebar_event);
         let sidebar_observer = cx.observe(&sidebar, Self::refresh_thread_title);
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         Self {
+            host,
             sidebar,
             sidebar_open: true,
             thread: None,
@@ -78,7 +86,12 @@ impl TramaWindow {
 
     /// The title of the open thread, if one is open.
     pub fn open_thread_title(&self) -> Option<&str> {
-        self.thread.as_ref().map(|(title, _)| title.as_str())
+        self.thread.as_ref().map(|open| open.title.as_str())
+    }
+
+    /// The view of the open thread, if one is open.
+    pub fn thread_view(&self) -> Option<&Entity<ThreadView>> {
+        self.thread.as_ref().map(|open| &open.view)
     }
 
     /// Whether the sidebar is shown.
@@ -108,21 +121,28 @@ impl TramaWindow {
         else {
             return;
         };
-        let view = match self.thread.take() {
-            Some((_, view)) => view,
-            None => cx.new(|cx| ThreadView::new(window, cx)),
-        };
-        self.thread = Some((title, view));
+        if self.thread.as_ref().is_some_and(|open| open.id == thread) {
+            return;
+        }
+        let host = Arc::clone(&self.host);
+        let settings = host.runtime().instance().settings();
+        let store = cx.new(|cx| ThreadStore::new(host, thread, cx));
+        let view = cx.new(|cx| ThreadView::new(store, settings, window, cx));
+        self.thread = Some(OpenThread {
+            id: thread,
+            title,
+            view,
+        });
         cx.notify();
     }
 
     fn refresh_thread_title(&mut self, sidebar: Entity<Sidebar>, cx: &mut Context<Self>) {
         let sidebar = sidebar.read(cx);
         let title = sidebar.selected().and_then(|id| sidebar.data().thread(id));
-        if let Some((current, _)) = &mut self.thread {
+        if let Some(open) = &mut self.thread {
             match title {
-                Some(row) if *current == row.title => return,
-                Some(row) => current.clone_from(&row.title),
+                Some(row) if open.title == row.title => return,
+                Some(row) => open.title.clone_from(&row.title),
                 None => self.thread = None,
             }
             cx.notify();
@@ -188,7 +208,7 @@ impl TramaWindow {
 
     fn render_content(&self) -> AnyElement {
         match &self.thread {
-            Some((_, view)) => view.clone().into_any_element(),
+            Some(open) => open.view.clone().into_any_element(),
             None => empty_state().into_any_element(),
         }
     }

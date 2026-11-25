@@ -1,112 +1,150 @@
-//! The end of a thread with the composer in use (image 8), on Zed's `editor` (#135, L24).
+//! The open thread (images 3 and 8), on Zed's `editor` (L24, L41).
 //!
-//! One document holds the old messages (read-only) and the draft (editable), and the markdown
-//! is rendered as the person types.
+//! One document holds the transcript (read-only) and the draft (editable) at its end, and the
+//! markdown is rendered as the person types (L17).
+//!
+//! The transcript comes from the thread's [`ThreadStore`]; its thinking and its groups of
+//! actions are lines the view swaps for blocks that open on a click. The bar below holds the
+//! thread's checkout and branch, and the send button, which turns into Stop while a turn runs.
 
+use std::collections::HashMap;
+use std::path::PathBuf;
 use std::{any::TypeId, ops::Range, sync::Arc};
 
 use editor::{
     Editor, EditorEvent, EditorMode, FoldPlaceholder, HighlightKey, MultiBuffer, MultiBufferOffset,
-    PathKey, SizingBehavior, ToOffset as _,
+    PathKey, SelectionEffects, SizingBehavior, ToOffset as _,
     actions::MoveToEnd,
     display_map::{
         BlockContext, BlockPlacement, BlockProperties, BlockStyle, Crease, CustomBlockId,
     },
+    scroll::Autoscroll,
 };
 use gpui::{
-    Entity, Focusable as _, FontStyle, FontWeight, HighlightStyle, Image, ImageFormat,
-    Subscription, TextStyleRefinement, WeakEntity, img,
+    Entity, Focusable as _, FontStyle, FontWeight, HighlightStyle, Image, KeyContext, MouseButton,
+    StyledText, Subscription, TextStyleRefinement, UnderlineStyle, WeakEntity, anchored, deferred,
+    img,
 };
 use language::{Buffer, Capability, Point, language_settings::SoftWrap};
 use ui::prelude::*;
 
-use crate::{
-    fixture,
-    markdown::{Preview, preview},
-    style::{self, color},
-};
+use crate::composer_settings::{self, modifier_label};
+use crate::highlight;
+use crate::markdown::{Preview, preview_outside};
+use crate::style::{self, color};
+use crate::thread_store::ThreadStore;
+use crate::transcript::{Action, ActionKind, Block, Document, OUTPUT_LINES, entries};
+use crate::{CancelGeneration, SendMessage};
 
-/// Rows of the transcript taken by the avatar above the draft.
-const AVATAR_ROWS: u32 = 2;
 /// Rows taken by a rendered heading, so its larger text fits.
 const HEADING_ROWS: u32 = 2;
-/// Width of the pasted image in the draft.
+/// Width of a pasted image in the draft.
 const IMAGE_WIDTH: f32 = 560.0;
 /// Rows below the "image ⌄" label taken by the expanded image (at the 21 px prose line).
-const IMAGE_ROWS: u32 = 18;
+const IMAGE_ROWS: u8 = 18;
 const PROSE_FONT: &str = ".ZedSans";
+const CODE_FONT: &str = ".ZedMono";
 const PROSE_FONT_SIZE: f32 = 15.0;
+const CODE_FONT_SIZE: f32 = 13.0;
 
 /// Tags the folds that hide markdown markers, so a new pass removes only them.
 struct MarkdownFold;
 
-/// The highlight keys of the rendered markdown. The editor's key enum is closed, so the spike
+/// The highlight keys of the rendered markdown. The editor's key enum is closed, so the view
 /// borrows its indexed variant for styled spans.
 const STRONG: HighlightKey = HighlightKey::ConsoleAnsiHighlight(0);
 const EMPHASIS: HighlightKey = HighlightKey::ConsoleAnsiHighlight(1);
 const CODE: HighlightKey = HighlightKey::ConsoleAnsiHighlight(2);
 const RAW_HEADING: HighlightKey = HighlightKey::ConsoleAnsiHighlight(3);
+const LINK: HighlightKey = HighlightKey::ConsoleAnsiHighlight(4);
+const MUTED: HighlightKey = HighlightKey::ConsoleAnsiHighlight(5);
+
+/// The key context of the view, with the mode of the send keys the bindings pick from.
+pub const KEY_CONTEXT: &str = "ThreadView";
+pub const SEND_WITH_MODIFIER_CONTEXT: &str = "SendMessageWithModifier";
+pub const SEND_WITH_ENTER_CONTEXT: &str = "SendMessageWithEnter";
 
 pub struct ThreadView {
+    store: Entity<ThreadStore>,
     editor: Entity<Editor>,
+    multibuffer: Entity<MultiBuffer>,
+    history: Entity<Buffer>,
     draft: Entity<Buffer>,
-    image: Arc<Image>,
+    /// The transcript as the history shows it now.
+    document: Document,
+    /// The folds the person opened or closed, by key.
+    toggled: HashMap<String, bool>,
+    images: HashMap<String, Arc<Image>>,
     image_collapsed: bool,
     blocks: Vec<CustomBlockId>,
     /// The text and caret line of the last markdown pass, so a pass runs only on a change.
     rendered: Option<(String, usize)>,
-    _subscription: Subscription,
+    settings_file: PathBuf,
+    send_with_modifier: bool,
+    send_menu_open: bool,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl std::fmt::Debug for ThreadView {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ThreadView")
-            .field("image_collapsed", &self.image_collapsed)
-            .field("blocks", &self.blocks)
+            .field("document", &self.document)
+            .field("send_with_modifier", &self.send_with_modifier)
             .finish_non_exhaustive()
     }
 }
 
 impl ThreadView {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    /// The view of the store's thread. The send keys come from the instance's settings file.
+    pub fn new(
+        store: Entity<ThreadStore>,
+        settings_file: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let history = cx.new(|cx| {
-            let mut buffer = Buffer::local(fixture::HISTORY, cx);
+            let mut buffer = Buffer::local("", cx);
             buffer.set_capability(Capability::ReadOnly, cx);
             buffer
         });
-        let draft = cx.new(|cx| Buffer::local(fixture::DRAFT, cx));
-        let multibuffer = cx.new(|cx| {
-            let mut multibuffer = MultiBuffer::without_headers(Capability::ReadWrite);
-            for (order, buffer) in [(0, &history), (1, &draft)] {
-                let end = buffer.read(cx).max_point();
-                multibuffer.set_excerpts_for_path(
-                    PathKey::sorted(order),
-                    buffer.clone(),
-                    [Point::zero()..end],
-                    0,
-                    cx,
-                );
-            }
-            multibuffer
-        });
-        let editor = cx.new(|cx| transcript_editor(multibuffer, window, cx));
-        let subscription = cx.subscribe_in(&editor, window, Self::on_editor_event);
-        editor.update(cx, |editor, cx| editor.move_to_end(&MoveToEnd, window, cx));
-        window.focus(&editor.focus_handle(cx), cx);
+        let draft = cx.new(|cx| Buffer::local("", cx));
+        let multibuffer = cx.new(|_| MultiBuffer::without_headers(Capability::ReadWrite));
+        let editor = cx.new(|cx| transcript_editor(multibuffer.clone(), window, cx));
+        let subscriptions = vec![
+            cx.subscribe_in(&editor, window, Self::on_editor_event),
+            cx.observe_in(&store, window, |this, _, window, cx| {
+                this.sync_history(window, cx);
+            }),
+        ];
+        let send_with_modifier = composer_settings::send_with_modifier(&settings_file);
         let mut this = Self {
+            store,
             editor,
+            multibuffer,
+            history,
             draft,
-            image: Arc::new(Image::from_bytes(
-                ImageFormat::Png,
-                fixture::PASTED_IMAGE.to_vec(),
-            )),
+            document: Document::default(),
+            toggled: HashMap::new(),
+            images: HashMap::new(),
             image_collapsed: false,
             blocks: Vec::new(),
             rendered: None,
-            _subscription: subscription,
+            settings_file,
+            send_with_modifier,
+            send_menu_open: false,
+            _subscriptions: subscriptions,
         };
-        this.render_markdown(window, cx);
+        this.set_excerpts(cx);
+        this.sync_history(window, cx);
+        this.editor
+            .update(cx, |editor, cx| editor.move_to_end(&MoveToEnd, window, cx));
+        window.focus(&this.editor.focus_handle(cx), cx);
         this
+    }
+
+    /// The thread's store.
+    pub const fn store(&self) -> &Entity<ThreadStore> {
+        &self.store
     }
 
     /// The draft at the end of the transcript.
@@ -114,9 +152,31 @@ impl ThreadView {
         self.draft.read(cx).text()
     }
 
+    /// Replaces the draft, as if the person typed it, with the caret at its end.
+    pub fn set_draft(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.draft.update(cx, |draft, cx| {
+            draft.set_text(text, cx);
+        });
+        self.set_excerpts(cx);
+        self.editor
+            .update(cx, |editor, cx| editor.move_to_end(&MoveToEnd, window, cx));
+        self.rendered = None;
+        self.render_markdown(window, cx);
+    }
+
+    /// Gives the image a name the draft's markdown can show, as `![image](name)`.
+    pub fn add_image(&mut self, name: &str, image: Arc<Image>) {
+        self.images.insert(name.to_owned(), image);
+    }
+
     /// The whole transcript: the old messages and the draft, as one document.
     pub fn transcript_text(&self, cx: &App) -> String {
         self.editor.read(cx).text(cx)
+    }
+
+    /// The read-only part of the transcript as the view shows it.
+    pub const fn document(&self) -> &Document {
+        &self.document
     }
 
     /// The send button is enabled when the draft has content.
@@ -124,16 +184,160 @@ impl ThreadView {
         !self.draft_text(cx).trim().is_empty()
     }
 
+    /// Whether ⌘↩ sends and ↩ breaks the line, or ↩ sends.
+    pub const fn sends_with_modifier(&self) -> bool {
+        self.send_with_modifier
+    }
+
     pub const fn image_collapsed(&self) -> bool {
         self.image_collapsed
     }
 
-    /// Folds or unfolds the pasted image under its "image ⌄" label.
+    /// Folds or unfolds the pasted images under their "image ⌄" label.
     pub fn toggle_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.image_collapsed = !self.image_collapsed;
         self.rendered = None;
         self.render_markdown(window, cx);
         cx.notify();
+    }
+
+    /// Opens or folds the thinking or the group of actions with the key.
+    pub fn toggle_fold(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let open = self
+            .document
+            .blocks
+            .iter()
+            .find_map(|placed| match &placed.block {
+                Block::Fold {
+                    key: found, open, ..
+                } if found == key => Some(*open),
+                _ => None,
+            })
+            .unwrap_or(false);
+        self.toggled.insert(key.to_owned(), !open);
+        self.sync_history(window, cx);
+    }
+
+    /// Sends the draft: it opens a turn or, with one running, enters the thread's queue.
+    pub fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(text) = self.take_draft(window, cx) {
+            self.store.update(cx, |store, cx| store.send(text, cx));
+        }
+    }
+
+    /// Sends the draft now, cancelling the turn under way (D16).
+    pub fn send_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(text) = self.take_draft(window, cx) {
+            self.store.update(cx, |store, cx| store.send_now(text, cx));
+        }
+    }
+
+    /// Cancels the turn under way.
+    pub fn cancel(&mut self, cx: &mut Context<Self>) {
+        self.store.read(cx).cancel();
+    }
+
+    /// Chooses the send keys and keeps the choice in the settings.
+    pub fn set_send_with_modifier(
+        &mut self,
+        value: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.send_with_modifier = value;
+        self.send_menu_open = false;
+        composer_settings::set_send_with_modifier(&self.settings_file, value);
+        window.focus(&self.editor.focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    /// Opens or closes the menu of the send keys, as a right click on the send button does.
+    pub fn toggle_send_menu(&mut self, cx: &mut Context<Self>) {
+        self.send_menu_open = !self.send_menu_open;
+        cx.notify();
+    }
+
+    fn take_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<String> {
+        let text = self.draft_text(cx).trim().to_owned();
+        if text.is_empty() {
+            return None;
+        }
+        self.set_draft("", window, cx);
+        Some(text)
+    }
+
+    fn set_excerpts(&self, cx: &mut Context<Self>) {
+        let buffers = [(0, self.history.clone()), (1, self.draft.clone())];
+        self.multibuffer.update(cx, |multibuffer, cx| {
+            for (order, buffer) in buffers {
+                let end = buffer.read(cx).max_point();
+                multibuffer.set_excerpts_for_path(
+                    PathKey::sorted(order),
+                    buffer,
+                    [Point::zero()..end],
+                    0,
+                    cx,
+                );
+            }
+        });
+    }
+
+    /// Lays the store's transcript out again and, if it changed, puts it in the history.
+    fn sync_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let store = self.store.read(cx);
+        let document = Document::new(&entries(&store.turns()), &self.toggled, &store.queue());
+        if document == self.document {
+            cx.notify();
+            return;
+        }
+        let in_draft = self.caret_in_draft(cx);
+        let old = self.history.read(cx).text();
+        self.history.update(cx, |history, cx| {
+            // The buffer takes the edit from code; only the person's edits are refused.
+            if let Some(added) = document.text.strip_prefix(old.as_str()) {
+                history.append(added, cx);
+            } else {
+                history.set_text(document.text.as_str(), cx);
+            }
+        });
+        self.document = document;
+        self.set_excerpts(cx);
+        if let Some(offset) = in_draft {
+            self.put_caret_in_draft(offset, window, cx);
+        }
+        self.rendered = None;
+        self.render_markdown(window, cx);
+        self.editor.update(cx, |editor, cx| {
+            editor.request_autoscroll(Autoscroll::newest(), cx);
+        });
+        cx.notify();
+    }
+
+    /// Where the caret sits in the draft, if it is there.
+    fn caret_in_draft(&self, cx: &App) -> Option<usize> {
+        let snapshot = self.editor.read(cx).buffer().read(cx).snapshot(cx);
+        let caret = self
+            .editor
+            .read(cx)
+            .selections
+            .newest_anchor()
+            .head()
+            .to_offset(&snapshot)
+            .0;
+        let draft_start = snapshot.len().0 - self.draft.read(cx).len();
+        caret.checked_sub(draft_start)
+    }
+
+    /// Puts the caret back in the draft, at the offset, after the transcript above it changed.
+    fn put_caret_in_draft(&self, offset: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let draft = self.draft.read(cx).len();
+        self.editor.update(cx, |editor, cx| {
+            let end = editor.buffer().read(cx).snapshot(cx).len().0;
+            let at = MultiBufferOffset(end - draft + offset.min(draft));
+            editor.change_selections(SelectionEffects::default(), window, cx, |selections| {
+                selections.select_ranges([at..at]);
+            });
+        });
     }
 
     fn on_editor_event(
@@ -165,7 +369,7 @@ impl ThreadView {
             .head()
             .to_offset(&snapshot)
             .0;
-        let plan = preview(&text, caret);
+        let plan = preview_outside(&text, caret, &self.document.opaque());
         if self
             .rendered
             .as_ref()
@@ -176,8 +380,9 @@ impl ThreadView {
         let draft_start = text.len() - self.draft.read(cx).len();
         let blocks = self.blocks(&text, &plan, draft_start, cx);
         let old_blocks = std::mem::take(&mut self.blocks);
+        let muted = self.document.muted.clone();
         self.blocks = self.editor.update(cx, |editor, cx| {
-            apply_preview(editor, &plan, old_blocks, blocks, window, cx)
+            apply_preview(editor, &plan, &muted, old_blocks, blocks, window, cx)
         });
         self.rendered = Some((text, plan.caret_line));
     }
@@ -188,36 +393,234 @@ impl ThreadView {
         plan: &Preview,
         draft_start: usize,
         cx: &Context<Self>,
-    ) -> Vec<(Range<usize>, Option<BlockKind>)> {
-        let mut blocks = vec![(draft_start..draft_start, None)];
+    ) -> Vec<(Range<usize>, BlockKind)> {
+        let view = cx.entity().downgrade();
+        let mut blocks = vec![(draft_start..draft_start, BlockKind::Avatar)];
+        for placed in &self.document.blocks {
+            blocks.push((
+                placed.line.clone(),
+                BlockKind::Transcript(placed.block.clone(), view.clone()),
+            ));
+        }
         for heading in &plan.headings {
             let title = SharedString::from(text[heading.text.clone()].to_string());
             blocks.push((
                 heading.line.clone(),
-                Some(BlockKind::Heading(title, heading.level)),
+                BlockKind::Heading(title, heading.level),
             ));
         }
         for line in &plan.images {
+            let source = image_source(&text[line.clone()]);
             blocks.push((
                 line.clone(),
-                Some(BlockKind::Image {
-                    image: self.image.clone(),
+                BlockKind::Image {
+                    image: self.images.get(source).cloned(),
                     collapsed: self.image_collapsed,
-                    view: cx.entity().downgrade(),
-                }),
+                    view: view.clone(),
+                },
             ));
+        }
+        let syntax = cx.theme().syntax().clone();
+        for block in &plan.code_blocks {
+            let code = text[block.code.clone()].to_owned();
+            let highlights = highlight::highlights(&code, &block.language, &syntax);
+            blocks.push((block.lines.clone(), BlockKind::Code { code, highlights }));
+        }
+        for table in &plan.tables {
+            blocks.push((table.lines.clone(), BlockKind::Table(table.rows.clone())));
         }
         blocks
     }
+
+    fn render_bar(&self, cx: &Context<Self>) -> impl IntoElement {
+        let store = self.store.read(cx);
+        let muted = |name| Icon::new(name).size(IconSize::Small).color(Color::Muted);
+        let place = store.place().cloned();
+        let model = store.model().unwrap_or_default().to_owned();
+        let running = store.is_running();
+        let can_send = self.can_send(cx);
+        h_flex()
+            .h(px(36.))
+            .flex_none()
+            .px_3()
+            .justify_between()
+            .border_t_1()
+            .border_color(color(style::BORDER))
+            .child(
+                h_flex()
+                    .gap_1p5()
+                    .child(muted(IconName::Folder))
+                    .when_some(place, |this, place| {
+                        let project = place.project.clone();
+                        this.child(
+                            div()
+                                .debug_selector(move || format!("bar-project-{project}"))
+                                .child(Label::new(place.project).size(LabelSize::Small)),
+                        )
+                        .when_some(place.branch, |this, branch| {
+                            let selector = branch.clone();
+                            this.child(Label::new("/").size(LabelSize::Small).color(Color::Muted))
+                                .child(
+                                    div()
+                                        .debug_selector(move || format!("bar-branch-{selector}"))
+                                        .child(
+                                            Label::new(branch)
+                                                .size(LabelSize::Small)
+                                                .color(Color::Muted),
+                                        ),
+                                )
+                        })
+                    })
+                    .child(div().pl_1().child(muted(IconName::FolderAdd))),
+            )
+            .child(
+                h_flex()
+                    .gap_2p5()
+                    .child(muted(IconName::LoadCircle))
+                    .child(muted(IconName::Chat))
+                    .child(
+                        h_flex()
+                            .gap_1()
+                            .child(muted(IconName::AiAnthropic))
+                            .child(Label::new(model).size(LabelSize::Small)),
+                    )
+                    .when(running && can_send, |this| {
+                        this.child(
+                            div().debug_selector(|| "send-now".to_owned()).child(
+                                Button::new("send-now", "Send Now")
+                                    .size(ButtonSize::Compact)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.send_now(window, cx);
+                                    })),
+                            ),
+                        )
+                    })
+                    .child(self.render_send_button(running, can_send, cx)),
+            )
+    }
+
+    fn render_send_button(&self, running: bool, can_send: bool, cx: &Context<Self>) -> AnyElement {
+        if running {
+            return div()
+                .debug_selector(|| "stop-button".to_owned())
+                .child(
+                    IconButton::new("send-stop-button", IconName::Stop)
+                        .icon_size(IconSize::Small)
+                        .icon_color(Color::Error)
+                        .tooltip(ui::Tooltip::text("Stop Generation"))
+                        .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
+                )
+                .into_any_element();
+        }
+        let send_color = if can_send {
+            style::SEND_ENABLED
+        } else {
+            style::SEND_DISABLED
+        };
+        div()
+            .id("send-button-area")
+            .debug_selector(move || {
+                format!(
+                    "send-button-{}",
+                    if can_send { "enabled" } else { "disabled" }
+                )
+            })
+            .relative()
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, _, _, cx| this.toggle_send_menu(cx)),
+            )
+            .child(
+                IconButton::new("send-stop-button", IconName::Send)
+                    .icon_size(IconSize::Small)
+                    .icon_color(Color::Custom(color(send_color)))
+                    .disabled(!can_send)
+                    .on_click(cx.listener(|this, _, window, cx| this.send(window, cx))),
+            )
+            .when(self.send_menu_open, |this| {
+                this.child(deferred(
+                    anchored()
+                        .anchor(gpui::Anchor::BottomRight)
+                        .child(self.render_send_menu(cx)),
+                ))
+            })
+            .into_any_element()
+    }
+
+    fn render_send_menu(&self, cx: &Context<Self>) -> impl IntoElement {
+        let option = |id: &'static str, label: &'static str, value: bool, checked: bool| {
+            h_flex()
+                .id(id)
+                .debug_selector(move || id.to_owned())
+                .px_2()
+                .py_0p5()
+                .gap_2()
+                .rounded_sm()
+                .cursor_pointer()
+                .hover(|this| this.bg(color(style::ROW_HOVER)))
+                .child(div().w(px(14.)).when(checked, |this| {
+                    this.child(Icon::new(IconName::Check).size(IconSize::XSmall))
+                }))
+                .child(Label::new(label).size(LabelSize::Small))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.set_send_with_modifier(value, window, cx);
+                }))
+        };
+        v_flex()
+            .id("send-shortcut-menu")
+            .debug_selector(|| "send-shortcut-menu".to_owned())
+            .mb_1()
+            .p_1()
+            .min_w(px(160.))
+            .rounded_md()
+            .bg(color(style::ELEMENT_BACKGROUND))
+            .border_1()
+            .border_color(color(style::BORDER_VARIANT))
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.send_menu_open = false;
+                cx.notify();
+            }))
+            .child(
+                div().px_2().py_0p5().child(
+                    Label::new("Send Messages With")
+                        .size(LabelSize::Small)
+                        .color(Color::Muted),
+                ),
+            )
+            .child(option(
+                "send-with-modifier",
+                modifier_label(),
+                true,
+                self.send_with_modifier,
+            ))
+            .child(option(
+                "send-with-enter",
+                "↩",
+                false,
+                !self.send_with_modifier,
+            ))
+    }
+}
+
+fn image_source(line: &str) -> &str {
+    line.rsplit_once("](")
+        .map_or("", |(_, source)| source.trim_end_matches(')'))
 }
 
 enum BlockKind {
+    Avatar,
     Heading(SharedString, u8),
     Image {
-        image: Arc<Image>,
+        image: Option<Arc<Image>>,
         collapsed: bool,
         view: WeakEntity<ThreadView>,
     },
+    Code {
+        code: String,
+        highlights: Vec<(Range<usize>, HighlightStyle)>,
+    },
+    Table(Vec<Vec<String>>),
+    Transcript(Block, WeakEntity<ThreadView>),
 }
 
 fn transcript_editor(
@@ -251,8 +654,9 @@ fn transcript_editor(
 fn apply_preview(
     editor: &mut Editor,
     plan: &Preview,
+    muted: &[Range<usize>],
     old_blocks: Vec<CustomBlockId>,
-    blocks: Vec<(Range<usize>, Option<BlockKind>)>,
+    blocks: Vec<(Range<usize>, BlockKind)>,
     window: &mut Window,
     cx: &mut Context<Editor>,
 ) -> Vec<CustomBlockId> {
@@ -269,10 +673,12 @@ fn apply_preview(
     );
     editor.remove_blocks(old_blocks.into_iter().collect(), None, cx);
     for (key, ranges, style) in [
-        (STRONG, &plan.strong, bold()),
-        (EMPHASIS, &plan.emphasis, italic()),
-        (CODE, &plan.code, code()),
-        (RAW_HEADING, &plan.raw_headings, bold()),
+        (STRONG, plan.strong.as_slice(), bold()),
+        (EMPHASIS, plan.emphasis.as_slice(), italic()),
+        (CODE, plan.code.as_slice(), code()),
+        (RAW_HEADING, plan.raw_headings.as_slice(), bold()),
+        (LINK, plan.links.as_slice(), link()),
+        (MUTED, muted, muted_style()),
     ] {
         editor.clear_highlights(key, cx);
         if !ranges.is_empty() {
@@ -305,27 +711,53 @@ fn apply_preview(
 
 fn block_properties(
     range: Range<editor::Anchor>,
-    kind: Option<BlockKind>,
+    kind: BlockKind,
 ) -> BlockProperties<editor::Anchor> {
+    let replace = BlockPlacement::Replace(range.start..=range.end);
     let (placement, height, render): (_, _, editor::display_map::RenderBlock) = match kind {
-        None => (
+        BlockKind::Avatar => (
             BlockPlacement::Above(range.start),
-            AVATAR_ROWS,
+            Block::Avatar.rows(),
             Arc::new(render_avatar),
         ),
-        Some(BlockKind::Heading(title, level)) => (
-            BlockPlacement::Replace(range.start..=range.end),
+        BlockKind::Heading(title, level) => (
+            replace,
             HEADING_ROWS,
             Arc::new(move |cx: &mut BlockContext| render_heading(&title, level, cx)),
         ),
-        Some(BlockKind::Image {
+        BlockKind::Image {
             image,
             collapsed,
             view,
-        }) => (
-            BlockPlacement::Replace(range.start..=range.end),
-            if collapsed { 1 } else { 1 + IMAGE_ROWS },
-            Arc::new(move |cx: &mut BlockContext| render_image(&image, collapsed, &view, cx)),
+        } => (
+            replace,
+            if collapsed || image.is_none() {
+                1
+            } else {
+                1 + u32::from(IMAGE_ROWS)
+            },
+            Arc::new(move |cx: &mut BlockContext| {
+                render_image(image.as_ref(), collapsed, &view, cx)
+            }),
+        ),
+        BlockKind::Code { code, highlights } => (
+            replace,
+            u32::try_from(code.lines().count()).unwrap_or(0) + 1,
+            Arc::new(move |cx: &mut BlockContext| render_code(&code, &highlights, cx)),
+        ),
+        BlockKind::Table(rows) => (
+            replace,
+            u32::try_from(rows.len()).unwrap_or(0) + 1,
+            Arc::new(move |cx: &mut BlockContext| render_table(&rows, cx)),
+        ),
+        BlockKind::Transcript(block, view) => (
+            if block.replaces() {
+                replace
+            } else {
+                BlockPlacement::Above(range.start)
+            },
+            block.rows(),
+            Arc::new(move |cx: &mut BlockContext| render_transcript_block(&block, &view, cx)),
         ),
     };
     BlockProperties {
@@ -353,7 +785,11 @@ fn render_avatar(cx: &mut BlockContext) -> AnyElement {
                 .justify_center()
                 .text_size(px(10.))
                 .text_color(color(style::TEXT_MUTED))
-                .child(fixture::USER_INITIALS),
+                .child(
+                    Icon::new(IconName::Person)
+                        .size(IconSize::XSmall)
+                        .color(Color::Muted),
+                ),
         )
         .into_any_element()
 }
@@ -379,12 +815,11 @@ fn render_heading(title: &SharedString, level: u8, cx: &mut BlockContext) -> Any
 }
 
 fn render_image(
-    image: &Arc<Image>,
+    image: Option<&Arc<Image>>,
     collapsed: bool,
     view: &WeakEntity<ThreadView>,
     cx: &mut BlockContext,
 ) -> AnyElement {
-    let (width, height) = fixture::PASTED_IMAGE_SIZE;
     let view = view.clone();
     v_flex()
         .pl(cx.margins.gutter.full_width())
@@ -409,16 +844,247 @@ fn render_image(
                         .ok();
                 }),
         )
-        .when(!collapsed, |this| {
+        .when_some(image.filter(|_| !collapsed), |this, image| {
+            let height = f32::from(cx.line_height).mul_add(f32::from(IMAGE_ROWS), -8.0);
             this.child(
                 img(image.clone())
                     .debug_selector(|| "pasted-image".into())
                     .mt_2()
-                    .w(px(IMAGE_WIDTH))
-                    .h(px(IMAGE_WIDTH * height / width))
+                    .max_w(px(IMAGE_WIDTH))
+                    .h(px(height))
                     .rounded_md(),
             )
         })
+        .into_any_element()
+}
+
+fn render_code(
+    code: &str,
+    highlights: &[(Range<usize>, HighlightStyle)],
+    cx: &mut BlockContext,
+) -> AnyElement {
+    let line_height = cx.line_height;
+    div()
+        .pl(cx.margins.gutter.full_width())
+        .pr_4()
+        .py(line_height / 4.)
+        .h_full()
+        .child(
+            div()
+                .debug_selector(|| "code-block".into())
+                .size_full()
+                .px_3()
+                .py(line_height / 4.)
+                .overflow_hidden()
+                .rounded_md()
+                .border_1()
+                .border_color(color(style::BORDER))
+                .bg(color(style::CODE_BACKGROUND))
+                .font_family(CODE_FONT)
+                .text_size(px(CODE_FONT_SIZE))
+                .line_height(line_height)
+                .text_color(color(style::TEXT))
+                .child(StyledText::new(code.to_owned()).with_highlights(highlights.to_vec())),
+        )
+        .into_any_element()
+}
+
+fn render_table(rows: &[Vec<String>], cx: &mut BlockContext) -> AnyElement {
+    let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
+    let line_height = cx.line_height;
+    let row = |cells: &Vec<String>, header: bool| {
+        h_flex()
+            .h(line_height)
+            .border_b_1()
+            .border_color(color(style::BORDER))
+            .children((0..columns).map(|index| {
+                div()
+                    .flex_1()
+                    .px_2()
+                    .overflow_hidden()
+                    .when(header, |this| this.font_weight(FontWeight::BOLD))
+                    .child(cells.get(index).cloned().unwrap_or_default())
+            }))
+    };
+    div()
+        .pl(cx.margins.gutter.full_width())
+        .pr_4()
+        .child(
+            v_flex()
+                .debug_selector(|| "table".into())
+                .mt(line_height / 2.)
+                .border_1()
+                .rounded_sm()
+                .border_color(color(style::BORDER))
+                .children(
+                    rows.iter()
+                        .enumerate()
+                        .map(|(index, cells)| row(cells, index == 0)),
+                ),
+        )
+        .into_any_element()
+}
+
+fn render_transcript_block(
+    block: &Block,
+    view: &WeakEntity<ThreadView>,
+    cx: &mut BlockContext,
+) -> AnyElement {
+    match block {
+        Block::Avatar => render_avatar(cx),
+        Block::Fold { key, label, open } => render_fold(key, label, *open, view, cx),
+        Block::Action(action) => render_action(action, cx),
+        Block::Queue(messages) => render_queue(messages, cx),
+    }
+}
+
+fn render_fold(
+    key: &str,
+    label: &str,
+    open: bool,
+    view: &WeakEntity<ThreadView>,
+    cx: &mut BlockContext,
+) -> AnyElement {
+    let view = view.clone();
+    let key = key.to_owned();
+    let selector = format!("fold-{key}");
+    h_flex()
+        .id(SharedString::from(selector.clone()))
+        .debug_selector(move || selector)
+        .pl(cx.margins.gutter.full_width())
+        .h(cx.line_height)
+        .gap_1()
+        .cursor_pointer()
+        .child(Label::new(label.to_owned()).color(Color::Muted))
+        .child(
+            Icon::new(if open {
+                IconName::ChevronDown
+            } else {
+                IconName::ChevronRight
+            })
+            .size(IconSize::XSmall)
+            .color(Color::Muted),
+        )
+        .on_click(move |_, window, cx| {
+            view.update(cx, |view, cx| view.toggle_fold(&key, window, cx))
+                .ok();
+        })
+        .into_any_element()
+}
+
+fn render_action(action: &Action, cx: &mut BlockContext) -> AnyElement {
+    let line_height = cx.line_height;
+    let selector = format!("action-{}", action.id);
+    if action.kind != ActionKind::Command {
+        let verb = match action.kind {
+            ActionKind::Read => "Read",
+            ActionKind::Edit => "Edited",
+            ActionKind::Search => "Searched",
+            ActionKind::List => "Listed",
+            ActionKind::Command | ActionKind::Other => action.tool.as_str(),
+        };
+        return h_flex()
+            .debug_selector(move || selector)
+            .pl(cx.margins.gutter.full_width())
+            .h(line_height)
+            .gap_1p5()
+            .child(
+                Label::new(verb.to_owned())
+                    .size(LabelSize::Small)
+                    .color(Color::Muted),
+            )
+            .child(
+                div()
+                    .font_family(CODE_FONT)
+                    .text_size(px(CODE_FONT_SIZE))
+                    .text_color(color(style::TEXT_MUTED))
+                    .child(action.title.clone()),
+            )
+            .into_any_element();
+    }
+    let output: String = action
+        .output
+        .as_deref()
+        .unwrap_or_default()
+        .lines()
+        .take(OUTPUT_LINES)
+        .collect::<Vec<_>>()
+        .join("\n");
+    div()
+        .pl(cx.margins.gutter.full_width())
+        .pr_4()
+        .py(line_height / 8.)
+        .h_full()
+        .child(
+            v_flex()
+                .debug_selector(move || selector)
+                .size_full()
+                .px_3()
+                .overflow_hidden()
+                .rounded_md()
+                .border_1()
+                .border_color(color(style::BORDER))
+                .bg(color(style::TERMINAL_BACKGROUND))
+                .font_family(CODE_FONT)
+                .text_size(px(CODE_FONT_SIZE))
+                .child(
+                    h_flex()
+                        .h(line_height)
+                        .justify_between()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .text_color(color(style::TEXT_MUTED))
+                                .whitespace_nowrap()
+                                .child(action.title.clone()),
+                        )
+                        .child(
+                            Icon::new(IconName::ChevronDown)
+                                .size(IconSize::XSmall)
+                                .color(Color::Muted),
+                        ),
+                )
+                .child(
+                    div()
+                        .line_height(line_height)
+                        .whitespace_nowrap()
+                        .text_color(if action.failed {
+                            color(style::TEXT_ERROR)
+                        } else {
+                            color(style::TEXT)
+                        })
+                        .child(output),
+                ),
+        )
+        .into_any_element()
+}
+
+fn render_queue(messages: &[String], cx: &mut BlockContext) -> AnyElement {
+    let line_height = cx.line_height;
+    v_flex()
+        .debug_selector(|| "queue".into())
+        .pl(cx.margins.gutter.full_width())
+        .child(
+            h_flex()
+                .h(line_height)
+                .gap_1()
+                .child(
+                    Icon::new(IconName::ListTodo)
+                        .size(IconSize::XSmall)
+                        .color(Color::Muted),
+                )
+                .child(Label::new(crate::transcript::QUEUED).color(Color::Muted)),
+        )
+        .children(messages.iter().enumerate().map(|(index, message)| {
+            h_flex()
+                .debug_selector(move || format!("queued-{index}"))
+                .h(line_height)
+                .pl_4()
+                .child(Label::new(message.clone()).truncate())
+        }))
         .into_any_element()
 }
 
@@ -466,9 +1132,39 @@ fn code() -> HighlightStyle {
     }
 }
 
+fn link() -> HighlightStyle {
+    HighlightStyle {
+        color: Some(color(style::ACCENT)),
+        underline: Some(UnderlineStyle {
+            thickness: px(1.),
+            color: Some(color(style::ACCENT)),
+            wavy: false,
+        }),
+        ..HighlightStyle::default()
+    }
+}
+
+fn muted_style() -> HighlightStyle {
+    HighlightStyle {
+        color: Some(color(style::TEXT_MUTED)),
+        font_style: Some(FontStyle::Italic),
+        ..HighlightStyle::default()
+    }
+}
+
 impl Render for ThreadView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut context = KeyContext::default();
+        context.add(KEY_CONTEXT);
+        context.add(if self.send_with_modifier {
+            SEND_WITH_MODIFIER_CONTEXT
+        } else {
+            SEND_WITH_ENTER_CONTEXT
+        });
         v_flex()
+            .key_context(context)
+            .on_action(cx.listener(|this, _: &SendMessage, window, cx| this.send(window, cx)))
+            .on_action(cx.listener(|this, _: &CancelGeneration, _, cx| this.cancel(cx)))
             .size_full()
             .bg(color(style::CONTENT_BACKGROUND))
             .text_color(color(style::TEXT))
@@ -482,53 +1178,18 @@ impl Render for ThreadView {
                     .pt_2()
                     .child(div().size_full().max_w(px(760.)).child(self.editor.clone())),
             )
-            .child(composer_bar(self.can_send(cx)))
+            .when_some(
+                self.store.read(cx).error().map(str::to_owned),
+                |this, error| {
+                    this.child(
+                        div()
+                            .debug_selector(|| "thread-error".to_owned())
+                            .px_3()
+                            .py_1()
+                            .child(Label::new(error).size(LabelSize::Small).color(Color::Error)),
+                    )
+                },
+            )
+            .child(self.render_bar(cx))
     }
-}
-
-fn composer_bar(can_send: bool) -> impl IntoElement {
-    let muted = |name| Icon::new(name).size(IconSize::Small).color(Color::Muted);
-    let send_color = if can_send {
-        style::SEND_ENABLED
-    } else {
-        style::SEND_DISABLED
-    };
-    h_flex()
-        .h(px(36.))
-        .flex_none()
-        .px_3()
-        .justify_between()
-        .border_t_1()
-        .border_color(color(style::BORDER))
-        .child(
-            h_flex()
-                .gap_1p5()
-                .child(muted(IconName::Folder))
-                .child(Label::new(fixture::PROJECT).size(LabelSize::Small))
-                .child(Label::new("/").size(LabelSize::Small).color(Color::Muted))
-                .child(
-                    Label::new(fixture::BRANCH)
-                        .size(LabelSize::Small)
-                        .color(Color::Muted),
-                )
-                .child(div().pl_1().child(muted(IconName::FolderAdd))),
-        )
-        .child(
-            h_flex()
-                .gap_2p5()
-                .child(muted(IconName::LoadCircle))
-                .child(muted(IconName::Chat))
-                .child(
-                    h_flex()
-                        .gap_1()
-                        .child(muted(IconName::AiOpenAiCompat))
-                        .child(Label::new(fixture::MODEL).size(LabelSize::Small)),
-                )
-                .child(
-                    IconButton::new("send", IconName::Send)
-                        .icon_size(IconSize::Small)
-                        .icon_color(Color::Custom(color(send_color)))
-                        .disabled(!can_send),
-                ),
-        )
 }

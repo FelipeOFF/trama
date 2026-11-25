@@ -29,6 +29,12 @@ pub enum Decoration {
         span: Range<usize>,
         content: Range<usize>,
     },
+    /// `[text](url)`.
+    Link {
+        span: Range<usize>,
+        text: Range<usize>,
+        url: Range<usize>,
+    },
     /// The `- ` or `* ` that opens a list item.
     Bullet { marker: Range<usize> },
     /// A line that holds only `![alt](source)`.
@@ -37,17 +43,128 @@ pub enum Decoration {
         alt: Range<usize>,
         source: Range<usize>,
     },
+    /// A fenced code block: the lines from the opening fence to the closing one, the language the
+    /// fence names (empty without one) and the code between the fences.
+    CodeBlock {
+        lines: Range<usize>,
+        language: String,
+        code: Range<usize>,
+    },
+    /// A table: its lines, from the header to the last row, and the cells of each row, the header
+    /// first and without the separator line.
+    Table {
+        lines: Range<usize>,
+        rows: Vec<Vec<String>>,
+    },
 }
 
 /// Reads `text` line by line and returns its decorations in text order.
 pub fn decorations(text: &str) -> Vec<Decoration> {
+    let lines = lines(text);
     let mut found = Vec::new();
-    let mut start = 0;
-    for line in text.split('\n') {
-        line_decorations(line, start, &mut found);
-        start += line.len() + 1;
+    let mut index = 0;
+    while index < lines.len() {
+        let (start, line) = lines[index];
+        if let Some((block, next)) = code_block(text, &lines, index) {
+            found.push(block);
+            index = next;
+        } else if let Some((table, next)) = table(&lines, index) {
+            found.push(table);
+            index = next;
+        } else {
+            line_decorations(line, start, &mut found);
+            index += 1;
+        }
     }
     found
+}
+
+/// Each line with the offset where it starts.
+fn lines(text: &str) -> Vec<(usize, &str)> {
+    let mut start = 0;
+    text.split('\n')
+        .map(|line| {
+            let at = start;
+            start += line.len() + 1;
+            (at, line)
+        })
+        .collect()
+}
+
+/// A fenced code block that opens at the line, and the line after it. A fence that never closes
+/// runs to the end of the text, as one being typed.
+fn code_block(text: &str, lines: &[(usize, &str)], index: usize) -> Option<(Decoration, usize)> {
+    let (start, line) = lines[index];
+    let language = line.strip_prefix("```")?.trim().to_owned();
+    let code_start = (start + line.len() + 1).min(text.len());
+    let close = lines[index + 1..]
+        .iter()
+        .position(|(_, line)| line.trim_end() == "```")
+        .map(|offset| index + 1 + offset);
+    let (code_end, end, next) = match close {
+        Some(close) => {
+            let (close_start, close_line) = lines[close];
+            (
+                close_start.saturating_sub(1).max(code_start),
+                close_start + close_line.len(),
+                close + 1,
+            )
+        }
+        None => (text.len(), text.len(), lines.len()),
+    };
+    Some((
+        Decoration::CodeBlock {
+            lines: start..end,
+            language,
+            code: code_start..code_end,
+        },
+        next,
+    ))
+}
+
+/// A table that starts at the line: a `|` header, a separator of dashes, and the `|` rows after
+/// them.
+fn table(lines: &[(usize, &str)], index: usize) -> Option<(Decoration, usize)> {
+    let (start, header) = lines[index];
+    let (_, separator) = *lines.get(index + 1)?;
+    if !is_row(header) || !is_separator(separator) {
+        return None;
+    }
+    let mut rows = vec![cells(header)];
+    let mut next = index + 2;
+    while let Some((_, line)) = lines.get(next).filter(|(_, line)| is_row(line)) {
+        rows.push(cells(line));
+        next += 1;
+    }
+    let (last_start, last) = lines[next - 1];
+    Some((
+        Decoration::Table {
+            lines: start..last_start + last.len(),
+            rows,
+        },
+        next,
+    ))
+}
+
+fn is_row(line: &str) -> bool {
+    let line = line.trim();
+    line.len() > 1 && line.starts_with('|')
+}
+
+fn is_separator(line: &str) -> bool {
+    is_row(line)
+        && line.contains('-')
+        && line
+            .trim()
+            .chars()
+            .all(|character| matches!(character, '|' | '-' | ':' | ' '))
+}
+
+fn cells(line: &str) -> Vec<String> {
+    let line = line.trim();
+    let line = line.strip_prefix('|').unwrap_or(line);
+    let line = line.strip_suffix('|').unwrap_or(line);
+    line.split('|').map(|cell| cell.trim().to_owned()).collect()
 }
 
 fn line_decorations(line: &str, start: usize, found: &mut Vec<Decoration>) {
@@ -93,11 +210,21 @@ fn image(line: &str, start: usize) -> Option<Decoration> {
 /// Builds the decoration of one kind of inline span from its span and content.
 type SpanKind = fn(Range<usize>, Range<usize>) -> Decoration;
 
-/// Inline spans: `**strong**`, `*emphasis*` and `` `code` ``. An unclosed marker stays text.
+/// Inline spans: `**strong**`, `*emphasis*`, `` `code` `` and `[links](url)`. An unclosed marker
+/// stays text.
 fn inline(text: &str, start: usize, found: &mut Vec<Decoration>) {
     let mut index = 0;
     while index < text.len() {
         let rest = &text[index..];
+        if rest.starts_with("![") {
+            // An image inside a line is not a link; the line of its own is the image.
+            index += 2;
+            continue;
+        }
+        if let Some(length) = link(rest, start + index, found) {
+            index += length;
+            continue;
+        }
         let (marker, kind): (&str, SpanKind) = if rest.starts_with("**") {
             ("**", |span, content| Decoration::Strong { span, content })
         } else if rest.starts_with('*') {
@@ -125,6 +252,25 @@ fn inline(text: &str, start: usize, found: &mut Vec<Decoration>) {
     }
 }
 
+/// A `[text](url)` at the start of `rest`, which starts at `at`: pushes it and gives its length.
+fn link(rest: &str, at: usize, found: &mut Vec<Decoration>) -> Option<usize> {
+    let body = rest.strip_prefix('[')?;
+    let text_end = body.find("](")?;
+    let after = &body[text_end + 2..];
+    let url_end = after.find(')')?;
+    if text_end == 0 || url_end == 0 || body[..text_end].contains('[') {
+        return None;
+    }
+    let text = at + 1..at + 1 + text_end;
+    let url = text.end + 2..text.end + 2 + url_end;
+    found.push(Decoration::Link {
+        span: at..url.end + 1,
+        text,
+        url: url.clone(),
+    });
+    Some(url.end + 1 - at)
+}
+
 /// A heading shown in its rendered form: the line it replaces, its text and its level.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RenderedHeading {
@@ -133,8 +279,25 @@ pub struct RenderedHeading {
     pub level: u8,
 }
 
-/// How to show the text with the caret at a byte offset. The line under the caret keeps its
-/// markers and shows a heading as bold source; every other line is rendered.
+/// A fenced code block shown rendered: the lines it replaces, the fence's language and the code.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RenderedCode {
+    pub lines: Range<usize>,
+    pub language: String,
+    pub code: Range<usize>,
+}
+
+/// A table shown rendered: the lines it replaces and the cells, the header row first.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RenderedTable {
+    pub lines: Range<usize>,
+    pub rows: Vec<Vec<String>>,
+}
+
+/// How to show the text with the caret at a byte offset.
+///
+/// The line under the caret keeps its markers and shows a heading as bold source; every other line
+/// is rendered. A code block or a table with the caret inside shows its source.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Preview {
     /// Where the caret's line starts.
@@ -142,6 +305,8 @@ pub struct Preview {
     pub strong: Vec<Range<usize>>,
     pub emphasis: Vec<Range<usize>>,
     pub code: Vec<Range<usize>>,
+    /// The text of the links.
+    pub links: Vec<Range<usize>>,
     /// Heading lines under the caret, shown as bold source.
     pub raw_headings: Vec<Range<usize>>,
     /// Markers to hide.
@@ -151,9 +316,17 @@ pub struct Preview {
     pub headings: Vec<RenderedHeading>,
     /// Image lines, shown as the image.
     pub images: Vec<Range<usize>>,
+    pub code_blocks: Vec<RenderedCode>,
+    pub tables: Vec<RenderedTable>,
 }
 
 pub fn preview(text: &str, caret: usize) -> Preview {
+    preview_outside(text, caret, &[])
+}
+
+/// The preview of the text, leaving out the markdown that starts inside the `opaque` ranges, such
+/// as lines the view swaps for blocks of its own.
+pub fn preview_outside(text: &str, caret: usize, opaque: &[Range<usize>]) -> Preview {
     let before = text.get(..caret).unwrap_or(text);
     let caret_line = before.rfind('\n').map_or(0, |index| index + 1);
     let caret_end = text[caret_line..]
@@ -164,19 +337,26 @@ pub fn preview(text: &str, caret: usize) -> Preview {
         ..Preview::default()
     };
     for decoration in decorations(text) {
-        let editing = (caret_line..=caret_end).contains(&start_of(&decoration));
+        let extent = extent_of(&decoration);
+        if opaque.iter().any(|range| range.contains(&extent.start)) {
+            continue;
+        }
+        let editing = extent.start <= caret_end && caret_line <= extent.end;
         plan.add(decoration, editing);
     }
     plan
 }
 
-const fn start_of(decoration: &Decoration) -> usize {
+/// The text a decoration covers, for the caret: its first byte to its last.
+fn extent_of(decoration: &Decoration) -> Range<usize> {
     match decoration {
-        Decoration::Heading { line, .. } | Decoration::Image { line, .. } => line.start,
+        Decoration::Heading { line, .. } | Decoration::Image { line, .. } => line.start..line.start,
         Decoration::Strong { span, .. }
         | Decoration::Emphasis { span, .. }
-        | Decoration::Code { span, .. } => span.start,
-        Decoration::Bullet { marker } => marker.start,
+        | Decoration::Code { span, .. }
+        | Decoration::Link { span, .. } => span.start..span.start,
+        Decoration::Bullet { marker } => marker.start..marker.start,
+        Decoration::CodeBlock { lines, .. } | Decoration::Table { lines, .. } => lines.clone(),
     }
 }
 
@@ -202,9 +382,36 @@ impl Preview {
             Decoration::Code { span, content } => {
                 self.span(span, content, editing, |plan| &mut plan.code);
             }
-            Decoration::Bullet { .. } if editing => {}
+            Decoration::Link { span, text, .. } => {
+                self.span(span, text, editing, |plan| &mut plan.links);
+            }
+            block => self.add_block(block, editing),
+        }
+    }
+
+    /// Adds a decoration that takes lines of its own or opens one.
+    fn add_block(&mut self, decoration: Decoration, editing: bool) {
+        match decoration {
+            Decoration::Bullet { .. } | Decoration::Table { .. } if editing => {}
             Decoration::Bullet { marker } => self.bullets.push(marker),
             Decoration::Image { line, .. } => self.images.push(line),
+            Decoration::CodeBlock { code, .. } if editing => self.code.push(code),
+            Decoration::CodeBlock {
+                lines,
+                language,
+                code,
+            } => self.code_blocks.push(RenderedCode {
+                lines,
+                language,
+                code,
+            }),
+            Decoration::Table { lines, rows } => self.tables.push(RenderedTable { lines, rows }),
+            // `add` takes the headings and the inline spans.
+            Decoration::Heading { .. }
+            | Decoration::Strong { .. }
+            | Decoration::Emphasis { .. }
+            | Decoration::Code { .. }
+            | Decoration::Link { .. } => {}
         }
     }
 

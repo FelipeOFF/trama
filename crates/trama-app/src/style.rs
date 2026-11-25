@@ -20,12 +20,16 @@ pub const TITLE_BAR_BACKGROUND: u32 = 0x0017_191d;
 pub const BORDER: u32 = 0x0025_292f;
 /// The dividers of the main window, between the sidebar and the content and under the title bars.
 pub const BORDER_VARIANT: u32 = 0x0028_2c31;
+/// The card of a terminal command, a little darker than the content.
+pub const TERMINAL_BACKGROUND: u32 = 0x0011_1216;
 pub const ELEMENT_BACKGROUND: u32 = 0x0021_2329;
 pub const CODE_BACKGROUND: u32 = 0x0022_2429;
 pub const ROW_SELECTED: u32 = 0x0027_2c32;
 pub const ROW_HOVER: u32 = 0x0021_2429;
 pub const TEXT: u32 = 0x00de_e0e2;
 pub const TEXT_MUTED: u32 = 0x00ad_b1b7;
+/// The text of a failed command's output.
+pub const TEXT_ERROR: u32 = 0x00e0_6c75;
 pub const TEXT_PLACEHOLDER: u32 = 0x0087_8d96;
 pub const ACCENT: u32 = 0x0073_ade8;
 pub const SEND_ENABLED: u32 = 0x0072_a4ef;
