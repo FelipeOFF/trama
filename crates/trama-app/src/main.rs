@@ -1,16 +1,31 @@
-//! The `trama-app` binary: the desktop app's window.
+//! The `trama-app` binary: the desktop app's window on the instance of `TRAMA_HOME` (or
+//! `~/.trama`), with the runtime in the same process.
+
+use std::sync::Arc;
+
+use trama_app::{Host, LocalAccount};
+use trama_runtime::{Instance, Options};
 
 fn main() {
     gpui_platform::application()
         .with_assets(assets::Assets)
         .run(|cx| {
-            if let Err(error) = trama_app::init(cx).and_then(|()| trama_app::open_window(cx)) {
+            if let Err(error) = start(cx) {
                 report(&error);
                 cx.quit();
                 return;
             }
             cx.activate(true);
         });
+}
+
+fn start(cx: &mut gpui::App) -> Result<(), trama_app::Error> {
+    trama_app::init(cx)?;
+    let host = Arc::new(Host::open(Instance::from_env()?, Options::default())?);
+    let dir = std::env::current_dir()?;
+    let account = Arc::new(LocalAccount::from_git_config(&dir));
+    trama_app::open_window(host, account, cx)?;
+    Ok(())
 }
 
 #[expect(

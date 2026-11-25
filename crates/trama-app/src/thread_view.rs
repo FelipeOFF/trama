@@ -473,7 +473,6 @@ impl Render for ThreadView {
             .bg(color(style::CONTENT_BACKGROUND))
             .text_color(color(style::TEXT))
             .font_family(PROSE_FONT)
-            .child(title_bar())
             .child(
                 div()
                     .flex_1()
@@ -485,21 +484,6 @@ impl Render for ThreadView {
             )
             .child(composer_bar(self.can_send(cx)))
     }
-}
-
-fn title_bar() -> impl IntoElement {
-    h_flex()
-        .h(px(32.))
-        .flex_none()
-        .pl(px(84.))
-        .bg(color(style::TITLE_BAR_BACKGROUND))
-        .border_b_1()
-        .border_color(color(style::BORDER))
-        .child(
-            Label::new(fixture::THREAD_TITLE)
-                .size(LabelSize::Small)
-                .color(Color::Muted),
-        )
 }
 
 fn composer_bar(can_send: bool) -> impl IntoElement {

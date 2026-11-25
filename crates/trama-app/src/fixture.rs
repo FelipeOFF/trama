@@ -27,7 +27,6 @@ pub const PASTED_IMAGE: &[u8] = include_bytes!("../assets/pasted-screenshot.png"
 /// The pasted image's size in pixels.
 pub const PASTED_IMAGE_SIZE: (f32, f32) = (840.0, 520.0);
 
-pub const THREAD_TITLE: &str = "Ask for current status in cortex";
 pub const PROJECT: &str = "cortex";
 pub const BRANCH: &str = "main";
 pub const MODEL: &str = "kimi-for-coding";

@@ -665,6 +665,26 @@
           "description": "Quantos dias locais o uso fica guardado, contando o de hoje; `0` guarda tudo. Com um valor positivo, a gravação apaga, no máximo uma vez por dia, a tabela diária e os registros por request dos dias anteriores, e o `trama usage` diz que registra desde o primeiro dia que ficou. Vale na próxima gravação."
         }
       }
+    },
+    "sidebar": {
+      "type": ["object", "null"],
+      "x-scope": "instance",
+      "additionalProperties": false,
+      "description": "A sidebar do app desktop: a largura e os grupos recolhidos, que voltam como a pessoa deixou. O próprio app grava estas chaves quando a pessoa arrasta a borda da sidebar ou recolhe um grupo.",
+      "properties": {
+        "width": {
+          "type": ["integer", "null"],
+          "minimum": 180,
+          "default": 276,
+          "description": "A largura da sidebar, em pixels. O app limita a 480 pixels. Vale na próxima abertura do app."
+        },
+        "collapsed": {
+          "type": ["array", "null"],
+          "items": { "type": "string" },
+          "default": [],
+          "description": "Os grupos recolhidos: `projects`, a seção Projects; `threads`, a seção Threads; e o id de cada workspace com as threads recolhidas. Vale na próxima abertura do app."
+        }
+      }
     }
   },
   "$defs": {

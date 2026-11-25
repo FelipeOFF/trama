@@ -1,40 +1,57 @@
-//! The Trama desktop app, on GPUI and the Zed UI crates (L01). For now it holds the editor
-//! spike (#135): the end of a thread with the composer in use, from fixed data.
+//! The Trama desktop app, on GPUI and the Zed UI crates (L01). It runs the instance's runtime in
+//! the same process (L02) and shows the main window of images 2 and 3: the sidebar, live, and the
+//! open thread or the τ. The thread view still shows the editor spike's fixed data (#135).
 
+pub mod account;
 pub mod fixture;
+pub mod host;
 pub mod markdown;
+pub mod sidebar;
+pub mod sidebar_data;
+pub mod sidebar_settings;
 pub mod style;
 pub mod thread_view;
+pub mod window;
+
+use std::sync::Arc;
 
 use gpui::{
     App, AppContext as _, AssetSource as _, BorrowAppContext as _, Bounds, KeyBinding,
     TitlebarOptions, WindowBounds, WindowHandle, WindowOptions, point, px, size,
 };
 use settings::SettingsStore;
+use theme::ThemeRegistry;
 
+pub use account::{AccountProvider, LocalAccount};
+pub use host::Host;
+pub use sidebar::Sidebar;
 pub use thread_view::ThreadView;
+pub use window::TramaWindow;
 
 #[expect(
     clippy::derive_partial_eq_without_eq,
     reason = "GPUI's `actions!` derives `PartialEq` only"
 )]
 mod app_actions {
-    gpui::actions!(trama_app, [Quit]);
+    gpui::actions!(trama_app, [Quit, ToggleSidebar]);
 }
-pub use app_actions::Quit;
+pub use app_actions::{Quit, ToggleSidebar};
 
 /// Any error of the app's start-up.
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
 
-/// Sets up the Zed crates the app uses: settings, theme, fonts, the editor and key bindings.
+/// Sets up the Zed crates the app uses: settings, the theme, fonts, the editor and key bindings.
 pub fn init(cx: &mut App) -> Result<(), Error> {
     settings::init(cx);
-    // Before the theme starts, so the first theme already carries the overrides.
+    // Before the theme starts, so the first theme already reads them.
     let parsed = cx.update_global(|store: &mut SettingsStore, cx| {
         store.set_user_settings(style::SETTINGS, cx)
     });
     parsed.result()?;
     theme_settings::init(theme::LoadThemes::JustBase, cx);
+    theme_settings::load_user_theme(&ThemeRegistry::global(cx), style::THEME)
+        .map_err(|error| -> Error { error.into() })?;
+    theme_settings::reload_theme(cx);
     release_channel::init(semver::Version::new(0, 1, 0), cx);
     editor::init(cx);
     load_fonts(cx)?;
@@ -67,6 +84,7 @@ fn key_bindings() -> Vec<KeyBinding> {
     let editor = Some("Editor");
     vec![
         KeyBinding::new("cmd-q", Quit, None),
+        KeyBinding::new("cmd-b", ToggleSidebar, Some("TramaWindow")),
         KeyBinding::new("enter", Newline, editor),
         KeyBinding::new("backspace", Backspace, editor),
         KeyBinding::new("delete", Delete, editor),
@@ -85,21 +103,31 @@ fn key_bindings() -> Vec<KeyBinding> {
     ]
 }
 
-/// Opens the main window with the thread view.
-pub fn open_window(cx: &mut App) -> Result<WindowHandle<ThreadView>, Error> {
-    let bounds = Bounds::centered(None, size(px(1180.), px(860.)), cx);
-    let options = WindowOptions {
+/// The options of the main window: the traffic lights inside the sidebar's title bar, with no
+/// title bar of the system.
+pub fn window_options(cx: &App) -> WindowOptions {
+    let bounds = Bounds::centered(None, size(px(1180.), px(780.)), cx);
+    WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: Some(TitlebarOptions {
-            title: Some(fixture::THREAD_TITLE.into()),
+            title: Some("Trama".into()),
             appears_transparent: true,
-            traffic_light_position: Some(point(px(12.), px(10.))),
+            traffic_light_position: Some(point(px(12.), px(11.))),
         }),
         ..WindowOptions::default()
-    };
+    }
+}
+
+/// Opens the main window on the host's instance, for the person of the account.
+pub fn open_window(
+    host: Arc<Host>,
+    account: Arc<dyn AccountProvider>,
+    cx: &mut App,
+) -> Result<WindowHandle<TramaWindow>, Error> {
+    let options = window_options(cx);
     let window = cx.open_window(options, |window, cx| {
         theme_settings::setup_ui_font(window, cx);
-        cx.new(|cx| ThreadView::new(window, cx))
+        cx.new(|cx| TramaWindow::new(host, account, window, cx))
     })?;
     Ok(window)
 }

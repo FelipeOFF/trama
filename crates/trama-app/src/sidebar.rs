@@ -1,0 +1,508 @@
+//! The sidebar of the main window (images 2 and 3, L20).
+//!
+//! The "Projects" section lists the workspaces and their threads, child threads below their
+//! parent, and the "Threads" section the threads without a project, each with its status. The
+//! instance event channel updates it live; a reread of the database catches what other processes
+//! did.
+
+use std::collections::HashSet;
+use std::sync::Arc;
+use std::time::Duration;
+
+use gpui::{AnyView, ClickEvent, EventEmitter, Task};
+use tokio::sync::broadcast::error::RecvError;
+use trama_core::{ThreadId, ThreadStatus, WorkspaceId};
+use ui::prelude::*;
+
+use crate::account::{AccountProvider, initials};
+use crate::host::Host;
+use crate::sidebar_data::{Project, SidebarData, ThreadRow};
+use crate::sidebar_settings::{PROJECTS_GROUP, SidebarSettings, THREADS_GROUP};
+use crate::style::{self, color};
+
+/// How often the sidebar reads the database again, to see the turns of other processes. The
+/// turns of this process come through the instance event channel right away.
+pub const REREAD_INTERVAL: Duration = Duration::from_secs(1);
+
+/// The height of a row, as measured on the reference.
+const ROW_HEIGHT: f32 = 27.0;
+/// Where a thread title starts, and how much each level of child threads indents it.
+const THREAD_INDENT: f32 = 30.0;
+const CHILD_INDENT: f32 = 16.0;
+
+/// What the person did in the sidebar that the window answers to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SidebarEvent {
+    /// The person opened the thread.
+    Selected(ThreadId),
+}
+
+/// One row the sidebar shows, in order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Row {
+    /// The header of a section: "Projects" or "Threads".
+    Section(&'static str),
+    Project {
+        id: WorkspaceId,
+        name: String,
+    },
+    Thread(ThreadRow),
+}
+
+/// The sidebar and what it lists.
+pub struct Sidebar {
+    host: Arc<Host>,
+    account: Arc<dyn AccountProvider>,
+    data: SidebarData,
+    loaded: bool,
+    settings: SidebarSettings,
+    /// The threads whose child threads are shown; the others keep them folded, as the reference.
+    expanded: HashSet<ThreadId>,
+    selected: Option<ThreadId>,
+    reloading: bool,
+    reload_again: bool,
+    tasks: Vec<Task<()>>,
+}
+
+impl std::fmt::Debug for Sidebar {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Sidebar")
+            .field("data", &self.data)
+            .field("settings", &self.settings)
+            .field("selected", &self.selected)
+            .finish_non_exhaustive()
+    }
+}
+
+impl EventEmitter<SidebarEvent> for Sidebar {}
+
+impl Sidebar {
+    /// The sidebar of the host's instance: it reads the threads now, follows the instance event
+    /// channel and rereads the database every [`REREAD_INTERVAL`].
+    pub fn new(host: Arc<Host>, account: Arc<dyn AccountProvider>, cx: &mut Context<Self>) -> Self {
+        let settings = SidebarSettings::load(host.runtime().instance().settings());
+        let mut this = Self {
+            host,
+            account,
+            data: SidebarData::default(),
+            loaded: false,
+            settings,
+            expanded: HashSet::new(),
+            selected: None,
+            reloading: false,
+            reload_again: false,
+            tasks: Vec::new(),
+        };
+        this.tasks = vec![this.follow_events(cx), Self::reread(cx)];
+        this.reload(cx);
+        this
+    }
+
+    /// What the sidebar lists.
+    pub const fn data(&self) -> &SidebarData {
+        &self.data
+    }
+
+    /// Whether the first read of the threads came back.
+    pub const fn loaded(&self) -> bool {
+        self.loaded
+    }
+
+    /// The sidebar's settings: the width and the folded groups.
+    pub const fn settings(&self) -> &SidebarSettings {
+        &self.settings
+    }
+
+    /// The width the sidebar has now.
+    pub const fn width(&self) -> f32 {
+        self.settings.width
+    }
+
+    /// The open thread.
+    pub const fn selected(&self) -> Option<ThreadId> {
+        self.selected
+    }
+
+    /// Opens the thread.
+    pub fn select(&mut self, thread: ThreadId, cx: &mut Context<Self>) {
+        self.selected = Some(thread);
+        cx.emit(SidebarEvent::Selected(thread));
+        cx.notify();
+    }
+
+    /// Folds or unfolds a group (`projects`, `threads` or a workspace id) and keeps the choice.
+    pub fn toggle_group(&mut self, group: &str, cx: &mut Context<Self>) {
+        self.settings.toggle(group);
+        cx.notify();
+    }
+
+    /// Shows or hides the child threads of the thread.
+    pub fn toggle_children(&mut self, thread: ThreadId, cx: &mut Context<Self>) {
+        if !self.expanded.remove(&thread) {
+            self.expanded.insert(thread);
+        }
+        cx.notify();
+    }
+
+    /// Changes the width while the person drags the edge, without saving it.
+    pub fn resize(&mut self, width: f32, cx: &mut Context<Self>) {
+        self.settings.resize(width);
+        cx.notify();
+    }
+
+    /// Keeps the width the person left the edge at.
+    pub fn finish_resize(&self) {
+        self.settings.save_width();
+    }
+
+    /// The rows the sidebar shows, in order, with the folded groups and children left out.
+    pub fn rows(&self) -> Vec<Row> {
+        let mut rows = Vec::new();
+        if !self.data.projects.is_empty() {
+            rows.push(Row::Section("Projects"));
+            if !self.settings.is_collapsed(PROJECTS_GROUP) {
+                for project in &self.data.projects {
+                    self.project_rows(project, &mut rows);
+                }
+            }
+        }
+        if !self.data.threads.is_empty() {
+            rows.push(Row::Section("Threads"));
+            if !self.settings.is_collapsed(THREADS_GROUP) {
+                self.thread_rows(&self.data.threads, &mut rows);
+            }
+        }
+        rows
+    }
+
+    fn project_rows(&self, project: &Project, rows: &mut Vec<Row>) {
+        rows.push(Row::Project {
+            id: project.id,
+            name: project.name.clone(),
+        });
+        if !self.settings.is_collapsed(&project.id.to_string()) {
+            self.thread_rows(&project.threads, rows);
+        }
+    }
+
+    fn thread_rows(&self, threads: &[ThreadRow], rows: &mut Vec<Row>) {
+        let mut hidden: HashSet<ThreadId> = HashSet::new();
+        for thread in threads {
+            if let Some(parent) = thread.parent
+                && (hidden.contains(&parent) || !self.expanded.contains(&parent))
+            {
+                hidden.insert(thread.id);
+                continue;
+            }
+            rows.push(Row::Thread(thread.clone()));
+        }
+    }
+
+    /// Reads the threads again. A read already under way reads once more when it ends.
+    pub fn reload(&mut self, cx: &mut Context<Self>) {
+        if self.reloading {
+            self.reload_again = true;
+            return;
+        }
+        self.reloading = true;
+        let host = Arc::clone(&self.host);
+        cx.spawn(async move |this, cx| {
+            loop {
+                let runtime = host.runtime().clone();
+                let read = host
+                    .spawn(async move { SidebarData::load(&runtime).await })
+                    .await;
+                let again = this.update(cx, |this, cx| {
+                    this.apply(read, cx);
+                    let again = std::mem::take(&mut this.reload_again);
+                    this.reloading = again;
+                    again
+                });
+                if !matches!(again, Ok(true)) {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn apply(
+        &mut self,
+        read: Result<Result<SidebarData, trama_runtime::RuntimeError>, tokio::task::JoinError>,
+        cx: &mut Context<Self>,
+    ) {
+        match read {
+            Ok(Ok(data)) => {
+                if data != self.data || !self.loaded {
+                    self.data = data;
+                    self.loaded = true;
+                    cx.notify();
+                }
+            }
+            Ok(Err(error)) => tracing::warn!(%error, "the sidebar could not read the threads"),
+            Err(error) => tracing::warn!(%error, "the sidebar's read of the threads stopped"),
+        }
+    }
+
+    /// Reads the threads again on every event of the instance; a reader that fell behind reads
+    /// them again too.
+    fn follow_events(&self, cx: &Context<Self>) -> Task<()> {
+        let mut events = self.host.runtime().subscribe();
+        cx.spawn(async move |this, cx| {
+            loop {
+                match events.recv().await {
+                    Ok(_) | Err(RecvError::Lagged(_)) => {}
+                    Err(RecvError::Closed) => break,
+                }
+                if this.update(cx, Self::reload).is_err() {
+                    break;
+                }
+            }
+        })
+    }
+
+    /// Reads the threads again every [`REREAD_INTERVAL`], for what other processes did.
+    fn reread(cx: &Context<Self>) -> Task<()> {
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(REREAD_INTERVAL).await;
+                if this.update(cx, Self::reload).is_err() {
+                    break;
+                }
+            }
+        })
+    }
+
+    fn render_row(&self, row: Row, cx: &Context<Self>) -> AnyElement {
+        match row {
+            Row::Section(label) => Self::render_section(label, cx),
+            Row::Project { id, name } => self.render_project(id, name, cx),
+            Row::Thread(thread) => self.render_thread(thread, cx),
+        }
+    }
+
+    fn render_section(label: &'static str, cx: &Context<Self>) -> AnyElement {
+        let group = if label == "Projects" {
+            PROJECTS_GROUP
+        } else {
+            THREADS_GROUP
+        };
+        let first = label == "Projects";
+        h_flex()
+            .id(SharedString::from(format!("section-{group}")))
+            .debug_selector(|| format!("section-{group}"))
+            .h(px(ROW_HEIGHT))
+            .when(!first, |this| this.mt(px(6.)))
+            .px(px(9.))
+            .cursor_pointer()
+            .child(Label::new(label).color(Color::Muted))
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.toggle_group(group, cx);
+            }))
+            .into_any_element()
+    }
+
+    fn render_project(&self, id: WorkspaceId, name: String, cx: &Context<Self>) -> AnyElement {
+        let group = id.to_string();
+        let folded = self.settings.is_collapsed(&group);
+        let selector = format!("project-{id}");
+        h_flex()
+            .id(SharedString::from(selector.clone()))
+            .debug_selector(move || selector)
+            .h(px(ROW_HEIGHT))
+            .pl(px(9.))
+            .pr_2()
+            .gap(px(7.))
+            .cursor_pointer()
+            .hover(|this| this.bg(color(style::ROW_HOVER)))
+            .child(
+                Icon::new(if folded {
+                    IconName::Folder
+                } else {
+                    IconName::FolderOpen
+                })
+                .size(IconSize::Small)
+                .color(Color::Muted),
+            )
+            .child(Label::new(name).truncate())
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.toggle_group(&group, cx);
+            }))
+            .into_any_element()
+    }
+
+    fn render_thread(&self, thread: ThreadRow, cx: &Context<Self>) -> AnyElement {
+        let id = thread.id;
+        let selected = self.selected == Some(id);
+        let expanded = self.expanded.contains(&id);
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "the depth of a thread is a handful of levels"
+        )]
+        let indent = (thread.depth as f32).mul_add(CHILD_INDENT, THREAD_INDENT);
+        let selector = format!("thread-{id}");
+        h_flex()
+            .id(SharedString::from(selector.clone()))
+            .debug_selector(move || selector)
+            .relative()
+            .h(px(ROW_HEIGHT))
+            .w_full()
+            .pl(px(indent))
+            .pr_2()
+            .gap_1()
+            .cursor_pointer()
+            .when(selected, |this| this.bg(color(style::ROW_SELECTED)))
+            .when(!selected, |this| {
+                this.hover(|this| this.bg(color(style::ROW_HOVER)))
+            })
+            .when(thread.has_children, |this| {
+                let chevron = format!("thread-children-{id}");
+                this.child(
+                    div()
+                        .id(SharedString::from(chevron.clone()))
+                        .debug_selector(move || chevron)
+                        .absolute()
+                        .left(px(indent - 18.))
+                        .child(
+                            Icon::new(if expanded {
+                                IconName::ChevronDown
+                            } else {
+                                IconName::ChevronRight
+                            })
+                            .size(IconSize::XSmall)
+                            .color(Color::Muted),
+                        )
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.toggle_children(id, cx);
+                        })),
+                )
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(Label::new(thread.title).truncate()),
+            )
+            .children(status_indicator(id, thread.status))
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.select(id, cx);
+            }))
+            .into_any_element()
+    }
+
+    fn render_footer(&self) -> impl IntoElement {
+        let name = self.account.display_name();
+        let letters = initials(&name);
+        let note = self.account.sign_in_note();
+        h_flex()
+            .h(px(36.))
+            .flex_none()
+            .px(px(9.))
+            .justify_between()
+            .border_t_1()
+            .border_color(color(style::BORDER))
+            .child(
+                h_flex()
+                    .gap_1p5()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .debug_selector(move || format!("footer-initials-{letters}"))
+                            .size(px(18.))
+                            .flex_none()
+                            .rounded_full()
+                            .bg(color(style::ELEMENT_BACKGROUND))
+                            .border_1()
+                            .border_color(color(style::BORDER))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_size(px(8.))
+                            .text_color(color(style::TEXT_MUTED))
+                            .child(initials(&name)),
+                    )
+                    .child(
+                        div()
+                            .debug_selector({
+                                let name = name.clone();
+                                move || format!("footer-name-{name}")
+                            })
+                            .min_w_0()
+                            .child(Label::new(name).truncate()),
+                    ),
+            )
+            .when(self.account.organization().is_none(), |this| {
+                this.child(
+                    div()
+                        .id("sign-in")
+                        .debug_selector(|| "sign-in".to_owned())
+                        .child(
+                            Button::new("sign-in-button", "Sign In")
+                                .style(ButtonStyle::Outlined)
+                                .size(ButtonSize::Compact)
+                                .disabled(!self.account.can_sign_in()),
+                        )
+                        .when_some(note, |this, note| {
+                            this.tooltip(move |_, cx| note_view(note.clone(), cx))
+                        }),
+                )
+            })
+    }
+}
+
+/// The indicator of a running or failed thread at the end of its row; an idle thread has none.
+fn status_indicator(id: ThreadId, status: ThreadStatus) -> Option<AnyElement> {
+    let (name, icon, tint) = match status {
+        ThreadStatus::Running => ("running", IconName::LoadCircle, Color::Accent),
+        ThreadStatus::Failed => ("failed", IconName::XCircle, Color::Error),
+        ThreadStatus::Idle => return None,
+    };
+    Some(
+        div()
+            .debug_selector(move || format!("thread-status-{id}-{name}"))
+            .flex_none()
+            .child(Icon::new(icon).size(IconSize::XSmall).color(tint))
+            .into_any_element(),
+    )
+}
+
+/// The note on a disabled control, shown on hover.
+struct Note(SharedString);
+
+impl Render for Note {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .debug_selector(|| "sign-in-note".to_owned())
+            .px_2()
+            .py_1()
+            .rounded_sm()
+            .bg(color(style::ELEMENT_BACKGROUND))
+            .border_1()
+            .border_color(color(style::BORDER_VARIANT))
+            .child(Label::new(self.0.clone()).size(LabelSize::Small))
+    }
+}
+
+fn note_view(note: String, cx: &mut App) -> AnyView {
+    cx.new(|_| Note(note.into())).into()
+}
+
+impl Render for Sidebar {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let rows = self.rows();
+        v_flex()
+            .size_full()
+            .bg(color(style::SIDEBAR_BACKGROUND))
+            .child(
+                v_flex()
+                    .id("sidebar-list")
+                    .flex_1()
+                    .min_h_0()
+                    .pt_1()
+                    .overflow_y_scroll()
+                    .children(rows.into_iter().map(|row| self.render_row(row, cx))),
+            )
+            .child(self.render_footer())
+    }
+}

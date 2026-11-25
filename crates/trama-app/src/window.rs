@@ -1,0 +1,263 @@
+//! The main window (images 2 and 3): the sidebar on the left, with the traffic lights in its
+//! title bar, and the open thread on the right, or the τ when no thread is open.
+
+use std::sync::Arc;
+
+use gpui::{DragMoveEvent, Entity, FocusHandle, FontWeight, Subscription};
+use ui::prelude::*;
+
+use crate::ToggleSidebar;
+use crate::account::AccountProvider;
+use crate::host::Host;
+use crate::sidebar::{Sidebar, SidebarEvent};
+use crate::style::{self, color};
+use crate::thread_view::ThreadView;
+
+/// The height of the title bars, as the reference: `max(1.75 rem, 34 px)`.
+pub const TITLE_BAR_HEIGHT: f32 = 34.0;
+/// Room left in the sidebar's title bar for the traffic lights.
+const TRAFFIC_LIGHTS_WIDTH: f32 = 78.0;
+
+/// What the person drags to resize the sidebar.
+#[derive(Debug, Clone, Copy)]
+pub struct DraggedSidebar;
+
+impl Render for DraggedSidebar {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        gpui::Empty
+    }
+}
+
+/// The main window's root view.
+pub struct TramaWindow {
+    sidebar: Entity<Sidebar>,
+    sidebar_open: bool,
+    /// The open thread and its view. The view still shows the spike's fixed transcript; the next
+    /// ticket (#137) shows the thread's own.
+    thread: Option<(String, Entity<ThreadView>)>,
+    focus: FocusHandle,
+    _subscription: Subscription,
+}
+
+impl std::fmt::Debug for TramaWindow {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TramaWindow")
+            .field("sidebar_open", &self.sidebar_open)
+            .field("thread", &self.thread.as_ref().map(|(title, _)| title))
+            .finish_non_exhaustive()
+    }
+}
+
+impl TramaWindow {
+    pub fn new(
+        host: Arc<Host>,
+        account: Arc<dyn AccountProvider>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let sidebar = cx.new(|cx| Sidebar::new(host, account, cx));
+        let subscription = cx.subscribe_in(&sidebar, window, Self::on_sidebar_event);
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        Self {
+            sidebar,
+            sidebar_open: true,
+            thread: None,
+            focus,
+            _subscription: subscription,
+        }
+    }
+
+    /// The sidebar.
+    pub const fn sidebar(&self) -> &Entity<Sidebar> {
+        &self.sidebar
+    }
+
+    /// The title of the open thread, if one is open.
+    pub fn open_thread_title(&self) -> Option<&str> {
+        self.thread.as_ref().map(|(title, _)| title.as_str())
+    }
+
+    /// Whether the sidebar is shown.
+    pub const fn sidebar_open(&self) -> bool {
+        self.sidebar_open
+    }
+
+    /// Shows or hides the sidebar.
+    pub fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+        self.sidebar_open = !self.sidebar_open;
+        cx.notify();
+    }
+
+    fn on_sidebar_event(
+        &mut self,
+        sidebar: &Entity<Sidebar>,
+        event: &SidebarEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let SidebarEvent::Selected(thread) = *event;
+        let Some(title) = sidebar
+            .read(cx)
+            .data()
+            .thread(thread)
+            .map(|row| row.title.clone())
+        else {
+            return;
+        };
+        let view = match self.thread.take() {
+            Some((_, view)) => view,
+            None => cx.new(|cx| ThreadView::new(window, cx)),
+        };
+        self.thread = Some((title, view));
+        cx.notify();
+    }
+
+    fn render_sidebar_title_bar(cx: &Context<Self>) -> impl IntoElement {
+        let icon = |id: &'static str, name: IconName| {
+            IconButton::new(id, name)
+                .icon_size(IconSize::Small)
+                .icon_color(Color::Muted)
+        };
+        h_flex()
+            .h(px(TITLE_BAR_HEIGHT))
+            .flex_none()
+            .pl(px(TRAFFIC_LIGHTS_WIDTH))
+            .pr_2()
+            .justify_between()
+            .border_b_1()
+            .border_color(color(style::BORDER_VARIANT))
+            .child(
+                h_flex()
+                    .gap_1()
+                    .child(
+                        icon("toggle-sidebar", IconName::ThreadsSidebarLeftOpen)
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
+                    )
+                    // The command palette comes with M6c.
+                    .child(icon("open-command-palette", IconName::MagnifyingGlass).disabled(true)),
+            )
+            .child(
+                h_flex()
+                    .gap_1()
+                    // The thread history and the inbox come with later tickets of M6a.
+                    .child(icon("thread-list-history", IconName::Clock).disabled(true))
+                    .child(icon("inbox-trigger", IconName::Envelope).disabled(true)),
+            )
+    }
+
+    fn render_content_title_bar(&self, cx: &Context<Self>) -> impl IntoElement {
+        h_flex()
+            .h(px(TITLE_BAR_HEIGHT))
+            .flex_none()
+            .px_3()
+            .gap_2()
+            .bg(color(style::TITLE_BAR_BACKGROUND))
+            .border_b_1()
+            .border_color(color(style::BORDER_VARIANT))
+            .when(!self.sidebar_open, |this| {
+                this.pl(px(TRAFFIC_LIGHTS_WIDTH)).child(
+                    div().debug_selector(|| "reopen-sidebar".to_owned()).child(
+                        IconButton::new("reopen-sidebar", IconName::ThreadsSidebarLeftClosed)
+                            .icon_size(IconSize::Small)
+                            .icon_color(Color::Muted)
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
+                    ),
+                )
+            })
+            .when_some(self.open_thread_title(), |this, title| {
+                this.child(Label::new(title.to_owned()).color(Color::Muted).truncate())
+            })
+    }
+
+    fn render_content(&self) -> AnyElement {
+        match &self.thread {
+            Some((_, view)) => view.clone().into_any_element(),
+            None => empty_state().into_any_element(),
+        }
+    }
+}
+
+/// The center without an open thread: only the τ, faint, in the middle.
+fn empty_state() -> impl IntoElement {
+    div()
+        .id("empty-state")
+        .size_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(
+            div()
+                .debug_selector(|| "empty-state-logo".to_owned())
+                // Up by half the title bar: the reference centers the logo on the whole window.
+                .mb(px(TITLE_BAR_HEIGHT))
+                .font_family(style::PROSE_FONT)
+                .font_weight(FontWeight::LIGHT)
+                .text_size(px(88.))
+                .line_height(px(88.))
+                .text_color(color(style::LOGO))
+                .child("τ"),
+        )
+}
+
+impl Render for TramaWindow {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let width = self.sidebar.read(cx).width();
+        h_flex()
+            .key_context("TramaWindow")
+            .track_focus(&self.focus)
+            .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
+            .size_full()
+            .bg(color(style::CONTENT_BACKGROUND))
+            .text_color(color(style::TEXT))
+            .font_family(style::PROSE_FONT)
+            .on_drag_move(
+                cx.listener(|this, event: &DragMoveEvent<DraggedSidebar>, _, cx| {
+                    let width = f32::from(event.event.position.x);
+                    this.sidebar
+                        .update(cx, |sidebar, cx| sidebar.resize(width, cx));
+                }),
+            )
+            .on_drop(cx.listener(|this, _: &DraggedSidebar, _, cx| {
+                this.sidebar.read(cx).finish_resize();
+            }))
+            .when(self.sidebar_open, |this| {
+                this.child(
+                    v_flex()
+                        .debug_selector(|| "sidebar".to_owned())
+                        .relative()
+                        .h_full()
+                        .w(px(width))
+                        .flex_none()
+                        .bg(color(style::SIDEBAR_BACKGROUND))
+                        .border_r_1()
+                        .border_color(color(style::BORDER_VARIANT))
+                        .child(Self::render_sidebar_title_bar(cx))
+                        .child(div().flex_1().min_h_0().child(self.sidebar.clone()))
+                        .child(
+                            div()
+                                .id("sidebar-resize-handle")
+                                .debug_selector(|| "sidebar-resize-handle".to_owned())
+                                .absolute()
+                                .top_0()
+                                .right(px(-3.))
+                                .w(px(6.))
+                                .h_full()
+                                .cursor_col_resize()
+                                .on_drag(DraggedSidebar, |dragged, _, _, cx| {
+                                    cx.stop_propagation();
+                                    cx.new(|_| *dragged)
+                                }),
+                        ),
+                )
+            })
+            .child(
+                v_flex()
+                    .h_full()
+                    .flex_1()
+                    .min_w_0()
+                    .child(self.render_content_title_bar(cx))
+                    .child(div().flex_1().min_h_0().child(self.render_content())),
+            )
+    }
+}

@@ -81,6 +81,8 @@ http-body-util = "0.1"
 hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 ignore = "0.4"
+# The PNG files of the app's screenshots script.
+image = { version = "0.25", default-features = false, features = ["png"] }
 indexmap = { version = "2", features = ["serde"] }
 jiff = "0.2"
 # Confere os argumentos de uma tool MCP contra o schema dela (I33), sem buscar `$ref` fora dele.

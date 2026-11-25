@@ -1,0 +1,291 @@
+//! What the app's tests share: an instance in a temporary directory with the runtime inside the
+//! app, the provider's fake server of trama-llm's tests in place of Anthropic, and a way to wait
+//! for what the window shows.
+//!
+//! The server and the scripts are the same files as trama-llm's and trama-runtime's tests,
+//! included by path. The key of the credentials stays in the test's memory, never in the
+//! keychain, and the home directory is temporary.
+
+// Each test file uses only part of this module.
+#![allow(dead_code, unused_imports)]
+
+#[path = "../../../trama-llm/tests/common/anthropic.rs"]
+pub mod anthropic;
+#[path = "../../../trama-llm/tests/common/keys.rs"]
+pub mod keys;
+#[path = "../../../trama-runtime/tests/common/machine.rs"]
+pub mod machine;
+#[path = "../../../trama-llm/tests/common/server.rs"]
+pub mod server;
+#[path = "../../../trama-llm/tests/common/websocket.rs"]
+pub mod websocket;
+
+use std::fs;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use gpui::{Entity, TestAppContext, VisualTestContext};
+use serde_json::Value;
+use tempfile::TempDir;
+use tokio::sync::Notify;
+use trama_app::{AccountProvider, Host, LocalAccount, TramaWindow};
+use trama_core::{ContentBlock, Message, MessageId, Role, ThreadId, Timestamp, TurnId};
+use trama_runtime::{Instance, Options, Prompt, Runtime, TurnHandle};
+
+pub use keys::MemoryKey;
+pub use server::{Piece, Reply, TestServer};
+
+/// How long a test waits for what it expects before giving up. Loose for a loaded machine: the
+/// limit only declares the failure.
+pub const PATIENCE: Duration = Duration::from_secs(60);
+
+/// The key the instance's environment gives Anthropic.
+pub const KEY: &str = "test-key";
+
+/// The name of the person in the tests, as `git config` would give it.
+pub const PERSON: &str = "Felipe Oliveira";
+
+/// A transcript message with one text block, for the Messages API scripts.
+pub fn message(role: Role, text: &str) -> Message {
+    Message {
+        id: MessageId::new(),
+        thread_id: ThreadId::new(),
+        turn_id: TurnId::new(),
+        seq: 0,
+        role,
+        content: vec![ContentBlock::Text {
+            text: text.to_owned(),
+        }],
+        created_at: Timestamp::from_millis(0),
+    }
+}
+
+/// An SSE event line: `event:` with the name and `data:` with the JSON, ending in a blank line.
+pub fn sse(name: &str, data: Value) -> String {
+    format!("event: {name}\ndata: {data}\n\n")
+}
+
+/// A reply of the agent with the text.
+pub fn answer(text: &str) -> Reply {
+    Reply::sse(
+        anthropic::message_start("msg_1", 12)
+            + &anthropic::text_block(0, &[text])
+            + &anthropic::message_end("end_turn", 3),
+    )
+}
+
+/// A reply of the agent that waits for the test to release it.
+pub fn held(text: &str) -> (Reply, Arc<Notify>) {
+    let release = Arc::new(Notify::new());
+    let mut reply = answer(text);
+    reply.body.insert(0, Piece::Wait(Arc::clone(&release)));
+    (reply, release)
+}
+
+/// An instance in a temporary directory, with a `project` directory, the fake server in place of
+/// Anthropic and the app's host on it.
+pub struct Env {
+    pub dir: TempDir,
+    /// The tokio runtime of the server and of the other processes' runtimes.
+    pub tokio: tokio::runtime::Runtime,
+    pub server: TestServer,
+    pub keys: MemoryKey,
+    pub host: Arc<Host>,
+}
+
+impl Env {
+    pub fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join("project")).unwrap();
+        fs::create_dir(dir.path().join("home")).unwrap();
+        let tokio = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let server = tokio.block_on(TestServer::start());
+        server.always(
+            "GET",
+            "/v1/models",
+            anthropic::listing(vec![anthropic::listed("claude-opus-5-5", 32_000)]),
+        );
+        let keys = MemoryKey::empty();
+        let host = Host::open(
+            Instance::at(dir.path().join("instance")),
+            options(&server, &dir, &keys),
+        )
+        .unwrap();
+        Self {
+            dir,
+            tokio,
+            server,
+            keys,
+            host: Arc::new(host),
+        }
+    }
+
+    pub fn project(&self) -> PathBuf {
+        self.dir.path().join("project")
+    }
+
+    /// The instance's settings file.
+    pub fn settings_file(&self) -> PathBuf {
+        self.host.runtime().instance().settings()
+    }
+
+    pub fn runtime(&self) -> &Runtime {
+        self.host.runtime()
+    }
+
+    /// Opens a directory as a workspace and starts a thread in it with the prompt, in the app's
+    /// own runtime.
+    pub fn start_in(&self, dir: PathBuf, prompt: &str) -> TurnHandle {
+        let runtime = self.runtime().clone();
+        let prompt = Prompt::text(prompt);
+        self.tokio
+            .block_on(self.host.spawn(async move {
+                let opened = runtime.open_workspace(dir).await.unwrap();
+                runtime
+                    .start_thread(opened.opened.checkout.id, prompt)
+                    .await
+                    .unwrap()
+            }))
+            .unwrap()
+    }
+
+    /// Starts a thread in the project, in the app's own runtime.
+    pub fn start(&self, prompt: &str) -> TurnHandle {
+        self.start_in(self.project(), prompt)
+    }
+
+    /// Waits for the turn to end.
+    pub fn finish(&self, handle: TurnHandle) {
+        self.tokio.block_on(async {
+            tokio::time::timeout(PATIENCE, async move {
+                let mut handle = handle;
+                while handle.next_event().await.is_some() {}
+                handle.outcome().await.unwrap()
+            })
+            .await
+            .expect("the turn did not end in time")
+        });
+    }
+
+    /// Starts a thread in the project and waits for its turn to end.
+    pub fn answered(&self, prompt: &str) -> ThreadId {
+        let handle = self.start(prompt);
+        let thread = handle.thread();
+        self.finish(handle);
+        thread
+    }
+
+    /// Another runtime on the same instance, as another process's.
+    pub fn other_runtime(&self) -> Runtime {
+        let instance = Instance::at(self.runtime().instance().dir());
+        let options = options(&self.server, &self.dir, &self.keys);
+        self.tokio
+            .block_on(Runtime::open_with(instance, options))
+            .unwrap()
+    }
+
+    /// The workspace of the project.
+    pub fn workspace(&self) -> trama_core::WorkspaceId {
+        let runtime = self.runtime().clone();
+        let dir = self.project();
+        self.tokio
+            .block_on(
+                self.host
+                    .spawn(async move { runtime.existing_workspace(dir).await.unwrap().unwrap() }),
+            )
+            .unwrap()
+            .workspace
+            .id
+    }
+
+    /// Opens the main window with the person of [`PERSON`].
+    pub fn open<'a>(
+        &self,
+        cx: &'a mut TestAppContext,
+    ) -> (Entity<TramaWindow>, &'a mut VisualTestContext) {
+        self.open_as(cx, Arc::new(LocalAccount::named(PERSON)))
+    }
+
+    /// Opens the main window with the account.
+    pub fn open_as<'a>(
+        &self,
+        cx: &'a mut TestAppContext,
+        account: Arc<dyn AccountProvider>,
+    ) -> (Entity<TramaWindow>, &'a mut VisualTestContext) {
+        // The runtime answers from its own threads.
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            trama_app::init(cx).unwrap_or_else(|error| panic!("the app sets up: {error}"));
+        });
+        let host = Arc::clone(&self.host);
+        let (window, cx) =
+            cx.add_window_view(|window, cx| TramaWindow::new(host, account, window, cx));
+        until(cx, |cx| loaded(&window, cx));
+        (window, cx)
+    }
+}
+
+/// Whether the sidebar's first read came back.
+pub fn loaded(window: &Entity<TramaWindow>, cx: &VisualTestContext) -> bool {
+    window.read_with(cx, |window, cx| window.sidebar().read(cx).loaded())
+}
+
+/// Runs the window until `done` holds, waiting for the runtime's threads in between, or fails
+/// after the patience.
+pub fn until(cx: &mut VisualTestContext, mut done: impl FnMut(&mut VisualTestContext) -> bool) {
+    let started = Instant::now();
+    loop {
+        cx.run_until_parked();
+        if done(cx) {
+            return;
+        }
+        assert!(
+            started.elapsed() < PATIENCE,
+            "the window did not reach the expected state in time"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Whether the window shows an element with the debug selector.
+pub fn shows(cx: &mut VisualTestContext, selector: String) -> bool {
+    cx.debug_bounds(Box::leak(selector.into_boxed_str()))
+        .is_some()
+}
+
+/// Where the element with the debug selector is, which must be shown.
+pub fn bounds(cx: &mut VisualTestContext, selector: String) -> gpui::Bounds<gpui::Pixels> {
+    let leaked: &'static str = Box::leak(selector.into_boxed_str());
+    cx.debug_bounds(leaked)
+        .unwrap_or_else(|| panic!("the window shows {leaked}"))
+}
+
+/// The options of the test runtimes: the temporary home and the test's key, and Anthropic on the
+/// fake server.
+fn options(server: &TestServer, dir: &TempDir, keys: &MemoryKey) -> Options {
+    let base_url = server.base_url();
+    let home = dir.path().join("home");
+    let no_agent = dir.path().join("agent-not-configured");
+    Options::default()
+        .with_home(home.clone())
+        .with_system_root(dir.path().join("system"))
+        .with_key_source(keys.clone())
+        // No test reads the real machine.
+        .with_machine_sampler(machine::FakeMachine::default())
+        .with_agent_environment([
+            ("PATH", std::ffi::OsString::from("/usr/bin:/bin")),
+            ("HOME", home.into_os_string()),
+        ])
+        .with_env(move |name| match name {
+            "ANTHROPIC_API_KEY" => Some(KEY.to_owned()),
+            "ANTHROPIC_BASE_URL" => Some(base_url.clone()),
+            // A test without an agent fails locally if it tries to use one; it never installs it.
+            "TRAMA_CLAUDE_ACP_EXECUTABLE" => Some(no_agent.display().to_string()),
+            _ => None,
+        })
+}

@@ -1,27 +1,46 @@
-//! The reference colors measured in `docs/research/m6-reference-ui-tech.md` §3.2, enough to
-//! judge the spike. The full "Trama One Dark" theme and the fonts come in #136.
+//! The look of the app (L10).
+//!
+//! The "Trama One Dark" theme has the reference colors measured in
+//! `docs/research/m6-reference-ui-tech.md` §3.2, and the fonts are IBM Plex Sans (`.ZedSans`)
+//! and Lilex (`.ZedMono`), embedded by Zed's `assets` crate.
 
 use gpui::{Hsla, rgb};
 
+/// The theme, a Zed theme family document.
+pub const THEME: &[u8] = include_bytes!("../assets/themes/trama-one.json");
+/// The theme's name, as the settings pick it.
+pub const THEME_NAME: &str = "Trama One Dark";
+
+/// The interface and prose font, IBM Plex Sans.
+pub const PROSE_FONT: &str = ".ZedSans";
+
 pub const CONTENT_BACKGROUND: u32 = 0x0013_1519;
+pub const SIDEBAR_BACKGROUND: u32 = 0x0019_1c20;
 pub const TITLE_BAR_BACKGROUND: u32 = 0x0017_191d;
 pub const BORDER: u32 = 0x0025_292f;
+/// The dividers of the main window, between the sidebar and the content and under the title bars.
+pub const BORDER_VARIANT: u32 = 0x0028_2c31;
 pub const ELEMENT_BACKGROUND: u32 = 0x0021_2329;
 pub const CODE_BACKGROUND: u32 = 0x0022_2429;
+pub const ROW_SELECTED: u32 = 0x0027_2c32;
+pub const ROW_HOVER: u32 = 0x0021_2429;
 pub const TEXT: u32 = 0x00de_e0e2;
 pub const TEXT_MUTED: u32 = 0x00ad_b1b7;
 pub const TEXT_PLACEHOLDER: u32 = 0x0087_8d96;
 pub const ACCENT: u32 = 0x0073_ade8;
 pub const SEND_ENABLED: u32 = 0x0072_a4ef;
 pub const SEND_DISABLED: u32 = 0x009b_a2ab;
+/// The τ of the empty center, faint on the content background.
+pub const LOGO: u32 = 0x002a_2d33;
 
 pub fn color(hex: u32) -> Hsla {
     rgb(hex).into()
 }
 
-/// User settings for the Zed crates: the reference colors over the base theme, the prose font
-/// and an editor without the code-editor chrome.
-pub const SETTINGS: &str = r##"{
+/// User settings for the Zed crates: the theme, the fonts and an editor without the code-editor
+/// chrome.
+pub const SETTINGS: &str = r#"{
+  "theme": { "mode": "dark", "dark": "Trama One Dark", "light": "Trama One Dark" },
   "ui_font_family": ".ZedSans",
   "ui_font_size": 16,
   "buffer_font_family": ".ZedMono",
@@ -29,19 +48,5 @@ pub const SETTINGS: &str = r##"{
   "cursor_blink": false,
   "current_line_highlight": "none",
   "show_wrap_guides": false,
-  "scrollbar": { "show": "never" },
-  "experimental.theme_overrides": {
-    "background": "#131519ff",
-    "editor.background": "#131519ff",
-    "editor.foreground": "#dee0e2ff",
-    "editor.active_line.background": "#13151900",
-    "text": "#dee0e2ff",
-    "text.muted": "#adb1b7ff",
-    "text.placeholder": "#878d96ff",
-    "text.accent": "#73ade8ff",
-    "border": "#25292fff",
-    "players": [
-      { "cursor": "#73ade8ff", "background": "#73ade8ff", "selection": "#73ade83d" }
-    ]
-  }
-}"##;
+  "scrollbar": { "show": "never" }
+}"#;

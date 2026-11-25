@@ -1,0 +1,110 @@
+//! What the sidebar lists (L20): the projects of the instance, with their threads, and the
+//! threads without a project, each with its status, read from the runtime.
+
+use std::collections::HashMap;
+
+use trama_core::{ThreadId, ThreadStatus, WorkspaceId};
+use trama_runtime::{Runtime, RuntimeError};
+
+/// The title of a thread that has none yet, as in the reference.
+pub const UNTITLED: &str = "Untitled Thread";
+
+/// The sidebar's content.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SidebarData {
+    /// The workspaces, the one opened most recently first.
+    pub projects: Vec<Project>,
+    /// The threads without a project. Every thread of the Trama lives in a workspace for now, so
+    /// the runtime gives none.
+    pub threads: Vec<ThreadRow>,
+}
+
+/// A workspace and its threads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Project {
+    pub id: WorkspaceId,
+    pub name: String,
+    /// The threads, the most recent first, each child thread right below its parent.
+    pub threads: Vec<ThreadRow>,
+}
+
+/// One thread of the list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThreadRow {
+    pub id: ThreadId,
+    pub title: String,
+    pub status: ThreadStatus,
+    /// The thread above it whose child it is, if it is shown in the list.
+    pub parent: Option<ThreadId>,
+    /// How deep it sits under the threads of the project: 0 for a thread without a parent.
+    pub depth: usize,
+    /// Whether child threads sit below it.
+    pub has_children: bool,
+}
+
+impl SidebarData {
+    /// Reads every workspace of the instance and its threads, leaving the archived ones out.
+    pub async fn load(runtime: &Runtime) -> Result<Self, RuntimeError> {
+        let mut projects = Vec::new();
+        for workspace in runtime.workspaces().await? {
+            let summaries = runtime.threads(workspace.id).await?;
+            projects.push(Project {
+                id: workspace.id,
+                name: workspace.name,
+                threads: rows(summaries.into_iter().map(|summary| {
+                    (
+                        summary.thread.id,
+                        summary.thread.title,
+                        summary.status,
+                        summary.parent,
+                    )
+                })),
+            });
+        }
+        Ok(Self {
+            projects,
+            threads: Vec::new(),
+        })
+    }
+
+    /// Every thread of the sidebar.
+    pub fn all_threads(&self) -> impl Iterator<Item = &ThreadRow> {
+        self.projects
+            .iter()
+            .flat_map(|project| &project.threads)
+            .chain(&self.threads)
+    }
+
+    /// The thread with the id, if the sidebar lists it.
+    pub fn thread(&self, id: ThreadId) -> Option<&ThreadRow> {
+        self.all_threads().find(|row| row.id == id)
+    }
+}
+
+/// The rows of a list where each child thread comes right below its parent: the depth comes from
+/// the parent, and a parent knows it has children.
+pub fn rows(
+    threads: impl IntoIterator<Item = (ThreadId, Option<String>, ThreadStatus, Option<ThreadId>)>,
+) -> Vec<ThreadRow> {
+    let mut rows: Vec<ThreadRow> = Vec::new();
+    let mut depths: HashMap<ThreadId, usize> = HashMap::new();
+    for (id, title, status, parent) in threads {
+        let parent = parent.filter(|parent| depths.contains_key(parent));
+        let depth = parent.map_or(0, |parent| depths[&parent] + 1);
+        if let Some(parent) = parent
+            && let Some(row) = rows.iter_mut().find(|row| row.id == parent)
+        {
+            row.has_children = true;
+        }
+        depths.insert(id, depth);
+        rows.push(ThreadRow {
+            id,
+            title: title.unwrap_or_else(|| UNTITLED.to_owned()),
+            status,
+            parent,
+            depth,
+            has_children: false,
+        });
+    }
+    rows
+}
