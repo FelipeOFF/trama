@@ -28,9 +28,10 @@ fn open_thread(
     cx.simulate_click(at, Modifiers::none());
     until(cx, |cx| {
         window.read_with(cx, |window, cx| {
-            window
-                .thread_view()
-                .is_some_and(|view| view.read(cx).store().read(cx).loaded())
+            window.thread_view().is_some_and(|view| {
+                let store = view.read(cx).store().read(cx);
+                store.thread() == thread && store.loaded()
+            })
         })
     });
     window.read_with(cx, |window, _| window.thread_view().cloned().unwrap())
@@ -278,6 +279,38 @@ fn stop_and_escape_cancel_the_turn(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn returning_to_a_running_thread_keeps_its_live_reply_and_stop(cx: &mut TestAppContext) {
+    let env = Env::new();
+    env.server.reply(answer("First answer."));
+    let first = env.answered("First");
+    env.server.reply(answer("Second answer."));
+    let second = env.answered("Second");
+    env.server
+        .reply(hanging("Still streaming the first thread"));
+    let (window, cx) = env.open(cx);
+    let view = open_thread(&window, first, cx);
+
+    cx.simulate_input("Continue the first thread");
+    cx.simulate_keystrokes(trama_app::composer_settings::send_keys());
+    until(cx, |cx| document(&view, cx).contains("Still streaming"));
+    drop(view);
+
+    drop(open_thread(&window, second, cx));
+    let reopened = open_thread(&window, first, cx);
+    assert!(running(&reopened, cx));
+    assert!(document(&reopened, cx).contains("Still streaming"));
+    assert!(shows(cx, "stop-button".to_owned()));
+
+    cx.simulate_keystrokes("escape");
+    until(cx, |cx| !running(&reopened, cx));
+    assert_eq!(last_state(&env, first), TurnState::Cancelled);
+    assert_eq!(
+        document(&reopened, cx).matches("Still streaming").count(),
+        1
+    );
+}
+
+#[gpui::test]
 fn a_message_sent_during_a_turn_waits_in_the_queue_and_send_now_interrupts_the_turn(
     cx: &mut TestAppContext,
 ) {
@@ -313,8 +346,8 @@ fn a_message_sent_during_a_turn_waits_in_the_queue_and_send_now_interrupts_the_t
     assert!(!shows(cx, "queued-0".to_owned()));
     assert!(asked(&env, "Fourth"));
     let text = document(&view, cx);
-    assert!(text.contains("Third"), "{text}");
-    assert!(text.contains("Fourth"), "{text}");
+    assert_eq!(text.matches("Third").count(), 1, "{text}");
+    assert_eq!(text.matches("Fourth").count(), 1, "{text}");
 }
 
 /// Records a thread straight in the database, as another process would: a question, thinking
@@ -461,6 +494,7 @@ fn a_thread_that_refuses_the_message_says_why(cx: &mut TestAppContext) {
 
     until(cx, |cx| shows(cx, "thread-error".to_owned()));
     assert!(view.read_with(cx, |view, cx| view.store().read(cx).error().is_some()));
+    assert_eq!(draft(&view, cx), "Again");
     assert!(!running(&view, cx));
 }
 

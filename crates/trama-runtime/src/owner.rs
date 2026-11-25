@@ -19,8 +19,9 @@ use trama_llm::Failure;
 use crate::model::TurnModel;
 use crate::provider_turn::TurnSettings;
 use crate::runtime::{Inner, Runtime};
-use crate::turn::Cancel;
-use crate::{RuntimeError, TurnEvent, TurnOutcome, acp_turn, provider_turn, transcript};
+use crate::{
+    RuntimeError, TurnCancellation, TurnEvent, TurnOutcome, acp_turn, provider_turn, transcript,
+};
 
 /// O que os turnos precisam para começar, ou a falha com que eles terminam. Os turnos que a fila
 /// abre usam o modelo do turno anterior, então servem os mesmos.
@@ -64,7 +65,7 @@ pub async fn run(
     runtime: Runtime,
     turn: Turn,
     prepared: Prepared,
-    cancel: Cancel,
+    cancel: TurnCancellation,
     events: mpsc::UnboundedSender<TurnEvent>,
 ) -> Result<TurnOutcome, RuntimeError> {
     let inner = Arc::clone(&runtime.inner);
@@ -80,7 +81,7 @@ async fn turns(
     runtime: Runtime,
     mut turn: Turn,
     mut prepared: Prepared,
-    cancel: Cancel,
+    cancel: TurnCancellation,
     events: mpsc::UnboundedSender<TurnEvent>,
     current: &mut (trama_core::ThreadId, trama_core::TurnId),
 ) -> Result<TurnOutcome, RuntimeError> {
@@ -130,7 +131,7 @@ async fn turns(
         turn = next.turn.clone();
         prepared = prepared.reload(&inner, &turn).await?;
         crate::instance_events::turn_ended(&inner, outcome.turn.thread_id, outcome.turn.id).await;
-        stop = cancel.renew();
+        stop = cancel.renew(turn.id);
         let _ = events.send(TurnEvent::NextTurn {
             ended: outcome.turn,
             next,

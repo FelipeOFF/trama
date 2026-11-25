@@ -13,6 +13,7 @@ use trama_core::{
 };
 use trama_db::{Db, DbError, Opened, SendNowRequest, Submitted, WorkspaceAvailability};
 
+use crate::TurnCancellation;
 use crate::agents::Agents;
 use crate::bridge::Bridge;
 use crate::claude_agent;
@@ -38,7 +39,6 @@ use crate::thread_settings::{Barred, Checks};
 use crate::thread_title::{SentModel, Titles};
 use crate::tools::ToolSet;
 use crate::transcript::Transcripts;
-use crate::turn::Cancel;
 use crate::turn_end;
 use crate::{
     CancellationToken, ChosenModel, Instance, ModelSpec, Options, Prompt, RuntimeError, Sent,
@@ -700,7 +700,7 @@ impl Runtime {
         prepared: Prepared,
         (events, receiver): Channel,
     ) -> TurnHandle {
-        let cancel = Cancel::default();
+        let cancel = TurnCancellation::new(turn.id);
         let (thread, id) = (turn.thread_id, turn.id);
         let task = tokio::spawn(owner::run(
             self.clone(),

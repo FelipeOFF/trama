@@ -6,17 +6,19 @@
 //! the events and passes them to the store, which turns them into the live pieces of the turn.
 //! When the turn ends, the store reads the transcript again and drops the live pieces.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
 use std::sync::Arc;
 
 use gpui::{Context, Task};
 use tokio::sync::{broadcast::error::RecvError, mpsc};
-use trama_core::{QueuedMessage, ThreadId, TurnId};
-use trama_runtime::{InstanceEvent, Prompt, RuntimeError, Sent, TurnEvent, TurnHandle, TurnRecord};
+use trama_core::{ContentBlock, MessageId, QueuedMessage, Role, ThreadId, TurnId, external};
+use trama_runtime::{
+    InstanceEvent, Prompt, RuntimeError, Sent, TurnCancellation, TurnEvent, TurnHandle, TurnRecord,
+};
 
 use crate::host::Host;
-use crate::transcript::{Piece, pieces};
+use crate::transcript::{Piece, content_pieces, pieces};
 
 /// Where the thread works: the project and the branch of its checkout.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,9 +32,11 @@ pub struct Place {
 #[derive(Debug, Clone)]
 struct Live {
     turn: TurnId,
-    /// What the person sent, shown until the recorded turn holds it.
-    prompt: Option<String>,
+    /// The prompt shown until the recorded turn holds it.
+    prompt: Vec<Piece>,
     pieces: Vec<Piece>,
+    delivered: HashSet<MessageId>,
+    external: Vec<ContentBlock>,
     /// Where each block of the current response sits in `pieces`, by the block's index.
     blocks: HashMap<usize, usize>,
     /// Where the current response started in `pieces`, to drop it when the request is retried.
@@ -40,11 +44,13 @@ struct Live {
 }
 
 impl Live {
-    fn new(turn: TurnId, prompt: Option<String>) -> Self {
+    fn new(turn: TurnId, prompt: Vec<Piece>) -> Self {
         Self {
             turn,
             prompt,
             pieces: Vec::new(),
+            delivered: HashSet::new(),
+            external: Vec::new(),
             blocks: HashMap::new(),
             response_start: 0,
         }
@@ -68,11 +74,32 @@ impl Live {
                 self.blocks.clear();
             }
             TurnEvent::QueueRead { messages } => {
+                self.delivered
+                    .extend(messages.iter().map(|message| message.id));
                 self.pieces.extend(pieces(&messages));
                 self.next_response();
             }
+            TurnEvent::External(event) => external::apply(&mut self.external, event),
             _ => {}
         }
+    }
+
+    fn display(&self, record: Option<&TurnRecord>) -> Vec<Piece> {
+        let mut turn = record.map_or_else(
+            || self.prompt.clone(),
+            |record| {
+                pieces(
+                    record
+                        .messages
+                        .iter()
+                        .take_while(|message| message.role != Role::Assistant)
+                        .filter(|message| !self.delivered.contains(&message.id)),
+                )
+            },
+        );
+        turn.extend(self.pieces.iter().cloned());
+        turn.extend(content_pieces(Role::Assistant, &self.external));
+        turn
     }
 
     /// Adds the text to the block with the index, which starts as a new piece.
@@ -101,6 +128,11 @@ enum Forward {
     Ended,
 }
 
+struct Submission {
+    text: String,
+    now: bool,
+}
+
 /// The open thread.
 pub struct ThreadStore {
     host: Arc<Host>,
@@ -110,9 +142,11 @@ pub struct ThreadStore {
     place: Option<Place>,
     model: Option<String>,
     loaded: bool,
-    live: Option<Live>,
-    /// The cancel of the turn this store follows, while it runs.
-    cancel: Option<mpsc::UnboundedSender<()>>,
+    /// Keep ended live turns visible until a snapshot includes their final records.
+    live: Vec<Live>,
+    cancel: Option<TurnCancellation>,
+    submissions: Option<VecDeque<Submission>>,
+    rejected: Vec<String>,
     /// Which handle the store follows: a handle that send-now replaced is ignored.
     generation: u64,
     reloading: bool,
@@ -146,8 +180,10 @@ impl ThreadStore {
             place: None,
             model: None,
             loaded: false,
-            live: None,
+            live: Vec::new(),
             cancel: None,
+            submissions: None,
+            rejected: Vec::new(),
             generation: 0,
             reloading: false,
             reload_again: false,
@@ -204,86 +240,95 @@ impl ThreadStore {
             .collect()
     }
 
-    /// The pieces of every turn, the live one included.
+    /// The pieces of every turn, the live ones included.
     pub fn turns(&self) -> Vec<Vec<Piece>> {
-        let mut turns: Vec<Vec<Piece>> = Vec::with_capacity(self.recorded.len() + 1);
-        let mut live_shown = false;
-        for record in &self.recorded {
-            match &self.live {
-                Some(live) if live.turn == record.turn.id => {
-                    // The prompt is recorded; the rest comes from the events, ahead of the
-                    // partial the runtime keeps saving.
-                    let prompt = record
-                        .messages
-                        .iter()
-                        .take_while(|message| message.role != trama_core::Role::Assistant)
-                        .cloned()
-                        .collect::<Vec<_>>();
-                    let mut turn = pieces(&prompt);
-                    turn.extend(live.pieces.iter().cloned());
-                    turns.push(turn);
-                    live_shown = true;
-                }
-                _ => turns.push(pieces(&record.messages)),
-            }
-        }
-        if let Some(live) = self.live.as_ref().filter(|_| !live_shown) {
-            let mut turn: Vec<Piece> = live.prompt.iter().cloned().map(Piece::User).collect();
-            turn.extend(live.pieces.iter().cloned());
-            turns.push(turn);
-        }
+        let mut live: HashMap<_, _> = self.live.iter().map(|live| (live.turn, live)).collect();
+        let mut turns = self
+            .recorded
+            .iter()
+            .map(|record| match live.remove(&record.turn.id) {
+                Some(live) => live.display(Some(record)),
+                None => pieces(&record.messages),
+            })
+            .collect::<Vec<_>>();
+        turns.extend(
+            self.live
+                .iter()
+                .filter(|item| live.contains_key(&item.turn))
+                .map(|item| item.display(None)),
+        );
         turns
     }
 
-    /// Sends the text to the thread: it opens a turn, which the store follows, or enters the
-    /// queue of the open turn.
+    /// Whether the window needs this store even when another thread is selected.
+    pub(crate) const fn is_busy(&self) -> bool {
+        self.submissions.is_some() || self.is_running() || !self.rejected.is_empty()
+    }
+
+    /// Sends the text to the thread, following the turn it opens or refreshing the queue.
     pub fn send(&mut self, text: String, cx: &mut Context<Self>) {
-        let runtime = self.host.runtime().clone();
-        let thread = self.thread;
-        let prompt = text.clone();
-        let sent = self
-            .host
-            .spawn(async move { runtime.prompt_thread(thread, Prompt::text(text)).await });
-        cx.spawn(async move |this, cx| {
-            let sent = sent.await;
-            this.update(cx, |this, cx| match flatten(sent) {
-                Ok(Sent::Started(handle)) => this.follow(handle, Some(prompt), cx),
-                Ok(Sent::Queued(queued)) => {
-                    this.queue.push(queued);
-                    cx.notify();
-                }
-                Err(error) => this.fail(&error, cx),
-            })
-            .ok();
-        })
-        .detach();
+        self.submit(Submission { text, now: false }, cx);
     }
 
-    /// Sends the text now (D16): the open turn is cancelled, and a new one opens with the queue
-    /// and the text.
+    /// Sends the text now (D16), using the runtime's atomic queue and turn handoff.
     pub fn send_now(&mut self, text: String, cx: &mut Context<Self>) {
-        let runtime = self.host.runtime().clone();
+        self.submit(Submission { text, now: true }, cx);
+    }
+
+    fn submit(&mut self, mut submission: Submission, cx: &Context<Self>) {
+        if let Some(pending) = &mut self.submissions {
+            pending.push_back(submission);
+            return;
+        }
+        self.submissions = Some(VecDeque::new());
+        let host = Arc::clone(&self.host);
         let thread = self.thread;
-        let prompt = text.clone();
-        let started = self
-            .host
-            .spawn(async move { runtime.send_now(thread, Prompt::text(text)).await });
         cx.spawn(async move |this, cx| {
-            let started = started.await;
-            this.update(cx, |this, cx| match flatten(started) {
-                Ok(handle) => this.follow(handle, Some(prompt), cx),
-                Err(error) => this.fail(&error, cx),
-            })
-            .ok();
+            loop {
+                let runtime = host.runtime().clone();
+                let prompt = Prompt::text(&submission.text);
+                let sent = host
+                    .spawn(async move {
+                        if submission.now {
+                            runtime.send_now(thread, prompt).await.map(Sent::Started)
+                        } else {
+                            runtime.prompt_thread(thread, prompt).await
+                        }
+                    })
+                    .await;
+                let next = this.update(cx, |this, cx| {
+                    match flatten(sent) {
+                        Ok(Sent::Started(handle)) => this.follow(handle, submission.text, cx),
+                        Ok(Sent::Queued(_)) => this.reload(cx),
+                        Err(error) => {
+                            this.rejected.push(submission.text);
+                            this.fail(&error, cx);
+                        }
+                    }
+                    let next = this.submissions.as_mut().and_then(VecDeque::pop_front);
+                    if next.is_none() {
+                        this.submissions = None;
+                    }
+                    next
+                });
+                match next {
+                    Ok(Some(next)) => submission = next,
+                    _ => break,
+                }
+            }
         })
         .detach();
     }
 
-    /// Cancels the turn under way, if the store follows one.
+    /// Cancels the turn shown by this store, even if its handle has already advanced.
     pub fn cancel(&self) {
-        if let Some(cancel) = &self.cancel {
-            let _ = cancel.send(());
+        if let (Some(cancel), Some(live)) = (&self.cancel, self.live.last()) {
+            cancel.cancel_turn(live.turn);
         }
+    }
+
+    pub(crate) fn take_rejected(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.rejected)
     }
 
     fn fail(&mut self, error: &str, cx: &mut Context<Self>) {
@@ -293,15 +338,15 @@ impl ThreadStore {
     }
 
     /// Follows the turn of the handle, in place of any the store followed before.
-    fn follow(&mut self, handle: TurnHandle, prompt: Option<String>, cx: &mut Context<Self>) {
+    fn follow(&mut self, handle: TurnHandle, prompt: String, cx: &mut Context<Self>) {
         self.generation += 1;
         let generation = self.generation;
         self.error = None;
-        self.live = Some(Live::new(handle.turn(), prompt));
-        let (cancel, cancelled) = mpsc::unbounded_channel();
+        self.live
+            .push(Live::new(handle.turn(), vec![Piece::User(prompt)]));
         let (forward, mut forwarded) = mpsc::unbounded_channel();
-        self.cancel = Some(cancel);
-        drop(self.host.spawn(read_turn(handle, cancelled, forward)));
+        self.cancel = Some(handle.cancellation());
+        drop(self.host.spawn(read_turn(handle, forward)));
         cx.spawn(async move |this, cx| {
             while let Some(forwarded) = forwarded.recv().await {
                 let ended = matches!(forwarded, Forward::Ended);
@@ -328,8 +373,9 @@ impl ThreadStore {
                     TurnEvent::QueueRead { .. } | TurnEvent::NextTurn { .. }
                 );
                 if let TurnEvent::NextTurn { next, .. } = &event {
-                    self.live = Some(Live::new(next.turn.id, None));
-                } else if let Some(live) = &mut self.live {
+                    self.live
+                        .push(Live::new(next.turn.id, pieces(&next.messages)));
+                } else if let Some(live) = self.live.last_mut() {
                     live.apply(event);
                 }
                 if reread {
@@ -358,25 +404,11 @@ impl ThreadStore {
             loop {
                 let runtime = host.runtime().clone();
                 let read = host
-                    .spawn(async move {
-                        let transcript = runtime.transcript(thread).await?;
-                        let queue = runtime.queue(thread).await?;
-                        Ok::<_, RuntimeError>((transcript.turns, queue))
-                    })
+                    .spawn(async move { runtime.transcript_with_queue(thread).await })
                     .await;
                 let again = this.update(cx, |this, cx| {
                     match flatten(read) {
-                        Ok((turns, queue)) => {
-                            this.model = turns
-                                .last()
-                                .map(|record| record.turn.model.model_id.clone());
-                            this.recorded = turns;
-                            this.queue = queue;
-                            this.loaded = true;
-                            if this.cancel.is_none() {
-                                this.live = None;
-                            }
-                        }
+                        Ok((transcript, queue)) => this.install(transcript.turns, queue),
                         Err(error) => {
                             tracing::warn!(%thread, %error, "the thread could not be read");
                         }
@@ -392,6 +424,26 @@ impl ThreadStore {
             }
         })
         .detach();
+    }
+
+    fn install(&mut self, recorded: Vec<TurnRecord>, queue: Vec<QueuedMessage>) {
+        let active = self
+            .is_running()
+            .then(|| self.live.last().map(|live| live.turn))
+            .flatten();
+        let finished: HashSet<_> = recorded
+            .iter()
+            .filter(|record| record.turn.state.is_final())
+            .map(|record| record.turn.id)
+            .collect();
+        self.live
+            .retain(|live| Some(live.turn) == active || !finished.contains(&live.turn));
+        self.model = recorded
+            .last()
+            .map(|record| record.turn.model.model_id.clone());
+        self.recorded = recorded;
+        self.queue = queue;
+        self.loaded = true;
     }
 
     fn load_place(&self, cx: &Context<Self>) {
@@ -459,25 +511,11 @@ fn concerns(event: &InstanceEvent, thread: ThreadId) -> bool {
     }
 }
 
-/// Reads the turn's events and passes them on, and cancels the turn when asked, until it ends.
-async fn read_turn(
-    mut handle: TurnHandle,
-    mut cancelled: mpsc::UnboundedReceiver<()>,
-    forward: mpsc::UnboundedSender<Forward>,
-) {
-    let mut can_cancel = true;
-    loop {
-        tokio::select! {
-            asked = cancelled.recv(), if can_cancel => match asked {
-                Some(()) => handle.cancel(),
-                None => can_cancel = false,
-            },
-            event = handle.next_event() => match event {
-                Some(event) => {
-                    let _ = forward.send(Forward::Event(Box::new(event)));
-                }
-                None => break,
-            },
+/// Reads the turn's events in order, then signals that the handle has finished.
+async fn read_turn(mut handle: TurnHandle, forward: mpsc::UnboundedSender<Forward>) {
+    while let Some(event) = handle.next_event().await {
+        if forward.send(Forward::Event(Box::new(event))).is_err() {
+            break;
         }
     }
     if let Err(error) = handle.outcome().await {

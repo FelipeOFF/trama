@@ -284,6 +284,14 @@ impl ThreadView {
 
     /// Lays the store's transcript out again and, if it changed, puts it in the history.
     fn sync_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut rejected = self.store.update(cx, |store, _| store.take_rejected());
+        if !rejected.is_empty() {
+            let draft = self.draft_text(cx);
+            if !draft.is_empty() {
+                rejected.push(draft);
+            }
+            self.set_draft(&rejected.join("\n\n"), window, cx);
+        }
         let store = self.store.read(cx);
         let document = Document::new(&entries(&store.turns()), &self.toggled, &store.queue());
         if document == self.document {

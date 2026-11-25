@@ -12,7 +12,7 @@ use trama_core::{
 use crate::compactions::{self, load_compactions};
 use crate::content::{self, Evolved};
 use crate::leases::pass_lease;
-use crate::queue::{enqueue, take_queue};
+use crate::queue::{decode_queue, enqueue, read_queue, take_queue};
 use crate::stored::{non_negative, parse, saturated, unknown};
 use crate::threads::{claim_version, load_thread};
 use crate::workspaces::availability_of;
@@ -914,7 +914,25 @@ impl Db {
     /// nela, sem subir a `mutation_version` (D29). Se algum conteúdo não chega à versão atual, a leitura
     /// falha com [`DbError::Content`] e nada é regravado.
     pub fn load_transcript(&self, thread: ThreadId) -> Result<Transcript, DbError> {
-        let (transcript, evolved, evolved_compactions) = self.read(|tx| {
+        self.transcript_snapshot(thread, |_| Ok(()))
+            .map(|(transcript, ())| transcript)
+    }
+
+    /// Reads the transcript and queue in the same database snapshot.
+    pub fn load_transcript_with_queue(
+        &self,
+        thread: ThreadId,
+    ) -> Result<(Transcript, Vec<QueuedMessage>), DbError> {
+        let (transcript, queue) = self.transcript_snapshot(thread, |tx| read_queue(tx, thread))?;
+        Ok((transcript, decode_queue(self, queue)?))
+    }
+
+    fn transcript_snapshot<T>(
+        &self,
+        thread: ThreadId,
+        extra: impl FnOnce(&Transaction<'_>) -> Result<T, DbError>,
+    ) -> Result<(Transcript, T), DbError> {
+        let (transcript, evolved, evolved_compactions, extra) = self.read(|tx| {
             let thread = load_thread(tx, thread)?;
             let mut messages: HashMap<TurnId, Vec<Message>> = HashMap::new();
             let mut evolved = Vec::new();
@@ -950,11 +968,16 @@ impl Db {
                     })
                 })
                 .collect::<Result<_, DbError>>()?;
-            Ok((Transcript { thread, turns }, evolved, compactions.evolved))
+            Ok((
+                Transcript { thread, turns },
+                evolved,
+                compactions.evolved,
+                extra(tx)?,
+            ))
         })?;
         content::rewrite(self, "messages", &evolved)?;
         compactions::rewrite(self, &evolved_compactions)?;
-        Ok(transcript)
+        Ok((transcript, extra))
     }
 
     /// O status da thread, derivado do último turno.

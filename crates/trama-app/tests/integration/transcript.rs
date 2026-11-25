@@ -6,6 +6,9 @@ use std::collections::HashMap;
 use trama_app::transcript::{
     Action, ActionKind, Block, Document, Entry, Piece, entries, pieces, summary,
 };
+use trama_core::external::{
+    self, ExternalContent, ExternalEvent, MessageKind, Patch, ToolCallPatch, ToolKind,
+};
 use trama_core::{ContentBlock, Message, MessageId, Reasoning, Role, ThreadId, Timestamp, TurnId};
 
 fn tool(id: &str, name: &str, title: &str) -> Piece {
@@ -127,7 +130,7 @@ fn the_recorded_messages_leave_the_notices_for_the_agent_out() {
         message(
             Role::User,
             vec![ContentBlock::Text {
-                text: "<b>bold</b> is html".to_owned(),
+                text: "<task>Keep this XML prompt.</task>".to_owned(),
             }],
         ),
         message(
@@ -157,7 +160,7 @@ fn the_recorded_messages_leave_the_notices_for_the_agent_out() {
     assert_eq!(
         pieces(&messages),
         vec![
-            Piece::User("<b>bold</b> is html".to_owned()),
+            Piece::User("<task>Keep this XML prompt.</task>".to_owned()),
             Piece::Thinking("Hmm".to_owned()),
             tool("t1", "read_file", "a.rs"),
             Piece::Output {
@@ -165,6 +168,41 @@ fn the_recorded_messages_leave_the_notices_for_the_agent_out() {
                 content: "fn a() {}".to_owned(),
                 failed: true,
             },
+        ]
+    );
+}
+
+#[test]
+fn external_agent_messages_and_tools_appear_once_in_the_recorded_turn() {
+    let mut blocks = Vec::new();
+    let chunk = |kind, id: &str, text: &str| ExternalEvent::MessageChunk {
+        kind,
+        message_id: id.to_owned(),
+        content: ExternalContent::Text {
+            text: text.to_owned(),
+        },
+    };
+    external::apply(
+        &mut blocks,
+        chunk(MessageKind::User, "user", "Ignored echo"),
+    );
+    external::apply(
+        &mut blocks,
+        chunk(MessageKind::Thought, "thinking", "Let me check."),
+    );
+    let mut call = ToolCallPatch::new("call");
+    call.kind = Patch::Set(ToolKind::Execute);
+    call.title = Patch::Set("ls".to_owned());
+    external::apply(&mut blocks, ExternalEvent::ToolCall(call));
+    external::apply(&mut blocks, chunk(MessageKind::Agent, "reply", "All "));
+    external::apply(&mut blocks, chunk(MessageKind::Agent, "reply", "good."));
+
+    assert_eq!(
+        pieces(&[message(Role::Assistant, blocks)]),
+        [
+            Piece::Thinking("Let me check.".to_owned()),
+            tool("call", "terminal", "ls"),
+            Piece::Text("All good.".to_owned()),
         ]
     );
 }

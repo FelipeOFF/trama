@@ -265,28 +265,40 @@ impl Sent {
 
 /// O cancelamento do turno que um handle executa agora. Cada turno que a fila abre ganha o seu,
 /// e um pedido de cancelamento vale só para o turno em curso.
-#[derive(Debug, Clone, Default)]
-pub struct Cancel(Arc<Mutex<CancellationToken>>);
+#[derive(Debug, Clone)]
+pub struct TurnCancellation(Arc<Mutex<(TurnId, CancellationToken)>>);
 
-impl Cancel {
+impl TurnCancellation {
+    pub(crate) fn new(turn: TurnId) -> Self {
+        Self(Arc::new(Mutex::new((turn, CancellationToken::new()))))
+    }
+
+    /// Cancels the indicated turn if this handle still runs it.
+    pub fn cancel_turn(&self, turn: TurnId) {
+        let current = self.lock();
+        if current.0 == turn {
+            current.1.cancel();
+        }
+    }
+
     /// Cancela o turno em curso.
     fn cancel(&self) {
         self.current().cancel();
     }
 
     /// O cancelamento do turno em curso.
-    pub fn current(&self) -> CancellationToken {
-        self.lock().clone()
+    pub(crate) fn current(&self) -> CancellationToken {
+        self.lock().1.clone()
     }
 
     /// Passa ao turno seguinte, com um cancelamento novo, e o devolve.
-    pub fn renew(&self) -> CancellationToken {
+    pub(crate) fn renew(&self, turn: TurnId) -> CancellationToken {
         let token = CancellationToken::new();
-        *self.lock() = token.clone();
+        *self.lock() = (turn, token.clone());
         token
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, CancellationToken> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, (TurnId, CancellationToken)> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
@@ -308,7 +320,7 @@ pub struct TurnHandle {
     thread: ThreadId,
     turn: TurnId,
     events: mpsc::UnboundedReceiver<TurnEvent>,
-    cancel: Cancel,
+    cancel: TurnCancellation,
     task: JoinHandle<Result<TurnOutcome, RuntimeError>>,
 }
 
@@ -317,7 +329,7 @@ impl TurnHandle {
         thread: ThreadId,
         turn: TurnId,
         events: mpsc::UnboundedReceiver<TurnEvent>,
-        cancel: Cancel,
+        cancel: TurnCancellation,
         task: JoinHandle<Result<TurnOutcome, RuntimeError>>,
     ) -> Self {
         Self {
@@ -351,10 +363,36 @@ impl TurnHandle {
         self.cancel.cancel();
     }
 
+    /// Returns a control for cancelling a specific turn independently of the event reader.
+    pub fn cancellation(&self) -> TurnCancellation {
+        self.cancel.clone()
+    }
+
     /// Espera o turno terminar, com os que a fila abriu depois dele, e devolve o desfecho do último.
     /// Os eventos que ainda não foram lidos são descartados.
     pub async fn outcome(self) -> Result<TurnOutcome, RuntimeError> {
         drop(self.events);
         self.task.await.map_err(|_| RuntimeError::Stopped)?
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{TurnCancellation, TurnId};
+
+    #[test]
+    fn cancellation_for_the_previous_turn_does_not_reach_its_successor() {
+        let first = TurnId::new();
+        let second = TurnId::new();
+        let cancellation = TurnCancellation::new(first);
+        let first_token = cancellation.current();
+        cancellation.cancel_turn(first);
+        assert!(first_token.is_cancelled());
+
+        let second_token = cancellation.renew(second);
+        cancellation.cancel_turn(first);
+        assert!(!second_token.is_cancelled());
+        cancellation.cancel_turn(second);
+        assert!(second_token.is_cancelled());
     }
 }

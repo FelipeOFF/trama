@@ -279,7 +279,7 @@ pub use trama_extensions::{
 pub use trama_fuzzy::{Match as FileMatch, PathIndex};
 pub use trama_llm::pricing::Rates as PriceRates;
 pub use trama_llm::{CancellationToken, Effort};
-pub use turn::{Prompt, Sent, TurnEvent, TurnHandle, TurnOutcome};
+pub use turn::{Prompt, Sent, TurnCancellation, TurnEvent, TurnHandle, TurnOutcome};
 pub use usage::UsageGaps;
 pub use usage_report::{
     CostQuality, PeriodCost, UsageGroup, UsageGrouping, UsageReport, UsageTotals,

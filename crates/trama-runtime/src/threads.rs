@@ -276,6 +276,17 @@ impl Runtime {
         self.inner.db.run(move |db| db.queue(thread)).await
     }
 
+    /// Reads the transcript and queue at the same point in time.
+    pub async fn transcript_with_queue(
+        &self,
+        thread: ThreadId,
+    ) -> Result<(Transcript, Vec<QueuedMessage>), RuntimeError> {
+        self.inner
+            .db
+            .run(move |db| db.load_transcript_with_queue(thread))
+            .await
+    }
+
     /// Em qual ambiente cada tool call da thread rodou, pelo `tool_use_id` (R15): o nome do
     /// ambiente, sem o `@`, ou `localmachine` numa tool local. Uma chamada com um `environment`
     /// fora do turno, que não rodou, e as chamadas de antes do registro ficam de fora.

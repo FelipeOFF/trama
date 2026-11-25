@@ -10,6 +10,7 @@
 use std::collections::HashMap;
 use std::ops::Range;
 
+use trama_core::external::{ExternalBlock, ExternalContent, MessageKind, ToolKind};
 use trama_core::{ContentBlock, Message, Reasoning, Role};
 
 /// One piece of a turn, in the order it happened.
@@ -37,44 +38,80 @@ pub enum Piece {
 
 /// The pieces of the recorded messages of one turn. The notices the runtime adds for the agent,
 /// such as the `<checkout-path>` block, are left out.
-pub fn pieces(messages: &[Message]) -> Vec<Piece> {
-    let mut pieces = Vec::new();
-    for message in messages {
-        for block in &message.content {
-            match (message.role, block) {
-                (Role::User, ContentBlock::Text { text }) if !is_notice(text) => {
-                    pieces.push(Piece::User(text.clone()));
-                }
-                (Role::Assistant, ContentBlock::Text { text }) => {
-                    pieces.push(Piece::Text(text.clone()));
-                }
-                (Role::Assistant, ContentBlock::Thinking(reasoning)) => {
-                    pieces.push(Piece::Thinking(thinking_text(reasoning)));
-                }
-                (Role::Assistant, ContentBlock::ToolUse { id, name, input }) => {
-                    pieces.push(Piece::Tool {
-                        id: id.clone(),
-                        name: name.clone(),
-                        title: tool_title(name, input),
-                    });
-                }
-                (
-                    _,
-                    ContentBlock::ToolResult {
-                        tool_use_id,
-                        content,
-                        is_error,
-                    },
-                ) => pieces.push(Piece::Output {
-                    id: tool_use_id.clone(),
-                    content: content.clone(),
-                    failed: *is_error,
-                }),
-                _ => {}
+pub fn pieces<'a>(messages: impl IntoIterator<Item = &'a Message>) -> Vec<Piece> {
+    messages
+        .into_iter()
+        .flat_map(|message| content_pieces(message.role, &message.content))
+        .collect()
+}
+
+pub(crate) fn content_pieces(role: Role, content: &[ContentBlock]) -> impl Iterator<Item = Piece> {
+    content.iter().filter_map(move |block| match (role, block) {
+        (Role::User, ContentBlock::Text { text }) if !is_notice(text) => {
+            Some(Piece::User(text.clone()))
+        }
+        (Role::Assistant, ContentBlock::Text { text }) => Some(Piece::Text(text.clone())),
+        (Role::Assistant, ContentBlock::Thinking(reasoning)) => {
+            Some(Piece::Thinking(thinking_text(reasoning)))
+        }
+        (Role::Assistant, ContentBlock::ToolUse { id, name, input }) => Some(Piece::Tool {
+            id: id.clone(),
+            name: name.clone(),
+            title: tool_title(name, input),
+        }),
+        (
+            _,
+            ContentBlock::ToolResult {
+                tool_use_id,
+                content,
+                is_error,
+            },
+        ) => Some(Piece::Output {
+            id: tool_use_id.clone(),
+            content: content.clone(),
+            failed: *is_error,
+        }),
+        (Role::Assistant, ContentBlock::External(block)) => external_piece(block),
+        _ => None,
+    })
+}
+
+fn external_piece(block: &ExternalBlock) -> Option<Piece> {
+    match block {
+        ExternalBlock::Message(message) => {
+            let text = message
+                .content
+                .iter()
+                .filter_map(|content| match content {
+                    ExternalContent::Text { text } => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join("\n\n");
+            match message.kind {
+                MessageKind::Agent => Some(Piece::Text(text)),
+                MessageKind::Thought => Some(Piece::Thinking(text)),
+                // The prompt is already recorded in the turn.
+                MessageKind::User => None,
             }
         }
+        ExternalBlock::ToolCall(call) => {
+            let name = match call.kind {
+                ToolKind::Execute => "terminal",
+                ToolKind::Read => "read_file",
+                ToolKind::Edit => "edit_file",
+                ToolKind::Search => "grep",
+                _ => call.name.as_deref().unwrap_or("tool"),
+            };
+            let id = call.tool_call_id.as_str().to_owned();
+            Some(Piece::Tool {
+                title: call.title.clone().unwrap_or_else(|| name.to_owned()),
+                name: name.to_owned(),
+                id,
+            })
+        }
+        _ => None,
     }
-    pieces
 }
 
 /// Whether a text is a notice for the agent: one `<tag>…</tag>` element, as the state blocks.
@@ -87,11 +124,17 @@ fn is_notice(text: &str) -> bool {
     else {
         return false;
     };
-    !tag.is_empty()
-        && tag
-            .chars()
-            .all(|character| character.is_ascii_lowercase() || character == '-')
-        && text.ends_with(&format!("</{tag}>"))
+    matches!(
+        tag,
+        "checkout-path"
+            | "checkout-threads"
+            | "external-edits"
+            | "isolated-checkout"
+            | "checkout-merge"
+            | "execution-environment"
+            | "machine-load"
+            | "system-reminder"
+    ) && text.ends_with(&format!("</{tag}>"))
 }
 
 fn thinking_text(reasoning: &Reasoning) -> String {

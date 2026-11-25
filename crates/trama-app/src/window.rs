@@ -1,9 +1,11 @@
 //! The main window (images 2 and 3): the sidebar on the left, with the traffic lights in its
 //! title bar, and the open thread on the right, or the τ when no thread is open.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use gpui::{DragMoveEvent, Entity, FocusHandle, FontWeight, Subscription};
+use trama_core::ThreadId;
 use ui::prelude::*;
 
 use crate::ToggleSidebar;
@@ -31,7 +33,7 @@ impl Render for DraggedSidebar {
 
 /// The open thread: its title and its view.
 struct OpenThread {
-    id: trama_core::ThreadId,
+    id: ThreadId,
     title: String,
     view: Entity<ThreadView>,
 }
@@ -42,6 +44,7 @@ pub struct TramaWindow {
     sidebar: Entity<Sidebar>,
     sidebar_open: bool,
     thread: Option<OpenThread>,
+    stores: HashMap<ThreadId, Entity<ThreadStore>>,
     focus: FocusHandle,
     _subscription: Subscription,
     _sidebar_observer: Subscription,
@@ -73,6 +76,7 @@ impl TramaWindow {
             sidebar,
             sidebar_open: true,
             thread: None,
+            stores: HashMap::new(),
             focus,
             _subscription: subscription,
             _sidebar_observer: sidebar_observer,
@@ -126,7 +130,13 @@ impl TramaWindow {
         }
         let host = Arc::clone(&self.host);
         let settings = host.runtime().instance().settings();
-        let store = cx.new(|cx| ThreadStore::new(host, thread, cx));
+        self.stores
+            .retain(|id, store| *id == thread || store.read(cx).is_busy());
+        let store = self
+            .stores
+            .entry(thread)
+            .or_insert_with(|| cx.new(|cx| ThreadStore::new(host, thread, cx)))
+            .clone();
         let view = cx.new(|cx| ThreadView::new(store, settings, window, cx));
         self.thread = Some(OpenThread {
             id: thread,
