@@ -78,6 +78,17 @@ pub struct WorkspaceThreads {
     pub threads: Vec<ThreadSummary>,
 }
 
+/// The visible threads of the instance in sidebar order (#155): the projects with theirs, and the
+/// threads without a project apart.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub struct InstanceThreads {
+    /// The workspaces, the one opened most recently first.
+    pub projects: Vec<WorkspaceThreads>,
+    /// The threads without a project, the newest first, each child below its parent.
+    pub threads: Vec<ThreadSummary>,
+}
+
 fn sidebar_order(threads: Vec<ThreadSummary>) -> Vec<ThreadSummary> {
     let shown: HashSet<_> = threads.iter().map(|summary| summary.thread.id).collect();
     let mut roots = Vec::new();
@@ -165,29 +176,77 @@ fn tree(
 impl Runtime {
     /// Lists the workspaces and their visible threads from one database snapshot. Workspaces
     /// and top-level threads appear newest first, with children oldest first below each parent.
+    /// The threads without a project are left out; [`Runtime::instance_threads`] has them.
     pub async fn workspace_threads(&self) -> Result<Vec<WorkspaceThreads>, RuntimeError> {
+        Ok(self.instance_threads().await?.projects)
+    }
+
+    /// Lists the workspaces and their visible threads, and the visible threads without a project,
+    /// from one database snapshot, in the order of [`Runtime::workspace_threads`].
+    pub async fn instance_threads(&self) -> Result<InstanceThreads, RuntimeError> {
         let (workspaces, threads) = self.inner.db.run(|db| db.instance_threads()).await?;
         let waiting = self.inner.requests.waiting_threads();
         let mut by_workspace: HashMap<WorkspaceId, Vec<ThreadSummary>> = HashMap::new();
+        let mut without_project = Vec::new();
         for listed in threads {
             let waits = waiting.contains(&listed.thread.id);
-            by_workspace
-                .entry(listed.thread.workspace_id)
-                .or_default()
-                .push(ThreadSummary::new(
-                    listed.thread,
-                    listed.parent,
-                    listed.state,
-                    waits,
-                ));
+            let place = if listed.without_project {
+                &mut without_project
+            } else {
+                by_workspace.entry(listed.thread.workspace_id).or_default()
+            };
+            place.push(ThreadSummary::new(
+                listed.thread,
+                listed.parent,
+                listed.state,
+                waits,
+            ));
         }
-        Ok(workspaces
+        let projects = workspaces
             .into_iter()
             .map(|workspace| {
                 let threads = sidebar_order(by_workspace.remove(&workspace.id).unwrap_or_default());
                 WorkspaceThreads { workspace, threads }
             })
-            .collect())
+            .collect();
+        Ok(InstanceThreads {
+            projects,
+            threads: sidebar_order(without_project),
+        })
+    }
+
+    /// Creates a thread without a project (#155, L42), with no title and no turn yet: it works in
+    /// a folder of its own inside the instance, `threads/<thread>`, with no git, and takes prompts
+    /// as any thread.
+    pub async fn create_thread_without_project(&self) -> Result<Thread, RuntimeError> {
+        let managed = self.inner.instance.threads();
+        let thread = self
+            .inner
+            .db
+            .run(move |db| db.create_thread_without_project(&managed))
+            .await?;
+        self.inner.events.send(InstanceEvent::ThreadCreated {
+            thread: thread.id,
+            workspace: thread.workspace_id,
+        });
+        Ok(thread)
+    }
+
+    /// The project the thread belongs to, or none for a thread without a project.
+    pub async fn thread_project(
+        &self,
+        thread: ThreadId,
+    ) -> Result<Option<Workspace>, RuntimeError> {
+        self.inner
+            .db
+            .run(move |db| {
+                let workspace = db.thread(thread)?.workspace_id;
+                if db.is_without_project(workspace)? {
+                    return Ok(None);
+                }
+                db.workspace(workspace).map(Some)
+            })
+            .await
     }
 
     /// O workspace a que o diretório já pertence, aberto como na ação "abrir ou criar workspace";

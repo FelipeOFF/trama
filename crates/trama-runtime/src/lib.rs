@@ -262,7 +262,7 @@ pub use skills::{
     LISTING_BUDGET_SETTING as SKILL_LISTING_BUDGET_SETTING,
 };
 pub use stop_hook::MAX_STOP_CONTINUATIONS_SETTING;
-pub use threads::{ThreadSummary, ThreadTree, WaitingOn, WorkspaceThreads};
+pub use threads::{InstanceThreads, ThreadSummary, ThreadTree, WaitingOn, WorkspaceThreads};
 pub use tools::settings_file::edit as edit_settings_file;
 pub use tools::{MAX_TERMINAL_TIMEOUT_SETTING, SANDBOX_SETTING};
 pub use trama_acp::{

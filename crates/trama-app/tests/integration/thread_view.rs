@@ -140,9 +140,41 @@ fn the_bar_shows_the_checkout_and_branch_of_the_thread(cx: &mut TestAppContext) 
 
     until(cx, |cx| shows(cx, "bar-project-project".to_owned()));
     assert!(shows(cx, "bar-branch-main".to_owned()));
+    assert!(shows(cx, "bar-checkout".to_owned()));
+    assert!(shows(cx, "bar-add-project".to_owned()));
     assert!(shows(cx, "send-button-disabled".to_owned()));
     cx.simulate_input("Next");
     assert!(shows(cx, "send-button-enabled".to_owned()));
+}
+
+#[gpui::test]
+fn the_bar_of_a_thread_without_a_project_shows_no_checkout_and_its_turn_runs(
+    cx: &mut TestAppContext,
+) {
+    let env = Env::new();
+    env.server.reply(answer("Hello from nowhere."));
+    let thread = env.without_project();
+    let (window, cx) = env.open(cx);
+
+    let view = open_thread(&window, thread, cx);
+    until(cx, |cx| {
+        view.read_with(cx, |view, cx| view.store().read(cx).place().is_some())
+    });
+
+    assert!(!shows(cx, "bar-checkout".to_owned()));
+    assert!(shows(cx, "bar-add-project".to_owned()));
+    let place = view.read_with(cx, |view, cx| {
+        view.store().read(cx).place().cloned().unwrap()
+    });
+    assert_eq!(place.project, None);
+    assert_eq!(place.branch, None);
+
+    cx.simulate_input("Hi");
+    cx.simulate_keystrokes(trama_app::composer_settings::send_keys());
+    until(cx, |cx| {
+        !running(&view, cx) && document(&view, cx).ends_with("Hello from nowhere.")
+    });
+    assert!(document(&view, cx).contains("Hi"));
 }
 
 #[gpui::test]

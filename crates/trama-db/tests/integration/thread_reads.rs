@@ -57,7 +57,8 @@ fn the_upgrade_counts_the_threads_that_exist_as_read() {
     assert!(unread(&env, thread));
     let conn = rusqlite::Connection::open(env.db_path()).unwrap();
     conn.execute_batch(
-        "DROP TABLE thread_reads;
+        "DROP TABLE no_project_workspaces;
+         DROP TABLE thread_reads;
          DELETE FROM schema_migrations WHERE version > 35;
          PRAGMA user_version = 35;",
     )

@@ -8,7 +8,6 @@ use gpui::{DragMoveEvent, Entity, FocusHandle, FontWeight, Subscription};
 use trama_core::{ThreadId, TurnId};
 use ui::prelude::*;
 
-use crate::ToggleSidebar;
 use crate::account::AccountProvider;
 use crate::host::Host;
 use crate::sidebar::{Sidebar, SidebarEvent};
@@ -16,6 +15,7 @@ use crate::sidebar_data::ThreadRow;
 use crate::style::{self, color};
 use crate::thread_store::ThreadStore;
 use crate::thread_view::ThreadView;
+use crate::{NewEmptyThread, ToggleSidebar};
 
 /// The height of the title bars, as the reference: `max(1.75 rem, 34 px)`.
 pub const TITLE_BAR_HEIGHT: f32 = 34.0;
@@ -290,6 +290,9 @@ impl Render for TramaWindow {
             .key_context("TramaWindow")
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
+            .on_action(cx.listener(|this, _: &NewEmptyThread, _, cx| {
+                this.sidebar.update(cx, Sidebar::new_thread_without_project);
+            }))
             .size_full()
             .bg(color(style::CONTENT_BACKGROUND))
             .text_color(color(style::TEXT))

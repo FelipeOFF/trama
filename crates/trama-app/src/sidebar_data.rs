@@ -14,8 +14,8 @@ pub const UNTITLED: &str = "Untitled Thread";
 pub struct SidebarData {
     /// The workspaces, the one opened most recently first.
     pub projects: Vec<Project>,
-    /// The threads without a project. Every thread of the Trama lives in a workspace for now, so
-    /// the runtime gives none.
+    /// The threads without a project (#155), the most recent first, each child thread right below
+    /// its parent.
     pub threads: Vec<ThreadRow>,
 }
 
@@ -47,11 +47,12 @@ pub struct ThreadRow {
 }
 
 impl SidebarData {
-    /// Reads every workspace of the instance and its threads, leaving the archived ones out.
+    /// Reads every workspace of the instance and its threads, and the threads without a project,
+    /// leaving the archived ones out.
     pub async fn load(runtime: &Runtime) -> Result<Self, RuntimeError> {
-        let projects = runtime
-            .workspace_threads()
-            .await?
+        let listed = runtime.instance_threads().await?;
+        let projects = listed
+            .projects
             .into_iter()
             .map(|project| {
                 let workspace = project.workspace;
@@ -64,7 +65,7 @@ impl SidebarData {
             .collect();
         Ok(Self {
             projects,
-            threads: Vec::new(),
+            threads: rows(listed.threads),
         })
     }
 

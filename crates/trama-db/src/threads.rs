@@ -35,6 +35,8 @@ pub struct ListedThread {
     pub thread: Thread,
     pub parent: Option<ThreadId>,
     pub state: ThreadState,
+    /// Whether the thread has no project (#155): it shows under "Threads", apart from them.
+    pub without_project: bool,
 }
 
 /// Whether the thread `{thread}` has a turn that ended after the last one the person saw.
@@ -65,10 +67,12 @@ fn latest_statuses(tx: &Transaction<'_>) -> Result<HashMap<ThreadId, LastTurn>, 
 fn listed_threads(tx: &Transaction<'_>) -> Result<Vec<ListedThread>, DbError> {
     let mut statuses = latest_statuses(tx)?;
     let unread = UNREAD.replace("{thread}", "threads.id");
+    let without_project =
+        crate::no_project::WITHOUT_PROJECT.replace("{workspace}", "threads.workspace_id");
     let mut statement = tx.prepare(&format!(
         "SELECT {THREAD_COLUMNS},
                 (SELECT parent_thread_id FROM thread_children WHERE thread_id = threads.id),
-                {unread}
+                {unread}, {without_project}
          FROM threads WHERE archived = 0 ORDER BY created_at DESC, id DESC"
     ))?;
     let rows = statement.query_map([], |row| {
@@ -76,10 +80,11 @@ fn listed_threads(tx: &Transaction<'_>) -> Result<Vec<ListedThread>, DbError> {
             read_thread(row)?,
             row.get::<_, Option<Vec<u8>>>(9)?,
             row.get::<_, bool>(10)?,
+            row.get::<_, bool>(11)?,
         ))
     })?;
     rows.map(|row| {
-        let (raw, parent, unread) = row?;
+        let (raw, parent, unread, without_project) = row?;
         let thread = raw.into_thread()?;
         let (status, resume_at) = statuses
             .remove(&thread.id)
@@ -93,6 +98,7 @@ fn listed_threads(tx: &Transaction<'_>) -> Result<Vec<ListedThread>, DbError> {
                 resume_at,
                 unread,
             },
+            without_project,
         })
     })
     .collect()

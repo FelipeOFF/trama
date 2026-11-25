@@ -58,6 +58,7 @@ mod mcp_sources;
 mod model;
 mod model_input_redaction;
 mod nested_instructions;
+mod no_project;
 mod open_requests;
 mod plugins;
 mod prompt_cache;

@@ -541,29 +541,18 @@ impl ThreadView {
             .child(
                 h_flex()
                     .gap_1p5()
-                    .child(muted(IconName::Folder))
-                    .when_some(place, |this, place| {
-                        let project = place.project.clone();
-                        this.child(
-                            div()
-                                .debug_selector(move || format!("bar-project-{project}"))
-                                .child(Label::new(place.project).size(LabelSize::Small)),
-                        )
-                        .when_some(place.branch, |this, branch| {
-                            let selector = branch.clone();
-                            this.child(Label::new("/").size(LabelSize::Small).color(Color::Muted))
-                                .child(
-                                    div()
-                                        .debug_selector(move || format!("bar-branch-{selector}"))
-                                        .child(
-                                            Label::new(branch)
-                                                .size(LabelSize::Small)
-                                                .color(Color::Muted),
-                                        ),
-                                )
-                        })
-                    })
-                    .child(div().pl_1().child(muted(IconName::FolderAdd))),
+                    // A thread without a project (#155) has no checkout nor branch to show.
+                    .when_some(
+                        place.and_then(|place| Some((place.project?, place.branch))),
+                        |this, (project, branch)| this.child(checkout_chip(project, branch)),
+                    )
+                    // "Add Project to Thread" (#150) also applies to a thread without a project.
+                    .child(
+                        div()
+                            .debug_selector(|| "bar-add-project".to_owned())
+                            .pl_1()
+                            .child(muted(IconName::FolderAdd)),
+                    ),
             )
             .child(
                 h_flex()
@@ -692,6 +681,37 @@ impl ThreadView {
                 !self.send_with_modifier,
             ))
     }
+}
+
+/// The chip of the checkout in the bar: the project and, in git, the branch.
+fn checkout_chip(project: String, branch: Option<String>) -> impl IntoElement {
+    let selector = project.clone();
+    h_flex()
+        .debug_selector(|| "bar-checkout".to_owned())
+        .gap_1p5()
+        .child(
+            Icon::new(IconName::Folder)
+                .size(IconSize::Small)
+                .color(Color::Muted),
+        )
+        .child(
+            div()
+                .debug_selector(move || format!("bar-project-{selector}"))
+                .child(Label::new(project).size(LabelSize::Small)),
+        )
+        .when_some(branch, |this, branch| {
+            let selector = branch.clone();
+            this.child(Label::new("/").size(LabelSize::Small).color(Color::Muted))
+                .child(
+                    div()
+                        .debug_selector(move || format!("bar-branch-{selector}"))
+                        .child(
+                            Label::new(branch)
+                                .size(LabelSize::Small)
+                                .color(Color::Muted),
+                        ),
+                )
+        })
 }
 
 fn image_source(line: &str) -> &str {

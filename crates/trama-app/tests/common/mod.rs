@@ -242,6 +242,18 @@ impl Env {
         thread
     }
 
+    /// Creates a thread without a project, in the app's own runtime (#155).
+    pub fn without_project(&self) -> ThreadId {
+        let runtime = self.runtime().clone();
+        self.tokio
+            .block_on(
+                self.host.spawn(async move {
+                    runtime.create_thread_without_project().await.unwrap().id
+                }),
+            )
+            .unwrap()
+    }
+
     /// Sends the prompt to the thread from the runtime, as another view would, and waits for the
     /// turn it opens to end.
     pub fn prompt(&self, thread: ThreadId, text: &str) {

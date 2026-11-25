@@ -304,3 +304,128 @@ fn cmd_b_hides_the_sidebar_and_the_title_bar_button_brings_it_back(cx: &mut Test
     cx.run_until_parked();
     assert!(shows(cx, "sidebar".to_owned()));
 }
+
+#[gpui::test]
+fn threads_without_a_project_show_under_threads_with_their_status(cx: &mut TestAppContext) {
+    let env = Env::new();
+    env.server.reply(failure());
+    let idle = env.without_project();
+    let failed = env.without_project();
+    env.prompt(failed, "Break it");
+    let child = {
+        let mut db = Db::open(
+            &env.runtime().instance().database(),
+            trama_core::SystemClock,
+        )
+        .unwrap();
+        let version = db.thread(idle).unwrap().mutation_version;
+        db.child_thread(idle, &SessionId::new("subagent-1"), version)
+            .unwrap()
+            .id
+    };
+
+    let (window, cx) = env.open(cx);
+
+    assert!(shows(cx, "section-threads".to_owned()));
+    assert!(!shows(cx, "section-projects".to_owned()));
+    assert!(shows(cx, row(idle)));
+    assert!(shows(cx, status(failed, "failed")));
+    assert!(!shows(cx, status(idle, "failed")));
+    assert!(shows(cx, format!("thread-children-{idle}")));
+    assert!(!shows(cx, row(child)));
+    let data = window.read_with(cx, |window, cx| window.sidebar().read(cx).data().clone());
+    assert!(data.projects.is_empty());
+    let listed: Vec<_> = data
+        .threads
+        .iter()
+        .map(|thread| (thread.id, thread.depth))
+        .collect();
+    assert_eq!(listed, [(failed, 0), (idle, 0), (child, 1)]);
+    let header = bounds(cx, "section-threads".to_owned());
+    assert!(bounds(cx, row(failed)).origin.y > header.origin.y);
+}
+
+#[gpui::test]
+fn the_threads_section_goes_away_with_its_last_thread(cx: &mut TestAppContext) {
+    let env = Env::new();
+    env.server.reply(answer("Done."));
+    env.answered("Check the build");
+    let thread = env.without_project();
+    let (_window, cx) = env.open(cx);
+    assert!(shows(cx, row(thread)));
+    assert!(shows(cx, "section-threads".to_owned()));
+
+    let runtime = env.runtime().clone();
+    env.tokio
+        .block_on(
+            env.host
+                .spawn(async move { runtime.delete_thread(thread).await }),
+        )
+        .unwrap()
+        .unwrap();
+
+    until(cx, |cx| !shows(cx, "section-threads".to_owned()));
+    assert!(!shows(cx, row(thread)));
+    assert!(shows(cx, "section-projects".to_owned()));
+}
+
+/// The thread the window has open, once its view read it.
+fn open_thread(
+    window: &gpui::Entity<trama_app::TramaWindow>,
+    cx: &gpui::VisualTestContext,
+) -> Option<ThreadId> {
+    window.read_with(cx, |window, cx| {
+        window
+            .thread_view()
+            .map(|view| view.read(cx).store().read(cx).thread())
+    })
+}
+
+#[gpui::test]
+fn no_project_in_the_new_thread_menu_opens_a_thread_without_a_project(cx: &mut TestAppContext) {
+    let env = Env::new();
+    env.server.reply(answer("Done."));
+    env.answered("Check the build");
+    let (window, cx) = env.open(cx);
+    assert!(!shows(cx, "new-thread-menu".to_owned()));
+
+    let header = bounds(cx, "section-projects".to_owned()).center();
+    cx.simulate_mouse_move(header, None, Modifiers::none());
+    let button = bounds(cx, "sidebar-new-thread-projects".to_owned()).center();
+    cx.simulate_click(button, Modifiers::none());
+    until(cx, |cx| shows(cx, "new-thread-menu".to_owned()));
+    assert!(shows(cx, "new-thread-in".to_owned()));
+    let choice = bounds(cx, "new-thread-no-project".to_owned()).center();
+    cx.simulate_click(choice, Modifiers::none());
+
+    until(cx, |cx| open_thread(&window, cx).is_some());
+    let thread = open_thread(&window, cx).unwrap();
+    assert!(!shows(cx, "new-thread-menu".to_owned()));
+    assert!(shows(cx, row(thread)));
+    assert!(shows(cx, "section-threads".to_owned()));
+    let data = window.read_with(cx, |window, cx| window.sidebar().read(cx).data().clone());
+    assert_eq!(
+        data.threads.iter().map(|row| row.id).collect::<Vec<_>>(),
+        [thread]
+    );
+    assert_eq!(data.threads[0].title, "Untitled Thread");
+    let folder = env.runtime().instance().threads().join(thread.to_string());
+    assert!(folder.is_dir());
+    assert!(!folder.join(".git").exists());
+    assert!(window.read_with(cx, |window, _| window.open_thread_title()
+        == Some("Untitled Thread")));
+}
+
+#[gpui::test]
+fn cmd_shift_n_opens_a_new_thread_without_a_project(cx: &mut TestAppContext) {
+    let env = Env::new();
+    let (window, cx) = env.open(cx);
+    assert!(!shows(cx, "section-threads".to_owned()));
+
+    cx.simulate_keystrokes("cmd-shift-n");
+
+    until(cx, |cx| open_thread(&window, cx).is_some());
+    let thread = open_thread(&window, cx).unwrap();
+    assert!(shows(cx, row(thread)));
+    assert!(shows(cx, "section-threads".to_owned()));
+}

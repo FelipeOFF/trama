@@ -24,6 +24,7 @@ mod members;
 mod merge;
 pub mod migrate;
 mod mounts;
+mod no_project;
 mod open_turns;
 mod packs;
 mod queue;

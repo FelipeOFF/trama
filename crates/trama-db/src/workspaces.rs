@@ -21,6 +21,7 @@ use crate::{Db, DbError, batch, git, search};
 pub fn list_workspaces(conn: &rusqlite::Connection) -> Result<Vec<Workspace>, DbError> {
     let mut statement = conn.prepare(&format!(
         "SELECT {WORKSPACE_COLUMNS} FROM workspaces
+         WHERE id NOT IN (SELECT workspace_id FROM no_project_workspaces)
          ORDER BY last_opened_at DESC, created_at DESC, id"
     ))?;
     let rows = statement.query_map([], read_workspace)?;

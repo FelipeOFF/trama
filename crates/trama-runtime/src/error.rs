@@ -29,6 +29,10 @@ pub enum RuntimeError {
     /// O checkout isolado da thread não pôde ser criado, recolhido ou mexido (#129).
     #[error("o checkout isolado da thread {thread} não mudou: {reason}")]
     IsolationRefused { thread: ThreadId, reason: String },
+    /// The thread has no project (#155): it works in a folder of the instance, with nothing to
+    /// isolate or merge.
+    #[error("thread {thread} has no project, so it has no checkout to isolate or merge")]
+    WithoutProject { thread: ThreadId },
     /// A thread não trabalha num checkout isolado.
     #[error("a thread {thread} não tem checkout isolado")]
     NotIsolated { thread: ThreadId },

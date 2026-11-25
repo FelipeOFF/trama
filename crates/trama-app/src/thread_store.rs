@@ -32,7 +32,9 @@ use crate::transcript::{Piece, content_pieces, pieces};
 /// Where the thread works: the project and the branch of its checkout.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Place {
-    pub project: String,
+    /// The project; none for a thread without a project (#155), which works in a folder of the
+    /// instance.
+    pub project: Option<String>,
     /// The checkout's branch; none outside git or on a detached head.
     pub branch: Option<String>,
 }
@@ -536,16 +538,15 @@ impl ThreadStore {
         let runtime = self.host.runtime().clone();
         let thread = self.thread;
         let read = self.host.spawn(async move {
+            let Some(project) = runtime.thread_project(thread).await? else {
+                return Ok::<_, RuntimeError>(Place {
+                    project: None,
+                    branch: None,
+                });
+            };
             let checkout = runtime.thread_checkout(thread).await?;
-            let project = runtime
-                .workspaces()
-                .await?
-                .into_iter()
-                .find(|workspace| workspace.id == checkout.workspace_id)
-                .map(|workspace| workspace.name);
-            let project = project.unwrap_or_else(|| folder_name(&checkout.root));
-            Ok::<_, RuntimeError>(Place {
-                project,
+            Ok(Place {
+                project: Some(project.name),
                 branch: branch(&checkout.root),
             })
         });
@@ -708,13 +709,6 @@ fn flatten<T>(
         Ok(Err(error)) => Err(error.to_string()),
         Err(error) => Err(error.to_string()),
     }
-}
-
-fn folder_name(root: &Path) -> String {
-    root.file_name().map_or_else(
-        || root.display().to_string(),
-        |name| name.to_string_lossy().into_owned(),
-    )
 }
 
 /// The branch the checkout is on, as git tells it.

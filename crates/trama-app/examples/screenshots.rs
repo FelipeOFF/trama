@@ -2,7 +2,8 @@
 //! of the M6 grill: the empty center with the τ, the sidebar with a thread open on its transcript
 //! and grouped actions, the composer with a draft, and what needs the person (#138): a request
 //! as a card in the transcript, the usage limit with the time the turn resumes, and an unread
-//! thread.
+//! thread; and the thread without a project (#155): the "New Thread in" menu with "No Project",
+//! and the open thread, whose bar shows no checkout.
 //!
 //! It opens a temporary instance, never the person's `~/.trama`, fills it with sample projects
 //! and threads straight in the database, and renders the main window off screen with GPUI's
@@ -136,6 +137,7 @@ fn run() -> Result<()> {
     save(&mut cx, window, &out.join("composer.png"))?;
 
     let handle = attention_screens(&mut cx, window, &host, &tokio, &seeded, &out)?;
+    no_project_screens(&mut cx, window, &seeded, &out)?;
     drop(handle);
     for name in [
         "empty-state",
@@ -143,6 +145,8 @@ fn run() -> Result<()> {
         "composer",
         "request",
         "usage-limit",
+        "new-thread-menu",
+        "no-project-thread",
     ] {
         println!("{}", out.join(format!("{name}.png")).display());
     }
@@ -204,6 +208,42 @@ fn attention_screens(
     Ok(handle)
 }
 
+/// The screenshots of the thread without a project (#155): the "New Thread in" menu of the
+/// "Threads" section, and the thread open, with no checkout in the bar.
+fn no_project_screens(
+    cx: &mut VisualTestAppContext,
+    window: WindowHandle<TramaWindow>,
+    seeded: &Seeded,
+    out: &Path,
+) -> Result<()> {
+    window.update(cx, |window, _, cx| {
+        window.sidebar().update(cx, |sidebar, cx| {
+            sidebar.select(seeded.without_project, cx);
+            sidebar.toggle_new_thread_menu(trama_app::sidebar_settings::THREADS_GROUP, cx);
+        });
+    })?;
+    wait(cx, window, |window, cx| {
+        window.sidebar().read(cx).new_thread_menu_open()
+            && window.thread_view().is_some_and(|view| {
+                let store = view.read(cx).store().read(cx);
+                store.thread() == seeded.without_project
+                    && store.loaded()
+                    && store.place().is_some()
+            })
+    })?;
+    save(cx, window, &out.join("new-thread-menu.png"))?;
+    window.update(cx, |window, _, cx| {
+        window.sidebar().update(cx, |sidebar, cx| {
+            sidebar.toggle_new_thread_menu(trama_app::sidebar_settings::THREADS_GROUP, cx);
+        });
+    })?;
+    wait(cx, window, |window, cx| {
+        !window.sidebar().read(cx).new_thread_menu_open()
+    })?;
+    save(cx, window, &out.join("no-project-thread.png"))?;
+    Ok(())
+}
+
 /// The pasted image of the draft, as in image 8.
 const PASTED_IMAGE: &[u8] = include_bytes!("../assets/pasted-screenshot.png");
 
@@ -252,12 +292,14 @@ fn save(
 /// The threads of the sample instance the screenshots open, and the folder of the turn that asks.
 struct Seeded {
     open: ThreadId,
+    without_project: ThreadId,
     waiting: ThreadId,
     request_project: PathBuf,
 }
 
 /// The sample instance: two projects as in images 2 and 3, a thread with a child thread, a thread
-/// running, one that failed, one idle and unread, and one waiting for the usage limit. The others
+/// running, one that failed, one waiting for the usage limit, and a thread without a project,
+/// idle and unread, under "Threads" as in image 2. The others
 /// are read, as in the reference's screenshots. New threads start in an isolated checkout, so the
 /// merge tool asks before it runs.
 fn seed(dir: &Path, instance: &Instance) -> Result<Seeded> {
@@ -281,7 +323,12 @@ fn seed(dir: &Path, instance: &Instance) -> Result<Seeded> {
     let trama = db.open_workspace(&trama)?.checkout.id;
     let cortex = db.open_workspace(&cortex)?.checkout.id;
 
-    let hooks = db.create_thread(trama, Some("Ask whether delta has hooks"))?;
+    let hooks = db.create_thread_without_project(&instance.threads())?;
+    db.rename_thread(
+        hooks.id,
+        Some("Ask whether delta has hooks"),
+        hooks.mutation_version,
+    )?;
     turn(&mut db, hooks.id, Ending::Idle)?;
     let failed = db.create_thread(trama, Some("Port the settings schema check"))?;
     turn(&mut db, failed.id, Ending::Failed)?;
@@ -299,6 +346,7 @@ fn seed(dir: &Path, instance: &Instance) -> Result<Seeded> {
     db.mark_thread_opened(status.id)?;
     Ok(Seeded {
         open: status.id,
+        without_project: hooks.id,
         waiting: waiting.id,
         request_project,
     })

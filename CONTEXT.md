@@ -79,8 +79,12 @@ _Avoid_: Pack, patch
 ## Threads e turnos
 
 **Thread**:
-Uma conversa persistente com o agente, dentro de um workspace e presa a um checkout, com os anexos que a pessoa juntar.
+Uma conversa persistente com o agente, dentro de um workspace e presa a um checkout, com os anexos que a pessoa juntar. Uma thread pode não ter workspace: a Thread sem projeto.
 _Avoid_: Conversa, sessão, chat
+
+**Thread sem projeto**:
+Uma thread fora de todo workspace, que roda numa pasta própria dentro da instância, sem git, e não tem checkout, branch nem Merge para a pessoa. Na interface, como a referência, fica na seção "Threads" e nasce com "No Project".
+_Avoid_: Thread solta, thread vazia
 
 **Thread filha**:
 A thread em que um subagente trabalha, aberta por um turno de outra thread, a thread mãe, e mostrada abaixo dela.

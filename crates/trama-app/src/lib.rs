@@ -39,7 +39,15 @@ pub use window::TramaWindow;
     reason = "GPUI's `actions!` derives `PartialEq` only"
 )]
 mod app_actions {
-    gpui::actions!(trama_app, [Quit, ToggleSidebar]);
+    gpui::actions!(
+        trama_app,
+        [
+            Quit,
+            ToggleSidebar,
+            /// Creates a new thread without an associated project.
+            NewEmptyThread,
+        ]
+    );
     gpui::actions!(
         thread_view,
         [
@@ -56,7 +64,7 @@ mod app_actions {
     );
 }
 use app_actions::OpenLinkAtCursor;
-pub use app_actions::{CancelGeneration, Quit, SendMessage, ToggleSidebar};
+pub use app_actions::{CancelGeneration, NewEmptyThread, Quit, SendMessage, ToggleSidebar};
 use app_actions::{FocusNextRequestField, FocusPreviousRequestField, SubmitRequestForm};
 
 /// Any error of the app's start-up.
@@ -107,6 +115,8 @@ fn key_bindings() -> Vec<KeyBinding> {
     vec![
         KeyBinding::new("cmd-q", Quit, None),
         KeyBinding::new("cmd-b", ToggleSidebar, Some("TramaWindow")),
+        // As the reference's `NewEmptyThread` (#155).
+        KeyBinding::new("cmd-shift-n", NewEmptyThread, Some("TramaWindow")),
         KeyBinding::new("enter", Newline, editor),
         KeyBinding::new("backspace", Backspace, editor),
         KeyBinding::new("delete", Delete, editor),

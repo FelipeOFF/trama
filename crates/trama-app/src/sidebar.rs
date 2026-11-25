@@ -4,12 +4,16 @@
 //! parent, and the "Threads" section the threads without a project, each with its status. The
 //! instance event channel updates it live; a reread of the database catches what other processes
 //! did.
+//!
+//! The header of each section has the "New Thread" button, shown on hover as the reference
+//! (`render_section_header` → `render_new_thread_button`). Its menu, "New Thread in", creates a
+//! thread without a project with "No Project" (#155) and opens it.
 
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
-use gpui::{AnyView, ClickEvent, EventEmitter, Task};
+use gpui::{AnyView, ClickEvent, EventEmitter, Task, anchored, deferred};
 use tokio::sync::broadcast::error::RecvError;
 use trama_core::{ThreadId, ThreadStatus, WorkspaceId};
 use trama_runtime::WaitingOn;
@@ -61,6 +65,10 @@ pub struct Sidebar {
     /// The threads whose child threads are shown; the others keep them folded, as the reference.
     expanded: HashSet<ThreadId>,
     selected: Option<ThreadId>,
+    /// The section whose "New Thread" menu is open.
+    new_thread_menu: Option<&'static str>,
+    /// The thread just created, to open once the sidebar lists it.
+    opening: Option<ThreadId>,
     reloading: bool,
     reload_again: bool,
     tasks: Vec<Task<()>>,
@@ -91,6 +99,8 @@ impl Sidebar {
             settings,
             expanded: HashSet::new(),
             selected: None,
+            new_thread_menu: None,
+            opening: None,
             reloading: false,
             reload_again: false,
             tasks: Vec::new(),
@@ -130,6 +140,42 @@ impl Sidebar {
         self.selected = Some(thread);
         cx.emit(SidebarEvent::Selected(thread));
         cx.notify();
+    }
+
+    /// Opens or closes the "New Thread" menu of the section (`projects` or `threads`).
+    pub fn toggle_new_thread_menu(&mut self, group: &'static str, cx: &mut Context<Self>) {
+        self.new_thread_menu = (self.new_thread_menu != Some(group)).then_some(group);
+        cx.notify();
+    }
+
+    /// Whether a "New Thread" menu is open.
+    pub const fn new_thread_menu_open(&self) -> bool {
+        self.new_thread_menu.is_some()
+    }
+
+    /// Creates a thread without a project (#155, "No Project") and opens it once listed.
+    pub fn new_thread_without_project(&mut self, cx: &mut Context<Self>) {
+        self.new_thread_menu = None;
+        cx.notify();
+        let runtime = self.host.runtime().clone();
+        let created = self
+            .host
+            .spawn(async move { runtime.create_thread_without_project().await });
+        cx.spawn(async move |this, cx| {
+            let created = created.await;
+            this.update(cx, |this, cx| match created {
+                Ok(Ok(thread)) => {
+                    this.opening = Some(thread.id);
+                    this.reload(cx);
+                }
+                Ok(Err(error)) => {
+                    tracing::warn!(%error, "the thread without a project could not be created");
+                }
+                Err(error) => tracing::warn!(%error, "the creation of the thread stopped"),
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Folds or unfolds a group (`projects`, `threads` or a workspace id) and keeps the choice.
@@ -246,6 +292,12 @@ impl Sidebar {
                     self.loaded = true;
                     cx.notify();
                 }
+                if let Some(thread) = self.opening
+                    && self.data.thread(thread).is_some()
+                {
+                    self.opening = None;
+                    self.select(thread, cx);
+                }
             }
             Ok(Err(error)) => tracing::warn!(%error, "the sidebar could not read the threads"),
             Err(error) => tracing::warn!(%error, "the sidebar's read of the threads stopped"),
@@ -283,31 +335,115 @@ impl Sidebar {
 
     fn render_row(&self, row: Row, cx: &Context<Self>) -> AnyElement {
         match row {
-            Row::Section(label) => Self::render_section(label, cx),
+            Row::Section(label) => self.render_section(label, cx),
             Row::Project { id, name } => self.render_project(id, name, cx),
             Row::Thread(thread) => self.render_thread(thread, cx),
         }
     }
 
-    fn render_section(label: &'static str, cx: &Context<Self>) -> AnyElement {
+    fn render_section(&self, label: &'static str, cx: &Context<Self>) -> AnyElement {
         let group = if label == "Projects" {
             PROJECTS_GROUP
         } else {
             THREADS_GROUP
         };
         let first = label == "Projects";
+        let hover = format!("section-header-{group}");
+        let menu_open = self.new_thread_menu == Some(group);
         h_flex()
             .id(SharedString::from(format!("section-{group}")))
             .debug_selector(|| format!("section-{group}"))
+            .group(hover.clone())
             .h(px(ROW_HEIGHT))
             .when(!first, |this| this.mt(px(6.)))
-            .px(px(9.))
+            .pl(px(9.))
+            .pr_1()
+            .justify_between()
             .cursor_pointer()
             .child(Label::new(label).color(Color::Muted))
+            .child(
+                div()
+                    .id(SharedString::from(format!(
+                        "sidebar-new-thread-area-{group}"
+                    )))
+                    .relative()
+                    .child(
+                        div()
+                            .debug_selector(move || format!("sidebar-new-thread-{group}"))
+                            .child(
+                                IconButton::new(
+                                    SharedString::from(format!("sidebar-new-thread-{group}")),
+                                    IconName::Plus,
+                                )
+                                .icon_size(IconSize::Small)
+                                .icon_color(Color::Muted)
+                                .when(!menu_open, |this| this.visible_on_hover(hover))
+                                .tooltip(ui::Tooltip::text("New Thread"))
+                                .on_click(cx.listener(
+                                    move |this, _: &ClickEvent, _, cx| {
+                                        cx.stop_propagation();
+                                        this.toggle_new_thread_menu(group, cx);
+                                    },
+                                )),
+                            ),
+                    )
+                    .when(menu_open, |this| {
+                        this.child(deferred(
+                            anchored()
+                                .anchor(gpui::Anchor::TopRight)
+                                .child(Self::render_new_thread_menu(cx)),
+                        ))
+                    }),
+            )
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 this.toggle_group(group, cx);
             }))
             .into_any_element()
+    }
+
+    /// The menu of the "New Thread" button: "New Thread in", with "No Project".
+    fn render_new_thread_menu(cx: &Context<Self>) -> impl IntoElement {
+        v_flex()
+            .id("new-thread-menu")
+            .debug_selector(|| "new-thread-menu".to_owned())
+            .mt_1()
+            .p_1()
+            .min_w(px(160.))
+            .rounded_md()
+            .bg(color(style::ELEMENT_BACKGROUND))
+            .border_1()
+            .border_color(color(style::BORDER_VARIANT))
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.new_thread_menu = None;
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .debug_selector(|| "new-thread-in".to_owned())
+                    .px_2()
+                    .py_0p5()
+                    .child(
+                        Label::new("New Thread in")
+                            .size(LabelSize::Small)
+                            .color(Color::Muted),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .id("new-thread-no-project")
+                    .debug_selector(|| "new-thread-no-project".to_owned())
+                    .px_2()
+                    .py_0p5()
+                    .gap_2()
+                    .rounded_sm()
+                    .cursor_pointer()
+                    .hover(|this| this.bg(color(style::ROW_HOVER)))
+                    .child(Label::new("No Project").size(LabelSize::Small))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.new_thread_without_project(cx);
+                    })),
+            )
     }
 
     fn render_project(&self, id: WorkspaceId, name: String, cx: &Context<Self>) -> AnyElement {

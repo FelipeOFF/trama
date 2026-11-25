@@ -81,13 +81,19 @@ pub async fn create(
     let notify = |notice: String| {
         let _ = events.send(TurnEvent::IsolationNotice { notice });
     };
-    let workspace_root = inner
+    let (workspace_root, without_project) = inner
         .db
         .run(move |db| {
             let checkout = db.checkout(origin)?;
-            db.workspace_root(checkout.workspace_id)
+            Ok((
+                db.workspace_root(checkout.workspace_id)?,
+                db.is_without_project(checkout.workspace_id)?,
+            ))
         })
         .await?;
+    if without_project {
+        return Err(RuntimeError::WithoutProject { thread });
+    }
     let settings = IsolationSettings::read(&inner.live_settings(workspace_root.as_deref())?)?;
     let instance = inner.instance.dir().join(CHECKOUTS);
     let slug = slug(thread, title);

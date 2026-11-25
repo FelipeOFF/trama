@@ -31,6 +31,9 @@ const TRANSCRIPTS: &str = "transcripts";
 /// O diretório das pastas gerenciadas dos workspaces virtuais dentro do diretório da instância.
 const WORKSPACES: &str = "workspaces";
 
+/// The folders of the threads without a project inside the instance directory (#155).
+const THREADS: &str = "threads";
+
 /// Uma instalação do Trama com o seu próprio banco: o diretório onde ela guarda tudo.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Instance {
@@ -79,6 +82,12 @@ impl Instance {
     /// Onde ficam as pastas gerenciadas dos workspaces virtuais, uma por workspace (K32).
     pub fn workspaces(&self) -> PathBuf {
         self.dir.join(WORKSPACES)
+    }
+
+    /// Where the folders of the threads without a project live, one per thread (#155, L42):
+    /// `threads/<thread>` in the instance directory.
+    pub fn threads(&self) -> PathBuf {
+        self.dir.join(THREADS)
     }
 
     /// Onde ficam as instalações dos agentes externos, como a do Claude Agent.
