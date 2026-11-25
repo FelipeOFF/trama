@@ -5,8 +5,8 @@ Harness desktop local-first de agentes de codificação: threads persistentes em
 ## Workspace e checkouts
 
 **Workspace**:
-Um diretório que a pessoa abriu ou criou como workspace no Trama, com ou sem git, e que pode conter vários repositórios; ou um workspace virtual, que só lista os membros.
-_Avoid_: Projeto
+Um diretório que a pessoa abriu ou criou como workspace no Trama, com ou sem git, e que pode conter vários repositórios; ou um workspace virtual, que só lista os membros. Na interface, em inglês como a referência, aparece como "Project".
+_Avoid_: Projeto (fora do texto da interface)
 
 **Workspace virtual**:
 Um workspace sem pasta própria: uma lista nomeada de membros em caminhos quaisquer, em que uma thread trabalha em todos ao mesmo tempo.
@@ -79,15 +79,38 @@ _Avoid_: Pack, patch
 ## Threads e turnos
 
 **Thread**:
-Uma conversa persistente com o agente, dentro de um workspace e presa a um checkout.
+Uma conversa persistente com o agente, dentro de um workspace e presa a um checkout, com os anexos que a pessoa juntar.
 _Avoid_: Conversa, sessão, chat
 
 **Thread filha**:
 A thread em que um subagente trabalha, aberta por um turno de outra thread, a thread mãe, e mostrada abaixo dela.
 _Avoid_: Subthread, thread de subagente
 
+**Anexo da thread**:
+Um workspace ou checkout que a pessoa juntou a uma thread depois de criada, conhecido por um apelido. A thread trabalha nele ao lado do próprio checkout, que continua o principal. Na interface, como a referência, é "Add Project to Thread".
+_Avoid_: Repositório anexado, projeto anexado
+
+**Fork da thread**:
+Uma thread nova que começa com o transcript de outra até uma mensagem escolhida e segue dali, no mesmo checkout e com os mesmos anexos. A thread de origem não muda.
+_Avoid_: Cópia da thread, clone, branch da conversa
+
+**Destaque**:
+Um trecho da conversa que a pessoa marcou numa thread, com uma nota opcional, para achar de novo depois. Na interface, como a referência, é "Highlight".
+_Avoid_: Marcação, bookmark (que guarda a thread inteira)
+
 **Status da thread**:
 O estado visível de uma thread, derivado dos seus turnos: `idle`, `running` ou `failed`.
+
+**Thread não lida**:
+Uma thread com um turno que terminou depois da última vez que a pessoa a abriu.
+
+**Aguardando a pessoa**:
+Um turno parado num pedido de permissão ou numa pergunta do agente, até a pessoa responder. Não é o estado `waiting`, que espera o limite de uso do provider renovar.
+_Avoid_: Waiting (que já nomeia a espera pelo limite de uso)
+
+**Tag**:
+Um rótulo com nome e cor, da instância, que a pessoa aplica a threads, ou que o modelo aplica quando ela pede. Uma thread pode ter várias.
+_Avoid_: Etiqueta, label, categoria
 
 **Turno**:
 O trecho da thread que começa com um prompt da pessoa e termina concluído, cancelado ou com falha.

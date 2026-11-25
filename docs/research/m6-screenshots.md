@@ -1,0 +1,288 @@
+# M6: as telas do app de referência, descritas
+
+Sete capturas do app de referência rodando no macOS, mandadas pelo Felipe como alvo da interface do M6 ("quero a interface igual mesmo"). A numeração segue a da conversa (imagem 2 a imagem 8). Medidas em pixels são da captura em tela Retina, então valem como proporção, não como tamanho final. Onde a imagem não deixa claro o que um elemento é, a descrição diz isso; as notas `m6-reference-*.md` confirmam pelo decompilado.
+
+## Visão geral do layout
+
+Todas as telas da janela principal têm até quatro colunas, da esquerda para a direita:
+
+1. **Sidebar**, cerca de 23% da largura da janela (≈ 495 px de 2100 na imagem 2).
+2. **Thread**: o transcript e, embaixo, a barra do compositor.
+3. **Editor**: abas de arquivos, opcional (imagem 7).
+4. **Árvore de arquivos**, opcional (imagens 6, 7 e 8).
+
+```text
+┌───────────────┬──────────────────────────┬───────────────────────┬───────────────┐
+│ ● ● ● ◧ ⌕   ◷ ✉ │ título da thread  ☑ ⑂ ⅄Merge 🔒Share ◨ │ abas   ⤢ ◫  │ ▧      ± ☷ ◨ │
+├───────────────┼──────────────────────────┼───────────────────────┼───────────────┤
+│ Zed VIP     ⇄ │ transcript               │ breadcrumb  Latest ⌄  │ 📂 cortex     │
+│ ▤ Overview    │                          │ ⌕ ✎ 💬 ⋯             │  📁 .claude   │
+│───────────────│                          │                       │  …            │
+│ Projects      │                          │ conteúdo do arquivo   │               │
+│ 📂 cortex     │                          │                       │               │
+│  › thread     │                          │                       │               │
+│ Threads       │                          │                       │               │
+│   thread      │                          │                       │               │
+├───────────────┼──────────────────────────┤                       │               │
+│ (avatar) nome  ⤓Update │ ⎘ cortex / main  ⊕ │ ◌ 💬 (agente) modelo ➤ │      │               │
+└───────────────┴──────────────────────────┴───────────────────────┴───────────────┘
+```
+
+Características comuns:
+
+- **Tema escuro.** A sidebar tem um fundo cinza-grafite um pouco mais claro (≈ `#1E1F23`). O conteúdo é quase preto (≈ `#17181B`). As bordas são linhas de 1 px pouco mais claras que o fundo. O texto principal é branco levemente acinzentado, e o secundário é cinza médio (≈ `#8B8E94`).
+- **Janela nativa do macOS** com cantos arredondados e o semáforo (vermelho, amarelo, verde) dentro da própria sidebar. Não há barra de título separada: a primeira faixa de cada coluna é a barra de título, com altura ≈ 58 px na escala da captura, e uma linha fina a separa do conteúdo.
+- **Fonte de interface** sem serifa, de desenho humanista (parece a IBM Plex Sans, usada pelo Zed). Os códigos, a saída de terminal e os títulos de grupo das settings usam uma fonte monoespaçada.
+- **Ícones** de traço fino e monocromático, no estilo Lucide/Zed, em cinza claro. Um ícone ativo fica azul.
+- Nenhuma sombra interna e nenhum degradê. A hierarquia vem de cor do texto, peso e linhas divisórias.
+
+## Imagem 2: estado vazio, nenhuma thread aberta
+
+**Janela.** Ocupa a captura inteira, com sombra externa sobre fundo branco.
+
+**Barra de título da sidebar**, da esquerda para a direita:
+- o semáforo;
+- o ícone de alternar sidebar, um retângulo com a metade esquerda cheia;
+- o ícone de busca (lupa);
+- encostados na direita da coluna, um relógio, que parece ser o histórico, e uma bandeja de entrada, que parece ser o inbox.
+
+**Barra de título do conteúdo.** Vazia, com a linha divisória na mesma altura da linha da sidebar.
+
+**Sidebar, de cima para baixo:**
+1. **"Zed VIP"** em cinza médio, que parece ser a conta ou a organização. À direita fica o ícone ⇄ (duas setas opostas, trocar). A linha não tem fundo.
+2. **"Overview"** com um ícone de prédio ou documento empilhado à esquerda, em texto branco. Uma linha divisória horizontal vem logo abaixo.
+3. **Título de seção "Projects"** em cinza médio, menor e sem ícone.
+4. **"cortex"** com o ícone de pasta aberta: o projeto, que no Trama é o workspace.
+5. **"Ask for current status in cortex"**, uma thread dentro do projeto. Tem um chevron `›` cinza à esquerda (fechado), sinal de que ela tem threads filhas. O texto fica recuado em relação ao do projeto.
+6. **Título de seção "Threads"** em cinza médio.
+7. **"Ask whether delta has hooks"**, uma thread fora de projeto, com fundo de destaque que ocupa toda a largura da sidebar (cinza um pouco mais claro). Esse destaque é provavelmente hover, porque o conteúdo continua vazio. O texto fica no mesmo recuo das threads de projeto, sem ícone nem chevron.
+8. **Espaço vazio** até o rodapé.
+9. **Rodapé**, separado por uma linha:
+   - à esquerda, o avatar redondo pequeno (uma foto) e o nome "Felipe Oliveira" em branco;
+   - à direita, o botão "Update" com o ícone de download (seta para dentro de uma bandeja), borda fina, fundo levemente mais claro e cantos arredondados.
+
+**Conteúdo.** Vazio, com o logo do produto centralizado na horizontal e na vertical. O logo é um triângulo em traço fino e quase invisível (cinza muito escuro sobre o fundo), formado por um triângulo externo aberto e um interno que se encaixam como uma espiral.
+
+## Imagem 3: thread aberta, sem painéis à direita
+
+**Sidebar.** A linha "Ask for current status in cortex" agora tem o fundo de seleção, e "Ask whether delta has hooks" voltou ao normal. Isso confirma que o destaque da imagem 2 era hover, ou a thread selecionada antes.
+
+**Barra de título do conteúdo:**
+- **à esquerda**, o título da thread, "Ask for current status in cortex", em cinza claro e no tamanho do corpo;
+- **à direita**, na ordem:
+  1. um ícone de checklist (linhas com marcas), que parece ser o plano ou a lista de tarefas do agente;
+  2. o botão "Merge", com um ícone que lembra um merge de git (⅄ com seta para cima);
+  3. o botão "Share", com o ícone de cadeado;
+  4. uma barra vertical fina;
+  5. o ícone de alternar o painel direito, um retângulo com a metade direita marcada.
+
+**Transcript.** A coluna de texto tem largura máxima (≈ 1250 px na captura) e fica alinhada à esquerda, com um recuo para a coluna de avatares. Não ocupa a largura toda.
+
+1. **Mensagem da pessoa:** avatar redondo, a mesma foto do rodapé, na coluna esquerda. À direita dele, "Como estamos aqui?" num corpo um pouco maior.
+2. **Resposta do agente:** o ícone do agente na coluna esquerda, uma espiral ou engrenagem cinza com um pequeno "C" sobreposto no canto. Ao lado vem **"Thinking"** em cinza médio com um chevron `›`: o bloco de raciocínio, fechado.
+3. Parágrafo em branco: "Deixa eu verificar o estado atual do workspace para responder."
+4. **Grupo fechado "Ran 2 commands, thought ›"** em cinza médio. Ele junta tool calls e raciocínio entre dois trechos de texto num só resumo clicável.
+5. Parágrafo longo em inglês com código inline: `cortex-api`, `cortex-frontend`, `cortex-infra`, `.gitmodules`, `eniac-assistant` e `eniac-assistant-frontend`. Cada um aparece em fonte monoespaçada, num retângulo de cantos arredondados um pouco mais claro que o fundo.
+6. O parágrafo "Wait — actually let me check whether those directories exist…", com `ls` inline.
+7. O parágrafo "Let me check more context: docs, planning, …", com `.planning` inline.
+8. **Grupo fechado "Ran a command, read 3 files, thought ›".**
+9. O parágrafo "Now I have a good picture. Let me also check the phases directory for v1.12…".
+10. **Card de comando de terminal:**
+    - caixa com borda fina, cantos arredondados e fundo um pouco mais escuro;
+    - no topo, o comando em monoespaçada cinza, quebrado em 3 linhas: `ls .planning/phases/ 2>/dev/null; echo "---"; ls .planning/phases/999.* 2>/dev/null; ls .planning/quick/ 2>/dev/null | tail -5; echo "---"; cat .planning/active-prs.md 2>/dev/null | head -30`;
+    - no canto superior direito, um chevron para baixo `⌄` e a duração **"18ms"** em cinza pequeno;
+    - abaixo, a saída em monoespaçada branca, no formato de colunas do `ls`: `27-brand-assets-ingestion`, `34-browser-os-chrome-theming`, `28-design-tokens`, `35-shadcn-components-adaptation` e assim por diante;
+    - o card é cortado pela borda de baixo da área de rolagem.
+
+**Régua de navegação.** Na borda direita da coluna do transcript, na altura do meio da tela, há uma pilha de 5 traços horizontais curtos. O primeiro é mais claro e mais comprido. É um navegador do transcript, com um traço por mensagem e o traço da posição atual destacado. Ele não é uma barra de rolagem comum.
+
+**Barra do compositor**, embaixo do conteúdo, numa linha só com a mesma altura do rodapé da sidebar:
+- **à esquerda:**
+  1. o ícone de checkout (contorno de pasta ou nuvem);
+  2. **"cortex"** em branco, uma barra `/` em cinza e **"main"** em cinza: o checkout e a branch;
+  3. uma barra vertical;
+  4. o ícone de pasta com `+`, que parece servir para criar um checkout isolado ou um worktree.
+- **à direita:**
+  1. um círculo de progresso parcial, que pode ser o spinner de turno rodando ou o medidor de uso do contexto (confirmar no decompilado);
+  2. um ícone de balão de fala;
+  3. o ícone do agente seguido de **"kimi-for-coding"**, o seletor de modelo ou agente;
+  4. o botão de enviar (avião de papel) num quadrado com borda, cinza (desabilitado porque não há rascunho).
+
+Não há caixa de texto visível. O rascunho aparece no próprio transcript (imagem 8).
+
+## Imagem 4: Settings, seção General
+
+**Janela.** É uma janela separada, menor, com o semáforo próprio e sombra.
+
+**Coluna de navegação:**
+1. **No topo, à direita,** um ícone de corrente (link), que parece copiar o link da página das settings.
+2. **Campo "Search settings..."** com lupa, borda fina e cantos arredondados. Está focado: o cursor azul pisca antes do "S".
+3. **Lista de seções**, cada uma com um chevron `›` cinza à esquerda (fechado, então elas abrem subseções):
+   - General, selecionada com fundo cinza mais claro e cantos arredondados;
+   - Appearance, Sidebar, LLM Providers, Runners, Thread, Subagents, MCP, Skills, Integrations e Pane.
+4. Uma linha divisória e, abaixo dela, **"Keymap"** com o ícone de teclado e sem chevron.
+5. **No pé da coluna,** dois botões da largura toda, com borda: **"Share Feedback"** (ícone de pessoas ou conversa) e **"View Docs"** (ícone de documento).
+
+**Conteúdo**, com título **"General"** grande:
+
+- **Grupo "Project Checkouts".** O título do grupo é monoespaçado, em cinza, com uma linha embaixo.
+  - **"New Thread Checkout":** título branco, descrição cinza com até 3 linhas: "Choose where fresh project threads start. By default, Delta creates isolated worktrees. Threads created from another thread still inherit its setup." À direita, um botão-dropdown **"Configure... ⌃⌄"** (chevrons para cima e para baixo, como um seletor do macOS), com borda.
+  - Uma linha divisória.
+  - **"Delta Worktree Starting Branch":** à esquerda do título, fora da coluna, aparece o ícone de corrente, provavelmente no hover, para copiar o link direto da setting. Descrição: "Choose which branch new isolated Delta worktrees start from for each open project in the sidebar. By default, Delta uses each repository's default branch." À direita, o mesmo dropdown "Configure...".
+- **Grupo "Terminal".**
+  - **"Default Shell":** "Shell executable for local interactive terminals. Leave blank to use your system shell." À direita, um campo de texto largo com o placeholder **"/bin/zsh"** em cinza.
+- **Grupo "Notifications".**
+  - **"System Notifications":** ao lado do título, um badge **"Allowed"** em texto monoespaçado verde, com borda verde escura e fundo levemente esverdeado. Descrição: "macOS allows notifications from Delta. Focus and Do Not Disturb can still hide banners." À direita, o botão **"Send Test Notification"**.
+  - Uma linha divisória.
+  - **"Agent Notifications":** "Show a system notification when an agent finishes or needs attention". À direita, um toggle ligado: trilho cinza-azulado e o botão branco à direita.
+
+A página continua para baixo, cortada pela captura.
+
+O app se chama "Delta" nos textos da interface.
+
+## Imagem 5: Settings, Keymap
+
+Mesma janela de settings.
+- Na navegação, **"Keymap"** está selecionado (fundo de seleção). "Integrations" tem um fundo de hover.
+- O conteúdo tem o título **"Keymap"** e o campo **"Search actions or keybindings"** com a largura toda.
+- O título de grupo **"Default"** vem em cinza, com uma linha embaixo. São os atalhos padrão; os da pessoa devem formar outro grupo.
+
+Abaixo vem uma tabela de 3 colunas, sem cabeçalho:
+- **ação**, em branco;
+- **contexto**, em cinza, numa coluna alinhada;
+- **atalho**, alinhado à direita com os símbolos do macOS. Um acorde aparece como duas teclas separadas por espaço.
+
+A lista está em ordem alfabética:
+
+| Ação | Contexto | Atalho |
+|---|---|---|
+| Activate Pane Down | File pane | ⌘⇧K ⌘↓ |
+| Activate Pane Left | File pane | ⌘⇧K ⌘← |
+| Activate Pane Right | File pane | ⌘⇧K ⌘→ |
+| Activate Pane Up | File pane | ⌘⇧K ⌘↑ |
+| Add Comment | Diff View | ⌥⌘M |
+| Add Comment | Text editor | ⌥⌘M |
+| Add Email Field | Invite Members Modal | ⌃⇧↵ |
+| Add Email Field | Invite Members Modal | ⌘⇧↵ |
+| Add Project | Anywhere | ⌘O |
+| Add Project to Thread | Thread | ⌘⇧A |
+| Address Draft To Agent | Thread | ? |
+| Archive Thread | Delta Window | ⌘W |
+| Backspace | Diff View | ⌫ |
+| Backspace | Diff View | ⇧⌫ |
+| Backspace | Diff View | ⌃H |
+| Backspace | Text editor and not (Embedded i… | ⌫ |
+| Backspace | Text editor and not (Embedded i… | ⇧⌫ (cortada) |
+
+O contexto longo é truncado com reticências. A ação aparece uma vez por atalho, então uma ação com três atalhos ocupa três linhas.
+
+## Imagem 6: thread com a árvore de arquivos à direita
+
+São três colunas: sidebar, thread e árvore de arquivos. A thread ficou mais estreita (≈ 1150 px) e a árvore tem ≈ 450 px.
+
+**Barra de título da thread.** Ficou com o título, o checklist, Merge e Share. O toggle do painel direito saiu dali e foi para a barra da árvore.
+
+**Barra de título da árvore:**
+- **à esquerda**, um ícone de quadro com linhas diagonais, que pode alternar entre arquivos e mudanças ou indicar um checkout sem arquivo aberto (confirmar);
+- **à direita:**
+  1. um ícone **"±"**, as mudanças ou o diff;
+  2. o ícone de árvore, **em azul**, ativo: a visão de árvore está selecionada;
+  3. o toggle do painel, um retângulo com a metade direita cheia.
+
+**Árvore.**
+- A raiz é **"cortex"**, com a pasta aberta e sem recuo. Os filhos ficam recuados, com uma guia vertical fina à esquerda.
+- **Pastas,** com o ícone de pasta fechada, primeiro e em ordem: `.claude`, `.cursor`, `.omc/state`, `.planning`, `.playwright-mcp`, `docs`, `DS`, `eniac-assistant-docs`. A `.omc/state` mostra o caminho junto, porque a pasta `.omc` só contém `state`.
+- **Arquivos** depois, com o ícone conforme o tipo:
+
+  | Ícone | Arquivos |
+  |---|---|
+  | Folha | `.cursorrules` |
+  | Git (ramo com nó) | `.gitignore`, `.gitmodules` |
+  | Livro aberto (markdown) | `.sleepwell-morning-report.md`, `AGENTS.md`, `CLAUDE.md`, `CONTEXT.md`, `README.md` |
+  | Imagem | `overview.png` |
+  | Chaves `{}` (JSON) | `sentrux-report.json` |
+
+- A ordem é a de arquivos com ponto primeiro e depois em ordem alfabética sem diferenciar maiúsculas.
+
+**Transcript.**
+- O texto quebra mais cedo.
+- Um **cursor de texto** (barra vertical) aparece entre dois parágrafos da resposta do agente, na linha em branco depois de "…doesn't include them.". Isso indica que o transcript é um documento selecionável, com cursor, como um editor de texto somente leitura.
+- A régua de traços continua na borda direita da coluna.
+- O card de terminal e a barra do compositor são iguais aos da imagem 3.
+
+## Imagem 7: thread, editor de arquivo e árvore (quatro colunas)
+
+A janela é mais larga, e a captura foi reduzida, então as fontes parecem menores.
+
+**Sidebar.** Igual à da imagem 3, mas o rodapé tem só o avatar e "Felipe Oliveira", sem o botão Update.
+
+**Barra da thread.** Ganhou um ícone de **branch ou fork** (⑂) entre o checklist e "Merge". Ele deve aparecer quando a thread tem um checkout isolado ou uma branch própria.
+
+**Transcript.** O card de terminal está inteiro:
+- O comando fica no topo, com "18ms" e o chevron.
+- A saída vem em colunas: `27-brand-assets-ingestion` … `33-ds2-tokens-ingestion` à esquerda, e `34-browser-os-chrome-themi…` … `38-helper-classes-demo-ski…` e `_archive` à direita.
+- Depois vem `---`, seguido das linhas `260504-mfu-medium-followups`, `260504-orm-query-interceptor`, `260504-rfx-cortex-rapid-fixes`, `260504-sub-subscription-merge-ux` e `260605-ljr-adicionar-provider-openrouter-com-arquit`.
+- Por fim, `---`, `---`, `last_updated: 2026-04-30` e `purpose: rastrear PRs ativas + histórico de merges`.
+- Na saída, uma linha longa é **cortada** na borda do card e não quebra. O comando, por outro lado, quebra.
+
+**Coluna do editor:**
+- **Barra de abas:** `.gitignore` (inativa, cinza) e `AGENTS.md` (ativa, em texto branco e com fundo igual ao do conteúdo). À direita ficam um ícone de expandir (⤢), para maximizar o painel, e um ícone de dividir ou de alternar a visão (◫ com colchetes).
+- **Barra do arquivo:**
+  - **à esquerda**, o breadcrumb **"AGENTS.md › # AGENTS.md"**. O nome do arquivo vem em monoespaçada cinza e o símbolo atual (o título markdown `# AGENTS.md`) em **vermelho-rosado**, a cor de título do tema;
+  - **à direita**, na ordem:
+    1. um seletor **"Latest ⌄"** com borda, que escolhe a versão do arquivo, provavelmente a linha do tempo ou um ponto do histórico;
+    2. a lupa, para buscar no arquivo;
+    3. o **lápis em azul**, que liga a edição e está ativo;
+    4. o **balão de comentário em azul**, que liga os comentários e está ativo;
+    5. `⋯`, que abre mais ações.
+- **Conteúdo:** markdown **renderizado**, com um cursor de texto piscando no começo do título. É um editor de markdown ao vivo, editável na própria visão formatada. Aparecem:
+  - o H1 "AGENTS.md";
+  - o parágrafo "This file provides guidance to Codex (Codex.ai/code) when working with code in this repository.";
+  - o H2 "Repository Overview";
+  - um parágrafo com **"Cortex"** em negrito;
+  - uma lista com marcadores `•` e código inline (`cortex-api/ — Backend (Python/FastAPI)`, `cortex-frontend/ — Frontend (React/TypeScript/Vite)` e `cortex-docs/ — Planning documents (PDFs/markdown, no code)`);
+  - um parágrafo com `.git`, `main` e `develop` inline;
+  - o H2 "Build & Run Commands";
+  - o subtítulo em negrito "Backend (`cortex-api/`)";
+  - um **bloco de código com syntax highlight de shell**, sem rótulo de linguagem, com borda e fundo um pouco diferente:
+    - comentários em cinza (`# Install dependencies`, `# Run dev server (port 8000)`, `# Run all tests`, `# Alembic migrations`, `# Docker`);
+    - comandos em azul-ciano (`pip`, `uvicorn`, `pytest`, `alembic`, `docker`);
+    - argumentos em amarelo-esverdeado;
+    - números em laranja (`8000`);
+    - um comentário no fim da linha cortado na borda (`# run migrations onl…`);
+  - outro subtítulo, "Frontend (`cortex-frontend/`)", e outro bloco de código (`npm install`, `# Dev server with mock backend (port 3000 + mock on 3001)`).
+
+**Árvore.** Igual à da imagem 6, com **"AGENTS.md"** destacado (o fundo de seleção). Ela acompanha o arquivo aberto no editor.
+
+## Imagem 8: o compositor com rascunho, imagem colada e markdown
+
+São três colunas (sidebar, thread e árvore), e o editor está fechado.
+- Na árvore, **".gitignore"** está destacado.
+- Na barra da thread aparecem o checklist, o ícone de branch, Merge e Share.
+
+**Fim do transcript.** É o final da última resposta do agente: uma lista com marcadores.
+- A primeira linha aparece cortada no topo: "cortex-api e cortex-infra não tinham PRs abertas. Nada a revisar lá."
+- "Artefatos de cada rodada ficam em `.pr-autopilot/<número>/iter-1/` dentro de cada repo. Um rerun com `--resolve` retoma deles."
+- "Próximo passo natural: tratar os 2 bloqueios da #1. Isso pede uma decisão de fluxo. `develop` continua no processo, ou o fluxo vira trunk-based em `main` com remoção da linha do deploy table?"
+
+**O rascunho.** Logo abaixo, como uma mensagem nova da pessoa, vem o avatar redondo na coluna esquerda, e o texto do rascunho começa uma linha abaixo dele. O compositor é **o próprio fim do transcript**: um editor rico com o mesmo recuo e a mesma tipografia das mensagens, não uma caixa separada. O conteúdo:
+1. "Olha como o texto pode ser digitado aqui:"
+2. Uma linha **"image ⌄"** em cinza: o rótulo de um anexo de imagem, com um chevron que fecha ou abre a prévia.
+3. **A imagem colada, renderizada no rascunho:** uma miniatura grande (≈ 840 px de largura) com cantos arredondados. Ela mostra a própria tela da imagem 7.
+4. "E da para colocar imagens e elas são exibidas"
+5. **"olha os titulos"**, maior e em negrito: um título markdown renderizado na hora.
+6. "Ele aceita markdown"
+
+**Barra do compositor.**
+- Igual à das imagens anteriores: "cortex / main", o ícone de pasta com `+`, o círculo, o balão e "kimi-for-coding".
+- A diferença é que o **botão de enviar está azul**: com conteúdo no rascunho, ele fica habilitado.
+
+## O que as imagens não mostram
+
+- Se o círculo da barra do compositor é um spinner ou o medidor de contexto, e o que o balão faz.
+- O que o checklist, o ⑂ e o ícone do topo da árvore abrem.
+- O conteúdo das telas Overview, Histórico (relógio), Inbox e busca (lupa da sidebar).
+- O menu do "Configure...", o fluxo de Merge e Share, o menu de contexto das threads, os estados de erro, de permissão e de turno rodando no transcript.
+- As outras seções das settings.
+
+Esses pontos ficam com as notas `m6-reference-*.md`, tiradas do decompilado.
