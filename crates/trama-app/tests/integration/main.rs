@@ -8,5 +8,6 @@ mod common;
 mod account;
 mod markdown;
 mod sidebar;
+mod sidebar_settings;
 mod thread_view;
 mod window;

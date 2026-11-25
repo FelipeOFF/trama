@@ -17,7 +17,10 @@ const WORKER_THREADS: usize = 2;
 /// The instance's runtime and the tokio runtime it runs on.
 #[derive(Debug)]
 pub struct Host {
+    /// The tokio runtime, until the host drops it.
     tokio: Option<tokio::runtime::Runtime>,
+    /// Where the host starts the work, a handle on the tokio runtime.
+    handle: tokio::runtime::Handle,
     runtime: Runtime,
 }
 
@@ -31,6 +34,7 @@ impl Host {
             .build()?;
         let runtime = tokio.block_on(Runtime::open_with(instance, options))?;
         Ok(Self {
+            handle: tokio.handle().clone(),
             tokio: Some(tokio),
             runtime,
         })
@@ -47,11 +51,7 @@ impl Host {
         F: Future + Send + 'static,
         F::Output: Send + 'static,
     {
-        match &self.tokio {
-            Some(tokio) => tokio.spawn(future),
-            // The tokio runtime only leaves on drop.
-            None => unreachable!("the host keeps its tokio runtime until it is dropped"),
-        }
+        self.handle.spawn(future)
     }
 }
 

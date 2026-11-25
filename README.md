@@ -112,6 +112,13 @@ python3 scripts/build_remote.py                # target/release/
 python3 scripts/build_remote.py --profile dev  # target/debug/, ao lado do trama do cargo build
 ```
 
+As telas do app desktop saem do `scripts/app_screenshots.sh`, que abre uma instância temporária com dados de exemplo (nunca o `~/.trama`) e grava, fora da tela, a sidebar com uma thread aberta e o estado vazio, para a revisão comparar com as telas da referência (L21). O renderizador é o do GPUI, então as imagens saem sem a moldura da janela e sem o semáforo.
+
+```sh
+scripts/app_screenshots.sh                     # target/screenshots/
+scripts/app_screenshots.sh /tmp/telas          # outra pasta
+```
+
 O desenho do M1 está em `docs/plan-m1.md`, o vocabulário em `CONTEXT.md` e as decisões difíceis de reverter em `docs/adr/`.
 
 ## Licença
