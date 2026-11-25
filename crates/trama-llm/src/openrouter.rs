@@ -92,6 +92,14 @@ struct Listed {
     context_length: Option<u64>,
     #[serde(default)]
     top_provider: Option<TopProvider>,
+    #[serde(default)]
+    architecture: Option<Architecture>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Architecture {
+    #[serde(default)]
+    input_modalities: Option<Vec<String>>,
 }
 
 /// O provider principal do modelo no `OpenRouter`, que dá o limite de saída.
@@ -113,6 +121,9 @@ impl Listed {
         model.max_output_tokens = self
             .top_provider
             .and_then(|provider| provider.max_completion_tokens);
+        if let Some(inputs) = self.architecture.and_then(|arch| arch.input_modalities) {
+            model.images = inputs.iter().any(|input| input == "image");
+        }
         model
     }
 }

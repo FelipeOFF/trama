@@ -190,6 +190,28 @@ async fn a_fork_keeps_the_images_of_its_thread() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_fork_with_an_unreadable_asset_directory_is_not_published() {
+    let server = TestServer::start().await;
+    let env = Env::new(&server).await;
+    let thread = thread(&env, &server).await;
+    let source = env.runtime.instance().thread_files(thread);
+    fs::create_dir_all(&source).unwrap();
+    fs::write(source.join("assets"), "not a directory").unwrap();
+
+    let result = env.runtime.fork_thread(thread, None).await;
+
+    assert!(matches!(result, Err(RuntimeError::ForkNotIsolated { .. })));
+    let workspace = env
+        .runtime
+        .transcript(thread)
+        .await
+        .unwrap()
+        .thread
+        .workspace_id;
+    assert_eq!(env.runtime.threads(workspace).await.unwrap().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_model_that_reads_only_text_gets_a_note_and_the_person_a_notice() {
     let (anthropic, server) = (TestServer::start().await, TestServer::start().await);
     server.always("GET", opencode::USAGE_PATH, opencode::usage_ok());
@@ -299,6 +321,10 @@ async fn an_acp_agent_gets_the_image_as_a_link_and_the_attachment_as_text() {
             text: "Compare".to_owned(),
         },
         ContentBlock::Image(image.clone()),
+        ContentBlock::Image(ImageBlock {
+            asset: "../../outside.png".to_owned(),
+            ..image.clone()
+        }),
         ContentBlock::Attachment(Attachment {
             name: "pasted-text.txt".to_owned(),
             text: "log".to_owned(),
@@ -327,4 +353,11 @@ async fn an_acp_agent_gets_the_image_as_a_link_and_the_attachment_as_text() {
     let link = json!({ "type": "resource_link", "name": image.asset,
                        "uri": format!("file://{}", file.display()) });
     assert!(blocks.contains(&link), "{blocks:?}");
+    assert_eq!(
+        blocks
+            .iter()
+            .filter(|block| block["type"] == "resource_link")
+            .count(),
+        1
+    );
 }

@@ -650,21 +650,12 @@ fn request(
     if !model.model.freeform_tools {
         projection::freeform_as_json(&mut messages);
     }
-    let reads = model.model.images;
-    crate::assets::fill(
-        &context.inner.instance,
-        turn.thread_id,
-        &mut messages,
-        reads,
-    );
-    if !reads && !context.images_noticed.swap(true, Ordering::Relaxed) {
-        let own: Vec<_> = messages
-            .iter()
-            .filter(|message| message.turn_id == turn.id)
-            .cloned()
-            .collect();
-        let count = crate::assets::count(&own);
-        if count > 0 {
+    if model.model.images {
+        crate::assets::fill(&context.inner.instance, turn.thread_id, &mut messages);
+    } else if !context.images_noticed.load(Ordering::Relaxed) {
+        let count =
+            crate::assets::count(messages.iter().filter(|message| message.turn_id == turn.id));
+        if count > 0 && !context.images_noticed.swap(true, Ordering::Relaxed) {
             context.notify(TurnEvent::ImagesNotSent { count });
         }
     }

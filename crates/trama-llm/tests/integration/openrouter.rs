@@ -127,9 +127,11 @@ async fn the_models_come_from_the_listing_with_the_name_the_window_and_the_outpu
                 "name": "Anthropic: Claude Opus 5.5",
                 "context_length": 1_000_000,
                 "top_provider": { "context_length": 1_000_000, "max_completion_tokens": 128_000 },
+                "architecture": { "input_modalities": ["text", "image"] },
                 "supported_parameters": ["tools", "reasoning"]
             },
-            { "id": "openrouter/auto", "name": "Auto Router", "context_length": null, "top_provider": null }
+            { "id": "openrouter/auto", "name": "Auto Router", "context_length": null, "top_provider": null },
+            { "id": "text-only", "architecture": { "input_modalities": ["text"] } }
         ] }),
     ));
     let openrouter = provider(&server, OpenRouter::new("sk-or-v1-teste"));
@@ -150,6 +152,11 @@ async fn the_models_come_from_the_listing_with_the_name_the_window_and_the_outpu
                 display_name: "Auto Router".to_owned(),
                 output_in_window: true,
                 ..Model::new("openrouter/auto")
+            },
+            Model {
+                images: false,
+                output_in_window: true,
+                ..Model::new("text-only")
             },
         ]
     );

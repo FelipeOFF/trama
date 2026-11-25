@@ -4,6 +4,7 @@
 //! A message holds only the asset's name; the bytes are read for each request to the model, and
 //! only for a model that reads images.
 
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::fs;
 use std::io;
@@ -36,7 +37,7 @@ fn folder(instance: &Instance, thread: ThreadId) -> PathBuf {
 }
 
 /// The file of the asset, if the name is one the runtime gives: a plain file name, with no path.
-fn file(instance: &Instance, thread: ThreadId, asset: &str) -> Result<PathBuf, RuntimeError> {
+pub fn file(instance: &Instance, thread: ThreadId, asset: &str) -> Result<PathBuf, RuntimeError> {
     let plain = !asset.is_empty()
         && !asset.starts_with('.')
         && asset
@@ -120,63 +121,57 @@ fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
-/// Fills in the bytes of the images of the messages, for the request to the model. For a model
-/// that does not read images, the images stay without bytes, so they go as a note, and the count
-/// of them comes back. An image whose asset cannot be read goes as [`IMAGE_UNREADABLE`].
-pub fn fill(instance: &Instance, thread: ThreadId, messages: &mut [Message], reads: bool) -> usize {
-    let mut withheld = 0;
+/// Fills in the image bytes for a model that reads images. An unreadable asset goes as a note.
+pub fn fill(instance: &Instance, thread: ThreadId, messages: &mut [Message]) {
+    let mut encoded = HashMap::new();
     for block in messages.iter_mut().flat_map(|message| &mut message.content) {
         let ContentBlock::Image(image) = block else {
             continue;
         };
-        if !reads {
-            withheld += 1;
-            continue;
-        }
-        let read = file(instance, thread, &image.asset).and_then(|path| {
-            fs::read(path).map_err(|error| asset_error(thread, &image.asset, error.to_string()))
+        let data = encoded.entry(image.asset.clone()).or_insert_with(|| {
+            file(instance, thread, &image.asset)
+                .and_then(|path| {
+                    fs::read(path)
+                        .map_err(|error| asset_error(thread, &image.asset, error.to_string()))
+                })
+                .inspect_err(
+                    |error| tracing::warn!(%error, "an image of the thread went as a note"),
+                )
+                .ok()
+                .map(|bytes| base64::engine::general_purpose::STANDARD.encode(bytes))
         });
-        match read {
-            Ok(bytes) => {
-                image.data = Some(base64::engine::general_purpose::STANDARD.encode(bytes));
-            }
-            Err(error) => {
-                tracing::warn!(%error, "an image of the thread went as a note");
-                *block = ContentBlock::Text {
-                    text: IMAGE_UNREADABLE.to_owned(),
-                };
-            }
+        if data.is_some() {
+            image.data.clone_from(data);
+        } else {
+            *block = ContentBlock::Text {
+                text: IMAGE_UNREADABLE.to_owned(),
+            };
         }
     }
-    withheld
 }
 
 /// The images of the turn's messages, as the person sent them.
-pub fn count(messages: &[Message]) -> usize {
+pub fn count<'a>(messages: impl Iterator<Item = &'a Message>) -> usize {
     messages
-        .iter()
         .flat_map(|message| &message.content)
         .filter(|block| matches!(block, ContentBlock::Image(_)))
         .count()
 }
 
-/// Copies the assets of the thread to its fork, whose transcript names them. Nothing to copy is
-/// not a problem; a copy that fails leaves the fork with notes in place of the images.
-pub fn copy(instance: &Instance, from: ThreadId, to: ThreadId) {
+/// Copies the thread's assets before the fork is published.
+pub fn copy(instance: &Instance, from: ThreadId, to: ThreadId) -> io::Result<()> {
     let (source, target) = (folder(instance, from), folder(instance, to));
-    let Ok(entries) = fs::read_dir(&source) else {
-        return;
+    let entries = match fs::read_dir(&source) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
     };
-    let copied = fs::create_dir_all(&target).and_then(|()| {
-        for entry in entries {
-            let entry = entry?;
-            if entry.file_type()?.is_file() {
-                fs::copy(entry.path(), target.join(entry.file_name()))?;
-            }
+    fs::create_dir_all(&target)?;
+    for entry in entries {
+        let entry = entry?;
+        if entry.file_type()?.is_file() {
+            fs::copy(entry.path(), target.join(entry.file_name()))?;
         }
-        Ok(())
-    });
-    if let Err(error) = copied {
-        tracing::warn!(%error, %from, %to, "the fork did not get the images of its thread");
     }
+    Ok(())
 }

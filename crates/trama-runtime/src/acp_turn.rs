@@ -732,11 +732,8 @@ impl AcpTurn {
     /// The images the person sent in the turn, as `resource_link`s to their assets: the agent
     /// reads them with its own tools (L40).
     fn image_links(&self, transcript: &Transcript) -> Vec<trama_acp::ResourceLink> {
-        let files = self
-            .inner
-            .instance
-            .thread_files(self.turn.thread_id)
-            .join("assets");
+        let instance = &self.inner.instance;
+        let thread = self.turn.thread_id;
         transcript
             .turns
             .iter()
@@ -746,7 +743,8 @@ impl AcpTurn {
             .flat_map(|message| &message.content)
             .filter_map(|block| match block {
                 ContentBlock::Image(image) => {
-                    let uri = url::Url::from_file_path(files.join(&image.asset)).ok()?;
+                    let path = crate::assets::file(instance, thread, &image.asset).ok()?;
+                    let uri = url::Url::from_file_path(path).ok()?;
                     Some(trama_acp::ResourceLink {
                         name: image.asset.clone(),
                         uri: uri.to_string(),

@@ -104,11 +104,6 @@ impl Runtime {
                 .await?;
             self.isolate_fork(thread, fork, source).await?
         };
-        let (instance, forked) = (self.inner.instance.clone(), fork.id);
-        tokio::task::spawn_blocking(move || crate::assets::copy(&instance, thread, forked))
-            .await
-            .map_err(std::io::Error::other)
-            .unwrap_or_else(|error| tracing::warn!(%error, "the fork's images were not copied"));
         self.inner.events.send(InstanceEvent::ThreadCreated {
             thread: fork.id,
             workspace: fork.workspace_id,
@@ -124,6 +119,19 @@ impl Runtime {
         fork: Thread,
         source: Option<Isolation>,
     ) -> Result<Thread, RuntimeError> {
+        let (instance, forked) = (self.inner.instance.clone(), fork.id);
+        if let Err(error) =
+            tokio::task::spawn_blocking(move || crate::assets::copy(&instance, thread, forked))
+                .await
+                .map_err(io::Error::other)
+                .and_then(|copied| copied)
+        {
+            self.discard_unpublished_fork(forked).await;
+            return Err(RuntimeError::ForkNotIsolated {
+                thread,
+                reason: error.to_string(),
+            });
+        }
         let (events, mut notices) = mpsc::unbounded_channel();
         let made = crate::isolation::fork_copy(&self.inner, &fork, source, &events).await;
         let fork = fork.id;
@@ -149,10 +157,16 @@ impl Runtime {
             },
             Err(error) => error,
         };
+        self.discard_unpublished_fork(fork).await;
+        Err(refused)
+    }
+
+    async fn discard_unpublished_fork(&self, fork: ThreadId) {
         if let Err(error) = self.inner.db.run(move |db| db.delete_thread(fork)).await {
             tracing::warn!(%fork, %error, "a fork without its checkout stayed in the database");
+        } else {
+            remove_folder(&self.inner.instance.thread_files(fork));
         }
-        Err(refused)
     }
 
     /// Forks a thread without a project into a copy of its folder, `threads/<fork>` (L43).
@@ -170,21 +184,30 @@ impl Runtime {
         let fork = ThreadId::new();
         let root = self.inner.instance.threads().join(fork.to_string());
         let target = root.clone();
-        tokio::task::spawn_blocking(move || copy_folder(&origin, &target))
-            .await
-            .map_err(io::Error::other)
-            .and_then(|copied| copied)
-            .map_err(|source| RuntimeError::ForkNotIsolated {
-                thread,
-                reason: source.to_string(),
-            })
-            .inspect_err(|_| remove_folder(&root))?;
+        let instance = self.inner.instance.clone();
+        let files = instance.thread_files(fork);
+        let clean = |_: &RuntimeError| {
+            remove_folder(&root);
+            remove_folder(&files);
+        };
+        tokio::task::spawn_blocking(move || {
+            copy_folder(&origin, &target)?;
+            crate::assets::copy(&instance, thread, fork)
+        })
+        .await
+        .map_err(io::Error::other)
+        .and_then(|copied| copied)
+        .map_err(|source| RuntimeError::ForkNotIsolated {
+            thread,
+            reason: source.to_string(),
+        })
+        .inspect_err(clean)?;
         let made = root.clone();
         self.inner
             .db
             .run(move |db| db.fork_thread_without_project(fork, thread, through, kind, &made))
             .await
-            .inspect_err(|_| remove_folder(&root))
+            .inspect_err(clean)
     }
 }
 
