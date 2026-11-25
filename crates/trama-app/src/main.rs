@@ -24,7 +24,13 @@ fn start(cx: &mut gpui::App) -> Result<(), trama_app::Error> {
     let host = Arc::new(Host::open(Instance::from_env()?, Options::default())?);
     let dir = std::env::current_dir()?;
     let account = Arc::new(LocalAccount::from_git_config(&dir));
-    trama_app::open_window(host, account, cx)?;
+    trama_app::open_window(Arc::clone(&host), account, cx)?;
+    cx.on_app_quit(move |_| {
+        // SessionEnd can take longer than GPUI's budget for async quit handlers.
+        host.close();
+        std::future::ready(())
+    })
+    .detach();
     Ok(())
 }
 

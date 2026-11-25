@@ -6,12 +6,14 @@
 //! turno não depende dele. A thread de um agente externo, o Claude Agent ou um declarado nas
 //! settings, não pede: o título vem do agente.
 
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use serde::Deserialize;
-use tokio::task::JoinSet;
+use tokio::sync::watch;
+use tokio::task::{Id, JoinSet};
 use trama_core::external::{ExternalBlock, ExternalContent, MessageKind};
 use trama_core::{
     ContentBlock, Message, MessageId, ModelRef, Purpose, QueuedMessage, Role, ThreadId,
@@ -57,33 +59,55 @@ pub enum SentModel {
 /// Os pedidos de título em andamento no runtime.
 #[derive(Debug, Default)]
 pub struct Titles {
-    tasks: Mutex<JoinSet<()>>,
+    tasks: Mutex<TitleTasks>,
+}
+
+#[derive(Debug, Default)]
+struct TitleTasks {
+    running: JoinSet<()>,
+    pending: HashMap<Id, (ThreadId, watch::Receiver<()>)>,
 }
 
 impl Titles {
     /// Começa o pedido de título da thread que acabou de receber um envio no modelo `model`.
     pub fn start(&self, inner: Arc<Inner>, thread: ThreadId, model: ModelRef, sent: SentModel) {
         let mut tasks = self.lock();
-        while tasks.try_join_next().is_some() {}
-        tasks.spawn(async move {
+        while let Some(result) = tasks.running.try_join_next_with_id() {
+            let id = result.map_or_else(|error| error.id(), |(id, ())| id);
+            tasks.pending.remove(&id);
+        }
+        let (done, finished) = watch::channel(());
+        let task = tasks.running.spawn(async move {
             if let Err(error) = generate(&inner, thread, model, sent).await {
                 tracing::warn!(%thread, %error, "failed to generate the thread title");
             }
+            drop(done);
         });
+        tasks.pending.insert(task.id(), (thread, finished));
     }
 
     /// Espera os pedidos em andamento, inclusive os que começarem durante a espera.
-    pub async fn wait(&self) {
+    pub async fn wait(&self, thread: Option<ThreadId>) {
         loop {
-            let mut tasks = std::mem::take(&mut *self.lock());
-            if tasks.is_empty() {
+            let pending: Vec<_> = self
+                .lock()
+                .pending
+                .values()
+                .filter(|(owner, done)| {
+                    thread.is_none_or(|thread| thread == *owner) && done.has_changed().is_ok()
+                })
+                .map(|(_, done)| done.clone())
+                .collect();
+            if pending.is_empty() {
                 return;
             }
-            while tasks.join_next().await.is_some() {}
+            for mut done in pending {
+                let _ = done.changed().await;
+            }
         }
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, JoinSet<()>> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, TitleTasks> {
         self.tasks.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }

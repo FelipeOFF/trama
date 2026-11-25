@@ -330,6 +330,7 @@ impl Connection {
             method::THREAD_START => thread_start(&runtime, parse(params)?).await,
             method::THREAD_LAST => thread_last(&runtime, parse(params)?).await,
             method::THREAD_PROMPT => thread_prompt(&runtime, parse(params)?).await,
+            method::THREAD_WAIT_TITLE => wait_title(&runtime, params).await,
             method::TURN_CANCEL => {
                 self.cancel(&parse(params)?);
                 plain(&Value::Null)
@@ -398,7 +399,7 @@ impl Connection {
             let redactions = shared.runtime.secrets().redactions();
             let mut requests = JoinSet::new();
             loop {
-                let mut event = tokio::select! {
+                let event = tokio::select! {
                     event = handle.next_event() => match event {
                         Some(event) => event,
                         None => break,
@@ -419,8 +420,7 @@ impl Connection {
                     }
                     _ => {}
                 }
-                redact_event(&mut event, redactions);
-                let event = WireEvent::of(
+                let mut event = WireEvent::of(
                     event,
                     || keys.fetch_add(1, Ordering::Relaxed),
                     |key, request| {
@@ -443,6 +443,7 @@ impl Connection {
                         });
                     },
                 );
+                redact_event(&mut event, redactions);
                 notify(
                     &out,
                     method::TURN_EVENT,
@@ -492,19 +493,39 @@ fn request(line: &str) -> Result<Request, Box<Response>> {
     }
 }
 
-fn redact_event(event: &mut TurnEvent, redactions: &Redactions) {
-    match event {
-        TurnEvent::Retrying { message, .. }
-        | TurnEvent::CompactionFailed { message }
-        | TurnEvent::JevFallback { message }
-        | TurnEvent::SyncFailed { message } => {
-            *message = redactions.text(message).into_owned();
+fn redact_event(event: &mut WireEvent, redactions: &Redactions) {
+    let redact = |text: &mut String| {
+        if let std::borrow::Cow::Owned(masked) = redactions.text(text) {
+            *text = masked;
         }
-        TurnEvent::QueueRead { messages } => redact_messages(messages, redactions),
-        TurnEvent::NextTurn { ended, next } => {
+    };
+    match event {
+        WireEvent::Retrying { message, .. }
+        | WireEvent::CompactionFailed { message }
+        | WireEvent::JevFallback { message }
+        | WireEvent::SyncFailed { message }
+        | WireEvent::McpElicitation { message, .. }
+        | WireEvent::SecretWithheld { warning: message }
+        | WireEvent::EnvironmentNotice { notice: message }
+        | WireEvent::IsolationNotice { notice: message } => redact(message),
+        WireEvent::SettingsRejected { problems }
+        | WireEvent::HooksLeftOut { problems }
+        | WireEvent::McpServersLeftOut { problems } => problems.iter_mut().for_each(redact),
+        WireEvent::Permission { request, .. } => redact(&mut request.title),
+        WireEvent::Elicitation { request, .. } => redact(&mut request.message),
+        WireEvent::Confirmation {
+            question,
+            english_question,
+            ..
+        } => {
+            redact(question);
+            redact(english_question);
+        }
+        WireEvent::QueueRead { messages } => redact_messages(messages, redactions),
+        WireEvent::NextTurn { ended, next } => {
             redact_messages(&mut next.messages, redactions);
             if let TurnState::Failed { message, .. } = &mut ended.state {
-                *message = redactions.text(message).into_owned();
+                redact(message);
             }
         }
         _ => {}
@@ -538,6 +559,12 @@ async fn thread_last(runtime: &Runtime, last: Last) -> Called {
         .await
         .map_err(|error| failure(runtime, &error))?;
     plain(&thread)
+}
+
+async fn wait_title(runtime: &Runtime, params: Value) -> Called {
+    let [thread] = parse(params)?;
+    runtime.wait_title(thread).await;
+    plain(&Value::Null)
 }
 
 async fn thread_prompt(runtime: &Runtime, sent: Send) -> Called {
@@ -659,3 +686,7 @@ fn notify(out: &mpsc::UnboundedSender<String>, method: &str, params: &impl Seria
         }
     }
 }
+
+#[cfg(test)]
+#[path = "server_tests.rs"]
+mod tests;

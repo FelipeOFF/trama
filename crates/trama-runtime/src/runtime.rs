@@ -652,7 +652,11 @@ impl Runtime {
     /// inclusive os que começarem durante a espera. Um pedido que falha não grava nada e não
     /// muda o turno. Quando o último clone do runtime sai, os pedidos em andamento param.
     pub async fn wait_titles(&self) {
-        self.titles.wait().await;
+        self.titles.wait(None).await;
+    }
+
+    pub(crate) async fn wait_title(&self, thread: ThreadId) {
+        self.titles.wait(Some(thread)).await;
     }
 
     /// Escolhe o modelo do turno e o prepara: o provider com o modelo do catálogo, ou o agente

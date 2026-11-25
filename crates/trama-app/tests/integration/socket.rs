@@ -4,6 +4,7 @@
 // Assertions and fixture setup fail the test right away.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use std::fs;
 use std::process::Stdio;
 use std::sync::Arc;
 
@@ -242,4 +243,38 @@ fn a_second_app_on_the_instance_runs_without_the_socket() {
     assert!(env.host.owns_socket());
     assert!(!second.owns_socket());
     assert!(second.watch(ThreadId::new()).is_none());
+}
+
+#[test]
+fn closing_the_app_runs_session_end_for_a_socket_turn() {
+    let env = Env::new();
+    let marker = env.project().join("session_end");
+    fs::write(
+        env.settings_file(),
+        json!({
+            "hooks": { "SessionEnd": [{ "hooks": [{
+                "type": "command", "command": "cat > session_end", "timeout": 60
+            }] }] }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    env.server.reply(answer("Done."));
+    let client = cli(&env);
+    let (handle, _) = env
+        .tokio
+        .block_on(client.start_thread(env.project(), false, Prompt::text("Run")))
+        .unwrap();
+    let thread = handle.thread();
+    outcome(&env, handle);
+    assert!(!marker.exists());
+
+    env.host.close();
+
+    let input: serde_json::Value = serde_json::from_slice(&fs::read(marker).unwrap()).unwrap();
+    assert_eq!(input["session_id"], thread.to_string());
+    let call = env.tokio.block_on(async {
+        tokio::time::timeout(PATIENCE, client.last_thread(env.project(), false)).await
+    });
+    assert!(call.unwrap().is_err());
 }

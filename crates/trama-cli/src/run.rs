@@ -21,7 +21,7 @@
 //!
 //! With the desktop app open, the run goes through the app's socket (L02, #139): the app runs the
 //! turn in its runtime, shows it live in its window, and the CLI shows it as it would its own. The
-//! app then waits for the thread's title and fires the `SessionEnd` when it closes. A request the
+//! CLI still waits for the thread's title. A request the
 //! CLI does not answer stays open in the app. With no app, or one that does not answer, and with
 //! `--sandbox`, which changes the settings of the process that runs the turn, the CLI opens its
 //! own runtime, as before.
@@ -167,10 +167,12 @@ async fn execute(
     let mut interrupts = Interrupts::listen().map_err(RunError::Interrupts)?;
     let status = match drive(&engine, &args, prompt, &mut interrupts, output).await {
         Ok(ran) => {
+            let thread = match &ran {
+                Ran::Turn(outcome) => outcome.turn.thread_id,
+                Ran::Queued { message, .. } => message.thread_id,
+            };
             let status = shown(output, ran, flags);
-            if let Engine::Own(runtime) = &engine {
-                wait_titles(runtime, &mut interrupts).await;
-            }
+            wait_titles(&engine, thread, &mut interrupts).await;
             Ok(status)
         }
         Err(error) => Err(error),
@@ -226,9 +228,15 @@ fn shown(output: &mut Shown, ran: Ran, flags: QueuedFlags) -> u8 {
 
 /// Espera o pedido do título da thread, que corre em paralelo com o turno (H19). Um Ctrl-C para a
 /// espera, e o processo sai com o código que já tem.
-async fn wait_titles(runtime: &Runtime, interrupts: &mut Interrupts) {
+async fn wait_titles(engine: &Engine, thread: ThreadId, interrupts: &mut Interrupts) {
+    let title = async {
+        match engine {
+            Engine::Own(runtime) => runtime.wait_titles().await,
+            Engine::App(client) => client.wait_title(thread).await,
+        }
+    };
     tokio::select! {
-        () = runtime.wait_titles() => {}
+        () = title => {}
         () = interrupts.next() => {}
     }
 }

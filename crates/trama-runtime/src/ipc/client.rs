@@ -202,6 +202,16 @@ impl Client {
             .await
     }
 
+    /// Waits for the app to finish the title request for this thread.
+    pub async fn wait_title(&self, thread: ThreadId) {
+        if let Err(error) = self
+            .call::<_, ()>(method::THREAD_WAIT_TITLE, &[thread])
+            .await
+        {
+            tracing::debug!(%error, "could not wait for the app's title request");
+        }
+    }
+
     /// Sends the prompt to the thread, as [`crate::Runtime::prompt_thread`] does.
     pub async fn prompt_thread(
         &self,

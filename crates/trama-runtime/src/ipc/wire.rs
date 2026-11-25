@@ -39,6 +39,8 @@ pub mod method {
     pub const THREAD_LAST: &str = "thread/last";
     /// Sends the prompt to a thread that exists: [`super::Send`] and [`super::SentWire`].
     pub const THREAD_PROMPT: &str = "thread/prompt";
+    /// Waits for the thread's pending title requests, by thread id.
+    pub const THREAD_WAIT_TITLE: &str = "thread/wait-title";
     /// A notification that cancels the turn under way: [`super::Cancel`].
     pub const TURN_CANCEL: &str = "turn/cancel";
     /// A notification with the person's answer to a request: [`super::Answered`].

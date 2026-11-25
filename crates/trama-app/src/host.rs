@@ -78,6 +78,16 @@ impl Host {
         &self.runtime
     }
 
+    /// Stops socket admission and runs the session hooks on the main thread's graceful exit.
+    pub fn close(&self) {
+        if let Some(socket) = &self.socket {
+            socket.stop();
+        }
+        for notice in self.handle.block_on(self.runtime.close()) {
+            tracing::info!(?notice, "SessionEnd hook notice");
+        }
+    }
+
     /// Runs the future on the tokio runtime; GPUI awaits the handle.
     pub fn spawn<F>(&self, future: F) -> JoinHandle<F::Output>
     where
