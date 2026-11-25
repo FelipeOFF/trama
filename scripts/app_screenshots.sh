@@ -4,7 +4,9 @@
 # draft (image 8), a permission request as a card in the transcript, a turn waiting for the
 # usage limit (#138), the thread without a project (#155): the "New Thread in" menu with
 # "No Project" and the open thread, whose bar shows no checkout, and an earlier prompt edited in
-# place, with the warning that sending removes the later messages (#141), from sample data in a
+# place, with the warning that sending removes the later messages (#141), and the fork (#142): the
+# send menu with "Send to Fork", the transcript's menu with "Fork Thread" and "Start Review", and
+# the fork open below the thread it came from, from sample data in a
 # temporary instance (never ~/.trama). The request comes from a turn on a local fake provider,
 # with no network.
 #

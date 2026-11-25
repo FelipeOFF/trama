@@ -74,6 +74,12 @@ pub enum DbError {
     /// A thread, ou uma filha dela, tem um turno aberto e não pode ser apagada; nada foi apagado.
     #[error("a thread {thread} tem um turno aberto e não pode ser apagada")]
     ThreadRunning { thread: String },
+    /// The message belongs to the turn under way, which is not part of the submitted
+    /// conversation yet, so the thread cannot be forked through it; nothing was written.
+    #[error(
+        "message {message} belongs to the turn under way, so the thread cannot be forked there"
+    )]
+    MessageNotForkable { message: String },
     /// The thread has an open turn, so its messages cannot be edited; nothing was written.
     #[error("thread {thread} has an open turn, so its messages cannot be edited")]
     EditWhileRunning { thread: String },

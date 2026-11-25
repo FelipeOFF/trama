@@ -8,6 +8,7 @@ mod common;
 mod account;
 mod attention;
 mod edit_message;
+mod fork;
 mod highlight;
 mod markdown;
 mod sidebar;

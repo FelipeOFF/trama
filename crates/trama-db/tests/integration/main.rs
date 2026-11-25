@@ -11,6 +11,7 @@ mod edit_message;
 mod environments;
 mod evolution;
 mod external_edits;
+mod fork;
 mod git_revision;
 mod instances;
 mod leases;

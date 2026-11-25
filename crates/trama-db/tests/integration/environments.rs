@@ -79,7 +79,8 @@ fn the_migration_runs_on_an_existing_database_and_keeps_its_data() {
     let thread = env.thread();
     let conn = rusqlite::Connection::open(env.db_path()).unwrap();
     conn.execute_batch(
-        "DROP TABLE no_project_workspaces;
+        "DROP TABLE thread_forks;
+         DROP TABLE no_project_workspaces;
          DROP TABLE thread_reads;
          DROP TABLE thread_state_blocks;
          DROP TABLE external_edit_writes;

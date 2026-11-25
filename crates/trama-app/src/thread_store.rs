@@ -182,8 +182,37 @@ pub struct ThreadStore {
     requests: Vec<OpenRequest>,
     /// The edit of an earlier prompt that waits for the turn under way to stop.
     edit: Option<PendingEdit>,
+    /// How many forks of the thread the runtime is making (#142).
+    forking: usize,
+    /// The forks made, for the window to open.
+    forks: VecDeque<Forked>,
     _events: Task<()>,
 }
+
+/// A fork of the thread the person made (#142), with the turn it opened, if any.
+pub struct Forked {
+    pub thread: ThreadId,
+    /// The turn the fork's first prompt opened and the prompt, for the fork's store to follow.
+    pub turn: Option<(TurnHandle, String)>,
+}
+
+impl std::fmt::Debug for Forked {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Forked")
+            .field("thread", &self.thread)
+            .field("turn", &self.turn.as_ref().map(|(handle, _)| handle.turn()))
+            .finish()
+    }
+}
+
+/// What the store tells the window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ThreadStoreEvent {
+    /// A fork of the thread is ready to open, in [`ThreadStore::take_fork`].
+    Forked,
+}
+
+impl gpui::EventEmitter<ThreadStoreEvent> for ThreadStore {}
 
 impl std::fmt::Debug for ThreadStore {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -219,6 +248,8 @@ impl ThreadStore {
             error: None,
             requests: Vec::new(),
             edit: None,
+            forking: 0,
+            forks: VecDeque::new(),
             _events: events,
         };
         this.reload_requests();
@@ -349,11 +380,13 @@ impl ThreadStore {
     }
 
     /// Whether the window needs this store even when another thread is selected.
-    pub(crate) const fn is_busy(&self) -> bool {
+    pub(crate) fn is_busy(&self) -> bool {
         self.submissions.is_some()
             || self.is_running()
             || !self.rejected.is_empty()
             || self.edit.is_some()
+            || self.forking > 0
+            || !self.forks.is_empty()
     }
 
     /// Whether an edit of an earlier prompt waits to be sent.
@@ -502,6 +535,102 @@ impl ThreadStore {
             }
         })
         .detach();
+    }
+
+    /// Forks the thread (L32, "Fork Thread") through the end of the turn the person's prompt
+    /// opened, or through its last finished turn. A turn still under way stays out of the fork.
+    pub fn fork(&mut self, prompt: Option<MessageId>, cx: &mut Context<Self>) {
+        let through = prompt.and_then(|prompt| {
+            self.recorded
+                .iter()
+                .find(|record| record.messages.iter().any(|message| message.id == prompt))
+                .filter(|record| record.turn.state.is_final())
+                .and_then(|record| record.messages.last())
+                .map(|message| message.id)
+        });
+        let runtime = self.host.runtime().clone();
+        let thread = self.thread;
+        let made = self.host.spawn(async move {
+            let fork = runtime.fork_thread(thread, through).await?;
+            Ok::<_, RuntimeError>(Forked {
+                thread: fork.id,
+                turn: None,
+            })
+        });
+        self.await_fork(made, None, cx);
+    }
+
+    /// Send to Fork (L39): sends the text to a new fork of the thread, which takes its finished
+    /// turns. Without a text, the fork starts empty of new messages, as the reference's.
+    pub fn send_to_fork(&mut self, text: Option<String>, cx: &mut Context<Self>) {
+        let Some(text) = text else {
+            self.fork(None, cx);
+            return;
+        };
+        let runtime = self.host.runtime().clone();
+        let thread = self.thread;
+        let prompt = Prompt::text(&text);
+        let shown = text.clone();
+        let made = self.host.spawn(async move {
+            let (fork, sent) = runtime.send_to_fork(thread, prompt).await?;
+            Ok::<_, RuntimeError>(Forked {
+                thread: fork.id,
+                turn: sent.started().map(|handle| (handle, shown)),
+            })
+        });
+        self.await_fork(made, Some(text), cx);
+    }
+
+    /// Start Review (L32): opens a fork whose first turn walks through the thread's changes.
+    pub fn start_review(&mut self, cx: &mut Context<Self>) {
+        let runtime = self.host.runtime().clone();
+        let thread = self.thread;
+        let made = self.host.spawn(async move {
+            let (fork, handle) = runtime.start_review(thread).await?;
+            Ok::<_, RuntimeError>(Forked {
+                thread: fork.id,
+                turn: Some((handle, trama_runtime::REVIEW_PROMPT.to_owned())),
+            })
+        });
+        self.await_fork(made, None, cx);
+    }
+
+    fn await_fork(
+        &mut self,
+        made: tokio::task::JoinHandle<Result<Forked, RuntimeError>>,
+        text: Option<String>,
+        cx: &Context<Self>,
+    ) {
+        self.forking += 1;
+        cx.spawn(async move |this, cx| {
+            let made = made.await;
+            this.update(cx, |this, cx| {
+                this.forking -= 1;
+                match flatten(made) {
+                    Ok(forked) => {
+                        this.forks.push_back(forked);
+                        cx.emit(ThreadStoreEvent::Forked);
+                    }
+                    Err(error) => {
+                        this.rejected.extend(text);
+                        this.fail(&error, cx);
+                    }
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The next fork made, for the window to open.
+    pub fn take_fork(&mut self) -> Option<Forked> {
+        self.forks.pop_front()
+    }
+
+    /// Follows the turn that another store's action opened in this thread, as a fork's first
+    /// turn, in place of any the store followed.
+    pub fn adopt(&mut self, handle: TurnHandle, prompt: String, cx: &mut Context<Self>) {
+        self.follow(handle, prompt, cx);
     }
 
     /// Cancels the turn shown by this store, even if its handle has already advanced.

@@ -71,7 +71,9 @@ fn listed_threads(tx: &Transaction<'_>) -> Result<Vec<ListedThread>, DbError> {
         crate::no_project::WITHOUT_PROJECT.replace("{workspace}", "threads.workspace_id");
     let mut statement = tx.prepare(&format!(
         "SELECT {THREAD_COLUMNS},
-                (SELECT parent_thread_id FROM thread_children WHERE thread_id = threads.id),
+                coalesce(
+                    (SELECT parent_thread_id FROM thread_children WHERE thread_id = threads.id),
+                    (SELECT parent_thread_id FROM thread_forks WHERE thread_id = threads.id)),
                 {unread}, {without_project}
          FROM threads WHERE archived = 0 ORDER BY created_at DESC, id DESC"
     ))?;
@@ -232,7 +234,7 @@ pub fn claim_version(
 
 /// O que a thread apagada leva junto, na ordem em que as referências deixam apagar: cada statement
 /// recebe a lista das threads apagadas em `{list}`.
-const ERASED: [&str; 29] = [
+const ERASED: [&str; 30] = [
     "DELETE FROM thread_reads WHERE thread_id IN ({list})",
     "DELETE FROM thread_state_blocks WHERE thread_id IN ({list})",
     "DELETE FROM isolated_checkouts WHERE thread_id IN ({list})",
@@ -265,11 +267,13 @@ const ERASED: [&str; 29] = [
     "DELETE FROM thread_metadata WHERE thread_id IN ({list})",
     "DELETE FROM thread_settings WHERE thread_id IN ({list})",
     "DELETE FROM thread_children WHERE thread_id IN ({list})",
+    "DELETE FROM thread_forks WHERE thread_id IN ({list})",
     "DELETE FROM turns WHERE thread_id IN ({list})",
     "DELETE FROM threads WHERE id IN ({list})",
 ];
 
-/// A thread e as filhas dela, cada uma com as suas (H11), a pedida primeiro.
+/// A thread e as filhas dela, cada uma com as suas (H11), a pedida primeiro. The forks of a
+/// thread (#142) count as its children.
 pub fn family(tx: &Transaction<'_>, id: ThreadId) -> Result<Vec<ThreadId>, DbError> {
     let mut statement = tx.prepare(
         "WITH RECURSIVE family (id) AS (
@@ -277,6 +281,9 @@ pub fn family(tx: &Transaction<'_>, id: ThreadId) -> Result<Vec<ThreadId>, DbErr
              UNION ALL
              SELECT thread_children.thread_id FROM thread_children
              JOIN family ON thread_children.parent_thread_id = family.id
+             UNION ALL
+             SELECT thread_forks.thread_id FROM thread_forks
+             JOIN family ON thread_forks.parent_thread_id = family.id
          )
          SELECT id FROM family",
     )?;

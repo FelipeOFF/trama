@@ -39,6 +39,7 @@ mod existing_thread;
 mod external_edits;
 mod fetch;
 mod file_references;
+mod fork;
 mod hook_secrets;
 mod hook_sources;
 mod hooks;

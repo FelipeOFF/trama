@@ -53,6 +53,8 @@ mod app_actions {
         [
             /// Sends the draft: it opens a turn or enters the queue of the one running.
             SendMessage,
+            /// Sends the draft to a new fork of the thread, which opens ("Send to Fork").
+            SendMessageToFork,
             /// Cancels the turn under way.
             CancelGeneration,
             /// Opens the web link at the cursor in the transcript.
@@ -64,7 +66,9 @@ mod app_actions {
     );
 }
 use app_actions::OpenLinkAtCursor;
-pub use app_actions::{CancelGeneration, NewEmptyThread, Quit, SendMessage, ToggleSidebar};
+pub use app_actions::{
+    CancelGeneration, NewEmptyThread, Quit, SendMessage, SendMessageToFork, ToggleSidebar,
+};
 use app_actions::{FocusNextRequestField, FocusPreviousRequestField, SubmitRequestForm};
 
 /// Any error of the app's start-up.
@@ -148,6 +152,17 @@ fn key_bindings() -> Vec<KeyBinding> {
             Some("SendMessageWithModifier > Editor"),
         ),
         KeyBinding::new("enter", SendMessage, Some("SendMessageWithEnter > Editor")),
+        // Send to Fork: the send keys with ⇧, or the modifier when ↩ sends (L39).
+        KeyBinding::new(
+            composer_settings::fork_keys(),
+            SendMessageToFork,
+            Some("SendMessageWithModifier > Editor"),
+        ),
+        KeyBinding::new(
+            composer_settings::send_keys(),
+            SendMessageToFork,
+            Some("SendMessageWithEnter > Editor"),
+        ),
         KeyBinding::new("escape", CancelGeneration, Some("ThreadView > Editor")),
         KeyBinding::new("alt-enter", OpenLinkAtCursor, Some("ThreadView > Editor")),
         KeyBinding::new("enter", SubmitRequestForm, Some("RequestForm > Editor")),

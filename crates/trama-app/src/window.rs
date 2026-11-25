@@ -13,7 +13,7 @@ use crate::host::Host;
 use crate::sidebar::{Sidebar, SidebarEvent};
 use crate::sidebar_data::ThreadRow;
 use crate::style::{self, color};
-use crate::thread_store::ThreadStore;
+use crate::thread_store::{ThreadStore, ThreadStoreEvent};
 use crate::thread_view::ThreadView;
 use crate::{NewEmptyThread, ToggleSidebar};
 
@@ -53,6 +53,8 @@ pub struct TramaWindow {
     sidebar_open: bool,
     thread: Option<OpenThread>,
     stores: HashMap<ThreadId, Entity<ThreadStore>>,
+    /// The window's subscription to the events of each store, such as a fork made (#142).
+    store_events: HashMap<ThreadId, Subscription>,
     focus: FocusHandle,
     _subscription: Subscription,
     _sidebar_observer: Subscription,
@@ -85,6 +87,7 @@ impl TramaWindow {
             sidebar_open: true,
             thread: None,
             stores: HashMap::new(),
+            store_events: HashMap::new(),
             focus,
             _subscription: subscription,
             _sidebar_observer: sidebar_observer,
@@ -157,11 +160,12 @@ impl TramaWindow {
         let settings = host.runtime().instance().settings();
         self.stores
             .retain(|id, store| *id == thread || store.read(cx).is_busy());
-        let store = self
-            .stores
-            .entry(thread)
-            .or_insert_with(|| cx.new(|cx| ThreadStore::new(host, thread, cx)))
-            .clone();
+        self.store_events
+            .retain(|id, _| self.stores.contains_key(id));
+        let store = match self.stores.get(&thread) {
+            Some(store) => store.clone(),
+            None => self.keep_store(cx.new(|cx| ThreadStore::new(host, thread, cx)), cx),
+        };
         let view = cx.new(|cx| ThreadView::new(store.clone(), settings, window, cx));
         let observer = cx.observe(&store, Self::record_read);
         self.thread = Some(OpenThread {
@@ -172,6 +176,39 @@ impl TramaWindow {
         });
         self.record_read(store, cx);
         cx.notify();
+    }
+
+    /// Keeps the store of its thread, with the window following its events.
+    fn keep_store(
+        &mut self,
+        store: Entity<ThreadStore>,
+        cx: &mut Context<Self>,
+    ) -> Entity<ThreadStore> {
+        let thread = store.read(cx).thread();
+        self.store_events.insert(
+            thread,
+            cx.subscribe(&store, |this, store, event: &ThreadStoreEvent, cx| {
+                let ThreadStoreEvent::Forked = *event;
+                this.open_forks(&store, cx);
+            }),
+        );
+        self.stores.insert(thread, store.clone());
+        store
+    }
+
+    /// Opens the forks a store made, once the sidebar lists them (#142). The fork's store follows
+    /// the turn its first prompt opened.
+    fn open_forks(&mut self, store: &Entity<ThreadStore>, cx: &mut Context<Self>) {
+        while let Some(forked) = store.update(cx, |store, _| store.take_fork()) {
+            let host = Arc::clone(&self.host);
+            let thread = forked.thread;
+            let fork = self.keep_store(cx.new(|cx| ThreadStore::new(host, thread, cx)), cx);
+            if let Some((handle, prompt)) = forked.turn {
+                fork.update(cx, |fork, cx| fork.adopt(handle, prompt, cx));
+            }
+            self.sidebar
+                .update(cx, |sidebar, cx| sidebar.open_when_listed(thread, cx));
+        }
     }
 
     fn refresh_thread(&mut self, sidebar: Entity<Sidebar>, cx: &mut Context<Self>) {

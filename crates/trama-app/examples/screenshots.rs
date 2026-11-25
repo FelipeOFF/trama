@@ -3,8 +3,10 @@
 //! and grouped actions, the composer with a draft, and what needs the person (#138): a request
 //! as a card in the transcript, the usage limit with the time the turn resumes, and an unread
 //! thread; and the thread without a project (#155): the "New Thread in" menu with "No Project",
-//! and the open thread, whose bar shows no checkout; and an earlier prompt edited in place, with
-//! the warning that sending removes the later messages (#141).
+//! and the open thread, whose bar shows no checkout; an earlier prompt edited in place, with
+//! the warning that sending removes the later messages (#141); and the fork (#142): the send
+//! menu with "Send to Fork", the transcript's menu with "Fork Thread" and "Start Review", and the
+//! fork open below the thread it came from.
 //!
 //! It opens a temporary instance, never the person's `~/.trama`, fills it with sample projects
 //! and threads straight in the database, and renders the main window off screen with GPUI's
@@ -137,6 +139,7 @@ fn run() -> Result<()> {
     })?;
     save(&mut cx, window, &out.join("composer.png"))?;
     edit_screen(&mut cx, window, &out)?;
+    fork_screens(&mut cx, window, open, &out)?;
 
     let handle = attention_screens(&mut cx, window, &host, &tokio, &seeded, &out)?;
     no_project_screens(&mut cx, window, &seeded, &out)?;
@@ -146,6 +149,9 @@ fn run() -> Result<()> {
         "thread",
         "composer",
         "edit-message",
+        "send-to-fork-menu",
+        "thread-menu",
+        "fork",
         "request",
         "usage-limit",
         "new-thread-menu",
@@ -192,6 +198,58 @@ fn edit_screen(
             .thread_view()
             .is_some_and(|view| view.read(cx).edited_message().is_none())
     })
+}
+
+/// The screenshots of the fork (#142): the send menu with "Send to Fork", the transcript's menu
+/// with "Fork Thread" and "Start Review", and the fork made from the first turn, open below the
+/// thread it came from.
+fn fork_screens(
+    cx: &mut VisualTestAppContext,
+    window: WindowHandle<TramaWindow>,
+    origin: ThreadId,
+    out: &Path,
+) -> Result<()> {
+    window.update(cx, |window, window_cx, cx| {
+        if let Some(view) = window.thread_view() {
+            view.update(cx, |view, cx| {
+                view.set_draft("Try it with a streaming parser instead.", window_cx, cx);
+                view.toggle_send_menu(cx);
+            });
+        }
+    })?;
+    wait(cx, window, |window, cx| {
+        window
+            .thread_view()
+            .is_some_and(|view| view.read(cx).can_send(cx))
+    })?;
+    save(cx, window, &out.join("send-to-fork-menu.png"))?;
+    window.update(cx, |window, window_cx, cx| {
+        if let Some(view) = window.thread_view() {
+            view.update(cx, |view, cx| {
+                view.toggle_send_menu(cx);
+                view.set_draft("", window_cx, cx);
+                view.open_thread_menu(0, gpui::point(px(420.), px(96.)), cx);
+            });
+        }
+    })?;
+    wait(cx, window, |window, cx| {
+        window
+            .thread_view()
+            .is_some_and(|view| view.read(cx).thread_menu_open())
+    })?;
+    save(cx, window, &out.join("thread-menu.png"))?;
+    window.update(cx, |window, window_cx, cx| {
+        if let Some(view) = window.thread_view() {
+            view.update(cx, |view, cx| view.fork_at(0, window_cx, cx));
+        }
+    })?;
+    wait(cx, window, |window, cx| {
+        window.thread_view().is_some_and(|view| {
+            let store = view.read(cx).store().read(cx);
+            store.thread() != origin && store.loaded() && store.place().is_some()
+        })
+    })?;
+    save(cx, window, &out.join("fork.png"))
 }
 
 /// The screenshots of what needs the person (#138): a turn whose merge tool asks the person, which

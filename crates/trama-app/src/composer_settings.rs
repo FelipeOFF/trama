@@ -18,6 +18,25 @@ pub const fn send_keys() -> &'static str {
     }
 }
 
+/// The keys that send to a new fork while the modifier sends: ⌘⇧↩, or Ctrl+⇧+↩ off macOS. With ↩
+/// sending, the modifier's keys send to the fork instead ([`send_keys`]).
+pub const fn fork_keys() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "cmd-shift-enter"
+    } else {
+        "ctrl-shift-enter"
+    }
+}
+
+/// How the keys that send to a new fork read in the interface, for the mode of the send keys.
+pub const fn fork_label(send_with_modifier: bool) -> &'static str {
+    match (send_with_modifier, cfg!(target_os = "macos")) {
+        (true, true) => "⌘⇧↩",
+        (true, false) => "Ctrl+⇧+↩",
+        (false, _) => modifier_label(),
+    }
+}
+
 /// How the send keys read in the interface.
 pub const fn modifier_label() -> &'static str {
     if cfg!(target_os = "macos") {

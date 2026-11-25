@@ -143,6 +143,13 @@ impl Sidebar {
         cx.notify();
     }
 
+    /// Opens the thread once the sidebar lists it, with its parents unfolded, as a fork just made
+    /// (#142).
+    pub fn open_when_listed(&mut self, thread: ThreadId, cx: &mut Context<Self>) {
+        self.opening = Some(thread);
+        self.reload(cx);
+    }
+
     /// Opens or closes the "New Thread" menu of the section (`projects` or `threads`).
     pub fn toggle_new_thread_menu(&mut self, group: &'static str, cx: &mut Context<Self>) {
         self.new_thread_menu = (self.new_thread_menu != Some(group)).then_some(group);
@@ -297,6 +304,11 @@ impl Sidebar {
                     && self.data.thread(thread).is_some()
                 {
                     self.opening = None;
+                    let mut parent = self.data.thread(thread).and_then(|row| row.parent);
+                    while let Some(shown) = parent {
+                        self.expanded.insert(shown);
+                        parent = self.data.thread(shown).and_then(|row| row.parent);
+                    }
                     self.select(thread, cx);
                 }
             }

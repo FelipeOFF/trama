@@ -40,7 +40,7 @@ use crate::request_form::RequestForm;
 use crate::style::{self, color};
 use crate::thread_store::{STALE_EDIT, ThreadStore};
 use crate::transcript::{Action, ActionKind, Block, Document, OUTPUT_LINES, entries};
-use crate::{CancelGeneration, OpenLinkAtCursor, SendMessage};
+use crate::{CancelGeneration, OpenLinkAtCursor, SendMessage, SendMessageToFork};
 use trama_core::MessageId;
 
 /// Rows taken by a rendered heading, so its larger text fits.
@@ -125,8 +125,20 @@ pub struct ThreadView {
     settings_file: PathBuf,
     send_with_modifier: bool,
     send_menu_open: bool,
+    /// The menu of the transcript a right click opened, with the offset clicked (#142).
+    thread_menu: Option<ThreadMenu>,
     _subscriptions: Vec<Subscription>,
 }
+
+/// The transcript's context menu: where it opened in the window and the offset it acts on.
+#[derive(Debug, Clone, Copy)]
+struct ThreadMenu {
+    offset: usize,
+    position: gpui::Point<Pixels>,
+}
+
+/// The reference's description of "Start Review".
+pub const START_REVIEW_DESCRIPTION: &str = "Creates a fork that walks through the changes.";
 
 impl std::fmt::Debug for ThreadView {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -185,8 +197,10 @@ impl ThreadView {
             settings_file,
             send_with_modifier,
             send_menu_open: false,
+            thread_menu: None,
             _subscriptions: subscriptions,
         };
+        this.set_thread_menu(cx);
         this.set_excerpts(cx);
         this.sync_history(window, cx);
         this.editor
@@ -529,6 +543,79 @@ impl ThreadView {
     pub fn toggle_send_menu(&mut self, cx: &mut Context<Self>) {
         self.send_menu_open = !self.send_menu_open;
         cx.notify();
+    }
+
+    /// Send to Fork (L39): sends the draft to a new fork of the thread, which opens; with an empty
+    /// draft, the fork opens with no new message. It does nothing while the person edits an
+    /// earlier prompt.
+    pub fn send_to_fork(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.send_menu_open = false;
+        if self.editing.is_some() {
+            return;
+        }
+        let text = self.take_draft(window, cx);
+        self.store
+            .update(cx, |store, cx| store.send_to_fork(text, cx));
+        cx.notify();
+    }
+
+    /// "Fork Thread": forks the thread through the turn at the offset of the transcript, or
+    /// through its last finished turn from the draft (#142).
+    pub fn fork_at(&mut self, offset: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.thread_menu = None;
+        let prompt = (self.editing.is_none() && offset <= self.document.text.len())
+            .then(|| {
+                self.document
+                    .prompts
+                    .iter()
+                    .rev()
+                    .find(|prompt| prompt.range.start <= offset)
+                    .map(|prompt| prompt.message)
+            })
+            .flatten();
+        self.store.update(cx, |store, cx| store.fork(prompt, cx));
+        window.focus(&self.editor.focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    /// Start Review (L32): opens a fork that walks through the thread's changes.
+    pub fn start_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.thread_menu = None;
+        self.store.update(cx, ThreadStore::start_review);
+        window.focus(&self.editor.focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    /// Whether the transcript's context menu is open.
+    pub const fn thread_menu_open(&self) -> bool {
+        self.thread_menu.is_some()
+    }
+
+    /// Opens the transcript's context menu at the position, acting on the offset, as a right click
+    /// on the transcript does.
+    pub fn open_thread_menu(
+        &mut self,
+        offset: usize,
+        position: gpui::Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        self.send_menu_open = false;
+        self.thread_menu = Some(ThreadMenu { offset, position });
+        cx.notify();
+    }
+
+    /// A right click on the transcript opens the view's own menu instead of the editor's.
+    fn set_thread_menu(&self, cx: &mut Context<Self>) {
+        let view = cx.entity().downgrade();
+        self.editor.update(cx, |editor, _| {
+            editor.set_custom_context_menu(move |editor, point, window, cx| {
+                let offset = point.to_offset(&editor.display_snapshot(cx), language::Bias::Left);
+                let position = window.mouse_position();
+                view.update(cx, |view, cx| view.open_thread_menu(offset.0, position, cx))
+                    .ok();
+                None
+            });
+        });
     }
 
     fn take_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<String> {
@@ -1016,6 +1103,79 @@ impl ThreadView {
                 false,
                 !self.send_with_modifier,
             ))
+            .child(div().my_0p5().h_px().bg(color(style::BORDER_VARIANT)))
+            .child(
+                h_flex()
+                    .id("send-to-fork")
+                    .debug_selector(|| "send-to-fork".to_owned())
+                    .px_2()
+                    .py_0p5()
+                    .gap_2()
+                    .justify_between()
+                    .rounded_sm()
+                    .cursor_pointer()
+                    .hover(|this| this.bg(color(style::ROW_HOVER)))
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(div().w(px(14.)))
+                            .child(Label::new("Send to Fork").size(LabelSize::Small)),
+                    )
+                    .child(
+                        Label::new(composer_settings::fork_label(self.send_with_modifier))
+                            .size(LabelSize::Small)
+                            .color(Color::Muted),
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| this.send_to_fork(window, cx))),
+            )
+    }
+
+    fn render_thread_menu(&self, cx: &Context<Self>) -> impl IntoElement {
+        let item = |id: &'static str, label: &'static str, description: Option<&'static str>| {
+            v_flex()
+                .id(id)
+                .debug_selector(move || id.to_owned())
+                .px_2()
+                .py_0p5()
+                .rounded_sm()
+                .cursor_pointer()
+                .hover(|this| this.bg(color(style::ROW_HOVER)))
+                .child(Label::new(label).size(LabelSize::Small))
+                .when_some(description, |this, description| {
+                    this.child(
+                        Label::new(description)
+                            .size(LabelSize::XSmall)
+                            .color(Color::Muted),
+                    )
+                })
+        };
+        let offset = self.thread_menu.map_or(usize::MAX, |menu| menu.offset);
+        v_flex()
+            .id("thread-menu")
+            .debug_selector(|| "thread-menu".to_owned())
+            .p_1()
+            .min_w(px(200.))
+            .rounded_md()
+            .bg(color(style::ELEMENT_BACKGROUND))
+            .border_1()
+            .border_color(color(style::BORDER_VARIANT))
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.thread_menu = None;
+                cx.notify();
+            }))
+            .child(
+                item("thread-menu-fork-thread", "Fork Thread", None).on_click(
+                    cx.listener(move |this, _, window, cx| this.fork_at(offset, window, cx)),
+                ),
+            )
+            .child(
+                item(
+                    "thread-menu-start-review",
+                    "Start Review",
+                    Some(START_REVIEW_DESCRIPTION),
+                )
+                .on_click(cx.listener(|this, _, window, cx| this.start_review(window, cx))),
+            )
     }
 }
 
@@ -1744,6 +1904,9 @@ impl Render for ThreadView {
         v_flex()
             .key_context(context)
             .on_action(cx.listener(|this, _: &SendMessage, window, cx| this.send(window, cx)))
+            .on_action(cx.listener(|this, _: &SendMessageToFork, window, cx| {
+                this.send_to_fork(window, cx);
+            }))
             .on_action(cx.listener(|this, _: &CancelGeneration, window, cx| {
                 this.escape(window, cx);
             }))
@@ -1753,13 +1916,13 @@ impl Render for ThreadView {
             .text_color(color(style::TEXT))
             .font_family(PROSE_FONT)
             .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .pl(px(50.))
-                    .pt_2()
-                    .child(div().size_full().max_w(px(760.)).child(self.editor.clone())),
+                div().flex_1().min_h_0().w_full().pl(px(50.)).pt_2().child(
+                    div()
+                        .debug_selector(|| "transcript-editor".to_owned())
+                        .size_full()
+                        .max_w(px(760.))
+                        .child(self.editor.clone()),
+                ),
             )
             .when(self.shows_edit_warning(cx), |this| {
                 this.child(Self::render_edit_warning(cx))
@@ -1796,6 +1959,13 @@ impl Render for ThreadView {
                     )
                 },
             )
+            .when_some(self.thread_menu, |this, menu| {
+                this.child(deferred(
+                    anchored()
+                        .position(menu.position)
+                        .child(self.render_thread_menu(cx)),
+                ))
+            })
             .child(self.render_bar(cx))
     }
 }

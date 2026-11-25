@@ -16,6 +16,7 @@ mod edit_message;
 mod environments;
 mod error;
 mod external_edits;
+mod fork;
 mod git;
 mod isolation;
 mod leases;
@@ -61,6 +62,7 @@ pub use error::DbError;
 pub use external_edits::{
     BaseChange, BaseFile, BaseWrite, EditWriter, ExternalEditBase, GitHead, SeenFiles,
 };
+pub use fork::ForkKind;
 pub use isolation::{IsolatedPiece, Isolation, IsolationKind, NewPiece, TimelineMerge};
 pub use leases::{INTERRUPTED, UNCLAIMED_LEASE};
 pub use members::{Member, MemberRefusal, MemberWarning};

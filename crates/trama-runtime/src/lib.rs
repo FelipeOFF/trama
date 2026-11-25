@@ -148,6 +148,7 @@ mod error;
 mod external_edits;
 mod external_redaction;
 mod file_index;
+mod fork;
 mod gemini;
 mod git;
 mod hook_mcp;
@@ -223,6 +224,7 @@ pub use claude_agent::PROVIDER as CLAUDE_AGENT;
 pub use compaction::{JEV_SETTING, METHOD_SETTING as COMPACTION_METHOD_SETTING};
 pub use credentials::{KEY_FILE_VAR, KeyFile};
 pub use error::RuntimeError;
+pub use fork::REVIEW_PROMPT;
 pub use hooks::{
     ALLOWED_HTTP_HOOK_URLS_SETTING, CLAUDE_CODE_SETTING, DISABLE_ALL_HOOKS_SETTING, HOOKS_SETTING,
     HTTP_HOOK_ALLOWED_ENV_VARS_SETTING, HookList,
@@ -272,7 +274,7 @@ pub use trama_acp::{
 };
 pub use trama_core::{CompactionMethod, ThreadMetadata};
 pub use trama_db::{
-    CheckoutThread, DbError, Member, MemberRefusal, MemberWarning, OpenWarning, Opened,
+    CheckoutThread, DbError, ForkKind, Member, MemberRefusal, MemberWarning, OpenWarning, Opened,
     SyncWarning, Transcript, TurnRecord,
 };
 pub use trama_extensions::{Catalog as SkillCatalog, Skill, SkillProblem, SkillSource};
