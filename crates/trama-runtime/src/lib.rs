@@ -129,6 +129,7 @@ mod agent_overlay;
 mod agent_requests;
 mod agent_title;
 mod agents;
+mod assets;
 pub mod auth;
 mod auxiliary;
 mod bridge;
@@ -220,6 +221,7 @@ pub(crate) use trama_tools::regular_file;
 
 pub use agent_requests::{ElicitationPrompt, PermissionPrompt};
 pub use agents::SECTION as AGENTS_SETTING;
+pub use assets::IMAGE_UNREADABLE;
 pub use claude_agent::PROVIDER as CLAUDE_AGENT;
 pub use compaction::{JEV_SETTING, METHOD_SETTING as COMPACTION_METHOD_SETTING};
 pub use credentials::{KEY_FILE_VAR, KeyFile};

@@ -120,6 +120,10 @@ fn parts(blocks: &[ContentBlock], names: &HashMap<&str, &str>) -> Vec<Value> {
             ),
             ContentBlock::Thinking(_) => continue,
             ContentBlock::Text { text } => (json!({ "text": text }), true),
+            ContentBlock::Image { media_type, data } => (
+                json!({ "inlineData": { "mimeType": media_type, "data": data } }),
+                false,
+            ),
             ContentBlock::ToolUse { id, name, input } => (
                 json!({ "functionCall": { "id": id, "name": name, "args": input } }),
                 true,

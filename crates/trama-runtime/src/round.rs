@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Duration;
 
 use tokio::sync::mpsc;
@@ -81,6 +81,8 @@ pub struct TurnContext {
     pub machine: Arc<MachineWatch>,
     /// As pastas que a thread varre e a base das edições externas dela (#128).
     pub external_edits: Arc<crate::external_edits::ExternalEdits>,
+    /// Whether the person was told that the model does not read the turn's images (L40).
+    pub images_noticed: AtomicBool,
 }
 
 impl TurnContext {

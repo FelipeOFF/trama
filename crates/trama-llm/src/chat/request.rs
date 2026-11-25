@@ -1,6 +1,6 @@
 //! O corpo do request na Chat Completions.
 
-use crate::api_request::{ApiBlock as ContentBlock, ApiRequest};
+use crate::api_request::{ApiBlock as ContentBlock, ApiRequest, data_url};
 use serde_json::{Value, json};
 use trama_core::Role;
 
@@ -107,10 +107,32 @@ fn user(content: &[ContentBlock], messages: &mut Vec<Value>) {
                 .push(json!({ "role": "tool", "tool_call_id": tool_use_id, "content": content }));
         }
     }
+    let has_image = content
+        .iter()
+        .any(|block| matches!(block, ContentBlock::Image { .. }));
+    if has_image {
+        messages.push(json!({ "role": "user", "content": parts(content) }));
+        return;
+    }
     let text = joined(content);
     if !text.is_empty() {
         messages.push(json!({ "role": "user", "content": text }));
     }
+}
+
+/// The text and the images of a message of the person, as content parts in order.
+fn parts(content: &[ContentBlock]) -> Vec<Value> {
+    content
+        .iter()
+        .filter_map(|block| match block {
+            ContentBlock::Text { text } => Some(json!({ "type": "text", "text": text })),
+            ContentBlock::Image { media_type, data } => Some(json!({
+                "type": "image_url",
+                "image_url": { "url": data_url(media_type, data) },
+            })),
+            _ => None,
+        })
+        .collect()
 }
 
 /// Uma mensagem do modelo: o texto e as tool calls. Sem nenhum dos dois, não vai.

@@ -28,7 +28,7 @@ pub use restore::{MAX_PLACEMENTS, Placement, Reading, Restorer, Unmatched, Unpla
 pub use stream::{ByteStream, Stream};
 
 use crate::external::ExternalBlock;
-use crate::{ChangedSetting, ContentBlock, HookNotice, Reasoning, SettingsChange};
+use crate::{Attachment, ChangedSetting, ContentBlock, HookNotice, Reasoning, SettingsChange};
 
 /// O menor valor com nome, em caracteres, que a redação troca.
 pub const MIN_LENGTH: usize = 8;
@@ -604,10 +604,15 @@ impl Snapshot {
             ContentBlock::External(external) => self.external(external),
             ContentBlock::Hook(notice) => ContentBlock::Hook(self.hook_notice(notice)),
             ContentBlock::Settings(change) => ContentBlock::Settings(self.settings_change(change)),
+            ContentBlock::Attachment(attachment) => ContentBlock::Attachment(Attachment {
+                text: self.owned(attachment.text),
+                name: self.owned(attachment.name),
+            }),
             // O evento de cache só tem nomes de tools e de seções, hashes e contagens.
             kept @ (ContentBlock::Thinking(_)
             | ContentBlock::Cache(_)
-            | ContentBlock::Machine(_)) => kept,
+            | ContentBlock::Machine(_)
+            | ContentBlock::Image(_)) => kept,
         }
     }
 

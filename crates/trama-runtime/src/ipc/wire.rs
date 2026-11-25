@@ -358,6 +358,7 @@ wire_events! {
         EnvironmentNotice { notice: String },
         CheckoutThreads { threads: Vec<CheckoutThread> },
         IsolationNotice { notice: String },
+        ImagesNotSent { count: usize },
     }
     values {
         External(ExternalEvent),

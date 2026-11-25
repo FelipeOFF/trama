@@ -110,6 +110,8 @@ fn render(message: &Message) -> Option<(bool, String)> {
     for block in content.iter() {
         match block {
             ContentBlock::Text { text } => lines.push(text.clone()),
+            ContentBlock::Attachment(attachment) => lines.push(attachment.as_model_text()),
+            ContentBlock::Image(image) => lines.push(format!("[image {}]", image.asset)),
             ContentBlock::ToolUse { name, input, .. } => {
                 lines.push(format!("[tool] {name} {input}"));
             }

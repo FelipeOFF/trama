@@ -42,6 +42,13 @@ pub enum RuntimeError {
     /// The fork is ready, but its first prompt was refused.
     #[error("o fork {fork} foi criado, mas o primeiro envio falhou: {source}")]
     ForkPrompt { fork: ThreadId, source: Box<Self> },
+    /// An asset of the thread, such as an image the person sent (L40), was not saved or read.
+    #[error("the asset {asset:?} of thread {thread} was not saved or read: {reason}")]
+    Asset {
+        thread: ThreadId,
+        asset: String,
+        reason: String,
+    },
     /// A thread não trabalha num checkout isolado.
     #[error("a thread {thread} não tem checkout isolado")]
     NotIsolated { thread: ThreadId },

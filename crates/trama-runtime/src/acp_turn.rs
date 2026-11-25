@@ -502,7 +502,8 @@ impl AcpTurn {
         if let Some(environments) = environments {
             text = format!("{text}\n\n{environments}");
         }
-        let links = references::resource_links(&text, place.checkout_id, &place.checkout_root);
+        let mut links = references::resource_links(&text, place.checkout_id, &place.checkout_root);
+        links.extend(self.image_links(transcript));
         let prompt = || {
             Prompt::new(text.clone())
                 .in_turn(self.turn.id, &earlier)
@@ -727,6 +728,36 @@ async fn apply_model(session: &Session, model: &ModelRef) -> Result<(), Failure>
         })
 }
 
+impl AcpTurn {
+    /// The images the person sent in the turn, as `resource_link`s to their assets: the agent
+    /// reads them with its own tools (L40).
+    fn image_links(&self, transcript: &Transcript) -> Vec<trama_acp::ResourceLink> {
+        let files = self
+            .inner
+            .instance
+            .thread_files(self.turn.thread_id)
+            .join("assets");
+        transcript
+            .turns
+            .iter()
+            .filter(|record| record.turn.id == self.turn.id)
+            .flat_map(|record| &record.messages)
+            .filter(|message| message.role == Role::User)
+            .flat_map(|message| &message.content)
+            .filter_map(|block| match block {
+                ContentBlock::Image(image) => {
+                    let uri = url::Url::from_file_path(files.join(&image.asset)).ok()?;
+                    Some(trama_acp::ResourceLink {
+                        name: image.asset.clone(),
+                        uri: uri.to_string(),
+                    })
+                }
+                _ => None,
+            })
+            .collect()
+    }
+}
+
 /// O transcript antes do turno e o texto do turno: as mensagens da pessoa nele, em ordem.
 fn split(transcript: &Transcript, turn: TurnId) -> (Vec<Message>, String) {
     let mut earlier = Vec::new();
@@ -739,6 +770,7 @@ fn split(transcript: &Transcript, turn: TurnId) -> (Vec<Message>, String) {
         for message in record.messages.iter().filter(|m| m.role == Role::User) {
             text.extend(message.content.iter().filter_map(|block| match block {
                 ContentBlock::Text { text } => Some(text.clone()),
+                ContentBlock::Attachment(attachment) => Some(attachment.as_model_text()),
                 _ => None,
             }));
         }

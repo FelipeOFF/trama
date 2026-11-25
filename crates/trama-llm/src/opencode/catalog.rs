@@ -131,6 +131,8 @@ struct ReasoningOption {
 #[derive(Debug, Default, Deserialize)]
 struct Modalities {
     #[serde(default)]
+    input: Vec<String>,
+    #[serde(default)]
     output: Vec<String>,
 }
 
@@ -182,6 +184,9 @@ impl Entry {
         model.display_name = self.name.unwrap_or_else(|| id.to_owned());
         model.context_window = context;
         model.max_output_tokens = self.limit.output;
+        // A catalog that lists the input says whether the model reads images.
+        model.images = self.modalities.input.is_empty()
+            || self.modalities.input.iter().any(|kind| kind == "image");
         if self.reasoning {
             model.thinking = ThinkingMode::Adaptive;
             let mut efforts: Vec<Effort> = self

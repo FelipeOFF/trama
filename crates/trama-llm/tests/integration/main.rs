@@ -32,6 +32,7 @@ mod gemini_failures;
 mod gemini_real;
 mod grok;
 mod grok_login;
+mod images;
 mod keychain_real;
 mod openai;
 mod openai_catalog;

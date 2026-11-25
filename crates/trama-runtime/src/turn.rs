@@ -224,6 +224,9 @@ pub enum TurnEvent {
     /// Uma tool do Trama pede a confirmação da pessoa antes de rodar, como a `merge_checkout`
     /// (K11). Sem resposta, a tool não roda quando o último clone do pedido sai de cena.
     Confirmation(crate::ConfirmationPrompt),
+    /// The turn's model does not read images, so the images the person sent in the turn went as
+    /// a note (L40). Sent once per turn.
+    ImagesNotSent { count: usize },
 }
 
 impl From<Rejected> for TurnEvent {

@@ -104,6 +104,11 @@ impl Runtime {
                 .await?;
             self.isolate_fork(thread, fork, source).await?
         };
+        let (instance, forked) = (self.inner.instance.clone(), fork.id);
+        tokio::task::spawn_blocking(move || crate::assets::copy(&instance, thread, forked))
+            .await
+            .map_err(std::io::Error::other)
+            .unwrap_or_else(|error| tracing::warn!(%error, "the fork's images were not copied"));
         self.inner.events.send(InstanceEvent::ThreadCreated {
             thread: fork.id,
             workspace: fork.workspace_id,

@@ -425,6 +425,10 @@ fn block_text(block: &ContentBlock) -> Option<String> {
             .join("\n"),
         ContentBlock::Cache(event) => format!("[{}]", crate::cache_event::describe(event)),
         ContentBlock::Machine(load) => format!("[{}]", crate::machine_load::describe(load)),
+        ContentBlock::Image(image) => format!("[image {}]", image.asset),
+        ContentBlock::Attachment(attachment) => {
+            format!("[attachment {}]\n{}", attachment.name, attachment.text)
+        }
         ContentBlock::External(_) => return None,
     };
     Some(text)

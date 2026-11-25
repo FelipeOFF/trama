@@ -40,6 +40,7 @@ mod stream;
 mod tool_use;
 
 pub use anthropic::Anthropic;
+pub use api_request::IMAGE_NOT_SENT;
 pub use cache_print::{cache_print, text_hash};
 pub use catalog::{Api, Effort, Model, ModelsFuture, ThinkingMode};
 pub use chatgpt::ChatGpt;

@@ -223,6 +223,13 @@ fn transcript_text(messages: &[Message]) -> String {
                 ContentBlock::Text { text: said } => {
                     let _ = write!(text, "[{speaker}]\n{said}\n\n");
                 }
+                ContentBlock::Attachment(attachment) => {
+                    let said = attachment.as_model_text();
+                    let _ = write!(text, "[{speaker}]\n{said}\n\n");
+                }
+                ContentBlock::Image(_) => {
+                    let _ = write!(text, "[{speaker}]\n[image]\n\n");
+                }
                 ContentBlock::ToolUse { name, input, .. } => {
                     let _ = write!(text, "[tool call {name}] {input}\n\n");
                 }

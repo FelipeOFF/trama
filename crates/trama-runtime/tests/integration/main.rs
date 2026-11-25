@@ -44,6 +44,7 @@ mod fork_isolation;
 mod hook_secrets;
 mod hook_sources;
 mod hooks;
+mod images;
 mod instance;
 mod instance_events;
 mod isolation;

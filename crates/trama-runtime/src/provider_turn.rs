@@ -5,7 +5,7 @@
 
 use std::ops::ControlFlow;
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use tokio::sync::mpsc;
@@ -461,6 +461,7 @@ async fn start(
         environments: Arc::new(environments),
         round: Arc::default(),
         external_edits,
+        images_noticed: AtomicBool::new(false),
     };
     Ok((context, system, settings))
 }
@@ -648,6 +649,24 @@ fn request(
     }
     if !model.model.freeform_tools {
         projection::freeform_as_json(&mut messages);
+    }
+    let reads = model.model.images;
+    crate::assets::fill(
+        &context.inner.instance,
+        turn.thread_id,
+        &mut messages,
+        reads,
+    );
+    if !reads && !context.images_noticed.swap(true, Ordering::Relaxed) {
+        let own: Vec<_> = messages
+            .iter()
+            .filter(|message| message.turn_id == turn.id)
+            .cloned()
+            .collect();
+        let count = crate::assets::count(&own);
+        if count > 0 {
+            context.notify(TurnEvent::ImagesNotSent { count });
+        }
     }
     let mut request = Request::new(&turn.model.model_id, messages, model.max_output_tokens());
     request.compacted = view.native;

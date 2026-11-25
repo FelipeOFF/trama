@@ -237,6 +237,12 @@ fn said(text: &mut String, speaker: &str, content: &[ContentBlock]) {
             ContentBlock::ToolUse { name, .. } => {
                 let _ = write!(text, "{speaker}: [called the tool {name}]\n\n");
             }
+            ContentBlock::Attachment(attachment) => {
+                let _ = write!(text, "{speaker}: [attached {}]\n\n", attachment.name);
+            }
+            ContentBlock::Image(_) => {
+                let _ = write!(text, "{speaker}: [an image]\n\n");
+            }
             ContentBlock::External(external) => external_said(text, speaker, external),
             ContentBlock::ToolResult { .. }
             | ContentBlock::Thinking(_)
