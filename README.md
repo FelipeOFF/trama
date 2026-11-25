@@ -101,7 +101,7 @@ Para inventariar todos os lints mesmo quando um crate dependente falha, o `full`
 
 `unsafe_code` é proibido; os lints verificam guards de lock/RefCell atravessando `await`, escopos de drops e sincronização inadequada. Miri roda os testes de `trama-core`, sem SQLite, rede nem keychain; nightly é ferramenta opcional, não muda o compilador do projeto. Para habilitá-lo, instale separadamente `rustup toolchain install nightly --component miri`. Sem nightly, o relatório registra a etapa não executada. Rust seguro impede data races; nenhum destes checks prova ausência de race lógica como check-then-act, deadlocks ou erros em caminhos não executados. O restante do workspace ainda requer uma campanha com TSan em ambiente compatível.
 
-Antes de compilações e mutações, o script mostra `df -h` e exige 20 GiB livres. A mutação usa cópias temporárias próprias, apagadas também em interrupções; logs e resultados permanecem no diretório do relatório. Nunca use `--ignored` nesta rotina: os testes reais consomem contas e assinaturas.
+Antes de compilações e mutações, o script mostra `df -h` e exige 10 GiB livres. Com menos de 15 GiB livres, ele apaga o `target/llvm-cov-target` da worktree antes da primeira compilação. Uma worktree compila por vez. A mutação usa cópias temporárias próprias, apagadas também em interrupções; logs e resultados permanecem no diretório do relatório. Nunca use `--ignored` nesta rotina: os testes reais consomem contas e assinaturas.
 
 As regressões do próprio portão podem ser executadas com `python3 -m unittest discover -s scripts -p 'test_*.py'`.
 

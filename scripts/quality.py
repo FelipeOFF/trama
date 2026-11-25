@@ -20,7 +20,10 @@ PRIORITY_CRATES = ("trama-core", "trama-sync", "trama-db", "trama-llm")
 CRATES = PRIORITY_CRATES
 MIN_COVERAGE = 90
 MAX_CYCLOMATIC = 15
-MIN_FREE = 20 * 1024**3
+GIB = 1024**3
+MIN_FREE = 10 * GIB
+# Below this, the coverage build is removed before the heavy steps.
+RECLAIM_BELOW = 15 * GIB
 # Configurações que o Cargo, o rustc, o clippy e o rustfmt leem sozinhos: valem para todos os crates.
 WORKSPACE_FILES = {"Cargo.toml", "Cargo.lock", "rust-toolchain", "rust-toolchain.toml",
                    "clippy.toml", ".clippy.toml", "rustfmt.toml", ".rustfmt.toml"}
@@ -421,7 +424,15 @@ def disk_check():
     subprocess.run(command, check=True, env=command_env(command))
     for path in (ROOT, Path.home(), Path(tempfile.gettempdir())):
         if shutil.disk_usage(path).free < MIN_FREE:
-            raise GateError(f"Disco em {path}: libere espaço até ter 20 GiB livres.")
+            raise GateError(f"Disco em {path}: libere espaço até ter {MIN_FREE // GIB} GiB livres.")
+
+
+def reclaim_disk():
+    """Removes the worktree's coverage build when free space is below RECLAIM_BELOW."""
+    coverage = ROOT / "target/llvm-cov-target"
+    if coverage.exists() and shutil.disk_usage(ROOT).free < RECLAIM_BELOW:
+        shutil.rmtree(coverage)
+        say(f"Menos de {RECLAIM_BELOW // GIB} GiB livres: target/llvm-cov-target apagado.")
 
 
 def run(command, log, *, timeout=None, env=None, heavy=False):
@@ -436,7 +447,7 @@ def run(command, log, *, timeout=None, env=None, heavy=False):
         try:
             while process.poll() is None:
                 if heavy and shutil.disk_usage(ROOT).free < MIN_FREE:
-                    raise GateError("Disco abaixo de 20 GiB; etapa interrompida.")
+                    raise GateError(f"Disco abaixo de {MIN_FREE // GIB} GiB; etapa interrompida.")
                 if timeout is not None and time.monotonic() - started >= timeout:
                     raise TimeoutError
                 time.sleep(1)
@@ -799,6 +810,8 @@ def main():
     for key in ("RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "RUSTDOCFLAGS"):
         os.environ.pop(key, None)
     os.environ["CARGO_TERM_COLOR"] = "never"
+    # Before any build: a later removal would discard the helper binaries of the coverage build.
+    reclaim_disk()
     os.environ.setdefault("CARGO_BUILD_JOBS", "4")
     metadata = workspace_metadata()
     graph = workspace_graph(metadata)
