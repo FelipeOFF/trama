@@ -12,6 +12,7 @@ mod compaction;
 mod compactions;
 mod content;
 mod db;
+mod edit_message;
 mod environments;
 mod error;
 mod external_edits;

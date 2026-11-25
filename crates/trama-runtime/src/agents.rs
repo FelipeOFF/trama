@@ -436,6 +436,12 @@ impl Agents {
         kept.and_then(|(owner, session)| (owner == provider).then_some(session))
     }
 
+    /// Drops the open session of the thread, whatever its agent: the thread's messages it saw
+    /// changed, and the next turn opens a new one.
+    pub fn forget_session(&self, thread: ThreadId) {
+        self.sessions().remove(&thread);
+    }
+
     /// Guarda a sessão da thread no agente `provider` aberta para o próximo turno.
     pub fn keep_session(&self, thread: ThreadId, provider: &str, session: Session) {
         self.sessions()

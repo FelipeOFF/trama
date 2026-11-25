@@ -74,6 +74,13 @@ pub enum DbError {
     /// A thread, ou uma filha dela, tem um turno aberto e não pode ser apagada; nada foi apagado.
     #[error("a thread {thread} tem um turno aberto e não pode ser apagada")]
     ThreadRunning { thread: String },
+    /// The thread has an open turn, so its messages cannot be edited; nothing was written.
+    #[error("thread {thread} has an open turn, so its messages cannot be edited")]
+    EditWhileRunning { thread: String },
+    /// The message is not a prompt of the person that opened a turn of the thread, so it cannot
+    /// be edited; nothing was written.
+    #[error("message {message} did not open a turn of the person, so it cannot be edited")]
+    MessageNotEditable { message: String },
     /// O caminho registrado do checkout não existe mais. As threads dele voltam a aceitar prompt,
     /// e ele volta a sincronizar, quando a pessoa abre o checkout no caminho novo.
     #[error("o checkout {checkout} está indisponível")]

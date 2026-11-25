@@ -29,6 +29,7 @@ mod compaction;
 mod config_instruction_hooks;
 mod declared_agents;
 mod default_model;
+mod edit_message;
 mod edit_tools;
 mod environment_connections;
 mod environment_preflight;

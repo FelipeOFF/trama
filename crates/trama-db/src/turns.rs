@@ -23,7 +23,7 @@ pub const TURN_COLUMNS: &str = "id, thread_id, turn_index, runner_id, provider_i
                             input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, \
                             started_at, finished_at, model_effort, cache_write_5m_tokens, \
                             cache_write_1h_tokens";
-const MESSAGE_COLUMNS: &str =
+pub const MESSAGE_COLUMNS: &str =
     "id, thread_id, turn_id, seq, role, content_json, content_version, created_at";
 
 /// O transcript de uma thread: os turnos em ordem, cada um com as suas mensagens.
@@ -385,7 +385,7 @@ pub fn insert_messages(
 }
 
 /// Uma mensagem pelo id.
-fn load_message(tx: &Transaction<'_>, id: MessageId) -> Result<Message, DbError> {
+pub fn load_message(tx: &Transaction<'_>, id: MessageId) -> Result<Message, DbError> {
     Ok(tx
         .query_row(
             &format!("SELECT {MESSAGE_COLUMNS} FROM messages WHERE id = ?1"),

@@ -8,8 +8,8 @@ use serde_json::Value;
 use tokio::sync::mpsc;
 use trama_core::redaction::Source;
 use trama_core::{
-    Availability, CheckoutId, Clock, ContentBlock, LeaseOwnerId, ModelRef, ThreadId, Turn, TurnId,
-    WorkspaceId, WorkspaceKind,
+    Availability, CheckoutId, Clock, ContentBlock, LeaseOwnerId, MessageId, ModelRef, ThreadId,
+    Turn, TurnId, WorkspaceId, WorkspaceKind,
 };
 use trama_db::{Db, DbError, Opened, SendNowRequest, Submitted, WorkspaceAvailability};
 
@@ -891,6 +891,95 @@ impl Runtime {
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         };
+        self.record_cited(turn.id, cited, checked).await?;
+        expanded.invocation.record(&self.inner, thread).await?;
+        self.sent(thread, turn.model.clone(), Some(&prepared));
+        Ok(self.spawn_with(turn, prepared, events))
+    }
+
+    /// Edits the person's message `message`, a prompt that opened a turn of the thread (L17): the
+    /// message and everything after it make way for a turn with the edited prompt, which this
+    /// runtime runs, as the reference's "Sending this edit will remove later messages…".
+    ///
+    /// The prompt goes through the same steps as one sent to the thread, with the model of the
+    /// thread or the one it asks for. The removal and the new turn are one write, so a refusal
+    /// leaves the thread as it was: a thread with an open turn refuses with
+    /// [`DbError::EditWhileRunning`] (the app stops the turn first), a message that did not open a
+    /// turn of the person with [`DbError::MessageNotEditable`], and a message that is gone with
+    /// [`DbError::NotFound`]. The external agent's session, which saw the removed messages, gives
+    /// way to a new one.
+    pub async fn edit_message(
+        &self,
+        thread: ThreadId,
+        message: MessageId,
+        prompt: Prompt,
+    ) -> Result<TurnHandle, RuntimeError> {
+        let requested = prompt.model().cloned();
+        let content = prompt.into_content();
+        let found = self.find(thread, false).await?;
+        if found.open.is_some() {
+            return Err(DbError::EditWhileRunning {
+                thread: thread.to_string(),
+            }
+            .into());
+        }
+        refresh_redaction(&self.inner, found.checkout).await;
+        let events = mpsc::unbounded_channel();
+        let (attached, _) = Box::pin(references::attached(
+            &self.inner,
+            Some(thread),
+            found.checkout,
+            &found.place,
+            content,
+        ))
+        .await?;
+        let checked =
+            Box::pin(self.preflight(found.checkout, &found.place.0, &attached.environments))
+                .await?;
+        notify(&events.0, &checked);
+        let thread_model = self.inner.thread_model(thread).await?;
+        let switch = self
+            .switching(
+                thread,
+                &found.place,
+                thread_model.as_ref(),
+                requested,
+                &events.0,
+            )
+            .await?;
+        let (model, prepared) = self
+            .prepare(found.place.clone(), thread_model, switch.requested)
+            .await?;
+        let provider = matches!(prepared, Prepared::Provider(..));
+        let target = Target {
+            thread,
+            checkout: found.checkout,
+        };
+        let hook_model = self.hook_model(thread, &found.place, &model, Some(&prepared));
+        let cited = attached.environments.clone();
+        let expanded = self
+            .incoming(
+                target,
+                &found.place,
+                provider,
+                attached,
+                &events.0,
+                &hook_model,
+            )
+            .await?;
+        let content = with_notices(expanded.content, switch.notices);
+        let edited = model.clone();
+        let (turn, _) = self
+            .inner
+            .db
+            .write(thread, move |db, version| {
+                db.edit_message(thread, message, content.clone(), edited.clone(), version)
+            })
+            .await?;
+        self.inner.agents.forget_session(thread);
+        self.inner
+            .events
+            .send(crate::InstanceEvent::ThreadChanged { thread });
         self.record_cited(turn.id, cited, checked).await?;
         expanded.invocation.record(&self.inner, thread).await?;
         self.sent(thread, turn.model.clone(), Some(&prepared));
