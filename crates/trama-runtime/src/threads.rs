@@ -7,7 +7,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use trama_core::{
-    Checkout, Thread, ThreadId, ThreadMetadata, ThreadStatus, Workspace, WorkspaceId,
+    Checkout, QueuedMessage, Thread, ThreadId, ThreadMetadata, ThreadStatus, Workspace, WorkspaceId,
 };
 use trama_db::{Db, DbError, Opened, Transcript, WorkspaceAvailability};
 
@@ -260,6 +260,20 @@ impl Runtime {
             .db
             .run(move |db| db.load_transcript(thread))
             .await
+    }
+
+    /// The checkout the thread works in.
+    pub async fn thread_checkout(&self, thread: ThreadId) -> Result<Checkout, RuntimeError> {
+        self.inner
+            .db
+            .run(move |db| db.checkout(db.thread(thread)?.checkout_id))
+            .await
+    }
+
+    /// The thread's queue (D15): what the person sent during the open turn that the agent has not
+    /// read yet, in the order it will be read.
+    pub async fn queue(&self, thread: ThreadId) -> Result<Vec<QueuedMessage>, RuntimeError> {
+        self.inner.db.run(move |db| db.queue(thread)).await
     }
 
     /// Em qual ambiente cada tool call da thread rodou, pelo `tool_use_id` (R15): o nome do

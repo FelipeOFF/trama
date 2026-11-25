@@ -120,6 +120,12 @@ tar = { version = "0.4", default-features = false }
 tempfile = "3"
 thiserror = "2"
 tokio = "1"
+# The grammars that color the code blocks of the transcript (#137), at the versions of Zed v1.29.3,
+# with the highlight queries each one ships.
+tree-sitter-bash = "0.25.1"
+tree-sitter-json = "0.24.8"
+tree-sitter-python = "0.25.0"
+tree-sitter-rust = "0.24.2"
 # A tabela `[env]` do `mise.toml` do checkout, que a redação lê (J16 c).
 toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }

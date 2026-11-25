@@ -36,8 +36,12 @@ zed_actions.workspace = true
 # The settings file of the instance, where the sidebar keeps its width and folded groups.
 serde_json.workspace = true
 # The runtime runs inside the app (L02), on a tokio runtime beside GPUI's executor.
-tokio = { workspace = true, features = ["rt-multi-thread", "sync"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync"] }
 tracing.workspace = true
+tree-sitter-bash.workspace = true
+tree-sitter-json.workspace = true
+tree-sitter-python.workspace = true
+tree-sitter-rust.workspace = true
 trama-core.workspace = true
 trama-runtime.workspace = true
 
