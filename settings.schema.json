@@ -690,7 +690,7 @@
       "type": ["boolean", "null"],
       "x-scope": "instance",
       "default": true,
-      "description": "As teclas que enviam a mensagem do compositor do app desktop. Com `true`, ⌘↩ envia e ↩ e ⇧↩ quebram a linha; com `false`, ↩ envia e ⇧↩ quebra a linha. Fora do macOS, Ctrl toma o lugar de ⌘. O próprio app grava a chave quando a pessoa escolhe em \"Send Messages With\", no menu do botão direito do enviar. Vale na próxima thread aberta."
+      "description": "As teclas que enviam a mensagem do compositor do app desktop. Com `true`, ⌘↩ envia, ⌘⇧↩ envia a um fork e ↩ e ⇧↩ quebram a linha; com `false`, ↩ envia, ⌘↩ envia a um fork e ⇧↩ quebra a linha. Fora do macOS, Ctrl toma o lugar de ⌘. O próprio app grava a chave quando a pessoa escolhe em \"Send Messages With\", no menu do botão direito do enviar. Vale na próxima thread aberta."
     }
   },
   "$defs": {

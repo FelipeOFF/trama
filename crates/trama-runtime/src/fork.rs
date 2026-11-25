@@ -7,7 +7,7 @@
 use trama_core::{MessageId, Thread, ThreadId};
 use trama_db::ForkKind;
 
-use crate::{InstanceEvent, Prompt, Runtime, RuntimeError, Sent, TurnHandle};
+use crate::{InstanceEvent, Prompt, Runtime, RuntimeError, Sent};
 
 /// What the review fork asks the agent first.
 pub const REVIEW_PROMPT: &str = "Walk through the changes made in this thread so far. Inspect \
@@ -45,21 +45,12 @@ impl Runtime {
 
     /// Start Review (L32): forks the thread through its last finished turn and opens in the fork
     /// a turn that walks through the changes, with [`REVIEW_PROMPT`].
-    pub async fn start_review(
-        &self,
-        thread: ThreadId,
-    ) -> Result<(Thread, TurnHandle), RuntimeError> {
+    pub async fn start_review(&self, thread: ThreadId) -> Result<(Thread, Sent), RuntimeError> {
         let fork = self.fork(thread, None, ForkKind::Review).await?;
-        match self
+        let sent = self
             .prompt_thread(fork.id, Prompt::text(REVIEW_PROMPT))
-            .await?
-        {
-            Sent::Started(handle) => Ok((fork, handle)),
-            // Nothing else runs in the fork the runtime has just made.
-            Sent::Queued(_) => Err(RuntimeError::Db(trama_db::DbError::ThreadRunning {
-                thread: fork.id.to_string(),
-            })),
-        }
+            .await?;
+        Ok((fork, sent))
     }
 
     async fn fork(

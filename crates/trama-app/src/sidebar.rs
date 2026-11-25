@@ -42,6 +42,8 @@ const EMPTY_SIDEBAR: &str = "empty";
 pub enum SidebarEvent {
     /// The person opened the thread.
     Selected(ThreadId),
+    Fork(ThreadId),
+    Review(ThreadId),
 }
 
 /// One row the sidebar shows, in order.
@@ -68,6 +70,7 @@ pub struct Sidebar {
     selected: Option<ThreadId>,
     /// The section whose "New Thread" menu is open.
     new_thread_menu: Option<&'static str>,
+    thread_menu: Option<(ThreadId, gpui::Point<Pixels>)>,
     /// The thread just created, to open once the sidebar lists it.
     opening: Option<ThreadId>,
     reloading: bool,
@@ -101,6 +104,7 @@ impl Sidebar {
             expanded: HashSet::new(),
             selected: None,
             new_thread_menu: None,
+            thread_menu: None,
             opening: None,
             reloading: false,
             reload_again: false,
@@ -564,10 +568,69 @@ impl Sidebar {
                         .bg(color(style::ACCENT)),
                 )
             })
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                    this.new_thread_menu = None;
+                    this.thread_menu = Some((id, event.position));
+                    cx.notify();
+                }),
+            )
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 this.select(id, cx);
             }))
             .into_any_element()
+    }
+
+    fn render_thread_menu(thread: ThreadId, cx: &Context<Self>) -> impl IntoElement {
+        let item =
+            |id: &'static str, title: &'static str, description: Option<&'static str>, event| {
+                v_flex()
+                    .id(id)
+                    .debug_selector(move || id.to_owned())
+                    .px_2()
+                    .py_0p5()
+                    .rounded_sm()
+                    .cursor_pointer()
+                    .hover(|row| row.bg(color(style::ROW_HOVER)))
+                    .child(Label::new(title).size(LabelSize::Small))
+                    .when_some(description, |row, description| {
+                        row.child(
+                            Label::new(description)
+                                .size(LabelSize::XSmall)
+                                .color(Color::Muted),
+                        )
+                    })
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.thread_menu = None;
+                        cx.emit(event);
+                        cx.notify();
+                    }))
+            };
+        v_flex()
+            .id("sidebar-thread-menu")
+            .p_1()
+            .min_w(px(200.))
+            .rounded_md()
+            .bg(color(style::ELEMENT_BACKGROUND))
+            .border_1()
+            .border_color(color(style::BORDER_VARIANT))
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.thread_menu = None;
+                cx.notify();
+            }))
+            .child(item(
+                "sidebar-fork-thread",
+                "Fork Thread",
+                None,
+                SidebarEvent::Fork(thread),
+            ))
+            .child(item(
+                "sidebar-start-review",
+                "Start Review",
+                Some(crate::thread_view::START_REVIEW_DESCRIPTION),
+                SidebarEvent::Review(thread),
+            ))
     }
 
     fn render_footer(&self) -> impl IntoElement {
@@ -732,5 +795,12 @@ impl Render for Sidebar {
                     .children(rows.into_iter().map(|row| self.render_row(row, cx))),
             )
             .child(self.render_footer())
+            .when_some(self.thread_menu, |sidebar, (thread, position)| {
+                sidebar.child(deferred(
+                    anchored()
+                        .position(position)
+                        .child(Self::render_thread_menu(thread, cx)),
+                ))
+            })
     }
 }

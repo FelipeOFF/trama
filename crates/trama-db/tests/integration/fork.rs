@@ -19,17 +19,19 @@ fn a_fork_keeps_the_compactions_of_the_messages_it_copies() {
         .db
         .append_message(turn.id, Role::Assistant, text("feito"), version)
         .unwrap();
-    let version = env.version(&thread);
-    env.db
-        .record_compaction(
-            turn.id,
-            prompt,
-            CompactionContent::Summary {
-                text: "resumo".to_owned(),
-            },
-            version,
-        )
-        .unwrap();
+    for (through, text) in [(prompt, "first"), (prompt, "second"), (reply.id, "later")] {
+        let version = env.version(&thread);
+        env.db
+            .record_compaction(
+                turn.id,
+                through,
+                CompactionContent::Summary {
+                    text: text.to_owned(),
+                },
+                version,
+            )
+            .unwrap();
+    }
     let version = env.version(&thread);
     env.db
         .close_turn(
@@ -57,12 +59,19 @@ fn a_fork_keeps_the_compactions_of_the_messages_it_copies() {
     let record = &copied.turns[0];
     assert_eq!(record.messages.len(), 2);
     assert_eq!(record.turn.state, before.turns[0].turn.state);
-    assert_eq!(record.compactions.len(), 1);
+    assert_eq!(record.compactions.len(), 3);
     assert_eq!(record.compactions[0].through, record.messages[0].id);
     assert_eq!(record.compactions[0].thread_id, whole.id);
+    assert_eq!(record.compactions[2].through, record.messages[1].id);
+    let contents = |compactions: &[trama_core::Compaction]| {
+        compactions
+            .iter()
+            .map(|entry| entry.content.clone())
+            .collect::<Vec<_>>()
+    };
     assert_eq!(
-        record.compactions[0].content,
-        before.turns[0].compactions[0].content
+        contents(&record.compactions),
+        contents(&before.turns[0].compactions)
     );
     let cut = env.db.load_transcript(only_prompt.id).unwrap();
     assert_eq!(cut.turns[0].messages.len(), 1);
@@ -70,7 +79,10 @@ fn a_fork_keeps_the_compactions_of_the_messages_it_copies() {
         cut.turns[0].messages[0].content,
         before.turns[0].messages[0].content
     );
-    assert_eq!(cut.turns[0].compactions.len(), 1);
+    assert_eq!(
+        contents(&cut.turns[0].compactions),
+        contents(&before.turns[0].compactions[..2])
+    );
     assert_eq!(env.db.load_transcript(thread.id).unwrap(), before);
 }
 

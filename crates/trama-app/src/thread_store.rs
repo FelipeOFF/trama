@@ -27,7 +27,7 @@ use trama_runtime::{
 
 use crate::attention::web_page;
 use crate::host::Host;
-use crate::transcript::{Piece, content_pieces, pieces};
+use crate::transcript::{Piece, content_pieces, pieces, recorded_pieces};
 
 /// Where the thread works: the project and the branch of its checkout.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -367,7 +367,7 @@ impl ThreadStore {
             .iter()
             .map(|record| match live.remove(&record.turn.id) {
                 Some(live) => live.display(Some(record)),
-                None => pieces(&record.messages),
+                None => recorded_pieces(&record.messages),
             })
             .collect::<Vec<_>>();
         turns.extend(
@@ -537,17 +537,9 @@ impl ThreadStore {
         .detach();
     }
 
-    /// Forks the thread (L32, "Fork Thread") through the end of the turn the person's prompt
-    /// opened, or through its last finished turn. A turn still under way stays out of the fork.
-    pub fn fork(&mut self, prompt: Option<MessageId>, cx: &mut Context<Self>) {
-        let through = prompt.and_then(|prompt| {
-            self.recorded
-                .iter()
-                .find(|record| record.messages.iter().any(|message| message.id == prompt))
-                .filter(|record| record.turn.state.is_final())
-                .and_then(|record| record.messages.last())
-                .map(|message| message.id)
-        });
+    /// Forks the thread (L32, "Fork Thread") through the chosen message, or its latest
+    /// finished turn if the action is invoked without a message.
+    pub fn fork(&mut self, through: Option<MessageId>, cx: &mut Context<Self>) {
         let runtime = self.host.runtime().clone();
         let thread = self.thread;
         let made = self.host.spawn(async move {
@@ -586,10 +578,12 @@ impl ThreadStore {
         let runtime = self.host.runtime().clone();
         let thread = self.thread;
         let made = self.host.spawn(async move {
-            let (fork, handle) = runtime.start_review(thread).await?;
+            let (fork, sent) = runtime.start_review(thread).await?;
             Ok::<_, RuntimeError>(Forked {
                 thread: fork.id,
-                turn: Some((handle, trama_runtime::REVIEW_PROMPT.to_owned())),
+                turn: sent
+                    .started()
+                    .map(|handle| (handle, trama_runtime::REVIEW_PROMPT.to_owned())),
             })
         });
         self.await_fork(made, None, cx);

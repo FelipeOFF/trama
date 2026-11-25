@@ -189,7 +189,8 @@ async fn start_review_opens_a_fork_that_walks_through_the_changes() {
     let origin = thread_with(&env, &["Change the parser"]).await;
     let before = transcript(&env, origin);
 
-    let (review, handle) = env.runtime.start_review(origin).await.unwrap();
+    let (review, sent) = env.runtime.start_review(origin).await.unwrap();
+    let handle = sent.started().expect("the fork has no open turn");
     assert_eq!(handle.thread(), review.id);
     finish(handle).await;
 
@@ -221,7 +222,14 @@ async fn a_fork_of_a_running_thread_takes_only_the_finished_turns() {
         .unwrap()
         .started()
         .unwrap();
-    while !matches!(next(&mut running).await, Some(TurnEvent::Text { .. })) {}
+    loop {
+        let event = next(&mut running)
+            .await
+            .expect("the turn closed before streaming text");
+        if matches!(event, TurnEvent::Text { .. }) {
+            break;
+        }
+    }
     let open = transcript(&env, origin);
     let open_prompt = open.turns[1].messages[0].id;
 

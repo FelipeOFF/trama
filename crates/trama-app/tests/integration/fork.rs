@@ -1,6 +1,6 @@
 //! The fork of a thread (L32, L39, #142), in the GPUI test context: ⌘⇧↩ and the send menu's
 //! "Send to Fork" send the draft to a new fork, which opens; "Fork Thread" in the transcript's menu
-//! forks through the turn clicked; and "Start Review" opens a fork that walks through the changes.
+//! forks through the message clicked; and "Start Review" opens a fork that walks through the changes.
 //! The thread the fork came from does not change.
 
 // Assertions and fixture setup fail the test right away.
@@ -173,7 +173,7 @@ fn send_to_fork_in_the_send_menu_sends_the_draft_to_a_new_fork(cx: &mut TestAppC
 }
 
 #[gpui::test]
-fn fork_thread_in_the_transcript_menu_forks_through_the_turn_clicked(cx: &mut TestAppContext) {
+fn fork_thread_in_the_transcript_menu_forks_through_the_message_clicked(cx: &mut TestAppContext) {
     let env = Env::new();
     let origin = two_turns(&env);
     let (window, cx) = env.open(cx);
@@ -191,11 +191,11 @@ fn fork_thread_in_the_transcript_menu_forks_through_the_turn_clicked(cx: &mut Te
     cx.simulate_click(item, Modifiers::none());
 
     let fork = opened_fork(&window, origin, cx);
-    until(cx, |cx| document(&fork, cx) == "First\n\nOne");
+    until(cx, |cx| document(&fork, cx) == "First");
     assert!(!fork.read_with(cx, |view, _| view.thread_menu_open()));
     assert_eq!(transcript(&env, origin), before);
     let forked = thread_of(&fork, cx);
-    assert_eq!(transcript(&env, forked), ["First", "One"]);
+    assert_eq!(transcript(&env, forked), ["First"]);
     assert_eq!(env.summary(forked).parent, Some(origin));
 }
 
@@ -232,6 +232,47 @@ fn start_review_opens_a_fork_that_walks_through_the_changes(cx: &mut TestAppCont
     );
     assert_eq!(transcript(&env, origin), ["Change the parser", "Done"]);
     assert_eq!(env.summary(reviewed).parent, Some(origin));
+}
+
+#[gpui::test]
+fn start_review_from_the_sidebar_preserves_the_original_draft(cx: &mut TestAppContext) {
+    let env = Env::new();
+    env.server.reply(answer("Done"));
+    let origin = env.answered("Change the parser");
+    env.server.reply(answer("The walkthrough"));
+    let (window, cx) = env.open(cx);
+    let view = open_thread(&window, origin, cx);
+    until(cx, |cx| document(&view, cx).ends_with("Done"));
+
+    cx.simulate_input("Keep this draft");
+    let row = bounds(cx, format!("thread-{origin}")).center();
+    cx.simulate_mouse_down(row, MouseButton::Right, Modifiers::none());
+    cx.simulate_mouse_up(row, MouseButton::Right, Modifiers::none());
+    until(cx, |cx| shows(cx, "sidebar-start-review".to_owned()));
+    let item = bounds(cx, "sidebar-start-review".to_owned()).center();
+    cx.simulate_click(item, Modifiers::none());
+
+    let review = opened_fork(&window, origin, cx);
+    until(cx, |cx| {
+        !running(&review, cx) && document(&review, cx).ends_with("The walkthrough")
+    });
+    let reviewed = thread_of(&review, cx);
+    assert_eq!(
+        transcript(&env, reviewed),
+        [
+            "Change the parser",
+            "Done",
+            trama_runtime::REVIEW_PROMPT,
+            "The walkthrough"
+        ]
+    );
+    assert_eq!(transcript(&env, origin), ["Change the parser", "Done"]);
+    assert_eq!(env.summary(reviewed).parent, Some(origin));
+    let reopened = open_thread(&window, origin, cx);
+    assert_eq!(
+        reopened.read_with(cx, ThreadView::draft_text),
+        "Keep this draft"
+    );
 }
 
 #[gpui::test]

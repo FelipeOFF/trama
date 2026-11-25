@@ -18,6 +18,8 @@ use trama_core::{ContentBlock, Message, MessageId, Reasoning, Role};
 pub enum Piece {
     /// A message of the person.
     User(String),
+    /// Sets the persisted message for the pieces that follow.
+    MessageBoundary(MessageId),
     /// A prompt of the person that opened its turn, which the person can edit in place (L17).
     Prompt { text: String, message: MessageId },
     /// Prose of the agent, in markdown.
@@ -44,6 +46,14 @@ pub enum Piece {
 /// A message of the person before the turn's first reply, with one text, is a [`Piece::Prompt`]:
 /// one of the prompts that opened the turn, which the runtime can edit.
 pub fn pieces<'a>(messages: impl IntoIterator<Item = &'a Message>) -> Vec<Piece> {
+    message_pieces(messages, false)
+}
+
+pub(crate) fn recorded_pieces(messages: &[Message]) -> Vec<Piece> {
+    message_pieces(messages, true)
+}
+
+fn message_pieces<'a>(messages: impl IntoIterator<Item = &'a Message>, locate: bool) -> Vec<Piece> {
     let mut opening = true;
     let mut found = Vec::new();
     for message in messages {
@@ -54,6 +64,9 @@ pub fn pieces<'a>(messages: impl IntoIterator<Item = &'a Message>) -> Vec<Piece>
                 text: std::mem::take(text),
                 message: message.id,
             }];
+        }
+        if locate && !shown.is_empty() {
+            found.push(Piece::MessageBoundary(message.id));
         }
         found.extend(shown);
     }
@@ -268,42 +281,28 @@ impl Entry {
 /// The entries of the turns, in order. Each group of tool calls and thinking between two pieces of
 /// prose becomes one entry, keyed by the turn and its place in it.
 pub fn entries(turns: &[Vec<Piece>]) -> Vec<Entry> {
+    located_entries(turns)
+        .into_iter()
+        .map(|(entry, _)| entry)
+        .collect()
+}
+
+type LocatedEntry = (Entry, Option<MessageId>);
+
+pub(crate) fn located_entries(turns: &[Vec<Piece>]) -> Vec<LocatedEntry> {
     let mut entries = Vec::new();
     for (turn, pieces) in turns.iter().enumerate() {
         let mut run = Run::default();
         let mut groups = 0;
+        let mut message = None;
         for piece in pieces {
-            match piece {
-                Piece::User(text) => {
-                    run.flush(turn, &mut groups, &mut entries);
-                    entries.push(Entry::User(text.trim().to_owned()));
-                }
-                Piece::Prompt { text, message } => {
-                    run.flush(turn, &mut groups, &mut entries);
-                    entries.push(Entry::Prompt {
-                        text: text.trim().to_owned(),
-                        message: *message,
-                    });
-                }
-                Piece::Text(text) if !text.trim().is_empty() => {
-                    run.flush(turn, &mut groups, &mut entries);
-                    entries.push(Entry::Prose(text.trim().to_owned()));
-                }
-                Piece::Text(_) => {}
-                Piece::Thinking(text) => run.thinking.push(text.clone()),
-                Piece::Tool { id, name, title } => run.actions.push(Action {
-                    id: id.clone(),
-                    kind: ActionKind::of(name),
-                    tool: name.clone(),
-                    title: title.clone(),
-                    output: None,
-                    failed: false,
-                }),
-                Piece::Output {
-                    id,
-                    content,
-                    failed,
-                } => attach_output(&mut run, &mut entries, id, content, *failed),
+            if let Piece::MessageBoundary(id) = piece {
+                message = Some(*id);
+                continue;
+            }
+            if let Some(entry) = run.piece(piece, message, &mut entries) {
+                run.flush(turn, &mut groups, &mut entries);
+                entries.push((entry, message));
             }
         }
         run.flush(turn, &mut groups, &mut entries);
@@ -311,17 +310,24 @@ pub fn entries(turns: &[Vec<Piece>]) -> Vec<Entry> {
     entries
 }
 
-fn attach_output(run: &mut Run, entries: &mut [Entry], id: &str, content: &str, failed: bool) {
-    let earlier = entries.iter_mut().rev().find_map(|entry| match entry {
-        Entry::Actions { actions, .. } => Some(actions),
-        _ => None,
-    });
-    let action = run
-        .actions
+fn attach_output(
+    run: &mut Run,
+    entries: &mut [LocatedEntry],
+    id: &str,
+    content: &str,
+    failed: bool,
+    message: Option<MessageId>,
+) {
+    if let Some(action) = run.actions.iter_mut().find(|action| action.id == id) {
+        action.output = Some(content.to_owned());
+        action.failed = failed;
+        run.message = message;
+    } else if let Some((Entry::Actions { actions, .. }, _)) = entries
         .iter_mut()
-        .chain(earlier.into_iter().flatten())
-        .find(|action| action.id == id);
-    if let Some(action) = action {
+        .rev()
+        .find(|(entry, _)| matches!(entry, Entry::Actions { .. }))
+        && let Some(action) = actions.iter_mut().find(|action| action.id == id)
+    {
         action.output = Some(content.to_owned());
         action.failed = failed;
     }
@@ -331,10 +337,51 @@ fn attach_output(run: &mut Run, entries: &mut [Entry], id: &str, content: &str, 
 struct Run {
     thinking: Vec<String>,
     actions: Vec<Action>,
+    message: Option<MessageId>,
 }
 
 impl Run {
-    fn flush(&mut self, turn: usize, groups: &mut usize, entries: &mut Vec<Entry>) {
+    fn piece(
+        &mut self,
+        piece: &Piece,
+        message: Option<MessageId>,
+        entries: &mut [LocatedEntry],
+    ) -> Option<Entry> {
+        match piece {
+            Piece::User(text) => return Some(Entry::User(text.trim().to_owned())),
+            Piece::Prompt { text, message } => {
+                return Some(Entry::Prompt {
+                    text: text.trim().to_owned(),
+                    message: *message,
+                });
+            }
+            Piece::Text(text) if !text.trim().is_empty() => {
+                return Some(Entry::Prose(text.trim().to_owned()));
+            }
+            Piece::Thinking(text) => self.thinking.push(text.clone()),
+            Piece::Tool { id, name, title } => self.actions.push(Action {
+                id: id.clone(),
+                kind: ActionKind::of(name),
+                tool: name.clone(),
+                title: title.clone(),
+                output: None,
+                failed: false,
+            }),
+            Piece::Output {
+                id,
+                content,
+                failed,
+            } => {
+                attach_output(self, entries, id, content, *failed, message);
+                return None;
+            }
+            Piece::Text(_) | Piece::MessageBoundary(_) => return None,
+        }
+        self.message = message;
+        None
+    }
+
+    fn flush(&mut self, turn: usize, groups: &mut usize, entries: &mut Vec<LocatedEntry>) {
         let thinking = std::mem::take(&mut self.thinking);
         let actions = std::mem::take(&mut self.actions);
         if thinking.is_empty() && actions.is_empty() {
@@ -342,19 +389,20 @@ impl Run {
         }
         let key = format!("{turn}:{groups}");
         *groups += 1;
-        if actions.is_empty() {
-            entries.push(Entry::Thinking {
+        let entry = if actions.is_empty() {
+            Entry::Thinking {
                 key,
                 text: thinking.join("\n\n").trim().to_owned(),
-            });
+            }
         } else {
-            entries.push(Entry::Actions {
+            Entry::Actions {
                 key,
                 summary: summary(&actions, !thinking.is_empty()),
                 actions,
                 thinking,
-            });
-        }
+            }
+        };
+        entries.push((entry, self.message.take()));
     }
 }
 
@@ -486,6 +534,8 @@ pub struct Document {
     pub muted: Vec<Range<usize>>,
     /// The prompts the person can edit, in order.
     pub prompts: Vec<EditablePrompt>,
+    /// The end of each rendered entry and the persisted message it represents.
+    message_ends: Vec<(usize, Option<MessageId>)>,
 }
 
 impl Document {
@@ -499,14 +549,43 @@ impl Document {
         requests: &[crate::attention::RequestCard],
         queue: &[String],
     ) -> Self {
+        Self::layout(
+            entries.iter().map(|entry| (entry, None)),
+            toggled,
+            requests,
+            queue,
+        )
+    }
+
+    pub(crate) fn with_messages(
+        entries: &[LocatedEntry],
+        toggled: &HashMap<String, bool>,
+        requests: &[crate::attention::RequestCard],
+        queue: &[String],
+    ) -> Self {
+        Self::layout(
+            entries.iter().map(|(entry, message)| (entry, *message)),
+            toggled,
+            requests,
+            queue,
+        )
+    }
+
+    fn layout<'a>(
+        entries: impl ExactSizeIterator<Item = (&'a Entry, Option<MessageId>)>,
+        toggled: &HashMap<String, bool>,
+        requests: &[crate::attention::RequestCard],
+        queue: &[String],
+    ) -> Self {
         let mut document = Self::default();
         let last = entries.len().checked_sub(1);
-        for (index, entry) in entries.iter().enumerate() {
+        for (index, (entry, message)) in entries.enumerate() {
             let trailing = Some(index) == last && matches!(entry, Entry::Actions { .. });
             let open = entry
                 .key()
                 .is_some_and(|key| toggled.get(key).copied().unwrap_or(trailing));
             document.entry(entry, open);
+            document.message_ends.push((document.text.len(), message));
         }
         for card in requests {
             let detail = card.details.join(" · ");
@@ -522,6 +601,13 @@ impl Document {
             document.placed_line(&format!("{QUEUED}: {label}"), Block::Queue(queue.to_vec()));
         }
         document
+    }
+
+    pub(crate) fn message_at(&self, offset: usize) -> Option<MessageId> {
+        let entry = self.message_ends.partition_point(|(end, _)| *end < offset);
+        self.message_ends
+            .get(entry)
+            .and_then(|(_, message)| *message)
     }
 
     /// The editable prompt whose text holds the offset, its end included.
@@ -563,6 +649,11 @@ impl Document {
                 .collect(),
             markdown: self.markdown.iter().map(moved).collect(),
             muted: self.muted.iter().map(moved).collect(),
+            message_ends: self
+                .message_ends
+                .iter()
+                .map(|(end, message)| (shift(*end), *message))
+                .collect(),
             prompts: self
                 .prompts
                 .iter()

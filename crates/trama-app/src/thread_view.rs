@@ -39,7 +39,7 @@ use crate::markdown::{Preview, caret_line, preview_sections, web_link_at};
 use crate::request_form::RequestForm;
 use crate::style::{self, color};
 use crate::thread_store::{STALE_EDIT, ThreadStore};
-use crate::transcript::{Action, ActionKind, Block, Document, OUTPUT_LINES, entries};
+use crate::transcript::{Action, ActionKind, Block, Document, OUTPUT_LINES, located_entries};
 use crate::{CancelGeneration, OpenLinkAtCursor, SendMessage, SendMessageToFork};
 use trama_core::MessageId;
 
@@ -125,16 +125,22 @@ pub struct ThreadView {
     settings_file: PathBuf,
     send_with_modifier: bool,
     send_menu_open: bool,
-    /// The menu of the transcript a right click opened, with the offset clicked (#142).
+    /// The menu of the transcript a right click opened, with the message clicked (#142).
     thread_menu: Option<ThreadMenu>,
     _subscriptions: Vec<Subscription>,
 }
 
-/// The transcript's context menu: where it opened in the window and the offset it acts on.
+/// The transcript's context menu: where it opened and the selected message, captured before a refresh.
 #[derive(Debug, Clone, Copy)]
 struct ThreadMenu {
-    offset: usize,
+    target: Option<ForkTarget>,
     position: gpui::Point<Pixels>,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum ForkTarget {
+    Message(MessageId),
+    Latest,
 }
 
 /// The reference's description of "Start Review".
@@ -559,21 +565,16 @@ impl ThreadView {
         cx.notify();
     }
 
-    /// "Fork Thread": forks the thread through the turn at the offset of the transcript, or
-    /// through its last finished turn from the draft (#142).
-    pub fn fork_at(&mut self, offset: usize, window: &mut Window, cx: &mut Context<Self>) {
-        self.thread_menu = None;
-        let prompt = (self.editing.is_none() && offset <= self.document.text.len())
-            .then(|| {
-                self.document
-                    .prompts
-                    .iter()
-                    .rev()
-                    .find(|prompt| prompt.range.start <= offset)
-                    .map(|prompt| prompt.message)
-            })
-            .flatten();
-        self.store.update(cx, |store, cx| store.fork(prompt, cx));
+    /// Activates Fork Thread for the message selected by the open transcript menu.
+    pub fn fork_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(target) = self.thread_menu.take().and_then(|menu| menu.target) else {
+            return;
+        };
+        let message = match target {
+            ForkTarget::Message(id) => Some(id),
+            ForkTarget::Latest => None,
+        };
+        self.store.update(cx, |store, cx| store.fork(message, cx));
         window.focus(&self.editor.focus_handle(cx), cx);
         cx.notify();
     }
@@ -600,7 +601,14 @@ impl ThreadView {
         cx: &mut Context<Self>,
     ) {
         self.send_menu_open = false;
-        self.thread_menu = Some(ThreadMenu { offset, position });
+        let target = if self.editing.is_some() {
+            None
+        } else if self.document.text.is_empty() || offset > self.document.text.len() {
+            Some(ForkTarget::Latest)
+        } else {
+            self.document.message_at(offset).map(ForkTarget::Message)
+        };
+        self.thread_menu = Some(ThreadMenu { target, position });
         cx.notify();
     }
 
@@ -678,8 +686,8 @@ impl ThreadView {
         }
         let store = self.store.read(cx);
         let cards: Vec<RequestCard> = store.requests().iter().map(RequestCard::new).collect();
-        let document = Document::new(
-            &entries(&store.turns()),
+        let document = Document::with_messages(
+            &located_entries(&store.turns()),
             &self.toggled,
             &cards,
             &store.queue(),
@@ -1149,7 +1157,7 @@ impl ThreadView {
                     )
                 })
         };
-        let offset = self.thread_menu.map_or(usize::MAX, |menu| menu.offset);
+        let target = self.thread_menu.and_then(|menu| menu.target);
         v_flex()
             .id("thread-menu")
             .debug_selector(|| "thread-menu".to_owned())
@@ -1163,11 +1171,13 @@ impl ThreadView {
                 this.thread_menu = None;
                 cx.notify();
             }))
-            .child(
-                item("thread-menu-fork-thread", "Fork Thread", None).on_click(
-                    cx.listener(move |this, _, window, cx| this.fork_at(offset, window, cx)),
-                ),
-            )
+            .when(target.is_some(), |menu| {
+                menu.child(
+                    item("thread-menu-fork-thread", "Fork Thread", None).on_click(
+                        cx.listener(|this, _, window, cx| this.fork_selected(window, cx)),
+                    ),
+                )
+            })
             .child(
                 item(
                     "thread-menu-start-review",

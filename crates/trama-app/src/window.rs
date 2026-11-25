@@ -55,6 +55,7 @@ pub struct TramaWindow {
     stores: HashMap<ThreadId, Entity<ThreadStore>>,
     /// The window's subscription to the events of each store, such as a fork made (#142).
     store_events: HashMap<ThreadId, Subscription>,
+    drafts: HashMap<ThreadId, String>,
     focus: FocusHandle,
     _subscription: Subscription,
     _sidebar_observer: Subscription,
@@ -88,6 +89,7 @@ impl TramaWindow {
             thread: None,
             stores: HashMap::new(),
             store_events: HashMap::new(),
+            drafts: HashMap::new(),
             focus,
             _subscription: subscription,
             _sidebar_observer: sidebar_observer,
@@ -145,7 +147,19 @@ impl TramaWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let SidebarEvent::Selected(thread) = *event;
+        let thread = match *event {
+            SidebarEvent::Selected(thread) => thread,
+            SidebarEvent::Fork(thread) => {
+                self.thread_store(thread, cx)
+                    .update(cx, |store, cx| store.fork(None, cx));
+                return;
+            }
+            SidebarEvent::Review(thread) => {
+                self.thread_store(thread, cx)
+                    .update(cx, ThreadStore::start_review);
+                return;
+            }
+        };
         let Some(row) = sidebar.read(cx).data().thread(thread).cloned() else {
             return;
         };
@@ -156,17 +170,33 @@ impl TramaWindow {
         {
             return;
         }
+        if let Some(open) = &self.thread {
+            let draft = open.view.read(cx).draft_text(cx);
+            if !draft.is_empty() {
+                self.drafts.insert(open.row.id, draft);
+            }
+        }
         let host = Arc::clone(&self.host);
         let settings = host.runtime().instance().settings();
         self.stores
             .retain(|id, store| *id == thread || store.read(cx).is_busy());
         self.store_events
             .retain(|id, _| self.stores.contains_key(id));
-        let store = match self.stores.get(&thread) {
-            Some(store) => store.clone(),
-            None => self.keep_store(cx.new(|cx| ThreadStore::new(host, thread, cx)), cx),
-        };
-        let view = cx.new(|cx| ThreadView::new(store.clone(), settings, window, cx));
+        let store = self.thread_store(thread, cx);
+        let draft = self.drafts.remove(&thread);
+        let view = cx.new(|cx| {
+            let mut view = ThreadView::new(store.clone(), settings, window, cx);
+            if let Some(draft) = draft {
+                let text = view.draft_text(cx);
+                let draft = if text.is_empty() {
+                    draft
+                } else {
+                    format!("{text}\n\n{draft}")
+                };
+                view.set_draft(&draft, window, cx);
+            }
+            view
+        });
         let observer = cx.observe(&store, Self::record_read);
         self.thread = Some(OpenThread {
             row,
@@ -178,13 +208,12 @@ impl TramaWindow {
         cx.notify();
     }
 
-    /// Keeps the store of its thread, with the window following its events.
-    fn keep_store(
-        &mut self,
-        store: Entity<ThreadStore>,
-        cx: &mut Context<Self>,
-    ) -> Entity<ThreadStore> {
-        let thread = store.read(cx).thread();
+    fn thread_store(&mut self, thread: ThreadId, cx: &mut Context<Self>) -> Entity<ThreadStore> {
+        if let Some(store) = self.stores.get(&thread) {
+            return store.clone();
+        }
+        let host = Arc::clone(&self.host);
+        let store = cx.new(|cx| ThreadStore::new(host, thread, cx));
         self.store_events.insert(
             thread,
             cx.subscribe(&store, |this, store, event: &ThreadStoreEvent, cx| {
@@ -200,9 +229,8 @@ impl TramaWindow {
     /// the turn its first prompt opened.
     fn open_forks(&mut self, store: &Entity<ThreadStore>, cx: &mut Context<Self>) {
         while let Some(forked) = store.update(cx, |store, _| store.take_fork()) {
-            let host = Arc::clone(&self.host);
             let thread = forked.thread;
-            let fork = self.keep_store(cx.new(|cx| ThreadStore::new(host, thread, cx)), cx);
+            let fork = self.thread_store(thread, cx);
             if let Some((handle, prompt)) = forked.turn {
                 fork.update(cx, |fork, cx| fork.adopt(handle, prompt, cx));
             }

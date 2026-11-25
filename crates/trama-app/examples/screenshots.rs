@@ -240,7 +240,7 @@ fn fork_screens(
     save(cx, window, &out.join("thread-menu.png"))?;
     window.update(cx, |window, window_cx, cx| {
         if let Some(view) = window.thread_view() {
-            view.update(cx, |view, cx| view.fork_at(0, window_cx, cx));
+            view.update(cx, |view, cx| view.fork_selected(window_cx, cx));
         }
     })?;
     wait(cx, window, |window, cx| {
