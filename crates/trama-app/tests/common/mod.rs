@@ -16,6 +16,8 @@ pub mod anthropic;
 pub mod keys;
 #[path = "../../../trama-runtime/tests/common/machine.rs"]
 pub mod machine;
+#[path = "../../../trama-runtime/tests/common/mcp.rs"]
+pub mod mcp;
 #[path = "../../../trama-llm/tests/common/server.rs"]
 pub mod server;
 #[path = "../../../trama-llm/tests/common/websocket.rs"]

@@ -35,6 +35,7 @@ pub struct IsolationAccess {
 pub struct ConfirmationPrompt {
     tool: String,
     question: String,
+    english_question: Option<String>,
     reply: Arc<Waiting>,
     /// Fires on the answer, for the runtime that keeps the request open (#138).
     settled: trama_llm::CancellationToken,
@@ -65,6 +66,7 @@ impl ConfirmationPrompt {
         let prompt = Self {
             tool: tool.to_owned(),
             question,
+            english_question: None,
             reply: Arc::new(Waiting(Mutex::new(Some(sender)))),
             settled: trama_llm::CancellationToken::new(),
         };
@@ -79,6 +81,11 @@ impl ConfirmationPrompt {
     /// O que a tool vai fazer, para a pessoa ler.
     pub fn question(&self) -> &str {
         &self.question
+    }
+
+    /// The question for the desktop transcript, whose interface is in English (L29).
+    pub fn question_in_english(&self) -> &str {
+        self.english_question.as_deref().unwrap_or(&self.question)
     }
 
     /// Se o pedido ainda espera uma resposta.
@@ -194,7 +201,12 @@ impl Tool for MergeCheckout {
                     "o agente quer mesclar o checkout isolado da thread em {}",
                     origin.display()
                 );
-                let (prompt, answer) = ConfirmationPrompt::new(NAME, question);
+                let (mut prompt, answer) = ConfirmationPrompt::new(NAME, question);
+                prompt.english_question = Some(format!(
+                    "The agent wants to merge this thread's isolated checkout into {}.",
+                    origin.display()
+                ));
+                let _settle_on_drop = prompt.answered().drop_guard();
                 let _ = access.events.send(TurnEvent::Confirmation(prompt));
                 if !answer.await.unwrap_or(false) {
                     return ToolOutput::error(

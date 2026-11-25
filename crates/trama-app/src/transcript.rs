@@ -408,7 +408,17 @@ impl Block {
             }
             Self::Fold { .. } | Self::Action(_) => 1,
             Self::Queue(messages) => u32::try_from(messages.len()).unwrap_or(0) + 1,
-            Self::Request(_) => REQUEST_ROWS,
+            Self::Request(card) => {
+                let form_rows = card.form.as_ref().map_or(0, |fields| {
+                    1 + fields
+                        .iter()
+                        .map(|field| 3 + field.header().len())
+                        .sum::<usize>()
+                });
+                REQUEST_ROWS.saturating_add(
+                    u32::try_from(card.details.len() + form_rows).unwrap_or(u32::MAX),
+                )
+            }
         }
     }
 
@@ -450,7 +460,8 @@ impl Document {
             document.entry(entry, open);
         }
         for card in requests {
-            let line = one_line(&format!("{}: {}", card.kind, card.text));
+            let detail = card.details.join(" · ");
+            let line = one_line(&format!("{}: {} {detail}", card.kind, card.text));
             document.placed_line(&line, Block::Request(card.clone()));
         }
         if !queue.is_empty() {

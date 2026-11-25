@@ -171,12 +171,14 @@ impl Asking {
     /// Mostra a pergunta a quem lê o turno e espera a resposta.
     async fn person(&self, elicitation: &Elicitation) -> ElicitationReply {
         let (sender, receiver) = oneshot::channel();
+        let settled = CancellationToken::new();
+        let _settle_on_drop = settled.clone().drop_guard();
         let prompt = McpElicitationPrompt {
             server: elicitation.server.clone(),
             message: elicitation.message.clone(),
             mode: mode(&elicitation.kind),
             reply: Arc::new(Waiting(Mutex::new(Some(sender)))),
-            settled: CancellationToken::new(),
+            settled,
         };
         let _ = self.events.send(TurnEvent::McpElicitation(prompt));
         tokio::select! {

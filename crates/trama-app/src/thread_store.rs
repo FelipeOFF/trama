@@ -11,6 +11,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use gpui::{Context, Task};
+use serde_json::{Map, Value};
 use tokio::sync::{broadcast::error::RecvError, mpsc};
 use trama_core::{
     ContentBlock, MessageId, QueuedMessage, Role, ThreadId, Timestamp, TurnId, TurnState, external,
@@ -20,6 +21,7 @@ use trama_runtime::{
     PersonRequest, Prompt, RuntimeError, Sent, TurnCancellation, TurnEvent, TurnHandle, TurnRecord,
 };
 
+use crate::attention::web_page;
 use crate::host::Host;
 use crate::transcript::{Piece, content_pieces, pieces};
 
@@ -255,10 +257,16 @@ impl ThreadStore {
     /// Answers the request with the key by the choice of its card. Another view may have answered
     /// it first; then nothing changes. A page the question asks the person to open comes back,
     /// for the view to open.
-    pub fn answer(&mut self, key: u64, choice: &str, cx: &mut Context<Self>) -> Option<String> {
+    pub fn answer(
+        &mut self,
+        key: u64,
+        choice: &str,
+        content: Option<Map<String, Value>>,
+        cx: &mut Context<Self>,
+    ) -> Option<String> {
         let open = self.requests.iter().find(|open| open.key.get() == key)?;
-        let page = answer(&open.request, choice);
-        self.requests.retain(|open| open.key.get() != key);
+        let page = answer(&open.request, choice, content);
+        self.reload_requests();
         cx.notify();
         page
     }
@@ -589,10 +597,18 @@ fn concerns(event: &InstanceEvent, thread: ThreadId) -> Option<Change> {
 
 /// Gives the request the answer of the card's choice; a choice the request does not know answers
 /// nothing. Returns the page to open, for a question that asks for one.
-fn answer(request: &PersonRequest, choice: &str) -> Option<String> {
+fn answer(
+    request: &PersonRequest,
+    choice: &str,
+    content: Option<Map<String, Value>>,
+) -> Option<String> {
     let question = |mode: &ElicitationMode| match (choice, mode) {
-        ("open", ElicitationMode::Url { url, .. }) => {
-            Some((ElicitationAnswer::Accept(None), Some(url.clone())))
+        ("open", ElicitationMode::Url { .. }) => Some((
+            ElicitationAnswer::Accept(None),
+            Some(web_page(mode)?.into()),
+        )),
+        ("submit", ElicitationMode::Form { .. }) => {
+            Some((ElicitationAnswer::Accept(Some(content?)), None))
         }
         ("decline", _) => Some((ElicitationAnswer::Decline, None)),
         ("cancel", _) => Some((ElicitationAnswer::Cancel, None)),
@@ -606,7 +622,7 @@ fn answer(request: &PersonRequest, choice: &str) -> Option<String> {
             }
             None
         }
-        PersonRequest::Confirmation(prompt) => {
+        PersonRequest::Confirmation(prompt) if matches!(choice, "allow" | "reject") => {
             prompt.answer(choice == "allow");
             None
         }
@@ -614,13 +630,13 @@ fn answer(request: &PersonRequest, choice: &str) -> Option<String> {
             let (answer, page) = question(&prompt.request().mode)?;
             if let Err(error) = prompt.answer(answer) {
                 tracing::info!(%error, "the question took no answer");
+                return None;
             }
             page
         }
         PersonRequest::McpElicitation(prompt) => {
             let (answer, page) = question(prompt.mode())?;
-            prompt.answer(answer);
-            page
+            prompt.answer(answer).then_some(page).flatten()
         }
         _ => None,
     }

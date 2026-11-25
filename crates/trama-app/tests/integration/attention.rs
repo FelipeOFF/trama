@@ -17,6 +17,7 @@ use trama_core::{FixedClock, ThreadId, Timestamp};
 use trama_runtime::{ModelSpec, Prompt, Sent, WaitingOn};
 
 use crate::common::agent::{FakeAgent, answered_then_idle, request, turn_steps};
+use crate::common::mcp::FakeServer;
 use crate::common::{Env, Reply, answer, anthropic, bounds, shows, tool_use_block, until};
 
 const START: Timestamp = Timestamp::from_millis(1_763_312_400_000);
@@ -95,10 +96,10 @@ fn a_permission_request_shows_in_the_transcript_and_answering_it_frees_the_turn(
     assert!(shows(cx, "request-choice-allow".to_owned()));
     assert!(shows(cx, "request-choice-reject".to_owned()));
     assert!(
-        view.read_with(cx, |view, _| view
-            .document()
-            .text
-            .contains("Needs approval")),
+        view.read_with(cx, |view, _| {
+            let text = &view.document().text;
+            text.contains("Needs approval") && text.contains("The agent wants to merge")
+        }),
         "{}",
         view.read_with(cx, |view, _| view.document().text.clone())
     );
@@ -120,6 +121,7 @@ fn a_permission_request_shows_in_the_transcript_and_answering_it_frees_the_turn(
 #[gpui::test]
 fn the_agent_s_requests_are_answered_from_their_cards(cx: &mut TestAppContext) {
     let (permission, page, form) = (json!(7), json!("el-1"), json!("el-2"));
+    let invalid_url = json!("el-3");
     let mut steps = turn_steps();
     steps.push(request(
         &permission,
@@ -127,6 +129,7 @@ fn the_agent_s_requests_are_answered_from_their_cards(cx: &mut TestAppContext) {
         json!({
             "sessionId": "sess-1",
             "title": "Run cargo test?",
+            "subject": {"type": "command", "command": "cargo test -p trama-core", "cwd": "/example/project"},
             "options": [
                 {"optionId": "allow-once", "name": "Allow Once", "kind": "allow_once"},
                 {"optionId": "reject-once", "name": "Reject", "kind": "reject_once"},
@@ -144,11 +147,23 @@ fn the_agent_s_requests_are_answered_from_their_cards(cx: &mut TestAppContext) {
     ));
     steps.push(json!({"response": page}));
     steps.push(request(
+        &invalid_url,
+        "elicitation/create",
+        json!({
+            "sessionId": "sess-1", "mode": "url", "elicitationId": "local-file",
+            "url": "file:///example/document", "message": "Open a local file",
+        }),
+    ));
+    steps.push(json!({"response": invalid_url}));
+    steps.push(request(
         &form,
         "elicitation/create",
         json!({
             "sessionId": "sess-1", "mode": "form", "message": "Which branch?",
-            "requestedSchema": {"type": "object", "properties": {"branch": {"type": "string"}}},
+            "requestedSchema": {
+                "type": "object", "required": ["branch", "retries"],
+                "properties": {"branch": {"type": "string"}, "retries": {"type": "integer"}},
+            },
         }),
     ));
     steps.extend(answered_then_idle(&form));
@@ -165,14 +180,33 @@ fn the_agent_s_requests_are_answered_from_their_cards(cx: &mut TestAppContext) {
     let view = open_thread(&window, thread, cx);
     until(cx, |cx| shows(cx, "request-choice-allow-once".to_owned()));
     assert!(shows(cx, "request-choice-reject-once".to_owned()));
+    assert!(view.read_with(cx, |view, _| {
+        let text = &view.document().text;
+        text.contains("cargo test -p trama-core") && text.contains("/example/project")
+    }));
     click(cx, "request-choice-allow-once");
     until(cx, |cx| shows(cx, "request-choice-open".to_owned()));
     assert!(view.read_with(cx, |view, _| {
-        view.document().text.contains("Sign in to the registry")
+        let text = &view.document().text;
+        text.contains("Sign in to the registry") && text.contains("https://example.com")
     }));
     click(cx, "request-choice-open");
-    until(cx, |cx| shows(cx, "request-choice-cancel".to_owned()));
+    until(cx, |cx| {
+        view.read_with(cx, |view, _| {
+            view.document()
+                .text
+                .contains("The link is not a valid web address.")
+        })
+    });
+    assert!(!shows(cx, "request-choice-open".to_owned()));
     click(cx, "request-choice-decline");
+    until(cx, |cx| shows(cx, "request-choice-submit".to_owned()));
+    click(cx, "request-choice-submit");
+    until(cx, |cx| shows(cx, "request-form-error".to_owned()));
+    cx.simulate_input("main");
+    cx.simulate_keystrokes("tab");
+    cx.simulate_input("2");
+    cx.simulate_keystrokes("enter");
     env.finish(handle);
     until(cx, |cx| {
         !shows(cx, "request-card".to_owned()) && !shows(cx, waiting_for_input(thread))
@@ -183,7 +217,58 @@ fn the_agent_s_requests_are_answered_from_their_cards(cx: &mut TestAppContext) {
         [json!({"outcome": {"outcome": "selected", "optionId": "allow-once"}})]
     );
     assert_eq!(agent.answers(&page), [json!({"action": "accept"})]);
-    assert_eq!(agent.answers(&form), [json!({"action": "decline"})]);
+    assert_eq!(agent.answers(&invalid_url), [json!({"action": "decline"})]);
+    assert_eq!(
+        agent.answers(&form),
+        [json!({"action": "accept", "content": {"branch": "main", "retries": 2}})]
+    );
+}
+
+#[gpui::test]
+fn an_mcp_form_is_answered_from_the_transcript(cx: &mut TestAppContext) {
+    let env = Env::new();
+    let server = FakeServer::new().tool_replying(
+        "ask",
+        json!({
+            "elicit": {
+                "mode": "form", "message": "Name for the report?",
+                "requestedSchema": {
+                    "type": "object", "required": ["name"],
+                    "properties": {"name": {"type": "string"}},
+                },
+            },
+        }),
+    );
+    fs::write(
+        env.settings_file(),
+        json!({"mcp": {"servers": {"fake": server.entry()}}}).to_string(),
+    )
+    .unwrap();
+    env.server.reply(Reply::sse(
+        anthropic::message_start("msg_1", 12)
+            + &tool_use_block(
+                0,
+                "toolu_1",
+                "invoke_mcp_tool",
+                &json!({"tool_id": "fake__ask", "arguments": {}}),
+            )
+            + &anthropic::message_end("tool_use", 3),
+    ));
+    env.server.reply(answer("Done."));
+    let (window, cx) = env.open(cx);
+    let handle = env.start("Prepare the report");
+    let thread = handle.thread();
+    until(cx, |cx| shows(cx, waiting_for_input(thread)));
+    open_thread(&window, thread, cx);
+    until(cx, |cx| shows(cx, "request-field-name".to_owned()));
+    click(cx, "request-field-name");
+    cx.simulate_input("Quarterly");
+    click(cx, "request-choice-submit");
+    env.finish(handle);
+    assert_eq!(
+        server.elicitations().first().unwrap()["answer"],
+        json!({"action": "accept", "content": {"name": "Quarterly"}})
+    );
 }
 
 #[gpui::test]

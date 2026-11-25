@@ -22,6 +22,7 @@ base64.workspace = true
 flate2.workspace = true
 # O contrato Stream dos eventos de turno e sessão, sem executor nem combinadores.
 futures-core.workspace = true
+jiff.workspace = true
 reqwest.workspace = true
 rustix.workspace = true
 semver.workspace = true

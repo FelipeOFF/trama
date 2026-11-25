@@ -46,6 +46,7 @@ tree-sitter-python.workspace = true
 tree-sitter-rust.workspace = true
 trama-core.workspace = true
 trama-runtime.workspace = true
+url.workspace = true
 
 [dev-dependencies]
 # The provider's fake server and scripts come from the tests of trama-llm, included by path, with
@@ -62,7 +63,6 @@ tokio-tungstenite.workspace = true
 trama-core = { workspace = true, features = ["test-support"] }
 trama-db.workspace = true
 trama-llm.workspace = true
-url.workspace = true
 
 [lints]
 workspace = true

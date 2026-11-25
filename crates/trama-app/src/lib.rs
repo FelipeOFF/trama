@@ -8,6 +8,7 @@ pub mod composer_settings;
 pub mod highlight;
 pub mod host;
 pub mod markdown;
+mod request_form;
 pub mod sidebar;
 pub mod sidebar_data;
 pub mod sidebar_settings;
@@ -48,11 +49,15 @@ mod app_actions {
             CancelGeneration,
             /// Opens the web link at the cursor in the transcript.
             OpenLinkAtCursor,
+            SubmitRequestForm,
+            FocusNextRequestField,
+            FocusPreviousRequestField,
         ]
     );
 }
 use app_actions::OpenLinkAtCursor;
 pub use app_actions::{CancelGeneration, Quit, SendMessage, ToggleSidebar};
+use app_actions::{FocusNextRequestField, FocusPreviousRequestField, SubmitRequestForm};
 
 /// Any error of the app's start-up.
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
@@ -127,6 +132,13 @@ fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("enter", SendMessage, Some("SendMessageWithEnter > Editor")),
         KeyBinding::new("escape", CancelGeneration, Some("ThreadView > Editor")),
         KeyBinding::new("alt-enter", OpenLinkAtCursor, Some("ThreadView > Editor")),
+        KeyBinding::new("enter", SubmitRequestForm, Some("RequestForm > Editor")),
+        KeyBinding::new("tab", FocusNextRequestField, Some("RequestForm > Editor")),
+        KeyBinding::new(
+            "shift-tab",
+            FocusPreviousRequestField,
+            Some("RequestForm > Editor"),
+        ),
     ]
 }
 

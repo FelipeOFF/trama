@@ -32,6 +32,7 @@ use crate::attention::{RequestCard, usage_limit_notice};
 use crate::composer_settings::{self, modifier_label};
 use crate::highlight;
 use crate::markdown::{Preview, caret_line, preview_sections, web_link_at};
+use crate::request_form::RequestForm;
 use crate::style::{self, color};
 use crate::thread_store::ThreadStore;
 use crate::transcript::{Action, ActionKind, Block, Document, OUTPUT_LINES, entries};
@@ -77,6 +78,7 @@ pub struct ThreadView {
     document: Document,
     /// The folds the person opened or closed, by key.
     toggled: HashMap<String, bool>,
+    request_forms: HashMap<u64, Entity<RequestForm>>,
     images: HashMap<String, Arc<Image>>,
     image_collapsed: bool,
     blocks: Vec<CustomBlockId>,
@@ -128,6 +130,7 @@ impl ThreadView {
             draft,
             document: Document::default(),
             toggled: HashMap::new(),
+            request_forms: HashMap::new(),
             images: HashMap::new(),
             image_collapsed: false,
             blocks: Vec::new(),
@@ -239,9 +242,20 @@ impl ThreadView {
     pub fn answer(&mut self, key: u64, choice: &str, cx: &mut Context<Self>) {
         let page = self
             .store
-            .update(cx, |store, cx| store.answer(key, choice, cx));
+            .update(cx, |store, cx| store.answer(key, choice, None, cx));
         if let Some(page) = page {
             cx.open_url(&page);
+        }
+    }
+
+    fn submit_request(&self, key: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(form) = self.request_forms.get(&key) else {
+            return;
+        };
+        if let Some(values) = form.update(cx, |form, cx| form.values(window, cx)) {
+            self.store.update(cx, |store, cx| {
+                store.answer(key, "submit", Some(values), cx);
+            });
         }
     }
 
@@ -316,6 +330,15 @@ impl ThreadView {
         if document == self.document {
             cx.notify();
             return;
+        }
+        self.request_forms
+            .retain(|key, _| cards.iter().any(|card| card.key == *key));
+        for card in &cards {
+            if let Some(fields) = &card.form {
+                self.request_forms
+                    .entry(card.key)
+                    .or_insert_with(|| cx.new(|cx| RequestForm::new(fields, window, cx)));
+            }
         }
         let in_draft = self.caret_in_draft(cx);
         let old = self.history.read(cx).text();
@@ -462,9 +485,13 @@ impl ThreadView {
         let view = cx.entity().downgrade();
         let mut blocks = vec![(draft_start..draft_start, BlockKind::Avatar)];
         for placed in &self.document.blocks {
+            let form = match &placed.block {
+                Block::Request(card) => self.request_forms.get(&card.key).cloned(),
+                _ => None,
+            };
             blocks.push((
                 placed.line.clone(),
-                BlockKind::Transcript(placed.block.clone(), view.clone()),
+                BlockKind::Transcript(placed.block.clone(), view.clone(), form),
             ));
         }
         for heading in &plan.headings {
@@ -685,7 +712,7 @@ enum BlockKind {
         highlights: Vec<(Range<usize>, HighlightStyle)>,
     },
     Table(Vec<Vec<String>>),
-    Transcript(Block, WeakEntity<ThreadView>),
+    Transcript(Block, WeakEntity<ThreadView>, Option<Entity<RequestForm>>),
 }
 
 fn transcript_editor(
@@ -815,14 +842,16 @@ fn block_properties(
             u32::try_from(rows.len()).unwrap_or(0) + 1,
             Arc::new(move |cx: &mut BlockContext| render_table(&rows, cx)),
         ),
-        BlockKind::Transcript(block, view) => (
+        BlockKind::Transcript(block, view, form) => (
             if block.replaces() {
                 replace
             } else {
                 BlockPlacement::Above(range.start)
             },
             block.rows(),
-            Arc::new(move |cx: &mut BlockContext| render_transcript_block(&block, &view, cx)),
+            Arc::new(move |cx: &mut BlockContext| {
+                render_transcript_block(&block, &view, form.as_ref(), cx)
+            }),
         ),
     };
     BlockProperties {
@@ -993,6 +1022,7 @@ fn render_table(rows: &[Vec<String>], cx: &mut BlockContext) -> AnyElement {
 fn render_transcript_block(
     block: &Block,
     view: &WeakEntity<ThreadView>,
+    form: Option<&Entity<RequestForm>>,
     cx: &mut BlockContext,
 ) -> AnyElement {
     match block {
@@ -1000,7 +1030,7 @@ fn render_transcript_block(
         Block::Fold { key, label, open } => render_fold(key, label, *open, view, cx),
         Block::Action(action) => render_action(action, cx),
         Block::Queue(messages) => render_queue(messages, cx),
-        Block::Request(card) => render_request(card, view, cx),
+        Block::Request(card) => render_request(card, view, form, cx),
     }
 }
 
@@ -1009,6 +1039,7 @@ fn render_transcript_block(
 fn render_request(
     card: &RequestCard,
     view: &WeakEntity<ThreadView>,
+    form: Option<&Entity<RequestForm>>,
     cx: &mut BlockContext,
 ) -> AnyElement {
     let line_height = cx.line_height;
@@ -1016,6 +1047,7 @@ fn render_request(
     let buttons = card.choices.iter().map(|choice| {
         let view = view.clone();
         let id = choice.id.clone();
+        let submit = form.is_some() && id == "submit";
         let selector = format!("request-choice-{}", choice.id);
         div().debug_selector(move || selector).child(
             Button::new(
@@ -1024,8 +1056,15 @@ fn render_request(
             )
             .style(ButtonStyle::Outlined)
             .size(ButtonSize::Compact)
-            .on_click(move |_, _, cx| {
-                view.update(cx, |view, cx| view.answer(key, &id, cx)).ok();
+            .on_click(move |_, window, cx| {
+                view.update(cx, |view, cx| {
+                    if submit {
+                        view.submit_request(key, window, cx);
+                    } else {
+                        view.answer(key, &id, cx);
+                    }
+                })
+                .ok();
             }),
         )
     });
@@ -1063,11 +1102,30 @@ fn render_request(
                         )
                         .child(
                             div()
+                                .id(("request-title", key))
                                 .flex_1()
                                 .min_w_0()
-                                .child(Label::new(card.text.clone()).truncate()),
+                                .child(Label::new(card.text.clone()).truncate())
+                                .tooltip(ui::Tooltip::text(card.text.clone())),
                         ),
                 )
+                .children(card.details.iter().enumerate().map(|(index, detail)| {
+                    div()
+                        .id(("request-detail", index))
+                        .child(Label::new(detail.clone()).size(LabelSize::Small).truncate())
+                        .tooltip(ui::Tooltip::text(detail.clone()))
+                }))
+                .when_some(form, |card, form| {
+                    let view = view.clone();
+                    card.child(
+                        div()
+                            .on_action(move |_: &crate::SubmitRequestForm, window, cx| {
+                                view.update(cx, |view, cx| view.submit_request(key, window, cx))
+                                    .ok();
+                            })
+                            .child(form.clone()),
+                    )
+                })
                 .child(h_flex().gap_1().children(buttons)),
         )
         .into_any_element()

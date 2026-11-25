@@ -2,7 +2,9 @@
 //! the usage limit and the time the turn resumes alone, and the cards of the requests.
 
 use trama_core::Timestamp;
-use trama_runtime::{ElicitationMode, OpenRequest, PersonRequest};
+use trama_runtime::elicitation_form::{Field, fields};
+use trama_runtime::{ElicitationMode, OpenRequest, PermissionSubject, PersonRequest};
+use url::Url;
 
 /// The row of a thread whose turn waits for an answer, as the reference.
 pub const WAITING_FOR_INPUT: &str = "Waiting for input";
@@ -51,61 +53,90 @@ pub struct RequestCard {
     pub kind: &'static str,
     /// What the agent, the server or the tool asks.
     pub text: String,
+    /// The destination or command the person is being asked to approve.
+    pub details: Vec<String>,
+    pub form: Option<Vec<Field>>,
     pub choices: Vec<Choice>,
+}
+
+/// The destination must be a web page. It is shown in the card before the person opens it.
+pub(crate) fn web_page(mode: &ElicitationMode) -> Option<Url> {
+    let ElicitationMode::Url { url, .. } = mode else {
+        return None;
+    };
+    let page = Url::parse(url).ok()?;
+    (matches!(page.scheme(), "https" | "http") && page.has_host()).then_some(page)
+}
+
+fn choice(id: &str, label: &str) -> Choice {
+    Choice {
+        id: id.to_owned(),
+        label: label.to_owned(),
+    }
 }
 
 impl RequestCard {
     /// The card of the open request.
     pub fn new(open: &OpenRequest) -> Self {
-        let choice = |id: &str, label: &str| Choice {
-            id: id.to_owned(),
-            label: label.to_owned(),
+        let mut card = Self {
+            key: open.key.get(),
+            kind: NEEDS_INPUT,
+            text: String::new(),
+            details: Vec::new(),
+            form: None,
+            choices: Vec::new(),
         };
-        let question = |mode: &ElicitationMode| match mode {
-            ElicitationMode::Url { .. } => {
-                vec![choice("open", "Open"), choice("decline", "Decline")]
-            }
-            // A form waits for its fields, which the card does not ask yet.
-            ElicitationMode::Form { .. } => {
-                vec![choice("decline", "Decline"), choice("cancel", "Cancel")]
-            }
-        };
-        let (kind, text, choices) = match &open.request {
+        match &open.request {
             PersonRequest::Permission(prompt) => {
                 let request = prompt.request();
-                let text = request.description.as_ref().map_or_else(
-                    || request.title.clone(),
-                    |description| format!("{}: {description}", request.title),
-                );
-                let choices = request
+                card.kind = NEEDS_APPROVAL;
+                card.text.clone_from(&request.title);
+                card.details.extend(request.description.iter().cloned());
+                if let Some(PermissionSubject::Command { command, cwd, .. }) = &request.subject {
+                    card.details.push(format!("$ {command}"));
+                    card.details.push(cwd.display().to_string());
+                }
+                card.choices = request
                     .options
                     .iter()
                     .map(|option| choice(&option.option_id, &option.name))
                     .collect();
-                (NEEDS_APPROVAL, text, choices)
             }
-            PersonRequest::Confirmation(prompt) => (
-                NEEDS_APPROVAL,
-                prompt.question().to_owned(),
-                vec![choice("allow", "Allow Once"), choice("reject", "Reject")],
-            ),
-            PersonRequest::Elicitation(prompt) => (
-                NEEDS_INPUT,
-                prompt.request().message.clone(),
-                question(&prompt.request().mode),
-            ),
-            PersonRequest::McpElicitation(prompt) => (
-                NEEDS_INPUT,
-                format!("{}: {}", prompt.server(), prompt.message()),
-                question(prompt.mode()),
-            ),
-            _ => (NEEDS_INPUT, String::new(), Vec::new()),
-        };
-        Self {
-            key: open.key.get(),
-            kind,
-            text,
-            choices,
+            PersonRequest::Confirmation(prompt) => {
+                card.kind = NEEDS_APPROVAL;
+                prompt.question_in_english().clone_into(&mut card.text);
+                card.choices = vec![choice("allow", "Allow Once"), choice("reject", "Reject")];
+            }
+            PersonRequest::Elicitation(prompt) => {
+                card.text.clone_from(&prompt.request().message);
+                card.question(&prompt.request().mode);
+            }
+            PersonRequest::McpElicitation(prompt) => {
+                card.text = format!("{}: {}", prompt.server(), prompt.message());
+                card.question(prompt.mode());
+            }
+            _ => {}
         }
+        card
+    }
+
+    fn question(&mut self, mode: &ElicitationMode) {
+        match mode {
+            ElicitationMode::Url { .. } => {
+                if let Some(page) = web_page(mode) {
+                    self.details.push(page.origin().ascii_serialization());
+                    self.choices.push(choice("open", "Open"));
+                } else {
+                    self.details
+                        .push("The link is not a valid web address.".to_owned());
+                }
+            }
+            ElicitationMode::Form { schema } => {
+                self.form = Some(fields(schema));
+                self.choices.push(choice("submit", "Submit"));
+                self.choices.push(choice("cancel", "Cancel"));
+            }
+        }
+        self.choices.push(choice("decline", "Decline"));
     }
 }
