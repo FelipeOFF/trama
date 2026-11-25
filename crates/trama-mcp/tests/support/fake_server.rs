@@ -185,18 +185,11 @@ impl ServerHandler for Fake {
         info
     }
 
-    async fn discover(&self, _: RequestContext<RoleServer>) -> Result<DiscoverResult, ErrorData> {
-        if self.script.legacy {
-            return Err(ErrorData::new(
-                ErrorCode::METHOD_NOT_FOUND,
-                "Method not found",
-                None,
-            ));
-        }
-        Ok(DiscoverResult::from_server_info(
-            ProtocolVersion::KNOWN_VERSIONS.to_vec(),
-            self.get_info(),
-        ))
+    fn discover(
+        &self,
+        _: RequestContext<RoleServer>,
+    ) -> impl Future<Output = Result<DiscoverResult, ErrorData>> + Send + '_ {
+        std::future::ready(self.discovered())
     }
 
     async fn list_tools(
@@ -265,11 +258,67 @@ impl ServerHandler for Fake {
         Ok(CallToolResponse::Complete(result))
     }
 
-    async fn list_resources(
+    fn list_resources(
         &self,
         _: Option<PaginatedRequestParams>,
         _: RequestContext<RoleServer>,
-    ) -> Result<ListResourcesResult, ErrorData> {
+    ) -> impl Future<Output = Result<ListResourcesResult, ErrorData>> + Send + '_ {
+        std::future::ready(Ok(self.listed_resources()))
+    }
+
+    fn read_resource(
+        &self,
+        request: ReadResourceRequestParams,
+        _: RequestContext<RoleServer>,
+    ) -> impl Future<Output = Result<ReadResourceResponse, ErrorData>> + Send + '_ {
+        std::future::ready(self.resource(request))
+    }
+
+    fn list_prompts(
+        &self,
+        _: Option<PaginatedRequestParams>,
+        _: RequestContext<RoleServer>,
+    ) -> impl Future<Output = Result<ListPromptsResult, ErrorData>> + Send + '_ {
+        std::future::ready(self.listed_prompts())
+    }
+
+    fn get_prompt(
+        &self,
+        request: GetPromptRequestParams,
+        _: RequestContext<RoleServer>,
+    ) -> impl Future<Output = Result<GetPromptResponse, ErrorData>> + Send + '_ {
+        std::future::ready(self.prompt(request))
+    }
+
+    async fn on_cancelled(
+        &self,
+        notification: CancelledNotificationParam,
+        _: NotificationContext<RoleServer>,
+    ) {
+        record(
+            &self.dir.join("cancelled.jsonl"),
+            &json!({"reason": notification.reason}),
+        );
+    }
+}
+
+/// The handlers that answer without waiting; the trait methods hand them over as ready futures.
+impl Fake {
+    fn discovered(&self) -> Result<DiscoverResult, ErrorData> {
+        if self.script.legacy {
+            return Err(ErrorData::new(
+                ErrorCode::METHOD_NOT_FOUND,
+                "Method not found",
+                None,
+            ));
+        }
+        Ok(DiscoverResult::from_server_info(
+            ProtocolVersion::KNOWN_VERSIONS.to_vec(),
+            self.get_info(),
+        ))
+    }
+
+    fn listed_resources(&self) -> ListResourcesResult {
         let resources = self
             .resources()
             .iter()
@@ -280,13 +329,12 @@ impl ServerHandler for Fake {
                 listed
             })
             .collect();
-        Ok(ListResourcesResult::with_all_items(resources))
+        ListResourcesResult::with_all_items(resources)
     }
 
-    async fn read_resource(
+    fn resource(
         &self,
         request: ReadResourceRequestParams,
-        _: RequestContext<RoleServer>,
     ) -> Result<ReadResourceResponse, ErrorData> {
         record(&self.dir.join("reads.jsonl"), &json!({"uri": request.uri}));
         let Some(resource) = self
@@ -317,11 +365,7 @@ impl ServerHandler for Fake {
         Ok(ReadResourceResult::new(vec![contents]).into())
     }
 
-    async fn list_prompts(
-        &self,
-        _: Option<PaginatedRequestParams>,
-        _: RequestContext<RoleServer>,
-    ) -> Result<ListPromptsResult, ErrorData> {
+    fn listed_prompts(&self) -> Result<ListPromptsResult, ErrorData> {
         let prompts = self
             .prompts()
             .iter()
@@ -338,11 +382,7 @@ impl ServerHandler for Fake {
         Ok(ListPromptsResult::with_all_items(prompts))
     }
 
-    async fn get_prompt(
-        &self,
-        request: GetPromptRequestParams,
-        _: RequestContext<RoleServer>,
-    ) -> Result<GetPromptResponse, ErrorData> {
+    fn prompt(&self, request: GetPromptRequestParams) -> Result<GetPromptResponse, ErrorData> {
         let arguments = request.arguments.clone().unwrap_or_default();
         record(
             &self.dir.join("prompts.jsonl"),
@@ -361,19 +401,6 @@ impl ServerHandler for Fake {
         Ok(GetPromptResponse::Complete(GetPromptResult::new(messages)))
     }
 
-    async fn on_cancelled(
-        &self,
-        notification: CancelledNotificationParam,
-        _: NotificationContext<RoleServer>,
-    ) {
-        record(
-            &self.dir.join("cancelled.jsonl"),
-            &json!({"reason": notification.reason}),
-        );
-    }
-}
-
-impl Fake {
     fn resources(&self) -> &[ScriptedResource] {
         self.script.resources.as_deref().unwrap_or_default()
     }

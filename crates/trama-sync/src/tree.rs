@@ -65,19 +65,14 @@ impl Heads {
 
     /// Lê os heads gravados por [`Heads::to_bytes`].
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, SyncError> {
-        if !bytes.len().is_multiple_of(32) {
+        let (hashes, rest) = bytes.as_chunks::<32>();
+        if !rest.is_empty() {
             return Err(SyncError::Document(format!(
                 "os heads têm {} bytes, que não é múltiplo de 32",
                 bytes.len()
             )));
         }
-        let hashes = bytes
-            .chunks_exact(32)
-            .map(|chunk| {
-                ChangeHash::try_from(chunk).map_err(|error| SyncError::Document(error.to_string()))
-            })
-            .collect::<Result<_, _>>()?;
-        Ok(Self::new(hashes))
+        Ok(Self::new(hashes.iter().copied().map(ChangeHash).collect()))
     }
 
     /// Os heads das duas linhas do tempo juntos: o estado que vê as mudanças de ambas. Os que são

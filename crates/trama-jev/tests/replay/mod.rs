@@ -586,7 +586,18 @@ struct ScriptedAsker {
 }
 
 impl JevAsker for ScriptedAsker {
-    async fn ask(
+    fn ask(
+        &self,
+        state: &CompactionState,
+        questions: &JevQuestions,
+    ) -> impl Future<Output = Result<JevResponse, JevError>> + Send {
+        std::future::ready(self.answer(state, questions))
+    }
+}
+
+impl ScriptedAsker {
+    /// Records the request and answers it from the script, without waiting on anything.
+    fn answer(
         &self,
         state: &CompactionState,
         questions: &JevQuestions,
@@ -670,7 +681,17 @@ impl FakeFetch {
 }
 
 impl Transport for &FakeFetch {
-    async fn send(&self, request: &JevRequest) -> Result<TransportResponse, JevError> {
+    fn send(
+        &self,
+        request: &JevRequest,
+    ) -> impl Future<Output = Result<TransportResponse, JevError>> + Send {
+        std::future::ready(self.record(request))
+    }
+}
+
+impl FakeFetch {
+    /// Records the request and answers it from the script, without waiting on anything.
+    fn record(&self, request: &JevRequest) -> Result<TransportResponse, JevError> {
         let count = {
             let mut seen = self
                 .seen

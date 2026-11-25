@@ -512,7 +512,7 @@ async fn a_connection_left_unused_for_900_seconds_is_closed_and_not_reused() {
     collect(ask_in(&provider, thread, "Oi")).await;
     pass(Duration::from_secs(899)).await;
     collect(ask_in(&provider, thread, "Oi")).await;
-    pass(Duration::from_secs(900)).await;
+    pass(Duration::from_mins(15)).await;
     let events = collect(ask_in(&provider, thread, "Oi")).await;
 
     assert_eq!(events, short_events("resp_3", "Oi!"));
@@ -533,7 +533,7 @@ async fn the_expired_connection_of_a_thread_that_went_quiet_is_closed_by_the_nex
     let provider = websocket_provider(&server);
 
     collect(ask_in(&provider, ThreadId::new(), "Oi")).await;
-    pass(Duration::from_secs(900)).await;
+    pass(Duration::from_mins(15)).await;
     collect(ask_in(&provider, ThreadId::new(), "Oi")).await;
 
     let closed = || server.heard().contains(&(0, Heard::Closed));

@@ -14,7 +14,7 @@ use trama_fuzzy::PathIndex;
 
 /// Quanto o índice vale quando o `initialize` não diz: o padrão de
 /// `environments.<nome>.file_index_refresh`.
-pub const REFRESH: Duration = Duration::from_secs(5 * 60);
+pub const REFRESH: Duration = Duration::from_mins(5);
 
 /// O índice de uma sessão.
 #[derive(Debug)]

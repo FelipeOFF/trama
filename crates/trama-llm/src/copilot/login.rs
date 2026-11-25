@@ -32,7 +32,7 @@ const SCOPE: &str = "read:user offline_access";
 const TOKEN_PATH: &str = "/login/oauth/access_token";
 
 /// O maior prazo do código de dispositivo, mesmo que o GitHub dê mais.
-const MAX_CODE_LIFETIME: Duration = Duration::from_secs(900);
+const MAX_CODE_LIFETIME: Duration = Duration::from_mins(15);
 
 const PROVIDER: ProviderId = ProviderId::Copilot;
 

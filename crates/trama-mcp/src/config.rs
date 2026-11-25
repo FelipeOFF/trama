@@ -62,8 +62,8 @@ impl Default for Timeouts {
         Self {
             connect: Some(Duration::from_secs(30)),
             request: Some(Duration::from_secs(60)),
-            stdio_idle: Some(Duration::from_secs(30 * 60)),
-            http_idle: Some(Duration::from_secs(5 * 60)),
+            stdio_idle: Some(Duration::from_mins(30)),
+            http_idle: Some(Duration::from_mins(5)),
             max_reconnects: 5,
         }
     }

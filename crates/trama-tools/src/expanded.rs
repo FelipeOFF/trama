@@ -118,6 +118,10 @@ fn block(hit: &Hit, source: &Source) -> String {
 
 /// Os trechos de `start..=end` que mostram a linha `line`: o começo, quando ela está nele; senão,
 /// as três primeiras linhas e as vizinhas dela.
+#[allow(
+    clippy::single_range_in_vec_init,
+    reason = "False positive: the function returns a list of ranges, and this branch has only one."
+)]
 fn window(start: usize, end: usize, line: usize) -> Vec<RangeInclusive<usize>> {
     if line < start + NODE_HEAD {
         vec![start..=end.min(start + NODE_HEAD - 1)]

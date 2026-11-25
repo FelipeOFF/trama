@@ -1105,14 +1105,12 @@ async fn without_an_ssh_environment_the_turn_has_no_ssh_config_and_each_containe
         "{prompt}"
     );
     let state = scene.env.instance().join("ssh");
-    let configs = fs::read_dir(&state)
-        .map(|entries| {
-            entries
-                .filter_map(Result::ok)
-                .filter(|entry| entry.file_name().to_string_lossy().starts_with("turn-"))
-                .count()
-        })
-        .unwrap_or(0);
+    let configs = fs::read_dir(&state).map_or(0, |entries| {
+        entries
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_name().to_string_lossy().starts_with("turn-"))
+            .count()
+    });
     assert_eq!(configs, 0);
 }
 
