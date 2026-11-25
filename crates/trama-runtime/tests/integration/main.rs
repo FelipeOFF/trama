@@ -10,6 +10,7 @@ mod acp_agents_overlay;
 mod acp_environments;
 mod acp_request_redaction;
 mod agent_usage;
+mod app_socket;
 mod auth;
 mod auxiliary_usage;
 mod cache_aware_compaction;

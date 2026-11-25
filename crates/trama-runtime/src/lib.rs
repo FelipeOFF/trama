@@ -158,6 +158,7 @@ mod instance;
 mod instance_events;
 mod instruction_hooks;
 mod instructions;
+pub mod ipc;
 mod isolation;
 mod lease;
 mod machine;

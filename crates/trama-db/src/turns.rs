@@ -35,7 +35,7 @@ pub struct Transcript {
 }
 
 /// Um turno, as suas mensagens e os marcadores das compactações feitas nele, em ordem.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TurnRecord {
     pub turn: Turn,
     /// As mensagens do turno, pela posição.

@@ -10,6 +10,7 @@ use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use agent_client_protocol::v2::{self, schema};
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use tokio::task::{AbortHandle, JoinSet};
 use trama_core::external::ToolCallPatch;
@@ -17,7 +18,7 @@ use trama_core::external::ToolCallPatch;
 use crate::updates;
 
 /// O id de um pedido do agente, como veio no fio. É único entre os pedidos abertos do agente.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum RequestId {
     Number(i64),
     Text(String),
@@ -43,7 +44,7 @@ impl From<&schema::RequestId> for RequestId {
 
 /// Um pedido de permissão do agente. As opções são as que o agente oferece; não há política
 /// automática, e o "sempre" fica com o agente (G12).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PermissionRequest {
     pub id: RequestId,
     /// A sessão que pede: a do turno ou a de um subagente dela.
@@ -58,7 +59,7 @@ pub struct PermissionRequest {
 }
 
 /// Sobre o que é um pedido de permissão.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PermissionSubject {
     /// Uma tool call, com os campos que o agente mandou junto do pedido.
     ToolCall(ToolCallPatch),
@@ -73,7 +74,7 @@ pub enum PermissionSubject {
 }
 
 /// Uma opção de um pedido de permissão.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PermissionOption {
     /// O id que volta ao agente quando a pessoa escolhe a opção.
     pub option_id: String,
@@ -82,7 +83,7 @@ pub struct PermissionOption {
 }
 
 /// O tipo de uma opção de permissão.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum PermissionKind {
     AllowOnce,
     AllowAlways,
@@ -93,7 +94,7 @@ pub enum PermissionKind {
 }
 
 /// A resposta de quem chama a um pedido de permissão.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PermissionAnswer {
     /// A opção escolhida, pelo id.
     Selected(String),
@@ -102,7 +103,7 @@ pub enum PermissionAnswer {
 }
 
 /// Uma pergunta estruturada do agente no meio do turno (G13).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ElicitationRequest {
     pub id: RequestId,
     /// A sessão que pergunta: a do turno ou a de um subagente dela.
@@ -115,7 +116,7 @@ pub struct ElicitationRequest {
 }
 
 /// Como a pessoa responde a uma elicitation.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ElicitationMode {
     /// Um formulário, com o JSON Schema dos campos.
     Form { schema: Value },
@@ -125,7 +126,7 @@ pub enum ElicitationMode {
 }
 
 /// A resposta de quem chama a uma elicitation.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ElicitationAnswer {
     /// A pessoa respondeu: os campos do formulário, ou nada numa url.
     Accept(Option<Map<String, Value>>),

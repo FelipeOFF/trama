@@ -8,6 +8,7 @@ mod common;
 
 mod anthropic_real;
 mod antigravity_real;
+mod app_socket;
 mod auth;
 mod cache_break;
 mod checkout_threads;

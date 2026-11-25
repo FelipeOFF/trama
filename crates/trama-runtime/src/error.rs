@@ -61,6 +61,13 @@ pub enum RuntimeError {
     /// O runtime parou antes de terminar a operação, como a thread do banco que caiu.
     #[error("o runtime parou antes de terminar a operação")]
     Stopped,
+    /// The Trama app refused or failed what it was asked over its socket (#139), or went away
+    /// before the end; the text is the app's.
+    #[error("{message}")]
+    App {
+        message: String,
+        kind: crate::ipc::ErrorKind,
+    },
     /// As settings da instância ou do workspace não puderam ser lidas.
     #[error(transparent)]
     Settings(#[from] SettingsError),
@@ -212,6 +219,10 @@ impl RuntimeError {
                 | Self::Environments(_)
                 | Self::UnknownEnvironment { .. }
                 | Self::Settings(SettingsError::Malformed { .. } | SettingsError::Invalid { .. })
+                | Self::App {
+                    kind: crate::ipc::ErrorKind::Usage,
+                    ..
+                }
         )
     }
 }

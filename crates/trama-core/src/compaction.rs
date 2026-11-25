@@ -125,7 +125,8 @@ impl Evolving for CompactionContent {
 }
 
 /// Como uma compactação foi feita.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum CompactionMethod {
     /// O resumo escrito pelo modelo, nos providers sem compactação nativa.
     Summary,
@@ -153,7 +154,7 @@ impl CompactionMethod {
 ///
 /// Os requests seguintes trocam as mensagens da thread até [`Compaction::through`], inclusive,
 /// pelo [`Compaction::content`], que também pode cobrir o começo da resposta seguinte.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Compaction {
     pub id: CompactionId,
     pub thread_id: ThreadId,

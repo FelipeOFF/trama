@@ -18,7 +18,7 @@ use crate::settings::Rejected;
 use crate::{ElicitationPrompt, McpElicitationPrompt, ModelSpec, PermissionPrompt, RuntimeError};
 
 /// O que a pessoa manda a uma thread: os blocos e, quando ela escolhe, o modelo do turno.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Prompt {
     content: Vec<ContentBlock>,
     model: Option<ModelSpec>,

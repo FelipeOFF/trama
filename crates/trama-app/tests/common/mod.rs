@@ -285,6 +285,11 @@ impl Env {
         self.summary(thread).unread
     }
 
+    /// The options of the test runtimes, for another host on the same instance.
+    pub fn options(&self) -> Options {
+        options(&self.server, &self.dir, &self.keys, self.agent.clone())
+    }
+
     /// Another runtime on the same instance, as another process's.
     pub fn other_runtime(&self) -> Runtime {
         self.other_runtime_with(|options| options)

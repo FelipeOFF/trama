@@ -16,7 +16,7 @@
 //!
 //! Fora de uma rodada, ninguém responde, e a pergunta vai como `decline`.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 
 use serde_json::{Map, Value};
 use tokio::sync::{mpsc, oneshot};
@@ -29,6 +29,7 @@ use trama_mcp::{Elicitation, ElicitationKind, ElicitationReply, Elicited, Elicit
 use crate::TurnEvent;
 use crate::hook_mcp::HookMcp;
 use crate::hooks::Hooks;
+use crate::ipc::{Answer, Remote, Waiting};
 use crate::round::TurnContext;
 
 /// O `notification_type` do `Notification` de uma elicitation de formulário (I37).
@@ -43,7 +44,8 @@ pub struct McpElicitationPrompt {
     server: String,
     message: String,
     mode: ElicitationMode,
-    reply: Arc<Waiting>,
+    /// A resposta que a pergunta ainda espera; o último clone que sai responde `decline`.
+    reply: Arc<Waiting<ElicitationAnswer>>,
     /// Fires on the answer, for the runtime that keeps the question open (#138).
     settled: CancellationToken,
 }
@@ -71,19 +73,33 @@ impl McpElicitationPrompt {
 
     /// Se a pergunta ainda espera uma resposta.
     pub fn is_pending(&self) -> bool {
-        self.reply
-            .lock()
-            .as_ref()
-            .is_some_and(|sender| !sender.is_closed())
+        self.reply.is_pending()
+    }
+
+    /// The question of the app's turn, as a client of its socket rebuilds it (#139): the answer
+    /// goes to the app.
+    pub(crate) fn remote(
+        server: String,
+        message: String,
+        mode: ElicitationMode,
+        remote: Remote,
+    ) -> Self {
+        Self {
+            server,
+            message,
+            mode,
+            reply: Arc::new(Waiting::app(
+                remote,
+                |answer| Answer::Elicitation { answer },
+                || ElicitationAnswer::Decline,
+            )),
+            settled: CancellationToken::new(),
+        }
     }
 
     /// Manda a resposta ao servidor. Devolve se a pergunta ainda esperava por ela.
     pub fn answer(&self, answer: ElicitationAnswer) -> bool {
-        let sent = self
-            .reply
-            .lock()
-            .take()
-            .is_some_and(|sender| sender.send(answer).is_ok());
+        let sent = self.reply.send(answer);
         if sent {
             self.settled.cancel();
         }
@@ -98,25 +114,6 @@ impl PartialEq for McpElicitationPrompt {
 }
 
 impl Eq for McpElicitationPrompt {}
-
-/// A resposta que a pergunta ainda espera; o último clone que sai responde `decline`.
-#[derive(Debug)]
-struct Waiting(Mutex<Option<oneshot::Sender<ElicitationAnswer>>>);
-
-impl Waiting {
-    fn lock(&self) -> std::sync::MutexGuard<'_, Option<oneshot::Sender<ElicitationAnswer>>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-}
-
-impl Drop for Waiting {
-    fn drop(&mut self) {
-        let sender = self.lock().take();
-        if let Some(sender) = sender {
-            let _ = sender.send(ElicitationAnswer::Decline);
-        }
-    }
-}
 
 /// Quem responde às perguntas dos servidores durante uma rodada.
 #[derive(Clone)]
@@ -177,7 +174,7 @@ impl Asking {
             server: elicitation.server.clone(),
             message: elicitation.message.clone(),
             mode: mode(&elicitation.kind),
-            reply: Arc::new(Waiting(Mutex::new(Some(sender)))),
+            reply: Arc::new(Waiting::here(sender, || ElicitationAnswer::Decline)),
             settled,
         };
         let _ = self.events.send(TurnEvent::McpElicitation(prompt));

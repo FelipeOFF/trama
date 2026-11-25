@@ -5,6 +5,9 @@
 //! through its [`TurnHandle`], the turn's only reader: a task on the runtime's tokio runtime reads
 //! the events and passes them to the store, which turns them into the live pieces of the turn.
 //! When the turn ends, the store reads the transcript again and drops the live pieces.
+//!
+//! A turn the app runs for the CLI, through the instance's socket (#139), is followed the same
+//! way, through the socket's [`Watch`] of the thread: from its first event, as it comes.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
@@ -16,6 +19,7 @@ use tokio::sync::{broadcast::error::RecvError, mpsc};
 use trama_core::{
     ContentBlock, MessageId, QueuedMessage, Role, ThreadId, Timestamp, TurnId, TurnState, external,
 };
+use trama_runtime::ipc::Watch;
 use trama_runtime::{
     ElicitationAnswer, ElicitationMode, InstanceEvent, OpenRequest, PermissionAnswer,
     PersonRequest, Prompt, RuntimeError, Sent, TurnCancellation, TurnEvent, TurnHandle, TurnRecord,
@@ -201,6 +205,7 @@ impl ThreadStore {
         this.reload_requests();
         this.reload(cx);
         this.load_place(cx);
+        this.attach(cx);
         this
     }
 
@@ -392,14 +397,41 @@ impl ThreadStore {
 
     /// Follows the turn of the handle, in place of any the store followed before.
     fn follow(&mut self, handle: TurnHandle, prompt: String, cx: &mut Context<Self>) {
+        let (forward, forwarded) = mpsc::unbounded_channel();
+        let (turn, cancellation) = (handle.turn(), handle.cancellation());
+        drop(self.host.spawn(read_turn(handle, forward)));
+        self.follow_forwarded(turn, cancellation, vec![Piece::User(prompt)], forwarded, cx);
+    }
+
+    /// Follows the turn the app runs in the thread for a client of the socket (#139), when the
+    /// store follows no turn of its own.
+    fn attach(&mut self, cx: &mut Context<Self>) {
+        if self.is_running() {
+            return;
+        }
+        let Some(watch) = self.host.watch(self.thread) else {
+            return;
+        };
+        let (forward, forwarded) = mpsc::unbounded_channel();
+        let (turn, cancellation) = (watch.turn, watch.cancellation.clone());
+        drop(self.host.spawn(read_watch(watch, forward)));
+        // The recorded turn holds the client's prompt.
+        self.follow_forwarded(turn, cancellation, Vec::new(), forwarded, cx);
+    }
+
+    fn follow_forwarded(
+        &mut self,
+        turn: TurnId,
+        cancellation: TurnCancellation,
+        prompt: Vec<Piece>,
+        mut forwarded: mpsc::UnboundedReceiver<Forward>,
+        cx: &mut Context<Self>,
+    ) {
         self.generation += 1;
         let generation = self.generation;
         self.error = None;
-        self.live
-            .push(Live::new(handle.turn(), vec![Piece::User(prompt)]));
-        let (forward, mut forwarded) = mpsc::unbounded_channel();
-        self.cancel = Some(handle.cancellation());
-        drop(self.host.spawn(read_turn(handle, forward)));
+        self.live.push(Live::new(turn, prompt));
+        self.cancel = Some(cancellation);
         cx.spawn(async move |this, cx| {
             while let Some(forwarded) = forwarded.recv().await {
                 let ended = matches!(forwarded, Forward::Ended);
@@ -551,6 +583,7 @@ impl ThreadStore {
                     }
                     if matches!(change, Change::Transcript | Change::Both) {
                         this.reload(cx);
+                        this.attach(cx);
                     }
                 });
                 if updated.is_err() {
@@ -651,6 +684,16 @@ async fn read_turn(mut handle: TurnHandle, forward: mpsc::UnboundedSender<Forwar
     }
     if let Err(error) = handle.outcome().await {
         tracing::warn!(%error, "the turn ended with an error");
+    }
+    let _ = forward.send(Forward::Ended);
+}
+
+/// Reads the events of the socket's turn in order, then signals that it ended.
+async fn read_watch(mut watch: Watch, forward: mpsc::UnboundedSender<Forward>) {
+    while let Some(event) = watch.events.recv().await {
+        if forward.send(Forward::Event(Box::new(event))).is_err() {
+            return;
+        }
     }
     let _ = forward.send(Forward::Ended);
 }

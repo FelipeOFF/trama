@@ -28,7 +28,8 @@ sysinfo.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
 # O `io-std` é o stdio do servidor MCP `trama-env` (J37).
-tokio = { workspace = true, features = ["io-std", "io-util", "macros", "process", "rt", "sync", "time"] }
+# The `net` is the app's socket (#139).
+tokio = { workspace = true, features = ["io-std", "io-util", "macros", "net", "process", "rt", "sync", "time"] }
 tracing.workspace = true
 trama-acp.workspace = true
 trama-core.workspace = true

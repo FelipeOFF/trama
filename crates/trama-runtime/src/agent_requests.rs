@@ -13,6 +13,8 @@ use trama_acp::{
 };
 use trama_llm::CancellationToken;
 
+use crate::ipc::{Answer, Remote};
+
 /// Um pedido de permissão do agente, à espera da escolha de quem lê o turno.
 #[derive(Debug, Clone)]
 pub struct PermissionPrompt {
@@ -22,7 +24,18 @@ pub struct PermissionPrompt {
 
 impl PermissionPrompt {
     pub(crate) fn new(request: PermissionRequest, replies: Replies) -> Self {
-        let pending = Pending::new(request.id.clone(), replies, Kind::Permission);
+        let pending = Pending::new(
+            request.id.clone(),
+            Responder::Agent(replies),
+            Kind::Permission,
+        );
+        Self { request, pending }
+    }
+
+    /// The request of the app's turn, as a client of its socket rebuilds it (#139): the answer
+    /// goes to the app.
+    pub(crate) fn remote(request: PermissionRequest, remote: Remote) -> Self {
+        let pending = Pending::new(request.id.clone(), Responder::App(remote), Kind::Permission);
         Self { request, pending }
     }
 
@@ -33,7 +46,7 @@ impl PermissionPrompt {
 
     /// Se esta ocorrência do pedido ainda espera uma resposta.
     pub fn is_pending(&self) -> bool {
-        self.pending.replies.is_pending(&self.request.id)
+        self.pending.is_pending()
     }
 
     /// What fires when the request gets its answer, from any clone.
@@ -43,8 +56,11 @@ impl PermissionPrompt {
 
     /// Responde ao agente. Uma opção que ele não ofereceu é recusada, e o pedido segue aberto.
     pub fn answer(&self, answer: PermissionAnswer) -> Result<(), ReplyError> {
-        self.pending
-            .answered(self.pending.replies.permission(&self.request.id, answer))
+        let reply = match &self.pending.responder {
+            Responder::Agent(replies) => replies.permission(&self.request.id, answer),
+            Responder::App(remote) => self.pending.to_app(remote, Answer::Permission { answer }),
+        };
+        self.pending.answered(reply)
     }
 }
 
@@ -65,7 +81,22 @@ pub struct ElicitationPrompt {
 
 impl ElicitationPrompt {
     pub(crate) fn new(request: ElicitationRequest, replies: Replies) -> Self {
-        let pending = Pending::new(request.id.clone(), replies, Kind::Elicitation);
+        let pending = Pending::new(
+            request.id.clone(),
+            Responder::Agent(replies),
+            Kind::Elicitation,
+        );
+        Self { request, pending }
+    }
+
+    /// The question of the app's turn, as a client of its socket rebuilds it (#139): the answer
+    /// goes to the app.
+    pub(crate) fn remote(request: ElicitationRequest, remote: Remote) -> Self {
+        let pending = Pending::new(
+            request.id.clone(),
+            Responder::App(remote),
+            Kind::Elicitation,
+        );
         Self { request, pending }
     }
 
@@ -76,7 +107,7 @@ impl ElicitationPrompt {
 
     /// Se esta ocorrência do pedido ainda espera uma resposta.
     pub fn is_pending(&self) -> bool {
-        self.pending.replies.is_pending(&self.request.id)
+        self.pending.is_pending()
     }
 
     /// What fires when the question gets its answer, from any clone.
@@ -86,8 +117,11 @@ impl ElicitationPrompt {
 
     /// Responde ao agente.
     pub fn answer(&self, answer: ElicitationAnswer) -> Result<(), ReplyError> {
-        self.pending
-            .answered(self.pending.replies.elicitation(&self.request.id, answer))
+        let reply = match &self.pending.responder {
+            Responder::Agent(replies) => replies.elicitation(&self.request.id, answer),
+            Responder::App(remote) => self.pending.to_app(remote, Answer::Elicitation { answer }),
+        };
+        self.pending.answered(reply)
     }
 }
 
@@ -98,6 +132,16 @@ impl PartialEq for ElicitationPrompt {
 }
 
 impl Eq for ElicitationPrompt {}
+
+/// Who gets the answer of a request.
+#[derive(Debug)]
+enum Responder {
+    /// The agent of a turn this process runs.
+    Agent(Replies),
+    /// The app that runs the turn, over its socket (#139). A request dropped without an answer
+    /// stays open there.
+    App(Remote),
+}
 
 #[derive(Debug, Clone, Copy)]
 enum Kind {
@@ -110,7 +154,7 @@ enum Kind {
 #[derive(Debug)]
 struct Pending {
     id: RequestId,
-    replies: Replies,
+    responder: Responder,
     kind: Kind,
     answered: AtomicBool,
     /// Fires on the answer, for the runtime that keeps the request open (#138).
@@ -118,14 +162,34 @@ struct Pending {
 }
 
 impl Pending {
-    fn new(id: RequestId, replies: Replies, kind: Kind) -> Arc<Self> {
+    fn new(id: RequestId, responder: Responder, kind: Kind) -> Arc<Self> {
         Arc::new(Self {
             id,
-            replies,
+            responder,
             kind,
             answered: AtomicBool::new(false),
             settled: CancellationToken::new(),
         })
+    }
+
+    fn is_pending(&self) -> bool {
+        match &self.responder {
+            Responder::Agent(replies) => replies.is_pending(&self.id),
+            Responder::App(_) => !self.answered.load(Ordering::Acquire),
+        }
+    }
+
+    /// Sends the answer to the app, unless the request has one already or the connection fell.
+    fn to_app(&self, remote: &Remote, answer: Answer) -> Result<(), ReplyError> {
+        let id = self.id.clone();
+        if self.answered.load(Ordering::Acquire) {
+            return Err(ReplyError::NotPending { id });
+        }
+        if remote.send(answer) {
+            Ok(())
+        } else {
+            Err(ReplyError::Disconnected { id })
+        }
     }
 
     fn answered(&self, reply: Result<(), ReplyError>) -> Result<(), ReplyError> {
@@ -139,17 +203,16 @@ impl Pending {
 
 impl Drop for Pending {
     fn drop(&mut self) {
+        let Responder::Agent(replies) = &self.responder else {
+            return;
+        };
         if self.answered.load(Ordering::Acquire) {
             return;
         }
         // Um pedido que o turno já interrompeu não está mais aberto; não há o que responder.
         let _ = match self.kind {
-            Kind::Permission => self
-                .replies
-                .permission(&self.id, PermissionAnswer::Dismissed),
-            Kind::Elicitation => self
-                .replies
-                .elicitation(&self.id, ElicitationAnswer::Cancel),
+            Kind::Permission => replies.permission(&self.id, PermissionAnswer::Dismissed),
+            Kind::Elicitation => replies.elicitation(&self.id, ElicitationAnswer::Cancel),
         };
     }
 }

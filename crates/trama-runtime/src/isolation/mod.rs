@@ -54,7 +54,7 @@ pub const PERMISSIONS_ALLOW_SETTING: &str = "permissions.allow";
 const DISK_MIN_SETTING: &str = "machine.disk_min_free_gib";
 
 /// Onde uma thread nova trabalha.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum CheckoutMode {
     /// Direto na pasta do checkout.

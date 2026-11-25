@@ -12,7 +12,8 @@ use crate::{CacheEvent, HookNotice, MachineLoad, SettingsChange};
 use crate::{MessageId, ThreadId, Timestamp, TurnId};
 
 /// Quem fala numa mensagem.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Role {
     /// Instrução de sistema.
     System,
@@ -252,7 +253,7 @@ fn admit_machine_blocks(value: Value) -> Result<Value, String> {
 }
 
 /// Um item do transcript dentro de um turno.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Message {
     pub id: MessageId,
     pub thread_id: ThreadId,

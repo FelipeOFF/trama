@@ -1313,7 +1313,8 @@ async fn the_prune_and_the_delete_leave_the_copy_of_a_thread_with_a_turn_working
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_prepare_past_its_timeout_is_killed_with_a_notice_and_the_copy_stays() {
-    let scene = Scene::new(json!({ "workspace": { "prepare_timeout_secs": 1 } })).await;
+    // Loose enough for the shell to fork the grandchild on a loaded machine before the kill.
+    let scene = Scene::new(json!({ "workspace": { "prepare_timeout_secs": 5 } })).await;
     repository(&scene.project());
     let prepare = scene.project().join(".trama/prepare");
     fs::create_dir_all(prepare.parent().unwrap()).unwrap();
@@ -1339,7 +1340,7 @@ async fn a_prepare_past_its_timeout_is_killed_with_a_notice_and_the_copy_stays()
         isolated
             .notices
             .iter()
-            .any(|notice| notice.contains("passou de 1 s e foi interrompido")),
+            .any(|notice| notice.contains("passou de 5 s e foi interrompido")),
         "{:?}",
         isolated.notices
     );

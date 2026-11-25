@@ -42,7 +42,7 @@ pub struct LiveTurn {
 }
 
 /// Outra família de threads com turno aberto no mesmo checkout de um turno (K05), pela raiz.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CheckoutThread {
     /// A raiz da família.
     pub thread: ThreadId,

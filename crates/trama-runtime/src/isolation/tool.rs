@@ -3,7 +3,7 @@
 //! `permissions.allow` a lista, que é como um loop do agente mescla sem a pessoa.
 
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
@@ -13,6 +13,7 @@ use trama_llm::ToolDefinition;
 
 use super::{allowed, merge};
 use crate::TurnEvent;
+use crate::ipc::{Answer, Remote, Waiting};
 use crate::runtime::Inner;
 use crate::tools::{Tool, ToolContext, ToolFuture, ToolOutput};
 
@@ -36,26 +37,10 @@ pub struct ConfirmationPrompt {
     tool: String,
     question: String,
     english_question: Option<String>,
-    reply: Arc<Waiting>,
+    /// The answer the request still waits for: `false` when the last clone leaves without one.
+    reply: Arc<Waiting<bool>>,
     /// Fires on the answer, for the runtime that keeps the request open (#138).
     settled: trama_llm::CancellationToken,
-}
-
-#[derive(Debug)]
-struct Waiting(Mutex<Option<oneshot::Sender<bool>>>);
-
-impl Waiting {
-    fn take(&self) -> Option<oneshot::Sender<bool>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).take()
-    }
-}
-
-impl Drop for Waiting {
-    fn drop(&mut self) {
-        if let Some(sender) = self.take() {
-            let _ = sender.send(false);
-        }
-    }
 }
 
 impl ConfirmationPrompt {
@@ -67,7 +52,7 @@ impl ConfirmationPrompt {
             tool: tool.to_owned(),
             question,
             english_question: None,
-            reply: Arc::new(Waiting(Mutex::new(Some(sender)))),
+            reply: Arc::new(Waiting::here(sender, || false)),
             settled: trama_llm::CancellationToken::new(),
         };
         (prompt, receiver)
@@ -88,22 +73,35 @@ impl ConfirmationPrompt {
         self.english_question.as_deref().unwrap_or(&self.question)
     }
 
+    /// The request of the app's turn, as a client of its socket rebuilds it (#139): the answer
+    /// goes to the app.
+    pub(crate) fn remote(
+        tool: String,
+        question: String,
+        english_question: String,
+        remote: Remote,
+    ) -> Self {
+        Self {
+            tool,
+            question,
+            english_question: Some(english_question),
+            reply: Arc::new(Waiting::app(
+                remote,
+                |allow| Answer::Confirmation { allow },
+                || false,
+            )),
+            settled: trama_llm::CancellationToken::new(),
+        }
+    }
+
     /// Se o pedido ainda espera uma resposta.
     pub fn is_pending(&self) -> bool {
-        self.reply
-            .0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .as_ref()
-            .is_some_and(|sender| !sender.is_closed())
+        self.reply.is_pending()
     }
 
     /// Responde: `true` deixa a tool rodar. Devolve se o pedido ainda esperava a resposta.
     pub fn answer(&self, allow: bool) -> bool {
-        let sent = self
-            .reply
-            .take()
-            .is_some_and(|sender| sender.send(allow).is_ok());
+        let sent = self.reply.send(allow);
         if sent {
             self.settled.cancel();
         }

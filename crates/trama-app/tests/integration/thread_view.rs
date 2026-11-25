@@ -481,20 +481,15 @@ fn a_thread_that_refuses_the_message_says_why(cx: &mut TestAppContext) {
     let thread = env.answered("Check the build");
     let (window, cx) = env.open(cx);
     let view = open_thread(&window, thread, cx);
-    let mut db = trama_db::Db::open(
-        &env.runtime().instance().database(),
-        trama_core::SystemClock,
-    )
-    .unwrap();
-    let version = db.thread(thread).unwrap().mutation_version;
-    db.set_archived(thread, true, version).unwrap();
 
-    cx.simulate_input("Again");
+    // A forced reference to an environment that does not exist refuses the prompt, and the
+    // thread stays in the sidebar, so its view stays open.
+    cx.simulate_input("Again on @env:nowhere");
     cx.simulate_keystrokes(trama_app::composer_settings::send_keys());
 
     until(cx, |cx| shows(cx, "thread-error".to_owned()));
     assert!(view.read_with(cx, |view, cx| view.store().read(cx).error().is_some()));
-    assert_eq!(draft(&view, cx), "Again");
+    assert_eq!(draft(&view, cx), "Again on @env:nowhere");
     assert!(!running(&view, cx));
 }
 
