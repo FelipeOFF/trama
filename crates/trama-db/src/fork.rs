@@ -10,7 +10,7 @@ use trama_core::{CheckoutId, CompactionId, MessageId, Thread, ThreadId, Timestam
 
 use crate::threads::load_thread;
 use crate::turns::ensure_accepts_prompt;
-use crate::{Db, DbError, batch};
+use crate::{Db, DbError, Isolation, batch};
 
 /// What the person forked the thread for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,15 +55,17 @@ impl Db {
         kind: ForkKind,
     ) -> Result<Thread, DbError> {
         self.insert_fork(origin, through, kind, false)
+            .map(|(fork, _)| fork)
     }
 
-    /// Creates a fork that cannot be listed or prompted until its isolation is recorded.
+    /// Creates a fork hidden until its isolation is recorded and reads the parent's isolation
+    /// in the same snapshot as the transcript.
     pub fn stage_fork(
         &mut self,
         origin: ThreadId,
         through: Option<MessageId>,
         kind: ForkKind,
-    ) -> Result<Thread, DbError> {
+    ) -> Result<(Thread, Option<Isolation>), DbError> {
         self.insert_fork(origin, through, kind, true)
     }
 
@@ -73,7 +75,7 @@ impl Db {
         through: Option<MessageId>,
         kind: ForkKind,
         pending: bool,
-    ) -> Result<Thread, DbError> {
+    ) -> Result<(Thread, Option<Isolation>), DbError> {
         self.write(|tx, clock| {
             let now = clock.now();
             let source = load_thread(tx, origin)?;
@@ -88,13 +90,19 @@ impl Db {
                  FROM threads WHERE id = ?3",
                 params![fork.as_bytes(), now.as_millis(), origin.as_bytes(), pending],
             )?;
-            finish_fork(
+            let fork = finish_fork(
                 tx,
                 (origin, fork),
                 (turn_limit, seq_limit),
                 (kind, pending),
                 now,
-            )
+            )?;
+            let isolation = if pending {
+                crate::isolation::isolation_of(tx, origin)?.filter(Isolation::is_live)
+            } else {
+                None
+            };
+            Ok((fork, isolation))
         })
     }
 

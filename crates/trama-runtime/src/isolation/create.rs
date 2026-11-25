@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use serde_json::Map;
 use tokio::sync::mpsc;
-use trama_core::{CheckoutId, HookEvent, MachineResource, ThreadId, Vcs};
+use trama_core::{CheckoutId, HookEvent, MachineResource, Thread, ThreadId, Vcs};
 use trama_db::{Db, DbError, Isolation, IsolationKind, NewPiece};
 use trama_hooks::Firing;
 use trama_llm::CancellationToken;
@@ -123,24 +123,19 @@ pub async fn create(
 /// copy could not be made, with the reason in a notice.
 pub async fn fork_copy(
     inner: &Arc<Inner>,
-    fork: ThreadId,
-    parent: ThreadId,
+    fork: &Thread,
+    source: Option<Isolation>,
     events: &mpsc::UnboundedSender<TurnEvent>,
 ) -> Result<Option<Isolation>, RuntimeError> {
-    let (found, isolation) = inner
-        .db
-        .run(move |db| Ok((db.thread(parent)?, db.isolation(parent)?)))
-        .await?;
-    let isolation = isolation.filter(Isolation::is_live);
-    let origin = isolation
+    let origin = source
         .as_ref()
-        .map_or(found.checkout_id, |isolation| isolation.origin);
+        .map_or(fork.checkout_id, |isolation| isolation.origin);
     make(
         inner,
-        fork,
-        found.title.as_deref(),
+        fork.id,
+        fork.title.as_deref(),
         origin,
-        Start::Parent(isolation),
+        Start::Parent(source),
         events,
     )
     .await

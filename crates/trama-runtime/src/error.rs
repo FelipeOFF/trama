@@ -39,6 +39,9 @@ pub enum RuntimeError {
         "thread {thread} was not forked: the fork's isolated checkout was not created ({reason})"
     )]
     ForkNotIsolated { thread: ThreadId, reason: String },
+    /// The fork is ready, but its first prompt was refused.
+    #[error("o fork {fork} foi criado, mas o primeiro envio falhou: {source}")]
+    ForkPrompt { fork: ThreadId, source: Box<Self> },
     /// A thread não trabalha num checkout isolado.
     #[error("a thread {thread} não tem checkout isolado")]
     NotIsolated { thread: ThreadId },

@@ -266,6 +266,33 @@ async fn without_room_for_its_copy_the_fork_is_not_made() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_unborn_git_checkout_refuses_a_fork_without_publishing_it() {
+    let scene = Scene::new(json!({})).await;
+    let project = scene.project();
+    git(&project, &["init", "-q"]);
+    scene.server.reply(done());
+    let (origin, _) = scene.run(Prompt::text("start")).await;
+
+    let refused = scene
+        .env
+        .runtime
+        .fork_thread(origin, None)
+        .await
+        .unwrap_err();
+    assert!(matches!(refused, RuntimeError::ForkNotIsolated { thread, .. } if thread == origin));
+    let listed = scene.env.runtime.workspace_threads().await.unwrap();
+    assert_eq!(listed.iter().flat_map(|group| &group.threads).count(), 1);
+    let worktrees = git(&project, &["worktree", "list", "--porcelain"]);
+    assert_eq!(
+        worktrees
+            .lines()
+            .filter(|line| line.starts_with("worktree "))
+            .count(),
+        1
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn deleting_a_thread_takes_the_copies_of_its_forks_and_asks_before_losing_their_work() {
     let scene = Scene::new(json!({})).await;
     let project = scene.project();

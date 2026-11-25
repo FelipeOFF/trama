@@ -196,6 +196,8 @@ pub struct Forked {
     pub thread: ThreadId,
     /// The turn the fork's first prompt opened and the prompt, for the fork's store to follow.
     pub turn: Option<(TurnHandle, String)>,
+    /// The first prompt to restore, when the fork was created but the send failed.
+    pub failure: Option<(String, String)>,
 }
 
 impl std::fmt::Debug for Forked {
@@ -203,7 +205,7 @@ impl std::fmt::Debug for Forked {
         f.debug_struct("Forked")
             .field("thread", &self.thread)
             .field("turn", &self.turn.as_ref().map(|(handle, _)| handle.turn()))
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -212,6 +214,8 @@ impl std::fmt::Debug for Forked {
 pub enum ThreadStoreEvent {
     /// A fork of the thread is ready to open, in [`ThreadStore::take_fork`].
     Forked,
+    /// The origin needs to be visible to show why the fork was refused.
+    ForkFailed,
 }
 
 impl gpui::EventEmitter<ThreadStoreEvent> for ThreadStore {}
@@ -555,6 +559,7 @@ impl ThreadStore {
             Ok::<_, RuntimeError>(Forked {
                 thread: fork.id,
                 turn: None,
+                failure: None,
             })
         });
         self.await_fork(made, None, cx);
@@ -576,6 +581,7 @@ impl ThreadStore {
             Ok::<_, RuntimeError>(Forked {
                 thread: fork.id,
                 turn: sent.started().map(|handle| (handle, shown)),
+                failure: None,
             })
         });
         self.await_fork(made, Some(text), cx);
@@ -592,6 +598,7 @@ impl ThreadStore {
                 turn: sent
                     .started()
                     .map(|handle| (handle, trama_runtime::REVIEW_PROMPT.to_owned())),
+                failure: None,
             })
         });
         self.await_fork(made, None, cx);
@@ -608,7 +615,19 @@ impl ThreadStore {
             let made = made.await;
             this.update(cx, |this, cx| {
                 this.forking -= 1;
-                match flatten(made) {
+                let made = match made {
+                    Ok(Err(RuntimeError::ForkPrompt { fork, source })) => Ok(Forked {
+                        thread: fork,
+                        turn: None,
+                        failure: Some((
+                            text.clone()
+                                .unwrap_or_else(|| trama_runtime::REVIEW_PROMPT.to_owned()),
+                            source.to_string(),
+                        )),
+                    }),
+                    made => flatten(made),
+                };
+                match made {
                     Ok(forked) => {
                         this.forks.push_back(forked);
                         cx.emit(ThreadStoreEvent::Forked);
@@ -616,6 +635,7 @@ impl ThreadStore {
                     Err(error) => {
                         this.rejected.extend(text);
                         this.fail(&error, cx);
+                        cx.emit(ThreadStoreEvent::ForkFailed);
                     }
                 }
             })
@@ -633,6 +653,11 @@ impl ThreadStore {
     /// turn, in place of any the store followed.
     pub fn adopt(&mut self, handle: TurnHandle, prompt: String, cx: &mut Context<Self>) {
         self.follow(handle, prompt, cx);
+    }
+
+    pub fn restore_fork_prompt(&mut self, prompt: String, error: &str, cx: &mut Context<Self>) {
+        self.rejected.push(prompt);
+        self.fail(error, cx);
     }
 
     /// Cancels the turn shown by this store, even if its handle has already advanced.

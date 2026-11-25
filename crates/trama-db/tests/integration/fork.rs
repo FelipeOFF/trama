@@ -188,7 +188,8 @@ fn a_fork_reads_the_retained_outputs_of_its_origin_after_the_origin_changes() {
 fn a_pending_fork_cannot_be_opened_or_unarchived() {
     let mut env = env();
     let (origin, _) = env.streaming();
-    let fork = env.db.stage_fork(origin.id, None, ForkKind::Plain).unwrap();
+    let (fork, isolation) = env.db.stage_fork(origin.id, None, ForkKind::Plain).unwrap();
+    assert!(isolation.is_none());
 
     assert!(matches!(
         env.db.thread(fork.id),

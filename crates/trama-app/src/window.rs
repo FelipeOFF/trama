@@ -216,10 +216,17 @@ impl TramaWindow {
         let store = cx.new(|cx| ThreadStore::new(host, thread, cx));
         self.store_events.insert(
             thread,
-            cx.subscribe(&store, |this, store, event: &ThreadStoreEvent, cx| {
-                let ThreadStoreEvent::Forked = *event;
-                this.open_forks(&store, cx);
-            }),
+            cx.subscribe(
+                &store,
+                |this, store, event: &ThreadStoreEvent, cx| match event {
+                    ThreadStoreEvent::Forked => this.open_forks(&store, cx),
+                    ThreadStoreEvent::ForkFailed => {
+                        let thread = store.read(cx).thread();
+                        this.sidebar
+                            .update(cx, |sidebar, cx| sidebar.select(thread, cx));
+                    }
+                },
+            ),
         );
         self.stores.insert(thread, store.clone());
         store
@@ -233,6 +240,9 @@ impl TramaWindow {
             let fork = self.thread_store(thread, cx);
             if let Some((handle, prompt)) = forked.turn {
                 fork.update(cx, |fork, cx| fork.adopt(handle, prompt, cx));
+            }
+            if let Some((prompt, error)) = forked.failure {
+                fork.update(cx, |fork, cx| fork.restore_fork_prompt(prompt, &error, cx));
             }
             self.sidebar
                 .update(cx, |sidebar, cx| sidebar.open_when_listed(thread, cx));

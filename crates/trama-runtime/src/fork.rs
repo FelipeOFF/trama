@@ -14,7 +14,7 @@ use std::path::Path;
 
 use tokio::sync::mpsc;
 use trama_core::{MessageId, Thread, ThreadId};
-use trama_db::ForkKind;
+use trama_db::{ForkKind, Isolation};
 
 use crate::{InstanceEvent, Prompt, Runtime, RuntimeError, Sent, TurnEvent};
 
@@ -53,17 +53,28 @@ impl Runtime {
         prompt: Prompt,
     ) -> Result<(Thread, Sent), RuntimeError> {
         let fork = self.fork(thread, None, ForkKind::Plain).await?;
-        let sent = self.prompt_thread(fork.id, prompt).await?;
-        Ok((fork, sent))
+        self.prompt_fork(fork, prompt).await
     }
 
     /// Start Review (L32): forks the thread through its last finished turn and opens in the fork
     /// a turn that walks through the changes, with [`REVIEW_PROMPT`].
     pub async fn start_review(&self, thread: ThreadId) -> Result<(Thread, Sent), RuntimeError> {
         let fork = self.fork(thread, None, ForkKind::Review).await?;
+        self.prompt_fork(fork, Prompt::text(REVIEW_PROMPT)).await
+    }
+
+    async fn prompt_fork(
+        &self,
+        fork: Thread,
+        prompt: Prompt,
+    ) -> Result<(Thread, Sent), RuntimeError> {
         let sent = self
-            .prompt_thread(fork.id, Prompt::text(REVIEW_PROMPT))
-            .await?;
+            .prompt_thread(fork.id, prompt)
+            .await
+            .map_err(|source| RuntimeError::ForkPrompt {
+                fork: fork.id,
+                source: Box::new(source),
+            })?;
         Ok((fork, sent))
     }
 
@@ -86,12 +97,12 @@ impl Runtime {
         let fork = if without_project {
             self.fork_folder(thread, through, kind).await?
         } else {
-            let fork = self
+            let (fork, source) = self
                 .inner
                 .db
                 .run(move |db| db.stage_fork(thread, through, kind))
                 .await?;
-            self.isolate_fork(thread, fork.id).await?
+            self.isolate_fork(thread, fork, source).await?
         };
         self.inner.events.send(InstanceEvent::ThreadCreated {
             thread: fork.id,
@@ -102,9 +113,15 @@ impl Runtime {
 
     /// Gives the new fork its copy of the checkout and returns it as it works there; a fork whose
     /// copy could not be made is deleted, as it was never shown.
-    async fn isolate_fork(&self, thread: ThreadId, fork: ThreadId) -> Result<Thread, RuntimeError> {
+    async fn isolate_fork(
+        &self,
+        thread: ThreadId,
+        fork: Thread,
+        source: Option<Isolation>,
+    ) -> Result<Thread, RuntimeError> {
         let (events, mut notices) = mpsc::unbounded_channel();
-        let made = crate::isolation::fork_copy(&self.inner, fork, thread, &events).await;
+        let made = crate::isolation::fork_copy(&self.inner, &fork, source, &events).await;
+        let fork = fork.id;
         drop(events);
         let mut shown = Vec::new();
         while let Some(event) = notices.recv().await {

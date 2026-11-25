@@ -71,8 +71,8 @@ pub struct Sidebar {
     /// The section whose "New Thread" menu is open.
     new_thread_menu: Option<&'static str>,
     thread_menu: Option<(ThreadId, gpui::Point<Pixels>)>,
-    /// The thread just created, to open once the sidebar lists it.
-    opening: Option<ThreadId>,
+    /// The threads just created, to open once the sidebar lists them.
+    opening: Vec<ThreadId>,
     reloading: bool,
     reload_again: bool,
     tasks: Vec<Task<()>>,
@@ -105,7 +105,7 @@ impl Sidebar {
             selected: None,
             new_thread_menu: None,
             thread_menu: None,
-            opening: None,
+            opening: Vec::new(),
             reloading: false,
             reload_again: false,
             tasks: Vec::new(),
@@ -150,7 +150,7 @@ impl Sidebar {
     /// Opens the thread once the sidebar lists it, with its parents unfolded, as a fork just made
     /// (#142).
     pub fn open_when_listed(&mut self, thread: ThreadId, cx: &mut Context<Self>) {
-        self.opening = Some(thread);
+        self.opening.push(thread);
         self.reload(cx);
     }
 
@@ -177,8 +177,7 @@ impl Sidebar {
             let created = created.await;
             this.update(cx, |this, cx| match created {
                 Ok(Ok(thread)) => {
-                    this.opening = Some(thread.id);
-                    this.reload(cx);
+                    this.open_when_listed(thread.id, cx);
                 }
                 Ok(Err(error)) => {
                     tracing::warn!(%error, "the thread without a project could not be created");
@@ -304,10 +303,11 @@ impl Sidebar {
                     self.loaded = true;
                     cx.notify();
                 }
-                if let Some(thread) = self.opening
-                    && self.data.thread(thread).is_some()
-                {
-                    self.opening = None;
+                for thread in std::mem::take(&mut self.opening) {
+                    if self.data.thread(thread).is_none() {
+                        self.opening.push(thread);
+                        continue;
+                    }
                     let mut parent = self.data.thread(thread).and_then(|row| row.parent);
                     while let Some(shown) = parent {
                         self.expanded.insert(shown);

@@ -121,6 +121,39 @@ fn the_fork_keys_send_the_draft_to_a_new_fork_that_opens(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+fn a_prompt_refused_after_forking_stays_as_a_draft_in_the_fork(cx: &mut TestAppContext) {
+    let env = Env::new();
+    env.server.reply(answer("One"));
+    let origin = env.answered("First");
+    std::fs::write(
+        env.settings_file(),
+        serde_json::json!({
+            "hooks": {
+                "UserPromptSubmit": [{
+                    "hooks": [{ "type": "command", "command": "echo refused >&2; exit 2" }]
+                }]
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let (window, cx) = env.open(cx);
+    let view = open_thread(&window, origin, cx);
+    until(cx, |cx| document(&view, cx).ends_with("One"));
+    cx.simulate_input("Try another way");
+    cx.simulate_keystrokes(trama_app::composer_settings::fork_keys());
+
+    let fork = opened_fork(&window, origin, cx);
+    until(cx, |cx| shows(cx, "thread-error".to_owned()));
+    assert_eq!(
+        fork.read_with(cx, ThreadView::draft_text),
+        "Try another way"
+    );
+    assert_eq!(view.read_with(cx, ThreadView::draft_text), "");
+    assert_eq!(transcript(&env, thread_of(&fork, cx)), ["First", "One"]);
+}
+
+#[gpui::test]
 fn with_enter_sending_the_modifier_sends_to_the_fork(cx: &mut TestAppContext) {
     let env = Env::new();
     env.server.reply(answer("One"));
