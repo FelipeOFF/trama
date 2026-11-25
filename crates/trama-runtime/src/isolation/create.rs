@@ -41,6 +41,16 @@ struct Planned {
     origin_root: PathBuf,
     dir: PathBuf,
     git: bool,
+    /// Where the piece of a fork takes its files from (L43), in place of the origin's starting
+    /// point: the checkout its origin thread works in, with what it has not committed.
+    source: Option<Source>,
+}
+
+/// The checkout a fork's piece copies, as its origin thread has it now.
+#[derive(Debug, Clone)]
+struct Source {
+    checkout: CheckoutId,
+    root: PathBuf,
 }
 
 /// A cópia a criar.
@@ -60,6 +70,30 @@ struct Plan {
 }
 
 impl Plan {
+    /// Points each piece at what a fork copies: the parent's live piece with the same label, or
+    /// the origin itself as the parent works in it.
+    fn inherit(&mut self, parent: Option<&Isolation>) {
+        for piece in &mut self.pieces {
+            let copied = parent
+                .and_then(|isolation| {
+                    isolation
+                        .pieces
+                        .iter()
+                        .find(|copied| copied.label == piece.label)
+                })
+                .and_then(|copied| {
+                    Some(Source {
+                        checkout: copied.checkout?,
+                        root: copied.root.clone(),
+                    })
+                });
+            piece.source = Some(copied.unwrap_or_else(|| Source {
+                checkout: piece.origin,
+                root: piece.origin_root.clone(),
+            }));
+        }
+    }
+
     /// Solta a pasta reservada, quando a cópia não nasce.
     fn release(&self) {
         if let Some(reserved) = &self.reserved {
@@ -76,6 +110,57 @@ pub async fn create(
     thread: ThreadId,
     title: Option<&str>,
     origin: CheckoutId,
+    events: &mpsc::UnboundedSender<TurnEvent>,
+) -> Result<Option<Isolation>, RuntimeError> {
+    make(inner, thread, title, origin, Start::Origin, events).await
+}
+
+/// Creates the isolated checkout of the fork `fork` of the thread `parent` (L43): a copy of where
+/// `parent` works now, its own copy when it has a live one, with what it has not committed. The
+/// copy's origin is the checkout the parent's work goes back to, so archiving the parent leaves
+/// the fork's copy and its merge target. A virtual workspace gets a copy of each member as the
+/// parent has it, never the original repositories. The notices go in `events`; `None` when the
+/// copy could not be made, with the reason in a notice.
+pub async fn fork_copy(
+    inner: &Arc<Inner>,
+    fork: ThreadId,
+    parent: ThreadId,
+    events: &mpsc::UnboundedSender<TurnEvent>,
+) -> Result<Option<Isolation>, RuntimeError> {
+    let (found, isolation) = inner
+        .db
+        .run(move |db| Ok((db.thread(parent)?, db.isolation(parent)?)))
+        .await?;
+    let isolation = isolation.filter(Isolation::is_live);
+    let origin = isolation
+        .as_ref()
+        .map_or(found.checkout_id, |isolation| isolation.origin);
+    make(
+        inner,
+        fork,
+        found.title.as_deref(),
+        origin,
+        Start::Parent(isolation),
+        events,
+    )
+    .await
+}
+
+/// Where a new copy starts.
+enum Start {
+    /// From the origin, as a new thread's copy, at the origin's commit or the starting branch.
+    Origin,
+    /// From where the fork's parent works (L43): its live copy, if it has one, or the origin.
+    Parent(Option<Isolation>),
+}
+
+/// Creates the copy of `origin` for the thread, starting as `start` says.
+async fn make(
+    inner: &Arc<Inner>,
+    thread: ThreadId,
+    title: Option<&str>,
+    origin: CheckoutId,
+    start: Start,
     events: &mpsc::UnboundedSender<TurnEvent>,
 ) -> Result<Option<Isolation>, RuntimeError> {
     let notify = |notice: String| {
@@ -103,7 +188,12 @@ pub async fn create(
         .run(move |db| plan(db, &instance, thread, slug, origin, wanted.0))
         .await?;
     let plan = match plan {
-        Ok(plan) => plan,
+        Ok(mut plan) => {
+            if let Start::Parent(parent) = &start {
+                plan.inherit(parent.as_ref());
+            }
+            plan
+        }
         Err(reason) => {
             notify(format!(
                 "o checkout isolado não foi criado: {reason}; a thread fica em local"
@@ -241,6 +331,7 @@ fn plan(
         origin_root: checkout.root.clone(),
         dir: base.clone(),
         git: checkout.vcs == Vcs::Git && inner_repositories.is_empty(),
+        source: None,
     }];
     let roots: Vec<PathBuf> = inner_repositories
         .iter()
@@ -257,6 +348,7 @@ fn plan(
             origin_root: root,
             dir: base.join(&relative),
             git: true,
+            source: None,
         });
     }
     let plan = Plan {
@@ -285,6 +377,7 @@ fn virtual_plan(scope: &trama_db::ThreadScope, own: PathBuf, slug: String) -> Pl
             origin_root: member.root.clone(),
             dir: own.join(&member.alias),
             git: member.vcs == Vcs::Git,
+            source: None,
         })
         .collect();
     Plan {
@@ -448,14 +541,19 @@ async fn build(
 /// A peça sem git: a linha do tempo da origem, depois de um sync, num fork montado na pasta.
 async fn timeline(inner: &Inner, plan: &Plan, piece: &Planned) -> Result<NewPiece, String> {
     let (origin, dir, managed) = (piece.origin, piece.dir.clone(), plan.managed.clone());
+    // A fork's piece forks the timeline its parent has mounted, with the parent's edits.
+    let copied = piece
+        .source
+        .as_ref()
+        .map_or(origin, |source| source.checkout);
     let label = piece.label.clone();
     inner
         .db
         .run(move |db| {
-            db.sync_only(origin)?;
-            let mounted = db.mounted_timeline(origin)?.ok_or(DbError::NotFound {
+            db.sync_only(copied)?;
+            let mounted = db.mounted_timeline(copied)?.ok_or(DbError::NotFound {
                 entity: "linha do tempo montada",
-                id: origin.to_string(),
+                id: copied.to_string(),
             })?;
             let fork = db.fork_timeline(mounted.id)?;
             let mounted = match &managed {
@@ -500,9 +598,17 @@ async fn worktree(
         .cloned()
         .unwrap_or_else(|| "HEAD".to_owned());
     let (env, origin_root, dir) = (env.to_vec(), piece.origin_root.clone(), piece.dir.clone());
+    let source = piece.source.as_ref().map(|source| source.root.clone());
     let wanted = format!("trama/{}", plan.slug);
     let (branch, left) = tokio::task::spawn_blocking(move || {
-        let left = git::uncommitted(&env, &origin_root).unwrap_or_default();
+        // A fork starts where its parent is, and takes what the parent has not committed (L43).
+        let (start, left) = match &source {
+            Some(source) => (git::head(&env, source)?, Vec::new()),
+            None => (
+                start,
+                git::uncommitted(&env, &origin_root).unwrap_or_default(),
+            ),
+        };
         if let Some(parent) = dir.parent() {
             std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
         }
@@ -514,6 +620,16 @@ async fn worktree(
                 (reason, taken)
             })
         })?;
+        if let Some(source) = &source
+            && let Err(reason) = git::carry_uncommitted(&env, source, &dir)
+        {
+            let _ = git::remove_worktree(&env, &origin_root, &dir);
+            git::delete_branch(&env, &origin_root, &branch, true);
+            return Err(format!(
+                "the uncommitted changes of {} did not reach the copy: {reason}",
+                source.display()
+            ));
+        }
         Ok::<_, String>((branch, left))
     })
     .await

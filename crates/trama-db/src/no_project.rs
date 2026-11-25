@@ -4,8 +4,8 @@
 use std::fs;
 use std::path::Path;
 
-use rusqlite::{OptionalExtension, params};
-use trama_core::{CheckoutId, Thread, ThreadId, WorkspaceId};
+use rusqlite::{OptionalExtension, Transaction, params};
+use trama_core::{CheckoutId, Thread, ThreadId, Timestamp, WorkspaceId};
 
 use crate::marker::Kind;
 use crate::threads::insert_thread;
@@ -40,38 +40,11 @@ impl Db {
         thread: ThreadId,
         root: &Path,
     ) -> Result<Thread, DbError> {
-        let seen =
-            Seen::of(fs::canonicalize(root).map_err(|error| invalid_directory(root, error))?)?;
-        let workspace = WorkspaceId::new();
-        let checkout = CheckoutId::new();
+        let seen = seen(root)?;
         self.write(|tx, clock| {
             let now = clock.now();
-            tx.execute(
-                "INSERT INTO workspaces (id, name, created_at, last_opened_at, kind)
-                 VALUES (?1, ?2, ?3, ?3, 'directory')",
-                params![workspace.as_bytes(), WORKSPACE_NAME, now.as_millis()],
-            )?;
-            tx.execute(
-                "INSERT INTO no_project_workspaces (workspace_id) VALUES (?1)",
-                [workspace.as_bytes()],
-            )?;
-            let new = NewCheckout {
-                id: checkout,
-                workspace,
-                root: &seen.root_text,
-                common: None,
-                workspace_root: true,
-            };
-            workspaces::insert_checkouts(tx, std::slice::from_ref(&new), now)?;
-            let created = insert_thread(tx, thread, checkout, None, None, now)?;
-            let marking = Marking {
-                seen: &seen,
-                workspace,
-                checkout,
-                kind: Kind::Workspace,
-            };
-            workspaces::mark(tx, &[marking])?;
-            Ok(created)
+            let checkout = insert_place(tx, &seen, now)?;
+            insert_thread(tx, thread, checkout, None, None, now)
         })
     }
 
@@ -87,6 +60,47 @@ impl Db {
             .optional()?;
         Ok(found.is_some())
     }
+}
+
+/// The folder, by its canonical path, ready to be registered.
+pub fn seen(root: &Path) -> Result<Seen, DbError> {
+    Seen::of(fs::canonicalize(root).map_err(|error| invalid_directory(root, error))?)
+}
+
+/// Registers the folder as the only checkout of a new workspace behind a thread without a
+/// project, with its marker, and returns the checkout.
+pub fn insert_place(
+    tx: &Transaction<'_>,
+    seen: &Seen,
+    now: Timestamp,
+) -> Result<CheckoutId, DbError> {
+    let workspace = WorkspaceId::new();
+    let checkout = CheckoutId::new();
+    tx.execute(
+        "INSERT INTO workspaces (id, name, created_at, last_opened_at, kind)
+         VALUES (?1, ?2, ?3, ?3, 'directory')",
+        params![workspace.as_bytes(), WORKSPACE_NAME, now.as_millis()],
+    )?;
+    tx.execute(
+        "INSERT INTO no_project_workspaces (workspace_id) VALUES (?1)",
+        [workspace.as_bytes()],
+    )?;
+    let new = NewCheckout {
+        id: checkout,
+        workspace,
+        root: &seen.root_text,
+        common: None,
+        workspace_root: true,
+    };
+    workspaces::insert_checkouts(tx, std::slice::from_ref(&new), now)?;
+    let marking = Marking {
+        seen,
+        workspace,
+        checkout,
+        kind: Kind::Workspace,
+    };
+    workspaces::mark(tx, &[marking])?;
+    Ok(checkout)
 }
 
 fn invalid_directory(path: &Path, error: std::io::Error) -> DbError {

@@ -211,6 +211,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "thread_forks",
         sql: include_str!("../migrations/0038_thread_forks.sql"),
     },
+    Migration {
+        version: 39,
+        name: "tool_outputs_per_thread",
+        sql: include_str!("../migrations/0039_tool_outputs_per_thread.sql"),
+    },
 ];
 
 /// A versão de schema mais nova que este binário conhece.

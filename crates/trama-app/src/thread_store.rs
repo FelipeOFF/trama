@@ -165,6 +165,8 @@ pub struct ThreadStore {
     recorded: Vec<TurnRecord>,
     queue: Vec<QueuedMessage>,
     place: Option<Place>,
+    /// The thread this one is a fork of (#142), once read.
+    fork_parent: Option<ThreadId>,
     model: Option<String>,
     loaded: bool,
     /// Keep ended live turns visible until a snapshot includes their final records.
@@ -236,6 +238,7 @@ impl ThreadStore {
             recorded: Vec::new(),
             queue: Vec::new(),
             place: None,
+            fork_parent: None,
             model: None,
             loaded: false,
             live: Vec::new(),
@@ -284,6 +287,11 @@ impl ThreadStore {
 
     pub const fn place(&self) -> Option<&Place> {
         self.place.as_ref()
+    }
+
+    /// The thread this one is a fork of, if it is a fork.
+    pub const fn fork_parent(&self) -> Option<ThreadId> {
+        self.fork_parent
     }
 
     /// The model of the thread's last turn.
@@ -797,23 +805,27 @@ impl ThreadStore {
         let runtime = self.host.runtime().clone();
         let thread = self.thread;
         let read = self.host.spawn(async move {
+            let parent = runtime.fork_parent(thread).await?;
             let Some(project) = runtime.thread_project(thread).await? else {
-                return Ok::<_, RuntimeError>(Place {
+                let place = Place {
                     project: None,
                     branch: None,
-                });
+                };
+                return Ok::<_, RuntimeError>((place, parent));
             };
             let checkout = runtime.thread_checkout(thread).await?;
-            Ok(Place {
+            let place = Place {
                 project: Some(project.name),
                 branch: branch(&checkout.root),
-            })
+            };
+            Ok((place, parent))
         });
         cx.spawn(async move |this, cx| {
             let place = read.await;
             this.update(cx, |this, cx| match flatten(place) {
-                Ok(place) => {
+                Ok((place, parent)) => {
                     this.place = Some(place);
+                    this.fork_parent = parent;
                     cx.notify();
                 }
                 Err(error) => {

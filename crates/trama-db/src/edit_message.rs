@@ -31,8 +31,8 @@ const REMOVED: [&str; 14] = [
     "DELETE FROM skill_hooks_spent WHERE invocation_id IN
      (SELECT id FROM skill_invocations WHERE turn_id IN ({turns}))",
     "DELETE FROM skill_invocations WHERE turn_id IN ({turns})",
-    "DELETE FROM tool_output_pages WHERE handle IN
-     (SELECT handle FROM tool_outputs WHERE turn_id IN ({turns}))",
+    "DELETE FROM tool_output_pages WHERE (thread_id, handle) IN
+     (SELECT thread_id, handle FROM tool_outputs WHERE turn_id IN ({turns}))",
     "DELETE FROM tool_outputs WHERE turn_id IN ({turns})",
     "DELETE FROM thread_compactions WHERE turn_id IN ({turns})",
     "DELETE FROM request_usage WHERE turn_id IN ({turns})",

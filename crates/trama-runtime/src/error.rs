@@ -33,6 +33,12 @@ pub enum RuntimeError {
     /// isolate or merge.
     #[error("thread {thread} has no project, so it has no checkout to isolate or merge")]
     WithoutProject { thread: ThreadId },
+    /// The fork was not made (L43): its own copy of the checkout could not be created, and a fork
+    /// never shares the checkout of the thread it came from.
+    #[error(
+        "thread {thread} was not forked: the fork's isolated checkout was not created ({reason})"
+    )]
+    ForkNotIsolated { thread: ThreadId, reason: String },
     /// A thread não trabalha num checkout isolado.
     #[error("a thread {thread} não tem checkout isolado")]
     NotIsolated { thread: ThreadId },

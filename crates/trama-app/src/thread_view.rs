@@ -73,6 +73,17 @@ pub const EDIT_WARNING_TITLE: &str = "You're editing an earlier message";
 pub const EDIT_WARNING: &str = "Sending this edit will remove later messages and stop any \
 in-progress response. Press Escape to cancel editing.";
 
+/// The reference's introduction of a fork (L43): the fork works in its own copy of the checkout.
+pub const FORK_INTRODUCTION_TITLE: &str = "This fork is isolated from its parent thread";
+pub const FORK_INTRODUCTION: &str = "It starts with an isolated copy of the parent thread";
+
+/// Whether the person dismissed the introduction of a fork. It lasts while the app runs, as the
+/// warning of an edit.
+#[derive(Default)]
+struct ForkIntroductionDismissed(bool);
+
+impl Global for ForkIntroductionDismissed {}
+
 /// Whether the person chose "Don't show this again" on the warning of an edit. As in the
 /// reference, it lasts while the app runs.
 #[derive(Default)]
@@ -288,6 +299,21 @@ impl ThreadView {
             && !cx
                 .try_global::<EditWarningDismissed>()
                 .is_some_and(|dismissed| dismissed.0)
+    }
+
+    /// Whether the view shows the introduction of a fork: the thread is a fork, and the person
+    /// has not dismissed it.
+    pub fn shows_fork_introduction(&self, cx: &App) -> bool {
+        self.store.read(cx).fork_parent().is_some()
+            && !cx
+                .try_global::<ForkIntroductionDismissed>()
+                .is_some_and(|dismissed| dismissed.0)
+    }
+
+    /// Hides the introduction of a fork in every fork while the app runs, as "Dismiss".
+    pub fn dismiss_fork_introduction(&mut self, cx: &mut Context<Self>) {
+        cx.set_global(ForkIntroductionDismissed(true));
+        cx.notify();
     }
 
     /// Hides the warning of an edit while the app runs, as "Don't show this again".
@@ -951,6 +977,51 @@ impl ThreadView {
                         Button::new("dismiss-history-edit-warning", "Don't show this again")
                             .size(ButtonSize::Compact)
                             .on_click(cx.listener(|this, _, _, cx| this.dismiss_edit_warning(cx))),
+                    ),
+            )
+    }
+
+    fn render_fork_introduction(cx: &Context<Self>) -> impl IntoElement {
+        h_flex()
+            .debug_selector(|| "fork-introduction".to_owned())
+            .mx_3()
+            .mb_1()
+            .px_3()
+            .py_1p5()
+            .gap_2()
+            .items_start()
+            .rounded_md()
+            .border_1()
+            .border_color(color(style::BORDER_VARIANT))
+            .bg(color(style::ELEMENT_BACKGROUND))
+            .child(
+                div().pt_0p5().child(
+                    Icon::new(IconName::GitBranch)
+                        .size(IconSize::Small)
+                        .color(Color::Muted),
+                ),
+            )
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_0p5()
+                    .child(Label::new(FORK_INTRODUCTION_TITLE).size(LabelSize::Small))
+                    .child(
+                        Label::new(FORK_INTRODUCTION)
+                            .size(LabelSize::Small)
+                            .color(Color::Muted),
+                    ),
+            )
+            .child(
+                div()
+                    .debug_selector(|| "dismiss-subthread-introduction".to_owned())
+                    .child(
+                        Button::new("dismiss-subthread-introduction", "Dismiss")
+                            .size(ButtonSize::Compact)
+                            .on_click(
+                                cx.listener(|this, _, _, cx| this.dismiss_fork_introduction(cx)),
+                            ),
                     ),
             )
     }
@@ -1934,6 +2005,9 @@ impl Render for ThreadView {
                         .child(self.editor.clone()),
                 ),
             )
+            .when(self.shows_fork_introduction(cx), |this| {
+                this.child(Self::render_fork_introduction(cx))
+            })
             .when(self.shows_edit_warning(cx), |this| {
                 this.child(Self::render_edit_warning(cx))
             })

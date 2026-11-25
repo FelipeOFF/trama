@@ -1,0 +1,253 @@
+//! The fork's own copy of the checkout (L43, #142): as in the reference ("This fork is isolated
+//! from its parent thread", "It starts with an isolated copy of the parent thread"), a fork works in
+//! an isolated checkout made from where its origin works, with the origin's uncommitted changes. The
+//! fork's edits never reach the origin's folder, and archiving the origin leaves the fork's copy.
+
+// Assertions and fixture setup fail the test right away.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::fs;
+
+use serde_json::json;
+use trama_runtime::{MachineSample, Prompt, RuntimeError};
+
+use crate::common::finish;
+use crate::common::machine::FakeMachine;
+use crate::isolation::{Scene, done, editing, git, isolated, repository, tool_call};
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fork_of_a_local_thread_works_in_a_copy_with_the_uncommitted_changes() {
+    let scene = Scene::new(json!({})).await;
+    let project = scene.project();
+    repository(&project);
+    scene.server.reply(done());
+    let (origin, _) = scene.run(Prompt::text("start")).await;
+    fs::write(project.join("a.txt"), "changed\n").unwrap();
+    fs::write(project.join("new.txt"), "new\n").unwrap();
+    fs::create_dir(project.join("docs")).unwrap();
+    std::os::unix::fs::symlink("../new.txt", project.join("docs/link.txt")).unwrap();
+    fs::write(project.join("gone.txt"), "gone\n").unwrap();
+    git(&project, &["add", "gone.txt"]);
+    git(&project, &["commit", "-q", "-m", "add gone.txt"]);
+    fs::remove_file(project.join("gone.txt")).unwrap();
+
+    let fork = scene.env.runtime.fork_thread(origin, None).await.unwrap();
+
+    let copy = scene.copy(fork.id).await;
+    assert!(copy.join(".git").is_file(), "the copy is a git worktree");
+    assert!(
+        !copy.join("gone.txt").exists(),
+        "a deleted file stays deleted"
+    );
+    assert_eq!(
+        fs::read_link(copy.join("docs/link.txt")).unwrap(),
+        std::path::Path::new("../new.txt")
+    );
+    assert_eq!(fs::read_to_string(copy.join("a.txt")).unwrap(), "changed\n");
+    assert_eq!(fs::read_to_string(copy.join("new.txt")).unwrap(), "new\n");
+    let head = |dir| git(dir, &["rev-parse", "HEAD"]);
+    assert_eq!(head(&copy), head(&project));
+    let threads = scene.env.other_connection();
+    assert_ne!(
+        threads.thread(fork.id).unwrap().checkout_id,
+        threads.thread(origin).unwrap().checkout_id
+    );
+    assert_eq!(
+        fork.checkout_id,
+        threads.thread(fork.id).unwrap().checkout_id
+    );
+    fs::write(copy.join("a.txt"), "in the fork\n").unwrap();
+    assert_eq!(
+        fs::read_to_string(project.join("a.txt")).unwrap(),
+        "changed\n"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fork_of_an_isolated_thread_copies_its_copy_and_outlives_its_archive() {
+    let scene = Scene::new(isolated()).await;
+    let project = scene.project();
+    repository(&project);
+    let commit = "git add a.txt && git commit -q -m 'change a.txt'";
+    scene.server.reply(editing("a.txt", "um\n", "dois\n"));
+    scene
+        .server
+        .reply(tool_call("terminal", &json!({ "command": commit })));
+    scene.server.reply(done());
+    let (origin, _) = scene.run(Prompt::text("change and commit")).await;
+    let parent = scene.copy(origin).await;
+    fs::write(parent.join("loose.txt"), "loose\n").unwrap();
+
+    let fork = scene.env.runtime.fork_thread(origin, None).await.unwrap();
+
+    let copy = scene.copy(fork.id).await;
+    assert_ne!(copy, parent);
+    let head = |dir| git(dir, &["rev-parse", "HEAD"]);
+    assert_eq!(
+        head(&copy),
+        head(&parent),
+        "the fork starts at the parent's commit"
+    );
+    assert_eq!(fs::read_to_string(copy.join("a.txt")).unwrap(), "dois\n");
+    assert_eq!(
+        fs::read_to_string(copy.join("loose.txt")).unwrap(),
+        "loose\n"
+    );
+    let isolation = scene
+        .env
+        .runtime
+        .thread_isolation(fork.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        isolation.origin,
+        scene.checkout().await,
+        "the fork's work goes back where the parent's does"
+    );
+
+    scene.env.runtime.archive_thread(origin).await.unwrap();
+
+    assert!(!parent.exists());
+    assert_eq!(fs::read_to_string(copy.join("a.txt")).unwrap(), "dois\n");
+    let status = git(&copy, &["status", "--porcelain"]);
+    assert!(
+        status.lines().any(|line| line == "?? loose.txt"),
+        "{status}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fork_in_a_virtual_workspace_edits_its_copies_of_the_members() {
+    let scene = Scene::new(json!({})).await;
+    let base = fs::canonicalize(scene.env.dir.path()).unwrap();
+    let trama = base.join("Projects/trama");
+    repository(&trama);
+    let api = base.join("work/api");
+    fs::create_dir_all(&api).unwrap();
+    fs::write(api.join("b.txt"), "b\n").unwrap();
+    scene
+        .env
+        .runtime
+        .create_virtual_workspace(
+            "all",
+            &[
+                ("trama".to_owned(), trama.clone()),
+                ("api".to_owned(), api.clone()),
+            ],
+        )
+        .await
+        .unwrap();
+    let opened = scene.env.runtime.open_workspace(&trama).await.unwrap();
+    scene.server.reply(done());
+    let handle = scene
+        .env
+        .runtime
+        .start_thread_with_primary(
+            opened.virtual_root.unwrap(),
+            Some(opened.opened.checkout.id),
+            Prompt::text("look"),
+        )
+        .await
+        .unwrap();
+    let origin = handle.thread();
+    finish(handle).await;
+    fs::write(trama.join("a.txt"), "changed\n").unwrap();
+    fs::write(api.join("b.txt"), "B\n").unwrap();
+    scene
+        .server
+        .reply(editing("api/b.txt", "B\n", "in the fork\n"));
+    scene.server.reply(done());
+
+    let (fork, sent) = scene
+        .env
+        .runtime
+        .send_to_fork(origin, Prompt::text("edit b"))
+        .await
+        .unwrap();
+    finish(sent.started().unwrap()).await;
+
+    let copy = scene.copy(fork.id).await;
+    assert_eq!(copy, scene.own(fork.id));
+    assert!(copy.join("trama/.git").is_file());
+    assert_eq!(
+        fs::read_to_string(copy.join("trama/a.txt")).unwrap(),
+        "changed\n"
+    );
+    assert_eq!(
+        fs::read_to_string(copy.join("api/b.txt")).unwrap(),
+        "in the fork\n"
+    );
+    assert_eq!(
+        fs::read_to_string(api.join("b.txt")).unwrap(),
+        "B\n",
+        "the fork never edits the original members"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn without_room_for_its_copy_the_fork_is_not_made() {
+    let machine = FakeMachine::default();
+    let scene = Scene::with(json!({}), machine.clone()).await;
+    repository(&scene.project());
+    scene.server.reply(done());
+    let (origin, _) = scene.run(Prompt::text("start")).await;
+    machine.set(MachineSample {
+        disk_free_gib: Some(5.0),
+        ..MachineSample::default()
+    });
+
+    let refused = scene.env.runtime.fork_thread(origin, None).await;
+
+    let Err(RuntimeError::ForkNotIsolated { thread, reason }) = refused else {
+        panic!("a fork without its copy is refused: {refused:?}");
+    };
+    assert_eq!(thread, origin);
+    assert!(reason.contains("5.0 GiB"), "{reason}");
+    let threads = scene.env.runtime.instance_threads().await.unwrap();
+    assert_eq!(
+        threads
+            .projects
+            .iter()
+            .flat_map(|workspace| &workspace.threads)
+            .count(),
+        1,
+        "only the origin is left"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deleting_a_thread_takes_the_copies_of_its_forks_and_asks_before_losing_their_work() {
+    let scene = Scene::new(json!({})).await;
+    let project = scene.project();
+    repository(&project);
+    scene.server.reply(done());
+    let (origin, _) = scene.run(Prompt::text("start")).await;
+    fs::write(project.join("a.txt"), "changed\n").unwrap();
+    let fork = scene.env.runtime.fork_thread(origin, None).await.unwrap();
+    let copy = scene.copy(fork.id).await;
+
+    let refused = scene.env.runtime.delete_thread(origin).await;
+
+    let Err(RuntimeError::UnmergedWork { thread, .. }) = refused else {
+        panic!("the fork's uncommitted work asks for discard: {refused:?}");
+    };
+    assert_eq!(thread, fork.id);
+    assert!(copy.exists());
+    assert!(scene.env.other_connection().thread(origin).is_ok());
+
+    scene
+        .env
+        .runtime
+        .delete_thread_with(origin, true)
+        .await
+        .unwrap();
+
+    assert!(!copy.exists());
+    let branches = git(&project, &["branch", "--list", "trama/*"]);
+    assert!(branches.trim().is_empty(), "{branches}");
+    assert_eq!(
+        fs::read_to_string(project.join("a.txt")).unwrap(),
+        "changed\n"
+    );
+}

@@ -35,7 +35,7 @@ pub use block::{opened, round};
 pub use merge::{GitMerge, MergeReport, PieceMerge, PieceOutcome};
 pub use teardown::{Ahead, CheckoutListing, Left, PieceLeft, Pruned, Unmerged};
 
-pub use create::create;
+pub use create::{create, fork_copy};
 pub use teardown::sync_copies;
 
 /// A setting do checkout das threads novas.

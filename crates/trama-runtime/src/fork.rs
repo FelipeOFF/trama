@@ -1,13 +1,22 @@
-//! The fork of a thread (L32, L39, #142): a new thread, in the same checkout, that starts with the
-//! transcript of another through one of its messages and goes on from there. The thread it came
-//! from does not change. Send to Fork sends a prompt to a new fork, and Start Review opens a fork
-//! whose first turn walks through the changes of the thread ("Creates a fork that walks through
-//! the changes.").
+//! The fork of a thread (L32, L39, #142): a new thread that starts with the transcript of another
+//! through one of its messages and goes on from there. The thread it came from does not change.
+//! Send to Fork sends a prompt to a new fork, and Start Review opens a fork whose first turn walks
+//! through the changes of the thread ("Creates a fork that walks through the changes.").
+//!
+//! As in the reference ("This fork is isolated from its parent thread", "It starts with an isolated
+//! copy of the parent thread"), the fork works in its own isolated checkout (L43): a copy of where
+//! the thread works now, with what it has not committed, made by [`crate::isolation::fork_copy`].
+//! A fork of a thread without a project (#155) works in a copy of the thread's folder.
 
+use std::fs;
+use std::io;
+use std::path::Path;
+
+use tokio::sync::mpsc;
 use trama_core::{MessageId, Thread, ThreadId};
 use trama_db::ForkKind;
 
-use crate::{InstanceEvent, Prompt, Runtime, RuntimeError, Sent};
+use crate::{InstanceEvent, Prompt, Runtime, RuntimeError, Sent, TurnEvent};
 
 /// What the review fork asks the agent first.
 pub const REVIEW_PROMPT: &str = "Walk through the changes made in this thread so far. Inspect \
@@ -16,13 +25,18 @@ follow: what each change does, why it is there and how the pieces connect. Point
 that looks wrong, risky or unfinished. This is a review, not a request to change code: do not \
 modify any files.";
 
+/// The marker of a checkout, which the copy of a folder leaves out: the copy gets its own.
+const MARKER: &str = ".trama/checkout.local.json";
+
 impl Runtime {
     /// Forks the thread through the message `through`, inclusive, or through its last finished
-    /// turn: a new thread in the same checkout, with its title, that shows below it and that the
-    /// person counts as having seen. Nothing of the thread changes.
+    /// turn: a new thread with its title, in its own copy of the thread's checkout (L43), that
+    /// shows below it and that the person counts as having seen. Nothing of the thread changes.
     ///
     /// Only the submitted conversation forks: a message of the turn under way refuses with
-    /// [`trama_db::DbError::MessageNotForkable`], and without `through` that turn stays out.
+    /// [`trama_db::DbError::MessageNotForkable`], and without `through` that turn stays out. When
+    /// the copy cannot be made, as with too little disk, the fork is not made either, and
+    /// [`RuntimeError::ForkNotIsolated`] says why.
     pub async fn fork_thread(
         &self,
         thread: ThreadId,
@@ -53,23 +67,142 @@ impl Runtime {
         Ok((fork, sent))
     }
 
+    /// The thread the fork came from, if the thread is a fork.
+    pub async fn fork_parent(&self, thread: ThreadId) -> Result<Option<ThreadId>, RuntimeError> {
+        self.inner.db.run(move |db| db.fork_parent(thread)).await
+    }
+
     async fn fork(
         &self,
         thread: ThreadId,
         through: Option<MessageId>,
         kind: ForkKind,
     ) -> Result<Thread, RuntimeError> {
-        let events = self.inner.events.clone();
+        let without_project = self
+            .inner
+            .db
+            .run(move |db| db.is_without_project(db.thread(thread)?.workspace_id))
+            .await?;
+        let fork = if without_project {
+            self.fork_folder(thread, through, kind).await?
+        } else {
+            let fork = self
+                .inner
+                .db
+                .run(move |db| db.fork_thread(thread, through, kind))
+                .await?;
+            self.isolate_fork(thread, fork.id).await?
+        };
+        self.inner.events.send(InstanceEvent::ThreadCreated {
+            thread: fork.id,
+            workspace: fork.workspace_id,
+        });
+        Ok(fork)
+    }
+
+    /// Gives the new fork its copy of the checkout and returns it as it works there; a fork whose
+    /// copy could not be made is deleted, as it was never shown.
+    async fn isolate_fork(&self, thread: ThreadId, fork: ThreadId) -> Result<Thread, RuntimeError> {
+        let (events, mut notices) = mpsc::unbounded_channel();
+        let made = crate::isolation::fork_copy(&self.inner, fork, thread, &events).await;
+        drop(events);
+        let mut shown = Vec::new();
+        while let Some(event) = notices.recv().await {
+            match event {
+                TurnEvent::IsolationNotice { notice } => shown.push(notice),
+                TurnEvent::Hook(notice) => shown.push(notice.text),
+                _ => {}
+            }
+        }
+        let refused = match made {
+            Ok(Some(_)) => {
+                for notice in &shown {
+                    tracing::info!(%fork, notice, "fork checkout");
+                }
+                return self.inner.db.run(move |db| db.thread(fork)).await;
+            }
+            Ok(None) => RuntimeError::ForkNotIsolated {
+                thread,
+                reason: shown.join("; "),
+            },
+            Err(error) => error,
+        };
+        if let Err(error) = self.inner.db.run(move |db| db.delete_thread(fork)).await {
+            tracing::warn!(%fork, %error, "a fork without its checkout stayed in the database");
+        }
+        Err(refused)
+    }
+
+    /// Forks a thread without a project into a copy of its folder, `threads/<fork>` (L43).
+    async fn fork_folder(
+        &self,
+        thread: ThreadId,
+        through: Option<MessageId>,
+        kind: ForkKind,
+    ) -> Result<Thread, RuntimeError> {
+        let origin = self
+            .inner
+            .db
+            .run(move |db| Ok(db.checkout(db.thread(thread)?.checkout_id)?.root))
+            .await?;
+        let fork = ThreadId::new();
+        let root = self.inner.instance.threads().join(fork.to_string());
+        let target = root.clone();
+        tokio::task::spawn_blocking(move || copy_folder(&origin, &target))
+            .await
+            .map_err(io::Error::other)
+            .and_then(|copied| copied)
+            .map_err(|source| RuntimeError::ForkNotIsolated {
+                thread,
+                reason: source.to_string(),
+            })
+            .inspect_err(|_| remove_folder(&root))?;
+        let made = root.clone();
         self.inner
             .db
-            .run(move |db| {
-                let fork = db.fork_thread(thread, through, kind)?;
-                events.send(InstanceEvent::ThreadCreated {
-                    thread: fork.id,
-                    workspace: fork.workspace_id,
-                });
-                Ok(fork)
-            })
+            .run(move |db| db.fork_thread_without_project(fork, thread, through, kind, &made))
             .await
+            .inspect_err(|_| remove_folder(&root))
+    }
+}
+
+/// Copies the folder of a thread without a project, which has no git, as it is: every file, the
+/// hidden ones too, and the symbolic links as links, without the checkout marker.
+fn copy_folder(from: &Path, to: &Path) -> io::Result<()> {
+    fs::create_dir_all(to.parent().unwrap_or(to))?;
+    fs::create_dir(to)?;
+    copy_tree(from, to, from)
+}
+
+fn copy_tree(dir: &Path, to: &Path, root: &Path) -> io::Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        if path
+            .strip_prefix(root)
+            .is_ok_and(|relative| relative == Path::new(MARKER))
+        {
+            continue;
+        }
+        let target = to.join(entry.file_name());
+        let kind = entry.file_type()?;
+        if kind.is_symlink() {
+            std::os::unix::fs::symlink(fs::read_link(&path)?, &target)?;
+        } else if kind.is_dir() {
+            fs::create_dir(&target)?;
+            copy_tree(&path, &target, root)?;
+        } else {
+            fs::copy(&path, &target)?;
+        }
+    }
+    Ok(())
+}
+
+/// Removes the copy of a fork that was not made.
+fn remove_folder(root: &Path) {
+    if let Err(error) = fs::remove_dir_all(root)
+        && error.kind() != io::ErrorKind::NotFound
+    {
+        tracing::warn!(%error, path = %root.display(), "the folder of a fork not made stayed");
     }
 }

@@ -6,7 +6,8 @@
 //! and the open thread, whose bar shows no checkout; an earlier prompt edited in place, with
 //! the warning that sending removes the later messages (#141); and the fork (#142): the send
 //! menu with "Send to Fork", the transcript's menu with "Fork Thread" and "Start Review", and the
-//! fork open below the thread it came from.
+//! fork open below the thread it came from, in its own copy of the checkout, with the
+//! introduction "This fork is isolated from its parent thread" (L43).
 //!
 //! It opens a temporary instance, never the person's `~/.trama`, fills it with sample projects
 //! and threads straight in the database, and renders the main window off screen with GPUI's
@@ -202,7 +203,7 @@ fn edit_screen(
 
 /// The screenshots of the fork (#142): the send menu with "Send to Fork", the transcript's menu
 /// with "Fork Thread" and "Start Review", and the fork made from the first turn, open below the
-/// thread it came from.
+/// thread it came from, with the introduction of its isolated copy.
 fn fork_screens(
     cx: &mut VisualTestAppContext,
     window: WindowHandle<TramaWindow>,
@@ -245,8 +246,12 @@ fn fork_screens(
     })?;
     wait(cx, window, |window, cx| {
         window.thread_view().is_some_and(|view| {
-            let store = view.read(cx).store().read(cx);
-            store.thread() != origin && store.loaded() && store.place().is_some()
+            let view = view.read(cx);
+            let store = view.store().read(cx);
+            store.thread() != origin
+                && store.loaded()
+                && store.place().is_some()
+                && view.shows_fork_introduction(cx)
         })
     })?;
     save(cx, window, &out.join("fork.png"))
@@ -414,9 +419,26 @@ fn seed(dir: &Path, instance: &Instance) -> Result<Seeded> {
     let cortex = dir.join("cortex");
     std::fs::create_dir_all(&trama)?;
     std::fs::create_dir_all(&cortex)?;
-    // A git checkout on `main`, for the bar's "cortex / main".
+    // A git checkout on `main`, for the bar's "cortex / main", with a first commit for the fork's
+    // copy to start from (L43).
     std::process::Command::new("git")
         .args(["init", "-q", "-b", "main"])
+        .current_dir(&cortex)
+        .status()?;
+    std::process::Command::new("git")
+        .args([
+            "-c",
+            "user.name=Sample",
+            "-c",
+            "user.email=sample@example.invalid",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "Start",
+        ])
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
         .current_dir(&cortex)
         .status()?;
     let trama = db.open_workspace(&trama)?.checkout.id;

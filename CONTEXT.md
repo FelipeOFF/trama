@@ -95,7 +95,7 @@ Um workspace ou checkout que a pessoa juntou a uma thread depois de criada, conh
 _Avoid_: Repositório anexado, projeto anexado
 
 **Fork da thread**:
-Uma thread nova que começa com o transcript de outra até uma mensagem escolhida e segue dali, no mesmo checkout e com os mesmos anexos. A thread de origem não muda.
+Uma thread nova que começa com o transcript de outra até uma mensagem escolhida e segue dali, num checkout isolado só dela, feito a partir de onde a thread de origem trabalha e com as mudanças que ela ainda não commitou, e com os mesmos anexos. A thread de origem não muda, e arquivá-la não leva a cópia do fork. Um fork de uma thread sem projeto trabalha numa cópia da pasta dela.
 _Avoid_: Cópia da thread, clone, branch da conversa
 
 **Destaque**:

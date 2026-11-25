@@ -248,8 +248,7 @@ const ERASED: [&str; 30] = [
     "DELETE FROM skill_hooks_spent WHERE invocation_id IN
      (SELECT id FROM skill_invocations WHERE thread_id IN ({list}))",
     "DELETE FROM skill_invocations WHERE thread_id IN ({list})",
-    "DELETE FROM tool_output_pages WHERE handle IN
-     (SELECT handle FROM tool_outputs WHERE thread_id IN ({list}))",
+    "DELETE FROM tool_output_pages WHERE thread_id IN ({list})",
     "DELETE FROM tool_outputs WHERE thread_id IN ({list})",
     "DELETE FROM thread_compactions WHERE thread_id IN ({list})",
     "DELETE FROM request_usage WHERE thread_id IN ({list})",

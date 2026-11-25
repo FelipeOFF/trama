@@ -299,3 +299,39 @@ fn the_send_menu_shows_the_keys_that_send_to_the_fork() {
     let with_modifier = fork_label(true);
     assert!(with_modifier.contains('⇧'), "{with_modifier}");
 }
+
+#[gpui::test]
+fn a_fork_tells_it_is_isolated_until_the_person_dismisses_it(cx: &mut TestAppContext) {
+    let env = Env::new();
+    env.server.reply(answer("One"));
+    let origin = env.answered("First");
+    let (window, cx) = env.open(cx);
+    let view = open_thread(&window, origin, cx);
+    until(cx, |cx| document(&view, cx).ends_with("One"));
+    assert!(!shows(cx, "fork-introduction".to_owned()));
+
+    cx.simulate_keystrokes(trama_app::composer_settings::fork_keys());
+
+    let fork = opened_fork(&window, origin, cx);
+    until(cx, |cx| shows(cx, "fork-introduction".to_owned()));
+    assert!(fork.read_with(cx, ThreadView::shows_fork_introduction));
+    let dismiss = bounds(cx, "dismiss-subthread-introduction".to_owned()).center();
+    cx.simulate_click(dismiss, Modifiers::none());
+    until(cx, |cx| !shows(cx, "fork-introduction".to_owned()));
+
+    let forked = thread_of(&fork, cx);
+    open_thread(&window, origin, cx);
+    let again = open_thread(&window, forked, cx);
+    cx.run_until_parked();
+    assert!(!again.read_with(cx, ThreadView::shows_fork_introduction));
+    assert_eq!(
+        (
+            trama_app::FORK_INTRODUCTION_TITLE,
+            trama_app::FORK_INTRODUCTION
+        ),
+        (
+            "This fork is isolated from its parent thread",
+            "It starts with an isolated copy of the parent thread"
+        )
+    );
+}

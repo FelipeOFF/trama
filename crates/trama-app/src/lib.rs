@@ -31,7 +31,7 @@ pub use account::{AccountProvider, LocalAccount};
 pub use host::Host;
 pub use sidebar::Sidebar;
 pub use thread_store::ThreadStore;
-pub use thread_view::ThreadView;
+pub use thread_view::{FORK_INTRODUCTION, FORK_INTRODUCTION_TITLE, ThreadView};
 pub use window::TramaWindow;
 
 #[expect(

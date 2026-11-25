@@ -1,12 +1,13 @@
 //! The fork of a thread (#142) at the database: the copied turns keep their compactions, mapped to
-//! the copied messages, a message of another thread is not found, and the origin stays as it was.
+//! the copied messages and the pages of their retained tool outputs, a message of another thread is
+//! not found, and the origin stays as it was.
 
 // Assertions and fixture setup fail the test right away.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use crate::common::{env, text};
+use crate::common::{Env, env, model, text};
 
-use trama_core::{CompactionContent, Role, StopReason, TurnState};
+use trama_core::{CompactionContent, Role, StopReason, Thread, Turn, TurnState};
 use trama_db::{DbError, ForkKind};
 
 #[test]
@@ -99,4 +100,67 @@ fn a_message_of_another_thread_is_not_found_in_the_one_forked() {
         .unwrap_err();
 
     assert!(matches!(refused, DbError::NotFound { .. }), "{refused:?}");
+}
+
+fn complete(env: &mut Env, thread: &Thread, turn: &Turn) {
+    let version = env.version(thread);
+    env.db
+        .close_turn(
+            turn.id,
+            None,
+            TurnState::Completed {
+                stop: StopReason::EndTurn,
+            },
+            None,
+            version,
+        )
+        .unwrap();
+}
+
+#[test]
+fn a_fork_reads_the_retained_outputs_of_its_origin_after_the_origin_changes() {
+    let mut env = env();
+    let (thread, turn) = env.streaming();
+    let pages = vec!["first page".to_owned(), "second page".to_owned()];
+    let retained = env
+        .db
+        .retain_tool_output(turn.id, "toolu_1", &pages, env.version(&thread))
+        .unwrap();
+    complete(&mut env, &thread, &turn);
+    let prompt = env.db.load_transcript(thread.id).unwrap().turns[0].messages[0].id;
+    let kept = env
+        .db
+        .fork_thread(thread.id, None, ForkKind::Plain)
+        .unwrap();
+    let deleted = env
+        .db
+        .fork_thread(thread.id, None, ForkKind::Plain)
+        .unwrap();
+    let page = |env: &Env, thread: &Thread, page| {
+        env.db
+            .tool_output_page(thread.id, &retained.handle, page)
+            .unwrap()
+    };
+
+    assert_eq!(
+        env.db.tool_output(kept.id, &retained.handle).unwrap(),
+        Some(retained.clone())
+    );
+    assert_eq!(page(&env, &kept, 2), Some("second page".to_owned()));
+    env.db.delete_thread(deleted.id).unwrap();
+    assert_eq!(page(&env, &thread, 1), Some("first page".to_owned()));
+    assert_eq!(page(&env, &kept, 1), Some("first page".to_owned()));
+    let version = env.version(&thread);
+    let (edited, _) = env
+        .db
+        .edit_message(thread.id, prompt, text("another"), model(), version)
+        .unwrap();
+
+    assert_eq!(page(&env, &thread, 1), None);
+    assert_eq!(page(&env, &kept, 2), Some("second page".to_owned()));
+    let again = env
+        .db
+        .retain_tool_output(edited.id, "toolu_2", &pages, env.version(&thread))
+        .unwrap();
+    assert_ne!(again.handle, retained.handle);
 }

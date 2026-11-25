@@ -193,3 +193,69 @@ async fn a_thread_without_a_project_refuses_an_isolated_checkout() {
         )
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fork_of_a_thread_without_a_project_works_in_a_copy_of_its_folder() {
+    let server = TestServer::start().await;
+    server.reply(answer("Noted"));
+    let env = Env::new(&server).await;
+    let origin = env.runtime.create_thread_without_project().await.unwrap();
+    let handle = env
+        .runtime
+        .prompt_thread(origin.id, Prompt::text("Take notes"))
+        .await
+        .unwrap()
+        .started()
+        .unwrap();
+    finish(handle).await;
+    let folder = env.runtime.thread_checkout(origin.id).await.unwrap().root;
+    std::fs::create_dir_all(folder.join("notes/.hidden")).unwrap();
+    std::fs::write(folder.join("notes/today.md"), "draft\n").unwrap();
+    std::fs::write(folder.join("notes/.hidden/key"), "k\n").unwrap();
+    std::os::unix::fs::symlink("today.md", folder.join("notes/latest.md")).unwrap();
+
+    let fork = env.runtime.fork_thread(origin.id, None).await.unwrap();
+
+    let copy = env.runtime.thread_checkout(fork.id).await.unwrap().root;
+    let expected = env
+        .instance()
+        .join("threads")
+        .join(fork.id.to_string())
+        .canonicalize()
+        .unwrap();
+    assert_eq!(copy, expected);
+    assert_ne!(fork.workspace_id, origin.workspace_id);
+    assert_eq!(env.runtime.thread_project(fork.id).await.unwrap(), None);
+    assert_eq!(
+        std::fs::read_to_string(copy.join("notes/today.md")).unwrap(),
+        "draft\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(copy.join("notes/.hidden/key")).unwrap(),
+        "k\n"
+    );
+    assert_eq!(
+        std::fs::read_link(copy.join("notes/latest.md")).unwrap(),
+        std::path::Path::new("today.md")
+    );
+    std::fs::write(copy.join("notes/today.md"), "the fork's\n").unwrap();
+    assert_eq!(
+        std::fs::read_to_string(folder.join("notes/today.md")).unwrap(),
+        "draft\n"
+    );
+    assert_eq!(
+        env.runtime.transcript(fork.id).await.unwrap().turns.len(),
+        1
+    );
+    let listed = env.runtime.instance_threads().await.unwrap();
+    assert!(
+        listed
+            .threads
+            .iter()
+            .any(|listed| listed.thread.id == fork.id),
+        "the fork shows in the Threads section"
+    );
+    // The fork's own folder opens as its checkout, not as the origin's.
+    let reopened = env.runtime.thread_checkout(origin.id).await.unwrap();
+    assert_eq!(reopened.root, folder);
+}

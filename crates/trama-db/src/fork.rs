@@ -1,8 +1,12 @@
-//! The fork of a thread (L32, #142): a new thread, in the same checkout, that starts with the
-//! transcript of another through one of its messages. The thread it came from does not change.
+//! The fork of a thread (L32, #142): a new thread that starts with the transcript of another
+//! through one of its messages. The thread it came from does not change. The runtime gives the
+//! fork its own copy of the checkout (L43); a fork of a thread without a project works in a copy
+//! of the origin's folder.
+
+use std::path::Path;
 
 use rusqlite::{OptionalExtension, ToSql, Transaction, params};
-use trama_core::{CompactionId, MessageId, Thread, ThreadId, TurnId};
+use trama_core::{CheckoutId, CompactionId, MessageId, Thread, ThreadId, Timestamp, TurnId};
 
 use crate::threads::load_thread;
 use crate::turns::ensure_accepts_prompt;
@@ -64,25 +68,87 @@ impl Db {
                  FROM threads WHERE id = ?3",
                 params![fork.as_bytes(), now.as_millis(), origin.as_bytes()],
             )?;
-            tx.execute(
-                "INSERT INTO thread_forks (thread_id, parent_thread_id, kind, created_at)
-                 VALUES (?1, ?2, ?3, ?4)",
-                params![
-                    fork.as_bytes(),
-                    origin.as_bytes(),
-                    kind.as_str(),
-                    now.as_millis()
-                ],
-            )?;
-            copy_transcript(tx, origin, fork, turn_limit, seq_limit)?;
-            tx.execute(
-                "INSERT INTO thread_reads (thread_id, opened_at, seen_turn)
-                 VALUES (?1, ?2, (SELECT max(turn_index) FROM turns WHERE thread_id = ?1))",
-                params![fork.as_bytes(), now.as_millis()],
-            )?;
-            load_thread(tx, fork)
+            finish_fork(tx, (origin, fork), (turn_limit, seq_limit), kind, now)
         })
     }
+
+    /// Forks a thread without a project as [`Db::fork_thread`] does, into the folder `root`, a
+    /// copy of the origin's that the caller made: the fork `fork` is a thread without a project of
+    /// its own, working in `root` (L43, #155).
+    pub fn fork_thread_without_project(
+        &mut self,
+        fork: ThreadId,
+        origin: ThreadId,
+        through: Option<MessageId>,
+        kind: ForkKind,
+        root: &Path,
+    ) -> Result<Thread, DbError> {
+        let seen = crate::no_project::seen(root)?;
+        self.write(|tx, clock| {
+            let now = clock.now();
+            let source = load_thread(tx, origin)?;
+            ensure_accepts_prompt(tx, &source)?;
+            let (turn_limit, seq_limit) = boundary(tx, origin, through)?;
+            let checkout: CheckoutId = crate::no_project::insert_place(tx, &seen, now)?;
+            tx.execute(
+                "INSERT INTO threads (id, workspace_id, checkout_id, primary_checkout_id, title,
+                 archived, mutation_version, created_at, updated_at, last_prompted_at)
+                 SELECT ?1, checkouts.workspace_id, checkouts.id, NULL, threads.title,
+                        0, 0, ?2, ?2, threads.last_prompted_at
+                 FROM threads, checkouts WHERE threads.id = ?3 AND checkouts.id = ?4",
+                params![
+                    fork.as_bytes(),
+                    now.as_millis(),
+                    origin.as_bytes(),
+                    checkout.as_bytes()
+                ],
+            )?;
+            finish_fork(tx, (origin, fork), (turn_limit, seq_limit), kind, now)
+        })
+    }
+
+    /// The thread the fork came from, if the thread is a fork.
+    pub fn fork_parent(&self, thread: ThreadId) -> Result<Option<ThreadId>, DbError> {
+        self.read(|tx| {
+            tx.query_row(
+                "SELECT parent_thread_id FROM thread_forks WHERE thread_id = ?1",
+                [thread.as_bytes()],
+                |row| row.get::<_, Vec<u8>>(0),
+            )
+            .optional()?
+            .map(|parent| ThreadId::from_bytes(&parent))
+            .transpose()
+            .map_err(DbError::from)
+        })
+    }
+}
+
+/// Links the new fork to its origin, copies the transcript through the boundary and counts the
+/// fork as seen.
+fn finish_fork(
+    tx: &Transaction<'_>,
+    (origin, fork): (ThreadId, ThreadId),
+    (turn_limit, seq_limit): (i64, i64),
+    kind: ForkKind,
+    now: Timestamp,
+) -> Result<Thread, DbError> {
+    tx.execute(
+        "INSERT INTO thread_forks (thread_id, parent_thread_id, kind, created_at)
+                 VALUES (?1, ?2, ?3, ?4)",
+        params![
+            fork.as_bytes(),
+            origin.as_bytes(),
+            kind.as_str(),
+            now.as_millis()
+        ],
+    )?;
+    copy_transcript(tx, origin, fork, turn_limit, seq_limit)?;
+    tx.execute(
+        "INSERT INTO thread_reads (thread_id, opened_at, seen_turn)
+                 VALUES (?1, ?2, (SELECT max(turn_index) FROM turns WHERE thread_id = ?1))",
+        params![fork.as_bytes(), now.as_millis()],
+    )?;
+    load_thread(tx, fork)
 }
 
 /// Locates the chosen message inside the write transaction, before any data is copied.
@@ -165,6 +231,7 @@ fn copy_transcript(
         [fork.as_bytes()],
     )?;
     copy_compactions(tx, origin, fork)?;
+    copy_tool_outputs(tx, origin, fork)?;
     tx.execute_batch("DROP TABLE temp.fork_ids")?;
     Ok(())
 }
@@ -185,6 +252,31 @@ fn map_ids(
         .map(|(original, copy)| [&kind as &dyn ToSql, original, copy])
         .collect();
     batch::insert(tx, "temp.fork_ids", ["kind", "original", "copy"], "", &rows)
+}
+
+/// The retained outputs of the copied turns, with their pages, under the same handles: the fork's
+/// transcript names them, and the fork reads them even after the origin edits or deletes its own.
+fn copy_tool_outputs(
+    tx: &Transaction<'_>,
+    origin: ThreadId,
+    fork: ThreadId,
+) -> Result<(), DbError> {
+    tx.execute(
+        "INSERT INTO tool_outputs (thread_id, handle, turn_id, tool_use_id, pages, created_at)
+         SELECT ?1, handle, turn.copy, tool_use_id, pages, created_at
+         FROM tool_outputs
+         JOIN fork_ids AS turn ON turn.original = tool_outputs.turn_id AND turn.kind = 'turn'
+         WHERE tool_outputs.thread_id = ?2",
+        params![fork.as_bytes(), origin.as_bytes()],
+    )?;
+    tx.execute(
+        "INSERT INTO tool_output_pages (thread_id, handle, page, content)
+         SELECT ?1, handle, page, content FROM tool_output_pages
+         WHERE thread_id = ?2
+           AND handle IN (SELECT handle FROM tool_outputs WHERE thread_id = ?1)",
+        params![fork.as_bytes(), origin.as_bytes()],
+    )?;
+    Ok(())
 }
 
 fn copy_compactions(tx: &Transaction<'_>, origin: ThreadId, fork: ThreadId) -> Result<(), DbError> {

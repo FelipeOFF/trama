@@ -23,13 +23,13 @@ use trama_runtime::{
     CheckoutMode, GitMerge, MachineSample, PieceOutcome, Prompt, RuntimeError, TurnEvent,
 };
 
-fn done() -> Reply {
+pub fn done() -> Reply {
     Reply::sse(
         message_start("msg_2", 10) + &text_block(0, &["Pronto."]) + &message_end("end_turn", 1),
     )
 }
 
-fn tool_call(name: &str, input: &Value) -> Reply {
+pub fn tool_call(name: &str, input: &Value) -> Reply {
     Reply::sse(
         message_start("msg_1", 10)
             + &tool_use_block(0, "toolu_1", name, input)
@@ -38,7 +38,7 @@ fn tool_call(name: &str, input: &Value) -> Reply {
 }
 
 /// A rodada que troca `old` por `new` no arquivo `path` pelo `edit_file`.
-fn editing(path: &str, old: &str, new: &str) -> Reply {
+pub fn editing(path: &str, old: &str, new: &str) -> Reply {
     tool_call(
         "edit_file",
         &json!({ "path": path, "edits": [{ "old_string": old, "new_string": new }] }),
@@ -46,7 +46,7 @@ fn editing(path: &str, old: &str, new: &str) -> Reply {
 }
 
 /// Roda o git dos testes, sem a config da pessoa nem as variáveis de um hook do git em volta.
-fn git(dir: &Path, args: &[&str]) -> String {
+pub fn git(dir: &Path, args: &[&str]) -> String {
     let mut command = Command::new("git");
     for (name, _) in std::env::vars_os() {
         if name.to_string_lossy().starts_with("GIT_") {
@@ -73,7 +73,7 @@ fn git(dir: &Path, args: &[&str]) -> String {
 }
 
 /// Um repositório git em `dir` com o `a.txt` commitado.
-fn repository(dir: &Path) {
+pub fn repository(dir: &Path) {
     fs::create_dir_all(dir).unwrap();
     git(dir, &["init", "-q"]);
     fs::write(dir.join("a.txt"), "um\n").unwrap();
@@ -83,17 +83,17 @@ fn repository(dir: &Path) {
 
 /// O runtime de teste, com a identidade do git na pasta home que o runtime enxerga e as settings
 /// da instância dadas.
-struct Scene {
-    server: TestServer,
-    env: Env,
+pub struct Scene {
+    pub server: TestServer,
+    pub env: Env,
 }
 
 impl Scene {
-    async fn new(settings: Value) -> Self {
+    pub async fn new(settings: Value) -> Self {
         Self::with(settings, FakeMachine::default()).await
     }
 
-    async fn with(settings: Value, machine: FakeMachine) -> Self {
+    pub async fn with(settings: Value, machine: FakeMachine) -> Self {
         let server = TestServer::start().await;
         let env = Env::with(&server, |options| options.with_machine_sampler(machine)).await;
         fs::write(
@@ -109,19 +109,19 @@ impl Scene {
         Self { server, env }
     }
 
-    fn project(&self) -> PathBuf {
+    pub fn project(&self) -> PathBuf {
         fs::canonicalize(self.env.project()).unwrap()
     }
 
     /// A pasta dos checkouts isolados de uma thread na instância, pelo caminho canônico.
-    fn own(&self, thread: ThreadId) -> PathBuf {
+    pub fn own(&self, thread: ThreadId) -> PathBuf {
         fs::canonicalize(self.env.instance())
             .unwrap()
             .join("checkouts")
             .join(thread.to_string())
     }
 
-    async fn checkout(&self) -> CheckoutId {
+    pub async fn checkout(&self) -> CheckoutId {
         self.env
             .runtime
             .open_workspace(self.project())
@@ -133,7 +133,7 @@ impl Scene {
     }
 
     /// Começa uma thread nova no projeto e a leva até o fim; devolve a thread e os eventos.
-    async fn run(&self, prompt: Prompt) -> (ThreadId, Vec<TurnEvent>) {
+    pub async fn run(&self, prompt: Prompt) -> (ThreadId, Vec<TurnEvent>) {
         let checkout = self.checkout().await;
         let handle = self
             .env
@@ -146,7 +146,7 @@ impl Scene {
         (thread, events)
     }
 
-    async fn copy(&self, thread: ThreadId) -> PathBuf {
+    pub async fn copy(&self, thread: ThreadId) -> PathBuf {
         self.env
             .runtime
             .thread_isolation(thread)
@@ -178,7 +178,7 @@ fn notices(events: &[TurnEvent]) -> Vec<String> {
         .collect()
 }
 
-fn isolated() -> Value {
+pub fn isolated() -> Value {
     json!({ "workspace": { "new_thread_checkout": "isolated" } })
 }
 

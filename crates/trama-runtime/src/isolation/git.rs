@@ -7,7 +7,9 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-pub use crate::git::{environment, run};
+use std::os::unix::ffi::OsStrExt as _;
+
+pub use crate::git::{environment, run, run_raw};
 
 /// O `.gitignore` que o marcador do checkout cria em `.trama/`: uma mudança só dele não é trabalho
 /// da pessoa.
@@ -37,6 +39,87 @@ pub fn uncommitted(env: &[(OsString, OsString)], dir: &Path) -> Result<Vec<Strin
         }
     }
     Ok(paths)
+}
+
+/// The commit of the HEAD of the repository in `dir`.
+pub fn head(env: &[(OsString, OsString)], dir: &Path) -> Result<String, String> {
+    let ran = run(env, dir, &["rev-parse", "--verify", "HEAD"]);
+    ran.text().ok_or_else(|| ran.reason())
+}
+
+/// Brings what is not committed in the repository in `from` to the worktree in `to`, which starts
+/// at the same commit (L43): the tracked files as `from` has them, the deleted ones included, and
+/// the new files git does not ignore. Staged and unstaged changes both arrive unstaged, and the
+/// `.gitignore` of the checkout marker stays out.
+pub fn carry_uncommitted(
+    env: &[(OsString, OsString)],
+    from: &Path,
+    to: &Path,
+) -> Result<(), String> {
+    let exclude = format!(":(exclude){MARKER_IGNORE}");
+    // The prefixes and the root are fixed, whatever the person's diff settings say.
+    let diff = run_raw(
+        env,
+        from,
+        &[
+            "diff",
+            "--binary",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-relative",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+            "HEAD",
+            "--",
+            ".",
+            &exclude,
+        ],
+        None,
+    );
+    if !diff.success {
+        return Err(diff.stderr.trim().to_owned());
+    }
+    if !diff.stdout.is_empty() {
+        let applied = run_raw(
+            env,
+            to,
+            &["apply", "--binary", "--whitespace=nowarn", "-"],
+            Some(&diff.stdout),
+        );
+        if !applied.success {
+            return Err(applied.stderr.trim().to_owned());
+        }
+    }
+    let listed = run_raw(
+        env,
+        from,
+        &["ls-files", "--others", "--exclude-standard", "-z"],
+        None,
+    );
+    if !listed.success {
+        return Err(listed.stderr.trim().to_owned());
+    }
+    for path in listed.stdout.split(|byte| *byte == 0) {
+        let relative = Path::new(std::ffi::OsStr::from_bytes(path));
+        if path.is_empty() || relative == Path::new(MARKER_IGNORE) {
+            continue;
+        }
+        copy_entry(&from.join(relative), &to.join(relative))
+            .map_err(|error| format!("{}: {error}", relative.display()))?;
+    }
+    Ok(())
+}
+
+/// Copies the file, or recreates the symbolic link, at `to`, with the folders above it.
+fn copy_entry(from: &Path, to: &Path) -> std::io::Result<()> {
+    if let Some(parent) = to.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    if std::fs::symlink_metadata(from)?.file_type().is_symlink() {
+        std::os::unix::fs::symlink(std::fs::read_link(from)?, to)
+    } else {
+        std::fs::copy(from, to).map(|_| ())
+    }
 }
 
 /// A branch do HEAD do repositório em `dir`; `None` num HEAD destacado.

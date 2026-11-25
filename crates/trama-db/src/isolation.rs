@@ -340,6 +340,24 @@ impl Db {
         self.read(|tx| isolation_of(tx, thread))
     }
 
+    /// The isolated checkouts, live or removed, of the thread and of the threads deleting it
+    /// takes along, such as its forks (#142), each with the last prompt of its thread; the
+    /// thread's own first.
+    pub fn family_isolations(
+        &self,
+        thread: ThreadId,
+    ) -> Result<Vec<(Isolation, Option<Timestamp>)>, DbError> {
+        self.read(|tx| {
+            let mut found = Vec::new();
+            for member in crate::threads::family(tx, thread)? {
+                if let Some(isolation) = isolation_of(tx, member)? {
+                    found.push((isolation, load_thread(tx, member)?.last_prompted_at));
+                }
+            }
+            Ok(found)
+        })
+    }
+
     /// Os checkouts isolados vivos de todas as threads da instância, do mais antigo para o mais
     /// novo.
     pub fn live_isolations(&self) -> Result<Vec<Isolation>, DbError> {

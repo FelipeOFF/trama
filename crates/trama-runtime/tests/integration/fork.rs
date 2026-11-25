@@ -1,6 +1,7 @@
 //! The fork of a thread (L32, L39, #142): a new thread that starts with the transcript of another
-//! through a message, in the same checkout, while the thread it came from does not change. Send to
-//! Fork sends a prompt to a new fork, and Start Review opens a fork that walks through the changes.
+//! through a message, in its own copy of the checkout (L43), while the thread it came from does not
+//! change. Send to Fork sends a prompt to a new fork, and Start Review opens a fork that walks
+//! through the changes. The copy itself is covered in `fork_isolation`.
 
 // Assertions and fixture setup fail the test right away.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -86,6 +87,21 @@ fn last_of(transcript: &Transcript, turn: usize) -> MessageId {
     transcript.turns[turn].messages.last().unwrap().id
 }
 
+/// The messages of the request, with the agent told it works in its own copy, which the request
+/// carries last and the result leaves out.
+fn told_isolated(request: &serde_json::Value) -> serde_json::Value {
+    let mut messages = request["messages"].as_array().unwrap().clone();
+    let notice = messages.pop().unwrap();
+    assert!(
+        notice["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("<isolated-checkout>"),
+        "{notice}"
+    );
+    serde_json::Value::Array(messages)
+}
+
 async fn listed(env: &Env, thread: ThreadId) -> ThreadSummary {
     env.runtime
         .workspace_threads()
@@ -120,7 +136,10 @@ async fn a_fork_starts_with_the_transcript_through_the_message_and_the_origin_do
 
     assert_ne!(fork.id, origin);
     let original = env.other_connection().thread(origin).unwrap();
-    assert_eq!(fork.checkout_id, original.checkout_id);
+    assert_ne!(
+        fork.checkout_id, original.checkout_id,
+        "the fork works in its own copy"
+    );
     assert_eq!(fork.workspace_id, original.workspace_id);
     assert_eq!(fork.title, original.title);
     assert_eq!(
@@ -162,7 +181,7 @@ async fn a_prompt_sent_to_a_fork_continues_from_the_copied_transcript() {
 
     let asked = common::without_checkout_path(&server.requests().last().unwrap().json());
     assert_eq!(
-        asked["messages"],
+        told_isolated(&asked),
         json!([
             { "role": "user", "content": [{ "type": "text", "text": "First" }] },
             { "role": "assistant", "content": [{ "type": "text", "text": "One" }] },
@@ -196,7 +215,7 @@ async fn start_review_opens_a_fork_that_walks_through_the_changes() {
 
     let asked = common::without_checkout_path(&server.requests().last().unwrap().json());
     assert_eq!(
-        asked["messages"],
+        told_isolated(&asked),
         json!([
             { "role": "user", "content": [{ "type": "text", "text": "Change the parser" }] },
             { "role": "assistant", "content": [{ "type": "text", "text": "Done" }] },

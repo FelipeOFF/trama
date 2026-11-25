@@ -634,31 +634,35 @@ impl Runtime {
         Ok(notices)
     }
 
-    /// Apaga a thread como [`Runtime::delete_thread`], com a cópia dela. Uma thread com trabalho
-    /// não mesclado só é apagada com `discard`, que descarta a branch e a linha do tempo da cópia;
+    /// Apaga a thread como [`Runtime::delete_thread`], com a cópia dela e as dos forks dela. Uma
+    /// thread, ou um fork dela, com trabalho não mesclado só é apagada com `discard`, que descarta a branch e a linha do tempo da cópia;
     /// sem ele, volta [`RuntimeError::UnmergedWork`] com o que se perderia (K13).
     pub async fn delete_thread_with(
         &self,
         thread: ThreadId,
         discard: bool,
     ) -> Result<(), RuntimeError> {
-        let (isolation, seen) = self
+        // The forks go with the thread, each with its own copy (L43): every copy is checked
+        // before any is removed, so a refusal leaves them all.
+        let family = self
             .inner
             .db
-            .run(move |db| Ok((db.isolation(thread)?, db.thread(thread)?.last_prompted_at)))
+            .run(move |db| db.family_isolations(thread))
             .await?;
-        if let Some(isolation) = isolation {
-            refuse_working(&self.inner, thread, seen).await?;
+        for (isolation, seen) in &family {
+            refuse_working(&self.inner, isolation.thread, *seen).await?;
             // O que falta mesclar é conferido aqui, fora do banco; o recolhimento recusa se um
             // turno abriu desde `seen`, e o `--discard` não descarta trabalho que ninguém viu.
-            let left = unmerged(&self.inner, &isolation).await?;
+            let left = unmerged(&self.inner, isolation).await?;
             if !left.is_empty() && !discard {
                 return Err(RuntimeError::UnmergedWork {
-                    thread,
+                    thread: isolation.thread,
                     lost: left.lines(),
                 });
             }
-            remove(&self.inner, &isolation, (true, seen)).await?;
+        }
+        for (isolation, seen) in &family {
+            remove(&self.inner, isolation, (true, *seen)).await?;
         }
         self.delete_thread_alone(thread).await
     }
