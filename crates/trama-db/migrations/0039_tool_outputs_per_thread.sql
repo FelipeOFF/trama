@@ -16,7 +16,11 @@ CREATE TABLE tool_outputs_new (
 INSERT INTO tool_outputs_new (thread_id, handle, turn_id, tool_use_id, pages, created_at)
 SELECT thread_id, handle, turn_id, tool_use_id, pages, created_at FROM tool_outputs;
 
-CREATE TABLE tool_output_pages_new (
+ALTER TABLE tool_output_pages RENAME TO tool_output_pages_old;
+ALTER TABLE tool_outputs RENAME TO tool_outputs_old;
+ALTER TABLE tool_outputs_new RENAME TO tool_outputs;
+
+CREATE TABLE tool_output_pages (
     thread_id BLOB    NOT NULL,
     handle    TEXT    NOT NULL,
     page      INTEGER NOT NULL CHECK (page >= 1),
@@ -25,14 +29,12 @@ CREATE TABLE tool_output_pages_new (
     FOREIGN KEY (thread_id, handle) REFERENCES tool_outputs (thread_id, handle)
 ) STRICT;
 
-INSERT INTO tool_output_pages_new (thread_id, handle, page, content)
+INSERT INTO tool_output_pages (thread_id, handle, page, content)
 SELECT outputs.thread_id, pages.handle, pages.page, pages.content
-FROM tool_output_pages AS pages JOIN tool_outputs AS outputs USING (handle);
+FROM tool_output_pages_old AS pages JOIN tool_outputs_old AS outputs USING (handle);
 
-DROP TABLE tool_output_pages;
-DROP TABLE tool_outputs;
-ALTER TABLE tool_outputs_new RENAME TO tool_outputs;
-ALTER TABLE tool_output_pages_new RENAME TO tool_output_pages;
+DROP TABLE tool_output_pages_old;
+DROP TABLE tool_outputs_old;
 
 CREATE INDEX tool_outputs_handle ON tool_outputs (handle);
 CREATE INDEX tool_outputs_turn ON tool_outputs (turn_id);

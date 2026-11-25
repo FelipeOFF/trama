@@ -538,7 +538,9 @@ fn idle_reason(
     settings: &IsolationSettings,
     now: Timestamp,
 ) -> Option<String> {
-    let last = found.last_prompted_at.unwrap_or(isolation.created_at);
+    let last = isolation
+        .created_at
+        .max(found.last_prompted_at.unwrap_or(isolation.created_at));
     let idle_ms = now.as_millis().saturating_sub(last.as_millis());
     let limit_ms = i64::try_from(settings.idle_days)
         .unwrap_or(i64::MAX)
@@ -649,22 +651,26 @@ impl Runtime {
             .db
             .run(move |db| db.family_isolations(thread))
             .await?;
-        for (isolation, seen) in &family {
-            refuse_working(&self.inner, isolation.thread, *seen).await?;
+        if !discard {
+            let copies: Vec<_> = family
+                .checkouts
+                .iter()
+                .map(|(copy, _)| copy.clone())
+                .collect();
             // O que falta mesclar é conferido aqui, fora do banco; o recolhimento recusa se um
             // turno abriu desde `seen`, e o `--discard` não descarta trabalho que ninguém viu.
-            let left = unmerged(&self.inner, isolation).await?;
-            if !left.is_empty() && !discard {
+            let left = unmerged_all(&self.inner, &copies).await?;
+            if let Some((copy, left)) = copies.iter().zip(left).find(|(_, left)| !left.is_empty()) {
                 return Err(RuntimeError::UnmergedWork {
-                    thread: isolation.thread,
+                    thread: copy.thread,
                     lost: left.lines(),
                 });
             }
         }
-        for (isolation, seen) in &family {
+        for (isolation, seen) in &family.checkouts {
             remove(&self.inner, isolation, (true, *seen)).await?;
         }
-        self.delete_thread_alone(thread).await
+        self.delete_thread_alone(thread, family.threads).await
     }
 
     /// Os checkouts isolados vivos da instância (K19), com o tamanho, medido agora, o último

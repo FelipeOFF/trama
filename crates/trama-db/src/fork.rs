@@ -54,6 +54,26 @@ impl Db {
         through: Option<MessageId>,
         kind: ForkKind,
     ) -> Result<Thread, DbError> {
+        self.insert_fork(origin, through, kind, false)
+    }
+
+    /// Creates a fork that cannot be listed or prompted until its isolation is recorded.
+    pub fn stage_fork(
+        &mut self,
+        origin: ThreadId,
+        through: Option<MessageId>,
+        kind: ForkKind,
+    ) -> Result<Thread, DbError> {
+        self.insert_fork(origin, through, kind, true)
+    }
+
+    fn insert_fork(
+        &mut self,
+        origin: ThreadId,
+        through: Option<MessageId>,
+        kind: ForkKind,
+        pending: bool,
+    ) -> Result<Thread, DbError> {
         self.write(|tx, clock| {
             let now = clock.now();
             let source = load_thread(tx, origin)?;
@@ -64,11 +84,17 @@ impl Db {
                 "INSERT INTO threads (id, workspace_id, checkout_id, primary_checkout_id, title,
                  archived, mutation_version, created_at, updated_at, last_prompted_at)
                  SELECT ?1, workspace_id, checkout_id, primary_checkout_id, title,
-                        0, 0, ?2, ?2, last_prompted_at
+                        ?4, 0, ?2, ?2, last_prompted_at
                  FROM threads WHERE id = ?3",
-                params![fork.as_bytes(), now.as_millis(), origin.as_bytes()],
+                params![fork.as_bytes(), now.as_millis(), origin.as_bytes(), pending],
             )?;
-            finish_fork(tx, (origin, fork), (turn_limit, seq_limit), kind, now)
+            finish_fork(
+                tx,
+                (origin, fork),
+                (turn_limit, seq_limit),
+                (kind, pending),
+                now,
+            )
         })
     }
 
@@ -103,7 +129,13 @@ impl Db {
                     checkout.as_bytes()
                 ],
             )?;
-            finish_fork(tx, (origin, fork), (turn_limit, seq_limit), kind, now)
+            finish_fork(
+                tx,
+                (origin, fork),
+                (turn_limit, seq_limit),
+                (kind, false),
+                now,
+            )
         })
     }
 
@@ -123,23 +155,53 @@ impl Db {
     }
 }
 
+pub fn check_published(conn: &rusqlite::Connection, id: ThreadId) -> Result<(), DbError> {
+    let pending: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM thread_forks WHERE thread_id = ?1 AND pending)",
+        [id.as_bytes()],
+        |row| row.get(0),
+    )?;
+    if pending {
+        return Err(DbError::NotFound {
+            entity: "thread",
+            id: id.to_string(),
+        });
+    }
+    Ok(())
+}
+
+pub fn publish(tx: &Transaction<'_>, id: ThreadId) -> Result<(), DbError> {
+    let changed = tx.execute(
+        "UPDATE thread_forks SET pending = 0 WHERE thread_id = ?1 AND pending",
+        [id.as_bytes()],
+    )?;
+    if changed != 0 {
+        tx.execute(
+            "UPDATE threads SET archived = 0 WHERE id = ?1",
+            [id.as_bytes()],
+        )?;
+    }
+    Ok(())
+}
+
 /// Links the new fork to its origin, copies the transcript through the boundary and counts the
 /// fork as seen.
 fn finish_fork(
     tx: &Transaction<'_>,
     (origin, fork): (ThreadId, ThreadId),
     (turn_limit, seq_limit): (i64, i64),
-    kind: ForkKind,
+    (kind, pending): (ForkKind, bool),
     now: Timestamp,
 ) -> Result<Thread, DbError> {
     tx.execute(
-        "INSERT INTO thread_forks (thread_id, parent_thread_id, kind, created_at)
-                 VALUES (?1, ?2, ?3, ?4)",
+        "INSERT INTO thread_forks (thread_id, parent_thread_id, kind, created_at, pending)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
         params![
             fork.as_bytes(),
             origin.as_bytes(),
             kind.as_str(),
-            now.as_millis()
+            now.as_millis(),
+            pending
         ],
     )?;
     copy_transcript(tx, origin, fork, turn_limit, seq_limit)?;
@@ -231,7 +293,7 @@ fn copy_transcript(
         [fork.as_bytes()],
     )?;
     copy_compactions(tx, origin, fork)?;
-    copy_tool_outputs(tx, origin, fork)?;
+    copy_tool_outputs(tx, origin, fork, turn_limit)?;
     tx.execute_batch("DROP TABLE temp.fork_ids")?;
     Ok(())
 }
@@ -254,20 +316,30 @@ fn map_ids(
     batch::insert(tx, "temp.fork_ids", ["kind", "original", "copy"], "", &rows)
 }
 
-/// The retained outputs of the copied turns, with their pages, under the same handles: the fork's
-/// transcript names them, and the fork reads them even after the origin edits or deletes its own.
+/// The retained outputs of the copied turns and the copied results in the boundary turn.
 fn copy_tool_outputs(
     tx: &Transaction<'_>,
     origin: ThreadId,
     fork: ThreadId,
+    turn_limit: i64,
 ) -> Result<(), DbError> {
     tx.execute(
         "INSERT INTO tool_outputs (thread_id, handle, turn_id, tool_use_id, pages, created_at)
          SELECT ?1, handle, turn.copy, tool_use_id, pages, created_at
          FROM tool_outputs
+         JOIN turns ON turns.id = tool_outputs.turn_id
          JOIN fork_ids AS turn ON turn.original = tool_outputs.turn_id AND turn.kind = 'turn'
-         WHERE tool_outputs.thread_id = ?2",
-        params![fork.as_bytes(), origin.as_bytes()],
+         WHERE tool_outputs.thread_id = ?2 AND (
+             turns.turn_index < ?3 OR EXISTS (
+                 SELECT 1 FROM messages
+                 JOIN json_each(CASE WHEN content_version = 1 THEN content_json
+                                     ELSE json_extract(content_json, '$.blocks') END) AS block
+                 WHERE messages.thread_id = ?1 AND messages.turn_id = turn.copy
+                   AND block.value ->> '$.type' = 'tool_result'
+                   AND block.value ->> '$.tool_use_id' = tool_outputs.tool_use_id
+             )
+         )",
+        params![fork.as_bytes(), origin.as_bytes(), turn_limit],
     )?;
     tx.execute(
         "INSERT INTO tool_output_pages (thread_id, handle, page, content)

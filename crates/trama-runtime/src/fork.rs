@@ -89,7 +89,7 @@ impl Runtime {
             let fork = self
                 .inner
                 .db
-                .run(move |db| db.fork_thread(thread, through, kind))
+                .run(move |db| db.stage_fork(thread, through, kind))
                 .await?;
             self.isolate_fork(thread, fork.id).await?
         };

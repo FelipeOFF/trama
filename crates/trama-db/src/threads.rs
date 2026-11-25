@@ -274,6 +274,19 @@ const ERASED: [&str; 30] = [
 /// A thread e as filhas dela, cada uma com as suas (H11), a pedida primeiro. The forks of a
 /// thread (#142) count as its children.
 pub fn family(tx: &Transaction<'_>, id: ThreadId) -> Result<Vec<ThreadId>, DbError> {
+    family_with(tx, id, true)
+}
+
+/// The threads that share work with this one. Forks have their own checkout.
+pub fn attached_family(tx: &Transaction<'_>, id: ThreadId) -> Result<Vec<ThreadId>, DbError> {
+    family_with(tx, id, false)
+}
+
+fn family_with(
+    tx: &Transaction<'_>,
+    id: ThreadId,
+    include_forks: bool,
+) -> Result<Vec<ThreadId>, DbError> {
     let mut statement = tx.prepare(
         "WITH RECURSIVE family (id) AS (
              SELECT ?1
@@ -283,11 +296,31 @@ pub fn family(tx: &Transaction<'_>, id: ThreadId) -> Result<Vec<ThreadId>, DbErr
              UNION ALL
              SELECT thread_forks.thread_id FROM thread_forks
              JOIN family ON thread_forks.parent_thread_id = family.id
+             WHERE ?2
          )
          SELECT id FROM family",
     )?;
-    let rows = statement.query_map([id.as_bytes()], |row| row.get::<_, Vec<u8>>(0))?;
+    let rows = statement.query_map(params![id.as_bytes(), include_forks], |row| {
+        row.get::<_, Vec<u8>>(0)
+    })?;
     rows.map(|row| Ok(ThreadId::from_bytes(&row?)?)).collect()
+}
+
+pub fn check_family_idle(tx: &Transaction<'_>, values: &[&dyn ToSql]) -> Result<(), DbError> {
+    let running = batch::select(
+        tx,
+        "SELECT thread_id FROM turns WHERE thread_id IN ({list})
+         AND state IN ('pending', 'streaming', 'waiting') LIMIT 1",
+        &[],
+        values,
+        |row| row.get::<_, Vec<u8>>(0),
+    )?;
+    if let Some(running) = running.first() {
+        return Err(DbError::ThreadRunning {
+            thread: ThreadId::from_bytes(running)?.to_string(),
+        });
+    }
+    Ok(())
 }
 
 impl Db {
@@ -437,7 +470,11 @@ impl Db {
 
     /// Uma thread pelo id.
     pub fn thread(&self, id: ThreadId) -> Result<Thread, DbError> {
-        load_thread(&self.conn, id)
+        let thread = load_thread(&self.conn, id)?;
+        if thread.archived {
+            crate::fork::check_published(&self.conn, id)?;
+        }
+        Ok(thread)
     }
 
     /// As threads de um workspace, da mais recente para a mais antiga.
@@ -451,6 +488,7 @@ impl Db {
         let mut statement = self.conn.prepare(&format!(
             "SELECT {THREAD_COLUMNS} FROM threads
              WHERE workspace_id = ?1 AND (?2 OR archived = 0)
+             AND NOT EXISTS (SELECT 1 FROM thread_forks WHERE thread_id = threads.id AND pending)
              ORDER BY created_at DESC, id DESC"
         ))?;
         let rows =
@@ -484,6 +522,7 @@ impl Db {
         expected: MutationVersion,
     ) -> Result<Thread, DbError> {
         self.write(|tx, clock| {
+            crate::fork::check_published(tx, id)?;
             claim_version(tx, id, expected, clock.now())?;
             tx.execute(
                 "UPDATE threads SET archived = ?2 WHERE id = ?1",
@@ -500,23 +539,43 @@ impl Db {
     /// aberto, é recusada com [`DbError::ThreadRunning`], e nada é apagado. Devolve as threads
     /// apagadas, a pedida primeiro.
     pub fn delete_thread(&mut self, id: ThreadId) -> Result<Vec<ThreadId>, DbError> {
+        self.delete_family(id, None)
+    }
+
+    /// Deletes only the family the runtime inspected, after its live checkouts were removed.
+    pub fn delete_checked_family(
+        &mut self,
+        id: ThreadId,
+        family: &[ThreadId],
+    ) -> Result<Vec<ThreadId>, DbError> {
+        self.delete_family(id, Some(family))
+    }
+
+    fn delete_family(
+        &mut self,
+        id: ThreadId,
+        checked: Option<&[ThreadId]>,
+    ) -> Result<Vec<ThreadId>, DbError> {
         self.write(|tx, _| {
             load_thread(tx, id)?;
             let threads = family(tx, id)?;
             let ids: Vec<&[u8; 16]> = threads.iter().map(ThreadId::as_bytes).collect();
             let values: Vec<&dyn ToSql> = ids.iter().map(|id| id as &dyn ToSql).collect();
-            let running = batch::select(
-                tx,
-                "SELECT thread_id FROM turns WHERE thread_id IN ({list})
-                 AND state IN ('pending', 'streaming', 'waiting')",
-                &[],
-                &values,
-                |row| row.get::<_, Vec<u8>>(0),
-            )?;
-            if let Some(running) = running.first() {
-                return Err(DbError::ThreadRunning {
-                    thread: ThreadId::from_bytes(running)?.to_string(),
-                });
+            check_family_idle(tx, &values)?;
+            if let Some(checked) = checked {
+                let live = batch::select(
+                    tx,
+                    "SELECT 1 FROM thread_isolations
+                     WHERE thread_id IN ({list}) AND removed_at IS NULL LIMIT 1",
+                    &[],
+                    &values,
+                    |_| Ok(()),
+                )?;
+                if checked != threads || !live.is_empty() {
+                    return Err(DbError::ThreadFamilyChanged {
+                        thread: id.to_string(),
+                    });
+                }
             }
             for statement in ERASED {
                 batch::execute(tx, statement, &[], &values)?;

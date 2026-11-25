@@ -187,13 +187,8 @@ async fn make(
         .db
         .run(move |db| plan(db, &instance, thread, slug, origin, wanted.0))
         .await?;
-    let plan = match plan {
-        Ok(mut plan) => {
-            if let Start::Parent(parent) = &start {
-                plan.inherit(parent.as_ref());
-            }
-            plan
-        }
+    let mut plan = match plan {
+        Ok(plan) => plan,
         Err(reason) => {
             notify(format!(
                 "o checkout isolado não foi criado: {reason}; a thread fica em local"
@@ -201,6 +196,9 @@ async fn make(
             return Ok(None);
         }
     };
+    if let Start::Parent(parent) = &start {
+        plan.inherit(parent.as_ref());
+    }
     if let Some(free) = free_disk(inner, &plan.base).await
         && free < settings.disk_min_gib
     {
@@ -241,18 +239,34 @@ async fn make(
         ));
         return Ok(None);
     }
+    let isolation = record(inner, (thread, origin), &plan, &made, &env).await?;
+    notify(created(&isolation));
+    Ok(Some(isolation))
+}
+
+async fn record(
+    inner: &Inner,
+    (thread, origin): (ThreadId, CheckoutId),
+    plan: &Plan,
+    made: &[NewPiece],
+    env: &[(OsString, OsString)],
+) -> Result<Isolation, RuntimeError> {
     let works_in = plan
         .works_in_root
         .then(|| made.iter().find(|piece| piece.label.is_empty()))
         .flatten()
         .map(|piece| piece.checkout);
     let base = std::fs::canonicalize(&plan.base).unwrap_or_else(|_| plan.base.clone());
-    let isolation = inner
+    let recorded_pieces = made.to_vec();
+    let recorded = inner
         .db
-        .run(move |db| db.record_isolation(thread, origin, &base, works_in, &made))
-        .await?;
-    notify(created(&isolation));
-    Ok(Some(isolation))
+        .run(move |db| db.record_isolation(thread, origin, &base, works_in, &recorded_pieces))
+        .await;
+    if recorded.is_err() {
+        undo(inner, plan, made, env).await;
+        plan.release();
+    }
+    recorded
 }
 
 /// O aviso de que a thread trabalha na cópia.
@@ -621,7 +635,7 @@ async fn worktree(
             })
         })?;
         if let Some(source) = &source
-            && let Err(reason) = git::carry_uncommitted(&env, source, &dir)
+            && let Err(reason) = git::carry_uncommitted(&env, source, &dir, &start)
         {
             let _ = git::remove_worktree(&env, &origin_root, &dir);
             git::delete_branch(&env, &origin_root, &branch, true);

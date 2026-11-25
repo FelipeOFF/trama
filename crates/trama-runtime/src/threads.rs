@@ -451,11 +451,15 @@ impl Runtime {
     }
 
     /// A remoção da thread e das filhas, sem a cópia isolada.
-    pub(crate) async fn delete_thread_alone(&self, thread: ThreadId) -> Result<(), RuntimeError> {
+    pub(crate) async fn delete_thread_alone(
+        &self,
+        thread: ThreadId,
+        checked: Vec<ThreadId>,
+    ) -> Result<(), RuntimeError> {
         let deleted = self
             .inner
             .db
-            .run(move |db| db.delete_thread(thread))
+            .run(move |db| db.delete_checked_family(thread, &checked))
             .await?;
         self.inner.sessions.forget(&deleted);
         self.inner.transcripts.forget(&deleted).await;

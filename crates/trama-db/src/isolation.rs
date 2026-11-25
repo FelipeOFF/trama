@@ -86,6 +86,13 @@ impl Isolation {
     }
 }
 
+/// The family being deleted and the isolated checkouts to inspect before deleting it.
+#[derive(Debug)]
+pub struct FamilyIsolations {
+    pub threads: Vec<ThreadId>,
+    pub checkouts: Vec<(Isolation, Option<Timestamp>)>,
+}
+
 /// Uma peça a gravar.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewPiece {
@@ -279,6 +286,7 @@ impl Db {
                 params![thread.as_bytes(), origin.as_bytes(), root, now],
             )?;
             insert_pieces(tx, thread, new, now)?;
+            crate::fork::publish(tx, thread)?;
             isolation_of(tx, thread)?.ok_or_else(|| DbError::NotFound {
                 entity: "checkout isolado",
                 id: thread.to_string(),
@@ -343,18 +351,51 @@ impl Db {
     /// The isolated checkouts, live or removed, of the thread and of the threads deleting it
     /// takes along, such as its forks (#142), each with the last prompt of its thread; the
     /// thread's own first.
-    pub fn family_isolations(
-        &self,
-        thread: ThreadId,
-    ) -> Result<Vec<(Isolation, Option<Timestamp>)>, DbError> {
+    pub fn family_isolations(&self, thread: ThreadId) -> Result<FamilyIsolations, DbError> {
         self.read(|tx| {
-            let mut found = Vec::new();
-            for member in crate::threads::family(tx, thread)? {
-                if let Some(isolation) = isolation_of(tx, member)? {
-                    found.push((isolation, load_thread(tx, member)?.last_prompted_at));
-                }
+            load_thread(tx, thread)?;
+            let threads = crate::threads::family(tx, thread)?;
+            let ids: Vec<&[u8; 16]> = threads.iter().map(ThreadId::as_bytes).collect();
+            let values: Vec<&dyn ToSql> = ids.iter().map(|id| id as &dyn ToSql).collect();
+            crate::threads::check_family_idle(tx, &values)?;
+            let rows = batch::select(
+                tx,
+                "SELECT thread_id, origin_checkout_id, root_path, thread_isolations.created_at,
+                        removed_at, last_prompted_at
+                 FROM thread_isolations JOIN threads ON threads.id = thread_id
+                 WHERE thread_id IN ({list})",
+                &[],
+                &values,
+                |row| {
+                    Ok((
+                        row.get::<_, Vec<u8>>(0)?,
+                        row.get::<_, Vec<u8>>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, i64>(3)?,
+                        row.get::<_, Option<i64>>(4)?,
+                        row.get::<_, Option<i64>>(5)?,
+                    ))
+                },
+            )?;
+            let mut pieces = pieces_of(tx, &threads)?;
+            let mut by_thread = HashMap::new();
+            for (id, origin, root, created_at, removed_at, prompted) in rows {
+                let id = ThreadId::from_bytes(&id)?;
+                let isolation = Isolation {
+                    thread: id,
+                    origin: CheckoutId::from_bytes(&origin)?,
+                    root: PathBuf::from(root),
+                    pieces: pieces.remove(&id).unwrap_or_default(),
+                    created_at: Timestamp::from_millis(created_at),
+                    removed_at: removed_at.map(Timestamp::from_millis),
+                };
+                by_thread.insert(id, (isolation, prompted.map(Timestamp::from_millis)));
             }
-            Ok(found)
+            let checkouts = threads
+                .iter()
+                .filter_map(|id| by_thread.remove(id))
+                .collect();
+            Ok(FamilyIsolations { threads, checkouts })
         })
     }
 

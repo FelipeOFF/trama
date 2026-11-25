@@ -63,7 +63,9 @@ pub use external_edits::{
     BaseChange, BaseFile, BaseWrite, EditWriter, ExternalEditBase, GitHead, SeenFiles,
 };
 pub use fork::ForkKind;
-pub use isolation::{IsolatedPiece, Isolation, IsolationKind, NewPiece, TimelineMerge};
+pub use isolation::{
+    FamilyIsolations, IsolatedPiece, Isolation, IsolationKind, NewPiece, TimelineMerge,
+};
 pub use leases::{INTERRUPTED, UNCLAIMED_LEASE};
 pub use members::{Member, MemberRefusal, MemberWarning};
 pub use merge::{MergeAvailability, MergeUnavailable, MergeWarning, Merged};

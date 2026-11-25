@@ -55,6 +55,7 @@ pub fn carry_uncommitted(
     env: &[(OsString, OsString)],
     from: &Path,
     to: &Path,
+    base: &str,
 ) -> Result<(), String> {
     let exclude = format!(":(exclude){MARKER_IGNORE}");
     // The prefixes and the root are fixed, whatever the person's diff settings say.
@@ -66,10 +67,11 @@ pub fn carry_uncommitted(
             "--binary",
             "--no-color",
             "--no-ext-diff",
+            "--no-textconv",
             "--no-relative",
             "--src-prefix=a/",
             "--dst-prefix=b/",
-            "HEAD",
+            base,
             "--",
             ".",
             &exclude,

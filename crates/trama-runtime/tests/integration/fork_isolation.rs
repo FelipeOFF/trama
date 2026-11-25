@@ -7,6 +7,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt as _;
+use std::time::Duration;
 
 use serde_json::json;
 use trama_runtime::{MachineSample, Prompt, RuntimeError};
@@ -60,6 +62,53 @@ async fn a_fork_of_a_local_thread_works_in_a_copy_with_the_uncommitted_changes()
     assert_eq!(
         fs::read_to_string(project.join("a.txt")).unwrap(),
         "changed\n"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fork_is_listed_only_after_its_checkout_is_ready() {
+    let scene = Scene::new(json!({ "workspace": { "prepare_timeout_secs": 120 } })).await;
+    let project = scene.project();
+    repository(&project);
+    scene.server.reply(done());
+    let (origin, _) = scene.run(Prompt::text("start")).await;
+
+    let ready = scene.env.dir.path().join("prepare-ready");
+    let release = scene.env.dir.path().join("prepare-release");
+    let prepare = project.join(".trama/prepare");
+    fs::write(
+        &prepare,
+        format!(
+            "#!/bin/sh\ntouch '{}'\nwhile [ ! -f '{}' ]; do sleep 0.05; done\n",
+            ready.display(),
+            release.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(prepare, fs::Permissions::from_mode(0o755)).unwrap();
+    let runtime = scene.env.runtime.clone();
+    let task = tokio::spawn(async move { runtime.fork_thread(origin, None).await });
+    tokio::time::timeout(Duration::from_secs(60), async {
+        while !ready.exists() {
+            assert!(!task.is_finished(), "the fork stopped before its prepare");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap();
+
+    let listed = scene.env.runtime.workspace_threads().await.unwrap();
+    fs::write(release, "").unwrap();
+    let fork = task.await.unwrap().unwrap();
+
+    assert_eq!(listed.iter().flat_map(|group| &group.threads).count(), 1);
+    assert!(scene.copy(fork.id).await.is_dir());
+    let listed = scene.env.runtime.workspace_threads().await.unwrap();
+    assert!(
+        listed
+            .iter()
+            .flat_map(|group| &group.threads)
+            .any(|row| row.thread.id == fork.id)
     );
 }
 

@@ -7,7 +7,7 @@
 
 use crate::common::{Env, env, model, text};
 
-use trama_core::{CompactionContent, Role, StopReason, Thread, Turn, TurnState};
+use trama_core::{CompactionContent, ContentBlock, Role, StopReason, Thread, Turn, TurnState};
 use trama_db::{DbError, ForkKind};
 
 #[test]
@@ -126,15 +126,33 @@ fn a_fork_reads_the_retained_outputs_of_its_origin_after_the_origin_changes() {
         .db
         .retain_tool_output(turn.id, "toolu_1", &pages, env.version(&thread))
         .unwrap();
+    let version = env.version(&thread);
+    let result = env
+        .db
+        .append_message(
+            turn.id,
+            Role::User,
+            vec![ContentBlock::ToolResult {
+                tool_use_id: "toolu_1".to_owned(),
+                content: retained.handle.clone(),
+                is_error: false,
+            }],
+            version,
+        )
+        .unwrap();
     complete(&mut env, &thread, &turn);
     let prompt = env.db.load_transcript(thread.id).unwrap().turns[0].messages[0].id;
     let kept = env
         .db
-        .fork_thread(thread.id, None, ForkKind::Plain)
+        .fork_thread(thread.id, Some(result.id), ForkKind::Plain)
         .unwrap();
     let deleted = env
         .db
         .fork_thread(thread.id, None, ForkKind::Plain)
+        .unwrap();
+    let before_result = env
+        .db
+        .fork_thread(thread.id, Some(prompt), ForkKind::Plain)
         .unwrap();
     let page = |env: &Env, thread: &Thread, page| {
         env.db
@@ -147,6 +165,7 @@ fn a_fork_reads_the_retained_outputs_of_its_origin_after_the_origin_changes() {
         Some(retained.clone())
     );
     assert_eq!(page(&env, &kept, 2), Some("second page".to_owned()));
+    assert_eq!(page(&env, &before_result, 2), None);
     env.db.delete_thread(deleted.id).unwrap();
     assert_eq!(page(&env, &thread, 1), Some("first page".to_owned()));
     assert_eq!(page(&env, &kept, 1), Some("first page".to_owned()));
@@ -163,4 +182,40 @@ fn a_fork_reads_the_retained_outputs_of_its_origin_after_the_origin_changes() {
         .retain_tool_output(edited.id, "toolu_2", &pages, env.version(&thread))
         .unwrap();
     assert_ne!(again.handle, retained.handle);
+}
+
+#[test]
+fn a_pending_fork_cannot_be_opened_or_unarchived() {
+    let mut env = env();
+    let (origin, _) = env.streaming();
+    let fork = env.db.stage_fork(origin.id, None, ForkKind::Plain).unwrap();
+
+    assert!(matches!(
+        env.db.thread(fork.id),
+        Err(DbError::NotFound { .. })
+    ));
+    let listed = env.db.list_threads(origin.workspace_id, true).unwrap();
+    assert!(listed.iter().all(|thread| thread.id != fork.id));
+    assert!(matches!(
+        env.db.set_archived(fork.id, false, fork.mutation_version),
+        Err(DbError::NotFound { .. })
+    ));
+}
+
+#[test]
+fn checked_deletion_preserves_a_fork_created_after_inspection() {
+    let mut env = env();
+    let (origin, turn) = env.streaming();
+    complete(&mut env, &origin, &turn);
+    let checked = env.db.family_isolations(origin.id).unwrap();
+    let fork = env
+        .db
+        .fork_thread(origin.id, None, ForkKind::Plain)
+        .unwrap();
+
+    assert!(matches!(
+        env.db.delete_checked_family(origin.id, &checked.threads),
+        Err(DbError::ThreadFamilyChanged { .. })
+    ));
+    assert_eq!(env.db.fork_parent(fork.id).unwrap(), Some(origin.id));
 }
