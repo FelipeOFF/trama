@@ -228,6 +228,7 @@ async fn a_subagent_of_a_subagent_gets_its_own_child_and_open_turns_end_with_the
     let fake = FakeAgent::new([script.idle("sess-1", "max_turn_requests")]);
     let env = Env::with_agent(&server, &fake).await;
 
+    let mut subscriber = env.runtime.subscribe();
     let (events, outcome) = finish(start(&env).await).await;
 
     let root = outcome.turn.thread_id;
@@ -239,6 +240,14 @@ async fn a_subagent_of_a_subagent_gets_its_own_child_and_open_turns_end_with_the
     assert_eq!((first_parent, second_parent), (root, child));
     assert_eq!(title.as_deref(), Some("Neto"));
     assert_eq!((again, third_parent), (child, root));
+    let mut ended = Vec::new();
+    while let Ok(event) = subscriber.try_recv() {
+        if let trama_runtime::InstanceEvent::TurnEnded { thread, .. } = event {
+            ended.push(thread);
+        }
+    }
+    assert_eq!(ended.iter().filter(|&&id| id == child).count(), 2);
+    assert_eq!(ended.iter().filter(|&&id| id == grandchild).count(), 1);
     let tree = env.runtime.thread_tree(grandchild).await.unwrap();
     assert_eq!(tree.summary.thread.id, root);
     assert_eq!(tree.children[0].summary.thread.id, child);

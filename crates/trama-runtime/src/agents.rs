@@ -31,7 +31,6 @@ use trama_acp::{
 use trama_core::{FailureCategory, ThreadId};
 
 use crate::agent_title::TitleTask;
-use crate::bridge::Bridge;
 use crate::claude_agent::{self, model_option, offers};
 use crate::options::EnvLookup;
 use crate::{Instance, ModelSpec, Options, RuntimeError, Settings, SettingsError, auth, providers};
@@ -443,10 +442,13 @@ impl Agents {
             .insert(thread, (provider.to_owned(), session));
     }
 
-    pub fn watch_title(&self, db: Bridge, thread: ThreadId, session: &Session) {
+    pub fn watch_title(&self, inner: &crate::runtime::Inner, thread: ThreadId, session: &Session) {
         let mut titles = self.titles.lock().unwrap_or_else(PoisonError::into_inner);
         titles.remove(&thread);
-        titles.insert(thread, TitleTask::watch(db, thread, session));
+        titles.insert(
+            thread,
+            TitleTask::watch(inner.db.clone(), inner.events.clone(), thread, session),
+        );
     }
 
     fn sessions(&self) -> MutexGuard<'_, HashMap<ThreadId, (String, Session)>> {

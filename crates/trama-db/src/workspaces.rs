@@ -18,6 +18,15 @@ use crate::repositories::{self, Linking, ListedRepository};
 use crate::stored::parse;
 use crate::{Db, DbError, batch, git, search};
 
+pub fn list_workspaces(conn: &rusqlite::Connection) -> Result<Vec<Workspace>, DbError> {
+    let mut statement = conn.prepare(&format!(
+        "SELECT {WORKSPACE_COLUMNS} FROM workspaces
+         ORDER BY last_opened_at DESC, created_at DESC, id"
+    ))?;
+    let rows = statement.query_map([], read_workspace)?;
+    rows.map(|row| row?.into_workspace()).collect()
+}
+
 /// O resultado da ação "abrir ou criar workspace": o workspace, o checkout aberto, os
 /// repositórios do workspace e os avisos para a pessoa.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1026,12 +1035,7 @@ impl Db {
 
     /// Os workspaces, do último aberto para o mais antigo.
     pub fn list_workspaces(&self) -> Result<Vec<Workspace>, DbError> {
-        let mut statement = self.conn.prepare(&format!(
-            "SELECT {WORKSPACE_COLUMNS} FROM workspaces
-             ORDER BY last_opened_at DESC, created_at DESC, id"
-        ))?;
-        let rows = statement.query_map([], read_workspace)?;
-        rows.map(|row| row?.into_workspace()).collect()
+        list_workspaces(&self.conn)
     }
 
     /// Um workspace pelo id.

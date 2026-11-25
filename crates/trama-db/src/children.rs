@@ -38,9 +38,20 @@ impl Db {
         session: &SessionId,
         expected: MutationVersion,
     ) -> Result<Thread, DbError> {
+        self.ensure_child_thread(parent, session, expected)
+            .map(|(thread, _)| thread)
+    }
+
+    /// Returns the child and whether this transaction created it.
+    pub fn ensure_child_thread(
+        &mut self,
+        parent: ThreadId,
+        session: &SessionId,
+        expected: MutationVersion,
+    ) -> Result<(Thread, bool), DbError> {
         self.write(|tx, clock| {
             if let Some(child) = find_child(tx, parent, session)? {
-                return load_thread(tx, child);
+                return Ok((load_thread(tx, child)?, false));
             }
             let now = clock.now();
             let mother = load_thread(tx, parent)?;
@@ -66,7 +77,7 @@ impl Db {
                     now.as_millis()
                 ],
             )?;
-            load_thread(tx, id)
+            Ok((load_thread(tx, id)?, true))
         })
     }
 

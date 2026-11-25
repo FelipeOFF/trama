@@ -167,6 +167,35 @@ fn without_an_open_thread_the_center_shows_the_tau(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_open_thread_title_follows_the_sidebar_and_archiving_clears_it(cx: &mut TestAppContext) {
+    let env = Env::new();
+    env.server.reply(answer("Done."));
+    let thread = env.answered("Check the build");
+    let (window, cx) = env.open(cx);
+    let at = bounds(cx, row(thread)).center();
+    cx.simulate_click(at, Modifiers::none());
+
+    let other = env.other_runtime();
+    let mut db = Db::open(&other.instance().database(), trama_core::SystemClock).unwrap();
+    let version = db.thread(thread).unwrap().mutation_version;
+    db.rename_thread(thread, Some("Build checked"), version)
+        .unwrap();
+    until(cx, |cx| {
+        cx.executor().advance_clock(REREAD_INTERVAL);
+        window.read_with(cx, |window, _| {
+            window.open_thread_title() == Some("Build checked")
+        })
+    });
+
+    env.tokio.block_on(other.archive_thread(thread)).unwrap();
+    until(cx, |cx| {
+        cx.executor().advance_clock(REREAD_INTERVAL);
+        shows(cx, "empty-state-logo".to_owned())
+    });
+    assert!(!shows(cx, row(thread)));
+}
+
+#[gpui::test]
 fn folding_a_project_hides_its_threads_and_is_kept_in_the_settings(cx: &mut TestAppContext) {
     let env = Env::new();
     std::fs::create_dir_all(env.runtime().instance().dir()).unwrap();

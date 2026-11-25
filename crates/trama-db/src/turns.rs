@@ -188,6 +188,11 @@ fn read_usage(row: &rusqlite::Row<'_>) -> rusqlite::Result<Option<RawUsage>> {
 }
 
 impl RawTurn {
+    pub(crate) fn thread_status(&self) -> Result<(ThreadId, ThreadStatus), DbError> {
+        let thread = ThreadId::from_bytes(&self.thread_id)?;
+        Ok((thread, ThreadStatus::derive(Some(&self.state()?))))
+    }
+
     fn state(&self) -> Result<TurnState, DbError> {
         let resume_at = self.resume_at.map(Timestamp::from_millis);
         Ok(match self.state.as_str() {

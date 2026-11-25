@@ -274,7 +274,7 @@ impl AcpTurn {
             .cancel
             .run_until_cancelled(apply_model(&session, &self.turn.model))
             .await;
-        crate::agent_title::sync(&self.inner.db, thread, &session).await?;
+        crate::agent_title::sync(&self.inner, thread, &session).await?;
         Ok(match configured {
             Some(Ok(())) => Ok(session),
             Some(Err(failure)) => {
@@ -315,7 +315,7 @@ impl AcpTurn {
                 }
             }
             let binding = self.bind(&session).await?;
-            crate::agent_title::sync(&self.inner.db, self.turn.thread_id, &session).await?;
+            crate::agent_title::sync(&self.inner, self.turn.thread_id, &session).await?;
             self.inner
                 .agents
                 .keep_session(self.turn.thread_id, self.provider(), session);
@@ -652,7 +652,7 @@ impl AcpTurn {
     fn watch_title(&self, session: &Session) {
         self.inner
             .agents
-            .watch_title(self.inner.db.clone(), self.turn.thread_id, session);
+            .watch_title(&self.inner, self.turn.thread_id, session);
     }
 
     /// Leva as mudanças que o agente fez no disco à linha do tempo montada (G04).

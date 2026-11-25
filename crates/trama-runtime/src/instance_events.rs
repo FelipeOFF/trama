@@ -44,7 +44,7 @@ pub enum InstanceEvent {
 }
 
 /// The sending side of the channel, shared by everything the runtime runs.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct InstanceEvents {
     sender: broadcast::Sender<InstanceEvent>,
 }
@@ -91,5 +91,31 @@ pub async fn turn_ended(inner: &Inner, thread: ThreadId, turn: TurnId) {
         Err(error) => {
             tracing::warn!(%thread, %error, "the status of the thread could not be read");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_slow_subscriber_does_not_delay_the_sender_or_a_reader_keeping_up() {
+        let events = InstanceEvents::default();
+        let mut slow = events.subscribe();
+        let mut fast = events.subscribe();
+        let event = InstanceEvent::ThreadChanged {
+            thread: ThreadId::new(),
+        };
+
+        for _ in 0..=CAPACITY {
+            events.send(event.clone());
+            assert_eq!(fast.try_recv(), Ok(event.clone()));
+        }
+
+        assert_eq!(
+            slow.try_recv(),
+            Err(broadcast::error::TryRecvError::Lagged(1))
+        );
+        assert_eq!(slow.try_recv(), Ok(event));
     }
 }

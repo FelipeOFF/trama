@@ -127,9 +127,9 @@ async fn turns(
         let Some(next) = queued_turn(&inner, &outcome.turn).await? else {
             return Ok(outcome);
         };
-        crate::instance_events::turn_ended(&inner, outcome.turn.thread_id, outcome.turn.id).await;
         turn = next.turn.clone();
         prepared = prepared.reload(&inner, &turn).await?;
+        crate::instance_events::turn_ended(&inner, outcome.turn.thread_id, outcome.turn.id).await;
         stop = cancel.renew();
         let _ = events.send(TurnEvent::NextTurn {
             ended: outcome.turn,

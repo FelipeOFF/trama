@@ -3,14 +3,51 @@
 use std::collections::HashMap;
 
 use rusqlite::{OptionalExtension, ToSql, Transaction, params};
-use trama_core::{CheckoutId, MutationVersion, Thread, ThreadId, Timestamp, WorkspaceId};
+use trama_core::{
+    CheckoutId, MutationVersion, Thread, ThreadId, ThreadStatus, Timestamp, Workspace, WorkspaceId,
+};
 
 use crate::batch;
 use crate::stored::{non_negative, saturated};
+use crate::turns::{TURN_COLUMNS, read_turn};
 use crate::{Db, DbError};
 
 const THREAD_COLUMNS: &str = "id, workspace_id, checkout_id, title, archived, mutation_version, \
                               created_at, updated_at, last_prompted_at";
+
+type ListedThread = (Thread, Option<ThreadId>, ThreadStatus);
+
+fn latest_statuses(tx: &Transaction<'_>) -> Result<HashMap<ThreadId, ThreadStatus>, DbError> {
+    let mut statement = tx.prepare(&format!(
+        "SELECT {TURN_COLUMNS} FROM turns WHERE id IN (
+            SELECT (SELECT id FROM turns WHERE thread_id = threads.id
+                    ORDER BY turn_index DESC LIMIT 1)
+            FROM threads WHERE archived = 0
+         )"
+    ))?;
+    let rows = statement.query_map([], read_turn)?;
+    rows.map(|row| row?.thread_status()).collect()
+}
+
+fn listed_threads(tx: &Transaction<'_>) -> Result<Vec<ListedThread>, DbError> {
+    let mut statuses = latest_statuses(tx)?;
+    let mut statement = tx.prepare(&format!(
+        "SELECT {THREAD_COLUMNS},
+                (SELECT parent_thread_id FROM thread_children WHERE thread_id = threads.id)
+         FROM threads WHERE archived = 0 ORDER BY created_at DESC, id DESC"
+    ))?;
+    let rows = statement.query_map([], |row| {
+        Ok((read_thread(row)?, row.get::<_, Option<Vec<u8>>>(9)?))
+    })?;
+    rows.map(|row| {
+        let (raw, parent) = row?;
+        let thread = raw.into_thread()?;
+        let status = statuses.remove(&thread.id).unwrap_or(ThreadStatus::Idle);
+        let parent = parent.as_deref().map(ThreadId::from_bytes).transpose()?;
+        Ok((thread, parent, status))
+    })
+    .collect()
+}
 
 struct RawThread {
     id: Vec<u8>,
@@ -163,6 +200,11 @@ pub fn family(tx: &Transaction<'_>, id: ThreadId) -> Result<Vec<ThreadId>, DbErr
 }
 
 impl Db {
+    /// Reads the workspaces, visible threads, parents and statuses in one read snapshot.
+    pub fn instance_threads(&self) -> Result<(Vec<Workspace>, Vec<ListedThread>), DbError> {
+        self.read(|tx| Ok((crate::workspaces::list_workspaces(tx)?, listed_threads(tx)?)))
+    }
+
     /// As threads dadas, pelo id, numa leitura só; um id que não existe fica de fora.
     pub fn threads_by_id(&self, ids: &[ThreadId]) -> Result<HashMap<ThreadId, Thread>, DbError> {
         let bytes: Vec<&[u8; 16]> = ids.iter().map(ThreadId::as_bytes).collect();

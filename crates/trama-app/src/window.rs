@@ -37,6 +37,7 @@ pub struct TramaWindow {
     thread: Option<(String, Entity<ThreadView>)>,
     focus: FocusHandle,
     _subscription: Subscription,
+    _sidebar_observer: Subscription,
 }
 
 impl std::fmt::Debug for TramaWindow {
@@ -57,6 +58,7 @@ impl TramaWindow {
     ) -> Self {
         let sidebar = cx.new(|cx| Sidebar::new(host, account, cx));
         let subscription = cx.subscribe_in(&sidebar, window, Self::on_sidebar_event);
+        let sidebar_observer = cx.observe(&sidebar, Self::refresh_thread_title);
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         Self {
@@ -65,6 +67,7 @@ impl TramaWindow {
             thread: None,
             focus,
             _subscription: subscription,
+            _sidebar_observer: sidebar_observer,
         }
     }
 
@@ -111,6 +114,19 @@ impl TramaWindow {
         };
         self.thread = Some((title, view));
         cx.notify();
+    }
+
+    fn refresh_thread_title(&mut self, sidebar: Entity<Sidebar>, cx: &mut Context<Self>) {
+        let sidebar = sidebar.read(cx);
+        let title = sidebar.selected().and_then(|id| sidebar.data().thread(id));
+        if let Some((current, _)) = &mut self.thread {
+            match title {
+                Some(row) if *current == row.title => return,
+                Some(row) => current.clone_from(&row.title),
+                None => self.thread = None,
+            }
+            cx.notify();
+        }
     }
 
     fn render_sidebar_title_bar(cx: &Context<Self>) -> impl IntoElement {

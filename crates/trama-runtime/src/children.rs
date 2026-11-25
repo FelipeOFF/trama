@@ -136,6 +136,7 @@ impl Children {
             }
         }
         for turn in closed {
+            crate::instance_events::turn_ended(&self.inner, turn.thread_id, turn.id).await;
             self.execute_successor(turn.id).await;
         }
         for successor in self.successors.drain(..) {
@@ -192,14 +193,14 @@ impl Children {
             return Ok(child.thread);
         }
         let key = session.clone();
-        let thread = self
+        let (thread, created) = self
             .inner
             .db
             .write(parent, move |db, version| {
-                db.child_thread(parent, &key, version)
+                db.ensure_child_thread(parent, &key, version)
             })
             .await?;
-        if thread.mutation_version == trama_core::MutationVersion::INITIAL {
+        if created {
             self.inner.events.send(crate::InstanceEvent::ThreadCreated {
                 thread: thread.id,
                 workspace: thread.workspace_id,

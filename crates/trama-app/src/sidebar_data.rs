@@ -45,22 +45,26 @@ pub struct ThreadRow {
 impl SidebarData {
     /// Reads every workspace of the instance and its threads, leaving the archived ones out.
     pub async fn load(runtime: &Runtime) -> Result<Self, RuntimeError> {
-        let mut projects = Vec::new();
-        for workspace in runtime.workspaces().await? {
-            let summaries = runtime.threads(workspace.id).await?;
-            projects.push(Project {
-                id: workspace.id,
-                name: workspace.name,
-                threads: rows(summaries.into_iter().map(|summary| {
-                    (
-                        summary.thread.id,
-                        summary.thread.title,
-                        summary.status,
-                        summary.parent,
-                    )
-                })),
-            });
-        }
+        let projects = runtime
+            .workspace_threads()
+            .await?
+            .into_iter()
+            .map(|project| {
+                let workspace = project.workspace;
+                Project {
+                    id: workspace.id,
+                    name: workspace.name,
+                    threads: rows(project.threads.into_iter().map(|summary| {
+                        (
+                            summary.thread.id,
+                            summary.thread.title,
+                            summary.status,
+                            summary.parent,
+                        )
+                    })),
+                }
+            })
+            .collect();
         Ok(Self {
             projects,
             threads: Vec::new(),
@@ -87,21 +91,20 @@ pub fn rows(
     threads: impl IntoIterator<Item = (ThreadId, Option<String>, ThreadStatus, Option<ThreadId>)>,
 ) -> Vec<ThreadRow> {
     let mut rows: Vec<ThreadRow> = Vec::new();
-    let mut depths: HashMap<ThreadId, usize> = HashMap::new();
+    let mut positions: HashMap<ThreadId, usize> = HashMap::new();
     for (id, title, status, parent) in threads {
-        let parent = parent.filter(|parent| depths.contains_key(parent));
-        let depth = parent.map_or(0, |parent| depths[&parent] + 1);
-        if let Some(parent) = parent
-            && let Some(row) = rows.iter_mut().find(|row| row.id == parent)
-        {
+        let parent_row = parent.and_then(|id| positions.get(&id).copied());
+        let depth = parent_row.map_or(0, |index| {
+            let row = &mut rows[index];
             row.has_children = true;
-        }
-        depths.insert(id, depth);
+            row.depth + 1
+        });
+        positions.insert(id, rows.len());
         rows.push(ThreadRow {
             id,
             title: title.unwrap_or_else(|| UNTITLED.to_owned()),
             status,
-            parent,
+            parent: parent_row.and(parent),
             depth,
             has_children: false,
         });

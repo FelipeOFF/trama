@@ -434,11 +434,16 @@ impl Runtime {
             .incoming(target, &place, provider, attached, &events.0, &hook_model)
             .await?;
         let content = expanded.content;
+        let instance = Arc::clone(&self.inner);
         let turn = self
             .inner
             .db
             .run(move |db| {
                 let thread = db.create_thread_in(thread, checkout, primary, None)?;
+                instance.events.send(crate::InstanceEvent::ThreadCreated {
+                    thread: thread.id,
+                    workspace: thread.workspace_id,
+                });
                 let submitted =
                     db.submit_prompt(thread.id, content, model, thread.mutation_version)?;
                 let turn = submitted.turn();
@@ -451,15 +456,6 @@ impl Runtime {
             // Uma thread que acabou de nascer não tem turno aberto para o prompt entrar na fila.
             .ok_or(RuntimeError::Stopped)?
             .0;
-        let workspace = self
-            .inner
-            .db
-            .run(move |db| Ok(db.checkout(checkout)?.workspace_id))
-            .await?;
-        self.inner.events.send(crate::InstanceEvent::ThreadCreated {
-            thread: turn.thread_id,
-            workspace,
-        });
         expanded
             .invocation
             .record(&self.inner, turn.thread_id)

@@ -71,3 +71,34 @@ fn a_sidebar_key_that_is_not_an_object_is_replaced_by_one() {
     assert_eq!(saved["sidebar"]["collapsed"], serde_json::json!([]));
     assert_eq!(saved["auto_resume"], true);
 }
+
+#[test]
+fn collapsing_a_group_keeps_another_edit_made_since_opening_the_sidebar() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("shared.json");
+    let link = dir.path().join("settings.json");
+    fs::write(&target, "{}").unwrap();
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o600)).unwrap();
+    symlink(&target, &link).unwrap();
+    let mut sidebar = SidebarSettings::load(link.clone());
+
+    fs::write(
+        &target,
+        r#"{"sidebar":{"collapsed":["threads"],"width":320}}"#,
+    )
+    .unwrap();
+    sidebar.toggle(PROJECTS_GROUP);
+
+    assert!(link.is_symlink());
+    assert_eq!(
+        fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert!(sidebar.is_collapsed("threads"));
+    let saved = SidebarSettings::load(link);
+    assert!(saved.is_collapsed(PROJECTS_GROUP));
+    assert!(saved.is_collapsed("threads"));
+    assert!((saved.width - 320.0).abs() < f32::EPSILON);
+}

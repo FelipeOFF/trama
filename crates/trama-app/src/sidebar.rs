@@ -234,6 +234,12 @@ impl Sidebar {
         match read {
             Ok(Ok(data)) => {
                 if data != self.data || !self.loaded {
+                    if self
+                        .selected
+                        .is_some_and(|thread| data.thread(thread).is_none())
+                    {
+                        self.selected = None;
+                    }
                     self.data = data;
                     self.loaded = true;
                     cx.notify();

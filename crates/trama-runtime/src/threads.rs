@@ -6,7 +6,9 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use trama_core::{Checkout, Thread, ThreadId, ThreadMetadata, ThreadStatus, WorkspaceId};
+use trama_core::{
+    Checkout, Thread, ThreadId, ThreadMetadata, ThreadStatus, Workspace, WorkspaceId,
+};
 use trama_db::{Db, DbError, Opened, Transcript, WorkspaceAvailability};
 
 use crate::{Runtime, RuntimeError};
@@ -28,6 +30,36 @@ pub struct ThreadSummary {
 pub struct ThreadTree {
     pub summary: ThreadSummary,
     pub children: Vec<Self>,
+}
+
+/// One workspace and its visible threads in sidebar order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct WorkspaceThreads {
+    pub workspace: Workspace,
+    pub threads: Vec<ThreadSummary>,
+}
+
+fn sidebar_order(threads: Vec<ThreadSummary>) -> Vec<ThreadSummary> {
+    let shown: HashSet<_> = threads.iter().map(|summary| summary.thread.id).collect();
+    let mut roots = Vec::new();
+    let mut children: HashMap<ThreadId, Vec<ThreadSummary>> = HashMap::new();
+    for thread in threads {
+        if let Some(parent) = thread.parent.filter(|parent| shown.contains(parent)) {
+            children.entry(parent).or_default().push(thread);
+        } else {
+            roots.push(thread);
+        }
+    }
+    roots.reverse();
+    let mut ordered = Vec::with_capacity(shown.len());
+    while let Some(thread) = roots.pop() {
+        if let Some(children) = children.remove(&thread.thread.id) {
+            roots.extend(children);
+        }
+        ordered.push(thread);
+    }
+    ordered
 }
 
 /// A mãe de cada thread filha do workspace.
@@ -91,6 +123,30 @@ fn tree(
 }
 
 impl Runtime {
+    /// Lists the workspaces and their visible threads from one database snapshot. Workspaces
+    /// and top-level threads appear newest first, with children oldest first below each parent.
+    pub async fn workspace_threads(&self) -> Result<Vec<WorkspaceThreads>, RuntimeError> {
+        let (workspaces, threads) = self.inner.db.run(|db| db.instance_threads()).await?;
+        let mut by_workspace: HashMap<WorkspaceId, Vec<ThreadSummary>> = HashMap::new();
+        for (thread, parent, status) in threads {
+            by_workspace
+                .entry(thread.workspace_id)
+                .or_default()
+                .push(ThreadSummary {
+                    thread,
+                    status,
+                    parent,
+                });
+        }
+        Ok(workspaces
+            .into_iter()
+            .map(|workspace| {
+                let threads = sidebar_order(by_workspace.remove(&workspace.id).unwrap_or_default());
+                WorkspaceThreads { workspace, threads }
+            })
+            .collect())
+    }
+
     /// O workspace a que o diretório já pertence, aberto como na ação "abrir ou criar workspace";
     /// um diretório fora de todo workspace não vira um, e volta `None`.
     pub async fn existing_workspace(
