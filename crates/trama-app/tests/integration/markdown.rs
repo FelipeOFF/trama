@@ -1,5 +1,6 @@
 use trama_app::markdown::{
-    Decoration, RenderedCode, RenderedHeading, RenderedTable, decorations, preview, preview_outside,
+    Decoration, RenderedCode, RenderedHeading, RenderedTable, decorations, preview,
+    preview_outside, preview_sections, web_link_at,
 };
 
 #[test]
@@ -234,4 +235,24 @@ fn markdown_inside_an_opaque_range_is_left_alone() {
 
     assert!(plan.strong.is_empty());
     assert_eq!(plan.code, vec![11..12]);
+}
+
+#[test]
+fn an_unclosed_fence_in_history_cannot_consume_the_draft() {
+    let history = "```rust\nlet x = 1;";
+    let text = format!("{history}\n\n## Draft\nediting here");
+    let draft = history.len() + 2;
+
+    let plan = preview_sections(&text, text.len(), [0..history.len(), draft..text.len()]);
+
+    assert_eq!(plan.code_blocks[0].lines, 0..history.len());
+    assert_eq!(plan.headings[0].line, draft..draft + "## Draft".len());
+}
+
+#[test]
+fn opening_a_markdown_link_resolves_its_web_address_at_the_caret() {
+    let text = "See [the docs](https://example.com/docs)";
+    assert_eq!(web_link_at(text, 6), Some("https://example.com/docs"));
+    assert_eq!(web_link_at(text, 1), None);
+    assert_eq!(web_link_at("[local](notes.md)", 2), None);
 }

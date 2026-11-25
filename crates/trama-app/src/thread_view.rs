@@ -30,11 +30,11 @@ use ui::prelude::*;
 
 use crate::composer_settings::{self, modifier_label};
 use crate::highlight;
-use crate::markdown::{Preview, preview_outside};
+use crate::markdown::{Preview, caret_line, preview_sections, web_link_at};
 use crate::style::{self, color};
 use crate::thread_store::ThreadStore;
 use crate::transcript::{Action, ActionKind, Block, Document, OUTPUT_LINES, entries};
-use crate::{CancelGeneration, SendMessage};
+use crate::{CancelGeneration, OpenLinkAtCursor, SendMessage};
 
 /// Rows taken by a rendered heading, so its larger text fits.
 const HEADING_ROWS: u32 = 2;
@@ -377,22 +377,60 @@ impl ThreadView {
             .head()
             .to_offset(&snapshot)
             .0;
-        let plan = preview_outside(&text, caret, &self.document.opaque());
+        let line = caret_line(&text, caret);
         if self
             .rendered
             .as_ref()
-            .is_some_and(|(last, line)| *last == text && *line == plan.caret_line)
+            .is_some_and(|(last, previous_line)| *last == text && *previous_line == line)
         {
             return;
         }
         let draft_start = text.len() - self.draft.read(cx).len();
+        let plan = preview_sections(
+            &text,
+            caret,
+            self.markdown_sections(draft_start..text.len()),
+        );
         let blocks = self.blocks(&text, &plan, draft_start, cx);
         let old_blocks = std::mem::take(&mut self.blocks);
         let muted = self.document.muted.clone();
         self.blocks = self.editor.update(cx, |editor, cx| {
             apply_preview(editor, &plan, &muted, old_blocks, blocks, window, cx)
         });
-        self.rendered = Some((text, plan.caret_line));
+        self.rendered = Some((text, line));
+    }
+
+    fn markdown_sections(&self, draft: Range<usize>) -> impl Iterator<Item = Range<usize>> + '_ {
+        self.document
+            .markdown
+            .iter()
+            .cloned()
+            .chain(std::iter::once(draft))
+    }
+
+    fn open_link(&self, cx: &mut Context<Self>) {
+        let editor = self.editor.read(cx);
+        let snapshot = editor.buffer().read(cx).snapshot(cx);
+        let caret = editor
+            .selections
+            .newest_anchor()
+            .head()
+            .to_offset(&snapshot)
+            .0;
+        let text = snapshot.text();
+        let draft_start = text.len() - self.draft.read(cx).len();
+        let target = self
+            .markdown_sections(draft_start..text.len())
+            .find(|section| section.contains(&caret))
+            .and_then(|section| {
+                let offset = caret - section.start;
+                web_link_at(&text[section], offset)
+            });
+        if let Some(target) = target {
+            cx.open_url(target);
+        } else {
+            cx.propagate();
+        }
     }
 
     fn blocks(
@@ -1173,6 +1211,7 @@ impl Render for ThreadView {
             .key_context(context)
             .on_action(cx.listener(|this, _: &SendMessage, window, cx| this.send(window, cx)))
             .on_action(cx.listener(|this, _: &CancelGeneration, _, cx| this.cancel(cx)))
+            .on_action(cx.listener(|this, _: &OpenLinkAtCursor, _, cx| this.open_link(cx)))
             .size_full()
             .bg(color(style::CONTENT_BACKGROUND))
             .text_color(color(style::TEXT))

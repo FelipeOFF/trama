@@ -45,9 +45,12 @@ mod app_actions {
             SendMessage,
             /// Cancels the turn under way.
             CancelGeneration,
+            /// Opens the web link at the cursor in the transcript.
+            OpenLinkAtCursor,
         ]
     );
 }
+use app_actions::OpenLinkAtCursor;
 pub use app_actions::{CancelGeneration, Quit, SendMessage, ToggleSidebar};
 
 /// Any error of the app's start-up.
@@ -122,6 +125,7 @@ fn key_bindings() -> Vec<KeyBinding> {
         ),
         KeyBinding::new("enter", SendMessage, Some("SendMessageWithEnter > Editor")),
         KeyBinding::new("escape", CancelGeneration, Some("ThreadView > Editor")),
+        KeyBinding::new("alt-enter", OpenLinkAtCursor, Some("ThreadView > Editor")),
     ]
 }
 

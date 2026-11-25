@@ -417,6 +417,8 @@ impl Block {
 pub struct Document {
     pub text: String,
     pub blocks: Vec<Placed>,
+    /// The prose and user messages, each parsed as its own markdown section.
+    pub markdown: Vec<Range<usize>>,
     /// The thinking of open entries, shown muted.
     pub muted: Vec<Range<usize>>,
 }
@@ -460,16 +462,14 @@ impl Document {
     fn entry(&mut self, entry: &Entry, open: bool) {
         match entry {
             Entry::User(text) => {
-                let start = self.start_entry();
-                self.text.push_str(text);
+                let start = self.markdown_line(text);
                 self.blocks.push(Placed {
                     line: start..start,
                     block: Block::Avatar,
                 });
             }
             Entry::Prose(text) => {
-                self.start_entry();
-                self.text.push_str(text);
+                self.markdown_line(text);
             }
             Entry::Thinking { key, text } => {
                 self.fold(key, THINKING, open);
@@ -495,6 +495,13 @@ impl Document {
                 }
             }
         }
+    }
+
+    fn markdown_line(&mut self, text: &str) -> usize {
+        let start = self.start_entry();
+        self.text.push_str(text);
+        self.markdown.push(start..self.text.len());
+        start
     }
 
     /// Starts an entry, a blank line after the one before, and gives where it starts.

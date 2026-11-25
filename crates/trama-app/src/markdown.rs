@@ -60,12 +60,29 @@ pub enum Decoration {
 
 /// Reads `text` line by line and returns its decorations in text order.
 pub fn decorations(text: &str) -> Vec<Decoration> {
-    let lines = lines(text);
+    decorations_in(text, 0..text.len())
+}
+
+/// The HTTP(S) destination of the markdown link that contains the caret.
+pub fn web_link_at(text: &str, caret: usize) -> Option<&str> {
+    decorations(text)
+        .into_iter()
+        .find_map(|decoration| match decoration {
+            Decoration::Link { span, url, .. } if span.contains(&caret) => {
+                let target = &text[url];
+                (target.starts_with("https://") || target.starts_with("http://")).then_some(target)
+            }
+            _ => None,
+        })
+}
+
+fn decorations_in(text: &str, section: Range<usize>) -> Vec<Decoration> {
+    let lines = lines(&text[section.clone()], section.start);
     let mut found = Vec::new();
     let mut index = 0;
     while index < lines.len() {
         let (start, line) = lines[index];
-        if let Some((block, next)) = code_block(text, &lines, index) {
+        if let Some((block, next)) = code_block(section.end, &lines, index) {
             found.push(block);
             index = next;
         } else if let Some((table, next)) = table(&lines, index) {
@@ -80,8 +97,7 @@ pub fn decorations(text: &str) -> Vec<Decoration> {
 }
 
 /// Each line with the offset where it starts.
-fn lines(text: &str) -> Vec<(usize, &str)> {
-    let mut start = 0;
+fn lines(text: &str, mut start: usize) -> Vec<(usize, &str)> {
     text.split('\n')
         .map(|line| {
             let at = start;
@@ -93,10 +109,10 @@ fn lines(text: &str) -> Vec<(usize, &str)> {
 
 /// A fenced code block that opens at the line, and the line after it. A fence that never closes
 /// runs to the end of the text, as one being typed.
-fn code_block(text: &str, lines: &[(usize, &str)], index: usize) -> Option<(Decoration, usize)> {
+fn code_block(end: usize, lines: &[(usize, &str)], index: usize) -> Option<(Decoration, usize)> {
     let (start, line) = lines[index];
     let language = line.strip_prefix("```")?.trim().to_owned();
-    let code_start = (start + line.len() + 1).min(text.len());
+    let code_start = (start + line.len() + 1).min(end);
     let close = lines[index + 1..]
         .iter()
         .position(|(_, line)| line.trim_end() == "```")
@@ -110,7 +126,7 @@ fn code_block(text: &str, lines: &[(usize, &str)], index: usize) -> Option<(Deco
                 close + 1,
             )
         }
-        None => (text.len(), text.len(), lines.len()),
+        None => (end, end, lines.len()),
     };
     Some((
         Decoration::CodeBlock {
@@ -324,11 +340,47 @@ pub fn preview(text: &str, caret: usize) -> Preview {
     preview_outside(text, caret, &[])
 }
 
+pub(crate) fn caret_line(text: &str, caret: usize) -> usize {
+    text.get(..caret)
+        .unwrap_or(text)
+        .rfind('\n')
+        .map_or(0, |index| index + 1)
+}
+
+/// Parses each message and the draft independently so an unfinished fence stays in its message.
+pub fn preview_sections(
+    text: &str,
+    caret: usize,
+    sections: impl IntoIterator<Item = Range<usize>>,
+) -> Preview {
+    build_preview(
+        text,
+        caret,
+        sections
+            .into_iter()
+            .flat_map(|section| decorations_in(text, section)),
+    )
+}
+
 /// The preview of the text, leaving out the markdown that starts inside the `opaque` ranges, such
 /// as lines the view swaps for blocks of its own.
 pub fn preview_outside(text: &str, caret: usize, opaque: &[Range<usize>]) -> Preview {
-    let before = text.get(..caret).unwrap_or(text);
-    let caret_line = before.rfind('\n').map_or(0, |index| index + 1);
+    build_preview(
+        text,
+        caret,
+        decorations(text).into_iter().filter(|decoration| {
+            let start = extent_of(decoration).start;
+            !opaque.iter().any(|range| range.contains(&start))
+        }),
+    )
+}
+
+fn build_preview(
+    text: &str,
+    caret: usize,
+    decorations: impl IntoIterator<Item = Decoration>,
+) -> Preview {
+    let caret_line = caret_line(text, caret);
     let caret_end = text[caret_line..]
         .find('\n')
         .map_or(text.len(), |index| caret_line + index);
@@ -336,11 +388,8 @@ pub fn preview_outside(text: &str, caret: usize, opaque: &[Range<usize>]) -> Pre
         caret_line,
         ..Preview::default()
     };
-    for decoration in decorations(text) {
+    for decoration in decorations {
         let extent = extent_of(&decoration);
-        if opaque.iter().any(|range| range.contains(&extent.start)) {
-            continue;
-        }
         let editing = extent.start <= caret_end && caret_line <= extent.end;
         plan.add(decoration, editing);
     }
