@@ -4,16 +4,15 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use gpui::{DragMoveEvent, Entity, FocusHandle, FontWeight, Subscription, Task};
-use tokio::sync::broadcast::error::RecvError;
-use trama_core::ThreadId;
-use trama_runtime::InstanceEvent;
+use gpui::{DragMoveEvent, Entity, FocusHandle, FontWeight, Subscription};
+use trama_core::{ThreadId, TurnId};
 use ui::prelude::*;
 
 use crate::ToggleSidebar;
 use crate::account::AccountProvider;
 use crate::host::Host;
 use crate::sidebar::{Sidebar, SidebarEvent};
+use crate::sidebar_data::ThreadRow;
 use crate::style::{self, color};
 use crate::thread_store::ThreadStore;
 use crate::thread_view::ThreadView;
@@ -35,9 +34,16 @@ impl Render for DraggedSidebar {
 
 /// The open thread: its title and its view.
 struct OpenThread {
-    id: ThreadId,
-    title: String,
+    row: ThreadRow,
     view: Entity<ThreadView>,
+    read: ReadTranscript,
+    _observer: Subscription,
+}
+
+#[derive(PartialEq, Eq)]
+enum ReadTranscript {
+    Loading,
+    Through(Option<TurnId>),
 }
 
 /// The main window's root view.
@@ -50,14 +56,13 @@ pub struct TramaWindow {
     focus: FocusHandle,
     _subscription: Subscription,
     _sidebar_observer: Subscription,
-    _events: Task<()>,
 }
 
 impl std::fmt::Debug for TramaWindow {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("TramaWindow")
             .field("sidebar_open", &self.sidebar_open)
-            .field("thread", &self.thread.as_ref().map(|open| &open.title))
+            .field("thread", &self.open_thread_title())
             .finish_non_exhaustive()
     }
 }
@@ -71,10 +76,9 @@ impl TramaWindow {
     ) -> Self {
         let sidebar = cx.new(|cx| Sidebar::new(Arc::clone(&host), account, cx));
         let subscription = cx.subscribe_in(&sidebar, window, Self::on_sidebar_event);
-        let sidebar_observer = cx.observe(&sidebar, Self::refresh_thread_title);
+        let sidebar_observer = cx.observe(&sidebar, Self::refresh_thread);
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        let events = Self::follow_turns(&host, cx);
         Self {
             host,
             sidebar,
@@ -84,40 +88,25 @@ impl TramaWindow {
             focus,
             _subscription: subscription,
             _sidebar_observer: sidebar_observer,
-            _events: events,
         }
     }
 
-    /// Records that the person opened the thread (Thread não lida).
-    fn mark_opened(&self, thread: ThreadId) {
+    /// Acknowledges the visible transcript, through the last finished turn it includes.
+    fn record_read(&mut self, store: Entity<ThreadStore>, cx: &mut Context<Self>) {
+        let store = store.read(cx);
+        let Some(open) = &mut self.thread else { return };
+        let thread = store.thread();
+        let seen = store.last_finished();
+        if open.row.id != thread || !store.loaded() || open.read == ReadTranscript::Through(seen) {
+            return;
+        }
+        open.read = ReadTranscript::Through(seen);
         let runtime = self.host.runtime().clone();
         drop(self.host.spawn(async move {
-            if let Err(error) = runtime.mark_thread_opened(thread).await {
+            if let Err(error) = runtime.mark_thread_seen(thread, seen).await {
                 tracing::warn!(%thread, %error, "the thread could not be marked as read");
             }
         }));
-    }
-
-    /// A turn that ends while the person looks at its thread leaves the thread read.
-    fn follow_turns(host: &Host, cx: &Context<Self>) -> Task<()> {
-        let mut events = host.runtime().subscribe();
-        cx.spawn(async move |this, cx| {
-            loop {
-                let ended = match events.recv().await {
-                    Ok(InstanceEvent::TurnEnded { thread, .. }) => thread,
-                    Ok(_) | Err(RecvError::Lagged(_)) => continue,
-                    Err(RecvError::Closed) => break,
-                };
-                let looked = this.update(cx, |this, _| {
-                    if this.thread.as_ref().is_some_and(|open| open.id == ended) {
-                        this.mark_opened(ended);
-                    }
-                });
-                if looked.is_err() {
-                    break;
-                }
-            }
-        })
     }
 
     /// The sidebar.
@@ -127,7 +116,7 @@ impl TramaWindow {
 
     /// The title of the open thread, if one is open.
     pub fn open_thread_title(&self) -> Option<&str> {
-        self.thread.as_ref().map(|open| open.title.as_str())
+        self.thread.as_ref().map(|open| open.row.title.as_str())
     }
 
     /// The view of the open thread, if one is open.
@@ -154,15 +143,14 @@ impl TramaWindow {
         cx: &mut Context<Self>,
     ) {
         let SidebarEvent::Selected(thread) = *event;
-        let Some(title) = sidebar
-            .read(cx)
-            .data()
-            .thread(thread)
-            .map(|row| row.title.clone())
-        else {
+        let Some(row) = sidebar.read(cx).data().thread(thread).cloned() else {
             return;
         };
-        if self.thread.as_ref().is_some_and(|open| open.id == thread) {
+        if self
+            .thread
+            .as_ref()
+            .is_some_and(|open| open.row.id == thread)
+        {
             return;
         }
         let host = Arc::clone(&self.host);
@@ -174,25 +162,36 @@ impl TramaWindow {
             .entry(thread)
             .or_insert_with(|| cx.new(|cx| ThreadStore::new(host, thread, cx)))
             .clone();
-        let view = cx.new(|cx| ThreadView::new(store, settings, window, cx));
-        self.mark_opened(thread);
+        let view = cx.new(|cx| ThreadView::new(store.clone(), settings, window, cx));
+        let observer = cx.observe(&store, Self::record_read);
         self.thread = Some(OpenThread {
-            id: thread,
-            title,
+            row,
             view,
+            read: ReadTranscript::Loading,
+            _observer: observer,
         });
+        self.record_read(store, cx);
         cx.notify();
     }
 
-    fn refresh_thread_title(&mut self, sidebar: Entity<Sidebar>, cx: &mut Context<Self>) {
-        let sidebar = sidebar.read(cx);
-        let title = sidebar.selected().and_then(|id| sidebar.data().thread(id));
-        if let Some(open) = &mut self.thread {
-            match title {
-                Some(row) if open.title == row.title => return,
-                Some(row) => open.title.clone_from(&row.title),
-                None => self.thread = None,
-            }
+    fn refresh_thread(&mut self, sidebar: Entity<Sidebar>, cx: &mut Context<Self>) {
+        let Some(open) = &mut self.thread else { return };
+        let Some(row) = sidebar.read(cx).data().thread(open.row.id).cloned() else {
+            self.thread = None;
+            cx.notify();
+            return;
+        };
+        // The sidebar also polls SQLite for turns that run outside this process.
+        if row.status != open.row.status
+            || row.waiting_on != open.row.waiting_on
+            || row.unread && !open.row.unread
+        {
+            let store = open.view.read(cx).store().clone();
+            store.update(cx, ThreadStore::reload);
+        }
+        let title_changed = row.title != open.row.title;
+        open.row = row;
+        if title_changed {
             cx.notify();
         }
     }

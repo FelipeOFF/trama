@@ -115,7 +115,20 @@ async fn a_turn_that_ends_after_the_person_opened_the_thread_leaves_it_unread_un
     let trama_runtime::Sent::Started(handle) = sent else {
         panic!("the prompt did not open a turn");
     };
-    finish(handle).await;
+    let (_, second) = finish(handle).await;
 
     assert!(summary(&env.runtime, thread).await.unread);
+    // A delayed read write for the earlier transcript must not see the second turn.
+    env.runtime
+        .mark_thread_seen(thread, Some(outcome.turn.id))
+        .await
+        .unwrap();
+    assert!(summary(&env.runtime, thread).await.unread);
+
+    env.runtime
+        .mark_thread_seen(thread, Some(second.turn.id))
+        .await
+        .unwrap();
+    env.runtime.mark_thread_seen(thread, None).await.unwrap();
+    assert!(!summary(&env.runtime, thread).await.unread);
 }

@@ -211,6 +211,15 @@ impl ThreadStore {
         self.loaded
     }
 
+    /// The last finished turn included in the recorded transcript.
+    pub(crate) fn last_finished(&self) -> Option<TurnId> {
+        self.recorded
+            .iter()
+            .rev()
+            .find(|record| record.turn.state.is_final())
+            .map(|record| record.turn.id)
+    }
+
     /// Whether a turn this store started is running.
     pub const fn is_running(&self) -> bool {
         self.cancel.is_some()

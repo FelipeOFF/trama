@@ -285,10 +285,14 @@ impl Env {
 
     /// Another runtime on the same instance, as another process's.
     pub fn other_runtime(&self) -> Runtime {
+        self.other_runtime_with(|options| options)
+    }
+
+    pub fn other_runtime_with(&self, adjust: impl FnOnce(Options) -> Options) -> Runtime {
         let instance = Instance::at(self.runtime().instance().dir());
         let options = options(&self.server, &self.dir, &self.keys, self.agent.clone());
         self.tokio
-            .block_on(Runtime::open_with(instance, options))
+            .block_on(Runtime::open_with(instance, adjust(options)))
             .unwrap()
     }
 

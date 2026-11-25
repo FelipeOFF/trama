@@ -7,8 +7,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use trama_core::{
-    Checkout, QueuedMessage, Thread, ThreadId, ThreadMetadata, ThreadStatus, Timestamp, Workspace,
-    WorkspaceId,
+    Checkout, QueuedMessage, Thread, ThreadId, ThreadMetadata, ThreadStatus, Timestamp, TurnId,
+    Workspace, WorkspaceId,
 };
 use trama_db::{Db, DbError, Opened, ThreadState, Transcript, WorkspaceAvailability};
 
@@ -44,8 +44,8 @@ pub enum WaitingOn {
 }
 
 impl ThreadSummary {
-    fn new(inner: &Inner, thread: Thread, parent: Option<ThreadId>, state: ThreadState) -> Self {
-        let waiting_on = if inner.requests.waits(thread.id) {
+    fn new(thread: Thread, parent: Option<ThreadId>, state: ThreadState, waits: bool) -> Self {
+        let waiting_on = if waits {
             Some(WaitingOn::Person)
         } else {
             state
@@ -117,7 +117,8 @@ fn summary(
 ) -> Result<ThreadSummary, DbError> {
     let state = db.thread_state(thread.id)?;
     let parent = parents.get(&thread.id).copied();
-    Ok(ThreadSummary::new(inner, thread, parent, state))
+    let waits = inner.requests.waits(thread.id);
+    Ok(ThreadSummary::new(thread, parent, state, waits))
 }
 
 /// A thread e, abaixo dela, as filhas da lista, das mais antigas para as mais novas, cada uma com
@@ -166,16 +167,18 @@ impl Runtime {
     /// and top-level threads appear newest first, with children oldest first below each parent.
     pub async fn workspace_threads(&self) -> Result<Vec<WorkspaceThreads>, RuntimeError> {
         let (workspaces, threads) = self.inner.db.run(|db| db.instance_threads()).await?;
+        let waiting = self.inner.requests.waiting_threads();
         let mut by_workspace: HashMap<WorkspaceId, Vec<ThreadSummary>> = HashMap::new();
         for listed in threads {
+            let waits = waiting.contains(&listed.thread.id);
             by_workspace
                 .entry(listed.thread.workspace_id)
                 .or_default()
                 .push(ThreadSummary::new(
-                    &self.inner,
                     listed.thread,
                     listed.parent,
                     listed.state,
+                    waits,
                 ));
         }
         Ok(workspaces
@@ -290,6 +293,23 @@ impl Runtime {
         self.inner
             .db
             .run(move |db| db.mark_thread_opened(thread))
+            .await?;
+        self.inner
+            .events
+            .send(InstanceEvent::ThreadOpened { thread });
+        Ok(())
+    }
+
+    /// Records only the finished turns included in the opened transcript, even if another turn
+    /// finishes before the write runs.
+    pub async fn mark_thread_seen(
+        &self,
+        thread: ThreadId,
+        seen: Option<TurnId>,
+    ) -> Result<(), RuntimeError> {
+        self.inner
+            .db
+            .run(move |db| db.mark_thread_seen(thread, seen))
             .await?;
         self.inner
             .events

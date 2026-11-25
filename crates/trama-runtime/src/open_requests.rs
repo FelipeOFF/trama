@@ -11,7 +11,7 @@
 //! Without the option, the runtime keeps nothing, and a request its reader drops is answered as
 //! before: `cancelled` for the agent, `decline` for the server, and the tool does not run.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -124,7 +124,7 @@ impl OpenRequests {
     pub fn of(&self, thread: ThreadId) -> Vec<OpenRequest> {
         self.lock()
             .values()
-            .filter(|entry| entry.open.thread == thread)
+            .filter(|entry| entry.open.thread == thread && entry.open.request.is_pending())
             .map(|entry| entry.open.clone())
             .collect()
     }
@@ -133,7 +133,16 @@ impl OpenRequests {
     pub fn waits(&self, thread: ThreadId) -> bool {
         self.lock()
             .values()
-            .any(|entry| entry.open.thread == thread)
+            .any(|entry| entry.open.thread == thread && entry.open.request.is_pending())
+    }
+
+    /// The threads waiting for a response, read together for the sidebar.
+    pub fn waiting_threads(&self) -> HashSet<ThreadId> {
+        self.lock()
+            .values()
+            .filter(|entry| entry.open.request.is_pending())
+            .map(|entry| entry.open.thread)
+            .collect()
     }
 
     /// Keeps the request open and tells the readers, until someone answers it.

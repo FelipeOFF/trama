@@ -4,7 +4,8 @@ use std::collections::HashMap;
 
 use rusqlite::{OptionalExtension, ToSql, Transaction, params};
 use trama_core::{
-    CheckoutId, MutationVersion, Thread, ThreadId, ThreadStatus, Timestamp, Workspace, WorkspaceId,
+    CheckoutId, MutationVersion, Thread, ThreadId, ThreadStatus, Timestamp, TurnId, Workspace,
+    WorkspaceId,
 };
 
 use crate::batch;
@@ -43,6 +44,11 @@ const UNREAD: &str = "EXISTS (SELECT 1 FROM turns
            (SELECT seen_turn FROM thread_reads WHERE thread_reads.thread_id = {thread}), -1))";
 
 type LastTurn = (ThreadStatus, Option<Timestamp>);
+
+enum ReadThrough {
+    Latest,
+    Snapshot(Option<TurnId>),
+}
 
 fn latest_statuses(tx: &Transaction<'_>) -> Result<HashMap<ThreadId, LastTurn>, DbError> {
     let mut statement = tx.prepare(&format!(
@@ -284,15 +290,49 @@ impl Db {
     /// Records that the person opened the thread now: the turns that ended so far are seen, and
     /// the thread is no longer unread until another turn ends.
     pub fn mark_thread_opened(&mut self, thread: ThreadId) -> Result<(), DbError> {
+        self.record_thread_read(thread, ReadThrough::Latest)
+    }
+
+    /// Records the last finished turn in the transcript the person saw, if any.
+    pub fn mark_thread_seen(
+        &mut self,
+        thread: ThreadId,
+        seen: Option<TurnId>,
+    ) -> Result<(), DbError> {
+        self.record_thread_read(thread, ReadThrough::Snapshot(seen))
+    }
+
+    fn record_thread_read(
+        &mut self,
+        thread: ThreadId,
+        through: ReadThrough,
+    ) -> Result<(), DbError> {
         self.write(|tx, clock| {
             load_thread(tx, thread)?;
+            let (latest, seen) = match through {
+                ReadThrough::Latest => (true, None),
+                ReadThrough::Snapshot(seen) => (false, seen),
+            };
             tx.execute(
                 "INSERT INTO thread_reads (thread_id, opened_at, seen_turn)
-                 VALUES (?1, ?2, (SELECT max(turn_index) FROM turns
-                                  WHERE thread_id = ?1 AND finished_at IS NOT NULL))
+                 VALUES (?1, ?2, CASE WHEN ?3 THEN (
+                     SELECT max(turn_index) FROM turns
+                     WHERE thread_id = ?1 AND finished_at IS NOT NULL
+                 ) ELSE (
+                     SELECT turn_index FROM turns
+                     WHERE id = ?4 AND thread_id = ?1 AND finished_at IS NOT NULL
+                 ) END)
                  ON CONFLICT (thread_id) DO UPDATE
-                 SET opened_at = excluded.opened_at, seen_turn = excluded.seen_turn",
-                params![thread.as_bytes(), clock.now().as_millis()],
+                 SET opened_at = excluded.opened_at,
+                     seen_turn = CASE
+                         WHEN excluded.seen_turn > coalesce(thread_reads.seen_turn, -1)
+                         THEN excluded.seen_turn ELSE thread_reads.seen_turn END",
+                params![
+                    thread.as_bytes(),
+                    clock.now().as_millis(),
+                    latest,
+                    seen.as_ref().map(TurnId::as_bytes)
+                ],
             )?;
             Ok(())
         })

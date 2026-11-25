@@ -11,9 +11,10 @@ use std::time::Duration;
 
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
 use serde_json::json;
+use trama_app::sidebar::REREAD_INTERVAL;
 use trama_app::{ThreadView, TramaWindow};
 use trama_core::{FixedClock, ThreadId, Timestamp};
-use trama_runtime::{ModelSpec, Prompt, WaitingOn};
+use trama_runtime::{ModelSpec, Prompt, Sent, WaitingOn};
 
 use crate::common::agent::{FakeAgent, answered_then_idle, request, turn_steps};
 use crate::common::{Env, Reply, answer, anthropic, bounds, shows, tool_use_block, until};
@@ -188,19 +189,27 @@ fn the_agent_s_requests_are_answered_from_their_cards(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_usage_limit_shows_when_the_turn_resumes_and_the_turn_resumes_alone(cx: &mut TestAppContext) {
     let clock = Arc::new(FixedClock::at(START));
-    let env = Env::with(|options| {
+    let env = Env::new();
+    env.server.reply(answer("First."));
+    let thread = env.answered("Hello");
+    let other_runtime = env.other_runtime_with(|options| {
         options
             .with_clock(Arc::clone(&clock))
             .with_resume_check(Duration::from_millis(10))
     });
+    let (window, cx) = env.open(cx);
+    let view = open_thread(&window, thread, cx);
     env.server.reply(
         anthropic::api_error(429, "rate_limit_error", "usage limit").header("retry-after", "3600"),
     );
     env.server.reply(answer("Back."));
-    let (window, cx) = env.open(cx);
-
-    let handle = env.start("Hi");
-    let thread = handle.thread();
+    let sent = env
+        .tokio
+        .block_on(other_runtime.prompt_thread(thread, Prompt::text("Hi")))
+        .unwrap();
+    let Sent::Started(handle) = sent else {
+        panic!("the turn did not start");
+    };
     let resume_at = {
         let mut found = None;
         until(cx, |_| {
@@ -214,14 +223,15 @@ fn the_usage_limit_shows_when_the_turn_resumes_and_the_turn_resumes_alone(cx: &m
     };
     let at = time_of_day(resume_at);
     until(cx, |cx| {
+        cx.executor().advance_clock(REREAD_INTERVAL);
         shows(cx, format!("thread-usage-limit-{thread}-{at}"))
     });
-    let view = open_thread(&window, thread, cx);
     until(cx, |cx| shows(cx, format!("thread-usage-limit-{at}")));
 
     clock.advance(resume_at.as_millis() - START.as_millis());
     env.finish(handle);
     until(cx, |cx| {
+        cx.executor().advance_clock(REREAD_INTERVAL);
         !shows(cx, format!("thread-usage-limit-{thread}-{at}"))
             && !shows(cx, format!("thread-usage-limit-{at}"))
             && view.read_with(cx, |view, _| view.document().text.contains("Back."))
