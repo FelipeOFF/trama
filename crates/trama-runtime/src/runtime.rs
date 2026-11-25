@@ -113,6 +113,10 @@ pub struct Inner {
     pub machine: crate::machine::Machine,
     /// The instance event channel, for every subscriber (#136).
     pub events: crate::instance_events::InstanceEvents,
+    /// Whether the runtime keeps the requests that wait for the person open for every view (#138).
+    pub open_requests: bool,
+    /// The requests open in this runtime, when it keeps them.
+    pub requests: crate::open_requests::OpenRequests,
 }
 
 /// O workspace aberto num diretório.
@@ -242,6 +246,8 @@ impl Runtime {
                 remotes,
                 machine: crate::machine::Machine::new(options.machine_sampler),
                 events: crate::instance_events::InstanceEvents::default(),
+                open_requests: options.open_requests,
+                requests: crate::open_requests::OpenRequests::default(),
             }),
         })
     }
@@ -709,6 +715,7 @@ impl Runtime {
             cancel.clone(),
             events,
         ));
+        let receiver = crate::open_requests::between(&self.inner, thread, id, receiver);
         TurnHandle::new(thread, id, receiver, cancel, task)
     }
 

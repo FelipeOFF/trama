@@ -1,7 +1,9 @@
 #!/bin/sh
 # Takes the screenshots of the desktop app for the review (L21): the empty center with the τ, the
-# sidebar with a thread open on its transcript and grouped actions (image 3) and the composer with
-# a draft (image 8), from sample data in a temporary instance (never ~/.trama).
+# sidebar with a thread open on its transcript and grouped actions (image 3), the composer with a
+# draft (image 8), a permission request as a card in the transcript and a turn waiting for the
+# usage limit (#138), from sample data in a temporary instance (never ~/.trama). The request comes
+# from a turn on a local fake provider, with no network.
 #
 # Usage: scripts/app_screenshots.sh [output directory]
 # The default directory is target/screenshots. The renderer is GPUI's, off screen, so the

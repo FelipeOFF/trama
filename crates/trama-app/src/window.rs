@@ -4,8 +4,10 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use gpui::{DragMoveEvent, Entity, FocusHandle, FontWeight, Subscription};
+use gpui::{DragMoveEvent, Entity, FocusHandle, FontWeight, Subscription, Task};
+use tokio::sync::broadcast::error::RecvError;
 use trama_core::ThreadId;
+use trama_runtime::InstanceEvent;
 use ui::prelude::*;
 
 use crate::ToggleSidebar;
@@ -48,6 +50,7 @@ pub struct TramaWindow {
     focus: FocusHandle,
     _subscription: Subscription,
     _sidebar_observer: Subscription,
+    _events: Task<()>,
 }
 
 impl std::fmt::Debug for TramaWindow {
@@ -71,6 +74,7 @@ impl TramaWindow {
         let sidebar_observer = cx.observe(&sidebar, Self::refresh_thread_title);
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
+        let events = Self::follow_turns(&host, cx);
         Self {
             host,
             sidebar,
@@ -80,7 +84,40 @@ impl TramaWindow {
             focus,
             _subscription: subscription,
             _sidebar_observer: sidebar_observer,
+            _events: events,
         }
+    }
+
+    /// Records that the person opened the thread (Thread não lida).
+    fn mark_opened(&self, thread: ThreadId) {
+        let runtime = self.host.runtime().clone();
+        drop(self.host.spawn(async move {
+            if let Err(error) = runtime.mark_thread_opened(thread).await {
+                tracing::warn!(%thread, %error, "the thread could not be marked as read");
+            }
+        }));
+    }
+
+    /// A turn that ends while the person looks at its thread leaves the thread read.
+    fn follow_turns(host: &Host, cx: &Context<Self>) -> Task<()> {
+        let mut events = host.runtime().subscribe();
+        cx.spawn(async move |this, cx| {
+            loop {
+                let ended = match events.recv().await {
+                    Ok(InstanceEvent::TurnEnded { thread, .. }) => thread,
+                    Ok(_) | Err(RecvError::Lagged(_)) => continue,
+                    Err(RecvError::Closed) => break,
+                };
+                let looked = this.update(cx, |this, _| {
+                    if this.thread.as_ref().is_some_and(|open| open.id == ended) {
+                        this.mark_opened(ended);
+                    }
+                });
+                if looked.is_err() {
+                    break;
+                }
+            }
+        })
     }
 
     /// The sidebar.
@@ -138,6 +175,7 @@ impl TramaWindow {
             .or_insert_with(|| cx.new(|cx| ThreadStore::new(host, thread, cx)))
             .clone();
         let view = cx.new(|cx| ThreadView::new(store, settings, window, cx));
+        self.mark_opened(thread);
         self.thread = Some(OpenThread {
             id: thread,
             title,

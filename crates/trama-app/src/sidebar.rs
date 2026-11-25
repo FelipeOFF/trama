@@ -12,9 +12,11 @@ use std::time::Duration;
 use gpui::{AnyView, ClickEvent, EventEmitter, Task};
 use tokio::sync::broadcast::error::RecvError;
 use trama_core::{ThreadId, ThreadStatus, WorkspaceId};
+use trama_runtime::WaitingOn;
 use ui::prelude::*;
 
 use crate::account::{AccountProvider, initials};
+use crate::attention::{self, WAITING_FOR_INPUT};
 use crate::host::Host;
 use crate::sidebar_data::{Project, SidebarData, ThreadRow};
 use crate::sidebar_settings::{PROJECTS_GROUP, SidebarSettings, THREADS_GROUP};
@@ -347,6 +349,7 @@ impl Sidebar {
         )]
         let indent = (thread.depth as f32).mul_add(CHILD_INDENT, THREAD_INDENT);
         let selector = format!("thread-{id}");
+        let indicator = attention_indicator(&thread);
         h_flex()
             .id(SharedString::from(selector.clone()))
             .debug_selector(move || selector)
@@ -390,7 +393,17 @@ impl Sidebar {
                     .min_w_0()
                     .child(Label::new(thread.title).truncate()),
             )
-            .children(status_indicator(id, thread.status))
+            .children(indicator)
+            .when(thread.unread && !selected, |this| {
+                this.child(
+                    div()
+                        .debug_selector(move || format!("thread-status-unread-{id}"))
+                        .flex_none()
+                        .size(px(6.))
+                        .rounded_full()
+                        .bg(color(style::ACCENT)),
+                )
+            })
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 this.select(id, cx);
             }))
@@ -454,6 +467,46 @@ impl Sidebar {
                         }),
                 )
             })
+    }
+}
+
+/// What the row says at its end: that the turn waits for the person or for the usage limit, with
+/// the time it resumes, or else the status.
+fn attention_indicator(thread: &ThreadRow) -> Option<AnyElement> {
+    let id = thread.id;
+    match thread.waiting_on {
+        Some(WaitingOn::Person) => Some(
+            div()
+                .id(SharedString::from(format!("waiting-{id}")))
+                .debug_selector(move || format!("thread-waiting-for-input-{id}"))
+                .flex_none()
+                .child(
+                    Label::new(WAITING_FOR_INPUT)
+                        .size(LabelSize::XSmall)
+                        .color(Color::Warning),
+                )
+                .into_any_element(),
+        ),
+        Some(WaitingOn::UsageLimit { resume_at }) => {
+            let at = attention::time_of_day(resume_at);
+            let selector = format!("thread-usage-limit-{id}-{at}");
+            Some(
+                h_flex()
+                    .id(SharedString::from(format!("usage-limit-{id}")))
+                    .debug_selector(move || selector)
+                    .flex_none()
+                    .gap_0p5()
+                    .child(
+                        Icon::new(IconName::Clock)
+                            .size(IconSize::XSmall)
+                            .color(Color::Warning),
+                    )
+                    .child(Label::new(at).size(LabelSize::XSmall).color(Color::Muted))
+                    .tooltip(ui::Tooltip::text(attention::usage_limit_notice(resume_at)))
+                    .into_any_element(),
+            )
+        }
+        _ => status_indicator(id, thread.status),
     }
 }
 

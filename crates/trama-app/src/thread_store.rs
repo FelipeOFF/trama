@@ -12,9 +12,12 @@ use std::sync::Arc;
 
 use gpui::{Context, Task};
 use tokio::sync::{broadcast::error::RecvError, mpsc};
-use trama_core::{ContentBlock, MessageId, QueuedMessage, Role, ThreadId, TurnId, external};
+use trama_core::{
+    ContentBlock, MessageId, QueuedMessage, Role, ThreadId, Timestamp, TurnId, TurnState, external,
+};
 use trama_runtime::{
-    InstanceEvent, Prompt, RuntimeError, Sent, TurnCancellation, TurnEvent, TurnHandle, TurnRecord,
+    ElicitationAnswer, ElicitationMode, InstanceEvent, OpenRequest, PermissionAnswer,
+    PersonRequest, Prompt, RuntimeError, Sent, TurnCancellation, TurnEvent, TurnHandle, TurnRecord,
 };
 
 use crate::host::Host;
@@ -153,6 +156,8 @@ pub struct ThreadStore {
     reload_again: bool,
     /// The last failure to send or read, for the view to show.
     error: Option<String>,
+    /// The requests of the thread that wait for the person, for the cards (#138).
+    requests: Vec<OpenRequest>,
     _events: Task<()>,
 }
 
@@ -188,8 +193,10 @@ impl ThreadStore {
             reloading: false,
             reload_again: false,
             error: None,
+            requests: Vec::new(),
             _events: events,
         };
+        this.reload_requests();
         this.reload(cx);
         this.load_place(cx);
         this
@@ -220,6 +227,35 @@ impl ThreadStore {
 
     pub fn error(&self) -> Option<&str> {
         self.error.as_deref()
+    }
+
+    /// The requests that wait for the person, the oldest first.
+    pub fn requests(&self) -> &[OpenRequest] {
+        &self.requests
+    }
+
+    /// When the usage limit the open turn waits for resets, if it waits: the turn resumes alone
+    /// then (Retomada automática).
+    pub fn usage_limit(&self) -> Option<Timestamp> {
+        match self.recorded.last()?.turn.state {
+            TurnState::Waiting { resume_at } => Some(resume_at),
+            _ => None,
+        }
+    }
+
+    /// Answers the request with the key by the choice of its card. Another view may have answered
+    /// it first; then nothing changes. A page the question asks the person to open comes back,
+    /// for the view to open.
+    pub fn answer(&mut self, key: u64, choice: &str, cx: &mut Context<Self>) -> Option<String> {
+        let open = self.requests.iter().find(|open| open.key.get() == key)?;
+        let page = answer(&open.request, choice);
+        self.requests.retain(|open| open.key.get() != key);
+        cx.notify();
+        page
+    }
+
+    fn reload_requests(&mut self) {
+        self.requests = self.host.runtime().open_requests(self.thread);
     }
 
     /// The texts of the queue's messages, in the order the agent reads them.
@@ -485,12 +521,22 @@ impl ThreadStore {
         let mut events = host.runtime().subscribe();
         cx.spawn(async move |this, cx| {
             loop {
-                let mine = match events.recv().await {
+                let change = match events.recv().await {
                     Ok(event) => concerns(&event, thread),
-                    Err(RecvError::Lagged(_)) => true,
+                    Err(RecvError::Lagged(_)) => Some(Change::Both),
                     Err(RecvError::Closed) => break,
                 };
-                if mine && this.update(cx, Self::reload).is_err() {
+                let Some(change) = change else { continue };
+                let updated = this.update(cx, |this, cx| {
+                    if matches!(change, Change::Requests | Change::Both) {
+                        this.reload_requests();
+                        cx.notify();
+                    }
+                    if matches!(change, Change::Transcript | Change::Both) {
+                        this.reload(cx);
+                    }
+                });
+                if updated.is_err() {
                     break;
                 }
             }
@@ -498,16 +544,76 @@ impl ThreadStore {
     }
 }
 
-fn concerns(event: &InstanceEvent, thread: ThreadId) -> bool {
-    match event {
+/// What of the thread an event of the instance changed.
+#[derive(Debug, Clone, Copy)]
+enum Change {
+    Transcript,
+    Requests,
+    Both,
+}
+
+fn concerns(event: &InstanceEvent, thread: ThreadId) -> Option<Change> {
+    let (changed, change) = match event {
         InstanceEvent::ThreadChanged { thread: changed }
         | InstanceEvent::TurnStarted {
             thread: changed, ..
         }
-        | InstanceEvent::TurnEnded {
+        | InstanceEvent::TurnWaiting {
             thread: changed, ..
-        } => *changed == thread,
-        _ => false,
+        }
+        | InstanceEvent::TurnResumed {
+            thread: changed, ..
+        } => (changed, Change::Transcript),
+        InstanceEvent::TurnEnded {
+            thread: changed, ..
+        } => (changed, Change::Both),
+        InstanceEvent::RequestOpened {
+            thread: changed, ..
+        }
+        | InstanceEvent::RequestClosed {
+            thread: changed, ..
+        } => (changed, Change::Requests),
+        _ => return None,
+    };
+    (*changed == thread).then_some(change)
+}
+
+/// Gives the request the answer of the card's choice; a choice the request does not know answers
+/// nothing. Returns the page to open, for a question that asks for one.
+fn answer(request: &PersonRequest, choice: &str) -> Option<String> {
+    let question = |mode: &ElicitationMode| match (choice, mode) {
+        ("open", ElicitationMode::Url { url, .. }) => {
+            Some((ElicitationAnswer::Accept(None), Some(url.clone())))
+        }
+        ("decline", _) => Some((ElicitationAnswer::Decline, None)),
+        ("cancel", _) => Some((ElicitationAnswer::Cancel, None)),
+        _ => None,
+    };
+    match request {
+        PersonRequest::Permission(prompt) => {
+            let answer = PermissionAnswer::Selected(choice.to_owned());
+            if let Err(error) = prompt.answer(answer) {
+                tracing::info!(%error, "the permission request took no answer");
+            }
+            None
+        }
+        PersonRequest::Confirmation(prompt) => {
+            prompt.answer(choice == "allow");
+            None
+        }
+        PersonRequest::Elicitation(prompt) => {
+            let (answer, page) = question(&prompt.request().mode)?;
+            if let Err(error) = prompt.answer(answer) {
+                tracing::info!(%error, "the question took no answer");
+            }
+            page
+        }
+        PersonRequest::McpElicitation(prompt) => {
+            let (answer, page) = question(prompt.mode())?;
+            prompt.answer(answer);
+            page
+        }
+        _ => None,
     }
 }
 

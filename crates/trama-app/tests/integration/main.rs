@@ -6,6 +6,7 @@
 mod common;
 
 mod account;
+mod attention;
 mod highlight;
 mod markdown;
 mod sidebar;

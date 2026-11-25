@@ -28,6 +28,7 @@ use gpui::{
 use language::{Buffer, Capability, Point, language_settings::SoftWrap};
 use ui::prelude::*;
 
+use crate::attention::{RequestCard, usage_limit_notice};
 use crate::composer_settings::{self, modifier_label};
 use crate::highlight;
 use crate::markdown::{Preview, caret_line, preview_sections, web_link_at};
@@ -38,6 +39,8 @@ use crate::{CancelGeneration, OpenLinkAtCursor, SendMessage};
 
 /// Rows taken by a rendered heading, so its larger text fits.
 const HEADING_ROWS: u32 = 2;
+/// Width of a request's card, as the column of the transcript.
+const REQUEST_WIDTH: f32 = 640.0;
 /// Width of a pasted image in the draft.
 const IMAGE_WIDTH: f32 = 560.0;
 /// Rows below the "image ⌄" label taken by the expanded image (at the 21 px prose line).
@@ -232,6 +235,16 @@ impl ThreadView {
         }
     }
 
+    /// Answers the request of the card with the choice, and opens the page a question asks for.
+    pub fn answer(&mut self, key: u64, choice: &str, cx: &mut Context<Self>) {
+        let page = self
+            .store
+            .update(cx, |store, cx| store.answer(key, choice, cx));
+        if let Some(page) = page {
+            cx.open_url(&page);
+        }
+    }
+
     /// Cancels the turn under way.
     pub fn cancel(&mut self, cx: &mut Context<Self>) {
         self.store.read(cx).cancel();
@@ -293,7 +306,13 @@ impl ThreadView {
             self.set_draft(&rejected.join("\n\n"), window, cx);
         }
         let store = self.store.read(cx);
-        let document = Document::new(&entries(&store.turns()), &self.toggled, &store.queue());
+        let cards: Vec<RequestCard> = store.requests().iter().map(RequestCard::new).collect();
+        let document = Document::new(
+            &entries(&store.turns()),
+            &self.toggled,
+            &cards,
+            &store.queue(),
+        );
         if document == self.document {
             cx.notify();
             return;
@@ -981,7 +1000,77 @@ fn render_transcript_block(
         Block::Fold { key, label, open } => render_fold(key, label, *open, view, cx),
         Block::Action(action) => render_action(action, cx),
         Block::Queue(messages) => render_queue(messages, cx),
+        Block::Request(card) => render_request(card, view, cx),
     }
+}
+
+/// The card of a request in the transcript (#138): what it asks and one button per answer, as the
+/// reference's inline permission controls.
+fn render_request(
+    card: &RequestCard,
+    view: &WeakEntity<ThreadView>,
+    cx: &mut BlockContext,
+) -> AnyElement {
+    let line_height = cx.line_height;
+    let key = card.key;
+    let buttons = card.choices.iter().map(|choice| {
+        let view = view.clone();
+        let id = choice.id.clone();
+        let selector = format!("request-choice-{}", choice.id);
+        div().debug_selector(move || selector).child(
+            Button::new(
+                SharedString::from(format!("request-{key}-{}", choice.id)),
+                choice.label.clone(),
+            )
+            .style(ButtonStyle::Outlined)
+            .size(ButtonSize::Compact)
+            .on_click(move |_, _, cx| {
+                view.update(cx, |view, cx| view.answer(key, &id, cx)).ok();
+            }),
+        )
+    });
+    div()
+        .pl(cx.margins.gutter.full_width())
+        .pr_4()
+        .py(line_height / 4.)
+        .h_full()
+        .child(
+            v_flex()
+                .debug_selector(|| "request-card".into())
+                .h_full()
+                .max_w(px(REQUEST_WIDTH))
+                .overflow_hidden()
+                .px_3()
+                .py(line_height / 4.)
+                .gap(line_height / 4.)
+                .rounded_md()
+                .border_1()
+                .border_color(color(style::BORDER_VARIANT))
+                .bg(color(style::ELEMENT_BACKGROUND))
+                .child(
+                    h_flex()
+                        .gap_1p5()
+                        .min_w_0()
+                        .child(
+                            Icon::new(IconName::Warning)
+                                .size(IconSize::XSmall)
+                                .color(Color::Warning),
+                        )
+                        .child(
+                            Label::new(card.kind)
+                                .size(LabelSize::Small)
+                                .color(Color::Muted),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(Label::new(card.text.clone()).truncate()),
+                        ),
+                )
+                .child(h_flex().gap_1().children(buttons)),
+        )
+        .into_any_element()
 }
 
 fn render_fold(
@@ -1225,6 +1314,26 @@ impl Render for ThreadView {
                     .pt_2()
                     .child(div().size_full().max_w(px(760.)).child(self.editor.clone())),
             )
+            .when_some(self.store.read(cx).usage_limit(), |this, resume_at| {
+                let at = crate::attention::time_of_day(resume_at);
+                this.child(
+                    h_flex()
+                        .debug_selector(move || format!("thread-usage-limit-{at}"))
+                        .px_3()
+                        .py_1()
+                        .gap_1p5()
+                        .child(
+                            Icon::new(IconName::Clock)
+                                .size(IconSize::XSmall)
+                                .color(Color::Warning),
+                        )
+                        .child(
+                            Label::new(usage_limit_notice(resume_at))
+                                .size(LabelSize::Small)
+                                .color(Color::Muted),
+                        ),
+                )
+            })
             .when_some(
                 self.store.read(cx).error().map(str::to_owned),
                 |this, error| {

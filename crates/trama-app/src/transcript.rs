@@ -361,6 +361,9 @@ pub const THINKING: &str = "Thinking";
 /// The label of the queue's section.
 pub const QUEUED: &str = "Queued";
 
+/// The rows of a request's card: what it asks, its buttons and the room around them.
+const REQUEST_ROWS: u32 = 3;
+
 /// How many lines of a command's output the transcript shows.
 pub const OUTPUT_LINES: usize = 12;
 
@@ -387,6 +390,8 @@ pub enum Block {
     Action(Action),
     /// The queue, with the messages it holds.
     Queue(Vec<String>),
+    /// A request that waits for the person, with the buttons that answer it (#138).
+    Request(crate::attention::RequestCard),
 }
 
 impl Block {
@@ -403,6 +408,7 @@ impl Block {
             }
             Self::Fold { .. } | Self::Action(_) => 1,
             Self::Queue(messages) => u32::try_from(messages.len()).unwrap_or(0) + 1,
+            Self::Request(_) => REQUEST_ROWS,
         }
     }
 
@@ -424,10 +430,16 @@ pub struct Document {
 }
 
 impl Document {
-    /// Lays out the entries, each open or folded as `open` says, and the queue at the end. A fold
-    /// the person has not toggled is folded, but for a group of actions that ends the transcript,
-    /// which shows open, as the work under way.
-    pub fn new(entries: &[Entry], toggled: &HashMap<String, bool>, queue: &[String]) -> Self {
+    /// Lays out the entries, each open or folded as `open` says, then the cards of the requests
+    /// that wait for the person and the queue at the end. A fold the person has not toggled is
+    /// folded, but for a group of actions that ends the transcript, which shows open, as the work
+    /// under way.
+    pub fn new(
+        entries: &[Entry],
+        toggled: &HashMap<String, bool>,
+        requests: &[crate::attention::RequestCard],
+        queue: &[String],
+    ) -> Self {
         let mut document = Self::default();
         let last = entries.len().checked_sub(1);
         for (index, entry) in entries.iter().enumerate() {
@@ -436,6 +448,10 @@ impl Document {
                 .key()
                 .is_some_and(|key| toggled.get(key).copied().unwrap_or(trailing));
             document.entry(entry, open);
+        }
+        for card in requests {
+            let line = one_line(&format!("{}: {}", card.kind, card.text));
+            document.placed_line(&line, Block::Request(card.clone()));
         }
         if !queue.is_empty() {
             let label = queue

@@ -3,6 +3,7 @@
 //! the open thread, with its transcript and the composer at its end, or the τ.
 
 pub mod account;
+pub mod attention;
 pub mod composer_settings;
 pub mod highlight;
 pub mod host;

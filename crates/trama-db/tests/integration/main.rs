@@ -30,6 +30,7 @@ mod skill_invocations;
 mod sync;
 mod thread_compactions;
 mod thread_metadata;
+mod thread_reads;
 mod thread_settings;
 mod threads;
 mod tool_outputs;

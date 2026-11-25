@@ -169,6 +169,7 @@ mod mcp_servers;
 mod model;
 mod model_switch;
 mod nested;
+mod open_requests;
 mod options;
 mod owner;
 mod plugins;
@@ -244,6 +245,7 @@ pub use model::{
     ChosenModel, DEFAULT_MODEL, DEFAULT_PROVIDER, MODEL_SETTING, ModelSource, ModelSpec,
     ModelSpecError,
 };
+pub use open_requests::{OpenRequest, PersonRequest, RequestKey};
 pub use options::Options;
 pub use plugins::ENABLED_PLUGINS_SETTING;
 pub use pricing::{ModelPrice, PriceOrigin};
@@ -259,7 +261,7 @@ pub use skills::{
     LISTING_BUDGET_SETTING as SKILL_LISTING_BUDGET_SETTING,
 };
 pub use stop_hook::MAX_STOP_CONTINUATIONS_SETTING;
-pub use threads::{ThreadSummary, ThreadTree, WorkspaceThreads};
+pub use threads::{ThreadSummary, ThreadTree, WaitingOn, WorkspaceThreads};
 pub use tools::settings_file::edit as edit_settings_file;
 pub use tools::{MAX_TERMINAL_TIMEOUT_SETTING, SANDBOX_SETTING};
 pub use trama_acp::{

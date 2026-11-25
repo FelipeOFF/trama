@@ -10,8 +10,9 @@
 //! [`tokio::sync::broadcast::error::RecvError::Lagged`]; it should then read the threads again.
 
 use tokio::sync::broadcast;
-use trama_core::{ThreadId, ThreadStatus, TurnId, WorkspaceId};
+use trama_core::{ThreadId, ThreadStatus, Timestamp, TurnId, WorkspaceId};
 
+use crate::open_requests::RequestKey;
 use crate::runtime::Inner;
 
 /// How many events a slow reader can fall behind before it starts losing the oldest ones.
@@ -41,6 +42,27 @@ pub enum InstanceEvent {
         thread: ThreadId,
         status: ThreadStatus,
     },
+    /// The person opened the thread, which is no longer unread.
+    ThreadOpened { thread: ThreadId },
+    /// A request of the turn waits for the person (#138), in
+    /// [`crate::Runtime::open_requests`].
+    RequestOpened {
+        thread: ThreadId,
+        request: RequestKey,
+    },
+    /// The request no longer waits: someone answered it, the agent withdrew it or its turn ended.
+    RequestClosed {
+        thread: ThreadId,
+        request: RequestKey,
+    },
+    /// The turn waits for the provider's usage limit to reset, and resumes alone at `resume_at`.
+    TurnWaiting {
+        thread: ThreadId,
+        turn: TurnId,
+        resume_at: Timestamp,
+    },
+    /// The usage limit reset, and the turn that waited for it runs again.
+    TurnResumed { thread: ThreadId, turn: TurnId },
 }
 
 /// The sending side of the channel, shared by everything the runtime runs.

@@ -101,6 +101,8 @@ pub struct Options {
     pub(crate) environment_server: Option<PathBuf>,
     /// Mede a máquina para o monitor (K26); sem troca, a máquina real.
     pub(crate) machine_sampler: Arc<dyn MachineSampler>,
+    /// Whether the requests that wait for the person stay open for every view (#138).
+    pub(crate) open_requests: bool,
 }
 
 impl Default for Options {
@@ -123,6 +125,7 @@ impl Default for Options {
             remote_binaries: None,
             environment_server: None,
             machine_sampler: process_sampler(),
+            open_requests: false,
         }
     }
 }
@@ -149,6 +152,7 @@ impl fmt::Debug for Options {
             .field("system_root", &self.system_root)
             .field("settings", &self.settings)
             .field("time_zone", &self.time_zone)
+            .field("open_requests", &self.open_requests)
             .finish_non_exhaustive()
     }
 }
@@ -237,6 +241,16 @@ impl Options {
     #[must_use]
     pub const fn with_turn_lease(mut self, ttl: Duration, renew_every: Duration) -> Self {
         self.lease = LeaseTiming { ttl, renew_every };
+        self
+    }
+
+    /// Keeps each request that waits for the person open until someone answers it, for any view
+    /// of the runtime to answer through [`crate::Runtime::open_requests`], even after the turn's
+    /// reader dropped it (#138), as the app does. Without it, a request the reader drops is
+    /// answered as nobody's: `cancelled`, `decline` or a tool that does not run.
+    #[must_use]
+    pub const fn with_open_requests(mut self, keep: bool) -> Self {
+        self.open_requests = keep;
         self
     }
 

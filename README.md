@@ -112,7 +112,7 @@ python3 scripts/build_remote.py                # target/release/
 python3 scripts/build_remote.py --profile dev  # target/debug/, ao lado do trama do cargo build
 ```
 
-As telas do app desktop saem do `scripts/app_screenshots.sh`, que abre uma instância temporária com dados de exemplo (nunca o `~/.trama`) e grava, fora da tela, o estado vazio (`empty-state.png`), a sidebar com uma thread aberta no transcript e nas ações agrupadas (`thread.png`) e o compositor com um rascunho (`composer.png`), para a revisão comparar com as telas da referência (L21). O renderizador é o do GPUI, então as imagens saem sem a moldura da janela e sem o semáforo.
+As telas do app desktop saem do `scripts/app_screenshots.sh`, que abre uma instância temporária com dados de exemplo (nunca o `~/.trama`) e grava, fora da tela, o estado vazio (`empty-state.png`), a sidebar com uma thread aberta no transcript e nas ações agrupadas (`thread.png`) o compositor com um rascunho (`composer.png`), um pedido de permissão como card no transcript (`request.png`) e a espera pelo limite de uso com o horário da retomada (`usage-limit.png`), para a revisão comparar com as telas da referência (L21). O renderizador é o do GPUI, então as imagens saem sem a moldura da janela e sem o semáforo.
 
 ```sh
 scripts/app_screenshots.sh                     # target/screenshots/

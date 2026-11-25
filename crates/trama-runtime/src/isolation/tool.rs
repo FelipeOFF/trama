@@ -36,6 +36,8 @@ pub struct ConfirmationPrompt {
     tool: String,
     question: String,
     reply: Arc<Waiting>,
+    /// Fires on the answer, for the runtime that keeps the request open (#138).
+    settled: trama_llm::CancellationToken,
 }
 
 #[derive(Debug)]
@@ -64,6 +66,7 @@ impl ConfirmationPrompt {
             tool: tool.to_owned(),
             question,
             reply: Arc::new(Waiting(Mutex::new(Some(sender)))),
+            settled: trama_llm::CancellationToken::new(),
         };
         (prompt, receiver)
     }
@@ -90,9 +93,19 @@ impl ConfirmationPrompt {
 
     /// Responde: `true` deixa a tool rodar. Devolve se o pedido ainda esperava a resposta.
     pub fn answer(&self, allow: bool) -> bool {
-        self.reply
+        let sent = self
+            .reply
             .take()
-            .is_some_and(|sender| sender.send(allow).is_ok())
+            .is_some_and(|sender| sender.send(allow).is_ok());
+        if sent {
+            self.settled.cancel();
+        }
+        sent
+    }
+
+    /// What fires when the request gets its answer, from any clone.
+    pub(crate) fn answered(&self) -> trama_llm::CancellationToken {
+        self.settled.clone()
     }
 }
 

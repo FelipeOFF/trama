@@ -15,9 +15,36 @@ use crate::{Db, DbError};
 const THREAD_COLUMNS: &str = "id, workspace_id, checkout_id, title, archived, mutation_version, \
                               created_at, updated_at, last_prompted_at";
 
-type ListedThread = (Thread, Option<ThreadId>, ThreadStatus);
+/// What the sidebar shows of a thread besides its fields: the status, the usage limit its open
+/// turn waits for and whether the person has not seen its last ended turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ThreadState {
+    pub status: ThreadStatus,
+    /// When the usage limit the open turn waits for resets (H07), if it waits.
+    pub resume_at: Option<Timestamp>,
+    /// Whether a turn ended after the person last opened the thread (Thread não lida).
+    pub unread: bool,
+}
 
-fn latest_statuses(tx: &Transaction<'_>) -> Result<HashMap<ThreadId, ThreadStatus>, DbError> {
+/// A visible thread of the instance, with its parent and its state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ListedThread {
+    pub thread: Thread,
+    pub parent: Option<ThreadId>,
+    pub state: ThreadState,
+}
+
+/// Whether the thread `{thread}` has a turn that ended after the last one the person saw.
+const UNREAD: &str = "EXISTS (SELECT 1 FROM turns
+     WHERE turns.thread_id = {thread} AND turns.finished_at IS NOT NULL
+       AND turns.turn_index > coalesce(
+           (SELECT seen_turn FROM thread_reads WHERE thread_reads.thread_id = {thread}), -1))";
+
+type LastTurn = (ThreadStatus, Option<Timestamp>);
+
+fn latest_statuses(tx: &Transaction<'_>) -> Result<HashMap<ThreadId, LastTurn>, DbError> {
     let mut statement = tx.prepare(&format!(
         "SELECT {TURN_COLUMNS} FROM turns WHERE id IN (
             SELECT (SELECT id FROM turns WHERE thread_id = threads.id
@@ -31,20 +58,36 @@ fn latest_statuses(tx: &Transaction<'_>) -> Result<HashMap<ThreadId, ThreadStatu
 
 fn listed_threads(tx: &Transaction<'_>) -> Result<Vec<ListedThread>, DbError> {
     let mut statuses = latest_statuses(tx)?;
+    let unread = UNREAD.replace("{thread}", "threads.id");
     let mut statement = tx.prepare(&format!(
         "SELECT {THREAD_COLUMNS},
-                (SELECT parent_thread_id FROM thread_children WHERE thread_id = threads.id)
+                (SELECT parent_thread_id FROM thread_children WHERE thread_id = threads.id),
+                {unread}
          FROM threads WHERE archived = 0 ORDER BY created_at DESC, id DESC"
     ))?;
     let rows = statement.query_map([], |row| {
-        Ok((read_thread(row)?, row.get::<_, Option<Vec<u8>>>(9)?))
+        Ok((
+            read_thread(row)?,
+            row.get::<_, Option<Vec<u8>>>(9)?,
+            row.get::<_, bool>(10)?,
+        ))
     })?;
     rows.map(|row| {
-        let (raw, parent) = row?;
+        let (raw, parent, unread) = row?;
         let thread = raw.into_thread()?;
-        let status = statuses.remove(&thread.id).unwrap_or(ThreadStatus::Idle);
+        let (status, resume_at) = statuses
+            .remove(&thread.id)
+            .unwrap_or((ThreadStatus::Idle, None));
         let parent = parent.as_deref().map(ThreadId::from_bytes).transpose()?;
-        Ok((thread, parent, status))
+        Ok(ListedThread {
+            thread,
+            parent,
+            state: ThreadState {
+                status,
+                resume_at,
+                unread,
+            },
+        })
     })
     .collect()
 }
@@ -148,7 +191,8 @@ pub fn claim_version(
 
 /// O que a thread apagada leva junto, na ordem em que as referências deixam apagar: cada statement
 /// recebe a lista das threads apagadas em `{list}`.
-const ERASED: [&str; 28] = [
+const ERASED: [&str; 29] = [
+    "DELETE FROM thread_reads WHERE thread_id IN ({list})",
     "DELETE FROM thread_state_blocks WHERE thread_id IN ({list})",
     "DELETE FROM isolated_checkouts WHERE thread_id IN ({list})",
     "DELETE FROM external_edit_writes WHERE thread_id IN ({list})",
@@ -203,6 +247,55 @@ impl Db {
     /// Reads the workspaces, visible threads, parents and statuses in one read snapshot.
     pub fn instance_threads(&self) -> Result<(Vec<Workspace>, Vec<ListedThread>), DbError> {
         self.read(|tx| Ok((crate::workspaces::list_workspaces(tx)?, listed_threads(tx)?)))
+    }
+
+    /// The state of the thread: its status, the usage limit its open turn waits for and whether
+    /// it is unread.
+    pub fn thread_state(&self, thread: ThreadId) -> Result<ThreadState, DbError> {
+        self.read(|tx| {
+            load_thread(tx, thread)?;
+            let last = tx
+                .query_row(
+                    &format!(
+                        "SELECT {TURN_COLUMNS} FROM turns WHERE thread_id = ?1
+                         ORDER BY turn_index DESC LIMIT 1"
+                    ),
+                    [thread.as_bytes()],
+                    read_turn,
+                )
+                .optional()?;
+            let (status, resume_at) = match last {
+                Some(turn) => turn.thread_status()?.1,
+                None => (ThreadStatus::Idle, None),
+            };
+            let unread = tx.query_row(
+                &format!("SELECT {}", UNREAD.replace("{thread}", "?1")),
+                [thread.as_bytes()],
+                |row| row.get(0),
+            )?;
+            Ok(ThreadState {
+                status,
+                resume_at,
+                unread,
+            })
+        })
+    }
+
+    /// Records that the person opened the thread now: the turns that ended so far are seen, and
+    /// the thread is no longer unread until another turn ends.
+    pub fn mark_thread_opened(&mut self, thread: ThreadId) -> Result<(), DbError> {
+        self.write(|tx, clock| {
+            load_thread(tx, thread)?;
+            tx.execute(
+                "INSERT INTO thread_reads (thread_id, opened_at, seen_turn)
+                 VALUES (?1, ?2, (SELECT max(turn_index) FROM turns
+                                  WHERE thread_id = ?1 AND finished_at IS NOT NULL))
+                 ON CONFLICT (thread_id) DO UPDATE
+                 SET opened_at = excluded.opened_at, seen_turn = excluded.seen_turn",
+                params![thread.as_bytes(), clock.now().as_millis()],
+            )?;
+            Ok(())
+        })
     }
 
     /// As threads dadas, pelo id, numa leitura só; um id que não existe fica de fora.

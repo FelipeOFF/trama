@@ -55,6 +55,7 @@ fn upgrading_from_version_eight_keeps_turns_and_adds_the_pending_migrations() {
          ALTER TABLE queued_messages DROP COLUMN divergences;
          ALTER TABLE queued_messages DROP COLUMN principal;
          ALTER TABLE queued_messages DROP COLUMN environments;
+         DROP TABLE thread_reads;
          DROP TABLE thread_state_blocks;
          DROP TABLE external_edit_writes;
          DROP TABLE isolated_checkouts;
@@ -125,8 +126,5 @@ fn upgrading_from_version_eight_keeps_turns_and_adds_the_pending_migrations() {
         .collect();
     assert_eq!(migrations, expected);
     assert_eq!(migrations[0], (9, "model_effort".to_owned()));
-    assert_eq!(
-        migrations.last(),
-        Some(&(35, "thread_state_blocks".to_owned()))
-    );
+    assert_eq!(migrations.last(), Some(&(36, "thread_reads".to_owned())));
 }

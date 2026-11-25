@@ -223,7 +223,7 @@ fn the_document_folds_every_group_but_one_that_ends_the_transcript() {
     ];
     let found = entries(&turns);
 
-    let document = Document::new(&found, &HashMap::new(), &[]);
+    let document = Document::new(&found, &HashMap::new(), &[], &[]);
 
     assert_eq!(
         document.text,
@@ -246,9 +246,14 @@ fn the_document_folds_every_group_but_one_that_ends_the_transcript() {
         .count();
     assert_eq!(avatars, 2);
 
-    let closed = Document::new(&found, &HashMap::from([("1:0".to_owned(), false)]), &[]);
+    let closed = Document::new(
+        &found,
+        &HashMap::from([("1:0".to_owned(), false)]),
+        &[],
+        &[],
+    );
     assert!(closed.text.ends_with("Ran a command, thought"));
-    let opened = Document::new(&found, &HashMap::from([("0:0".to_owned(), true)]), &[]);
+    let opened = Document::new(&found, &HashMap::from([("0:0".to_owned(), true)]), &[], &[]);
     assert!(
         opened
             .text
@@ -260,7 +265,7 @@ fn the_document_folds_every_group_but_one_that_ends_the_transcript() {
 fn the_queue_closes_the_document_with_its_messages() {
     let found = entries(&[vec![Piece::User("Go".to_owned())]]);
 
-    let document = Document::new(&found, &HashMap::new(), &["Next\nstep".to_owned()]);
+    let document = Document::new(&found, &HashMap::new(), &[], &["Next\nstep".to_owned()]);
 
     assert_eq!(document.text, "Go\n\nQueued: Next step");
     let queue = document.blocks.last().unwrap();

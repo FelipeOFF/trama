@@ -9,6 +9,7 @@
 // Each test file uses only part of this module.
 #![allow(dead_code, unused_imports)]
 
+pub mod agent;
 #[path = "../../../trama-llm/tests/common/anthropic.rs"]
 pub mod anthropic;
 #[path = "../../../trama-llm/tests/common/keys.rs"]
@@ -19,6 +20,8 @@ pub mod machine;
 pub mod server;
 #[path = "../../../trama-llm/tests/common/websocket.rs"]
 pub mod websocket;
+#[path = "../../../trama-acp/tests/common/xprotect.rs"]
+pub mod xprotect;
 
 use std::fs;
 use std::path::PathBuf;
@@ -128,10 +131,26 @@ pub struct Env {
     pub server: TestServer,
     pub keys: MemoryKey,
     pub host: Arc<Host>,
+    /// The fake Claude Agent the runtimes start, if the test has one.
+    agent: Option<PathBuf>,
 }
 
 impl Env {
     pub fn new() -> Self {
+        Self::with(|options| options)
+    }
+
+    /// Like [`Env::new`], with the Claude Agent on the fake agent.
+    pub fn with_agent(agent: &agent::FakeAgent) -> Self {
+        Self::build(Some(agent.executable()), |options| options)
+    }
+
+    /// Like [`Env::new`], with the runtime's options adjusted, as with a fixed clock.
+    pub fn with(adjust: impl FnOnce(Options) -> Options) -> Self {
+        Self::build(None, adjust)
+    }
+
+    fn build(agent: Option<PathBuf>, adjust: impl FnOnce(Options) -> Options) -> Self {
         let dir = tempfile::tempdir().unwrap();
         fs::create_dir(dir.path().join("project")).unwrap();
         fs::create_dir(dir.path().join("home")).unwrap();
@@ -149,7 +168,7 @@ impl Env {
         let keys = MemoryKey::empty();
         let host = Host::open(
             Instance::at(dir.path().join("instance")),
-            options(&server, &dir, &keys),
+            adjust(options(&server, &dir, &keys, agent.clone())),
         )
         .unwrap();
         Self {
@@ -158,6 +177,7 @@ impl Env {
             server,
             keys,
             host: Arc::new(host),
+            agent,
         }
     }
 
@@ -177,8 +197,12 @@ impl Env {
     /// Opens a directory as a workspace and starts a thread in it with the prompt, in the app's
     /// own runtime.
     pub fn start_in(&self, dir: PathBuf, prompt: &str) -> TurnHandle {
+        self.start_prompt(dir, Prompt::text(prompt))
+    }
+
+    /// Starts a thread in the directory with the prompt, as it is.
+    pub fn start_prompt(&self, dir: PathBuf, prompt: Prompt) -> TurnHandle {
         let runtime = self.runtime().clone();
-        let prompt = Prompt::text(prompt);
         self.tokio
             .block_on(self.host.spawn(async move {
                 let opened = runtime.open_workspace(dir).await.unwrap();
@@ -216,10 +240,53 @@ impl Env {
         thread
     }
 
+    /// Sends the prompt to the thread from the runtime, as another view would, and waits for the
+    /// turn it opens to end.
+    pub fn prompt(&self, thread: ThreadId, text: &str) {
+        let runtime = self.runtime().clone();
+        let prompt = Prompt::text(text);
+        let sent = self
+            .tokio
+            .block_on(
+                self.host
+                    .spawn(async move { runtime.prompt_thread(thread, prompt).await.unwrap() }),
+            )
+            .unwrap();
+        let trama_runtime::Sent::Started(handle) = sent else {
+            panic!("the prompt did not open a turn");
+        };
+        self.finish(handle);
+    }
+
+    /// The thread as the runtime lists it now.
+    pub fn summary(&self, thread: ThreadId) -> trama_runtime::ThreadSummary {
+        let runtime = self.runtime().clone();
+        self.tokio
+            .block_on(
+                self.host
+                    .spawn(async move { runtime.workspace_threads().await.unwrap() }),
+            )
+            .unwrap()
+            .into_iter()
+            .flat_map(|project| project.threads)
+            .find(|summary| summary.thread.id == thread)
+            .expect("the runtime lists the thread")
+    }
+
+    /// What the thread's open turn waits for, as the runtime tells it.
+    pub fn waiting_on(&self, thread: ThreadId) -> Option<trama_runtime::WaitingOn> {
+        self.summary(thread).waiting_on
+    }
+
+    /// Whether the runtime counts the thread as unread.
+    pub fn is_unread(&self, thread: ThreadId) -> bool {
+        self.summary(thread).unread
+    }
+
     /// Another runtime on the same instance, as another process's.
     pub fn other_runtime(&self) -> Runtime {
         let instance = Instance::at(self.runtime().instance().dir());
-        let options = options(&self.server, &self.dir, &self.keys);
+        let options = options(&self.server, &self.dir, &self.keys, self.agent.clone());
         self.tokio
             .block_on(Runtime::open_with(instance, options))
             .unwrap()
@@ -318,10 +385,15 @@ pub fn bounds(cx: &mut VisualTestContext, selector: String) -> gpui::Bounds<gpui
 
 /// The options of the test runtimes: the temporary home and the test's key, and Anthropic on the
 /// fake server.
-fn options(server: &TestServer, dir: &TempDir, keys: &MemoryKey) -> Options {
+fn options(
+    server: &TestServer,
+    dir: &TempDir,
+    keys: &MemoryKey,
+    agent: Option<PathBuf>,
+) -> Options {
     let base_url = server.base_url();
     let home = dir.path().join("home");
-    let no_agent = dir.path().join("agent-not-configured");
+    let no_agent = agent.unwrap_or_else(|| dir.path().join("agent-not-configured"));
     Options::default()
         .with_home(home.clone())
         .with_system_root(dir.path().join("system"))

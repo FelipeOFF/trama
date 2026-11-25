@@ -1,10 +1,14 @@
 //! Screenshots of the app with sample data (L21), for the review to compare with images 2, 3 and 8
 //! of the M6 grill: the empty center with the τ, the sidebar with a thread open on its transcript
-//! and grouped actions, and the composer with a draft.
+//! and grouped actions, the composer with a draft, and what needs the person (#138): a request
+//! as a card in the transcript, the usage limit with the time the turn resumes, and an unread
+//! thread.
 //!
 //! It opens a temporary instance, never the person's `~/.trama`, fills it with sample projects
 //! and threads straight in the database, and renders the main window off screen with GPUI's
-//! Metal renderer. Run it through `scripts/app_screenshots.sh`, which says where the files go.
+//! Metal renderer. The request comes from a real turn, on the fake provider server of the tests,
+//! on this machine only. Run it through `scripts/app_screenshots.sh`, which says where the files
+//! go.
 
 // A script: it stops on the first failure and says so.
 #![allow(clippy::print_stderr, clippy::print_stdout)]
@@ -15,20 +19,38 @@ mod keys;
 #[path = "../../trama-runtime/tests/common/machine.rs"]
 #[allow(dead_code, clippy::unwrap_used, clippy::expect_used)]
 mod machine;
+#[path = "../../trama-llm/tests/common/server.rs"]
+#[allow(
+    dead_code,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::redundant_pub_crate
+)]
+mod server;
+#[path = "../../trama-llm/tests/common/websocket.rs"]
+#[allow(
+    dead_code,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::redundant_pub_crate
+)]
+mod websocket;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{AppContext as _, Image, ImageFormat, VisualTestAppContext, WindowHandle, px, size};
+use serde_json::{Value, json};
+use server::{Reply, TestServer};
 use trama_app::{Host, LocalAccount, TramaWindow};
 use trama_core::external::SessionId;
 use trama_core::{
-    ContentBlock, FailureCategory, ModelRef, Reasoning, Role, StopReason, SystemClock, ThreadId,
-    TurnId, TurnState,
+    Clock as _, ContentBlock, FailureCategory, ModelRef, Reasoning, Role, StopReason, SystemClock,
+    ThreadId, Timestamp, TurnId, TurnState,
 };
 use trama_db::Db;
-use trama_runtime::{Instance, Options};
+use trama_runtime::{Instance, Options, Prompt};
 
 /// How long the script waits for the window before giving up.
 const PATIENCE: Duration = Duration::from_secs(60);
@@ -51,8 +73,17 @@ fn run() -> Result<()> {
     std::fs::create_dir_all(&out)?;
     let dir = tempfile::tempdir()?;
     let instance = Instance::at(dir.path().join("instance"));
-    let open = seed(dir.path(), &instance)?;
-    let host = Arc::new(Host::open(instance, options(dir.path()))?);
+    let seeded = seed(dir.path(), &instance)?;
+    let open = seeded.open;
+    let tokio = tokio::runtime::Runtime::new()?;
+    let server = tokio.block_on(TestServer::start());
+    server.always(
+        "GET",
+        "/v1/models",
+        Reply::json(200, json!({ "data": [model()], "has_more": false })),
+    );
+    server.reply(merge_call());
+    let host = Arc::new(Host::open(instance, options(dir.path(), &server))?);
 
     let mut cx = VisualTestAppContext::with_asset_source(
         gpui_platform::current_platform(false),
@@ -64,7 +95,7 @@ fn run() -> Result<()> {
     let account = Arc::new(LocalAccount::named("Felipe Oliveira"));
     let window: WindowHandle<TramaWindow> = cx
         .open_offscreen_window(size(px(1180.), px(780.)), |window, cx| {
-            cx.new(|cx| TramaWindow::new(host, account, window, cx))
+            cx.new(|cx| TramaWindow::new(Arc::clone(&host), account, window, cx))
         })?;
     wait(&mut cx, window, |window, cx| {
         window.sidebar().read(cx).loaded()
@@ -103,10 +134,74 @@ fn run() -> Result<()> {
             .is_some_and(|view| view.read(cx).can_send(cx))
     })?;
     save(&mut cx, window, &out.join("composer.png"))?;
-    for name in ["empty-state", "thread", "composer"] {
+
+    let handle = attention_screens(&mut cx, window, &host, &tokio, &seeded, &out)?;
+    drop(handle);
+    for name in [
+        "empty-state",
+        "thread",
+        "composer",
+        "request",
+        "usage-limit",
+    ] {
         println!("{}", out.join(format!("{name}.png")).display());
     }
     Ok(())
+}
+
+/// The screenshots of what needs the person (#138): a turn whose merge tool asks the person, which
+/// nobody reads, as a turn of another view, and the thread waiting for the usage limit. Returns
+/// the turn's handle, to keep its request open until the end.
+fn attention_screens(
+    cx: &mut VisualTestAppContext,
+    window: WindowHandle<TramaWindow>,
+    host: &Arc<Host>,
+    tokio: &tokio::runtime::Runtime,
+    seeded: &Seeded,
+    out: &Path,
+) -> Result<trama_runtime::TurnHandle> {
+    // A turn whose merge tool asks the person; nobody reads it, as a turn of another view.
+    let runtime = host.runtime().clone();
+    let place = seeded.request_project.clone();
+    let handle = tokio.block_on(host.spawn(async move {
+        let checkout = runtime.open_workspace(place).await?.opened.checkout.id;
+        runtime
+            .start_thread(checkout, Prompt::text("Merge the settings fix"))
+            .await
+    }))??;
+    let asking = handle.thread();
+    wait(cx, window, |window, cx| {
+        let sidebar = window.sidebar().read(cx);
+        sidebar
+            .data()
+            .thread(asking)
+            .is_some_and(|row| row.waiting_on.is_some())
+    })?;
+    window.update(cx, |window, _, cx| {
+        window
+            .sidebar()
+            .update(cx, |sidebar, cx| sidebar.select(asking, cx));
+    })?;
+    wait(cx, window, |window, cx| {
+        window.thread_view().is_some_and(|view| {
+            let store = view.read(cx).store().read(cx);
+            store.thread() == asking && !store.requests().is_empty()
+        })
+    })?;
+    save(cx, window, &out.join("request.png"))?;
+    window.update(cx, |window, _, cx| {
+        window
+            .sidebar()
+            .update(cx, |sidebar, cx| sidebar.select(seeded.waiting, cx));
+    })?;
+    wait(cx, window, |window, cx| {
+        window.thread_view().is_some_and(|view| {
+            let store = view.read(cx).store().read(cx);
+            store.thread() == seeded.waiting && store.usage_limit().is_some()
+        })
+    })?;
+    save(cx, window, &out.join("usage-limit.png"))?;
+    Ok(handle)
 }
 
 /// The pasted image of the draft, as in image 8.
@@ -154,10 +249,25 @@ fn save(
     Ok(())
 }
 
+/// The threads of the sample instance the screenshots open, and the folder of the turn that asks.
+struct Seeded {
+    open: ThreadId,
+    waiting: ThreadId,
+    request_project: PathBuf,
+}
+
 /// The sample instance: two projects as in images 2 and 3, a thread with a child thread, a thread
-/// running, one that failed and one idle. Returns the thread to open.
-fn seed(dir: &Path, instance: &Instance) -> Result<ThreadId> {
+/// running, one that failed, one idle and unread, and one waiting for the usage limit. The others
+/// are read, as in the reference's screenshots. New threads start in an isolated checkout, so the
+/// merge tool asks before it runs.
+fn seed(dir: &Path, instance: &Instance) -> Result<Seeded> {
     std::fs::create_dir_all(instance.dir())?;
+    std::fs::write(
+        instance.settings(),
+        json!({ "workspace": { "new_thread_checkout": "isolated" } }).to_string(),
+    )?;
+    let request_project = dir.join("settings-schema");
+    std::fs::create_dir_all(&request_project)?;
     let mut db = Db::open(&instance.database(), SystemClock)?;
     let trama = dir.join("trama");
     let cortex = dir.join("cortex");
@@ -175,6 +285,9 @@ fn seed(dir: &Path, instance: &Instance) -> Result<ThreadId> {
     turn(&mut db, hooks.id, Ending::Idle)?;
     let failed = db.create_thread(trama, Some("Port the settings schema check"))?;
     turn(&mut db, failed.id, Ending::Failed)?;
+    db.mark_thread_opened(failed.id)?;
+    let waiting = db.create_thread(trama, Some("Rewrite the release notes"))?;
+    turn(&mut db, waiting.id, Ending::Waiting)?;
     let running = db.create_thread(cortex, Some("Review the open PRs of the backend"))?;
     turn(&mut db, running.id, Ending::Running)?;
     let status = db.create_thread(cortex, Some("Ask for current status in cortex"))?;
@@ -183,13 +296,20 @@ fn seed(dir: &Path, instance: &Instance) -> Result<ThreadId> {
     let child = db.child_thread(status.id, &SessionId::new("sample-subagent"), version)?;
     let version = db.thread(child.id)?.mutation_version;
     db.rename_thread(child.id, Some("List the phases of the plan"), version)?;
-    Ok(status.id)
+    db.mark_thread_opened(status.id)?;
+    Ok(Seeded {
+        open: status.id,
+        waiting: waiting.id,
+        request_project,
+    })
 }
 
 enum Ending {
     Idle,
     Failed,
     Running,
+    /// Waits for the usage limit, which resets in two hours.
+    Waiting,
 }
 
 /// Gives the thread a turn that ends as asked; a running one stays open.
@@ -206,6 +326,12 @@ fn turn(db: &mut Db, thread: ThreadId, ending: Ending) -> Result<()> {
     db.advance_turn(turn.id, TurnState::Streaming, None, version)?;
     let state = match ending {
         Ending::Running => return Ok(()),
+        Ending::Waiting => {
+            let resume_at = Timestamp::from_millis(SystemClock.now().as_millis() + 2 * 3_600_000);
+            let version = db.thread(thread)?.mutation_version;
+            db.pause_turn(turn.id, None, resume_at, None, version)?;
+            return Ok(());
+        }
         Ending::Idle => TurnState::Completed {
             stop: StopReason::EndTurn,
         },
@@ -353,13 +479,63 @@ fn results(db: &mut Db, thread: ThreadId, turn: TurnId, outputs: &[(&str, &str)]
     Ok(())
 }
 
-/// The runtime's options for the sample instance: a temporary home, the key in memory, no
-/// provider and no reading of the real machine.
-fn options(dir: &Path) -> Options {
+/// The runtime's options for the sample instance: a temporary home, the key in memory, Anthropic
+/// on the local fake server and no reading of the real machine.
+fn options(dir: &Path, server: &TestServer) -> Options {
+    let base_url = server.base_url();
     Options::default()
         .with_home(dir.join("home"))
         .with_system_root(dir.join("system"))
         .with_key_source(keys::MemoryKey::empty())
         .with_machine_sampler(machine::FakeMachine::default())
-        .with_env(|_| None)
+        .with_env(move |name| match name {
+            "ANTHROPIC_API_KEY" => Some("sample-key".to_owned()),
+            "ANTHROPIC_BASE_URL" => Some(base_url.clone()),
+            _ => None,
+        })
+}
+
+/// The model the fake server lists.
+fn model() -> Value {
+    json!({
+        "type": "model", "id": "claude-opus-5-5", "display_name": "Claude Opus 5.5",
+        "created_at": "2026-10-01T00:00:00Z", "max_input_tokens": 1_000_000, "max_tokens": 32_000,
+    })
+}
+
+/// An event of the Messages API stream.
+fn event(name: &str, data: &Value) -> String {
+    format!("event: {name}\ndata: {data}\n\n")
+}
+
+/// The agent's call of the merge tool, which asks the person before it runs.
+fn merge_call() -> Reply {
+    let message = json!({
+        "id": "msg_1", "type": "message", "role": "assistant", "content": [],
+        "model": "claude-opus-5-5", "stop_reason": null, "stop_sequence": null,
+        "usage": { "input_tokens": 12, "output_tokens": 1 },
+    });
+    let tool =
+        json!({ "type": "tool_use", "id": "toolu_1", "name": "merge_checkout", "input": {} });
+    Reply::sse(
+        event(
+            "message_start",
+            &json!({ "type": "message_start", "message": message }),
+        ) + &event(
+            "content_block_start",
+            &json!({ "type": "content_block_start", "index": 0, "content_block": tool }),
+        ) + &event(
+            "content_block_delta",
+            &json!({ "type": "content_block_delta", "index": 0,
+                     "delta": { "type": "input_json_delta", "partial_json": "{}" } }),
+        ) + &event(
+            "content_block_stop",
+            &json!({ "type": "content_block_stop", "index": 0 }),
+        ) + &event(
+            "message_delta",
+            &json!({ "type": "message_delta",
+                     "delta": { "stop_reason": "tool_use", "stop_sequence": null },
+                     "usage": { "output_tokens": 3 } }),
+        ) + &event("message_stop", &json!({ "type": "message_stop" })),
+    )
 }

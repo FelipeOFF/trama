@@ -7,10 +7,13 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use trama_core::{
-    Checkout, QueuedMessage, Thread, ThreadId, ThreadMetadata, ThreadStatus, Workspace, WorkspaceId,
+    Checkout, QueuedMessage, Thread, ThreadId, ThreadMetadata, ThreadStatus, Timestamp, Workspace,
+    WorkspaceId,
 };
-use trama_db::{Db, DbError, Opened, Transcript, WorkspaceAvailability};
+use trama_db::{Db, DbError, Opened, ThreadState, Transcript, WorkspaceAvailability};
 
+use crate::instance_events::InstanceEvent;
+use crate::runtime::Inner;
 use crate::{Runtime, RuntimeError};
 
 /// Uma thread da lista e o status dela.
@@ -22,6 +25,41 @@ pub struct ThreadSummary {
     pub status: ThreadStatus,
     /// A thread mãe, se esta é a thread filha de um subagente (H11).
     pub parent: Option<ThreadId>,
+    /// What the open turn waits for, if it waits (L18).
+    pub waiting_on: Option<WaitingOn>,
+    /// Whether a turn ended after the person last opened the thread (Thread não lida).
+    pub unread: bool,
+}
+
+/// What an open turn waits for before it goes on (L18).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum WaitingOn {
+    /// A request of the turn waits for the person to answer it (Aguardando a pessoa). Only the
+    /// requests this runtime keeps open count.
+    Person,
+    /// The provider's usage limit, which resets at `resume_at`: the turn resumes alone then
+    /// (Retomada automática).
+    UsageLimit { resume_at: Timestamp },
+}
+
+impl ThreadSummary {
+    fn new(inner: &Inner, thread: Thread, parent: Option<ThreadId>, state: ThreadState) -> Self {
+        let waiting_on = if inner.requests.waits(thread.id) {
+            Some(WaitingOn::Person)
+        } else {
+            state
+                .resume_at
+                .map(|resume_at| WaitingOn::UsageLimit { resume_at })
+        };
+        Self {
+            status: state.status,
+            parent,
+            waiting_on,
+            unread: state.unread,
+            thread,
+        }
+    }
 }
 
 /// Uma thread e as filhas dela, cada uma com as suas, das mais antigas para as mais novas (H11).
@@ -72,20 +110,20 @@ fn parents(db: &Db, workspace: WorkspaceId) -> Result<HashMap<ThreadId, ThreadId
 }
 
 fn summary(
+    inner: &Inner,
     db: &Db,
     thread: Thread,
     parents: &HashMap<ThreadId, ThreadId>,
 ) -> Result<ThreadSummary, DbError> {
-    Ok(ThreadSummary {
-        status: db.thread_status(thread.id)?,
-        parent: parents.get(&thread.id).copied(),
-        thread,
-    })
+    let state = db.thread_state(thread.id)?;
+    let parent = parents.get(&thread.id).copied();
+    Ok(ThreadSummary::new(inner, thread, parent, state))
 }
 
 /// A thread e, abaixo dela, as filhas da lista, das mais antigas para as mais novas, cada uma com
 /// as suas. A lista vem da mais nova para a mais antiga.
 fn descend(
+    inner: &Inner,
     db: &Db,
     thread: Thread,
     children: &[Thread],
@@ -93,19 +131,20 @@ fn descend(
     ordered: &mut Vec<ThreadSummary>,
 ) -> Result<(), DbError> {
     let id = thread.id;
-    ordered.push(summary(db, thread, parents)?);
+    ordered.push(summary(inner, db, thread, parents)?);
     for child in children
         .iter()
         .rev()
         .filter(|child| parents.get(&child.id) == Some(&id))
     {
-        descend(db, child.clone(), children, parents, ordered)?;
+        descend(inner, db, child.clone(), children, parents, ordered)?;
     }
     Ok(())
 }
 
 /// A árvore a partir de `thread`, com as filhas na ordem das ligações.
 fn tree(
+    inner: &Inner,
     db: &Db,
     thread: ThreadId,
     parents: &HashMap<ThreadId, ThreadId>,
@@ -114,10 +153,10 @@ fn tree(
     let children = order
         .iter()
         .filter(|child| parents.get(child) == Some(&thread))
-        .map(|child| tree(db, *child, parents, order))
+        .map(|child| tree(inner, db, *child, parents, order))
         .collect::<Result<_, _>>()?;
     Ok(ThreadTree {
-        summary: summary(db, db.thread(thread)?, parents)?,
+        summary: summary(inner, db, db.thread(thread)?, parents)?,
         children,
     })
 }
@@ -128,15 +167,16 @@ impl Runtime {
     pub async fn workspace_threads(&self) -> Result<Vec<WorkspaceThreads>, RuntimeError> {
         let (workspaces, threads) = self.inner.db.run(|db| db.instance_threads()).await?;
         let mut by_workspace: HashMap<WorkspaceId, Vec<ThreadSummary>> = HashMap::new();
-        for (thread, parent, status) in threads {
+        for listed in threads {
             by_workspace
-                .entry(thread.workspace_id)
+                .entry(listed.thread.workspace_id)
                 .or_default()
-                .push(ThreadSummary {
-                    thread,
-                    status,
-                    parent,
-                });
+                .push(ThreadSummary::new(
+                    &self.inner,
+                    listed.thread,
+                    listed.parent,
+                    listed.state,
+                ));
         }
         Ok(workspaces
             .into_iter()
@@ -199,6 +239,7 @@ impl Runtime {
         &self,
         workspace: WorkspaceId,
     ) -> Result<Vec<ThreadSummary>, RuntimeError> {
+        let inner = std::sync::Arc::clone(&self.inner);
         self.inner
             .db
             .run(move |db| {
@@ -213,7 +254,7 @@ impl Runtime {
                     });
                 let mut ordered = Vec::with_capacity(tops.len() + children.len());
                 for top in tops {
-                    descend(db, top, &children, &parents, &mut ordered)?;
+                    descend(&inner, db, top, &children, &parents, &mut ordered)?;
                 }
                 Ok(ordered)
             })
@@ -223,6 +264,7 @@ impl Runtime {
     /// A árvore de threads mãe e filhas em que a thread está (H11), a partir da thread que não é
     /// filha de nenhuma.
     pub async fn thread_tree(&self, thread: ThreadId) -> Result<ThreadTree, RuntimeError> {
+        let inner = std::sync::Arc::clone(&self.inner);
         self.inner
             .db
             .run(move |db| {
@@ -237,9 +279,22 @@ impl Runtime {
                 while let Some(parent) = parents.get(&root) {
                     root = *parent;
                 }
-                tree(db, root, &parents, &order)
+                tree(&inner, db, root, &parents, &order)
             })
             .await
+    }
+
+    /// Records that the person opened the thread now (Thread não lida): the turns that ended so
+    /// far are seen, until another ends. Every reader of the instance hears it.
+    pub async fn mark_thread_opened(&self, thread: ThreadId) -> Result<(), RuntimeError> {
+        self.inner
+            .db
+            .run(move |db| db.mark_thread_opened(thread))
+            .await?;
+        self.inner
+            .events
+            .send(InstanceEvent::ThreadOpened { thread });
+        Ok(())
     }
 
     /// O resumo, as keywords e os intents que o último pedido de título gravou na thread (H19);

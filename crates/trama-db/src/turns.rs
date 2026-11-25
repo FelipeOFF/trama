@@ -188,9 +188,18 @@ fn read_usage(row: &rusqlite::Row<'_>) -> rusqlite::Result<Option<RawUsage>> {
 }
 
 impl RawTurn {
-    pub(crate) fn thread_status(&self) -> Result<(ThreadId, ThreadStatus), DbError> {
+    /// The thread's status from this turn, its last, and when the usage limit it waits for
+    /// resets, if it waits.
+    pub(crate) fn thread_status(
+        &self,
+    ) -> Result<(ThreadId, (ThreadStatus, Option<Timestamp>)), DbError> {
         let thread = ThreadId::from_bytes(&self.thread_id)?;
-        Ok((thread, ThreadStatus::derive(Some(&self.state()?))))
+        let state = self.state()?;
+        let resume_at = match state {
+            TurnState::Waiting { resume_at } => Some(resume_at),
+            _ => None,
+        };
+        Ok((thread, (ThreadStatus::derive(Some(&state)), resume_at)))
     }
 
     fn state(&self) -> Result<TurnState, DbError> {

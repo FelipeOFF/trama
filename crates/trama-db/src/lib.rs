@@ -71,6 +71,7 @@ pub use send_now::SendNowRequest;
 pub use skill_invocations::SkillInvocation;
 pub use sync::{SyncWarning, Synced};
 pub use thread_settings::AcceptedSettings;
+pub use threads::{ListedThread, ThreadState};
 pub use tool_outputs::RetainedOutput;
 pub use trama_sync::{Heads, PackError, PostponeReason};
 pub use trees::{FileContent, TimelineFile};

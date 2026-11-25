@@ -11,6 +11,7 @@ use trama_acp::{
     ElicitationAnswer, ElicitationRequest, PermissionAnswer, PermissionRequest, Replies,
     ReplyError, RequestId,
 };
+use trama_llm::CancellationToken;
 
 /// Um pedido de permissão do agente, à espera da escolha de quem lê o turno.
 #[derive(Debug, Clone)]
@@ -33,6 +34,11 @@ impl PermissionPrompt {
     /// Se esta ocorrência do pedido ainda espera uma resposta.
     pub fn is_pending(&self) -> bool {
         self.pending.replies.is_pending(&self.request.id)
+    }
+
+    /// What fires when the request gets its answer, from any clone.
+    pub(crate) fn answered(&self) -> CancellationToken {
+        self.pending.settled.clone()
     }
 
     /// Responde ao agente. Uma opção que ele não ofereceu é recusada, e o pedido segue aberto.
@@ -73,6 +79,11 @@ impl ElicitationPrompt {
         self.pending.replies.is_pending(&self.request.id)
     }
 
+    /// What fires when the question gets its answer, from any clone.
+    pub(crate) fn answered(&self) -> CancellationToken {
+        self.pending.settled.clone()
+    }
+
     /// Responde ao agente.
     pub fn answer(&self, answer: ElicitationAnswer) -> Result<(), ReplyError> {
         self.pending
@@ -102,6 +113,8 @@ struct Pending {
     replies: Replies,
     kind: Kind,
     answered: AtomicBool,
+    /// Fires on the answer, for the runtime that keeps the request open (#138).
+    settled: CancellationToken,
 }
 
 impl Pending {
@@ -111,12 +124,14 @@ impl Pending {
             replies,
             kind,
             answered: AtomicBool::new(false),
+            settled: CancellationToken::new(),
         })
     }
 
     fn answered(&self, reply: Result<(), ReplyError>) -> Result<(), ReplyError> {
         if reply.is_ok() {
             self.answered.store(true, Ordering::Release);
+            self.settled.cancel();
         }
         reply
     }

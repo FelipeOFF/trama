@@ -351,6 +351,23 @@ pub async fn next(handle: &mut TurnHandle) -> Option<TurnEvent> {
         .expect("o turno não mandou evento a tempo")
 }
 
+/// Reads the instance events of the subscriber until one matches, and returns it.
+pub async fn heard(
+    events: &mut tokio::sync::broadcast::Receiver<trama_runtime::InstanceEvent>,
+    matches: impl Fn(&trama_runtime::InstanceEvent) -> bool + Send + Sync,
+) -> trama_runtime::InstanceEvent {
+    tokio::time::timeout(PATIENCE, async {
+        loop {
+            let event = events.recv().await.expect("the channel stays open");
+            if matches(&event) {
+                return event;
+            }
+        }
+    })
+    .await
+    .expect("the expected event did not come in time")
+}
+
 /// Lê os eventos do turno até o fim e devolve os eventos e o desfecho.
 pub async fn finish(mut handle: TurnHandle) -> (Vec<TurnEvent>, TurnOutcome) {
     tokio::time::timeout(PATIENCE, async move {

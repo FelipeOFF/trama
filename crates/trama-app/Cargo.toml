@@ -23,6 +23,8 @@ util = { workspace = true, features = ["debug-embed"] }
 # Xcode's Metal Toolchain, which this machine does not have.
 gpui_platform = { workspace = true, features = ["font-kit", "runtime_shaders", "wayland", "x11"] }
 icons.workspace = true
+# The time of day a turn that waits for the usage limit resumes, in the person's zone.
+jiff.workspace = true
 language.workspace = true
 menu.workspace = true
 release_channel.workspace = true

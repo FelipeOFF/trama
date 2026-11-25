@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use trama_core::{ThreadId, ThreadStatus, WorkspaceId};
-use trama_runtime::{Runtime, RuntimeError};
+use trama_runtime::{Runtime, RuntimeError, ThreadSummary, WaitingOn};
 
 /// The title of a thread that has none yet, as in the reference.
 pub const UNTITLED: &str = "Untitled Thread";
@@ -34,6 +34,10 @@ pub struct ThreadRow {
     pub id: ThreadId,
     pub title: String,
     pub status: ThreadStatus,
+    /// What its open turn waits for: the person or the usage limit (L18).
+    pub waiting_on: Option<WaitingOn>,
+    /// Whether a turn ended after the person last opened it.
+    pub unread: bool,
     /// The thread above it whose child it is, if it is shown in the list.
     pub parent: Option<ThreadId>,
     /// How deep it sits under the threads of the project: 0 for a thread without a parent.
@@ -54,14 +58,7 @@ impl SidebarData {
                 Project {
                     id: workspace.id,
                     name: workspace.name,
-                    threads: rows(project.threads.into_iter().map(|summary| {
-                        (
-                            summary.thread.id,
-                            summary.thread.title,
-                            summary.status,
-                            summary.parent,
-                        )
-                    })),
+                    threads: rows(project.threads),
                 }
             })
             .collect();
@@ -87,12 +84,11 @@ impl SidebarData {
 
 /// The rows of a list where each child thread comes right below its parent: the depth comes from
 /// the parent, and a parent knows it has children.
-pub fn rows(
-    threads: impl IntoIterator<Item = (ThreadId, Option<String>, ThreadStatus, Option<ThreadId>)>,
-) -> Vec<ThreadRow> {
+pub fn rows(threads: impl IntoIterator<Item = ThreadSummary>) -> Vec<ThreadRow> {
     let mut rows: Vec<ThreadRow> = Vec::new();
     let mut positions: HashMap<ThreadId, usize> = HashMap::new();
-    for (id, title, status, parent) in threads {
+    for summary in threads {
+        let (id, parent) = (summary.thread.id, summary.parent);
         let parent_row = parent.and_then(|id| positions.get(&id).copied());
         let depth = parent_row.map_or(0, |index| {
             let row = &mut rows[index];
@@ -102,8 +98,10 @@ pub fn rows(
         positions.insert(id, rows.len());
         rows.push(ThreadRow {
             id,
-            title: title.unwrap_or_else(|| UNTITLED.to_owned()),
-            status,
+            title: summary.thread.title.unwrap_or_else(|| UNTITLED.to_owned()),
+            status: summary.status,
+            waiting_on: summary.waiting_on,
+            unread: summary.unread,
             parent: parent_row.and(parent),
             depth,
             has_children: false,

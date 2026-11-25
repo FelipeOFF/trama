@@ -44,9 +44,16 @@ pub struct McpElicitationPrompt {
     message: String,
     mode: ElicitationMode,
     reply: Arc<Waiting>,
+    /// Fires on the answer, for the runtime that keeps the question open (#138).
+    settled: CancellationToken,
 }
 
 impl McpElicitationPrompt {
+    /// What fires when the question gets its answer, from any clone.
+    pub(crate) fn answered(&self) -> CancellationToken {
+        self.settled.clone()
+    }
+
     /// O servidor que pergunta, pelo nome com que conecta.
     pub fn server(&self) -> &str {
         &self.server
@@ -72,10 +79,15 @@ impl McpElicitationPrompt {
 
     /// Manda a resposta ao servidor. Devolve se a pergunta ainda esperava por ela.
     pub fn answer(&self, answer: ElicitationAnswer) -> bool {
-        self.reply
+        let sent = self
+            .reply
             .lock()
             .take()
-            .is_some_and(|sender| sender.send(answer).is_ok())
+            .is_some_and(|sender| sender.send(answer).is_ok());
+        if sent {
+            self.settled.cancel();
+        }
+        sent
     }
 }
 
@@ -164,6 +176,7 @@ impl Asking {
             message: elicitation.message.clone(),
             mode: mode(&elicitation.kind),
             reply: Arc::new(Waiting(Mutex::new(Some(sender)))),
+            settled: CancellationToken::new(),
         };
         let _ = self.events.send(TurnEvent::McpElicitation(prompt));
         tokio::select! {
