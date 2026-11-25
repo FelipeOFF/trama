@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 import subprocess
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import quality
@@ -910,7 +911,8 @@ fn f<'a>(x: &'a str) -> &'a str { x }
 
 
 def disk(free):
-    return quality.shutil._ntuple_diskusage(500 * 1024**3, 500 * 1024**3 - free, free)
+    # O portão lê só o campo `free` do resultado de `shutil.disk_usage`.
+    return SimpleNamespace(total=500 * 1024**3, used=500 * 1024**3 - free, free=free)
 
 
 if __name__ == "__main__":
