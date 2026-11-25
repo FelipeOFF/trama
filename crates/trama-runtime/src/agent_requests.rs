@@ -175,14 +175,14 @@ impl Pending {
     fn is_pending(&self) -> bool {
         match &self.responder {
             Responder::Agent(replies) => replies.is_pending(&self.id),
-            Responder::App(_) => !self.answered.load(Ordering::Acquire),
+            Responder::App(remote) => !self.answered.load(Ordering::Acquire) && remote.is_pending(),
         }
     }
 
     /// Sends the answer to the app, unless the request has one already or the connection fell.
     fn to_app(&self, remote: &Remote, answer: Answer) -> Result<(), ReplyError> {
         let id = self.id.clone();
-        if self.answered.load(Ordering::Acquire) {
+        if self.answered.load(Ordering::Acquire) || !remote.is_pending() {
             return Err(ReplyError::NotPending { id });
         }
         if remote.send(answer) {

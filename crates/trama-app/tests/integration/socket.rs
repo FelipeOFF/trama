@@ -4,15 +4,18 @@
 // Assertions and fixture setup fail the test right away.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use std::process::Stdio;
 use std::sync::Arc;
 
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
 use serde_json::json;
+use tokio::io::AsyncReadExt as _;
+use tokio::process::{Child, Command};
 use tokio::sync::Notify;
 use trama_app::{Host, ThreadView, TramaWindow};
 use trama_core::{ThreadId, TurnState};
 use trama_runtime::ipc::Client;
-use trama_runtime::{Instance, Prompt, TurnHandle, TurnOutcome};
+use trama_runtime::{Instance, InstanceEvent, Prompt, TurnHandle, TurnOutcome};
 
 use crate::common::{Env, PATIENCE, Piece, Reply, answer, anthropic, bounds, shows, until};
 
@@ -40,6 +43,25 @@ fn cli(env: &Env) -> Client {
     env.tokio
         .block_on(async move { Client::connect(&instance).await })
         .expect("the app answers on its socket")
+}
+
+fn run_cli(env: &Env, prompt: &str) -> Child {
+    let exe = std::env::current_exe().unwrap();
+    let bin = exe.parent().unwrap().parent().unwrap().join("trama");
+    Command::new(bin)
+        .env_clear()
+        .env("HOME", env.dir.path().join("home"))
+        .env("TRAMA_HOME", env.runtime().instance().dir())
+        .env("TRAMA_CREDENTIALS_KEY_FILE", env.dir.path().join("keys"))
+        .envs(std::env::vars().filter(|(name, _)| name.starts_with("LLVM_")))
+        .current_dir(env.project())
+        .args(["run", prompt])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .expect("the workspace built its trama binary")
 }
 
 fn outcome(env: &Env, mut handle: TurnHandle) -> TurnOutcome {
@@ -91,29 +113,97 @@ fn a_turn_the_cli_opens_through_the_socket_shows_in_the_sidebar_and_the_thread_l
     let (reply, release) = streamed("Working", " done.");
     env.server.reply(reply);
     let (window, cx) = env.open(cx);
-    let client = cli(&env);
-    let project = env.project();
-
-    let (handle, _) = env
-        .tokio
-        .block_on(client.start_thread(project, false, Prompt::text("From the CLI")))
-        .unwrap();
-
-    let view = open_from_sidebar(&window, handle.thread(), cx);
+    let mut events = env.runtime().subscribe();
+    let mut child = env.tokio.block_on(async { run_cli(&env, "From the CLI") });
+    let mut stdout = child.stdout.take().unwrap();
+    let thread = env.tokio.block_on(async {
+        tokio::time::timeout(PATIENCE, async {
+            loop {
+                if let InstanceEvent::TurnStarted { thread, .. } = events.recv().await.unwrap() {
+                    return thread;
+                }
+            }
+        })
+        .await
+        .expect("the CLI did not start a turn in the app")
+    });
+    let view = open_from_sidebar(&window, thread, cx);
     until(cx, |cx| {
         let text = document(&view, cx);
         text.contains("From the CLI") && text.contains("Working")
     });
     assert!(running(&view, cx));
     assert!(shows(cx, "stop-button".to_owned()));
+    env.tokio.block_on(async {
+        let mut first = [0; b"Working".len()];
+        tokio::time::timeout(PATIENCE, stdout.read_exact(&mut first))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(&first, b"Working");
+    });
     release.notify_one();
     until(cx, |cx| {
         !running(&view, cx) && document(&view, cx).contains("Working done.")
     });
-    assert!(matches!(
-        outcome(&env, handle).turn.state,
-        TurnState::Completed { .. }
-    ));
+    let output = env.tokio.block_on(async {
+        tokio::time::timeout(PATIENCE, child.wait_with_output())
+            .await
+            .unwrap()
+            .unwrap()
+    });
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[gpui::test]
+fn the_open_thread_shows_the_cli_queue_and_follows_a_replacement(cx: &mut TestAppContext) {
+    let env = Env::new();
+    let (first, _release) = streamed("First live reply", " held.");
+    let (second, _release_second) = streamed("Replacement live reply", " held.");
+    env.server.reply(first);
+    env.server.reply(second);
+    let (client, replacement) = (cli(&env), cli(&env));
+    let (handle, _) = env
+        .tokio
+        .block_on(client.start_thread(env.project(), false, Prompt::text("First")))
+        .unwrap();
+    let thread = handle.thread();
+    let (window, cx) = env.open(cx);
+    let view = open_from_sidebar(&window, thread, cx);
+    until(cx, |cx| document(&view, cx).contains("First live reply"));
+    assert!(
+        env.tokio
+            .block_on(replacement.prompt_thread(thread, Prompt::text("Queued")))
+            .unwrap()
+            .queued()
+            .is_some()
+    );
+    until(cx, |cx| {
+        view.read_with(cx, |view, cx| {
+            view.store()
+                .read(cx)
+                .queue()
+                .iter()
+                .any(|text| text == "Queued")
+        })
+    });
+
+    let next = env
+        .tokio
+        .block_on(replacement.send_now(thread, Prompt::text("Replace it")))
+        .unwrap();
+
+    until(cx, |cx| {
+        running(&view, cx) && document(&view, cx).contains("Replacement live reply")
+    });
+    let stop = bounds(cx, "stop-button".to_owned()).center();
+    cx.simulate_click(stop, Modifiers::none());
+    assert_eq!(outcome(&env, next).turn.state, TurnState::Cancelled);
+    assert_eq!(outcome(&env, handle).turn.state, TurnState::Cancelled);
 }
 
 #[gpui::test]

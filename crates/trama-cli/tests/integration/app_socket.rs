@@ -177,12 +177,19 @@ async fn through_the_app_a_prompt_to_a_running_thread_waits_in_its_queue() {
         .await
         .unwrap();
     let thread = running.thread();
-    while !matches!(
-        tokio::time::timeout(PATIENCE, running.next_event())
-            .await
-            .unwrap(),
-        Some(trama_runtime::TurnEvent::Text { .. })
-    ) {}
+    tokio::time::timeout(PATIENCE, async {
+        loop {
+            let event = running
+                .next_event()
+                .await
+                .expect("the turn ended without text");
+            if matches!(event, trama_runtime::TurnEvent::Text { .. }) {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("the turn did not stream in time");
 
     let ran = output(
         cli.trama(&server)

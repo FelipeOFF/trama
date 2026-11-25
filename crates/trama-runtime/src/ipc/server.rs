@@ -16,13 +16,14 @@ use serde_json::Value;
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::mpsc;
-use tokio::task::JoinHandle;
-use trama_core::{ThreadId, TurnId};
+use tokio::task::{JoinHandle, JoinSet};
+use trama_core::{Message, Redactions, ThreadId, TurnId, TurnState};
+use trama_llm::CancellationToken;
 use trama_remote_protocol::{Error, JSONRPC, Request, Response, code as rpc};
 
 use super::wire::{
-    self, Answered, Cancel, EndedNote, EventNote, Initialize, Last, Send, SentWire, Start, Started,
-    ThreadStarted, WireError, WireEvent, WorkspaceNotes, method,
+    self, Answered, Cancel, ClosedNote, EndedNote, EventNote, Initialize, Last, Send, SentWire,
+    Start, Started, ThreadStarted, WireError, WireEvent, WorkspaceNotes, method,
 };
 use crate::instance_events::InstanceEvent;
 use crate::{PersonRequest, Runtime, RuntimeError, Sent, TurnCancellation, TurnEvent, TurnHandle};
@@ -30,6 +31,7 @@ use crate::{PersonRequest, Runtime, RuntimeError, Sent, TurnCancellation, TurnEv
 /// How long the accept loop rests after a failed accept, such as one with no file descriptors
 /// left, before it tries again.
 const ACCEPT_REST: Duration = Duration::from_millis(100);
+const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The owner of the instance's socket, while it lives. Dropping it closes the endpoint: the
 /// socket's file goes away, and the lock is released.
@@ -37,6 +39,7 @@ const ACCEPT_REST: Duration = Duration::from_millis(100);
 pub struct Server {
     shared: Arc<Shared>,
     accept: JoinHandle<()>,
+    stopped: CancellationToken,
     path: PathBuf,
     _lock: File,
 }
@@ -102,10 +105,12 @@ impl Server {
             runtime,
             feeds: Mutex::new(HashMap::new()),
         });
-        let accept = tokio::spawn(accept(Arc::clone(&shared), listener));
+        let stopped = CancellationToken::new();
+        let accept = tokio::spawn(accept(Arc::clone(&shared), listener, stopped.clone()));
         Ok(Some(Self {
             shared,
             accept,
+            stopped,
             path,
             _lock: lock,
         }))
@@ -114,6 +119,12 @@ impl Server {
     /// The socket's file.
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// Stops accepting socket requests, including on connections already open.
+    pub fn stop(&self) {
+        self.stopped.cancel();
+        self.accept.abort();
     }
 
     /// Follows the turn the server runs for a client in the thread, if it runs one.
@@ -137,7 +148,7 @@ impl Server {
 
 impl Drop for Server {
     fn drop(&mut self) {
-        self.accept.abort();
+        self.stop();
         if let Err(error) = fs::remove_file(&self.path) {
             tracing::warn!(%error, "the app's socket could not be removed");
         }
@@ -186,11 +197,11 @@ impl Shared {
     }
 }
 
-async fn accept(shared: Arc<Shared>, listener: UnixListener) {
+async fn accept(shared: Arc<Shared>, listener: UnixListener, stopped: CancellationToken) {
     loop {
         match listener.accept().await {
             Ok((stream, _)) => {
-                tokio::spawn(serve(Arc::clone(&shared), stream));
+                tokio::spawn(serve(Arc::clone(&shared), stream, stopped.child_token()));
             }
             Err(error) => {
                 tracing::warn!(%error, "the app's socket could not accept a connection");
@@ -201,15 +212,25 @@ async fn accept(shared: Arc<Shared>, listener: UnixListener) {
 }
 
 /// Serves a client until it closes the connection. Its turns go on in the app.
-async fn serve(shared: Arc<Shared>, stream: UnixStream) {
+async fn serve(shared: Arc<Shared>, stream: UnixStream, closed: CancellationToken) {
     let (read, mut write) = stream.into_split();
     let (out, mut lines_out) = mpsc::unbounded_channel::<String>();
+    let writer = closed.clone();
+    let _close = closed.clone().drop_guard();
     tokio::spawn(async move {
-        while let Some(mut line) = lines_out.recv().await {
-            line.push('\n');
-            if write.write_all(line.as_bytes()).await.is_err() {
-                break;
+        let _close = writer.clone().drop_guard();
+        tokio::select! {
+            () = writer.cancelled() => {},
+            () = async {
+                while let Some(mut line) = lines_out.recv().await {
+                    line.push('\n');
+                    let write = write.write_all(line.as_bytes());
+                    if !matches!(tokio::time::timeout(WRITE_TIMEOUT, write).await, Ok(Ok(()))) {
+                        break;
+                    }
+                }
             }
+            => {},
         }
     });
     let mut connection = Connection {
@@ -221,7 +242,11 @@ async fn serve(shared: Arc<Shared>, stream: UnixStream) {
         handles: Arc::default(),
     };
     let mut lines = BufReader::new(read).lines();
-    while let Ok(Some(line)) = lines.next_line().await {
+    while let Ok(Some(line)) = tokio::select! {
+        biased;
+        () = closed.cancelled() => Ok(None),
+        line = lines.next_line() => line,
+    } {
         connection.handle(&line).await;
     }
 }
@@ -232,6 +257,13 @@ async fn serve(shared: Arc<Shared>, stream: UnixStream) {
 struct Kept {
     handle: TurnId,
     request: PersonRequest,
+    closed: CancellationToken,
+}
+
+impl Drop for Kept {
+    fn drop(&mut self) {
+        self.closed.cancel();
+    }
 }
 
 type Locked<T> = Arc<Mutex<T>>;
@@ -256,14 +288,10 @@ type Called = Result<(Value, Option<TurnHandle>), Error>;
 
 impl Connection {
     async fn handle(&mut self, line: &str) {
-        let request: Request = match serde_json::from_str(line) {
+        let request = match request(line) {
             Ok(request) => request,
-            Err(error) => {
-                let error = Error::new(
-                    rpc::PARSE_ERROR,
-                    format!("the line is not a request: {error}"),
-                );
-                send(&self.out, &Response::error(Value::Null, error));
+            Err(response) => {
+                send(&self.out, &response);
                 return;
             }
         };
@@ -367,19 +395,52 @@ impl Connection {
         let keys = Arc::clone(&self.keys);
         let handles = Arc::clone(&self.handles);
         tokio::spawn(async move {
-            while let Some(event) = handle.next_event().await {
+            let redactions = shared.runtime.secrets().redactions();
+            let mut requests = JoinSet::new();
+            loop {
+                let mut event = tokio::select! {
+                    event = handle.next_event() => match event {
+                        Some(event) => event,
+                        None => break,
+                    },
+                    Some(Ok(key)) = requests.join_next(), if !requests.is_empty() => {
+                        lock(&kept).remove(&key);
+                        notify(&out, method::REQUEST_CLOSED, &ClosedNote { handle: first, key });
+                        continue;
+                    }
+                };
                 shared.publish(thread, first, &event);
+                match &event {
+                    TurnEvent::Withdrawn(id) => lock(&kept).retain(|_, entry| {
+                        entry.handle != first || entry.request.agent_id() != Some(id)
+                    }),
+                    TurnEvent::NextTurn { .. } => {
+                        lock(&kept).retain(|_, entry| entry.handle != first);
+                    }
+                    _ => {}
+                }
+                redact_event(&mut event, redactions);
                 let event = WireEvent::of(
                     event,
                     || keys.fetch_add(1, Ordering::Relaxed),
                     |key, request| {
+                        let closed = CancellationToken::new();
+                        let answered = request.answered();
                         lock(&kept).insert(
                             key,
                             Kept {
                                 handle: first,
                                 request,
+                                closed: closed.clone(),
                             },
                         );
+                        requests.spawn(async move {
+                            tokio::select! {
+                                () = closed.cancelled() => {},
+                                () = answered.cancelled() => {},
+                            }
+                            key
+                        });
                     },
                 );
                 notify(
@@ -395,7 +456,7 @@ impl Connection {
                 .outcome()
                 .await
                 .map(|outcome| outcome.turn)
-                .map_err(|error| WireError::from(&error));
+                .map_err(|error| redacted_error(&shared.runtime, &error));
             shared.close(thread, first);
             lock(&kept).retain(|_, kept| kept.handle != first);
             lock(&handles).remove(&first);
@@ -411,11 +472,56 @@ impl Connection {
     }
 }
 
+fn request(line: &str) -> Result<Request, Box<Response>> {
+    let value: Value = serde_json::from_str(line).map_err(|error| {
+        Box::new(Response::error(
+            Value::Null,
+            Error::new(rpc::PARSE_ERROR, format!("the line is not JSON: {error}")),
+        ))
+    })?;
+    let id = value.get("id").cloned();
+    match serde_json::from_value::<Request>(value) {
+        Ok(mut request) if request.jsonrpc == JSONRPC => {
+            request.id = id;
+            Ok(request)
+        }
+        _ => Err(Box::new(Response::error(
+            id.unwrap_or(Value::Null),
+            Error::new(rpc::INVALID_REQUEST, "expected a JSON-RPC 2.0 request"),
+        ))),
+    }
+}
+
+fn redact_event(event: &mut TurnEvent, redactions: &Redactions) {
+    match event {
+        TurnEvent::Retrying { message, .. }
+        | TurnEvent::CompactionFailed { message }
+        | TurnEvent::JevFallback { message }
+        | TurnEvent::SyncFailed { message } => {
+            *message = redactions.text(message).into_owned();
+        }
+        TurnEvent::QueueRead { messages } => redact_messages(messages, redactions),
+        TurnEvent::NextTurn { ended, next } => {
+            redact_messages(&mut next.messages, redactions);
+            if let TurnState::Failed { message, .. } = &mut ended.state {
+                *message = redactions.text(message).into_owned();
+            }
+        }
+        _ => {}
+    }
+}
+
+fn redact_messages(messages: &mut [Message], redactions: &Redactions) {
+    for message in messages {
+        message.content = redactions.blocks(std::mem::take(&mut message.content));
+    }
+}
+
 async fn thread_start(runtime: &Runtime, start: Start) -> Called {
     let (handle, workspace) = runtime
         .start_thread_in(start.dir, start.only_here, start.prompt)
         .await
-        .map_err(failure)?;
+        .map_err(|error| failure(runtime, &error))?;
     let started = Started {
         thread: handle.thread(),
         turn: handle.turn(),
@@ -430,7 +536,7 @@ async fn thread_last(runtime: &Runtime, last: Last) -> Called {
     let thread = runtime
         .last_thread_in(&last.dir, last.only_here)
         .await
-        .map_err(failure)?;
+        .map_err(|error| failure(runtime, &error))?;
     plain(&thread)
 }
 
@@ -443,7 +549,7 @@ async fn thread_prompt(runtime: &Runtime, sent: Send) -> Called {
     } else {
         runtime.prompt_thread(sent.thread, sent.prompt).await
     };
-    match sent.map_err(failure)? {
+    match sent.map_err(|error| failure(runtime, &error))? {
         Sent::Started(handle) => {
             let result = SentWire::Started(Started {
                 thread: handle.thread(),
@@ -451,7 +557,13 @@ async fn thread_prompt(runtime: &Runtime, sent: Send) -> Called {
             });
             Ok((to_value(&result)?, Some(handle)))
         }
-        Sent::Queued(queued) => plain(&SentWire::Queued(queued)),
+        Sent::Queued(mut queued) => {
+            runtime.inner.events.send(InstanceEvent::ThreadChanged {
+                thread: queued.thread_id,
+            });
+            queued.content = runtime.secrets().redactions().blocks(queued.content);
+            plain(&SentWire::Queued(queued))
+        }
     }
 }
 
@@ -510,9 +622,15 @@ fn parse<T: DeserializeOwned>(params: Value) -> Result<T, Error> {
 }
 
 /// The runtime's error as the client gets it: the code says its kind.
-fn failure(error: RuntimeError) -> Error {
-    let error = WireError::from(&error);
+fn failure(runtime: &Runtime, error: &RuntimeError) -> Error {
+    let error = redacted_error(runtime, error);
     Error::new(wire::code::of(error.kind), error.message)
+}
+
+fn redacted_error(runtime: &Runtime, error: &RuntimeError) -> WireError {
+    let mut error = WireError::from(error);
+    error.message = runtime.secrets().redact(&error.message);
+    error
 }
 
 fn send(out: &mpsc::UnboundedSender<String>, message: &impl Serialize) {

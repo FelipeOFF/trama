@@ -470,6 +470,7 @@ impl ThreadStore {
             Forward::Ended => {
                 self.cancel = None;
                 self.reload(cx);
+                self.attach(cx);
             }
         }
         cx.notify();

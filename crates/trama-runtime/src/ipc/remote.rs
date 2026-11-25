@@ -7,6 +7,7 @@
 use std::sync::{Mutex, PoisonError};
 
 use tokio::sync::{mpsc, oneshot};
+use trama_llm::CancellationToken;
 
 use super::wire::Answer;
 
@@ -15,16 +16,29 @@ use super::wire::Answer;
 pub struct Remote {
     key: u64,
     answers: mpsc::UnboundedSender<(u64, Answer)>,
+    closed: CancellationToken,
 }
 
 impl Remote {
-    pub(crate) const fn new(key: u64, answers: mpsc::UnboundedSender<(u64, Answer)>) -> Self {
-        Self { key, answers }
+    pub(crate) const fn new(
+        key: u64,
+        answers: mpsc::UnboundedSender<(u64, Answer)>,
+        closed: CancellationToken,
+    ) -> Self {
+        Self {
+            key,
+            answers,
+            closed,
+        }
+    }
+
+    pub(crate) fn is_pending(&self) -> bool {
+        !self.closed.is_cancelled() && !self.answers.is_closed()
     }
 
     /// Sends the answer to the app; false once the connection is gone.
     pub(crate) fn send(&self, answer: Answer) -> bool {
-        self.answers.send((self.key, answer)).is_ok()
+        self.is_pending() && self.answers.send((self.key, answer)).is_ok()
     }
 }
 
@@ -71,7 +85,7 @@ impl<T> Waiting<T> {
     pub(crate) fn is_pending(&self) -> bool {
         match self.lock().as_ref() {
             Some(Reply::Here(sender)) => !sender.is_closed(),
-            Some(Reply::App(..)) => true,
+            Some(Reply::App(remote, _)) => remote.is_pending(),
             None => false,
         }
     }

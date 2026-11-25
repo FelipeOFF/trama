@@ -68,11 +68,19 @@ fn texts(events: &[TurnEvent]) -> String {
 }
 
 async fn until_text(handle: &mut TurnHandle) -> String {
-    loop {
-        if let Some(TurnEvent::Text { text, .. }) = next(handle).await {
-            return text;
+    tokio::time::timeout(PATIENCE, async {
+        loop {
+            let event = handle
+                .next_event()
+                .await
+                .expect("the turn ended without text");
+            if let TurnEvent::Text { text, .. } = event {
+                return text;
+            }
         }
-    }
+    })
+    .await
+    .expect("the turn did not stream in time")
 }
 
 async fn finish(mut handle: TurnHandle) -> (Vec<TurnEvent>, trama_runtime::TurnOutcome) {
@@ -286,6 +294,15 @@ async fn the_owners_refusal_comes_to_the_client_with_its_kind() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_merge_confirmation_comes_to_the_client_and_its_answer_goes_back_to_the_owner() {
+    merge_confirmation(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_confirmation_answered_in_the_app_stops_waiting_in_the_client() {
+    merge_confirmation(true).await;
+}
+
+async fn merge_confirmation(in_app: bool) {
     let server = TestServer::start().await;
     let (env, _socket) = owner(&server).await;
     fs::write(
@@ -300,7 +317,8 @@ async fn the_merge_confirmation_comes_to_the_client_and_its_answer_goes_back_to_
         &json!({ "path": "a.txt", "edits": [{ "old_string": "one\n", "new_string": "two\n" }] }),
     ));
     server.reply(tool_round("merge_checkout", &json!({})));
-    server.reply(answer("Merged."));
+    let release = Arc::new(Notify::new());
+    server.reply(held("Merged", &release, "."));
     let client = client(env.runtime.instance()).await;
     let (mut handle, _) = client
         .start_thread(project.clone(), false, Prompt::text("Change and merge"))
@@ -311,8 +329,27 @@ async fn the_merge_confirmation_comes_to_the_client_and_its_answer_goes_back_to_
     while let Some(event) = next(&mut handle).await {
         if let TurnEvent::Confirmation(prompt) = event {
             assert!(prompt.is_pending());
-            assert!(prompt.answer(true));
+            if in_app {
+                let pending = env.runtime.open_requests(handle.thread());
+                let [open] = pending.as_slice() else {
+                    panic!("expected one confirmation")
+                };
+                let trama_runtime::PersonRequest::Confirmation(local) = &open.request else {
+                    panic!("expected a confirmation");
+                };
+                assert!(local.answer(true));
+                tokio::time::timeout(PATIENCE, async {
+                    while prompt.is_pending() {
+                        tokio::task::yield_now().await;
+                    }
+                })
+                .await
+                .expect("the client should stop asking while the turn is still open");
+            } else {
+                assert!(prompt.answer(true));
+            }
             assert!(!prompt.is_pending());
+            release.notify_one();
             asked = Some(prompt.tool().to_owned());
         }
     }
@@ -398,6 +435,10 @@ async fn the_socket_answers_what_is_not_a_request_of_a_session_with_its_error() 
     let mut ask = async |line: &str| exchange(&mut lines, &mut write, line).await;
 
     assert_eq!(ask("not json").await["error"]["code"], -32700);
+    let wrong =
+        ask(r#"{"jsonrpc":"1.0","id":0,"method":"initialize","params":{"version":1}}"#).await;
+    assert_eq!(wrong["error"]["code"], -32600);
+    assert_eq!(wrong["id"], 0);
     let early = ask(
         r#"{"jsonrpc":"2.0","id":1,"method":"thread/last","params":{"dir":"/","only_here":false}}"#,
     )

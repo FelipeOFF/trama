@@ -5,9 +5,9 @@
 use std::path::Path;
 
 use trama_runtime::ipc::Server;
-use trama_runtime::{FileSampler, Instance, Options, Runtime};
+use trama_runtime::{FileSampler, Instance, KeyFile, Options, Runtime};
 
-use super::{Cli, KEY, MemoryKey, TestServer, default_catalog};
+use super::{Cli, KEY, TestServer, default_catalog};
 
 /// The app's runtime and its socket, until the test drops it.
 pub struct App {
@@ -37,7 +37,7 @@ fn options(cli: &Cli, server: &TestServer) -> Options {
         .with_open_requests(true)
         .with_home(home.clone())
         .with_system_root(cli.dir.path().join("sistema"))
-        .with_key_source(MemoryKey::empty())
+        .with_key_source(KeyFile::new(cli.key_file()))
         // No test reads the real machine: without the sample file, the monitor measures nothing.
         .with_machine_sampler(FileSampler::new(cli.machine_sample()))
         .with_agent_environment([

@@ -43,6 +43,8 @@ pub mod method {
     pub const TURN_CANCEL: &str = "turn/cancel";
     /// A notification with the person's answer to a request: [`super::Answered`].
     pub const REQUEST_ANSWER: &str = "request/answer";
+    /// A notification from the app when a request no longer waits for an answer.
+    pub const REQUEST_CLOSED: &str = "request/closed";
     /// A notification from the app with an event of a turn: [`super::EventNote`].
     pub const TURN_EVENT: &str = "turn/event";
     /// A notification from the app with how a turn ended: [`super::EndedNote`].
@@ -174,6 +176,12 @@ pub struct EndedNote {
     pub outcome: Result<Turn, WireError>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClosedNote {
+    pub handle: TurnId,
+    pub key: u64,
+}
+
 /// Why the runtime refused or failed a request, as the CLI tells it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -300,22 +308,22 @@ macro_rules! wire_events {
         }
 
         /// The event of the wire form, with each request's prompt answering through `answers`.
-        fn rebuilt(wire: WireEvent, answers: &tokio::sync::mpsc::UnboundedSender<(u64, Answer)>) -> TurnEvent {
+        fn rebuilt(wire: WireEvent, remote: impl FnOnce(u64) -> Remote) -> TurnEvent {
             match wire {
                 $( WireEvent::$variant { $( $field ),* } => TurnEvent::$variant { $( $field ),* }, )*
                 $( WireEvent::$tuple(value) => TurnEvent::$tuple(value), )*
                 $( WireEvent::$unit => TurnEvent::$unit, )*
                 WireEvent::Permission { key, request } => TurnEvent::Permission(
-                    PermissionPrompt::remote(request, Remote::new(key, answers.clone())),
+                    PermissionPrompt::remote(request, remote(key)),
                 ),
                 WireEvent::Elicitation { key, request } => TurnEvent::Elicitation(
-                    ElicitationPrompt::remote(request, Remote::new(key, answers.clone())),
+                    ElicitationPrompt::remote(request, remote(key)),
                 ),
                 WireEvent::McpElicitation { key, server, message, mode } => TurnEvent::McpElicitation(
-                    McpElicitationPrompt::remote(server, message, mode, Remote::new(key, answers.clone())),
+                    McpElicitationPrompt::remote(server, message, mode, remote(key)),
                 ),
                 WireEvent::Confirmation { key, tool, question, english_question } => TurnEvent::Confirmation(
-                    ConfirmationPrompt::remote(tool, question, english_question, Remote::new(key, answers.clone())),
+                    ConfirmationPrompt::remote(tool, question, english_question, remote(key)),
                 ),
             }
         }
@@ -400,11 +408,8 @@ impl WireEvent {
     }
 
     /// The event, with each request's prompt answering to the app through `answers`.
-    pub(crate) fn into_event(
-        self,
-        answers: &tokio::sync::mpsc::UnboundedSender<(u64, Answer)>,
-    ) -> TurnEvent {
-        rebuilt(self, answers)
+    pub(crate) fn into_event(self, remote: impl FnOnce(u64) -> Remote) -> TurnEvent {
+        rebuilt(self, remote)
     }
 }
 

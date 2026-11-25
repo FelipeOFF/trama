@@ -72,7 +72,7 @@ impl PersonRequest {
     }
 
     /// What fires when someone answers the request.
-    fn answered(&self) -> CancellationToken {
+    pub(crate) fn answered(&self) -> CancellationToken {
         match self {
             Self::Permission(prompt) => prompt.answered(),
             Self::Elicitation(prompt) => prompt.answered(),
@@ -82,7 +82,7 @@ impl PersonRequest {
     }
 
     /// The agent's id of the request, which it gives when it withdraws the request.
-    const fn agent_id(&self) -> Option<&RequestId> {
+    pub(crate) const fn agent_id(&self) -> Option<&RequestId> {
         match self {
             Self::Permission(prompt) => Some(&prompt.request().id),
             Self::Elicitation(prompt) => Some(&prompt.request().id),

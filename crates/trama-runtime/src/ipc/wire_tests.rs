@@ -14,6 +14,7 @@ use trama_core::{
     StopReason, ThreadId, Timestamp, TokenUsage, Turn, TurnId, TurnState,
 };
 use trama_db::{CheckoutThread, PostponeReason, SyncWarning, TurnRecord};
+use trama_llm::CancellationToken;
 
 use super::{Answer, WireEvent, answer};
 use crate::ipc::Remote;
@@ -223,13 +224,17 @@ fn more_plain_events() -> Vec<TurnEvent> {
     ]
 }
 
+fn remote(key: u64, answers: mpsc::UnboundedSender<(u64, Answer)>) -> Remote {
+    Remote::new(key, answers, CancellationToken::new())
+}
+
 /// The event after the wire: its wire form, as JSON and back, rebuilt with `answers`.
 fn across(event: TurnEvent, answers: &mpsc::UnboundedSender<(u64, Answer)>) -> TurnEvent {
     let wire = WireEvent::of(event, || 7, |_, _| {});
     let line = serde_json::to_string(&wire).unwrap();
     let back: WireEvent = serde_json::from_str(&line).unwrap();
     assert_eq!(back, wire);
-    back.into_event(answers)
+    back.into_event(|key| remote(key, answers.clone()))
 }
 
 #[test]
@@ -267,17 +272,14 @@ fn a_request_crosses_the_wire_under_a_key_and_its_answer_comes_back_under_it() {
             elicitation_id: "page".to_owned(),
             url: "https://example.invalid".to_owned(),
         },
-        Remote::new(1, to_app.clone()),
+        remote(1, to_app.clone()),
     );
     let requests = vec![
         TurnEvent::Permission(PermissionPrompt::remote(
             permission(),
-            Remote::new(1, to_app.clone()),
+            remote(1, to_app.clone()),
         )),
-        TurnEvent::Elicitation(ElicitationPrompt::remote(
-            elicitation(),
-            Remote::new(1, to_app),
-        )),
+        TurnEvent::Elicitation(ElicitationPrompt::remote(elicitation(), remote(1, to_app))),
         TurnEvent::McpElicitation(mcp),
         TurnEvent::Confirmation(confirmation),
     ];
@@ -291,7 +293,7 @@ fn a_request_crosses_the_wire_under_a_key_and_its_answer_comes_back_under_it() {
         let line = serde_json::to_string(&wire).unwrap();
         let rebuilt = serde_json::from_str::<WireEvent>(&line)
             .unwrap()
-            .into_event(&answers);
+            .into_event(|key| remote(key, answers.clone()));
         assert_eq!(rebuilt, request);
         let (key, _) = kept.expect("the request is kept under its key");
         assert_eq!(key, 7);
@@ -334,12 +336,12 @@ fn a_request_crosses_the_wire_under_a_key_and_its_answer_comes_back_under_it() {
 #[test]
 fn a_rebuilt_request_dropped_without_an_answer_leaves_it_open_in_the_app() {
     let (answers, mut answered) = mpsc::unbounded_channel();
-    let prompt = PermissionPrompt::remote(permission(), Remote::new(3, answers.clone()));
+    let prompt = PermissionPrompt::remote(permission(), remote(3, answers.clone()));
     let confirmation = ConfirmationPrompt::remote(
         "merge_checkout".to_owned(),
         "Mesclar?".to_owned(),
         "Merge?".to_owned(),
-        Remote::new(4, answers),
+        remote(4, answers),
     );
     assert_eq!(confirmation.question_in_english(), "Merge?");
 
@@ -352,7 +354,7 @@ fn a_rebuilt_request_dropped_without_an_answer_leaves_it_open_in_the_app() {
 fn a_rebuilt_request_whose_app_is_gone_takes_no_answer() {
     let (answers, answered) = mpsc::unbounded_channel();
     drop(answered);
-    let prompt = ElicitationPrompt::remote(elicitation(), Remote::new(3, answers));
+    let prompt = ElicitationPrompt::remote(elicitation(), remote(3, answers));
 
     assert!(prompt.answer(ElicitationAnswer::Cancel).is_err());
 }
@@ -376,7 +378,7 @@ fn the_app_answers_each_kept_request_by_the_answer_of_its_kind() {
     let (to_app, mut app) = mpsc::unbounded_channel();
     let kept = PersonRequest::Permission(Box::new(PermissionPrompt::remote(
         permission(),
-        Remote::new(9, to_app.clone()),
+        remote(9, to_app.clone()),
     )));
     assert!(answer(
         &kept,
@@ -387,7 +389,7 @@ fn the_app_answers_each_kept_request_by_the_answer_of_its_kind() {
     assert!(app.try_recv().is_ok());
     let kept = PersonRequest::Elicitation(Box::new(ElicitationPrompt::remote(
         elicitation(),
-        Remote::new(9, to_app.clone()),
+        remote(9, to_app.clone()),
     )));
     assert!(answer(
         &kept,
@@ -399,7 +401,7 @@ fn the_app_answers_each_kept_request_by_the_answer_of_its_kind() {
         "fake".to_owned(),
         "Who?".to_owned(),
         ElicitationMode::Form { schema: json!({}) },
-        Remote::new(9, to_app),
+        remote(9, to_app),
     ));
     assert!(answer(
         &kept,

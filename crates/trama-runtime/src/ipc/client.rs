@@ -15,11 +15,13 @@ use tokio::net::UnixStream;
 use tokio::net::unix::OwnedReadHalf;
 use tokio::sync::{mpsc, oneshot};
 use trama_core::{ThreadId, Turn, TurnId};
+use trama_llm::CancellationToken;
 use trama_remote_protocol::{Error, JSONRPC, Request, Response};
 
+use super::Remote;
 use super::wire::{
-    self, Answer, Answered, Cancel, EndedNote, ErrorKind, EventNote, Initialize, Last, Send,
-    SentWire, Start, Started, ThreadStarted, WireError, WireEvent, WorkspaceNotes, method,
+    self, Answer, Answered, Cancel, ClosedNote, EndedNote, ErrorKind, EventNote, Initialize, Last,
+    Send, SentWire, Start, Started, ThreadStarted, WireError, WireEvent, WorkspaceNotes, method,
 };
 use crate::{Instance, Prompt, RuntimeError, Sent, TurnCancellation, TurnHandle, TurnOutcome};
 
@@ -31,7 +33,7 @@ const HANDSHAKE: Duration = Duration::from_secs(5);
 #[derive(Debug)]
 pub struct Client {
     out: mpsc::UnboundedSender<String>,
-    state: Arc<State>,
+    state: Arc<Mutex<State>>,
     ids: AtomicU64,
     /// Where the prompts the client rebuilds send their answers.
     answers: mpsc::UnboundedSender<(u64, Answer)>,
@@ -39,15 +41,16 @@ pub struct Client {
 
 #[derive(Debug, Default)]
 struct State {
+    closed: bool,
     /// The requests that wait for their response, by id.
-    calls: Mutex<HashMap<u64, oneshot::Sender<Result<Value, Error>>>>,
+    calls: HashMap<u64, oneshot::Sender<Result<Value, Error>>>,
     /// What came for each handle, by its first turn, until its reader takes it.
-    handles: Mutex<HashMap<TurnId, Slot>>,
+    handles: HashMap<TurnId, Slot>,
 }
 
 #[derive(Debug)]
 struct Slot {
-    sender: mpsc::UnboundedSender<Item>,
+    sender: Option<mpsc::UnboundedSender<Item>>,
     receiver: Option<mpsc::UnboundedReceiver<Item>>,
 }
 
@@ -55,6 +58,7 @@ struct Slot {
 #[derive(Debug)]
 enum Item {
     Event(Box<WireEvent>),
+    Closed(u64),
     Ended(Box<Result<Turn, WireError>>),
 }
 
@@ -64,24 +68,36 @@ fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl State {
     /// The handle's slot, made when the first of its notifications or its reader comes.
-    fn slot<R>(&self, handle: TurnId, with: impl FnOnce(&mut Slot) -> R) -> R {
-        let mut handles = lock(&self.handles);
-        let slot = handles.entry(handle).or_insert_with(|| {
+    fn slot(&mut self, handle: TurnId) -> &mut Slot {
+        self.handles.entry(handle).or_insert_with(|| {
             let (sender, receiver) = mpsc::unbounded_channel();
             Slot {
-                sender,
+                sender: Some(sender),
                 receiver: Some(receiver),
             }
-        });
-        let result = with(slot);
-        drop(handles);
-        result
+        })
     }
 
-    fn deliver(&self, handle: TurnId, item: Item) {
-        self.slot(handle, |slot| {
-            let _ = slot.sender.send(item);
-        });
+    fn take(&mut self, handle: TurnId) -> Option<mpsc::UnboundedReceiver<Item>> {
+        if self.closed {
+            return self.handles.remove(&handle)?.receiver;
+        }
+        self.slot(handle).receiver.take()
+    }
+
+    fn deliver(&mut self, handle: TurnId, item: Item) {
+        if let Some(sender) = &self.slot(handle).sender {
+            let _ = sender.send(item);
+        }
+    }
+
+    fn close(&mut self) {
+        self.closed = true;
+        self.calls.clear();
+        for slot in self.handles.values_mut() {
+            // A response may have reached its caller before it took the buffered events.
+            slot.sender.take();
+        }
     }
 }
 
@@ -141,7 +157,7 @@ impl Client {
                 }
             }
         });
-        let state = Arc::new(State::default());
+        let state = Arc::new(Mutex::new(State::default()));
         tokio::spawn(read_lines(Arc::clone(&state), read));
         let (answers, mut answered) = mpsc::unbounded_channel::<(u64, Answer)>();
         let to_app = out.clone();
@@ -226,9 +242,8 @@ impl Client {
     /// The handle of a turn the app started for the client: its events come from the app, and
     /// cancelling it asks the app to cancel.
     fn handle(&self, started: Started) -> TurnHandle {
-        let items = self
-            .state
-            .slot(started.turn, |slot| slot.receiver.take())
+        let items = lock(&self.state)
+            .take(started.turn)
             .unwrap_or_else(|| mpsc::unbounded_channel().1);
         let cancellation = TurnCancellation::new(started.turn);
         let (events, reader) = mpsc::unbounded_channel();
@@ -239,14 +254,19 @@ impl Client {
             cancellation: cancellation.clone(),
             out: self.out.clone(),
             answers: self.answers.clone(),
-            state: Arc::clone(&self.state),
         };
+        let state = Arc::clone(&self.state);
+        let turn = started.turn;
         TurnHandle::new(
             started.thread,
             started.turn,
             reader,
             cancellation,
-            tokio::spawn(pump.run()),
+            tokio::spawn(async move {
+                let outcome = pump.run().await;
+                lock(&state).handles.remove(&turn);
+                outcome
+            }),
         )
     }
 
@@ -257,7 +277,6 @@ impl Client {
     ) -> Result<R, RuntimeError> {
         let id = self.ids.fetch_add(1, Ordering::Relaxed);
         let (answer, answered) = oneshot::channel();
-        lock(&self.state.calls).insert(id, answer);
         let request = Request {
             jsonrpc: JSONRPC.to_owned(),
             id: Some(id.into()),
@@ -265,7 +284,14 @@ impl Client {
             params: Some(serde_json::to_value(params).map_err(invalid)?),
         };
         let line = serde_json::to_string(&request).map_err(invalid)?;
-        self.out.send(line).map_err(|_| gone())?;
+        {
+            let mut state = lock(&self.state);
+            if state.closed {
+                return Err(gone());
+            }
+            self.out.send(line).map_err(|_| gone())?;
+            state.calls.insert(id, answer);
+        }
         match answered.await {
             Ok(Ok(result)) => serde_json::from_value(result).map_err(invalid),
             Ok(Err(error)) => Err(RuntimeError::App {
@@ -286,7 +312,7 @@ fn invalid(error: serde_json::Error) -> RuntimeError {
 
 /// Reads what the app sends, until it closes the connection: then every call and handle that
 /// waits hears that the app is gone.
-async fn read_lines(state: Arc<State>, read: OwnedReadHalf) {
+async fn read_lines(state: Arc<Mutex<State>>, read: OwnedReadHalf) {
     let mut lines = BufReader::new(read).lines();
     while let Ok(Some(line)) = lines.next_line().await {
         let Ok(value) = serde_json::from_str::<Value>(&line) else {
@@ -294,12 +320,12 @@ async fn read_lines(state: Arc<State>, read: OwnedReadHalf) {
             continue;
         };
         if value.get("method").is_some() {
-            heard(&state, value);
+            heard(&mut lock(&state), value);
         } else if let Ok(response) = serde_json::from_value::<Response>(value) {
             let call = response
                 .id
                 .as_u64()
-                .and_then(|id| lock(&state.calls).remove(&id));
+                .and_then(|id| lock(&state).calls.remove(&id));
             if let Some(call) = call {
                 let result = match response.error {
                     Some(error) => Err(error),
@@ -309,12 +335,11 @@ async fn read_lines(state: Arc<State>, read: OwnedReadHalf) {
             }
         }
     }
-    lock(&state.calls).clear();
-    lock(&state.handles).clear();
+    lock(&state).close();
 }
 
 /// A notification of the app, about one of the client's handles.
-fn heard(state: &State, value: Value) {
+fn heard(state: &mut State, value: Value) {
     let Ok(note) = serde_json::from_value::<Request>(value) else {
         return;
     };
@@ -327,6 +352,12 @@ fn heard(state: &State, value: Value) {
         method::TURN_ENDED => match serde_json::from_value::<EndedNote>(params) {
             Ok(note) => state.deliver(note.handle, Item::Ended(Box::new(note.outcome))),
             Err(error) => tracing::warn!(%error, "the app sent an end the CLI does not read"),
+        },
+        method::REQUEST_CLOSED => match serde_json::from_value::<ClosedNote>(params) {
+            Ok(note) => state.deliver(note.handle, Item::Closed(note.key)),
+            Err(error) => {
+                tracing::warn!(%error, "the app sent a request close the CLI does not read");
+            }
         },
         other => tracing::debug!(
             method = other,
@@ -343,7 +374,6 @@ struct Pump {
     cancellation: TurnCancellation,
     out: mpsc::UnboundedSender<String>,
     answers: mpsc::UnboundedSender<(u64, Answer)>,
-    state: Arc<State>,
 }
 
 impl Pump {
@@ -351,6 +381,9 @@ impl Pump {
         let mut current = self.handle;
         let mut token = self.cancellation.current();
         let mut asked = false;
+        let closed = CancellationToken::new();
+        let _closing = closed.clone().drop_guard();
+        let mut pending = HashMap::new();
         loop {
             let cancelled = token.clone();
             tokio::select! {
@@ -363,10 +396,18 @@ impl Pump {
                             token = self.cancellation.renew(current);
                             asked = false;
                         }
-                        let _ = self.events.send(event.into_event(&self.answers));
+                        let _ = self.events.send(event.into_event(|key| {
+                            let token = closed.child_token();
+                            pending.insert(key, token.clone());
+                            Remote::new(key, self.answers.clone(), token)
+                        }));
+                    }
+                    Some(Item::Closed(key)) => {
+                        if let Some(token) = pending.remove(&key) {
+                            token.cancel();
+                        }
                     }
                     Some(Item::Ended(outcome)) => {
-                        lock(&self.state.handles).remove(&self.handle);
                         return (*outcome)
                             .map(|turn| TurnOutcome { turn })
                             .map_err(RuntimeError::from);
@@ -396,3 +437,7 @@ fn notify(out: &mpsc::UnboundedSender<String>, method: &str, params: &impl Seria
         let _ = out.send(line);
     }
 }
+
+#[cfg(test)]
+#[path = "client_tests.rs"]
+mod tests;
